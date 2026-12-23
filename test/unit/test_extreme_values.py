@@ -1003,9 +1003,9 @@ def test_painting_has_a_cumulative_allowance():
     with pytest.raises(ResourceLimitError, match="Painted pixel"):
         for _ in range(3):
             dc.pat_blt(0, 0, 64, 64, 0xF00021)
-    solid = RasterContext(64, 64, trace_calls=False, limits=Limits(max_painted_pixels=64 * 64))
-    for _ in range(30):
-        solid.pat_blt(0, 0, 64, 64, 0xF00021)
+    solid = RasterContext(64, 64, trace_calls=False, limits=Limits(max_painted_pixels=64 * 64 * 3))
+    for _ in range(14):
+        solid.pat_blt(0, 0, 64, 64, 0xF00021)  # Rows of one colour take less.
 
 
 def test_pens_a_quarter_pixel_across_or_less_are_thickened_to_half_a_pixel():

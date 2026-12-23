@@ -10,8 +10,8 @@ from PIL import Image
 from .bitmap import RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
 from .bitmap16 import read_bitmap16
 from .blit import EdgeStretchAxis, StretchAxis
-from .budget import GeometryBudget, charge_bitmap_work, charge_geometry_points, charge_painting
-from .clip import PAINTED_END_WORK, ClipRegion, PolygonRegion, Region, RegionMask, region_outlines, too_tall
+from .budget import GeometryBudget, charge_bitmap_work, charge_geometry_points, charge_painting, recall
+from .clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines, too_tall
 from .color_adjustment import ColorAdjustment
 from .constants import (
     BLACKONWHITE,
@@ -1494,6 +1494,27 @@ class RasterContext(ExecutionContext[DrawingState]):
         if region is None:
             return
         region = region.whole()
+        frame = (a["width"], a["height"]) if name == "frame_region" else None
+        charge_painting(region.work)
+        # Using the extents settles them, so they come before the rest of the mapping.
+        used = self.mapping.extents, *vars(self.mapping).values()
+        known = region, frame, self._state.miter_limit, self._bounds, *used
+        drawn = recall(known, lambda: self._drawn_region(region, frame), lambda drawn: region.work + drawn.work)
+        brush = self._region_brush(a["brush"]) if "brush" in a else self._state.brush
+        # A few bytes can draw a large region again, so what each of its runs takes counts.
+        height = self.surface.height
+        runs = (
+            (y, left, right)
+            for left, top, right, bottom in drawn.rectangles()
+            for y in range(max(0, top), min(height, bottom))
+        )
+        if name == "invert_region":
+            painter.spans(runs, (0, 0, 0), operation=R2_NOT)
+        else:
+            painter.brush_spans(runs, brush)
+
+    def _drawn_region(self, region: RegionMask, frame: tuple[int, int] | None) -> RegionMask:
+        """The pixels of a region, or of its frame of this size, as calls that draw it map them. Empty if GDI fails."""
 
         def outlines():
             loops = region_outlines(region.rectangles())
@@ -1503,31 +1524,19 @@ class RasterContext(ExecutionContext[DrawingState]):
             # The region's outline is transformed and filled as a polygon.
             contours = outlines()
             if too_tall(contours):
-                return
-            region = PolygonRegion(contours).clipped(self._bounds)
-            if name == "frame_region":
-                region = self._rotated_frame(contours, region, abs(a["width"]), abs(a["height"]))
-        else:
-            edges = (region.bands[0][0], region.bands[-1][1]) if region.bands else ()
-            unmapped = self.mapping.linear_scale == (1, 1) and self.mapping.fixed_point(0, 0) == (0, 0)
-            ends = [self.mapping.fixed_point(0, y) for y in edges]
-            # The outlines are only found where it depends on them.
-            if not unmapped and too_tall((ends, ends)) and too_tall(outlines()):
-                return  # An unmapped region is drawn as it is, without a path.
-            if name == "frame_region":
-                footprint = frame_footprint(a["width"], a["height"], *self.mapping.linear_scale)
-                region = region.frame(*footprint, point=self.mapping.region_point)
-            else:
-                region = region.transformed(self.mapping.region_point)
-        brush = self._region_brush(a["brush"]) if "brush" in a else self._state.brush
-        for left, top, right, bottom in region.rectangles():
-            # A few bytes can draw a large region again, so what each of its spans takes counts.
-            charge_painting(2 * PAINTED_END_WORK * max(0, min(self.surface.height, bottom) - max(0, top)))
-            if name == "invert_region":
-                for y in range(max(0, top), min(self.surface.height, bottom)):
-                    painter.span(y, left, right, (0, 0, 0), operation=R2_NOT)
-            else:
-                painter.fill_box(left, top, right, bottom, brush)
+                return RegionMask()
+            drawn = PolygonRegion(contours).clipped(self._bounds)
+            return self._rotated_frame(contours, drawn, *map(abs, frame)) if frame else drawn
+        edges = (region.bands[0][0], region.bands[-1][1]) if region.bands else ()
+        unmapped = self.mapping.linear_scale == (1, 1) and self.mapping.fixed_point(0, 0) == (0, 0)
+        ends = [self.mapping.fixed_point(0, y) for y in edges]
+        # The outlines are only found where it depends on them.
+        if not unmapped and too_tall((ends, ends)) and too_tall(outlines()):
+            return RegionMask()  # An unmapped region is drawn as it is, without a path.
+        if frame:
+            footprint = frame_footprint(*frame, *self.mapping.linear_scale)
+            return region.frame(*footprint, point=self.mapping.region_point)
+        return region.transformed(self.mapping.region_point)
 
     def _rotated_frame(self, contours, mask, width, height) -> RegionMask:
         """FrameRgn as native GDI draws it: the region's widened outline within the region.
@@ -1600,8 +1609,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         elif _overflows((path,)):
             return
         elif covered:
-            for x, y in painter.contour_pixels((path.vertices,)):
-                painter.pen_pixel(x, y)
+            painter.pen_spans(painter.contour_spans((path.vertices,)))
         elif name == "rectangle" and self._draws_hairline(box, pen):
             painter.hairline_rectangle(*box.pixels)
         elif name == "arc":
@@ -1822,13 +1830,11 @@ class RasterContext(ExecutionContext[DrawingState]):
             spans = list(self._painter().contour_spans((rectangle.corners,), fill_mode=WINDING))
             clip = self._state.clip
             if options & ETO_CLIPPED:
-                region = RegionMask.from_rectangles((start, y, end, y + 1) for y, start, end in spans)
+                region = RegionMask.from_runs(spans)
                 self._state.clip = clip.combine(region, RGN_AND, self._bounds)
                 options &= ~ETO_CLIPPED
             elif options & ETO_OPAQUE:
-                painter = self._painter()
-                for y, start, end in spans:
-                    painter.span(y, start, end, self._state.background_color, operation=R2_COPYPEN)
+                self._painter().spans(spans, self._state.background_color, operation=R2_COPYPEN)
                 options &= ~ETO_OPAQUE
             try:
                 self._draw_text(layout, tuple(rectangle), options)

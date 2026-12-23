@@ -106,5 +106,5 @@ def test_an_empty_run_beside_an_excluded_clip_draws_nothing():
     context = RasterContext(20, 10, trace_calls=False)
     context.exclude_clip_rect(3, 0, 9, 10)
     before = context.image.tobytes()
-    context._painter().span(4, 12, 8, (0, 0, 0), operation=7)
+    context._painter().spans([(4, 12, 8)], (0, 0, 0), operation=7)
     assert context.image.tobytes() == before

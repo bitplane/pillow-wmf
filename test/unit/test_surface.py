@@ -67,7 +67,7 @@ def test_clip_spans_cover_exactly_the_contained_pixels():
 
 
 @pytest.mark.parametrize("operation", [R2_COPYPEN, R2_NOT, R2_XORPEN, None])
-def test_painter_span_matches_per_pixel_painting(operation):
+def test_painter_spans_match_per_pixel_painting(operation):
     for clip in _clips():
         painters = []
         for _ in range(2):
@@ -75,10 +75,37 @@ def test_painter_span_matches_per_pixel_painting(operation):
             painters.append(RasterPainter(Surface(16, 8, background=(40, 80, 120)), state))
         by_span, by_pixel = painters
         for y in range(-1, 9):
-            by_span.span(y, -3, 19, (200, 10, 60), operation=operation)
+            by_span.spans([(y, -3, 19)], (200, 10, 60), operation=operation)
             for x in range(-3, 19):
                 by_pixel.pixel(x, y, (200, 10, 60), operation=operation)
         assert by_span.surface.image.tobytes() == by_pixel.surface.image.tobytes()
+
+
+@pytest.mark.parametrize("operation", [R2_COPYPEN, R2_NOT, R2_XORPEN])
+@pytest.mark.parametrize("step", [1, 5, 300])
+def test_many_spans_match_per_pixel_painting(operation, step):
+    generator = random.Random(step)
+    runs = [(y, x, x + generator.randint(0, step)) for y in range(-1, 9) for x in range(-3, 640, step + 1)]
+    for clip in (ClipRegion(), ClipRegion(RegionMask.from_rectangles([(3, 1, 500, 7), (510, 3, 620, 8)]))):
+        by_spans, by_pixel = (
+            RasterPainter(Surface(640, 8, background=(40, 80, 120)), DrawingState(Mapping(), clip=clip))
+            for _ in range(2)
+        )
+        by_spans.spans(runs, (200, 10, 60), operation=operation)
+        for y, start, end in runs:
+            for x in range(start, end):
+                by_pixel.pixel(x, y, (200, 10, 60), operation=operation)
+        assert by_spans.surface.image.tobytes() == by_pixel.surface.image.tobytes()
+
+
+def test_a_fill_leaves_out_what_the_outline_covers():
+    generator = random.Random(3)
+    for _ in range(200):
+        rows = [sorted(generator.sample(range(20), 8)) for _ in range(2)]
+        fill, outline = ([(0, *row[at : at + 2]) for at in range(0, 8, 2)] for row in rows)
+        covered = {x for _, start, end in outline for x in range(start, end)}
+        left = [x for _, start, end in RasterPainter._unreserved(fill, outline) for x in range(start, end)]
+        assert left == [x for _, start, end in fill for x in range(start, end) if x not in covered]
 
 
 def test_two_painters_share_one_surface():
@@ -86,8 +113,8 @@ def test_two_painters_share_one_surface():
     first = RasterPainter(surface, DrawingState(Mapping()))
     clip = ClipRegion(RegionMask.from_rectangles(((2, 0, 4, 1),)))
     second = RasterPainter(surface, DrawingState(Mapping(), clip=clip))
-    first.span(0, 0, 4, (5, 5, 5))
-    second.span(0, 0, 4, (9, 9, 9))
+    first.spans([(0, 0, 4)], (5, 5, 5))
+    second.spans([(0, 0, 4)], (9, 9, 9))
     assert list(surface.image.get_flattened_data()) == [(5, 5, 5), (5, 5, 5), (9, 9, 9), (9, 9, 9)]
 
 

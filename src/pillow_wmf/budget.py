@@ -1,8 +1,9 @@
 """What drawing one picture may cost in points, source pixels and painted pixels, charged as the work is done."""
 
+from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .binary import ResourceLimitError
 from .limits import (
@@ -13,6 +14,7 @@ from .limits import (
     DEFAULT_MAX_PAINTED_PIXELS,
     FILE_SHARE,
     KEPT_BYTES,
+    KEPT_POINTS,
     PAINTED_PIXEL_WORK,
     PICTURE_SHARE,
     POINT_WORK,
@@ -47,6 +49,28 @@ class WorkClock:
         self.left -= units
 
 
+class Recent:
+    """What a picture has worked out from its outlines, for when it draws them again: the last results, as many as fit."""
+
+    def __init__(self, room: int = KEPT_POINTS):
+        self._results: OrderedDict = OrderedDict()
+        self._most, self._room = room // 2, room
+
+    def get(self, key, make, size):
+        """The result for a key, which has to be all that it depends on."""
+        if key in self._results:
+            self._results.move_to_end(key)
+            return self._results[key][0]
+        result = make()
+        taken = size(result)
+        if taken <= self._most:
+            self._results[key] = result, taken
+            self._room -= taken
+            while self._room < 0:
+                self._room += self._results.popitem(last=False)[1][1]
+        return result
+
+
 @dataclass
 class GeometryBudget:
     """Cumulative allowances owned by one raster context: generated points, source pixels read and pixels painted.
@@ -59,6 +83,7 @@ class GeometryBudget:
     painting: int = DEFAULT_MAX_PAINTED_PIXELS
     clock: WorkClock | None = None
     at_once: int | None = None
+    recent: Recent = field(default_factory=Recent, repr=False, compare=False)
 
     def __post_init__(self):
         if self.remaining < 0:
@@ -121,6 +146,15 @@ class GeometryBudget:
         if points > self.remaining or (self.at_once is not None and self._generated > self.at_once):
             raise ResourceLimitError("Generated geometry point limit exceeded")
         self.remaining -= points
+
+
+def recall(key, make, size):
+    """What ``make`` gives, or gave the last time that the picture asked for this key.
+
+    ``size`` says how many points and runs the key and the result have.
+    """
+    budget = _active_budget.get()
+    return make() if budget is None else budget.recent.get(key, make, size)
 
 
 def charge_geometry_points(count=1):
