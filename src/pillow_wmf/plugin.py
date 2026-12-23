@@ -7,9 +7,11 @@ import os
 from functools import partial
 
 from PIL import Image, ImageFile, WmfImagePlugin
+from PIL._util import DeferredError
 
 from . import compressed, wrapped
 from .emf import loader as emf_loader
+from .emf.spool import SpoolFile
 from .gdi import UnsupportedOperation
 from .limits import DEFAULT_LIMITS
 from .picture_size import NaturalSize, chosen_size, resolution
@@ -21,7 +23,9 @@ from .wmf import FormatError
 from .wmf import loader as wmf_loader
 
 COMPRESSED_EXTENSIONS = (".wmz", ".emz")
-CLIPBOARD_EXTENSION = ".clp"
+CLIPBOARD_EXTENSION, SPOOL_EXTENSION = ".clp", ".spl"
+# What these hold can be opened, but is not written.
+READ_ONLY = {CLIPBOARD_EXTENSION: "clipboard files", SPOOL_EXTENSION: "print spool files"}
 
 
 class WmfImageFile(ImageFile.ImageFile):
@@ -61,9 +65,21 @@ class WmfImageFile(ImageFile.ImageFile):
         else:
             data, *_ = wrapped.read(self.fp, wmf_loader.PAGE_BYTES)
             self._natural = NaturalSize.paged(data, pict)
+        self._show_size()
+
+    def _show_size(self):
+        """Be a picture of the natural size, not drawn yet."""
         self._size = self._natural.pixels
         self._describe_size(PlaybackMode.GDI)
         self._mode = "RGB"
+
+    def _read_file(self, limits) -> wrapped.File:
+        return wrapped.read_file(self.fp, limits)
+
+    def _finish_reading(self):
+        if self._exclusive_fp:
+            self._close_fp()
+        self.fp = None
 
     def _describe_size(self, playback):
         for key in ("dpi", "wmf_full_size"):
@@ -134,7 +150,7 @@ class WmfImageFile(ImageFile.ImageFile):
         playback = None if playback is None else PlaybackMode(playback)
         try:
             # Bound the read before parsing; header sizes are only advisory.
-            data, limits, pict = wrapped.read_file(self.fp, limits or DEFAULT_LIMITS)
+            data, limits, pict, carried, warning = self._read_file(limits or DEFAULT_LIMITS)
             image = draw(
                 self._loader,
                 data,
@@ -143,6 +159,8 @@ class WmfImageFile(ImageFile.ImageFile):
                 placement=self._placement,
                 map_mode=pict and pict.mode,
                 fonts=fonts,
+                carried=carried,
+                warning=warning,
                 background=background,
                 transparent=transparent,
                 gdiplus_version=1 if gdiplus_version is None else gdiplus_version,
@@ -155,19 +173,81 @@ class WmfImageFile(ImageFile.ImageFile):
         self._size = target
         self.info.update(image.info)
         self._describe_size(self.info["wmf_playback"])
-        if self._exclusive_fp:
-            self.fp.close()
-        self.fp = None
+        self._finish_reading()
         return Image.Image.load(self)
 
 
 class EmfImageFile(WmfImageFile):
-    """An opened EMF, with or without EMF+ records: all else is as for a WMF."""
+    """An opened EMF, with or without EMF+ records: all else is as for a WMF.
+
+    The pages of a print spool file are its frames, each an EMF of its own size.
+    ``seek`` goes to one, where ``info`` starts anew and ``load`` takes options
+    again. The file stays open if it has several, as those of Pillow's formats do.
+    """
 
     format = "EMF"
     format_description = "Enhanced Metafile"
     _loader = emf_loader
     _compressed_mime = "image/x-emz"
+    # An image that was copied or unpickled has neither.
+    _pages: SpoolFile | None = None
+    _frame = 0
+
+    def _open(self):
+        self._pages = SpoolFile.opened(self.fp)
+        if self._pages is None:
+            super()._open()
+        else:
+            self._fp = self.fp
+            self._show_page(0, self._pages.placement(0))
+
+    def _show_page(self, frame, placement):
+        self._frame, self._placement = frame, placement
+        self.info = {"wmf_bbox": placement.bounds}
+        self._natural = NaturalSize.placed(placement)
+        self._show_size()
+
+    def _open_pages(self) -> SpoolFile:
+        if isinstance(self._fp, DeferredError):
+            raise self._fp.ex
+        return self._pages
+
+    @property
+    def n_frames(self) -> int:
+        """The number of pages. The first use looks through a spool file for them."""
+        if self._pages is None:
+            return 1
+        return len(self._pages if self._pages.ended else self._open_pages())
+
+    @property
+    def is_animated(self) -> bool:
+        return self.n_frames > 1
+
+    def tell(self) -> int:
+        return self._frame
+
+    def seek(self, frame: int) -> None:
+        """Go to a page, from 0. Raises ``EOFError`` without such a page, and ``OSError`` for one with a damaged header."""
+        if not self._seek_check(frame):
+            return
+        pages = self._open_pages()
+        try:
+            placement = pages.placement(frame)
+        except FormatError as error:
+            raise OSError(f"Cannot open page {frame + 1}: {error}") from error
+        self._im = None
+        self._show_page(frame, placement)
+
+    def _read_file(self, limits):
+        if self._pages is None:
+            return super()._read_file(limits)
+        return wrapped.read_page(self._open_pages(), limits, self._frame)
+
+    def _finish_reading(self):
+        if self.is_animated:
+            self.fp = None
+        else:
+            super()._finish_reading()
 
 
 def _save(encode, image, fp, filename):
@@ -179,8 +259,8 @@ def _save(encode, image, fp, filename):
         WmfImagePlugin._save(image, fp, filename)
         return
     extension = os.path.splitext(os.fsdecode(filename))[1].lower()
-    if extension == CLIPBOARD_EXTENSION:
-        raise OSError("Cannot save the image: clipboard files (.clp) can only be opened")
+    if extension in READ_ONLY:
+        raise OSError(f"Cannot save the image: {READ_ONLY[extension]} ({extension}) can only be opened")
     dpi = image.encoderinfo.get("dpi")
     dpi = DEFAULT_DPI if dpi is None else resolution(dpi)
     try:
@@ -198,9 +278,14 @@ def register():
     # initialization from subsequently replacing these registry entries.
     for kind, encode, extensions, mime in (
         (WmfImageFile, wmf_bytes, [".wmf", ".wmz", CLIPBOARD_EXTENSION], "image/wmf"),
-        (EmfImageFile, emf_bytes, [".emf", ".emz"], "image/emf"),
+        (EmfImageFile, emf_bytes, [".emf", ".emz", SPOOL_EXTENSION], "image/emf"),
     ):
         Image.register_open(kind.format, kind, kind._accepts)
         Image.register_save(kind.format, partial(_save, encode))
         Image.register_extensions(kind.format, extensions)
         Image.register_mime(kind.format, mime)
+    # A spool file starts as an icon does. Pillow's plugin for those comes to an error in most, after which no other is
+    # asked, while this one leaves icons alone.
+    if "ICO" in Image.ID and Image.ID.index("ICO") < Image.ID.index(EmfImageFile.format):
+        Image.ID.remove(EmfImageFile.format)
+        Image.ID.insert(Image.ID.index("ICO"), EmfImageFile.format)

@@ -2,6 +2,7 @@
 
 import io
 import json
+import logging
 import tarfile
 from hashlib import sha256
 from pathlib import Path
@@ -13,6 +14,15 @@ from pillow_wmf import Recorder, SystemFontCollection, render
 from pillow_wmf.objects import FontRequest
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture(autouse=True)
+def log_level():
+    """The audit silences the package's log, which other tests read."""
+    logger = logging.getLogger("pillow_wmf")
+    level = logger.level
+    yield
+    logger.setLevel(level)
 
 
 def test_strict_comparison(tmp_path, load_script):

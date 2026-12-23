@@ -57,7 +57,8 @@ class Metafile(_Either):
 
         Of a clipboard file (.clp) or a metafile that still has its clipboard
         or OLE header, only the metafile is kept. The size and the mapping mode
-        in such a header are lost, which ``render`` and ``Image.open`` use.
+        in such a header are lost, which ``render`` and ``Image.open`` use. Of
+        a spool file (.spl) it is the first page, with its fonts as comments.
 
         A wrong checksum in the placeable header of a WMF doesn't affect the
         picture, so it is kept as it is and shows in ``placeable.checksum_valid``.
@@ -65,7 +66,7 @@ class Metafile(_Either):
         ``stop_at_invalid_size`` ends an EMF at a record of an invalid size,
         as native playback does, instead of raising.
         """
-        data, limits, _ = unwrapped(data, limits or DEFAULT_LIMITS)
+        data, limits = unwrapped(data, limits or DEFAULT_LIMITS)
         if isinstance(data, bytes) and emf.accepts(data):
             return emf.Metafile.from_bytes(data, limits=limits, stop_at_invalid_size=stop_at_invalid_size)
         return wmf.Metafile.from_bytes(data, limits=limits, validate_checksum=validate_checksum)
