@@ -611,6 +611,15 @@ def test_clamped_rows_keep_old_pixels_beside_the_run():
     assert rows.lines(3, 5, 2, 5) == [(0, 3), (0, 4), (2, 0)]
 
 
+def test_flat_channels_are_averaged_like_others():
+    """The sums of white need all 32 bits, so a channel of one value is not simply kept."""
+    for width, reduced in ((600, 3), (600, 599), (600, 7), (2, 1), (1, 1), (3, 5)):
+        for level in (0, 1, 128, 255):
+            column = ReducedRows(stored(1, (0x01010101 * level,) * width), 1, reduced, 0, reduced)
+            flat = ReducedRows(stored(width, (0x01010101 * level,) * width), reduced, 1, 0, 1)
+            assert flat.row(0) == b"".join(map(column.row, range(reduced)))
+
+
 def test_reduction_weighs_whole_pixels():
     white = ReducedRows(stored(600, (0xFFFFFFFF,) * 600), 3, 1, 0, 1)
     # The sums need all 32 bits, and the factor that divides them is cut off.
