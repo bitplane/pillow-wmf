@@ -78,7 +78,7 @@ ARABIC_CHARSET = 178
 ARABIC, SYRIAC, NUMBER, NEUTRAL, COMMON = "ARABIC", "SYRIAC", "number", "neutral", "common"
 CONTROL, WESTERN = "control", "LATIN"
 HANGUL = "HANGUL"
-SARA_AM = "\u0e33\u0eb3"
+SARA_AM, ZERO_WIDTH_SPACE = "\u0e33\u0eb3", "\u200b"
 _DIGITS = {
     name: "".join(map(chr, range(zero, zero + 10))) for name, zero in (("arabic-indic", 0x660), ("extended", 0x6F0))
 }
@@ -128,7 +128,17 @@ def has_complex(characters, face):
             if _is_mark(character) or character in SARA_AM:
                 return True
             others.add(script)
+    if "THAI" in others and ZERO_WIDTH_SPACE in characters:
+        # It is as wide as a blank there.
+        return True
     return any(ENGINES[script].changes(face, characters) for script in others)
+
+
+def unshaped_scripts(characters, face):
+    """The scripts of the face's letters that Windows takes from another face, since this one has no layout for them."""
+    scripts = dict.fromkeys(_script(character) for character in characters if ord(character) in face.cmap)
+    engines = ((script, ENGINES[script]) for script in scripts if script in ENGINES)
+    return [script for script, engine in engines if engine.without == Without.OWN and engine.shaper(face) is None]
 
 
 def _is_mark(character):
@@ -521,9 +531,9 @@ class ComplexRun:
             pieces = []
             for index in members:
                 missing = self._missing(script, index)
-                if missing is None and pieces and not pieces[-1][0] and self._only_fallback_has(script, index):
+                if missing is None and not (pieces and pieces[-1][0]) and self._only_fallback_has(script, index):
                     # The letter that a mark is on goes to the fallback face with it.
-                    owner = pieces.pop()[1]
+                    owner = pieces.pop()[1] if pieces else []
                     start = max((at for at, one in enumerate(owner) if not _is_mark(self.characters[one])), default=0)
                     if start:
                         pieces.append((False, owner[:start]))

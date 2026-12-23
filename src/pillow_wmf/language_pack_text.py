@@ -54,8 +54,8 @@ def _drawn_apart(face):
     It does Thaana, which has an engine of its own, separators, control
     characters the face lacks, which take a fallback face, and western text
     read left to right in a face whose GSUB table has no Latin script, which
-    it passes to GDI as characters rather than glyphs. Runs holding Arabic
-    are laid out by :mod:`pillow_wmf.complex_text`.
+    it passes to GDI as characters rather than glyphs. Runs whose script needs it
+    are shaped by :mod:`pillow_wmf.complex_text`.
     """
     latin = None
 

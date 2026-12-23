@@ -9,7 +9,7 @@ from fractions import Fraction
 from .bitmap_font import (
     BitmapFontFace,
 )
-from .complex_text import ComplexRun, has_complex
+from .complex_text import ComplexRun, has_complex, unshaped_scripts
 from .constants import (
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
@@ -149,6 +149,8 @@ class TextPreparation(LanguagePackText):
         analysed = analysed and not self.measuring
         runs, blanks, parted = None, frozenset(), False
         if analysed:
+            for script in unshaped_scripts(characters, face):
+                self.fonts.report_unshaped(request, face, script.title())
             characters, advances, runs, blanks, parted = self._read(
                 request, face, characters, reversed_reading, advances, fitted=explicit or not oriented
             )

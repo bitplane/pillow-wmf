@@ -13,7 +13,7 @@ import unicodedata
 from .bidi import zero_width
 from .marks import is_point, ordered_points
 from .opentype import Entry
-from .shaped_glyphs import CIRCLE, EVERY, Shown
+from .shaped_glyphs import CIRCLE, EVERY, SARA_AA, SARA_AM, Shown
 from .shaped_glyphs import thai as thai_parts
 from .shaping import ShapedGlyph, clusters
 from .uniscribe import CHARACTER
@@ -24,6 +24,10 @@ _FORMS = {
     for form in (0xFB1D, 0xFB1F, *range(0xFB2A, 0xFB4F))
     if unicodedata.decomposition(chr(form))
 }
+# Shin has its dot before its dagesh here, where Unicode takes these forms apart the other way round.
+_FORMS |= {("\ufb2a", "\u05bc"): "\ufb2c", ("\ufb2b", "\u05bc"): "\ufb2d"}
+# The dagesh and the dots of shin.
+_INSIDE = "\u05bc\u05c1\u05c2"
 
 
 def changes(face, shaper, text):
@@ -75,44 +79,54 @@ def hebrew(strike, shaper, text):
     """Hebrew, whose points are reordered but never stand on dotted circles, and keep the widths that they have.
 
     Only the first point after a letter belongs to it. Each other one is a cluster of its own. For a face without
-    layout the engine takes the presentation forms of letters with points, which leave the next point the first one,
-    and moves that back into the middle of its letter.
+    layout the engine takes the presentation forms of letters with points and moves the point that belongs to a letter
+    back into its middle, where it has no width. There the point after a dagesh or the dot of a shin is a first one too.
     """
     text = ordered_points(text)
     forms = {} if shaper else _forms(strike, text)
     shown, letter = [], False
     for at, character in enumerate(text):
-        shown.append(Shown(character, at, letter and is_point(character)))
-        letter = at in forms or "\u05d0" <= character <= "\u05ea"
+        joined = letter and is_point(character)
+        shown.append(Shown(character, at, joined))
+        inside = shaper is None and joined and character in _INSIDE
+        letter = at in forms or inside or "\u05d0" <= character <= "\u05ea"
     entries = []
     for at, entry in enumerate(_entries(strike.cmap, shaper, shown)):
         if at in forms:
+            # A form that has two points stands there from the first of them.
             entries[-1].glyph = forms[at]
             entries[-1].members += entry.members
         else:
             entries.append(entry)
     glyphs, starts = _shaped(shaper, shown, entries, lambda at: not shown[at].joined)
     if shaper is None:
-        for before, glyph in zip(glyphs, glyphs[1:], strict=False):
+        width = 0
+        for glyph in glyphs:
             if shown[glyph.cluster].joined:
-                glyph.right = strike.width(before.glyph) // 2
+                glyph.advances, glyph.right = False, (width - strike.width(glyph.glyph)) // 2
+            else:
+                width = strike.width(glyph.glyph)
     return glyphs, starts
 
 
 def _forms(strike, text):
-    """The glyphs of presentation forms that the font has for letters with points, by the places of the points."""
-    result, whole = {}, ""
+    """The glyphs of presentation forms that the font has for letters with points, by the places of the points.
+
+    A letter with two points may have a form in a font without the one for its first point.
+    """
+    result, whole, waiting = {}, "", []
     for at, character in enumerate(text):
         form = _FORMS.get((whole, character), "")
+        waiting = [*waiting, at] if form else []
+        whole = form or character
         if form and (glyph := strike.cmap.get(ord(form))):
-            result[at], whole = glyph, form
-        else:
-            whole = character
+            result.update(dict.fromkeys(waiting, glyph))
+            waiting = []
     return result
 
 
 def thaana(strike, shaper, text):
-    """Thaana, whose letters and signs keep their widths under explicit advances."""
+    """Thaana, where explicit advances widen neither signs nor the letters that have them."""
     shown, based = [], False
     for at, character in enumerate(text):
         sign = "\u07a6" <= character <= "\u07b0"
@@ -120,8 +134,12 @@ def thaana(strike, shaper, text):
             shown.append(Shown(CIRCLE, at))
         shown.append(Shown(character, at, sign))
         based = "\u0780" <= character <= "\u07a5" or character == "\u07b1" or (based and zero_width(character))
-    stretches = lambda at: shown[at].character != CIRCLE and not "\u0780" <= shown[at].character < "\u07c0"  # noqa: E731
-    return _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), stretches)
+    stretches, signed = [False] * len(shown), False
+    for at in range(len(shown) - 1, -1, -1):
+        character, sign = shown[at].character, shown[at].joined
+        stretches[at] = not (sign or signed or character == CIRCLE)
+        signed = sign or (signed and zero_width(character))
+    return _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), stretches.__getitem__)
 
 
 def _last_stretches(shown):
@@ -130,18 +148,21 @@ def _last_stretches(shown):
 
 
 def thai(strike, shaper, text):
-    """Thai, where a mark needs a letter or a mark right before it, or stands on a dotted circle.
+    """Thai, where a mark or sara am needs a letter or a mark right before it, or stands on a dotted circle.
 
     What explicit advances add goes after the last glyph of a cluster, which sara am does not leave.
     """
     is_thai = lambda character: "\u0e01" <= character <= "\u0e4e"  # noqa: E731
-    is_mark = lambda character: unicodedata.category(character) == "Mn"  # noqa: E731
+    is_mark = lambda character: unicodedata.category(character) == "Mn" or character == SARA_AM  # noqa: E731
     bare = [at for at in range(1, len(text)) if is_mark(text[at]) and not is_thai(text[at - 1])]
     shown = []
     for start, end in zip([0, *bare], [*bare, len(text)], strict=True):
+        if text[start:end].startswith(SARA_AM):
+            shown.append(Shown(CIRCLE, start))
         shown += [item._replace(source=item.source + start) for item in thai_parts(text[start:end])]
     shown = [
-        item._replace(joined=item.joined or (at > 0 and text[item.source] == "\u0e33")) for at, item in enumerate(shown)
+        item._replace(joined=item.joined or (item.character == SARA_AA and text[item.source] == SARA_AM))
+        for item in shown
     ]
     return _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), _last_stretches(shown), wide="\u200b")
 
