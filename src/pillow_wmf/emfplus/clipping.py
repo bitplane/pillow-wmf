@@ -269,6 +269,11 @@ class Clipping:
         area &= self.area
         return replace(self, outer=area, area=area)
 
+    def beyond(self, other: "Clipping") -> int:
+        """How many bytes the areas take that are not those of another clip."""
+        ours, theirs = ({id(area): area for area in (clip.outer, clip.area, clip.inner)} for clip in (self, other))
+        return sum(area.size for key, area in ours.items() if key not in theirs)
+
     def _with(self, shape: Shape, inner: Area) -> "Clipping":
         return Clipping(self.outer, inner & self.outer, shape, inner)
 

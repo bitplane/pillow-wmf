@@ -29,7 +29,7 @@ from .display_recorder import DisplayRecorder
 from .graphics import Graphics
 from .nesting import Placement
 from .placement import Rect
-from .player import play
+from .player import Player
 from .state import State
 from .validation import placeable_bounds
 from .wmf_records import WmfRecords
@@ -126,8 +126,6 @@ def converted(metafile: Metafile, graphics: Graphics, limits: Limits, strict: bo
     origin, extent = window or ((0, 0), REFERENCE_DEVICE.pixels)
     recorder = DisplayRecorder(
         device=REFERENCE_DEVICE,
-        max_objects=limits.max_objects,
-        max_saved_states=limits.max_saved_states,
         trace_calls=False,
         fonts=graphics.fonts,
     )
@@ -212,6 +210,7 @@ def play_wmf(
         raise TypeError(f"Expected the bytes of a WMF file or a wmf.Metafile, not {type(data).__name__}")
     limits = limits if limits is not None else Limits()
     metafile = wmf_loader.read(data, limits)
+    graphics.extend_limits(metafile.byte_count)
     bounds = placeable_bounds(data)
     if bounds is not None:
         rect = rect if rect is not None else (0, 0, graphics.surface.width, graphics.surface.height)
@@ -223,4 +222,4 @@ def play_wmf(
     picture = _embedded(source, metafile, limits)
     if picture is None:
         picture, omissions = converted(metafile, graphics, limits, strict)
-    return omissions + play(picture, graphics, strict=strict, limits=limits, rect=rect)
+    return omissions + Player(picture, graphics, strict=strict, limits=limits, rect=rect).run()

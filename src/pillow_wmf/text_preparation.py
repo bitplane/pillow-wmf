@@ -195,29 +195,33 @@ class TextPreparation(LanguagePackText):
             pixels = [Fraction(value, 16) for value in fixed_origin] if vertical_advances else origin
             moved = _moved(fixed_origin, pixels, layout.position)
             return replace(layout, position=self.mapping.text_end(moved), fixed_position=moved)
-        if not vector and self.general_text(request):
-            if analysed and runs is None:
-                # Left to right, the language pack draws each script's characters in a part of their own,
-                # and those of a single script in one call.
-                runs = script_runs(face, characters)
-                blanks = blank_positions(face, characters)
-                characters = with_blanks(characters, blanks)
-                if len(runs) > 1:
-                    return self._multi_part_text(
-                        request,
-                        face,
-                        characters,
-                        runs,
-                        blanks,
-                        logical_origin,
-                        alignment,
-                        advances,
-                        options,
-                        turns,
-                        True,
-                    )
-                if not advances and (blanks or any(run.glyphs for run in runs)):
+        general = not vector and self.general_text(request)
+        if not vector and (general or request.escapement % 3600) and analysed and runs is None:
+            # Left to right, the language pack draws each script's characters in a part of their own,
+            # and those of a single script in one call.
+            runs = script_runs(face, characters)
+            blanks = blank_positions(face, characters)
+            characters = with_blanks(characters, blanks)
+            if len(runs) > 1:
+                return self._multi_part_text(
+                    request,
+                    face,
+                    characters,
+                    runs,
+                    blanks,
+                    logical_origin,
+                    alignment,
+                    advances,
+                    options,
+                    turns,
+                    general,
+                )
+            if not advances and (blanks or any(run.glyphs for run in runs)):
+                if general:
                     advances = tuple(self._transformed_widths(request, face, characters, runs, blanks, options)[0])
+                else:
+                    advances = tuple(self._reading_widths(request, face, characters, runs, blanks))
+        if general:
             return self._transformed_text(
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
             )

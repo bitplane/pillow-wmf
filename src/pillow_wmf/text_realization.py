@@ -115,6 +115,11 @@ class TextRealization:
         turned = request.escapement % 3600 or request.orientation % 3600
         return bool(m12 or m21 or m11 < 0 or m22 < 0 or turned or self._upward_page())
 
+    def baseline_scales(self, request):
+        """The page's scales along the baseline of a run and across it, which a quarter turn swaps."""
+        scales = tuple(abs(Fraction(scale)) for scale in self.mapping.linear_scale)
+        return scales[::-1] if request.escapement % 1800 == 900 else scales
+
     def _current_font(self):
         """The selected font; a collection's configured default, or System, stands in for none."""
         return self.fonts.realized_request(self.state.text_state.font or self.fonts.default_font or DEFAULT_FONT)
@@ -273,7 +278,7 @@ class TextRealization:
         bitmap; such text draws nothing either.
         """
         compatible = self._compatible_text()
-        request, (m11, _, _, m22), em_width, notional_matrix = self._glyph_frame(request, face)
+        request, _, em_width, notional_matrix = self._glyph_frame(request, face)
         angle = request.escapement if compatible else request.orientation
         oblique = bool(request.italic) and not face.italic
 
@@ -286,13 +291,7 @@ class TextRealization:
         if not realizes(face.bounds, matrix) or not realizes_bitmap(face, matrix, oblique=oblique):
             return False
         if request.width and not self._ignores_width(request, face):
-            if self.mapping.graphics_mode != GM_ADVANCED and self._world_identity():
-                # A compatible-mode font without a width is as wide as it is
-                # tall on the device, whatever the page's aspect.
-                plain_width, _ = self._logical_em(request, face)
-                plain_width *= abs(m22 / m11)
-            else:
-                _, plain_width = self._logical_em(replace(request, width=0), face)
+            _, plain_width = self._logical_em(replace(request, width=0), face)
             plain = driven(plain_width * self._font_signs()[0])
             if realizes(face.bounds, plain) and not realizes_bitmap(face, plain, oblique=oblique):
                 return False
@@ -301,7 +300,7 @@ class TextRealization:
     def _logical_em(self, request, face):
         """The height and width of an outline font's em in logical units, under a transform."""
         upem = face.units_per_em
-        _, _, m21, m22 = (Fraction(value) for value in self._linear_transform())
+        m11, _, m21, m22 = (Fraction(value) for value in self._linear_transform())
         if request.height < 0:
             em_height = Fraction(-request.height)
         elif request.height > 0:
@@ -315,6 +314,10 @@ class TextRealization:
             em_width = Fraction(abs(request.width) * upem, face.average_width)
         else:
             em_width = em_height * self.font_aspect()
+            if self.mapping.graphics_mode != GM_ADVANCED and self._world_identity():
+                # A compatible-mode font without a width is as wide as it is
+                # tall on the device, whatever the page's aspect.
+                em_width *= abs(m22 / m11)
         return em_height, em_width
 
     def _glyph_frame(self, request, face):

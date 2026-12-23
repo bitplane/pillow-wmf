@@ -4,7 +4,6 @@ import pytest
 
 from pillow_wmf import FormatError, PlaceableHeader, RasterContext, Recorder, UnsupportedOperation
 from pillow_wmf.objects import FontRequest
-from pillow_wmf.plugin import LOADERS
 from pillow_wmf.text import FontCollection
 from pillow_wmf.wmf import loader
 
@@ -13,10 +12,6 @@ def _drawing():
     recorder = Recorder()
     recorder.set_pixel(2, 3, 255)
     return recorder.to_bytes()
-
-
-def test_plugin_registers_the_wmf_loader():
-    assert loader in LOADERS
 
 
 @pytest.mark.parametrize("placeable", [False, True])

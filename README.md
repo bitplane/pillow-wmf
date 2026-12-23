@@ -63,6 +63,18 @@ and CIELab images (which need Pillow's `ImageCms`) and lines that wrap inside
 Thai or Lao words by ICU's dictionaries, are listed in
 `image.info["wmf_approximations"]`.
 
+A file may be up to 64 MiB, with as many records as fit in it. `limits` raises
+that, for `load` and `render`:
+
+```python
+from pillow_wmf import Limits
+
+with Image.open("survey.emf") as image:
+    image.load(limits=Limits(max_bytes=1 << 30))
+```
+
+Reading one takes up to about thirty times its size in memory.
+
 Images in mode 1, L, P or RGB can be saved in either format, as one bitmap:
 
 ```python
@@ -71,10 +83,10 @@ with Image.open("photo.jpg") as image:
 ```
 
 `dpi` is a number or a pair, 72 if not given. To write to a stream, say
-`format="WMF"` or `format="EMF"`. Transparency can't be kept, so an image that
-has any is refused. A WMF opens at 72 DPI: `load(dpi=300)` draws one saved at
-300 with its own pixels. Saving an opened metafile saves the picture as it was
-drawn, not its records.
+`format="WMF"` or `format="EMF"`. These are also what `image.format` says of an
+opened file. Transparency can't be kept, so an image that has any is refused. A
+WMF opens at 72 DPI: `load(dpi=300)` draws one saved at 300 with its own pixels.
+Saving an opened metafile saves the picture as it was drawn, not its records.
 
 The records are there to read, play and write too, in either format:
 

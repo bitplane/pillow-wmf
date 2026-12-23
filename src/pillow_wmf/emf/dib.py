@@ -8,7 +8,7 @@ from ..bitmap import encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import encode_bitmap16
 from ..dib_rle import truncate_rle
 from ..gdi import UnsupportedOperation
-from ..limits import DEFAULT_MAX_BITMAP_PIXELS
+from ..limits import DEFAULT_MAX_BITMAP_PIXELS, largest_bitmap
 from ..objects import BitmapData
 from ..palette import DEFAULT_COLORS
 
@@ -146,8 +146,8 @@ def complete_dib(bitmap: BitmapData, usage: int, limit: int = DEFAULT_MAX_BITMAP
     compressed stream, whose last command they may also complete. A bitmap of
     more than ``limit`` pixels stays as it is, for the backend to refuse.
     """
-    layout = _layout(bitmap, usage)
-    if layout is None or layout.complete or layout.width * layout.height > limit:
+    layout, largest = _layout(bitmap, usage), largest_bitmap(limit, len(bitmap.data))
+    if layout is None or layout.complete or layout.width * layout.height > largest:
         return bitmap
     if layout.bits_size >= 2**32 - 1:
         raise Fails  # The largest 32-bit value is the size function's error.
@@ -215,7 +215,7 @@ def mono_pattern(record, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> BitmapData:
     rows = abs(height)
     if len(bits) < stride * rows:
         raise Fails
-    if width * rows > limit:
+    if width * rows > largest_bitmap(limit, len(bits)):
         raise ResourceLimitError(f"A pattern of {width}x{rows} pixels exceeds the limit of {limit}")
     if max(width, rows) > MOST_BITMAP16:
         raise ResourceLimitError(f"A pattern of {width}x{rows} pixels, which may have {MOST_BITMAP16} each way")

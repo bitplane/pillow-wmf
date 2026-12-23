@@ -154,13 +154,6 @@ def test_understated_size_does_not_override_record_stream_and_eof(word_count):
     assert parsed.to_bytes() == bytes(data)
 
 
-def test_overstated_size_still_enforces_record_limit():
-    data = bytearray(MINIMAL_LINE)
-    struct.pack_into("<I", data, 6, 0xFFFFFFFF)
-    with pytest.raises(FormatError, match="Record count limit"):
-        Metafile.from_bytes(bytes(data), limits=Limits(max_records=1))
-
-
 def test_canonical_output_recalculates_metadata_after_edit():
     file = Metafile.from_bytes(MINIMAL_LINE)
     edited = replace(file, records=(variable.TextOut(1, 2, b"longer text"), fixed.Eof()))
@@ -170,16 +163,11 @@ def test_canonical_output_recalculates_metadata_after_edit():
     assert parsed.header.max_record == len(parsed.records[0].to_bytes()) // 2
 
 
-@pytest.mark.parametrize("limits", [Limits(max_bytes=1), Limits(max_records=1)])
-def test_resource_limits(limits):
-    with pytest.raises(FormatError, match="limit"):
-        Metafile.from_bytes(MINIMAL_LINE, limits=limits)
-
-
-def test_object_capacity_limit():
-    file = Metafile.build([fixed.CreatePenIndirect(0, 1, 0, 0)])
-    with pytest.raises(FormatError, match="capacity"):
-        Metafile.from_bytes(file.to_bytes(), limits=Limits(max_objects=0))
+def test_only_the_size_of_a_file_is_limited():
+    size = len(MINIMAL_LINE)
+    assert Metafile.from_bytes(MINIMAL_LINE, limits=Limits(max_bytes=size)).byte_count == size
+    with pytest.raises(ResourceLimitError, match="byte limit"):
+        Metafile.from_bytes(MINIMAL_LINE, limits=Limits(max_bytes=size - 1))
 
 
 def assert_opaque(function, payload):
@@ -189,12 +177,6 @@ def assert_opaque(function, payload):
     assert parsed.records[0] == UnknownRecord(function, payload)
     assert (parsed.records[1].y, parsed.records[1].x) == (1, 2)
     assert parsed.to_bytes() == data
-
-
-def test_polygon_resource_limit():
-    file = Metafile.build([variable.Polygon(((0, 0), (1, 1)))])
-    with pytest.raises(ResourceLimitError, match="point count"):
-        Metafile.from_bytes(file.to_bytes(), limits=Limits(max_points=1))
 
 
 @pytest.mark.parametrize("payload", [bytes.fromhex("0000"), bytes.fromhex("0100 0300 feff")])

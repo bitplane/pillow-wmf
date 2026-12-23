@@ -27,6 +27,7 @@ class State:
     clip: Clipping = Clipping.within(EMPTY)
     text: TextMode = TextMode()
     origin: tuple[int, int] = (0, 0)  # Of hatches, in pixels of the target.
+    saved_clips: int = 0  # The bytes that the clips in the saved states below this one take.
 
     @property
     def blend(self) -> Compositing:

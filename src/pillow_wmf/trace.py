@@ -5,15 +5,8 @@ palette realization or pixel effects.
 """
 
 from .execution import ExecutionContext
-from .limits import DEFAULT_LIMITS
 
 
 class TraceContext(ExecutionContext[None]):
-    def __init__(
-        self,
-        *,
-        max_objects: int = DEFAULT_LIMITS.max_objects,
-        max_saved_states: int = DEFAULT_LIMITS.max_saved_states,
-        trace_calls: bool = True,
-    ):
-        super().__init__(max_objects=max_objects, max_saved_states=max_saved_states, trace_calls=trace_calls)
+    def __init__(self, *, trace_calls: bool = True):
+        super().__init__(trace_calls=trace_calls)

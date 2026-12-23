@@ -12,6 +12,7 @@ from PIL import Image, ImageChops, ImageMath
 from .bitmap import DIBLayout, RGBBitmap
 from .blit import BlitAxis, SampleReducer, StretchAxis, clipped_samples
 from .budget import charge_painting
+from .clip import PAINTED_END_WORK
 from .constants import (
     ALTERNATE,
     BLACKONWHITE,
@@ -728,6 +729,7 @@ class RasterPainter:
         pen = self.state.palette.colorref(self.state.pen.color)
         paste = self.surface.paste
         for x0, y0, x1, y1 in self.state.clip.within(bounds).rectangles():
+            charge_painting(2 * PAINTED_END_WORK)
             if fill is not None:
                 paste(fill, (x0, y0, x1, y1))
             # A clipped piece has an outline only where it touches an original edge.

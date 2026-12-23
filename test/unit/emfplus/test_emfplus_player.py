@@ -1,7 +1,6 @@
 """Which records GDI+ plays, where, and what is reported as missing."""
 
 import math
-from dataclasses import replace
 from io import BytesIO
 from pathlib import Path as File
 
@@ -11,7 +10,6 @@ from PIL import Image
 from pillow_wmf import (
     FontCollection,
     FontFace,
-    PlaybackError,
     Recorder,
     SystemFontCollection,
     UnsupportedOperation,
@@ -502,14 +500,6 @@ def test_a_bad_gdi_record_ends_the_playback_after_it_is_drawn():
     bad = emf.UnknownRecord(int(emf.RecordType.RECTANGLE), bytes(8))
     image, _ = drawn(plain(*square(0, 0), bad, gdi.Rectangle(8, 8, 12, 12)))
     assert box(image, BLUE) == (0, 0, 12, 12)
-
-
-def test_saved_states_are_limited():
-    writer = Writer()
-    writer.add(*(fixed.Save(index) for index in range(3)))
-    metafile = finish(writer)
-    with pytest.raises(PlaybackError, match="limit"):
-        play(metafile, Graphics(4, 4), limits=replace(emf.file.Limits(), max_saved_states=2))
 
 
 def test_render_and_pillow_select_and_report_the_mode():

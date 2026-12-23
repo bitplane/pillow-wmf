@@ -197,6 +197,12 @@ def render(
     what reads the page, as raster operations that invert or mask it do, which
     looks as it does on white.
 
+    ``limits`` has the most bytes that a file may have, 64 MiB by default. A file
+    of any size may also decode bitmaps of ``max_bitmap_pixels``, have
+    ``max_geometry_points`` generated from its curves and wide lines, and visit
+    ``max_painted_pixels``. Those three are what a small file may use on a small
+    canvas, and grow with both.
+
     What cannot be drawn exactly raises ``UnsupportedOperation``, a malformed
     file ``FormatError`` or ``PlaybackError``, and one that needs more than the
     limits allow ``ResourceLimitError``, which is a ``FormatError``.
@@ -207,7 +213,7 @@ def render(
     """
     width, height = size
     if width > 0 and height > 0 and width * height > max_painted_pixels:
-        # Before anything is allocated: a file could not paint all of it either.
+        # Before anything is allocated.
         raise ResourceLimitError(f"A picture of {width}x{height} pixels exceeds the limit of {max_painted_pixels}")
     fonts = fonts if fonts is not None else SystemFontCollection()
     limits = limits if limits is not None else Limits()
@@ -225,6 +231,4 @@ def render(
         max_bitmap_pixels=max_bitmap_pixels,
         max_geometry_points=max_geometry_points,
         max_painted_pixels=max_painted_pixels,
-        max_objects=limits.max_objects,
-        max_saved_states=limits.max_saved_states,
     )

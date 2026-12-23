@@ -196,8 +196,6 @@ def find_page(source: bytes, max_pixels: int) -> Page | None:
             continue
         record = decode_record(function, payload, limits)
         if isinstance(record, SaveDC):
-            if len(levels) >= limits.max_saved_states:
-                break
             levels.append(state.saved())
         elif isinstance(record, RestoreDC):
             level = record.saved_dc if record.saved_dc > 0 else len(levels) + record.saved_dc + 1

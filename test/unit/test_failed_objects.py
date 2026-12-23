@@ -8,9 +8,8 @@ from pillow_wmf.wmf.objects import Palette, Region, Scan
 
 
 @pytest.mark.parametrize("kind", ("region", "brush", "palette"))
-def test_repeated_failed_creations_do_not_consume_object_budget(kind):
+def test_repeated_failed_creations_keep_no_objects(kind):
     dc = RasterContext(8, 8)
-    dc.max_objects = 1
     results = []
     for _ in range(20):
         if kind == "region":
@@ -24,8 +23,7 @@ def test_repeated_failed_creations_do_not_consume_object_budget(kind):
     assert len(dc._objects) == 1
     valid = dc.create_brush(0, 255, 0)
     assert not dc.is_null_object(valid)
-    with pytest.raises(ValueError, match="Object limit"):
-        dc.create_brush(0, 0, 0)
+    assert len(dc._objects) == 2
     dc.delete_object(results[0])
     assert dc.is_null_object(results[-1])
     dc.select_object(valid)
@@ -36,7 +34,6 @@ def test_playback_reuses_failed_slots_without_leaking_backend_objects():
     for _ in range(20):
         recorder.create_region(Region((0, 0, 0, 0), ()))
     dc = RasterContext(8, 8)
-    dc.max_objects = 1
     assert play(recorder.metafile(), dc, strict=True) == ()
     assert len(dc._objects) == 1
     dc.create_brush(0, 255, 0)

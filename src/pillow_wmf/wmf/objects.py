@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from .._values import freeze_fields
 from ..objects import BitmapData, FontRequest, PaletteEntries, PaletteUpdate, RegionGeometry
-from .binary import FormatError, Limits, Reader, ResourceLimitError, pack
+from .binary import FormatError, Limits, Reader, pack
 
 
 @dataclass(frozen=True)
@@ -100,8 +100,6 @@ class Scan:
         count, top, bottom = reader.unpack("HHH")
         if count * 2 > reader.remaining:
             raise FormatError("Invalid scan endpoint count")
-        if count > limits.max_points:
-            raise ResourceLimitError("Region endpoint limit exceeded")
         endpoints = reader.unpack("H" * count)
         reader.unpack("H")
         return cls(top, bottom, endpoints[: count // 2 * 2])
@@ -171,14 +169,10 @@ class Region:
             raise FormatError("Invalid region header")
         start = reader.position
         scans = []
-        total = 0
         for _ in range(count):
             scan = Scan.read(reader, limits)
             if size & 0xFFFF < reader.position - start + 12:
                 raise FormatError("Region size does not cover its scans")
-            total += len(scan.endpoints)
-            if total > limits.max_points:
-                raise ResourceLimitError("Region endpoint limit exceeded")
             scans.append(scan)
         # Zero scans that native playback accepts read as one empty scan.
         return cls(tuple(bounds), tuple(scans) or (Scan(0, 0, ()),), chain, kind, objects, size, maximum)

@@ -1,6 +1,7 @@
 """Immutable GDI inputs, independent of metafile record layouts."""
 
 from dataclasses import dataclass
+from functools import cached_property
 
 from ._values import freeze_fields
 from .binary import pack
@@ -140,6 +141,15 @@ class RegionGeometry:
         freeze_fields(self)
         if any(len(rectangle) != 4 for rectangle in self.rectangles):
             raise ValueError("Region rectangles require four coordinates")
+
+    @cached_property
+    def data(self) -> bytes:
+        """As a RegionData object (MS-EMF 2.2.24), which all records that draw the region share."""
+        rectangles = self.rectangles
+        lefts, tops, rights, bottoms = zip(*rectangles, strict=True) if rectangles else ((0,),) * 4
+        bound = min(lefts), min(tops), max(rights), max(bottoms)
+        header = pack("4I4i", 32, 1, len(rectangles), 16 * len(rectangles), *bound)
+        return header + b"".join(pack("4i", *rectangle) for rectangle in rectangles)
 
 
 @dataclass(frozen=True)
