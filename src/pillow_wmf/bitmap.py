@@ -1,7 +1,8 @@
 """Packed DIB codecs, separate from WMF record framing and brush sampling."""
 
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from functools import lru_cache, partial
 from struct import pack, pack_into, unpack_from
 
 from PIL import Image
@@ -265,8 +266,8 @@ class DIBLayout:
                 self.depth,
                 clip_spans=None if clip_spans is None else lambda y: clip_spans(rows - 1 - y),
             )
-            samples = _scan_lines(indexes, self.width, self.width, rows, flip=True)
-            covered = _scan_lines(coverage, self.width, self.width, rows, flip=True)
+            samples = scan_lines(indexes, self.width, self.width, rows, flip=True)
+            covered = scan_lines(coverage, self.width, self.width, rows, flip=True)
             image = Image.merge("RGB", [samples.point(channel) for channel in self._color_tables()])
             if gap_color is not None:
                 image.paste(tuple(gap_color), mask=covered.point(lambda value: 0 if value else 255))
@@ -278,7 +279,7 @@ class DIBLayout:
         flip = not self.top_down
         if self.depth <= 8:
             per_byte = 8 // self.depth
-            packed = _scan_lines(data, stride, (self.width + per_byte - 1) // per_byte, rows, flip=flip)
+            packed = scan_lines(data, stride, (self.width + per_byte - 1) // per_byte, rows, flip=flip)
             if per_byte == 1:
                 samples = packed
             else:
@@ -289,28 +290,22 @@ class DIBLayout:
                     table = bytes(value >> shift & ((1 << self.depth) - 1) for value in range(256))
                     unpacked[position::per_byte] = packed.translate(table)
                 line = len(unpacked) // rows
-                samples = _scan_lines(unpacked, line, self.width, rows)
+                samples = scan_lines(unpacked, line, self.width, rows)
             return RGBBitmap(
                 self.width,
                 rows,
                 Image.merge("RGB", [samples.point(channel) for channel in self._color_tables()]).tobytes(),
             )
         size = self.depth // 8
-        packed = _scan_lines(data, stride, self.width * size, rows, flip=flip).tobytes()
+        packed = scan_lines(data, stride, self.width * size, rows, flip=flip).tobytes()
         pixels = bytearray(self.width * rows * 3)
         if self.depth == 24:
             for channel in range(3):
                 pixels[channel::3] = packed[2 - channel :: 3]
             return RGBBitmap(self.width, rows, bytes(pixels))
-        # Every bit of a converted sample comes from one bit of the stored
-        # one, so the bytes of a sample convert apart and combine by OR.
-        for channel, tables in enumerate(_field_tables(self.masks, size, replicate_channels)):
-            combined = None
-            for place, table in tables:
-                plane = packed[place::size].translate(table)
-                combined = plane if combined is None else _either(combined, plane)
-            if combined is not None:
-                pixels[channel::3] = combined
+        color = bitfield_color if replicate_channels else _unwidened_color
+        for channel, plane in enumerate(bitfield_planes(packed, size, self.masks, color)):
+            pixels[channel::3] = plane
         return RGBBitmap(self.width, rows, bytes(pixels))
 
     def _color_tables(self) -> list[list[int]]:
@@ -351,7 +346,7 @@ class DIBLayout:
         return self.colors[index] if index < len(self.colors) else (0, 0, 0)
 
 
-def _scan_lines(data, stride, width, rows, *, flip=False):
+def scan_lines(data, stride, width, rows, *, flip=False):
     """``width`` bytes of each of ``rows`` scan lines ``stride`` apart, as a top-down "L" image."""
     image = Image.frombuffer("L", (stride, rows), data, "raw", "L", 0, -1 if flip else 1)
     return image if width == stride else image.crop((0, 0, width, rows))
@@ -391,21 +386,39 @@ def bitfield_color(value, masks, *, replicate=True):
     return combined & 255, combined >> 8 & 255, combined >> 16 & 255
 
 
+_unwidened_color = partial(bitfield_color, replicate=False)
+
+
+def bitfield_planes(packed: bytes, size: int, masks: tuple[int, ...], color: Callable) -> Iterator[bytes]:
+    """One channel after the other of samples of ``size`` bytes, as ``color(sample, masks)`` converts each of them.
+
+    GDI and GDI+ have a ``color`` each, as they widen narrow fields differently.
+    Every bit that it gives must be constant or come from one bit of the sample,
+    so that the bytes of a sample convert apart and combine by OR.
+    """
+    for tables in _field_tables(size, masks, color):
+        plane = None
+        for place, table in tables:
+            part = packed[place::size].translate(table)
+            plane = part if plane is None else _either(plane, part)
+        yield bytes(len(packed) // size) if plane is None else plane
+
+
 @lru_cache(maxsize=32)
-def _field_tables(masks, size, replicate):
+def _field_tables(size, masks, color):
     """For each channel, what each byte of a ``size`` byte sample adds to it: (byte, 256-entry table) pairs."""
-    places = [
-        [bitfield_color(value << 8 * place, masks, replicate=replicate) for value in range(256)]
-        for place in range(size)
-    ]
-    return tuple(
-        tuple(
-            (place, table)
-            for place, colors in enumerate(places)
-            if any(table := bytes(color[channel] for color in colors))
-        )
-        for channel in range(3)
-    )
+    none, bits = color(0, masks), [color(1 << bit, masks) for bit in range(8 * size)]
+    channels = []
+    for channel, constant in enumerate(none):
+        tables = []
+        for place in range(size):
+            table = [constant]
+            for bit in bits[8 * place : 8 * place + 8]:
+                table += [level | bit[channel] for level in table]
+            if any(table):
+                tables.append((place, bytes(table)))
+        channels.append(tuple(tables))
+    return tuple(channels)
 
 
 def valid_masks(masks):

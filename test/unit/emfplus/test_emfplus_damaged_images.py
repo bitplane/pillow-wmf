@@ -8,6 +8,7 @@ import runpy
 import struct
 from io import BytesIO
 from pathlib import Path
+from time import monotonic
 
 import pytest
 from image_rows import rows
@@ -40,6 +41,22 @@ def test_png_checksums_of_chunks_are_ignored(damaged):
     png, with_crc = damaged["png"], damaged["with_crc"]
     for kind, depth, name in ((2, 8, b"IHDR"), (2, 8, b"IDAT"), (3, 4, b"PLTE")):
         assert rows(with_crc(png(kind, depth), name)) == rows(png(kind, depth))
+
+
+def test_many_png_chunks_are_read_quickly_and_charged(damaged):
+    count, started = 200_000, monotonic()
+    key = struct.pack(">I", 2) + b"tRNS" + bytes(6)
+    for kind, depth, chunk in ((2, 8, bytes(4) + b"teXt" + bytes(4)), (0, 16, key)):
+        png = damaged["png"](kind, depth)
+        data = png[:33] + chunk * count + png[33:]
+        if depth == 8:
+            assert rows(data) == rows(png)
+        budget = GeometryBudget(0)
+        allowance = budget.bitmap_work
+        with budget.activate():
+            load_image(Bitmap.from_file(data))
+        assert allowance - budget.bitmap_work > 100 * count
+    assert monotonic() - started < 20
 
 
 def test_png_filters_that_do_not_exist_are_none(damaged):

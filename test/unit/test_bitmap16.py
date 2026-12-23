@@ -1,4 +1,6 @@
+from random import Random
 from struct import pack, pack_into
+from time import process_time
 
 import pytest
 
@@ -16,16 +18,16 @@ def test_known_monochrome_bytes_and_top_down_word_rows(pattern):
     assert read_bitmap16(source).decode().pixels == bytes(c for v in values for c in (255 * v,) * 3)
 
 
-@pytest.mark.parametrize("depth", (1, 4, 8, 16, 24, 32))
+@pytest.mark.parametrize("depth", (1, 4, 8, 24, 32))
 @pytest.mark.parametrize("width", (1, 3, 7, 8, 9, 15, 16, 17))
 def test_word_padding_and_depths(depth, width):
-    source = encode_bitmap16(width, 3, (0,) * width * 3, depth=depth)
-    layout = read_bitmap16(source)
+    chance = Random(depth * width)
+    samples = [chance.getrandbits(depth) for _ in range(width * 3)]
+    colors = [tuple(chance.randbytes(3)) for _ in range(1 << depth)] if depth <= 8 else None
+    layout = read_bitmap16(encode_bitmap16(width, 3, samples, depth=depth))
     assert layout.stride == ((width * depth + 15) // 16) * 2
-    assert layout.decode(
-        colors=((0, 0, 0),) * (1 << depth) if depth <= 8 else None,
-        masks=(0xF800, 0x7E0, 0x1F) if depth == 16 else None,
-    ).pixels == bytes(width * 9)
+    expected = [colors[v] if colors else (v >> 16 & 255, v >> 8 & 255, v & 255) for v in samples]
+    assert layout.decode(colors=colors).pixels == bytes(channel for color in expected for channel in color)
 
 
 def test_24bit_word_aligned_scanlines_are_not_dib_dword_scanlines():
@@ -35,7 +37,7 @@ def test_24bit_word_aligned_scanlines_are_not_dib_dword_scanlines():
 
 def test_indexed_device_bitmap_has_no_implicit_dib_palette():
     source = encode_bitmap16(3, 1, (2, 1, 0), depth=4)
-    with pytest.raises(ValueError, match="device colour table"):
+    with pytest.raises(ValueError, match="device's colours"):
         read_bitmap16(source).decode()
     colors = ((7, 11, 13), (17, 23, 29), (31, 37, 41))
     assert read_bitmap16(source).decode(colors=colors).pixels == bytes(colors[2] + colors[1] + colors[0])
@@ -108,9 +110,22 @@ def test_native_pattern_layout_is_explicit_not_guessed_from_length():
 def test_device_16bit_masks_are_not_assumed_to_be_dib_rgb555():
     source = encode_bitmap16(1, 1, (0x7E0,), depth=16)
     layout = read_bitmap16(source)
-    with pytest.raises(ValueError, match="device channel masks"):
+    with pytest.raises(ValueError, match="device's colours"):
         layout.decode()
-    assert layout.decode(masks=(0xF800, 0x7E0, 0x1F)).pixels == b"\0\xff\0"
+
+
+@pytest.mark.parametrize("width,height", ((3000, 3000), (400, 32767)))
+def test_large_patterns_are_decoded_in_bulk_and_charged(width, height):
+    stride = (width + 15) // 16 * 2
+    header = pack("<hhhhBB", 0, width, height, stride, 1, 1)
+    source = BitmapData("pattern16", header + bytes(26) + bytes(stride * height))
+    dc, started = RasterContext(8, 8), process_time()
+    allowance = dc._geometry_budget.bitmap_work
+    dc.select_object(dc.create_pattern_brush(source))
+    assert process_time() - started < 0.5
+    assert allowance - dc._geometry_budget.bitmap_work >= width * height
+    dc.pat_blt(0, 0, 8, 8, 0xF00021)
+    assert dc.image.getpixel((7, 7)) == (0, 0, 0)
 
 
 def test_pattern_pitch_is_honoured_but_transfer_pitch_is_derived():
@@ -278,9 +293,9 @@ def test_playback_gives_bitmap16_only_what_it_can_decode(monkeypatch):
         formats.add(bitmap.format)
         return read(bitmap, **options)
 
-    def decoding(layout, *, colors=None, masks=None, **options):
-        decoded.add((layout.depth, colors is not None, masks is not None))
-        return decode(layout, colors=colors, masks=masks, **options)
+    def decoding(layout, *, colors=None):
+        decoded.add((layout.depth, colors is not None))
+        return decode(layout, colors=colors)
 
     for module in (raster, transfer, recorder):
         monkeypatch.setattr(module, "read_bitmap16", reading)
@@ -295,4 +310,4 @@ def test_playback_gives_bitmap16_only_what_it_can_decode(monkeypatch):
     assert omissions == ()
     assert emf.play(recording, RasterContext(16, 16), strict=True) == ()
     assert formats == {"bitmap16", "pattern16"}
-    assert decoded == {(1, False, False), (8, True, False), (32, False, False)}
+    assert decoded == {(1, False), (8, True), (32, False)}

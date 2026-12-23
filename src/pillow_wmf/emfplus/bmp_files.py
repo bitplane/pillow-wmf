@@ -3,6 +3,7 @@
 import struct
 from collections.abc import Sequence
 
+from ..bitmap import bitfield_planes, scan_lines
 from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
 from .constants import PixelFormat
@@ -27,7 +28,7 @@ BMP_ALPHA_HEADERS = 108, 124
 # for instance. A BITMAPCOREHEADER is rewritten as one of 40 bytes before.
 BMP_HEADERS, BMP_BITS, BMP_COMPRESSIONS = (40, 56, 108, 124), (1, 4, 8, 16, 24, 32), range(4)
 BMP_MASKS_END = 70  # Of the masks after a header of 40 bytes, and the first pixels.
-MASKED_PIXEL_WORK = 64
+BGRA = 0xFF, 0xFF00, 0xFF0000, 0xFF000000
 ICON = b"\0\0\1\0"
 ICON_ENTRY = struct.Struct("<BBBBHHII")
 # What Windows draws in icons: DIBs with a header of 40 bytes, of these depths and compressions, and PNG files.
@@ -91,7 +92,6 @@ def load_bmp(data: bytes, limit: int) -> StoredPixels:
         if len(pixels) < stride * abs(height):
             raise UnreadableImage("Windows does not open a truncated BMP image")
         if masks is not None:
-            charge_bitmap_work(width * abs(height) * MASKED_PIXEL_WORK)
             pixels, stride = _masked(pixels, width, abs(height), bits, masks), 4 * width
             convert, straight = ROWS[PixelFormat.ARGB_32BPP], STRAIGHT_ROWS[PixelFormat.ARGB_32BPP]
             without_alpha = not masks[3]
@@ -141,46 +141,39 @@ def _from_core(data: bytes) -> bytes:
     return b"BM" + struct.pack("<IHHI", start + len(pixels), 0, 0, start) + info + colors + pixels
 
 
+def _straight_color(value: int, masks: tuple[int, ...]) -> list[int]:
+    """The level of each bit field. A narrow one repeats its bits; of a wide one the higher 8 count.
+
+    A channel without a mask is full.
+    """
+    levels = []
+    for mask in masks:
+        if not mask:
+            levels.append(255)
+            continue
+        low = (mask & -mask).bit_length() - 1
+        width = filled = (mask >> low).bit_length()
+        level = field = (value & mask) >> low
+        while filled < 8:
+            level = level << width | field
+            filled += width
+        levels.append(level >> filled - 8)
+    return levels
+
+
 def _masked(pixels: bytes, width: int, height: int, bits: int, masks: tuple[int, ...]) -> bytes:
-    """Straight BGRA from pixels of bit fields. A narrow field repeats its bits; of a wide one the higher 8 count."""
-
-    def level(mask: int) -> list[int] | None:
-        if not mask:
-            return None
-        shift = (mask & -mask).bit_length() - 1
-        width = (mask >> shift).bit_length()
-        if width >= 8:
-            return None
-        values = []
-        for value in range(1 << width):
-            repeated, filled = 0, 0
-            while filled < 8:
-                repeated = repeated << width | value
-                filled += width
-            values.append(repeated >> filled - 8)
-        return values
-
-    def channel(value: int, mask: int, table: list[int] | None) -> int:
-        if not mask:
-            return 255
-        field = (value & mask) >> (mask & -mask).bit_length() - 1
-        return table[field] if table else field >> (mask >> (mask & -mask).bit_length() - 1).bit_length() - 8
-
+    """Straight BGRA from rows of bit fields, whose ``masks`` are for red, green, blue and alpha."""
     red, green, blue, alpha = masks
-    tables = [level(mask) for mask in masks]
-    stride = (width * bits + 31) // 32 * 4
-    form = f"<{width}{'H' if bits == 16 else 'I'}"
-    result = bytearray()
-    for y in range(height):
-        for value in struct.unpack_from(form, pixels, y * stride):
-            result += bytes(
-                (
-                    channel(value, blue, tables[2]),
-                    channel(value, green, tables[1]),
-                    channel(value, red, tables[0]),
-                    channel(value, alpha, tables[3]),
-                )
-            )
+    masks = blue, green, red, alpha
+    if bits == 32 and masks == BGRA:
+        return pixels
+    charge_bitmap_work(width * height * FILTERED_PIXEL_WORK)
+    size = bits // 8
+    if width * size % 4:
+        pixels = scan_lines(pixels, len(pixels) // height, width * size, height).tobytes()
+    result = bytearray(4 * width * height)
+    for channel, plane in enumerate(bitfield_planes(pixels, size, masks, _straight_color)):
+        result[channel::4] = plane
     return bytes(result)
 
 
