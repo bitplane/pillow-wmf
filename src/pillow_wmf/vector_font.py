@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from fractions import Fraction
-from math import ceil, cos, floor, hypot, radians, sin
+from math import ceil, copysign, cos, floor, hypot, radians, sin
 
 from .binary import ResourceLimitError
 from .bitmap_font import (
@@ -519,7 +519,8 @@ class VectorStrike(CodedGlyphs):
         def pixels(length):
             return tuple(16 * (((int(float32(length * axis)) >> 3) + 1) >> 1) for axis in down)
 
-        return tuple((pixels(-position), pixels(1 + int(self.bold))) for position in self.rule_positions)
+        thickness = _visible(pixels(1 + int(self.bold)), down)
+        return tuple((pixels(-position), thickness) for position in self.rule_positions)
 
     def _driver_overhang(self):
         """The driver's 28.4 bold and italic overhang past a glyph's advance (GLYPHDATA's fxAB less fxD)."""
@@ -776,9 +777,10 @@ class VectorStrike(CodedGlyphs):
             pen += steps[index] if steps is not None else width * scale
             if spacing is not None:
                 pen += spacing[index]
-        extent = round_away(hypot(*turn(max(pen, reach))))
         horizontal = 6 if alignment & 6 == 6 else alignment & 2
-        back_x, back_y = along(-{0: 0, 2: extent, 6: extent / 2}[horizontal])
+        end = along(round_away(hypot(*turn(pen))))
+        back_x, back_y = {0: (0, 0), 2: (-end[0], -end[1]), 6: (-int(end[0] / 2), -int(end[1] / 2))}[horizontal]
+        extent = round_away(hypot(*turn(max(pen, reach))))
         origins = tuple((back_x + lift[0] + dx, back_y + lift[1] + dy) for dx, dy in pens)
         run = along(extent + sum(self._driver_overhang()))
         top = {0: (0, 0), 8: (-up[0] - down[0], -up[1] - down[1]), 24: (-up[0], -up[1])}[vertical]
@@ -916,7 +918,8 @@ class VectorStrike(CodedGlyphs):
             floor(length * (run_cosine * m11 - run_sine * m21) + 0.5),
             -floor(length * (run_sine * m22 - run_cosine * m12) + 0.5),
         )
-        return tuple((down(-float(height * device)), along, down(thickness)) for height in self.rules)
+        across = _visible(down(thickness), (sine * m11 + cosine * m21, sine * m12 + cosine * m22))
+        return tuple((down(-float(height * device)), along, across) for height in self.rules)
 
     def oriented_rules(self, widths):
         """Underline and strikeout of a run turned apart from its escapement.
@@ -1423,6 +1426,13 @@ def _isotropic(transform):
     """Whether a world-and-page transform only scales, equally and unreflected."""
     m11, m12, m21, m22 = transform
     return not m12 and not m21 and m11 == m22 and m11 > 0
+
+
+def _visible(thickness, down):
+    """A rule's 28.4 thickness vector: a level rule is at least a pixel thick, an upright one can vanish."""
+    if down[0] or thickness[1]:
+        return thickness
+    return 0, int(copysign(16, down[1]))
 
 
 def _rule_positions(font, underline, strikeout):

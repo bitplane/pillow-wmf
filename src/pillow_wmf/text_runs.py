@@ -165,11 +165,18 @@ class TextRuns(TextRealization):
             reference, precise_origin = precise_origin, None
             if not compatible:
                 sx, sy = axis_scales(request, transform) or (1, 1)
+        along, across = (abs(sx), abs(sy)) if transform else self.baseline_scales(request)
         reflection = self._vector_reflection(request, face) if transform is None else None
+        font_scale = abs(sx), abs(sy)
+        if isinstance(request, StockFont):
+            font_scale = 1, 1
+        elif face.vector:
+            # A vector font's strokes turn with the run, an outline font's turn before the page stretches them.
+            font_scale = along, across
         font = self.fonts.layout_font(
             request,
             face,
-            (1, 1) if isinstance(request, StockFont) else (abs(sx), abs(sy)),
+            font_scale,
             characters=characters,
             advanced=transform
             or (self.mapping.graphics_mode == GM_ADVANCED and not (face.vector and self._compatible_text())),
@@ -190,12 +197,12 @@ class TextRuns(TextRealization):
             alignment=alignment,
             opaque=self.state.background_mode == OPAQUE or bounded,
             max_pixels=self.max_bitmap_pixels,
-            scale=abs(sx),
+            scale=along,
             extra=self._character_extra(face, advances),
             justification=self.state.text_state.justification,
             escapement=request.escapement,
             vertical_advances=vertical_advances,
-            vertical_scale=abs(sy),
+            vertical_scale=across,
             language_pack=language_pack,
             mirrored_layout=self.mapping.rtl,
             # An upright raster run on a horizontally reflected page centres
@@ -223,7 +230,7 @@ class TextRuns(TextRealization):
             glyph_indices=glyph_indices,
         )
         if language_pack and not parts and glyph_indices is None:
-            layout = _opened_by_space(layout, lay, font, characters, advances, abs(sx))
+            layout = _opened_by_space(layout, lay, font, characters, advances, along)
         if turns == 0:
             # A reflected page draws raster text upright, but its cell as a turned run's.
             layout = transformed_run(layout, font.primary.bold, 0, *origin)
