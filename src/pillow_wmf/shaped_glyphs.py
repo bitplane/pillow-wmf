@@ -1,7 +1,8 @@
-"""Ligatures, marks, kerning and other OpenType features of the text that GDI+ lays out in a block.
+"""Ligatures, marks, kerning and other OpenType features of a run of text, by the engine for its script.
 
-Such text goes through DirectWrite, without a language or a choice of features,
-and from there to the same shaping library as GDI's. Most scripts need nothing
+The text that GDI+ lays out in a block goes through DirectWrite, without a
+language or a choice of features, and GDI's through Uniscribe. Both come to the
+same shaping library. Most scripts need nothing
 but its generic engine: that composes letters with marks (``marks``), applies
 ``_Substitutions`` in one pass over the glyphs of a run, and ``_Positions`` later, for
 each part of the run that is on a line and at each size by itself. The features
@@ -25,26 +26,23 @@ Runs are in the order of the text, also those that are read from right to left.
 """
 
 import unicodedata
-from bisect import bisect_left
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
 from itertools import chain, pairwise
 from typing import NamedTuple
 
-from ..bidi import ZERO_WIDTH
-from ..font import FontFace
-from ..opentype import MARK, Entry
-from ..positioning import ArabicPositioner, Positions
-from ..shaping import STAGES, ArabicShaper, attaches, joining_forms, ordered_text, syriac_forms
-from ..substitution import Substitutions
 from . import hangul, indic
-from .east_asia import BOPOMOFO, HAN, HANGUL, HIRAGANA, IDEOGRAPH, KANA, KATAKANA, YI
-from .marks import CIRCLE, composed, ordered_points, pointed
+from .bidi import ZERO_WIDTH
+from .font import FontFace
+from .marks import composed, ordered_points, pointed
+from .opentype import MARK, Entry
+from .positioning import ArabicPositioner, Positions
 from .scripts import (
     ARABIC,
     ARMENIAN,
     BENGALI,
+    BOPOMOFO,
     BRAILLE,
     CANADIAN,
     CHEROKEE,
@@ -55,8 +53,14 @@ from .scripts import (
     GREEK,
     GUJARATI,
     GURMUKHI,
+    HAN,
+    HANGUL,
     HEBREW,
+    HIRAGANA,
+    IDEOGRAPH,
+    KANA,
     KANNADA,
+    KATAKANA,
     KHMER,
     LATIN,
     MALAYALAM,
@@ -72,8 +76,21 @@ from .scripts import (
     THAANA,
     THAI,
     TIBETAN,
-    paired,
+    YI,
 )
+from .shaping import (
+    CIRCLE,
+    ArabicShaper,
+    attaches,
+    circled,
+    clusters,
+    joining_forms,
+    marked_letters,
+    ordered_text,
+    syriac_forms,
+    uncircled,
+)
+from .substitution import Substitutions
 
 JAMO = hangul.FEATURES[1:]
 POSITIONAL = ("isol", "init", "medi", "fina")
@@ -252,10 +269,6 @@ class _UniversalPositions(Positions):
     FEATURES = frozenset(("kern", "mark", "mkmk", "dist", "abvm", "blwm"))
 
 
-class _ArabicSubstitutions(ArabicShaper):
-    FEATURES = frozenset(chain(*STAGES))
-
-
 @dataclass(frozen=True)
 class _Script:
     """What the layout of a script is read with."""
@@ -305,8 +318,8 @@ LAYOUTS = {
     }.items()
 }
 LAYOUTS |= {
-    ARABIC: _Script(("arab", "DFLT"), (_ArabicSubstitutions, ArabicPositioner), None),
-    SYRIAC: _Script(("syrc", "DFLT"), (_ArabicSubstitutions, ArabicPositioner), None),
+    ARABIC: _Script(("arab", "DFLT"), (ArabicShaper, ArabicPositioner), None),
+    SYRIAC: _Script(("syrc", "DFLT"), (ArabicShaper, ArabicPositioner), None),
     HANGUL: _Script(
         ("hang", "DFLT"), (_HangulSubstitutions, None), (_UprightHangulSubstitutions, _UprightHangulPositions)
     ),
@@ -346,24 +359,6 @@ class ShapedRun:
     def _last_narrow(self) -> int:
         return max(self.narrow, default=-1)
 
-    def before_missing(self, start: int) -> "ShapedRun | None":
-        """The characters from the first one or one of ``restarts`` on up to the first glyph that the font lacks,
-        as they are in the rest of the text shaped by itself. None if it lacks none, so that all of them are kept."""
-        first = self.restarts.get(start, 0)
-        try:
-            missing = self.glyphs.index(0, first)
-        except ValueError:
-            return None
-        if not self.restarts:
-            count = sum(cluster < missing for cluster in self.clusters)
-        else:
-            count = bisect_left(self.clusters, missing, start) - start if missing > first else 0
-        return self.head(count, missing, start).taken()
-
-    def lacks(self, character: int, start: int) -> bool:
-        """Whether the font lacks a character in the rest of the text from ``start`` on."""
-        return not self.glyphs[max(self.clusters[character], self.restarts.get(start, 0))]
-
     def head(self, characters: int, glyphs: int, start: int = 0) -> "ShapedRun":
         """Some characters and the glyphs they have in the run up to a place, or in what is left of it from one of
         ``restarts`` on."""
@@ -383,18 +378,6 @@ class ShapedRun:
             self.turned,
             None if self.starts is None else within(self.starts),
         )
-
-    def taken(self) -> "ShapedRun":
-        """The glyphs that GDI+ takes of the run: as far as the start of its last character's cluster, and those after
-        that start no cluster. Where a cluster does not start at its first glyph, the rest of it is left out.
-        """
-        if not self.clusters:
-            return self
-        starts = frozenset(self.clusters) if self.starts is None else self.starts
-        kept = self.clusters[-1] + 1
-        while kept < len(self.glyphs) and kept not in starts:
-            kept += 1
-        return self if kept == len(self.glyphs) else self.head(len(self.clusters), kept)
 
     def positioned(self, start: int, end: int, advances: Sequence[int], size: int, found: dict | None = None):
         """Advances and offsets along the text and up of some of the glyphs, at a number of units to the em.
@@ -550,7 +533,7 @@ class Shaping:
         if (*key, script, upright) not in self._shapers:
             self._shapers[*key, script, upright] = ScriptShaper.create(face, script, upright=upright)
         known, shaper = self._faces[key], self._shapers[*key, script, upright]
-        return self._shaped(text, script, cmap, shaper, known, backward=backward, upright=upright).taken()
+        return self._shaped(text, script, cmap, shaper, known, backward=backward, upright=upright)
 
     @staticmethod
     def _shaped(text, script, cmap, shaper, known, *, backward, upright) -> ShapedRun:
@@ -580,6 +563,13 @@ class Shaping:
             hidden = frozenset(cmap(FORMATTING)) if engine.hides_glyphs else None
             return run_of(_clustered(text, engine), engine=engine, hidden=hidden)
         return _generic(text, cmap, shaper, known, backward=backward)
+
+
+def paired(text: str, at: int) -> str:
+    """The character beyond U+FFFF whose surrogates begin at ``at``, or nothing."""
+    if "\ud800" <= text[at] <= "\udbff" and at + 1 < len(text) and "\udc00" <= text[at + 1] <= "\udfff":
+        return chr(0x10000 + (ord(text[at]) - 0xD800 << 10) + ord(text[at + 1]) - 0xDC00)
+    return ""
 
 
 def _generic(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backward: bool) -> ShapedRun:
@@ -849,18 +839,6 @@ def _thaana(text: str) -> Iterator[_Shown]:
         yield _Shown(character, at, sign)
 
 
-def _without_circles(run: ShapedRun, shown: Sequence[str], text: str) -> ShapedRun:
-    """The clusters of the text's own characters. A mark has that of the circle before it."""
-    if len(shown) > len(text):
-        result, at = [], 0
-        for character in text:
-            at += shown[at] == CIRCLE != character
-            result.append(run.clusters[at])
-            at += 1
-        run.clusters = result
-    return run
-
-
 def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, forms=joining_forms) -> ShapedRun:
     if not (shaper and shaper.substitutions):
         # Without OpenType forms the letters keep their own glyphs, whatever presentation forms the font has, and
@@ -877,14 +855,14 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
         if run.shaper is None:
             run.restarts = {at: at for at in range(len(text))}
         return run
-    leading = next((at for at, character in enumerate(text) if not attaches(character)), len(text))
     text = ordered_text(text)
-    shown = "".join(CIRCLE + mark for mark in text[:leading]) + text[leading:]
-    reading = shown
+    reading = shown = circled(text)
     if not backward and any(forms(text)):
         # Letters that go from left to right are taken for text that someone has turned around already.
         if any(map(attaches, text)):
-            return _without_circles(_turned(shown, cmap, shaper, forms), shown, text)
+            run = _turned(shown, cmap, shaper, forms)
+            run.clusters = uncircled(run.clusters, shown, text)
+            return run
         reading = shown[::-1]
     buffer = shaper.substitutions.substituted(reading, cmap(reading), forms(reading))
     if reading is not shown:
@@ -893,7 +871,8 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
     run = _joined(buffer, shown, cmap, shaper, backward=backward)
     # Positioned turned around too, as the engine shaped them.
     run.turned = reading is not shown
-    return _without_circles(run, shown, text)
+    run.clusters = uncircled(run.clusters, shown, text)
+    return run
 
 
 def _first_glyphs_of(buffer: list[Entry], group: Sequence[int]) -> list[int]:
@@ -914,23 +893,18 @@ def _joined(buffer: list[Entry], shown: str, cmap, shaper: ScriptShaper, *, back
     kind = lambda glyph: layout.glyph_class(glyph, " ")  # noqa: E731
     run = _finished(buffer, attached, blanks, cmap, shaper, kind, backward=backward, always=True, unadvanced=unadvanced)
     if layout.classes is None:
-        run.marks = frozenset()  # They have no width, but GDI+ takes them for letters.
+        run.marks = frozenset()  # They have no width, but DirectWrite takes them for letters.
     return run
 
 
 def _turned(text: str, cmap, shaper: ScriptShaper, forms) -> ShapedRun:
-    """Arabic letters with marks that GDI+ reads from left to right.
+    """Arabic letters with marks that are read from left to right.
 
     The engine turns the text around, each letter with the marks after it, shapes and positions it so, and turns the
     glyphs back. Each cluster then begins with its marks, and its letter is the glyph that DirectWrite has its cluster
-    start at, so GDI+ leaves out the letter of a last cluster with marks.
+    start at, which ``starts`` tells.
     """
-    groups: list[list[int]] = []
-    for at, character in enumerate(text):
-        if attaches(character):
-            groups[-1].append(at)
-        else:
-            groups.append([at])
+    groups = marked_letters(text)
     order = [at for group in reversed(groups) for at in group]
     reading = "".join(text[at] for at in order)
     shaped = shaper.substitutions.substituted(reading, cmap(reading), forms(reading))
@@ -959,16 +933,17 @@ def _finished(
     unadvanced: frozenset[int] = frozenset(),
 ) -> ShapedRun:
     """The run of shaped glyphs. ``attached`` tells which characters belong to the one before."""
-    starts = {member: at for at, entry in enumerate(buffer) for member in entry.members}
-    clusters, base, last, mark = [], 0, 0, -1
-    for at, joined in enumerate(attached):
-        last = max(last, starts.get(at, last))
-        if joined:
-            mark = last
-        elif last != mark:
-            base = last
-        clusters.append(base)
-    return _run(buffer, clusters, blanks, cmap, shaper, kind, backward=backward, always=always, unadvanced=unadvanced)
+    return _run(
+        buffer,
+        clusters(buffer, attached),
+        blanks,
+        cmap,
+        shaper,
+        kind,
+        backward=backward,
+        always=always,
+        unadvanced=unadvanced,
+    )
 
 
 def _run(

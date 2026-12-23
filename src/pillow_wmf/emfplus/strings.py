@@ -27,6 +27,8 @@ from ..budget import charge_bitmap_work, charge_painting
 from ..font import FontFace
 from ..font_scaler import OBLIQUE
 from ..numeric import float32
+from ..scripts import ARABIC, DEVANAGARI, LATIN, SYRIAC, THAANA
+from ..shaped_glyphs import ShapedRun, Shaping
 from . import aliased
 from .antialias import EIGHT_BY_FOUR
 from .brushes import SolidBrush
@@ -54,23 +56,9 @@ from .objects import Font, StringFormat
 from .outline import polyline, transformed_box
 from .pens import Pen
 from .penstyle import PenStyle
-from .scripts import (
-    ARABIC,
-    CONTROL,
-    DEVANAGARI,
-    HIDDEN,
-    LATIN,
-    NUMBER,
-    RIGHT_TO_LEFT,
-    SIMPLE,
-    SPECIAL,
-    SYRIAC,
-    THAANA,
-    code_units,
-    runs,
-)
-from .shaped_glyphs import ShapedRun, Shaping
+from .scripts import CONTROL, HIDDEN, NUMBER, RIGHT_TO_LEFT, SIMPLE, SPECIAL, code_units, runs
 from .single import Matrix, PointF, add, divide, f32, floor_int, root, rounded, sub, truncate_int
+from .taken_glyphs import before_missing, lacks, taken
 from .text_engine import Text, TextEngine, TextMode, font_scale, resolve
 from .text_layers import Layer
 
@@ -938,10 +926,12 @@ class _Block(_Layout):
         script = run.script
         if script == NUMBER and self.format.digit_language & 0x3FF in ARABIC_DIGITS:
             script = ARABIC
-        options = {"backward": bool(run.level & 1), "upright": run.upright}
+        shape = lambda face, text, cmap: taken(  # noqa: E731
+            self.shaping.shape(face, text, script, cmap, backward=bool(run.level & 1), upright=run.upright)
+        )
         if not visible:
             # Hidden ampersands alone.
-            yield 0, 0, (None, self.shaping.shape(self.face, visible, script, self.cmap, **options))
+            yield 0, 0, (None, shape(self.face, visible, self.cmap))
         falls = self.fallback and self.stand_ins is not None
         whole, begin, at = None, 0, 0
         while at < len(visible):
@@ -950,9 +940,9 @@ class _Block(_Layout):
                     # The text has been charged for once, but not for shaping what is left of it again and again.
                     charge_bitmap_work(RESHAPED_WORK * (len(visible) - at))
                 begin = at
-                whole = self.shaping.shape(self.face, visible[at:], script, self.cmap, **options)
+                whole = shape(self.face, visible[at:], self.cmap)
             start = at - begin
-            kept = whole.before_missing(start) if falls else None
+            kept = before_missing(whole, start) if falls else None
             if kept is None:
                 yield at, len(visible), (None, whole.head(len(visible) - at, len(whole.glyphs), start))
                 return
@@ -963,12 +953,12 @@ class _Block(_Layout):
             face, end = self.stand_ins.face_for(ord(visible[at]), script), at + 1
             while (
                 end < len(visible)
-                and whole.lacks(end - begin, start)
+                and lacks(whole, end - begin, start)
                 and self.stand_ins.face_for(ord(visible[end]), script) is face
             ):
                 end += 1
             cmap = self.cmap if face is None else self.cmaps(face)
-            yield at, end, (face, self.shaping.shape(face or self.face, visible[at:end], script, cmap, **options))
+            yield at, end, (face, shape(face or self.face, visible[at:end], cmap))
             at = end
 
     def _block_of(self, run: _Run) -> "_Block":
