@@ -345,6 +345,22 @@ POSITION_INVALIDATING_CALLS = frozenset(
     )
 )
 
+# Calls that can start a dashed pen's style again (see DrawingState.dash).
+# The handler of each returns whether it does; moving an origin never does.
+STYLE_RESTARTING_CALLS = frozenset(
+    (
+        "move_to",
+        "set_map_mode",
+        "set_window_extent",
+        "set_viewport_extent",
+        "scale_window_extent",
+        "scale_viewport_extent",
+        "set_world_transform",
+        "modify_world_transform",
+        "set_layout",
+    )
+)
+
 
 class RasterContext(ExecutionContext[DrawingState]):
     """Draw the currently supported GDI calls into an RGB Pillow image.
@@ -443,7 +459,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         mapped = self.mapping.fixed_points
         if polyline and not self._state.recording_path:
             pen = self._painter().realized_pen
-            if pen.cosmetic and not (self._state.pen.style in range(1, 5) or self._state.pen.pattern):
+            if pen.cosmetic and not self._state.pen.styled:
                 # Solid cosmetic polylines have a call of their own, which
                 # leaves each coordinate it cannot convert at zero.
                 def mapped(points):
@@ -486,7 +502,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         # Input rejection belongs in prepare; execution failures are fatal.
         with self._geometry_budget.activate():
             if prepared is not NATIVE_FAILURE:
-                handler(call, prepared, result)
+                restarts = handler(call, prepared, result)
+                if call.name in STYLE_RESTARTING_CALLS and restarts:
+                    self._state.dash = (self._state.dash[0], 0)
                 if call.name in POSITION_INVALIDATING_CALLS:
                     # Drawing leaves the cached device position to be
                     # recomputed from the logical position when next used.
@@ -571,11 +589,12 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._state.palette.resize(a["count"])
 
     def _apply_set_map_mode(self, call, prepared, result):
-        a = call.kwargs
-        if a["mode"] in range(MM_TEXT, MM_ANISOTROPIC + 1):  # Other modes fail natively.
-            if a["mode"] not in (self.mapping.mode, MM_ANISOTROPIC):
-                self._state.restart_style()
-            self.mapping.set_mode(a["mode"])
+        mode = call.kwargs["mode"]
+        if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
+            return False  # Other modes fail natively.
+        restarts = mode not in (self.mapping.mode, MM_ANISOTROPIC)
+        self.mapping.set_mode(mode)
+        return restarts
 
     def _apply_set_brush_origin(self, call, prepared, result):
         self._state.brush_origin = (call.kwargs["x"], call.kwargs["y"])
@@ -631,7 +650,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if exact is None:
             return self._path_point(*self._state.position)
         pen, mapping = self._state.pen, self.mapping
-        solid = not (pen.geometric or pen.pattern or pen.style in range(1, 5))
+        solid = not (pen.geometric or pen.styled)
         scaled = mapping.graphics_mode == GM_ADVANCED and (mapping.rotated or not mapping.translation_only)
         if not line or scaled or self._state.recording_path or not (solid and self._painter().realized_pen.cosmetic):
             return exact
@@ -704,9 +723,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         return transform
 
     def _apply_set_world_transform(self, call, prepared, result):
-        if not self.mapping.world == prepared == IDENTITY_TRANSFORM:
-            self._state.restart_style()
+        restarts = not self.mapping.world == prepared == IDENTITY_TRANSFORM
         self.mapping.world = prepared
+        return restarts
 
     def _prepare_modify_world_transform(self, a):
         matrix = tuple(float32(a[name]) for name in ("m11", "m12", "m21", "m22", "dx", "dy"))
@@ -721,9 +740,9 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _apply_set_layout(self, call, prepared, result):
         # Only right-to-left layout and bitmap orientation affect drawing.
-        if (self.mapping.layout ^ call.kwargs["layout"]) & 1:
-            self._state.restart_style()
+        restarts = (self.mapping.layout ^ call.kwargs["layout"]) & 1
         self.mapping.set_layout(call.kwargs["layout"] & 9)
+        return restarts
 
     def _apply_set_polygon_fill_mode(self, call, prepared, result):
         # Any value other than WINDING fills as ALTERNATE.
@@ -808,16 +827,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         self.mapping.viewport_origin = a["x"], a["y"]
 
     def _apply_set_window_extent(self, call, prepared, result):
-        self._set_extent(call, window=True)
+        return self.mapping.set_extent(window=True, **call.kwargs)
 
     def _apply_set_viewport_extent(self, call, prepared, result):
-        self._set_extent(call, window=False)
-
-    def _set_extent(self, call, *, window):
-        before = self.mapping.window_extent, self.mapping.viewport_extent
-        self.mapping.set_extent(window=window, x=call.kwargs["x"], y=call.kwargs["y"])
-        if (self.mapping.window_extent, self.mapping.viewport_extent) != before:
-            self._state.restart_style()
+        return self.mapping.set_extent(window=False, **call.kwargs)
 
     def _apply_offset_window_origin(self, call, prepared, result):
         a = call.kwargs
@@ -832,14 +845,13 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_scale_window_extent(self, call, prepared, result):
         name = call.name
         a = call.kwargs
-        if self.mapping.scale_extent(
+        return self.mapping.scale_extent(
             window=name == "scale_window_extent",
             xn=a["x_numerator"],
             xd=a["x_denominator"],
             yn=a["y_numerator"],
             yd=a["y_denominator"],
-        ):
-            self._state.restart_style()
+        )
 
     _apply_scale_viewport_extent = _apply_scale_window_extent
 
@@ -1065,8 +1077,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._state.position = a["x"], a["y"]
         self._state.device_position = None
         self._state.fixed_position = None
-        if not self._state.recording_path:
-            self._state.restart_style()
+        return not self._state.recording_path
 
     def _prepare_line_to(self, a):
         # LineTo fails once its device end point's next 28.4 pixel overflows.
@@ -1954,7 +1965,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             box.corners is None
             and pen.cosmetic
             and state.pen.style == PS_SOLID
-            and not state.pen.pattern
+            and not state.pen.styled
             and state.rop2 == R2_COPYPEN
             and state.brush.style in (BS_NULL, BS_SOLID)
             and box.right - box.left > 1

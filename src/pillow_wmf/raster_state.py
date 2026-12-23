@@ -6,7 +6,7 @@ from itertools import islice
 from .bitmap import DIBLayout, RGBBitmap
 from .clip import ClipRegion
 from .color_adjustment import NEUTRAL, ColorAdjustment
-from .constants import ALTERNATE, BLACKONWHITE, BS_SOLID, OPAQUE, PS_SOLID, R2_COPYPEN
+from .constants import ALTERNATE, BLACKONWHITE, BS_SOLID, OPAQUE, PS_DASH, PS_DASHDOTDOT, PS_SOLID, R2_COPYPEN
 from .geometry import DevicePath
 from .mapping import Mapping
 from .objects import FontRequest
@@ -30,6 +30,11 @@ class Pen:
     brush: "Brush | None" = None
     # An ExtCreatePen PS_COSMETIC pen, which WidenPath cannot widen.
     cosmetic: bool = False
+
+    @property
+    def styled(self) -> bool:
+        """Whether its lines are dashed, by a pattern or a CreatePen style. A wide CreatePen pen draws them solid."""
+        return bool(self.pattern) or self.style in range(PS_DASH, PS_DASHDOTDOT + 1)
 
 
 @dataclass(frozen=True)
@@ -171,9 +176,6 @@ class DrawingState:
         if self.dash[0] is not self.pen:
             self.dash = (self.pen, 0)
         return self.dash[1]
-
-    def restart_style(self):
-        self.dash = (self.dash[0], 0)
 
     def snapshot(self):
         return replace(self, mapping=replace(self.mapping))

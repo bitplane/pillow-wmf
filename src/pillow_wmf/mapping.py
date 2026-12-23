@@ -535,16 +535,18 @@ class Mapping:
             self.window_extent, self.viewport_extent = self.device.extents(mode)
             self.unsquared = True
 
-    def set_extent(self, *, window: bool, x: int, y: int) -> None:
+    def set_extent(self, *, window: bool, x: int, y: int) -> bool:
+        """SetWindowExtEx and SetViewportExtEx. Returns whether it changed the extent."""
         if self.mode not in (MM_ISOTROPIC, MM_ANISOTROPIC) or not x or not y:
-            return
+            return False
         if (x, y) == (self.window_extent if window else self.viewport_extent):
-            return
+            return False
         if window:
             self.window_extent = (x, y)
         else:
             self.viewport_extent = (x, y)
         self.unsquared = True
+        return True
 
     def scale_extent(self, *, window: bool, xn: int, xd: int, yn: int, yd: int) -> bool:
         """ScaleWindowExtEx and ScaleViewportExtEx, in GDI's 32-bit integers.

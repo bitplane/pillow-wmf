@@ -747,11 +747,7 @@ class RasterPainter:
         if self.realized_pen.cosmetic:
             # Opaque style gaps are painted beneath foreground marks, even
             # when the figure retraces itself. Keep multiplicity in each pass.
-            passes = (
-                (False, True)
-                if (self.state.pen.style in range(1, 5) or self.state.pen.pattern) and self._opaque_gaps
-                else (True,)
-            )
+            passes = (False, True) if self.state.pen.styled and self._opaque_gaps else (True,)
             fragments = self._cosmetic_fragments(path, travelled if extend else 0)
             if len(passes) > 1:
                 fragments = list(fragments)
@@ -917,7 +913,7 @@ class RasterPainter:
         # floor of the figure's fractional geometric starting point.
         # Advance through unclipped spans so clipping never resets style.
         segments = zip(path.vertices, path.vertices[1:], strict=False)
-        plain = not self.state.pen.pattern and self.state.pen.style in (0, 6)
+        plain = not self.state.pen.styled
         width, height = 16 * self._width + 16, 16 * self._height + 16
         for start, end in segments:
             if plain and (
@@ -950,7 +946,7 @@ class RasterPainter:
                     return index % 2 == 0
                 phase -= length
             return False
-        return pen.style in (0, 6) or dash_is_foreground(pen.style, phase)
+        return not pen.styled or dash_is_foreground(pen.style, phase)
 
     def _stroke_pixels(self, paths: tuple[DevicePath, ...], *, miter=False) -> set[tuple[int, int]]:
         if self.state.pen.style == PS_NULL:
@@ -994,9 +990,7 @@ class RasterPainter:
         Not where a style runs along them, since every piece moves the style on.
         """
         pen = self.state.pen
-        if pen.style != PS_NULL and (
-            pen.geometric and pen.pattern if not self.realized_pen.cosmetic else pen.pattern or pen.style not in (0, 6)
-        ):
+        if pen.styled and (pen.geometric or self.realized_pen.cosmetic):
             return path
         return replace(path, visible=self._surface_box(miter))
 
