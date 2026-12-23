@@ -243,6 +243,51 @@ QUARTER = (24.0, 8.0), (24.0, 24.0), (8.0, 8.0)
 HALF_TURN = (24.0, 24.0), (8.0, 24.0), (24.0, 8.0)
 
 
+def left_open(kind, restore):
+    """A metafile that saves the DC, changes it, and may restore it."""
+    if kind == "wmf":
+        dc = Recorder()
+        dc.save_dc()
+        dc.select_object(dc.create_brush(0, 0xFF0000, 0))
+        dc.rectangle(0, 0, 4, 4)
+        dc.intersect_clip_rect(0, 0, 4, 4)
+        dc.set_rop2(7)
+        if restore:
+            dc.restore_dc(-1)
+        return MetafileImage.from_placeable(dc.to_bytes(placeable=PlaceableHeader(0, 0, 16, 16)))
+    changes = gdi.SaveDC(), *square(0, 0, 4, 4), gdi.IntersectClipRect(0, 0, 4, 4), gdi.SetROP2(7)
+    records = (*changes, gdi.RestoreDC(-1)) if restore else changes
+    if kind == "emf":
+        return image_of(plain(*records))
+    writer = Writer(dual=kind == "dual")
+    writer.add(fixed.Save(1), fixed.SetClipRect((0.0, 0.0, 4.0, 4.0), combine=0))
+    if restore:
+        writer.add(fixed.Restore(1))
+    writer.get_dc(*records)
+    return image_of(writer.metafile(**frame(16), device=DEVICE))
+
+
+@pytest.mark.parametrize("kind", ["wmf", "emf", "plus", "dual"])
+@pytest.mark.parametrize("points", [(0.0, 0.0, 16.0, 16.0), QUARTER], ids=("upright", "turned"))
+def test_levels_that_a_metafile_leaves_open_end_with_it(kind, points):
+    """The outer file draws on, and restores its own level."""
+    pictures = []
+    for restore in (True, False):
+        writer = Writer()
+        writer.define(0, left_open(kind, restore))
+        writer.get_dc(gdi.IntersectClipRect(0, 0, 30, 30), gdi.SaveDC(), gdi.IntersectClipRect(0, 0, 20, 20))
+        if len(points) == 4:
+            writer.add(DrawImage(NO_OBJECT, UnitType.PIXEL, (0, 0, 16, 16), points, image=0))
+        else:
+            writer.add(DrawImagePoints(NO_OBJECT, UnitType.PIXEL, (0, 0, 16, 16), Points.floats(points), image=0))
+        writer.add(fill(0.0, 28.0, 32.0, 4.0))
+        writer.get_dc(*square(16, 16, 32, 32, color=0x00FF00), gdi.RestoreDC(-1), gdi.Rectangle(2, 20, 32, 32))
+        image, omissions = drawn(writer.metafile(**frame(SIZE), device=DEVICE))
+        assert not omissions and box(image, BLUE) and box(image, RED) and box(image, (0, 255, 0))
+        pictures.append(image.tobytes())
+    assert pictures[0] == pictures[1]
+
+
 @pytest.mark.parametrize(
     ("points", "quarter"),
     [(MIRRORED, (16, 8)), (EXCHANGED, (8, 8)), (QUARTER, (16, 8)), (HALF_TURN, (16, 16))],

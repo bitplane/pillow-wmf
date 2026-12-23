@@ -21,6 +21,7 @@ BS_DIBPATTERNPT = 6
 # With this bit an EMF's object index is that of a stock object.
 STOCK_OBJECT = 0x80000000
 SYSTEM_FONT = 13
+DEVICE_DEFAULT_FONT = 14
 
 TRANSPARENT = 1
 OPAQUE = 2
