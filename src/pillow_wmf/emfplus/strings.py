@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache, reduce
 from itertools import accumulate, pairwise
 from math import floor, isfinite
+from operator import attrgetter
 
 from ..budget import charge_bitmap_work, charge_painting
 from ..font import FontFace
@@ -717,6 +718,43 @@ class _Span:
     attached: Container[int] = ()
 
 
+@dataclass(frozen=True)
+class _Shaped:
+    """The glyphs of all characters of a block, and what is known of them. Glyphs are counted from the first one."""
+
+    runs: list[_Run]
+    glyphs: list[int]
+    # The first glyph of each character, and the characters that share the glyph of the one before.
+    clusters: list[int]
+    joined: set[int]
+    # Glyphs without a width, and those of combining marks.
+    empty: set[int]
+    marks: set[int]
+    # Glyphs that are not turned, in vertical text, and those among them that share a cluster with the next.
+    uprights: set[int]
+    stacked: set[int]
+    # The last glyph of such a cluster, which advances by the tallest cell of all its glyphs, and these.
+    carried: dict[int, list[int]]
+    # The runs that GPOS or kerning moves glyphs of, by their begins: their first glyph and what moves them.
+    kerned: dict[int, tuple[int, ShapedRun]]
+    # Soft hyphens, by the place of their glyph: which character it is, and the glyph that it has at the end of a line.
+    soft: dict[int, tuple[int, int]]
+    # Where GDI+ shapes a text in parts: between runs and beside special characters.
+    edges: list[int]
+    # Whether a mark is on such an edge.
+    broken: bool
+
+    def run_at(self, at: int) -> _Run:
+        """The run that a character is in."""
+        return self.runs[bisect_right(self.runs, at, key=attrgetter("start")) - 1]
+
+    def before(self, at: int) -> int:
+        """The glyphs up to a character and all that share the glyph before it."""
+        while at in self.joined:
+            at += 1
+        return self.clusters[at] if at < len(self.clusters) else len(self.glyphs)
+
+
 class _Block(_Layout):
     """Lines of text in units of 1/2048 em."""
 
@@ -774,122 +812,125 @@ class _Block(_Layout):
         if found and not self.face.symbol:
             shown = "".join(MIRRORS.get(c, c) if level & 1 else c for c, level in zip(text, found, strict=True))
         numbers = _substitutes_digits(self.format, text)
-        self.runs = [
+        whole = [
             _Run(*run, found[run[0]] if found else 0, self.vertical and bool(UPRIGHT.match(text[run[0]])))
             for run in runs(text, found, numbers=numbers, vertical=self.vertical)
         ]
+        self.shaped = shaped = self._shape(whole, shown)
+        # Where text is shaped in parts, which the begins of lines add to, and the soft hyphens that end a line.
+        self.parts, self.shown = list(shaped.edges), set()
         self.known, self.blocks = {}, {}
-        self._shape(shown, self.shaping)
-        self.starts = [run.start for run in self.runs]
-        self.widths, kerned = self._character_widths(), bool(self.kerned)
+        self.widths, kerned = self._character_widths(), bool(shaped.kerned)
         self.paragraphs = Paragraphs(
             text,
             self.widths,
             self._tabs(),
             self._measure if kerned else None,
-            frozenset(self.joined),
+            frozenset(shaped.joined),
             found,
             int(self.backward),
             self._nominal_widths() if kerned else None,
             wide=bool(self.face.codepages & EAST_ASIA),
         )
 
-    def _shape(self, characters: str, shaping: Shaping) -> None:
-        """Find the glyphs of all runs, and which of them each character begins with.
+    def _shape(self, whole: list[_Run], characters: str) -> _Shaped:
+        """The glyphs of runs, each of which can become several with a face of their own.
 
         ``characters`` is the text with mirror images.
         """
         text = self.characters
-        self.glyphs: list[int] = []
-        self.clusters: list[int] = []
-        # Glyphs without a width, those of combining marks, characters that share the glyph of the one before,
-        # and the runs with kerning or such glyphs.
-        self.empty: set[int] = set()
-        self.marks: set[int] = set()
-        self.joined: set[int] = set()
-        # Glyphs that are not turned, in vertical text, and those among them that share a cluster with the next.
-        self.uprights: set[int] = set()
-        self.stacked: set[int] = set()
-        # The last glyph of such a cluster, which advances by the tallest cell of all its glyphs, and these.
-        self.carried: dict[int, list[int]] = {}
-        self.kerned: dict[int, tuple[int, ShapedRun]] = {}
         pieces = []
-        for whole in self.runs:
-            if whole.script == CONTROL:
-                pieces.append((whole, None))
-                continue
-            shown = [at for at in range(whole.start, whole.end) if text[at] != HIDDEN or at in self.literal]
-            for start, end, shaped in self._fallen_back(whole, "".join(characters[at] for at in shown), shaping):
-                # Hidden ampersands belong to the next character.
-                first = shown[start] if start else whole.start
-                last = shown[end] if end < len(shown) else whole.end
-                pieces.append((replace(whole, start=first, end=last, face=shaped[0]), shaped[1]))
-        self.runs = [run for run, _ in pieces]
-        for run, found in pieces:
-            base, places = len(self.glyphs), range(run.start, run.end)
+        for run in whole:
             if run.script == CONTROL:
-                self.clusters += range(base, base + len(places))
+                pieces.append((run, None))
+                continue
+            shown = self._visible(run)
+            for start, end, (face, shaped) in self._fallen_back(run, "".join(characters[at] for at in shown)):
+                # Hidden ampersands belong to the next character.
+                first = shown[start] if start else run.start
+                last = shown[end] if end < len(shown) else run.end
+                pieces.append((replace(run, start=first, end=last, face=face), shaped))
+        glyphs: list[int] = []
+        clusters: list[int] = []
+        joined, empty, marks, uprights, stacked = set(), set(), set(), set(), set()
+        carried, kerned, soft = {}, {}, {}
+        for run, shaped in pieces:
+            base, places = len(glyphs), range(run.start, run.end)
+            if shaped is None:
+                clusters += range(base, base + len(places))
                 for at, glyph in zip(places, self.cmap(text[run.start : run.end]), strict=True):
                     # Other formatting characters are drawn if the font has them.
                     if text[at] in "\t\n\r" + HIDDEN + self.invisible or not glyph:
-                        self.empty.add(len(self.glyphs))
+                        empty.add(len(glyphs))
                         glyph = self.blank
-                    self.glyphs.append(glyph)
+                    glyphs.append(glyph)
                 continue
-            shown = [at for at in places if text[at] != HIDDEN or at in self.literal]
-            shaped, blank = found, self.cmaps(run.face)(" ")[0] if run.face else self.blank
-            self.glyphs += shaped.glyphs
-            self.empty.update(base + at for at in shaped.narrow)
-            self.marks.update(base + at for at in shaped.marks)
+            shown = self._visible(run)
+            glyphs += shaped.glyphs
+            empty.update(base + at for at in shaped.narrow)
+            marks.update(base + at for at in shaped.marks)
             if shaped.entries is not None:
-                self.kerned[run.start] = base, shaped
+                kerned[run.start] = base, shaped
             # A hidden ampersand belongs to the next character, or has a glyph of its own if there is none.
             following = 0
             for at in places:
                 if following < len(shown):
-                    self.clusters.append(base + shaped.clusters[following])
+                    clusters.append(base + shaped.clusters[following])
                     following += shown[following] == at
                 else:
-                    self.clusters.append(len(self.glyphs))
-                    self.empty.add(len(self.glyphs))
-                    self.glyphs.append(blank)
+                    clusters.append(len(glyphs))
+                    empty.add(len(glyphs))
+                    glyphs.append(self.cmaps(run.face)(" ")[0] if run.face else self.blank)
             if run.upright:
-                self.uprights.update(range(base, len(self.glyphs)))
+                uprights.update(range(base, len(glyphs)))
                 # The glyphs of a cluster stand at its place, and only the last one advances, by the tallest cell of
                 # them, marks too. Those that GPOS attaches keep their places from their bases.
-                starts = sorted({*shaped.clusters, len(shaped.glyphs)})
-                stacked = set()
-                for begin, end in pairwise(starts):
-                    letters = list(range(begin, end))
-                    stacked.update(base + at for at in letters[:-1])
+                for begin, end in pairwise(sorted({*shaped.clusters, len(shaped.glyphs)})):
+                    letters = list(range(base + begin, base + end))
+                    stacked.update(letters[:-1])
                     if len(letters) > 1:
-                        self.carried[base + letters[-1]] = [base + at for at in letters]
-                self.empty.update(stacked)
-                self.stacked.update(stacked)
-            self.joined.update(at for at in places[1:] if self.clusters[at] == self.clusters[at - 1])
-        # Where GDI+ shapes a text in parts: between runs, beside special characters and, later, at the begin of lines.
-        edges = {edge for run in self.runs for edge in (run.start, run.end)}
+                        carried[letters[-1]] = letters
+            joined.update(at for at in places[1:] if clusters[at] == clusters[at - 1])
+        empty |= stacked
+        edges = {edge for run, _ in pieces for edge in (run.start, run.end)}
         for found in SPECIAL.finditer(text):
             # One that belongs to the character before it is nothing special.
-            if found.start() not in self.joined:
+            if found.start() not in joined:
                 edges.update(found.span())
         # A glyph cannot belong to two runs of Line Services: with a mark on one of these GDI+ draws nothing.
-        self.broken = not edges.isdisjoint(self.joined)
-        # A soft hyphen has neither width nor ink, unless a line ends after it. The glyphs then are here.
-        self.soft: dict[int, tuple[int, int]] = {}
+        broken = not edges.isdisjoint(joined)
+        # A soft hyphen has neither width nor ink, unless a line ends after it.
         for at, character in enumerate(text):
-            if character == "\u00ad" and at not in self.joined and at + 1 not in self.joined:
-                index = self.clusters[at]
-                self.soft[index] = at, self.glyphs[index]
-                self.glyphs[index] = self.blank
-                self.empty.add(index)
-        self.shown: set[int] = set()
+            if character == "\u00ad" and at not in joined and at + 1 not in joined:
+                index = clusters[at]
+                soft[index] = at, glyphs[index]
+                glyphs[index] = self.blank
+                empty.add(index)
+        edges.update(*self.hidden.items())
+        result = _Shaped(
+            runs=[run for run, _ in pieces],
+            glyphs=glyphs,
+            clusters=clusters,
+            joined=joined,
+            empty=empty,
+            marks=marks,
+            uprights=uprights,
+            stacked=stacked,
+            carried=carried,
+            kerned=kerned,
+            soft=soft,
+            edges=sorted(edges),
+            broken=broken,
+        )
         for start, end in self.hidden.items():
-            edges.update((start, end))
-            self.empty.update(range(self.clusters[start], self._glyphs_before(end)))
-        self.parts = sorted(edges)
+            empty.update(range(clusters[start], result.before(end)))
+        return result
 
-    def _fallen_back(self, run: _Run, visible: str, shaping: Shaping) -> Iterator[tuple[int, int, tuple]]:
+    def _visible(self, run: _Run) -> list[int]:
+        """The places of a run's characters without hidden ampersands."""
+        return [at for at in range(run.start, run.end) if self.characters[at] != HIDDEN or at in self.literal]
+
+    def _fallen_back(self, run: _Run, visible: str) -> Iterator[tuple[int, int, tuple]]:
         """The pieces of a run that one face draws: where they begin and end, their face if another one, and glyphs.
 
         GDI+ shapes what is left of the run with the font. The characters before the first glyph that it lacks keep
@@ -901,7 +942,7 @@ class _Block(_Layout):
         options = {"backward": bool(run.level & 1), "upright": run.upright}
         if not visible:
             # Hidden ampersands alone.
-            yield 0, 0, (None, shaping.shape(self.face, visible, script, self.cmap, **options))
+            yield 0, 0, (None, self.shaping.shape(self.face, visible, script, self.cmap, **options))
         falls = self.fallback and self.stand_ins is not None
         whole, begin, at = None, 0, 0
         while at < len(visible):
@@ -911,7 +952,7 @@ class _Block(_Layout):
                     charge_bitmap_work(RESHAPED_WORK * (len(visible) - at))
                 begin = at
                 try:
-                    whole = shaping.shape(self.face, visible[at:], script, self.cmap, **options)
+                    whole = self.shaping.shape(self.face, visible[at:], script, self.cmap, **options)
                 except UnsupportedOperation:
                     # Shaping that needs the font's own tables gives glyph 0 for what it lacks.
                     if not falls or self.cmap(visible[at])[0]:
@@ -935,7 +976,7 @@ class _Block(_Layout):
             ):
                 end += 1
             cmap = self.cmap if face is None else self.cmaps(face)
-            yield at, end, (face, shaping.shape(face or self.face, visible[at:end], script, cmap, **options))
+            yield at, end, (face, self.shaping.shape(face or self.face, visible[at:end], script, cmap, **options))
             at = end
 
     def _block_of(self, run: _Run) -> "_Block":
@@ -951,17 +992,11 @@ class _Block(_Layout):
         """Formatting characters that are not drawn even if the font has them, unless the format asks for this."""
         return "" if self.flags & Flag.DISPLAY_FORMAT_CONTROL else "\u200b\u200c\u200d\u200e\u200f\ufeff"
 
-    def _glyphs_before(self, at: int) -> int:
-        """The glyphs up to a character and all that share the glyph before it."""
-        while at in self.joined:
-            at += 1
-        return self.clusters[at] if at < len(self.clusters) else len(self.glyphs)
-
     def _character_widths(self) -> list[int]:
         """Without kerning. The last character of those that share a glyph has its width."""
-        clusters, glyphs, joined = self.clusters, self.glyphs, self.joined
-        result = []
-        for run in self.runs:
+        shaped, result = self.shaped, []
+        clusters, glyphs, joined = shaped.clusters, shaped.glyphs, shaped.joined
+        for run in shaped.runs:
             width = self._block_of(run)._ideal_width
             for at in range(run.start, run.end):
                 first, end = clusters[at], clusters[at + 1] if at + 1 < len(clusters) else len(glyphs)
@@ -969,7 +1004,7 @@ class _Block(_Layout):
                     result.append(0)
                     continue
                 # The glyphs of all that share the first one.
-                shown = [index for index in range(first, end) if index not in self.empty or index in self.carried]
+                shown = [index for index in range(first, end) if index not in shaped.empty or index in shaped.carried]
                 result.append(sum(self._carrying(index, width) for index in shown))
             if run.script == ARABIC:
                 for found in SPECIAL.finditer(self.characters, run.start, run.end):
@@ -977,7 +1012,7 @@ class _Block(_Layout):
                         for at in range(*found.span()):
                             if result[at]:
                                 result[at] = self._nominal_width(self._block_of(run), glyphs[clusters[at]], ARABIC)
-        for run in self.runs:
+        for run in shaped.runs:
             if run.script == CONTROL:
                 result[run.start : run.end] = self._control_widths(
                     range(clusters[run.start], clusters[run.end - 1] + 1)
@@ -986,19 +1021,20 @@ class _Block(_Layout):
 
     def _carrying(self, index: int, width: Callable[..., int]) -> int:
         """The width of a glyph, or of the tallest cell of the upright cluster that it ends."""
-        upright = index in self.uprights
-        return max(width(self.glyphs[member], upright=upright) for member in self.carried.get(index, (index,)))
+        shaped = self.shaped
+        upright = index in shaped.uprights
+        return max(width(shaped.glyphs[member], upright=upright) for member in shaped.carried.get(index, (index,)))
 
     def _control_widths(self, places: range) -> list[int]:
         """Those of formatting characters. Simulated bold does not count."""
         unit = divide(f32(self.size * self.scale), float(self.units))
         width = lambda glyph: f32(f32(self.face.design_advances.get(glyph, 0) * unit) * self.tracking)  # noqa: E731
-        return [0 if at in self.empty else rounded(width(self.glyphs[at])) for at in places]
+        return [0 if at in self.shaped.empty else rounded(width(self.shaped.glyphs[at])) for at in places]
 
     def _nominal_widths(self) -> list[int]:
         """The widths of characters by themselves."""
         result = []
-        for run in self.runs:
+        for run in self.shaped.runs:
             block = self._block_of(run)
             glyphs = block.cmap(self.characters[run.start : run.end])
             result += [self._nominal_width(block, glyph, run.script) for glyph in glyphs]
@@ -1022,8 +1058,8 @@ class _Block(_Layout):
     def _ideal(self, start: int, end: int, stop: int | None = None) -> _Glyphs:
         """The glyphs of characters that are shaped together, of which those up to ``stop`` are drawn."""
         result = self._shaped_ideal(start, end, stop)
-        run = self.runs[bisect_right(self.starts, start) - 1]
-        if run.script == ARABIC and start not in self.joined and SPECIAL.fullmatch(self.characters[start:end]):
+        run = self.shaped.run_at(start)
+        if run.script == ARABIC and start not in self.shaped.joined and SPECIAL.fullmatch(self.characters[start:end]):
             # Line Services places a special character by itself, with the width that GDI+ gives it as a character.
             block = self._block_of(run)
             advances = [
@@ -1033,40 +1069,41 @@ class _Block(_Layout):
             result = replace(result, advances=advances)
         if "\0" in self.characters[start:end]:
             # Fitted to the grid, U+0000 has the advance of glyph 0, though its own glyph is drawn.
-            first = self.clusters[start]
-            nulls = {self.clusters[at] - first for at in range(start, end) if self.characters[at] == "\0"}
+            first = self.shaped.clusters[start]
+            nulls = {self.shaped.clusters[at] - first for at in range(start, end) if self.characters[at] == "\0"}
             result = replace(result, defaulted=frozenset(nulls))
         return result
 
     def _shaped_ideal(self, start: int, end: int, stop: int | None = None) -> _Glyphs:
-        first, last = self.clusters[start], self._glyphs_before(end)
-        count = last - first if stop is None else self._glyphs_before(stop) - first
-        glyphs, empty, marks = self.glyphs[first:last], range(0), range(0)
-        if self.empty:
-            empty = {at for at in range(last - first) if first + at in self.empty}
-        hyphens = {index - first: self.soft[index] for index in range(first, last) if index in self.soft}
+        whole = self.shaped
+        first, last = whole.clusters[start], whole.before(end)
+        count = last - first if stop is None else whole.before(stop) - first
+        glyphs, empty, marks = whole.glyphs[first:last], range(0), range(0)
+        if whole.empty:
+            empty = {at for at in range(last - first) if first + at in whole.empty}
+        hyphens = {index - first: whole.soft[index] for index in range(first, last) if index in whole.soft}
         for at, (place, glyph) in hyphens.items():
             if place in self.shown:
                 glyphs[at] = glyph
                 empty.discard(at)
-        if self.marks:
-            marks = {at for at in range(last - first) if first + at in self.marks}
-        run = self.runs[bisect_right(self.starts, start) - 1]
+        if whole.marks:
+            marks = {at for at in range(last - first) if first + at in whole.marks}
+        run = whole.run_at(start)
         if (block := self._block_of(run)) is not self:
             return block._shaped_ideal(start, end, stop)
         if run.script == CONTROL:
             return _Glyphs(glyphs[:count], self._control_widths(range(first, first + count)), script=CONTROL)
-        if run.start not in self.kerned:
-            carried = self.carried
+        if run.start not in whole.kerned:
+            carried = whole.carried
             advances = [
                 0 if at in empty and first + at not in carried else self._carrying(first + at, self._ideal_width)
                 for at in range(count)
             ]
-            stacked = {at for at in range(count) if first + at in self.stacked}
+            stacked = {at for at in range(count) if first + at in whole.stacked}
             return _Glyphs(
                 glyphs[:count], advances, empty=empty, script=run.script, upright=run.upright, stacked=stacked
             )
-        base, shaped = self.kerned[run.start]
+        base, shaped = whole.kerned[run.start]
         first, last = first - base, min(last - base, len(shaped.glyphs))
         # GDI+ measures a font without its simulated bold, unless that has as many units as a block.
         bold = self.text.bold and self.units == IDEAL
@@ -1080,12 +1117,12 @@ class _Block(_Layout):
         for at in hyphens:
             if at in empty:
                 advances[at] = 0
-        standing, kept = {at for at in range(len(advances)) if base + first + at in self.stacked}, list(advances)
+        standing, kept = {at for at in range(len(advances)) if base + first + at in whole.stacked}, list(advances)
         # The glyphs of an upright cluster but its last stand in its place.
         for at in range(len(advances)):
             if at in standing:
                 advances[at] = 0
-            elif base + first + at in self.carried:
+            elif base + first + at in whole.carried:
                 advances[at] = self._carrying(base + first + at, self._ideal_width)
         unit = self._ideal_unit
         offsets = [tuple(rounded(float32(value * unit)) for value in offset) for offset in offsets]
@@ -1094,7 +1131,7 @@ class _Block(_Layout):
         last = min(last, first + count)
         place = lambda advances, size: shaped.positioned(first, last, advances[: last - first], size)  # noqa: E731
         # The glyphs of the block are counted from the run's first one here.
-        stacked = {at for at in range(count) if base + first + at in self.stacked}
+        stacked = {at for at in range(count) if base + first + at in whole.stacked}
         cursive = {at: width for at, width in found.get("widths", {}).items() if at < count}
         return _Glyphs(
             glyphs[:count],
@@ -1112,14 +1149,15 @@ class _Block(_Layout):
 
     def _measure(self, start: int, end: int) -> list[int]:
         """The widths of characters with kerning, as ``_character_widths`` has them without."""
+        shaped = self.shaped
         result = []
         for begin, stop in self._pieces(start, end):
-            first, advances = self.clusters[begin], self._ideal(begin, stop).advances
+            first, advances = shaped.clusters[begin], self._ideal(begin, stop).advances
             total = list(accumulate(advances, initial=0))
             for at in range(begin, stop):
-                shared = at + 1 < stop and at + 1 in self.joined
-                until = self._glyphs_before(at + 1) - first
-                result.append(0 if shared else total[until] - total[self.clusters[at] - first])
+                shared = at + 1 < stop and at + 1 in shaped.joined
+                until = shaped.before(at + 1) - first
+                result.append(0 if shared else total[until] - total[shaped.clusters[at] - first])
         return result
 
     @staticmethod
@@ -1253,8 +1291,8 @@ class _Block(_Layout):
         there without it if that does not fit. The glyph is drawn by its own width, but the line is as long as this.
         """
         at = line.end - 1
-        index = self.clusters[at] if line.end > line.start and not line.complete else None
-        if index not in self.soft:
+        index = self.shaped.clusters[at] if line.end > line.start and not line.complete else None
+        if index not in self.shaped.soft:
             return line
         width = self._ideal_width(self.cmap("\x01")[0], upright=False)
         if line.length + width > margin:
@@ -1318,11 +1356,11 @@ class _Block(_Layout):
 
     def _level(self, at: int) -> int:
         """The embedding level of a character."""
-        return self.runs[bisect_right(self.starts, at) - 1].level
+        return self.shaped.run_at(at).level
 
     def _boundary(self, line: Line, at: int, step: int) -> int:
         """The next place on a line, from one on, that is not between characters of one glyph."""
-        while line.start + at in self.joined:
+        while line.start + at in self.shaped.joined:
             at += step
         return at
 
@@ -1348,10 +1386,11 @@ class _Block(_Layout):
 
     def draw(self) -> list[Drawn]:
         """What is drawn in turn."""
-        if not self.across >= 0 or not self.characters or self.broken:
+        shaped = self.shaped
+        if not self.across >= 0 or not self.characters or shaped.broken:
             return []
         # GDI+ gives up where it reaches a run that is too long for its tables.
-        too_long = min((run.start for run in self.runs if (run.end - run.start) * 3 // 2 + 16 > 0xFFFF), default=None)
+        too_long = min((run.start for run in shaped.runs if (run.end - run.start) * 3 // 2 + 16 > 0xFFFF), default=None)
         lines, total = self._lines()
         if self.trimming == StringTrimming.ELLIPSIS_PATH and self._shorten(lines):
             lines, total = self._lines()
@@ -1362,7 +1401,7 @@ class _Block(_Layout):
             block.realization = block.text.realization = self.realize(block.text)
             if block.realization is None:
                 return []
-            if self.uprights:
+            if shaped.uprights:
                 block.upright = block.text.standing()
                 block.upright.realization = self.realize(block.upright)
                 if block.upright.realization is None:
@@ -1392,6 +1431,7 @@ class _Block(_Layout):
 
     def _drawn(self, placed: _Placed, y: int) -> Iterator[Drawn]:
         """The runs of one line, whose top is at ``y``."""
+        shaped = self.shaped
         if not self.vertical or self.leftward:
             y += self.ascent
         else:
@@ -1412,24 +1452,24 @@ class _Block(_Layout):
                 break
             if start in self.hidden:
                 continue
-            run = self.runs[bisect_right(self.starts, start) - 1]
+            run = shaped.run_at(start)
             part = self._part(line, start, run.level, parts)
             if run.script == CONTROL:
                 if self.characters[start] == "\t" and styles:
                     drawn += self._decorated(placed, part, y + shifted, start, end)
-                if all(at in self.empty for at in range(self.clusters[start], self._glyphs_before(end))):
+                if all(at in shaped.empty for at in range(shaped.clusters[start], shaped.before(end))):
                     continue
             # GDI+ cuts at the number of the character in the text, though it counts those of the run.
             cuts = {at for at in range(start + 1, end - start) if at in self.seams} if self.seams else ()
-            cuts = sorted({self.clusters[start + at] - self.clusters[start] for at in cuts} - {0})
+            cuts = sorted({shaped.clusters[start + at] - shaped.clusters[start] for at in cuts} - {0})
             keys = [
-                tuple(index - self.clusters[start] for index in (self.clusters[at + 1], self._glyphs_before(at + 2)))
+                tuple(index - shaped.clusters[start] for index in (shaped.clusters[at + 1], shaped.before(at + 2)))
                 for at in self.hotkeys
                 if start <= at + 1 < end
             ]
             first, glyphs = line.positions[start - line.start], self._ideal(start, measured, end)
             if line.narrowed < end:
-                glyphs = self._narrowed(glyphs, self.clusters[max(line.narrowed, start)] - self.clusters[start])
+                glyphs = self._narrowed(glyphs, shaped.clusters[max(line.narrowed, start)] - shaped.clusters[start])
             block = self._block_of(run)
             glyph_run, moved, short, shift = block._glyph_run(placed, part, first, y, glyphs, cuts, keys)
             shifted = shifted or shift
@@ -2061,18 +2101,29 @@ class _Block(_Layout):
 
 
 class _Substitute(_Block):
-    """A block as it lays out the characters of a face that stands in for its font. All else is the block's."""
+    """A block as it lays out the characters of a face that stands in for its font."""
 
-    def __init__(self, block: _Block, face: FontFace):  # noqa: PLW0231 - it takes over the block's state
-        self.parent = block
-        self.text = block.text.substitute(face, block.face)
-        self.face, self.metrics, self.units = face, face.design_metrics, face.units_per_em
-        self.size, self.cmap = self.text.size, block.cmaps(face)
+    def __init__(self, block: _Block, face: FontFace):
+        text = block.text.substitute(face, block.face)
+        _Layout.__init__(
+            self,
+            block.characters,
+            block.rect,
+            block.format,
+            block.style,
+            text,
+            block.mode,
+            block.realize,
+            block.cmaps(face),
+        )
         self.unit = f32(divide(self.size, float(self.units)) * block.scale)
-        self.known, self._measured, self._pixels = {}, {}, {}
-
-    def __getattr__(self, name):
-        return getattr(vars(self)["parent"], name)
+        self.known = {}
+        # All else is the block's: the direction, the units, the lines around the glyphs, and the glyphs themselves.
+        self.vertical, self.backward = block.vertical, block.backward
+        self.scale, self.tracking = block.scale, block.tracking
+        self.leading, self.trailing = block.leading, block.trailing
+        self.ascent, self.descent = block.ascent, block.descent
+        self.shaped, self.shown, self.blocks = block.shaped, block.shown, block.blocks
 
 
 # Painting
