@@ -132,6 +132,7 @@ vector-vertical-cells
 raster-vertical-spaced
 raster-vertical-cells
 vector-vertical-bidi
+text-slanted-spaced
 vector-slanted-spaced
 vector-slanted-shrunk
 bidi-vector-turned-dx

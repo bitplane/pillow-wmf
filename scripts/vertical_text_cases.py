@@ -302,6 +302,7 @@ def cases():
     yield "raster-vertical-spaced", wmf(spaced(raster))
     yield "raster-vertical-cells", wmf(celled(raster))
     yield "vector-vertical-bidi", wmf(stroked_hebrew(), rows=2)
+    yield "text-slanted-spaced", wmf(spaced(outline, SLANTS))
     yield "vector-slanted-spaced", wmf(spaced(vector, SLANTS))
     yield "vector-slanted-shrunk", wmf(shrunk(vector, SLANTS))
 

@@ -514,6 +514,15 @@ class TransformedFont(OutlineFont):
             for value, along in zip((a, c), unit, strict=True)
         )
 
+    def advance_length(self, index: int) -> float:
+        """The length ``glyph_advance`` gives, but not rounded to 28.4 units where the notional width only scales."""
+        a, b, c, d = self._device_matrix()
+        if not b and not c or not a and not d:
+            return self.glyph_advance(index)[0]
+        units = self.design_advances.get(index, 0)
+        length = float32(sqrt(float(a) ** 2 + float(c) ** 2) * 16)
+        return float32(units * length) + (16 if self.embolden and units else 0)
+
     def _advance(self, index, matrix, bold=True):
         a, b, c, _ = matrix
         pixels = self._advance_pixels(index, matrix, bold)
