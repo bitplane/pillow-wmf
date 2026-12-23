@@ -7,13 +7,17 @@ import pytest
 from fontTools.ttLib import TTFont, newTable
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
+from pillow_wmf.constants import GM_ADVANCED
 from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
 
 
-def draw(face, text, *, height=-40, escapement=0, quality=3, weight=400, italic=0):
+def draw_in_color(face, text, *, height=-40, escapement=0, quality=3, weight=400, italic=0, matrix=None):
     dc = RasterContext(160, 120, fonts=FontCollection([face]))
+    if matrix is not None:
+        dc.set_graphics_mode(GM_ADVANCED)
+        dc.set_world_transform(*matrix)
     request = Font(
         height=height,
         escapement=escapement,
@@ -24,7 +28,15 @@ def draw(face, text, *, height=-40, escapement=0, quality=3, weight=400, italic=
     )
     dc.select_object(dc.create_font(request))
     dc.text_out(60, 60, text)
-    return dc.image.convert("L")
+    return dc.image.convert("RGB")
+
+
+def draw(face, text, **style):
+    return draw_in_color(face, text, **style).convert("L")
+
+
+def colored(image):
+    return sum(len(set(pixel)) > 1 for pixel in image.get_flattened_data())
 
 
 def ink(image):
@@ -58,6 +70,51 @@ def test_cff_glyphs_match_the_same_truetype_shapes(style):
     truetype = ink(draw(FontFace.from_path(FONTS / "layout.ttf"), b"AB", **style))
     assert cff
     assert len(cff ^ truetype) <= 0.05 * len(cff | truetype)
+
+
+def with_gasp(ranges):
+    with TTFont(FONTS / "cff.otf") as font:
+        font["gasp"] = newTable("gasp")
+        font["gasp"].version, font["gasp"].gaspRange = 1, ranges
+        stream = BytesIO()
+        font.save(stream)
+    return FontFace(stream.getvalue())
+
+
+CLEARTYPE_QUALITIES = 0, 1, 2, 5, 6
+
+
+@pytest.mark.parametrize("height", [-8, -14, -32])
+@pytest.mark.parametrize(
+    "style",
+    [
+        {},
+        {"weight": 700},
+        {"italic": 1},
+        {"escapement": 300},
+        {"escapement": 900, "weight": 700},
+        {"matrix": (1.5, 0, 0, 1, -30, 0)},
+        {"matrix": (0.875, 0.5, -0.5, 0.875, 40, -20)},
+    ],
+)
+def test_postscript_outlines_draw_gray_where_truetype_draws_cleartype(height, style):
+    cff, truetype = FontFace.from_path(FONTS / "cff.otf"), FontFace.from_path(FONTS / "layout.ttf")
+    gray = draw_in_color(cff, b"ABC", height=height, quality=4, **style)
+    assert not colored(gray)
+    assert gray.tobytes() != draw_in_color(cff, b"ABC", height=height, quality=3, **style).tobytes()
+    for quality in CLEARTYPE_QUALITIES:
+        assert draw_in_color(cff, b"ABC", height=height, quality=quality, **style).tobytes() == gray.tobytes()
+        assert colored(draw_in_color(truetype, b"AB", height=height, quality=quality, **style))
+
+
+@pytest.mark.parametrize("height", [-8, -14, -32])
+def test_a_gasp_table_does_not_keep_postscript_outlines_from_smoothing(height):
+    plain = FontFace.from_path(FONTS / "cff.otf")
+    for ranges in ({0xFFFF: 0}, {20: 1, 0xFFFF: 3}):
+        for quality in (4, 5):
+            image = draw(with_gasp(ranges), b"ABC", height=height, quality=quality)
+            assert image.tobytes() == draw(plain, b"ABC", height=height, quality=quality).tobytes()
+            assert len(image.getcolors()) > 2
 
 
 def test_cubic_arcs_draw_under_rotation():

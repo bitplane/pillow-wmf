@@ -248,6 +248,19 @@ class FontFace:
             return not 9 <= pixels <= 17
         return next((bool(flags & 2) for limit, flags in sorted(ranges.items()) if pixels <= limit), False)
 
+    def drawn_quality(self, quality: int, pixels: int) -> int:
+        """The quality GDI draws the face at, asked for ``quality`` at a size in pixels per em.
+
+        PostScript outlines are never drawn in ClearType: each quality but
+        NONANTIALIASED_QUALITY smooths them in gray, at any size and whatever
+        the gasp table says.
+        """
+        if quality > 6:
+            quality = 0  # Undefined qualities render as DEFAULT_QUALITY.
+        if not self.truetype:
+            return 3 if quality == 3 else 4
+        return 3 if quality == 4 and not self.smoothed_in_gray(pixels) else quality
+
     def cleartype_rows(self, pixels: int, *, square: bool) -> int:
         """How many rows of samples a pixel GDI takes of ClearType ink at an em of ``pixels``: 5, smoothing it
         vertically, or 1 (see ``smoothing``).
@@ -517,13 +530,10 @@ class FontFace:
         underline=False,
         strikeout=False,
     ):
-        # Draft/proof affect legacy bitmap strike selection. For the static
-        # TrueType outlines supported here, they share default smoothing.
-        # Keep the requested value in the realized font and its cache key.
+        # Draft and proof only matter to the choice of a bitmap strike. Outlines
+        # are smoothed as by default at both.
         if quality not in range(256):
             raise ValueError("Font quality is a byte")
-        if quality > 6:
-            quality = 0  # Undefined qualities render as DEFAULT_QUALITY.
         if missing_glyph not in ("error", "notdef"):
             raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
         if size <= 0:
@@ -535,8 +545,7 @@ class FontFace:
         )
         if enlargement != 1:
             size, width = -down * units, across * units
-        if quality == 4 and not self.smoothed_in_gray(whole_em(size, units)):
-            quality = 3
+        quality = self.drawn_quality(quality, whole_em(size, units))
         size = _Size(units, size, width, quality, escapement % 3600, synthetic_bold, synthetic_italic, blank)
         key = size, missing_glyph, underline, strikeout
         return self._kept(key, lambda: self._realized(size, missing_glyph, underline, strikeout))
@@ -560,8 +569,7 @@ class FontFace:
         """
         across = pixels_per_em(matrix[0], matrix[2], self.units_per_em)
         down = pixels_per_em(matrix[1], matrix[3], self.units_per_em)
-        if quality == 4 and not self.smoothed_in_gray(down):
-            quality = 3
+        quality = self.drawn_quality(quality, down)
         upright, quarter = not (matrix[1] or matrix[2]), not (matrix[0] or matrix[3])
 
         def realized():
