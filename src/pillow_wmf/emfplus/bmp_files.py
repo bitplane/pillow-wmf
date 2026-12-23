@@ -7,20 +7,10 @@ from operator import mul
 from ..bitmap import bitfield_planes, scan_lines
 from ..budget import charge_bitmap_work
 from ..dib_rle import decode_rle
-from ..limits import FILTERED_PIXEL_WORK
 from .constants import PixelFormat
-from .decoding import RUN_BYTE_WORK, per_metre, resolution
-from .pixels import (
-    MASKED_FORMATS,
-    ROWS,
-    STRAIGHT_ROWS,
-    StoredPixels,
-    UnreadableImage,
-    check_size,
-    indexed_rows,
-    turned_over,
-)
-from .png_files import PNG, load_png, png_chunk
+from .decoding import RUN_BYTE_WORK, EncodedImage, Rows, per_metre, stored
+from .pixels import MASKED_FORMATS, ROWS, UnreadableImage, indexed_rows, turned_over
+from .png_files import PNG, png_chunk, read_png
 
 BMP_RUNS, BMP_MASKS = {1: 8, 2: 4}, 3  # Bits per index by compression.
 BMP_LONG_HEADERS = 56, 108, 124
@@ -39,7 +29,7 @@ ICON_COMPRESSIONS = {0: ICON_BITS, 1: (8,), 2: (4,), BMP_MASKS: (16, 32)}
 BLACK = b"\0\0\0\xff"
 
 
-def load_bmp(data: bytes, limit: int) -> StoredPixels:
+def read_bmp(data: bytes, limit: int) -> EncodedImage:
     try:
         (size,) = struct.unpack_from("<I", data, 14)
     except struct.error:
@@ -76,36 +66,34 @@ def load_bmp(data: bytes, limit: int) -> StoredPixels:
             compression = 0
     if width < 1 or not height:
         raise UnreadableImage(f"A BMP image of {width}x{abs(height)} pixels")
-    check_size(width, abs(height), limit)
-    offset, used = _bmp_pixels_start(offset, size, bits, compression, used, len(data))
-    if bits <= 8:
-        count = min(used or 1 << bits, 1 << bits)
-        table = data[14 + size : 14 + size + 4 * count]
-        palette = [0xFF000000 | color for (color,) in struct.iter_unpack("<I", table[: len(table) // 4 * 4])]
-    straight, without_alpha = None, bits == 24
-    if compression in BMP_RUNS:
-        stride, convert = 4 * width, ROWS[PixelFormat.RGB_32BPP]
-        charge_bitmap_work(width * abs(height) + len(data) * RUN_BYTE_WORK)
-        if offset > len(data):
-            raise UnreadableImage("Windows does not open a run-length encoded BMP image whose pixels lie beyond it")
-        runs = data[offset : offset + image_size if image_size else None]
-        pixels = bmp_run_pixels(runs, width, abs(height), bits, palette)
-    else:
-        stride = (width * bits + 31) // 32 * 4
-        convert = indexed_rows(bits, palette) if bits <= 8 else ROWS[pixel_format]
-        pixels = data[offset : offset + stride * abs(height)]
-        if len(pixels) < stride * abs(height):
-            raise UnreadableImage("Windows does not open a truncated BMP image")
-        if masks is not None:
-            pixels, stride = _masked(pixels, width, abs(height), bits, masks), 4 * width
-            convert, straight = ROWS[PixelFormat.ARGB_32BPP], STRAIGHT_ROWS[PixelFormat.ARGB_32BPP]
-            without_alpha = not masks[3]
-    if height > 0:
-        pixels = turned_over(pixels, stride, height)
-    dpi = resolution(across, down, per_metre)
-    return StoredPixels(
-        width, abs(height), stride, pixels, convert, dpi, straight=straight, without_alpha=without_alpha
-    )
+
+    def rows() -> Rows:
+        start, count = _bmp_pixels_start(offset, size, bits, compression, used, len(data))
+        if bits <= 8:
+            table = data[14 + size : 14 + size + 4 * min(count or 1 << bits, 1 << bits)]
+            palette = [0xFF000000 | color for (color,) in struct.iter_unpack("<I", table[: len(table) // 4 * 4])]
+        if compression in BMP_RUNS:
+            charge_bitmap_work(len(data) * RUN_BYTE_WORK)
+            if start > len(data):
+                raise UnreadableImage("Windows does not open a run-length encoded BMP image whose pixels lie beyond it")
+            runs = data[start : start + image_size if image_size else None]
+            pixels = bmp_run_pixels(runs, width, abs(height), bits, palette)
+            found = stored(width, pixels, PixelFormat.RGB_32BPP)
+        else:
+            stride = (width * bits + 31) // 32 * 4
+            pixels = data[start : start + stride * abs(height)]
+            if len(pixels) < stride * abs(height):
+                raise UnreadableImage("Windows does not open a truncated BMP image")
+            if masks is not None:
+                found = stored(width, _masked(pixels, width, abs(height), bits, masks))
+            else:
+                found = Rows(stride, pixels, indexed_rows(bits, palette) if bits <= 8 else ROWS[pixel_format])
+        if height > 0:
+            found = found._replace(data=turned_over(found.data, found.stride, height))
+        return found
+
+    without_alpha = bits == 24 or masks is not None and not masks[3]
+    return EncodedImage((width, abs(height)), rows, (across, down, per_metre), without_alpha)
 
 
 def _bmp_pixels_start(offset: int, size: int, bits: int, compression: int, used: int, end: int) -> tuple[int, int]:
@@ -172,7 +160,6 @@ def _masked(pixels: bytes, width: int, height: int, bits: int, masks: tuple[int,
     masks = blue, green, red, alpha
     if bits == 32 and masks == BGRA:
         return pixels
-    charge_bitmap_work(width * height * FILTERED_PIXEL_WORK)
     size = bits // 8
     if width * size % 4:
         pixels = scan_lines(pixels, len(pixels) // height, width * size, height).tobytes()
@@ -193,7 +180,7 @@ def bmp_run_pixels(data: bytes, width: int, height: int, bits: int, palette: Seq
     return bytes(pixels)
 
 
-def load_icon(data: bytes, limit: int) -> StoredPixels:
+def read_icon(data: bytes, limit: int) -> EncodedImage:
     """The last picture of an icon, whatever the sizes: a PNG file, or a DIB whose AND mask leaves pixels out."""
     count = int.from_bytes(data[4:6], "little")
     if count == 0:
@@ -209,11 +196,11 @@ def load_icon(data: bytes, limit: int) -> StoredPixels:
         header = png_chunk(picture, b"IHDR")
         if header is None or len(header) < 13 or header[8] != 8 or header[9] not in ICON_PNG_ALPHA:
             raise UnreadableImage("Windows draws only PNG pictures of 8-bit samples with alpha in icons")
-        return load_png(picture, limit)
+        return read_png(picture, limit)
     return _icon_dib(picture, width or 256, height or 256, limit)
 
 
-def _icon_dib(picture: bytes, width: int, height: int, limit: int) -> StoredPixels:
+def _icon_dib(picture: bytes, width: int, height: int, limit: int) -> EncodedImage:
     """A DIB of the larger of the sizes that the directory and its header give, whose AND mask ends its data.
 
     The mask is there also where that is not after the pixels: in a picture
@@ -233,37 +220,37 @@ def _icon_dib(picture: bytes, width: int, height: int, limit: int) -> StoredPixe
     masks = struct.unpack_from("<III", picture, size) if compression == BMP_MASKS and len(picture) >= size + 12 else ()
     if 0 in masks:
         raise UnreadableImage("Windows does not draw icons of bit fields with an empty colour")
-    check_size(width, height, limit)
-    colors = min(used or 1 << bits, 1 << bits) if bits <= 8 else 0
-    start = size + 4 * colors + 4 * len(masks)
-    stride, mask_stride = (width * bits + 31) // 32 * 4, (width + 31) // 32 * 4
-    end = len(picture) - mask_stride * height
-    if compression in BMP_RUNS:
-        if end < start:
-            raise UnreadableImage("Windows does not draw an icon of runs that are shorter than its AND mask")
-        pixels = picture[:end]  # The runs end where the mask begins.
-    elif len(picture) < start + stride * height:
-        raise UnreadableImage("Windows does not draw an icon whose pixels end early")
-    else:
-        pixels = picture
-    mask = picture[end:]
-    charge_bitmap_work(width * height * FILTERED_PIXEL_WORK)
-    if bits == 32 and (not masks or (bits, masks) in MASKED_FORMATS):
-        rows = picture[start : start + stride * height]
-        if any(rows[3::4]):
-            # Alpha, and without the AND mask.
-            rows = turned_over(rows, stride, height)
-            straight = STRAIGHT_ROWS[PixelFormat.ARGB_32BPP]
-            return StoredPixels(width, height, stride, rows, ROWS[PixelFormat.ARGB_32BPP], straight=straight)
-    head = struct.pack("<IiiHHIIiiII", size, width, height, 1, bits, compression, 0, 0, 0, used, 0)
-    decoded = load_bmp(b"BM" + struct.pack("<IHHI", 14 + len(pixels), 0, 0, 14 + start) + head + pixels[size:], limit)
-    result = bytearray()
-    for y in range(height):
-        row = bytearray(decoded.straight_row(y))
-        bits_of_mask = int.from_bytes(mask[(height - 1 - y) * mask_stride : (height - y) * mask_stride], "big")
-        for x in range(width):
-            if bits_of_mask >> (8 * mask_stride - 1 - x) & 1:
-                row[4 * x : 4 * x + 4] = bytes(4)
-        result += row
-    straight = STRAIGHT_ROWS[PixelFormat.ARGB_32BPP]
-    return StoredPixels(width, height, 4 * width, bytes(result), ROWS[PixelFormat.ARGB_32BPP], straight=straight)
+
+    def rows() -> Rows:
+        colors = min(used or 1 << bits, 1 << bits) if bits <= 8 else 0
+        start = size + 4 * colors + 4 * len(masks)
+        stride, mask_stride = (width * bits + 31) // 32 * 4, (width + 31) // 32 * 4
+        end = len(picture) - mask_stride * height
+        if compression in BMP_RUNS:
+            if end < start:
+                raise UnreadableImage("Windows does not draw an icon of runs that are shorter than its AND mask")
+            pixels = picture[:end]  # The runs end where the mask begins.
+        elif len(picture) < start + stride * height:
+            raise UnreadableImage("Windows does not draw an icon whose pixels end early")
+        else:
+            pixels = picture
+        mask = picture[end:]
+        if bits == 32 and (not masks or (bits, masks) in MASKED_FORMATS):
+            colours = picture[start : start + stride * height]
+            if any(colours[3::4]):
+                # Alpha, and without the AND mask.
+                return stored(width, turned_over(colours, stride, height))
+        head = struct.pack("<IiiHHIIiiII", size, width, height, 1, bits, compression, 0, 0, 0, used, 0)
+        file = b"BM" + struct.pack("<IHHI", 14 + len(pixels), 0, 0, 14 + start) + head + pixels[size:]
+        found = read_bmp(file, limit).decode()
+        convert, result = found.straight or found.convert, bytearray()
+        for y in range(height):
+            row = bytearray(convert(found.data[y * found.stride : (y + 1) * found.stride], width))
+            bits_of_mask = int.from_bytes(mask[(height - 1 - y) * mask_stride : (height - y) * mask_stride], "big")
+            for x in range(width):
+                if bits_of_mask >> (8 * mask_stride - 1 - x) & 1:
+                    row[4 * x : 4 * x + 4] = bytes(4)
+            result += row
+        return stored(width, bytes(result))
+
+    return EncodedImage((width, height), rows)
