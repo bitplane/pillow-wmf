@@ -14,7 +14,6 @@ get a dotted circle of their own to stand on.
 import unicodedata
 from dataclasses import dataclass, field
 
-CIRCLE = "◌"
 _MARKS = frozenset(map(chr, (*range(0x300, 0x340), 0x342, 0x343, *range(0x345, 0x34F), 0x360, 0x361, 0x362)))
 _PAIRS = {
     (chr(int(base, 16)), chr(int(mark, 16))): chr(code)
@@ -187,7 +186,7 @@ def pointed(text: str) -> list[bool | None]:
             points = _Points.of(character)
             result.append(False)
         elif points is None:
-            # GDI+ does not look at a holam or a joiner that begins a run.
+            # The library does not look at a holam or a joiner that begins a run.
             alone = _KINDS[character] in (HOLAM, JOINER)
             points = _Points(_KINDS[character] if alone else NONE)
             result.append(False if alone else None)

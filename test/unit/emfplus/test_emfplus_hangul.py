@@ -5,16 +5,16 @@ from pathlib import Path
 import pytest
 from fontTools.ttLib import TTFont
 
-from pillow_wmf import FontCollection, FontFace, play
-from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, hangul
+from pillow_wmf import FontCollection, FontFace, hangul, play
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed
 from pillow_wmf.emfplus.constants import DriverStringOption, TextRenderingHint
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawDriverString, DrawString
-from pillow_wmf.emfplus.east_asia import HANGUL
-from pillow_wmf.emfplus.hangul import CIRCLE, Kind, clusters, kind
 from pillow_wmf.emfplus.objects import Font, StringFormat
-from pillow_wmf.emfplus.shaped_glyphs import Shaping
+from pillow_wmf.hangul import CIRCLE, Kind, clusters, kind
 from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.scripts import HANGUL
+from pillow_wmf.shaped_glyphs import Shaping
 
 FONT = Path(__file__).resolve().parents[2] / "fonts" / "hangul.ttf"
 L, V, T, OLD_L, OLD_V, OLD_T = "ᄀ", "ᅡ", "ᆨ", "ᄓ", "ᅶ", "ᇃ"

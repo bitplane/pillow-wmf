@@ -635,7 +635,7 @@ class SystemFontCollection(FontCollection):
             if entry.raster or entry.symbol or not all(codepoint in entry.coverage for codepoint in arabic):
                 continue
             fallback = self._load(entry)
-            if fallback is not None and fallback.arabic_shaper is not None:
+            if fallback is not None and fallback.shaper("arab") is not None:
                 if entry.family.casefold() != family:
                     self._report(request, fallback, "Arabic fallback")
                 return fallback

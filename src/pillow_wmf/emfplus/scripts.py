@@ -7,6 +7,39 @@ import re
 from collections.abc import Iterator, Sequence
 from functools import lru_cache
 
+from ..scripts import (
+    ARABIC,
+    ARMENIAN,
+    BENGALI,
+    BRAILLE,
+    CANADIAN,
+    CHEROKEE,
+    CYRILLIC,
+    DEVANAGARI,
+    ETHIOPIC,
+    GEORGIAN,
+    GREEK,
+    GUJARATI,
+    GURMUKHI,
+    HEBREW,
+    KANNADA,
+    KHMER,
+    LAO,
+    LATIN,
+    MALAYALAM,
+    MONGOLIAN,
+    MYANMAR,
+    OGHAM,
+    ORIYA,
+    RUNIC,
+    SINHALA,
+    SYRIAC,
+    TAMIL,
+    TELUGU,
+    THAANA,
+    THAI,
+    TIBETAN,
+)
 from . import east_asia
 
 # In the tables regular expressions stand for sets of characters.
@@ -61,13 +94,6 @@ DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u20
 # Each of them, or several of the same, is shaped and placed by itself.
 SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE) + "|[\u200c\u200d]")
 BLANKS = " " + WIDE
-# GDI+'s numbers for scripts; those of East Asia are in ``east_asia``.
-LATIN, GREEK, CYRILLIC, ARMENIAN = 1, 3, 4, 5
-HEBREW, ARABIC, SYRIAC, THAANA = 6, 7, 8, 9
-DEVANAGARI, BENGALI, GURMUKHI, GUJARATI, ORIYA, TAMIL, TELUGU, KANNADA, MALAYALAM, SINHALA = range(10, 20)
-THAI, LAO, TIBETAN, MYANMAR, GEORGIAN = 20, 21, 22, 23, 24
-ETHIOPIC, CHEROKEE, CANADIAN, OGHAM, RUNIC = 25, 26, 27, 28, 29
-KHMER, MONGOLIAN, BRAILLE = 30, 31, 32
 CONTROL = 44
 BRACKETS, NUMBER = 65, 66  # Runs that are not of GDI+'s own numbers.
 PRIVATE = 42  # Characters for private use.
@@ -154,13 +180,6 @@ def code_units(text: str) -> str:
     if not text or max(text) <= "\uffff":
         return text
     return "".join(map(chr, memoryview(text.encode("utf-16-le", "surrogatepass")).cast("H")))
-
-
-def paired(text: str, at: int) -> str:
-    """The character beyond U+FFFF whose surrogates begin at ``at``, or nothing."""
-    if "\ud800" <= text[at] <= "\udbff" and at + 1 < len(text) and "\udc00" <= text[at + 1] <= "\udfff":
-        return chr(0x10000 + (ord(text[at]) - 0xD800 << 10) + ord(text[at + 1]) - 0xDC00)
-    return ""
 
 
 @lru_cache(4096)

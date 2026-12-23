@@ -1,11 +1,11 @@
-"""Runs holding Arabic letters, laid out as Uniscribe's ScriptString functions do for the language pack.
+"""Runs holding Arabic or Syriac letters, laid out as Uniscribe's ScriptString functions do for the language pack.
 
 GDI hands the language pack the whole run. It breaks the run into items by
 bidirectional level (``bidi``) and script (``itemize``), with control
 characters and characters the face cannot draw in items of their own. Each
 item is shaped and placed whole:
 
-* an Arabic item through the face's OpenType layout (``shaping``), its
+* an Arabic or Syriac item through the face's OpenType layout (``shaping``), its
   glyphs advancing by their cached widths; Arabic punctuation read left to
   right is shaped reversed;
 * any other item read right to left, digits of the Arabic scripts, marks on
@@ -29,7 +29,8 @@ that neither its ascent nor its descent falls short of the face's: the same
 ratio that brings either to the face's, the smaller one, at least three
 quarters, and only when it differs from one by more than about a fortieth.
 A face without OpenType Arabic layout, or without all ten digits of an
-Arabic script, cannot draw its items.
+Arabic script, cannot draw its items. One without layout for Syriac draws
+its own letters here, where Windows takes another of its fonts.
 
 Explicit advances fit each item to its characters' (``uniscribe``). A run of
 one item is drawn in one call under the run's own alignment. Otherwise the
@@ -50,9 +51,11 @@ text of an ordinary run follows serves here too.
 
 import math
 import unicodedata
+from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
 from functools import cached_property
+from typing import NamedTuple
 
 from .bidi import combining, level_runs, mirrored, zero_width
 from .bidi_classes import KINDS, LATIN, Shape, Trait, kind_of
@@ -62,7 +65,7 @@ from .mapping import rounded
 from .numeric import float32, mul_div
 from .objects import GlyphIndices, UnicodeText
 from .opentype import MARK
-from .shaping import attaches, clusters
+from .shaping import attaches, circled, clusters, joining_forms, marked_letters, syriac_forms, uncircled
 from .text import LANGUAGE_PACK_FACE
 from .text_encoding import blank_control
 from .text_layout import TextLayout, carried_space
@@ -71,7 +74,8 @@ from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kas
 FALLBACK_FACE = LANGUAGE_PACK_FACE
 ARABIC_CHARSET = 178
 # The scripts items are told apart by; others go by their Unicode names.
-ARABIC, NUMBER, NEUTRAL, COMMON, CONTROL, WESTERN = "ARABIC", "number", "neutral", "common", "control", "LATIN"
+ARABIC, SYRIAC, NUMBER, NEUTRAL, COMMON = "ARABIC", "SYRIAC", "number", "neutral", "common"
+CONTROL, WESTERN = "control", "LATIN"
 HANGUL = "HANGUL"
 _DIGITS = {
     name: "".join(map(chr, range(zero, zero + 10))) for name, zero in (("arabic-indic", 0x660), ("extended", 0x6F0))
@@ -90,6 +94,8 @@ def _script(character):
             return name
     if unicodedata.bidirectional(character) == "AN":
         return "arabic-indic"
+    if 0x700 <= code < 0x750:
+        return SYRIAC
     if 0x600 <= code < 0x780 or 0x870 <= code < 0x900:
         return ARABIC
     if _presentation_form(character):
@@ -105,8 +111,8 @@ def _script(character):
 
 
 def has_arabic(characters):
-    """Whether a run holds a character of the Arabic scripts."""
-    return any(_presentation_form(c) or _script(c) in (ARABIC, *_DIGITS) for c in characters)
+    """Whether a run holds a character of the Arabic scripts, or of another in ``ENGINES``."""
+    return any(_presentation_form(c) or _script(c) in (*ENGINES, *_DIGITS) for c in characters)
 
 
 def _cluster_script(characters, cluster):
@@ -219,7 +225,6 @@ class _Strike:
 
     def __init__(self, context, request, face):
         self.context, self.request, self.face = context, request, face
-        self.shaper = face.arabic_shaper
         self._widths = {}
 
     @cached_property
@@ -276,7 +281,8 @@ class _Strike:
 
     def spaces_mark(self, glyph):
         """Whether a generic combining mark's glyph keeps its width, not being a mark in the face's GDEF table."""
-        return self.shaper is None or self.shaper.classes is None or self.shaper.glyph_class(glyph) != MARK
+        shaper = self.face.shaper("arab")
+        return shaper is None or shaper.classes is None or shaper.glyph_class(glyph) != MARK
 
     def pixels(self, widths):
         """Cached widths as whole device pixels, rounded along the run."""
@@ -309,9 +315,9 @@ class _Strike:
         wide, plain = (rounded(average * strike.advance_fixed / sy) for strike in (font, natural))
         return abs(mul_div(wide, vertical, plain)) if plain else vertical, vertical
 
-    def positioned(self, shaped, widths):
-        """The logical advances and offsets the face's GPOS table gives shaped glyphs of cached ``widths``."""
-        advances, offsets = self.shaper.positioner.position(shaped, self.pixels(widths), self.em)
+    def positioned(self, positioner, shaped, widths):
+        """The logical advances and offsets a GPOS table of the face gives shaped glyphs of cached ``widths``."""
+        advances, offsets = positioner.position(shaped, self.pixels(widths), self.em)
         for index, glyph in enumerate(shaped):
             if not glyph.advances:
                 advances[index] = 0
@@ -338,9 +344,8 @@ class _Strike:
             placed = end
         return result
 
-    @cached_property
-    def kashida(self):
-        glyphs = self.shaper.extenders or tuple(filter(None, (self.cmap.get(0x640, 0),)))
+    def kashida(self, shaper):
+        glyphs = shaper.extenders or tuple(filter(None, (self.cmap.get(0x640, 0),)))
         if not glyphs:
             return Kashida()
         return Kashida(glyphs[0], min(map(self.width, glyphs)), self.pixels([self.width(glyphs[0])])[0])
@@ -357,8 +362,61 @@ class _Strike:
         return ascent, height - ascent
 
 
+def _syriac_glyphs(strike, shaper, text, backward):
+    """Those of ``_joined_glyphs`` for Syriac, where marks that begin an item stand on dotted circles."""
+    shown = circled(text)
+    shaped, starts = _joined_glyphs(strike, shaper, shown, backward, syriac_forms)
+    return shaped, uncircled(starts, shown, text)
+
+
+def _joined_glyphs(strike, shaper, text, backward, forms=joining_forms):
+    """The glyphs of joining letters and the one each character's cluster starts at, both in logical order."""
+    if backward:
+        shaped = shaper.shape(text, strike.cmap, strike.blank, forms)
+        return shaped, clusters(shaped, map(attaches, text))
+    # Uniscribe shapes such an item, of punctuation, as if it read the other way, marks after their letters, and
+    # reverses the glyphs: a mark then comes before what it sits on. It looks for the joiners that take a blank
+    # glyph without undoing the reversal, so a joiner also blanks the character as far from the item's other end.
+    order = [index for group in reversed(marked_letters(text)) for index in group]
+    source = "".join(text[index] for index in order)
+    shaped = shaper.shape(source, strike.cmap, strike.blank, forms)
+    last = len(text) - 1
+    for glyph in shaped:
+        if zero_width(source[last - glyph.cluster]):
+            glyph.glyph, glyph.advances = strike.blank, False
+    heads = clusters(shaped, map(attaches, source))
+    ends = [min((start for start in heads if start > head), default=len(shaped)) for head in heads]
+    starts = [0] * len(text)
+    for position, index in enumerate(order):
+        starts[index] = len(shaped) - ends[position]
+    shaped.reverse()
+    for glyph in shaped:
+        glyph.cluster = last - glyph.cluster
+        glyph.members = tuple(last - member for member in reversed(glyph.members))
+    return shaped, starts
+
+
+class _Engine(NamedTuple):
+    """What shapes the items of a script."""
+
+    # What fonts call the script.
+    tag: str
+    # Gives the glyphs of an item and where each character's cluster starts, from its strike, the face's shaper for
+    # the tag, the text and whether it reads right to left.
+    glyphs: Callable
+    # Whether a face without the script's tables leaves its text to the fallback face, or draws its own letters.
+    falls_back: bool
+
+
+# The scripts whose items are shaped; those of others take the glyph of each character.
+ENGINES = {
+    ARABIC: _Engine("arab", _joined_glyphs, True),
+    SYRIAC: _Engine("syrc", _syriac_glyphs, False),
+}
+
+
 class ArabicRun:
-    """One ExtTextOut call whose characters hold Arabic; ``context`` is the ``TextPreparation`` laying it out."""
+    """One ExtTextOut call whose characters hold Arabic or Syriac; ``context`` is the ``TextPreparation`` laying it out."""
 
     def __init__(self, context, request, face, characters, reversed_reading, origin, alignment, options, advances):
         self.context = context
@@ -426,18 +484,20 @@ class ArabicRun:
     def _shape(self, backward, script, missing, indices):
         text = "".join(self.characters[index] for index in indices)
         strike = self.strike
-        arabic = script == ARABIC
-        if arabic and strike.shaper is None:
-            missing = True
-        nominal = False
+        engine = ENGINES.get(script)
+        shaper = engine and strike.face.shaper(engine.tag)
+        if engine and shaper is None and not missing:
+            missing = engine.falls_back
+            if not missing:
+                self.context.fonts.report_unshaped(strike.request, strike.face, script.title())
         if missing:
             fallback = self.fallback
-            nominal = fallback is None or (arabic and fallback.shaper is None)
             strike = fallback or strike
+            shaper = engine and fallback and fallback.face.shaper(engine.tag)
         if backward:
             text = "".join(map(mirrored, text))
-        if arabic and not nominal:
-            return self._shape_arabic(strike, text, indices, backward)
+        if shaper:
+            return self._shape_with(engine, shaper, strike, text, indices, backward)
         if script == CONTROL:
             alone = not all(strike.cmap.get(ord(character)) for character in text)
             if backward or not alone or all(map(zero_width, text)):
@@ -446,18 +506,16 @@ class ArabicRun:
             return self._shape_plain(strike, text, indices, backward)
         return self._shape_raw(strike, text, indices)
 
-    def _shape_arabic(self, strike, text, indices, backward):
-        if backward:
-            shaped = strike.shaper.shape(text, strike.cmap, strike.blank)
-            starts = clusters(text, shaped)
-        else:
-            shaped, starts = self._shape_leftward(strike, text)
+    @staticmethod
+    def _shape_with(engine, shaper, strike, text, indices, backward):
+        """An item that a script's engine shapes, by cached widths and the face's GPOS table."""
+        shaped, starts = engine.glyphs(strike, shaper, text, backward)
         glyphs = [glyph.glyph for glyph in shaped]
         widths, offsets = [strike.width(glyph) for glyph in glyphs], None
-        if strike.shaper.positioner is None:
+        if shaper.positioner is None:
             advances = [width if glyph.advances else 0 for glyph, width in zip(shaped, widths, strict=True)]
         else:
-            advances, offsets = strike.positioned(shaped, widths)
+            advances, offsets = strike.positioned(shaper.positioner, shaped, widths)
         kinds = [glyph.kind for glyph in shaped]
         marks = [glyph.mark for glyph in shaped]
         if backward:
@@ -476,43 +534,9 @@ class ArabicRun:
             offsets=offsets,
             arabic=True,
             strike=strike,
-            kashida=strike.kashida,
+            kashida=strike.kashida(shaper),
             width=sum(advances),
         )
-
-    @staticmethod
-    def _shape_leftward(strike, text):
-        """The glyphs of Arabic punctuation read left to right, and the glyph each character's cluster starts at.
-
-        Uniscribe shapes such an item as if it read the other way, marks
-        after their letters, and reverses the glyphs: a mark then comes
-        before what it sits on. It looks for the joiners that take a blank
-        glyph without undoing the reversal, so a joiner also blanks the
-        character as far from the item's other end.
-        """
-        groups = []
-        for index, character in enumerate(text):
-            if groups and attaches(character):
-                groups[-1].append(index)
-            else:
-                groups.append([index])
-        order = [index for group in reversed(groups) for index in group]
-        source = "".join(text[index] for index in order)
-        shaped = strike.shaper.shape(source, strike.cmap, strike.blank)
-        last = len(text) - 1
-        for glyph in shaped:
-            if zero_width(source[last - glyph.cluster]):
-                glyph.glyph, glyph.advances = strike.blank, False
-        heads = clusters(source, shaped)
-        ends = [min((start for start in heads if start > head), default=len(shaped)) for head in heads]
-        starts = [0] * len(text)
-        for position, index in enumerate(order):
-            starts[index] = len(shaped) - ends[position]
-        shaped.reverse()
-        for glyph in shaped:
-            glyph.cluster = last - glyph.cluster
-            glyph.members = tuple(last - member for member in reversed(glyph.members))
-        return shaped, starts
 
     def _shape_plain(self, strike, text, indices, backward, control=False, alone=False):
         """An item whose characters take their nominal glyphs and cached widths; formatting ones are blank.
