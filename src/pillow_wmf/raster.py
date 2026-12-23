@@ -688,8 +688,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             return NATIVE_FAILURE  # A radius past 2^31 fails natively.
 
     def _apply_angle_arc(self, call, prepared, result):
-        if prepared is NATIVE_FAILURE:
-            return
         a = call.kwargs
         x, y, radius = a["x"], a["y"], a["radius"]
         box = (x - radius, y - radius, x + radius, y + radius)
@@ -1089,8 +1087,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         return None
 
     def _apply_line_to(self, call, prepared, result):
-        if prepared is NATIVE_FAILURE:
-            return
         a = call.kwargs
         start = self._start_point(line=True)
         self._stroke_path(DevicePath.polyline((start, self._path_point(a["x"], a["y"]))), extend=True)
@@ -1668,9 +1664,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if a["mode"] not in (FLOODFILLBORDER, FLOODFILLSURFACE):
             return NATIVE_FAILURE
 
-    def _apply_ext_flood_fill(self, call, prepared, result):
-        if prepared is not NATIVE_FAILURE:
-            self._apply_flood_fill(call, prepared, result)
+    _apply_ext_flood_fill = _apply_flood_fill
 
     def _capture_saved_state(self):
         self._state.use_pen()

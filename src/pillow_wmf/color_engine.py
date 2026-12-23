@@ -329,18 +329,6 @@ def colour_lookup(colorfulness: int, tint: int, illuminant: int) -> ColourLookup
     return entry
 
 
-def colour_map(colorfulness: int, tint: int, illuminant: int) -> bytes:
-    """Materialize the 32**3 mapped colours as RGB bytes, red index fastest."""
-    entry = colour_lookup(colorfulness, tint, illuminant)
-    return b"".join(map(entry, range(32**3)))
-
-
-def _entry_reader(table: bytes | ColourLookup) -> ColourLookup:
-    if isinstance(table, bytes):
-        return lambda index: table[3 * index : 3 * index + 3]
-    return table
-
-
 INDEX = tuple(256 + round(v * 7935 / 255) for v in range(256))
 
 
@@ -376,8 +364,8 @@ class MappedBitmap(Source):
 
     virtual_rows = True
 
-    def __init__(self, bitmap: RGBBitmap, table: bytes | ColourLookup, column: int, row: int, step: int = 1):
-        self.bitmap, self.lookup = bitmap, _entry_reader(table)
+    def __init__(self, bitmap: RGBBitmap, lookup: ColourLookup, column: int, row: int, step: int = 1):
+        self.bitmap, self.lookup = bitmap, lookup
         self.column, self.row_offset, self.step = column, row, step
         self.width, self.height = bitmap.width, bitmap.height
         self.rows: dict[int, bytes] = {}
@@ -408,10 +396,8 @@ class MappedView(Source):
     row ``row + y_step * y``; ``phase_x`` shifts the dither column.
     """
 
-    def __init__(
-        self, view, table: bytes | ColourLookup, column: int, row: int, x_step: int, y_step: int, phase_x: int
-    ):
-        self.view, self.lookup = view, _entry_reader(table)
+    def __init__(self, view, lookup: ColourLookup, column: int, row: int, x_step: int, y_step: int, phase_x: int):
+        self.view, self.lookup = view, lookup
         self.column, self.row, self.x_step, self.y_step, self.phase_x = column, row, x_step, y_step, phase_x
         self.width, self.height, self.valid = view.width, view.height, view.valid
 
