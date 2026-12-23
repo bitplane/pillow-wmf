@@ -554,17 +554,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._state.ended_at(path.commands[-1][-1])
 
     def _start_point(self, *, line=False):
-        """The 28.4 point a *To call starts from.
-
-        LineTo alone starts at the logical point, or at the whole pixel an arc or text ended in, when it draws a
-        solid one-pixel ``line`` by itself: not in a path nor on a GM_ADVANCED page that scales.
+        """The 28.4 point a *To call starts from: for a plain ``line``, the logical point, or the whole pixel an arc
+        or text ended in.
         """
         start = tuple(int32(value) for value in self._state.current.start(self.mapping))
-        if not line or self._state.recording_path:
-            return start
-        pen, mapping = self._state.pen, self.mapping
-        scaled = mapping.graphics_mode == GM_ADVANCED and (mapping.rotated or not mapping.translation_only)
-        if scaled or pen.geometric or pen.styled or not self._painter().realized_pen.cosmetic:
+        if not line or not self._state.plain_line:
             return start
         logical = self._state.current.logical
         return self._path_point(*logical) if logical is not None else (start[0] & ~15, start[1] & ~15)

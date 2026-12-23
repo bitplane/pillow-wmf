@@ -541,17 +541,18 @@ class Recorder(TraceContext):
         """Whether lines reach past their figure. A path's are measured before the pen strokes them."""
         return not state.recording_path and state.extent() != (0, 0)
 
-    def _start(self, state: _State) -> tuple[tuple, tuple, tuple]:
+    def _start(self, state: _State, *, line=False) -> tuple[tuple, tuple, tuple]:
         """The current position for a *To call's bounds: logical points, exact
         28.4 points, then device pixels.
 
         The line starts from the device point drawing last left, if that still
         holds, even when the transform has changed since: for a wide pen the
         exact point, for a one-pixel pen or a path the pixels it lies across.
+        A plain ``line`` starts from the logical point instead.
         """
-        device = state.current.device
-        if device is None:
-            return (state.current.logical,), (), ()
+        logical, device = state.current.logical, state.current.device
+        if device is None or (line and logical is not None and state.plain_line):
+            return (logical,), (), ()
         if self._wide(state):
             return (), (device,), ()
         left, top, right, bottom = _across((device,))
@@ -1106,7 +1107,7 @@ class Recorder(TraceContext):
 
     def _record_line_to(self, a, state, records):
         records.append(fixed.LineTo(a["x"], a["y"]))
-        self._draw(state, self._line_box(state, ((a["x"], a["y"]),), self._start(state)))
+        self._draw(state, self._line_box(state, ((a["x"], a["y"]),), self._start(state, line=True)))
         state.drawn_to(a["x"], a["y"])
 
     def _points(self, a, state, records, wide, narrow, *, key="points", to=False):

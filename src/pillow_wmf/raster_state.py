@@ -404,6 +404,16 @@ class DrawingState:
             return False
         return self.pen.geometric or not is_hairline(self.pen.width, self.mapping.linear_scale[0])
 
+    @property
+    def plain_line(self) -> bool:
+        """Whether LineTo draws a solid one-pixel line by itself: not in a path nor on a GM_ADVANCED page that scales.
+
+        Such a line starts at the logical point, not where drawing left off.
+        """
+        mapping = self.mapping
+        scaled = mapping.graphics_mode == GM_ADVANCED and (mapping.rotated or not mapping.translation_only)
+        return not (self.recording_path or scaled or self.pen.styled or self.wide_pen)
+
     # The page and the world
 
     def _transform(self, changed: bool, *, scale: bool = True) -> bool:

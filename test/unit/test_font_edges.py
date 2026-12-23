@@ -170,6 +170,20 @@ def test_moving_to_where_text_ended_starts_from_the_whole_point(fonts, context):
     assert dc._state.current.device is None
 
 
+def test_the_language_pack_moves_the_position_along_the_line(fonts):
+    """In logical units: by the pixels where such a run ends, it would leave the line on a scaled page."""
+    dc = RasterContext(128, 128, fonts=fonts)
+    dc.set_map_mode(8)
+    dc.set_window_extent(100, 100)
+    dc.set_viewport_extent(96, 64)
+    dc.select_object(dc.create_font(Font(face_name=b"PWE Vector", height=-12, weight=400)))
+    dc.set_text_alignment(1)
+    for y in range(5, 12):
+        dc.move_to(5, y)
+        dc.ext_text_out(0, 0, UnicodeText("A \u05d0\u05d1"))
+        assert dc._state.position[1] == y
+
+
 def test_a_recorder_keeps_the_end_of_text_through_a_transform_change(fonts):
     """The next run starts where it does on a DC that draws."""
     ends = []
