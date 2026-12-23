@@ -75,17 +75,17 @@ REFUSALS = {
         "emfplus/tiff_pixels.py",
         "_tiff_zeros",
         "TIFF images with alpha of a compression that Windows does not know",
-    ): "#485",
+    ): "#504",
     (
         "emfplus/tiff_pixels.py",
         "load_tiff",
         "TIFF images of {} bits with the predictor of floating point numbers",
-    ): "#485",
+    ): "#504",
     (
         "emfplus/tiff_samples.py",
         "check_samples",
         "TIFF images in {}, which are not read as Windows reads them",
-    ): "#485",
+    ): "#504",
     (
         "emfplus/wmf_picture.py",
         "stated_window",
