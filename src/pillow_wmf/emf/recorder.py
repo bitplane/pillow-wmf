@@ -25,17 +25,19 @@ import contextlib
 import heapq
 import struct
 from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from itertools import batched
 from math import copysign, floor
 
 from ..binary import ResourceLimitError
-from ..bitmap import read_dib
-from ..bitmap16 import read_bitmap16
+from ..bitmap import read_dib, read_pattern_dib
+from ..bitmap16 import monochrome_layout, read_bitmap16
 from ..clip import region_outlines
 from ..constants import (
     ALTERNATE,
     BS_HATCHED,
     BS_NULL,
+    BS_PATTERN,
     BS_SOLID,
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
@@ -60,10 +62,12 @@ from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Ma
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import BitmapData, FontRequest, RegionGeometry
+from ..paint import uses_source
 from ..raster import RasterContext, brush_created, ext_pen_created, text_path_figures
 from ..raster_state import DrawingState, Pen, RecordedPath
 from ..stroke import realize_pen
 from ..trace import TraceContext
+from ..transfer import monochrome_pattern
 from ..world import in_range as in_world_range
 from ..world import modified as modified_world
 from . import bitmaps, fixed, text, variable
@@ -366,6 +370,8 @@ class _State(DrawingState):
 class Recorder(TraceContext):
     """A recording DC emulator producing native-shaped EMF records."""
 
+    scale_rounding = staticmethod(float32)
+
     def __init__(
         self,
         *,
@@ -499,9 +505,8 @@ class Recorder(TraceContext):
     def _shape_box(self, state: _State, a) -> tuple[Rect, Rect]:
         """A shape's logical box, and the box its record holds.
 
-        In GM_COMPATIBLE both have their edges in device order, and the
-        record's far ones are moved in by a pixel: mapped to 28.4 device
-        units, less 16, and back.
+        In GM_COMPATIBLE both have their edges in device order. The record's
+        go to 28.4 device units and back, the far ones moved in by a pixel.
         """
         left, top, right, bottom = (a[key] for key in ("left", "top", "right", "bottom"))
         if state.mapping.graphics_mode != GM_COMPATIBLE:
@@ -509,8 +514,10 @@ class Recorder(TraceContext):
         across, down = self._mirrored(state)
         left, right = sorted((left, right), reverse=across)
         top, bottom = sorted((top, bottom), reverse=down)
-        x, y = state.mapping.fixed_point(right, bottom)
-        return (left, top, right, bottom), (left, top, *state.mapping.fixed_logical_point(x - 16, y - 16))
+        near, far = state.mapping.fixed_points(((left, top), (right, bottom)))
+        near = state.mapping.fixed_logical_point(*near)
+        far = state.mapping.fixed_logical_point(far[0] - 16, far[1] - 16)
+        return (left, top, right, bottom), (*near, *far)
 
     def _extent(self, state: _State, *, frame: bool = False) -> tuple[int, int]:
         """How far a wide stroke reaches past its figure, per axis in 28.4.
@@ -525,8 +532,10 @@ class Recorder(TraceContext):
         pen = state.pen_object
         geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
         geometric = geometric and bool(pen.realize[1]["style"] & 0x00010000)
-        zero_geometric = geometric and pen.width == 0
-        if pen.style == PS_NULL or (abs(pen.width * state.mapping.linear_scale[0]) <= 1 and not zero_geometric):
+        width = abs(pen.width * state.mapping.linear_scale[0])
+        # A plain pen narrower than a pixel and a half draws a one-pixel line.
+        thin = 0 < width <= 1 if geometric else to_fixed(width) < 24
+        if pen.style == PS_NULL or thin:
             return (0, 0)
         mapping, width = state.mapping, pen.width
         if mapping.rotated:
@@ -796,19 +805,26 @@ class Recorder(TraceContext):
             # creation fails.
             self._created(state, _Object("brush", null=True))
             return
-        # A 32-bit device bitmap is recorded as a bit-field DIB pattern.
+        self._created(state, self._device_brush(layout))
+
+    @staticmethod
+    def _device_brush(layout) -> _Object:
+        """A brush of a bitmap in a device format; a 32-bit one is recorded as a bit-field DIB pattern."""
         cls, usage = (bitmaps.CreateMonoBrush, 2) if layout.device == 1 else (bitmaps.CreateDIBPatternBrushPt, 0)
         block = device_pattern(layout)
-
-        def create(slot):
-            return _offset_record(cls, {"object_index": slot, "usage": usage}, block, lead=BRUSH_MARKER)
-
-        self._created(state, _Object("brush", create))
+        return _Object(
+            "brush", lambda slot: _offset_record(cls, {"object_index": slot, "usage": usage}, block, lead=BRUSH_MARKER)
+        )
 
     def _record_create_dib_pattern_brush(self, a, state, records):
         if read_dib(a["bitmap"], color_usage=a["color_usage"]).compression in (1, 2):
             # Native creation from an RLE DIB fails, leaving nothing to record.
             self._created(state, _Object("brush", null=True))
+            return
+        if a["style"] == BS_PATTERN:
+            pattern = monochrome_pattern(read_pattern_dib(a["bitmap"]))
+            entry = _Object("brush", null=True) if pattern is None else self._device_brush(monochrome_layout(pattern))
+            self._created(state, entry)
             return
         usage = a["color_usage"]
         block = packed_bitmap(a["bitmap"], usage)
@@ -889,13 +905,14 @@ class Recorder(TraceContext):
         # The page transform alone: a world transform left from GM_ADVANCED
         # still places the text but does not enter the scales.
         mapping = state.mapping
-        sx, sy = (float32(v / w) for w, v in zip(*mapping.extents, strict=True))
+        rounded = self.scale_rounding
+        sx, sy = (rounded(Fraction(v, w)) for w, v in zip(*mapping.extents, strict=True))
         if state.layout & 1:
             sx = -sx  # A mirrored DC's page runs leftward.
         (px, py), (mx, my) = self.device.pixels, self.device.millimetres
         # GDI multiplies by the 100 last across and first down.
-        across, down = float32(float32(mx * sx) * 100), float32(float32(sy * 100) * my)
-        return float32(across / px), float32(down / py)
+        across, down = rounded(rounded(mx * sx) * 100), rounded(rounded(sy * 100) * my)
+        return rounded(Fraction(across) / px), rounded(Fraction(down) / py)
 
     def _text_record(self, state, x, y, units, options, rectangle, advances, bounds):
         data = b"".join(ord(unit).to_bytes(2, "little") for unit in units)
@@ -965,6 +982,10 @@ class Recorder(TraceContext):
     def _selected_palette_slot(self, state) -> int | None:
         """The slot of the selected palette; None for the stock one, which is not edited through the file."""
         return None if state.palette_object is None else state.palette_object.slot
+
+    def _record_realize_palette(self, a, state, records):
+        if self._selected_palette_slot(state) is not None:
+            records.append(fixed.RealizePalette())
 
     def _record_set_palette_entries(self, a, state, records):
         slot = self._selected_palette_slot(state)
@@ -1283,7 +1304,11 @@ class Recorder(TraceContext):
         # opens with a move.
         moves = "types" in a and a["types"][:1] == bytes((PT_MOVETO,))
         start = self._start(state) if to and not moves else ((), (), ())
-        bounds = self._clipped(state, self._line_box(state, points, start))
+        figure = narrow in (variable.Polyline16, variable.Polygon16)
+        if figure and not points:
+            return  # The call fails.
+        drawn = not figure or len(points) > 1
+        bounds = self._clipped(state, self._line_box(state, points, start)) if drawn else None
         record_type = narrow if _fits16(points) else wide
         extra = (a["types"],) if "types" in a else ()
         records.append(record_type(bounds or EMPTY_BOX, points, *extra))
@@ -1314,7 +1339,11 @@ class Recorder(TraceContext):
     def _figures(self, figures, state, records, wide, narrow):
         figures = tuple(tuple(tuple(point) for point in figure) for figure in figures)
         flat = tuple(point for figure in figures for point in figure)
-        bounds = self._clipped(state, self._line_box(state, flat))
+        closed = narrow is variable.PolyPolygon16
+        if closed and len(flat) < 2:
+            return  # The call fails.
+        drawn = not closed or min(map(len, figures)) > 1
+        bounds = self._clipped(state, self._line_box(state, flat)) if drawn else None
         record_type = narrow if _fits16(flat) else wide
         records.append(record_type(bounds or EMPTY_BOX, figures))
         self._draw(state, bounds)
@@ -1646,11 +1675,14 @@ class Recorder(TraceContext):
         self._draw(state, bounds)
 
     def _blit(self, cls, a, state, records, *, source=True, extra=None, mask=None, place=None):
+        source = source and a.get("source") is not None
+        if not source and uses_source(a["rop"]):
+            return  # The call fails.
         values = {key: a[key] for key in ("x", "y", "width", "height")}
         values |= {"src_m11": 1.0, "src_m22": 1.0}
         values |= extra or {}
         blocks = ()
-        if source and a.get("source") is not None:
+        if source:
             values |= {"src_x": a["src_x"], "src_y": a["src_y"], "background": _source_background(a["source"], state)}
             blocks = (device_bitmap(a["source"]), mask)
         bounds = (place or self._transfer_bounds)(state, a["x"], a["y"], a["width"], a["height"])
@@ -1693,6 +1725,9 @@ class Recorder(TraceContext):
         self._blit(bitmaps.BitBlt, a, state, records, extra={"rop": a["rop"]})
 
     def _record_dib_stretch_blt(self, a, state, records):
+        if a["source"] is None:
+            self._record_pat_blt(a, state, records)
+            return
         sizes = {"src_width": a["src_width"], "src_height": a["src_height"], "rop": a["rop"]}
         self._blit(bitmaps.StretchBlt, a, state, records, extra=sizes)
 
@@ -1737,15 +1772,18 @@ class Recorder(TraceContext):
         self._packed_transfer(bitmaps.SetDIBitsToDevice, bounds, a, values, state, records)
 
     def _record_stretch_dib(self, a, state, records):
+        if a["source"] is None and uses_source(a["rop"]):
+            return  # The call fails.
         keys = ("x", "y", "width", "height", "src_x", "src_y", "src_width", "src_height", "rop")
         mirrored = not state.mapping.rotated
         bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"], mirrored=mirrored)
         self._packed_transfer(bitmaps.StretchDIBits, bounds, a, {key: a[key] for key in keys}, state, records)
 
     def _packed_transfer(self, cls, bounds, a, values, state, records):
-        """Record a transfer of a packed DIB, which is written as given."""
+        """Record a transfer of a packed DIB, which is written as given; one without a bitmap has no blocks."""
         usage = a["color_usage"]
-        self._transfer(cls, bounds, values | {"usage": usage}, state, records, split_dib(a["source"], usage))
+        blocks = () if a["source"] is None else (split_dib(a["source"], usage),)
+        self._transfer(cls, bounds, values | {"usage": usage}, state, records, *blocks)
 
     def _record_gradient_fill(self, a, state, records):
         vertices = tuple(tuple(vertex) for vertex in a["vertices"])
@@ -1904,7 +1942,6 @@ def _legacy_source(bitmap: BitmapData) -> BitmapData | None:
 
 _SIMPLE = {
     "save_dc": lambda a: fixed.SaveDC(),
-    "realize_palette": lambda a: fixed.RealizePalette(),
     "set_rop2": lambda a: fixed.SetROP2(a["mode"]),
     "set_stretch_mode": lambda a: fixed.SetStretchBltMode(a["mode"]),
     "set_text_color": lambda a: fixed.SetTextColor(a["color"]),

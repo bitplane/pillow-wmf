@@ -29,12 +29,13 @@ from ..emf.player import Playback
 from ..emf.records import ENVELOPE_SIZE, UnknownRecord, interpret_record, record_type
 from ..mapping import Mapping
 from ..numeric import float32 as single
-from ..numeric import int32
+from ..numeric import float32_down, int32
+from ..paint import uses_source
 from ..palette import DEFAULT_COLORS
 from ..text import STOCK_FONTS
 from . import dib_scaling
 from .dib import header_compression, read_dib, read_packed_dib
-from .shared_records import GdiPlusRecords, no_operation, rounded, true_type_stock_font, uses_source
+from .shared_records import GdiPlusRecords, no_operation, rounded, true_type_stock_font
 
 DEFAULT_PALETTE = STOCK_OBJECT | 15
 
@@ -59,9 +60,12 @@ MINIMUM_SIZES = {
 class GdiRecords(GdiPlusRecords, Playback):
     """Plays the records that GDI+ leaves to GDI, fitting the frame onto ``rect`` under ``parent``.
 
-    For a metafile drawn upright these are the frame itself and ``placement.frame_world``;
-    for one turned or on a bitmap, GDI+'s rectangle less its last row and column.
+    ``rect`` is GDI+'s rectangle less its last row and column. While GDI+
+    draws, GDI's arithmetic for the fit rounds down, so a fit of 85/64 comes
+    out a little smaller and a line on a tie lands a row higher.
     """
+
+    fit_rounding = staticmethod(float32_down)
 
     def __init__(self, *args, **options):
         super().__init__(*args, **options)

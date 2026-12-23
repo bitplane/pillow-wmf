@@ -1,9 +1,11 @@
+import struct
 from dataclasses import replace
 
 import pytest
 
 from pillow_wmf import GDI, Call, Limits, Metafile, PlaybackError, Recorder, TraceContext, UnsupportedOperation, play
-from pillow_wmf.wmf import UnknownRecord, fixed
+from pillow_wmf.bitmap import RGBBitmap, encode_dib24
+from pillow_wmf.wmf import UnknownRecord, fixed, variable
 from pillow_wmf.wmf.objects import BitmapData, Font, Palette, Region, Scan
 
 
@@ -259,7 +261,7 @@ def test_playback_resource_limit():
 
 
 def test_bitmap_envelope_arguments_survive_playback():
-    source = BitmapData("dib", bytes(40))
+    source = encode_dib24(RGBBitmap(1, 1, bytes(3)))
     recorder = Recorder()
     recorder.create_pattern_brush(BitmapData("pattern16", bytes(34)))
     recorder.create_dib_pattern_brush(5, 0, source)
@@ -348,6 +350,47 @@ def test_absolute_restore_is_relative_to_the_files_own_save_stack():
     assert backend._save_depth == 1
 
 
+def damaged_dibs():
+    data = encode_dib24(RGBBitmap(2, 2, bytes(12))).data
+    core = struct.pack("<IHHHH", 12, 2, 2, 1, 24) + bytes(16)
+    return {"core": core, "cut": data[:-2], "header": data[:38], "table": data[:14] + b"\x08\0" + data[16:]}
+
+
+@pytest.mark.parametrize("kind", damaged_dibs())
+def test_a_damaged_dib_leaves_its_record_without_one(kind):
+    """Playback drops the record, whatever its operation. Only a StretchDIBits is still called, with no bitmap."""
+    source, pattern = BitmapData("dib", damaged_dibs()[kind]), 0x00F00021
+    recorder = Recorder()
+    recorder.dib_bit_blt(0, 0, 2, 2, 0, 0, pattern, source)
+    recorder.dib_stretch_blt(0, 0, 2, 2, 0, 0, 2, 2, pattern, source)
+    recorder.set_dib_to_device(0, 0, 2, 2, 0, 0, 0, 2, 0, source)
+    recorder.stretch_dib(0, 0, 2, 2, 0, 0, 2, 2, pattern, 0, source)
+    trace = TraceContext()
+    assert play(recorder.metafile(), trace, strict=True) == ()
+    assert [(call.name, call.kwargs["source"]) for call in trace.calls] == [("stretch_dib", None)]
+
+
+@pytest.mark.parametrize("style", [3, 5])
+def test_a_brush_of_a_damaged_dib_leaves_its_slot_free(style):
+    records = [
+        variable.DibCreatePatternBrush(style, 0, BitmapData("dib", damaged_dibs()["cut"])),
+        fixed.CreateBrushIndirect(0, 0xFF, 0),
+        fixed.SelectObject(0),
+    ]
+    trace = TraceContext()
+    assert play(Metafile.build(records), trace, strict=True) == ()
+    assert [call.name for call in trace.calls] == ["create_brush", "select_object"]
+
+
+@pytest.mark.parametrize("scans, drawn", [(1, True), (2, True), (3, False)])
+def test_a_scan_band_needs_the_bits_of_all_its_lines(scans, drawn):
+    recorder = Recorder()
+    recorder.set_dib_to_device(0, 0, 2, 2, 0, 0, 0, scans, 0, encode_dib24(RGBBitmap(2, 2, bytes(12))))
+    trace = TraceContext()
+    play(recorder.metafile(), trace, strict=True)
+    assert len(trace.calls) == drawn
+
+
 def test_malformed_bitmap_fails_natively_and_playback_continues():
     from pillow_wmf import RasterContext
 
@@ -356,14 +399,13 @@ def test_malformed_bitmap_fails_natively_and_playback_continues():
     recorder.set_pixel(1, 1, 255)
     context = RasterContext(3, 3)
     assert play(recorder.metafile(), context, strict=True) == ()
-    assert [call.name for call in context.calls] == ["dib_stretch_blt", "set_pixel"]
+    assert [call.name for call in context.calls] == ["set_pixel"]
     assert context.image.getpixel((0, 0)) == (255, 255, 255)
     assert context.image.getpixel((1, 1)) == (255, 0, 0)
 
 
 def test_bitmap_limits_are_fatal_even_in_tolerant_playback():
     from pillow_wmf import RasterContext
-    from pillow_wmf.bitmap import RGBBitmap, encode_dib24
     from pillow_wmf.wmf.binary import ResourceLimitError
 
     recorder = Recorder()

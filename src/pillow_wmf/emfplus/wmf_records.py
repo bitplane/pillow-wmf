@@ -24,11 +24,12 @@ from ..constants import (
     SYSTEM_FONT,
 )
 from ..numeric import float32 as single
+from ..paint import uses_source
 from ..wmf import RecordType, UnknownRecord, bitmaps, fixed, variable
 from ..wmf.player import Playback
 from .dib import read_wmf_dib
 from .placement import Rect
-from .shared_records import GdiPlusRecords, no_operation, rounded, true_type_stock_font, uses_source
+from .shared_records import GdiPlusRecords, no_operation, rounded, true_type_stock_font
 
 PATTERN_BITMAP_DEPTH = 9  # The offset of the depth in a CreatePatternBrush bitmap.
 MONOCHROME_TABLE = bytes(4) + bytes((255, 255, 255, 0))

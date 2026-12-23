@@ -96,6 +96,20 @@ def accepts_dib(layout):
     )
 
 
+def accepts_pattern(layout):
+    """Whether a pattern brush made of the DIB draws; compressed ones and masks within a longer header do not."""
+    return (
+        accepts_dib(layout)
+        and layout.compression not in (1, 2)
+        and not (layout.header_size > 40 and layout.compression == 3)
+    )
+
+
+def monochrome_pattern(layout):
+    """The pixels of the monochrome brush that a WMF makes of a DIB, or None: GDI makes no such bitmap top-down."""
+    return layout.monochrome() if accepts_pattern(layout) and not layout.top_down else None
+
+
 @dataclass(frozen=True)
 class TransferPreparation:
     """Inputs from the current DC, valid during one preparation operation.
