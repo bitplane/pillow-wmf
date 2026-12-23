@@ -8,11 +8,11 @@ from dataclasses import replace
 from fractions import Fraction
 from itertools import accumulate, compress, groupby, pairwise
 
-from .arabic_text import HANGUL, itemize_letters
 from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
 from .bitmap_font import (
     BitmapFontFace,
 )
+from .complex_text import HANGUL, itemize_letters
 from .constants import (
     GM_ADVANCED,
     TA_RTLREADING,
@@ -54,8 +54,8 @@ def _drawn_apart(face):
     It does Thaana, which has an engine of its own, separators, control
     characters the face lacks, which take a fallback face, and western text
     read left to right in a face whose GSUB table has no Latin script, which
-    it passes to GDI as characters rather than glyphs. Runs holding Arabic
-    are laid out by :mod:`pillow_wmf.arabic_text`.
+    it passes to GDI as characters rather than glyphs. Runs whose script needs it
+    are shaped by :mod:`pillow_wmf.complex_text`.
     """
     latin = None
 
@@ -136,7 +136,7 @@ def without_blanks(blanks, characters, runs):
 
 
 class LanguagePackText(TextRuns):
-    """A text call's runs as the language pack draws them. Those that hold Arabic or Syriac are in ``arabic_text``."""
+    """A text call's runs as the language pack draws them. Those of scripts that need shaping are in ``complex_text``."""
 
     def _analysed(self, face):
         """Whether Uniscribe analyses a face's text: symbol, OEM and double-byte raster faces read left to right."""

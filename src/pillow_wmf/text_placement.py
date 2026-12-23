@@ -19,7 +19,7 @@ from functools import cached_property
 from itertools import accumulate
 from math import ceil, floor
 
-from .arabic_text import itemize_letters
+from .complex_text import itemize_letters
 from .constants import TA_BASELINE, TA_CENTER
 from .gdi import InvalidOperation
 from .mapping import fixed, rounded

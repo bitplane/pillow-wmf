@@ -425,13 +425,15 @@ class ScriptShaper:
     def create(cls, face: FontFace, script: int, *, upright: bool = False) -> "ScriptShaper | None":
         """None for a face without any features for the script."""
         script = LAYOUTS.get(script, OTHERS)
-        if face.layout_scripts.isdisjoint(script.tags):
+        return cls.read(face, script.tags, upright and script.upright or script.layouts)
+
+    @classmethod
+    def read(cls, face: FontFace, tags: tuple[str, ...], layouts=(_Substitutions, _Positions)) -> "ScriptShaper | None":
+        """As ``create``, for what fonts may call the script and the tables to read."""
+        if face.layout_scripts.isdisjoint(tags):
             return None
         with face.tables() as font:
-            found = [
-                layout(font, script.tags) if layout and layout.supports(font, script.tags) else None
-                for layout in (upright and script.upright or script.layouts)
-            ]
+            found = [layout(font, tags) if layout and layout.supports(font, tags) else None for layout in layouts]
         substitutions, positions = (layout if layout and layout.enabled() else None for layout in found)
         return cls(substitutions, positions) if substitutions or positions else None
 
@@ -553,7 +555,7 @@ class Shaping:
         if script == THAANA and shaper is not None and shaper.substitutions:
             return run_of(_thaana(text), hidden=frozenset(cmap(FORMATTING)))
         if script == THAI and shaper is not None:
-            return run_of(_thai(text))
+            return run_of(thai(text))
         if script == HANGUL:
             return run_of(_hangul(text), hidden=frozenset())
         if script in ENGINES and not upright and shaper is not None:
@@ -603,7 +605,7 @@ def _attached(text: str, at: int) -> bool:
     return character == "\u200d" or unicodedata.category(character)[0] == "M"
 
 
-class _Shown(NamedTuple):
+class Shown(NamedTuple):
     """A character that an engine shapes: one of the text, a part of one, or a dotted circle."""
 
     character: str
@@ -613,7 +615,7 @@ class _Shown(NamedTuple):
 
 
 def _from_shown(
-    shown: Iterable[_Shown],
+    shown: Iterable[Shown],
     cmap,
     shaper: ScriptShaper | None,
     known: _Face,
@@ -653,37 +655,37 @@ def _from_shown(
     return run
 
 
-def _hangul(text: str) -> Iterator[_Shown]:
+def _hangul(text: str) -> Iterator[Shown]:
     """Clusters and dotted circles of the engine for Hangul, which composes nothing. Its features for jamo apply
     only to the jamo that it gives them to."""
     at = 0
     for character, feature, begins in hangul.clusters(text):
-        yield _Shown(character, at, not begins, feature)
+        yield Shown(character, at, not begins, feature)
         at += character == text[at]  # A dotted circle comes from the mark after it.
 
 
-def _clustered(text: str, engine: _Engine) -> Iterator[_Shown]:
+def _clustered(text: str, engine: _Engine) -> Iterator[Shown]:
     """Clusters of a letter and what belongs to it, vowel signs split, a dotted circle where the letter is missing,
     also after a reph, and forms of joined letters."""
     forms = joining_forms(text)
     for start, end in pairwise([*_clusters(text, engine), len(text)]):
         if circle := _belongs(text[start]):
-            yield _Shown(CIRCLE, start)
+            yield Shown(CIRCLE, start)
         # A reph that a feature makes is not known yet, and no different from other letters.
         known = engine.reph and not engine.reph_feature and text.startswith(engine.reph, start, end)
         moved = [sequence for sequence in engine.moved if engine.after_moved and sequence in text[start:end]]
         follows = min((text.index(sequence, start) + len(sequence) for sequence in moved), default=end)
         for at in range(start, end):
             if known and at == start + len(engine.reph) and unicodedata.category(text[at])[0] == "M":
-                yield _Shown(CIRCLE, at, True)
+                yield Shown(CIRCLE, at, True)
             feature = engine.after_moved if at >= follows else forms[at]
             for part in engine.split.get(text[at], text[at]):
-                yield _Shown(part, at, circle or at > start, feature if part == text[at] else None)
+                yield Shown(part, at, circle or at > start, feature if part == text[at] else None)
 
 
 def _in_clusters(
-    buffer: list[Entry], shown: list[_Shown], engine: _Engine, substitute: Callable[..., bool]
-) -> tuple[list[Entry], list[_Shown], bool]:
+    buffer: list[Entry], shown: list[Shown], engine: _Engine, substitute: Callable[..., bool]
+) -> tuple[list[Entry], list[Shown], bool]:
     """The glyphs and characters of a run after what an engine does in each cluster and over all of them, and whether
     any lookup was tried. The characters move with their glyphs, as positions find a mark's letter by their order."""
     substituted, result, order = False, [], []
@@ -711,7 +713,7 @@ def _in_clusters(
 
 
 def _rephs(
-    cluster: list[Entry], shown: list[_Shown], engine: _Engine, substitute: Callable[..., bool]
+    cluster: list[Entry], shown: list[Shown], engine: _Engine, substitute: Callable[..., bool]
 ) -> tuple[int, ...]:
     """The glyphs that the feature for a reph makes of one, as other features can join its characters, too."""
     at = "".join(shown[entry.cluster].character for entry in cluster).find(engine.reph) if engine.reph_feature else -1
@@ -722,7 +724,7 @@ def _rephs(
     return tuple(entry.glyph for entry in made)
 
 
-def _ranks(cluster: list[Entry], shown: list[_Shown], engine: _Engine, rephs: tuple[int, ...]) -> list[tuple[int, int]]:
+def _ranks(cluster: list[Entry], shown: list[Shown], engine: _Engine, rephs: tuple[int, ...]) -> list[tuple[int, int]]:
     """What sorts the glyphs of a cluster: vowel signs before the letter and what else goes there, letters, a reph
     after those that nothing separates from it, and the rest. This begins anew after a halt that the font left alone.
     """
@@ -795,7 +797,7 @@ def _clusters(text: str, engine: _Engine) -> list[int]:
     return starts
 
 
-def _thai(text: str) -> list[_Shown]:
+def thai(text: str) -> list[Shown]:
     """Sara am comes apart into nikhahit and sara aa, and the nikhahit goes before the marks above.
 
     This engine shapes Thai only in a font that has OpenType layout for it. A
@@ -812,7 +814,7 @@ def _thai(text: str) -> list[_Shown]:
             shown.insert(place, (NIKHAHIT, at))
             character = SARA_AA
         shown.append((character, at))
-    return [_Shown(character, at, is_mark(character)) for character, at in shown]
+    return [Shown(character, at, is_mark(character)) for character, at in shown]
 
 
 def _indic(text: str, cmap, shaper: ScriptShaper, known: _Face, script: indic.Script, *, backward: bool) -> ShapedRun:
@@ -821,22 +823,22 @@ def _indic(text: str, cmap, shaper: ScriptShaper, known: _Face, script: indic.Sc
     return _run(buffer, clusters, blanks, cmap, shaper, known.kind, backward=backward, always=True)
 
 
-def _hebrew(text: str) -> Iterator[_Shown]:
+def _hebrew(text: str) -> Iterator[Shown]:
     text = ordered_points(text)
     for at, (character, joined) in enumerate(zip(text, pointed(text), strict=True)):
         if joined is None:
-            yield _Shown(CIRCLE, at)
-        yield _Shown(character, at, joined is not False)
+            yield Shown(CIRCLE, at)
+        yield Shown(character, at, joined is not False)
 
 
-def _thaana(text: str) -> Iterator[_Shown]:
+def _thaana(text: str) -> Iterator[Shown]:
     """The engine for Hebrew shapes Thaana too. A vowel sign belongs to the letter before it, or stands on a dotted
     circle, and the glyphs that it hides are those of formatting characters, glyph 0 too where the font lacks them."""
     for at, character in enumerate(text):
         sign = "\u07a6" <= character <= "\u07b0"
         if sign and not (at and ("\u0780" <= text[at - 1] <= "\u07a5" or text[at - 1] == "\u07b1")):
-            yield _Shown(CIRCLE, at)
-        yield _Shown(character, at, sign)
+            yield Shown(CIRCLE, at)
+        yield Shown(character, at, sign)
 
 
 def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, forms=joining_forms) -> ShapedRun:

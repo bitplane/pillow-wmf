@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, BinaryIO
 
 from .constants import MM_ANISOTROPIC
+from .embedded_fonts import NO_FONTS
 from .emf import Metafile as EnhancedMetafile
 from .emf import loader as emf_loader
 from .emf.player import play as play_enhanced
@@ -14,7 +15,7 @@ from .playback import Omission
 from .wmf import Metafile as WindowsMetafile
 from .wmf import loader as wmf_loader
 from .wmf.player import play as play_windows
-from .wrapped import opened, read_file
+from .wrapped import only_page, opened, read_file
 
 if TYPE_CHECKING:
     from .emfplus import Graphics
@@ -24,6 +25,7 @@ def play(
     metafile: WindowsMetafile | EnhancedMetafile | str | os.PathLike[str] | bytes | BinaryIO,
     target: "GDI | Graphics",
     *,
+    page: int = 0,
     rect: tuple[int, int, int, int] | None = None,
     strict: bool = False,
 ) -> tuple[Omission, ...]:
@@ -36,6 +38,9 @@ def play(
       ``RecordingContext``, which does both, a ``TraceContext``, or any ``GDI``.
       EMF+ records are ignored.
     * As GDI+ draws it on an ``emfplus.Graphics``.
+
+    ``page`` is which one of a spool file, from 0, as in ``render``. The fonts that
+    the file has for it come before those of the target.
 
     ``rect`` is where: the left, top, right and bottom in pixels of the target. By
     default it is all of the target's picture, or for an EMF that goes to a target
@@ -61,36 +66,42 @@ def play(
 
         if not isinstance(target, emfplus.Graphics):
             raise TypeError(f"Expected a GDI context or an emfplus.Graphics to play into, not {type(target).__name__}")
-    limits, map_mode = target.limits, None
+    limits, map_mode, carried = target.limits, None, NO_FONTS
     if isinstance(metafile, WindowsMetafile | EnhancedMetafile):
+        only_page(page)
         limits = replace(limits, max_bytes=sys.maxsize)
     else:
         with opened(metafile) as stream:
-            metafile, limits, pict = read_file(stream, limits)
+            metafile, limits, pict, carried, _ = read_file(stream, limits, page)
         if emf_loader.accepts(metafile[: emf_loader.HEADER_BYTES]):
             metafile = emf_loader.read(metafile, limits)
         elif pict is not None:
             map_mode = pict.mode
+    with carried.lent_to(target):
+        return _play(metafile, target, rect, map_mode, strict=strict, limits=limits)
+
+
+def _play(metafile: WindowsMetafile | EnhancedMetafile | bytes, target, rect, map_mode: int | None, **options):
     if not isinstance(target, GDI):
         from .emfplus.player import play as draw_enhanced
         from .emfplus.wmf_picture import play_wmf as draw_windows
 
         if isinstance(metafile, EnhancedMetafile):
-            return draw_enhanced(metafile, target, rect=rect, strict=strict, limits=limits)
-        return draw_windows(metafile, target, rect=rect, map_mode=map_mode, strict=strict, limits=limits)
+            return draw_enhanced(metafile, target, rect=rect, **options)
+        return draw_windows(metafile, target, rect=rect, map_mode=map_mode, **options)
     if isinstance(metafile, bytes):
-        records, embedded = wmf_loader.picture(metafile, limits)
+        records, embedded = wmf_loader.picture(metafile, options["limits"])
         metafile = records if embedded is None else embedded
     if rect is not None:
         saved = target.save_dc()
         try:
-            return _play_gdi(metafile, target, rect, map_mode, strict=strict, limits=limits)
+            return _play_gdi(metafile, target, rect, map_mode, **options)
         finally:
             target.restore_dc(saved)
     size = getattr(target, "size", None)
     if size is not None and (map_mode is not None or isinstance(metafile, EnhancedMetafile)):
         rect = 0, 0, *size
-    return _play_gdi(metafile, target, rect, map_mode, strict=strict, limits=limits)
+    return _play_gdi(metafile, target, rect, map_mode, **options)
 
 
 def _play_gdi(metafile: WindowsMetafile | EnhancedMetafile, target: GDI, rect, map_mode: int | None, **options):

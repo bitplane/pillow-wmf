@@ -256,6 +256,8 @@ class BitmapFontFace:
         """As ``FontFace`` has it, for a face without OpenType tables."""
         return None
 
+    script_shaper = shaper
+
     @classmethod
     def from_bytes(cls, data: bytes) -> tuple[BitmapFontFace, ...]:
         """Every raster and vector face that Windows loads from a ``.fon`` module or ``.fnt`` file, in resource order.

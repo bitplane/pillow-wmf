@@ -7,8 +7,9 @@ and a bright block, all of which are small enough for every decoder to give the 
 
 import struct
 from functools import partial
-from itertools import batched
+from itertools import batched, chain
 
+from emfplus_image_fixtures import Sheet
 from emfplus_image_rule_fixtures import DC_SIZES
 from emfplus_lossy_images import CODED_FILES
 from emfplus_lossy_images import FILES as LOSSY_FILES
@@ -48,7 +49,11 @@ from emfplus_refused_tiff_fixtures import (
     page,
 )
 
-SIZE = 24, 20
+from pillow_wmf.emfplus.constants import InterpolationMode as Mode
+from pillow_wmf.emfplus.drawing import FillRects
+from pillow_wmf.emfplus.images import Bitmap
+
+SIZE, QUARTERS_SIZE = (24, 20), (40, 40)
 JPEG_RESTART = 515
 MARKERS = [bytes((0xFF, 0xD0 + at)) for at in range(8)]
 END = b"\xff\xd9"
@@ -162,10 +167,11 @@ def old_jpeg(
     if kind is None:
         kind = YCBCR if len(components) == 3 else GREY
     fields, _ = page(len(components), 8, kind, compression=OLD_JPEG, strips=strips)
+    form = SHORT if max(size) <= 0xFFFF else LONG
     fields |= {
-        WIDTH_TAG: (SHORT, [size[0]]),
-        HEIGHT_TAG: (SHORT, [size[1]]),
-        ROWS_PER_STRIP: (SHORT, [rows or size[1]]),
+        WIDTH_TAG: (form, [size[0]]),
+        HEIGHT_TAG: (form, [size[1]]),
+        ROWS_PER_STRIP: (form, [rows or size[1]]),
         STRIP_OFFSETS: (LONG, [0] * len(strips)),
         STRIP_COUNTS: (LONG, list(map(len, strips))),
         JPEG_PROC: (SHORT, [1]),
@@ -237,7 +243,7 @@ def tiled(size, tile, data, **options):
         STRIP_OFFSETS: None,
         STRIP_COUNTS: None,
         ROWS_PER_STRIP: None,
-        TILE_WIDTH: (SHORT, [tile[0]]),
+        TILE_WIDTH: (SHORT if tile[0] <= 0xFFFF else LONG, [tile[0]]),
         TILE_LENGTH: (SHORT, [tile[1]]),
         TILE_OFFSETS: (LONG, [0]),
         TILE_COUNTS: (LONG, [len(data)]),
@@ -357,6 +363,71 @@ def space_files():
     yield drawn(1, changes={BITS: None})
 
 
+def quarter_files():
+    """Chroma of a quarter of the size both ways, of which a unit has 18 blocks, more than JPEG allows."""
+    options = {"sampling": (4, 4), "size": QUARTERS_SIZE}
+    rows = drawing(3, **options)
+    strips = apart(rows)
+    yield drawn(**options)
+    yield old_jpeg(strips, rows=32, **options)
+    yield old_jpeg(strips, rows=20, byte_order=">", **options)
+    yield drawn(restart=1, **options)
+    yield old_jpeg(counted(rows, 2), rows=32, restart=2, **options)
+    yield old_jpeg(counted(rows, 1, 4), rows=32, restart=1, **options)
+    yield old_jpeg([data + END for data in strips], rows=32, **options)
+    yield old_jpeg([entropy(whole(rows))[:-150]], order=[DIRECTORY, 0, VALUES, TABLES], **options)
+    tile = 64, 64
+    yield tiled(QUARTERS_SIZE, tile, entropy(whole(drawing(3, (4, 4), tile))), sampling=(4, 4))
+
+
+def far_units(samples, sampling, size):
+    """The drawing in the last columns and rows of a picture that is flat before them."""
+    across, down = sampling
+    columns, rows = -(-size[0] // (8 * across)), -(-size[1] // (8 * down))
+    flat = [(0, 0)] * (across * down) + [(sample, 0) for sample in range(1, samples)]
+    end = drawing(samples, sampling, (min(size[0], 32), min(size[1], 32)))
+    empty = [[flat] * columns] * (rows - len(end))
+    return empty + [[flat] * (columns - len(row)) + row for row in end]
+
+
+def large_cells():
+    """The last columns and rows of pictures around the largest size that JPEG has, and that libjpeg reads."""
+    for samples, sampling, size, in_strip in (
+        (1, (1, 1), (65500, 8), None),
+        (1, (1, 1), (65501, 8), None),
+        (1, (1, 1), (65535, 8), None),
+        (3, (2, 1), (65535, 8), None),
+        (1, (1, 1), (65536, 8), None),
+        (1, (1, 1), (8, 65501), None),
+        (1, (1, 1), (8, 65535), None),
+        (3, (1, 2), (8, 65535), 8192),
+        (1, (1, 1), (8, 65536), 8192),
+        (1, (1, 1), (8, 70000), 16384),
+    ):
+        units = far_units(samples, sampling, size)
+        each = in_strip // (8 * sampling[1]) if in_strip else len(units)
+        strips = [entropy(whole(units[at : at + each])) for at in range(0, len(units), each)]
+        options = {} if samples == 3 else {"components": GREY_TABLES}
+        yield old_jpeg(strips, sampling=sampling, size=size, rows=in_strip, **options), size
+    for tile in ((65520, 16), (65536, 16)):  # Of which the first columns are seen.
+        data = entropy(whole([row[::-1] for row in far_units(1, (1, 1), tile)]))
+        yield tiled((24, 16), tile, data, components=GREY_TABLES), (24, 16)
+
+
+def ends_sheet():
+    """The end of each large picture, and samplings by three."""
+    sheet = Sheet()
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+    by_three = ((drawn(sampling=sampling), SIZE) for sampling in ((3, 3), (4, 3), (3, 4)))
+    for index, (data, size) in enumerate(chain(large_cells(), by_three)):
+        x, y = index % 5 * 25 + 1, index // 5 * 21 + 1
+        width, height = map(min, size, SIZE)
+        source = size[0] - width, size[1] - height, width, height
+        sheet.image(sheet.define(Bitmap.from_file(data)), source, (x, y, width, height))
+        sheet.writer.add(FillRects(0xFF00FF00, [(x + 24, y + 2, 1, 16)], compressed=True, color_brush=True))
+    return sheet.finished()
+
+
 def cells(files):
     for data in files:
         yield data, SIZE
@@ -370,3 +441,6 @@ def cases():
         ("spaces", space_files()),
     ):
         yield f"emfplus-images-old-jpeg-{name}", marked_sheet(cells(files), size=SIZE, step=(25, 21))
+    quarters = ((data, QUARTERS_SIZE) for data in quarter_files())
+    yield "emfplus-images-old-jpeg-quarters", marked_sheet(quarters, columns=3, size=QUARTERS_SIZE, step=(42, 42))
+    yield "emfplus-images-old-jpeg-large", ends_sheet()

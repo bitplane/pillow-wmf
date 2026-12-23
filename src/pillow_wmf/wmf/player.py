@@ -163,7 +163,7 @@ class Playback(Player):
         if name == "delete_object" and arguments["handle"] is None:
             return True  # An empty slot has no backend resource to delete.
         try:
-            result = self.backend.invoke(Call.make(name, **arguments))
+            result = self.backend.invoke(Call.unchecked(name, **arguments))
         except (UnsupportedOperation, InvalidOperation) as error:
             if self.strict and isinstance(error, InvalidOperation):
                 raise PlaybackError(f"Record {index}: {error}") from error

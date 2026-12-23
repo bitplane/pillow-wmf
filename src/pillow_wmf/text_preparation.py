@@ -6,10 +6,10 @@ import math
 from dataclasses import replace
 from fractions import Fraction
 
-from .arabic_text import ArabicRun, has_arabic
 from .bitmap_font import (
     BitmapFontFace,
 )
+from .complex_text import ComplexRun, has_complex, unshaped_scripts
 from .constants import (
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
@@ -136,8 +136,9 @@ class TextPreparation(LanguagePackText):
         explicit = bool(advances)
         language_pack, reversed_reading = self._language_pack(options, characters, face)
         analysed = language_pack and self._analysed(face)
-        if analysed and has_arabic(characters):
-            return self._arabic_text(args, face, characters, reversed_reading, logical_origin, advances)
+        # A recording DC measures letters that do not join as any others.
+        if analysed and has_complex(characters, None if self.measuring else face):
+            return self._complex_text(args, face, characters, reversed_reading, logical_origin, advances)
         if oriented and language_pack and self.measuring:
             return self._recorded_language_pack_text(
                 request, face, characters, reversed_reading, logical_origin, fixed_origin, alignment, advances
@@ -148,6 +149,8 @@ class TextPreparation(LanguagePackText):
         analysed = analysed and not self.measuring
         runs, blanks, parted = None, frozenset(), False
         if analysed:
+            for script in () if isinstance(face, BitmapFontFace) else unshaped_scripts(characters, face):
+                self.fonts.report_unshaped(request, face, script.title())
             characters, advances, runs, blanks, parted = self._read(
                 request, face, characters, reversed_reading, advances, fitted=explicit or not oriented
             )
@@ -308,10 +311,10 @@ class TextPreparation(LanguagePackText):
         )
         return decoded.text, None, advances, rises
 
-    def _arabic_text(self, args, face, characters, reversed_reading, origin, advances):
-        """Lay out a run that holds Arabic or Syriac. It takes the DC's own font and alignment; its parts map them."""
+    def _complex_text(self, args, face, characters, reversed_reading, origin, advances):
+        """Lay out a run that needs shaping. It takes the DC's own font and alignment; its parts map them."""
         options = args.get("options", 0)
-        run = ArabicRun(
+        run = ComplexRun(
             self,
             self._logical_font(self._current_font(), face),
             face,

@@ -17,7 +17,7 @@ from dataclasses import replace
 from functools import partial
 
 from ..binary import FormatError, Limits, ResourceLimitError
-from ..clip import region_outlines
+from ..clip import PolygonRegion, region_outlines, too_tall
 from ..constants import (
     ALTERNATE,
     BLACKONWHITE,
@@ -36,9 +36,7 @@ from ..constants import (
     STOCK_OBJECT,
 )
 from ..gdi import GDI, Handle, UnsupportedOperation
-from ..geometry import coverage_spans
 from ..limits import (
-    CLIP_MARGIN,
     MAX_EMBEDDED_BYTES,
     METAFILE_BYTE_WORK,
     METAFILE_RECORD_WORK,
@@ -57,6 +55,7 @@ from ..objects import (
     PaletteEntries,
     PaletteUpdate,
     RegionGeometry,
+    RegionOutline,
     UnicodeText,
 )
 from ..paint import uses_source
@@ -681,12 +680,10 @@ def fitted_rectangles(rectangles, fit):
     return tuple(result)
 
 
-def turned_rectangles(rectangles, fit, size):
+def turned_region(rectangles, fit) -> RegionOutline | None:
     """Region rectangles under a fit that turns or shears: their transformed outline, filled like a polygon.
 
-    Each corner goes to a whole pixel first.
-
-    The result ends ``CLIP_MARGIN`` pixels beyond a surface of ``size``, or beyond the origin if there is none.
+    Each corner goes to a whole pixel first. None if GDI cannot create the region.
     """
     world = *fit[:4], *map(float, map(whole_pixels, fit[4:]))
     mapping = Mapping(
@@ -696,15 +693,7 @@ def turned_rectangles(rectangles, fit, size):
         [tuple(16 * value for value in mapping.device_point(*point)) for point in loop]
         for loop in region_outlines(rectangles)
     )
-    if not contours:
-        return ()
-    edges = []
-    for axis in range(2):
-        values = [point[axis] for contour in contours for point in contour]
-        edges.append((max(min(values) // 16, -CLIP_MARGIN), min(max(values) // 16 + 1, size[axis] + CLIP_MARGIN)))
-    (left, right), (top, bottom) = edges
-    spans = coverage_spans(contours, left, top, right, bottom, fill_mode=ALTERNATE)
-    return tuple((start, y, end, y + 1) for y, start, end in spans)
+    return None if too_tall(contours) else RegionOutline(PolygonRegion(contours, loose=False))
 
 
 def record_name(kind: int) -> str:
@@ -1042,15 +1031,14 @@ class Playback(Player):
                 return True  # Native playback rejects other modes without a region.
             try:
                 rectangles, fit = region_rectangles(record.region, transformed=True), self.transform.fit
-                if fit[1] or fit[2]:
-                    surface = getattr(self.backend, "surface", None)
-                    size = (surface.width, surface.height) if surface is not None else (0, 0)
-                    rectangles = turned_rectangles(rectangles, fit, size)
-                else:
-                    rectangles = fitted_rectangles(rectangles, fit)
-                geometry = RegionGeometry(rectangles)
             except FormatError:
                 return True  # GDI cannot create the region.
+            if fit[1] or fit[2]:
+                geometry = turned_region(rectangles, fit)
+                if geometry is None:
+                    return True
+            else:
+                geometry = RegionGeometry(fitted_rectangles(rectangles, fit))
             # ExtSelectClipRgn copies the region, so a temporary one suffices.
             ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
             if ok:

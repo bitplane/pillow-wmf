@@ -218,7 +218,7 @@ def test_signatures_show_nothing_private(name):
                 if annotation is not parameter.empty:
                     assert not re.search(r"\b_", str(annotation)), (exported, parameter.name)
     assert name == "pillow_wmf" or not {"play", "play_wmf"} & set(module.__all__)
-    assert list(inspect.signature(play).parameters) == ["metafile", "target", "rect", "strict"]
+    assert list(inspect.signature(play).parameters) == ["metafile", "target", "page", "rect", "strict"]
 
 
 def test_placeable_bounds_fill_a_graphics():
