@@ -141,12 +141,9 @@ def recorded(case):
     return dc.to_bytes()
 
 
-def drawn(case):
+def rows(image):
     """The picture's rows, as runs of a colour that is not white."""
-    dc = RasterContext(128, 128, fonts=FONTS)
-    for _ in perform(dc, case):
-        pass
-    image = dc.image.convert("RGB")
+    image = image.convert("RGB")
     rows, pixels = [], image.load()
     for y in range(image.height):
         runs, x = [], 0
@@ -159,6 +156,13 @@ def drawn(case):
         if runs:
             rows.append(f"{y}:{','.join(runs)}")
     return " ".join(rows)
+
+
+def drawn(case):
+    dc = RasterContext(128, 128, fonts=FONTS)
+    for _ in perform(dc, case):
+        pass
+    return rows(dc.image)
 
 
 def test_the_cases_are_those_windows_ran():
@@ -183,8 +187,10 @@ def test_every_state_call_is_in_the_random_sequences():
 
 
 def test_drawing_and_recording_keep_the_same_state():
-    # How far lines have come along the pen's style only matters where they are drawn.
-    names = [field.name for field in fields(DrawingState) if field.name not in ("mapping", "palette", "dash")]
+    # How far lines have come along the pen's style only matters where they are drawn, and shapes use the transform at
+    # other times: see test_position_calls.py.
+    apart = {"mapping", "palette", "dash", "current", "transform_changed", "inverted", "drawn_pen", "realized_fonts"}
+    names = [field.name for field in fields(DrawingState) if field.name not in apart]
     for seed in range(1000, 1060):
         case = sequence(seed, 40)
         sides = Recorder(), RasterContext(1024, 768)

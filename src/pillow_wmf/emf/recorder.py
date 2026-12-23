@@ -27,7 +27,7 @@ import struct
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import batched
-from math import floor, isfinite
+from math import isfinite
 
 from ..binary import ResourceLimitError
 from ..bitmap import read_dib, read_pattern_dib
@@ -64,7 +64,7 @@ from ..numeric import float32, int32
 from ..objects import BitmapData, FontRequest, RegionGeometry
 from ..paint import uses_source
 from ..raster import RasterContext, brush_created, ext_pen_created, text_path_figures
-from ..raster_state import STATE_CALLS, DrawingState, Pen, RecordedPath
+from ..raster_state import BOX_SHAPES, STATE_CALLS, TEXT_CALLS, DrawingState, Pen, RecordedPath
 from ..stroke import realize_pen, stroke_reach, widened_box
 from ..trace import TraceContext
 from ..transfer import monochrome_pattern
@@ -333,11 +333,7 @@ class _File:
 
 @dataclass
 class _State(DrawingState):
-    """A recording DC: all of it but ``file`` is what SaveDC saves.
-
-    Its pen, brush, palette and clip region are its own. On a recording DC
-    drawing refreshes the cached device position under the current transform.
-    """
+    """A recording DC: all of it but ``file`` is what SaveDC saves. Its pen, brush, palette and clip region are its own."""
 
     file: _File = field(default_factory=_File)
     pen_object: _Object = field(default_factory=lambda: _Object("pen"))
@@ -349,31 +345,39 @@ class _State(DrawingState):
     clip_box: Rect | None = None
     # The meta region's, which clips as well and which nothing but RestoreDC widens.
     meta_box: Rect | None = None
-    # Where the last figure of the path ended (position, device_position and
-    # fixed_position), from which raster continues it across curves.
-    path_position: tuple = ((0, 0), (0, 0), None)
-    # Whether a call changed the transform and none has used it since: until
-    # then the positions stand as the old transform left them.
+
     transform_changed: bool = False
-    # The mapping GDI last inverted, by which an arc's end becomes a logical
-    # position when the transform changes. Few calls invert it.
-    inverted: Mapping | None = None
-    # The 28.4 point text last left the current position at, which a changed
-    # transform leaves alone, unlike an arc's.
-    text_end: tuple[int, int] | None = None
-    # The pen that drawing last used. A new one uses the transform too.
-    drawn_pen: _Object | None = None
+    recording = True
 
-    def __post_init__(self):
-        self.drawn_pen = self.drawn_pen or self.pen_object
+    @property
+    def _pen_used(self):
+        return self.pen_object
 
-    def _transform(self, changed, *, scale=True):
-        self.transform_changed |= changed
-        return super()._transform(changed, scale=scale)
+    @property
+    def wide_pen(self):
+        return self.extent() != (0, 0)
 
     def set_background_color(self, color):
         self.background = color
         return super().set_background_color(color)
+
+    def extent(self, *, frame: bool = False) -> tuple[int, int] | None:
+        """How far a stroke reaches past its figure, as ``stroke_reach`` says for a wide one.
+
+        CreatePen's Rectangle frames are mitred, as geometric pens with miter
+        joins are. Null and one-pixel pens reach nothing, but a zero-width
+        geometric pen reaches its one pixel.
+        """
+        pen = self.pen_object
+        geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
+        geometric = geometric and bool(pen.realize[1]["style"] & 0x00010000)
+        width = abs(pen.width * self.mapping.linear_scale[0])
+        # A plain pen narrower than a pixel and a half draws a one-pixel line.
+        thin = 0 < width <= 1 if geometric else to_fixed(width) < 24
+        if pen.style == PS_NULL or thin:
+            return (0, 0)
+        miter_limit = self.miter_limit if pen.miter or (frame and not geometric) else None
+        return stroke_reach(pen.width, self.mapping, square=pen.square, miter_limit=miter_limit)
 
 
 class Recorder(TraceContext):
@@ -530,24 +534,6 @@ class Recorder(TraceContext):
         far = state.mapping.fixed_logical_point(far[0] - 16, far[1] - 16)
         return (left, top, right, bottom), (*near, *far)
 
-    def _extent(self, state: _State, *, frame: bool = False) -> tuple[int, int] | None:
-        """How far a stroke reaches past its figure, as ``stroke_reach`` says for a wide one.
-
-        CreatePen's Rectangle frames are mitred, as geometric pens with miter
-        joins are. Null and one-pixel pens reach nothing, but a zero-width
-        geometric pen reaches its one pixel.
-        """
-        pen = state.pen_object
-        geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
-        geometric = geometric and bool(pen.realize[1]["style"] & 0x00010000)
-        width = abs(pen.width * state.mapping.linear_scale[0])
-        # A plain pen narrower than a pixel and a half draws a one-pixel line.
-        thin = 0 < width <= 1 if geometric else to_fixed(width) < 24
-        if pen.style == PS_NULL or thin:
-            return (0, 0)
-        miter_limit = state.miter_limit if pen.miter or (frame and not geometric) else None
-        return stroke_reach(pen.width, state.mapping, square=pen.square, miter_limit=miter_limit)
-
     def _stroked(self, state: _State, box: Rect | None, *, frame: bool = False, fixed_points=()) -> Rect | None:
         """A figure's device box, as a stroke reaches past it.
 
@@ -558,7 +544,7 @@ class Recorder(TraceContext):
         """
         if (box is None and not fixed_points) or state.recording_path:
             return None
-        reach = self._extent(state, frame=frame)
+        reach = state.extent(frame=frame)
         corners = [*(point for point in fixed_points)]
         if box is not None:
             corners += [(box[0] * 16, box[1] * 16), (box[2] * 16, box[3] * 16)]
@@ -571,7 +557,7 @@ class Recorder(TraceContext):
 
     def _wide(self, state: _State) -> bool:
         """Whether lines reach past their figure. A path's are measured before the pen strokes them."""
-        return not state.recording_path and self._extent(state) != (0, 0)
+        return not state.recording_path and state.extent() != (0, 0)
 
     def _start(self, state: _State) -> tuple[tuple, tuple, tuple]:
         """The current position for a *To call's bounds: logical points, exact
@@ -581,9 +567,9 @@ class Recorder(TraceContext):
         holds, even when the transform has changed since: for a wide pen the
         exact point, for a one-pixel pen or a path the pixels it lies across.
         """
-        device = state.fixed_position or state.device_position
+        device = state.current.device
         if device is None:
-            return (state.position,), (), ()
+            return (state.current.logical,), (), ()
         if self._wide(state):
             return (), (device,), ()
         left, top, right, bottom = _across((device,))
@@ -635,7 +621,9 @@ class Recorder(TraceContext):
         clip_region = name in ("select_clip_region", "ext_select_clip_region") and a["region"] is not None
         if clip_region and self._object(state, a["region"]).null:
             a = a | {"region": None}  # As NULL: RGN_COPY resets the clip.
-        self._use_transform(state, name)
+        state.use_transform(name)
+        if name in TEXT_CALLS:
+            state.realize_font()
         if state.recording_path and name in _PATH_CALLS:
             self._follow_path(call, state)
         handler(a, state, records)
@@ -653,52 +641,6 @@ class Recorder(TraceContext):
             state.file = replace(state.file, world_transformed=True)
         record = _STATE_RECORDS.get(name)
         return record(a, state) if record is not None else []
-
-    def _use_transform(self, state: _State, name: str) -> None:
-        """Bring the current position up to date with a changed transform, as calls that use it do first.
-
-        ArcTo finds the start of its line before that, but for a new pen or
-        in GM_COMPATIBLE, where shapes map their boxes both ways first. On a
-        page whose extents can be set, those use the change up and leave the
-        position where it was.
-        """
-        compatible = state.mapping.graphics_mode == GM_COMPATIBLE
-        shape = compatible and name in _BOX_SHAPES
-        inverts = shape or name in _TEXT_CALLS
-        pen = name in _PEN_CALLS and state.pen_object is not state.drawn_pen
-        if pen:
-            state.drawn_pen = state.pen_object
-        if not (inverts or pen or name in _TRANSFORM_CALLS):
-            return
-        if state.transform_changed and not (shape and state.mapping.mode in (MM_ISOTROPIC, MM_ANISOTROPIC)):
-            current = state.position, state.device_position, state.fixed_position
-            state.position, state.device_position, state.fixed_position = self._moved(state, *current)
-            state.path_position = self._moved(state, *state.path_position)
-        state.transform_changed = False
-        if state.device_position is None and state.fixed_position is None and self._draws_path(state, name):
-            state.device_position = state.mapping.figure_point(*state.position)
-        if inverts:
-            state.inverted = replace(state.mapping)
-
-    def _draws_path(self, state: _State, name: str) -> bool:
-        """Whether GDI draws a shape as a path, which maps the current position to the device too."""
-        if name in ("rectangle", "polyline", "poly_polyline"):
-            return self._extent(state) != (0, 0) or (name == "rectangle" and state.mapping.rotated)
-        return name in _PATH_SHAPES
-
-    def _moved(self, state: _State, position, device_position, fixed_position) -> tuple:
-        """A position under a changed transform: the logical point, to be mapped anew at its next use.
-
-        An arc leaves only the device point it ends at, in sixteenths of a
-        pixel. GDI maps those back as if they were whole pixels, and by the
-        transform it last inverted, at first none.
-        """
-        if fixed_position is not None:
-            if fixed_position == state.text_end:
-                return position, None, fixed_position
-            inverted = state.inverted
-            position = fixed_position if inverted is None else inverted.device_logical_point(*fixed_position)
-        return position, None, None
 
     # Objects
 
@@ -937,6 +879,8 @@ class Recorder(TraceContext):
             return
         units, measured, box, position, fixed_position = self._text_context(state).measure_text(a)
         recorded = advances or measured
+        if not advances:
+            state.invert_transform()  # The widths measured on the device are recorded in logical units.
         bounds = None
         if box is not None:
             bounds = (box[0], box[1], box[2] - 1, box[3] - 1)
@@ -949,10 +893,7 @@ class Recorder(TraceContext):
         bounds = None if state.recording_path else self._clipped(state, bounds)
         records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, recorded, bounds))
         self._draw(state, bounds)
-        if position is not None:
-            state.position = position
-            state.device_position = None
-            state.fixed_position = state.text_end = fixed_position
+        state.text_ended(position, fixed_position)
 
     def _record_select_palette(self, a, state, records):
         handle = a["handle"]
@@ -1075,7 +1016,7 @@ class Recorder(TraceContext):
             self._draw_figure(state, Call.make(name, **arguments))
             return
         # A wide pen's rectangle takes a world transform that is left as the round shapes do.
-        wide = _world_left(state.mapping) and self._extent(state) != (0, 0)
+        wide = _world_left(state.mapping) and state.extent() != (0, 0)
         box = self._device_rect(state, *outer, closed=rectangle, curved=not rectangle or wide)
         if state.pen_object.style == PS_NULL:
             if state.brush_null:
@@ -1087,7 +1028,7 @@ class Recorder(TraceContext):
             # A width too large to convert to 28.4 insets nothing.
             width = round(width) if width * 16 < CONVERSION_LIMIT else 0
             box = (box[0] + width // 2, box[1] + width // 2, box[2] - (width - 1) // 2, box[3] - (width - 1) // 2)
-        elif rectangle and advanced and self._extent(state) != (0, 0):
+        elif rectangle and advanced and state.extent() != (0, 0):
             # A wide pen reaches out from where the corners are exactly.
             left, top, right, bottom = outer
             corners = ((left, top), (right, top), (right, bottom), (left, bottom))
@@ -1151,8 +1092,8 @@ class Recorder(TraceContext):
             radial_box=box,
         )
 
-    def _stroke_from_position(self, state, path, end):
-        """Account a line from the current position into ``path``; move to ``end``."""
+    def _stroke_from_position(self, state, path):
+        """Account a line from the current position into ``path``; move to where it ends."""
         points = [point for command in path.commands for point in command]
         logical, exact, pixels = self._start(state)
         wide = self._wide(state)
@@ -1163,10 +1104,7 @@ class Recorder(TraceContext):
             # A thin figure spans the pixels its 28.4 points lie across.
             start, exact, points = _union(_across(points), start), (), ()
         self._draw(state, self._stroked(state, start, fixed_points=(*exact, *points)))
-        state.position = (floor(end[0]), floor(end[1]))
-        state.device_position = None
-        state.fixed_position = path.commands[-1][-1]
-        state.text_end = None
+        state.ended_at(path.commands[-1][-1])
 
     def _record_arc_to(self, a, state, records):
         outer, inner = self._shape_box(state, a)
@@ -1178,19 +1116,16 @@ class Recorder(TraceContext):
         path = self._arc_to_path(state, a)
         if path is None:
             return  # A box narrower than an inside-frame pen: the call does nothing.
-        # The current position is the arc's 28.4 end, floored to a logical point.
-        self._stroke_from_position(state, path, state.mapping.floor_logical(path.commands[-1][-1]))
+        self._stroke_from_position(state, path)
 
     def _record_move_to(self, a, state, records):
         records.append(fixed.MoveToEx(a["x"], a["y"]))
-        state.position, state.fixed_position = (a["x"], a["y"]), None
-        state.device_position = None
+        state.move_to(a["x"], a["y"])
 
     def _record_line_to(self, a, state, records):
         records.append(fixed.LineTo(a["x"], a["y"]))
         self._draw(state, self._line_box(state, ((a["x"], a["y"]),), self._start(state)))
-        state.position, state.fixed_position = (a["x"], a["y"]), None
-        state.device_position = state.mapping.figure_point(a["x"], a["y"])
+        state.drawn_to(a["x"], a["y"])
 
     def _points(self, a, state, records, wide, narrow, *, key="points", to=False):
         points = tuple(tuple(point) for point in a[key])
@@ -1207,10 +1142,11 @@ class Recorder(TraceContext):
         extra = (a["types"],) if "types" in a else ()
         records.append(record_type(bounds or EMPTY_BOX, points, *extra))
         self._draw(state, bounds)
-        if to and points and ("types" not in a or _poly_draw_valid(a["types"], len(points))):
-            # A PolyDraw that fails validation is recorded but moves nothing.
-            state.position, state.fixed_position = points[-1], None
-            state.device_position = state.mapping.figure_point(*points[-1])
+        if to and points:
+            if "types" not in a:
+                state.drawn_to(*points[-1])
+            elif _poly_draw_valid(a["types"], len(points)):  # An invalid PolyDraw is recorded but moves nothing.
+                state.poly_drawn(points, a["types"])
 
     def _record_polyline(self, a, state, records):
         self._points(a, state, records, variable.Polyline, variable.Polyline16)
@@ -1254,8 +1190,8 @@ class Recorder(TraceContext):
         if radius < 0:
             return  # A radius past 2^31 fails natively.
         box = (x - radius, y - radius, x + radius, y + radius)
-        path, (cosine, sine) = angle_arc_figure(state.mapping, box, a["start"], a["sweep"])
-        self._stroke_from_position(state, path, (x + radius * cosine, y + radius * sine))
+        path = angle_arc_figure(state.mapping, box, a["start"], a["sweep"])
+        self._stroke_from_position(state, path)
 
     def _record_set_pixel(self, a, state, records):
         records.append(fixed.SetPixelV(a["x"], a["y"], a["color"]))
@@ -1280,16 +1216,7 @@ class Recorder(TraceContext):
     def _path_context(self, state: _State) -> RasterContext:
         """A raster DC that holds the path of the recording DC, to add to it or widen it as raster does."""
         own = replace(state.snapshot(), pen=_raster_pen(state.pen_object))
-        if state.path:
-            # The path starts at the DC's current position. Afterwards it
-            # keeps its own, so figures continue across curves.
-            own.position, own.device_position, own.fixed_position = state.path_position
         return RasterContext.measuring(own)
-
-    def _take_path(self, state: _State, context: RasterContext) -> None:
-        own = context.state
-        state.path = own.path
-        state.path_position = own.position, own.device_position, own.fixed_position
 
     def _follow_path(self, call: Call, state: _State) -> None:
         """Add what a call adds to the path of the recording DC.
@@ -1297,10 +1224,10 @@ class Recorder(TraceContext):
         In GM_COMPATIBLE, ArcTo builds its figure as in GM_ADVANCED, but from
         its inclusive box, as the recording DC does.
         """
-        if call.name in _TEXT_CALLS:
+        if call.name in TEXT_CALLS:
             self._follow_text(call, state)
             return
-        if call.name in _BOX_SHAPES and self._turned_over(state, self._shape_box(state, call.kwargs)[1]):
+        if call.name in BOX_SHAPES and self._turned_over(state, self._shape_box(state, call.kwargs)[1]):
             return  # It records and draws nothing.
         compatible = state.mapping.graphics_mode != GM_ADVANCED
         path = None
@@ -1312,13 +1239,12 @@ class Recorder(TraceContext):
         try:
             context = self._path_context(state)
             if path is not None:
-                end = state.mapping.floor_logical(path.commands[-1][-1])
-                context.stroke_from_position(path, end, cached=state.fixed_position is None)
+                context.stroke_from_position(path)
             else:
                 context.invoke(call)
         except InvalidOperation:
             return  # The call failed before changing the path, as natively.
-        self._take_path(state, context)
+        state.path = context.state.path
 
     def _follow_text(self, call: Call, state: _State) -> None:
         """Add what text adds to a recording DC's path.
@@ -1374,7 +1300,7 @@ class Recorder(TraceContext):
             points = [
                 point for path in state.path_figures(close=False) for command in path.commands for point in command
             ]
-            reach = self._extent(state) if stroke else (0, 0)
+            reach = state.extent() if stroke else (0, 0)
             box = _box(points)
             if box and reach != (0, 0):
                 box = widened_box(box, reach)
@@ -1736,57 +1662,6 @@ _NULL_FAILS = {
     "frame_region": ("region", "brush"),
     "paint_region": ("region",),
     "invert_region": ("region",),
-}
-_BOX_SHAPES = frozenset(("rectangle", "ellipse", "round_rect", "arc", "arc_to", "chord", "pie"))
-# Shapes that GDI draws as paths whatever the pen, unlike Arc, Chord and Pie.
-_PATH_SHAPES = frozenset(
-    (
-        "ellipse",
-        "round_rect",
-        "polygon",
-        "poly_polygon",
-        "poly_bezier",
-        "fill_path",
-        "stroke_path",
-        "stroke_and_fill_path",
-    )
-)
-_TEXT_CALLS = frozenset(("text_out", "ext_text_out"))
-# Calls that stroke with the pen.
-_PEN_CALLS = _BOX_SHAPES | {
-    "line_to",
-    "polyline",
-    "polyline_to",
-    "polygon",
-    "poly_polygon",
-    "poly_polyline",
-    "poly_bezier",
-    "poly_bezier_to",
-    "poly_draw",
-    "angle_arc",
-    "stroke_path",
-    "stroke_and_fill_path",
-}
-# Calls that use the transform before anything else; ArcTo does so later.
-_TRANSFORM_CALLS = (_PEN_CALLS - {"arc_to"}) | {
-    "set_pixel",
-    "pat_blt",
-    "bit_blt",
-    "stretch_blt",
-    "dib_bit_blt",
-    "dib_stretch_blt",
-    "alpha_blend",
-    "transparent_blt",
-    "flood_fill",
-    "ext_flood_fill",
-    "fill_region",
-    "frame_region",
-    "invert_region",
-    "paint_region",
-    "intersect_clip_rect",
-    "exclude_clip_rect",
-    "fill_path",
-    "widen_path",
 }
 # Calls that build the open path.
 _PATH_CALLS = frozenset(

@@ -28,6 +28,7 @@ from pillow_wmf import FontCollection, FontFace, RasterContext, render
 from pillow_wmf.bitmap_font import BitmapFontFace, is_control
 from pillow_wmf.emf.recorder import Recorder
 from pillow_wmf.objects import GlyphIndices, UnicodeText
+from pillow_wmf.position import CurrentPosition
 from pillow_wmf.text import substitutions_drawn
 from pillow_wmf.text_encoding import BLANK_CONTROLS, language_flags
 from pillow_wmf.wmf.objects import Font
@@ -164,13 +165,13 @@ def test_moving_to_where_text_ended_starts_from_the_whole_point(fonts, context):
     dc.set_text_alignment(1)
     dc.move_to(4, 4)
     dc.ext_text_out(0, 0, UnicodeText("A"), advances=(13,))
-    assert dc._state.fixed_position == (6 * 16 + 13 * 24, 6 * 16)
+    assert dc._state.current == CurrentPosition(None, (6 * 16 + 13 * 24, 6 * 16))
     dc.move_to(*dc._state.position)
-    assert dc._state.fixed_position is None
+    assert dc._state.current.device is None
 
 
 def test_a_recorder_keeps_the_end_of_text_through_a_transform_change(fonts):
-    """As a drawing DC does: the next run goes on from the same device point."""
+    """The next run starts where it does on a DC that draws."""
     ends = []
     for dc in (RasterContext(200, 100, fonts=fonts), Recorder(fonts=fonts)):
         dc.set_graphics_mode(2)
@@ -180,7 +181,7 @@ def test_a_recorder_keeps_the_end_of_text_through_a_transform_change(fonts):
         for scale in (1.5, 1.25):
             dc.set_world_transform(scale, 0, 0, scale, 0, 0)
             dc.ext_text_out(0, 0, UnicodeText("A"), advances=(13,))
-        ends.append((dc._state.position, dc._state.fixed_position))
+        ends.append(dc._state.current)
     assert ends[0] == ends[1]
 
 

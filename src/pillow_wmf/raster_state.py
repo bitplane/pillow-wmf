@@ -19,12 +19,15 @@ from .constants import (
     LAYOUT_ORIENTATIONMASK,
     LAYOUT_RTL,
     MM_ANISOTROPIC,
+    MM_ISOTROPIC,
     MM_TEXT,
     OPAQUE,
     PS_DASH,
     PS_DASHDOTDOT,
+    PS_NULL,
     PS_SOLID,
     R2_COPYPEN,
+    TA_UPDATECP,
     WHITEONBLACK,
     WINDING,
 )
@@ -33,6 +36,8 @@ from .mapping import IDENTITY_TRANSFORM, Mapping
 from .numeric import float32
 from .objects import FontRequest
 from .palette import LogicalPalette, PaletteIndex, logical_color
+from .position import CurrentPosition
+from .stroke import realize_pen
 from .world import MWT_SET, modified
 
 
@@ -58,6 +63,15 @@ class Pen:
     def styled(self) -> bool:
         """Whether its lines are dashed, by a pattern or a CreatePen style. A wide CreatePen pen draws them solid."""
         return bool(self.pattern) or self.style in range(PS_DASH, PS_DASHDOTDOT + 1)
+
+
+# WHITE_PEN, BLACK_PEN (a new DC has it selected), NULL_PEN and DC_PEN.
+STOCK_PENS = {
+    6: Pen((255, 255, 255), 0),
+    7: Pen((0, 0, 0), 0),
+    8: Pen((0, 0, 0), 0, PS_NULL),
+    19: Pen((0, 0, 0), 0),
+}
 
 
 @dataclass(frozen=True)
@@ -173,6 +187,58 @@ STATE_CALLS = frozenset(
     )
 )
 
+BOX_SHAPES = frozenset(("rectangle", "ellipse", "round_rect", "arc", "arc_to", "chord", "pie"))
+# Shapes that GDI draws as paths whatever the pen, unlike Arc, Chord and Pie.
+PATH_SHAPES = frozenset(
+    (
+        "ellipse",
+        "round_rect",
+        "polygon",
+        "poly_polygon",
+        "poly_bezier",
+        "fill_path",
+        "stroke_path",
+        "stroke_and_fill_path",
+    )
+)
+TEXT_CALLS = frozenset(("text_out", "ext_text_out"))
+# Calls that stroke with the pen.
+PEN_CALLS = BOX_SHAPES | {
+    "line_to",
+    "polyline",
+    "polyline_to",
+    "polygon",
+    "poly_polygon",
+    "poly_polyline",
+    "poly_bezier",
+    "poly_bezier_to",
+    "poly_draw",
+    "angle_arc",
+    "stroke_path",
+    "stroke_and_fill_path",
+}
+# Calls that use the transform before anything else; ArcTo does so later.
+TRANSFORM_CALLS = (PEN_CALLS - {"arc_to"}) | {
+    "set_pixel",
+    "pat_blt",
+    "bit_blt",
+    "stretch_blt",
+    "dib_bit_blt",
+    "dib_stretch_blt",
+    "alpha_blend",
+    "transparent_blt",
+    "flood_fill",
+    "ext_flood_fill",
+    "fill_region",
+    "frame_region",
+    "invert_region",
+    "paint_region",
+    "intersect_clip_rect",
+    "exclude_clip_rect",
+    "fill_path",
+    "widen_path",
+}
+
 
 @dataclass
 class DrawingState:
@@ -188,19 +254,20 @@ class DrawingState:
     """
 
     mapping: Mapping
-    pen: Pen = field(default_factory=lambda: Pen((0, 0, 0), width=0))
+    pen: Pen = STOCK_PENS[7]
     brush: Brush = field(default_factory=lambda: Brush((255, 255, 255)))
-    position: tuple[int, int] = (0, 0)
-    # The exact 28.4 current point after ArcTo, AngleArc or text that moved
-    # the current position, which the next *To call or such text starts
-    # from; None otherwise.
-    fixed_position: tuple[int, int] | None = None
-    # The DC's cached 28.4 device position, which ArcTo starts from: the
-    # device origin on a fresh DC and the device end point after LineTo,
-    # PolylineTo, PolyBezierTo or PolyDraw; None (recomputed from the
-    # logical position) after MoveTo, arcs, text and other drawing. A world
-    # transform change does not update it.
-    device_position: tuple[int, int] | None = (0, 0)
+    current: CurrentPosition = CurrentPosition()
+    # Whether a call changed the transform and none has used it since: until
+    # then the current position stands as the old transform left it. Nothing
+    # has used the transform of a new DC either, but for one that records.
+    transform_changed: bool = True
+    # The mapping GDI last inverted. Few calls do.
+    inverted: Mapping | None = None
+    # The pen that drawing last used. A new one uses the transform too.
+    drawn_pen: object = None
+    # Each font that text was drawn in, with what turned it into pixels. RestoreDC doesn't bring an older set back.
+    realized_fonts: set = field(default_factory=set)
+    recording = False  # Whether this is the DC of a metafile that is being recorded.
     # The pen lines were last drawn with and how far, in pixels, they have
     # come along its style, from where the next LineTo or other *To call
     # carries on. Another pen, MoveTo or a new scale starts the style again.
@@ -242,10 +309,104 @@ class DrawingState:
     def snapshot(self):
         return replace(self, mapping=replace(self.mapping))
 
+    # The current position
+
+    def __post_init__(self):
+        self.drawn_pen = self.drawn_pen or self._pen_used
+
+    @property
+    def position(self) -> tuple[int, int]:
+        """The current position as GetCurrentPositionEx gives it."""
+        return self.current.reported(self.mapping)
+
+    def move_to(self, x: int, y: int) -> None:
+        self.current = CurrentPosition((x, y), None)
+
+    def drawn_to(self, x: int, y: int) -> None:
+        """Move to where a line or curve ends."""
+        self.current = CurrentPosition((x, y), self.mapping.figure_point(x, y))
+
+    def poly_drawn(self, points, types) -> None:
+        """Move to the last of PolyDraw's points. If that closes a figure, the device point goes back to its start."""
+        start = self.current.start(self.mapping)
+        self.drawn_to(*points[-1])
+        if types[-1] in (3, 5):  # PT_LINETO or PT_BEZIERTO, with PT_CLOSEFIGURE
+            moves = [point for point, kind in zip(points, types, strict=True) if kind & ~1 == 6]
+            device = self.mapping.figure_point(*moves[-1]) if moves else start
+            self.current = CurrentPosition(points[-1], device)
+
+    def ended_at(self, point: tuple[int, int]) -> None:
+        """Move to the 28.4 point where an arc or text ends."""
+        self.current = CurrentPosition(None, point)
+
+    def text_ended(self, logical: tuple[int, int] | None, point: tuple[int, int] | None) -> None:
+        """Move to where a run ends if it moves the position. Of a run in a language pack's hands only the
+        ``logical`` point is known."""
+        if point is not None:
+            self.ended_at(point)
+        elif logical is not None:
+            self.move_to(*logical)
+
+    def use_transform(self, name: str) -> None:
+        """Bring the current position up to date with a changed transform, as the calls that use it do first.
+
+        ArcTo finds the start of its line before that, but for a new pen or
+        on a GM_COMPATIBLE recording DC, where shapes map their boxes both
+        ways first. On a page whose extents can be set, those use the change
+        up and leave the position where it was.
+        """
+        shape = self.recording and self.mapping.graphics_mode == GM_COMPATIBLE and name in BOX_SHAPES
+        pen = name in PEN_CALLS and self._pen_used is not self.drawn_pen
+        if pen:
+            self.drawn_pen = self._pen_used
+        if not (shape or pen or name in TRANSFORM_CALLS or name in TEXT_CALLS):
+            return
+        if self.transform_changed and not (shape and self.mapping.mode in (MM_ISOTROPIC, MM_ANISOTROPIC)):
+            self.current = self.current.mapped_anew(self.inverted)
+        self.transform_changed = False
+        if self.current.device is None and self._draws_path(name):
+            self.drawn_to(*self.current.logical)
+        if shape or (name in TEXT_CALLS and self.current.logical is None and self.text_state.alignment & TA_UPDATECP):
+            self.invert_transform()
+
+    def realize_font(self, font_xform=None) -> None:
+        """Note that text is drawn. If it moves the position, a font that is new at this size inverts the transform.
+
+        GDI keeps the fonts it has realized for as long as the process lives. A context stands for a new process.
+        """
+        mapping, text_state = self.mapping, self.text_state
+        font = text_state.font, mapping.device_world[:4], mapping.identity, mapping.graphics_mode, font_xform
+        if font not in self.realized_fonts:
+            self.realized_fonts.add(font)
+            if text_state.alignment & TA_UPDATECP:
+                self.invert_transform()
+
+    def invert_transform(self) -> None:
+        """Note that GDI maps device points back with the present transform."""
+        self.inverted = replace(self.mapping)
+
+    @property
+    def _pen_used(self):
+        return self.pen
+
+    def _draws_path(self, name: str) -> bool:
+        """Whether GDI draws a shape as a path, which maps the current position to the device too."""
+        if name in ("rectangle", "polyline", "poly_polyline"):
+            return self.wide_pen or (name == "rectangle" and self.mapping.rotated)
+        return name in PATH_SHAPES
+
+    @property
+    def wide_pen(self) -> bool:
+        """Whether lines reach past their figure."""
+        if self.pen.style == PS_NULL:
+            return False
+        return not realize_pen(self.pen.width, *self.mapping.linear_scale, geometric=self.pen.geometric).cosmetic
+
     # The page and the world
 
     def _transform(self, changed: bool, *, scale: bool = True) -> bool:
         """Follow a change of the transform: a new ``scale`` starts the pen's style again, a moved origin does not."""
+        self.transform_changed |= changed
         if changed and scale:
             self.dash = (self.dash[0], 0)
         return changed

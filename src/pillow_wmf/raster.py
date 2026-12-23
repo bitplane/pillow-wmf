@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
@@ -75,7 +74,7 @@ from .objects import FontRequest
 from .paint import pattern_rop2
 from .palette import DEFAULT_COLORS, LogicalPalette, logical_color
 from .raster_paint import RasterPainter
-from .raster_state import STATE_CALLS, DrawingState, RecordedPath
+from .raster_state import STATE_CALLS, STOCK_PENS, TEXT_CALLS, DrawingState, RecordedPath
 from .raster_state import Brush as Brush
 from .raster_state import Pen as Pen
 from .raster_state import TextState as TextState
@@ -299,32 +298,6 @@ def _overflows(paths) -> bool:
     return max(xs) - min(xs) > 0x7FFFFFFF or max(ys) - min(ys) > 0x7FFFFFFF
 
 
-# Drawing calls that invalidate the DC's cached device position (see
-# DrawingState.device_position).
-POSITION_INVALIDATING_CALLS = frozenset(
-    (
-        "arc",
-        "chord",
-        "pie",
-        "ellipse",
-        "rectangle",
-        "round_rect",
-        "polygon",
-        "poly_polygon",
-        "polyline",
-        "poly_polyline",
-        "poly_bezier",
-        "set_pixel",
-        "text_out",
-        "ext_text_out",
-        "pat_blt",
-        "fill_path",
-        "stroke_path",
-        "stroke_and_fill_path",
-    )
-)
-
-
 class RasterContext(ExecutionContext[DrawingState]):
     """Draw GDI calls into an RGB Pillow image.
 
@@ -470,11 +443,12 @@ class RasterContext(ExecutionContext[DrawingState]):
         # Input rejection belongs in prepare; execution failures are fatal.
         with self._geometry_budget.activate():
             if prepared is not NATIVE_FAILURE:
+                self._state.use_transform(call.name)
+                if call.name in TEXT_CALLS:
+                    self._state.realize_font(self._font_xform)
                 handler(call, prepared, result)
-                if call.name in POSITION_INVALIDATING_CALLS:
-                    # Drawing leaves the cached device position to be
-                    # recomputed from the logical position when next used.
-                    self._state.device_position = None
+                if call.name == "arc_to":
+                    self._state.transform_changed = False  # Used once the line to the arc has its start.
         self._commit(call)
         if isinstance(result, Handle) and self.is_null_object(result):
             # Intern failed creations so file-slot reuse cannot leak handles.
@@ -514,10 +488,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             return
         for figure in figures:
             self._record_figure(figure)
-        if layout.position is not None:
-            self._state.position = layout.position
-            self._state.device_position = None
-            self._state.fixed_position = layout.fixed_position
+        self._state.text_ended(layout.position, layout.fixed_position)
 
     def _prepare_ext_text_out(self, a):
         try:
@@ -578,35 +549,26 @@ class RasterContext(ExecutionContext[DrawingState]):
             whole_pixels=self.mapping.graphics_mode == GM_COMPATIBLE,
         )
 
-    def stroke_from_position(self, path, end, *, cached=False):
-        """Stroke a line from the current position into ``path``; move to ``end``.
-
-        The current position is the exact logical end point, floored, as
-        native recording reports it after AngleArc and ArcTo. With ``cached``
-        the line starts from the DC's cached device position while it is valid.
-        """
-        start = self._state.device_position if cached else None
-        start = start if start is not None else self._start_point()
-        self._stroke_path(DevicePath(((start, path.commands[0][0]), *path.commands)), extend=True)
-        self._state.position = (math.floor(end[0]), math.floor(end[1]))
-        self._state.device_position = None
-        self._state.fixed_position = path.commands[-1][-1]
+    def stroke_from_position(self, path):
+        """Stroke a line from the current position into ``path``; move to where it ends."""
+        self._stroke_path(DevicePath(((self._start_point(), path.commands[0][0]), *path.commands)), extend=True)
+        self._state.ended_at(path.commands[-1][-1])
 
     def _start_point(self, *, line=False):
-        """The 28.4 point a *To call starts from: after an arc or text, the exact one it left.
+        """The 28.4 point a *To call starts from.
 
-        Only LineTo floors it to a whole pixel, when it draws a solid one-pixel
-        ``line`` by itself: not in a path nor on a GM_ADVANCED page that scales.
+        LineTo alone starts at the logical point, or at the whole pixel an arc or text ended in, when it draws a
+        solid one-pixel ``line`` by itself: not in a path nor on a GM_ADVANCED page that scales.
         """
-        exact = self._state.fixed_position
-        if exact is None:
-            return self._path_point(*self._state.position)
+        start = tuple(int32(value) for value in self._state.current.start(self.mapping))
+        if not line or self._state.recording_path:
+            return start
         pen, mapping = self._state.pen, self.mapping
-        solid = not (pen.geometric or pen.styled)
         scaled = mapping.graphics_mode == GM_ADVANCED and (mapping.rotated or not mapping.translation_only)
-        if not line or scaled or self._state.recording_path or not (solid and self._painter().realized_pen.cosmetic):
-            return exact
-        return exact[0] & ~15, exact[1] & ~15
+        if scaled or pen.geometric or pen.styled or not self._painter().realized_pen.cosmetic:
+            return start
+        logical = self._state.current.logical
+        return self._path_point(*logical) if logical is not None else (start[0] & ~15, start[1] & ~15)
 
     def _apply_arc_to(self, call, prepared, result):
         a = call.kwargs
@@ -618,12 +580,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             path = self._advanced_arc(box, (a["start_x"], a["start_y"]), end, inside_frame=True)
         if path is None:
             return  # A box narrower than an inside-frame pen: nothing happens.
-        # The current position is the arc's 28.4 end, floored to a logical point.
-        # ArcTo starts from the DC's cached device position while it is
-        # valid, even if a world transform has changed since it was cached.
-        self.stroke_from_position(
-            path, self.mapping.floor_logical(path.commands[-1][-1]), cached=self._state.fixed_position is None
-        )
+        self.stroke_from_position(path)
 
     def compatible_arc(self, a):
         """The figure a GM_COMPATIBLE Arc of the same box and radials draws; None if it draws nothing."""
@@ -643,10 +600,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         x, y, radius = a["x"], a["y"], a["radius"]
         box = (x - radius, y - radius, x + radius, y + radius)
-        path, (cosine, sine) = angle_arc_figure(
-            self.mapping, box, a["start"], a["sweep"], null_pen=self._state.pen.style == PS_NULL
-        )
-        self.stroke_from_position(path, (x + radius * cosine, y + radius * sine))
+        path = angle_arc_figure(self.mapping, box, a["start"], a["sweep"], null_pen=self._state.pen.style == PS_NULL)
+        self.stroke_from_position(path)
 
     def _prepare_create_pen(self, a):
         # CreatePenIndirect uses CreatePen, not ExtCreatePen: unrecognized
@@ -691,17 +646,15 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_ext_create_pen = _store_object
 
     def _prepare_get_stock_object(self, a):
-        """Stock brushes and pens are ordinary objects; the default palette is shared."""
+        """Stock brushes are ordinary objects; there is one of each pen and of the default palette."""
         index = a["index"]
         brushes = {0: 0xFFFFFF, 1: 0xC0C0C0, 2: 0x808080, 3: 0x404040, 4: 0, 18: 0xFFFFFF}
         if index in brushes:
             return Brush(logical_color(brushes[index]), BS_SOLID)
         if index == 5:
             return Brush((0, 0, 0), BS_NULL)
-        pens = {6: (0xFFFFFF, PS_SOLID), 7: (0, PS_SOLID), 8: (0, PS_NULL), 19: (0, PS_SOLID)}
-        if index in pens:
-            color, style = pens[index]
-            return Pen(logical_color(color), 0, style)
+        if index in STOCK_PENS:
+            return STOCK_PENS[index]
         if index == 15:
             if self._default_palette is None:
                 self._default_palette = LogicalPalette.default()
@@ -808,6 +761,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         region = self._state.clip.within(self._bounds)
         if not region.bands:
             return None
+        self._state.invert_transform()
         left = min(endpoints[0] for _, _, endpoints in region.bands)
         right = max(endpoints[-1] for _, _, endpoints in region.bands)
         top, bottom = region.bands[0][0], region.bands[-1][1]
@@ -848,9 +802,7 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _apply_move_to(self, call, prepared, result):
         a = call.kwargs
-        self._state.position = a["x"], a["y"]
-        self._state.device_position = None
-        self._state.fixed_position = None
+        self._state.move_to(a["x"], a["y"])
         if not self._state.recording_path:
             self._state.dash = (self._state.dash[0], 0)
 
@@ -867,9 +819,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         start = self._start_point(line=True)
         self._stroke_path(DevicePath.polyline((start, self._path_point(a["x"], a["y"]))), extend=True)
-        self._state.position = a["x"], a["y"]
-        self._state.device_position = self._path_point(*self._state.position)
-        self._state.fixed_position = None
+        self._state.drawn_to(a["x"], a["y"])
 
     def _apply_polyline(self, call, prepared, result):
         a = call.kwargs
@@ -933,22 +883,20 @@ class RasterContext(ExecutionContext[DrawingState]):
             raise InvalidOperation("PolyBezierTo needs three points per cubic")
 
     def _apply_poly_bezier_to(self, call, prepared, result):
-        logical = (self._state.position, *call.kwargs["points"])
-        points = [self._start_point(), *self._mapped_path(logical[1:])]
-        if len(points) > 1:
+        logical = call.kwargs["points"]
+        if logical:
+            points = [self._start_point(), *self._mapped_path(logical)]
             self._stroke_path(
                 DevicePath(tuple(tuple(points[i : i + 4]) for i in range(0, len(points) - 1, 3))), extend=True
             )
-            self._state.position, self._state.fixed_position = logical[-1], None
-            self._state.device_position = self._path_point(*self._state.position)
+            self._state.drawn_to(*logical[-1])
 
     def _apply_polyline_to(self, call, prepared, result):
-        logical = (self._state.position, *call.kwargs["points"])
-        if len(logical) > 1:
-            points = [self._start_point(), *self._mapped_path(logical[1:])]
+        logical = call.kwargs["points"]
+        if logical:
+            points = [self._start_point(), *self._mapped_path(logical)]
             self._stroke_path(DevicePath.polyline(points), extend=True)
-            self._state.position, self._state.fixed_position = logical[-1], None
-            self._state.device_position = self._path_point(*self._state.position)
+            self._state.drawn_to(*logical[-1])
 
     def _apply_poly_polyline(self, call, prepared, result):
         if self._fast_polylines([polyline for polyline in call.kwargs["polylines"] if len(polyline) > 1]):
@@ -962,8 +910,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if len(types) != len(points):
             raise InvalidOperation("PolyDraw needs one type per point")
         figures, figure = [], []
-        position = self._state.position
-        start = position
+        position = start = None  # The current position, which the transform may still move.
         index = 0
         while index < len(points):
             kind = types[index] & ~1
@@ -989,7 +936,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                 # was. Outside one nothing is drawn.
                 if figure:
                     figures.append((tuple(figure), False))
-                return tuple(figures), self._state.position, True
+                return tuple(figures), True
             else:
                 raise InvalidOperation("Invalid PolyDraw point type")
             if types[last] & 1:  # PT_CLOSEFIGURE
@@ -998,22 +945,22 @@ class RasterContext(ExecutionContext[DrawingState]):
                 figure, position = [], start
         if figure:
             figures.append((tuple(figure), False))
-        return tuple(figures), position, False
+        return tuple(figures), False
 
     def _apply_poly_draw(self, call, prepared, result):
-        figures, position, failed = prepared
+        figures, failed = prepared
+        started = self._start_point()
         # Points before the first PT_MOVETO go on from the current position, and from its last line.
         extend = call.kwargs["types"][:1] != b"\x06"
         for commands, closed in figures:
-            mapped = tuple(tuple(self._path_point(*point) for point in command) for command in commands)
+            mapped = tuple(
+                tuple(started if point is None else self._path_point(*point) for point in command)
+                for command in commands
+            )
             self._stroke_path(DevicePath(mapped, closed=closed), extend=extend)
             extend = False
-        if failed:
-            return
-        if figures or position != self._state.position:
-            self._state.fixed_position = None
-        self._state.position = position
-        self._state.device_position = self._path_point(*self._state.position)
+        if not failed and call.kwargs["points"]:
+            self._state.poly_drawn(call.kwargs["points"], call.kwargs["types"])
 
     def _apply_polygon(self, call, prepared, result):
         name = call.name
@@ -1920,7 +1867,13 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._painter().flood_fill(seed, color, mode)
 
     def _text_preparation(self):
-        return TextPreparation(self._state, self.fonts, self.max_bitmap_pixels, self._font_xform)
+        return TextPreparation(self._text_state(), self.fonts, self.max_bitmap_pixels, self._font_xform)
+
+    def _text_state(self) -> DrawingState:
+        """The DC as text finds it, which is laid out before the call uses the transform."""
+        state = replace(self._state)
+        state.use_transform("text_out")
+        return state
 
     def prepare_text(self, args):
         return self._text_preparation().prepare(args)
@@ -1956,11 +1909,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             return
         painter = self._painter()
         painter.text(layout, rectangle, options)
-        if layout.position is not None:
-            self._state.position = layout.position
-            self._state.device_position = None
-            # A position set without its 28.4 point starts the next run afresh.
-            self._state.fixed_position = layout.fixed_position
+        self._state.text_ended(layout.position, layout.fixed_position)
         painter.decorations(layout, rectangle, options)
 
     def _pixel(self, x, y, color, *, operation=None):

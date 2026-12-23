@@ -26,7 +26,9 @@ from .dbcs import DecodedText, collapse_advances
 from .freetype_face import UnrealizedFont
 from .gdi import InvalidOperation
 from .language_pack_text import LanguagePackText, blank_positions, script_runs, with_blanks, without_blanks
+from .mapping import rounded
 from .objects import EncodedText, GlyphIndices, UnicodeText
+from .position import CurrentPosition
 from .text_layout import TextLayout
 from .vector_font import keeps_axes
 
@@ -49,7 +51,7 @@ class TurnedRectangle(tuple):
 def _moved(fixed_origin, pixels, position):
     """A 28.4 reference point moved as far as a run's position lies from the pixel it was laid out at."""
     return tuple(
-        start + math.floor((end - pixel) * 16) for start, end, pixel in zip(fixed_origin, position, pixels, strict=True)
+        start + rounded((end - pixel) * 16) for start, end, pixel in zip(fixed_origin, position, pixels, strict=True)
     )
 
 
@@ -245,10 +247,11 @@ class TextPreparation(LanguagePackText):
     def _reference_point(self, args):
         """Where the run starts: the logical point, its pixel, and its 28.4 device position."""
         text_state = self.state.text_state
-        logical = self.state.position if text_state.alignment & TA_UPDATECP else (args["x"], args["y"])
-        exact = self.state.fixed_position
-        if text_state.alignment & TA_UPDATECP and exact is not None:
-            return logical, tuple((value + 8) >> 4 for value in exact), exact
+        logical = args["x"], args["y"]
+        if text_state.alignment & TA_UPDATECP:
+            logical, current = self.state.position, self.state.current
+            if current.device is not None:
+                return logical, tuple((value + 8) >> 4 for value in current.device), current.device
         return logical, self.mapping.device_point(*logical), self.mapping.fixed_point(*logical)
 
     def _text(self, args, request, face):
@@ -305,7 +308,7 @@ class TextPreparation(LanguagePackText):
             options |= ETO_PDY
             advances = tuple(value for pair in zip(advances, rises, strict=True) for value in pair)
         text_state = replace(self.state.text_state, alignment=alignment, font=strike.request)
-        state = replace(self.state, text_state=text_state, position=point, fixed_position=None)
+        state = replace(self.state, text_state=text_state, current=CurrentPosition(point, None))
         x, y = point
         args = {"x": x, "y": y, "text": text, "options": options, "advances": advances}
         return replace(self, state=state, plain_face=strike.face)._layout(args)

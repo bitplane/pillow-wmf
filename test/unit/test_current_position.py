@@ -6,10 +6,9 @@ after a world transform change, of call sequences around such changes, of
 clip regions and drawing after a failed PolyDraw, and the paths GetPath
 returned after one.
 
-ArcTo starts from the DC's cached device position: the device origin on a
-fresh DC, the device end point after LineTo and the other *To calls, and
-recomputed from the logical position after MoveTo or any other drawing. A
-world transform change leaves it as it was.
+ArcTo starts from the device point that the last call left, and a changed
+world transform leaves that as it was until something uses it. What does is
+in ``emf/test_position_calls.py``, for every call.
 """
 
 import json
