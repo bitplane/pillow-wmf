@@ -271,6 +271,7 @@ class TransferPreparation:
             # Ternary RLE blits realize a cleared RGB bitmap, not a cleared
             # indexed bitmap: unwritten source pixels are black, not index 0.
             gap_color=None if copy else (0, 0, 0),
+            whole_bytes=copy,
         )
         return self._prepare_bitmap_transfer(
             a,

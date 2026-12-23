@@ -247,7 +247,7 @@ def test_run_length_encoded_bitmaps_have_black_gaps(bits):
     black = 0xFF000000
 
     def rows(data, width=4):
-        pixels = bmp_run_pixels(bytes(data), 0, width, 2, bits, (black, red, blue))
+        pixels = bmp_run_pixels(bytes(data), width, 2, bits, (black, red, blue))
         values = [int.from_bytes(pixels[at : at + 4], "little") for at in range(0, len(pixels), 4)]
         return values[:width], values[width:]
 
@@ -265,7 +265,7 @@ def test_run_length_encoded_bitmaps_have_black_gaps(bits):
 @pytest.mark.parametrize("data", ((3, 9, 9), (4, 9, 9), (5, 9, 9, 9, 0)))
 def test_four_bit_pixels_beyond_a_row_take_their_bytes(data):
     """Half a byte each, padded to a word, as in the row."""
-    pixels = bmp_run_pixels(bytes((4, 0, 0, *data, 0, 0, 1, 0x11)), 0, 4, 2, 4, (0xFF000000, 0xFFFF0000))
+    pixels = bmp_run_pixels(bytes((4, 0, 0, *data, 0, 0, 1, 0x11)), 4, 2, 4, (0xFF000000, 0xFFFF0000))
     assert [at // 4 for at in range(0, len(pixels), 4) if pixels[at + 2]] == [4]
 
 
@@ -914,12 +914,29 @@ def test_bmp_runs_that_the_file_cuts_short(bmps):
     assert cut[1:] == whole[1:] and cut[0] == b"\0\0\0\xff" * 11
 
 
+def test_bmp_runs_end_with_the_size_in_the_header(bmps):
+    data, line = bmps["rle"](bmps["rle8_rows"]()), 14
+
+    def sized(size):
+        return load(data[:34] + size.to_bytes(4, "little") + data[38:])[1]
+
+    whole, empty = sized(0), b"\0\0\0\xff" * 11
+    assert whole == sized(len(data)) == sized(0xFFFFFFFF) == load(data)[1]
+    assert sized(1) == [empty] * len(whole)
+    assert sized(2 * line) == [empty] * (len(whole) - 2) + whole[-2:]
+    # Within the literal pixels of the third line.
+    assert sized(3 * line - 4) == [empty] * (len(whole) - 3) + [whole[-3][:16] + empty[16:]] + whole[-2:]
+
+
 def test_runs_of_gdi_records_that_gdi_plus_scales():
     runs = dib_scaling._unpacked_runs
     # A step and an early end leave index 0; a long row is cut off.
     assert runs(b"\2\5\0\2\1\0\3\7\0\1", 4, 2) == b"\5\5\0\7" + bytes(4)
     assert runs(b"\6\5\0\0\0\1", 4, -2) == b"\5\5\5\5" + bytes(4)
     assert runs(b"", 4, 2) is None and runs(b"\4\1\0\0\4\1\0\0\4\1", 4, 2) is None
+    # Runs may end within a step or without padding, but not within a run or literal pixels.
+    assert runs(b"\2\5\0\2\1", 4, 1) == b"\5\5\0\0" and runs(b"\0\3\1\2\3", 4, 1) == b"\1\2\3\0"
+    assert runs(b"\2\5\1", 4, 1) is None and runs(b"\2\5\0\4\1\2\3", 4, 1) is None
 
 
 def test_progressive_jpeg_files_that_end_early(encoders):
