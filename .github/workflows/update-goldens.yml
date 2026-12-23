@@ -126,6 +126,7 @@ on:
           - emfplus-codecs
           - emfplus-dc-target
           - missing-styles
+          - opengl
   push:
     branches: [master]
     paths:
