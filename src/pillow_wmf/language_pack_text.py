@@ -15,6 +15,7 @@ from .bitmap_font import (
 from .complex_text import HANGUL, itemize_letters
 from .constants import (
     GM_ADVANCED,
+    TA_RIGHT,
     TA_RTLREADING,
     TA_UPDATECP,
     TRANSPARENT,
@@ -422,11 +423,12 @@ class LanguagePackText(TextRuns):
 
     def _language_pack_end(self, request, face, total, vertical):
         """The logical end vector of the language pack's space of width W, as GetCurrentPositionEx reports it."""
+        # A mirrored DC holds TA_LEFT as TA_RIGHT, so there the space moves the position the other way.
+        held, sign = (vertical | TA_RIGHT, -1) if self.mapping.rtl else (vertical, 1)
         measured = self._oriented_vector_text(
-            request, face, " ", None, self.mapping.fixed_point(0, 0), vertical | TA_UPDATECP, (total,)
+            request, face, " ", None, self.mapping.fixed_point(0, 0), held | TA_UPDATECP, (total,)
         )
-        # GetCurrentPositionEx floors the exact logical point of the 28.4 position.
-        return tuple(math.floor(value) for value in self.mapping.logical_from_fixed(*measured.fixed_position))
+        return tuple(sign * value for value in self.mapping.text_end(measured.fixed_position))
 
     def _recorded_language_pack_text(
         self, request, face, characters, reversed_reading, origin, fixed_origin, alignment, advances

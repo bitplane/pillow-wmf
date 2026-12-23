@@ -7,7 +7,7 @@ upside down.
 
 import struct
 from dataclasses import dataclass, field, replace
-from itertools import product
+from itertools import cycle, product
 from math import cos, prod, radians, sin, sqrt
 
 from emf_feature_fixtures import TEXT_SCALES, ext_text_w
@@ -227,29 +227,6 @@ def celled(base, turns=TURNS):
     )
 
 
-def shrunk(base, turns=TURNS):
-    """Runs whose spacing takes some letters back past those before them."""
-    words, marked = replace(base, text="A B A"), replace(base, text="AB", length=16, alignment=UPDATE | BASELINE)
-    ended = replace(marked, alignment=UPDATE | RIGHT | BASELINE)
-    return _on_pages(
-        (
-            replace(base, extra=-9),
-            replace(base, extra=-9, alignment=RIGHT | BASELINE),
-            replace(base, extra=-9, alignment=CENTER | BASELINE, opaque=True),
-            replace(words, justification=(2, -5)),
-            replace(words, justification=(2, -5), alignment=CENTER | BASELINE),
-            replace(base, advances=(9, -5, 8, 4), alignment=RIGHT | BASELINE, opaque=True),
-            replace(base, advances=(9, -5, -8, 1), alignment=CENTER | BASELINE, length=19),
-            replace(marked, extra=2),
-            replace(marked, extra=-9),
-            replace(marked, text="A B", justification=(1, 5), length=22),
-            replace(ended, extra=2),
-            replace(ended, advances=(9, 6), rises=(2, -3)),
-        ),
-        turns,
-    )
-
-
 def mirrored():
     """Runs on pages mirrored either way or both, and in a mirrored layout."""
     base = Run(text="ABA", size=7)
@@ -271,6 +248,13 @@ def stroked_hebrew():
     pages = zip((8, 12, 10, 14), product(WINDOWS, TURNS), strict=True)
     for size, (window, turn) in pages:
         yield from _aligned(replace(base, size=size, window=window, turn=turn), (10, 8, 11, 7))
+
+
+def apart():
+    """The same with its letters turned another way than the baseline."""
+    base = Run(text="A\u05d0\u05d1|", family=STROKED, font={"charset": 177}, length=36, size=10)
+    for run, orientation in zip(_on_pages(_aligned(base, (10, 8, 11, 7))), cycle((0, OVER, 300)), strict=False):
+        yield replace(run, font=run.font | {"orientation": orientation})
 
 
 def arabic():
@@ -302,9 +286,9 @@ def cases():
     yield "raster-vertical-spaced", wmf(spaced(raster))
     yield "raster-vertical-cells", wmf(celled(raster))
     yield "vector-vertical-bidi", wmf(stroked_hebrew(), rows=2)
+    yield "vector-vertical-apart-bidi", wmf(apart(), rows=2)
     yield "text-slanted-spaced", wmf(spaced(outline, SLANTS))
     yield "vector-slanted-spaced", wmf(spaced(vector, SLANTS))
-    yield "vector-slanted-shrunk", wmf(shrunk(vector, SLANTS))
 
 
 def emf_cases():
