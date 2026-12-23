@@ -1,6 +1,8 @@
 import subprocess
 import sys
 
+import pytest
+
 
 def fresh(code: str) -> None:
     """Run code in a process of its own, where nothing is loaded yet."""
@@ -73,14 +75,17 @@ assert pillow_wmf.emfplus.Graphics is sys.modules["pillow_wmf.emfplus"].Graphics
 """)
 
 
-def test_emf_plus_can_be_first_needed_by_several_threads():
-    fresh("""
+@pytest.mark.parametrize("format", ["wmf", "emf"])
+def test_emf_plus_can_be_first_needed_by_several_threads(format):
+    fresh(
+        f"format = {format!r}"
+        + """
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 import pillow_wmf
 
 barrier = Barrier(8)
-source = pillow_wmf.Recorder()
+source = pillow_wmf.Recorder(format)
 source.rectangle(1, 1, 7, 7)
 data = source.to_bytes()
 
@@ -92,4 +97,32 @@ def use(number):
 
 with ThreadPoolExecutor(8) as pool:
     assert set(pool.map(use, range(8))) == {(8, 8)}
-""")
+"""
+    )
+
+
+def test_dir_lists_the_public_names_only():
+    import pillow_wmf
+
+    assert dir(pillow_wmf) == sorted([*pillow_wmf.__all__, "emf", "emfplus", "wmf"])
+    assert all(hasattr(pillow_wmf, name) for name in dir(pillow_wmf))
+
+
+def test_the_names_that_the_readme_imports_are_public():
+    import re
+    from pathlib import Path
+
+    import pillow_wmf
+
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
+    imported = {
+        name for names in re.findall(r"^from pillow_wmf import (.+)$", readme, re.M) for name in names.split(", ")
+    }
+    assert {"Metafile", "Recorder", "RasterContext", "Limits", "play"} <= imported
+    assert imported <= set(pillow_wmf.__all__)
+
+
+def test_type_checkers_read_the_annotations_of_the_package():
+    from importlib.resources import files
+
+    assert files("pillow_wmf").joinpath("py.typed").is_file()

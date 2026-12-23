@@ -7,11 +7,6 @@ otherwise; Pillow then decodes the samples, whose meaning is in ``tiff_samples``
 - A compression that Windows does not know gives samples of zero: black, the
   first colour of a palette, white where zero is white, no ink in CMYK; no
   picture in other colour spaces, such as YCbCr.
-- JPEG of the old kind is the file where JPEGInterchangeFormat points, with or
-  without its length. Without that place, tables in tags describe a picture,
-  which is drawn although Windows draws something else. Of YCbCr the first
-  sample takes the first table and the others the second; other samples all
-  take the first. Without these tables there is no picture.
 - The first value of bits per sample counts for all samples, and without
   values that can be read there is one bit. RGB without samples per pixel has
   three and CMYK four. Planes of one sample are none.
@@ -38,7 +33,6 @@ from fractions import Fraction
 
 from ..binary import ResourceLimitError
 from ..budget import charge_bitmap_work
-from ..limits import DEFAULT_LIMITS
 from . import fax_files
 from .decoding import inflated, per_centimetre, resolution
 from .pixels import UnreadableImage, check_size
@@ -97,8 +91,6 @@ READ = {
 }
 COUNTED_AS_MISSING = (SHORT, LONG, IFD)  # Of sizes of strips that are not read; in other types they end it.
 TILE_TAGS = {TILE_WIDTH, TILE_LENGTH, TILE_OFFSETS, TILE_COUNTS}
-# Windows draws something unexplained for these, the same each time; this is the picture the tables describe.
-REBUILT_JPEG = "JPEG of the old kind in TIFF rebuilt from the tables in its tags, where Windows draws something else"
 RAW, LZW, DEFLATE, OLD_DEFLATE, PACKBITS, OLD_JPEG, JPEG = 1, 5, 8, 32946, 32773, 6, 7
 LZW_CLEAR, LZW_END, LZW_FIRST, LZW_LONGEST = 256, 257, 258, 12
 # The compressions of Windows' decoder: none, CCITT, LZW, JPEG, deflate and PackBits.
@@ -273,7 +265,7 @@ def sample_count(data: bytes, found: Directory) -> int:
     return found.value(data, SAMPLES) or DEFAULT_SAMPLES.get(found.value(data, PHOTOMETRIC), 1)
 
 
-def _rows_per_strip(data: bytes, found: Directory) -> int:
+def rows_per_strip(data: bytes, found: Directory) -> int:
     height = found.value(data, HEIGHT, 0)
     rows = found.value(data, ROWS_PER_STRIP)
     return height if not rows or rows > height else rows
@@ -301,7 +293,7 @@ def layout(data: bytes, found: Directory) -> Layout:
     tile_width, tile_length = found.value(data, TILE_WIDTH), found.value(data, TILE_LENGTH)
     changes: dict = {}
     by_strips = not tile_width or tile_width == width
-    rows = _rows_per_strip(data, found) if by_strips else tile_length
+    rows = rows_per_strip(data, found) if by_strips else tile_length
     if tile_width and not tile_length:
         raise UnreadableImage("Windows does not open a TIFF image with a tile width but no tile length")
     stored_places = TILE_OFFSETS if TILE_OFFSETS in found.entries else STRIP_OFFSETS
@@ -621,86 +613,6 @@ def _fax_decoded(data: bytes, found: Directory) -> bytes:
         strips.append(fax_files.decoded([strip], [height], width, compression, fax_options(data, found)))
     changes = {COMPRESSION: [RAW], FILL_ORDER: None, T4_OPTIONS: None, T6_OPTIONS: None}
     return with_strips(data, found, pieces, strips, changes)
-
-
-def old_jpeg(data: bytes, found: Directory) -> tuple[bytes, bool]:
-    """The JPEG file of a picture in JPEG of the old kind, and whether it was rebuilt from tables in tags.
-
-    It is where JPEGInterchangeFormat points, for its length if there is one.
-    Without it, the tables in tags and the entropy-coded data of the strips
-    make a baseline file.
-    """
-    if found.ignored.get(JPEG_FORMAT) == IFD:
-        raise UnreadableImage("Windows does not open a TIFF image whose JPEG file is the place of a directory")
-    start, size = found.value(data, JPEG_FORMAT), found.value(data, JPEG_LENGTH)
-    if start:
-        return (data[start : start + size] if size is not None else data[start:]), False
-    offsets, counts = found.values(data, STRIP_OFFSETS), found.values(data, STRIP_COUNTS)
-    if not found.values(data, JPEG_Q_TABLES) or not offsets or not counts:
-        raise UnreadableImage(
-            "Windows does not open a TIFF image in JPEG of the old kind without JPEGInterchangeFormat"
-        )
-    # Windows' decoder takes the first table of each kind for the first sample and the second for the others of
-    # YCbCr, and the first for all other samples. Without one of these, it draws nothing.
-    samples, photometric = found.value(data, SAMPLES, 1), found.value(data, PHOTOMETRIC)
-    if samples == 3 and photometric is None:
-        raise UnreadableImage("Windows does not open a TIFF image in JPEG of the old kind without a colour space")
-    needed = 2 if samples > 1 and photometric in (YCBCR, None) else 1
-    tags = (JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES)
-    if any(len(found.values(data, tag) or []) < needed for tag in tags):
-        raise UnreadableImage("Windows does not open a TIFF image in JPEG of the old kind without the tables it uses")
-    if sum(min(count, len(data)) for count in counts) > DEFAULT_LIMITS.max_bytes:
-        raise ResourceLimitError("A TIFF image whose strips overlap to more bytes than a file may have")
-    entropy = b"".join(data[at : at + count] for at, count in zip(offsets, counts, strict=False))
-    return _jpeg_of_tables(data, found, entropy, needed), True
-
-
-def _jpeg_of_tables(data: bytes, found: Directory, entropy: bytes, needed: int) -> bytes:
-    """A baseline JPEG file of 8-bit samples from the tables in tags, a table of each kind for each sample.
-
-    With fewer tables than samples, each sample takes the table Windows' decoder gives it: the first for the first
-    sample, and the ``needed``th for the others.
-    """
-    samples = found.value(data, SAMPLES, 1)
-    places = []
-    for tag in (JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES):
-        tables = found.values(data, tag)
-        places.append(tables if len(tables) >= samples else tables[:1] + tables[needed - 1 : needed] * (samples - 1))
-    quantisation, dc, ac = places
-    width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
-    photometric = found.value(data, PHOTOMETRIC)
-    subsampling = found.values(data, SUBSAMPLING, [])[:2] if samples == 3 and photometric == YCBCR else [1, 1]
-    across, down = subsampling if len(subsampling) == 2 else (2, 2)
-    if not (0 < width <= 0xFFFF and 0 < height <= 0xFFFF and 0 < across <= 0xF and 0 < down <= 0xF):
-        raise UnreadableImage(
-            "Windows does not draw JPEG of the old kind in TIFF whose sizes a JPEG header cannot hold"
-        )
-
-    def segment(marker: int, body: bytes) -> bytes:
-        return bytes((0xFF, marker)) + struct.pack(">H", len(body) + 2) + body
-
-    def huffman(kind: int, number: int, at: int) -> bytes:
-        counts = data[at : at + 16]
-        return bytes((kind << 4 | number,)) + counts + data[at + 16 : at + 16 + sum(counts)]
-
-    out = b"\xff\xd8"
-    if samples == 3 and photometric != YCBCR:
-        out += segment(0xEE, b"Adobe\0\x64" + bytes(5))  # Or a decoder takes three samples as YCbCr.
-    out += b"".join(
-        segment(0xDB, bytes((index,)) + data[at : at + 64]) for index, at in enumerate(quantisation[:samples])
-    )
-    frame = struct.pack(">BHHB", 8, height, width, samples)
-    for index in range(samples):
-        sampling = across << 4 | down if index == 0 else 0x11
-        frame += bytes((index + 1, sampling, index))
-    out += segment(0xC0, frame)
-    for index in range(samples):
-        out += segment(0xC4, huffman(0, index, dc[index]) + huffman(1, index, ac[index]))
-    restart = found.value(data, JPEG_RESTART)
-    if restart and restart <= 0xFFFF:
-        out += segment(0xDD, struct.pack(">H", restart))
-    scan = bytes((samples,)) + b"".join(bytes((index + 1, index << 4 | index)) for index in range(samples))
-    return out + segment(0xDA, scan + b"\0\x3f\0") + entropy + b"\xff\xd9"
 
 
 def _lzw(data: bytes, size: int) -> bytes:

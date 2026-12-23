@@ -4,7 +4,7 @@ from time import process_time
 
 import pytest
 
-from pillow_wmf import FormatError, Metafile, PlaceableHeader, RasterContext, Recorder, play
+from pillow_wmf import FormatError, Limits, Metafile, PlaceableHeader, RasterContext, Recorder, play
 from pillow_wmf.bitmap import RejectedBitmap
 from pillow_wmf.bitmap16 import encode_bitmap16, read_bitmap16
 from pillow_wmf.wmf.objects import BitmapData
@@ -195,7 +195,7 @@ def test_overlapping_source_free_copy_reads_original_pixels():
 
 
 def test_bitmap_limit_failure_does_not_allocate_a_brush():
-    dc = RasterContext(8, 8, max_bitmap_pixels=3)
+    dc = RasterContext(8, 8, limits=Limits(max_bitmap_pixels=3))
     source = encode_bitmap16(2, 2, (0,) * 4, pattern=True, native_pattern=True)
     with pytest.raises(FormatError, match="limit"):
         dc.create_pattern_brush(source)
@@ -280,9 +280,9 @@ def test_playback_gives_bitmap16_only_what_it_can_decode(monkeypatch):
     the device's colours, or a 32-bit one. Transfers never decode theirs. GDI+ makes other patterns solid black, and
     its recording of a WMF writes only monochrome brushes, which play as 1-bit patterns, and DIB ones. So no file of
     any depth reaches the guards of ``decode`` or ``read_bitmap16``."""
-    from pillow_wmf import bitmap16, emf, raster, transfer
+    from pillow_wmf import bitmap16, play, raster, transfer
     from pillow_wmf.emf import recorder
-    from pillow_wmf.emfplus import Graphics, play_wmf
+    from pillow_wmf.emfplus import Graphics
     from pillow_wmf.emfplus.wmf_picture import converted
     from pillow_wmf.wmf import Limits
 
@@ -304,10 +304,10 @@ def test_playback_gives_bitmap16_only_what_it_can_decode(monkeypatch):
     dc = _legacy_bitmaps()
     metafile = Metafile.from_bytes(dc.to_bytes())
     assert play(metafile, RasterContext(16, 16), strict=True) == ()
-    assert play_wmf(dc.to_bytes(placeable=PlaceableHeader(0, 0, 16, 16)), Graphics(16, 16), strict=True) == ()
-    assert play_wmf(dc.to_bytes(), Graphics(16, 16), strict=True) == ()
+    assert play(dc.to_bytes(placeable=PlaceableHeader(0, 0, 16, 16)), Graphics(16, 16), strict=True) == ()
+    assert play(dc.to_bytes(), Graphics(16, 16), strict=True) == ()
     recording, omissions = converted(metafile, Graphics(16, 16), Limits(), True)
     assert omissions == ()
-    assert emf.play(recording, RasterContext(16, 16), strict=True) == ()
+    assert play(recording, RasterContext(16, 16), strict=True) == ()
     assert formats == {"bitmap16", "pattern16"}
     assert decoded == {(1, False), (8, True), (32, False)}

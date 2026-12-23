@@ -13,6 +13,7 @@ from pillow_wmf import (
     FontCollection,
     FontFace,
     Handle,
+    Limits,
     PlaybackError,
     RasterContext,
     TraceContext,
@@ -724,13 +725,9 @@ def emf_plus(flags: int, dpi: int = 96) -> variable.Comment:
     return variable.Comment(b"EMF+" + header)
 
 
-def test_comments_reach_the_hook_and_never_draw():
-    seen = []
+def test_comments_never_draw():
     records = [emf_plus(1), variable.Comment(b"GDIC" + bytes(4)), variable.Comment(b"")]
-    calls, omissions = run(records, comment=lambda index, record: seen.append(index))
-    assert calls == []
-    assert seen == [0, 1, 2]
-    assert omissions == ()
+    assert run(records) == ([], ())
 
 
 def test_emf_plus_without_a_fallback_is_reported():
@@ -765,7 +762,7 @@ RECTANGLE = fixed.Rectangle(0, 0, 1, 1)
     ],
 )
 def test_playback_continues_after_records_gdi_ignores_or_fails(record):
-    dc = RasterContext(8, 8)
+    dc = RasterContext(8, 8, trace_calls=True)
     assert play(Metafile.build([record, RECTANGLE], frame=UNIT_FRAME), dc, strict=True, rect=(0, 0, 8, 8)) == ()
     assert dc.calls[-1].name == "rectangle"
 
@@ -856,7 +853,7 @@ def test_extreme_values_in_drawing_records_raise_only_documented_errors():
                 position = 4 * rng.randrange(min(len(data) // 4, 60))
                 struct.pack_into("<I", data, position, rng.choice(EXTREMES))
             records[index] = UnknownRecord(kind, bytes(data))
-        context = RasterContext(24, 24, fonts=fonts, trace_calls=False, max_geometry_points=20_000)
+        context = RasterContext(24, 24, fonts=fonts, trace_calls=False, limits=Limits(max_geometry_points=20_000))
         context._geometry_budget.bitmap_work = 1 << 22
         try:
             play(replace(metafile, records=tuple(records)), context, rect=(0, 0, 24, 24))
@@ -877,7 +874,7 @@ def test_extreme_values_in_drawing_records_raise_only_documented_errors():
         fixed.SelectObject(1),
         variable.Polyline((0, 0, 15, 15), ((2, 2), (12, 3), (3, 12))),
     ]
-    context = RasterContext(24, 24, fonts=fonts, trace_calls=False, max_geometry_points=20_000)
+    context = RasterContext(24, 24, fonts=fonts, trace_calls=False, limits=Limits(max_geometry_points=20_000))
     with pytest.raises(ResourceLimitError):
         play(Metafile.build(huge_pen, frame=(0, 0, 2400, 2400)), context, rect=(0, 0, 24, 24))
 
@@ -988,7 +985,7 @@ def test_an_omission_says_once_that_it_is_in_an_embedded_metafile():
 
 def test_the_work_and_the_memory_of_embedded_metafiles_are_limited():
     with pytest.raises(ResourceLimitError, match="work"):
-        play(nested(200), RasterContext(16, 16, max_bitmap_pixels=1), rect=(0, 0, 128, 128))
+        play(nested(200), RasterContext(16, 16, limits=Limits(max_bitmap_pixels=1)), rect=(0, 0, 128, 128))
     # A header of a hundred bytes can ask for a table of 65535 handles.
     with pytest.raises(ResourceLimitError, match="memory"):
         play(nested(1100, handles=65535), TraceContext(trace_calls=False), rect=(0, 0, 128, 128))
@@ -1180,7 +1177,7 @@ def test_short_bitmaps_are_completed_up_to_the_limit_of_the_backend():
     def source(record, limit):
         trace = TraceContext()
         if limit is not None:
-            trace.max_bitmap_pixels = limit
+            trace.limits = Limits(max_bitmap_pixels=limit)
         play(Metafile.build([record], frame=UNIT_FRAME), trace, rect=(0, 0, 128, 128))
         return trace.calls[-1].kwargs["source"].data
 
@@ -1189,7 +1186,7 @@ def test_short_bitmaps_are_completed_up_to_the_limit_of_the_backend():
     # A bitmap is never too large for being stored, but beyond the limit nothing is
     # made of a size that is only declared; the backend refuses it.
     assert len(source(stretched(5000, 4000, 20), None)) < len(source(short, None)) == len(source(whole, None))
-    context = RasterContext(8, 8, trace_calls=False, max_bitmap_pixels=1000)
+    context = RasterContext(8, 8, trace_calls=False, limits=Limits(max_bitmap_pixels=1000))
     for rows in (20, 40):
         with pytest.raises(ResourceLimitError, match="pixel limit"):
             play(Metafile.build([stretched(40, 40, rows)], frame=UNIT_FRAME), context, rect=(0, 0, 128, 128))
@@ -1201,7 +1198,7 @@ def test_monochrome_brushes_beyond_what_a_pattern_holds():
         brush = bitmaps.CreateMonoBrush(1, 0, 32, len(info), 32 + len(info), len(bits), info + bits)
         trace = TraceContext()
         if limit is not None:
-            trace.max_bitmap_pixels = limit
+            trace.limits = Limits(max_bitmap_pixels=limit)
         return play(Metafile.build([brush], frame=UNIT_FRAME), trace, rect=(0, 0, 128, 128))
 
     assert played(40, 20) == ()

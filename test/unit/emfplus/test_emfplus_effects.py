@@ -4,9 +4,10 @@ from math import inf, nan
 
 import pytest
 
+from pillow_wmf import play
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.budget import GeometryBudget
-from pillow_wmf.emfplus import Graphics, Points, Writer, effects, play
+from pillow_wmf.emfplus import Graphics, Points, Writer, effects
 from pillow_wmf.emfplus import effect_tables as tables
 from pillow_wmf.emfplus.constants import PixelFormat, PixelOffsetMode, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints

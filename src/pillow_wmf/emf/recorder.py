@@ -76,7 +76,7 @@ from ..paint import uses_source
 from ..raster import RasterContext, brush_created, ext_pen_created, text_path_figures
 from ..raster_state import BOX_SHAPES, STATE_CALLS, TEXT_CALLS, DrawingState, Pen, RecordedPath
 from ..stroke import realize_pen, stroke_reach, widened_box
-from ..text import STOCK_FONTS
+from ..text import STOCK_FONTS, FontCollection
 from ..trace import TraceContext
 from ..transfer import monochrome_pattern
 from ..world import MWT_IDENTITY, MWT_SET
@@ -105,9 +105,9 @@ NULL_BRUSH = 5
 # Hatches from here on are GDI's internal solid ones.
 HS_API_MAX = 6
 PT_MOVETO = 6
-# The reference display's size at 96 DPI, which native recordings carry in
-# the header's micrometre extension rather than the rounded millimetres.
-REFERENCE_MICROMETRES = (270933, 203200)
+# Native recordings on the reference display carry its size at 96 DPI in the
+# header's micrometre extension rather than the rounded millimetres.
+RECORDING_DEVICE = replace(REFERENCE_DEVICE, micrometres=(270933, 203200))
 
 Rect = tuple[int, int, int, int]
 EMPTY_BOX: Rect = (0, 0, -1, -1)
@@ -408,16 +408,15 @@ class Recorder(TraceContext):
     def __init__(
         self,
         *,
-        device: ReferenceDevice = REFERENCE_DEVICE,
-        micrometres: tuple[int, int] | None = REFERENCE_MICROMETRES,
-        trace_calls: bool = True,
-        fonts=None,
+        device: ReferenceDevice = RECORDING_DEVICE,
+        trace_calls: bool = False,
+        fonts: FontCollection | None = None,
     ):
         super().__init__(trace_calls=trace_calls)
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts
         self.device = device
-        self.micrometres = micrometres
+        self.micrometres = device.micrometres
         self.records: list = []
         mapping = Mapping(mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), device=device)
         mapping.surface_width = device.pixels[0]

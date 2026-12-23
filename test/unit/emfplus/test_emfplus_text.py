@@ -11,8 +11,8 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 from PIL import Image
 
-from pillow_wmf import FontCollection, FontFace, FontSubstitution, SystemFontCollection
-from pillow_wmf.emfplus import Graphics, Points, Writer, aliased, fixed, play
+from pillow_wmf import FontCollection, FontFace, FontSubstitution, SystemFontCollection, play
+from pillow_wmf.emfplus import Graphics, Points, Writer, aliased, fixed
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, TextureBrush
 from pillow_wmf.emfplus.compositing import Compositing

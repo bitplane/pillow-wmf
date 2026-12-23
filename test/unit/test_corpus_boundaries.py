@@ -49,7 +49,7 @@ def test_nontransparent_background_values_remain_opaque_and_saved(mode):
 
 
 def test_negative_pen_width_normalizes_object_not_recorded_call():
-    dc = RasterContext(16, 16)
+    dc = RasterContext(16, 16, trace_calls=True)
     handle = dc.create_pen(0, -3, 255)
     assert dc.calls[-1].kwargs["width"] == -3
     explicit = RasterContext(16, 16)
@@ -69,7 +69,7 @@ def test_invalid_restore_preserves_the_valid_saved_frame(load_script):
 
 
 @pytest.mark.parametrize("zero_units", (False, True))
-def test_explicit_canvas_render_does_not_validate_unused_placeable_metadata(zero_units):
+def test_a_damaged_placeable_header_is_not_refused(zero_units):
     recorder = Recorder()
     recorder.set_pixel(2, 3, 255)
     wrapper = bytearray(PlaceableHeader(0, 0, 100, 100).to_bytes())
@@ -78,10 +78,10 @@ def test_explicit_canvas_render_does_not_validate_unused_placeable_metadata(zero
         wrapper[14:16] = b"\0\0"
     source = bytes(wrapper) + recorder.to_bytes()
     with pytest.raises(FormatError):
-        wmf.Metafile.from_bytes(source)
-    assert render(source, (8, 8)).getpixel((2, 3)) == (255, 0, 0)
+        wmf.Metafile.from_bytes(source, validate_checksum=True)
+    assert render(source, (100, 100)).getpixel((2, 3)) == (255, 0, 0)
     with pytest.raises(FormatError, match="byte limit"):
-        render(source, (8, 8), limits=Limits(max_bytes=len(source) - 1))
+        render(source, (100, 100), limits=Limits(max_bytes=len(source) - 1))
 
 
 def test_understated_size_cannot_bypass_record_or_eof_bounds():

@@ -72,6 +72,12 @@ REFUSALS = {
     ): "structural: what Windows does not open is refused before, and the rest is rewritten for Pillow",
     # Windows draws these, or it is not known whether it does.
     (
+        "emfplus/tiff_old_jpeg.py",
+        "_headers",
+        "JPEG of the old kind in TIFF with more blocks in a unit than JPEG has, as in 4x4",
+    ): "#554",
+    ("emfplus/tiff_old_jpeg.py", "_described", "JPEG of the old kind in TIFF of more than {} columns or rows"): "#554",
+    (
         "emfplus/wmf_picture.py",
         "stated_window",
         "GDI+ version 2 with a damaged window record after the drawing starts",

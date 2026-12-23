@@ -4,6 +4,7 @@ import random
 
 import pytest
 
+from pillow_wmf import Limits
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.clip import ClipRegion, PolygonRegion, RegionMask
 from pillow_wmf.constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR, WINDING
@@ -152,7 +153,7 @@ def test_a_clip_of_a_huge_path_is_found_only_where_it_shows():
 
 
 def test_moving_a_clip_of_many_polygons_is_charged():
-    dc = RasterContext(SIZE, SIZE, trace_calls=False, max_painted_pixels=100_000)
+    dc = RasterContext(SIZE, SIZE, trace_calls=False, limits=Limits(max_painted_pixels=100_000))
     _turned(dc, 0, 0, RGN_AND, _rectangle)
     for x in range(200):
         dc.exclude_clip_rect(x, x, x + 1, x + 1)

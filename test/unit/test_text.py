@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import ImageFont
 
-from pillow_wmf import FontCollection, FontFace, FontSubstitution, RasterContext, UnsupportedOperation
+from pillow_wmf import FontCollection, FontFace, FontSubstitution, Limits, RasterContext, UnsupportedOperation
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.glyph import Glyph
 from pillow_wmf.text_placement import layout_text
@@ -19,7 +19,7 @@ REQUEST = Font(height=-20, weight=400, quality=3, face_name=b"Pillow WMF Test".l
 
 @pytest.fixture
 def dc(face):
-    context = RasterContext(80, 60, fonts=FontCollection([face]))
+    context = RasterContext(80, 60, fonts=FontCollection([face]), trace_calls=True)
     context.select_object(context.create_font(REQUEST))
     return context
 
@@ -109,7 +109,7 @@ def test_current_position_is_logical_and_saved_independently_of_glyph_cache(dc):
 
 @pytest.mark.parametrize("text", [b"\x80", b"\0", b"C"])
 def test_strict_missing_glyph_policy_fails_atomically(face, text):
-    dc = RasterContext(80, 60, fonts=FontCollection([face], missing_glyph="error"))
+    dc = RasterContext(80, 60, fonts=FontCollection([face], missing_glyph="error"), trace_calls=True)
     dc.select_object(dc.create_font(REQUEST))
     before = dc.image.tobytes(), list(dc.calls)
     with pytest.raises(UnsupportedOperation):
@@ -129,7 +129,7 @@ def test_glyph_budget_applies_before_rendering_and_to_cached_masks(cached):
     face = FontFace.from_path(FONT_PATH)
     if cached:
         face.at_size(20).glyph("A", 1000)
-    dc = RasterContext(80, 60, fonts=FontCollection([face]), max_bitmap_pixels=1)
+    dc = RasterContext(80, 60, fonts=FontCollection([face]), limits=Limits(max_bitmap_pixels=1), trace_calls=True)
     dc.select_object(dc.create_font(REQUEST))
     before = list(dc.calls)
     with pytest.raises(ResourceLimitError, match="Glyph pixel limit"):

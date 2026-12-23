@@ -3,9 +3,11 @@
 import argparse
 import runpy
 from dataclasses import replace
+from functools import partialmethod
 from itertools import product
 from pathlib import Path
 from struct import pack_into
+from unittest.mock import patch
 
 import bitmap16_fixtures
 import core_dib_pattern_cases
@@ -37,7 +39,7 @@ import vertical_text_cases
 from emfplus_fixtures import with_windows
 from local_regressions import LOCAL_CASES
 
-from pillow_wmf import Call, Metafile, Recorder, TraceContext, play
+from pillow_wmf import Call, Metafile, Recorder, TraceContext, play, wmf
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.wmf.bindings import BY_KIND
 from pillow_wmf.wmf.fixed import PatBlt
@@ -2259,6 +2261,11 @@ def halftone_boundary_cases():
     yield "halftone-rop3", r
 
 
+def kept_calls():
+    """Have the recorders that are made meanwhile keep their calls, for ``played_calls``."""
+    return patch.object(wmf.Recorder, "__init__", partialmethod(wmf.Recorder.__init__, trace_calls=True))
+
+
 def played_calls(calls):
     """Recorded calls as WMF playback makes them, or None where a creation fails.
 
@@ -2288,6 +2295,7 @@ def played_call(call):
     return call
 
 
+@kept_calls()
 def check_case_streams(first, second):
     """Check determinism, lossless bytes and normalized playback commands."""
     seen = set()

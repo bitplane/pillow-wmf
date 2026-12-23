@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from pillow_wmf import FontCollection, FontFace, emf
-from pillow_wmf.emfplus import Graphics, play
+from pillow_wmf import FontCollection, FontFace, emf, play
+from pillow_wmf.emfplus import Graphics
 
 ROOT = Path(__file__).resolve().parents[2]
 

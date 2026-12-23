@@ -1,12 +1,14 @@
 """One set of names for both formats, where ``pillow_wmf.wmf`` and ``pillow_wmf.emf`` have a set each."""
 
 from abc import ABCMeta
+from collections.abc import Iterable
+from typing import Any, Literal, overload
 
 from . import emf, wmf
 from .emf.records import UnknownRecord as UnknownEmfRecord
-from .gdi import GDI
 from .limits import DEFAULT_LIMITS
-from .playback import Omission
+from .mapping import ReferenceDevice
+from .text import FontCollection
 from .wrapped import unwrapped
 
 RECORDERS = {"wmf": wmf.Recorder, "emf": emf.Recorder}
@@ -22,13 +24,22 @@ class _Either(metaclass=ABCMeta):  # noqa: B024 - each format's class is registe
 
 
 class Metafile(_Either):
-    """A WMF or an EMF: a header and records. Which it is follows from what it is made from."""
+    """A WMF or an EMF: a header and records. Which it is follows from what it is made from.
 
-    def __new__(cls, header, *args, **kwargs):
+    Type checkers don't see that both are a ``Metafile``: annotate one with ``wmf.Metafile | emf.Metafile``.
+    """
+
+    @overload
+    def __new__(cls, header: wmf.Header, *args: Any, **kwargs: Any) -> wmf.Metafile: ...
+    @overload
+    def __new__(cls, header: emf.Header, *args: Any, **kwargs: Any) -> emf.Metafile: ...
+    def __new__(cls, header: wmf.Header | emf.Header, *args: Any, **kwargs: Any) -> wmf.Metafile | emf.Metafile:
         return (emf if isinstance(header, emf.Header) else wmf).Metafile(header, *args, **kwargs)
 
     @staticmethod
-    def build(records, **options) -> wmf.Metafile | emf.Metafile:
+    def build(
+        records: Iterable[wmf.Record | wmf.UnknownRecord] | Iterable[emf.Record | emf.UnknownRecord], **options: Any
+    ) -> wmf.Metafile | emf.Metafile:
         """Build a new file of the format of its records, by the ``build`` of that format. Without records it is a WMF."""
         records = tuple(records)
         enhanced = bool(records) and isinstance(records[0], emf.Record | UnknownEmfRecord)
@@ -50,7 +61,7 @@ class Metafile(_Either):
 
         A wrong checksum in the placeable header of a WMF doesn't affect the
         picture, so it is kept as it is and shows in ``placeable.checksum_valid``.
-        ``validate_checksum`` refuses it instead, as ``wmf.Metafile`` does by default.
+        ``validate_checksum`` refuses it instead.
         ``stop_at_invalid_size`` ends an EMF at a record of an invalid size,
         as native playback does, instead of raising.
         """
@@ -65,9 +76,25 @@ Metafile.register(emf.Metafile)
 
 
 class Recorder(_Either):
-    """A recorder of the GDI calls made on it as a "wmf" or an "emf", with the options of that format's recorder."""
+    """A recorder of the GDI calls made on it as a "wmf" or an "emf", with the options of that format's recorder.
 
-    def __new__(cls, format: str = "wmf", **options):
+    Type checkers don't see that both are a ``Recorder``: annotate one with ``wmf.Recorder | emf.Recorder``.
+    """
+
+    @overload
+    def __new__(cls, format: Literal["wmf"] = "wmf", *, trace_calls: bool = False) -> wmf.Recorder: ...
+    @overload
+    def __new__(
+        cls,
+        format: Literal["emf"],
+        *,
+        device: ReferenceDevice = ...,
+        trace_calls: bool = False,
+        fonts: FontCollection | None = None,
+    ) -> emf.Recorder: ...
+    @overload
+    def __new__(cls, format: str, **options: Any) -> wmf.Recorder | emf.Recorder: ...
+    def __new__(cls, format: str = "wmf", **options: Any) -> wmf.Recorder | emf.Recorder:
         if format not in RECORDERS:
             raise ValueError(f"Unknown metafile format: {format!r}")
         return RECORDERS[format](**options)
@@ -75,24 +102,3 @@ class Recorder(_Either):
 
 for _recorder in RECORDERS.values():
     Recorder.register(_recorder)
-
-
-def play(
-    metafile: wmf.Metafile | emf.Metafile,
-    backend: GDI,
-    *,
-    strict: bool = False,
-    limits: wmf.Limits | None = None,
-    rect: tuple[int, int, int, int] | None = None,
-) -> tuple[Omission, ...]:
-    """Play into a supplied context as GDI does; return diagnostics for unsupported work.
-
-    The picture frame of an EMF is fitted to ``rect`` in the backend's device
-    pixels, by default its own size at the origin. A WMF has no frame and
-    plays by the mapping that the backend has.
-    """
-    if isinstance(metafile, emf.Metafile):
-        return emf.play(metafile, backend, strict=strict, limits=limits, rect=rect)
-    if rect is not None:
-        raise TypeError("Only an EMF has a frame to fit to a rectangle")
-    return wmf.play(metafile, backend, strict=strict, limits=limits)

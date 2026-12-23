@@ -1,12 +1,17 @@
 """Staged execution and live recording must agree without partial rejection."""
 
+from functools import cache, partial
+from pathlib import Path
+
 import pytest
 
 from pillow_wmf import (
     Call,
     FontCollection,
+    FontFace,
     FontRequest,
     InvalidOperation,
+    Limits,
     Metafile,
     RasterContext,
     RecordingContext,
@@ -15,11 +20,44 @@ from pillow_wmf import (
     play,
 )
 from pillow_wmf.binary import ResourceLimitError
+from pillow_wmf.emf import Metafile as EmfMetafile
 from pillow_wmf.emf import Recorder as EmfRecorder
 from pillow_wmf.wmf import Recorder
 
+ROOT = Path(__file__).resolve().parents[1]
+SHEETS = sorted(path for path in ROOT.rglob("*") if path.suffix in (".wmf", ".emf"))
+# Playback asks a drawing for its clip box and leaves out what lies outside. A recording has no such
+# box, and nor does the pair, so that its recording holds every record: it draws them all.
+CULLED = {
+    "emf-lines-after-arcs-down",
+    "emf-record-culling-dense-unit",
+    "emf-record-culling-unit",
+    "emf-record-culling-up-2-5",
+}
 
-@pytest.mark.parametrize("factory", [TraceContext, Recorder, lambda: RasterContext(16, 16)])
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        Recorder,
+        EmfRecorder,
+        partial(RasterContext, 16, 16),
+        lambda **options: RecordingContext(RasterContext(16, 16), Recorder(), **options),
+    ],
+)
+def test_a_context_keeps_its_calls_when_asked_to(factory):
+    context = factory()
+    context.move_to(1, 2)
+    with pytest.raises(AttributeError, match="trace_calls=True"):
+        context.calls  # noqa: B018
+    traced = factory(trace_calls=True)
+    traced.move_to(1, 2)
+    assert traced.calls == [Call.make("move_to", x=1, y=2)]
+
+
+@pytest.mark.parametrize(
+    "factory", [TraceContext, partial(Recorder, trace_calls=True), partial(RasterContext, 16, 16, trace_calls=True)]
+)
 def test_preparation_does_not_publish_and_tokens_are_single_use(factory):
     context = factory()
     operation = Call.make("create_pen", style=0, width=1, color=0)
@@ -55,7 +93,7 @@ def test_either_backend_can_reject_before_either_is_modified(rejecting_side):
 
     backends = [TraceContext(), TraceContext()]
     backends[rejecting_side] = Rejecting()
-    context = RecordingContext(*backends)
+    context = RecordingContext(*backends, trace_calls=True)
     with pytest.raises(InvalidOperation, match="preparation"):
         context.line_to(1, 2)
     assert not context.calls and all(not backend.calls for backend in backends)
@@ -64,8 +102,8 @@ def test_either_backend_can_reject_before_either_is_modified(rejecting_side):
 
 
 def test_unrepresentable_wmf_command_does_not_draw():
-    drawing, recorder = RasterContext(16, 16), Recorder()
-    context = RecordingContext(drawing, recorder)
+    drawing, recorder = RasterContext(16, 16, trace_calls=True), Recorder()
+    context = RecordingContext(drawing, recorder, trace_calls=True)
     before = context.image.tobytes()
     with pytest.raises(ValueError):
         context.line_to(100_000, 8)
@@ -74,7 +112,7 @@ def test_unrepresentable_wmf_command_does_not_draw():
 
 
 def test_work_besides_drawing_counts_towards_the_limits_of_the_drawing():
-    context = RecordingContext(RasterContext(16, 16, max_bitmap_pixels=1), Recorder())
+    context = RecordingContext(RasterContext(16, 16, limits=Limits(max_bitmap_pixels=1)), Recorder())
     with pytest.raises(ResourceLimitError, match="work"):
         context.charge_work(1 << 40)
 
@@ -155,7 +193,7 @@ def test_execution_failure_invalidates_the_pair_without_publishing_wrapper_state
 
     backends = [TraceContext(), TraceContext()]
     backends[failing_side] = Broken()
-    context = RecordingContext(*backends)
+    context = RecordingContext(*backends, trace_calls=True)
     with pytest.raises(RuntimeError, match="Failed drawing effect"):
         context.create_pen(0, 1, 0)
     assert not context.calls and not context._live and context._next_handle == 1
@@ -172,7 +210,7 @@ def test_recording_requires_fresh_exclusive_contexts():
     with pytest.raises(ValueError, match="distinct"):
         RecordingContext(fresh, fresh)
     drawing, recorder = TraceContext(), Recorder()
-    context = RecordingContext(drawing, recorder)
+    context = RecordingContext(drawing, recorder, trace_calls=True)
     token = context.prepare(Call.make("move_to", x=3, y=4))
     recorder.move_to(9, 9)
     with pytest.raises(RuntimeError, match="independently"):
@@ -183,7 +221,7 @@ def test_recording_requires_fresh_exclusive_contexts():
 def test_wrapper_translates_handles_and_absolute_and_relative_saved_states():
     class OffsetSaves(TraceContext):
         def prepare(self, call):
-            if call.name == "restore_dc":
+            if call.name == "restore_dc" and call.kwargs["saved_dc"] > 0:
                 call = Call.make("restore_dc", saved_dc=call.kwargs["saved_dc"] - 100)
             return super().prepare(call)
 
@@ -191,7 +229,7 @@ def test_wrapper_translates_handles_and_absolute_and_relative_saved_states():
             result = super()._execute(prepared)
             return result + 100 if prepared.call.name == "save_dc" else result
 
-    drawing, recorder = OffsetSaves(), Recorder()
+    drawing, recorder = OffsetSaves(), Recorder(trace_calls=True)
     drawing._next_handle = 41
     recorder._next_handle = 81
     context = RecordingContext(drawing, recorder)
@@ -323,7 +361,6 @@ def test_recording_without_call_logs_preserves_nested_state_and_replay():
     replay = RasterContext(8, 8, trace_calls=False)
     assert play(recorder.metafile(), replay, strict=True) == ()
     assert context.image.tobytes() == replay.image.tobytes()
-    assert not context.calls and not drawing.calls and not recorder.calls and not replay.calls
     with pytest.raises(InvalidOperation, match="saved DC"):
         context.restore_dc(-1)
     # Exhausted restore is rejected without making the pair unusable.
@@ -340,3 +377,46 @@ def test_recording_detects_independent_use_without_call_logging():
     drawing.move_to(1, 1)
     with pytest.raises(RuntimeError, match="independently"):
         context.set_pixel(0, 0, 0)
+
+
+@cache
+def sheet_fonts():
+    return FontCollection([FontFace.from_path(path) for path in sorted((ROOT / "fonts").glob("*.ttf"))])
+
+
+class NotedFailures(RasterContext):
+    """Remember whether a call failed, which leaves it out of the recording of a pair."""
+
+    failed = False
+
+    def prepare(self, call):
+        try:
+            prepared = super().prepare(call)
+        except Exception:
+            self.failed = True
+            raise
+        self.failed |= prepared.null_object
+        return prepared
+
+
+@pytest.mark.parametrize("path", SHEETS, ids=lambda path: path.stem)
+def test_a_pair_draws_what_a_drawing_draws_and_records_what_a_recorder_records(path):
+    def played(target):
+        """What playing ends in, if it does not reach the end."""
+        try:
+            play(metafile, target, **options)
+        except Exception as error:
+            return repr(error)
+
+    metafile = Metafile.from_bytes(path.read_bytes())
+    emf = isinstance(metafile, EmfMetafile)
+    options = {"rect": (0, 0, 128, 128)} if emf else {}
+    alone, live = (NotedFailures(128, 128, fonts=sheet_fonts()) for _ in range(2))
+    recorder, recording = (EmfRecorder(fonts=sheet_fonts()) if emf else Recorder() for _ in range(2))
+    assert played(alone) is None
+    refused, ended = played(recorder), played(RecordingContext(live, recording))
+    if not alone.failed:
+        assert ended == refused
+        assert recording.to_bytes() == recorder.to_bytes()
+    if ended is None and path.stem not in CULLED:
+        assert live.image.tobytes() == alone.image.tobytes()

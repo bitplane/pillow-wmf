@@ -226,13 +226,13 @@ class Metafile:
     @classmethod
     def build(
         cls,
-        records,
+        records: Iterable[Record | UnknownRecord],
         *,
-        bounds=(0, 0, -1, -1),
-        frame=(0, 0, -1, -1),
+        bounds: tuple[int, int, int, int] = (0, 0, -1, -1),
+        frame: tuple[int, int, int, int] = (0, 0, -1, -1),
         device: ReferenceDevice = REFERENCE_DEVICE,
         description: str | None = None,
-    ):
+    ) -> "Metafile":
         """Build a new stream, appending EOF and calculating header accounting.
 
         ``bounds`` is the inclusive device-pixel bounding box and ``frame``
@@ -276,7 +276,7 @@ class Metafile:
         return header.to_bytes() + b"".join(encoded) + self.trailing
 
     @classmethod
-    def from_bytes(cls, data: bytes, *, limits: Limits | None = None, stop_at_invalid_size: bool = False):
+    def from_bytes(cls, data: bytes, *, limits: Limits | None = None, stop_at_invalid_size: bool = False) -> "Metafile":
         """Decode a stream; every record must be well formed.
 
         With ``stop_at_invalid_size``, as native playback does, an invalid
