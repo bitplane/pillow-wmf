@@ -2805,6 +2805,58 @@ def text_transform_styles(d):
             d.add(fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1))
 
 
+def _float(bits):
+    return struct.unpack("<f", struct.pack("<I", bits))[0]
+
+
+def text_record_scales(d):
+    """The scales of GM_COMPATIBLE text records at the ends of what a float holds, and in GM_ADVANCED ones.
+
+    Some writers leave the frame's size there as whole numbers, 2540 by 4572,
+    which read as floats are far below the smallest normal one.
+    """
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1))
+    whole, least = (_float(2540), _float(4572)), _float(0x00800000)
+    nan, inf = math.nan, math.inf
+    cells = (
+        (1.0, 1.8),
+        whole,
+        (least, 1.5 * least),
+        (least / 2, 1.5 * least / 2),
+        (_float(10), _float(18)),
+        (_float(18), _float(10)),
+        (least / 2, 1.5 * least),
+        (1.5 * least / 2, least),
+        (least, 1.5 * least / 2),
+        (1.0, whole[1]),
+        (whole[0], 1.0),
+        (0.0, 1.8),
+        (1.8, 0.0),
+        (-0.0, 1.8),
+        (0.0, whole[1]),
+        (-1.0, 1.8),
+        (1.0, -1.8),
+        (-1.0, -1.8),
+        (-whole[0], whole[1]),
+        (whole[0], -whole[1]),
+        (1e30, 1.5e30),
+        (inf, 1.0),
+        (1.0, inf),
+        (inf, inf),
+        (nan, 1.0),
+        (1.0, nan),
+        (nan, nan),
+    )
+    rows = [({}, 1, scales) for scales in cells]
+    rows += [({"width": d.u(4)}, 1, whole), ({"width": d.u(4)}, 1, (1.0, 1.8))]
+    rows += [({"name": "Pillow WMF Several"}, 1, scales) for scales in ((1.0, 1.8), whole, (-whole[0], whole[1]))]
+    rows += [({}, 2, scales) for scales in (whole, (-1.0, 1.8), (inf, 1.0), (nan, nan))]
+    for index, (fields, mode, scales) in enumerate(rows):
+        row, column = divmod(index, 4)
+        text_font(d, -d.u(10), **fields)
+        d.add(ext_text_a(d, d.u(4 + 32 * column), d.u(2 + 14 * row), b"AB", mode=mode, scales=scales))
+
+
 ARABIC_FACE, ARABIC_MARKS_FACE = "Pillow WMF Arabic", "Pillow WMF Arabic Marks"
 BEH, HEH, LAM_ALEF, FATHA, SHADDA, KASRA = "\u0628", "\u0647", "\u0644\u0627", "\u064e", "\u0651", "\u0650"
 
@@ -3561,6 +3613,7 @@ FEATURES = (
     ("text-apart-boxes", text_apart_boxes, (128, 51)),
     ("text-apart-ink", text_apart_ink, (128,)),
     ("text-transforms", text_transforms, (128, 51)),
+    ("text-record-scales", text_record_scales, (128,)),
     ("text-records", text_records, (128, 51)),
     ("text-small-glyphs", text_small(True), (128, 51)),
     ("text-small-characters", text_small(False), (128, 51)),
