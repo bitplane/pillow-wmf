@@ -41,7 +41,8 @@ A font for scripts of the universal engine has Tibetan, Sinhala and Mongolian
 letters with vowel signs, ligatures that show the order of the shaping stages and
 joining forms, a dotted circle, and Balinese, which GDI+ takes for Latin. Another
 has Khmer and Myanmar, whose engines reorder vowel signs and medials and stack
-letters.
+letters. One more has Sinhala letters that a zero width joiner joins in the three
+ways of real fonts: with a mark, with a glyph of its own width and as one glyph.
 
 The last font has characters of East Asia for vertical text. Some have another
 form there, and all have heights of their own. Its typographic metrics differ
@@ -87,6 +88,7 @@ GAPS = "Pillow WMF Gaps"
 RETURNS = "Pillow WMF Returns"
 SEPARATORS = "Pillow WMF Separators"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
+CONJUNCTS = "Pillow WMF Conjuncts"
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
 ASTRAL = "Pillow WMF Astral"
@@ -760,6 +762,27 @@ feature mark {
     pos base [sika circle] <anchor 280 420> mark @SINHALA;
 } mark;
 """
+CONJUNCTS_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "ellipsis": (0x2026, 300, (40, 0, 260, 120)),
+    "joiner": (0x200D, 0, None),
+    "ka": (0xD9A, 560, (40, 0, 520, 480)),
+    "pa": (0xDB4, 500, (40, 0, 460, 240)),
+    "ya": (0xDBA, 540, (40, 0, 500, 360)),
+    "ra": (0xDBB, 420, (40, 0, 380, 600)),
+    "ssa": (0xDC2, 580, (40, 0, 540, 120)),
+    "lakuna": (0xDCA, 0, (-300, 540, -60, 660)),
+    "rakar": (None, 0, (-480, -150, -80, -30)),
+    "yansa": (None, 320, (20, 120, 280, 720)),
+    "ka_ssa": (None, 900, (40, 0, 860, 660)),
+}
+CONJUNCTS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem sinh dflt;
+feature akhn { script sinh; sub ka lakuna joiner ssa by ka_ssa; } akhn;
+feature vatu { script sinh; sub lakuna joiner ra by rakar; sub lakuna joiner ya by yansa; } vatu;
+"""
 KHMER_MYANMAR_GLYPHS = {
     ".notdef": (None, 500, (50, 0, 400, 500)),
     "space": (0x20, 300, None),
@@ -1041,6 +1064,10 @@ def syllabics_font_bytes():
 
 def universal_font_bytes():
     return font_bytes(UNIVERSAL, UNIVERSAL_GLYPHS, UNIVERSAL_FEATURES)
+
+
+def conjuncts_font_bytes():
+    return font_bytes(CONJUNCTS, CONJUNCTS_GLYPHS, CONJUNCTS_FEATURES)
 
 
 def khmer_myanmar_font_bytes():
@@ -1375,6 +1402,7 @@ FILES = {
     "hangul-more.ttf": hangul_more_font_bytes,
     "universal.ttf": universal_font_bytes,
     "khmer-myanmar.ttf": khmer_myanmar_font_bytes,
+    "conjuncts.ttf": conjuncts_font_bytes,
     "syllabics.ttf": syllabics_font_bytes,
     "thaana.ttf": thaana_font_bytes,
     "plain-thaana.ttf": plain_thaana_font_bytes,
