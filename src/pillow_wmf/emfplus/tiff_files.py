@@ -413,18 +413,13 @@ def normalised(data: bytes, found: Directory) -> bytes:
         if found_layout.counts != [whole]:
             changes |= {found_layout.places: found_layout.offsets, found_layout.sizes_tag: [whole]}
     fill = found.value(data, FILL_ORDER, 1)
-    out = data
     if fill != 1 and not (fill == 2 and compression in CCITT):
         changes[FILL_ORDER] = None
         if fill == 2 and compression not in (OLD_JPEG, JPEG):
-            _charge_strips(found_layout, 1)
-            turned = bytearray(data)
-            for offset, count in zip(found_layout.offsets, found_layout.counts, strict=True):
-                turned[offset : offset + count] = data[offset : offset + count].translate(REVERSED)
-            out = bytes(turned)
-    if not changes:
-        return data
-    return rewritten(out, found, changes)
+            # The strips move to a copy of the file after its end, as they may lie over its tags.
+            changes[found_layout.places] = [len(data) + offset for offset in found_layout.offsets]
+            data += data.translate(REVERSED)
+    return rewritten(data, found, changes) if changes else data
 
 
 def _swapped(values: bytes, bits: int) -> bytes:

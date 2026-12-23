@@ -5,6 +5,7 @@ Windows drew each of them, or nothing, as these tests say.
 """
 
 import runpy
+import struct
 from pathlib import Path
 
 import pytest
@@ -121,6 +122,27 @@ def test_the_predictor_begins_anew_in_each_tile(rules, channels, bits):
         return rules["predicted_rows"](part, channels, bits, channels * size)
 
     assert rows(tiled(differences, PREDICTOR=(SHORT, [2]))) == rows(tiled(bytes))
+
+
+@pytest.mark.parametrize("start", [0, 60])
+def test_strips_of_the_other_fill_order_that_lie_over_the_tags(rules, start):
+    """The tags are read as they are, and the strips turned."""
+    width, height = 11, 8
+    plain = rules["replaced"](rules["tiff"]([rules["page"](1, 8, rules["GREY"])]), {})
+    fields = {
+        256: (SHORT, [width]),
+        257: (SHORT, [height]),
+        258: (SHORT, [8, 8, 8]),
+        262: (SHORT, [2]),
+        rules["FILL_ORDER"]: (SHORT, [2]),
+        273: (LONG, [start]),
+        277: (SHORT, [3]),
+        279: (LONG, [3 * width * height]),
+    }
+    data = rules["replaced"](plain, fields)
+    assert start + 3 * width * height > struct.unpack_from("<I", data, 4)[0]
+    first = [int(f"{level:08b}"[::-1], 2) for level in data[start : start + 3]]
+    assert rows(data)[0][:4] == bytes((*first[::-1], 255))
 
 
 @pytest.fixture(scope="module")
