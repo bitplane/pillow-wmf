@@ -55,6 +55,15 @@ def curved(half):
     return (*side, *((-x, y) for x, y in reversed(side[1:-1])))
 
 
+def zigzag(half, count):
+    """An outline of ``count`` points that is not convex, with two sides in every row."""
+    steps = count - 2
+    ys = [round(half * (2 * step - steps + 1) / (steps - 1)) for step in range(steps)]
+    if count == 4:
+        return (0, -half), (LEAN, 0), (0, half), (4, 0)
+    return ((0, -half), *((LEAN - 8 * (step % 2), y) for step, y in enumerate(ys)), (0, half))
+
+
 # What makes the outlines of a path from half its height.
 PATHS = {
     "path-one": lambda half: (slanted(0, -half, half),),
@@ -65,6 +74,7 @@ PATHS = {
         ((0, -half), (4, -half), (4, half - 9), (12, half - 9), (12, -half), (16, -half), (16, half), (0, half)),
     ),
     "path-one-curved": lambda half: (curved(half),),
+    **{f"path-zigzag-{count}": lambda half, count=count: (zigzag(half, count),) for count in (4, 5, 8, 16, 40)},
 }
 # The rectangles of a region from half its height.
 REGIONS = {
@@ -75,6 +85,7 @@ REGIONS = {
 KINDS = (
     *("path-one", "path-two", "region-one", "region-two", "rectangle", "path-one-hollow"),
     *("path-two-stacked", "region-two-stacked", "path-triangle", "path-one-curved"),
+    *(f"path-zigzag-{count}" for count in (4, 5, 8, 16, 40)),
 )
 
 
