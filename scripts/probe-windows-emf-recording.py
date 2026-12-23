@@ -2472,6 +2472,7 @@ def native_calls():
         "text": text,
         "advance": advance,
         "words": lambda dc, x, y: text(dc, x, y, "A B"),
+        "breaks": lambda dc, x, y: text(dc, x, y, "A B A B A"),
         "pat_blt": pat_blt,
         "transfers": transfers,
         "fill_region": region(fill_rgn, stock(4)),

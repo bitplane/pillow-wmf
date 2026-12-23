@@ -17,6 +17,7 @@ text-scaled-positions
 text-gray-positions
 text-cleartype-alignment
 text-device-widths
+text-negative-justification
 text-aligned-extents
 text-stubs
 escape-rgb-device

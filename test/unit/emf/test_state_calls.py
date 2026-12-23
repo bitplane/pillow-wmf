@@ -38,9 +38,12 @@ def pairs(values):
 def perform(dc, case):
     """Make the calls of a case, and yield after each."""
 
-    def words(x, y):
-        text_font(dc)
-        dc.ext_text_out(x, y, "A B")
+    def text(characters):
+        def call(x, y):
+            text_font(dc)
+            dc.ext_text_out(x, y, characters)
+
+        return call
 
     def clip_twice(left, top, right, bottom):
         dc.begin_path()
@@ -56,7 +59,8 @@ def perform(dc, case):
         ),
         "no_pen": lambda: dc.select_object(dc.get_stock_object(8)),
         "brush": lambda color: dc.select_object(dc.create_brush(0, color, 0)),
-        "words": words,
+        "words": text("A B"),
+        "breaks": text("A B A B A"),
         "clip_twice": clip_twice,
         "fill_region": lambda *box: dc.fill_region(dc.create_region(RegionGeometry((box,))), dc.get_stock_object(4)),
         "polygon": lambda *points: dc.polygon(pairs(points)),

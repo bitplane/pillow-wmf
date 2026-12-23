@@ -1,7 +1,8 @@
 """Calls that change the DC's state, valid and not, for the EMF recording probe and the tests of its results.
 
 Each case is written as its calls, separated by semicolons, with their arguments. Both readers of this file have
-``pen``, ``geometric_pen``, ``no_pen``, ``brush``, ``words`` and ``clip_twice``, which stand for more than one call.
+``pen``, ``geometric_pen``, ``no_pen``, ``brush``, ``words``, ``breaks`` and ``clip_twice``, which stand for more than
+one call.
 """
 
 import itertools
@@ -60,6 +61,15 @@ ARGUMENTS = {
     "restore_dc": "-1,-1,1,-2,0,3",
 }
 
+# The extra space of justification, and how many breaks share it.
+BREAKS = (
+    *(f"{extra} 2" for extra in (-9, -8, -7, -6, -5, -4, -3, -2, -1, 1, 2, 3, 4, 5)),
+    *(f"{extra} 1" for extra in (-1, -3, -4, -5, -9)),
+    *(f"{extra} 3" for extra in (-1, -2, -4, -5, -8, -10, 1, 4)),
+    *(f"{extra} -1" for extra in (-5, -3, 3, 4, 5, 9)),
+    *(f"{extra} -2" for extra in (-5, -3, -1, 1, 3, 5, 7, 9)),
+    *(f"{extra} -3" for extra in (-4, 4, 5, 8)),
+)
 
 # Those that decide where the page is, and which way round.
 PAGE_CALLS = (*itertools.takewhile(lambda name: name != "set_rop2", ARGUMENTS), "set_arc_direction", "restore_dc")
@@ -258,5 +268,22 @@ CASES = [
         f"{calls}; pen 1; rectangle 5 5 40 25; arc 5 30 45 60 45 45 5 45; pen 4; polygon 50 5 80 20 55 40"
         for seed in range(1, 31)
         for calls in (sequence(seed, 24), sequence(-seed, 16, PAGE_CALLS))
+    ),
+    # Justification that takes space away, or that says it is for fewer breaks than none.
+    *_each("", "set_text_justification", BREAKS, "; breaks 20 20"),
+    *(
+        f"set_text_character_extra {extra}; set_text_justification {value}; breaks 20 20"
+        for extra in (3, -2, -3, -5)
+        for value in ("-5 2", "-3 1", "5 -1", "5 -2")
+    ),
+    *(
+        f"set_text_alignment {alignment}; set_text_justification {value}; breaks 90 20"
+        for alignment in (2, 6)
+        for value in ("-5 2", "3 -2", "5 -1")
+    ),
+    *(
+        f"{before}set_text_justification {value}; breaks 10 20"
+        for before in (PAGE, "set_graphics_mode 2; set_world_transform 1.5 0 0 1.25 3 2; ")
+        for value in ("-5 2", "-3 2", "5 -2", "-9 1", "5 -1")
     ),
 ]
