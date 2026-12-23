@@ -282,7 +282,9 @@ class Metafile:
             kind, size = reader.unpack("II")
             if size < 8 or size % 4 or size > end - offset:
                 if stop_at_invalid_size:
-                    return cls(header, tuple(records), data[offset:], stopped_at=offset, byte_count=offset)
+                    return cls(
+                        header, tuple(records), data[offset:], stopped_at=offset, byte_count=limits.stored(offset)
+                    )
                 raise FormatError(f"Invalid record size at byte {offset}")
             payload = reader.take(size - 8)
             try:
@@ -291,6 +293,6 @@ class Metafile:
                 raise ResourceLimitError(f"Record at byte {offset}: {error}") from error
             records.append(record)
             if kind == RecordType.EOF:
-                size = reader.position
+                size = limits.stored(reader.position)
                 return cls(header, tuple(records), reader.rest(), byte_count=size)
         raise FormatError("Missing EOF record")
