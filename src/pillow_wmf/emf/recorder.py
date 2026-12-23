@@ -280,7 +280,7 @@ def _raster_pen(entry: _Object) -> Pen:
             name, arguments = entry.realize
             if name == "ext_create_pen" and arguments["style"] & 0x00010000 and arguments["bitmap"] is not None:
                 arguments = arguments | {"brush_style": 0, "bitmap": None}
-            handle = context.invoke(Call.make(name, **arguments))
+            handle = context.invoke(Call.unchecked(name, **arguments))
         else:
             handle = context.get_stock_object(entry.stock if entry.stock is not None else BLACK_PEN)
         context.select_object(handle)
@@ -987,7 +987,7 @@ class Recorder(TraceContext):
             arguments = {k: a[k] for k in ("left", "top", "right", "bottom")}
             if extra:
                 arguments |= {"ellipse_width": extra[0], "ellipse_height": extra[1]}
-            self._draw_figure(state, Call.make(name, **arguments))
+            self._draw_figure(state, Call.unchecked(name, **arguments))
             return
         wide = state.extent() != (0, 0)
         left, top, right, bottom = outer
@@ -1030,7 +1030,7 @@ class Recorder(TraceContext):
         self._arc_direction(state, records)
         if inner is not None:
             records.append(record_type(*inner, a["start_x"], a["start_y"], a["end_x"], a["end_y"]))
-        self._draw_figure(state, Call.make(name, **{k: a[k] for k in _RADIAL_ARGUMENTS}))
+        self._draw_figure(state, Call.unchecked(name, **{k: a[k] for k in _RADIAL_ARGUMENTS}))
 
     def _record_arc(self, a, state, records):
         self._radial(a, state, records, fixed.Arc, "arc")

@@ -1146,9 +1146,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         size = {0: 2, 1: 2, 2: 3}.get(a["mode"])
         if size is None:
             raise InvalidOperation(f"Gradient mode {a['mode']}")
-        for vertex in a["vertices"]:
-            if len(vertex) != 6 or not all(0 <= channel <= 0xFFFF for channel in vertex[2:]):
-                raise InvalidOperation("TRIVERTEX needs a position and four 16-bit channels")
         for mesh in a["meshes"]:
             if len(mesh) != size or not all(0 <= index < len(a["vertices"]) for index in mesh):
                 raise InvalidOperation("Gradient mesh index out of range")

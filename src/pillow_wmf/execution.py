@@ -115,6 +115,8 @@ class ExecutionContext[SavedState](GDI):
             self._saved_index(arguments["saved_dc"])
         if call.name == "get_stock_object" and arguments["index"] not in STOCK_OBJECT_KINDS:
             raise InvalidOperation("Unknown stock object")
+        if call.name == "set_font_xform" and (arguments["x_scale"] is None) != (arguments["y_scale"] is None):
+            raise InvalidOperation("Font scales are set and cleared together")
         return call.with_defaults(arguments)
 
     def _result(self, call: Call) -> Handle | int | None:
