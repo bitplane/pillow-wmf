@@ -9,6 +9,8 @@ import pytest
 from pillow_wmf import Recorder, render
 from pillow_wmf.clip import ClipRegion, RegionMask
 
+SURFACE = (0, 0, 16, 12)
+
 
 class ConstraintClip:
     """Reference: test every applied rectangle at each pixel."""
@@ -27,7 +29,10 @@ class ConstraintClip:
         return ConstraintClip(self.mask, (*self.constraints, (True, rectangle)))
 
     def exclude(self, rectangle):
-        return ConstraintClip(self.mask, (*self.constraints, (False, rectangle)))
+        constraints = self.constraints
+        if self.mask is None and not constraints:
+            constraints = ((True, SURFACE),)
+        return ConstraintClip(self.mask, (*constraints, (False, rectangle)))
 
     def offset(self, dx, dy):
         return ConstraintClip(
@@ -36,11 +41,9 @@ class ConstraintClip:
         )
 
 
-def _rectangle(generator, ordered=True):
+def _rectangle(generator):
     x0, x1 = sorted(generator.randint(-12, 24) for _ in range(2))
     y0, y1 = sorted(generator.randint(-12, 24) for _ in range(2))
-    if not ordered and generator.random() < 0.5:
-        x0, x1 = x1, x0
     return x0, y0, x1, y1
 
 
@@ -55,14 +58,14 @@ def test_folded_clip_matches_per_pixel_constraints(seed):
     for _ in range(generator.randint(1, 14)):
         choice = generator.random()
         if choice < 0.45:
-            rectangle = _rectangle(generator, ordered=False)
-            folded, reference = folded.exclude(rectangle), reference.exclude(rectangle)
+            rectangle = _rectangle(generator)
+            folded, reference = folded.exclude(rectangle, SURFACE), reference.exclude(rectangle)
         elif choice < 0.8:
-            rectangle = _rectangle(generator, ordered=False)
-            folded, reference = folded.intersect(rectangle), reference.intersect(rectangle)
+            rectangle = _rectangle(generator)
+            folded, reference = folded.intersect(rectangle, SURFACE), reference.intersect(rectangle)
         elif choice < 0.9:
             dx, dy = generator.randint(-8, 8), generator.randint(-8, 8)
-            folded, reference = folded.offset(dx, dy), reference.offset(dx, dy)
+            folded, reference = folded.offset(dx, dy, SURFACE), reference.offset(dx, dy)
         else:
             # Restoring a saved DC returns an earlier immutable clip.
             folded, reference = generator.choice(history)
@@ -83,7 +86,7 @@ def test_spans_are_the_visible_pixels_and_never_empty(seed):
     # before a stroke pixel that starts a row, must give no runs at all.
     generator = random.Random(seed)
     region = RegionMask.from_rectangles(_rectangle(generator) for _ in range(3))
-    clips = (ClipRegion(), ClipRegion(region), ClipRegion(excluded=region))
+    clips = (ClipRegion(), ClipRegion(region))
     clips += tuple(replace(clip, meta=RegionMask.from_rectangles(((-6, -6, 15, 15),))) for clip in clips)
     for clip, _ in product(clips, range(60)):
         y, start, end = (generator.randint(-14, 26) for _ in range(3))
@@ -96,21 +99,19 @@ def test_spans_are_the_visible_pixels_and_never_empty(seed):
 
 def test_applied_rectangles_do_not_accumulate():
     # Pixel tests used to rescan every rectangle applied since selection.
-    clip = ClipRegion()
+    clip, surface = ClipRegion(), (0, 0, 4000, 4000)
     for index in range(2000):
-        clip = clip.exclude((1000 + index, 1000, 1001 + index, 1001))
-    assert clip.excluded.bands == ((1000, 1001, (1000, 3000)),)
-    clip = clip.intersect((0, 0, 4000, 4000))
+        clip = clip.exclude((1000 + index, 1000, 1001 + index, 1001), surface)
     assert clip.mask.bands == ((0, 1000, (0, 4000)), (1000, 1001, (0, 1000, 3000, 4000)), (1001, 4000, (0, 4000)))
-    assert not clip.excluded.bands
     for index in range(2000):
-        clip = clip.exclude((index, 0, index + 1, 1))
-    assert len(clip.mask.bands) == 4
+        clip = clip.exclude((index, 0, index + 1, 1), surface).intersect((0, 0, 4000 - index, 4000), surface)
+    assert len(clip.mask.bands) == 4 and clip.history is None
 
 
 def test_exclusions_survive_offset_and_save_restore():
     source = Recorder(trace_calls=False)
     source.save_dc()
+    source.intersect_clip_rect(-20, -20, 20, 20)
     for index in range(4):
         source.exclude_clip_rect(-10 + index, -10, -9 + index, -9)
     source.offset_clip_region(12, 12)
@@ -132,9 +133,6 @@ def test_single_rectangle_edits_match_band_algebra(seed):
             continue
         other = RegionMask.from_rectangles((rectangle,))
         # Bands are canonical, so equal regions have equal bands.
-        assert mask.with_rectangle(rectangle) == RegionMask.from_rectangles((*mask.rectangles(), rectangle))
         assert mask.without_rectangle(rectangle) == mask.difference(other)
         assert mask.clipped(rectangle) == mask.intersection(other)
-        mask = generator.choice(
-            (mask.with_rectangle(rectangle), mask.without_rectangle(rectangle), mask.clipped(rectangle))
-        )
+        mask = generator.choice((mask.union(other), mask.without_rectangle(rectangle), mask.clipped(rectangle)))

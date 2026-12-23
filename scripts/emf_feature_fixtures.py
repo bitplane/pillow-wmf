@@ -413,6 +413,94 @@ def clip_regions(d):
     d.add(fixed.Rectangle(*d.rect(100, 78, 124, 88)))
 
 
+def clips_moved_in(d):
+    """Clips made around a corner of the picture or far outside it, one a cell, and moved into the cell.
+
+    The cell is then filled, which shows what the clip has kept of what was outside.
+    """
+    d.pen(PS_NULL, 0, 0)
+    turn = (0.8, 0.6, -0.6, 0.8)
+
+    def rectangle(x, y, record=fixed.IntersectClipRect):
+        d.add(record(*d.rect(x - 8, y - 5, x + 7, y + 8)))
+
+    def exclude(x, y):
+        rectangle(x, y, fixed.ExcludeClipRect)
+
+    def path(x, y, mode=RGN_COPY):
+        d.add(fixed.BeginPath(), fixed.Ellipse(*d.rect(x - 6, y - 9, x + 9, y + 6)), fixed.EndPath())
+        d.add(fixed.SelectClipPath(mode))
+
+    def tall_path(x, y, mode=RGN_COPY):
+        outline = tuple((d.u(x + dx), d.u(dy)) for dx, dy in ((-6, -4_000_000), (3, -4_000_000), (3, 4_000_000)))
+        d.add(fixed.BeginPath(), variable.Polygon((0, 0, 0, 0), outline), fixed.EndPath(), fixed.SelectClipPath(mode))
+
+    def region(x, y, mode):
+        d.add(variable.ExtSelectClipRgn(mode, region_data([d.rect(x - 4, y - 9, x + 9, y + 3)])))
+
+    def turned(clip):
+        def draw(x, y, *mode):
+            d.add(fixed.SetWorldTransform(*turn, float(d.u(x)), float(d.u(y))))
+            clip(0, 0, *mode)
+            d.add(fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+
+        return draw
+
+    def moved(x, y):
+        d.add(fixed.OffsetClipRgn(d.u(x), d.u(y)))
+
+    def outside(clip):
+        """A clip combined while the earlier one is out of sight."""
+
+        def draw(x, y):
+            moved(-300, -200)
+            clip(x - 300, y - 200, RGN_DIFF)
+            region(x + 40, y + 40, RGN_OR)
+            moved(300, 200)
+
+        return draw
+
+    def meta(x, y):
+        rectangle(x - 4, y - 4)
+        d.add(fixed.SetMetaRgn())
+
+    combined = itertools.product(([(rectangle,)], []), (path, region), (RGN_AND, RGN_OR, RGN_XOR, RGN_DIFF))
+    # (The distance from the corner, the clips made there)
+    cases = (
+        *((0, [*first, (clip, mode)]) for first, clip, mode in combined),
+        (0, [(path, RGN_COPY)]),
+        (0, [(rectangle,)]),
+        (0, [(exclude,)]),
+        (0, [(rectangle,), (region, RGN_OR), (exclude,)]),
+        (0, [(turned(rectangle),)]),
+        (0, [(turned(exclude),)]),
+        (0, [(path, RGN_COPY), (turned(rectangle),)]),
+        (0, [(path, RGN_COPY), (turned(exclude),)]),
+        (0, [(turned(path), RGN_COPY)]),
+        (0, [(rectangle,), (turned(path), RGN_XOR)]),
+        (20_000, [(path, RGN_COPY)]),
+        (20_000, [(path, RGN_COPY), (turned(rectangle),)]),
+        (20_000, [(turned(rectangle),), (path, RGN_XOR)]),
+        (20_000, [(turned(exclude),)]),
+        (0, [(rectangle,), (outside(path),)]),
+        (0, [(exclude,), (region, RGN_XOR)]),
+        (0, [(rectangle,), (tall_path, RGN_COPY)]),
+        (0, []),
+        (20_000, [(region, RGN_COPY), (turned(path), RGN_DIFF)]),
+        (0, [(meta,), (path, RGN_COPY)]),
+    )
+    for index, (distance, clips) in enumerate(cases):
+        x, y = 12 + 21 * (index % 6), 12 + 21 * (index // 6)
+        near = index % 2 == 0
+        corner = (-distance if near else 128 + distance,) * 2
+        d.brush(BS_SOLID, (0x2060C0, 0xA06020)[(index // 6 + index) % 2])
+        d.add(fixed.SaveDC())
+        for clip, *mode in clips:
+            clip(*corner, *mode)
+        moved(x - corner[0], y - corner[1])
+        d.add(fixed.Rectangle(*d.rect(x - 10, y - 10, x + 11, y + 11)), fixed.RestoreDC(-1))
+
+
 def regions(d):
     d.add(
         fixed.CreateBrushIndirect(1, BS_SOLID, 0x00A000, 0),
@@ -2930,6 +3018,7 @@ FEATURES = (
     ("rectangle-pens-nested", rectangle_pens_nested, (128,)),
     ("brushes", brushes, (128, 51)),
     ("clip-regions", clip_regions, (128, 51)),
+    ("clips-moved-in", clips_moved_in, (128, 51)),
     ("regions", regions, (128, 51)),
     ("flat-frames", flat_frames, (128,)),
     ("maskblt", mask_blt(True), (128, 51)),

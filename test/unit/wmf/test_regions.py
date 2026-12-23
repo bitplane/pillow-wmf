@@ -7,6 +7,8 @@ from pillow_wmf.clip import ClipRegion, RegionMask
 from pillow_wmf.wmf import fixed, variable
 from pillow_wmf.wmf.objects import Region, Scan
 
+SURFACE = (0, 0, 16, 16)
+
 
 def test_band_union_and_half_open_edges():
     rectangles = ((-10, -4, 8, 8), (0, 0, 12, 12), (12, 0, 20, 12), (3, 3, 3, 7))
@@ -21,8 +23,8 @@ def test_band_union_and_half_open_edges():
 
 def test_region_clip_preserves_off_surface_data_and_constraints():
     clip = ClipRegion(mask=RegionMask.from_rectangles(((-100, -100, -20, -20),)))
-    clip = clip.exclude((-90, -90, -80, -80)).intersect((-95, -95, -40, -40))
-    moved = clip.offset(100, 100)
+    clip = clip.exclude((-90, -90, -80, -80), SURFACE).intersect((-95, -95, -40, -40), SURFACE)
+    moved = clip.offset(100, 100, SURFACE)
     assert moved.contains(5, 5)
     assert not moved.contains(10, 10)
     assert not moved.contains(60, 60)
@@ -31,7 +33,7 @@ def test_region_clip_preserves_off_surface_data_and_constraints():
 
 def test_finite_clip_spans_match_membership_without_changing_application_clip():
     clip = ClipRegion(mask=RegionMask.from_rectangles(((-4, -3, 8, 7), (10, 1, 14, 9))))
-    clip = clip.intersect((-2, -1, 12, 8)).exclude((3, 2, 5, 6))
+    clip = clip.intersect((-2, -1, 12, 8), SURFACE).exclude((3, 2, 5, 6), SURFACE)
     bounded = clip.within((0, 0, 11, 8))
     for y in range(-5, 12):
         spans = tuple(bounded.spans(y))
