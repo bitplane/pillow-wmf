@@ -725,13 +725,9 @@ def emf_plus(flags: int, dpi: int = 96) -> variable.Comment:
     return variable.Comment(b"EMF+" + header)
 
 
-def test_comments_reach_the_hook_and_never_draw():
-    seen = []
+def test_comments_never_draw():
     records = [emf_plus(1), variable.Comment(b"GDIC" + bytes(4)), variable.Comment(b"")]
-    calls, omissions = run(records, comment=lambda index, record: seen.append(index))
-    assert calls == []
-    assert seen == [0, 1, 2]
-    assert omissions == ()
+    assert run(records) == ([], ())
 
 
 def test_emf_plus_without_a_fallback_is_reported():

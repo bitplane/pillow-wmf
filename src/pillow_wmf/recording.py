@@ -78,6 +78,11 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
         return self.drawing.image
 
     @property
+    def size(self) -> tuple[int, int]:
+        """Of the live image, in pixels."""
+        return self.drawing.size
+
+    @property
     def limits(self) -> Limits:
         """Those of the drawing."""
         return self.drawing.limits

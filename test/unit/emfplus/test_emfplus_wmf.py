@@ -14,12 +14,12 @@ from pillow_wmf import (
     Recorder,
     UnsupportedOperation,
     emf,
-    emfplus,
+    play,
     render,
     wmf,
 )
 from pillow_wmf.binary import Limits
-from pillow_wmf.emfplus import Graphics, play_wmf
+from pillow_wmf.emfplus import Graphics
 from pillow_wmf.emfplus.wmf_picture import converted, embedded_emf, placeable_bounds
 from pillow_wmf.emfplus.wmf_records import WmfRecords
 from pillow_wmf.mapping import Mapping
@@ -38,7 +38,7 @@ def square(dc, left, top, size=8, color=0xFF0000):
 
 def drawn(data, size=(64, 64), **options):
     graphics = Graphics(*size)
-    return graphics.image, play_wmf(data, graphics, **options)
+    return graphics.image, play(data, graphics, **options)
 
 
 def box(image, color=BLUE):
@@ -384,16 +384,15 @@ def test_failed_brushes_paint_nothing_in_the_recording():
     assert set(image.get_flattened_data()) == {WHITE}
 
 
-def test_play_takes_a_wmf_as_play_wmf_does():
+def test_play_takes_a_wmf_as_its_bytes_or_read():
     dc = Recorder()
     square(dc, 8, 16, 20, 0xFF0000)
     data = dc.to_bytes(placeable=BOUNDS)
     expected, _ = drawn(data)
     for source in (data, wmf.Metafile.from_bytes(data)):
-        for draw in (emfplus.play, play_wmf):
-            graphics = Graphics(64, 64)
-            assert not draw(source, graphics)
-            assert graphics.image.tobytes() == expected.tobytes()
+        graphics = Graphics(64, 64)
+        assert not play(source, graphics)
+        assert graphics.image.tobytes() == expected.tobytes()
     assert box(expected)
 
 
@@ -403,18 +402,16 @@ def test_play_takes_the_bytes_of_an_emf():
     recorder.rectangle(4, 4, 20, 20)
     data = recorder.to_bytes()
     parsed, raw = Graphics(32, 32), Graphics(32, 32)
-    emfplus.play(emf.Metafile.from_bytes(data), parsed)
-    emfplus.play(data, raw)
+    play(emf.Metafile.from_bytes(data), parsed)
+    play(data, raw)
     assert len(raw.image.getcolors()) > 1
     assert raw.image.tobytes() == parsed.image.tobytes()
 
 
-@pytest.mark.parametrize("source", ["file.wmf", bytearray(b"\0" * 40), None])
+@pytest.mark.parametrize("source", [bytearray(b"\0" * 40), None])
 def test_play_names_what_it_takes(source):
     with pytest.raises(TypeError, match="Expected"):
-        emfplus.play(source, Graphics(8, 8))
-    with pytest.raises(TypeError, match="Expected"):
-        play_wmf(source, Graphics(8, 8))
+        play(source, Graphics(8, 8))
 
 
 def _damaged_dibs():

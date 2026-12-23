@@ -765,7 +765,6 @@ class Playback(Player):
         strict: bool = False,
         limits: Limits | None = None,
         rect: tuple[int, int, int, int] | None = None,
-        comment: Callable[[int, variable.Comment], None] | None = None,
         parent: tuple[float, float, float, float, float, float] | None = None,
     ):
         self.limits = limits if limits is not None else Limits()
@@ -773,7 +772,6 @@ class Playback(Player):
         self.plus_only = emf_plus_only(metafile)
         self.backend = backend
         self.strict = strict
-        self.comment = comment
         # Slot 0 refers to the metafile itself and is never an object.
         self.slots: list[object] = [None] * metafile.header.handle_count
         self.stock: dict[int, Handle] = {}
@@ -979,8 +977,6 @@ class Playback(Player):
         if isinstance(record, NO_OP_RECORDS):
             return True
         if isinstance(record, variable.Comment):
-            if self.comment is not None:
-                self.comment(index, record)
             if index == 0 and self.plus_only:
                 self.omissions.omit(index, kind, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
             embedded = embedded_metafile(record)
@@ -1171,7 +1167,6 @@ def play(
     strict: bool = False,
     limits: Limits | None = None,
     rect: tuple[int, int, int, int] | None = None,
-    comment: Callable[[int, variable.Comment], None] | None = None,
 ) -> tuple[Omission, ...]:
     """Play into a supplied context; return diagnostics for unsupported work.
 
@@ -1180,9 +1175,7 @@ def play(
     origin. Playback starts as natively: the clip becomes the meta region,
     stock objects and attributes are reset, and when the backend answers
     ``get_clip_box``, transfers and region painting whose record bounds miss
-    the widened clip box are skipped. ``comment``
-    receives every EMR_COMMENT record with its index, for a front-end that
-    interprets EMF+ or other comment payloads.
+    the widened clip box are skipped.
 
     A GDIC multi-format comment carrying an enhanced metafile plays it as
     PlayEnhMetaFile would: its frame is fitted to the comment's output
@@ -1193,11 +1186,4 @@ def play(
     if metafile.header.empty:
         return ()
     backend.extend_limits(metafile.byte_count)
-    return Playback(
-        metafile,
-        backend,
-        strict=strict,
-        limits=limits,
-        rect=rect,
-        comment=comment,
-    ).run()
+    return Playback(metafile, backend, strict=strict, limits=limits, rect=rect).run()

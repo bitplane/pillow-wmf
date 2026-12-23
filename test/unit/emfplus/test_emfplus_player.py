@@ -15,13 +15,14 @@ from pillow_wmf import (
     SystemFontCollection,
     UnsupportedOperation,
     emf,
+    play,
     render,
 )
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf.text import ExtTextOutW
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW
-from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, fixed, play
+from pillow_wmf.emfplus import Graphics, Payload, Points, Writer, fixed
 from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush, TextureBrush
 from pillow_wmf.emfplus.constants import (
     ObjectType,

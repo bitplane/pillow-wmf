@@ -11,9 +11,20 @@ import pytest
 from PIL import Image, UnidentifiedImageError, WmfImagePlugin
 
 import pillow_wmf.plugin
-from pillow_wmf import BitmapData, FormatError, Limits, Metafile, PlaceableHeader, Recorder, compressed, emf, render
+from pillow_wmf import (
+    BitmapData,
+    FormatError,
+    Limits,
+    Metafile,
+    PlaceableHeader,
+    Recorder,
+    compressed,
+    emf,
+    play,
+    render,
+)
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.emfplus import Graphics, play
+from pillow_wmf.emfplus import Graphics
 
 EXTRA, NAME, COMMENT, CHECKSUM = 4, 8, 16, 2
 

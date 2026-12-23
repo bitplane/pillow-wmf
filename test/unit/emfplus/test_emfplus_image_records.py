@@ -4,9 +4,9 @@ from dataclasses import replace
 
 import pytest
 
-from pillow_wmf import Limits, UnsupportedOperation
+from pillow_wmf import Limits, UnsupportedOperation, play
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, image_records, play
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, image_records
 from pillow_wmf.emfplus.constants import (
     CompositingMode,
     CompositingQuality,

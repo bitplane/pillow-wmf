@@ -17,7 +17,8 @@ import pytest
 from test_emf_recorder import FONTS, defined_bytes, text_font
 from test_state_calls import pairs, parse, rows
 
-from pillow_wmf.emf import Metafile, Recorder, play
+from pillow_wmf import play
+from pillow_wmf.emf import Metafile, Recorder
 from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.objects import RegionGeometry
 from pillow_wmf.raster import RasterContext

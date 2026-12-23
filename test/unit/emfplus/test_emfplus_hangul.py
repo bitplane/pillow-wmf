@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 from fontTools.ttLib import TTFont
 
-from pillow_wmf import FontCollection, FontFace
-from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, hangul, play
+from pillow_wmf import FontCollection, FontFace, play
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, hangul
 from pillow_wmf.emfplus.constants import DriverStringOption, TextRenderingHint
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawDriverString, DrawString

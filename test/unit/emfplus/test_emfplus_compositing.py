@@ -3,9 +3,9 @@
 import pytest
 from PIL import Image
 
-from pillow_wmf import render
+from pillow_wmf import play, render
 from pillow_wmf.emf import fixed as gdi
-from pillow_wmf.emfplus import Graphics, Writer, fixed, play
+from pillow_wmf.emfplus import Graphics, Writer, fixed
 from pillow_wmf.emfplus.antialias import EIGHT_BY_EIGHT, EIGHT_BY_FOUR
 from pillow_wmf.emfplus.blending import covered, premultiplied
 from pillow_wmf.emfplus.compositing import SOURCE_COPY, SOURCE_OVER, Compositing, gamma_over

@@ -361,6 +361,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         return self.surface.image
 
     @property
+    def size(self) -> tuple[int, int]:
+        """Of the canvas, in pixels."""
+        return self.surface.width, self.surface.height
+
+    @property
     def mapping(self):
         return self._state.mapping
 

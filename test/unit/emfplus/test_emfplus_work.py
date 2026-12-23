@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from pillow_wmf import FontCollection, FontFace, Limits
+from pillow_wmf import FontCollection, FontFace, Limits, play
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import Metafile, bitmaps
 from pillow_wmf.emf import fixed as gdi
-from pillow_wmf.emfplus import Graphics, Points, Writer, dib_scaling, fixed, gdi_records, image_records, play
+from pillow_wmf.emfplus import Graphics, Points, Writer, dib_scaling, fixed, gdi_records, image_records
 from pillow_wmf.emfplus.brushes import PathGradientBrush, SolidBrush
 from pillow_wmf.emfplus.constants import InterpolationMode, MetafileType, PixelFormat, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, DrawLines, DrawString, FillRects
