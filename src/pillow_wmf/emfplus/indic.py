@@ -20,6 +20,7 @@ from ..opentype import Entry
 from .marks import CIRCLE
 
 CONSONANT, RA, VIRAMA, NUKTA, PRE_MATRA, MATRA, SIGN, VOWEL, JOINER, NON_JOINER, OTHER = range(11)
+# The basic features, each for its own glyphs and one after the other, and those for all after.
 BASIC = ("nukt", "akhn", "rphf", "rkrf", "pref", "blwf", "abvf", "half", "pstf", "vatu", "cjct")
 PRESENTATION = ("init", "pres", "abvs", "blws", "psts", "haln", "calt", "clig", "liga", "rlig", "locl", "ccmp")
 EVERYWHERE = frozenset(("nukt", "akhn", "rkrf", "pref", "abvf", "pstf", "vatu", "cjct") + PRESENTATION)
@@ -142,19 +143,17 @@ def shaped(text: str, cmap, shaper, kind, script: Script = DEVANAGARI) -> tuple[
     original, (text, sources) = text, split(text, script)
     buffer: list[Entry] = []
     clusters = [0] * len(text)
-    joiners: set[int] = set()
     for start, end, name in syllables(text, script):
         first = len(buffer)
-        entries, roles = _syllable(text, start, end, name, cmap, kind, script, layout)
+        entries = _syllable(text, start, end, name, cmap, kind, script, layout)
         for stage in BASIC:
             _apply(layout, entries, stage)
-        _move_reph(entries, roles)
-        joiners |= {id(entry) for entry in entries if roles.get(id(entry)) == "joiner"}
+        _move_reph(entries)
         for stage in PRESENTATION:
             _apply(layout, entries, stage)
         buffer += entries
         clusters[start:end] = [first] * (end - start)
-    blanks = [at for at, entry in enumerate(buffer) if id(entry) in joiners]
+    blanks = [at for at, entry in enumerate(buffer) if entry.role == "joiner"]
     for at, entry in enumerate(buffer):
         entry.cluster, entry.members = at, (at,)
     first_parts = {source: at for at, source in reversed(list(enumerate(sources)))}
@@ -187,7 +186,7 @@ def _form(layout, cmap, kind, virama: str, consonant: str) -> str | None:
     )
 
 
-def _syllable(text, start, end, name, cmap, kind, script, layout) -> tuple[list[Entry], dict[int, str]]:
+def _syllable(text, start, end, name, cmap, kind, script, layout) -> list[Entry]:
     characters = list(text[start:end])
     kinds = [category(character, script) for character in characters]
     if name == "broken":
@@ -248,22 +247,20 @@ def _syllable(text, start, end, name, cmap, kind, script, layout) -> tuple[list[
     for value, role, glyph in zip(kinds, roles, glyphs, strict=True):
         features = set(EVERYWHERE)
         features |= {"reph": {"rphf"}, "half": {"half"}, "below": {"blwf"}}.get(role, set())
-        entry = Entry(glyph, 0, frozenset(features), kind(glyph), ())
-        entries.append((value, role, entry))
+        entries.append((value, Entry(glyph, 0, frozenset(features), kind(glyph), (), role)))
     # The vowel sign i goes before the consonants, after a reph.
     first = 2 if roles[:2] == ["reph", "reph"] else 0
     pre = [item for item in entries if item[0] == PRE_MATRA]
     rest = [item for item in entries if item[0] != PRE_MATRA]
     ordered = rest[:first] + pre + rest[first:]
     if script.below_last:
-        ordered = [item for item in ordered if item[1] != "below"] + [item for item in ordered if item[1] == "below"]
-    # Entries are the same objects until the features merge them, so they keep their roles.
-    return [entry for _, _, entry in ordered], {id(entry): role for _, role, entry in ordered}
+        ordered.sort(key=lambda item: item[1].role == "below")
+    return [entry for _, entry in ordered]
 
 
-def _move_reph(entries: list[Entry], roles: dict[int, str]) -> None:
+def _move_reph(entries: list[Entry]) -> None:
     """The reph goes after the base and its forms below, and before the vowel signs."""
-    role_of = [roles.get(id(entry), "other") for entry in entries]
+    role_of = [entry.role for entry in entries]
     if not entries or role_of[0] != "reph" or (len(entries) > 1 and role_of[1] == "reph"):
         return  # Without a reph, or where the font has none for ra and virama.
     place = max((at + 1 for at, role in enumerate(role_of) if role in ("half", "base", "below", "explicit")), default=1)

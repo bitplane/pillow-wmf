@@ -15,8 +15,8 @@ from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables import otTables
 from PIL import Image, ImageChops
 
-from pillow_wmf import FontCollection, FontFace, render
-from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, play
+from pillow_wmf import FontCollection, FontFace, render, substitution
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, indic, play
 from pillow_wmf.emfplus.brushes import HatchBrush, PathGradientBrush
 from pillow_wmf.emfplus.constants import (
     DigitSubstitution,
@@ -37,6 +37,7 @@ from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.strings import THAI_AND_LAO
 from pillow_wmf.emfplus.validation import NO_OBJECT
 from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.opentype import Entry
 
 FAMILY = "Pillow WMF Test"
 FONTS = Path(__file__).resolve().parents[2] / "fonts"
@@ -1103,6 +1104,43 @@ def test_bengali_tamil_and_malayalam():
     assert shaped("க்ஷெ", 15) == ["te", "tk_ssa"]
     assert shaped("ക്രെ", 18) == ["me", "mka", "mra", "mvirama"]
     assert shaped("ന്‍", 18)[0] == "mna.chillu"
+
+
+@pytest.mark.parametrize(
+    ("rules", "names"),
+    [
+        # The font merges the joiner after the basic forms, and the next letter's entry takes its place in memory.
+        ("feature psts { script dev2; sub ka.half zwj by ka.half; } psts;", ["ka.half", "ka", "ta"]),
+        # Or among the basic forms, before another rule of the font adds a glyph.
+        (
+            """feature cjct {
+                script dev2;
+                lookup merge { sub ka.half zwj by ka.half; } merge;
+                lookup add { sub ka.half by ka.half ga; } add;
+            } cjct;""",
+            ["ka.half", "ga", "ka", "ta"],
+        ),
+    ],
+)
+def test_no_letter_is_taken_for_a_joiner_that_the_font_merged(monkeypatch, load_script, rules, names):
+    spare = []
+
+    class Recycled(Entry):
+        """An entry that always begins where the last one was deleted, as memory may be used again at any time."""
+
+        def __new__(cls, *_):
+            return spare.pop() if spare else super().__new__(cls)
+
+        def __del__(self):
+            spare.append(self)
+
+    for module in (indic, substitution):
+        monkeypatch.setattr(module, "Entry", Recycled)
+    fonts = load_script("indic_font.py")
+    data = fonts["font_bytes"]("Joiners", fonts["GLYPHS"] | fonts["FORMS"], fonts["FEATURES"] + rules, **fonts["BITS"])
+    face = FontFace(data)
+    run = Shaping().shape(face, "\u0915\u094d\u200d\u0915\u0924", DEVANAGARI, characters_of(face))
+    assert [face_order(face)[glyph] for glyph in run.glyphs] == names
 
 
 def test_gurmukhi_gujarati_oriya_telugu_and_kannada():
