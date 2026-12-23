@@ -202,7 +202,7 @@ def test_inset_pens_of_huge_figures_count_against_the_budget():
     pen = Pen(2.0, BLACK, alignment=PenAlignment.INSET)
     path = Path.create([(1, 1), (9, 4e6), (30, 1)], [0, 1, 0x81])
     with pytest.raises(ResourceLimitError), GeometryBudget(1_000_000).activate():
-        list(aliased.stroke(fixed.DrawPath(0, path=0), pen, PLACE, path=path))
+        list(aliased.stroke(fixed.DrawPath(0, path=0), pen, PLACE, named=path))
 
 
 # Blending

@@ -207,4 +207,4 @@ def test_many_ends_with_large_caps_are_limited():
     record = fixed.DrawPath(0, path=0)
     figures = Path.create(points, (0, 1) * count)
     with GeometryBudget(100_000).activate(), pytest.raises(ResourceLimitError, match="point limit"):
-        list(aliased.stroke(record, pen(2.0, many, many), PLACE, path=figures))
+        list(aliased.stroke(record, pen(2.0, many, many), PLACE, named=figures))

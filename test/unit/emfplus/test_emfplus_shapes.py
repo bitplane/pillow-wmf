@@ -262,10 +262,10 @@ def test_every_encoding_draws_the_same():
 def test_a_path_object_draws_like_the_record_of_its_shape():
     points = [(4, 4), (28, 6), (20, 24), (8, 20)]
     path = Path.create(points, (0, 1, 1, 0x81))
-    stroked = pixels(aliased.stroke(fixed.DrawPath(0, path=0), wide(3.0), PLACE, path=path))
+    stroked = pixels(aliased.stroke(fixed.DrawPath(0, path=0), wide(3.0), PLACE, named=path))
     assert stroked == lines(points, wide(3.0), closed=True)
     both = fixed.StrokeFillPath(0, 0, 0xFFFFFFFF, path=0)
-    assert pixels(aliased.stroke(both, wide(3.0), PLACE, path=path)) == stroked
+    assert pixels(aliased.stroke(both, wide(3.0), PLACE, named=path)) == stroked
     assert pixels(aliased.fill(both, PLACE, path)) == polygon(points)
 
 
@@ -388,7 +388,7 @@ def test_lines_make_a_winding_path():
     inset = wide(40.0, alignment=PenAlignment.INSET)
     assert (20, 22) in lines(star, inset, closed=True)
     path = Path.create(star, (0, 1, 1, 1, 0x81))
-    covered = pixels(aliased.stroke(fixed.DrawPath(0, path=0), inset, PLACE, path=path))
+    covered = pixels(aliased.stroke(fixed.DrawPath(0, path=0), inset, PLACE, named=path))
     assert (20, 22) not in covered
     assert lines(star, inset, closed=True) == polygon(star, winding=True)
 
@@ -399,7 +399,7 @@ def test_inset_strokes_of_one_path_can_cancel_out():
 
     def stroked(points, types):
         record = fixed.DrawPath(0, path=0)
-        return pixels(aliased.stroke(record, pen, SHEER, path=Path.create(points, types)))
+        return pixels(aliased.stroke(record, pen, SHEER, named=Path.create(points, types)))
 
     closed = (0, 1, 1, 0x81)
     alone = stroked(square, closed)
@@ -412,7 +412,7 @@ def test_inset_strokes_of_one_path_can_cancel_out():
         fixed.DrawPath(0, path=0),
         pen,
         replace(SHEER, grid=WHOLE_PIXELS),
-        path=Path.create([*square, (0, 14), (30, 14)], (*closed, 0, 1)),
+        named=Path.create([*square, (0, 14), (30, 14)], (*closed, 0, 1)),
     )
     assert both == pixels(span[:3] for span in smooth)
 
