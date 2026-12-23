@@ -110,7 +110,7 @@ def _script(character):
     return NEUTRAL
 
 
-def has_arabic(characters):
+def has_complex(characters):
     """Whether a run holds a character of the Arabic scripts, or of another in ``ENGINES``."""
     return any(_presentation_form(c) or _script(c) in (*ENGINES, *_DIGITS) for c in characters)
 
@@ -415,7 +415,7 @@ ENGINES = {
 }
 
 
-class ArabicRun:
+class ComplexRun:
     """One ExtTextOut call whose characters hold Arabic or Syriac; ``context`` is the ``TextPreparation`` laying it out."""
 
     def __init__(self, context, request, face, characters, reversed_reading, origin, alignment, options, advances):

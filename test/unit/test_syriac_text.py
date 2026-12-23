@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, SystemFontCollection
-from pillow_wmf.arabic_text import ARABIC, SYRIAC, ArabicRun, itemize
 from pillow_wmf.bidi import level_runs
 from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.complex_text import ARABIC, SYRIAC, ComplexRun, itemize
 from pillow_wmf.objects import FontRequest
 from pillow_wmf.raster import RasterContext
 
@@ -26,7 +26,7 @@ def run(text, face=SHAPED, fonts=None, height=-1000, advances=()):
     fonts = fonts or collection("syriac.ttf", "plain-scripts.ttf", "arabic-marks.ttf")
     dc = RasterContext(1, 1, fonts=fonts)
     request = FontRequest(height=height, charset=1, quality=3, face_name=face)
-    return ArabicRun(dc._text_preparation(), request, fonts.resolve(request), text, False, (0, 0), 24, 0, advances)
+    return ComplexRun(dc._text_preparation(), request, fonts.resolve(request), text, False, (0, 0), 24, 0, advances)
 
 
 def test_the_face_asked_for_shapes_its_own_letters():
