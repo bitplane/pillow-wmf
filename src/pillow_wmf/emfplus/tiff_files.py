@@ -445,19 +445,20 @@ def _accumulated(values: bytes, row: int, stride: int, bits: int, order: str) ->
     return numbers.tobytes()
 
 
-def _float_accumulated(values: bytes, row: int, stride: int) -> bytes:
-    """32-bit floating point numbers of the floating point predictor, as little-endian numbers.
+def _float_accumulated(values: bytes, row: int, stride: int, bits: int) -> bytes:
+    """Samples of the floating point predictor, as little-endian numbers.
 
     In each row the bytes are added up ``stride`` apart; they hold the bytes of
     the numbers in planes, the highest first.
     """
+    size = bits // 8
     out = bytearray()
     for start in range(0, len(values) - row + 1, row):
         line = bytearray(values[start : start + row])
         for at in range(stride, row):
             line[at] = line[at] + line[at - stride] & 0xFF
-        count = row // 4
-        out += bytes(line[(3 - byte) * count + number] for number in range(count) for byte in range(4))
+        count = row // size
+        out += bytes(line[(size - 1 - byte) * count + number] for number in range(count) for byte in range(size))
     return bytes(out) + values[len(out) :]
 
 
@@ -516,8 +517,9 @@ def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | 
     keep their bytes as they are, read as little-endian.
 
     Without ``damaged``, None unless a strip ends early, which Pillow reads
-    otherwise; strips of fax codes are always decoded here. None too for
-    compressions and predictors this does not decode.
+    otherwise; strips of fax codes, and those of a predictor that Pillow does
+    not undo, are always decoded here. None too for compressions and
+    predictors this does not decode.
     """
     compression = found.value(data, COMPRESSION, RAW)
     if compression in CCITT:
@@ -526,8 +528,9 @@ def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | 
     bits = found.values(data, BITS, [1])[0]
     if compression not in (RAW, LZW, DEFLATE, OLD_DEFLATE, PACKBITS) or undone not in (1, 2, FLOATING):
         return None
-    if undone == 2 and bits not in (8, 16) or undone == FLOATING and bits != 32:
+    if undone == 2 and bits not in (8, 16):
         return None
+    damaged = damaged or undone == FLOATING and bits != 32  # Pillow does not undo it for other numbers.
     if compression == RAW and undone == 1 and damaged:
         return None  # Pillow fails on samples that it does not read; decoding would change nothing.
     pieces = layout(data, found)
@@ -553,24 +556,24 @@ def decoded(data: bytes, found: Directory, *, damaged: bool = False) -> bytes | 
     for index, strip in enumerate(strips):
         if whole[index] and undone == 2:
             strip = _accumulated(strip, pieces.row, pieces.stride, bits, order)
-        elif whole[index] and undone == FLOATING:
-            strip = _float_accumulated(strip, pieces.row, pieces.stride)
+        elif whole[index] and undone == FLOATING and bits in (8, 16, 32):
+            strip = _float_accumulated(strip, pieces.row, pieces.stride, bits)
         # Strips that do not decode, and floating point numbers undone, are little-endian.
         if order == ">" and bits in (16, 32) and (not whole[index] or undone == FLOATING):
             strip = _swapped(strip, bits)
         strips[index] = strip
-    return _with_strips(data, found, pieces, strips, {PREDICTOR: None})
+    return with_strips(data, found, pieces, strips, {COMPRESSION: [RAW], PREDICTOR: None})
 
 
-def _with_strips(data: bytes, found: Directory, pieces: Layout, strips: list[bytes], changes: dict) -> bytes:
-    """The file with ``strips`` in place of those of ``pieces``, without compression, and ``changes``."""
+def with_strips(data: bytes, found: Directory, pieces: Layout, strips: list[bytes], changes: dict) -> bytes:
+    """The file with ``strips`` in place of those of ``pieces``, and ``changes``."""
     out = bytearray(data)
     offsets = []
     for strip in strips:
         out += bytes(len(out) % 2)
         offsets.append(len(out))
         out += strip
-    changes = {COMPRESSION: [RAW], pieces.places: offsets, pieces.sizes_tag: list(pieces.sizes), **changes}
+    changes = {pieces.places: offsets, pieces.sizes_tag: list(map(len, strips)), **changes}
     return rewritten(bytes(out), found, changes)
 
 
@@ -603,7 +606,8 @@ def _fax_decoded(data: bytes, found: Directory) -> bytes:
         strip = data[offset : offset + count]
         strip = strip.translate(REVERSED) if turned else strip
         strips.append(fax_files.decoded([strip], [height], width, compression, fax_options(data, found)))
-    return _with_strips(data, found, pieces, strips, {FILL_ORDER: None, T4_OPTIONS: None, T6_OPTIONS: None})
+    changes = {COMPRESSION: [RAW], FILL_ORDER: None, T4_OPTIONS: None, T6_OPTIONS: None}
+    return with_strips(data, found, pieces, strips, changes)
 
 
 def old_jpeg(data: bytes, found: Directory) -> tuple[bytes, bool]:

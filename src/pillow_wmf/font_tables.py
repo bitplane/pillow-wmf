@@ -7,6 +7,8 @@ of text need, are measured one by one.
 """
 
 import struct
+import zlib
+from contextlib import contextmanager
 from io import BytesIO
 from itertools import pairwise
 from threading import Lock
@@ -32,6 +34,17 @@ FONT_ERRORS = (
 )
 GLYPH_HEADER = struct.Struct(">5h")
 WORDS, SCALE, MORE, TWO_SCALES, MATRIX, INSTRUCTIONS = 0x1, 0x8, 0x20, 0x40, 0x80, 0x100
+
+
+@contextmanager
+def reading_font():
+    """Whatever fontTools trips over in the block, which only reads a font, leaves it as a ``FormatError``."""
+    try:
+        yield
+    except FormatError:
+        raise
+    except (*FONT_ERRORS, AttributeError, TypeError, OverflowError, EOFError, zlib.error) as error:
+        raise FormatError(f"The font cannot be read: {error!r}") from error
 
 
 class NumberedFont(TTFont):
