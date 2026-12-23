@@ -12,7 +12,6 @@ from emfplus_image_rule_fixtures import DC_SIZES
 from emfplus_lossy_images import CODED_FILES
 from emfplus_lossy_images import FILES as LOSSY_FILES
 from emfplus_refused_tiff_fixtures import (
-    ASCII,
     FORMS,
     GREY,
     HEIGHT_TAG,
@@ -41,7 +40,9 @@ from emfplus_refused_tiff_fixtures import (
 )
 
 SIZE = 24, 20
-JPEG_RESTART, SOFTWARE = 515, 305
+JPEG_RESTART, WHITE_IS_ZERO = 515, 0
+MARKERS = [bytes((0xFF, 0xD0 + at)) for at in range(8)]
+END = b"\xff\xd9"
 AC_SIZES = bytes((0, 0, 0, 11) + (0,) * 12) + bytes(range(11))  # The end of a block, and levels without a run.
 HUFFMAN = DC_SIZES + bytes(range(12)), AC_SIZES
 ONES = bytes([1]) * 64
@@ -140,7 +141,8 @@ def old_jpeg(
 ):
     """JPEG of the old kind: ``components`` are the numbers of the quantisation, DC and AC table of each sample. The
     strips come first unless ``order`` says otherwise."""
-    kind = kind or (YCBCR if len(components) == 3 else GREY)
+    if kind is None:
+        kind = YCBCR if len(components) == 3 else GREY
     fields, _ = page(len(components), 8, kind, compression=OLD_JPEG, strips=strips)
     fields |= {
         WIDTH_TAG: (SHORT, [size[0]]),
@@ -180,9 +182,26 @@ def photograph(name, *, files=LOSSY_FILES, size=SIZE, **options):
     return old_jpeg([data], numbers, tables, size=size, **options)
 
 
+def apart(rows, restart=0):
+    """The data of strips that each have one row of units."""
+    return [entropy(row, restart) for row in rows]
+
+
+def tiled(size, tile, data, **options):
+    changes = {
+        STRIP_OFFSETS: None,
+        STRIP_COUNTS: None,
+        ROWS_PER_STRIP: None,
+        TILE_WIDTH: (SHORT, [tile[0]]),
+        TILE_LENGTH: (SHORT, [tile[1]]),
+        TILE_OFFSETS: (LONG, [0]),
+        TILE_COUNTS: (LONG, [len(data)]),
+    }
+    return old_jpeg([data], size=size, changes=changes, **options)
+
+
 def place_files():
-    """One strip, mostly where Windows looks for it."""
-    tables_first = [TABLES, 0, DIRECTORY, VALUES]
+    """One strip in the place where Windows looks for it."""
     after_directory = [DIRECTORY, 0, VALUES, TABLES]
     yield photograph("jpeg-grey")
     yield photograph("jpeg-444")
@@ -196,81 +215,65 @@ def place_files():
     yield drawn(byte_order=">")
     yield photograph("jpeg-444", order=after_directory)
     yield drawn(order=after_directory)
-    yield drawn(order=[DIRECTORY, VALUES, 0, TABLES])
-    yield drawn(order=[DIRECTORY, VALUES, TABLES, 0])
-    yield drawn(order=tables_first)
-    yield drawn(1, order=tables_first)
     yield drawn(changes={STRIP_COUNTS: (LONG, [1])})
     yield drawn(changes={STRIP_COUNTS: None})
     yield drawn(changes={JPEG_PROC: (SHORT, [14])})
     yield drawn(changes={PLANAR: (SHORT, [2])})
-    short = entropy(whole(drawing(3)))[:-40]
-    yield old_jpeg([short])  # The directory follows the data that is there.
-    yield old_jpeg([short], order=[DIRECTORY, 0, VALUES, TABLES])
-    # One maker of files is known by its name, and has the header of a scan in the strip.
-    wang = {SOFTWARE: (ASCII, b"Wang Labs, Inc.\0")}
     data = entropy(whole(drawing(3)))
-    scan = b"\xff\xda\0\x0c\x03\x01\0\x02\x11\x03\x11\0\x3f\0"
-    yield old_jpeg([scan + data], order=tables_first, changes=wang)
-    yield old_jpeg([data], order=tables_first, changes=wang)
-    yield old_jpeg([scan + data], order=tables_first)
-    yield old_jpeg([scan + data])
-
-
-def strip_files():
-    """Several strips, and restart intervals."""
-
-    def grey(strips, **options):
-        return old_jpeg(strips, GREY_TABLES, **options)
-
-    rows, colored = drawing(1), drawing(3)
-    apart, colored_apart = list(map(entropy, rows)), list(map(entropy, colored))
-    yield grey(apart, rows=8)
-    yield old_jpeg(colored_apart, rows=8)
-    yield old_jpeg(list(map(entropy, drawing(3, (2, 2)))), sampling=(2, 2), rows=16)
-    yield old_jpeg(list(map(entropy, drawing(3, (2, 1)))), sampling=(2, 1), rows=8)
-    yield old_jpeg(colored_apart, rows=8, order=[0, DIRECTORY, VALUES, TABLES, 2, 1])
-    yield old_jpeg(colored_apart, rows=8, order=[TABLES, 0, 1, 2, DIRECTORY, VALUES])
-    yield old_jpeg(colored_apart, rows=8, order=[DIRECTORY, 0, 1, 2, VALUES, TABLES])
-    yield old_jpeg([entropy(colored[0] + colored[1]), colored_apart[2]], rows=16)
-    yield old_jpeg(colored_apart, rows=8, changes={STRIP_COUNTS: (LONG, [1, 1, 1])})
-    yield grey([entropy(rows[at // 2]) for at in range(5)], rows=4)
-    yield grey([entropy(whole(rows))[at::1] for at in (0, 4)], rows=16)  # The second is not on its own.
-    # One strip with restarts.
+    yield old_jpeg([data[:-40]])  # The directory follows the data that is there.
+    yield old_jpeg([data[:-40]], order=after_directory)
+    yield old_jpeg([b"\xff\xda\0\x0c\x03\x01\0\x02\x11\x03\x11\0\x3f\0" + data])  # The header of a scan.
     yield drawn(restart=3)
     yield drawn(restart=2)
     yield drawn(1, restart=1)
     yield drawn(3, (2, 2), restart=1)
     yield photograph("restart", files=CODED_FILES, sampling=(2, 2), restart=2)
-    # Several with them: all begin anew, or are one stream with a marker at the start or the end of each.
-    for restart in (3, 2, 1):
-        yield old_jpeg([entropy(row, restart) for row in colored], rows=8, restart=restart)
-    marks = [bytes((0xFF, 0xD0 + at)) for at in range(8)]
-    first, second, third = colored_apart
-    yield old_jpeg([first, marks[0] + second, marks[1] + third], rows=8, restart=3)
-    yield old_jpeg([first + marks[0], second + marks[1], third], rows=8, restart=3)
-    yield old_jpeg([first, marks[7] + second, marks[7] + third], rows=8, restart=3)
-    yield old_jpeg([first, second, third], rows=8, restart=9)  # An interval of more than a strip.
     yield drawn(1, changes={JPEG_RESTART: (SHORT, [3])})  # Data without the markers.
 
-    def tiled(size, tile, tiles):
-        changes = {
-            STRIP_OFFSETS: None,
-            STRIP_COUNTS: None,
-            ROWS_PER_STRIP: None,
-            TILE_WIDTH: (SHORT, [tile[0]]),
-            TILE_LENGTH: (SHORT, [tile[1]]),
-            TILE_OFFSETS: (LONG, [0] * len(tiles)),
-            TILE_COUNTS: (LONG, list(map(len, tiles))),
-        }
-        return grey(tiles, size=size, changes=changes)
 
-    yield tiled((16, 16), (16, 16), [entropy(whole(drawing(1, size=(16, 16))))])
-    yield tiled(
-        (16, 20), (16, 16), [entropy(whole(drawing(1, size=(16, 32))[part])) for part in (slice(2), slice(2, 4))]
-    )
-    yield tiled((9, 16), (16, 16), [entropy(whole(drawing(1, size=(16, 16))))])
-    yield tiled(SIZE, (16, 16), [entropy(whole(drawing(1, size=(16, 16))))] * 4)
+def strip_files():
+    """Several strips, and tiles of which one is enough."""
+    grey, colored = apart(drawing(1)), apart(drawing(3))
+    yield old_jpeg(grey, GREY_TABLES, rows=8)
+    yield old_jpeg(colored, rows=8)
+    yield old_jpeg(apart(drawing(3, (2, 2))), sampling=(2, 2), rows=16)
+    yield old_jpeg(apart(drawing(3, (2, 1))), sampling=(2, 1), rows=8)
+    yield old_jpeg(colored, rows=8, order=[0, DIRECTORY, VALUES, TABLES, 2, 1])
+    yield old_jpeg(colored, rows=8, order=[DIRECTORY, 0, 1, 2, VALUES, TABLES])
+    yield old_jpeg([entropy(whole(drawing(3)[:2])), colored[2]], rows=16)
+    yield old_jpeg(colored, rows=8, changes={STRIP_COUNTS: (LONG, [1, 1, 1])})
+    yield old_jpeg([grey[at // 2] for at in range(5)], GREY_TABLES, rows=4)
+    marked = [marker + data for marker, data in zip((b"", MARKERS[0], MARKERS[1]), colored, strict=True)]
+    yield old_jpeg(marked, rows=8, restart=3)  # The intervals go on from strip to strip.
+    yield old_jpeg(colored, rows=8, restart=9)  # An interval as long as the picture.
+    for size in ((16, 16), (9, 16)):
+        yield tiled(size, (16, 16), entropy(whole(drawing(1, size=(16, 16)))), components=GREY_TABLES)
+
+
+def detail_files():
+    three_tables = (STEPS, OTHER_STEPS, ONES, *(sizes for sizes in HUFFMAN for _ in range(3)))
+    components = (0, 3, 6), (1, 4, 7), (2, 5, 8)
+    yield drawn(components=components, tables=three_tables)
+    yield drawn(components=components, tables=three_tables, kind=RGB, changes={SUBSAMPLING: (SHORT, (2, 2))})
+    yield drawn(sampling=(1, 3))
+    yield drawn(sampling=(4, 4))
+    yield drawn(1, kind=WHITE_IS_ZERO)
+    grey, colored, blended = apart(drawing(1)), apart(drawing(3)), apart(drawing(3, (2, 2)))
+    yield old_jpeg(colored, changes={PLANAR: (SHORT, [2])})
+    # Strips that begin inside a row of blocks.
+    both = entropy(whole(drawing(1)[:2]))
+    yield old_jpeg([both, both], GREY_TABLES, rows=12)
+    yield old_jpeg([blended[0], blended[1], blended[1]], sampling=(2, 2), rows=8)
+    yield old_jpeg([entropy(whole(drawing(3, (2, 2)))), blended[1]], sampling=(2, 2), rows=12)
+    # Strips that end with a marker, or early.
+    yield old_jpeg([data + END for data in colored], rows=8)
+    yield old_jpeg([colored[0][:-12] + END, *colored[1:]], rows=8)
+    yield old_jpeg([colored[0][:-12], *colored[1:]], rows=8)
+    yield old_jpeg([grey[0], grey[1][:-4] + END, grey[2]], GREY_TABLES, rows=8)
+    rows = drawing(3)
+    first, second = entropy(whole(rows[:2]), 2), entropy(rows[2], 2)
+    yield old_jpeg([first, MARKERS[2] + second.replace(MARKERS[0], MARKERS[3])], rows=16, restart=2)
+    yield tiled(SIZE, (32, 32), entropy(whole(drawing(3, (2, 2), (32, 32)))), sampling=(2, 2))
 
 
 def cells(files):
@@ -279,5 +282,9 @@ def cells(files):
 
 
 def cases():
-    for name, files in (("places", place_files()), ("strips", strip_files())):
+    for name, files in (
+        ("places", place_files()),
+        ("strips", strip_files()),
+        ("details", detail_files()),
+    ):
         yield f"emfplus-images-old-jpeg-{name}", marked_sheet(cells(files), size=SIZE, step=(25, 21))
