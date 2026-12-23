@@ -411,6 +411,14 @@ def test_a_damaged_metafile_is_an_omission():
         assert "cannot be played" in omissions[0].reason
 
 
+def test_a_placeable_wmf_of_header_type_0_is_an_omission():
+    data = Recorder().to_bytes(placeable=PlaceableHeader(0, 0, 400, 400))
+    of_type_0 = data[:22] + bytes(2) + data[24:]
+    for file, count in ((data, 0), (of_type_0, 1)):
+        _, omissions = drawn(holding(MetafileImage.from_placeable(file), (0.0, 0.0, 16.0, 16.0), (0, 0, 400, 400)))
+        assert ["header type 0" in omission.reason for omission in omissions] == [True] * count
+
+
 def replace_frame(metafile):
     return replace(metafile, header=replace(metafile.header, millimetres=(0, 0)))
 

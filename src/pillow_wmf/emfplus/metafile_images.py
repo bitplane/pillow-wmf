@@ -13,7 +13,7 @@ play in one of three ways:
 
 from dataclasses import replace
 
-from ..binary import Limits
+from ..binary import FormatError, Limits
 from ..emf.file import Header
 from ..playback import Omission
 from .clipping import Clipping
@@ -125,6 +125,9 @@ def play_metafile_image(
     if image.metafile_type != MetafileType.WMF_PLACEABLE and metafile.header.empty:
         return ()
     if image.metafile_type == MetafileType.WMF_PLACEABLE:
+        if metafile.header.type == 0:
+            # It loads no such file, but plays one without a placeable header.
+            raise FormatError("GDI+ takes no placeable WMF of header type 0")
         window = placeable_bounds(image.placeable)  # Otherwise the object was not accepted.
         inch = int.from_bytes(image.placeable[PLACEABLE_INCH], "little", signed=True)
         dpi = (float(inch if inch > 0 else DEFAULT_WMF_INCH),) * 2
