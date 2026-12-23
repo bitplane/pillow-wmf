@@ -28,8 +28,8 @@ NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("state_calls.json.g
 
 # What differs from Windows for reasons other than the state, by the number of the case. The header's bounds are up to
 # a logical unit off for a shape on a mirrored page, and for one narrower than a pixel. A page scaled by -2**31 records
-# a rectangle that Windows leaves out. A DC that draws in GM_ADVANCED on a mirrored page, which no file asks for, has
-# its shapes up to two logical units off and its arcs the other way round.
+# a rectangle that Windows leaves out. In GM_ADVANCED on a mirrored page, which only a DC drawn on directly has, shapes
+# are up to two logical units off and arcs run the other way round, which moves the bounds of case 400 further.
 JUSTIFIED = {186, 187}  # Breaks of a negative count or width.
 BOUNDS = {12, 28, 294, 296, 298, 300, 310, 312, 314, 316, 321, 362, 373, 380, 389, 392, 400, 403}
 DRAWN = {298, 299, 300, 301, 314, 315, 316, 317, 419}
