@@ -112,6 +112,15 @@ bidi-double-byte-natural
 bidi-double-byte-dx
 bidi-vector-turned-natural
 vector-half-turned-mirrored
+text-vertical-aligned
+text-vertical-spaced
+text-vertical-cells
+text-vertical-mirrored
+text-vertical-reading
+text-vertical-arabic
+text-upside-down-spaced
+vector-vertical-spaced
+vector-vertical-cells
 bidi-vector-turned-dx
 reading-scaled-parts-dx
 reading-scaled-parts-natural

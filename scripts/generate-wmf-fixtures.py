@@ -31,6 +31,7 @@ import text_option_cases
 import unknown_function_cases
 import usage_feature_fixtures
 import vector_page_cases
+import vertical_text_cases
 from emfplus_fixtures import with_windows
 from local_regressions import LOCAL_CASES
 
@@ -61,6 +62,7 @@ def cases(*, corpus=False):
 
 def all_cases():
     yield from vector_page_cases.cases()
+    yield from vertical_text_cases.cases()
     yield from pen_integration_fixtures.cases()
     short = Recorder()
     short.select_object(short.create_pen(0, 3, 0))
