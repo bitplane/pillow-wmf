@@ -16,6 +16,7 @@ import platform
 import runpy
 import struct
 from ctypes import wintypes
+from functools import partial
 from pathlib import Path
 
 from windows_wmf_render import bind, module_versions, private_fonts, reference_surface
@@ -2369,8 +2370,8 @@ def native_calls():
 
     set_adjustment = api("SetColorAdjustment", boolean, ptr, ctypes.POINTER(ColorAdjustment))
 
-    def text(dc, x, y, characters="AB"):
-        text_font(dc)
+    def text(dc, x, y, characters="AB", font=None):
+        text_font(dc, **(font or {}))
         wide(dc, x, y, characters)
 
     def clip_twice(dc, left, top, right, bottom):
@@ -2471,8 +2472,10 @@ def native_calls():
         "set_pixel": set_pixel,
         "text": text,
         "advance": advance,
-        "words": lambda dc, x, y: text(dc, x, y, "A B"),
-        "breaks": lambda dc, x, y: text(dc, x, y, "A B A B A"),
+        **{
+            name: partial(text, characters=characters, font=font)
+            for name, (characters, font) in STATE_CALLS["TEXTS"].items()
+        },
         "pat_blt": pat_blt,
         "transfers": transfers,
         "fill_region": region(fill_rgn, stock(4)),
@@ -2600,7 +2603,7 @@ def print_state_calls():
     calls = native_calls()
     for case in STATE_CALLS["CASES"]:
         for recording in (True, False):
-            with private_fonts(FONTS), reference_surface(128, 128) as (_, reference, bits):
+            with private_fonts(FONTS + RASTER_FONTS), reference_surface(128, 128) as (_, reference, bits):
                 dc = create_emf(reference, None, None, None) if recording else reference
                 before, steps = dc_state(dc), []
                 for name, arguments in STATE_CALLS["parse"](case):
@@ -2636,7 +2639,7 @@ def main():
         *recorded_bounds_scenarios(),
         *state_call_scenarios(),
     ):
-        with private_fonts(FONTS), reference_surface(128, 128) as (_, reference, _bits):
+        with private_fonts(FONTS + RASTER_FONTS), reference_surface(128, 128) as (_, reference, _bits):
             rect = wintypes.RECT(*frame) if frame else None
             dc = create_emf(reference, None, ctypes.byref(rect) if rect else None, None)
             result = draw(dc)

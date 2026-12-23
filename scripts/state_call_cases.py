@@ -71,6 +71,18 @@ BREAKS = (
     *(f"{extra} -3" for extra in (-4, 4, 5, 8)),
 )
 
+# What the calls that draw text at a position draw: the characters and the font.
+TEXTS = {
+    "words": ("A B", {}),
+    "breaks": ("A B A B A", {}),
+    "cyrillic": ("\u0416 A \u0416 A \u0416", {"face": "Pillow WMF Encoding"}),
+    "raster": ("A B A B A", {"face": "Pillow WMF Raster", "height": 14}),
+    "vector": ("A B A B A", {"face": "Pillow WMF Several", "height": -20}),
+    "turned": ("A B A B A", {"escapement": 900, "orientation": 900}),
+    "slanted": ("A B A B A", {"escapement": 300, "orientation": 300}),
+}
+CELL = "set_background_color 12640496; "
+
 # Those that decide where the page is, and which way round.
 PAGE_CALLS = (*itertools.takewhile(lambda name: name != "set_rop2", ARGUMENTS), "set_arc_direction", "restore_dc")
 
@@ -285,5 +297,39 @@ CASES = [
         f"{before}set_text_justification {value}; breaks 10 20"
         for before in (PAGE, "set_graphics_mode 2; set_world_transform 1.5 0 0 1.25 3 2; ")
         for value in ("-5 2", "-3 2", "5 -2", "-9 1", "5 -1")
+    ),
+    # What it and character extra do in other fonts, and to characters outside the ANSI code page.
+    *(
+        f"{CELL}{extra}set_text_justification {value}; {text}"
+        for text in ("raster 10 20", "vector 10 20", "cyrillic 10 20")
+        for extra, value in (
+            *(("", value) for value in ("-5 2", "-60 2", "5 -2", "7 3", "5 2")),
+            *(("set_text_character_extra -3; ", value) for value in ("0 0", "-5 2")),
+            *(("set_text_character_extra -20; ", value) for value in ("0 0", "5 1")),
+        )
+    ),
+    *_each(CELL, "set_text_justification", ("9 2", "3 2", "-9 2", "1 4", "3 4"), "; cyrillic 10 20"),
+    *(
+        f"{CELL}set_text_justification {value}; {text}"
+        for text in ("turned 20 110", "slanted 20 100")
+        for value in ("-5 2", "-60 2", "5 -2")
+    ),
+    *_each(CELL, "set_text_character_extra", (-4, -5, -20), "; breaks 10 20"),
+    f"{CELL}set_text_character_extra -5; set_text_justification 1 100; breaks 10 20",
+    # How wide the cell of text is whose length ends within a pixel.
+    *(
+        f"{CELL}{extra}set_text_justification {value}; words 20 20"
+        for extra in ("", "set_text_character_extra 2; ")
+        for value in ("1 2", "7 8", "1 8", "-1 8", "-5 4")
+    ),
+    *(
+        f"{CELL}set_map_mode 8; set_window_extent {window}; set_viewport_extent {viewport}; {extra}breaks 10 20"
+        for window, viewport in (("2 2", "3 3"), ("3 3", "2 2"))
+        for extra in (
+            *(f"set_text_justification {value}; " for value in ("7 3", "2 1", "-2 1")),
+            *(f"set_text_character_extra {value}; " for value in (1, 2, -1)),
+            "set_text_character_extra 2; set_text_justification 7 3; ",
+            "set_text_character_extra 1; set_text_justification 2 1; ",
+        )
     ),
 ]

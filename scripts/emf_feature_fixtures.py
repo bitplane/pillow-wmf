@@ -3106,6 +3106,24 @@ def rle_cut_short(d):
         d.add(bitmaps.StretchDIBits(0, 0, 0, 0, x, y + 12, 0, 0, 8, 4, *fields, 8, 4, data))
         d.add(bitmaps.StretchDIBits(0, 0, 0, 0, x, y + 18, 0, 0, 8, 4, *fields, 10, 14, data))
         d.add(bitmaps.StretchDIBits(0, 0, 0, 0, x, y + 48, 0, 0, 8, 4, *fields, 10, -14, data))
+    # Where an RLE4 stream ends after an odd number of pixels: two rows, stretched below the others.
+    pixels = "0003 4560"
+    ends = ["03 45", "02 45", f"{pixels} 0000", f"{pixels} 0001", f"{pixels} 0004 12", f"{pixels} 0002 01"]
+    ends += [f"{pixels} 05", f"{pixels} 02 45", f"{pixels} 0002 0100", "03 45 0001", "01 44 0004 5678"]
+    ends += ["01 44 0003 5670", "04 11 0005 45678000", "01 45", "", "03 45 0000"]
+    ways = [((0, 0, 8, 2), (10, 5), SRCCOPY, 3)] * len(ends)
+    ends += [pixels] * 4
+    ways += ((1, 0, 7, 2), (7, 2), SRCCOPY, 3), ((0, 0, 8, 2), (10, 5), 0x00C000CA, 3)
+    ways += ((0, 0, 8, 2), (10, 5), SRCCOPY, HALFTONE), ((0, 0, 8, 2), (8, 2), SRCCOPY, 3)
+    d.brush(BS_SOLID, 0x00FFFF)
+    for index, (end, (part, size, rop, mode)) in enumerate(zip(ends, ways, strict=True)):
+        bits = b"\x08\x11\0\0" + bytes.fromhex(end)
+        info = struct.pack("<IiiHHIIiiII", 40, 8, 2, 1, 4, 2, len(bits), 0, 0, 16, 0) + table
+        data = info + bits + bytes((0xEF, 0xFE, 0xEF, 0xFE))[: -len(bits) % 4]
+        x, y = 4 + 12 * (index % 10), 116 + 6 * (index // 10)
+        fields = offset2, len(info), offset2 + len(info), len(bits), 0, rop
+        d.add(fixed.SetStretchBltMode(mode))
+        d.add(bitmaps.StretchDIBits(0, 0, 0, 0, x, y, *part, *fields, *size, data))
 
 
 def invalid_modes(d):

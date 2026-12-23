@@ -233,6 +233,15 @@ def cut_literal_files():
     yield ending(5, "34 56", 4, after=b"\x79\0\0\1")
 
 
+def sized_files():
+    """Two rows of runs, of which the header's size leaves some out, or counts more than there are."""
+    pixels = bytes((WIDTH, 0x12, 0, 0, 5, 0x35, 5, 0x79))
+    for size in (6, 5, 200, 1, 0xFFFFFFFF):
+        data = bytearray(rle(pixels, height=2))
+        data[34:38] = struct.pack("<I", size)
+        yield bytes(data)
+
+
 def cut_literal_dibs():
     """The same in bitmaps of GDI records, as (DIB, source height, size in the picture)."""
     start = stripes()[:30]
@@ -266,6 +275,8 @@ def cut_literals():
     for index, data in enumerate(cut_literal_files()):
         x, y = index % 5 * 25 + 1, index // 5 * 18 + 1
         sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, WIDTH, HEIGHT), (x, y, 2 * WIDTH, 2 * HEIGHT))
+    for index, data in enumerate(sized_files()):
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, WIDTH, 2), (index * 25 + 1, 37, 2 * WIDTH, 4))
     records = []
     for index, (dib, rows, (width, height)) in enumerate(cut_literal_dibs()):
         x, y = index % 6 * 21 + 2, index // 6 * 28 + 42
