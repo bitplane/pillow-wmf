@@ -11,7 +11,8 @@ import runpy
 import struct
 from pathlib import Path
 
-from pillow_wmf.emf import Metafile, bitmaps, fixed, system, text, variable
+from pillow_wmf import Recorder
+from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, system, text, variable
 from pillow_wmf.emf.objects import LogFont
 from pillow_wmf.mapping import ReferenceDevice
 
@@ -410,6 +411,94 @@ def clip_regions(d):
     d.add(fixed.Ellipse(*d.rect(60, 88, 128, 128)), fixed.RestoreDC(1))
     d.add(fixed.SaveDC(), fixed.SaveDC(), fixed.IntersectClipRect(0, 0, 1, 1), fixed.RestoreDC(1))
     d.add(fixed.Rectangle(*d.rect(100, 78, 124, 88)))
+
+
+def clips_moved_in(d):
+    """Clips made around a corner of the picture or far outside it, one a cell, and moved into the cell.
+
+    The cell is then filled, which shows what the clip has kept of what was outside.
+    """
+    d.pen(PS_NULL, 0, 0)
+    turn = (0.8, 0.6, -0.6, 0.8)
+
+    def rectangle(x, y, record=fixed.IntersectClipRect):
+        d.add(record(*d.rect(x - 8, y - 5, x + 7, y + 8)))
+
+    def exclude(x, y):
+        rectangle(x, y, fixed.ExcludeClipRect)
+
+    def path(x, y, mode=RGN_COPY):
+        d.add(fixed.BeginPath(), fixed.Ellipse(*d.rect(x - 6, y - 9, x + 9, y + 6)), fixed.EndPath())
+        d.add(fixed.SelectClipPath(mode))
+
+    def tall_path(x, y, mode=RGN_COPY):
+        outline = tuple((d.u(x + dx), d.u(dy)) for dx, dy in ((-6, -4_000_000), (3, -4_000_000), (3, 4_000_000)))
+        d.add(fixed.BeginPath(), variable.Polygon((0, 0, 0, 0), outline), fixed.EndPath(), fixed.SelectClipPath(mode))
+
+    def region(x, y, mode):
+        d.add(variable.ExtSelectClipRgn(mode, region_data([d.rect(x - 4, y - 9, x + 9, y + 3)])))
+
+    def turned(clip):
+        def draw(x, y, *mode):
+            d.add(fixed.SetWorldTransform(*turn, float(d.u(x)), float(d.u(y))))
+            clip(0, 0, *mode)
+            d.add(fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+
+        return draw
+
+    def moved(x, y):
+        d.add(fixed.OffsetClipRgn(d.u(x), d.u(y)))
+
+    def outside(clip):
+        """A clip combined while the earlier one is out of sight."""
+
+        def draw(x, y):
+            moved(-300, -200)
+            clip(x - 300, y - 200, RGN_DIFF)
+            region(x + 40, y + 40, RGN_OR)
+            moved(300, 200)
+
+        return draw
+
+    def meta(x, y):
+        rectangle(x - 4, y - 4)
+        d.add(fixed.SetMetaRgn())
+
+    combined = itertools.product(([(rectangle,)], []), (path, region), (RGN_AND, RGN_OR, RGN_XOR, RGN_DIFF))
+    # (The distance from the corner, the clips made there)
+    cases = (
+        *((0, [*first, (clip, mode)]) for first, clip, mode in combined),
+        (0, [(path, RGN_COPY)]),
+        (0, [(rectangle,)]),
+        (0, [(exclude,)]),
+        (0, [(rectangle,), (region, RGN_OR), (exclude,)]),
+        (0, [(turned(rectangle),)]),
+        (0, [(turned(exclude),)]),
+        (0, [(path, RGN_COPY), (turned(rectangle),)]),
+        (0, [(path, RGN_COPY), (turned(exclude),)]),
+        (0, [(turned(path), RGN_COPY)]),
+        (0, [(rectangle,), (turned(path), RGN_XOR)]),
+        (20_000, [(path, RGN_COPY)]),
+        (20_000, [(path, RGN_COPY), (turned(rectangle),)]),
+        (20_000, [(turned(rectangle),), (path, RGN_XOR)]),
+        (20_000, [(turned(exclude),)]),
+        (0, [(rectangle,), (outside(path),)]),
+        (0, [(exclude,), (region, RGN_XOR)]),
+        (0, [(rectangle,), (tall_path, RGN_COPY)]),
+        (0, []),
+        (20_000, [(region, RGN_COPY), (turned(path), RGN_DIFF)]),
+        (0, [(meta,), (path, RGN_COPY)]),
+    )
+    for index, (distance, clips) in enumerate(cases):
+        x, y = 12 + 21 * (index % 6), 12 + 21 * (index // 6)
+        near = index % 2 == 0
+        corner = (-distance if near else 128 + distance,) * 2
+        d.brush(BS_SOLID, (0x2060C0, 0xA06020)[(index // 6 + index) % 2])
+        d.add(fixed.SaveDC())
+        for clip, *mode in clips:
+            clip(*corner, *mode)
+        moved(x - corner[0], y - corner[1])
+        d.add(fixed.Rectangle(*d.rect(x - 10, y - 10, x + 11, y + 11)), fixed.RestoreDC(-1))
 
 
 def regions(d):
@@ -1588,6 +1677,95 @@ def nested_reset(d):
     d.add(variable.Comment(multiformats))
     # The outer state is back after the embedded metafile.
     d.add(fixed.LineTo(d.u(100), d.u(124)))
+
+
+def embedded_emf(records):
+    """A comment with an EMF of these records, which plays 1:1 with a drawing of 128 units."""
+    data = Metafile.build(records, frame=(0, 0, 3388, 3383)).to_bytes()
+    header = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 128, 128, 1)
+    return variable.Comment(header + struct.pack("<4I", 0x464D4520, 0x00010000, len(data), 44) + data)
+
+
+def nested_state(d):
+    """The outer file goes on in its own state, whatever the metafile within it leaves behind.
+
+    Each cell saves the DC, plays an embedded file, draws above in the state
+    from before it, and draws below after one RestoreDC. The text is of spaces,
+    whose opaque boxes show which font is selected and no glyph.
+    """
+    # Text before any font is selected, and in an embedded file while the outer one has a large font selected. The
+    # clip ends within the boxes, as smoothing would widen them.
+    spaces = {"advances": (12, 12), "scales": (1.0, 1.0)}
+    clip = fixed.IntersectClipRect
+    d.add(fixed.SetBkColor(0x40C040), fixed.SaveDC(), clip(8, 0, 24, 128), ext_text_w(d, 4, 98, "  ", **spaces))
+    d.add(fixed.RestoreDC(-1))
+    text_font(d, 28)
+    small = LogFont(height=8, face_name=TEXT_FACE.encode("utf-16-le").ljust(64, b"\0"), weight=400, quality=3)
+    select_small = variable.ExtCreateFontIndirectW(1, small, bytes(256) + struct.pack("<II", 0x08007664, 0))
+    words = fixed.SetBkColor(0xC06020), clip(40, 0, 56, 128), ext_text_w(d, 36, 98, "  ", **spaces)
+    d.add(embedded_emf([*words, select_small, fixed.SelectObject(1), fixed.SaveDC()]))
+    d.add(ext_text_w(d, 68, 98, "  ", **spaces))
+
+    def change(x, y):
+        """Change what the outer drawing depends on."""
+        return [
+            fixed.CreatePen(3, PS_SOLID, 5, 0, 0xFF00FF),
+            fixed.SelectObject(3),
+            fixed.SelectObject(STOCK | 4),
+            fixed.SetBkMode(TRANSPARENT),
+            fixed.SetBkColor(0),
+            fixed.SetROP2(7),
+            fixed.SetBrushOrgEx(3, 5),
+            clip(x, y, x + 20, y + 20),
+            fixed.SetMetaRgn(),
+            fixed.SetMapMode(8),
+            fixed.SetWindowExtEx(2, 1),
+            fixed.SetWorldTransform(1.5, 0.0, 0.0, 1.5, 7.0, 3.0),
+            fixed.SetLayout(1),
+        ]
+
+    save, restore = fixed.SaveDC(), fixed.RestoreDC(-1)
+    # A record too short for its type ends the embedded file.
+    end = UnknownRecord(fixed.Rectangle.kind, bytes(4))
+    header = variable.Comment(b"EMF+" + struct.pack("<HHII4I", 0x4001, 1, 28, 16, 0xDBC01002, 1, 96, 96))
+
+    def within(x, y):
+        """What the embedded file of each cell has, with a mark that shows its state so far."""
+        mark, changes = fixed.Rectangle(x + 10, y + 22, x + 22, y + 28), change(x, y)
+        gray = fixed.SelectObject(STOCK | 2)
+        windows = Recorder()
+        windows.save_dc()
+        windows.select_object(windows.create_brush(0, 0, 0))
+        windows.rectangle(0, 0, 128, 128)
+        data = windows.to_bytes()
+        comment = struct.pack("<IIHHIII", 0x43494447, 0x80000001, 0x0300, 0, 0, 0, len(data)) + data
+        return (
+            [embedded_emf([mark, save, *changes, restore])],
+            [embedded_emf([mark, *changes, save])],
+            [embedded_emf([mark, save, *changes, save])],
+            [embedded_emf([gray, save, restore, restore, mark, *changes])],
+            [embedded_emf([gray, fixed.RestoreDC(-2), mark, *changes])],
+            [embedded_emf([gray, fixed.RestoreDC(1), mark, *changes])],
+            [embedded_emf([mark, *changes, fixed.BeginPath(), fixed.MoveToEx(0, 0), fixed.LineTo(20, 20)])],
+            [embedded_emf([gray, mark, save, *changes, save, end, mark])],
+            [embedded_emf([mark, embedded_emf([gray, mark, *changes, save, save]), save, *changes, save])],
+            [embedded_emf([header, mark, *changes, save])],
+            [variable.Comment(comment)],
+            [fixed.BeginPath(), embedded_emf([gray, mark, save, fixed.EndPath(), save])],
+        )
+
+    for index in range(12):
+        x, y = 32 * (index % 4), 32 * (index // 4)
+        d.pen(PS_SOLID, 0, 0)
+        d.brush(BS_SOLID, 0xF0A040)
+        d.add(variable.ExtSelectClipRgn(RGN_COPY), fixed.SetBkColor(0x80FFFF), save)
+        d.pen(PS_SOLID, 3, 0x008000)
+        d.brush(BS_HATCHED, 0x0000C0, HS_DIAGCROSS)
+        d.add(clip(x + 2, y + 2, x + 30, y + 30), *within(x, y)[index])
+        d.add(fixed.Rectangle(x, y + 4, x + 28, y + 18))
+        if index == 11:
+            d.add(fixed.EndPath(), fixed.StrokeAndFillPath(0, 0, 0, 0))
+        d.add(restore, fixed.Rectangle(x + 24, y + 18, x + 32, y + 31))
 
 
 def transform_limits(d):
@@ -2840,6 +3018,7 @@ FEATURES = (
     ("rectangle-pens-nested", rectangle_pens_nested, (128,)),
     ("brushes", brushes, (128, 51)),
     ("clip-regions", clip_regions, (128, 51)),
+    ("clips-moved-in", clips_moved_in, (128, 51)),
     ("regions", regions, (128, 51)),
     ("flat-frames", flat_frames, (128,)),
     ("maskblt", mask_blt(True), (128, 51)),
@@ -2886,6 +3065,7 @@ FEATURES = (
     ("record-culling", record_culling(False), (128, 51)),
     ("record-culling-dense", record_culling(True), (128,)),
     ("nested-reset", nested_reset, (128,)),
+    ("nested-state", nested_state, (128,)),
     ("transform-limits", transform_limits, (51,)),
     ("gradient-rop2", gradient_rop2, (128,)),
     ("rotated-insideframe", rotated_insideframe, (128, 51)),

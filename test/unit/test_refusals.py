@@ -46,6 +46,11 @@ REFUSALS = {
     ): UNREALIZED,
     ("outline_font.py", "OutlineFont._device_contours", "Glyph {} has no outline: {}"): UNREALIZED,
     ("text_transform.py", "_escapement_split", "The glyphs' base and side are parallel"): UNREALIZED,
+    (
+        "emfplus/glyphs.py",
+        "_sampled",
+        "Glyph {} cannot be drawn: {}",
+    ): "structural: FreeType failed on an outline that it had read, for want of memory for example",
     ("bitmap_font.py", "CodedGlyphs.glyph", "Missing glyph for U+{}"): MISSING_GLYPH,
     (
         "emfplus/decoding.py",

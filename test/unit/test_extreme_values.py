@@ -832,15 +832,6 @@ def test_wide_gradients_step_in_40_fractional_bits():
     assert dc.image.getpixel((0, 0)) == (199, 79, 159)  # The extent does not fit 32 bits.
 
 
-def test_a_polygon_clip_keeps_a_margin_for_later_offsets():
-    dc = advanced(0.8, 0.6, -0.6, 0.8, 0, 0)
-    dc.intersect_clip_rect(-1000, -100_000, 1000, 100_000)
-    dc.set_world_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
-    dc.offset_clip_region(0, 900)
-    dc.pat_blt(0, 0, 32, 32, 0xF00021)
-    assert dc._state.clip.mask is not None
-
-
 def test_outlines_of_regions_with_many_edges_are_bounded():
     stairs = [(0, i, 4000 - i, i + 1) for i in range(2000)]
     with pytest.raises(ResourceLimitError):

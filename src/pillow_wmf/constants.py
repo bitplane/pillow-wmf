@@ -21,6 +21,7 @@ BS_DIBPATTERNPT = 6
 # With this bit an EMF's object index is that of a stock object.
 STOCK_OBJECT = 0x80000000
 SYSTEM_FONT = 13
+DEVICE_DEFAULT_FONT = 14
 
 TRANSPARENT = 1
 OPAQUE = 2
@@ -68,6 +69,10 @@ FLOODFILLBORDER = 0
 FLOODFILLSURFACE = 1
 
 SRCCOPY = 0x00CC0020
+RGN_AND = 1
+RGN_OR = 2
+RGN_XOR = 3
+RGN_DIFF = 4
 RGN_COPY = 5
 
 # The escape that carries a comment in a WMF.

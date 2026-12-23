@@ -184,11 +184,12 @@ def test_reduced_alpha_is_a_running_average():
 
 def test_output_bounds_are_loose_for_many_rectangles():
     surface = Surface(SIZE, SIZE)
-    clip = ClipRegion().intersect((0, 0, SIZE, SIZE))
+    bounds = (0, 0, SIZE, SIZE)
+    clip = ClipRegion().intersect(bounds, bounds)
     assert output_bounds(clip, surface, (-5, 3, 20, 99)) == (0, 3, 20, 64)
     assert output_bounds(clip, surface, (70, 3, 90, 99)) is None
     for column in range(0, SIZE, 4):
-        clip = clip.exclude((column, 20, column + 2, 40))
+        clip = clip.exclude((column, 20, column + 2, 40), bounds)
     # Below the notches one rectangle is visible; among them the first column is still counted.
     assert output_bounds(clip, surface, (8, 22, 13, 30)) == (10, 22, 12, 30)
     assert output_bounds(clip, surface, (8, 22, 60, 30)) == (8, 22, 60, 30)

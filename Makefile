@@ -1,5 +1,5 @@
 # the things that don't have output files or run every time
-.PHONY: help all install test test-all compatibility dev coverage clean \
+.PHONY: help all install test test-all test-lowest compatibility dev coverage clean \
 		pre-commit update-pre-commit docs dist check-dist release update-template font
 
 
@@ -21,6 +21,9 @@ compatibility: .venv/.installed-dev font  ## run compatibility tests against com
 
 test-all: .venv/.installed-dev font  ## run unit and compatibility tests
 	scripts/test.sh all
+
+test-lowest: scripts/test-lowest.sh  ## test with the lowest versions of the dependencies that we allow
+	scripts/test-lowest.sh
 
 coverage: .venv/.installed-dev scripts/coverage.sh  ## build the html coverage report
 	scripts/coverage.sh $(PROJECT_NAME)

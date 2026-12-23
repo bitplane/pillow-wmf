@@ -16,6 +16,7 @@ from fontTools.ttLib import TTCollection
 
 from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
+from .constants import DEVICE_DEFAULT_FONT
 from .font import FontFace
 from .font_tables import FONT_ERRORS, NumberedFont, character_ranges, has_symbol_map, post_header
 from .font_weight import simulates_bold, weight_cost
@@ -24,6 +25,7 @@ from .objects import FontRequest
 from .text import (
     DEFAULT_FONT,
     OUTLINE_PRECISIONS,
+    STOCK_FONTS,
     FontCollection,
     FontRun,
     hinted_category,
@@ -358,6 +360,11 @@ class SystemFontCollection(FontCollection):
     @default_font.setter
     def default_font(self, value):
         self._default_font = value
+
+    @property
+    def device_default_font(self):
+        """Without a configured default, the System stock font: Arial is only for a DC with no font selected."""
+        return self._default_font if self._default_font is not None else STOCK_FONTS[DEVICE_DEFAULT_FONT]
 
     @cached_property
     def inventory(self):

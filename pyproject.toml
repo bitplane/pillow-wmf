@@ -27,9 +27,9 @@ classifiers = [
 ]
 
 dependencies = [
-    "pillow>=12.3",
-    "fonttools>=4.65",
-    "freetype-py>=2.5"
+    "pillow>=13.0",
+    "fonttools>=4.68",
+    "freetype-py>=2.5.1"
 ]
 
 [project.optional-dependencies]
