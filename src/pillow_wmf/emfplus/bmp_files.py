@@ -235,7 +235,7 @@ def bmp_run_pixels(data: bytes, at: int, width: int, height: int, bits: int, pal
 
 def load_icon(data: bytes, limit: int) -> StoredPixels:
     """The last picture of an icon, whatever the sizes: a PNG file, or a DIB whose AND mask leaves pixels out."""
-    (count,) = struct.unpack_from("<H", data, 4)
+    count = int.from_bytes(data[4:6], "little")
     if count == 0:
         raise UnreadableImage("An icon without pictures")
     at = 6 + ICON_ENTRY.size * (count - 1)

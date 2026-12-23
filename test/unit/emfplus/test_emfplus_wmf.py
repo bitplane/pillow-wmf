@@ -356,7 +356,7 @@ def test_render_and_pillow_accept_wmfs(monkeypatch):
     # What is left out ends the drawing.
     dc.dib_stretch_blt(0, 0, 60, 60, 0, 0, 8, 6, SRCCOPY, dib(8, 6))
     refused = lambda self, index, record, *_: self.omissions.omit(index, record.kind, "refused")  # noqa: E731
-    monkeypatch.setattr(WmfRecords, "_scale_dib", refused)
+    monkeypatch.setattr(WmfRecords, "_stretch_dib", refused)
     with pytest.raises(UnsupportedOperation, match="refused"):
         render(dc.to_bytes(placeable=BOUNDS), (64, 64), playback="gdi+")
 

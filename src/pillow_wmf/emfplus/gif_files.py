@@ -390,7 +390,8 @@ def load_gif(data: bytes, limit: int) -> StoredPixels:
     canvas = gif.canvas  # One still frame is cut off at its edges.
     if several:
         canvas = covering(gif.frames[:1] if animated else gif.frames, canvas)
-    check_size(*canvas, limit)
+    # The first frame is decoded in whole, also beyond the canvas.
+    check_size(*covering(gif.frames[:1], canvas), limit)
     charge_bitmap_work(canvas[0] * canvas[1] * FILTERED_PIXEL_WORK * (len(gif.frames) if several else 1))
     try:
         if several and not animated:

@@ -22,6 +22,7 @@ from .pixels import REFERENCE_DPI, StoredPixels, UnreadableImage, check_size
 
 TIFF_ACROSS, TIFF_DOWN = 282, 283
 TIFF_MOST_SAMPLES = 10  # Windows opens fewer.
+TIFF_DEEPEST_SAMPLE = 32
 UNSPECIFIED, PREMULTIPLIED, STRAIGHT = 0, 1, 2
 LOSSLESS_TIFF = {"raw", "packbits", "tiff_lzw", "tiff_adobe_deflate", "tiff_deflate"}
 TIFF_PROFILED = {tiff_files.SEPARATED: "CMYK", tiff_files.CIELAB: "LAB"}
@@ -30,7 +31,7 @@ INVERTED = bytes(range(255, -1, -1))
 
 def load_tiff(data: bytes, limit: int) -> StoredPixels:
     found = _directory(data)
-    if not (found.value(data, tiff_files.WIDTH, 0) and found.value(data, tiff_files.HEIGHT, 0)):
+    if min(found.value(data, tiff_files.WIDTH, 0), found.value(data, tiff_files.HEIGHT, 0)) < 1:
         raise UnreadableImage("A TIFF image without pixels")
     if not found.values(data, tiff_files.BITS, [1]):  # Without values that can be read, there is one bit.
         raise UnreadableImage("Windows does not open a TIFF image whose bits per sample have no value")
@@ -60,10 +61,15 @@ def load_tiff(data: bytes, limit: int) -> StoredPixels:
         raise UnreadableImage("Windows does not open a TIFF image whose predictor is for floating point numbers")
     if predictor == 2 and bits[0] not in (8, 16):
         raise UnreadableImage(f"Windows does not open a TIFF image of {bits[0]}-bit samples with the predictor")
-    if found.value(data, tiff_files.SAMPLES, 1) == 0:
+    if found.value(data, tiff_files.SAMPLES, 1) < 1:
         raise UnreadableImage("A TIFF image without samples")
+    # Before any are decoded: a few bytes can declare samples of 65535 bits.
+    if not 0 < bits[0] <= TIFF_DEEPEST_SAMPLE:
+        raise UnreadableImage(f"A TIFF image of {bits[0]}-bit samples")
     # Pillow reads files, so each step gives a file, with its directory, that Pillow reads as Windows does.
     data, found = _changed(data, found, tiff_files.normalised(data, found))
+    if bits[0] > 16 and found.value(data, tiff_files.SAMPLES, 1) > 1:
+        raise UnreadableImage(f"A TIFF image of several samples of {bits[0]} bits")
     tiff_files.check_decoded(data, found, limit)
     data, found = _changed(data, found, tiff_files.decoded(data, found))
     data, found = _changed(data, found, _first_plane(data, found))
@@ -134,8 +140,6 @@ def _tiff_pixels(data: bytes, found: tiff_files.Directory, limit: int) -> Stored
     sample_format = found.value(data, tiff_files.SAMPLE_FORMAT, 1)
     if sample_format == tiff_files.SIGNED and bits[0] == 16:
         changes[tiff_files.SAMPLE_FORMAT] = None  # Read as unsigned.
-    if bits[0] == 32 and samples > 1:
-        raise UnreadableImage("Windows does not open TIFF images of several samples of 32 bits")
     if compression == tiff_files.JPEG and bits[0] != 8:
         raise UnreadableImage(f"Windows does not open TIFF images in JPEG of {bits[0]} bits per sample")
     if bits[0] == 32 and photometric in (tiff_files.GREY, tiff_files.WHITE_IS_ZERO, None):

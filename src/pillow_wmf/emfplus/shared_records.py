@@ -6,6 +6,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import fields, replace
 
 from ..constants import COLORONCOLOR, HALFTONE, SRCCOPY
+from ..limits import DEFAULT_MAX_BITMAP_PIXELS
 from ..numeric import float32 as single
 from ..objects import FontRequest
 from ..palette import DEFAULT_COLORS
@@ -203,22 +204,26 @@ class GdiPlusRecords:
             and min(size) > 1
             and 0 < extent[0] * extent[1] <= MAX_SCALED_PIXELS
             and self.interpolation != dib_scaling.LEFT_TO_GDI
-            and dib_scaling.readable(resolved.header, resolved.table, resolved.bits)
         ):
             flips = math.copysign(1, source[2]), math.copysign(1, source[3])
-            self._scale_dib(index, record, resolved, (x, rows - y - height, width, height), flips, extent)
-            return
+            scaled = self._scaled_dib(record, resolved, (x, rows - y - height, width, height), flips, extent)
+            if scaled is not None:
+                self._stretch_dib(index, record, scaled, (0, 0, *extent))
+                return
         self._stretch_dib(index, record, resolved, (x, y, width, height))
 
-    def _scale_dib(self, index, record, dib, source, flips, size):
-        """Draw the bitmap as an image of the size that it has on the device."""
+    def _scaled_dib(self, record, dib, source, flips, size) -> Dib | None:
+        """The bitmap drawn as an image of the size that it has on the device; None if GDI+ leaves it to GDI."""
         # Recording backends have no allowance.
         budget = getattr(self.backend, "geometry", None)
+        limit = getattr(self.backend, "max_bitmap_pixels", DEFAULT_MAX_BITMAP_PIXELS)
         with budget.activate() if budget is not None else nullcontext():
-            image = dib_scaling.read(dib.header, dib.table, dib.bits)
+            image = dib_scaling.read(dib.header, dib.table, dib.bits, limit)
+            if image is None:
+                return None
             shown = self._shown(record, size)
             header, bits = dib_scaling.scaled(image, source, flips, size, self.interpolation, shown)
-        self._stretch_dib(index, record, Dib(header, b"", bits, 0), (0, 0, *size))
+        return Dib(header, b"", bits, 0)
 
     def _stretch_dib(self, index, record, dib, source):
         mode = HALFTONE if record.rop == SRCCOPY else COLORONCOLOR

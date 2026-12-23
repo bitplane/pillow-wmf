@@ -5,17 +5,20 @@ Windows drew.
 """
 
 import runpy
+import struct
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 from image_rows import rows
+from PIL import Image
 
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.budget import GeometryBudget
-from pillow_wmf.emfplus import gif_files, tiff_files
+from pillow_wmf.emfplus import gif_files, png_files, tiff_files
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
-from pillow_wmf.emfplus.pixels import UnreadableImage
+from pillow_wmf.emfplus.pixels import REFERENCE_DPI, UnreadableImage
 
 ROOT = Path(__file__).resolve().parents[3]
 BLACK, CLEAR = b"\0\0\0\xff", bytes(4)
@@ -298,3 +301,83 @@ def test_damage_that_a_field_cannot_hold_leaves_only_the_image_out(damaged):
     ):
         with pytest.raises(UnreadableImage):
             load_image(Bitmap.from_file(data))
+
+
+def test_the_first_header_of_a_png_counts_against_the_limit_too(damaged, monkeypatch):
+    """Pillow reads the last header; missing rows are those of the first."""
+    png, chunk = damaged["png"], damaged["chunk"]
+
+    def first(width, height, depth=8):
+        good = png(6, 8)
+        return Bitmap.from_file(
+            good[:8] + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, 6, 0, 0, 0)) + good[8:]
+        )
+
+    assert load_image(first(11, 8), 1 << 10).width == 11
+    monkeypatch.setattr(png_files.zlib, "compress", lambda *_: pytest.fail("Rows were made"))
+    with pytest.raises(ResourceLimitError, match="100x100"):
+        load_image(first(100, 100), 1 << 10)
+    load_image(first(11, 8, 255), 1 << 10)  # No rows are made for a depth that does not exist.
+
+
+def test_tiff_samples_beyond_any_depth_are_not_decoded(damaged, monkeypatch):
+    page, tiff = damaged["page"], damaged["tiff"]
+    monkeypatch.setattr(tiff_files, "_packbits", lambda *_: pytest.fail("This would allocate the samples"))
+    for bits in (33, 4096, 65535):
+        entries = {258: (3, [bits])}
+        file = tiff([page(1, 8, 1, compression=PACKBITS, strips=[b"\x81\0"], entries=entries)])
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(file))
+
+
+def test_many_deep_tiff_samples_count_against_the_limit(damaged, monkeypatch):
+    """Nine planes of 16 bits take more than the pixels that they make."""
+    page, tiff = damaged["page"], damaged["tiff"]
+    monkeypatch.setattr(tiff_files, "_packbits", lambda *_: pytest.fail("This would allocate the samples"))
+    entries = {256: (4, [30]), 257: (4, [30]), 278: (4, [30]), 258: (3, [16] * 9), 277: (3, [9]), 284: (3, [2])}
+    file = tiff([page(1, 8, 1, compression=PACKBITS, strips=[b"\x81\0"] * 9, entries=entries)])
+    with pytest.raises(ResourceLimitError, match="30x30"):
+        load_image(Bitmap.from_file(file), 1 << 10)
+
+
+def test_tiff_sizes_of_more_than_32_bits_are_over_the_limit(damaged):
+    file = damaged["tiff"]([damaged["page"](1, 8, 1)])
+    found = tiff_files.directory(file)
+    with pytest.raises(ResourceLimitError):
+        tiff_files.rewritten(file, found, {279: [1 << 32]})
+
+
+@pytest.mark.parametrize(
+    "kind,count,value",
+    [
+        (5, 1, struct.pack("<II", 0, 0)),
+        (5, 1, struct.pack("<II", 1, 0)),
+        (2, 12, b"ninety-six\0\0"),
+        (5, 2, struct.pack("<IIII", 96, 1, 96, 1)),
+        (12, 1, struct.pack("<d", float("nan"))),
+    ],
+)
+def test_jpeg_resolutions_that_are_no_numbers_are_absent(kind, count, value):
+    file = BytesIO()
+    Image.new("RGB", (8, 8)).save(file, "JPEG")
+    data = file.getvalue()
+    data = data[:2] + data[4 + int.from_bytes(data[4:6], "big") :]  # Without the JFIF segment.
+    at = 8 + 2 + 3 * 12 + 4
+    entries = [(282, kind, count, at), (283, kind, count, at), (296, 3, 1, 2)]
+    exif = b"Exif\0\0II*\0" + struct.pack("<IH", 8, 3) + b"".join(struct.pack("<HHII", *entry) for entry in entries)
+    exif += bytes(4) + value
+    image = load_image(Bitmap.from_file(data[:2] + b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + data[2:]))
+    assert (image.width, image.height, image.dpi) == (8, 8, REFERENCE_DPI)
+
+
+def test_an_icon_that_ends_in_its_header_is_left_out():
+    for data in (b"\0\0\1\0", b"\0\0\1\0\1", b"\0\0\1\0\1\0"):
+        with pytest.raises(UnreadableImage):
+            load_image(Bitmap.from_file(data))
+
+
+def test_a_gif_frame_beyond_the_canvas_counts_against_the_limit(damaged):
+    box = (0, 0, 100, 100)
+    file = damaged["gif"]([damaged["frame"](box, damaged["pattern"](box))])
+    with pytest.raises(ResourceLimitError, match="100x100"):
+        load_image(Bitmap.from_file(file), 1 << 10)

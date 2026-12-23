@@ -8,7 +8,7 @@ from .areas import Box
 from .constants import InterpolationMode, PixelFormat, WrapMode
 from .image_drawing import draw_image
 from .objects import ImageAttributes
-from .pixels import MASKED_FORMATS, ROWS, StoredPixels, indexed_rows, turned_over
+from .pixels import MASKED_FORMATS, ROWS, StoredPixels, check_size, indexed_rows, turned_over
 
 BI_RGB, BI_RLE8, BI_BITFIELDS = 0, 1, 3
 PLAIN_FORMATS = {16: PixelFormat.RGB555_16BPP, 24: PixelFormat.RGB_24BPP, 32: PixelFormat.RGB_32BPP}
@@ -16,14 +16,6 @@ CENSUS_SIZE, CENSUS_STEP, CENSUS_COLORS = 128 * 128, 6, 20  # Of ``halftone.clas
 COARSE = bytes(value & 252 for value in range(256))
 # The sizes of headers that a colour table may follow.
 HEADERS_WITH_TABLE = (40, 108, 124)
-
-
-def readable(header: bytes, table: bytes, bits: bytes) -> bool:
-    """Whether GDI+ makes a bitmap of its own from this one. It leaves others to GDI."""
-    if _converter(header, table) is None:
-        return False
-    width, height = struct.unpack_from("<ii", header, 4)
-    return struct.unpack_from("<I", header, 16)[0] != BI_RLE8 or _unpacked_runs(bits, width, height) is not None
 
 
 def _converter(header: bytes, table: bytes):
@@ -45,16 +37,26 @@ def _converter(header: bytes, table: bytes):
     return ROWS.get(pixel_format)
 
 
-def read(header: bytes, table: bytes, bits: bytes) -> StoredPixels:
-    """The pixels of a ``readable`` bitmap from its top row."""
+def read(header: bytes, table: bytes, bits: bytes, limit: int) -> StoredPixels | None:
+    """The pixels from the top row if GDI+ makes a bitmap of its own from this one. It leaves others to GDI.
+
+    Runs may be of no more than ``limit`` pixels; other bitmaps are there in full.
+    """
+    convert = _converter(header, table)
+    if convert is None:
+        return None
     width, height = struct.unpack_from("<ii", header, 4)
     depth, compression = struct.unpack_from("<HI", header, 14)
     stride, rows = (width * depth + 31) // 32 * 4, abs(height)
     if compression == BI_RLE8:
-        bits = _unpacked_runs(bits, width, height)
+        check_size(width, rows, limit)
+        unpacked = _unpacked_runs(bits, width, height)
+        if unpacked is None:
+            return None
+        bits = unpacked
     if height > 0:
         bits = turned_over(bits, stride, rows)
-    return StoredPixels(width, rows, stride, bits, _converter(header, table))
+    return StoredPixels(width, rows, stride, bits, convert)
 
 
 def _unpacked_runs(data: bytes, width: int, height: int) -> bytes | None:
@@ -64,11 +66,11 @@ def _unpacked_runs(data: bytes, width: int, height: int) -> bytes | None:
     cut off. None where GDI+ leaves the bitmap to GDI: without runs, or with
     runs beyond its last row.
     """
+    if not data:
+        return None
     rows = [bytearray(width) for _ in range(abs(height))]
     padding = bytes(-width % 4)
     at = x = y = 0
-    if not data:
-        return None
     while at + 1 < len(data):
         count, value = data[at : at + 2]
         at += 2

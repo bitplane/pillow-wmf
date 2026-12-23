@@ -952,3 +952,48 @@ def test_regions_lose_the_fraction_of_the_fit():
     # From 13.7 to 17.9 across and from 1.4 to 7 down.
     assert (first[0], first[1], first[2], last[3]) == (14, 1, 18, 7)
     assert turned_rectangles([], quarter, (32, 32)) == ()
+
+
+def one_bit(width, height, rows):
+    info = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 1, 0, 0, 0, 0, 0, 0) + b"\0\0\xff\0\xff\0\0\0"
+    return info, bytes((width + 31) // 32 * 4 * rows)
+
+
+def stretched(width, height, rows):
+    info, bits = one_bit(width, height, rows)
+    offsets = (80, len(info), 80 + len(info), len(bits))
+    return bitmaps.StretchDIBits(0, 0, 0, 0, 0, 0, 0, 0, width, height, *offsets, 0, 0xCC0020, 8, 8, info + bits)
+
+
+def test_short_bitmaps_are_completed_up_to_the_limit_of_the_backend():
+    def source(record, limit):
+        trace = TraceContext()
+        if limit is not None:
+            trace.max_bitmap_pixels = limit
+        play(Metafile.build([record], frame=UNIT_FRAME), trace, rect=(0, 0, 128, 128))
+        return trace.calls[-1].kwargs["source"].data
+
+    whole, short = stretched(5000, 4000, 4000), stretched(5000, 4000, 2000)
+    assert len(source(short, 10**8)) == len(source(whole, 10**8))
+    # Beyond the limit nothing is made of the declared size; the backend refuses it.
+    assert len(source(short, None)) < len(source(whole, None))
+    context = RasterContext(8, 8, trace_calls=False, max_bitmap_pixels=1000)
+    for rows in (20, 40):
+        with pytest.raises(ResourceLimitError, match="pixel limit"):
+            play(Metafile.build([stretched(40, 40, rows)], frame=UNIT_FRAME), context, rect=(0, 0, 128, 128))
+
+
+def test_monochrome_brushes_beyond_what_a_pattern_holds():
+    def played(width, height, limit=None):
+        info, bits = one_bit(width, height, height)
+        brush = bitmaps.CreateMonoBrush(1, 0, 32, len(info), 32 + len(info), len(bits), info + bits)
+        trace = TraceContext()
+        if limit is not None:
+            trace.max_bitmap_pixels = limit
+        return play(Metafile.build([brush], frame=UNIT_FRAME), trace, rect=(0, 0, 128, 128))
+
+    assert played(40, 20) == ()
+    with pytest.raises(ResourceLimitError, match="40000x1"):
+        played(40000, 1)
+    with pytest.raises(ResourceLimitError, match="40x20"):
+        played(40, 20, limit=799)

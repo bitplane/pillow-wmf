@@ -25,7 +25,7 @@ def load_jpeg(data: bytes, limit: int) -> StoredPixels:
         exif = image.getexif()
         unit, density = {2: 1, 3: 2}.get(exif.get(EXIF_UNIT, 2)), tuple(exif.get(tag, 0) for tag in EXIF_DENSITY)
     dpi = REFERENCE_DPI
-    if unit in (1, 2) and min(density) > 0:
+    if unit in (1, 2) and all(_positive(value) for value in density):
         dpi = tuple(float(value) * (1.0 if unit == 1 else 2.54) for value in density)
     try:
         return _jpeg_pixels(image, dpi)
@@ -41,6 +41,14 @@ def load_jpeg(data: bytes, limit: int) -> StoredPixels:
             except DamagedImage:
                 pass
         raise UnreadableImage("Windows does not draw a JPEG image whose decoder fails before its pixels") from None
+
+
+def _positive(value) -> bool:
+    """Whether a value of a tag is a number above zero, not text, several values or a fraction of nothing."""
+    try:
+        return value > 0
+    except TypeError:
+        return False
 
 
 def _jpeg_pixels(image: Image.Image, dpi: tuple[float, float]) -> StoredPixels:

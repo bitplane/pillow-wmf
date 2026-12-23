@@ -12,6 +12,7 @@ has no GDI fallback for it.
 import math
 import struct
 from collections.abc import Callable
+from functools import partial
 
 from ..binary import FormatError, Limits, ResourceLimitError
 from ..clip import region_outlines
@@ -34,7 +35,7 @@ from ..constants import (
 )
 from ..gdi import GDI, Handle, UnsupportedOperation
 from ..geometry import coverage_spans
-from ..limits import CLIP_MARGIN
+from ..limits import CLIP_MARGIN, DEFAULT_MAX_BITMAP_PIXELS
 from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, Mapping
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
@@ -296,7 +297,7 @@ def _plg_blt(record):
     }
 
 
-def _stretch_dib(record):
+def _stretch_dib(record, limit):
     if not record.bitmap_size:
         raise Fails
     return "stretch_dib", {
@@ -310,8 +311,13 @@ def _stretch_dib(record):
         "src_height": record.src_height,
         "rop": record.rop,
         "color_usage": record.usage,
-        "source": complete_dib(record_dib(record, info_header(record.bitmap_info, record.usage)), record.usage),
+        "source": complete_dib(record_dib(record, info_header(record.bitmap_info, record.usage)), record.usage, limit),
     }
+
+
+def _create_mono_brush(record, limit):
+    """CreateMonoBrush is CreatePatternBrush on a monochrome bitmap."""
+    return "create_pattern_brush", {"bitmap": mono_pattern(record, limit)}
 
 
 def _set_dib_to_device(record):
@@ -531,7 +537,6 @@ TRANSLATIONS: dict[type, Callable] = {
     variable.ExtCreateFontIndirectW: lambda r: ("create_font", _font(r)),
     bitmaps.BitBlt: _source_blit,
     bitmaps.StretchBlt: _source_blit,
-    bitmaps.StretchDIBits: _stretch_dib,
     bitmaps.SetDIBitsToDevice: _set_dib_to_device,
     bitmaps.TransparentBlt: _transparent_blt,
     bitmaps.MaskBlt: _mask_blt,
@@ -539,8 +544,6 @@ TRANSLATIONS: dict[type, Callable] = {
     fixed.SetColorAdjustment: _color_adjustment,
     bitmaps.AlphaBlend: _alpha_blend,
     variable.GradientFill: _gradient_fill,
-    # CreateMonoBrush is CreatePatternBrush on a monochrome bitmap.
-    bitmaps.CreateMonoBrush: lambda r: ("create_pattern_brush", {"bitmap": mono_pattern(r)}),
     bitmaps.CreateDIBPatternBrushPt: lambda r: (
         "create_dib_pattern_brush",
         # The brush reads one packed DIB from the BitmapInfo block onwards.
@@ -556,6 +559,11 @@ TRANSLATIONS: dict[type, Callable] = {
     text.PolyTextOutA: _poly_text_out,
     text.PolyTextOutW: _poly_text_out,
     text.SmallTextOut: _small_text_out,
+}
+# Those that make a bitmap of the size that the record declares, which take the pixels it may have.
+SIZED_TRANSLATIONS: dict[type, Callable] = {
+    bitmaps.StretchDIBits: _stretch_dib,
+    bitmaps.CreateMonoBrush: _create_mono_brush,
 }
 
 
@@ -758,6 +766,8 @@ class Playback(Player):
         self.selected_palette = None  # None is the stock default palette the DC starts with.
         self.saved_palettes = []  # The palette selected at each save level.
         self.cull = None  # The culling box, once ``begin`` knows the clip.
+        # Recording backends have no limit of their own.
+        self.max_bitmap_pixels = getattr(backend, "max_bitmap_pixels", DEFAULT_MAX_BITMAP_PIXELS)
 
     def lookup(self, index, kind, object_index):
         """The backend object for a file reference, or None.
@@ -1007,6 +1017,8 @@ class Playback(Player):
             self.flood_fill(index, kind, record)
             return True
         translate = TRANSLATIONS.get(type(record))
+        if type(record) in SIZED_TRANSLATIONS:
+            translate = partial(SIZED_TRANSLATIONS[type(record)], limit=self.max_bitmap_pixels)
         creation = kind in CREATION_TYPES
         if creation and not 0 < record.object_index < len(self.slots):
             return True  # Native playback cannot store the object.
