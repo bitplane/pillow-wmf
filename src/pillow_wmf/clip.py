@@ -16,7 +16,7 @@ from .binary import ResourceLimitError
 from .budget import charge_painting
 from .constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR
 from .geometry import Polygon, coverage_spans
-from .limits import MAX_CLIP_PATH_ROWS, MAX_OUTLINE_CELLS
+from .limits import MAX_CLIP_PATH_ROWS, MAX_OUTLINE_CELLS, MOVED_OUTLINE_ROWS
 
 # What making a band of a region, making an end of a span in one, moving one through a
 # mapping, painting up to one, only visiting a band, scanning a row of polygons and
@@ -610,7 +610,11 @@ class ClipRegion:
             parts.append(part)
         clip = self
         for mode, region in reversed(parts):
-            clip = clip.combine(region.offset(dx, dy), mode, surface)
+            region = pixels = region.offset(dx, dy)
+            # Without outlines the clip has no history to go through again when it moves next.
+            if isinstance(region, PolygonRegion) and region.bounds[3] - region.bounds[1] <= MOVED_OUTLINE_ROWS:
+                pixels = region.whole()
+            clip = replace(clip._combined(pixels, mode, surface), path=clip._path_after(region, mode))
         return clip
 
     def with_meta(self, surface: Rectangle) -> "ClipRegion":

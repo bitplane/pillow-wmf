@@ -5,7 +5,7 @@ import struct
 
 import pytest
 
-from pillow_wmf import Limits
+from pillow_wmf import Limits, Recorder
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.clip import ClipRegion, PolygonRegion, RegionMask
 from pillow_wmf.constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR, WINDING
@@ -157,8 +157,10 @@ def _random_region(generator):
     return PolygonRegion(contours, generator.choice((ALTERNATE, WINDING)))
 
 
+@pytest.mark.parametrize("rows", (0, 30, 10_000))
 @pytest.mark.parametrize("seed", range(60))
-def test_clips_of_polygons_match_sets_of_pixels(seed):
+def test_clips_of_polygons_match_sets_of_pixels(seed, rows, monkeypatch):
+    monkeypatch.setattr("pillow_wmf.clip.MOVED_OUTLINE_ROWS", rows)
     generator = random.Random(seed)
     combined = {
         RGN_AND: set.intersection,
@@ -204,14 +206,108 @@ def test_a_clip_of_a_huge_path_is_found_only_where_it_shows():
     assert len(dc._state.clip.mask.bands) <= SIZE
 
 
-def test_moving_a_clip_of_many_polygons_is_charged():
-    dc = RasterContext(SIZE, SIZE, trace_calls=False, limits=Limits(max_painted_pixels=100_000))
-    _turned(dc, 0, 0, RGN_AND, _rectangle)
+def _move_a_clip_of_many_parts(height):
+    dc = RasterContext(SIZE, SIZE, trace_calls=False, limits=Limits(max_painted_pixels=1_000_000))
+    outline = PolygonRegion((((0, 0), (800, 0), (800, 16 * height)),), loose=False)
+    dc.ext_select_clip_region(dc.create_region(RegionOutline(outline)), RGN_COPY)
     for x in range(200):
         dc.exclude_clip_rect(x, x, x + 1, x + 1)
+    for _ in range(40):
+        dc.offset_clip_region(1, 0)
+
+
+def test_moving_a_clip_again_goes_through_its_parts_only_if_one_is_tall():
+    _move_a_clip_of_many_parts(1000)
     with pytest.raises(ResourceLimitError):
-        for _ in range(20):
-            dc.offset_clip_region(1, 0)
+        _move_a_clip_of_many_parts(1_000_000)
+
+
+def _filled(dc, region):
+    dc.fill_region(region, dc.create_brush(0, 0xFF, 0))
+
+
+def _framed(dc, region):
+    dc.frame_region(region, dc.create_brush(0, 0xFF, 0), 3, 2)
+
+
+def _mirrored(dc, region):
+    dc.set_layout(1)
+    dc.ext_select_clip_region(region, RGN_COPY)
+
+
+def _limited(dc, region):
+    dc.ext_select_clip_region(region, RGN_COPY)
+    dc.offset_clip_region(3, 2)
+    dc.set_meta_region()
+    dc.intersect_clip_rect(5, 0, 40, 30)
+
+
+def _restored(dc, region):
+    dc.ext_select_clip_region(region, RGN_COPY)
+    dc.save_dc()
+    dc.exclude_clip_rect(0, 0, 20, 20)
+    dc.offset_clip_region(-3, 0)
+    dc.restore_dc(-1)
+    dc.offset_clip_region(4, 0)
+
+
+@pytest.mark.parametrize(
+    "use",
+    (
+        lambda dc, region: dc.select_clip_region(region),
+        lambda dc, region: dc.select_object(region),
+        lambda dc, region: dc.invert_region(region),
+        *(_filled, _framed, _mirrored, _limited, _restored),
+    ),
+)
+def test_an_outline_is_used_as_the_region_of_its_pixels(use):
+    # The two figures cancel out in the last rows, which the box of a path's region would hold.
+    contours = (
+        ((-160, 80), (480, 160), (240, 400)),
+        ((80, 560), (400, 560), (240, 700)),
+        ((80, 560), (400, 560), (240, 700)),
+    )
+    outline = RegionOutline(PolygonRegion(contours, loose=False))
+    drawn = []
+    for region in (outline, RegionGeometry(outline.rectangles)):
+        dc = RasterContext(SIZE, SIZE, trace_calls=False)
+        use(dc, dc.create_region(region))
+        box = dc.get_clip_box()
+        dc.pat_blt(0, 0, SIZE, SIZE, 0x005A0049)
+        drawn.append((dc.image.tobytes(), box))
+    assert drawn[0] == drawn[1]
+    assert len(set(drawn[0][0])) > 1
+
+
+def _played_turned(dc, height, slope):
+    """Play a file in a sheared one whose clip is a region of this height, after a small one."""
+    size = {"frame": (0, 0, 1280, 1280), "device": ReferenceDevice((1000, 1000), (100, 100))}
+    clips = [_region_data((0, 0, 8, 8)), _region_data((20, -height // 2, 28, height // 2))]
+    records = [variable.ExtSelectClipRgn(RGN_COPY, clip) for clip in clips]
+    fill = fixed.SelectObject(0x80000004), fixed.Rectangle(-500, -500, 500, 500)
+    embedded = Metafile.build([*records, *fill], **size).to_bytes()
+    comment = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 128, 128, 1)
+    comment += struct.pack("<4I", 0x464D4520, 0x00010000, len(embedded), 44) + embedded
+    records = fixed.SetWorldTransform(1.0, 0.0, slope, 1.0, 0.0, 0.0), variable.Comment(comment)
+    return play(Metafile.build(records, **size), dc)
+
+
+@pytest.mark.parametrize("height, column", ((40_000_000, 24), (2**27 - 16, 4)))
+def test_a_region_is_drawn_unless_it_is_too_tall_for_gdi(height, column):
+    dc = RasterContext(128, 128, trace_calls=False)
+    assert _played_turned(dc, height, 2.0**-30) == ()
+    assert [x for x in range(128) if dc.image.getpixel((x, 4)) == (0, 0, 0)][4] == column
+
+
+def test_a_recording_has_the_whole_region_or_refuses_it():
+    recorder = Recorder("emf")
+    _played_turned(recorder, 20_000, 0.5)
+    records = Metafile.from_bytes(recorder.to_bytes()).records
+    regions = [record.region for record in records if isinstance(record, variable.ExtSelectClipRgn)]
+    left, top, right, bottom = struct.unpack_from("<4i", regions[-1], 16)
+    assert (left, top, right, bottom) == (-4980, -10_000, 5028, 10_000)
+    with pytest.raises(ResourceLimitError):
+        _played_turned(Recorder("emf"), 40_000_000, 2.0**-30)
 
 
 @pytest.mark.parametrize("clip", (_rectangle, _path))
