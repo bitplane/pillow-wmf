@@ -20,6 +20,7 @@ from .wmf import Limits
 from .wmf import loader as wmf_loader
 
 GDI_PLUS_TARGETS = {PlaybackMode.GDI_PLUS: Graphics, PlaybackMode.GDI_PLUS_WINDOW: WindowGraphics}
+WHITE = (255, 255, 255)
 EMPTY_FALLBACK = "The file says that it has a GDI fallback, but it has no GDI records, so GDI draws nothing"
 NOT_GDI = frozenset({EmfRecordType.HEADER, EmfRecordType.COMMENT, EmfRecordType.EOF})
 
@@ -29,13 +30,25 @@ def _gdi_records(metafile) -> bool:
     return any(record_type(record) not in NOT_GDI for record in metafile.records)
 
 
-def draw(loader, data: bytes, size, playback: PlaybackMode | None, *, placement=None, limits=None, fonts, **options):
+def draw(
+    loader,
+    data: bytes,
+    size,
+    playback: PlaybackMode | None,
+    *,
+    placement=None,
+    limits=None,
+    fonts,
+    background=None,
+    **options,
+):
     """The complete picture of a file that ``loader`` accepts, for ``render`` and the Pillow plugin.
 
     Without a ``playback`` mode, an EMF with an EMF+ header plays as GDI+ draws it
     on a bitmap, unless something in it is missing and it has a GDI fallback.
-    Other files play as GDI draws them.
+    Other files play as GDI draws them. Without a ``background`` the page is white.
     """
+    options["background"] = WHITE if background is None else background
     metafile = emf_loader.read(data, limits) if loader is emf_loader else None
     header = file_header(metafile) if metafile is not None else None
 
@@ -85,7 +98,7 @@ def render(
     *,
     playback: PlaybackMode | str | None = None,
     fonts: FontCollection | None = None,
-    background=(255, 255, 255),
+    background=WHITE,
     limits: Limits | None = None,
     max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
     max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,

@@ -108,6 +108,32 @@ def test_invalid_options(options):
         image.load(**options)
 
 
+def test_the_page_takes_the_background():
+    recorder = Recorder()
+    recorder.set_pixel(2, 3, 255)
+    data = recorder.to_bytes()
+    with Image.open(BytesIO(data)) as image:
+        image.load(size=(9, 8), background=(10, 20, 30))
+        assert image.mode == "RGB"
+        assert image.tobytes() == render(data, (9, 8), background=(10, 20, 30)).tobytes()
+        assert image.getpixel((0, 0)) == (10, 20, 30) and image.getpixel((2, 3)) == (255, 0, 0)
+        # What is drawn stays so, and is not drawn again on another page without a word.
+        image.load()
+        assert image.getpixel((0, 0)) == (10, 20, 30)
+        with pytest.raises(ValueError, match="already loaded"):
+            image.load(background=(255, 255, 255))
+
+
+def test_a_load_that_fails_leaves_no_option_behind():
+    recorder = Recorder()
+    recorder.set_pixel(2, 3, 255)
+    with Image.open(BytesIO(recorder.to_bytes())) as image:
+        with pytest.raises(ValueError, match="unknown color"):
+            image.load(size=(9, 8), background="no such colour")
+        image.load()
+        assert image.size == (128, 128) and image.getpixel((0, 0)) == (255, 255, 255)
+
+
 def test_unsupported_drawing_is_not_silently_omitted():
     recorder = Recorder()
     unrenderable_text(recorder)
