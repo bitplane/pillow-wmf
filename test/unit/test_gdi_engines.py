@@ -24,7 +24,7 @@ FILES = {
     "Thaana": "thaana.ttf",
     "Plain Thaana": "plain-thaana.ttf",
 }
-ALEF, BET, LAMED, SHIN = "\u05d0\u05d1\u05dc\u05e9"
+ALEF, BET, GIMEL, LAMED, SHIN = "\u05d0\u05d1\u05d2\u05dc\u05e9"
 SHEVA, PATAH, QAMATS, HOLAM, DAGESH, SHIN_DOT = "\u05b0\u05b7\u05b8\u05b9\u05bc\u05c1"
 KO, YO, SARA_AM, NIKHAHIT, SARA_AA, MAI_EK = "\u0e01\u0e0d\u0e33\u0e4d\u0e32\u0e48"
 LAO_KO, LAO_MAI_EK = "\u0e81\u0ec8"
@@ -36,11 +36,17 @@ def request_of(face):
     return FontRequest(height=-1000, charset=1, quality=3, face_name=f"Pillow WMF {face}")
 
 
+def context_of(face):
+    """What lays out the text of a DC, and the request for a face with the face."""
+    fonts = FontCollection(FontFace.from_path(FONTS / name) for name in FILES.values())
+    request = request_of(face)
+    return RasterContext(1, 1, fonts=fonts)._text_preparation(), (request, fonts.resolve(request))
+
+
 def run(face, text, advances=()):
     """The laid out text, in units of the font."""
-    fonts = FontCollection(FontFace.from_path(FONTS / name) for name in FILES.values())
-    dc, request = RasterContext(1, 1, fonts=fonts), request_of(face)
-    return ComplexRun(dc._text_preparation(), request, fonts.resolve(request), text, False, (0, 0), 24, 0, advances)
+    preparation, request = context_of(face)
+    return ComplexRun(preparation, *request, text, False, (0, 0), 24, 0, advances)
 
 
 def drawn(laid):
@@ -207,6 +213,24 @@ def test_only_text_that_the_font_changes_is_shaped(name, text, expected):
     assert has_complex(text, face) == expected
     # A recording DC, which measures the letters as they are, has no face to give.
     assert not has_complex(text, None)
+
+
+@pytest.mark.parametrize(
+    ("face", "text", "widths"),
+    [
+        ("Hebrew", BET + GIMEL, [560, 440]),  # The face kerns the two.
+        ("Marks", BET + QAMATS, None),
+        ("Thai", KO + SARA_AM, None),
+    ],
+)
+def test_a_recording_dc_measures_these_letters_as_they_are_beside_arabic_too(face, text, widths):
+    preparation, request = context_of(face)
+    measured = ComplexRun(replace(preparation, measuring=True), *request, "\u0628" + text, False, (0, 0), 24, 0, ())
+    (item,) = [item for item in measured.items if 0 not in item.characters]
+    cmap = item.strike.cmap
+    assert sorted(item.glyphs) == sorted(cmap[ord(character)] for character in text)
+    assert item.offsets is None
+    assert widths is None or sorted(item.advances) == sorted(widths)
 
 
 def test_the_engines_load_only_for_text_that_needs_them():

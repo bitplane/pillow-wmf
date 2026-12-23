@@ -494,6 +494,8 @@ class ComplexRun:
         self.explicit = list(advances)
         self.strike = _Strike(context, request, face)
         self._fallback = None
+        # A recording DC measures letters that do not join as any others.
+        self.engines = {script: one for script, one in ENGINES.items() if one.joins or not context.measuring}
         runs = level_runs(characters, reversed_reading)
         self.items = [item for backward, clusters, control in runs for item in self._items(backward, clusters, control)]
         if self.explicit:
@@ -550,7 +552,8 @@ class ComplexRun:
     def _scripts(self, backward, clusters):
         """The items of one level; see ``itemize``. Thai and Lao letters are of the same kind as western ones."""
         indices = [index for cluster in clusters for index in cluster.indices]
-        if not backward and any(_script(self.characters[index]) in ("THAI", "LAO") for index in indices):
+        scripts = {_script(self.characters[index]) for index in indices}
+        if not backward and scripts & self.engines.keys() & {"THAI", "LAO"}:
             return itemize_letters(self.characters, indices)
         return itemize(self.characters, clusters)
 
@@ -565,7 +568,7 @@ class ComplexRun:
 
     def _only_fallback_has(self, script, index):
         """Whether a mark of a script whose letters do not join is in the fallback face and not in the run's."""
-        engine, character = ENGINES.get(script), self.characters[index]
+        engine, character = self.engines.get(script), self.characters[index]
         if engine is None or engine.joins or not _is_mark(character) or self.strike.cmap.get(ord(character)):
             return False
         return self.fallback is not None and bool(self.fallback.cmap.get(ord(character)))
@@ -573,7 +576,7 @@ class ComplexRun:
     def _shape(self, backward, script, missing, indices):
         text = "".join(self.characters[index] for index in indices)
         strike = self.strike
-        engine = ENGINES.get(script)
+        engine = self.engines.get(script)
         shaper = engine and engine.shaper(strike.face)
         if engine and shaper is None and not missing:
             missing = engine.without == Without.FALLBACK
