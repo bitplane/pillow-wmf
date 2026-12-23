@@ -18,7 +18,8 @@ font's features have seen their glyphs.
 Hebrew has an engine that sorts points, and hides joiners and direction marks by
 their glyphs, if the font has a GSUB table. Where it lacks any of these four
 characters, theirs is the glyph for everything that is missing. So this is
-hidden, too, and no other font is asked for such a character.
+hidden, too, and no other font is asked for such a character. The engines for
+Khmer and Myanmar hide them in the same way.
 
 Runs are in the order of the text, also those that are read from right to left.
 """
@@ -115,6 +116,8 @@ class _Engine:
     never_after: Mapping[str, str] = field(default_factory=dict)
     # Tables that a font must all have for the script to be shaped, even if they are for others only.
     needs: frozenset[str] = frozenset()
+    # Whether formatting characters are hidden by their glyphs, as in Hebrew: what the font lacks then is, too.
+    hides_glyphs: bool = False
 
     @property
     def stages(self) -> tuple[tuple[str, ...], ...]:
@@ -166,6 +169,7 @@ ENGINES = {
         joiners=("\u17d2",),
         never_after=dict.fromkeys(_KHMER_VOWELS, _KHMER_VOWELS),
         needs=frozenset(("GDEF", "GPOS")),
+        hides_glyphs=True,
     ),
     MYANMAR: _Engine(
         "mym2",
@@ -181,6 +185,7 @@ ENGINES = {
             medial: _MEDIALS[at:] + _AFTER_MEDIALS + ("" if medial == "\u103e" else _AA)
             for at, medial in enumerate(_MEDIALS)
         },
+        hides_glyphs=True,
     ),
 }
 EVERY = frozenset(("any",))
@@ -572,7 +577,8 @@ class Shaping:
             engine = ENGINES[script]
             if not engine.needs <= known.tables:
                 return _generic(text, cmap, None, known, backward=backward)
-            return run_of(_clustered(text, engine), engine=engine)
+            hidden = frozenset(cmap(FORMATTING)) if engine.hides_glyphs else None
+            return run_of(_clustered(text, engine), engine=engine, hidden=hidden)
         return _generic(text, cmap, shaper, known, backward=backward)
 
 

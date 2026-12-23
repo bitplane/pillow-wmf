@@ -1191,7 +1191,7 @@ def test_a_conjunct_is_one_cluster():
             "khmer-with-gdef",
             KHMER,
             "\u1783\u17d2\u179a\u17d2\u178b\u17b6",
-            "coeng .notdef khmr.0 coeng sign_after",
+            "coeng space khmr.0 coeng sign_after",
             [0, 0, 0, 0, 0, 0],
         ),
         ("khmer-with-gdef", KHMER, "\u1791\u17b6", "khmr.14 khmr.aa", [0, 0]),
@@ -1220,6 +1220,23 @@ def test_khmer_needs_tables(missing):
     shaped = lambda text, script: [order[at] for at in Shaping().shape(face, text, script, characters_of(face)).glyphs]  # noqa: E731
     assert shaped("\u1783\u17c1", KHMER) == ["khmr.0", "khmr.e"]
     assert shaped("\u1005\u1031", MYANMAR) == ["mym2.e", "mym2.0"]
+
+
+@pytest.mark.parametrize(
+    "font,script,text,shown",
+    [
+        ("khmer-with-gdef", KHMER, "\u1783\u1798", ["khmr.0", "space"]),
+        ("whole-clusters", MYANMAR, "\u1005\u1036", ["mym2.0", "space"]),
+        # An unshaped script has the box, and so does Sinhala.
+        ("whole-clusters", KHMER, "\u1783\u1798", ["khmr.0", ".notdef"]),
+        ("whole-clusters", SINHALA, "\u0d9a\u0dc6", ["ka", ".notdef"]),
+    ],
+)
+def test_khmer_and_myanmar_leave_out_what_the_font_lacks(font, script, text, shown):
+    face = FontFace.from_path(FONTS / f"{font}.ttf")
+    order = face_order(face)
+    run = Shaping().shape(face, text, script, characters_of(face))
+    assert [order[glyph] for glyph in run.glyphs] == shown
 
 
 def test_characters_beyond_the_basic_plane():

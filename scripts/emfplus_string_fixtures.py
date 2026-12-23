@@ -1397,6 +1397,13 @@ def cluster_signs(sheet):
     _cells(sheet, [(text, family) for texts, family in cells for text in texts], 4, 11)
 
 
+def cluster_signs_missing(sheet):
+    """Myanmar's medials after vowel signs that the font lacks. Such signs are left out, not drawn as boxes."""
+    sheet.hint(UNFITTED)
+    signs = "\u102b\u102e\u102f\u1030\u1032\u1033\u1034\u1035\u1036\u1037\u1038"
+    _cells(sheet, [("\u1005" + sign + medial, WHOLE_CLUSTERS) for sign in signs for medial in "\u103d\u103e"], 4, 11)
+
+
 def khmer_myanmar(sheet):
     """Khmer and Myanmar, each in an engine of its own.
 
@@ -2427,6 +2434,7 @@ SHEETS = {
     "cluster-rules": cluster_rules,
     "cluster-features": cluster_features,
     "cluster-signs": cluster_signs,
+    "cluster-signs-missing": cluster_signs_missing,
     "khmer-without-gdef": partial(khmer_clusters, KHMER_WITHOUT_GDEF),
     "khmer-with-gdef": partial(khmer_clusters, KHMER_WITH_GDEF),
     "syllabics": syllabics,
