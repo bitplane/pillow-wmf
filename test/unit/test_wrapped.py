@@ -42,12 +42,18 @@ def drawing(kind="wmf", placeable=None, window=(50, 40), mode=None, page=None, v
     return recorder.to_bytes(placeable=placeable) if placeable else recorder.to_bytes()
 
 
+def in_memory(data):
+    """The same WMF with the header type 0 that Windows 3.1 has for one in memory."""
+    return bytes(2) + data[2:]
+
+
 FILES = {
     "WMF": drawing(),
+    "type 0 WMF": in_memory(drawing()),
     "placeable WMF": drawing(placeable=PlaceableHeader(0, 0, 50, 40, 72)),
     "EMF": drawing("emf"),
 }
-WMF, PLACEABLE, EMF = FILES.values()
+WMF, TYPE_0, PLACEABLE, EMF = FILES.values()
 
 
 def pict16(data, mode=MM_ANISOTROPIC, width=2540, height=1270):
@@ -110,7 +116,7 @@ for _kind, _name in ((W3, "Windows 3"), (NT, "Windows NT"), (CLIPBOOK, "ClipBook
         )
     IN_EMF[f"clipboard file of {_name}"] = lambda data, kind=_kind: clp(kind, (1, b"text\0"), (ENHMETAFILE, data))
 
-CASES = [(name, file, wrap) for name, wrap in IN_WMF.items() for file in ("WMF", "placeable WMF")]
+CASES = [(name, file, wrap) for name, wrap in IN_WMF.items() for file in ("WMF", "type 0 WMF", "placeable WMF")]
 CASES += [(name, "EMF", wrap) for name, wrap in IN_EMF.items()]
 IDS = [f"{file} in {name}" for name, file, _ in CASES]
 
@@ -121,7 +127,7 @@ def test_a_wrapped_metafile_is_the_one_inside(name, file, wrap):
     with Image.open(BytesIO(data)) as image, Image.open(BytesIO(plain)) as expected:
         assert image.format == expected.format == file[-3:]
         assert image.get_format_mimetype() == expected.get_format_mimetype()
-        if file != "WMF":
+        if file not in ("WMF", "type 0 WMF"):
             assert (image.size, image.info) == (expected.size, expected.info)
         image.load(size=(80, 60))
         expected.load(size=(80, 60))
@@ -317,6 +323,7 @@ OTHERS = {
     "a metafile after METAFILEPICT twice": pict16(pict16(WMF)),
     "an EMF after METAFILEPICT": pict16(EMF),
     "a header cut short": pict16(WMF[:17]),
+    "a header of type 0 with sizes that lie": pict16(TYPE_0[:6] + bytes(4) + TYPE_0[10:]),
     "OLE 1 with a bitmap": ole1_format(bytes(60), 8),
     "OLE 1 linking or embedding": pack("<3I", 0x501, 2, 6) + b"Paint\0" + WMF,
     "OLE 1 with a format that lies": ole1_format(WMF, ENHMETAFILE),
@@ -347,7 +354,13 @@ def test_pictures_of_other_formats_stay_with_their_plugins():
 
 def test_what_looks_like_a_wrapper_needs_a_metafile():
     noise = random.Random(520)
-    starts = [b"", *(wrap(b"")[:size] for wrap in (*IN_WMF.values(), *IN_EMF.values()) for size in (4, 8, 12, 16, 60))]
+    starts = [
+        b"",
+        TYPE_0[:4],
+        TYPE_0[:6],
+        TYPE_0[:4] + b"\0\1",
+        *(wrap(b"")[:size] for wrap in (*IN_WMF.values(), *IN_EMF.values()) for size in (4, 8, 12, 16, 60)),
+    ]
     for start in starts:
         for _ in range(20):
             assert is_refused(start + noise.randbytes(200))

@@ -109,6 +109,7 @@ on:
           - corpus-boundaries
           - emfplus-reference
           - embedded-emf
+          - rare-forms
           - raster-reading
           - font-edges
           - font-links

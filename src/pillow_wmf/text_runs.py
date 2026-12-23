@@ -216,10 +216,10 @@ class TextRuns(TextRealization):
             ),
             measured=self.measuring,
             whole_advances=face.whole_advances,
-            # GDI rounds the logical extent of a run whose characters the
-            # ANSI code page holds, and floors any other's.
-            ansi_run=characters is not None
-            and set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage)),
+            # GDI rounds the logical extent of a run of glyph indices, or of characters
+            # that the ANSI code page holds, and floors any other's.
+            ansi_run=characters is None
+            or set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage)),
         )
         layout = lay(
             characters=characters,

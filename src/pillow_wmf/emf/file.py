@@ -15,6 +15,7 @@ HEADER_SIZE = 8 + struct.calcsize("<" + HEADER_LAYOUT)  # 88: the base Header ob
 EXTENSION1_SIZE = HEADER_SIZE + 12  # cbPixelFormat, offPixelFormat, bOpenGL
 EXTENSION2_SIZE = EXTENSION1_SIZE + 8  # MicrometersX, MicrometersY
 VERSION = 0x00010000
+NO_BOUNDS = (0, 0, -1, -1)
 
 
 def accepts(prefix: bytes) -> bool:
@@ -75,6 +76,23 @@ class Header:
     @property
     def record_size(self) -> int:
         return HEADER_SIZE + len(self.extra)
+
+    @property
+    def empty(self) -> bool:
+        """Whether Windows wrote this for a picture in which nothing was drawn, and which had no frame of its own.
+
+        The bounds of such a picture, and so its frame, are then a pixel less than nothing. PlayEnhMetaFile draws
+        nothing and says that it failed, as it does for any reversed frame.
+        """
+        if self.bounds != NO_BOUNDS or any(value <= 0 for value in (*self.device, *self.millimetres)):
+            return False
+        left, top, right, bottom = self.frame
+        sizes = (left - right, top - bottom)
+        # As far as whole units can tell: a pixel is not many of them, and may be less than one.
+        return any(size > 0 for size in sizes) and all(
+            abs(size * pixels - millimetres * 100) < pixels
+            for size, pixels, millimetres in zip(sizes, self.device, self.millimetres, strict=True)
+        )
 
     def _clear_of(self, end: int) -> bool:
         # An extension exists only when the record is long enough and no

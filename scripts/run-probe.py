@@ -162,6 +162,7 @@ PROBES = {
     "corpus-boundaries": Probe("probe-windows-corpus-boundaries.py", output="corpus-boundaries"),
     "emfplus-reference": Probe("probe-windows-emfplus-reference.py", output="emfplus-reference"),
     "embedded-emf": Probe("probe-windows-embedded-emf.py", output="embedded-emf"),
+    "rare-forms": Probe("probe-windows-rare-forms.py", output="rare-forms"),
     "raster-reading": Probe("probe-windows-raster-reading.py", ("--output", "raster-reading"), "raster-reading"),
     **_family(
         "probe-windows-font-edges.py",
