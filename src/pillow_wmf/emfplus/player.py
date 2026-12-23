@@ -128,7 +128,7 @@ class Player:
         if self.gdi.begin():
             records = enumerate(self.metafile.records)
             if all(self.play_record(index, record) for index, record in records):
-                self.gdi.stopped()
+                self.gdi.stopped(len(self.metafile.records))
         self.release_dc()
         self.graphics.release(self.context)
         return self.omissions.result()
@@ -487,5 +487,7 @@ def play(
         return play_wmf(metafile, graphics, strict=strict, limits=limits, rect=rect)
     if not isinstance(metafile, Metafile):
         raise TypeError(f"Expected an emf.Metafile, a wmf.Metafile or bytes, not {type(metafile).__name__}")
+    if metafile.header.empty:
+        return ()
     graphics.extend_limits(metafile.byte_count)
     return Player(metafile, graphics, strict=strict, limits=limits, rect=rect).run()

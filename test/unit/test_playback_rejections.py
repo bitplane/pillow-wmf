@@ -7,6 +7,8 @@ import pytest
 
 from pillow_wmf import FontCollection, FontFace, Metafile, RasterContext, play
 from pillow_wmf.gdi import InvalidOperation
+from pillow_wmf.objects import UnicodeText
+from pillow_wmf.playback import Player
 from pillow_wmf.wmf import fixed, variable
 from pillow_wmf.wmf.objects import Font
 
@@ -77,6 +79,15 @@ def test_apply_failure_is_fatal_and_does_not_publish_a_handle(monkeypatch):
     assert dc._next_handle == 1
     with pytest.raises(RuntimeError, match="unusable"):
         dc.set_pixel(1, 1, 0)
+
+
+def test_a_mistaken_call_of_the_player_does_not_pass_for_one_that_gdi_fails():
+    player = Player()
+    player.backend = RasterContext(16, 16)
+    assert player.invoke(0, "Record", "select_clip_path", {"mode": 99}) == (False, None)
+    characters_as_glyphs = dict(x=0, y=0, text=UnicodeText("A"), options=0x10, rectangle=None, advances=())
+    with pytest.raises(InvalidOperation, match="Character text"):
+        player.invoke(0, "Record", "ext_text_out", characters_as_glyphs)
 
 
 @pytest.mark.parametrize("allocated", [False, True])

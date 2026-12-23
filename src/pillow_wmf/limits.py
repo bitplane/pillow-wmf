@@ -86,6 +86,15 @@ KASHIDA_WORK = 16
 MAX_GATHERED_SAMPLES = 1 << 18
 # Pixels of each stage of a HALFTONE filter that are kept for the next rows.
 MAX_HALFTONE_CACHE = 1 << 15
+# Of a metafile that is read and played within another, whatever it draws, and of each of its bytes and records.
+METAFILE_WORK = 50_000
+METAFILE_BYTE_WORK = 1
+METAFILE_RECORD_WORK = 2000
+# The memory that metafiles within each other may take while they play, apart from
+# their bytes, and what each takes, with its handle table.
+MAX_EMBEDDED_BYTES = 1 << 29
+PLAYER_BYTES = 1 << 14
+SLOT_BYTES = 8
 # A region's outline is traced over the grid its edges form.
 MAX_OUTLINE_CELLS = 1 << 20
 # Pixel rows a recording DC scans to find the box of a clip path's region.
