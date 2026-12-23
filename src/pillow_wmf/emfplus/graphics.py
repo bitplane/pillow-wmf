@@ -4,7 +4,7 @@ import logging
 from collections.abc import Callable, Iterable
 from functools import partial
 
-from PIL import Image, ImageChops
+from PIL import Image
 
 from ..bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from ..budget import GeometryBudget, WorkClock, charge_bitmap_work, charge_painting
@@ -20,7 +20,6 @@ from ..surface import Surface
 from ..text import FontCollection
 from .aliased import Drawn
 from .antialias import WHOLE_PIXELS, Grid
-from .areas import Box
 from .blending import SAMPLES, blend_run, covered, mixed_channel, paint, paint_channels, premultiplied
 from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing, divide_255, over, unpremultiplied
 from .inks import Ink
@@ -35,7 +34,7 @@ logger = logging.getLogger("pillow_wmf")
 UNTOUCHED = (0x0D, 0x0B, 0x0C)
 # The work of playing a metafile within the picture before any of its records, of
 # copying once what GDI has drawn, and of blending a run of pixels, and how many
-# pixels of the whole bitmap add a unit to the first two.
+# pixels of the bitmap, or of the rows to search, add a unit to the first two.
 METAFILE_WORK, COPY_WORK, RUN_WORK, WHOLE_PIXELS_PER_UNIT = 90_000, 3000, 1000, 4
 FILL_WORK = 400  # Of replacing a run by one colour.
 # The work of a pixel that cannot be blended along with its neighbours.
@@ -119,10 +118,13 @@ class Graphics:
 
         ``size`` is that of the picture, unless another is given.
         """
+        width, height = size or self.image.size
+        lent = self._lent() if size is None else None
         return RasterContext(
-            *(size or self.image.size),
+            width,
+            height,
             background=UNTOUCHED,
-            surface=self._lent() if size is None else None,
+            surface=lent or Surface(width, height, UNTOUCHED, notes=True),
             fonts=self.fonts,
             trace_calls=False,
             geometry=self._gdi_geometry,
@@ -170,33 +172,19 @@ class Graphics:
         GDI never sees the picture itself, so whatever combines with the
         destination, such as a raster operation, combines with ``UNTOUCHED``.
         """
-        self._charge_whole(COPY_WORK, self.image.size)
-        if (touched := self._touched(context)) is None:
-            return
-        box, mask = touched
-        self.image.paste(context.image.crop(box), box, mask)
-        if self.alpha is not None:
-            self.alpha.paste(OPAQUE, box, mask)
-        context.image.paste(UNTOUCHED, box)
-
-    @staticmethod
-    def _touched(context: RasterContext) -> tuple[Box, Image.Image] | None:
-        """The box around the pixels that GDI has drawn, and which of it they are; None without any."""
-        difference = ImageChops.difference(context.image, Image.new("RGB", context.image.size, UNTOUCHED))
-        if (box := difference.getbbox()) is None:
-            return None
-        red, green, blue = difference.crop(box).split()
-        return box, ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda value: 255 if value else 0)
+        self._charge_whole(COPY_WORK, (context.surface.width, len(context.surface.painted_rows)))
+        for box, pixels, mask in context.surface.take():
+            self.image.paste(pixels, box, mask)
+            if self.alpha is not None:
+                self.alpha.paste(OPAQUE, box, mask)
 
     def taken(self, context: RasterContext) -> bytes:
         """What GDI has drawn, as BGRA pixels that are opaque or nothing, and cleared from the context's bitmap."""
-        width, height = size = context.image.size
+        width, height = size = context.surface.width, context.surface.height
         self._charge_whole(COPY_WORK + width * height, size)
         pixels = Image.new("RGBA", size)
-        if (touched := self._touched(context)) is not None:
-            box, mask = touched
-            pixels.paste(context.image.crop(box).convert("RGBA"), box, mask)
-            context.image.paste(UNTOUCHED, box)
+        for box, part, mask in context.surface.take():
+            pixels.paste(part.convert("RGBA"), box, mask)
         return pixels.tobytes("raw", "BGRA")
 
     def paint(
