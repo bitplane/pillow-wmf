@@ -145,6 +145,7 @@ def test_rle_writer_roundtrip_runs_cross_255_boundary(depth, width):
         (b"", b"\0\0\0"),  # No end-of-bitmap: the stream ends with the data.
         (b"\1", b"\0\0\0"),  # A truncated command ends it too.
         (b"\2\7\0\5\1", b"\7\7\0"),  # So does a truncated literal.
+        (b"\0\3\1\2\3", b"\1\2\3"),  # One that only lacks its padding is whole.
         (b"\2\7\0\2\1", b"\7\7\0"),  # And a truncated delta.
         (b"\4\2\0\1", b"\2\2\2"),  # A run past the right edge is clipped.
         (b"\1\3\0\0\1\4\0\1", b"\3\0\0"),  # Rows past the top are ignored.
@@ -152,6 +153,32 @@ def test_rle_writer_roundtrip_runs_cross_255_boundary(depth, width):
 )
 def test_rle_streams_end_and_clip_as_natively(data, pixels):
     assert bytes(decode_rle(data, 3, 1, 8)[0]) == pixels
+
+
+@pytest.mark.parametrize(
+    "end, kept",
+    (
+        ("", False),
+        ("05", False),
+        ("0004 12", False),
+        ("0000", True),
+        ("0001", True),
+        ("0002 0100", True),
+        ("0002 01", True),
+    ),
+)
+@pytest.mark.parametrize("pixels", ("03 78", "0003 7870", "0144 0002 0100 01 78"))
+def test_rle4_pixels_kept_in_pairs_lose_the_one_that_the_data_ends_in(end, kept, pixels):
+    data = bytes.fromhex(pixels + end)
+    indexes, coverage = decode_rle(data, 5, 1, 4)
+    assert indexes[2] == 7 and coverage[2]
+    lost = decode_rle(data, 5, 1, 4, whole_bytes=True)
+    assert lost == ((indexes, coverage) if kept else (indexes[:2] + bytes(3), coverage[:2] + bytes(3)))
+
+
+def test_rle4_pixels_kept_in_pairs_stay_where_the_last_pair_is_whole():
+    for data in ("02 78", "01 77 0003 7870", "05 78 04 11", "01 77 0002 0201"):
+        assert decode_rle(bytes.fromhex(data), 4, 1, 4, whole_bytes=True) == decode_rle(bytes.fromhex(data), 4, 1, 4)
 
 
 def test_rle_size_is_bounded_by_payload_not_an_allocation_request():

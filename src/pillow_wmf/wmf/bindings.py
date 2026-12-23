@@ -91,7 +91,7 @@ RECORDS = {
 REFERENCE_FIELDS = {"delete_object": "object_index", "select_object": "object_index", "select_palette": "palette"}
 SIGNED_WORDS = {
     "set_text_character_extra": ("extra",),
-    "set_text_justification": ("break_extra",),
+    "set_text_justification": ("break_count", "break_extra"),
     "set_dib_to_device": ("x", "y", "width", "height", "src_x", "src_y"),
 }
 BINDINGS = {
