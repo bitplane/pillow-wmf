@@ -474,6 +474,7 @@ class RasterPainter:
     def flood_fill(self, seed, color, mode):
         if self.state.brush.style == BS_NULL:
             return
+        self.surface.searched = True
         pixels = self._pixels
 
         def eligible(x, y):

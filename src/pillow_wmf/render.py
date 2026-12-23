@@ -1,5 +1,7 @@
 """Complete WMF or EMF rendering; use ``play`` when collecting omissions is required."""
 
+import logging
+
 from PIL import Image
 
 from .binary import ResourceLimitError
@@ -16,8 +18,11 @@ from .playback import PlaybackMode
 from .raster import RasterContext
 from .system_fonts import SystemFontCollection
 from .text import FontCollection, substitutions_drawn
+from .transparency import ROUNDED, WHITE, see_through
 from .wmf import Limits
 from .wmf import loader as wmf_loader
+
+logger = logging.getLogger("pillow_wmf")
 
 GDI_PLUS_TARGETS = {PlaybackMode.GDI_PLUS: Graphics, PlaybackMode.GDI_PLUS_WINDOW: WindowGraphics}
 EMPTY_FALLBACK = "The file says that it has a GDI fallback, but it has no GDI records, so GDI draws nothing"
@@ -29,38 +34,76 @@ def _gdi_records(metafile) -> bool:
     return any(record_type(record) not in NOT_GDI for record in metafile.records)
 
 
-def draw(loader, data: bytes, size, playback: PlaybackMode | None, *, placement=None, limits=None, fonts, **options):
+def draw(
+    loader,
+    data: bytes,
+    size,
+    playback: PlaybackMode | None,
+    *,
+    placement=None,
+    limits=None,
+    fonts,
+    background=None,
+    transparent=False,
+    **options,
+):
     """The complete picture of a file that ``loader`` accepts, for ``render`` and the Pillow plugin.
 
     Without a ``playback`` mode, an EMF with an EMF+ header plays as GDI+ draws it
     on a bitmap, unless something in it is missing and it has a GDI fallback.
-    Other files play as GDI draws them.
+    Other files play as GDI draws them. Without a ``background`` the page is white.
     """
+    if transparent and background is not None:
+        raise ValueError("Specify transparent or background, not both")
     metafile = emf_loader.read(data, limits) if loader is emf_loader else None
     header = file_header(metafile) if metafile is not None else None
 
+    def drawn(playback: PlaybackMode, page, approximations: list):
+        """The surface after drawing on a page of this colour, and its opacity where drawing has ended that of the page."""
+        if playback in GDI_PLUS_TARGETS:
+            target = GDI_PLUS_TARGETS[playback](*size, fonts=fonts, background=page, **options)
+            # Drawings of one picture share the list, so that each approximation is logged once.
+            target.approximations = approximations
+            if metafile is not None:
+                play_gdi_plus(metafile, target, strict=True, limits=limits)
+            else:
+                play_wmf(data, target, strict=True, limits=limits)
+            return target.surface, target.alpha
+        target = RasterContext(*size, fonts=fonts, trace_calls=False, background=page, **options)
+        if metafile is not None:
+            emf_loader.fit(metafile, target, limits)
+        else:
+            loader.play_into(target, data, placement, limits)
+        return target.surface, None
+
     def picture(playback: PlaybackMode) -> Image.Image:
+        approximations = []
+
+        def shown(page) -> tuple[Image.Image, bool]:
+            surface, alpha = drawn(playback, page, approximations)
+            image = surface.image
+            if alpha is not None:
+                image = Image.composite(image, Image.new("RGB", size, page), alpha)
+            return image, surface.searched
+
+        def approximate(approximation: str) -> None:
+            approximations.append(approximation)
+            # Smooth edges are always rounded, which is worth no warning.
+            level = logging.INFO if approximation == ROUNDED else logging.WARNING
+            logger.log(level, "Approximation: %s", approximation)
+
         # Only the substitutions of the picture that is shown count.
         with substitutions_drawn() as substitutions:
-            if playback in GDI_PLUS_TARGETS:
-                target = GDI_PLUS_TARGETS[playback](*size, fonts=fonts, **options)
-                if metafile is not None:
-                    play_gdi_plus(metafile, target, strict=True, limits=limits)
-                else:
-                    play_wmf(data, target, strict=True, limits=limits)
+            if transparent:
+                image, alpha = see_through(shown, approximate), None
             else:
-                target = RasterContext(*size, fonts=fonts, trace_calls=False, **options)
-                if metafile is not None:
-                    emf_loader.fit(metafile, target, limits)
-                else:
-                    loader.play_into(target, data, placement, limits)
-        image = target.image
-        if playback in GDI_PLUS_TARGETS:
-            if target.alpha is not None:
-                image.info["wmf_alpha"] = target.alpha
-            if target.approximations:
-                image.info["wmf_approximations"] = list(target.approximations)
-        elif header is not None and header.dual and not _gdi_records(metafile):
+                surface, alpha = drawn(playback, WHITE if background is None else background, approximations)
+                image = surface.image
+        if alpha is not None:
+            image.info["wmf_alpha"] = alpha
+        if approximations:
+            image.info["wmf_approximations"] = approximations
+        if playback not in GDI_PLUS_TARGETS and header is not None and header.dual and not _gdi_records(metafile):
             image.info["wmf_warning"] = EMPTY_FALLBACK
         image.info["wmf_playback"] = playback.value
         image.info["wmf_font_substitutions"] = tuple(substitutions)
@@ -85,13 +128,14 @@ def render(
     *,
     playback: PlaybackMode | str | None = None,
     fonts: FontCollection | None = None,
-    background=(255, 255, 255),
+    background=None,
+    transparent: bool = False,
     limits: Limits | None = None,
     max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
     max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
     max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
 ) -> Image.Image:
-    """Render to an RGB image, raising if any record cannot be rendered.
+    """Render to an RGB image, or RGBA if ``transparent``, raising if any record cannot be rendered.
 
     Size is the output canvas in pixels, of which there may be no more than
     ``max_painted_pixels``. WMF playback uses the file's mapping
@@ -124,6 +168,19 @@ def render(
     Lao words by ICU's dictionaries, is listed in ``info["wmf_approximations"]``
     and logged as a warning.
 
+    ``background`` is the colour of the page, white by default. ``transparent``
+    leaves the page out instead: the image is RGBA, with colours that aren't
+    multiplied by the opacity. What the picture paints itself stays, so one that
+    paints its own page white has a white page. The file is drawn on white and on
+    black, and again on gray if anything is partly transparent or reads the page,
+    so it takes two or three times as long, and each drawing may use the limits in
+    full. What isn't exact on other backgrounds is listed in
+    ``info["wmf_approximations"]``, in every mode: smooth edges, by up to 2
+    levels, which isn't logged as a warning; ClearType text, which gets gray
+    edges, and what GDI+ blends in a gamma, as neither has a single opacity; and
+    what reads the page, as raster operations that invert or mask it do, which
+    looks as it does on white.
+
     What cannot be drawn exactly raises ``UnsupportedOperation``, a malformed
     file ``FormatError`` or ``PlaybackError``, and one that needs more than the
     limits allow ``ResourceLimitError``, which is a ``FormatError``.
@@ -147,6 +204,7 @@ def render(
         limits=limits,
         fonts=fonts,
         background=background,
+        transparent=transparent,
         max_bitmap_pixels=max_bitmap_pixels,
         max_geometry_points=max_geometry_points,
         max_painted_pixels=max_painted_pixels,
