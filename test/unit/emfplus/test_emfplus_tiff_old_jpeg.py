@@ -1,5 +1,5 @@
-"""JPEG of the old kind in TIFF whose picture is another on Windows, so that no sheet of
-scripts/emfplus_old_jpeg_fixtures.py can show it. What Windows drew instead is above ``REBUILT_JPEG``."""
+"""JPEG of the old kind in TIFF beyond the sheets of scripts/emfplus_old_jpeg_fixtures.py: pictures that are others on
+Windows, as told above ``REBUILT_JPEG``, and more of what its decoder loses by reading ahead."""
 
 import runpy
 from pathlib import Path
@@ -52,16 +52,77 @@ def test_intervals_that_do_not_go_on_from_strip_to_strip(files):
     assert approximation(together) == REBUILT_JPEG
 
 
-def test_short_intervals_that_go_on_from_strip_to_strip(files):
-    """Windows drew this but for the first blocks of three strips, which it left grey."""
-    old_jpeg, entropy, markers, grey = files["old_jpeg"], files["entropy"], files["MARKERS"], files["GREY_TABLES"]
-    units = files["whole"](files["drawing"](1, size=(24, 40)))
-    pieces = [markers[(at - 1) % 8] + entropy([unit]) for at, unit in enumerate(units)]
-    strips = [b"".join(pieces[at : at + 3]) for at in range(0, 15, 3)]
-    strips[0] = strips[0].removeprefix(markers[7])
-    data = old_jpeg(strips, grey, size=(24, 40), rows=8, restart=1)
-    assert rows(data) == rows(old_jpeg([entropy(units)], grey, size=(24, 40)))
-    assert approximation(data) == REBUILT_JPEG
+def lost_blocks(data):
+    """The rows of blocks of a grey picture, with an x for each block that is flat, as none of the drawing is."""
+    lines, block = rows(data), 8 * 4
+    return [
+        "".join(
+            "x" if {line[x : x + block] for line in lines[y : y + 8]} == {lines[y][x : x + 4] * 8} else "."
+            for x in range(0, len(lines[0]), block)
+        )
+        for y in range(0, len(lines), 8)
+    ]
+
+
+@pytest.mark.parametrize(
+    "restart, spare, expected",
+    [
+        # A decoder that has read as far as the marker of the next strip finds no data in the first interval there.
+        (3, 0, "... xxx ... xxx ..."),
+        (3, 1, "... ... xxx ... xxx"),
+        (3, 2, "... ... ... ... ..."),
+        (1, 0, "... x.. ... x.. x.."),
+        (1, 2, "... x.. ... x.. x.."),
+        (1, 3, "... ... ... ... ..."),
+    ],
+)
+def test_bytes_left_over_before_the_marker_of_the_next_strip(files, restart, spare, expected):
+    units = files["drawing"](1, size=(24, 40))
+    strips = files["counted"](units, restart, spare)
+    data = files["old_jpeg"](strips, files["GREY_TABLES"], size=(24, 40), rows=8, restart=restart)
+    assert lost_blocks(data) == expected.split()
+    assert approximation(data) is None
+
+
+@pytest.mark.parametrize(
+    "spare, expected",
+    [(0, "... xxx xxx xxx xxx"), (1, "... ... xxx xxx xxx"), (2, "... ... ... ... ...")],
+)
+def test_bytes_left_over_before_the_end_of_an_image(files, spare, expected):
+    """A decoder that has read as far as that finds no more data in any strip."""
+    strips = [data + bytes(spare) + files["END"] for data in files["apart"](files["drawing"](1, size=(24, 40)))]
+    data = files["old_jpeg"](strips, files["GREY_TABLES"], size=(24, 40), rows=8)
+    assert lost_blocks(data) == expected.split()
+    assert approximation(data) is None
+
+
+def test_the_directory_ends_the_data_of_the_first_strip(files):
+    strips = files["apart"](files["drawing"](1))
+    order = [0, files["DIRECTORY"], files["VALUES"], files["TABLES"], 1, 2]
+    for spare, expected in ((0, ["...", "xxx", "xxx"]), (4, ["..."] * 3)):
+        data = files["old_jpeg"](files["spared"](strips, spare), files["GREY_TABLES"], rows=8, order=order)
+        assert lost_blocks(data) == expected
+        assert approximation(data) is None
+
+
+def test_reading_ahead_where_windows_was_not_seen(files):
+    """The tags' picture, where the marker that is met is neither of those, or the codes lead nowhere."""
+    first, *others = files["apart"](files["drawing"](1))
+    for strip in (first + files["MARKERS"][0], first + b"\xff\xda", b"\xbb" * 8 + files["END"]):
+        data = files["old_jpeg"]([strip, *others], files["GREY_TABLES"], rows=8)
+        assert lost_blocks(data)[1:] == ["...", "..."]
+        assert approximation(data) == REBUILT_JPEG
+
+
+def test_an_end_of_an_image_with_tables_whose_zeros_are_a_level(files):
+    """Without data these give another block than a grey one."""
+    photograph, halves, marker = files["photograph"], files["halves"], files["END"]
+    options = {"files": files["CODED_FILES"], "sampling": (2, 2), "rows": 16}
+    plain = photograph("restart", cut=halves(), **options)
+    ended = photograph("restart", cut=lambda data: [strip + marker for strip in halves()(data)], **options)
+    assert approximation(plain) is None
+    assert rows(ended) == rows(plain)
+    assert approximation(ended) == REBUILT_JPEG
 
 
 @pytest.mark.parametrize(
@@ -77,7 +138,7 @@ def test_strips_that_begin_inside_a_row_of_blocks(files, each, drawn_rows):
     strips = [entropy(whole(units[at : at + in_strip])) for at in range(0, 8, in_strip)]
     data = old_jpeg(strips, grey, size=size, rows=each)
     assert rows(data) == rows(old_jpeg([entropy(whole([units[at] for at in drawn_rows]))], grey, size=size))
-    assert approximation(data) == REBUILT_JPEG
+    assert approximation(data) is None
 
 
 def test_several_tiles(files):
@@ -137,4 +198,4 @@ def test_a_strip_for_each_row(files):
     strips = files["apart"](files["drawing"](1, size=(24, 64)))
     data = old_jpeg([strips[at % 8] for at in range(1200)], grey, size=(24, 1200), rows=1)
     assert rows(data) == rows(old_jpeg(strips[:1], grey, size=(24, 8))) * 150
-    assert approximation(data) == REBUILT_JPEG
+    assert approximation(data) is None

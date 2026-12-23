@@ -6,6 +6,7 @@ and a bright block, all of which are small enough for every decoder to give the 
 """
 
 import struct
+from functools import partial
 from itertools import batched
 
 from emfplus_image_rule_fixtures import DC_SIZES
@@ -79,22 +80,27 @@ def entropy(units, restart=0):
     return pieces[0] + b"".join(bytes((0xFF, 0xD0 + at % 8)) + piece for at, piece in enumerate(pieces[1:]))
 
 
-def block(sample, x, y):
-    """Steps of the levels and slopes of one block: many levels and one bright one, or weaker colours. No slope is
-    zero, as its code ends a block."""
+def block(sample, x, y, slopes):
+    """Steps of the levels and slopes of one block: many levels and one bright one, or weaker colours. The code of
+    a slope of zero ends the block, so what is left of it is read as the next one."""
     if sample:
         return sample, (x * (sample + 1) + 2 * y) % 5 * 24 - 48, 9 * sample, -7
-    return sample, 110 if (x, y) == (1, 1) else (5 * x + 3 * y) % 8 * 16 - 64, (-12, 5, 12)[x % 3], (-10, 3, 10)[y % 3]
+    return (
+        sample,
+        110 if (x, y) == (1, 1) else (5 * x + 3 * y) % 8 * 16 - 64,
+        (-12, slopes[0], 12)[x % 3],
+        (-10, slopes[1], 10)[y % 3],
+    )
 
 
-def drawing(samples, sampling=(1, 1), size=SIZE):
+def drawing(samples, sampling=(1, 1), size=SIZE, slopes=(5, 3)):
     """Rows of the units of a picture."""
     across, down = sampling
     columns, rows = -(-size[0] // (8 * across)), -(-size[1] // (8 * down))
     return [
         [
-            [block(0, across * x + h, down * y + v) for v in range(down) for h in range(across)]
-            + [block(sample, x, y) for sample in range(1, samples)]
+            [block(0, across * x + h, down * y + v, slopes) for v in range(down) for h in range(across)]
+            + [block(sample, x, y, slopes) for sample in range(1, samples)]
             for x in range(columns)
         ]
         for y in range(rows)
@@ -177,10 +183,10 @@ def old_jpeg(
 GREY_TABLES = ((0, 2, 4),)
 
 
-def drawn(samples=3, sampling=(1, 1), size=SIZE, restart=0, **options):
+def drawn(samples=3, sampling=(1, 1), size=SIZE, restart=0, slopes=(5, 3), **options):
     """The drawing in one strip."""
     components = {} if samples == 3 else {"components": GREY_TABLES}
-    data = entropy(whole(drawing(samples, sampling, size)), restart)
+    data = entropy(whole(drawing(samples, sampling, size, slopes)), restart)
     options = {"sampling": sampling, "size": size, "restart": restart, **components, **options}
     return old_jpeg([data], **options)
 
@@ -241,6 +247,7 @@ def tiled(size, tile, data, **options):
 
 def place_files():
     """One strip in the place where Windows looks for it."""
+    ending_early = partial(drawn, slopes=(0, 0))
     after_directory = [DIRECTORY, 0, VALUES, TABLES]
     yield photograph("jpeg-grey")
     yield photograph("jpeg-444")
@@ -248,26 +255,26 @@ def place_files():
     yield photograph("jpeg-420", sampling=(2, 2))
     yield photograph("jpeg-420-odd", sampling=None, size=(23, 19))
     for sampling in ((1, 2), (4, 1), (4, 2), (1, 4), (2, 4), (3, 1)):
-        yield drawn(sampling=sampling)
-    yield drawn(kind=RGB)
-    yield drawn(tables=(ONES, ONES, HUFFMAN[0], HUFFMAN[0], HUFFMAN[1], HUFFMAN[1]))
-    yield drawn(byte_order=">")
+        yield ending_early(sampling=sampling)
+    yield ending_early(kind=RGB)
+    yield ending_early(tables=(ONES, ONES, HUFFMAN[0], HUFFMAN[0], HUFFMAN[1], HUFFMAN[1]))
+    yield ending_early(byte_order=">")
     yield photograph("jpeg-444", order=after_directory)
-    yield drawn(order=after_directory)
-    yield drawn(changes={STRIP_COUNTS: (LONG, [1])})
-    yield drawn(changes={STRIP_COUNTS: None})
-    yield drawn(changes={JPEG_PROC: (SHORT, [14])})
-    yield drawn(changes={PLANAR: (SHORT, [2])})
-    data = entropy(whole(drawing(3)))
+    yield ending_early(order=after_directory)
+    yield ending_early(changes={STRIP_COUNTS: (LONG, [1])})
+    yield ending_early(changes={STRIP_COUNTS: None})
+    yield ending_early(changes={JPEG_PROC: (SHORT, [14])})
+    yield ending_early(changes={PLANAR: (SHORT, [2])})
+    data = entropy(whole(drawing(3, slopes=(0, 0))))
     yield old_jpeg([data[:-40]])  # The directory follows the data that is there.
     yield old_jpeg([data[:-40]], order=after_directory)
     yield old_jpeg([b"\xff\xda\0\x0c\x03\x01\0\x02\x11\x03\x11\0\x3f\0" + data])  # The header of a scan.
-    yield drawn(restart=3)
-    yield drawn(restart=2)
-    yield drawn(1, restart=1)
-    yield drawn(3, (2, 2), restart=1)
+    yield ending_early(restart=3)
+    yield ending_early(restart=2)
+    yield ending_early(1, restart=1)
+    yield ending_early(3, (2, 2), restart=1)
     yield photograph("restart", files=CODED_FILES, sampling=(2, 2), restart=2)
-    yield drawn(1, changes={JPEG_RESTART: (SHORT, [3])})  # Data without the markers.
+    yield ending_early(1, changes={JPEG_RESTART: (SHORT, [3])})  # Data without the markers.
 
 
 def strip_files():

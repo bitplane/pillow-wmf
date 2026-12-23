@@ -5,8 +5,10 @@ Without that place, the tables are where other tags point, and each strip or
 tile holds the pixels of a JPEG file of its own, without a header.
 """
 
+import re
 import struct
 from dataclasses import dataclass, replace
+from itertools import islice
 
 from PIL import Image, ImageChops, ImageMath
 
@@ -15,14 +17,13 @@ from ..limits import FILTERED_PIXEL_WORK
 from . import tiff_files
 from .decoding import check_convertible, decoded, open_image, profiled, rgba
 from .jpeg_files import JPEG_END, JPEG_MARKER, JPEG_RESTART, JPEG_RESTARTS, load_jpeg
+from .jpeg_read_ahead import END, MOST_AHEAD, Codes, huffman_codes, marker_ahead
 from .pixels import StoredPixels, UnreadableImage
 
 # Windows ignores the offset of the first strip: it reads on after the header of the file, or after the directory if
 # that is there, and so draws tables or other bytes as pixels in files that begin with those. It counts restart
-# intervals from one strip to the next, leaves strips grey that begin without the marker that is due, and was seen to
-# leave the first interval grey of strips that directly follow one without a byte to spare. Strips without intervals
-# were seen to be right, but only after some with bytes to spare, which few files have. Of several tiles it draws the
-# last over the whole picture, or nothing but black. Here such files have the picture that their tags describe.
+# intervals from one strip to the next, and goes wrong without the marker that is due; and it draws the last of several
+# tiles over the whole picture, or nothing but black. Such files have the picture that their tags describe here.
 REBUILT_JPEG = "JPEG of the old kind in TIFF rebuilt from the tables in its tags, where Windows draws something else"
 # The colour spaces that Windows draws, each with so many samples.
 KINDS = {(tiff_files.GREY, 1), (tiff_files.RGB, 3), (tiff_files.YCBCR, 3), (tiff_files.SEPARATED, 4)}
@@ -33,9 +34,23 @@ MOST_IN_UNIT = 10  # Of JPEG, and so of libjpeg. Windows does draw the 18 of sam
 LONGEST_INTERVAL = 0xFFFF
 LARGEST_SIDE = 65500  # Of the pictures that libjpeg reads.
 STRIP_WORK = 8000  # Of a strip or tile as a JPEG file, whatever its size.
+READING_WORK = 200  # Of each byte whose codes are read here, where all of them have one bit; most take a third.
+ANY_MARKER = re.compile(rb"\xff[^\0]")
+FIRST_INTERVAL, EVERYTHING = 1, 2  # What Windows' decoder loses of a strip.
 HALVES = (2, 1), (1, 2), (2, 2)
 # What blue and red chroma add to red, green and blue, in units of 1/65536, as in Windows' decoder.
 CHROMA_PARTS = (0, 91881), (-22554, -46802), (116130, 0)
+
+
+@dataclass
+class Strip:
+    column: int
+    top: int
+    bottom: int
+    units: int
+    start: int
+    stop: int  # Where its pixels end at the latest.
+    end: int  # Of the data that Windows' decoder has for it.
 
 
 @dataclass
@@ -46,11 +61,22 @@ class Headers:
     sampling: tuple[int, int]  # Blocks of the first sample for each block of the others.
     tables: bytes
     second_tables: bool  # The samples after the first have the second table of each kind.
+    codes: list[tuple[Codes, Codes]]
 
     @property
     def blocks(self) -> int:
         """How many are coded together."""
         return self.sampling[0] * self.sampling[1] + self.samples - 1
+
+    @property
+    def codes_of_blocks(self) -> list[tuple[Codes, Codes]]:
+        others = self.samples - 1
+        return self.codes[:1] * (self.blocks - others) + self.codes[-1:] * others
+
+    @property
+    def grey_without_data(self) -> bool:
+        """Whether zeros, which a decoder takes when it has no more data, are codes for levels of zero."""
+        return not any(codes.get((length, 0)) for pair in self.codes for codes in pair for length in range(1, 17))
 
     def file(self, width: int, height: int, pixels: bytes, *beyond: tuple[int, int]) -> bytes:
         """A JPEG file, whose frame may have samples ``beyond`` those of the pixels."""
@@ -104,28 +130,89 @@ def _described(data: bytes, found: tiff_files.Directory, limit: int) -> tuple[Im
     # The columns and rows of a unit, which has all blocks that are coded together.
     across, down = SIDE * headers.sampling[0], SIDE * headers.sampling[1]
     in_row, columns = -(-each // across), -(-width // each)
-    first, end = _first_place(data, found)
-    exact = offsets == [first]
-    image = None
+    first, first_end = _first_place(data, found)
+    strips = []
     for index, offset in enumerate(offsets):
         row, column = divmod(index, columns)
         # A row of units is in the strip where it begins, of which the first is the strip's first.
         top, bottom = (min(-(-at * rows // down) * down, height) for at in (row, row + 1))
-        if top == bottom:
-            continue
-        # The sizes of strips don't count: one that ends early goes on with what follows it.
-        stop = end if (index, offset) == (0, first) else len(data)
-        most = in_row * -(-(bottom - top) // down) * headers.blocks * MOST_OF_BLOCK
-        pixels = data[offset : min(offset + most, stop)]
+        if top < bottom:
+            units = in_row * -(-(bottom - top) // down)
+            # The sizes of strips don't count: one that ends early goes on with what follows it.
+            end = first_end if (index, offset) == (0, first) else len(data)
+            stop = min(offset + units * headers.blocks * MOST_OF_BLOCK, end)
+            strips.append(Strip(column * each, top, bottom, units, offset, stop, end))
+    known = offsets[0] == first and not (tiled and len(offsets) > 1)
+    spoiled = _spoiled(data, headers, strips, _restart_interval(data, found)) if known else None
+    exact, image = spoiled is not None, None
+    for strip, lost in zip(strips, spoiled or [0] * len(strips), strict=True):
+        pixels = data[strip.start : strip.stop]
         marker = JPEG_RESTARTS.match(pixels)
         if marker:
             pixels = _counted_from(marker[0][1] + 1, pixels[marker.end() :])
         other = JPEG_MARKER.search(pixels)
-        strip, repeated = _decoded_strip(headers, each, bottom - top, pixels[: other.start()] if other else pixels)
-        exact = exact and repeated and not marker
-        image = image or Image.new(strip.mode, (width, height))
-        image.paste(strip, (column * each, top))
+        pixels = pixels[: other.start()] if other else pixels
+        if lost:  # An interval without data is what the decoder has then, too.
+            after = JPEG_RESTARTS.search(pixels) if lost == FIRST_INTERVAL else None
+            pixels = pixels[after.start() :] if after else b""
+        part, repeated = _decoded_strip(headers, each, strip.bottom - strip.top, pixels)
+        exact = exact and repeated
+        image = image or Image.new(part.mode, (width, height))
+        image.paste(part, (strip.column, strip.top))
     return image, exact
+
+
+def _spoiled(data: bytes, headers: Headers, strips: list[Strip], interval: int) -> list[int] | None:
+    """What Windows' decoder loses of each strip, or None where that was not seen.
+
+    It reads ahead at the end of a strip. If it meets the restart marker of the next strip there, it finds no pixels
+    in the first interval of that one, and goes on at the next marker. If it meets the end of an image or of the data,
+    it finds no more pixels at all.
+    """
+    if interval >= sum(strip.units for strip in strips):
+        interval = 0
+    out, lost, begun = [], 0, 0
+    for strip, following in zip(strips, [*strips[1:], None], strict=True):
+        out.append(lost)
+        number, inside = divmod(begun, interval) if interval else (0, 0)
+        begun += strip.units
+        pixels = data[strip.start : strip.stop]
+        due, marker = _restart(number - 1) if number else b"", JPEG_RESTARTS.match(pixels)
+        if inside or (marker[0] if marker else b"") != due:
+            return None
+        if lost == EVERYTHING or not following:
+            continue
+        at, units = len(due), strip.units
+        if interval:
+            more = (units - 1) // interval
+            markers = list(islice(JPEG_RESTARTS.finditer(pixels, at), more))
+            if [marker[0] for marker in markers] != [_restart(number + index) for index in range(more)]:
+                return None
+            units -= more * interval
+            if markers:
+                at = markers[-1].end()
+            elif lost:  # The decoder is still at the marker of this strip, and looks for the next.
+                lost = 0
+                continue
+        ahead = _marker_ahead(data, headers, strip, strip.start + at, units, following.start)
+        if ahead is None:
+            lost = 0
+        elif ahead == END and headers.grey_without_data:
+            lost = EVERYTHING
+        elif interval and ahead == _restart(begun // interval - 1)[1]:
+            lost = FIRST_INTERVAL
+        else:
+            return None
+    return out
+
+
+def _marker_ahead(data: bytes, headers: Headers, strip: Strip, start: int, units: int, following: int) -> int | None:
+    # Few strips have a marker so near that their codes must be read to tell.
+    reach = min(following + MOST_AHEAD if following > start else strip.stop, strip.end)
+    if reach < strip.end and not ANY_MARKER.search(data, start, reach + 1):
+        return None
+    charge_bitmap_work((reach - start) * READING_WORK)
+    return marker_ahead(data, start, strip.end, headers.codes_of_blocks, units)
 
 
 def _first_place(data: bytes, found: tiff_files.Directory) -> tuple[int, int]:
@@ -162,16 +249,16 @@ def _headers(data: bytes, found: tiff_files.Directory) -> Headers:
     ]
     if any(len(tables) < count for tables in places):
         raise UnreadableImage("Windows does not open a TIFF image in JPEG of the old kind without the tables it uses")
-    out = b""
+    out, tables = b"", []
     if photometric == tiff_files.RGB:
         out += _segment(0xEE, b"Adobe\0\x64" + bytes(5))  # Or a decoder takes three samples as YCbCr.
     for number, (quantisation, *codes) in enumerate(zip(*places, strict=True)):
         out += _segment(0xDB, bytes((number,)) + data[quantisation : quantisation + 64])
-        for kind, at in enumerate(codes):
-            end = at + 16 + sum(data[at : at + 16])
-            out += _segment(0xC4, bytes((kind << 4 | number,)) + data[at:end])
-    interval = found.value(data, tiff_files.JPEG_RESTART, 0)
-    if 0 < interval <= LONGEST_INTERVAL:
+        levels, others = (data[at : at + 16 + sum(data[at : at + 16])] for at in codes)
+        out += _segment(0xC4, bytes((number,)) + levels) + _segment(0xC4, bytes((0x10 | number,)) + others)
+        tables.append((huffman_codes(levels), huffman_codes(others)))
+    interval = _restart_interval(data, found)
+    if interval:
         out += _segment(0xDD, struct.pack(">H", interval))
     sampling = found.values(data, tiff_files.SUBSAMPLING, [])[:2]
     if photometric != tiff_files.YCBCR:
@@ -180,10 +267,15 @@ def _headers(data: bytes, found: tiff_files.Directory) -> Headers:
         sampling = [2, 2]
     if any(factor not in (1, 2, 4) for factor in sampling):
         raise UnreadableImage("Windows does not draw JPEG of the old kind in TIFF with such subsampling")
-    headers = Headers(samples, (sampling[0], sampling[1]), out, count > 1)
+    headers = Headers(samples, (sampling[0], sampling[1]), out, count > 1, tables)
     if headers.blocks > MOST_IN_UNIT:
         raise UnreadableImage("JPEG of the old kind in TIFF with more blocks in a unit than JPEG has, as in 4x4")
     return headers
+
+
+def _restart_interval(data: bytes, found: tiff_files.Directory) -> int:
+    interval = found.value(data, tiff_files.JPEG_RESTART, 0)
+    return interval if interval <= LONGEST_INTERVAL else 0
 
 
 def _decoded_strip(headers: Headers, width: int, height: int, pixels: bytes) -> tuple[Image.Image, bool]:
