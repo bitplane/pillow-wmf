@@ -509,16 +509,17 @@ def turned_advances(letters, spaces, scale):
     return tuple(logical)
 
 
-def mirrored_advances(letters, unit):
+def mirrored_advances(letters, spaces, unit):
     """The logical advances of a run that a mirroring scale draws and that is given none.
 
-    They follow GDI's scale-only path: the whole-pixel device advances
-    accumulate and each origin rounds to a logical unit, ``unit`` pixels long.
+    They follow GDI's scale-only path: the whole-pixel device advances and
+    the ``spaces`` after them accumulate, and each origin rounds to a logical
+    unit, ``unit`` pixels long.
     """
     logical, previous, device = [], 0, 0
-    for font, index in letters:
+    for (font, index), space in zip(letters, spaces, strict=True):
         ax, ay = font.advance(index)
-        device += Fraction(round(hypot(ax, ay)) >> 32, 16)
+        device += Fraction((round(hypot(ax, ay)) >> 32) + space, 16)
         position = half_away(unscaled(device, unit))
         logical.append(position - previous)
         previous = position

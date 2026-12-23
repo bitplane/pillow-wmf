@@ -499,13 +499,12 @@ class VectorStrike(CodedGlyphs):
         """A glyph's advance vector as the font driver reports it, in 28.4.
 
         The design width times the transform's image of a design unit along
-        x, in single precision.
+        x, in single precision: whole pixels where the glyphs lie level.
         """
-        unit = float(self.horizontal * 16)
-        return (
-            float32(width * float32(unit * float(self.matrix[0]))),
-            float32(width * float32(unit * float(self.matrix[1]))),
-        )
+        (bx, by), (sx, _), _ = self._driver_units()
+        if not by and not sx:
+            return copysign(self._driver_advance(width), bx), 0.0
+        return float32(width * bx), float32(width * by)
 
     def driver_rules(self):
         """Each rule's offset from the baseline and thickness as whole-pixel 28.4 vectors.
@@ -1419,8 +1418,6 @@ def similarity(transform):
     m11, m12, m21, m22 = (float(value) for value in transform)
     if m11 != m22 or m12 != -m21 or not (m11 or m12):
         return None
-    if not m12:
-        return (Fraction(m11), (1, 0, 0, 1)) if m11 > 0 else None
     scale = hypot(m11, m12)
     return Fraction(scale), (m11 / scale, m12 / scale, m21 / scale, m22 / scale)
 

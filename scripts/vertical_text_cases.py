@@ -57,8 +57,9 @@ class Run:
     opaque: bool = False
     signs: tuple = (1, 1)
     layout: int = 0
-    # An EMF record's graphics mode.
+    # An EMF record's graphics mode and world transform.
     mode: int = 1
+    world: tuple = (1, 0, 0, 1)
     family: str = OUTLINE
     # The em, and how far the run reaches, in pixels.
     size: int = 8
@@ -71,8 +72,8 @@ class Run:
 
     @property
     def level(self):
-        """Whether the run stays level, as those of a raster font do."""
-        return self.family == RASTER
+        """Whether the run lies level from left to right in its cell, as a raster font's does unless upside down."""
+        return not self.turn or self.family == RASTER and self.turn != OVER
 
     @property
     def steps(self):
@@ -85,7 +86,8 @@ class Run:
     def fields(self):
         # An outline font's em follows the page's y scale, either way it turns.
         scale = sqrt(prod(self.scales)) if self.family in (VECTOR, STROKED) else self.scales[1]
-        turn = {"escapement": self.turn, "orientation": self.turn}
+        turn = 0 if self.world != (1, 0, 0, 1) else self.turn
+        turn = {"escapement": turn, "orientation": turn}
         return {"height": -round(self.size / scale), "weight": 400, "quality": 3} | turn | self.font
 
     def origin(self, cell, rows):
@@ -144,20 +146,29 @@ def emf(runs, rows=4):
         logfont = LogFont(face_name=run.family.encode("utf-16-le").ljust(64, b"\0"), **run.fields)
         x, y = points(cell)
         # The recording page's scales, in hundredths of a millimetre to a logical unit.
-        scales = tuple(a * b for a, b in zip(TEXT_SCALES, run.scales, strict=True))
+        recorded = {"mode": run.mode, "scales": tuple(a * b for a, b in zip(TEXT_SCALES, run.scales, strict=True))}
         records += [
             fixed.SetWindowExtEx(*run.window),
             fixed.SetViewportExtEx(SIDE, SIDE),
             fixed.SetViewportOrgEx(*run.origin(cell, rows)),
-            fixed.SetWorldTransform(1, 0, 0, 1, 0, 0),
+            fixed.SetWorldTransform(*run.world, 0, 0),
             variable.ExtCreateFontIndirectW(cell + 1, logfont, bytes(256) + struct.pack("<II", 0x08007664, 0)),
             fixed.SelectObject(cell + 1),
-            fixed.SetBkMode(TRANSPARENT),
+            fixed.SetBkMode(OPAQUE if run.opaque else TRANSPARENT),
             fixed.SetTextColor(COLORS[cell % 3]),
             fixed.SetTextAlign(run.alignment),
-            fixed.MoveToEx(x, y),
-            ext_text_w(None, x, y, run.text, advances=run.steps, mode=run.mode, scales=scales),
         ]
+        if run.justification[0]:
+            count, extra = run.justification
+            records.append(fixed.SetTextJustification(extra, count))
+        options = run.options | ETO_PDY * bool(run.rises)
+        records += [
+            fixed.MoveToEx(x, y),
+            ext_text_w(None, x, y, run.text, advances=run.steps, options=options, **recorded),
+        ]
+        if run.alignment & UPDATE:
+            # Another letter shows the current position that the run leaves.
+            records += [fixed.SetTextColor(MARK), ext_text_w(None, 0, 0, "A", **recorded)]
     # A frame of as many reference pixels plays them one to one.
     device = zip(REFERENCE_DEVICE.millimetres, REFERENCE_DEVICE.pixels, strict=True)
     frame = (0, 0, *(round(SIDE * 100 * millimetres / pixels) for millimetres, pixels in device))
@@ -225,6 +236,35 @@ def celled(base, turns=TURNS):
         ),
         turns,
     )
+
+
+def upside_down(world=(1, 0, 0, 1)):
+    """An outline and a vector font upside down, by their font or by ``world``, with breaks and paired advances."""
+    words = {"text": "A B A", "justification": (2, 5)}
+    paired = {"advances": STEPS, "rises": RISES}
+    for window, base in product(WINDOWS, (Run(), Run(family=VECTOR, size=7))):
+        base = replace(base, mode=2, turn=OVER, window=window, world=world)
+        yield from _aligned(base)
+        for alignment in ALIGNMENTS:
+            yield replace(base, alignment=alignment | BASELINE, **words)
+            yield replace(base, alignment=alignment | BASELINE, opaque=alignment == LEFT, **paired)
+
+
+def ruled():
+    """Underlined runs of an outline font, level and upside down, and of a raster font turned each way."""
+    across, down = WINDOWS
+    groups = (
+        (Run(), (0, across), (OVER, down)),
+        (Run(mode=2), (0, across), (OVER, across)),
+        (Run(family=RASTER), (0, across), (OVER, down), (UP, across), (DOWN, across)),
+        (Run(family=RASTER, mode=2), (0, down), (OVER, across), (UP, across), (DOWN, down)),
+    )
+    for base, *turns in groups:
+        for turn, window in turns:
+            run = replace(base, turn=turn, window=window, font={"underline": 1})
+            yield run
+            yield replace(run, advances=STEPS)
+            yield replace(run, advances=STEPS, rises=RISES)
 
 
 def mirrored():
@@ -301,3 +341,6 @@ def emf_cases():
         for run in _aligned(replace(base, window=WINDOWS[(row + half) % 2], turn=turn))
     ]
     yield "emf-text-vertical", emf(runs)
+    yield "emf-text-upside-down", emf(upside_down())
+    yield "emf-text-world-upside-down", emf(upside_down((-1, 0, 0, -1)))
+    yield "emf-text-rules", emf(ruled())
