@@ -286,6 +286,11 @@ def test_what_is_kept_to_draw_it_again_is_limited():
     get("large", 60)
     get("b", 40)
     assert made == ["a", "b", "c", "b", "large", "large"]
+    for key in range(1000):
+        get(key, 0)
+    made.clear()
+    get(0, 0)
+    assert made == [0]
 
 
 def test_recorded_fills_of_a_region_share_its_bytes():

@@ -84,6 +84,7 @@ RECORD_SHARE = 1 << 16
 KEPT_BYTES = 160
 # The points and runs of outlines that a picture keeps to draw them again, of up to about 150 bytes each.
 KEPT_POINTS = 1 << 17
+KEPT_ENTRY = 8  # What each outline takes besides them.
 MAX_CURVE_POINTS = 65_536
 MAX_FILTER_TAPS = 65_536
 # Source pixels one context may read, as a multiple of the largest bitmap it

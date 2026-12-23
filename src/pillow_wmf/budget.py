@@ -14,6 +14,7 @@ from .limits import (
     DEFAULT_MAX_PAINTED_PIXELS,
     FILE_SHARE,
     KEPT_BYTES,
+    KEPT_ENTRY,
     KEPT_POINTS,
     PAINTED_PIXEL_WORK,
     PICTURE_SHARE,
@@ -62,7 +63,7 @@ class Recent:
             self._results.move_to_end(key)
             return self._results[key][0]
         result = make()
-        taken = size(result)
+        taken = KEPT_ENTRY + size(result)
         if taken <= self._most:
             self._results[key] = result, taken
             self._room -= taken
