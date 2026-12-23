@@ -10,6 +10,7 @@ from image_rows import rows, undrawn
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.tiff_old_jpeg import REBUILT_JPEG
+from pillow_wmf.gdi import UnsupportedOperation
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -179,9 +180,15 @@ def test_samples_that_windows_does_not_draw(files):
     assert rows(drawn(1, changes={planar: (short, [2])})) == rows(drawn(1))
 
 
-def test_more_blocks_in_a_unit_than_jpeg_has(files):
-    """Windows draws these 18, which libjpeg does not read."""
-    assert undrawn(files["drawn"](sampling=(4, 4)))
+def test_what_libjpeg_does_not_read_is_refused(files):
+    """Windows draws units of 18 blocks. Whether it draws pictures as large as these was not seen."""
+    entropy, units = files["entropy"], files["drawing"](1)
+    large = [
+        files["old_jpeg"]([entropy(units[0])], files["GREY_TABLES"], size=size) for size in ((65501, 8), (8, 65501))
+    ]
+    for data in (files["drawn"](sampling=(4, 4)), *large):
+        with pytest.raises(UnsupportedOperation, match="JPEG of the old kind in TIFF"):
+            load_image(Bitmap.from_file(data))
 
 
 def test_inks(files):

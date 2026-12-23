@@ -13,6 +13,7 @@ from itertools import islice
 from PIL import Image, ImageChops, ImageMath
 
 from ..budget import charge_bitmap_work
+from ..gdi import UnsupportedOperation
 from ..limits import FILTERED_PIXEL_WORK
 from . import tiff_files
 from .decoding import check_convertible, decoded, open_image, profiled, rgba
@@ -125,7 +126,7 @@ def _described(data: bytes, found: tiff_files.Directory, limit: int) -> tuple[Im
     width, height = found.value(data, tiff_files.WIDTH), found.value(data, tiff_files.HEIGHT)
     rows, each = tiff_files.rows_per_strip(data, found), found.value(data, tiff_files.TILE_WIDTH) or width
     if max(each, height) > LARGEST_SIDE:
-        raise UnreadableImage("Windows does not draw JPEG of the old kind in TIFF of sizes that JPEG does not have")
+        raise UnsupportedOperation(f"JPEG of the old kind in TIFF of more than {LARGEST_SIDE} columns or rows")
     charge_bitmap_work(len(offsets) * STRIP_WORK)
     # The columns and rows of a unit, which has all blocks that are coded together.
     across, down = SIDE * headers.sampling[0], SIDE * headers.sampling[1]
@@ -269,7 +270,7 @@ def _headers(data: bytes, found: tiff_files.Directory) -> Headers:
         raise UnreadableImage("Windows does not draw JPEG of the old kind in TIFF with such subsampling")
     headers = Headers(samples, (sampling[0], sampling[1]), out, count > 1, tables)
     if headers.blocks > MOST_IN_UNIT:
-        raise UnreadableImage("JPEG of the old kind in TIFF with more blocks in a unit than JPEG has, as in 4x4")
+        raise UnsupportedOperation("JPEG of the old kind in TIFF with more blocks in a unit than JPEG has, as in 4x4")
     return headers
 
 
