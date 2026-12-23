@@ -14,10 +14,11 @@ from zlib import compressobj, decompress
 import pytest
 from PIL import Image
 
+from pillow_wmf import play
 from pillow_wmf.binary import FormatError, ResourceLimitError
 from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emf import Metafile
-from pillow_wmf.emfplus import Graphics, dib_scaling, image_drawing, play, sampling, tiff_old_jpeg
+from pillow_wmf.emfplus import Graphics, dib_scaling, image_drawing, sampling, tiff_old_jpeg
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.bmp_files import bmp_run_pixels
 from pillow_wmf.emfplus.compositing import SOURCE_OVER, over, unpremultiplied

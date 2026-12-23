@@ -22,7 +22,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 from reference_compare import comparison_status
 
-from pillow_wmf import SystemFontCollection, render
+from pillow_wmf import RasterContext, SystemFontCollection, play
 from pillow_wmf.wmf.loader import read
 from pillow_wmf.wmf.variable import ExtTextOut, TextOut
 
@@ -99,8 +99,10 @@ def compare(relative):
         with Image.open(reference) as image:
             native = image.convert("RGB")
         FONTS.substitutions.clear()
-        actual = render(data, native.size, fonts=FONTS, playback="gdi")
-        difference = ImageChops.difference(native, actual)
+        # As PlayMetaFile drew the reference, without the placeable bounds that ``render`` goes by.
+        canvas = RasterContext(*native.size, fonts=FONTS, trace_calls=False)
+        play(data, canvas, strict=True)
+        difference = ImageChops.difference(native, canvas.image)
         count = sum(pixel != (0, 0, 0) for pixel in difference.get_flattened_data())
         status = comparison_status(count, FONTS.substitutions)
         item.update(status=status, differing_pixels=count, size=native.size)

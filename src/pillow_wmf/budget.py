@@ -17,6 +17,7 @@ from .limits import (
     PICTURE_SHARE,
     POINT_WORK,
     RECORD_SHARE,
+    Limits,
 )
 
 _active_budget = ContextVar("geometry_budget", default=None)
@@ -66,6 +67,13 @@ class GeometryBudget:
             raise ValueError("Painted pixel limit must be nonnegative")
         self._allowances = self.remaining, self.bitmap_work, self.painting, self.at_once
         self._generated = 0
+
+    @classmethod
+    def within(cls, limits: Limits, width: int, height: int) -> "GeometryBudget":
+        """What drawing a picture of this size may cost."""
+        return cls.for_picture(
+            width, height, limits.max_geometry_points, limits.max_bitmap_pixels, limits.max_painted_pixels
+        )
 
     @classmethod
     def for_picture(cls, width: int, height: int, points: int, bitmap_pixels: int, painted: int) -> "GeometryBudget":

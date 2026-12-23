@@ -9,11 +9,11 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from pillow_wmf import FontCollection, FontFace
+from pillow_wmf import FontCollection, FontFace, Limits, play
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import Metafile, bitmaps
 from pillow_wmf.emf import fixed as gdi
-from pillow_wmf.emfplus import Graphics, Points, Writer, dib_scaling, fixed, gdi_records, image_records, play
+from pillow_wmf.emfplus import Graphics, Points, Writer, dib_scaling, fixed, gdi_records, image_records
 from pillow_wmf.emfplus.brushes import PathGradientBrush, SolidBrush
 from pillow_wmf.emfplus.constants import InterpolationMode, MetafileType, PixelFormat, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, DrawLines, DrawString, FillRects
@@ -81,7 +81,7 @@ def test_every_filter_counts(mode):
 def test_decoding_counts_each_time():
     metafile = picture((0, png(300)), (1, png(301)), *(image(slot=index % 2) for index in range(8)))
     together, _ = work(metafile)
-    apart, _ = work(metafile, max_bitmap_pixels=301 * 301)  # Room for one of them at a time.
+    apart, _ = work(metafile, limits=Limits(max_bitmap_pixels=301 * 301))  # Room for one of them at a time.
     assert apart - together > 5 * 300 * 300
 
 
@@ -233,12 +233,12 @@ def test_round_caps_of_large_pens_count():
     play(Metafile.build((*records, *line), **BOX), graphics)
     assert graphics._gdi_geometry.remaining < before
     with pytest.raises(ResourceLimitError, match="geometry point"):
-        play(Metafile.build((*records, *line), **BOX), Graphics(SIZE, SIZE, max_geometry_points=100))
+        play(Metafile.build((*records, *line), **BOX), Graphics(SIZE, SIZE, limits=Limits(max_geometry_points=100)))
 
 
 def test_every_allowance_takes_its_time_from_one_clock():
     """Fills well within the allowance of painted pixels, but whose time is more than that of the picture."""
-    graphics = Measured(SIZE, SIZE, max_bitmap_pixels=1000)
+    graphics = Measured(SIZE, SIZE, limits=Limits(max_bitmap_pixels=1000))
     assert graphics.geometry.clock is graphics._gdi_geometry.clock
     fill = FillRects(0xFF0000FF, ((0, 0, 60, 60),), color_brush=True)
     allowance = graphics.geometry.clock.left
@@ -247,7 +247,7 @@ def test_every_allowance_takes_its_time_from_one_clock():
     with pytest.raises(ResourceLimitError, match="Work limit"):
         play(picture(*[fill] * count), graphics)
     # GDI records spend the same time.
-    graphics = Measured(SIZE, SIZE, max_bitmap_pixels=1000)
+    graphics = Measured(SIZE, SIZE, limits=Limits(max_bitmap_pixels=1000))
     writer = Writer()
     writer.add(*[fill] * (count // 2))
     writer.get_dc(

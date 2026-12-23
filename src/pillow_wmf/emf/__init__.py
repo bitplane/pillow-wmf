@@ -1,11 +1,10 @@
-"""EMF reader/writer and player. Import record classes from fixed, variable, bitmaps, text and system."""
+"""EMF reader/writer. Import record classes from fixed, variable, bitmaps, text and system."""
 
 from ..binary import FormatError, Limits
 from . import bitmaps, fixed, system, text, variable
 from .constants import CommentIdentifier, RecordType
 from .file import Header, Metafile, accepts
 from .objects import LogFont
-from .player import play
 from .recorder import Recorder
 from .records import RECORD_CLASSES, Record, UnknownRecord
 
@@ -24,7 +23,6 @@ __all__ = [
     "accepts",
     "bitmaps",
     "fixed",
-    "play",
     "system",
     "text",
     "variable",

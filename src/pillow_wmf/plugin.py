@@ -3,7 +3,6 @@
 Pillow's own plugin has one stub, and one name, for both.
 """
 
-import math
 import os
 from functools import partial
 
@@ -12,8 +11,8 @@ from PIL import Image, ImageFile, WmfImagePlugin
 from . import compressed, wrapped
 from .emf import loader as emf_loader
 from .gdi import UnsupportedOperation
-from .limits import DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
-from .placement import Placement
+from .limits import DEFAULT_LIMITS
+from .picture_size import NaturalSize, chosen_size, resolution
 from .playback import PlaybackError, PlaybackMode
 from .render import draw
 from .saving import DEFAULT_DPI, emf_bytes, wmf_bytes
@@ -21,18 +20,8 @@ from .system_fonts import SystemFontCollection
 from .wmf import FormatError
 from .wmf import loader as wmf_loader
 
-# Of a file that says nothing about its size.
-DEFAULT_SIZE = (128, 128)
 COMPRESSED_EXTENSIONS = (".wmz", ".emz")
 CLIPBOARD_EXTENSION = ".clp"
-
-
-def _resolution(dpi) -> tuple[float, float]:
-    """The horizontal and vertical resolution that a ``dpi`` option gives as one number or a pair."""
-    pair = tuple(dpi) if isinstance(dpi, (tuple, list)) else (dpi, dpi)
-    if len(pair) != 2 or any(not math.isfinite(v) or v <= 0 for v in pair):
-        raise ValueError("DPI must contain two positive finite values")
-    return pair
 
 
 class WmfImageFile(ImageFile.ImageFile):
@@ -66,41 +55,19 @@ class WmfImageFile(ImageFile.ImageFile):
             self._placement = self._loader.placement(data)
         except FormatError as error:
             raise SyntaxError(str(error)) from error
-        # What gives the picture its real size: the placement, the clipboard, or the frame of an embedded EMF.
-        self._frame = self._placement
-        # The resolution GDI draws at whatever the size, for a page in real units.
-        self._page_dpi = None
-        self._size = DEFAULT_SIZE
         if self._placement is not None:
-            left, top, right, bottom = self._placement.bounds
-            inch = self._placement.units_per_inch
-            self._size = self._placement.size or (
-                max(1, (right - left) * 72 // inch),
-                max(1, (bottom - top) * 72 // inch),
-            )
             self.info["wmf_bbox"] = self._placement.bounds
+            self._natural = NaturalSize.placed(self._placement)
         else:
             data, *_ = wrapped.read(self.fp, wmf_loader.PAGE_BYTES)
-            page = wmf_loader.page(data, Image.MAX_IMAGE_PIXELS or DEFAULT_MAX_PAINTED_PIXELS, pict)
-            if isinstance(page, Placement):
-                self._frame = page
-            elif page is not None:
-                self._page_dpi = page.dpi
-            if page is not None:
-                self._size = page.size
+            self._natural = NaturalSize.paged(data, pict)
+        self._size = self._natural.pixels
         self._set_dpi(PlaybackMode.GDI)
         self._mode = "RGB"
 
     def _set_dpi(self, playback):
-        """Work out ``info["dpi"]`` from the picture's real size and its pixels; without a real size there is none."""
-        # GDI+ fits what is drawn to the canvas, so the units of a page mean nothing then.
-        dpi = self._page_dpi if playback == PlaybackMode.GDI else None
-        if self._frame is not None:
-            left, top, right, bottom = self._frame.bounds
-            if right > left and bottom > top:
-                inch = self._frame.units_per_inch
-                dpi = (self.size[0] * inch / (right - left), self.size[1] * inch / (bottom - top))
         self.info.pop("dpi", None)
+        dpi = self._natural.dpi(self.size, playback)
         if dpi is not None:
             self.info["dpi"] = dpi
 
@@ -142,7 +109,8 @@ class WmfImageFile(ImageFile.ImageFile):
         by default. ``transparent=True`` leaves the page out, which gives an image
         in mode RGBA instead of RGB. ``gdiplus_version`` is 1, the default, or 2,
         and has no effect on a file that GDI draws. ``limits`` is needed for a file
-        of more than 64 MiB. All are as in ``render``.
+        of more than 64 MiB, or one that takes unusually long to draw. All are as
+        in ``render``.
 
         Once it is drawn, the picture stays as it is: ``load`` without options
         does nothing more, and with any raises ValueError. After an error it can
@@ -153,21 +121,7 @@ class WmfImageFile(ImageFile.ImageFile):
             if any(option is not None for option in options):
                 raise ValueError(f"{self.format} is already loaded; reopen it to change rendering options")
             return Image.Image.load(self)
-        if size is not None and dpi is not None:
-            raise ValueError("Specify size or dpi, not both")
-        target = self.size if size is None else size
-        if dpi is not None:
-            if self._frame is None:
-                raise ValueError("DPI requires valid placeable bounds; use size instead")
-            density = _resolution(dpi)
-            left, top, right, bottom = self._frame.bounds
-            target = tuple(
-                max(1, int(extent * value / self._frame.units_per_inch))
-                for extent, value in zip((right - left, bottom - top), density, strict=True)
-            )
-        if len(target) != 2 or any(not isinstance(v, int) or isinstance(v, bool) or v <= 0 for v in target):
-            raise ValueError("Size must contain two positive integers")
-        target = tuple(target)
+        target = chosen_size(size, dpi, lambda: self._natural)
         Image._decompression_bomb_check(target)
         fonts = SystemFontCollection() if fonts is None else fonts
         playback = None if playback is None else PlaybackMode(playback)
@@ -221,7 +175,7 @@ def _save(encode, image, fp, filename):
     if extension == CLIPBOARD_EXTENSION:
         raise OSError("Cannot save the image: clipboard files (.clp) can only be opened")
     dpi = image.encoderinfo.get("dpi")
-    dpi = DEFAULT_DPI if dpi is None else _resolution(dpi)
+    dpi = DEFAULT_DPI if dpi is None else resolution(dpi)
     try:
         data = encode(image, dpi)
     except ValueError as error:

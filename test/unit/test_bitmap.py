@@ -2,7 +2,7 @@ from struct import pack, pack_into, unpack_from
 
 import pytest
 
-from pillow_wmf import FormatError, RasterContext
+from pillow_wmf import FormatError, Limits, RasterContext
 from pillow_wmf.bitmap import RejectedBitmap, RGBBitmap, decode_dib, encode_dib, encode_dib24, read_dib
 from pillow_wmf.wmf.objects import BitmapData
 
@@ -89,7 +89,7 @@ def test_pixel_budget_checked_before_allocation_and_before_context_commit():
     bitmap = encode_dib24(RGBBitmap(3, 2, bytes(18)))
     with pytest.raises(FormatError, match="limit"):
         decode_dib(bitmap, max_pixels=5)
-    context = RasterContext(16, 16, max_bitmap_pixels=5)
+    context = RasterContext(16, 16, limits=Limits(max_bitmap_pixels=5))
     with pytest.raises(FormatError, match="limit"):
         context.create_dib_pattern_brush(5, 0, bitmap)
     assert context.calls == []
