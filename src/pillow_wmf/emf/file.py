@@ -1,9 +1,10 @@
 """EMF file framing and preserving/canonical serialization."""
 
 import struct
-from dataclasses import dataclass, replace
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field, replace
 
-from ..binary import FormatError, Limits, Reader, ResourceLimitError, pack
+from ..binary import FormatError, Limits, Reader, ResourceLimitError, check_size, pack
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
 from .constants import CREATION_TYPES, SIGNATURE, RecordType
 from .records import Record, UnknownRecord, decode_record, envelope, record_type
@@ -162,10 +163,7 @@ class Header:
     @classmethod
     def read(cls, reader: Reader, limits: Limits) -> "Header":
         header, size = cls.base(reader.take(HEADER_SIZE))
-        header = replace(header, extra=reader.take(size - HEADER_SIZE))
-        if header.handle_count > limits.max_objects:
-            raise ResourceLimitError("Object capacity limit exceeded")
-        return header
+        return replace(header, extra=reader.take(size - HEADER_SIZE))
 
 
 def object_capacity(records) -> int:
@@ -196,12 +194,16 @@ def palette_count(eof: Record | UnknownRecord) -> int:
 @dataclass(frozen=True)
 class Metafile:
     """A header and its records; ``stopped_at`` is the byte offset of an
-    invalid record size where a playback read ended, without EOF."""
+    invalid record size where a playback read ended, without EOF.
+
+    ``byte_count`` is how many bytes they were read from, or were built to take.
+    """
 
     header: Header
     records: tuple[Record | UnknownRecord, ...]
     trailing: bytes = b""
     stopped_at: int | None = None
+    byte_count: int = field(default=0, compare=False, repr=False)
 
     @classmethod
     def build(
@@ -223,21 +225,23 @@ class Metafile:
             records += (Eof(),)
         header = Header.create(bounds, frame, device=device, description=description)
         result = cls(header, records)
-        return replace(result, header=result._canonical_header())
+        header = result._canonical_header()
+        return replace(result, header=header, byte_count=header.size)
 
-    def _encoded_records(self, canonical: bool) -> tuple[bytes, ...]:
+    def _encoded_records(self, canonical: bool) -> Iterator[bytes]:
         if not self.records or record_type(self.records[-1]) != RecordType.EOF:
             raise ValueError("EMF must end with EOF")
         if any(record_type(record) in (RecordType.EOF, RecordType.HEADER) for record in self.records[:-1]):
             raise ValueError("EOF must be the last record and HEADER the first")
-        return tuple(record.to_bytes(canonical=canonical) for record in self.records)
+        return (record.to_bytes(canonical=canonical) for record in self.records)
 
-    def _canonical_header(self, encoded: tuple[bytes, ...] | None = None) -> Header:
+    def _canonical_header(self, encoded: Iterable[bytes] | None = None) -> Header:
+        # One record at a time, as many of them can share the bytes of one region.
         encoded = self._encoded_records(True) if encoded is None else encoded
         return replace(
             self.header,
             size=self.header.record_size + sum(len(record) for record in encoded),
-            record_count=1 + len(encoded),
+            record_count=1 + len(self.records),
             handle_count=object_capacity(self.records),
             palette_count=palette_count(self.records[-1]),
         )
@@ -249,7 +253,7 @@ class Metafile:
         palette counts and the EOF size copy. Trailing file bytes are retained
         but excluded from the canonical byte count.
         """
-        encoded = self._encoded_records(canonical)
+        encoded = tuple(self._encoded_records(canonical))
         header = self._canonical_header(encoded) if canonical else self.header
         return header.to_bytes() + b"".join(encoded) + self.trailing
 
@@ -264,8 +268,7 @@ class Metafile:
         limits = limits if limits is not None else Limits()
         if not isinstance(data, bytes):
             raise TypeError("Input must be immutable bytes")
-        if len(data) > limits.max_bytes:
-            raise ResourceLimitError("File byte limit exceeded")
+        check_size(data, limits)
         reader = Reader(data)
         header = Header.read(reader, limits)
         # Like WMF, records are walked to EOF within the supplied buffer. The
@@ -273,15 +276,13 @@ class Metafile:
         end = len(data)
         records = []
         while reader.position < end:
-            if len(records) >= limits.max_records:
-                raise ResourceLimitError("Record count limit exceeded")
             offset = reader.position
             if end - offset < 8:
                 raise FormatError(f"Truncated record header at byte {offset}")
             kind, size = reader.unpack("II")
             if size < 8 or size % 4 or size > end - offset:
                 if stop_at_invalid_size:
-                    return cls(header, tuple(records), data[offset:], stopped_at=offset)
+                    return cls(header, tuple(records), data[offset:], stopped_at=offset, byte_count=offset)
                 raise FormatError(f"Invalid record size at byte {offset}")
             payload = reader.take(size - 8)
             try:
@@ -290,5 +291,6 @@ class Metafile:
                 raise ResourceLimitError(f"Record at byte {offset}: {error}") from error
             records.append(record)
             if kind == RecordType.EOF:
-                return cls(header, tuple(records), reader.rest())
+                size = reader.position
+                return cls(header, tuple(records), reader.rest(), byte_count=size)
         raise FormatError("Missing EOF record")

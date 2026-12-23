@@ -76,6 +76,7 @@ def test_placeable_wrapper_is_outside_the_checksum(cases):
     data, emf = cases["multiple-chunks"]
     placeable = PlaceableHeader(0, 0, 640, 320).to_bytes() + data
     with Image.open(io.BytesIO(placeable)) as image:
+        assert image.format == "WMF"  # That of the file, whatever it carries.
         size = image.size
         image.load()
         drawn = image.tobytes()

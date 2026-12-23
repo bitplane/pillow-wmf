@@ -10,10 +10,9 @@ from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, rea
 from .bitmap16 import read_bitmap16
 from .blit import EdgeStretchAxis, StretchAxis
 from .budget import GeometryBudget, charge_geometry_points, charge_painting
-from .clip import ClipRegion, PolygonRegion, RegionMask, region_outlines
+from .clip import PAINTED_END_WORK, ClipRegion, PolygonRegion, RegionMask, region_outlines
 from .color_adjustment import ColorAdjustment
 from .constants import (
-    ALTERNATE,
     BLACKONWHITE,
     BS_DIBPATTERN,
     BS_DIBPATTERNPT,
@@ -30,7 +29,6 @@ from .constants import (
     GM_ADVANCED,
     GM_COMPATIBLE,
     HALFTONE,
-    MM_ANISOTROPIC,
     MM_TEXT,
     PS_ALTERNATE,
     PS_INSIDEFRAME,
@@ -66,8 +64,6 @@ from .geometry import DevicePath, Polygon
 from .gradient import mesh_triangles
 from .halftone_alpha import alpha_blend, alpha_pixel, constant_blend, unpremultiplied
 from .limits import (
-    BITMAP_WORK_FACTOR,
-    DEFAULT_LIMITS,
     DEFAULT_MAX_GEOMETRY_POINTS,
     DEFAULT_MAX_PAINTED_PIXELS,
 )
@@ -75,10 +71,10 @@ from .mapping import IDENTITY_TRANSFORM, Mapping, round_half_away
 from .numeric import float32, int32
 from .objects import FontRequest
 from .paint import pattern_rop2
-from .palette import DEFAULT_COLORS, LogicalPalette, PaletteIndex
+from .palette import DEFAULT_COLORS, LogicalPalette, logical_color
 from .raster_paint import RasterPainter
+from .raster_state import STATE_CALLS, DrawingState, RecordedPath
 from .raster_state import Brush as Brush
-from .raster_state import DrawingState, RecordedPath
 from .raster_state import Pen as Pen
 from .raster_state import TextState as TextState
 from .sources import Source
@@ -97,32 +93,9 @@ from .transfer import (
 from .transfer import SourceTransfer as SourceTransfer
 from .transfer import TransferAction as TransferAction
 from .turned_bits import TurnedBits, parallelogram
-from .world import in_range as in_world_range
-from .world import modified as modified_world
-
-
-def rgb(colorref: int) -> tuple[int, int, int]:
-    return colorref & 255, (colorref >> 8) & 255, (colorref >> 16) & 255
-
 
 # Geometric predefined styles, in multiples of the pen width.
 GEOMETRIC_DASHES = {1: (3, 1), 2: (1, 1), 3: (3, 1, 1, 1), 4: (3, 1, 1, 1, 1, 1)}
-
-
-DIBINDEX = 0x10FF0000
-
-
-def logical_color(colorref):
-    # PALETTEINDEX is a flag, not an exclusive high-byte value. Other high
-    # bits do not cancel it, including sign-extended colours in legacy files.
-    if colorref & 0x01000000:
-        return PaletteIndex(colorref & 65535)
-    # Without it, the DIBINDEX bits name an entry of the target DIB's colour
-    # table, whatever else the high byte holds. The 32-bit reference DIB has
-    # none, and the logical palette plays no part: the colour is black.
-    if colorref & DIBINDEX == DIBINDEX:
-        return (0, 0, 0)
-    return rgb(colorref)
 
 
 # Escapes, printer operations and embedded metadata alike, have no effect on
@@ -349,22 +322,6 @@ POSITION_INVALIDATING_CALLS = frozenset(
     )
 )
 
-# Calls that can start a dashed pen's style again (see DrawingState.dash).
-# The handler of each returns whether it does; moving an origin never does.
-STYLE_RESTARTING_CALLS = frozenset(
-    (
-        "move_to",
-        "set_map_mode",
-        "set_window_extent",
-        "set_viewport_extent",
-        "scale_window_extent",
-        "scale_viewport_extent",
-        "set_world_transform",
-        "modify_world_transform",
-        "set_layout",
-    )
-)
-
 
 class RasterContext(ExecutionContext[DrawingState]):
     """Draw GDI calls into an RGB Pillow image.
@@ -382,20 +339,18 @@ class RasterContext(ExecutionContext[DrawingState]):
         max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
         max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
         max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
-        max_objects: int = DEFAULT_LIMITS.max_objects,
-        max_saved_states: int = DEFAULT_LIMITS.max_saved_states,
         trace_calls: bool = True,
         fonts: FontCollection | None = None,
         geometry: GeometryBudget | None = None,
         surface: Surface | None = None,
     ):
         """``surface`` is a canvas to draw on that exists already, of this size, in place of one in ``background``."""
-        super().__init__(max_objects=max_objects, max_saved_states=max_saved_states, trace_calls=trace_calls)
+        super().__init__(trace_calls=trace_calls)
         if max_bitmap_pixels < 0:
             raise ValueError("Bitmap pixel limit must be nonnegative")
         # Contexts of one picture can share an allowance, which then replaces the limits given here.
-        self._geometry_budget = geometry or GeometryBudget(
-            max_geometry_points, BITMAP_WORK_FACTOR * max_bitmap_pixels, max_painted_pixels
+        self._geometry_budget = geometry or GeometryBudget.for_picture(
+            width, height, max_geometry_points, max_bitmap_pixels, max_painted_pixels
         )
         self.surface = surface if surface is not None else Surface(width, height, background)
         self.max_bitmap_pixels = max_bitmap_pixels
@@ -414,6 +369,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         context = cls(1, 1, trace_calls=False, fonts=fonts)
         context._state = state
         return context
+
+    def extend_limits(self, size: int) -> None:
+        self._geometry_budget.grow(size)
 
     @property
     def state(self) -> DrawingState:
@@ -480,14 +438,14 @@ class RasterContext(ExecutionContext[DrawingState]):
         return [(int32(x), int32(y)) for x, y in points]
 
     def _prepare_effect(self, call):
-        """Preparation lives beside its handler; simple state calls need none."""
+        """Preparation lives beside its handler; simple calls need none."""
         prepare = getattr(self, f"_prepare_{call.name}", None)
         return prepare(call.kwargs) if prepare is not None else None
 
     def prepare(self, call: Call):
         token = super().prepare(call)
         call = token.call
-        handler = getattr(self, f"_apply_{call.name}", None)
+        handler = self._apply_state_call if call.name in STATE_CALLS else getattr(self, f"_apply_{call.name}", None)
         if handler is None:
             raise UnsupportedOperation(call.name)
         try:
@@ -511,9 +469,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         # Input rejection belongs in prepare; execution failures are fatal.
         with self._geometry_budget.activate():
             if prepared is not NATIVE_FAILURE:
-                restarts = handler(call, prepared, result)
-                if call.name in STYLE_RESTARTING_CALLS and restarts:
-                    self._state.dash = (self._state.dash[0], 0)
+                handler(call, prepared, result)
                 if call.name in POSITION_INVALIDATING_CALLS:
                     # Drawing leaves the cached device position to be
                     # recomputed from the logical position when next used.
@@ -526,6 +482,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             result = Handle(0, result.kind, self)
             self._objects[result] = None
         return result
+
+    def _apply_state_call(self, call, prepared, result):
+        getattr(self._state, call.name)(**call.kwargs)
 
     def _apply_escape(self, call, prepared, result):
         pass  # Printer escapes have no effect on a bitmap DC.
@@ -597,24 +556,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         self._state.palette.resize(a["count"])
 
-    def _apply_set_map_mode(self, call, prepared, result):
-        mode = call.kwargs["mode"]
-        if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
-            return False  # Other modes fail natively.
-        restarts = mode not in (self.mapping.mode, MM_ANISOTROPIC)
-        self.mapping.set_mode(mode)
-        return restarts
-
-    def _apply_set_brush_origin(self, call, prepared, result):
-        self._state.brush_origin = (call.kwargs["x"], call.kwargs["y"])
-
-    def _prepare_set_arc_direction(self, a):
-        if a["direction"] not in (1, 2):
-            raise InvalidOperation("Arc direction is AD_COUNTERCLOCKWISE or AD_CLOCKWISE")
-
-    def _apply_set_arc_direction(self, call, prepared, result):
-        self._state.arc_direction = call.kwargs["direction"]
-
     def _advanced_arc(self, box, start, end, closure="open", *, inside_frame=False):
         """A GM_ADVANCED arc figure in world orientation; see ``advanced_arc``.
 
@@ -633,6 +574,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             closure=closure,
             null_pen=self._state.pen.style == PS_NULL,
             inside_frame=width,
+            whole_pixels=self.mapping.graphics_mode == GM_COMPATIBLE,
         )
 
     def stroke_from_position(self, path, end, *, cached=False):
@@ -669,7 +611,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         box = (a["left"], a["top"], a["right"], a["bottom"])
         end = (a["end_x"], a["end_y"])
-        if self.mapping.graphics_mode == GM_COMPATIBLE:
+        if not self._world_box:
             path = self.compatible_arc(a)
         else:
             path = self._advanced_arc(box, (a["start_x"], a["start_y"]), end, inside_frame=True)
@@ -704,163 +646,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             self.mapping, box, a["start"], a["sweep"], null_pen=self._state.pen.style == PS_NULL
         )
         self.stroke_from_position(path, (x + radius * cosine, y + radius * sine))
-
-    def _prepare_set_miter_limit(self, a):
-        if not a["limit"] >= 1:
-            raise InvalidOperation("Miter limits are at least 1")
-
-    def _apply_set_miter_limit(self, call, prepared, result):
-        self._state.miter_limit = float(call.kwargs["limit"])
-
-    def _prepare_set_graphics_mode(self, a):
-        if a["mode"] not in (GM_COMPATIBLE, GM_ADVANCED):
-            raise InvalidOperation(f"Graphics mode {a['mode']}")
-        if a["mode"] == GM_COMPATIBLE and self.mapping.world != IDENTITY_TRANSFORM:
-            raise InvalidOperation("GM_COMPATIBLE requires an identity world transform")
-
-    def _apply_set_graphics_mode(self, call, prepared, result):
-        self.mapping.graphics_mode = call.kwargs["mode"]
-
-    def _prepare_set_world_transform(self, a):
-        transform = tuple(float32(a[name]) for name in ("m11", "m12", "m21", "m22", "dx", "dy"))
-        if self.mapping.graphics_mode != GM_ADVANCED:
-            raise InvalidOperation("World transforms require GM_ADVANCED")
-        if not in_world_range(transform):
-            raise InvalidOperation("Singular world transform")
-        return transform
-
-    def _apply_set_world_transform(self, call, prepared, result):
-        restarts = not self.mapping.world == prepared == IDENTITY_TRANSFORM
-        self.mapping.world = prepared
-        return restarts
-
-    def _prepare_modify_world_transform(self, a):
-        matrix = tuple(float32(a[name]) for name in ("m11", "m12", "m21", "m22", "dx", "dy"))
-        if self.mapping.graphics_mode != GM_ADVANCED:
-            raise InvalidOperation("World transforms require GM_ADVANCED")
-        world = modified_world(self.mapping.world, a["mode"], matrix)
-        if world is None:
-            raise InvalidOperation("ModifyWorldTransform fails for this matrix or mode")
-        return world
-
-    _apply_modify_world_transform = _apply_set_world_transform
-
-    def _apply_set_layout(self, call, prepared, result):
-        # Only right-to-left layout and bitmap orientation affect drawing.
-        restarts = (self.mapping.layout ^ call.kwargs["layout"]) & 1
-        self.mapping.set_layout(call.kwargs["layout"] & 9)
-        return restarts
-
-    def _apply_set_polygon_fill_mode(self, call, prepared, result):
-        # Any value other than WINDING fills as ALTERNATE.
-        self._state.polygon_fill_mode = WINDING if call.kwargs["mode"] == WINDING else ALTERNATE
-
-    def _apply_set_rop2(self, call, prepared, result):
-        # GDI keeps the low byte and wraps it into the sixteen mixes, so 0 is
-        # R2_WHITE and 17 is R2_BLACK.
-        self._state.rop2 = (((call.kwargs["mode"] & 0xFF) - 1) & 15) + 1
-
-    def _prepare_set_color_adjustment(self, a):
-        adjustment = ColorAdjustment(
-            a["flags"],
-            a["illuminant"],
-            (a["red_gamma"], a["green_gamma"], a["blue_gamma"]),
-            a["black"],
-            a["white"],
-            a["contrast"],
-            a["brightness"],
-            a["colorfulness"],
-            a["tint"],
-        )
-        if not (
-            min(adjustment.gamma) >= 2500
-            and max(adjustment.gamma) <= 65000
-            and 0 <= adjustment.black <= 4000
-            and 6000 <= adjustment.white <= 10000
-            and all(
-                -100 <= value <= 100
-                for value in (adjustment.contrast, adjustment.brightness, adjustment.colorfulness, adjustment.tint)
-            )
-            and adjustment.illuminant <= 8
-            and not adjustment.flags & ~3
-        ):
-            raise InvalidOperation("COLORADJUSTMENT field out of range")
-        return adjustment
-
-    def _apply_set_color_adjustment(self, call, prepared, result):
-        self._state.color_adjustment = prepared
-
-    def _apply_set_stretch_mode(self, call, prepared, result):
-        # Values outside the four modes stretch as WHITEONBLACK.
-        mode = call.kwargs["mode"]
-        self._state.stretch_mode = (
-            mode if mode in (BLACKONWHITE, WHITEONBLACK, COLORONCOLOR, HALFTONE) else WHITEONBLACK
-        )
-
-    def _apply_set_background_mode(self, call, prepared, result):
-        # The value is kept as given; drawing paints a background only for OPAQUE.
-        self._state.background_mode = call.kwargs["mode"]
-
-    def _apply_set_background_color(self, call, prepared, result):
-        a = call.kwargs
-        self._state.background_color = logical_color(a["color"])
-
-    def _apply_set_text_color(self, call, prepared, result):
-        a = call.kwargs
-        self._state.text_color = logical_color(a["color"])
-
-    def _apply_set_text_alignment(self, call, prepared, result):
-        a = call.kwargs
-        self._state.text_state = replace(self._state.text_state, alignment=a["alignment"])
-
-    def _apply_set_text_character_extra(self, call, prepared, result):
-        a = call.kwargs
-        self._state.text_state = replace(self._state.text_state, character_extra=a["extra"])
-
-    def _apply_set_text_justification(self, call, prepared, result):
-        a = call.kwargs
-        self._state.text_state = replace(self._state.text_state, justification=(a["break_count"], a["break_extra"]))
-
-    def _apply_set_mapper_flags(self, call, prepared, result):
-        a = call.kwargs
-        self._state.text_state = replace(self._state.text_state, mapper_flags=a["flags"])
-
-    def _apply_set_window_origin(self, call, prepared, result):
-        a = call.kwargs
-        self.mapping.window_origin = a["x"], a["y"]
-
-    def _apply_set_viewport_origin(self, call, prepared, result):
-        a = call.kwargs
-        self.mapping.viewport_origin = a["x"], a["y"]
-
-    def _apply_set_window_extent(self, call, prepared, result):
-        return self.mapping.set_extent(window=True, **call.kwargs)
-
-    def _apply_set_viewport_extent(self, call, prepared, result):
-        return self.mapping.set_extent(window=False, **call.kwargs)
-
-    def _apply_offset_window_origin(self, call, prepared, result):
-        a = call.kwargs
-        x, y = self.mapping.window_origin
-        self.mapping.window_origin = x + a["x"], y + a["y"]
-
-    def _apply_offset_viewport_origin(self, call, prepared, result):
-        a = call.kwargs
-        x, y = self.mapping.viewport_origin
-        self.mapping.viewport_origin = x + a["x"], y + a["y"]
-
-    def _apply_scale_window_extent(self, call, prepared, result):
-        name = call.name
-        a = call.kwargs
-        return self.mapping.scale_extent(
-            window=name == "scale_window_extent",
-            xn=a["x_numerator"],
-            xd=a["x_denominator"],
-            yn=a["y_numerator"],
-            yd=a["y_denominator"],
-        )
-
-    _apply_scale_viewport_extent = _apply_scale_window_extent
 
     def _prepare_create_pen(self, a):
         # CreatePenIndirect uses CreatePen, not ExtCreatePen: unrecognized
@@ -1065,7 +850,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._state.position = a["x"], a["y"]
         self._state.device_position = None
         self._state.fixed_position = None
-        return not self._state.recording_path
+        if not self._state.recording_path:
+            self._state.dash = (self._state.dash[0], 0)
 
     def _prepare_line_to(self, a):
         # LineTo fails once its device end point's next 28.4 pixel overflows.
@@ -1725,7 +1511,10 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _capture_saved_state(self):
         self._state.use_pen()
-        return self._state.snapshot()
+        saved = self._state.snapshot()
+        self._state.saved_clips += saved.clip.beyond(self._saved[-1].clip if self._saved else ClipRegion())
+        self._geometry_budget.keep(self._state.saved_clips)
+        return saved
 
     def _restore_saved_state(self, state):
         self._state = state
@@ -1794,7 +1583,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if self.mapping.rotated:
             # The region's outline is transformed and filled as a polygon.
             loops = region_outlines(region.rectangles())
-            contours = tuple([self.mapping.fixed_point(*point) for point in loop] for loop in loops)
+            contours = tuple([self.mapping.figure_point(*point) for point in loop] for loop in loops)
             if _too_tall(contours):
                 return
             region = PolygonRegion(contours).clipped(self._bounds)
@@ -1812,6 +1601,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 region = region.transformed(self.mapping.region_point)
         brush = self._region_brush(a["brush"]) if "brush" in a else self._state.brush
         for left, top, right, bottom in region.rectangles():
+            # A few bytes can draw a large region again, so what each of its spans takes counts.
+            charge_painting(2 * PAINTED_END_WORK * max(0, min(self.surface.height, bottom) - max(0, top)))
             if name == "invert_region":
                 for y in range(max(0, top), min(self.surface.height, bottom)):
                     painter.span(y, left, right, (0, 0, 0), operation=R2_NOT)
@@ -1857,7 +1648,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         # Native EBOX decrements RTL logical X edges before transforming.
         # Rectangle's wide-pen path enters EBOX after its own decrement.
         shift = int(self.mapping.rtl) * (1 + (name == "rectangle" and not pen.cosmetic))
-        advanced = self.mapping.graphics_mode == GM_ADVANCED
+        advanced = self._world_box
+        if self.mapping.graphics_mode == GM_COMPATIBLE and name == "rectangle" and not self.mapping.rotated:
+            advanced = advanced and self._state.pen.style != PS_NULL and not pen.cosmetic
         box = self._advanced_box(name, a, pen) if advanced else self._compatible_box(name, a, shift)
         # In GM_COMPATIBLE an ExtCreatePen pen draws the far edges of an ellipse's box, and a
         # geometric one those of a rectangle's, which CreatePen pens and paths leave out.
@@ -1919,6 +1712,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         # GM_ADVANCED boxes were inset at their transformed corners.
         return inset if box.advanced is None else box.advanced, covered
 
+    @property
+    def _world_box(self) -> bool:
+        """Whether shapes are drawn as in GM_ADVANCED, as they still are with a world transform it left behind."""
+        return self.mapping.graphics_mode == GM_ADVANCED or self.mapping.world != IDENTITY_TRANSFORM
+
     def _advanced_box(self, name, a, pen) -> ShapeBox:
         """The box of a GM_ADVANCED call.
 
@@ -1935,6 +1733,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         rt, lt, lb = self.mapping.fixed_points(
             ((logical_right, logical_top), (logical_left, logical_top), (logical_left, logical_bottom))
         )
+        if self.mapping.graphics_mode == GM_COMPATIBLE:
+            rt, lt, lb = ((x + 8 & ~15, y + 8 & ~15) for x, y in (rt, lt, lb))
         width = self._state.pen.width
         covered = width > min(logical_right - logical_left, abs(logical_bottom - logical_top))
         if self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic and not covered:
@@ -2227,7 +2027,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         figures = self._state.path_figures(close=False)
         self._state.path = None
         painter = self._painter()
-        for figure in figures:
+        for figure in figures if painter.strokes(figures) else ():
             painter.stroke_path(figure)
 
     def _apply_stroke_and_fill_path(self, call, prepared, result):

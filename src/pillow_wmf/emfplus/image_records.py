@@ -4,6 +4,7 @@ from collections import OrderedDict
 from functools import partial
 
 from ..gdi import UnsupportedOperation
+from ..limits import largest_bitmap
 from .antialias import Grid
 from .areas import Area
 from .compositing import Compositing
@@ -61,7 +62,7 @@ class ImagePainter:
         """Decode an image, or find out why it cannot be, and make room for it."""
         limit = self._graphics.max_bitmap_pixels
         try:
-            image = load_image(bitmap, limit)
+            image = load_image(bitmap, largest_bitmap(limit, len(bitmap.data)))
         except UnreadableImage:
             return None
         except UnsupportedOperation as error:

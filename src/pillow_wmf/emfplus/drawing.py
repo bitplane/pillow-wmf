@@ -67,7 +67,7 @@ class RectsRecord(FixedRecord):
         values = read_fields(reader, cls.fields)
         bits = cls.split_flags(flags)
         layout, size = ("4h", 8) if bits["compressed"] else ("4f", 16)
-        count = check_count(reader.unpack("I")[0], reader, size, limits, "rectangle")
+        count = check_count(reader.unpack("I")[0], reader, size, "rectangle")
         rects = tuple(reader.unpack(layout) for _ in range(count))
         return cls(**values, rects=rects, **bits, trailing=reader.rest())
 
@@ -199,7 +199,7 @@ class DrawDriverString(Record):
     def read(cls, flags: int, reader: Reader, limits: Limits):
         start = reader.position
         brush, options, present, count = reader.unpack("4I")
-        check_count(count, reader, 10, limits, "glyph")
+        check_count(count, reader, 10, "glyph")
         glyphs = reader.unpack(f"{count}H")
         positions = Points.read(reader, count, 0, limits)
         matrix = reader.unpack("6f") if present else None

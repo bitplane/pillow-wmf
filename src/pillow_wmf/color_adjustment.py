@@ -61,6 +61,17 @@ class ColorAdjustment:
     tint: int = 0
 
     @property
+    def valid(self) -> bool:
+        """Whether SetColorAdjustment accepts the fields. The least gamma, documented as 2500, is octal in its header."""
+        return (
+            all(0o2500 <= value <= 65000 for value in self.gamma)
+            and 0 <= self.black <= 4000
+            and 6000 <= self.white <= 10000
+            and all(-100 <= value <= 100 for value in (self.contrast, self.brightness, self.colorfulness, self.tint))
+            and self.illuminant <= 8
+        )
+
+    @property
     def neutral_tables(self) -> bool:
         return self.tables == NEUTRAL.tables
 

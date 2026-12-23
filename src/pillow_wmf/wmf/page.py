@@ -9,7 +9,7 @@ from copy import copy
 from dataclasses import dataclass, field
 from math import sqrt
 
-from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT
+from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC
 from ..mapping import REFERENCE_DEVICE, UNITS_PER_INCH, Mapping
 from .binary import Limits
 from .constants import RecordType
@@ -108,8 +108,7 @@ class _State:
     def apply(self, record) -> None:
         mapping = self.mapping
         if isinstance(record, SetMapMode):
-            if record.mode != mapping.mode and MM_TEXT <= record.mode <= MM_ANISOTROPIC:
-                mapping.set_mode(record.mode)
+            if mapping.set_mode(record.mode):
                 self.fixed = self.fixed or record.mode != MM_ANISOTROPIC
         elif isinstance(record, SetWindowExt):
             mapping.set_extent(window=True, x=record.x, y=record.y)
@@ -119,10 +118,9 @@ class _State:
             mapping.set_extent(window=False, x=record.x, y=record.y)
             self.fixed = self.fixed or bool(record.x and record.y)
         elif isinstance(record, SetViewportOrg):
-            mapping.viewport_origin = record.x, record.y
+            mapping.set_origin(window=False, x=record.x, y=record.y)
         elif isinstance(record, OffsetViewportOrg):
-            x, y = mapping.viewport_origin
-            mapping.viewport_origin = x + record.x, y + record.y
+            mapping.offset_origin(window=False, x=record.x, y=record.y)
         elif isinstance(record, ScaleWindowExt | ScaleViewportExt):
             window = isinstance(record, ScaleWindowExt)
             scaled = mapping.scale_extent(
@@ -198,8 +196,6 @@ def find_page(source: bytes, max_pixels: int) -> Page | None:
             continue
         record = decode_record(function, payload, limits)
         if isinstance(record, SaveDC):
-            if len(levels) >= limits.max_saved_states:
-                break
             levels.append(state.saved())
         elif isinstance(record, RestoreDC):
             level = record.saved_dc if record.saved_dc > 0 else len(levels) + record.saved_dc + 1

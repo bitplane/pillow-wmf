@@ -25,7 +25,9 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
 
     An EMF plays in GM_ADVANCED, while a new context starts in GM_COMPATIBLE,
     whose curves, rounded corners and inside-frame pens can differ by some
-    pixels: set GM_ADVANCED before drawing to see what a replay draws.
+    pixels: set GM_ADVANCED before drawing to see what a replay draws. A world
+    transform set in GM_COMPATIBLE has no effect live, but is recorded and
+    moves what follows it in a replay.
 
     An EMF also plays every page as one transform over its own. An arc_to
     that no move_to came before starts at the old origin live and at the new
@@ -50,11 +52,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
             backend._check_usable()
             if backend._revision or getattr(backend, "records", ()):
                 raise ValueError("Recording must start with fresh contexts")
-        super().__init__(
-            trace_calls=trace_calls,
-            max_objects=min(drawing.max_objects, recorder.max_objects),
-            max_saved_states=min(drawing.max_saved_states, recorder.max_saved_states),
-        )
+        super().__init__(trace_calls=trace_calls)
         self.drawing = drawing
         self.recorder = recorder
         self._backends = (drawing, recorder)
@@ -66,6 +64,9 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
         """The live image; mutating it directly bypasses recording."""
         self._check_usable()
         return self.drawing.image
+
+    def extend_limits(self, size: int) -> None:
+        self.drawing.extend_limits(size)
 
     def _check_usable(self):
         super()._check_usable()

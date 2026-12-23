@@ -109,7 +109,7 @@ def pack_sized_object(value: GraphicsObject) -> bytes:
 
 
 def read_floats(reader: Reader, limits: Limits, what: str) -> tuple[float, ...]:
-    count = check_count(reader.unpack("I")[0], reader, 4, limits, what)
+    count = check_count(reader.unpack("I")[0], reader, 4, what)
     return reader.unpack(f"{count}f")
 
 
@@ -215,9 +215,9 @@ class StringFormat(GraphicsObject):
         )
         values = dict(zip(names, reader.unpack(cls.LAYOUT), strict=True))
         tabs, ranges = reader.unpack("II")
-        check_count(tabs, reader, 4, limits, "tab stop")
+        check_count(tabs, reader, 4, "tab stop")
         values["tab_stops"] = reader.unpack(f"{tabs}f")
-        check_count(ranges, reader, 8, limits, "character range")
+        check_count(ranges, reader, 8, "character range")
         values["ranges"] = tuple(reader.unpack("2i") for _ in range(ranges))
         return values
 

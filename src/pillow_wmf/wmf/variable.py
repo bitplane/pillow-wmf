@@ -3,17 +3,15 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from .binary import FormatError, Limits, Reader, ResourceLimitError, pack
+from .binary import FormatError, Limits, Reader, pack
 from .constants import RecordType
 from .objects import BitmapData, Font, Palette, Region
 from .records import Record, register
 
 
-def read_points(reader: Reader, count: int, limits: Limits) -> tuple[tuple[int, int], ...]:
+def read_points(reader: Reader, count: int) -> tuple[tuple[int, int], ...]:
     if count > reader.remaining // 4:
         raise FormatError("Invalid point count")
-    if count > limits.max_points:
-        raise ResourceLimitError("Invalid point count: limit exceeded")
     return tuple(reader.unpack("hh") for _ in range(count))
 
 
@@ -27,7 +25,7 @@ class PointsRecord(Record):
     @classmethod
     def read(cls, reader: Reader, function: int, limits: Limits):
         count = reader.unpack("H")[0]
-        points = read_points(reader, count, limits)
+        points = read_points(reader, count)
         return cls(points, wire_function=function, trailing=reader.rest())
 
 
@@ -62,9 +60,7 @@ class PolyPolygon(Record):
         sizes = reader.unpack("H" * count)
         if sum(sizes) > reader.remaining // 4:
             raise FormatError("Invalid point count")
-        if max(count, sum(sizes)) > limits.max_points:
-            raise ResourceLimitError("Point limit exceeded")
-        polygons = tuple(read_points(reader, size, limits) for size in sizes)
+        polygons = tuple(read_points(reader, size) for size in sizes)
         return cls(polygons, wire_function=function, trailing=reader.rest())
 
 
@@ -145,8 +141,6 @@ class ExtTextOut(Record):
         rectangle = reader.unpack("4h") if options & 6 else None
         text = reader.take(count)
         padding = reader.take(count % 2)
-        if reader.remaining // 2 > limits.max_points:
-            raise ResourceLimitError("Text advance limit exceeded")
         advances = reader.unpack("h" * (reader.remaining // 2))
         return cls(x, y, text, options, rectangle, advances, padding, wire_function=function, trailing=reader.rest())
 

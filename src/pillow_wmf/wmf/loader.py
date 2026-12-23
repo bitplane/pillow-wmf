@@ -3,10 +3,10 @@
 import struct
 from dataclasses import replace
 
+from ..binary import FormatError, Limits, Reader, ResourceLimitError, check_size
 from ..emf import Metafile as EnhancedMetafile
 from ..emf import loader as emf_loader
 from ..placement import Placement as Placement
-from .binary import FormatError, Limits, Reader, ResourceLimitError
 from .constants import RecordType
 from .embedded import enhanced_metafile, first_chunk
 from .file import Header, Metafile
@@ -14,7 +14,6 @@ from .page import PREFIX_BYTES, Page, find_page, records, shaped
 from .player import play
 from .records import decode_record
 
-FORMAT = "WMF"
 PLACEABLE_KEY = b"\xd7\xcd\xc6\x9a"
 PLACEABLE_SIZE = 22
 # Enough to identify the format and read its placement.
@@ -73,8 +72,7 @@ def read(data: bytes, limits: Limits | None = None) -> Metafile:
     limits = limits if limits is not None else Limits()
     if not isinstance(data, bytes):
         raise TypeError("Input must be immutable bytes")
-    if len(data) > limits.max_bytes:
-        raise ResourceLimitError("File byte limit exceeded")
+    check_size(data, limits)
     if data.startswith(PLACEABLE_KEY):
         if len(data) < PLACEABLE_SIZE:
             raise FormatError("Truncated placeable WMF header")

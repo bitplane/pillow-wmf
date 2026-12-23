@@ -255,6 +255,8 @@ state-review-delete-brush-saved1
 state-review-delete-palette-saved1
 state-review-delete-pen-saved1
 state-review-null-frame_region-core-dib
+state-review-layout-turns
+state-review-unknown-modes
 """
 
 # Layout flags and palette mutations lack adequate real-world corpus coverage.

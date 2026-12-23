@@ -13,7 +13,7 @@ from PIL import Image
 
 from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
-from .decoding import decoded, dots_per_metre, grey_image, inflated, open_image, rgba
+from .decoding import decoded, grey_image, inflated, open_image, per_metre, resolution, rgba
 from .pixels import REFERENCE_DPI, StoredPixels, UnreadableImage, check_size
 
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -26,13 +26,18 @@ PNG_RGB_KEY = 6  # The size of a transparent colour.
 PNG_PIECE = 0xFE00  # Longer rows are inflated in pieces of this size.
 PNG_FILTERS = 5
 PNG_BAND = 256  # Of a damaged stream, Windows keeps whole bands of rows that take at least these many bytes.
+PNG_CHUNK_WORK = 200  # Of each one, however short.
 PNG_END = b"\0\0\0\0IEND\xae\x42\x60\x82"
 
 
 def load_png(data: bytes, limit: int) -> StoredPixels:
-    data = with_right_crcs(_without_chunks_after_pixels(data))
+    data = _without_chunks_after_pixels(data)
+    charge_bitmap_work(sum(PNG_CHUNK_WORK for _ in png_chunks(data)))
+    data = with_right_crcs(_with_known_filters(data))
     header = png_chunk(data, b"IHDR")
-    resolution, transparent = png_chunk(data, b"pHYs"), png_chunk(data, b"tRNS")
+    if header is not None and len(header) >= 13 and header[12] > 1:
+        raise UnreadableImage(f"Windows does not open a PNG image of interlace method {header[12]}")
+    physical, transparent = png_chunk(data, b"pHYs"), png_chunk(data, b"tRNS")
     colors_16 = header is not None and header[8:10] == bytes((16, PNG_RGB))
     if header is not None and header[8:9] == b"\x10" and transparent is not None:
         # Its 16-bit colour is compared here, with all its bits; with alpha, or of another size, it is ignored.
@@ -51,8 +56,8 @@ def load_png(data: bytes, limit: int) -> StoredPixels:
     if complete is not data:
         image = open_image(complete, "PNG", limit)
     dpi = REFERENCE_DPI
-    if resolution is not None and len(resolution) >= 9 and resolution[8] == 1:
-        dpi = dots_per_metre(*struct.unpack_from(">II", resolution))
+    if physical is not None and len(physical) >= 9 and physical[8] == 1:
+        dpi = resolution(*struct.unpack_from(">II", physical), per_metre)
     if header[8] > 8:
         if image.mode == "I;16":
             return rgba(grey_image(image, transparent), dpi, stored_premultiplied=True)
@@ -73,6 +78,15 @@ def _without_chunks_after_pixels(data: bytes) -> bytes:
         elif pixels:
             return data[:at] + PNG_END
     return data
+
+
+def _with_known_filters(data: bytes) -> bytes:
+    """The file with filter method 0, the only one there is: Windows does not look at the number, but Pillow does."""
+    out = bytearray(data)
+    for at, name, size in png_chunks(data):
+        if name == b"IHDR" and size >= 13 and at + 8 + 13 <= len(data):
+            out[at + 8 + 11] = 0
+    return bytes(out)
 
 
 def _keyed(image: Image.Image, data: bytes, key: bytes) -> Image.Image:
@@ -109,15 +123,14 @@ def png_chunk(data: bytes, wanted: bytes) -> bytes | None:
 
 def without_chunk(data: bytes, wanted: bytes) -> bytes:
     """The file without the chunks of a type before the image data."""
-    found = []
+    kept, start = [], 0
     for at, name, size in png_chunks(data):
         if name == b"IDAT":
             break
         if name == wanted:
-            found.append((at, at + size + 12))
-    for start, end in reversed(found):
-        data = data[:start] + data[end:]
-    return data
+            kept.append(data[start:at])
+            start = at + size + 12
+    return b"".join((*kept, data[start:]))
 
 
 def with_windows_transparency(data: bytes, depth: int, kind: int) -> bytes:
@@ -162,16 +175,13 @@ def with_windows_transparency(data: bytes, depth: int, kind: int) -> bytes:
 
 def with_right_crcs(data: bytes) -> bytes:
     """The file with right checksums in the chunks before its pixels, which Windows does not check."""
-    found = []
+    out = bytearray(data)
     for at, name, size in png_chunks(data):
-        if name == b"IDAT" or at + 12 + size > len(data):
+        end = at + 8 + size
+        if name == b"IDAT" or end + 4 > len(data):
             break
-        right = struct.pack(">I", zlib.crc32(data[at + 4 : at + 8 + size]))
-        if data[at + 8 + size : at + 12 + size] != right:
-            found.append((at + 8 + size, right))
-    for at, right in found:
-        data = data[:at] + right + data[at + 4 :]
-    return data
+        struct.pack_into(">I", out, end, zlib.crc32(data[at + 4 : end]))
+    return bytes(out)
 
 
 def complete_png(data: bytes, header: bytes) -> bytes:

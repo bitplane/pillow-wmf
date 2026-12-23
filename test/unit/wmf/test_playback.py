@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from pillow_wmf import GDI, Call, Limits, Metafile, PlaybackError, Recorder, TraceContext, UnsupportedOperation, play
+from pillow_wmf import GDI, Call, Metafile, PlaybackError, Recorder, TraceContext, UnsupportedOperation, play
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.wmf import UnknownRecord, fixed, variable
 from pillow_wmf.wmf.objects import BitmapData, Font, Palette, Region, Scan
@@ -148,12 +148,10 @@ def test_failed_recording_does_not_change_context():
     assert pen.serial == 1
 
 
-def test_save_restore_ids_and_limits():
-    recorder = Recorder(max_saved_states=2)
+def test_save_restore_ids():
+    recorder = Recorder()
     assert recorder.save_dc() == 1
     assert recorder.save_dc() == 2
-    with pytest.raises(ValueError, match="limit"):
-        recorder.save_dc()
     recorder.restore_dc(1)
     assert recorder.save_dc() == 1
     recorder.restore_dc(-1)
@@ -255,11 +253,6 @@ def test_backend_creation_must_return_a_handle():
         play(Metafile.build([fixed.CreatePenIndirect(0, 1, 0, 0)]), Broken())
 
 
-def test_playback_resource_limit():
-    with pytest.raises(PlaybackError, match="limit"):
-        play(Metafile.build([fixed.MoveTo(1, 2)]), TraceContext(), limits=Limits(max_records=1))
-
-
 def test_bitmap_envelope_arguments_survive_playback():
     source = encode_dib24(RGBBitmap(1, 1, bytes(3)))
     recorder = Recorder()
@@ -275,12 +268,6 @@ def test_bitmap_envelope_arguments_survive_playback():
     trace = TraceContext()
     play(Metafile.from_bytes(recorder.to_bytes()), trace, strict=True)
     assert trace.calls == recorder.calls
-
-
-def test_player_saved_state_limit_with_independent_backend():
-    file = Metafile.build([fixed.SaveDC(), fixed.SaveDC()])
-    with pytest.raises(PlaybackError, match="saved-state limit"):
-        play(file, TraceContext(), limits=Limits(max_saved_states=1))
 
 
 def test_unsupported_save_restore_reports_both_records():

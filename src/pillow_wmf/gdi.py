@@ -305,6 +305,9 @@ class GDI:
         """
         raise UnsupportedOperation("get_clip_box")
 
+    def extend_limits(self, size: int) -> None:
+        """Allow what playing a file of this many bytes may take; nothing where drawing has no limits."""
+
     def set_meta_region(self) -> None:
         """Make the current clip the meta region and reset the clip."""
         return self.invoke(Call.make("set_meta_region"))
@@ -884,5 +887,5 @@ OPERATION_NAMES = frozenset(
     for name, method in vars(GDI).items()
     if callable(method)
     and not name.startswith("_")
-    and name not in {"invoke", "is_null_object", "prepare", "apply", "get_clip_box"}
+    and name not in {"invoke", "is_null_object", "prepare", "apply", "get_clip_box", "extend_limits"}
 )

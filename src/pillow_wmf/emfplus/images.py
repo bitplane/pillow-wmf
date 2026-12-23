@@ -31,7 +31,7 @@ class Palette:
     @classmethod
     def read(cls, reader: Reader, limits: Limits) -> "Palette":
         flags, count = reader.unpack("II")
-        check_count(count, reader, 4, limits, "palette entry")
+        check_count(count, reader, 4, "palette entry")
         return cls(reader.unpack(f"{count}I"), flags)
 
 

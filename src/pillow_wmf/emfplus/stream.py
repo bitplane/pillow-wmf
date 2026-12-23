@@ -62,8 +62,6 @@ class Payload:
             kind, flags, size, data_size = struct.unpack_from("<HHII", data, offset)
             if size < ENVELOPE_SIZE or size > reader.remaining or data_size != size - ENVELOPE_SIZE:
                 break
-            if len(records) >= limits.max_records:
-                raise ResourceLimitError("Record count limit exceeded")
             reader.take(ENVELOPE_SIZE)
             try:
                 records.append(decode_record(kind, flags, reader.take(data_size), limits))

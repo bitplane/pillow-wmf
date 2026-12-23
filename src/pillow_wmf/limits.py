@@ -1,7 +1,11 @@
-"""Default allocation/work policy, separate from WMF field sizes and GDI arithmetic.
+"""How much a file may cost to read and to draw, apart from what its format and GDI's arithmetic allow.
 
-Codec and playback Limits bound input structures and backend bookkeeping.
-Raster-specific allowances bound decoded pixels and expanded geometry.
+What is read takes time and memory in proportion to the file, so its size is the
+only limit: any number of records, points, objects and saved states is as good
+as the bytes they are stored in. What is drawn does not follow from the size. A
+few bytes can ask for millions of points and pixels, so each picture has
+allowances for those, and they grow with the picture and with the file. A large
+file may use as much as the small ones that its bytes could be shared out over.
 """
 
 from dataclasses import dataclass
@@ -9,31 +13,51 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Limits:
-    """Allocation/work limits; these are policy, not WMF format limits."""
+    """How large a file may be, in bytes.
+
+    Reading one takes up to about thirty times its size in memory. More than the
+    default is only refused so that a caller who takes files from anyone need
+    not think of it: give a larger number to read a larger file.
+    """
 
     max_bytes: int = 64 * 1024 * 1024
-    max_records: int = 100_000
-    max_points: int = 1_000_000
-    max_objects: int = 65_535
-    max_saved_states: int = 1024
 
     def __post_init__(self):
-        if any(value < 0 for value in vars(self).values()):
+        if self.max_bytes < 0:
             raise ValueError("Limits must be nonnegative")
+
+
+def largest_bitmap(limit: int, size: int) -> int:
+    """The most pixels that a bitmap of this many bytes may have, by the limit for a small one."""
+    return limit + limit * size // BITMAP_SHARE
 
 
 DEFAULT_LIMITS = Limits()
 DEFAULT_MAX_BITMAP_PIXELS = 16_777_216
+# The bytes of a bitmap that add this once more: by default a pixel for each bit,
+# so that only a compressed bitmap can be too large.
+BITMAP_SHARE = 1 << 21
 DEFAULT_MAX_GEOMETRY_POINTS = 1_000_000
+# The pixels of a picture that add its allowances for points and painted pixels
+# once more, so that covering a large one takes no greater part of them than
+# covering a small one.
+PICTURE_SHARE = 1 << 20
+# The bytes of a file that add them once more. The shortest records that draw the
+# most, dotted lines from edge to edge, take less than half of what this gives them.
+FILE_SHARE = 1 << 14
+# The same for the points that one record makes, which are in memory at the same time.
+RECORD_SHARE = 1 << 16
+# The bytes that the clips of saved states may take for each of those points.
+KEPT_BYTES = 160
 MAX_CURVE_POINTS = 65_536
 MAX_FILTER_TAPS = 65_536
 # Source pixels one context may read, as a multiple of the largest bitmap it
 # accepts, in units of one decoded pixel. Filters charge FILTERED_PIXEL_WORK for
 # each pixel they weigh in bulk, and SAMPLED_PIXEL_WORK for each read on its own.
+# A unit is about 10 nanoseconds.
 BITMAP_WORK_FACTOR = 64
-# What a picture of GDI+ may use beyond that for each of its own pixels, so that
-# drawing the whole of a large picture a few times is never too much. Its
-# charges are in units of about 10 nanoseconds.
+# What a picture may use beyond that for each of its own pixels, however small the
+# bitmaps have to be, so that drawing all of a large one a few times is never too much.
 CANVAS_WORK = 1024
 FILTERED_PIXEL_WORK = 4
 # What a painted pixel and a generated point take besides, in the same units, where
