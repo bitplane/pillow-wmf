@@ -592,7 +592,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 58
+    assert len(files) == 59
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -1135,15 +1135,12 @@ def test_universal_engine():
     assert [names[glyph] for glyph in run.glyphs] == ["mona.init", "mone.medi", "mona.fina"]
 
 
-def test_a_conjunct_is_one_cluster(load_script):
+def test_a_conjunct_is_one_cluster():
     """A ligature with the letter after a joiner takes that letter into the cluster before it, as in HarfBuzz."""
-    script = load_script("kerning_font.py")
-    glyphs = script["UNIVERSAL_GLYPHS"] | {"joiner": (0x200D, 0, None), "sub": (None, 0, (-300, -300, -60, -200))}
-    rule = "feature rkrf { script sinh; sub lakuna joiner sika by sub; } rkrf;"
-    face = FontFace(script["font_bytes"]("Conjunct", glyphs, script["UNIVERSAL_FEATURES"] + rule))
+    face = FontFace.from_path(FONTS / "conjuncts.ttf")
     order = face_order(face)
-    run = Shaping().shape(face, "\u0d9a\u0dca\u200d\u0d9a\u0d9a", SINHALA, characters_of(face))
-    assert [order[index] for index in run.glyphs] == ["sika", "sub", "sika"]
+    run = Shaping().shape(face, "\u0d9a\u0dca\u200d\u0dbb\u0d9a", SINHALA, characters_of(face))
+    assert [order[index] for index in run.glyphs] == ["ka", "rakar", "ka"]
     assert run.clusters == [0, 0, 0, 0, 2]
 
 
