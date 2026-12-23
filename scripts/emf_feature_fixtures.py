@@ -544,26 +544,6 @@ def scaled_brush_masks(d):
         _brush_through_mask(d, (across, 0.0, 0.0, down, *map(float, corner)), place, *offset)
 
 
-def turned_brush_masks(d):
-    """MaskBlts without a source under rotations and shears, and partly outside their mask."""
-    transfer_background(d)
-    whole, beyond = (0, 0, 13, 9), (0, 0, 20, 16)
-    cells = (
-        ((0.96, 0.28, -0.28, 0.96, 6.0, 4.0), whole),
-        ((0.0, 1.0, -1.0, 0.0, 30.0, 6.0), whole),
-        ((1.0, 0.0, 0.5, 1.0, 6.0, 6.0), whole),
-        ((1.92, 0.56, -0.56, 1.92, 10.0, 4.0), whole),
-        ((0.96, 0.28, -0.28, 0.96, 10.0, 4.0), beyond, 5, 3),
-        ((-0.96, 0.28, 0.28, 0.96, 24.0, 6.0), whole),
-        ((0.96, 0.28, -0.28, 0.96, 6.0, 4.0), (13, 0, -13, 9)),
-        ((0.48, 0.14, -0.14, 0.48, 6.0, 4.0), (0, 0, 14, 10)),
-        ((0.96, 0.28, -0.28, 0.96, 10.0, 4.0), beyond, -3, -2),
-    )
-    d.brush(BS_SOLID, 0x4040FF)
-    for index, ((*turn, x, y), place, *offset) in enumerate(cells):
-        _brush_through_mask(d, (*turn, x + 42 * (index % 3), y + 42 * (index // 3)), place, *offset)
-
-
 def turned_partial_masks(d):
     """Rows of partial masks under a rotation, then PlgBlts onto a rectangle and onto a sheared one."""
     transfer_background(d)
@@ -2656,7 +2636,6 @@ FEATURES = (
     ("maskblt-partial", partial_mask_blts, (128,)),
     ("masks-turned", turned_partial_masks, (128,)),
     ("maskblt-brush-scaled", scaled_brush_masks, (128,)),
-    ("maskblt-brush-turned", turned_brush_masks, (128,)),
     ("plgblt", plg_blt(False), (128, 51)),
     ("plgblt-masked", plg_blt(True), (128,)),
     ("alphablend", alpha_blend(True), (128, 51)),

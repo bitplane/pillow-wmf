@@ -175,6 +175,11 @@ class TransferMask:
         x, y = x + self.left, y + self.top
         return 0 <= x < self.bitmap.width and 0 <= y < self.bitmap.height and self.bitmap.index(x, y) == 1
 
+    def holds(self, width, height) -> bool:
+        """Whether a transfer of this logical size stays within the mask."""
+        across, down = sorted((self.left, self.left + width)), sorted((self.top, self.top + height))
+        return across[0] >= 0 and across[1] <= self.bitmap.width and down[0] >= 0 and down[1] <= self.bitmap.height
+
 
 @dataclass(frozen=True)
 class MaskedPattern:
@@ -184,6 +189,12 @@ class MaskedPattern:
     mask: TransferMask
     foreground: int
     background: int
+
+    def operation(self, x, y) -> int:
+        """The ROP for the pixel this far into the box on the surface, over which the mask repeats unscaled."""
+        bitmap = self.mask.bitmap
+        chosen = bitmap.index((x + self.mask.left) % bitmap.width, (y + self.mask.top) % bitmap.height)
+        return self.foreground if chosen else self.background
 
 
 class _PaddedSource(Source):
@@ -1551,7 +1562,10 @@ class RasterContext(ExecutionContext[DrawingState]):
                 return NATIVE_FAILURE  # A ROP that reads the missing source fails.
             if a["mask"] is None:
                 return TransferAction.PATTERN
-            return MaskedPattern(a, self._transfer_mask(a), foreground, background)
+            mask = self._transfer_mask(a)
+            if not mask.holds(a["width"], a["height"]):
+                return NATIVE_FAILURE
+            return MaskedPattern(a, mask, foreground, background)
         if self.mapping.rotated:
             return self._prepare_rotated_mask_blt(a, arguments, foreground, background)
         if a["mask"] is None:
@@ -1599,8 +1613,12 @@ class RasterContext(ExecutionContext[DrawingState]):
             self._pat_blt(a["x"], a["y"], a["width"], a["height"], a["rop"] & 0x00FFFFFF)
 
     def _masked_pattern(self, transfer):
-        """A source-less MaskBlt: each mask bit picks the foreground or background pattern ROP."""
-        a, mask = transfer.arguments, transfer.mask
+        """A source-less MaskBlt: each mask bit picks the foreground or background pattern ROP.
+
+        Turned pages get the upright box of two corners here, where Windows
+        covers the parallelogram and turns the mask with it.
+        """
+        a = transfer.arguments
         painter = self._painter()
         brush = self._state.brush
         (x0, y0), (x1, y1) = self._point(a["x"], a["y"]), self._point(a["x"] + a["width"], a["y"] + a["height"])
@@ -1610,7 +1628,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         for y in range(max(0, y0), min(self.surface.height, y1)):
             charge_painting(len(columns))
             for x in columns:
-                operation = pattern_rop2(transfer.foreground if mask.selects(x - x0, y - y0) else transfer.background)
+                operation = pattern_rop2(transfer.operation(x - x0, y - y0))
                 if operation is None or not self._state.clip.contains(x, y):
                     continue
                 color = painter.brush_color_at(x, y, brush, opaque=True) or (0, 0, 0)
