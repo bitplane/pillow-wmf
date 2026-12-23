@@ -176,10 +176,10 @@ coords-mode-twips
 coords-fixed-ignores-extents-6
 coords-isotropic-order-viewport-first
 coords-isotropic-order-window-first
+coords-isotropic-when-used
 coords-half-ties-translated
 coords-scale-extents
 coords-mode-again
-coords-isotropic-when-used
 pen-table-rounding-boundaries
 pen-thin-size-limit-511-0
 pen-thin-size-limit-511-1

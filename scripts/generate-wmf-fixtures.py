@@ -641,28 +641,6 @@ def foundation_cases():
         filled_box(recorder)
         yield f"coords-isotropic-order-{'viewport-first' if reverse else 'window-first'}", recorder
 
-    recorder = mapped()
-    recorder.set_viewport_origin(8, 8)
-    recorder.set_window_extent(17, 19)
-    recorder.set_viewport_extent(40, 40)
-    recorder.scale_window_extent(2, 3, 3, 2)
-    recorder.scale_viewport_extent(3, 2, 2, 3)
-    markers(recorder)
-    yield "coords-scale-extents", recorder
-
-    recorder = mapped()
-    for index, modes in enumerate(((7, 7), (7, 8, 7), (8, 7), (8, 8))):
-        recorder.save_dc()
-        recorder.set_map_mode(modes[0])
-        recorder.set_window_extent(100, 50)
-        recorder.set_viewport_extent(60, 60)
-        recorder.set_viewport_origin(4 + 62 * (index % 2), 30 + 62 * (index // 2))
-        for mode in modes[1:]:
-            recorder.set_map_mode(mode)
-        filled_box(recorder, (0, -20, 60, 30))
-        recorder.restore_dc(-1)
-    yield "coords-mode-again", recorder
-
     # MM_ISOTROPIC units are made square when the page is next drawn on, not as each extent is set.
     recorder = mapped()
     window, viewport = recorder.set_window_extent, recorder.set_viewport_extent
@@ -688,6 +666,28 @@ def foundation_cases():
         filled_box(recorder, rectangle)
         recorder.restore_dc(-1)
     yield "coords-isotropic-when-used", recorder
+
+    recorder = mapped()
+    recorder.set_viewport_origin(8, 8)
+    recorder.set_window_extent(17, 19)
+    recorder.set_viewport_extent(40, 40)
+    recorder.scale_window_extent(2, 3, 3, 2)
+    recorder.scale_viewport_extent(3, 2, 2, 3)
+    markers(recorder)
+    yield "coords-scale-extents", recorder
+
+    recorder = mapped()
+    for index, modes in enumerate(((7, 7), (7, 8, 7), (8, 7), (8, 8))):
+        recorder.save_dc()
+        recorder.set_map_mode(modes[0])
+        recorder.set_window_extent(100, 50)
+        recorder.set_viewport_extent(60, 60)
+        recorder.set_viewport_origin(4 + 62 * (index % 2), 30 + 62 * (index // 2))
+        for mode in modes[1:]:
+            recorder.set_map_mode(mode)
+        filled_box(recorder, (0, -20, 60, 30))
+        recorder.restore_dc(-1)
+    yield "coords-mode-again", recorder
 
     recorder = mapped()
     recorder.set_viewport_origin(8, 8)
