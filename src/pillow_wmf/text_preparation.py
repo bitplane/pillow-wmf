@@ -137,7 +137,7 @@ class TextPreparation(LanguagePackText):
         language_pack, reversed_reading = self._language_pack(options, characters, face)
         analysed = language_pack and self._analysed(face)
         # A recording DC measures letters that do not join as any others.
-        if analysed and has_complex(characters, None if self.measuring else face):
+        if analysed and has_complex(characters, None if self.measuring else face, explicit):
             return self._complex_text(args, face, characters, reversed_reading, logical_origin, advances)
         if oriented and language_pack and self.measuring:
             return self._recorded_language_pack_text(

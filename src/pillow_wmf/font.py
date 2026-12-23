@@ -205,7 +205,7 @@ class FontFace:
         if script not in self._shapers:
             from .shaped_glyphs import ScriptShaper
 
-            self._shapers[script] = ScriptShaper.read(self, (script,))
+            self._shapers[script] = ScriptShaper.for_item(self, script)
         return self._shapers[script]
 
     def tables(self) -> LaterTables:

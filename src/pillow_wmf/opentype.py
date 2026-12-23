@@ -84,7 +84,8 @@ class OpenTypeLayout:
         self.mark_sets = [] if sets is None else [frozenset(coverage.glyphs) for coverage in sets.Coverage]
         table = font[self.TAG].table
         found = {record.ScriptTag: record.Script for record in reversed(table.ScriptList.ScriptRecord)}
-        script = next(found[tag] for tag in scripts or self.SCRIPTS if tag in found)
+        self.script = next(tag for tag in scripts or self.SCRIPTS if tag in found)
+        script = found[self.script]
         languages = {record.LangSysTag: record.LangSys for record in script.LangSysRecord or ()}
         language = languages.get(self.LANGUAGE, script.DefaultLangSys)
         indices = [] if language is None else list(language.FeatureIndex)
