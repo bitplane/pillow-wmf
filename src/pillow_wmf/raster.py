@@ -515,21 +515,31 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         self._state.palette.resize(a["count"])
 
-    def _advanced_arc(self, box, start, end, closure="open", *, inside_frame=False):
+    @property
+    def _clockwise(self) -> bool:
+        """Whether figures run clockwise: with AD_CLOCKWISE, or on a page that its layout mirrors, but not with both."""
+        return self.mapping.rtl != (self._state.arc_direction == 2)
+
+    def _shape_arguments(self, a, *, twice=False) -> dict:
+        """A shape's arguments, with its box where ``shape_edges`` puts it."""
+        left, right = self.mapping.shape_edges(a["left"], a["right"], twice=twice)
+        return {**a, "left": left, "right": right}
+
+    def _advanced_arc(self, a, closure="open"):
         """A GM_ADVANCED arc figure in world orientation; see ``advanced_arc``.
 
-        With ``inside_frame``, a wide inside-frame pen insets the box, and a
-        box narrower than the pen gives None.
+        A wide inside-frame pen insets the box, and a box narrower than the
+        pen gives None.
         """
         width = 0
-        if inside_frame and self._state.pen.style == PS_INSIDEFRAME and not self._painter().realized_pen.cosmetic:
+        if self._state.pen.style == PS_INSIDEFRAME and not self._painter().realized_pen.cosmetic:
             width = self._state.pen.width
         return advanced_arc(
             self.mapping,
-            box,
-            start,
-            end,
-            direction=self._state.arc_direction,
+            (a["left"], a["top"], a["right"], a["bottom"]),
+            (a["start_x"], a["start_y"]),
+            (a["end_x"], a["end_y"]),
+            direction=1 + self._clockwise,
             closure=closure,
             null_pen=self._state.pen.style == PS_NULL,
             inside_frame=width,
@@ -553,24 +563,19 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _apply_arc_to(self, call, prepared, result):
         a = call.kwargs
-        box = (a["left"], a["top"], a["right"], a["bottom"])
-        end = (a["end_x"], a["end_y"])
-        if not self._world_box:
-            path = self.compatible_arc(a)
-        else:
-            path = self._advanced_arc(box, (a["start_x"], a["start_y"]), end, inside_frame=True)
+        path = self._advanced_arc(self._shape_arguments(a)) if self._world_box else self.compatible_arc(a)
         if path is None:
             return  # A box narrower than an inside-frame pen: nothing happens.
         self.stroke_from_position(path)
 
     def compatible_arc(self, a):
         """The figure a GM_COMPATIBLE Arc of the same box and radials draws; None if it draws nothing."""
-        shift = int(self.mapping.rtl)
-        box = self._compatible_box("arc", a, shift)
+        a = self._shape_arguments(a)
+        box = self._compatible_box("arc", a)
         if box.empty:
             return None
         bounds, covered = self._pen_bounds(a, box, self._painter().realized_pen)
-        path = None if covered else self._arc_path("arc", a, box, bounds, shift)
+        path = None if covered else self._arc_path("arc", a, box, bounds)
         return path if path and path.commands else None
 
     def _prepare_angle_arc(self, a):
@@ -1544,13 +1549,11 @@ class RasterContext(ExecutionContext[DrawingState]):
             name = "rectangle"
         painter = self._painter()
         pen = painter.realized_pen
-        # Native EBOX decrements RTL logical X edges before transforming.
-        # Rectangle's wide-pen path enters EBOX after its own decrement.
-        shift = int(self.mapping.rtl) * (1 + (name == "rectangle" and not pen.cosmetic))
+        a = self._shape_arguments(a, twice=name == "rectangle" and not pen.cosmetic)
         advanced = self._world_box
         if self.mapping.graphics_mode == GM_COMPATIBLE and name == "rectangle" and not self.mapping.rotated:
             advanced = advanced and self._state.pen.style != PS_NULL and not pen.cosmetic
-        box = self._advanced_box(name, a, pen) if advanced else self._compatible_box(name, a, shift)
+        box = self._advanced_box(name, a, pen) if advanced else self._compatible_box(name, a)
         # In GM_COMPATIBLE an ExtCreatePen pen draws the far edges of an ellipse's box, and a
         # geometric one those of a rectangle's, which CreatePen pens and paths leave out.
         far = self._state.pen.geometric or (name == "ellipse" and self._state.pen.cosmetic)
@@ -1571,7 +1574,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         elif name == "round_rect":
             path, plain = self._round_rect_path(a, box, bounds)
         else:
-            path = self._arc_path(name, a, box, bounds, shift)
+            path = self._arc_path(name, a, box, bounds)
         if self._state.recording_path:
             # A path keeps the box an inside-frame pen would fill.
             self._record_figure(path if name == "arc" else replace(path, closed=True))
@@ -1646,10 +1649,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         bounds = min(xs), min(ys), max(xs), max(ys)
         return ShapeBox(*((value + 15) // 16 for value in bounds), bounds, (*lt, *rb), corners)
 
-    def _compatible_box(self, name, a, shift) -> ShapeBox:
-        """The box of a GM_COMPATIBLE call, its logical edges moved left by ``shift``."""
-        left, top = self._point(a["left"] - shift, a["top"])
-        right, bottom = self._point(a["right"] - shift, a["bottom"])
+    def _compatible_box(self, name, a) -> ShapeBox:
+        """The box of a GM_COMPATIBLE call."""
+        left, top = self._point(a["left"], a["top"])
+        right, bottom = self._point(a["right"], a["bottom"])
         backward = False
         if name != "rectangle":
             # Curves are built from the 28.4 box, inclusive at the far
@@ -1713,8 +1716,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         x0, y0, x1, y1 = box.oriented if bounds is box.advanced else bounds
         lt, rt, rb, lb = box.corners or ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
         # AD_CLOCKWISE walks the box from its other side, as a right-to-left layout does.
-        clockwise = self.mapping.rtl != (self._state.arc_direction == 2)
-        return DevicePath.polyline((rb, lb, lt, rt) if clockwise else (rt, lt, lb, rb), closed=True)
+        return DevicePath.polyline((rb, lb, lt, rt) if self._clockwise else (rt, lt, lb, rb), closed=True)
 
     def _ellipse_path(self, box, bounds) -> DevicePath:
         if box.corners:
@@ -1725,7 +1727,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             *box.pixels,
             null_pen=self._state.pen.style == PS_NULL,
             drawing_bounds=bounds,
-            clockwise=self.mapping.rtl != (self._state.arc_direction == 2),
+            clockwise=self._clockwise,
         )
         if box.backward:
             mirror = (box.left + box.right - 1) * 16
@@ -1754,22 +1756,14 @@ class RasterContext(ExecutionContext[DrawingState]):
         )
         return path, not width or not height
 
-    def _arc_path(self, name, a, box, bounds, shift) -> DevicePath:
-        advanced = box.advanced is not None and bounds is box.advanced
+    def _arc_path(self, name, a, box, bounds) -> DevicePath:
         closure = "open" if name == "arc" else name
-        if advanced and self._state.arc_direction == 2:
-            return self._advanced_arc(
-                (a["left"], a["top"], a["right"], a["bottom"]),
-                (a["start_x"], a["start_y"]),
-                (a["end_x"], a["end_y"]),
-                closure=closure,
-                inside_frame=True,
-            )
+        if box.advanced is not None and bounds is box.advanced:
+            return self._advanced_arc(a, closure)
         # GM_COMPATIBLE arcs run counterclockwise in device space, so
-        # a mirroring mapping reflects the radials; GM_ADVANCED arcs
-        # run counterclockwise in world space.
-        sx, sy = (1, 1) if advanced else (1 if value >= 0 else -1 for value in self.mapping.linear_scale)
-        x0, x1 = sorted((sx * (a["left"] - shift), sx * (a["right"] - shift)))
+        # a mirroring mapping reflects the radials.
+        sx, sy = (1 if value >= 0 else -1 for value in self.mapping.linear_scale)
+        x0, x1 = sorted((sx * a["left"], sx * a["right"]))
         y0, y1 = sorted((sy * a["top"], sy * a["bottom"]))
         return arc_figure(
             *box.pixels,
@@ -1777,12 +1771,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             (sx * a["end_x"], sy * a["end_y"]),
             closure=closure,
             null_pen=self._state.pen.style == PS_NULL,
-            drawing_bounds=box.oriented if advanced else bounds,
+            drawing_bounds=bounds,
             radial_bounds=(x0, y0, x1, y1),
-            # AD_CLOCKWISE reverses a GM_COMPATIBLE arc in device space.
-            clockwise=self.mapping.rtl != (not advanced and self._state.arc_direction == 2),
-            advanced=advanced,
-            corners=box.corners,
+            clockwise=self._clockwise,
         )
 
     _apply_ellipse = _apply_rectangle

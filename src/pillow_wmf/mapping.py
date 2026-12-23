@@ -218,6 +218,12 @@ class Mapping:
         return self.identity_page and self.world == IDENTITY_TRANSFORM
 
     @property
+    def page_scale(self):
+        """The signed scale of the page alone, without the world transform."""
+        x, y = (Fraction(_page_extent(v, w), w) for w, v in zip(*self.extents, strict=True))
+        return (-x if self.rtl else x), y
+
+    @property
     def linear_scale(self):
         """Signed linear transform for pen support and logical directions.
 
@@ -228,9 +234,8 @@ class Mapping:
         if self.rotated:
             m11, m12, m21, m22 = (_exact(value) for value in self.device_world[:4])
             return tuple(_exact(hypot(a, b)) for a, b in ((m11, m12), (m21, m22)))
-        x, y = (Fraction(_page_extent(v, w), w) for w, v in zip(*self.extents, strict=True))
-        x, y = x * _exact(self.world[0]), y * _exact(self.world[3])
-        return (-x if self.rtl else x), y
+        x, y = self.page_scale
+        return x * _exact(self.world[0]), y * _exact(self.world[3])
 
     @property
     def translation_only(self) -> bool:
@@ -327,6 +332,16 @@ class Mapping:
             # A unit scale is a translation, applied to integers exactly.
             return _sixteenths(x) + fixed(origin_x), _sixteenths(y) + fixed(origin_y)
         return fixed(float32(x * scale_x)) + fixed(origin_x), fixed(float32(y * scale_y)) + fixed(origin_y)
+
+    def shape_edges(self, left: int, right: int, *, twice=False) -> tuple[int, int]:
+        """The logical edges that GDI maps for those of a shape.
+
+        On a page that its layout mirrors they are one unit further left,
+        where the pixel that they leave out is on the right again. GDI does
+        that ``twice`` to a rectangle whose pen is wide.
+        """
+        shift = self.rtl * (1 + twice)
+        return left - shift, right - shift
 
     def region_point(self, x: int, y: int) -> tuple[int, int]:
         """The pixel a corner of a region that is drawn falls on: GM_ADVANCED takes the ceiling of its 28.4 position."""
