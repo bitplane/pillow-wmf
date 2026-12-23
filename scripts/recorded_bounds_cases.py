@@ -12,6 +12,11 @@ STEPS = {
     "compatible": (("set_graphics_mode", 1),),
     "page": (("set_map_mode", 8), ("set_window_extent", 100, 100), ("set_viewport_extent", 150, 125)),
     "isotropic": (("set_map_mode", 7), ("set_window_extent", 100, 100), ("set_viewport_extent", 150, 125)),
+    "isotropic-backward": (("set_map_mode", 7), ("set_viewport_extent", 60, 30), ("set_window_extent", 100, 40)),
+    "isotropic-large": (
+        *(("set_map_mode", 7), ("set_window_extent", 1000, 1000), ("set_viewport_extent", 1000, 1000)),
+        *(("set_window_origin", 930, 930), ("set_viewport_origin", -15, -15)),
+    ),
     # Pages that run leftward, upward or both, and one that shrinks a shape to a line.
     "leftward": (*MIRRORED, ("set_window_extent", -64, 48), ("set_viewport_origin", 90, 0)),
     "upward": (*MIRRORED, ("set_window_extent", 64, -48), ("set_viewport_origin", 0, 90)),
@@ -39,6 +44,7 @@ STEPS = {
     "metric-mode": (("set_map_mode", 2),),
     "any-mode": (("set_map_mode", 8),),
     "square-mode": (("set_map_mode", 7),),
+    "window-ext": (("set_window_extent", 100, 60),),
     "pixel-mode": (("set_map_mode", 1),),
     "turn": (("set_world_transform", 0.866, 0.5, -0.5, 0.866, 20.0, 0.0),),
     "shift": (("set_world_transform", 1.0, 0.0, 0.0, 1.0, -27.0, -33.0),),
@@ -135,6 +141,14 @@ POSITIONS = (
     "compatible page any-mode rectangle",
     "compatible isotropic square-mode rectangle",
     "compatible isotropic any-mode square-mode rectangle",
+    # Units are made square when the page is next used, not as each extent is set.
+    "compatible isotropic-backward rectangle",
+    "advanced isotropic-backward rectangle",
+    "compatible isotropic viewport-ext window-ext rectangle",
+    "compatible isotropic rectangle viewport-ext window-ext rectangle",
+    "compatible isotropic scale-window viewport-ext arc-to line-to",
+    "compatible isotropic-large rectangle",
+    "compatible isotropic-backward text",
     # Other bounds that these sequences brought up.
     "compatible metric-mode arc-to any-mode arc angle-arc",
     "advanced turn pixel",

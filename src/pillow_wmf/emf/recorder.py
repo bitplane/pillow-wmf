@@ -489,7 +489,7 @@ class Recorder(TraceContext):
     def _mirrored(state: _State) -> tuple[bool, bool]:
         """Whether the page runs leftward, and whether it runs upward, on the device."""
         mapping = state.mapping
-        return tuple((w < 0) != (v < 0) for w, v in zip(mapping.window_extent, mapping.viewport_extent, strict=True))
+        return tuple((w < 0) != (v < 0) for w, v in zip(*mapping.extents, strict=True))
 
     def _shape_box(self, state: _State, a) -> tuple[Rect, Rect]:
         """A shape's logical box, and the box its record holds.
@@ -885,7 +885,7 @@ class Recorder(TraceContext):
         # The page transform alone: a world transform left from GM_ADVANCED
         # still places the text but does not enter the scales.
         mapping = state.mapping
-        sx, sy = (float32(v / w) for v, w in zip(mapping.viewport_extent, mapping.window_extent, strict=True))
+        sx, sy = (float32(v / w) for w, v in zip(*mapping.extents, strict=True))
         if state.layout & 1:
             sx = -sx  # A mirrored DC's page runs leftward.
         (px, py), (mx, my) = self.device.pixels, self.device.millimetres

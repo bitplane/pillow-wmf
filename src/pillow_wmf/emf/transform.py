@@ -125,31 +125,36 @@ class _Rejected(Exception):
 class MetafilePage(Mapping):
     """The metafile's own page state as playback emulates it.
 
-    An isotropic adjustment that would collapse an axis rejects the record,
+    Playback uses the page after every record, so MM_ISOTROPIC units are made
+    square at once. Where that would collapse an axis the record is rejected,
     leaving the extents unchanged, where a DC keeps one unit instead.
     """
 
-    def _fix_isotropic(self) -> None:
-        if self.mode != MM_ISOTROPIC:
-            return
-        viewport = self.isotropic_viewport()
-        if 0 in viewport:
-            raise _Rejected
-        self.viewport_extent = viewport
+    def square(self) -> None:
+        if self.unsquared and self.mode == MM_ISOTROPIC:
+            viewport = self.isotropic_viewport()
+            if 0 in viewport:
+                raise _Rejected
+            self.viewport_extent = viewport
+        self.unsquared = False
 
     def set_extent(self, *, window: bool, x: int, y: int) -> None:
         before = self.window_extent, self.viewport_extent
         try:
             super().set_extent(window=window, x=x, y=y)
+            self.square()
         except _Rejected:
             self.window_extent, self.viewport_extent = before
+            self.unsquared = False
 
     def scale_extent(self, *, window: bool, xn: int, xd: int, yn: int, yd: int) -> None:
         before = self.window_extent, self.viewport_extent
         try:
             super().scale_extent(window=window, xn=xn, xd=xd, yn=yn, yd=yd)
+            self.square()
         except _Rejected:
             self.window_extent, self.viewport_extent = before
+            self.unsquared = False
 
     def matrix(self) -> Transform:
         (scale_x, origin_x), (scale_y, origin_y) = self._transform()
@@ -183,7 +188,7 @@ class PlaybackTransform:
     def __init__(self, header: Header, rect: tuple[int, int, int, int], *, parent: Transform | None = None):
         # An embedded metafile's rectangle is in its parent's logical units.
         self.fit = frame_fit(header, rect, parent or IDENTITY_TRANSFORM)
-        device = ReferenceDevice(tuple(header.device), tuple(header.millimetres), dpi=None)
+        device = ReferenceDevice(tuple(header.device), tuple(header.millimetres), None, header.micrometres)
         # Playback realizes a right-to-left layout in the hidden DC's page,
         # mirrored about the metafile's reference device width as a DC
         # mirrors its window origin; the target's own layout is unchanged.

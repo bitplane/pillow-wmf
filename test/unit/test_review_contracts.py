@@ -51,6 +51,5 @@ def test_offset_window_origin_changes_mapping_and_restores():
 
 @pytest.mark.parametrize("viewport", [(100, 200), (200, 100)])
 def test_isotropic_mapping_adjusts_the_oversized_axis(viewport):
-    mapping = Mapping(mode=7, window_extent=(100, 100), viewport_extent=viewport)
-    mapping._fix_isotropic()
-    assert mapping.viewport_extent == (100, 100)
+    mapping = Mapping(mode=7, window_extent=(100, 100), viewport_extent=viewport, unsquared=True)
+    assert mapping.extents == ((100, 100), (100, 100))

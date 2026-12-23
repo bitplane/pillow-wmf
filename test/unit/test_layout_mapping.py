@@ -201,16 +201,23 @@ def test_physical_modes_follow_the_mapping_device():
     assert saved.device is device
 
 
-def test_isotropic_fit_uses_the_device_pixel_shape():
-    # Pixels twice as tall as wide: the same viewport is twice as tall physically.
-    mapping = Mapping(
-        mode=7,
-        window_extent=(100, 100),
-        viewport_extent=(100, 100),
-        device=ReferenceDevice(pixels=(1000, 500), millimetres=(250, 250), dpi=(96, 96)),
-    )
-    mapping._fix_isotropic()
-    assert mapping.viewport_extent == (100, 50)
+@pytest.mark.parametrize(
+    "device, viewport",
+    (
+        # A DC's device has the shape of its resolution, whatever its size.
+        (dict(dpi=(96, 96)), (100, 100)),
+        (dict(dpi=(96, 48)), (100, 50)),
+        # Pixels twice as tall as wide: the same viewport is twice as tall physically.
+        (dict(dpi=None), (100, 50)),
+        (dict(dpi=None, micrometres=(250000, 200000)), (100, 63)),
+    ),
+)
+def test_isotropic_fit_uses_the_device_pixel_shape(device, viewport):
+    device = ReferenceDevice(pixels=(1000, 500), millimetres=(250, 250), **device)
+    mapping = Mapping(mode=7, window_extent=(1, 1), viewport_extent=(1, 1), device=device)
+    mapping.set_extent(window=False, x=100, y=100)
+    assert mapping.viewport_extent == (100, 100)  # Not before the page is used.
+    assert mapping.extents == ((1, 1), viewport)
 
 
 def test_device_capabilities_must_be_positive():
