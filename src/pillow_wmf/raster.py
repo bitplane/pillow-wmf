@@ -616,18 +616,19 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._state.device_position = None
         self._state.fixed_position = path.commands[-1][-1]
 
-    def _start_point(self):
-        """The 28.4 point a *To call starts from.
+    def _start_point(self, *, line=False):
+        """The 28.4 point a *To call starts from: after an arc, the exact one it left.
 
-        After an arc the current position is the exact 28.4 point it left. A
-        GM_ADVANCED DC with a page or world transform draws from it as it is;
-        otherwise drawing starts from it floored to a whole device pixel.
+        Only LineTo floors it to a whole pixel, when it draws a solid one-pixel
+        ``line`` by itself: not in a path nor on a GM_ADVANCED page that scales.
         """
         exact = self._state.fixed_position
         if exact is None:
             return self._path_point(*self._state.position)
-        transformed = not self.mapping.identity
-        if self.mapping.graphics_mode == GM_ADVANCED and transformed:
+        pen, mapping = self._state.pen, self.mapping
+        solid = not (pen.geometric or pen.pattern or pen.style in range(1, 5))
+        scaled = mapping.graphics_mode == GM_ADVANCED and (mapping.rotated or not mapping.translation_only)
+        if not line or scaled or self._state.recording_path or not (solid and self._painter().realized_pen.cosmetic):
             return exact
         return exact[0] & ~15, exact[1] & ~15
 
@@ -1064,7 +1065,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if prepared is NATIVE_FAILURE:
             return
         a = call.kwargs
-        start = self._start_point()
+        start = self._start_point(line=True)
         self._stroke_path(DevicePath.polyline((start, self._path_point(a["x"], a["y"]))), extend=True)
         self._state.position = a["x"], a["y"]
         self._state.device_position = self._path_point(*self._state.position)

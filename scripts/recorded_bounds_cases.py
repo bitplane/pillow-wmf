@@ -6,11 +6,16 @@ path's figures in sixteenths of a pixel.
 """
 
 RADIAL = (20, 20, 40, 34, 40, 27, 20, 20)
+MIRRORED = (("set_map_mode", 8), ("set_viewport_extent", 96, 96))
 STEPS = {
     "advanced": (("set_graphics_mode", 2),),
     "compatible": (("set_graphics_mode", 1),),
     "page": (("set_map_mode", 8), ("set_window_extent", 100, 100), ("set_viewport_extent", 150, 125)),
     "isotropic": (("set_map_mode", 7), ("set_window_extent", 100, 100), ("set_viewport_extent", 150, 125)),
+    # Pages that run leftward, upward or both, and one that shrinks a shape to a line.
+    "leftward": (*MIRRORED, ("set_window_extent", -64, 48), ("set_viewport_origin", 90, 0)),
+    "upward": (*MIRRORED, ("set_window_extent", 64, -48), ("set_viewport_origin", 0, 90)),
+    "backward": (*MIRRORED, ("set_window_extent", -64, -48), ("set_viewport_origin", 90, 90)),
     "tiny-page": (("set_map_mode", 8), ("set_window_extent", 2000, 2000), ("set_viewport_extent", 100, 100)),
     # Draw from the current position.
     "line-to": (("line_to", 40, 30),),
@@ -128,10 +133,14 @@ POSITIONS = (
     "advanced turn pixel",
     "advanced exclude-clip wide-lines",
     "advanced empty-clip begin rectangle end add-path wide-lines",
-    # AngleArc ignores the arc direction.
+    # AngleArc ignores the arc direction, and a page that is mirrored mirrors it.
     "advanced clockwise angle-arc line-to",
     "compatible clockwise angle-arc-back line-to",
     "compatible tiny-page clockwise ellipse line-to",
+    "compatible leftward angle-arc line-to",
+    "compatible upward wide-pen angle-arc line-to",
+    "compatible upward angle-arc-back line-to",
+    "compatible backward clockwise angle-arc line-to",
     # The end restores what is still saved.
     "advanced save",
     "compatible save save restore",

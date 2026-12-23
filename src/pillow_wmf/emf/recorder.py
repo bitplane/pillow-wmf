@@ -1321,9 +1321,6 @@ class Recorder(TraceContext):
             return  # A radius past 2^31 fails natively.
         box = (x - radius, y - radius, x + radius, y + radius)
         path, (cosine, sine) = angle_arc_figure(state.mapping, box, a["start"], a["sweep"])
-        if state.mapping.graphics_mode == GM_COMPATIBLE and self._mirrored(state)[1]:
-            # On a page that runs upward the recording DC sweeps the other way.
-            path, _ = angle_arc_figure(state.mapping, box, -a["start"], -a["sweep"])
         self._stroke_from_position(state, path, (x + radius * cosine, y + radius * sine))
 
     def _record_set_pixel(self, a, state, records):
@@ -1363,8 +1360,8 @@ class Recorder(TraceContext):
     def _follow_path(self, call: Call, state: _State) -> None:
         """Add what a call adds to the path of the recording DC.
 
-        In GM_COMPATIBLE, ArcTo and AngleArc build their figures as in
-        GM_ADVANCED, ArcTo from its inclusive box, as the recording DC does.
+        In GM_COMPATIBLE, ArcTo builds its figure as in GM_ADVANCED, but from
+        its inclusive box, as the recording DC does.
         """
         if call.name in _TEXT_CALLS:
             self._follow_text(call, state)
@@ -1384,8 +1381,6 @@ class Recorder(TraceContext):
                 end = state.mapping.floor_logical(path.commands[-1][-1])
                 context.stroke_from_position(path, end, cached=state.fixed_position is None)
             else:
-                if call.name == "angle_arc":
-                    context.mapping.graphics_mode = GM_ADVANCED
                 context.invoke(call)
         except InvalidOperation:
             return  # The call failed before changing the path, as natively.
