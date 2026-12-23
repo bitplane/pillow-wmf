@@ -55,7 +55,7 @@ def _reasons(node: ast.expr, namespace: dict) -> set[str]:
 
 
 def _given_reasons() -> tuple[set[str], list[str]]:
-    """Reasons passed to ``approximate`` or set as an image's ``approximation``, and places with others."""
+    """Reasons passed to ``approximate`` or given as an image's ``approximation``, and places with others."""
     reasons, unknown = set(), []
     for path in sorted(SOURCE.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -66,6 +66,7 @@ def _given_reasons() -> tuple[set[str], list[str]]:
                 name = function.attr if isinstance(function, ast.Attribute) else getattr(function, "id", None)
                 if name == "approximate" and node.args:
                     given.append(node.args[0])
+                given += [keyword.value for keyword in node.keywords if keyword.arg == "approximation"]
             elif isinstance(node, ast.Assign):
                 if any(isinstance(target, ast.Attribute) and target.attr == "approximation" for target in node.targets):
                     given.append(node.value)

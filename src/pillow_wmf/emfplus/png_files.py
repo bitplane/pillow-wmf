@@ -13,8 +13,9 @@ from PIL import Image
 
 from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
-from .decoding import decoded, grey_image, inflated, open_image, per_metre, resolution, rgba
-from .pixels import REFERENCE_DPI, StoredPixels, UnreadableImage, check_size
+from .constants import PixelFormat
+from .decoding import SAMPLE_WORK, EncodedImage, Rows, decoded, grey_image, inflated, open_image, per_metre, rgba
+from .pixels import UnreadableImage, check_size, premultiply
 
 PNG = b"\x89PNG\r\n\x1a\n"
 # Seven passes of left, top, and steps across and down.
@@ -30,7 +31,7 @@ PNG_CHUNK_WORK = 200  # Of each one, however short.
 PNG_END = b"\0\0\0\0IEND\xae\x42\x60\x82"
 
 
-def load_png(data: bytes, limit: int) -> StoredPixels:
+def read_png(data: bytes, limit: int) -> EncodedImage:
     data = _without_chunks_after_pixels(data)
     charge_bitmap_work(sum(PNG_CHUNK_WORK for _ in png_chunks(data)))
     data = with_right_crcs(_with_known_filters(data))
@@ -38,35 +39,37 @@ def load_png(data: bytes, limit: int) -> StoredPixels:
     if header is not None and len(header) >= 13 and header[12] > 1:
         raise UnreadableImage(f"Windows does not open a PNG image of interlace method {header[12]}")
     physical, transparent = png_chunk(data, b"pHYs"), png_chunk(data, b"tRNS")
-    colors_16 = header is not None and header[8:10] == bytes((16, PNG_RGB))
     if header is not None and header[8:9] == b"\x10" and transparent is not None:
         # Its 16-bit colour is compared here, with all its bits; with alpha, or of another size, it is ignored.
         data = without_chunk(data, b"tRNS")
     elif header is not None and len(header) >= 13 and transparent is not None:
         data = with_windows_transparency(data, header[8], header[9])
-    image = open_image(data, "PNG", limit)
+    image = open_image(data, "PNG")
     if header is None or len(header) < 13:
         raise UnreadableImage("PNG image without a header")
-    # Pillow reads the last of several headers, and the rows are those of the first.
-    width, height = struct.unpack_from(">II", header)
-    if width * height > limit:
-        check_size(width, height, limit)
-    charge_bitmap_work(image.width * image.height * FILTERED_PIXEL_WORK)  # To see whether all rows are there.
-    complete = complete_png(data, header)
-    if complete is not data:
-        image = open_image(complete, "PNG", limit)
-    dpi = REFERENCE_DPI
+    grey = header[8] > 8 and image.mode == "I;16"
+    # Windows ignores a transparent colour of another size than three 16-bit samples.
+    keyed = header[8:10] == bytes((16, PNG_RGB)) and transparent is not None and len(transparent) == PNG_RGB_KEY
+
+    def rows() -> Rows:
+        # Pillow reads the last of several headers, and the rows are those of the first.
+        width, height = struct.unpack_from(">II", header)
+        if width * height > limit:
+            check_size(width, height, limit)
+        complete = complete_png(data, header)
+        found = image if complete is data else open_image(complete, "PNG")
+        if grey:
+            found = grey_image(found, transparent)
+        elif keyed:
+            found = _keyed(found, complete, transparent)
+        # GDI+ keeps the pixels premultiplied, which effects take apart again.
+        straight = rgba(found, PixelFormat.PARGB_32BPP)
+        return straight._replace(data=premultiply(straight.data))
+
+    dots: tuple = (None, None)
     if physical is not None and len(physical) >= 9 and physical[8] == 1:
-        dpi = resolution(*struct.unpack_from(">II", physical), per_metre)
-    if header[8] > 8:
-        if image.mode == "I;16":
-            return rgba(grey_image(image, transparent), dpi, stored_premultiplied=True)
-        if colors_16:
-            # Windows ignores a transparent colour of another size than three 16-bit samples.
-            keyed = _keyed(image, complete, transparent) if transparent and len(transparent) == 6 else image
-            return rgba(keyed, dpi, stored_premultiplied=True)
-    # GDI+ keeps the pixels premultiplied, which effects take apart again.
-    return rgba(image, dpi, stored_premultiplied=True)
+        dots = *struct.unpack_from(">II", physical), per_metre
+    return EncodedImage(image.size, rows, dots, work=SAMPLE_WORK if grey or keyed else FILTERED_PIXEL_WORK)
 
 
 def _without_chunks_after_pixels(data: bytes) -> bytes:
