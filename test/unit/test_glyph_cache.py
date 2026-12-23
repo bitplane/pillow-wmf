@@ -6,8 +6,9 @@ from pathlib import Path
 import freetype as ft
 import pytest
 
+from pillow_wmf.font import FontFace
 from pillow_wmf.freetype_face import unpack_bitmap
-from pillow_wmf.glyph import Glyph, GlyphCache
+from pillow_wmf.glyph import GLYPH_CACHE_BYTES, Glyph, GlyphCache
 from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
@@ -69,3 +70,16 @@ def test_evicted_glyphs_are_rerendered_identically(face):
 def test_replaced_fonts_adopt_a_bounded_cache(face):
     font = face.realize(Font(height=-12, face_name=b"Pillow WMF Test"), (1, 1))
     assert isinstance(replace(font, _glyphs={})._glyphs, GlyphCache)
+
+
+@pytest.mark.parametrize("copied", ("itself", "reflected", "unstyled"))
+def test_turned_glyphs_are_cached_within_the_same_budget(copied):
+    face = FontFace.bundled_sans()
+    font = face.at_size(390, escapement=300, synthetic_bold=True).outlines
+    font = {"itself": font, "reflected": font.reflected(True, False), "unstyled": font._unstyled()}[copied]
+    indices = [face.cmap[code] for code in range(0x30, 0x7F) if code in face.cmap]
+    first = font.glyph(indices[0], 1 << 20)
+    drawn = [font.glyph(index, 1 << 20) for index in indices]
+    held = sum(glyph.cost for glyph in font._glyphs.values())
+    assert held <= GLYPH_CACHE_BYTES < sum(glyph.cost for glyph in drawn)
+    assert indices[0] not in font._glyphs and font.glyph(indices[0], 1 << 20) == first
