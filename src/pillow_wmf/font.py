@@ -29,7 +29,7 @@ from .smoothing import CLEARTYPE_ROWS
 from .strikes import lent_sizes, strike_ems, strike_sizes
 from .symbol import WINDOWS_SYMBOL_BYTES
 from .text_math import glyph_rotation
-from .transformed_font import TransformedFont, device_box, fills_outlines
+from .transformed_font import TransformedFont, device_box, fills_outlines, pixels_per_em
 
 # The gasp flag that asks ClearType to smooth vertically too.
 GASP_SYMMETRIC_SMOOTHING = 8
@@ -537,13 +537,73 @@ class FontFace:
             quality = 3
         size = _Size(units, size, width, quality, escapement % 3600, synthetic_bold, synthetic_italic, blank)
         key = size, missing_glyph, underline, strikeout
+        return self._kept(key, lambda: self._realized(size, missing_glyph, underline, strikeout))
+
+    def through(
+        self,
+        matrix,
+        *,
+        quality=3,
+        advance_matrix=None,
+        unit_matrix=None,
+        reversed_escapement=False,
+        synthetic_bold=False,
+        synthetic_italic=False,
+        blank=False,
+    ) -> TransformedFont:
+        """The face through a notional-to-device matrix: see ``TransformedFont`` for the arguments.
+
+        Whoever asks for the same font gets the same object, so all that sets
+        two apart has to be an argument here, or belong to the face.
+        """
+        across = pixels_per_em(matrix[0], matrix[2], self.units_per_em)
+        down = pixels_per_em(matrix[1], matrix[3], self.units_per_em)
+        if quality == 4 and not self.smoothed_in_gray(down):
+            quality = 3
+        upright, quarter = not (matrix[1] or matrix[2]), not (matrix[0] or matrix[3])
+
+        def realized():
+            return TransformedFont(
+                self.data,
+                self.index,
+                matrix,
+                self.units_per_em,
+                # Vertical alignment takes the Windows cell along the device axes,
+                # and the font-wide outline bounds off them.
+                *((self.ascent, self.descent) if upright or quarter else self.outline_cell),
+                self.design_advances,
+                quality=quality,
+                ink_spans=self.ink_spans,
+                ink_heights=self.ink_heights,
+                advance_matrix=advance_matrix,
+                unit_matrix=unit_matrix,
+                reversed_escapement=reversed_escapement,
+                oblique=synthetic_italic,
+                embolden=synthetic_bold,
+                blank=blank,
+                # A quarter turn bounds its bitmaps by the Windows cell.
+                bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent) if quarter else self.bounds,
+                outlined=fills_outlines(device_box(self.bounds, matrix), quality),
+                device_metrics=self.device_metrics if self.rounds_scales else None,
+                average_width=self.average_width,
+                composites=self.composites,
+                strike=self.strike(matrix, quality=quality, italic=synthetic_italic, bold=synthetic_bold),
+                cleartype_rows=self.cleartype_rows(down, square=across == down),
+                whole_pixels=self.scaled_widths.whole_pixels,
+            )
+
+        styles = synthetic_bold, synthetic_italic, blank
+        return self._kept((matrix, quality, advance_matrix, unit_matrix, reversed_escapement, *styles), realized)
+
+    def _kept(self, key, realize):
+        """The font realized before for ``key``, or a new one."""
         with self._lock:
             font = self._sizes.pop(key, None)
             if font is None:
                 # Bound the cache independently of the number of WMF font objects.
                 if len(self._sizes) >= 32:
                     self._sizes.pop(next(iter(self._sizes)))
-                font = self._realized(size, missing_glyph, underline, strikeout)
+                font = realize()
             # Least recently used: a hit moves the size to the end of eviction.
             self._sizes[key] = font
             return font

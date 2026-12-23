@@ -46,12 +46,6 @@ from .text_transform import (
     run_length,
     turned_advances,
 )
-from .transformed_font import (
-    TransformedFont,
-    device_box,
-    fills_outlines,
-    pixels_per_em,
-)
 from .turned_runs import paired_turn, reflected_run, transformed_run
 from .vector_font import similarity
 
@@ -621,37 +615,13 @@ class TextRuns(TextRealization):
         unit_matrix = None
         if not compatible and enlargement == 1 and not blank and all(matrix):
             unit_matrix = self._driver_transform(request, face, orientation)
-        upright, quarter = not (matrix[1] or matrix[2]), not (matrix[0] or matrix[3])
-        across, down = pixels_per_em(matrix[0], matrix[2], upem), pixels_per_em(matrix[1], matrix[3], upem)
-        quality = request.quality
-        if quality == 4 and not face.smoothed_in_gray(down):
-            quality = 3
-        oblique, embolden = bool(request.italic) and not face.italic, simulates_bold(face.weight, request.weight)
-        return TransformedFont(
-            face.data,
-            face.index,
+        return face.through(
             matrix,
-            upem,
-            # Vertical alignment takes the Windows cell along the device axes,
-            # and the font-wide outline bounds off them.
-            *((face.ascent, face.descent) if upright or quarter else face.outline_cell),
-            face.design_advances,
-            quality=quality,
-            ink_spans=face.ink_spans,
-            ink_heights=face.ink_heights,
+            quality=request.quality,
             advance_matrix=advance_matrix,
             unit_matrix=unit_matrix,
             reversed_escapement=advance_matrix is not None and (request.escapement - orientation) % 3600 == 1800,
-            oblique=oblique,
-            embolden=embolden,
+            synthetic_bold=simulates_bold(face.weight, request.weight),
+            synthetic_italic=bool(request.italic) and not face.italic,
             blank=blank,
-            # A quarter turn bounds its bitmaps by the Windows cell.
-            bounds=(face.bounds[0], -face.descent, face.bounds[2], face.ascent) if quarter else face.bounds,
-            outlined=fills_outlines(device_box(face.bounds, matrix), quality),
-            device_metrics=face.device_metrics if face.rounds_scales else None,
-            average_width=face.average_width,
-            composites=face.composites,
-            strike=face.strike(matrix, quality=quality, italic=oblique, bold=embolden),
-            cleartype_rows=face.cleartype_rows(down, square=across == down),
-            whole_pixels=face.scaled_widths.whole_pixels,
         )
