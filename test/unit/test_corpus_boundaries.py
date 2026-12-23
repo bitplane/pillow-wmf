@@ -49,7 +49,7 @@ def test_nontransparent_background_values_remain_opaque_and_saved(mode):
 
 
 def test_negative_pen_width_normalizes_object_not_recorded_call():
-    dc = RasterContext(16, 16)
+    dc = RasterContext(16, 16, trace_calls=True)
     handle = dc.create_pen(0, -3, 255)
     assert dc.calls[-1].kwargs["width"] == -3
     explicit = RasterContext(16, 16)

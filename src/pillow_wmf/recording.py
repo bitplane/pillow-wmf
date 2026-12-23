@@ -55,7 +55,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     makes.
     """
 
-    def __init__(self, drawing: ExecutionContext, recorder: ExecutionContext, *, trace_calls: bool = True):
+    def __init__(self, drawing: ExecutionContext, recorder: ExecutionContext, *, trace_calls: bool = False):
         if drawing is recorder:
             raise ValueError("Drawing and recording require distinct contexts")
         for backend in (drawing, recorder):

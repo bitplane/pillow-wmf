@@ -31,18 +31,19 @@ def test_generated_fixtures_are_reproducible_and_playable() -> None:
     generator = runpy.run_path(str(ROOT / "scripts" / "generate-wmf-fixtures.py"))
     cases, played_calls = generator["cases"], generator["played_calls"]
     generated = set()
-    for name, recorder in cases():
-        assert name not in generated, f"Duplicate generated fixture: {name}"
-        generated.add(name)
-        source = (WMF_ROOT / f"{name}.wmf").read_bytes()
-        assert source == recorder.to_bytes()
-        parsed = Metafile.from_bytes(source)
-        assert parsed.to_bytes() == source
-        trace = TraceContext()
-        assert play(parsed, trace, strict=True) == ()
-        # The codec round trip above is lossless, but playback changes some calls.
-        expected = played_calls(recorder.calls)
-        assert expected is None or trace.calls == expected
+    with generator["kept_calls"]():
+        for name, recorder in cases():
+            assert name not in generated, f"Duplicate generated fixture: {name}"
+            generated.add(name)
+            source = (WMF_ROOT / f"{name}.wmf").read_bytes()
+            assert source == recorder.to_bytes()
+            parsed = Metafile.from_bytes(source)
+            assert parsed.to_bytes() == source
+            trace = TraceContext()
+            assert play(parsed, trace, strict=True) == ()
+            # The codec round trip above is lossless, but playback changes some calls.
+            expected = played_calls(recorder.calls)
+            assert expected is None or trace.calls == expected
     committed = {path.stem for path in WMF_ROOT.glob("*.wmf")}
     assert committed == generated, f"Stale generated fixtures: {sorted(committed - generated)}"
 

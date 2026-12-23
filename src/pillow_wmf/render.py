@@ -82,7 +82,7 @@ def draw(
             else:
                 play_wmf(data, target, strict=True, limits=limits, map_mode=map_mode)
             return target.surface, target.alpha
-        target = RasterContext(*size, fonts=fonts, trace_calls=False, background=page, limits=limits)
+        target = RasterContext(*size, fonts=fonts, background=page, limits=limits)
         if metafile is not None:
             emf_loader.fit(metafile, target, limits)
         else:

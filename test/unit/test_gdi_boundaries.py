@@ -80,7 +80,7 @@ def test_logical_coordinates_are_not_limited_to_wmf_words():
     context = TraceContext()
     context.move_to(100_000, -100_000)
     context.create_font(FontRequest(height=-100_000, face_name="Example"))
-    recorder = Recorder()
+    recorder = Recorder(trace_calls=True)
     for call in context.calls:
         with pytest.raises(ValueError):
             recorder.invoke(call)
@@ -131,7 +131,7 @@ def test_palette_creation_and_updates_have_distinct_logical_values():
 
 @pytest.mark.parametrize("options,advances", [(0, (5, 7)), (ETO_PDY, (5, 1, 7, -1))])
 def test_glyph_advances_are_glyph_indexed_and_wmf_padding_stays_in_the_adapter(options, advances):
-    recorder = Recorder()
+    recorder = Recorder(trace_calls=True)
     recorder.ext_text_out(2, 3, GlyphIndices((1, 2)), options, advances=advances)
     wire = recorder.records[0]
     assert wire.text == b"\x01\0\x02\0"
@@ -182,7 +182,7 @@ def test_recorder_pads_encoded_face_names_without_reencoding(name, explicit):
 
 
 def test_recorder_rejects_overlong_encoded_face_name_before_mutating():
-    recorder = Recorder()
+    recorder = Recorder(trace_calls=True)
     with pytest.raises(ValueError, match="at most 32 bytes"):
         recorder.create_font(FontRequest(face_name=b"A" * 33))
     assert not recorder.records and not recorder.calls

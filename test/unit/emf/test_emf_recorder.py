@@ -14,6 +14,7 @@ import pytest
 from pillow_wmf import play
 from pillow_wmf.emf import Metafile, Recorder
 from pillow_wmf.font import FontFace
+from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.objects import BitmapData, FontRequest, GlyphIndices, PaletteEntries, PaletteUpdate, RegionGeometry
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.text import FontCollection
@@ -1854,6 +1855,18 @@ def defined_bytes(data: bytes) -> bytes:
 
 def test_every_native_recording_has_a_scenario():
     assert {name for name, _, _ in SCENARIOS} == set(NATIVE)
+
+
+@pytest.mark.parametrize(
+    "options, size",
+    [
+        ({}, (270933, 203200)),
+        ({"device": ReferenceDevice((800, 600), (200, 150), None)}, (200000, 150000)),
+        ({"device": ReferenceDevice((800, 600), (200, 150), None, (200100, 150200))}, (200100, 150200)),
+    ],
+)
+def test_the_size_in_the_header_is_that_of_the_device(options, size):
+    assert Recorder(**options).metafile().header.micrometres == size
 
 
 def test_restore_dc_brings_back_the_palette_to_edit():

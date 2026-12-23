@@ -126,11 +126,7 @@ def converted(metafile: Metafile, graphics: Graphics, limits: Limits, strict: bo
     """
     window = stated_window(metafile) if graphics.gdiplus_version == 2 else None
     origin, extent = window or ((0, 0), REFERENCE_DEVICE.pixels)
-    recorder = DisplayRecorder(
-        device=REFERENCE_DEVICE,
-        trace_calls=False,
-        fonts=graphics.fonts,
-    )
+    recorder = DisplayRecorder(fonts=graphics.fonts)
     recorder.set_map_mode(map_mode)
     recorder.set_viewport_origin(*origin)
     recorder.set_viewport_extent(*extent)

@@ -291,7 +291,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         *,
         background=(255, 255, 255),
         limits: Limits | None = None,
-        trace_calls: bool = True,
+        trace_calls: bool = False,
         fonts: FontCollection | None = None,
     ):
         limits = limits if limits is not None else DEFAULT_LIMITS
