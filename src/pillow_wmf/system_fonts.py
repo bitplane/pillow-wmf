@@ -621,6 +621,25 @@ class SystemFontCollection(FontCollection):
         # a substitute's OS/2 charset flags must not reinterpret the input.
         return decode_codepage(data, self._encoding_for(charset)[0])
 
+    def fallback_faces(self, request, face, characters):
+        """The installed faces that cover ``characters``, which ``face`` lacks, each reported, as are those none has."""
+        missing, faces = set(map(ord, characters)), []
+        if not face.symbol:
+            for entry in self._ranked(request):
+                if not missing:
+                    break
+                if entry.symbol or entry.raster or not entry.coverage.intersects(missing):
+                    continue
+                fallback = self._load(entry)
+                if fallback is None or fallback is face:
+                    continue
+                faces.append(fallback)
+                missing.difference_update(c for c, glyph in fallback.cmap.items() if glyph)
+                self._report(request, fallback, "glyph coverage")
+        if missing:
+            self._report(request, face, "missing glyph")
+        return faces
+
     def layout_font(
         self, request, face, scale, *, characters=None, advanced=False, aspect=1, compatible=False, reflect=None
     ):
@@ -633,25 +652,9 @@ class SystemFontCollection(FontCollection):
             # Glyph indices address whichever face was realized, as natively,
             # even when it substitutes for the requested one.
             return self.realize(request, face, scale, advanced=advanced, aspect=aspect)
-        missing = {ord(c) for c in characters if ord(c) >= 32 and not face.cmap.get(ord(c))}
-        linked = []
-        if not face.symbol:
-            for entry in self._ranked(request):
-                if not missing:
-                    break
-                if entry.symbol or entry.raster or not entry.coverage.intersects(missing):
-                    continue
-                fallback = self._load(entry)
-                if fallback is None or fallback is face:
-                    continue
-                linked.append(
-                    fallback.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
-                )
-                missing.difference_update(c for c, glyph in fallback.cmap.items() if glyph)
-                self._report(request, fallback, "glyph coverage")
-        if missing:
-            self._report(request, face, "missing glyph")
-        return FontRun(
-            face.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect),
-            tuple(linked),
+        missing = {c for c in characters if ord(c) >= 32 and not face.cmap.get(ord(c))}
+        primary, *linked = (
+            each.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
+            for each in (face, *self.fallback_faces(request, face, missing))
         )
+        return FontRun(primary, tuple(linked))

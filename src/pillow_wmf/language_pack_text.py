@@ -325,13 +325,21 @@ class LanguagePackText(TextRuns):
         rather than their advances.
         """
         scale = abs(Fraction(self.mapping.linear_scale[0]))
-        em = Fraction(self._logical_em(request, face)[1]) / face.units_per_em
         _, m12, m21, _ = self._linear_transform()
         steps = 16 if m12 or m21 or request.orientation % 3600 else 1
-        pixel = em * scale
-        if steps == 1:
-            pixel = Fraction(rounded(pixel * 65536), 65536)  # The driver's 16.16 scale, as it advances glyphs.
-        bold = simulates_bold(face.weight, request.weight)
+
+        def measure(face, request):
+            """The pixels a unit of the face spans, and those simulated bold adds."""
+            pixel = Fraction(self._logical_em(request, face)[1]) / face.units_per_em * scale
+            if steps == 1:
+                pixel = Fraction(rounded(pixel * 65536), 65536)  # The driver's 16.16 scale, as it advances glyphs.
+            return pixel, simulates_bold(face.weight, request.weight)
+
+        glyphs = "".join(
+            characters[index] for run in runs if run.glyphs for index in run.indices if index not in blanks
+        )
+        stand_ins = self._stand_ins(request, face, glyphs)
+        measures = {id(drawn): measure(drawn, asked) for drawn, asked in ((face, request), *stand_ins.values())}
         widths, width = [0] * len(characters), 0
         for run in runs:
             indices = [index for index in run.indices if index not in blanks]
@@ -340,7 +348,9 @@ class LanguagePackText(TextRuns):
             if run.glyphs:
                 total, ends = 0, []
                 for index in reversed(indices) if run.backward else indices:
-                    units = face.design_advances.get(face.cmap.get(ord(characters[index]), 0), 0)
+                    drawn, _ = stand_ins.get(characters[index], (face, request))
+                    pixel, bold = measures[id(drawn)]
+                    units = drawn.design_advances.get(drawn.cmap.get(ord(characters[index]), 0), 0)
                     pixels = Fraction(rounded(units * pixel * steps), steps) + (bold if units else 0)
                     total += math.trunc(pixels / scale)
                     ends.append(round_away(round_away(total * scale) / scale))

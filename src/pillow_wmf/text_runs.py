@@ -442,16 +442,21 @@ class TextRuns(TextRealization):
         upem = face.units_per_em
         if not self._glyphs_realize(request, face):
             raise UnrealizedFont("The driver cannot realize the turned font")
+        stand_ins = self._stand_in_letters(request, face, characters) if glyph_indices is None else {}
         request, (m11, m12, m21, m22), em_width, notional_matrix = self._glyph_frame(request, face)
         font = self._transformed_font(request, face, notional_matrix)
         matrix, advance_matrix = font.matrix, font.advance_matrix
         sine, cosine = text_rotation(request.escapement)
         if glyph_indices is None:
-            indices = [character_glyph(face, character, self.fonts.missing_glyph) for character in characters]
+            letters = [
+                stand_ins.get(character) or (font, character_glyph(face, character, self.fonts.missing_glyph))
+                for character in characters
+            ]
         else:
-            indices = list(glyph_indices)
-        for index in indices:
-            face.check_outline(index if 0 <= index < len(face.design_advances) else 0)
+            letters = [(font, index) for index in glyph_indices]
+        for drawn, index in letters:
+            if drawn is font:
+                face.check_outline(index if 0 <= index < len(face.design_advances) else 0)
         # The device baseline is the realized font's x axis; a logical unit
         # along it spans 1 / |W^-1 d| device units for its unit vector d.
         column_x, column_y = (advance_matrix or matrix)[0], (advance_matrix or matrix)[2]
@@ -481,26 +486,30 @@ class TextRuns(TextRealization):
         # Explicit advances take no break extra.
         break_count, break_total = (0, 0) if explicit_advances else text_state.justification
         break_extra = int(round_half_away(float32(break_total * scale)) / break_count) if break_count > 0 else 0
+        space = stand_ins.get(chr(face.break_character)) or (font, face.cmap.get(face.break_character))
         breaks = tuple(
-            number for number, index in enumerate(indices) if index and index == face.cmap.get(face.break_character)
+            number for number, (drawn, index) in enumerate(letters) if index and index == space[1] and drawn is space[0]
         )
         rotating = bool(matrix[1] or matrix[2] or request.escapement % 3600)
+
         # Logical extents take the em width as realized in 28.4 device units
         # along the device baseline, converted back to logical units.
-        extent_em = (
-            Fraction(round_half_away(Fraction(device_em) * 16), 16) * Fraction(logical_length)
-            if device_em and determinant
-            else abs(em_width)
-        )
+        def extent_em(drawn):
+            column = drawn.advance_matrix or drawn.matrix
+            length = math.hypot(float(column[0]), float(column[2])) * drawn.units_per_em
+            if not length or not determinant:
+                return abs(em_width)
+            return Fraction(round_half_away(Fraction(length) * 16), 16) * Fraction(logical_length)
+
         if not advances and rotating and advance_matrix is None:
-            advances = turned_advances(font, indices, scale)
+            advances = turned_advances(letters, scale)
         # A run that only scales, by its own widths, is decorated to a whole pixel.
         whole = not advances and not rotating
         if whole:
-            advances = mirrored_advances(font, indices, math.hypot(*world_baseline))
+            advances = mirrored_advances(letters, math.hypot(*world_baseline))
         run = place_run(
             font,
-            indices,
+            letters,
             fixed_origin,
             alignment,
             advances=advances,
@@ -522,17 +531,19 @@ class TextRuns(TextRealization):
         )
         glyphs = run.glyphs
         # The glyphs show only within the run's box.
-        spacing = text_state.character_extra * len(indices)
-        cell = pixels(opaque_area(font, run, indices, explicit=True, drawn=True, spacing=spacing))
+        spacing = text_state.character_extra * len(letters)
+        cell = pixels(opaque_area(font, run, letters, explicit=True, drawn=True, spacing=spacing))
         a, b, c, d = matrix
         baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
-        glyphs = shown_within(glyphs, glyphs, cell, baseline_axis)
+        # Another face's glyphs may be taller than the run's cell, and show whole, as upright.
+        linked = [glyph for glyph, (drawn, _) in zip(glyphs, letters, strict=True) if drawn is not font]
+        glyphs = shown_within(glyphs, glyphs, cell, baseline_axis, linked)
         background = (
             pixels(
                 opaque_area(
                     font,
                     run,
-                    indices,
+                    letters,
                     # As upright, the cell widens over protruding ink with explicit advances, or for characters
                     # that the ANSI code page holds or the language pack draws.
                     explicit=(explicit_advances or protruding) and not self.measuring,
@@ -556,27 +567,27 @@ class TextRuns(TextRealization):
             sign = -1 if alignment & 6 == 2 else 1
             fixed_position = tuple(start + sign * step for start, step in zip(fixed_origin, run.advance, strict=True))
             position = self.mapping.logical_from_fixed(*fixed_position)
-        spacings = [extra + (break_extra if place in breaks else 0) for place in range(len(indices))]
+        spacings = [extra + (break_extra if place in breaks else 0) for place in range(len(letters))]
         reaches = length = None
         if advance_matrix is not None:
-            reaches, length = escapement_extents(font, indices, baseline, spacings)
+            reaches, length = escapement_extents(font, letters, baseline, spacings)
         elif rotating:
-            length = run_length(font, indices, spacings)
+            length = run_length(font, letters, spacings)
         if reaches is not None:
             extents = [math.floor(Fraction(reach) / Fraction(scale) + Fraction(1, 2)) for reach in reaches]
         else:
             # A scale-only run in GM_ADVANCED takes its extents from the em it asks for, others, and those on
             # the pages in metric units, from the font driver.
             em = None if rotating or compatible or self._upward_page() else extent_em
-            extents = logical_extents(font, indices, spacings, scale, em=em, rotating=rotating)
+            extents = logical_extents(letters, spacings, scale, em=em, rotating=rotating)
         glyph_scale = scale
         if advance_matrix is not None:
             # Widths follow the glyphs' own baseline, not the escapement.
             glyph_scale = math.hypot(float(matrix[0]), float(matrix[2])) * 16 * upem / float(em_width)
         widths = tuple(
-            Fraction(font.glyph_advance(index, bold=not rotating)[0] + (16 if rotating and font.embolden else 0))
+            Fraction(drawn.glyph_advance(index, bold=not rotating)[0] + (16 if rotating and drawn.embolden else 0))
             / Fraction(glyph_scale)
-            for index in indices
+            for drawn, index in letters
         )
         # GM_COMPATIBLE converts the cell by the page's y scale, however the font turns.
         paged = self.mapping.graphics_mode != GM_ADVANCED and not self.mapping.rotated
@@ -596,6 +607,18 @@ class TextRuns(TextRealization):
             size=size,
             cell=(frame.ascent / upright, frame.descent / upright),
         )
+
+    def _stand_in_letters(self, request, face, characters):
+        """The font and glyph index of each character that another face draws for ``face``; see ``_stand_ins``."""
+        letters, fonts = {}, {}
+        for character, (stand_in, asked) in self._stand_ins(request, face, characters).items():
+            if id(stand_in) not in fonts:
+                framed, _, _, notional_matrix = self._glyph_frame(asked, stand_in)
+                fonts[id(stand_in)] = self._transformed_font(framed, stand_in, notional_matrix)
+            index = stand_in.cmap[ord(character)]
+            stand_in.check_outline(index)
+            letters[character] = fonts[id(stand_in)], index
+        return letters
 
     def _transformed_font(self, request, face, notional_matrix):
         """The face as the font driver realizes it for ``_glyph_frame``'s request and matrix."""

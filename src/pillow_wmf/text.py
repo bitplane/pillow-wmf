@@ -383,6 +383,10 @@ class FontCollection:
                 faces.append(fallback)
         return faces
 
+    def fallback_faces(self, request, face, characters):
+        """The faces to try, in order, for ``characters`` that an outline ``face`` lacks. A symbol face takes none."""
+        return () if face.symbol else self._linked_faces(request, face)
+
     def _strike_links(self, request, face, strike):
         """The links of a raster or vector strike, the run standing in for its control characters, and the
         first link that shapes, which stands in for the language pack's own fallback face.

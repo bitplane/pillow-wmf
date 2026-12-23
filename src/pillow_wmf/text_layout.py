@@ -45,13 +45,14 @@ def carried_space(x, total, widths, advances, margin=0):
     return x + behind, max(pen + width for pen, width in zip(pens, widths, strict=True)) - behind + margin
 
 
-def shown_within(glyphs, covered, cell, baseline):
+def shown_within(glyphs, covered, cell, baseline, whole=()):
     """The glyphs, cut off at the box GDI gives the text call: the bounds of the run's cell.
 
     ``cell`` holds the corners of the run's cell. Along ``baseline``, the
     device axis the run follows, the box also takes in the ``covered``
     glyphs. With None the run follows neither axis: the cell holds the
-    glyphs' nominal ink, and the box is two pixels larger all round.
+    glyphs' nominal ink, and the box is two pixels larger all round. Either
+    way it takes in the ``whole`` glyphs.
     """
     edges = list(zip(*cell, strict=True))
     margin = 2 if baseline is None else 0
@@ -59,6 +60,10 @@ def shown_within(glyphs, covered, cell, baseline):
     if baseline is not None:
         low[baseline] = min([low[baseline], *(entry[baseline] for entry in covered)])
         high[baseline] = max([high[baseline], *(entry[baseline] + entry[2].size[baseline] for entry in covered)])
+    for left, top, glyph in whole:
+        low = [min(edge, start) for edge, start in zip(low, (left, top), strict=True)]
+        ends = (left + glyph.size[0], top + glyph.size[1])
+        high = [max(edge, end) for edge, end in zip(high, ends, strict=True)]
     box, cut = (*low, *high), {}
     # The copies of one glyph stay one object, which is drawn once in a place.
     return tuple((left, top, cut.setdefault(id(glyph), replace(glyph, clip=box))) for left, top, glyph in glyphs)
