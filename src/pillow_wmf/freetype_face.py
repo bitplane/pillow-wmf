@@ -144,7 +144,10 @@ def dropout_control(data, index, glyph, across, down) -> dict[str, bool]:
     unasked = {"dropout": down <= 32, "stubs": True}
     try:
         with FREETYPE:
-            face = _sized(data, index, across, down)
+            face = _unsized(data, index)
+            # Sized for each glyph, so that the face's programs run again: FreeType 2.14 leaves a glyph that has no
+            # program with what the one of the glyph before asked for.
+            face.set_char_size(max(1, across) * 64, max(1, down) * 64, 72, 72)
             face.load_glyph(glyph, ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
             flags = face.glyph.outline.flags
     except ft.FT_Exception:
@@ -159,11 +162,9 @@ def dropout_control(data, index, glyph, across, down) -> dict[str, bool]:
 
 
 @lru_cache(maxsize=8)
-def _sized(data, index, across, down):
-    """A face at whole pixels per em, for ``dropout_control`` alone, whose lock guards it."""
-    face = Face.outlines(data, index)
-    face.set_char_size(max(1, across) * 64, max(1, down) * 64, 72, 72)
-    return face
+def _unsized(data, index):
+    """A face for ``dropout_control`` alone, whose lock guards it."""
+    return Face.outlines(data, index)
 
 
 @lru_cache(maxsize=32)

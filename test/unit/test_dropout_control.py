@@ -13,7 +13,7 @@ from pillow_wmf.outline_scan import scan_outline
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
 PLAIN, SIZED = ((FONTS / name).read_bytes() for name in ("stubs.ttf", "stubs-sized.ttf"))
 # Glyphs of both: .notdef and a space come first.
-A, E, F, G = (2 + "ABCDEFGH".index(letter) for letter in "AEFG")
+A, E, F, G, H = (2 + "ABCDEFGH".index(letter) for letter in "AEFGH")
 TIPS, NO_TIPS, OFF = ({"dropout": drop, "stubs": stubs} for drop, stubs in ((True, True), (True, False), (False, True)))
 
 
@@ -46,6 +46,14 @@ def test_a_font_is_asked_at_the_pixels_of_each_axis():
 def test_a_glyphs_own_program_comes_last(em):
     assert dropout_control(SIZED, 0, F, *em) == TIPS
     assert dropout_control(SIZED, 0, G, *em) == NO_TIPS
+
+
+def test_a_glyphs_own_program_is_not_the_next_ones():
+    for em, control in (((7, 12), TIPS), ((12, 12), NO_TIPS), ((21, 21), OFF)):
+        for own in (F, G):
+            dropout_control.cache_clear()
+            dropout_control(SIZED, 0, own, *em)
+            assert dropout_control(SIZED, 0, H, *em) == control
 
 
 @pytest.mark.parametrize("name", ["layout.ttf", "cff.otf"])
