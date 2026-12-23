@@ -92,6 +92,8 @@ STRING_FONTS = [
         "conjuncts.ttf",
         "clusters.ttf",
         "whole-clusters.ttf",
+        "khmer-without-gdef.ttf",
+        "khmer-with-gdef.ttf",
         "syllabics.ttf",
         "thaana.ttf",
         "plain-thaana.ttf",

@@ -77,7 +77,7 @@ from .scripts import (
 JAMO = hangul.FEATURES[1:]
 POSITIONAL = ("isol", "init", "medi", "fina")
 # Features that reach only the entries that have them.
-SELECTIVE = frozenset((*JAMO, *POSITIONAL))
+SELECTIVE = frozenset((*JAMO, *POSITIONAL, "cfar"))
 
 
 def _decomposed(characters: str) -> dict[str, str]:
@@ -100,6 +100,8 @@ class _Engine:
     # Vowel signs that go before the letter, and others that go there after them.
     pre_base: str = ""
     moved: tuple[str, ...] = ()
+    # A feature that only what follows those others in the cluster has.
+    after_moved: str | None = None
     # What goes after the letter that follows it, and the feature that has to make one glyph of it for this, if any.
     reph: str = ""
     reph_feature: str = ""
@@ -111,9 +113,8 @@ class _Engine:
     # Signs that begin a cluster of their own right after any of some texts, or after any of some characters in it.
     never_at: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     never_after: Mapping[str, str] = field(default_factory=dict)
-    # Whether the script stays unshaped in a font without positions for it. Windows shows this in fonts that have no
-    # GDEF table and few of the letters either, so it could be these that it misses.
-    needs_positions: bool = False
+    # Tables that a font must all have for the script to be shaped, even if they are for others only.
+    needs: frozenset[str] = frozenset()
 
     @property
     def stages(self) -> tuple[tuple[str, ...], ...]:
@@ -127,8 +128,6 @@ _USE_STAGES = {
     "within": (),
     "across": (POSITIONAL, ("pres", "abvs", "blws", "psts", "haln", "rlig", "rclt", "calt", "liga", "clig")),
 }
-_BASIC = ("locl", "ccmp", "rphf", "pref", "blwf", "abvf", "pstf")
-_PRESENTATION = ("pres", "abvs", "blws", "psts", "clig", "rlig", "rclt", "calt")
 _SINHALA_SIGNS = (
     "\u0dca\u0dcf\u0dd0\u0dd1\u0dd2\u0dd3\u0dd4\u0dd6\u0dd8\u0dd9\u0dda\u0ddb\u0ddc\u0ddd\u0dde\u0ddf\u0df2\u0df3"
 )
@@ -155,24 +154,29 @@ ENGINES = {
     KHMER: _Engine(
         "khmr",
         early=(),
-        within=((*_BASIC, "cfar"),),
-        across=(_PRESENTATION,),
+        within=(),
+        across=(
+            ("locl", "ccmp", "pref", "blwf", "abvf", "pstf", "cfar"),
+            ("pres", "abvs", "blws", "psts", "clig", "rclt"),
+        ),
         pre_base="\u17c1\u17c2\u17c3",
         moved=("\u17d2\u179a",),
+        after_moved="cfar",
         split={vowel: "\u17c1" + vowel for vowel in "\u17be\u17bf\u17c0\u17c4\u17c5"},
         joiners=("\u17d2",),
         never_after=dict.fromkeys(_KHMER_VOWELS, _KHMER_VOWELS),
-        needs_positions=True,
+        needs=frozenset(("GDEF", "GPOS")),
     ),
     MYANMAR: _Engine(
         "mym2",
         early=(),
-        within=(_BASIC,),
-        across=((*_PRESENTATION, "liga"),),
+        within=(("locl", "ccmp", "rphf", "pref", "blwf", "abvf", "pstf"),),
+        across=(("pres", "abvs", "blws", "psts", "clig", "rlig", "rclt", "calt", "liga"),),
         pre_base="\u1031\u1084",
         moved=("\u103c",),
         reph="\u1004\u103a\u1039",
         joiners=("\u1039",),
+        never_at={"\u103e": ("\u103a",)},
         never_after={
             medial: _MEDIALS[at:] + _AFTER_MEDIALS + ("" if medial == "\u103e" else _AA)
             for at, medial in enumerate(_MEDIALS)
@@ -495,6 +499,7 @@ class _Face:
     classes: dict[int, int] | None
     # The glyphs that the engine for Hebrew hides, or None for a face that it does not shape.
     hidden: frozenset[int] | None
+    tables: frozenset[str]
 
     @classmethod
     def create(cls, face: FontFace) -> "_Face":
@@ -506,7 +511,8 @@ class _Face:
             hidden = None
             if "GSUB" in font and 0x5D0 in face.cmap and 0x5D1 in face.cmap:
                 hidden = frozenset(face.cmap.get(ord(character), 0) for character in FORMATTING)
-        return cls(classes, hidden)
+            tables = frozenset(font.keys())
+        return cls(classes, hidden, tables)
 
     def kind(self, glyph: int) -> int:
         return self.classes.get(glyph, 0) if self.classes else 0
@@ -564,7 +570,7 @@ class Shaping:
             return run_of(_hangul(text), hidden=frozenset())
         if script in ENGINES and not upright and shaper is not None:
             engine = ENGINES[script]
-            if engine.needs_positions and shaper.positions is None:
+            if not engine.needs <= known.tables:
                 return _generic(text, cmap, None, known, backward=backward)
             return run_of(_clustered(text, engine), engine=engine)
         return _generic(text, cmap, shaper, known, backward=backward)
@@ -669,11 +675,14 @@ def _clustered(text: str, engine: _Engine) -> Iterator[_Shown]:
             yield _Shown(CIRCLE, start)
         # A reph that a feature makes is not known yet, and no different from other letters.
         known = engine.reph and not engine.reph_feature and text.startswith(engine.reph, start, end)
+        moved = [sequence for sequence in engine.moved if engine.after_moved and sequence in text[start:end]]
+        follows = min((text.index(sequence, start) + len(sequence) for sequence in moved), default=end)
         for at in range(start, end):
             if known and at == start + len(engine.reph) and unicodedata.category(text[at])[0] == "M":
                 yield _Shown(CIRCLE, at, True)
+            feature = engine.after_moved if at >= follows else forms[at]
             for part in engine.split.get(text[at], text[at]):
-                yield _Shown(part, at, circle or at > start, forms[at] if part == text[at] else None)
+                yield _Shown(part, at, circle or at > start, feature if part == text[at] else None)
 
 
 def _in_clusters(

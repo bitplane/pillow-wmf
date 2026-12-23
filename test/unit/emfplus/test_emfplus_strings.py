@@ -594,7 +594,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 61
+    assert len(files) == 63
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -1176,8 +1176,27 @@ def test_a_conjunct_is_one_cluster():
         ("whole-clusters", MYANMAR, "\u1005\u103d\u103b", "mym2.0 medwa circle medya", [0, 0, 2]),
         ("whole-clusters", MYANMAR, "\u1005\u103b\u103b", "mym2.0 medya circle medya", [0, 0, 2]),
         ("whole-clusters", MYANMAR, "\u1005\u102c\u103d", "mym2.0 mym2.aa circle medwa", [0, 0, 2]),
-        # This font has substitutions for Khmer but no positions.
-        ("whole-clusters", KHMER, "\u1783\u17d2\u1784\u17c1", "khmr.0 coeng khmr.1 khmr.e", [0, 0, 2, 2]),
+        # Ha may follow aa but not asat, except that of a kinzi.
+        ("whole-clusters", MYANMAR, "\u1005\u102c\u103e", "mym2.0 mym2.aa medha", [0, 0, 0]),
+        ("whole-clusters", MYANMAR, "\u1005\u103a\u103e", "mym2.0 asat circle medha", [0, 0, 2]),
+        ("whole-clusters", MYANMAR, "\u1005\u103a\u103d", "mym2.0 asat medwa", [0, 0, 0]),
+        ("whole-clusters", MYANMAR, "\u1004\u103a\u1039\u1005\u103e", "mym2.0 nga asat virama medha", [0, 0, 0, 0, 0]),
+        # Khmer's features all apply across clusters, but cfar only after a coeng and ro, and rlig does not at all.
+        ("khmer-with-gdef", KHMER, "\u1783\u17d2\u1784\u17c1", "khmr.e khmr.0 coeng khmr.1", [0, 0, 0, 0]),
+        ("khmer-with-gdef", KHMER, "\u1781\u1782", "khmr.xy", [0, 0]),
+        ("khmer-with-gdef", KHMER, "\u1782\u1781", "khmr.yx", [0, 0]),
+        ("khmer-with-gdef", KHMER, "\u1787\u17b6", "sign_after", [0, 0]),
+        ("khmer-with-gdef", KHMER, "\u178b\u17b6", "khmr.8 khmr.aa", [0, 0]),
+        (
+            "khmer-with-gdef",
+            KHMER,
+            "\u1783\u17d2\u179a\u17d2\u178b\u17b6",
+            "coeng .notdef khmr.0 coeng sign_after",
+            [0, 0, 0, 0, 0, 0],
+        ),
+        ("khmer-with-gdef", KHMER, "\u1791\u17b6", "khmr.14 khmr.aa", [0, 0]),
+        # Khmer is not shaped in a font that lacks a GDEF table.
+        ("khmer-without-gdef", KHMER, "\u1783\u17d2\u1784\u17c1", "khmr.0 coeng khmr.1 khmr.e", [0, 0, 2, 2]),
         ("khmer-myanmar", KHMER, "\u1780\u17d2\u1780\u17c1", "ke_kka kka.sub", [0, 0, 0, 0]),
     ],
 )
@@ -1187,6 +1206,20 @@ def test_features_and_signs_in_clusters(font, script, text, names, clusters):
     run = Shaping().shape(face, text, script, characters_of(face))
     assert " ".join(order[glyph] for glyph in run.glyphs) == names
     assert run.clusters == clusters
+
+
+@pytest.mark.parametrize("missing", ["GDEF", "GPOS"])
+def test_khmer_needs_tables(missing):
+    """Khmer is shaped only in a font with both tables, whatever scripts they are for. Myanmar needs neither."""
+    data = BytesIO()
+    with TTFont(FONTS / "khmer-with-gdef.ttf") as font:
+        del font[missing]
+        font.save(data)
+    face = FontFace(data.getvalue())
+    order = face_order(face)
+    shaped = lambda text, script: [order[at] for at in Shaping().shape(face, text, script, characters_of(face)).glyphs]  # noqa: E731
+    assert shaped("\u1783\u17c1", KHMER) == ["khmr.0", "khmr.e"]
+    assert shaped("\u1005\u1031", MYANMAR) == ["mym2.e", "mym2.0"]
 
 
 def test_characters_beyond_the_basic_plane():

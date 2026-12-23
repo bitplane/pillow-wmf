@@ -46,7 +46,8 @@ ways of real fonts: with a mark, with a glyph of its own width and as one glyph.
 ``CLUSTERS`` has these again, and in four scripts pairs of letters that each feature
 joins, which shows whether it applies across clusters. ``WHOLE_CLUSTERS`` joins each
 letter with a vowel sign, too, to show whether it applies within them, and has another
-feature for Sinhala's repaya. Windows does not shape Khmer in either of the two.
+feature for Sinhala's repaya. Windows does not shape Khmer in either of the two, nor
+in a copy that has a GPOS table, but in one that has a GDEF table as well.
 
 The last font has characters of East Asia for vertical text. Some have another
 form there, and all have heights of their own. Its typographic metrics differ
@@ -94,6 +95,7 @@ SEPARATORS = "Pillow WMF Separators"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
 CONJUNCTS = "Pillow WMF Conjuncts"
 CLUSTERS, WHOLE_CLUSTERS = "Pillow WMF Clusters", "Pillow WMF Whole Clusters"
+KHMER_WITHOUT_GDEF, KHMER_WITH_GDEF = "Pillow WMF Khmer w9", "Pillow WMF Khmer w10"
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
 ASTRAL = "Pillow WMF Astral"
@@ -881,6 +883,10 @@ def _clusters(whole=False):
     return glyphs, "languagesystem DFLT dflt;\n" + languages + "".join(blocks)
 
 
+MYANMAR_MARK = """
+markClass [asat] <anchor -150 -20> @BELOW;
+feature blwm { script mym2; pos base [nga mym2.0] <anchor 300 -20> mark @BELOW; } blwm;
+"""
 KHMER_MYANMAR_GLYPHS = {
     ".notdef": (None, 500, (50, 0, 400, 500)),
     "space": (0x20, 300, None),
@@ -1174,6 +1180,16 @@ def clusters_font_bytes():
 
 def whole_clusters_font_bytes():
     return font_bytes(WHOLE_CLUSTERS, *_clusters(whole=True))
+
+
+def khmer_with_gdef_font_bytes(family=KHMER_WITH_GDEF, **options):
+    """``WHOLE_CLUSTERS`` with a mark for Myanmar, and so with GPOS and GDEF tables that have nothing for Khmer."""
+    glyphs, features = _clusters(whole=True)
+    return font_bytes(family, glyphs, features + MYANMAR_MARK, **options)
+
+
+def khmer_without_gdef_font_bytes():
+    return khmer_with_gdef_font_bytes(KHMER_WITHOUT_GDEF, without=("GDEF",))
 
 
 def khmer_myanmar_font_bytes():
@@ -1511,6 +1527,8 @@ FILES = {
     "conjuncts.ttf": conjuncts_font_bytes,
     "clusters.ttf": clusters_font_bytes,
     "whole-clusters.ttf": whole_clusters_font_bytes,
+    "khmer-without-gdef.ttf": khmer_without_gdef_font_bytes,
+    "khmer-with-gdef.ttf": khmer_with_gdef_font_bytes,
     "syllabics.ttf": syllabics_font_bytes,
     "thaana.ttf": thaana_font_bytes,
     "plain-thaana.ttf": plain_thaana_font_bytes,

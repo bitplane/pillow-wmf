@@ -60,6 +60,8 @@ from kerning_font import (
     HYPHENS_LARGE,
     HYPHENS_NOTDEF,
     KHMER_MYANMAR,
+    KHMER_WITH_GDEF,
+    KHMER_WITHOUT_GDEF,
     MARKS,
     PLAIN_MARKS,
     PLAIN_THAANA,
@@ -1345,6 +1347,56 @@ def cluster_features(sheet):
     _broken(sheet, [(text, 6, WHOLE_CLUSTERS) for text in lines], 104)
 
 
+def khmer_clusters(family, sheet):
+    """Khmer, which is shaped only in a font with GPOS and GDEF tables, even if these have nothing for it.
+
+    After words with signs that move or need a dotted circle come a pair of letters for each feature and then a letter
+    and a vowel sign for each. The features that join a pair apply across clusters. Below, boxes break some clusters.
+    """
+    sheet.hint(UNFITTED)
+    khmer, features = CLUSTERS_PAIRS["khmr"]
+    first, *pairs, early, late, signed = khmer
+    count = features.split().index("pres")
+    words = (
+        "\u1780\u17c1",
+        "\u1780\u17d2\u1780\u17c1",
+        "\u1780\u17b6\u17b6",
+        "\u17b6",
+        signed + "\u17c1",
+        "\u1783\u17d2\u1784\u17c1",
+        "\u1783\u17c1\u1784",
+        "\u1782\u1781\u1781\u1782",
+    )
+    _cells(sheet, [(text, family) for text in words], 4, 11)
+    rows = [
+        "".join(letter + first for letter in pairs[:count] + [early]),
+        "".join(letter + first for letter in pairs[count:] + [late]),
+        "".join(letter + "\u17b6" for letter in pairs),
+    ]
+    _cells(sheet, [(text, family) for text in rows], 1, 11, 34)
+    lines = "\u1783\u17d2\u1784", f"\u1783\u17d2{ZWJ}\u1784", signed + "\u17c1\u1783"
+    _broken(sheet, [(text, 6, family) for text in lines], 104)
+
+
+def cluster_signs(sheet):
+    """Which signs need a dotted circle after others.
+
+    Sinhala's signs do after a lakuna, also without a joiner or with a non-joiner. Myanmar's medials do after vowel
+    signs, but for ha after aa, and ha does after asat.
+    """
+    sheet.hint(UNFITTED)
+    ka, lakuna, e, aa = "\u0d9a\u0dca\u0dd9\u0dcf"
+    sinhala = [
+        ka + lakuna + between + sign for between in ("", "\u200c", ZWJ) for sign in (e, aa, lakuna, "\u0ddc")
+    ] + ["\u0dc2" + lakuna + e]
+    letter, asat = "\u1005", "\u103a"
+    ya, _, wa, ha = "\u103b\u103c\u103d\u103e"
+    myanmar = [letter + sign + medial for sign in ("\u1031", "\u102c", asat) for medial in (ya, wa, ha)]
+    others = ["\u1000" + sign + medial for sign in ("\u1031", "\u102d") for medial in "\u103b\u103c"]
+    cells = (sinhala, CLUSTERS), (myanmar, WHOLE_CLUSTERS), (others, KHMER_MYANMAR)
+    _cells(sheet, [(text, family) for texts, family in cells for text in texts], 4, 11)
+
+
 def khmer_myanmar(sheet):
     """Khmer and Myanmar, each in an engine of its own.
 
@@ -2374,6 +2426,9 @@ SHEETS = {
     "clusters": clusters,
     "cluster-rules": cluster_rules,
     "cluster-features": cluster_features,
+    "cluster-signs": cluster_signs,
+    "khmer-without-gdef": partial(khmer_clusters, KHMER_WITHOUT_GDEF),
+    "khmer-with-gdef": partial(khmer_clusters, KHMER_WITH_GDEF),
     "syllabics": syllabics,
     "thaana": thaana,
     "astral": astral,
