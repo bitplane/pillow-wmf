@@ -3,8 +3,8 @@ from dataclasses import replace
 
 import pytest
 
-from pillow_wmf import FormatError, Limits, Metafile, PlaceableHeader
-from pillow_wmf.wmf import RECORD_CLASSES, RecordType, UnknownRecord, bitmaps, fixed, variable
+from pillow_wmf import FormatError, Limits, PlaceableHeader
+from pillow_wmf.wmf import RECORD_CLASSES, Metafile, RecordType, UnknownRecord, bitmaps, fixed, variable
 from pillow_wmf.wmf.binary import Reader, ResourceLimitError
 from pillow_wmf.wmf.objects import BitmapData, Font, Palette, Region, Scan
 from pillow_wmf.wmf.records import FixedRecord
@@ -104,10 +104,19 @@ def test_placeable_checksum_and_stream_size():
     assert len(data) == file.header.size * 2 + 22
     assert Metafile.from_bytes(data).to_bytes() == data
     corrupted = data[:20] + bytes([data[20] ^ 1]) + data[21:]
-    with pytest.raises(FormatError, match="checksum"):
+    with pytest.raises(FormatError, match="checksum.*validate_checksum=False"):
         Metafile.from_bytes(corrupted)
     assert Metafile.from_bytes(corrupted, validate_checksum=False).to_bytes() == corrupted
     assert Metafile.from_bytes(corrupted, validate_checksum=False).to_bytes(canonical=True) == data
+    assert PlaceableHeader(-10, -20, 100, 200).checksum_valid  # One that is worked out when written.
+
+
+def test_a_placeable_header_without_a_unit_is_refused():
+    """It gives the picture no size, whatever its checksum."""
+    data = bytearray(Metafile.build([], placeable=PlaceableHeader(0, 0, 100, 200)).to_bytes())
+    data[14:16] = bytes(2)
+    with pytest.raises(FormatError, match="header"):
+        Metafile.from_bytes(bytes(data), validate_checksum=False)
 
 
 @pytest.mark.parametrize("placeable", [None, PlaceableHeader(-10, -20, 100, 200)])

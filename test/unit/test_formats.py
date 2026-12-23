@@ -57,6 +57,18 @@ def test_what_is_neither_format_is_refused():
         Recorder("svg")
 
 
+def test_a_wrong_placeable_checksum_does_not_stop_a_wmf():
+    """The pictures ignore it, so reading does too, and leaves it to be seen, kept or checked."""
+    data = recording("wmf").to_bytes(placeable=PlaceableHeader(0, 0, 8, 8, 96))
+    wrong = data[:20] + bytes([data[20] ^ 1]) + data[21:]
+    metafile = Metafile.from_bytes(wrong)
+    assert metafile.records == Metafile.from_bytes(data).records
+    assert not metafile.placeable.checksum_valid and Metafile.from_bytes(data).placeable.checksum_valid
+    assert metafile.to_bytes() == wrong and metafile.to_bytes(canonical=True) == data
+    with pytest.raises(FormatError, match="checksum"):
+        Metafile.from_bytes(wrong, validate_checksum=True)
+
+
 def test_a_format_is_chosen_to_derive_from():
     with pytest.raises(TypeError, match="Derive from the Recorder in"):
         type("Mine", (Recorder,), {})

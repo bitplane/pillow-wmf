@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FormatError, Limits, Metafile, PlaceableHeader, RasterContext, Recorder, play, render
+from pillow_wmf import FormatError, Limits, Metafile, PlaceableHeader, RasterContext, Recorder, play, render, wmf
 
 
 def test_record_boundary_references_are_reproducible(load_script):
@@ -78,7 +78,7 @@ def test_explicit_canvas_render_does_not_validate_unused_placeable_metadata(zero
         wrapper[14:16] = b"\0\0"
     source = bytes(wrapper) + recorder.to_bytes()
     with pytest.raises(FormatError):
-        Metafile.from_bytes(source)
+        wmf.Metafile.from_bytes(source)
     assert render(source, (8, 8)).getpixel((2, 3)) == (255, 0, 0)
     with pytest.raises(FormatError, match="byte limit"):
         render(source, (8, 8), limits=Limits(max_bytes=len(source) - 1))
