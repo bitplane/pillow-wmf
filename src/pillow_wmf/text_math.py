@@ -24,7 +24,7 @@ def glyph_spaces(advances, breaks, extra, count, justified):
     """What character extra and justification add after each glyph, given their advances, all in 28.4 units.
 
     Character extra that would take an advance to zero or below is left out. ``count`` breaks share the justification's
-    extra toward zero, each losing at the most what its advance and character extra come to.
+    extra toward zero, each losing at the most what its advance and character extra come to, left out or not.
     """
     share = int(justified / count) if count else 0
     return [
