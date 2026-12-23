@@ -403,15 +403,18 @@ def _text_arguments(x, y, value, options, rectangle, advances):
     }
 
 
+def utf16_text(data, options):
+    """What the 16-bit units of a wide text function are: characters, or glyph indices if ``options`` say so."""
+    if options & ETO_GLYPH_INDEX:
+        return GlyphIndices(struct.unpack(f"<{len(data) // 2}H", data))
+    return UnicodeText.from_utf16(data)
+
+
 def _ext_text_out(record):
     options = record.options
     advances = record.advances
     if isinstance(record, text.ExtTextOutW):
-        data = record.text
-        if options & ETO_GLYPH_INDEX:
-            value = GlyphIndices(struct.unpack(f"<{len(data) // 2}H", data))
-        else:
-            value = UnicodeText.from_utf16(data)
+        value = utf16_text(record.text, options)
     elif options & ETO_GLYPH_INDEX:
         # ExtTextOutA reads WORD glyph indices, as many as the record holds.
         size = len(record.to_bytes())
@@ -437,10 +440,7 @@ def _poly_text_out(record):
             break  # GDI rejects the entry and draws none after it.
         data = record.text(index) if entry.chars else b""
         if isinstance(record, text.PolyTextOutW):
-            if entry.options & ETO_GLYPH_INDEX:
-                value = GlyphIndices(struct.unpack(f"<{len(data) // 2}H", data))
-            else:
-                value = UnicodeText.from_utf16(data)
+            value = utf16_text(data, entry.options)
         elif entry.options & ETO_GLYPH_INDEX:
             value = GlyphIndices(tuple(data))
         else:
@@ -451,12 +451,17 @@ def _poly_text_out(record):
 
 
 def _small_text_out(record):
-    """8-bit SmallTextOut characters widen to UTF-16 code units, not through a code page."""
+    """8-bit SmallTextOut characters and glyph indices widen to 16 bits, not through a code page.
+
+    Without a rectangle there is nothing to fill or to clip to, and the text still draws.
+    """
+    data = record.text
     if record.options & text.SMALLTEXT_TYPE_ANSI:
-        value = UnicodeText("".join(chr(byte) for byte in record.text))
-    else:
-        value = UnicodeText.from_utf16(record.text)
+        data = bytes(byte for low in data for byte in (low, 0))
+    value = utf16_text(data, record.options)
     options = record.options & ~(ETO_NO_RECT | text.SMALLTEXT_TYPE_ANSI)
+    if record.bounds is None:
+        options &= ~(ETO_OPAQUE | ETO_CLIPPED)
     return "ext_text_out", _text_arguments(record.x, record.y, value, options, record.bounds, ())
 
 

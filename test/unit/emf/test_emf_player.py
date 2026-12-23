@@ -615,9 +615,28 @@ def test_poly_and_small_text():
         Call.make("ext_text_out", x=1, y=2, text=UnicodeText("hi"), options=0, rectangle=None, advances=(7, 8)),
         Call.make("ext_text_out", x=5, y=6, text=UnicodeText(""), options=2, rectangle=(1, 2, 3, 4), advances=()),
         # 8-bit characters widen to code units; without a rectangle nothing is opaque.
-        Call.make("ext_text_out", x=1, y=2, text=UnicodeText("\xe9a"), options=2, rectangle=None, advances=()),
+        Call.make("ext_text_out", x=1, y=2, text=UnicodeText("\xe9a"), options=0, rectangle=None, advances=()),
         Call.make("ext_text_out", x=1, y=2, text=UnicodeText("x"), options=2, rectangle=(1, 2, 3, 4), advances=()),
     ]
+    assert not omissions
+
+
+@pytest.mark.parametrize("bounds", [(1, 2, 3, 4), None])
+@pytest.mark.parametrize("eight_bits", [False, True])
+def test_small_text_has_characters_or_glyph_indices(eight_bits, bounds):
+    data = b"\x02\xe9" if eight_bits else b"\x02\0\xe9\0"
+    flags = (0x200 if eight_bits else 0) | (0 if bounds else 0x100)
+    calls, omissions = run(
+        [text.SmallTextOut(1, 2, options | flags, 1, 0.0, 0.0, bounds, data) for options in (0x16, 0x06, 0x10)]
+    )
+    drawn = [dict(call.arguments) for call in calls if call.name == "ext_text_out"]
+    assert [call["text"] for call in drawn] == [
+        GlyphIndices((2, 0xE9)),
+        UnicodeText("\x02\xe9"),
+        GlyphIndices((2, 0xE9)),
+    ]
+    # Filling and clipping need the rectangle; the text does not.
+    assert [call["options"] for call in drawn] == ([0x16, 0x06, 0x10] if bounds else [0x10, 0, 0x10])
     assert not omissions
 
 

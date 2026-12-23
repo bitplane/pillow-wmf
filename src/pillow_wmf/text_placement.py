@@ -133,7 +133,7 @@ class _Run:
     measured: bool = False
     # Whether the page or the transform reflects an axis.
     reflected: bool = False
-    # Whether the ANSI code page holds every character of the run.
+    # Whether the run is of glyph indices, or the ANSI code page holds all of its characters.
     ansi_run: bool = False
     # Whether the face's advances are whole pixels (``FontFace.whole_advances``).
     whole_advances: bool = False
