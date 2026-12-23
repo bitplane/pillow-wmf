@@ -129,6 +129,12 @@ text-vertical-arabic
 text-upside-down-spaced
 vector-vertical-spaced
 vector-vertical-cells
+raster-vertical-spaced
+raster-vertical-cells
+vector-vertical-bidi
+vector-vertical-apart-bidi
+text-slanted-spaced
+vector-slanted-spaced
 bidi-vector-turned-dx
 reading-scaled-parts-dx
 reading-scaled-parts-natural

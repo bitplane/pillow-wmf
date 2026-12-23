@@ -455,6 +455,17 @@ def test_reflected_strokes_negate_and_hold_within_the_reflected_cell(fonts):
         assert points == [(min(x * signs[0], right), min(y * signs[1], bottom)) for x, y in plain]
 
 
+@pytest.mark.parametrize("scales", ((Fraction(8, 5), Fraction(64, 75)), (Fraction(64, 75), Fraction(8, 5)), (2, 1)))
+@pytest.mark.parametrize("escapement", (900, 2700))
+def test_upright_letters_of_a_turned_run_are_those_of_level_text(scales, escapement):
+    # The page stretches the cell that holds the strokes only once.
+    fonts = FontCollection(BitmapFontFace.from_path(Path(__file__).resolve().parents[1] / "fonts/vector.fon"))
+    face = fonts.resolve(Font(height=-6, face_name=b"Pillow WMF Several"))
+    level, turned = (face.realize(Font(height=-6, escapement=turn, face_name=b""), scales) for turn in (0, escapement))
+    for letter in "AB":
+        assert _ink(turned.glyph(letter, 1 << 20)) == _ink(level.glyph(letter, 1 << 20))
+
+
 @pytest.mark.parametrize("signs", ((-1, 1), (-1, -1), (1, -1)))
 @pytest.mark.parametrize(("escapement", "orientation"), ((1800, 0), (0, 1800), (2100, 300)))
 def test_runs_against_their_glyphs_measure_alike_on_mirrored_pages(signs, escapement, orientation):

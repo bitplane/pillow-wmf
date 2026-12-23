@@ -7,8 +7,8 @@ upside down.
 
 import struct
 from dataclasses import dataclass, field, replace
-from itertools import product
-from math import prod, sqrt
+from itertools import cycle, product
+from math import cos, prod, radians, sin, sqrt
 
 from emf_feature_fixtures import TEXT_SCALES, ext_text_w
 
@@ -17,7 +17,12 @@ from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf.objects import LogFont
 from pillow_wmf.mapping import REFERENCE_DEVICE
 
-OUTLINE, VECTOR = "Pillow WMF Test", "Pillow WMF Several"
+OUTLINE, VECTOR, STROKED, RASTER = (
+    "Pillow WMF Test",
+    "Pillow WMF Several",
+    "Pillow WMF Bidi Vector",
+    "Pillow WMF Raster",
+)
 READING, ARABIC = "Pillow WMF Reading", "Pillow WMF Arabic"
 CODECS = {177: "cp1255", 178: "cp1256"}
 MM_ANISOTROPIC, TRANSPARENT, OPAQUE = 8, 1, 2
@@ -26,6 +31,7 @@ ETO_PDY, ETO_RTLREADING = 0x2000, 0x80
 SIDE, COLUMNS = 128, 12
 TURNS = UP, DOWN = 900, 2700
 OVER = 1800
+SLANTS = 300, 2000
 # Windows of a viewport as wide as high: stretched across, and down.
 WINDOWS = (80, 150), (150, 80)
 ALIGNMENTS = LEFT, RIGHT, CENTER
@@ -64,8 +70,13 @@ class Run:
         return tuple(SIDE / extent for extent in self.window)
 
     @property
+    def level(self):
+        """Whether the run stays level, as those of a raster font do."""
+        return self.family == RASTER
+
+    @property
     def steps(self):
-        steps = tuple(round(value / self.scales[self.turn != OVER]) for value in self.advances)
+        steps = tuple(round(value / self.scales[self.turn != OVER and not self.level]) for value in self.advances)
         if not self.rises:
             return steps
         return tuple(value for pair in zip(steps, self.rises, strict=True) for value in pair)
@@ -73,7 +84,7 @@ class Run:
     @property
     def fields(self):
         # An outline font's em follows the page's y scale, either way it turns.
-        scale = sqrt(prod(self.scales)) if self.family == VECTOR else self.scales[1]
+        scale = sqrt(prod(self.scales)) if self.family in (VECTOR, STROKED) else self.scales[1]
         turn = {"escapement": self.turn, "orientation": self.turn}
         return {"height": -round(self.size / scale), "weight": 400, "quality": 3} | turn | self.font
 
@@ -84,6 +95,11 @@ class Run:
         side = {LEFT: -1, RIGHT: 1, CENTER: 0}[self.alignment & 6] * length // 2
         down = 1 if self.alignment & 24 == 0 else 8
         middle, across = (2 * row + 1) * SIDE // (2 * rows), column * SIDE // COLUMNS
+        if self.level:
+            return middle + side, across + down
+        if self.turn % 900:
+            angle = radians(self.turn / 10)
+            return round(across + 5 + side * cos(angle)), round(middle - side * sin(angle))
         if self.turn == OVER:
             return middle - side, across + 10 - down
         if self.turn == UP:
@@ -226,6 +242,21 @@ def hebrew():
     return _on_pages(_aligned(base, (10, 8, 11, 7)))
 
 
+def stroked_hebrew():
+    """The same in a stroke font, at another size on each page."""
+    base = Run(text="A\u05d0\u05d1|", family=STROKED, font={"charset": 177}, length=36)
+    pages = zip((8, 12, 10, 14), product(WINDOWS, TURNS), strict=True)
+    for size, (window, turn) in pages:
+        yield from _aligned(replace(base, size=size, window=window, turn=turn), (10, 8, 11, 7))
+
+
+def apart():
+    """The same with its letters turned another way than the baseline."""
+    base = Run(text="A\u05d0\u05d1|", family=STROKED, font={"charset": 177}, length=36, size=10)
+    for run, orientation in zip(_on_pages(_aligned(base, (10, 8, 11, 7))), cycle((0, OVER, 300)), strict=False):
+        yield replace(run, font=run.font | {"orientation": orientation})
+
+
 def arabic():
     base = Run(text="A\u0628\u0628 1", family=ARABIC, font={"charset": 178}, size=16, length=40)
     steps = (10, 9, 8, 5, 8)
@@ -242,7 +273,7 @@ def arabic():
 
 
 def cases():
-    outline, vector = Run(), Run(family=VECTOR, size=7)
+    outline, vector, raster = Run(), Run(family=VECTOR, size=7), Run(family=RASTER)
     yield "text-vertical-aligned", wmf(aligned(outline))
     yield "text-vertical-spaced", wmf(spaced(outline))
     yield "text-vertical-cells", wmf(celled(outline))
@@ -252,6 +283,12 @@ def cases():
     yield "text-upside-down-spaced", wmf((*spaced(outline, (OVER,)), *celled(outline, (OVER,))))
     yield "vector-vertical-spaced", wmf(spaced(vector))
     yield "vector-vertical-cells", wmf(celled(vector))
+    yield "raster-vertical-spaced", wmf(spaced(raster))
+    yield "raster-vertical-cells", wmf(celled(raster))
+    yield "vector-vertical-bidi", wmf(stroked_hebrew(), rows=2)
+    yield "vector-vertical-apart-bidi", wmf(apart(), rows=2)
+    yield "text-slanted-spaced", wmf(spaced(outline, SLANTS))
+    yield "vector-slanted-spaced", wmf(spaced(vector, SLANTS))
 
 
 def emf_cases():

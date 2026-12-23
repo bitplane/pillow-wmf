@@ -705,6 +705,12 @@ class VectorStrike(CodedGlyphs):
     def _stretch(self):
         return tuple(float(value) for value in self.slant) if self.slant is not None else (1.0, 1.0)
 
+    def baseline_stretch(self, escapement):
+        """How far the page stretches a length along a slanted run's baseline."""
+        sine, cosine = _single_sincos(escapement)
+        kx, ky = self._stretch()
+        return hypot(cosine * kx, sine * ky)
+
     def slanted_layout(self, widths, escapement, alignment, device=1, *, spacing=None, steps=None, placed=None):
         """Glyph origins, the box and the end of a GM_COMPATIBLE run turned off the axes.
 
@@ -770,7 +776,8 @@ class VectorStrike(CodedGlyphs):
             if spacing is not None:
                 pen += spacing[index]
         horizontal = alignment & 6
-        end = along(round_away(hypot(*turn(pen))))
+        # A spaced run moves back by the sum of its steps, others by their length along the baseline.
+        end = turn(pen) if spacing is not None else along(round_away(hypot(*turn(pen))))
         back_x, back_y = {0: (0, 0), 2: (-end[0], -end[1]), 6: (-int(end[0] / 2), -int(end[1] / 2))}[horizontal]
         extent = round_away(hypot(*turn(max(pen, reach))))
         origins = tuple((back_x + lift[0] + dx, back_y + lift[1] + dy) for dx, dy in pens)
@@ -1240,12 +1247,16 @@ class VectorStrike(CodedGlyphs):
             width = self.advance(source.width) * 16
             above = int(font.ascent * self.vertical * 16)
             below = int((font.pixel_height - font.ascent) * self.vertical * 16)
+            along, up = (m11, m12), (m21, m22)
             if self.oriented is not None:
-                # The driver's cell: its 28.4 advance, ascent and descent.
+                # The driver's cell: its 28.4 advance, ascent and descent, which the page has stretched already.
                 width = self._driver_advance(source.width)
                 frame = self.driver_frame()
                 above, below = frame.ascent, -frame.descent
-            corners = [(u * m11 + v * m21, u * m12 + v * m22) for u in (0, width) for v in (-above, below)]
+                along, up = ([value / hypot(*row) for value in row] for row in (along, up))
+            corners = [
+                (u * along[0] + v * up[0], u * along[1] + v * up[1]) for u in (0, width) for v in (-above, below)
+            ]
             # Bold reaches past the cell along the glyph baseline.
             right = int(max(x for x, _ in corners)) - 16 + 16 * self.bold_offset * (m11 > 0)
             bottom = int(max(y for _, y in corners)) - 16 + 16 * self.bold_offset * (m12 > 0)
