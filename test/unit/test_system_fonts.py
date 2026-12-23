@@ -307,6 +307,21 @@ def test_the_bundled_sans_comes_before_unrelated_families(installed, name):
     assert fonts.substitutions == [FontSubstitution(name, "Liberation Sans", "bundled font")]
 
 
+def test_names_with_an_at_sign_find_vertical_faces(installed):
+    source = SOURCE.with_name("vertical.ttf")
+    fonts = SystemFontCollection(paths=[installed("Batang", source=source), installed("Arimo", source=source)])
+    for name, family in ("@Batang", "@Batang"), ("@batang", "@Batang"), ("Batang", "Batang"), ("@Helvetica", "@Arimo"):
+        assert fonts.resolve(request(name)).family == family
+    assert fonts.substitutions == [FontSubstitution("@Helvetica", "@Arimo", "family")]
+
+
+def test_a_font_without_a_vertical_face_has_no_name_with_an_at_sign(installed):
+    fonts = installed_families(installed, "Georgia")
+    face = fonts.resolve(request("@Georgia"))
+    assert face.turned is None
+    assert fonts.substitutions == [FontSubstitution("@Georgia", face.family, "bundled font")]
+
+
 @pytest.mark.parametrize("nearer", ["Liberation Sans", "Arial", "Arimo"])
 @pytest.mark.parametrize("name", ["Helvetica", "Calibri", "MS Shell Dlg"])
 def test_installed_faces_like_arial_come_before_the_bundled_sans(installed, nearer, name):

@@ -1,6 +1,7 @@
 """Font faces: their bytes, what GDI reads from their tables, and their realization at a size."""
 
 import os
+from copy import copy
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cached_property
@@ -30,6 +31,7 @@ from .strikes import lent_sizes, strike_ems, strike_sizes
 from .symbol import WINDOWS_SYMBOL_BYTES
 from .text_math import glyph_rotation
 from .transformed_font import TransformedFont, device_box, fills_outlines, pixels_per_em
+from .vertical_face import VERTICAL_CODEPAGES, TurnedExtents, TurnedGlyphs
 
 # The gasp flag that asks ClearType to smooth vertically too.
 GASP_SYMMETRIC_SMOOTHING = 8
@@ -98,6 +100,8 @@ class FontFace:
 
     # Neither raster nor vector, as a face of a ``.fon`` module is.
     vector = False
+    # The glyphs that lie on their side, for a vertical face; see ``vertical_face``.
+    turned: TurnedGlyphs | None = None
 
     def __init__(self, data: bytes, *, index: int = 0):
         self.data = bytes(data)
@@ -154,7 +158,8 @@ class FontFace:
                 self.break_character |= 0xF000
             mapping = symbol_map if self.symbol else font.getBestCmap() or {}
             self.cmap = dict(mapping)
-            if font["OS/2"].version:
+            self.lists_codepages = bool(font["OS/2"].version)
+            if self.lists_codepages:
                 self.codepages = font["OS/2"].ulCodePageRange1 | font["OS/2"].ulCodePageRange2 << 32
             else:
                 self.codepages = implied_codepages(self.cmap)
@@ -177,6 +182,7 @@ class FontFace:
                         break
         self._shapers = {}
         self._sizes = {}
+        self._vertical = None
         self._lock = Lock()
 
     @property
@@ -191,7 +197,7 @@ class FontFace:
 
     def __getstate__(self):
         # Realized sizes hold FreeType handles; they are rebuilt on demand.
-        return {key: value for key, value in vars(self).items() if key not in ("_sizes", "_lock")}
+        return {key: value for key, value in vars(self).items() if key not in ("_sizes", "_vertical", "_lock")}
 
     def shaper(self, script):
         """The face's OpenType shaping of a joined script, read on first use; None where its GSUB table lacks it."""
@@ -320,6 +326,27 @@ class FontFace:
         with self.tables() as font:
             return DesignMetrics.read(font)
 
+    @property
+    def vertical_face(self) -> "FontFace | None":
+        """The face that Windows offers under the family's name with an @ before it, made on first use; None where
+        the font lists none of the code pages of East Asia, or is too old to list any."""
+        if self.turned is not None:
+            return self
+        if not self.lists_codepages or not self.codepages & VERTICAL_CODEPAGES:
+            return None
+        with self._lock:
+            if self._vertical is None:
+                face = copy(self)
+                face.family = f"@{self.family}"
+                face.turned = TurnedGlyphs(self)
+                face.cmap = face.turned.cmap
+                if not self.truetype:
+                    face.ascent, face.descent = face.turned.typographic
+                face.design_advances = face.turned.advances()
+                face.ink_spans, face.ink_heights = (TurnedExtents(face.turned, axis) for axis in (0, 1))
+                self._vertical = face
+            return self._vertical
+
     @cached_property
     def upright_metrics(self) -> UprightMetrics:
         """DirectWrite's metrics for upright glyphs in vertical text, read on first use."""
@@ -329,6 +356,7 @@ class FontFace:
     def __setstate__(self, state):
         vars(self).update(state)
         self._sizes = {}
+        self._vertical = None
         self._lock = Lock()
 
     @classmethod
@@ -422,6 +450,7 @@ class FontFace:
             blank=size.blank,
             composites=self.composites,
             postscript=not self.truetype,
+            turned=self.turned,
             whole_pixels=self.scaled_widths.whole_pixels,
             **options,
         )
@@ -433,16 +462,19 @@ class FontFace:
         driver slants the outline through its matrix, as it turns one, and smears the samples as upright (see
         ``sampled_bold``).
         """
-        matrix, quality = size.matrix, size.quality
-        outlined = forced or fills_outlines(device_box(self.bounds, matrix), quality)
-        styled = size.bold and size.italic and quality != 3 and not self.hinted
+        outlined = forced or fills_outlines(device_box(self.bounds, size.matrix), size.quality)
+        styled = size.bold and size.italic and size.quality != 3 and not self.hinted
         if not (outlined or size.escapement or styled):
             return None
+        return self._scanned(size, outlined=outlined)
+
+    def _scanned(self, size, *, outlined=False):
+        """The font through its exact matrix, as bitmaps or as ``outlined`` glyphs."""
         quarter = size.escapement % 1800 == 900
         return self._transformed(
             size,
-            matrix,
-            quality=quality,
+            size.matrix,
+            quality=size.quality,
             ink_spans=self.ink_spans,
             # A quarter turn bounds its bitmaps by the Windows cell.
             bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent) if quarter else self.bounds,
@@ -623,6 +655,7 @@ class FontFace:
                 average_width=self.average_width,
                 composites=self.composites,
                 postscript=not self.truetype,
+                turned=self.turned,
                 strike=self.strike(matrix, quality=quality, italic=synthetic_italic, bold=synthetic_bold),
                 cleartype_rows=self.cleartype_rows(down, square=across == down),
                 whole_pixels=self.scaled_widths.whole_pixels,
@@ -667,7 +700,7 @@ class FontFace:
             ) from error
         ascent, descent = self._cell(size)
         fitted = (across, 0, 0, -down) if self.rounds_scales and not size.escapement else size.fitted_matrix
-        scan_masks = plain_masks = strike = None
+        scan_masks = plain_masks = turned_masks = strike = None
         if not size.escapement:
             if size.quality == 3 and not self.hinted:
                 scan_masks = self._transformed(size, fitted)
@@ -675,6 +708,8 @@ class FontFace:
                 plain_masks = self._transformed(size, fitted)
             if outlines is None:
                 strike = self.strike(size.matrix, quality=size.quality, italic=size.italic, bold=size.bold)
+                if self.turned is not None:
+                    turned_masks = self._scanned(size)
         plain_width = font.size.x_ppem if stretched and self.scaled_widths.whole_pixels else mask_width
         return RasterFont(
             font,
@@ -707,6 +742,7 @@ class FontFace:
             composites=self.composites,
             strike=strike,
             outlines=outlines,
+            turned_masks=turned_masks,
             ink_window=self._ink_window(size, mask_width),
             overflowing=self.overflowing,
             # The same scaler as the glyphs'.
@@ -714,16 +750,23 @@ class FontFace:
             decorations=self._rules(size, underline, strikeout),
         )
 
+    @property
+    def _typographic(self) -> bool:
+        """Whether the cell is the typographic one, cut down to whole pixels: a vertical face's of PostScript outlines."""
+        return self.turned is not None and not self.truetype
+
     def _cell(self, size):
         """The font's ascent and descent in pixels."""
         vertical = self._per_unit(size.height)
+        if self._typographic:
+            return int(self.ascent * vertical), int(self.descent * vertical)
         cell = rounded(self.ascent * vertical), -rounded(self.descent * vertical)
         ascent, bottom = self.device_metrics.get(size.whole, cell)
         return ascent, -bottom
 
     def _background_cell(self, size, cell):
         """The reach of an opaque run above and below its baseline."""
-        if size.escapement % 1800 != 900:
+        if size.escapement % 1800 != 900 or self._typographic:
             return cell
         # A quarter turn is a general transform, which bounds the Windows cell with an em/64 safety margin.
         margin, scale = self.units_per_em // 64, float32(size.height / self.units_per_em)
@@ -737,7 +780,7 @@ class FontFace:
         A quarter turn is a general transform to the driver: it widens the
         cell by 1/64 em each way, rounded out to pixels.
         """
-        if size.escapement % 1800 != 900:
+        if size.escapement % 1800 != 900 or self._typographic:
             return None
         scale, margin = float32(float32(float(size.height) / self.units_per_em) * 16), self.units_per_em >> 6
         return tuple(
@@ -763,11 +806,12 @@ class FontFace:
         # Axis-aligned rules have a one-pixel minimum. An oblique rule is a filled contour:
         # a thickness that realizes to zero remains degenerate and paints nothing.
         least = int(size.escapement % 900 == 0)
+        whole = int if self._typographic else rounded
         rules = [self.underline_metrics] * bool(underline) + [self.strikeout_metrics] * bool(strikeout)
         return tuple(
             (
                 rounded(position * size.height / self.units_per_em),
-                max(least, rounded(thickness * size.height / self.units_per_em)),
+                max(least, whole(thickness * size.height / self.units_per_em)),
             )
             for position, thickness in rules
         )
