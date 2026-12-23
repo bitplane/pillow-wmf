@@ -75,6 +75,7 @@ PRIVATE = {
     )
     for index in range(0x1B)
 }
+DIGIT = {"three": (0x33, 520, (160, 0, 380, 650))}
 FEATURES = """
 languagesystem DFLT dflt;
 languagesystem thai dflt;
@@ -115,11 +116,11 @@ BITS = {"unicode": 0b1 | 1 << 24 | 1 << 25, "pages": 0b1 | 1 << 16}
 
 
 def thai_font_bytes():
-    return font_bytes(THAI, GLYPHS | SHORT, FEATURES, **BITS)
+    return font_bytes(THAI, GLYPHS | SHORT | DIGIT, FEATURES, **BITS)
 
 
 def plain_thai_font_bytes():
-    return font_bytes(PLAIN_THAI, GLYPHS | PRIVATE, "", **BITS)
+    return font_bytes(PLAIN_THAI, GLYPHS | PRIVATE | DIGIT, "", **BITS)
 
 
 FILES = {"thai.ttf": thai_font_bytes, "plain-thai.ttf": plain_thai_font_bytes}

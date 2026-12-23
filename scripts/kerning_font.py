@@ -72,6 +72,7 @@ from io import BytesIO
 from pathlib import Path
 
 FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
+ANY_MARKS = "Pillow WMF Any Marks"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 UPRIGHT = "Pillow WMF Upright"
 UPRIGHT_CFF, UPRIGHT_POSITIONS = "Pillow WMF Upright CFF", "Pillow WMF Upright Positions"
@@ -259,6 +260,14 @@ feature mark {
     } hebrew;
 } mark;
 feature mkmk { script latn; pos mark [grave acute] <anchor 130 760> mark @ABOVE; } mkmk;
+"""
+# For any script, and no layout for Hebrew.
+ANY_MARKS_FEATURES = """
+languagesystem DFLT dflt;
+markClass [shindot holam] <anchor 0 460> @ABOVE;
+markClass [qamats patah] <anchor 80 -40> @BELOW;
+feature liga { sub alef bet by shin; } liga;
+feature mark { pos base [alef bet shin] <anchor 120 440> mark @ABOVE <anchor 250 -20> mark @BELOW; } mark;
 """
 
 UPRIGHT_GLYPHS = {
@@ -958,6 +967,10 @@ def marks_font_bytes():
     return font_bytes(MARKS, MARKS_GLYPHS, MARKS_FEATURES, **HEBREW_BITS)
 
 
+def any_marks_font_bytes():
+    return font_bytes(ANY_MARKS, MARKS_GLYPHS, ANY_MARKS_FEATURES, **HEBREW_BITS)
+
+
 def plain_marks_font_bytes():
     """Without the points, which the shaping library composes by itself in such a font."""
     glyphs = {name: shape for name, shape in MARKS_GLYPHS.items() if not 0x591 <= (shape[0] or 0) <= 0x5C7}
@@ -1060,6 +1073,7 @@ THAANA_GLYPHS = {
     "sukun": (0x7B0, 0, (-280, 600, -100, 780)),
     "comma": (0x60C, 240, (40, 0, 200, 260)),
     "haa_sukun": (None, 560, (40, 0, 520, 760)),
+    "three": (0x33, 520, (160, 0, 360, 650)),
 }
 THAANA_FEATURES = """
 languagesystem DFLT dflt;
@@ -1503,6 +1517,7 @@ FILES = {
     "hebrew.ttf": hebrew_font_bytes,
     "marks.ttf": marks_font_bytes,
     "plain-marks.ttf": plain_marks_font_bytes,
+    "any-marks.ttf": any_marks_font_bytes,
     "upright.ttf": upright_font_bytes,
     "upright-cff.otf": upright_cff_font_bytes,
     "upright-positions.ttf": upright_positions_font_bytes,

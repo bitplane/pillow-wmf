@@ -2927,6 +2927,113 @@ def syriac(d):
             d.add(ext_text_w(d, d.u(3 + 62 * column), d.u(11 + 14 * row), string, options=options, advances=advances))
 
 
+def script_cells(d, rows):
+    """Rows of two texts each, of a face, a string, and how it is drawn if not as it stands."""
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
+    for row, columns in enumerate(rows):
+        for column, (face, string, *options) in enumerate(columns):
+            how = options[0] if options else {}
+            advances = tuple(d.u(8 - index % 3) for index in range(len(string))) if how.get("spaced") else ()
+            turn = how.get("turn", 0)
+            text_font(d, -d.u(10), face, escapement=turn, orientation=turn)
+            if spread := how.get("spread", 0):
+                d.add(fixed.SetTextJustification(d.u(spread), string.count(" ")))
+            x, y = d.u(3 + 62 * column), d.u(11 + 14 * row)
+            d.add(ext_text_w(d, x, y, string, options=how.get("options", 0), advances=advances))
+            if spread:
+                d.add(fixed.SetTextJustification(0, 0))
+
+
+SPACED, FROM_THE_RIGHT = {"spaced": True}, {"options": 0x80, "spaced": True}
+SPREAD, ON_A_SLOPE = {"spread": 9}, {"turn": 60}
+
+
+def hebrew(d):
+    """Hebrew with points, in faces that place them, for the script or for any, and in one without layout.
+
+    Points come out of order, without a letter and one too many, with joiners and direction marks. A face without
+    points has a ligature and kerning. The last text has a point that its face lacks.
+    """
+    marks, plain, legacy, other = (f"Pillow WMF {name}" for name in ("Marks", "Hebrew", "Legacy Arabic", "Any Marks"))
+    alef, bet, gimel, vav, lamed, shin = "\u05d0\u05d1\u05d2\u05d5\u05dc\u05e9"
+    qamats, patah, holam, dagesh, dot = "\u05b8\u05b7\u05b9\u05bc\u05c1"
+    zwj, lrm, rlm, forced = "\u200d\u200e\u200f\u202d"
+    pointed = f"{shin}{qamats}{dot}{bet}{holam}{dagesh}{alef}{patah}"
+    wrong = f"{qamats}{bet} {patah}{alef}{qamats}{patah}{dot}"
+    mixed = f"A {bet}{dagesh}{alef}1{shin}{dot}"
+    joiners = f"{bet}{zwj}{dagesh}{alef}{rlm}{patah}{lrm}{shin}"
+    joined = f"{alef}{lamed}{bet}{gimel}{vav}{bet}"
+    precomposed = f"\ufb2a{qamats}\ufb31{alef}{holam} {bet}{dagesh}"
+    script_cells(
+        d,
+        (
+            ((marks, pointed), (marks, pointed, SPACED)),
+            ((marks, wrong), (marks, wrong, SPACED)),
+            ((marks, mixed), (marks, mixed, FROM_THE_RIGHT)),
+            ((marks, joiners), (marks, forced + bet + dagesh + alef + qamats + bet)),
+            ((marks, f"{bet}{dagesh} {alef} {shin}{dot}", SPREAD), (marks, pointed, ON_A_SLOPE)),
+            ((plain, joined), (plain, joined, SPACED)),
+            ((legacy, pointed), (legacy, pointed, SPACED)),
+            ((legacy, wrong), (legacy, precomposed)),
+            ((other, f"{shin}{dot}{alef}{bet}{qamats}"), (plain, f"{alef}{bet}{qamats}{alef}")),
+        ),
+    )
+
+
+def thaana(d):
+    """Thaana with its vowel signs, in a face with layout for it and, in the lower rows, in one without."""
+    shaped, plain = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
+    haa, shaviyani, noonu, raa, baa, alifu = "\u0780\u0781\u0782\u0783\u0784\u0787"
+    aba, aabaa, ibi, eebee, ubu, sukun = "\u07a6\u07a7\u07a8\u07a9\u07aa\u07b0"
+    word = f"{haa}{aba}{noonu}{sukun}{raa}{ibi}{baa}{aabaa}"
+    ligature = f"{haa}{sukun}{alifu}{eebee} {shaviyani}{ubu}"
+    wrong = f"{aba}{raa} {ibi}{baa}{aba}{ibi}{noonu}"
+    mixed = f"A{baa}{ibi}\u060c {raa}{aba}3"
+    joiners = f"{haa}\u200d{sukun}{baa}\u200c{aba}\u200f{raa}"
+    script_cells(
+        d,
+        (
+            ((shaped, word), (shaped, word, SPACED)),
+            ((shaped, ligature), (shaped, ligature, SPACED)),
+            ((shaped, wrong), (shaped, wrong, SPACED)),
+            ((shaped, mixed), (shaped, mixed, FROM_THE_RIGHT)),
+            ((shaped, joiners), (shaped, f"\u202d{haa}{sukun}{raa}{aba}{baa}")),
+            ((shaped, f"{haa}{aba} {raa} {baa}{ibi}", SPREAD), (shaped, word, ON_A_SLOPE)),
+            ((plain, word), (plain, word, SPACED)),
+            ((plain, wrong), (plain, mixed)),
+        ),
+    )
+
+
+def thai(d):
+    """Thai and Lao: sara am, marks on letters and on marks, and letters losing a descender.
+
+    The lower rows have a face without layout, but with the glyphs for private use that older Thai fonts have.
+    """
+    shaped, plain = "Pillow WMF Thai", "Pillow WMF Plain Thai"
+    ko, yo, po, am, ek, tho, i, u = "\u0e01\u0e0d\u0e1b\u0e33\u0e48\u0e49\u0e34\u0e38"
+    lao_ko, lao_kho, lao_am, lao_ek, lao_i, lao_u = "\u0e81\u0e82\u0eb3\u0ec8\u0eb4\u0eb8"
+    marked = f"{ko}{ek}{ko}{i}{tho}{yo}{u}{po}{i}{ek}{po}{ek}"
+    apart = f"{ko}{am}{ko}{ek}{am}{po}{tho}{am}"
+    wrong = f"{ek}{ko}{ek}{ek} {i}{ko}\u200b{tho}"
+    mixed = f"A{ko}{ek}3 {po}{am}A"
+    lao = f"{lao_ko}{lao_i}{lao_ek}{lao_kho}{lao_u}{lao_ko}{lao_ek}{lao_am}"
+    script_cells(
+        d,
+        (
+            ((shaped, marked), (shaped, marked[:8], SPACED)),
+            ((shaped, apart), (shaped, apart, SPACED)),
+            ((shaped, wrong), (shaped, mixed)),
+            ((shaped, lao), (shaped, lao, SPACED)),
+            ((shaped, f"{ko}{ek} {po}{am} {ko}", SPREAD), (shaped, marked[:8], ON_A_SLOPE)),
+            ((plain, marked), (plain, marked[:8], SPACED)),
+            ((plain, apart), (plain, apart, SPACED)),
+            ((plain, wrong), (plain, mixed)),
+            ((plain, lao), (plain, lao, SPACED)),
+        ),
+    )
+
+
 def text_minimum_em(d):
     """Text a transform squashes below the font driver's 2 pixel em, and to glyphs too narrow to draw."""
     d.add(fixed.SetTextColor(0x802000), fixed.SetBkColor(0xC0E0F0))
@@ -3465,6 +3572,9 @@ FEATURES = (
     ("arabic-transform-styles", arabic_transform_styles, (128, 51)),
     ("arabic-numbers", arabic_numbers, (128, 51)),
     ("syriac", syriac, (128, 51)),
+    ("hebrew", hebrew, (128, 51)),
+    ("thaana", thaana, (128, 51)),
+    ("thai", thai, (128, 51)),
     ("text-minimum-em", text_minimum_em, (128,)),
     ("text-slants", text_slants, (128,)),
     ("text-stretched-ems", text_stretched_ems, (128,)),
