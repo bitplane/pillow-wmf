@@ -6,14 +6,21 @@ application clip: a later OffsetClipRgn can move an off-surface clip into view.
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import pairwise
 from math import ceil, floor
 from operator import and_, gt, or_, xor
 
 from .binary import ResourceLimitError
+from .budget import charge_painting
+from .constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR
+from .geometry import Polygon, coverage_spans
 from .limits import MAX_OUTLINE_CELLS
+
+# What scanning a row of polygons and combining a region of a clip again take, in painted pixels.
+ROW_WORK = 32
+PART_WORK = 128
 
 type Rectangle = tuple[int, int, int, int]
 
@@ -158,12 +165,12 @@ class RegionMask:
                 bands.append((top, bottom, endpoints))
         return RegionMask(tuple(bands))
 
-    def _edit_rows(self, top, bottom, edit, fill=None):
-        """Apply ``edit`` to each row's endpoints in ``[top, bottom)``.
+    def _edit_rows(self, top, bottom, edit):
+        """Apply ``edit`` to the endpoints of each covered row in ``[top, bottom)``.
 
-        Rows outside the range are shared unchanged. Uncovered rows in range
-        receive ``fill`` when given. The result keeps ``from_rectangles``'
-        canonical form: no empty bands and no equal adjacent bands.
+        Rows outside the range are shared unchanged. The result keeps
+        ``from_rectangles``' canonical form: no empty bands and no equal
+        adjacent bands.
         """
         bands = self.bands
         start = max(0, bisect_right(self.tops, top) - 1)
@@ -171,21 +178,15 @@ class RegionMask:
             start += 1
         end = start
         edited = []
-        cursor = top
         while end < len(bands) and bands[end][0] < bottom:
             band_top, band_bottom, endpoints = bands[end]
             if band_top < top:
                 edited.append((band_top, top, endpoints))
                 band_top = top
-            if fill is not None and cursor < band_top:
-                edited.append((cursor, band_top, fill))
             edited.append((band_top, min(band_bottom, bottom), edit(endpoints)))
             if band_bottom > bottom:
                 edited.append((bottom, band_bottom, endpoints))
-            cursor = band_bottom
             end += 1
-        if fill is not None and cursor < bottom:
-            edited.append((cursor, bottom, fill))
         # Re-merge with one unchanged neighbour on each side.
         head, tail = bands[: max(0, start - 1)], bands[end + 1 :]
         merged = []
@@ -197,20 +198,6 @@ class RegionMask:
             else:
                 merged.append(band)
         return RegionMask((*head, *merged, *tail))
-
-    def with_rectangle(self, rectangle: Rectangle):
-        """Union with one ordered, non-empty half-open rectangle."""
-        left, top, right, bottom = rectangle
-
-        def edit(endpoints):
-            low = bisect_left(endpoints, left)
-            high = bisect_right(endpoints, right)
-            # Touching intervals merge, as in ``from_rectangles``.
-            start = endpoints[low - 1] if low % 2 else left
-            end = endpoints[high] if high % 2 else right
-            return (*endpoints[: low - low % 2], start, end, *endpoints[high + high % 2 :])
-
-        return self._edit_rows(top, bottom, edit, (left, right))
 
     def without_rectangle(self, rectangle: Rectangle):
         """Difference with one ordered, non-empty half-open rectangle."""
@@ -292,32 +279,77 @@ class RegionMask:
 
 
 @dataclass(frozen=True)
-class ClipRegion:
-    """Application clip: ``mask`` (``None`` is unbounded) less ``excluded``.
+class PolygonRegion:
+    """The pixels that filling polygons in 28.4 coordinates covers, and how far these have moved since.
 
-    Intersect and exclude rectangles are folded into the band representation
-    when applied, so pixel tests never rescan the clip's history. Clipping is
-    conjunctive, so the folded region is independent of application order.
-    Once ``mask`` is finite, exclusions are subtracted from it directly.
-    Rectangles are half-open; an empty or reversed one contains no pixels.
+    There may be a hundred million rows of them, so they are found only where they are needed.
+    """
+
+    contours: tuple[Polygon, ...]
+    fill_mode: int = ALTERNATE
+    moved: tuple[int, int] = (0, 0)
+
+    @cached_property
+    def bounds(self) -> Rectangle:
+        """A rectangle around the polygons."""
+        xs, ys = ([point[axis] for contour in self.contours for point in contour] or [0] for axis in (0, 1))
+        dx, dy = self.moved
+        return min(xs) // 16 + dx, min(ys) // 16 + dy, max(xs) // 16 + 1 + dx, max(ys) // 16 + 1 + dy
+
+    def offset(self, dx, dy):
+        return replace(self, moved=(self.moved[0] + dx, self.moved[1] + dy))
+
+    def clipped(self, rectangle: Rectangle) -> RegionMask:
+        charge_painting(sum(map(len, self.contours)))
+        (left, top, right, bottom), (dx, dy) = _overlap(self.bounds, rectangle), self.moved
+        if left >= right or top >= bottom:
+            return RegionMask()
+        charge_painting(ROW_WORK * (bottom - top))
+        window = left - dx, top - dy, right - dx, bottom - dy
+        spans = coverage_spans(self.contours, *window, fill_mode=self.fill_mode)
+        return RegionMask.from_rectangles((start + dx, y + dy, end + dx, y + dy + 1) for y, start, end in spans)
+
+
+type Region = RegionMask | PolygonRegion
+
+_COMBINED = {
+    RGN_AND: RegionMask.intersection,
+    RGN_OR: RegionMask.union,
+    RGN_XOR: RegionMask.symmetric_difference,
+    RGN_DIFF: RegionMask.difference,
+}
+
+
+def _overlap(first: Rectangle, second: Rectangle) -> Rectangle:
+    """What two rectangles share, with an edge beyond the opposite one if that is nothing."""
+    return *map(max, first[:2], second[:2]), *map(min, first[2:], second[2:])
+
+
+@dataclass(frozen=True)
+class ClipRegion:
+    """The clip that an application sets, if any, and the region of SetMetaRgn, which limits it.
+
+    What is applied is folded into the bands of ``mask``, so that pixel tests
+    never go through the clip's history. Polygons that reach beyond the
+    surface make the mask only what the surface shows of the clip. ``history``
+    then has the regions it is made of, to make the mask again when the clip
+    moves: the last one, after its mode, after the history before it.
     """
 
     mask: RegionMask | None = None
-    excluded: RegionMask = RegionMask()
-    # SetMetaRgn's region, intersected with every subsequent clip.
     meta: RegionMask | None = None
+    history: tuple | None = field(default=None, repr=False, compare=False)
 
     def within(self, bounds: Rectangle) -> RegionMask:
-        """Resolve the effective clip, meta region included, inside device bounds."""
-        region = self.intersect(bounds).mask
+        """Resolve the effective clip, meta region included, inside device bounds on the surface."""
+        left, top, right, bottom = bounds
+        if left >= right or top >= bottom:
+            return RegionMask()
+        region = RegionMask.from_rectangles((bounds,)) if self.mask is None else self.mask.clipped(bounds)
         return region if self.meta is None else region.intersection(self.meta)
 
     def contains(self, x: int, y: int) -> bool:
-        if self.meta is not None and not self.meta.contains(x, y):
-            return False
-        if self.mask is not None:
-            return self.mask.contains(x, y)
-        return not self.excluded.bands or not self.excluded.contains(x, y)
+        return all(region is None or region.contains(x, y) for region in (self.meta, self.mask))
 
     def spans(self, y: int, start: int, end: int):
         """Visible half-open runs of ``[start, end)`` on one scan line, none of them empty."""
@@ -328,67 +360,70 @@ class ClipRegion:
                 left, right = max(left, start), min(right, end)
                 if left < right:
                     yield from replace(self, meta=None).spans(y, left, right)
-            return
-        if self.mask is not None:
+        elif self.mask is not None:
             for left, right in self.mask.spans(y):
                 left, right = max(left, start), min(right, end)
                 if left < right:
                     yield left, right
-            return
-        for left, right in self.excluded.spans(y):
-            if start < left:
-                yield start, min(left, end)
-            start = max(start, right)
-            if start >= end:
-                return
-        if start < end:
+        else:
             yield start, end
-
-    def intersect(self, rectangle: Rectangle) -> "ClipRegion":
-        left, top, right, bottom = rectangle
-        if left >= right or top >= bottom:
-            return ClipRegion(RegionMask(), meta=self.meta)
-        if self.mask is None:
-            return ClipRegion(RegionMask.from_rectangles((rectangle,)).difference(self.excluded), meta=self.meta)
-        return ClipRegion(self.mask.clipped(rectangle), meta=self.meta)
-
-    def exclude(self, rectangle: Rectangle) -> "ClipRegion":
-        left, top, right, bottom = rectangle
-        if left >= right or top >= bottom:
-            return self
-        if self.mask is None:
-            return ClipRegion(None, self.excluded.with_rectangle(rectangle), self.meta)
-        return ClipRegion(self.mask.without_rectangle(rectangle), meta=self.meta)
-
-    def offset(self, dx: int, dy: int) -> "ClipRegion":
-        """Move the clip; the meta region stays where it is."""
-        return ClipRegion(
-            self.mask.offset(dx, dy) if self.mask is not None else None,
-            self.excluded.offset(dx, dy),
-            self.meta,
-        )
 
     def select(self, region: RegionMask | None) -> "ClipRegion":
         """Replace the clip, keeping the meta region; None selects no clip."""
-        return ClipRegion(region, meta=self.meta)
+        return ClipRegion(region, self.meta)
 
-    def combine(self, region: RegionMask, mode: int, bounds: Rectangle) -> "ClipRegion":
-        """ExtSelectClipRgn's RGN_AND, RGN_OR, RGN_XOR and RGN_DIFF.
+    def combine(self, region: Region, mode: int, surface: Rectangle) -> "ClipRegion":
+        """Change the clip in one of ExtSelectClipRgn's modes.
 
-        Without a clip, the current region is the whole device surface.
+        If there is none, RGN_AND selects the region, all of it, and the other
+        modes change the region that is the surface.
         """
-        current = replace(self, meta=None).within(bounds)
-        combined = {
-            1: current.intersection,
-            2: current.union,
-            3: current.symmetric_difference,
-            4: current.difference,
-        }[mode](region)
-        return ClipRegion(combined, meta=self.meta)
+        if isinstance(region, PolygonRegion) and _overlap(region.bounds, surface) == region.bounds:
+            region = region.clipped(surface)
+        if mode == RGN_COPY or (mode == RGN_AND and self.mask is None):
+            if isinstance(region, RegionMask):
+                return self.select(region)
+            return ClipRegion(region.clipped(surface), self.meta, (None, RGN_COPY, region))
+        mask = RegionMask.from_rectangles((surface,)) if self.mask is None else self.mask
+        history = None
+        if self.history or isinstance(region, PolygonRegion):
+            history = (self.history or (None, RGN_COPY, mask), mode, region)
+            mask, region = mask.clipped(surface), region.clipped(surface)
+        return ClipRegion(_COMBINED[mode](mask, region), self.meta, history)
 
-    def with_meta(self, bounds: Rectangle) -> "ClipRegion":
+    def intersect(self, rectangle: Rectangle, surface: Rectangle) -> "ClipRegion":
+        """RGN_AND with one ordered half-open rectangle."""
+        return self._edited(RegionMask.clipped, rectangle, RGN_AND, surface)
+
+    def exclude(self, rectangle: Rectangle, surface: Rectangle) -> "ClipRegion":
+        """RGN_DIFF with one ordered half-open rectangle."""
+        return self._edited(RegionMask.without_rectangle, rectangle, RGN_DIFF, surface)
+
+    def _edited(self, edit, rectangle, mode, surface):
+        left, top, right, bottom = rectangle
+        if self.mask is None or self.history or left == right or top == bottom:
+            return self.combine(RegionMask.from_rectangles((rectangle,)), mode, surface)
+        return self.select(edit(self.mask, rectangle))
+
+    def offset(self, dx: int, dy: int, surface: Rectangle) -> "ClipRegion":
+        """Move the clip, if there is one. The meta region stays where it is."""
+        if self.mask is None:
+            return self
+        if self.history is None:
+            return self.select(self.mask.offset(dx, dy))
+        parts, history = [], self.history
+        while history is not None:
+            charge_painting(PART_WORK)
+            history, *part = history
+            parts.append(part)
+        clip = self
+        for mode, region in reversed(parts):
+            clip = clip.combine(region.offset(dx, dy), mode, surface)
+        return clip
+
+    def with_meta(self, surface: Rectangle) -> "ClipRegion":
         """SetMetaRgn: the effective clip becomes the meta region; the clip is reset."""
-        return ClipRegion(meta=self.within(bounds))
+        return ClipRegion(meta=self.within(surface))
 
 
 def region_outlines(rectangles) -> list[list[tuple[int, int]]]:

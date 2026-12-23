@@ -33,7 +33,8 @@ def _clips():
             else ClipRegion()
         )
         for _ in range(generator.randint(0, 4)):
-            clip = clip.exclude(rectangle()) if generator.random() < 0.6 else clip.intersect(rectangle())
+            edit = clip.exclude if generator.random() < 0.6 else clip.intersect
+            clip = edit(rectangle(), (0, 0, 16, 8))
         yield clip
 
 
@@ -83,7 +84,7 @@ def test_painter_span_matches_per_pixel_painting(operation):
 def test_two_painters_share_one_surface():
     surface = Surface(4, 1, background=(0, 0, 0))
     first = RasterPainter(surface, DrawingState(Mapping()))
-    second = RasterPainter(surface, DrawingState(Mapping(), clip=ClipRegion().exclude((0, 0, 2, 1))))
+    second = RasterPainter(surface, DrawingState(Mapping(), clip=ClipRegion().exclude((0, 0, 2, 1), (0, 0, 4, 1))))
     first.span(0, 0, 4, (5, 5, 5))
     second.span(0, 0, 4, (9, 9, 9))
     assert list(surface.image.get_flattened_data()) == [(5, 5, 5), (5, 5, 5), (9, 9, 9), (9, 9, 9)]

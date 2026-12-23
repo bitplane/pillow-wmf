@@ -10,7 +10,7 @@ from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, rea
 from .bitmap16 import read_bitmap16
 from .blit import EdgeStretchAxis, StretchAxis
 from .budget import GeometryBudget, charge_geometry_points, charge_painting
-from .clip import RegionMask, region_outlines
+from .clip import ClipRegion, PolygonRegion, RegionMask, region_outlines
 from .color_adjustment import ColorAdjustment
 from .constants import (
     ALTERNATE,
@@ -42,6 +42,8 @@ from .constants import (
     R2_NOP,
     R2_NOT,
     R2_WHITE,
+    RGN_AND,
+    RGN_DIFF,
     SRCCOPY,
     WHITEONBLACK,
     WINDING,
@@ -60,12 +62,11 @@ from .ellipse import (
 )
 from .execution import CREATED_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
-from .geometry import DevicePath, Polygon, coverage_spans
+from .geometry import DevicePath, Polygon
 from .gradient import mesh_triangles
 from .halftone_alpha import alpha_blend, alpha_pixel, constant_blend, unpremultiplied
 from .limits import (
     BITMAP_WORK_FACTOR,
-    CLIP_MARGIN,
     DEFAULT_LIMITS,
     DEFAULT_MAX_GEOMETRY_POINTS,
     DEFAULT_MAX_PAINTED_PIXELS,
@@ -442,6 +443,11 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def is_null_object(self, handle: Handle) -> bool:
         return handle.owner is self and handle in self._objects and self._objects[handle] is None
+
+    @property
+    def _bounds(self) -> tuple[int, int, int, int]:
+        """The surface, as a rectangle of pixels."""
+        return 0, 0, self.surface.width, self.surface.height
 
     def _clip_mask(self, region):
         if region is not None and self.mapping.rtl:
@@ -999,11 +1005,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         region = self._objects[a["region"]] if a["region"] is not None else None
         mask = self._clip_mask(region) if region is not None else None
-        if a["mode"] == 5:
-            self._state.clip = self._state.clip.select(mask)
+        if mask is None:  # RGN_COPY, which selects no clip.
+            self._state.clip = self._state.clip.select(None)
         else:
-            bounds = (0, 0, self.surface.width, self.surface.height)
-            self._state.clip = self._state.clip.combine(mask or RegionMask(), a["mode"], bounds)
+            self._state.clip = self._state.clip.combine(mask, a["mode"], self._bounds)
 
     def get_clip_box(self):
         """GetClipBox: the effective clip's bounding box in logical units, or None when empty.
@@ -1014,7 +1019,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         them, but otherwise the box keeps its corners' order, so a
         reflecting transform reports left beyond right.
         """
-        region = self._state.clip.within((0, 0, self.surface.width, self.surface.height))
+        region = self._state.clip.within(self._bounds)
         if not region.bands:
             return None
         left = min(endpoints[0] for _, _, endpoints in region.bands)
@@ -1034,7 +1039,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         return left, top, right, bottom
 
     def _apply_set_meta_region(self, call, prepared, result):
-        self._state.clip = self._state.clip.with_meta((0, 0, self.surface.width, self.surface.height))
+        self._state.clip = self._state.clip.with_meta(self._bounds)
 
     def _apply_select_object(self, call, prepared, result):
         a = call.kwargs
@@ -1112,7 +1117,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if 0x7FFFFFFF not in (right, bottom):
             right, bottom = right + 1, bottom + 1
         bounds = (max(min(xs), 0), max(min(ys), 0), min(right, self.surface.width), min(bottom, self.surface.height))
-        painter = RasterPainter(self.surface, replace(self._state, clip=self._state.clip.intersect(bounds)))
+        painter = RasterPainter(self.surface, replace(self._state, clip=ClipRegion(self._state.clip.within(bounds))))
         for line in lines:
             points = [(int32(x * 16), int32(y * 16)) for x, y in line]
             run = points[:1]
@@ -1440,7 +1445,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                 painter.gradient_rectangle((corners[first], corners[second]), vertical=a["mode"] == 1)
             return
         vertices = tuple((*self._point(x, y), red, green, blue) for x, y, red, green, blue, _ in vertices)
-        clip = list(self._state.clip.within((0, 0, self.surface.width, self.surface.height)).rectangles())
+        clip = list(self._state.clip.within(self._bounds).rectangles())
         if clip:
             lefts, tops, rights, bottoms = zip(*clip, strict=True)
             bounds = min(lefts), min(tops), max(rights), max(bottoms)
@@ -1634,8 +1639,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         a, mask = transfer.arguments, transfer.mask
         x, y, width, height = (a[key] for key in ("x", "y", "width", "height"))
         painter = self._painter()
-        surface = (0, 0, self.surface.width, self.surface.height)
-        clip = self._state.clip.within(surface)
+        clip = self._state.clip.within(self._bounds)
         turned = None
         if self.mapping.rotated:
             turned = self._turned_mask(a, mask)
@@ -1647,8 +1651,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             offset_x, offset_y = max(0, -width) and mask.left, max(0, -height) and mask.top
             if across - offset_x < abs(width) or down - offset_y < abs(height):
                 return
-            area = self._polygon_mask((parallelogram(turned.corners),))
-            clip = clip.intersection(area)
+            clip = clip.intersection(PolygonRegion((parallelogram(turned.corners),)).clipped(self._bounds))
         else:
             (x0, y0), (x1, y1) = self._point(x, y), self._point(x + width, y + height)
             box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
@@ -1732,25 +1735,6 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     _apply_restore_dc = _apply_save_dc
 
-    def _polygon_mask(self, contours, *, fill_mode=ALTERNATE, margin=0) -> RegionMask:
-        """The pixels a polygon fill of 28.4 ``contours`` covers, as a region.
-
-        The region stops ``margin`` pixels beyond the surface.
-        """
-        contours = tuple(tuple(contour) for contour in contours if contour)
-        if not contours:
-            return RegionMask()
-        xs = [x for contour in contours for x, _ in contour]
-        ys = [y for contour in contours for _, y in contour]
-        bounds = (
-            max(min(xs) // 16, -margin),
-            max(min(ys) // 16, -margin),
-            min(max(xs) // 16 + 1, self.surface.width + margin),
-            min(max(ys) // 16 + 1, self.surface.height + margin),
-        )
-        spans = coverage_spans(contours, *bounds, fill_mode=fill_mode)
-        return RegionMask.from_rectangles((start, y, end, y + 1) for y, start, end in spans)
-
     def _apply_intersect_clip_rect(self, call, prepared, result):
         name = call.name
         a = call.kwargs
@@ -1770,20 +1754,17 @@ class RasterContext(ExecutionContext[DrawingState]):
                 polygon = [tuple(16 * value for value in self.mapping.device_point(*point)) for point in corners]
             else:
                 polygon = [self.mapping.fixed_point(*point) for point in corners]
-            bounds = (0, 0, self.surface.width, self.surface.height)
-            mode = 1 if name == "intersect_clip_rect" else 4
-            if _too_tall((polygon,)):
-                return
-            mask = self._polygon_mask((polygon,), margin=CLIP_MARGIN)
-            self._state.clip = self._state.clip.combine(mask, mode, bounds)
+            if not _too_tall((polygon,)):
+                mode = RGN_AND if name == "intersect_clip_rect" else RGN_DIFF
+                self._state.clip = self._state.clip.combine(PolygonRegion((polygon,)), mode, self._bounds)
             return
         left, top = self.mapping.clip_point(a["left"], a["top"])
         right, bottom = self.mapping.clip_point(a["right"], a["bottom"])
         rectangle = (min(left, right), min(top, bottom), max(left, right), max(top, bottom))
         if name == "intersect_clip_rect":
-            self._state.clip = self._state.clip.intersect(rectangle)
+            self._state.clip = self._state.clip.intersect(rectangle, self._bounds)
         else:
-            self._state.clip = self._state.clip.exclude(rectangle)
+            self._state.clip = self._state.clip.exclude(rectangle, self._bounds)
 
     _apply_exclude_clip_rect = _apply_intersect_clip_rect
 
@@ -1794,7 +1775,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             # The logical offset is mapped by the transform's linear part and rounded.
             m11, m12, m21, m22 = self.mapping.device_world[:4]
             dx, dy = (round_half_away(value) for value in (a["x"] * m11 + a["y"] * m21, a["x"] * m12 + a["y"] * m22))
-        self._state.clip = self._state.clip.offset(dx, dy)
+        self._state.clip = self._state.clip.offset(dx, dy, self._bounds)
 
     def _region_brush(self, handle):
         """The brush a region fill uses: a pen fills with its own colour or brush."""
@@ -1816,7 +1797,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             contours = tuple([self.mapping.fixed_point(*point) for point in loop] for loop in loops)
             if _too_tall(contours):
                 return
-            region = self._polygon_mask(contours)
+            region = PolygonRegion(contours).clipped(self._bounds)
             if name == "frame_region":
                 region = self._rotated_frame(contours, region, abs(a["width"]), abs(a["height"]))
         else:
@@ -1860,8 +1841,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         painter = RasterPainter(self.surface, replace(self._state, pen=pen, mapping=mapping))
         figures = tuple(DevicePath.polyline(contour + contour[:1], closed=True) for contour in contours)
         outlines = tuple(painter.widened_outlines(figures))
-        frame = self._polygon_mask(outlines, fill_mode=WINDING)
-        return frame.intersection(mask)
+        return PolygonRegion(outlines, WINDING).clipped(self._bounds).intersection(mask)
 
     _apply_paint_region = _apply_fill_region
     _apply_invert_region = _apply_fill_region
@@ -2166,7 +2146,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             clip = self._state.clip
             if options & ETO_CLIPPED:
                 region = RegionMask.from_rectangles((start, y, end, y + 1) for y, start, end in spans)
-                self._state.clip = clip.combine(region, 1, (0, 0, self.surface.width, self.surface.height))
+                self._state.clip = clip.combine(region, RGN_AND, self._bounds)
                 options &= ~ETO_CLIPPED
             elif options & ETO_OPAQUE:
                 painter = self._painter()
@@ -2289,12 +2269,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._state.path = None
         if not figures:
             return  # A path without figures makes no region; the clip is kept.
-        spans = self._painter().contour_spans(
-            tuple(figure.flattened().vertices for figure in figures), fill_mode=self._state.polygon_fill_mode
-        )
-        region = RegionMask.from_rectangles((start, y, end, y + 1) for y, start, end in spans)
-        if call.kwargs["mode"] == 5:
-            self._state.clip = self._state.clip.select(region)
-        else:
-            bounds = (0, 0, self.surface.width, self.surface.height)
-            self._state.clip = self._state.clip.combine(region, call.kwargs["mode"], bounds)
+        contours = tuple(figure.flattened().vertices for figure in figures)
+        region = PolygonRegion(contours, self._state.polygon_fill_mode)
+        self._state.clip = self._state.clip.combine(region, call.kwargs["mode"], self._bounds)
