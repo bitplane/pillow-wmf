@@ -1,20 +1,26 @@
 """Load WMF data for rendering: identify it from its headers, then play it."""
 
 import struct
+from dataclasses import replace
 
 from ..emf import Metafile as EnhancedMetafile
 from ..emf import loader as emf_loader
 from ..placement import Placement as Placement
 from .binary import FormatError, Limits, Reader, ResourceLimitError
-from .embedded import enhanced_metafile
+from .constants import RecordType
+from .embedded import enhanced_metafile, first_chunk
 from .file import Header, Metafile
+from .page import PREFIX_BYTES, Page, find_page, records, shaped
 from .player import play
+from .records import decode_record
 
 FORMAT = "WMF"
 PLACEABLE_KEY = b"\xd7\xcd\xc6\x9a"
 PLACEABLE_SIZE = 22
 # Enough to identify the format and read its placement.
 HEADER_BYTES = PLACEABLE_SIZE + 18
+# Enough to find the page of a file without a placement.
+PAGE_BYTES = PLACEABLE_SIZE + PREFIX_BYTES
 
 
 def accepts(prefix: bytes) -> bool:
@@ -24,7 +30,7 @@ def accepts(prefix: bytes) -> bool:
 def placement(header: bytes) -> Placement | None:
     """Validate the headers; return the placeable area when it is usable.
 
-    Plain WMFs have no physical size. Empty or reversed placeable bounds, or
+    Plain WMFs have none: see ``page``. Empty or reversed placeable bounds, or
     a zero unit density, leave the file without one too.
     """
     placeable = header.startswith(PLACEABLE_KEY)
@@ -34,6 +40,27 @@ def placement(header: bytes) -> Placement | None:
         if right > left and bottom > top and inch:
             return Placement((left, top, right, bottom), inch)
     return None
+
+
+def page(prefix: bytes, max_pixels: int) -> Placement | Page | None:
+    """What a file without a ``placement`` says about its size in its first ``PAGE_BYTES``.
+
+    That is the frame of an embedded EMF, or else the page that the records
+    set. The wrapper of the EMF is not checked, which would take the whole
+    file: if it is damaged, the records are the same picture.
+    """
+    source = prefix[PLACEABLE_SIZE:] if prefix.startswith(PLACEABLE_KEY) else prefix
+    kind, function, payload = next(records(source), (None, 0, b""))
+    embedded = first_chunk(decode_record(function, payload, Limits())) if kind == RecordType.ESCAPE else None
+    if embedded is not None and emf_loader.accepts(embedded):
+        try:
+            frame = emf_loader.placement(embedded)
+        except FormatError:
+            pass
+        else:
+            width, height = frame.size
+            return frame if width * height <= max_pixels else replace(frame, size=shaped(width, height, max_pixels))
+    return find_page(source, max_pixels)
 
 
 def read(data: bytes, limits: Limits | None = None) -> Metafile:
