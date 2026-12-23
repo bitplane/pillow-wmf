@@ -8,12 +8,12 @@ allowances for those, and they grow with the picture and with the file. A large
 file may use as much as the small ones that its bytes could be shared out over.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
 class Limits:
-    """How large a file may be, in bytes.
+    """How large a file may be, in bytes, once it is unpacked if it is compressed.
 
     Reading one takes up to about thirty times its size in memory. More than the
     default is only refused so that a caller who takes files from anyone need
@@ -21,10 +21,19 @@ class Limits:
     """
 
     max_bytes: int = 64 * 1024 * 1024
+    # The size of a compressed file before it was unpacked, set by what unpacks it.
+    stored_bytes: int | None = field(default=None, kw_only=True, repr=False)
 
     def __post_init__(self):
         if self.max_bytes < 0:
             raise ValueError("Limits must be nonnegative")
+
+    def stored(self, size: int) -> int:
+        """How many bytes of the file these are as it is stored, which is what drawing may cost goes by.
+
+        A few kilobytes can unpack to enough to draw for hours.
+        """
+        return size if self.stored_bytes is None else min(size, self.stored_bytes)
 
 
 def largest_bitmap(limit: int, size: int) -> int:

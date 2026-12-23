@@ -15,6 +15,8 @@ with Image.open("drawing.wmf") as image:
     image.save("drawing.png")
 ```
 
+Compressed files, `.wmz` and `.emz`, open in the same way.
+
 Omit `load()` to draw at the file's own size. A WMF without a placeable header
 has none, so it takes the shape of the window it sets, 1024 pixels on the longer
 side, or is 128 pixels square if it sets none. `image.info["dpi"]` is the
@@ -63,8 +65,8 @@ and CIELab images (which need Pillow's `ImageCms`) and lines that wrap inside
 Thai or Lao words by ICU's dictionaries, are listed in
 `image.info["wmf_approximations"]`.
 
-A file may be up to 64 MiB, with as many records as fit in it. `limits` raises
-that, for `load` and `render`:
+A file may be up to 64 MiB once it is unpacked, with as many records as fit in
+it. `limits` raises that, for `load` and `render`:
 
 ```python
 from pillow_wmf import Limits
@@ -87,6 +89,8 @@ with Image.open("photo.jpg") as image:
 opened file. Transparency can't be kept, so an image that has any is refused. A
 WMF opens at 72 DPI: `load(dpi=300)` draws one saved at 300 with its own pixels.
 Saving an opened metafile saves the picture as it was drawn, not its records.
+A file named `.wmz` or `.emz` is compressed, and so is a stream with
+`compressed=True`.
 
 The records are there to read, play and write too, in either format:
 
