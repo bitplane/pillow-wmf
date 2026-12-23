@@ -288,7 +288,9 @@ class ClipRegion:
         return not self.excluded.bands or not self.excluded.contains(x, y)
 
     def spans(self, y: int, start: int, end: int):
-        """Visible half-open runs of ``[start, end)`` on one scan line."""
+        """Visible half-open runs of ``[start, end)`` on one scan line, none of them empty."""
+        if start >= end:
+            return
         if self.meta is not None:
             for left, right in self.meta.spans(y):
                 left, right = max(left, start), min(right, end)

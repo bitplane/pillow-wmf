@@ -1092,9 +1092,11 @@ class RasterPainter:
         for y, start, end in fill_spans:
             row = reserved.get(y, ())
             for x in row[bisect_left(row, start) : bisect_left(row, end)]:
-                yield y, start, x
+                if start < x:
+                    yield y, start, x
                 start = x + 1
-            yield y, start, end
+            if start < end:
+                yield y, start, end
 
     def brush_spans(self, runs, brush: Brush | None, *, operation: int | None = None, opaque: bool = False) -> None:
         """Paint row runs that do not overlap with a brush, as ``pixel`` would each pixel.

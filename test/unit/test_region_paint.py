@@ -6,6 +6,7 @@ from random import Random
 import pytest
 
 from pillow_wmf import RasterContext
+from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.clip import RegionMask
 from pillow_wmf.mapping import Mapping
 from pillow_wmf.stroke import frame_footprint
@@ -165,3 +166,43 @@ def test_constant_rop_block_fill_and_masked_region_fill(mode, color, operation):
     for x, y in product(range(1, 7), repeat=2):
         covered = operation == "rectangle" or x % 8 == 4 or y % 8 == 3
         assert context.image.getpixel((x, y)) == (color if covered else (17, 63, 129))
+
+
+SHAPES = {
+    "rectangle": (20, 20, 100, 100),
+    "round_rect": (20, 20, 100, 100, 30, 24),
+    "ellipse": (20, 20, 100, 100),
+    "pie": (20, 20, 100, 100, 100, 30, 30, 100),
+    "chord": (20, 20, 100, 100, 100, 30, 30, 100),
+    "polygon": (((20, 20), (100, 45), (60, 100), (35, 70)),),
+    "poly_polygon": ((((20, 20), (100, 20), (60, 90)), ((40, 40), (90, 60), (30, 100))),),
+    "pat_blt": (20, 20, 80, 80, 0xF00021),
+}
+# To the right of the shapes, across them, and past the page beside one that is off it too.
+EXCLUSIONS = (((110, 40, 120, 60), 0), ((50, 30, 70, 80), 0), ((300, 0, 310, 128), 150))
+
+
+@pytest.mark.parametrize("excluded,offset", EXCLUSIONS)
+@pytest.mark.parametrize("width", (0, 1, 3, 8))
+@pytest.mark.parametrize("shape", SHAPES)
+def test_an_exclusion_only_hides_what_it_covers(shape, width, excluded, offset):
+    pattern = RGBBitmap(3, 2, bytes(range(10, 28)))
+    for kind, rop2, background in product(("solid", "hatch", "pattern"), (13, 7), (1, 2)):
+        images = []
+        for clipped in (False, True):
+            context = RasterContext(128, 128)
+            if kind == "pattern":
+                context.select_object(context.create_dib_pattern_brush(5, 0, encode_dib24(pattern)))
+            else:
+                context.select_object(context.create_brush(0 if kind == "solid" else 2, 0x2040C0, 3))
+            context.select_object(context.create_pen(0, width, 0x109030))
+            context.set_rop2(rop2)
+            context.set_background_mode(background)
+            if clipped:
+                context.exclude_clip_rect(*excluded)
+            context.set_viewport_origin(offset, 0)
+            getattr(context, shape)(*SHAPES[shape])
+            images.append(context.image)
+        expected, actual = images
+        expected.paste((255, 255, 255), excluded)
+        assert actual.tobytes() == expected.tobytes(), (kind, rop2, background)
