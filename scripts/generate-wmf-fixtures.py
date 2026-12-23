@@ -162,6 +162,7 @@ def all_cases():
     yield from pie_regression_cases()
     yield from round_rect_cases()
     yield from inside_frame_cases()
+    yield from mirrored_shape_cases()
     yield from edge_cases()
     yield from region_clip_cases()
 
@@ -303,6 +304,31 @@ def inside_frame_cases():
     recorder.polyline(((8, 8), (112, 32), (8, 56)))
     recorder.polygon(((8, 72), (112, 80), (48, 112)))
     yield "insideframe-unbounded", recorder
+
+
+def mirrored_shape_cases():
+    """Shapes with inside-frame pens of odd and even widths, and an ordinary one: mirrored across, down, both, by layout."""
+    recorder = mapped()
+    for page, (across, down) in enumerate(((-1, 1), (1, -1), (-1, -1), (1, 1))):
+        left, top = page % 2 * 64, page // 2 * 64
+        recorder.set_layout(int(page == 3))
+        recorder.set_viewport_extent(142 * across, 154 * down)
+        # An origin is measured from the right edge of a page that its layout mirrors.
+        recorder.set_viewport_origin(0 if page == 3 else left + 63 * (across < 0), top + 63 * (down < 0))
+        recorder.select_object(recorder.create_brush(0, 0x00CC8844, 0))
+        for column, (style, width) in enumerate(((6, 3), (6, 4), (0, 3))):
+            recorder.select_object(recorder.create_pen(style, width, 0x00402010))
+            x = 1 + 14 * column
+            recorder.ellipse(x, 1, x + 12, 12)
+            recorder.round_rect(x, 14, x + 12, 25, 7, 6)
+            recorder.arc(x, 27, x + 12, 38, x + 14, 30, x - 2, 36)
+            recorder.chord(x, 40, x + 12, 51, x + 14, 43, x - 2, 49)
+            y = 1 + 13 * column
+            recorder.pie(43, y, 55, y + 11, 57, y + 3, 41, y + 9)
+        # A pen that fills its box, whose edges are the wrong way round.
+        recorder.select_object(recorder.create_pen(6, 11, 0x00402010))
+        recorder.ellipse(55, 51, 43, 40)
+    yield "mirrored-shapes", recorder
 
 
 def round_rect_cases():

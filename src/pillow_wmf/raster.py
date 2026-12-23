@@ -47,13 +47,11 @@ from .constants import (
 )
 from .ellipse import (
     advanced_arc,
-    advanced_ellipse_cubics,
     angle_arc_figure,
     arc_figure,
     box_corners,
     corner_ellipse_cubics,
     ellipse_cubics,
-    inside_frame_bounds,
     null_pen_corners,
     round_rect_figure,
 )
@@ -113,12 +111,10 @@ class ShapeBox:
     top: int
     right: int
     bottom: int
-    # Under GM_ADVANCED, the 28.4 bounds; and the box from its logical upper-left
-    # corner to its lower-right one: curves are built in world orientation, and a
-    # mirroring transform reverses the edges rather than the construction.
+    # The 28.4 bounds under GM_ADVANCED.
     advanced: tuple[int, int, int, int] | None = None
-    oriented: tuple[int, int, int, int] | None = None
-    # The parallelogram a rotating transform makes of it.
+    # The 28.4 corners that a figure is built on under GM_ADVANCED, and with a wide
+    # inside-frame pen; see ``Mapping.shape_corners``.
     corners: tuple | None = None
     # Whether wrapping 28.4 values turned the box over.
     backward: bool = False
@@ -519,25 +515,31 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         self._state.palette.resize(a["count"])
 
-    def _advanced_arc(self, box, start, end, closure="open", *, inside_frame=False):
+    @property
+    def _clockwise(self) -> bool:
+        """Whether figures run clockwise: with AD_CLOCKWISE, or on a page that its layout mirrors, but not with both."""
+        return self.mapping.rtl != (self._state.arc_direction == 2)
+
+    def _shape_arguments(self, a, *, twice=False) -> dict:
+        """A shape's arguments, with its box where ``shape_edges`` puts it."""
+        left, right = self.mapping.shape_edges(a["left"], a["right"], twice=twice)
+        return {**a, "left": left, "right": right}
+
+    def _advanced_arc(self, a, closure="open"):
         """A GM_ADVANCED arc figure in world orientation; see ``advanced_arc``.
 
-        With ``inside_frame``, a wide inside-frame pen insets the box, and a
-        box narrower than the pen gives None.
+        A wide inside-frame pen insets the box, and a box narrower than the
+        pen gives None.
         """
-        width = 0
-        if inside_frame and self._state.pen.style == PS_INSIDEFRAME and not self._painter().realized_pen.cosmetic:
-            width = self._state.pen.width
         return advanced_arc(
             self.mapping,
-            box,
-            start,
-            end,
-            direction=self._state.arc_direction,
+            (a["left"], a["top"], a["right"], a["bottom"]),
+            (a["start_x"], a["start_y"]),
+            (a["end_x"], a["end_y"]),
+            direction=1 + self._clockwise,
             closure=closure,
             null_pen=self._state.pen.style == PS_NULL,
-            inside_frame=width,
-            whole_pixels=self.mapping.graphics_mode == GM_COMPATIBLE,
+            inside_frame=self._inside_frame(self._painter().realized_pen),
         )
 
     def stroke_from_position(self, path):
@@ -557,24 +559,18 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _apply_arc_to(self, call, prepared, result):
         a = call.kwargs
-        box = (a["left"], a["top"], a["right"], a["bottom"])
-        end = (a["end_x"], a["end_y"])
-        if not self._world_box:
-            path = self.compatible_arc(a)
-        else:
-            path = self._advanced_arc(box, (a["start_x"], a["start_y"]), end, inside_frame=True)
+        path = self._advanced_arc(self._shape_arguments(a)) if self._world_box else self.compatible_arc(a)
         if path is None:
             return  # A box narrower than an inside-frame pen: nothing happens.
         self.stroke_from_position(path)
 
     def compatible_arc(self, a):
         """The figure a GM_COMPATIBLE Arc of the same box and radials draws; None if it draws nothing."""
-        shift = int(self.mapping.rtl)
-        box = self._compatible_box("arc", a, shift)
+        a = self._shape_arguments(a)
+        box = self._compatible_box("arc", a)
         if box.empty:
             return None
-        bounds, covered = self._pen_bounds(a, box, self._painter().realized_pen)
-        path = None if covered else self._arc_path("arc", a, box, bounds, shift)
+        path = self._arc_path("arc", a, box)
         return path if path and path.commands else None
 
     def _prepare_angle_arc(self, a):
@@ -1548,13 +1544,15 @@ class RasterContext(ExecutionContext[DrawingState]):
             name = "rectangle"
         painter = self._painter()
         pen = painter.realized_pen
-        # Native EBOX decrements RTL logical X edges before transforming.
-        # Rectangle's wide-pen path enters EBOX after its own decrement.
-        shift = int(self.mapping.rtl) * (1 + (name == "rectangle" and not pen.cosmetic))
+        a = self._shape_arguments(a, twice=name == "rectangle" and not pen.cosmetic)
         advanced = self._world_box
         if self.mapping.graphics_mode == GM_COMPATIBLE and name == "rectangle" and not self.mapping.rotated:
             advanced = advanced and self._state.pen.style != PS_NULL and not pen.cosmetic
-        box = self._advanced_box(name, a, pen) if advanced else self._compatible_box(name, a, shift)
+        width = self._inside_frame(pen)
+        covered = width > min(abs(a["right"] - a["left"]), abs(a["bottom"] - a["top"]))
+        box = self._advanced_box(name, a, 0 if covered else width) if advanced or width else None
+        if not advanced:
+            box = replace(self._compatible_box(name, a), corners=box and box.corners)
         # In GM_COMPATIBLE an ExtCreatePen pen draws the far edges of an ellipse's box, and a
         # geometric one those of a rectangle's, which CreatePen pens and paths leave out.
         far = self._state.pen.geometric or (name == "ellipse" and self._state.pen.cosmetic)
@@ -1562,20 +1560,19 @@ class RasterContext(ExecutionContext[DrawingState]):
             box = replace(box, right=box.right + 1, bottom=box.bottom + 1)
         if box.empty:
             return
-        bounds, covered = self._pen_bounds(a, box, pen)
         if covered and name in {"arc", "chord", "pie"}:
             return
         plain = name == "rectangle"
-        if plain and not box.corners and not self._state.recording_path and self._draw_wrapped(painter, box):
+        if plain and not self.mapping.rotated and not self._state.recording_path and self._draw_wrapped(painter, box):
             return
         if plain:
-            path = self._rectangle_path(box, bounds, pen)
+            path = self._rectangle_path(box, pen)
         elif name == "ellipse":
-            path = self._ellipse_path(box, bounds)
+            path = self._ellipse_path(box)
         elif name == "round_rect":
-            path, plain = self._round_rect_path(a, box, bounds)
+            path, plain = self._round_rect_path(a, box)
         else:
-            path = self._arc_path(name, a, box, bounds, shift)
+            path = self._arc_path(name, a, box)
         if self._state.recording_path:
             # A path keeps the box an inside-frame pen would fill.
             self._record_figure(path if name == "arc" else replace(path, closed=True))
@@ -1599,61 +1596,33 @@ class RasterContext(ExecutionContext[DrawingState]):
             miter = plain and not self._state.pen.geometric
             painter.paint_polygons((path,), miter=miter, reserve_outline=plain, brush=brush)
 
-    def _pen_bounds(self, a, box, pen):
-        """The 28.4 bounds of a figure in ``box`` where they are not its pixels, and whether its pen covers it all.
-
-        An inside-frame pen draws within the box.
-        """
-        if self._state.pen.style != PS_INSIDEFRAME or pen.cosmetic:
-            return box.advanced, False
-        covered, inset = inside_frame_bounds(
-            (a["left"], a["top"], a["right"], a["bottom"]),
-            box.pixels,
-            self._state.pen.width,
-            self.mapping.linear_scale,
-        )
-        # GM_ADVANCED boxes were inset at their transformed corners.
-        return inset if box.advanced is None else box.advanced, covered
+    def _inside_frame(self, pen) -> int:
+        """The width of a wide inside-frame pen, which draws within a figure's box; otherwise 0."""
+        return self._state.pen.width if self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic else 0
 
     @property
     def _world_box(self) -> bool:
         """Whether shapes are drawn as in GM_ADVANCED, as they still are with a world transform it left behind."""
         return self.mapping.graphics_mode == GM_ADVANCED or self.mapping.world != IDENTITY_TRANSFORM
 
-    def _advanced_box(self, name, a, pen) -> ShapeBox:
+    def _advanced_box(self, name, a, inside_frame) -> ShapeBox:
         """The box of a GM_ADVANCED call.
 
         Its paths use the transformed 28.4 box itself, lower-right inclusive.
-        The integer box takes the ceiling of each edge. The logical box is
-        normalized before it is transformed.
+        The integer box takes the ceiling of each edge.
         """
-        logical_left, logical_right = sorted((a["left"], a["right"]))
-        logical_top, logical_bottom = sorted((a["top"], a["bottom"]))
-        if name in ("ellipse", "round_rect") and self._state.arc_direction == 2:
-            # AD_CLOCKWISE starts these from the other side, which shows in their dashes.
-            logical_top, logical_bottom = logical_bottom, logical_top
-        # Native maps three corners, in this order, and reflects the fourth through them.
-        rt, lt, lb = self.mapping.fixed_points(
-            ((logical_right, logical_top), (logical_left, logical_top), (logical_left, logical_bottom))
-        )
-        if self.mapping.graphics_mode == GM_COMPATIBLE:
-            rt, lt, lb = ((x + 8 & ~15, y + 8 & ~15) for x, y in (rt, lt, lb))
-        width = self._state.pen.width
-        covered = width > min(logical_right - logical_left, abs(logical_bottom - logical_top))
-        if self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic and not covered:
-            lt, rt, lb = self.mapping.inside_frame_corners(lt, rt, lb, width)
+        box = self.mapping.shape_box(a["left"], a["top"], a["right"], a["bottom"], clockwise=self._clockwise)
+        corners = self.mapping.shape_corners(box, inside_frame=inside_frame)
         if self._state.pen.style == PS_NULL and name != "rectangle":
-            lt, rt, lb = null_pen_corners(lt, rt, lb)
-        rb = (rt[0] + lb[0] - lt[0], rt[1] + lb[1] - lt[1])
-        corners = (lt, rt, rb, lb) if self.mapping.rotated else None
-        xs, ys = zip(*(corners or (lt, rb)), strict=True)
+            corners = null_pen_corners(corners)
+        xs, ys = zip(*corners, strict=True)
         bounds = min(xs), min(ys), max(xs), max(ys)
-        return ShapeBox(*((value + 15) // 16 for value in bounds), bounds, (*lt, *rb), corners)
+        return ShapeBox(*((value + 15) // 16 for value in bounds), bounds, corners)
 
-    def _compatible_box(self, name, a, shift) -> ShapeBox:
-        """The box of a GM_COMPATIBLE call, its logical edges moved left by ``shift``."""
-        left, top = self._point(a["left"] - shift, a["top"])
-        right, bottom = self._point(a["right"] - shift, a["bottom"])
+    def _compatible_box(self, name, a) -> ShapeBox:
+        """The box of a GM_COMPATIBLE call."""
+        left, top = self._point(a["left"], a["top"])
+        right, bottom = self._point(a["right"], a["bottom"])
         backward = False
         if name != "rectangle":
             # Curves are built from the 28.4 box, inclusive at the far
@@ -1708,37 +1677,29 @@ class RasterContext(ExecutionContext[DrawingState]):
             and box.bottom - box.top > 1
         )
 
-    def _rectangle_path(self, box, bounds, pen) -> DevicePath:
+    def _rectangle_path(self, box, pen) -> DevicePath:
         # Hairline rectangles use the integer box, except in paths.
-        if not bounds or pen.cosmetic and box.advanced and not self._state.recording_path:
-            left, top, right, bottom = box.pixels
-            bounds = left * 16, top * 16, (right - 1) * 16, (bottom - 1) * 16
-        # GM_ADVANCED walks the logical box, so a mirroring transform turns the walk.
-        x0, y0, x1, y1 = box.oriented if bounds is box.advanced else bounds
-        lt, rt, rb, lb = box.corners or ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
-        # AD_CLOCKWISE walks the box from its other side, as a right-to-left layout does.
-        clockwise = self.mapping.rtl != (self._state.arc_direction == 2)
-        return DevicePath.polyline((rb, lb, lt, rt) if clockwise else (rt, lt, lb, rb), closed=True)
+        if box.corners and (self.mapping.rotated or not pen.cosmetic or self._state.recording_path):
+            lt, rt, rb, lb = box.corners
+        else:
+            x0, y0, x1, y1 = box.left * 16, box.top * 16, (box.right - 1) * 16, (box.bottom - 1) * 16
+            if self._clockwise:
+                y0, y1 = y1, y0
+            lt, rt, rb, lb = (x0, y0), (x1, y0), (x1, y1), (x0, y1)
+        return DevicePath.polyline((rt, lt, lb, rb), closed=True)
 
-    def _ellipse_path(self, box, bounds) -> DevicePath:
+    def _ellipse_path(self, box) -> DevicePath:
         if box.corners:
             return DevicePath(corner_ellipse_cubics(box.corners), closed=True)
-        if box.advanced is not None and bounds is box.advanced:
-            return DevicePath(advanced_ellipse_cubics(*box.oriented), closed=True)
-        commands = ellipse_cubics(
-            *box.pixels,
-            null_pen=self._state.pen.style == PS_NULL,
-            drawing_bounds=bounds,
-            clockwise=self.mapping.rtl != (self._state.arc_direction == 2),
-        )
+        null_pen = self._state.pen.style == PS_NULL
+        commands = ellipse_cubics(*box.pixels, null_pen=null_pen, clockwise=self._clockwise)
         if box.backward:
             mirror = (box.left + box.right - 1) * 16
             commands = tuple(tuple((mirror - x, y) for x, y in command) for command in commands)
         return DevicePath(commands, closed=True)
 
-    def _round_rect_path(self, a, box, bounds) -> tuple[DevicePath, bool]:
+    def _round_rect_path(self, a, box) -> tuple[DevicePath, bool]:
         """A rounded box, and whether it draws as a plain one."""
-        advanced = box.advanced is not None and bounds is box.advanced
         # Corner proportions are established before integer device
         # mapping, just like arc radial directions.
         # A box with no logical width or height draws as the plain box.
@@ -1751,29 +1712,19 @@ class RasterContext(ExecutionContext[DrawingState]):
             width,
             height,
             null_pen=self._state.pen.style == PS_NULL,
-            drawing_bounds=box.oriented if advanced else bounds,
-            clockwise=self.mapping.rtl != (not advanced and self._state.arc_direction == 2),
-            advanced=advanced,
+            clockwise=self._clockwise,
             corners=box.corners,
         )
         return path, not width or not height
 
-    def _arc_path(self, name, a, box, bounds, shift) -> DevicePath:
-        advanced = box.advanced is not None and bounds is box.advanced
+    def _arc_path(self, name, a, box) -> DevicePath | None:
         closure = "open" if name == "arc" else name
-        if advanced and self._state.arc_direction == 2:
-            return self._advanced_arc(
-                (a["left"], a["top"], a["right"], a["bottom"]),
-                (a["start_x"], a["start_y"]),
-                (a["end_x"], a["end_y"]),
-                closure=closure,
-                inside_frame=True,
-            )
+        if self._world_box or self._inside_frame(self._painter().realized_pen):
+            return self._advanced_arc(a, closure)
         # GM_COMPATIBLE arcs run counterclockwise in device space, so
-        # a mirroring mapping reflects the radials; GM_ADVANCED arcs
-        # run counterclockwise in world space.
-        sx, sy = (1, 1) if advanced else (1 if value >= 0 else -1 for value in self.mapping.linear_scale)
-        x0, x1 = sorted((sx * (a["left"] - shift), sx * (a["right"] - shift)))
+        # a mirroring mapping reflects the radials.
+        sx, sy = (1 if value >= 0 else -1 for value in self.mapping.linear_scale)
+        x0, x1 = sorted((sx * a["left"], sx * a["right"]))
         y0, y1 = sorted((sy * a["top"], sy * a["bottom"]))
         return arc_figure(
             *box.pixels,
@@ -1781,12 +1732,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             (sx * a["end_x"], sy * a["end_y"]),
             closure=closure,
             null_pen=self._state.pen.style == PS_NULL,
-            drawing_bounds=box.oriented if advanced else bounds,
             radial_bounds=(x0, y0, x1, y1),
-            # AD_CLOCKWISE reverses a GM_COMPATIBLE arc in device space.
-            clockwise=self.mapping.rtl != (not advanced and self._state.arc_direction == 2),
-            advanced=advanced,
-            corners=box.corners,
+            clockwise=self._clockwise,
         )
 
     _apply_ellipse = _apply_rectangle
