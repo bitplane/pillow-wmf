@@ -21,7 +21,9 @@ from ..playback import Omission
 from ..wmf import Metafile, RecordType
 from ..wmf import loader as wmf_loader
 from ..wmf.embedded import ENHANCED_METAFILE, HEADER, IDENTIFIER
+from ..wmf.page import DRAWING_KINDS
 from ..wmf.player import play as play_records
+from ..wmf.records import UnknownRecord
 from .display_recorder import DisplayRecorder
 from .graphics import Graphics
 from .nesting import Placement
@@ -30,6 +32,18 @@ from .player import play
 from .state import State
 from .validation import placeable_bounds
 from .wmf_records import WmfRecords
+
+# The records that end GDI+ version 2's search for the window that the file sets.
+USES_WINDOW = DRAWING_KINDS | {
+    RecordType.CREATEREGION,
+    RecordType.EXCLUDECLIPRECT,
+    RecordType.INTERSECTCLIPRECT,
+    RecordType.MOVETO,
+    RecordType.OFFSETCLIPRGN,
+    RecordType.RESTOREDC,
+    RecordType.SAVEDC,
+    RecordType.SELECTCLIPREGION,
+}
 
 
 def embedded_emf(source: bytes, metafile: Metafile) -> bytes | None:
@@ -63,13 +77,49 @@ def embedded_emf(source: bytes, metafile: Metafile) -> bytes | None:
     return result if pieces and len(result) == total else None
 
 
+def stated_window(metafile: Metafile) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """The origin and the size of the window that a WMF sets for its drawing, or None if it sets no size.
+
+    Each is the last one set before the first record of ``USES_WINDOW``, or
+    else the first one set after. Only the two records that set them count,
+    whatever saves, restores or scales the window. The size has no sign: a
+    mirrored window extends from its origin to the right and down like any
+    other.
+
+    The records count by the function word in the file and even if they are
+    damaged, unlike when they are played.
+    """
+    origin = extent = None
+    used = False
+    for record in metafile.records:
+        function = record.function if isinstance(record, UnknownRecord) else record.function()
+        if function in USES_WINDOW:
+            used = True
+        elif function == RecordType.SETWINDOWORG and (origin is None or not used):
+            origin = _point(record)
+        elif function == RecordType.SETWINDOWEXT and (extent is None or not used):
+            extent = _point(record)
+    if extent is None or not all(extent):
+        return None
+    return origin or (0, 0), (abs(extent[0]), abs(extent[1]))
+
+
+def _point(record) -> tuple[int, int]:
+    return (0, 0) if isinstance(record, UnknownRecord) else (record.x, record.y)
+
+
 def converted(metafile: Metafile, graphics: Graphics, limits: Limits, strict: bool):
     """GDI's recording of a WMF on the display, and the omissions of making it.
 
     A unit is a pixel of the display until the file sets a window, which then
     stands for the whole display. No frame is given: it becomes the box of what
     is drawn, so a window has no effect on where the drawing ends up.
+
+    GDI+ version 2 looks for the ``stated_window`` first. If there is one, its
+    units are pixels of the display, and it is the frame.
     """
+    window = stated_window(metafile) if graphics.gdiplus_version == 2 else None
+    origin, extent = window or ((0, 0), REFERENCE_DEVICE.pixels)
     recorder = DisplayRecorder(
         device=REFERENCE_DEVICE,
         max_objects=limits.max_objects,
@@ -78,12 +128,15 @@ def converted(metafile: Metafile, graphics: Graphics, limits: Limits, strict: bo
         fonts=graphics.fonts,
     )
     recorder.set_map_mode(MM_ANISOTROPIC)
-    recorder.set_viewport_origin(0, 0)
-    recorder.set_viewport_extent(*REFERENCE_DEVICE.pixels)
-    recorder.set_window_origin(0, 0)
-    recorder.set_window_extent(*REFERENCE_DEVICE.pixels)
+    recorder.set_viewport_origin(*origin)
+    recorder.set_viewport_extent(*extent)
+    recorder.set_window_origin(*origin)
+    recorder.set_window_extent(*extent)
     omissions = play_records(metafile, recorder, strict=strict, limits=limits)
-    return recorder.metafile(), omissions
+    if window is None:
+        return recorder.metafile(), omissions
+    (left, top), (width, height) = window
+    return recorder.metafile(frame=recorder.frame((left, top, left + width - 1, top + height - 1))), omissions
 
 
 def _embedded(source: bytes, metafile: Metafile, limits: Limits) -> EnhancedMetafile | None:

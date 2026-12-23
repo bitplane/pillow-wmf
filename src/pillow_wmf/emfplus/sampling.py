@@ -7,7 +7,7 @@ GDI+ does: at the edges of the clip's rectangles.
 
 All arithmetic is that of the plain code of GDI+. The variants for processors
 with vector instructions round differently, but GDI+ started as version 1 never
-selects them.
+selects them, and version 2 has given the same pixels.
 """
 
 from collections import OrderedDict

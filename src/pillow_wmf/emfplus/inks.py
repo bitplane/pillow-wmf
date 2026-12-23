@@ -44,6 +44,14 @@ class Source(Protocol):
     def run(self, y: int, left: int, right: int) -> Run | None: ...
 
 
+class Painted(Protocol):
+    """What ``paint`` takes: an ``Ink``, or an image with smooth edges."""
+
+    source: Source
+
+    def copies(self, grid: Grid | None) -> bool: ...
+
+
 class Nothing:
     """What GDI+ draws with a brush that it fails to prepare."""
 
@@ -209,7 +217,7 @@ def _reduction(coverage: int, full: int) -> bytes:
 type Parts = list[tuple[int, int, int]]
 
 
-def _runs(spans: Iterable[tuple[int, ...]], ink: Ink) -> Iterator[tuple[Source, int, int, int, Parts]]:
+def _runs(spans: Iterable[tuple[int, ...]], ink: Painted) -> Iterator[tuple[Source, int, int, int, Parts]]:
     """The runs that GDI+ asks a source for: (source, row, start, end, parts of one coverage)."""
     run = None
     for y, start, end, *rest in spans:
@@ -227,7 +235,7 @@ def _runs(spans: Iterable[tuple[int, ...]], ink: Ink) -> Iterator[tuple[Source, 
 
 
 def paint(
-    spans: Iterable[tuple[int, ...]], ink: Ink, grid: Grid | None, blend: Callable[[int, int, bytes, bool], None]
+    spans: Iterable[tuple[int, ...]], ink: Painted, grid: Grid | None, blend: Callable[[int, int, bytes, bool], None]
 ) -> None:
     """Give the pixels of an ink to ``blend`` where spans cover them.
 

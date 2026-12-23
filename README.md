@@ -37,8 +37,9 @@ with Image.open("drawing.emf") as image:
 `"gdi"` draws what `PlayEnhMetaFile` draws, ignoring EMF+. `"gdi+"` draws what
 GDI+ draws on a bitmap, and `"gdi+window"` what it draws in a window.
 `image.info["wmf_playback"]` says which was used. The GDI+ modes match GDI+
-started as version 1, as .NET Framework does; .NET 5 and later start version 2,
-whose pictures can differ.
+started as version 1, as .NET Framework does. `gdiplus_version=2` matches .NET 5
+and later, where the edges of images can be smoother, and some WMFs are placed
+otherwise.
 
 The page is white, or the colour given as `background`. `transparent=True` leaves
 it out, for a picture to put on something else:

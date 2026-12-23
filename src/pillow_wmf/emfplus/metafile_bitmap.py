@@ -107,4 +107,5 @@ class MetafileBitmap:
                 interpolation=InterpolationMode.BILINEAR if mode == InterpolationMode.NEAREST_NEIGHBOR else mode,
                 pixel_offset=state.coordinates.pixel_offset,
                 clip=state.clip.area,
+                grid=graphics.image_grid(state.smoothing),
             )

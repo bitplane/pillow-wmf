@@ -4,6 +4,7 @@ from collections import OrderedDict
 from functools import partial
 
 from ..gdi import UnsupportedOperation
+from .antialias import Grid
 from .areas import Area
 from .compositing import Compositing
 from .drawing import DrawImage, DrawImagePoints
@@ -84,6 +85,7 @@ class ImagePainter:
         clip: Area,
         compositing: Compositing,
         effect: Effect | None = None,
+        grid: Grid | None = None,
     ) -> str | None:
         """Draw a record, or return why it cannot be drawn exactly."""
         with self._graphics.geometry.activate():
@@ -102,6 +104,7 @@ class ImagePainter:
                         attributes=attributes,
                         clip=clip,
                         effect=effect,
+                        grid=grid,
                         red_eyes=self._graphics.red_eyes,
                     )
                     if self._graphics.red_eyes.guessed:
