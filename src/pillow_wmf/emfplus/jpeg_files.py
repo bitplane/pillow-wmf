@@ -4,6 +4,8 @@ import re
 from collections.abc import Iterable, Iterator
 from itertools import pairwise
 
+from PIL import Image, ImageChops
+
 from ..gdi import UnsupportedOperation
 from ..limits import FILTERED_PIXEL_WORK
 from . import tiff_files
@@ -13,6 +15,7 @@ from .decoding import (
     EncodedImage,
     Rows,
     check_convertible,
+    decoded,
     open_image,
     per_centimetre,
     profiled,
@@ -22,7 +25,8 @@ from .pixels import UnreadableImage
 
 JPEG_END = b"\xff\xd9"
 JPEG_TABLES, JPEG_SCAN, JPEG_RESTART, JPEG_APP1, JPEG_WITHOUT_LENGTH = 0xC4, 0xDA, 0xD0, 0xE1, (0x01, 0xD8, 0xD9)
-JPEG_PROGRESSIVE = 0xC2
+JPEG_PROGRESSIVE, JPEG_ADOBE = 0xC2, 0xEE
+JFIF = b"\xff\xe0\0\x10JFIF\0\1\1\0\0\1\0\1\0\0"  # Three samples of such a file are in YCbCr.
 JPEG_FRAMES = {*range(0xC0, 0xD0)} - {0xC4, 0xC8, 0xCC}
 # Markers of segments that may follow a scan: tables, restart intervals, comments and applications.
 JPEG_SEGMENTS_BETWEEN_SCANS = {0xC4, 0xCC, 0xDA, 0xDB, 0xDD, 0xFE, *range(0xE0, 0xF0)}
@@ -70,7 +74,7 @@ def read_jpeg(data: bytes, limit: int) -> EncodedImage:
 
 def _exif_apart(data: bytes) -> tuple[bytes, bytes]:
     """The file without its Exif segments, some of which Pillow fails to read, and what they hold."""
-    found = [(start, end) for marker, start, end in _header_segments(data) if marker == JPEG_APP1]
+    found = [(start, end) for marker, start, end in header_segments(data) if marker == JPEG_APP1]
     found = [(start, end) for start, end in found if data[start + 4 : end].startswith(EXIF)]
     exif = b"".join(data[start + 4 + len(EXIF) : end] for start, end in found)
     for start, end in reversed(found):
@@ -97,7 +101,7 @@ def _closed(data: bytes) -> bytes:
     return data + JPEG_END * (max(_after_headers(data) - len(data), 0) // 2 + 2)
 
 
-def _header_segments(data: bytes) -> Iterator[tuple[int, int, int]]:
+def header_segments(data: bytes) -> Iterator[tuple[int, int, int]]:
     """Marker, start and end of each segment before the pixels, the last of which is the header of the first scan."""
     at, marker = 2, 0
     while marker != JPEG_SCAN and at + 4 <= len(data) and data[at] == 0xFF and data[at + 1] not in JPEG_WITHOUT_LENGTH:
@@ -111,15 +115,46 @@ def _header_segments(data: bytes) -> Iterator[tuple[int, int, int]]:
 
 def _after_headers(data: bytes) -> int:
     """Where the segments before the pixels end."""
-    return max((end for _, _, end in _header_segments(data)), default=2)
+    return max((end for _, _, end in header_segments(data)), default=2)
 
 
 def frame_marker(data: bytes) -> int | None:
     """The marker of the frame, which says how it is coded."""
-    return next((marker for marker, _, _ in _header_segments(data) if marker in JPEG_FRAMES), None)
+    return next((marker for marker, _, _ in header_segments(data) if marker in JPEG_FRAMES), None)
 
 
-def _parts(data: bytes) -> list[tuple[int, int, int]]:
+def samplings(data: bytes) -> tuple[tuple[int, int], ...]:
+    """How many blocks of each component are together, across and down, or nothing without a frame."""
+    for marker, start, end in header_segments(data):
+        if marker in JPEG_FRAMES:
+            return tuple(divmod(factors, 16) for _, factors, _ in components_of(data[start:end]))
+    return ()
+
+
+def in_one_scan(data: bytes) -> bool:
+    """Whether the first scan has all of each component."""
+    parts = {marker: data[start:end] for marker, start, end in header_segments(data)}
+    counts = {len(components_of(part)) for marker, part in parts.items() if marker in {JPEG_SCAN, *JPEG_FRAMES}}
+    return JPEG_PROGRESSIVE not in parts and len(counts) < 2
+
+
+def in_ycbcr(data: bytes) -> bytes:
+    """The file with its three samples in YCbCr, whatever it says they mean."""
+    headers = b"".join(data[start:end] for marker, start, end in header_segments(data) if marker != JPEG_ADOBE)
+    return data[:2] + JFIF + headers + data[_after_headers(data) :]
+
+
+def samples_of(data: bytes, *, converted: bool) -> Image.Image:
+    """The picture of a file in YCbCr ``converted`` to RGB, or its samples as they are, whatever it says they mean."""
+    image = open_image(_closed(in_ycbcr(data)), "JPEG")
+    if not converted:
+        image.draft("YCbCr", None)
+    if decoded(image).mode == "YCbCr":
+        return Image.frombytes("RGB", image.size, image.tobytes())
+    return ImageChops.invert(image) if image.mode == "CMYK" else image  # Pillow takes inks to be stored inverted.
+
+
+def parts_of(data: bytes) -> list[tuple[int, int, int]]:
     """Marker, start and end of each segment of the file, that of a scan with its pixels."""
     starts, at = [], 2
     while (found := JPEG_MARKER.search(data, at)) and found[0] != JPEG_END:
@@ -129,7 +164,7 @@ def _parts(data: bytes) -> list[tuple[int, int, int]]:
     return [(data[start + 1], start, stop) for start, stop in pairwise([*starts, end])]
 
 
-def _components(part: bytes) -> list[bytes]:
+def components_of(part: bytes) -> list[bytes]:
     """What the header of a frame or of a scan has for each component, its name first."""
     at, size = (10, 3) if part[1] in JPEG_FRAMES else (5, 2)
     found = [part[place : place + size] for place in range(at, at + size * int.from_bytes(part[at - 1 : at]), size)]
@@ -140,10 +175,10 @@ def _components(part: bytes) -> list[bytes]:
 
 def _frame(data: bytes) -> list[bytes]:
     """Name, sampling and table of each component."""
-    frame = next((data[start:end] for marker, start, end in _parts(data) if marker in JPEG_FRAMES), None)
+    frame = next((data[start:end] for marker, start, end in parts_of(data) if marker in JPEG_FRAMES), None)
     if frame is None:
         raise DamagedImage("a JPEG image without a frame")
-    return _components(frame)
+    return components_of(frame)
 
 
 def with_component(files: Iterable[bytes], tables: bytes, index: int, count: int) -> list[bytes]:
@@ -153,7 +188,7 @@ def with_component(files: Iterable[bytes], tables: bytes, index: int, count: int
     ``tables`` is a file of those that all have.
     """
     codes: dict[int, tuple[int, int]] = {}
-    for marker, start, end in _parts(tables):
+    for marker, start, end in parts_of(tables):
         if marker == JPEG_TABLES:
             codes |= _first_codes(tables[start:end])
     return [_with_component(data, index, count, codes) for data in files]
@@ -166,7 +201,7 @@ def _with_component(data: bytes, index: int, count: int, codes: dict[int, tuple[
         raise DamagedImage(f"a JPEG image of other than {count} components that are sampled alike")
     progressive = frame_marker(data) == JPEG_PROGRESSIVE
     out, begun = bytearray(data[:2]), False
-    for marker, start, end in _parts(data):
+    for marker, start, end in parts_of(data):
         part = data[start:end]
         if marker in JPEG_FRAMES:
             components = b"".join(bytes([name]) + frame[index][1:] for name in range(MOST_IN_SCAN))
@@ -174,7 +209,7 @@ def _with_component(data: bytes, index: int, count: int, codes: dict[int, tuple[
         elif marker == JPEG_TABLES:
             codes |= _first_codes(part)
         elif marker == JPEG_SCAN:
-            scan = [name for name, _ in _components(part)]
+            scan = [name for name, _ in components_of(part)]
             if len(scan) > MOST_IN_SCAN or len({*scan} & {*names}) < len(scan):
                 raise DamagedImage("a JPEG image with a scan of components that it does not have, or of too many")
             if not begun:
@@ -199,7 +234,7 @@ def _scan_header(components: Iterable[tuple[int, int]], spectrum: bytes) -> byte
 
 def _with_last(part: bytes, at: int, progressive: bool, codes: dict[int, tuple[int, int]]) -> bytes:
     """The scan with its component at ``at`` as the last one of the frame."""
-    tables, last = [table for _, table in _components(part)], MOST_IN_SCAN - 1
+    tables, last = [table for _, table in components_of(part)], MOST_IN_SCAN - 1
     header = 5 + 2 * len(tables)
     spectrum, pixels = part[header : header + 3], part[header + 3 :]
     if len(tables) < MOST_IN_SCAN:
