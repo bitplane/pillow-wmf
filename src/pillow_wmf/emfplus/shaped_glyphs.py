@@ -18,7 +18,8 @@ font's features have seen their glyphs.
 Hebrew has an engine that sorts points, and hides joiners and direction marks by
 their glyphs, if the font has a GSUB table. Where it lacks any of these four
 characters, theirs is the glyph for everything that is missing. So this is
-hidden, too, and no other font is asked for such a character.
+hidden, too, and no other font is asked for such a character. The engines for
+Khmer and Myanmar hide them in the same way.
 
 Runs are in the order of the text, also those that are read from right to left.
 """
@@ -26,7 +27,7 @@ Runs are in the order of the text, also those that are read from right to left.
 import unicodedata
 from bisect import bisect_left
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
 from itertools import chain, pairwise
 from typing import NamedTuple
@@ -77,7 +78,7 @@ from .scripts import (
 JAMO = hangul.FEATURES[1:]
 POSITIONAL = ("isol", "init", "medi", "fina")
 # Features that reach only the entries that have them.
-SELECTIVE = frozenset((*JAMO, *POSITIONAL))
+SELECTIVE = frozenset((*JAMO, *POSITIONAL, "cfar"))
 
 
 def _decomposed(characters: str) -> dict[str, str]:
@@ -93,46 +94,99 @@ class _Engine:
     """What an engine of the shaping library for clusters of letters and signs does in a script."""
 
     tag: str
-    # The stages of substitution: in each cluster, by the joining of letters, and over the run.
-    stages: tuple[tuple[str, ...], ...]
+    # The stages of substitution: in each cluster by itself before its signs move and after that, then over the run.
+    early: tuple[tuple[str, ...], ...]
+    within: tuple[tuple[str, ...], ...]
+    across: tuple[tuple[str, ...], ...]
     # Vowel signs that go before the letter, and others that go there after them.
     pre_base: str = ""
     moved: tuple[str, ...] = ()
+    # A feature that only what follows those others in the cluster has.
+    after_moved: str | None = None
+    # What goes after the letter that follows it, and the feature that has to make one glyph of it for this, if any.
+    reph: str = ""
+    reph_feature: str = ""
+    # A sign that nothing moves across, unless the font has joined it with something.
+    halt: str = ""
     # Vowel signs that come apart, and the signs after which a letter belongs to the cluster before it.
     split: dict[str, str] = field(default_factory=dict)
-    joiners: str = ""
-    # Vowel signs of which a cluster has one only, and what moves after the letter that follows it.
-    vowels: str = ""
-    kinzi: str = ""
+    joiners: tuple[str, ...] = ()
+    # Signs that begin a cluster of their own right after any of some texts, or after any of some characters in it.
+    never_at: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    never_after: Mapping[str, str] = field(default_factory=dict)
+    # Tables that a font must all have for the script to be shaped, even if they are for others only.
+    needs: frozenset[str] = frozenset()
+    # Whether formatting characters are hidden by their glyphs, as in Hebrew: what the font lacks then is, too.
+    hides_glyphs: bool = False
+
+    @property
+    def stages(self) -> tuple[tuple[str, ...], ...]:
+        return self.early + self.within + self.across
 
 
-_USE_STAGES = (
-    ("locl", "ccmp", "nukt", "akhn", "rphf", "pref", "rkrf", "half", "abvf", "blwf", "vatu", "cjct", "pstf"),
-    POSITIONAL,
-    ("pres", "abvs", "blws", "psts", "haln", "rlig", "rclt", "calt"),
+_USE_STAGES = {
+    "early": (
+        ("locl", "ccmp", "nukt", "akhn", "rphf", "pref", "rkrf", "half", "abvf", "blwf", "vatu", "cjct", "pstf"),
+    ),
+    "within": (),
+    "across": (POSITIONAL, ("pres", "abvs", "blws", "psts", "haln", "rlig", "rclt", "calt", "liga", "clig")),
+}
+_SINHALA_SIGNS = (
+    "\u0dca\u0dcf\u0dd0\u0dd1\u0dd2\u0dd3\u0dd4\u0dd6\u0dd8\u0dd9\u0dda\u0ddb\u0ddc\u0ddd\u0dde\u0ddf\u0df2\u0df3"
 )
-_SPLIT_STAGES = (
-    ("locl", "ccmp", "rphf", "pref", "blwf", "abvf", "pstf", "cfar"),
-    ("pres", "abvs", "blws", "psts", "clig", "rlig", "rclt", "calt"),
-)
+_KHMER_VOWELS = "\u17b6\u17b7\u17b8\u17b9\u17ba\u17bb\u17bc\u17bd\u17be\u17bf\u17c0\u17c1\u17c2\u17c3\u17c4\u17c5"
+# Myanmar's medials in their order, and what comes after them, but for the vowel sign aa that medial ha may follow.
+_MEDIALS, _AA = "\u103b\u103c\u103d\u103e", "\u102b\u102c"
+_AFTER_MEDIALS = "\u102d\u102e\u102f\u1030\u1031\u1032\u1033\u1034\u1035\u1036\u1037\u1038"
 # The scripts that the shaping library shapes in clusters: Sinhala, Tibetan and Mongolian with its universal engine,
 # and Khmer and Myanmar with engines of their own.
 ENGINES = {
     SINHALA: _Engine(
-        "sinh", _USE_STAGES, "\u0dd9\u0ddb", split=_decomposed("\u0dda\u0ddc\u0ddd\u0dde"), joiners="\u0dca"
+        "sinh",
+        **_USE_STAGES,
+        pre_base="\u0dd9\u0ddb",
+        reph="\u0dbb\u0dca\u200d",
+        reph_feature="rphf",
+        halt="\u0dca",
+        split=_decomposed("\u0dda\u0ddc\u0ddd\u0dde"),
+        joiners=("\u0dca", "\u0dca\u200d"),
+        never_at=dict.fromkeys(_SINHALA_SIGNS, ("\u0dca", "\u0dca\u200c", "\u0dca\u200d")),
     ),
-    TIBETAN: _Engine("tibt", _USE_STAGES, split=_decomposed("\u0f73\u0f75\u0f81"), joiners="\u0f84"),
-    MONGOLIAN: _Engine("mong", _USE_STAGES),
+    TIBETAN: _Engine("tibt", **_USE_STAGES, split=_decomposed("\u0f73\u0f75\u0f81")),
+    MONGOLIAN: _Engine("mong", **_USE_STAGES),
     KHMER: _Engine(
         "khmr",
-        _SPLIT_STAGES,
-        "\u17c1\u17c2\u17c3",
-        ("\u17d2\u179a",),
-        {vowel: "\u17c1" + vowel for vowel in "\u17be\u17bf\u17c0\u17c4\u17c5"},
-        "\u17d2",
-        "\u17b6\u17b7\u17b8\u17b9\u17ba\u17bb\u17bc\u17bd\u17be\u17bf\u17c0\u17c1\u17c2\u17c3\u17c4\u17c5",
+        early=(),
+        within=(),
+        across=(
+            ("locl", "ccmp", "pref", "blwf", "abvf", "pstf", "cfar"),
+            ("pres", "abvs", "blws", "psts", "clig", "rclt"),
+        ),
+        pre_base="\u17c1\u17c2\u17c3",
+        moved=("\u17d2\u179a",),
+        after_moved="cfar",
+        split={vowel: "\u17c1" + vowel for vowel in "\u17be\u17bf\u17c0\u17c4\u17c5"},
+        joiners=("\u17d2",),
+        never_after=dict.fromkeys(_KHMER_VOWELS, _KHMER_VOWELS),
+        needs=frozenset(("GDEF", "GPOS")),
+        hides_glyphs=True,
     ),
-    MYANMAR: _Engine("mym2", _SPLIT_STAGES, "\u1031\u1084", ("\u103c",), joiners="\u1039", kinzi="\u1004\u103a\u1039"),
+    MYANMAR: _Engine(
+        "mym2",
+        early=(),
+        within=(("locl", "ccmp", "rphf", "pref", "blwf", "abvf", "pstf"),),
+        across=(("pres", "abvs", "blws", "psts", "clig", "rlig", "rclt", "calt", "liga"),),
+        pre_base="\u1031\u1084",
+        moved=("\u103c",),
+        reph="\u1004\u103a\u1039",
+        joiners=("\u1039",),
+        never_at={"\u103e": ("\u103a",)},
+        never_after={
+            medial: _MEDIALS[at:] + _AFTER_MEDIALS + ("" if medial == "\u103e" else _AA)
+            for at, medial in enumerate(_MEDIALS)
+        },
+        hides_glyphs=True,
+    ),
 }
 EVERY = frozenset(("any",))
 # Sara am of Thai, its nikhahit and sara aa, and the marks above that the nikhahit goes before. That of Lao stays.
@@ -191,7 +245,7 @@ class _UprightHangulPositions(Positions):
 
 
 class _UniversalSubstitutions(Substitutions):
-    FEATURES = frozenset(chain(*_USE_STAGES, *_SPLIT_STAGES))
+    FEATURES = frozenset(chain(*(stage for engine in ENGINES.values() for stage in engine.stages)))
 
 
 class _UniversalPositions(Positions):
@@ -450,6 +504,7 @@ class _Face:
     classes: dict[int, int] | None
     # The glyphs that the engine for Hebrew hides, or None for a face that it does not shape.
     hidden: frozenset[int] | None
+    tables: frozenset[str]
 
     @classmethod
     def create(cls, face: FontFace) -> "_Face":
@@ -461,7 +516,8 @@ class _Face:
             hidden = None
             if "GSUB" in font and 0x5D0 in face.cmap and 0x5D1 in face.cmap:
                 hidden = frozenset(face.cmap.get(ord(character), 0) for character in FORMATTING)
-        return cls(classes, hidden)
+            tables = frozenset(font.keys())
+        return cls(classes, hidden, tables)
 
     def kind(self, glyph: int) -> int:
         return self.classes.get(glyph, 0) if self.classes else 0
@@ -518,7 +574,11 @@ class Shaping:
         if script == HANGUL:
             return run_of(_hangul(text), hidden=frozenset())
         if script in ENGINES and not upright and shaper is not None:
-            return run_of(_clustered(text, ENGINES[script]), stages=ENGINES[script].stages)
+            engine = ENGINES[script]
+            if not engine.needs <= known.tables:
+                return _generic(text, cmap, None, known, backward=backward)
+            hidden = frozenset(cmap(FORMATTING)) if engine.hides_glyphs else None
+            return run_of(_clustered(text, engine), engine=engine, hidden=hidden)
         return _generic(text, cmap, shaper, known, backward=backward)
 
 
@@ -569,23 +629,27 @@ def _from_shown(
     known: _Face,
     *,
     backward: bool,
-    stages: Sequence[Sequence[str] | None] = (None,),
+    engine: _Engine | None = None,
     hidden: frozenset[int] | None = None,
 ) -> ShapedRun:
     """The run of the characters that a script's engine makes of a text, which are all that differs between most engines.
 
-    The font's features apply in ``stages``, or else all at once. ``hidden`` are the glyphs that become blanks, or
-    None for those of formatting characters. Each character of the text has the cluster of the last one from it.
+    The font's features apply in the stages of an ``engine`` for clusters, or else all at once. ``hidden`` are the
+    glyphs that become blanks, or None for those of formatting characters. Each character of the text has the cluster
+    of the last one from it.
     """
     shown = list(shown)
     buffer = [
         Entry(glyph, at, EVERY | {item.feature} if item.feature else EVERY, known.kind(glyph), (at,))
         for at, (glyph, item) in enumerate(zip(cmap("".join(item.character for item in shown)), shown, strict=True))
     ]
-    substituted = False
-    if shaper is not None and shaper.substitutions:
-        for stage in stages:
-            substituted |= shaper.substitute(buffer, stage)
+    substitute = (
+        shaper.substitute if shaper is not None and shaper.substitutions else lambda buffer, features=None: False
+    )
+    if engine is None:
+        substituted = substitute(buffer)
+    else:
+        buffer, shown, substituted = _in_clusters(buffer, shown, engine, substitute)
     if hidden is None:
         blanks = [at for at, entry in enumerate(buffer) if shown[entry.cluster].character in NARROW]
     else:
@@ -609,32 +673,112 @@ def _hangul(text: str) -> Iterator[_Shown]:
 
 
 def _clustered(text: str, engine: _Engine) -> Iterator[_Shown]:
-    """Clusters of a letter and what belongs to it, vowel signs split and moved before the letter, a dotted circle
-    where the letter is missing, and forms of joined letters."""
+    """Clusters of a letter and what belongs to it, vowel signs split, a dotted circle where the letter is missing,
+    also after a reph, and forms of joined letters."""
     forms = joining_forms(text)
     for start, end in pairwise([*_clusters(text, engine), len(text)]):
-        items = [(CIRCLE, start)] if _belongs(text[start]) else []
-        items += [(part, at) for at in range(start, end) for part in engine.split.get(text[at], text[at])]
-        for place, (character, at) in enumerate(_reordered(items, engine)):
-            yield _Shown(character, at, place > 0, forms[at] if character == text[at] else None)
+        if circle := _belongs(text[start]):
+            yield _Shown(CIRCLE, start)
+        # A reph that a feature makes is not known yet, and no different from other letters.
+        known = engine.reph and not engine.reph_feature and text.startswith(engine.reph, start, end)
+        moved = [sequence for sequence in engine.moved if engine.after_moved and sequence in text[start:end]]
+        follows = min((text.index(sequence, start) + len(sequence) for sequence in moved), default=end)
+        for at in range(start, end):
+            if known and at == start + len(engine.reph) and unicodedata.category(text[at])[0] == "M":
+                yield _Shown(CIRCLE, at, True)
+            feature = engine.after_moved if at >= follows else forms[at]
+            for part in engine.split.get(text[at], text[at]):
+                yield _Shown(part, at, circle or at > start, feature if part == text[at] else None)
 
 
-def _reordered(items: list[tuple[str, int]], engine: _Engine) -> list[tuple[str, int]]:
-    """Kinzi after the letter, then pre-base vowel signs and what else goes before the letter at the begin."""
-    shown = "".join(character for character, _ in items)
-    count = len(engine.kinzi)
-    if engine.kinzi and shown.startswith(engine.kinzi) and len(items) > count:
-        items = [items[count], *items[:count], *items[count + 1 :]]
-        shown = "".join(character for character, _ in items)
-    rank = [2] * len(items)
+def _in_clusters(
+    buffer: list[Entry], shown: list[_Shown], engine: _Engine, substitute: Callable[..., bool]
+) -> tuple[list[Entry], list[_Shown], bool]:
+    """The glyphs and characters of a run after what an engine does in each cluster and over all of them, and whether
+    any lookup was tried. The characters move with their glyphs, as positions find a mark's letter by their order."""
+    substituted, result, order = False, [], []
+    starts = [at for at, item in enumerate(shown) if not item.joined]
+    for start, end in pairwise([*starts, len(shown)]):
+        cluster = buffer[start:end]
+        rephs = _rephs(cluster, shown, engine, substitute)
+        for stage in engine.early:
+            substituted |= substitute(cluster, stage)
+        ranks = _ranks(cluster, shown, engine, rephs)
+        rank_of = {member: rank for entry, rank in zip(cluster, ranks, strict=True) for member in entry.members}
+        order += sorted(range(start, end), key=rank_of.__getitem__)
+        cluster = [entry for _, entry in sorted(zip(ranks, cluster, strict=True), key=lambda item: item[0])]
+        for stage in engine.within:
+            substituted |= substitute(cluster, stage)
+        result += cluster
+    if order != list(range(len(shown))):
+        place = {number: at for at, number in enumerate(order)}
+        result = [entry.renumbered(place.__getitem__) for entry in result]
+        joined = [item.joined for item in shown]
+        shown = [shown[number]._replace(joined=joined[at]) for at, number in enumerate(order)]
+    for stage in engine.across:
+        substituted |= substitute(result, stage)
+    return result, shown, substituted
+
+
+def _rephs(
+    cluster: list[Entry], shown: list[_Shown], engine: _Engine, substitute: Callable[..., bool]
+) -> tuple[int, ...]:
+    """The glyphs that the feature for a reph makes of one, as other features can join its characters, too."""
+    at = "".join(shown[entry.cluster].character for entry in cluster).find(engine.reph) if engine.reph_feature else -1
+    if at < 0:
+        return ()
+    made = [replace(entry) for entry in cluster[at : at + len(engine.reph)]]
+    substitute(made, (engine.reph_feature,))
+    return tuple(entry.glyph for entry in made)
+
+
+def _ranks(cluster: list[Entry], shown: list[_Shown], engine: _Engine, rephs: tuple[int, ...]) -> list[tuple[int, int]]:
+    """What sorts the glyphs of a cluster: vowel signs before the letter and what else goes there, letters, a reph
+    after those that nothing separates from it, and the rest. This begins anew after a halt that the font left alone.
+    """
+    texts = ["".join(shown[member].character for member in entry.members) for entry in cluster]
+    ranks, start = [], 0
+    while start < len(texts):
+        end = next((at + 1 for at in range(start, len(texts)) if texts[at] == engine.halt), len(texts))
+        end += texts[end : end + 1] == ["\u200d"]
+        reph = _spelled(texts[start:end], engine.reph)
+        if engine.reph_feature and (reph != 1 or (cluster[start].glyph,) != rephs):
+            reph = 0
+        ranks += [(start, rank) for rank in _ranks_of(texts[start:end], engine, reph)]
+        start = end
+    return ranks
+
+
+def _ranks_of(texts: list[str], engine: _Engine, reph: int) -> list[int]:
+    """The ranks where nothing separates glyphs, the first ones of which are a reph."""
+    ranks = [2] * len(texts)
+    if reph:
+        is_sign = lambda text: all(unicodedata.category(character)[0] == "M" for character in text)  # noqa: E731
+        after = next((at for at in range(reph, len(texts)) if is_sign(texts[at])), len(texts))
+        ranks = [3] * reph + [2] * (after - reph) + [4] * (len(texts) - after)
     for sequence in engine.moved:
-        at = shown.find(sequence)
-        if at > 0:
-            rank[at : at + len(sequence)] = [1] * len(sequence)
-    for at, character in enumerate(shown):
-        if character in engine.pre_base:
-            rank[at] = 0
-    return [item for _, _, item in sorted(zip(rank, range(len(items)), items, strict=True))]
+        for at in range(1, len(texts)):
+            if count := _spelled(texts, sequence, at):
+                ranks[at : at + count] = [1] * count
+                break
+    for at, text in enumerate(texts):
+        if not text:
+            ranks[at] = ranks[at - 1] if at else 0  # A glyph that the font has added to the one before.
+        elif text[0] in engine.pre_base:
+            ranks[at] = 0
+    return ranks
+
+
+def _spelled(texts: list[str], sequence: str, start: int = 0) -> int:
+    """How many of the glyphs from ``start`` on have the characters of a sequence, 0 if they have others."""
+    found = ""
+    for at in range(start, len(texts)):
+        found += texts[at]
+        if found == sequence:
+            return at + 1 - start
+        if not sequence.startswith(found):
+            break
+    return 0
 
 
 def _belongs(character: str) -> bool:
@@ -644,22 +788,20 @@ def _belongs(character: str) -> bool:
 
 def _clusters(text: str, engine: _Engine) -> list[int]:
     """Where clusters begin. Marks need a letter, a letter after a joining sign belongs to the one before it, and a
-    second vowel sign begins a cluster of its own where the engine allows only one."""
-    starts, base, vowel = [], False, False
+    sign that the engine does not allow after what is there begins a cluster of its own."""
+    starts, base = [], False
     for at, character in enumerate(text):
-        joined = base and (
+        others = engine.never_after.get(character)
+        if not base or not (
             _belongs(character)
-            and not (vowel and character in engine.vowels)
-            or text[at - 1] in engine.joiners
+            and not text.endswith(engine.never_at.get(character, ()), 0, at)
+            and (others is None or set(others).isdisjoint(text[starts[-1] : at]))
+            or text.endswith(engine.joiners, 0, at)
             and unicodedata.category(character) == "Lo"
-        )
-        if joined:
-            vowel = vowel or character in engine.vowels
-        else:
+        ):
             starts.append(at)
             # A cluster without its letter has a dotted circle for one.
             base = unicodedata.category(character)[0] in "LNM" or character in "\u00a0\u200c\u200d" + CIRCLE
-            vowel = character in engine.vowels
     return starts
 
 

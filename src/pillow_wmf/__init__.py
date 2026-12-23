@@ -1,7 +1,7 @@
 """WMF and EMF codecs, GDI recording and Pillow loading with an RGB raster backend."""
 
 from .binary import ResourceLimitError
-from .formats import Metafile, Recorder, play
+from .formats import Metafile, Recorder
 from .gdi import GDI, Call, Handle, InvalidOperation, PreparedCall, UnsupportedOperation
 from .objects import (
     BitmapData,
@@ -15,6 +15,7 @@ from .objects import (
     UnicodeText,
 )
 from .playback import Omission, PlaybackError, PlaybackMode
+from .playing import play
 from .plugin import register as _register
 from .raster import RasterContext
 from .recording import RecordingContext

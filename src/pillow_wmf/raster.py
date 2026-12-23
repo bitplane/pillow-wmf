@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
-from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
+from .bitmap import RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
 from .bitmap16 import read_bitmap16
 from .blit import EdgeStretchAxis, StretchAxis
 from .budget import GeometryBudget, charge_bitmap_work, charge_geometry_points, charge_painting
@@ -60,10 +60,7 @@ from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from .geometry import DevicePath, Polygon
 from .gradient import mesh_triangles
 from .halftone_alpha import alpha_blend, alpha_pixel, constant_blend, unpremultiplied
-from .limits import (
-    DEFAULT_MAX_GEOMETRY_POINTS,
-    DEFAULT_MAX_PAINTED_PIXELS,
-)
+from .limits import DEFAULT_LIMITS, Limits
 from .mapping import IDENTITY_TRANSFORM, Mapping
 from .numeric import float32, int32
 from .objects import FontRequest
@@ -293,25 +290,22 @@ class RasterContext(ExecutionContext[DrawingState]):
         height: int,
         *,
         background=(255, 255, 255),
-        max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
-        max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
-        max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
+        limits: Limits | None = None,
         trace_calls: bool = True,
         fonts: FontCollection | None = None,
-        geometry: GeometryBudget | None = None,
-        surface: Surface | None = None,
     ):
-        """``surface`` is a canvas to draw on that exists already, of this size, in place of one in ``background``."""
-        super().__init__(trace_calls=trace_calls)
-        if max_bitmap_pixels < 0:
-            raise ValueError("Bitmap pixel limit must be nonnegative")
-        # Contexts of one picture can share an allowance, which then replaces the limits given here.
-        self._geometry_budget = geometry or GeometryBudget.for_picture(
-            width, height, max_geometry_points, max_bitmap_pixels, max_painted_pixels
+        limits = limits if limits is not None else DEFAULT_LIMITS
+        self._start(
+            Surface(width, height, background), limits, GeometryBudget.within(limits, width, height), fonts, trace_calls
         )
-        self.surface = surface if surface is not None else Surface(width, height, background)
-        self.max_bitmap_pixels = max_bitmap_pixels
+
+    def _start(self, surface: Surface, limits: Limits, geometry: GeometryBudget, fonts, trace_calls: bool) -> None:
+        super().__init__(trace_calls=trace_calls)
+        self.surface = surface
+        self.limits = limits
+        self._geometry_budget = geometry
         self.fonts = fonts if fonts is not None else FontCollection()
+        width, height = surface.width, surface.height
         self._objects: dict[Handle, Pen | Brush | FontRequest | RegionMask | LogicalPalette | None] = {}
         self._state = DrawingState(
             Mapping(window_extent=(width, height), viewport_extent=(width, height), surface_width=width)
@@ -321,11 +315,24 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._font_xform = None
 
     @classmethod
+    def lent(
+        cls, surface: Surface, *, limits: Limits, geometry: GeometryBudget, fonts: FontCollection | None = None
+    ) -> RasterContext:
+        """A context to draw on a surface that exists already, within an allowance that contexts of a picture share."""
+        context = cls.__new__(cls)
+        context._start(surface, limits, geometry, fonts, trace_calls=False)
+        return context
+
+    @classmethod
     def measuring(cls, state: DrawingState, *, fonts: FontCollection | None = None) -> RasterContext:
         """A context without a picture for the DC state given, which its calls change: to build a path or lay out text."""
         context = cls(1, 1, trace_calls=False, fonts=fonts)
         context._state = state
         return context
+
+    @property
+    def max_bitmap_pixels(self) -> int:
+        return self.limits.max_bitmap_pixels
 
     def extend_limits(self, size: int) -> None:
         self._geometry_budget.grow(size)
@@ -348,6 +355,11 @@ class RasterContext(ExecutionContext[DrawingState]):
     def image(self):
         """The live canvas owned by ``surface``."""
         return self.surface.image
+
+    @property
+    def size(self) -> tuple[int, int]:
+        """Of the canvas, in pixels."""
+        return self.surface.width, self.surface.height
 
     @property
     def mapping(self):

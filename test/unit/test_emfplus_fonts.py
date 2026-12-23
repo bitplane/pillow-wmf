@@ -12,8 +12,8 @@ import emfplus_text_fixtures
 import emfplus_text_probe_cases
 import pytest
 
-from pillow_wmf import FontCollection, FontFace, emf
-from pillow_wmf.emfplus import Graphics, play
+from pillow_wmf import FontCollection, FontFace, emf, play
+from pillow_wmf.emfplus import Graphics
 from pillow_wmf.emfplus.validation import file_header
 
 ROOT = Path(__file__).resolve().parents[2]

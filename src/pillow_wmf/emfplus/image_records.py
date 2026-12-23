@@ -60,7 +60,7 @@ class ImagePainter:
 
     def _load(self, bitmap: Bitmap) -> PixelSource | UnsupportedOperation | None:
         """Decode an image, or find out why it cannot be, and make room for it."""
-        limit = self._graphics.max_bitmap_pixels
+        limit = self._graphics.limits.max_bitmap_pixels
         try:
             image = load_image(bitmap, largest_bitmap(limit, len(bitmap.data)))
         except UnreadableImage:

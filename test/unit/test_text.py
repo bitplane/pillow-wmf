@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import ImageFont
 
-from pillow_wmf import FontCollection, FontFace, FontSubstitution, RasterContext, UnsupportedOperation
+from pillow_wmf import FontCollection, FontFace, FontSubstitution, Limits, RasterContext, UnsupportedOperation
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.glyph import Glyph
 from pillow_wmf.text_placement import glyph_spaces, layout_text
@@ -129,7 +129,7 @@ def test_glyph_budget_applies_before_rendering_and_to_cached_masks(cached):
     face = FontFace.from_path(FONT_PATH)
     if cached:
         face.at_size(20).glyph("A", 1000)
-    dc = RasterContext(80, 60, fonts=FontCollection([face]), max_bitmap_pixels=1)
+    dc = RasterContext(80, 60, fonts=FontCollection([face]), limits=Limits(max_bitmap_pixels=1))
     dc.select_object(dc.create_font(REQUEST))
     before = list(dc.calls)
     with pytest.raises(ResourceLimitError, match="Glyph pixel limit"):

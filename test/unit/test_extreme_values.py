@@ -14,7 +14,17 @@ import pytest
 from PIL import Image
 
 import pillow_wmf
-from pillow_wmf import Font, FontCollection, FontFace, RasterContext, Recorder, ResourceLimitError, raster_paint, render
+from pillow_wmf import (
+    Font,
+    FontCollection,
+    FontFace,
+    Limits,
+    RasterContext,
+    Recorder,
+    ResourceLimitError,
+    raster_paint,
+    render,
+)
 from pillow_wmf.bitmap import RGBBitmap, bitfield_color, read_dib
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
@@ -668,7 +678,7 @@ def test_pens_are_round_if_their_rounded_diameters_are():
 
 
 def test_dashes_far_off_the_surface_cost_only_those_that_show():
-    dc = RasterContext(32, 32, trace_calls=False, max_geometry_points=20_000)
+    dc = RasterContext(32, 32, trace_calls=False, limits=Limits(max_geometry_points=20_000))
     dc.select_object(dc.ext_create_pen(0x10207, 2, 0, entries=(1, 1)))
     dc.move_to(0, 5)
     dc.line_to(40_000, 6)
@@ -701,11 +711,11 @@ def test_dashes_that_pile_up_on_one_point_are_widened_once(monkeypatch):
     recorder.move_to(1, 1)
     recorder.line_to(20, 20)
     data = recorder.to_bytes(frame=(0, 0, 1000, 1000))
-    counted = render(data, (64, 64), max_geometry_points=5000)
+    counted = render(data, (64, 64), limits=Limits(max_geometry_points=5000))
     dashes = raster_paint.dashes
     monkeypatch.setattr(raster_paint, "dashes", lambda *args, visible, **options: dashes(*args, **options))
     with pytest.raises(ResourceLimitError):
-        render(data, (64, 64), max_geometry_points=5000)
+        render(data, (64, 64), limits=Limits(max_geometry_points=5000))
     assert render(data, (64, 64)).tobytes() == counted.tobytes()
 
 
@@ -726,7 +736,7 @@ def test_dashes_off_the_surface_are_not_widened(monkeypatch):
 
 
 def test_repeated_widening_is_a_resource_error():
-    dc = RasterContext(32, 32, trace_calls=False, max_geometry_points=20_000)
+    dc = RasterContext(32, 32, trace_calls=False, limits=Limits(max_geometry_points=20_000))
     dc.select_object(dc.ext_create_pen(0x10000, 9, 0))
     dc.begin_path()
     dc.poly_bezier(((1, 1), (9, 30), (20, 2), (30, 30)))
@@ -754,7 +764,7 @@ def test_pen_vertices_beyond_the_picture_are_not_walked(shape, width, monkeypatc
     data = stretched_pen(shape, width)
     culled = render(data, (64, 64))
     monkeypatch.setattr(RasterPainter, "_picture_box", None)
-    assert render(data, (64, 64), max_geometry_points=10**9).tobytes() == culled.tobytes()
+    assert render(data, (64, 64), limits=Limits(max_geometry_points=10**9)).tobytes() == culled.tobytes()
     if width == 200:
         with pytest.raises(ResourceLimitError):
             render(data, (64, 64))
@@ -986,14 +996,14 @@ def test_wmf_text_scaled_past_the_fixed_point_range_draws_nothing(fonts):
 
 
 def test_painting_has_a_cumulative_allowance():
-    dc = RasterContext(64, 64, trace_calls=False, max_painted_pixels=64 * 64 * 3)
+    dc = RasterContext(64, 64, trace_calls=False, limits=Limits(max_painted_pixels=64 * 64 * 3))
     dc.select_object(dc.create_brush(2, 0, 3))
     dc.pat_blt(0, 0, 64, 64, 0xF00021)
     dc.pat_blt(0, 0, 64, 64, 0xF00021)
     with pytest.raises(ResourceLimitError, match="Painted pixel"):
         for _ in range(3):
             dc.pat_blt(0, 0, 64, 64, 0xF00021)
-    solid = RasterContext(64, 64, trace_calls=False, max_painted_pixels=64 * 64)
+    solid = RasterContext(64, 64, trace_calls=False, limits=Limits(max_painted_pixels=64 * 64))
     for _ in range(30):
         solid.pat_blt(0, 0, 64, 64, 0xF00021)
 

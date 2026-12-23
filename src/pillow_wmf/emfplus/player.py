@@ -14,13 +14,11 @@ from functools import partial
 
 from ..binary import FormatError, Limits, ResourceLimitError
 from ..emf import RecordType as EmfRecordType
-from ..emf import loader as emf_loader
 from ..emf.file import Metafile
 from ..emf.records import ENVELOPE_SIZE
 from ..emf.records import record_type as emf_record_type
 from ..gdi import UnsupportedOperation
 from ..playback import Omission, PlaybackError
-from ..wmf.file import Metafile as WmfMetafile
 from . import aliased, drawing, fixed, system
 from .antialias import grid_of
 from .areas import Area
@@ -464,29 +462,19 @@ STATE_CHANGES = {
 
 
 def play(
-    metafile: Metafile | WmfMetafile | bytes,
+    metafile: Metafile,
     graphics: Graphics,
     *,
     strict: bool = False,
     limits: Limits | None = None,
     rect: Rect | None = None,
 ) -> tuple[Omission, ...]:
-    """Draw a metafile as ``Graphics::DrawImage`` does; return diagnostics for unsupported work.
+    """Draw an EMF as ``Graphics::DrawImage`` does; return diagnostics for unsupported work.
 
-    ``metafile`` is an ``emf.Metafile``, a ``wmf.Metafile``, or the bytes of
-    either kind of file. A WMF plays as ``play_wmf`` plays it. The picture
-    frame fills ``rect``, in pixels of ``graphics``, which defaults to all of
-    it. An omission names the EMF record; that of an EMF+ record is the comment
-    that holds it.
+    The picture frame fills ``rect``, in pixels of ``graphics``, which defaults
+    to all of it. An omission names the EMF record; that of an EMF+ record is
+    the comment that holds it.
     """
-    from .wmf_picture import play_wmf  # That module plays with this one.
-
-    if isinstance(metafile, bytes) and emf_loader.accepts(metafile[: emf_loader.HEADER_BYTES]):
-        metafile = emf_loader.read(metafile, limits)
-    elif isinstance(metafile, bytes | WmfMetafile):
-        return play_wmf(metafile, graphics, strict=strict, limits=limits, rect=rect)
-    if not isinstance(metafile, Metafile):
-        raise TypeError(f"Expected an emf.Metafile, a wmf.Metafile or bytes, not {type(metafile).__name__}")
     if metafile.header.empty:
         return ()
     graphics.extend_limits(metafile.byte_count)

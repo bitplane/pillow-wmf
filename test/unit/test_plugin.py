@@ -16,6 +16,7 @@ from pillow_wmf import (
     FontCollection,
     FontFace,
     FormatError,
+    Limits,
     Metafile,
     PlaceableHeader,
     Recorder,
@@ -322,7 +323,7 @@ def test_glyph_limits_are_resource_errors():
     face = FontFace.from_path(Path(__file__).resolve().parents[1] / "fonts/layout.ttf")
     data = _text_wmf(Font(height=-300, face_name=b"Pillow WMF Test"))
     with pytest.raises(ResourceLimitError, match="Glyph pixel limit"):
-        render(data, (16, 16), fonts=FontCollection([face]), max_bitmap_pixels=1000)
+        render(data, (16, 16), fonts=FontCollection([face]), limits=Limits(max_bitmap_pixels=1000))
 
 
 def test_freetype_glyph_failures_draw_no_text(monkeypatch):

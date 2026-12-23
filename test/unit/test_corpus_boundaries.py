@@ -69,7 +69,7 @@ def test_invalid_restore_preserves_the_valid_saved_frame(load_script):
 
 
 @pytest.mark.parametrize("zero_units", (False, True))
-def test_explicit_canvas_render_does_not_validate_unused_placeable_metadata(zero_units):
+def test_a_damaged_placeable_header_is_not_refused(zero_units):
     recorder = Recorder()
     recorder.set_pixel(2, 3, 255)
     wrapper = bytearray(PlaceableHeader(0, 0, 100, 100).to_bytes())
@@ -79,9 +79,9 @@ def test_explicit_canvas_render_does_not_validate_unused_placeable_metadata(zero
     source = bytes(wrapper) + recorder.to_bytes()
     with pytest.raises(FormatError):
         wmf.Metafile.from_bytes(source)
-    assert render(source, (8, 8)).getpixel((2, 3)) == (255, 0, 0)
+    assert render(source, (100, 100)).getpixel((2, 3)) == (255, 0, 0)
     with pytest.raises(FormatError, match="byte limit"):
-        render(source, (8, 8), limits=Limits(max_bytes=len(source) - 1))
+        render(source, (100, 100), limits=Limits(max_bytes=len(source) - 1))
 
 
 def test_understated_size_cannot_bypass_record_or_eof_bounds():

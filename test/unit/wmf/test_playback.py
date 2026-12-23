@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from pillow_wmf import GDI, Call, Metafile, PlaybackError, Recorder, TraceContext, UnsupportedOperation, play
+from pillow_wmf import GDI, Call, Limits, Metafile, PlaybackError, Recorder, TraceContext, UnsupportedOperation, play
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.wmf import UnknownRecord, fixed, variable
 from pillow_wmf.wmf.objects import BitmapData, Font, Palette, Region, Scan
@@ -398,7 +398,7 @@ def test_bitmap_limits_are_fatal_even_in_tolerant_playback():
     recorder = Recorder()
     recorder.dib_stretch_blt(0, 0, 2, 2, 0, 0, 2, 2, 0x00CC0020, encode_dib24(RGBBitmap(2, 2, bytes(12))))
     with pytest.raises(ResourceLimitError):
-        play(recorder.metafile(), RasterContext(3, 3, max_bitmap_pixels=1))
+        play(recorder.metafile(), RasterContext(3, 3, limits=Limits(max_bitmap_pixels=1)))
 
 
 def test_sequence_inputs_are_snapshotted():
