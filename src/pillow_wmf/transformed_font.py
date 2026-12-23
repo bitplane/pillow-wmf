@@ -308,7 +308,7 @@ class TransformedFont(OutlineFont):
             contours,
             self.quality,
             closed=closed,
-            **dropout_control(self.data, self.index, scale.pixels_per_em),
+            **dropout_control(self.data, self.index, index, scale.pixels_across, scale.pixels_per_em),
             rows=rows,
             bold=bold,
             window=across,

@@ -317,7 +317,8 @@ class RasterFont:
         if self.quality == 3 and masks is not None:
             styled = masks.glyph(index, max_pixels)
             return styled.size, styled.bearing, styled.pixels, None
-        control = dropout_control(self.path_outlines.data, self.path_outlines.index, ppem)
+        source = self.path_outlines
+        control = dropout_control(source.data, source.index, index, self.font.size.x_ppem, ppem)
         if self.quality == 3:
             contours = device_contours(slot.outline, cleartype=False)
             mask = pixel_mask(scan_outline(contours, closed=True, **control), index, max_pixels)

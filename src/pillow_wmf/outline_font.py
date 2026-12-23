@@ -139,7 +139,7 @@ class OutlineFont:
         scale = self._scaler()
         if scale.diagonal:
             contours = [[(x + 1, *rest) for x, *rest in contour] for contour in contours]
-        control = dropout_control(self.data, self.index, scale.pixels_per_em)
+        control = dropout_control(self.data, self.index, index, scale.pixels_across, scale.pixels_per_em)
         pixels = scan_outline(contours, closed=closed, **control)
         if self._smeared():
             strength = self._strength()

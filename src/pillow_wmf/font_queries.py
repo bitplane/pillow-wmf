@@ -12,6 +12,7 @@ from io import BytesIO
 from fontTools.ttLib import TTFont
 
 GETINFO = 0x88
+SCANCTRL = 0x85
 VERSION = 42
 REPLACEMENT = 0xA0  # An opcode without a meaning, which IDEF can give one.
 NPUSHB, NPUSHW, PUSHB, PUSHW = 0x40, 0x41, 0xB0, 0xB8
@@ -47,13 +48,12 @@ def _definition(*, stretched: bool) -> bytes:
     )
 
 
-def _replaced(program: bytes) -> bytes:
-    """A program with the other opcode for each GETINFO, but not for numbers that it pushes."""
-    result, at = bytearray(program), 0
+def _opcodes(program: bytes):
+    """Each opcode of a program and where it is, but not the numbers that it pushes."""
+    at = 0
     while at < len(program):
         opcode = program[at]
-        if opcode == GETINFO:
-            result[at] = REPLACEMENT
+        yield at, opcode
         at += 1
         if opcode in (NPUSHB, NPUSHW) and at < len(program):
             at += 1 + program[at] * (1 + (opcode == NPUSHW))
@@ -61,7 +61,22 @@ def _replaced(program: bytes) -> bytes:
             at += opcode - PUSHB + 1
         elif PUSHW <= opcode < PUSHW + 8:
             at += 2 * (opcode - PUSHW + 1)
+
+
+def _replaced(program: bytes) -> bytes:
+    """A program with the other opcode for each GETINFO."""
+    result = bytearray(program)
+    for at, opcode in _opcodes(program):
+        if opcode == GETINFO:
+            result[at] = REPLACEMENT
     return bytes(result)
+
+
+def controls_scan(data: bytes, index: int = 0) -> bool:
+    """Whether the programs that a face runs for all its glyphs turn dropout control on or off."""
+    with TTFont(BytesIO(data), fontNumber=index, lazy=True) as font:
+        programs = [font[tag].program.getBytecode() for tag in ("fpgm", "prep") if tag in font]
+    return any(opcode == SCANCTRL for program in programs for _, opcode in _opcodes(program))
 
 
 def answering(data: bytes, index: int = 0, *, stretched: bool) -> bytes | None:

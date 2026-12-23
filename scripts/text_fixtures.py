@@ -130,7 +130,7 @@ def stubs():
     """Letters of ``stub_font.py`` with strokes thinner than a pixel, whose fonts say whether their tips are filled.
 
     The font without tips at 9 to 15 pixels high and 3 to 7 to the em across, then the one that asks for them by size
-    at 9, 12 and 15; beside that, both smoothed, and below, turned.
+    at 9, 12 and 15; beside that, both smoothed, and below, turned; last, two letters 34 pixels high.
     """
     plain, sized = b"Stubs", b"Stubs Sized"
     baselines = ((9, 8), (10, 17), (11, 26), (12, 36), (13, 46), (14, 57), (15, 69))
@@ -152,9 +152,11 @@ def stubs():
         for x, face, height in ((8, plain, 9), (19, plain, 13), (28, sized, 9), (39, sized, 13))
     ]
     runs += [(76, 106, plain, 9, 4, 3, 1800), (76, 116, plain, 13, 4, 3, 1800), (88, 126, plain, 13, 4, 3, 300)]
+    runs += [(120, 127, plain, 34, 3, 3, 0)]
     recorder = Recorder()
     recorder.set_background_mode(1)
     recorder.set_text_alignment(24)
+    text = b"ABCDEFGH"
     for x, y, face, height, width, quality, turn in runs:
         font = Font(
             height=-height,
@@ -166,7 +168,7 @@ def stubs():
             face_name=(b"Pillow WMF " + face).ljust(32, b"\0"),
         )
         recorder.select_object(recorder.create_font(font))
-        recorder.text_out(x, y, b"ABCDEFGH")
+        recorder.text_out(x, y, text[:2] if height == 34 else text)
     return recorder
 
 
