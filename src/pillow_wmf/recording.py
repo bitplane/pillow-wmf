@@ -23,6 +23,10 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     pen is created live, but EMF playback creates none, so its lines replay
     in the pen selected before it.
 
+    An EMF plays in GM_ADVANCED, while a new context starts in GM_COMPATIBLE,
+    whose curves, rounded corners and inside-frame pens can differ by some
+    pixels: set GM_ADVANCED before drawing to see what a replay draws.
+
     An EMF also plays every page as one transform over its own. An arc_to
     that no move_to came before starts at the old origin live and at the new
     one in a replay; dashes carry on live across a change of mapping and

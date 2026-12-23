@@ -305,14 +305,14 @@ class TransferPreparation:
         x0, y0 = min(r[0] for r in visible), min(r[1] for r in visible)
         x1, y1 = max(r[2] for r in visible), max(r[3] for r in visible)
         adjustment = self.color_adjustment
-        table = colour_lookup(adjustment.colorfulness, adjustment.tint, adjustment.illuminant)
+        lookup = colour_lookup(adjustment.colorfulness, adjustment.tint, adjustment.illuminant)
         mode = halftone_bitmap(bitmap, hx.source, hy.source, abs(sw), abs(sh), width, height, content=content)
         replicate = mode is HalftoneMode.REPLICATE or mode is HalftoneMode.NOOP
         if not replicate and not isinstance(mode, HalftoneExpansion):
             column = left + width - 1 if hx.mirrored else left
             row = top + height - 1 if hy.mirrored else top
             x_step, y_step = (-1 if hx.mirrored else 1), (-1 if hy.mirrored else 1)
-            return bitmap, lambda view: MappedView(view, table, column, row, x_step, y_step, x0 % 65 - x0)
+            return bitmap, lambda view: MappedView(view, lookup, column, row, x_step, y_step, x0 % 65 - x0)
         fast = not replicate and mode.fast
         general = not replicate and not fast
         mirrored = hx.mirrored or hy.mirrored
@@ -332,9 +332,9 @@ class TransferPreparation:
         else:
             lead = 0
         if hy.mirrored:
-            mapped = MappedBitmap(bitmap, table, column, y1 - 1 - lead + source_y, -1)
+            mapped = MappedBitmap(bitmap, lookup, column, y1 - 1 - lead + source_y, -1)
         else:
-            mapped = MappedBitmap(bitmap, table, column, y0 + lead - source_y)
+            mapped = MappedBitmap(bitmap, lookup, column, y0 + lead - source_y)
         return (mapped.materialize() if replicate else mapped), None
 
     def _prepare_bitmap_transfer(self, a, bitmap, sy, *, depth, halftone, monochrome_bitblt=False, source_dc=False):

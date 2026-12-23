@@ -1,7 +1,7 @@
 """Storage precision shared by GDI arithmetic, not a universal rounding rule."""
 
 from fractions import Fraction
-from math import copysign, floor, inf, isfinite
+from math import copysign, inf, isfinite
 from struct import Struct
 from struct import error as StructError
 
@@ -48,20 +48,20 @@ def efloat_sqrt(value: float) -> float:
     return _BINARY32.unpack(_WORD.pack(exponent << 23 | root & 0x7FFFFF))[0]
 
 
-def round_away(value: float) -> int:
-    """To the nearest integer, halves away from zero, adding the half in double precision."""
-    return int(floor(abs(value) + 0.5)) * (1 if value >= 0 else -1)
+def round_away(value) -> int:
+    """To the nearest integer, halves away from zero, in double precision: a Fraction is converted to one first.
 
-
-def signed_round(value: Fraction) -> int:
-    """To the nearest integer, halves away from zero, exactly."""
-    magnitude = floor(abs(value) + Fraction(1, 2))
-    return magnitude if value >= 0 else -magnitude
+    ``half_away`` keeps a Fraction exact, and ``mapping.round_half_away``
+    is this with zero for a value that is not finite.
+    """
+    return int(abs(value) + 0.5) * (1 if value >= 0 else -1)
 
 
 def half_away(value) -> int:
-    """To the nearest integer, halves away from zero: exactly for a Fraction, and in double precision for a float."""
-    magnitude = int(abs(value) + Fraction(1, 2)) if isinstance(value, Fraction) else int(abs(value) + 0.5)
+    """To the nearest integer, halves away from zero: exactly for a Fraction, and as ``round_away`` for a float."""
+    if not isinstance(value, Fraction):
+        return round_away(value)
+    magnitude = int(abs(value) + Fraction(1, 2))
     return magnitude if value >= 0 else -magnitude
 
 

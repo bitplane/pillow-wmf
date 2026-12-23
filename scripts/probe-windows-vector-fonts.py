@@ -338,7 +338,7 @@ def cases():
     for label, turn in apart:
         fields = {"height": 6400, **turn}
         add(f"fine-{label}-once", fields, fine, precise, ("once", 0))
-        # The state still refused for such runs.
+        # The same with each style, width, spacing and mode.
         for style, value in (("bold", {"weight": 700}), ("italic", {"italic": 1}), ("underline", {"underline": 1})):
             add(f"fine-{style}-{label}", {**fields, **value}, fine, precise)
         add(f"fine-strikeout-{label}", {**fields, "strikeout": 1}, fine, precise)

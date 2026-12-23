@@ -15,7 +15,7 @@ from .constants import (
     MM_TEXT,
     MM_TWIPS,
 )
-from .numeric import float32, int32
+from .numeric import float32, half_away, int32, trunc_div
 
 # GDI converts single-precision results to integers only below this magnitude.
 CONVERSION_LIMIT = 2**32
@@ -52,7 +52,7 @@ def _exact(value: float) -> Fraction:
 
 
 def round_half_away(value) -> int:
-    """Round halves away from zero; as in ``rounded``, a result that is not finite leaves zero."""
+    """``numeric.round_away``, in double precision, except that a value that is not finite leaves zero."""
     magnitude = rounded(abs(value))
     return magnitude if value >= 0 else -magnitude
 
@@ -63,14 +63,6 @@ def _page_extent(viewport: int, window: int) -> int | Fraction:
     Equal extents give a unit scale without this conversion.
     """
     return viewport if viewport == window or abs(viewport) < 2**27 else Fraction(int32(viewport * 16), 16)
-
-
-def scaled(value: int, numerator: int, denominator: int) -> int:
-    if denominator == 0:
-        raise ValueError("Zero extent divisor")
-    product = value * numerator
-    sign = -1 if (product < 0) != (denominator < 0) else 1
-    return sign * (abs(product) // abs(denominator))
 
 
 # Logical units per inch of each physical mapping mode. A new isotropic
@@ -257,7 +249,7 @@ class Mapping:
                 # logical integer with signed truncation before mapping back.
                 # At 3/2 scale the reflection origin is 126, not 127.
                 # A collapsed page has no such unit.
-                last = scaled(self.surface_width - 1, window, viewport) if viewport else 0
+                last = trunc_div((self.surface_width - 1) * window, viewport) if viewport else 0
                 window_origin += last
                 viewport = -viewport
                 viewport_origin = -viewport_origin
@@ -521,12 +513,7 @@ class Mapping:
     def clip_displacement(self, x: int, y: int) -> tuple[int, int]:
         """OffsetClipRgn rounds transformed distances symmetrically at ties."""
         if self.world != IDENTITY_TRANSFORM:
-            result = []
-            for value, scale in zip((x, y), self.linear_scale, strict=True):
-                distance = value * scale
-                magnitude = floor(abs(distance) + Fraction(1, 2))
-                result.append(-magnitude if distance < 0 else magnitude)
-            return tuple(result)
+            return tuple(half_away(value * scale) for value, scale in zip((x, y), self.linear_scale, strict=True))
         result = []
         for value, window, viewport in zip((x, y), *self.extents, strict=True):
             numerator = value * viewport
@@ -548,16 +535,18 @@ class Mapping:
             self.window_extent, self.viewport_extent = self.device.extents(mode)
             self.unsquared = True
 
-    def set_extent(self, *, window: bool, x: int, y: int) -> None:
+    def set_extent(self, *, window: bool, x: int, y: int) -> bool:
+        """SetWindowExtEx and SetViewportExtEx. Returns whether it changed the extent."""
         if self.mode not in (MM_ISOTROPIC, MM_ANISOTROPIC) or not x or not y:
-            return
+            return False
         if (x, y) == (self.window_extent if window else self.viewport_extent):
-            return
+            return False
         if window:
             self.window_extent = (x, y)
         else:
             self.viewport_extent = (x, y)
         self.unsquared = True
+        return True
 
     def scale_extent(self, *, window: bool, xn: int, xd: int, yn: int, yd: int) -> bool:
         """ScaleWindowExtEx and ScaleViewportExtEx, in GDI's 32-bit integers.
@@ -572,7 +561,7 @@ class Mapping:
         x, y = int32(old[0] * xn), int32(old[1] * yn)
         if (x == -(2**31) and xd == -1) or (y == -(2**31) and yd == -1):
             return False
-        x, y = scaled(x, 1, xd), scaled(y, 1, yd)
+        x, y = trunc_div(x, xd), trunc_div(y, yd)
         if not x or not y:
             return False
         if window:

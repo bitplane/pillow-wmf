@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf.color_engine import colour_map, cube_root, log10
+from pillow_wmf.color_engine import colour_lookup, cube_root, log10
 from pillow_wmf.objects import BitmapData
 from pillow_wmf.raster import RasterContext
 
@@ -79,10 +79,9 @@ def test_fixed_point_logarithms_and_roots():
 
 
 def test_greys_keep_their_level_under_the_engine():
-    table = colour_map(1, 0, 0)
+    lookup = colour_lookup(1, 0, 0)
     for level in range(32):
-        entry = (level * (1 + 32 + 1024)) * 3
-        assert table[entry : entry + 3] == bytes([round(level * 255 / 31)] * 3)
+        assert bytes(lookup(level * (1 + 32 + 1024))) == bytes([round(level * 255 / 31)] * 3)
 
 
 @pytest.mark.parametrize("name", sorted(NATIVE["phase"]))

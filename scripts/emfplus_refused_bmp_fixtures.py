@@ -1,4 +1,4 @@
-"""EMF+ sheets of the BMP files and bitmaps of GDI records that GDI+ mode refuses, for Windows to draw.
+"""EMF+ sheets of the BMP files and bitmaps of GDI records that GDI+ mode once refused, for Windows to draw.
 
 Files are written byte by byte. Each shows ``sample`` of emfplus_image_fixtures.py,
 or the indexes of ``png_row``, in ``WIDTH`` by ``HEIGHT`` pixels.

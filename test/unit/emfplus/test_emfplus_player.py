@@ -319,15 +319,15 @@ def test_drawing_that_is_not_supported_is_always_reported():
     assert [tuple(item.reason.removeprefix("EMF+ ").split(": ")) for item in omissions] == [
         (
             "FILLELLIPSE",
-            "Texture brushes with images whose pixels are not known are not yet supported",
+            "Texture brushes with images whose pixels are not known",
         ),
         (
             "DRAWLINES",
-            "Texture brushes with images whose pixels are not known are not yet supported",
+            "Texture brushes with images whose pixels are not known",
         ),
         (
             "STROKEFILLPATH",
-            "Texture brushes with images whose pixels are not known are not yet supported",
+            "Texture brushes with images whose pixels are not known",
         ),
     ]
     assert set(image.get_flattened_data()) == {WHITE}

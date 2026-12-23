@@ -56,7 +56,11 @@ REFUSALS = {
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
     ("emfplus/inks.py", "Ink._image", "Texture brushes with {}"): WRAPPED,
     ("execution.py", "ExecutionContext._prepare", "{}"): UNKNOWN_CALL,
-    ("font.py", "FontFace._realized", "Cannot realize font {} at {} pixels: {}"): "#285",
+    (
+        "font.py",
+        "FontFace._realized",
+        "Cannot realize font {} at {} pixels: {}",
+    ): "structural: the error of a font file that FreeType cannot open; no size of a file it opens is known to give it",
     ("gdi.py", "GDI.apply", "Staged execution"): ABSTRACT,
     ("gdi.py", "GDI.get_clip_box", "get_clip_box"): ABSTRACT,
     ("gdi.py", "GDI.invoke", "{}"): ABSTRACT,

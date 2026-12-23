@@ -1,342 +1,26 @@
 """Windows vector (stroke) fonts: scaling, stroke placement and simulated styles.
 
 A vector FNT glyph is a list of strokes on the font's design grid, with y
-down from the top of the cell and the baseline at the font's ascent. GDI
-realizes a vector face as follows:
+down from the top of the cell and the baseline at the font's ascent. Strokes
+are drawn as cosmetic lines in the text colour: the pen, brush and mix mode do
+not apply. Simulated bold and italic leave the advances as they are.
 
-* **Scale.** A positive height ``h`` scales the design cell (its pixel
-  height) to ``h`` device pixels; a negative height scales the character
-  height (cell less internal leading) to ``-h``; zero is a 16 pixel
-  character height. Under GM_COMPATIBLE the horizontal scale is the vertical
-  one times the font's vertical over horizontal resolution, so a font
-  digitized for non-square pixels keeps its aspect on a square device. Each
-  axis maps the requested height by its own scale, so an anisotropic page
-  stretches the glyphs. A requested width scales the font's average width
-  to it instead; over an average width of zero the font cannot be realized
-  and its text draws nothing. Of several fonts of one name, weight, slant
-  and charset GDI takes the one whose pitch and family suit the request
-  best, then the first in the module.
-* **Metrics.** The cell is ``h`` pixels high and the ascent is the design
-  ascent scaled and rounded half up; the descent is the rest.
-* **Advances.** Each glyph advances by its scaled width truncated to 28.4
-  and rounded half up to whole pixels. GDI derives that horizontal scale
-  from the vertical one in single precision, so an exact half on the design
-  grid can round down.
-* **Strokes.** Each point is placed in 28.4 device units from the glyph's
-  cell origin on the baseline: the design offset times the font
-  transform's scale times 16, in single precision, truncated toward zero.
-  The x scale applies the font's aspect in single precision, and a page
-  scale divides out of it and multiplies back in, so it can lie a unit in
-  the last place below the exact scale. A point is held within the glyph's cell: no further right than the
-  start of its last pixel column, and no lower than one pixel above the
-  scaled bottom of the design cell. Strokes are cosmetic lines in the text
-  colour; the pen, brush and mix mode do not apply.
-* **Bold.** A weight more than 150 above the face's draws every stroke again
-  one design unit along the font's x axis: the font transform maps the
-  unit to the device in single precision, and the second strike lies at
-  that vector, each axis truncated to 28.4. Where the vector's length
-  rounds to a pixel or less, the strike lies one whole pixel along its
-  direction instead: each axis of the unit vector floored to 28.4 and
-  rounded half up, a diagonal keeping only its x. Upright, that is the
-  horizontal scale truncated to 28.4, or exactly one pixel right. The
-  second strike is rasterized on its own and may reach that far right in
-  the cell. TEXTMETRIC's overhang is the offset rounded to whole pixels.
-  Advances are unchanged.
-* **Italic.** Each point moves right by half its distance in design units
-  above the bottom of the cell, rounded down to a whole unit, before
-  scaling; such points are not held within the cell horizontally. Advances
-  are unchanged.
-* **Background.** An opaque run covers the scaled design cell, widened to
-  whole pixels above and below the baseline, across the run's advances. It
-  reaches further right for italic by half the cell height in design
-  units, scaled, truncated, plus one pixel; bold adds its overhang and one
-  more pixel to that. Upright bold reaches one pixel further, or one pixel
-  past where any glyph's first strike passes its own advance if that is
-  more.
-* **Decorations.** Underline and strikeout are rules one pixel thick, two
-  for bold, across the run's advances. The underline starts two design units
-  below the baseline and the strikeout a third of the character height
-  above it, each scaled and rounded half up.
-* **Turned text.** An escapement equal to the orientation turns the run.
-  The placement matrix maps layout offsets (x along the baseline, y down) to
-  device offsets: exact at right angles, otherwise through GDI's table sine
-  and cosine (single-precision ones under GM_ADVANCED). Away from 0 and 180
-  degrees the pen advances by each glyph's scaled width truncated to 28.4,
-  not by whole pixels; each glyph origin is the reference point plus the pen
-  position turned through the escapement's 16.16 sine and cosine, rounded
-  to a whole pixel. Off the right angles a GM_COMPATIBLE run instead works
-  in 28.4 from the reference point's exact device position, keeping a
-  requested width unrounded. Its ascent and descent are the design lengths times the
-  single-precision length of the table-turned scale vector, truncated (as
-  TEXTMETRIC reports them on a 1/16 pixel page). The lift to the baseline
-  turns through the single sine and cosine, the pen through the table
-  ones, each axis rounded half away from zero; each glyph lies at their sum
-  rounded half up to a whole pixel. The pen is the exact sum of the
-  preceding scaled widths and the 16.16 character and break extra. The run's extent is the pen's end, or the last glyph
-  cell's end if further, rounded to a whole 28.4 length; TA_RIGHT and
-  TA_CENTER move the run back along the escapement by it or by half of it.
-  The opaque box spans the turned ascent and descent across the run and
-  the extent along it. On an anisotropic page the run is laid out so at
-  the smaller axis's scale, and its pen and strokes stretch through the
-  page before rounding. The extent is the length of the stretched pen's
-  end; the ascent and descent are the design lengths times the
-  single-precision length of the page-stretched turned vertical,
-  truncated to 28.4. Each length splits onto the axes through the unit
-  vector of the stretched baseline or vertical, rounded half away from
-  zero. Its rules' whole-pixel terms round after the stretch. Paired
-  (ETO_PDY) advances lay the run out as GDI lays out glyphs turned apart
-  from it (below), with the glyph baseline along the escapement: the
-  glyph origins and per-glyph rules, the opaque box bounding the glyph
-  cells lifted by their rises, alignment and the current position.
-  Explicit advances place the run as GDI's text engine places them
-  (below). Each stroke coordinate sums its
-  matrix terms, each truncated toward zero in 28.4. Only a matrix that keeps
-  the axes holds points within the placed cell, as upright text does.
-* **Explicit advances.** A run turned with its glyphs off the right
-  angles, or under a transform that turns or shears it, is placed by the
-  logical sums of its advances: each glyph's pen is the sum of those
-  before it times a logical unit's 28.4 device length along the glyph
-  baseline, in single precision and rounded half away from zero. That
-  length is the layout scale times the baseline's own scale on a page,
-  and under a transform the inverse of the baseline's unit vector's
-  logical length through the inverse transform. The glyph lies that far
-  along the baseline's unit vector from the start, each axis rounded half
-  away from zero, then rounds half up to a pixel. The start is the
-  reference point less the ascent or descent vector; TA_RIGHT moves it
-  back by the run's end vector, TA_CENTER by half of it, each axis
-  truncated. The opaque box spans, along the baseline, from the least pen
-  to the furthest glyph cell end (pen, advance and the bold and italic
-  overhang) or the run's end, and across it from the ascent to the
-  descent; each corner sums its two terms along the unit vectors, each
-  rounded half away from zero.
-* **GM_ADVANCED.** The run is laid out in logical units: the requested
-  height over the design height scales both axes, without the font's
-  aspect, and advances stay in 28.4. The placement matrix is the escapement's
-  turn followed by the world and page transform, about the reference point's
-  exact 28.4 device position. Off the right angles a glyph origin's offset
-  turns in logical units through the escapement's 16.16 sine and cosine,
-  truncates to 28.4, and then maps through the world and page transform.
-  A transform that only scales, equally and unreflected, instead keeps the
-  GM_COMPATIBLE layout of a slanted run in device units: its strokes turn
-  through the table sine and cosine, and the run places its glyphs, box
-  and rules as GM_COMPATIBLE does, its logical scale times the
-  transform's. Any other transform turns the strokes of a run off the
-  right angles through the table sine and cosine composed with it in
-  single precision. Its logical ascent and descent are each design length
-  times the single-precision length of the turned vertical mapped to the
-  device, truncated to 28.4 there and mapped back, rounded half up; they
-  place the baseline and bound the opaque box. A GM_COMPATIBLE run under
-  a world transform that turns or shears is laid out as under GM_ADVANCED,
-  but keeping the font's aspect. Without explicit advances,
-  a run whose font transform lies off the axes places its glyphs as GDI's
-  text engine does: from the 28.4 reference point less the
-  font's ascent (TA_TOP) or descent (TA_BOTTOM) vector, the driver's
-  height measured along the transform's image of a design unit up and
-  truncated to 28.4, turned by that image's unit vector and rounded half
-  away from zero, each glyph lies at the half-up rounded sum of the
-  preceding glyphs' advance vectors, each design width times the image of
-  a design unit along x in single precision. Character extra, rounded
-  half away from zero in 28.4 along the baseline (a logical unit measured
-  there through the inverse transform), follows each glyph whose advance
-  it leaves positive, and the break extra, rounded so and divided toward
-  zero, follows each break, both along the baseline's unit vector.
-  TA_RIGHT moves every glyph
-  back by the rounded sum of all of them, TA_CENTER by half of it toward
-  zero, and each position then rounds half up to a pixel. Its opaque box
-  is a 28.4 parallelogram from the aligned start: along the baseline's
-  unit vector from zero to the run's rounded length (the rounded sum's
-  single-precision length) plus the bold and italic overhang past the last
-  advance, and along the vertical's unit vector from the driver's ascent
-  to its descent, each term rounded half away from zero. Each rule is one
-  parallelogram from the aligned start rounded to a pixel, offset by the
-  driver's rule position and spanning its thickness (one design unit, two
-  for bold), each mapped through the image of a design unit down and
-  rounded half up to whole pixels, along the rounded sum. The driver puts
-  the underline at max(-(s // 2) - 1, (s + 1) // 2 - descent) design units
-  above the baseline, s the pixel height over 12 (at least 1), and the
-  strikeout at (ascent - internal leading + 2) // 3. Otherwise
-  TA_CENTER moves the run back by half its length mapped to the device,
-  truncated toward zero to 28.4, and each glyph's offset maps from the
-  run's start.
-* **Reflected pages.** A GM_COMPATIBLE run on a page reflected in one axis
-  is drawn unreflected, its escapement and orientation negated; reflected
-  in both, it is drawn as on an unreflected page.
-* **Reflected font scales.** A metafile record's font scales replace the
-  page's in GDI's font transform, which keeps their signs and then maps
-  through the world-to-device transform, page reflection included. An
-  upright run's strokes reflect per axis by the product of the two signs:
-  each point is the upright one negated, since the driver truncates toward
-  zero, and is held one pixel inside the reflected cell: no further right
-  than one pixel left of the origin where x reflects, no lower than one
-  pixel above the ascent where y reflects. Its pens step the other way
-  along a reflected axis by the same advances. GDI places such a run
-  through its simple box, the cell rounded out to whole pixels, only where
-  the world-to-device transform scales without reflecting; the box then
-  stays upright and the reflected glyphs show only within it. Otherwise
-  the general box takes one pixel more at the run's device end and
-  reflects with the run about the reference point.
-* **Turned backgrounds.** At right angles the opaque box also covers its
-  far edge along the run. At other angles each corner is the reference point
-  plus the turned offset to the baseline, the turned offset across it and
-  the turned offset along it, each truncated toward zero in 28.4; under
-  GM_ADVANCED their sum maps through the world and page transform and
-  floors to 28.4. A run whose escapement is a right angle or zero instead
-  places each corner through the placement matrix, each term rounded to
-  28.4.
-* **Orientation apart from the escapement.** Each glyph turns by the
-  orientation while the run advances along the escapement. A GM_COMPATIBLE
-  height keeps its exact scale rather than whole pixels. Laid out on the
-  device, the run follows GDI's engine. The font driver's matrix turns
-  the scales through GDI's table sine and cosine. From it come the glyph
-  baseline's and vertical's single-precision unit vectors, the ascent and
-  descent (their design lengths along the vertical, truncated to 28.4)
-  and each glyph's 28.4 advance, whole pixels where the baseline lies
-  along the x axis. The escapement's unit vector is split between baseline
-  and vertical in single precision. It is the table sine of the device
-  angle (3600 less the escapement, in tenths of a degree, taken to single
-  precision) and of that angle plus 90 degrees, normalized; the table's
-  interpolation is not symmetric, so this can differ in the last bit from
-  the escapement's own sine and cosine and move a reported extent by a
-  logical unit; along the glyph baseline, or against it, GDI takes the
-  baseline's own unit vector instead, wholly along it. A glyph reaches along the escapement to the ellipse inscribed
-  in its cell: half its advance along its baseline, and its ascent or
-  descent, padded by a sixteenth of the ascent, across it. Each radius is
-  computed in single precision and rounded half away from zero to 28.4.
-  The pen moves by the radius behind each glyph to its centre, then by the
-  radius ahead and any spacing (character extra and break extra, scaled as
-  for upright text); explicit advances instead set the pen to their
-  rounded running sum. A glyph's cell origin is the run's start plus its
-  centre along the escapement, each axis rounded half away from zero, less
-  half its advance vector, truncated. Paired (ETO_PDY) advances add the
-  rounded running sum of the y advances along the glyph's vertical, each
-  axis rounded half away from zero. The start is the reference point less
-  the ascent (TA_TOP) or descent (TA_BOTTOM) along the vertical, each axis
-  rounded half away from zero; TA_RIGHT and TA_CENTER move it back by the
-  run's end vector or half of it, truncated. A requested width scales the
-  glyphs across as it does upright text. Each glyph draws at its origin
-  rounded to a whole pixel; where it is turned by a right angle each
-  stroke point, italic included, is held within its cell. The opaque box
-  bounds the glyph cells in the glyphs' own frame: along the baseline from
-  each centre's rounded projection less half the advance and 4/16 pixel,
-  to the advance plus 4/16 pixel and the italic and (off the right angles)
-  bold overhang; across it, from the descent to the ascent past each
-  centre's rounded projection and lift. Each corner sums its two terms
-  along the unit vectors, each rounded half away from zero. At right
-  angles the box instead fills whole pixels about the start's nearest
-  pixel corner, outward to cover each extent and one pixel further at the
-  far end along the baseline, and glyph ink outside it is not drawn.
-  The glyphs stay upright on a reflected page while the run advances
-  along the escapement as the page maps it: reflected vertically, the
-  escapement and orientation negate; reflected across, the escapement
-  reflects across (1800 less it) and the orientation negates; reflected
-  both ways, the escapement turns half round. A run half a turn from its
-  glyphs goes against them on every page instead. TA_UPDATECP moves the 28.4 current position by the
-  run's end vector, and the next run starts there; the logical current
-  position is the device pixel it lies in. TA_RIGHT moves it back to the
-  run's start instead, and TA_CENTER leaves it. Under a GM_ADVANCED
-  transform, or on an anisotropic page (realized at the smaller axis's
-  scale), the driver's matrix carries the transform or page stretch too,
-  and the layout above runs on the device: the escapement's table vector
-  maps through it before it is normalized, and its mapped length turns
-  the logical spacing and explicit advances into device 28.4, each rounded
-  half away from zero. Paired y advances, and spacing along the glyph
-  baseline itself, scale instead by a logical unit's device length along
-  the glyph's own vertical or baseline: the scale itself where the page
-  scales both axes equally, otherwise the inverse of the unit vector's
-  logical length through the inverse transform, in single precision.
-  Underline
-  and strikeout are a parallelogram per glyph from its pixel origin: the
-  driver's rule offset and thickness, whole-pixel vectors as for slanted
-  runs, and along the glyph baseline's unit vector its advance plus the
-  bold and italic overhang, each axis rounded half away from zero.
-* **Turned styles.** Italic shears before turning and is not held within the
-  cell horizontally. Under a GM_ADVANCED transform that does more than
-  scale, an opaque bold run reaches its whole-pixel offset past its end. A GM_COMPATIBLE turned run's
-  background does not extend for bold ink. Rules are drawn as upright ones,
-  through the placement, where the baseline runs along a device axis.
-  Along a baseline slanted on the device, whether by the escapement or a
-  GM_ADVANCED transform, each rule is one parallelogram along the run from
-  the first glyph's pixel origin, built in device pixels: the rule's
-  height above the baseline, along the downward normal turned through
-  GDI's table sine and cosine and mapped by the page stretch or the
-  logical-to-device transform, rounds half up to whole pixels, as does its
-  thickness (the vertical scale, twice it for bold); its length is the sum
-  of the design widths times the scale vector's single-precision length
-  through the table sine and cosine (or the explicit advances), plus the
-  spacing, turned through the single-precision sine and cosine, mapped
-  the same way and rounded half up to 28.4.
+``VectorFontFace.realize`` takes a font request to a ``VectorStrike``, which
+places the glyphs of a run in one of four ways:
 
-A metafile records a turned or slanted run's advances as the differences
-of GetTextExtentExPoint's prefix extents: the font driver's 28.4 pen after
-each glyph, with any spacing, times the single-precision reciprocal of
-sixteen times a logical unit's device length along the escapement,
-rounded half away from zero; under a world transform the conversion
-uses a logical unit's length along the device baseline, as explicit
-advances do. Its bounds are the opaque box's, widened by two pixels as
-for any parallelogram; a run under a turning or shearing transform
-counts as one even where its box lies square on the device.
+- upright, by ``advance`` and ``strokes``, like a raster font;
+- turned with its glyphs (escapement and orientation equal), by
+  ``slanted_layout``, or ``placed_layout`` for explicit advances;
+- off the device axes through a transform, by the font driver's own vectors:
+  the ``driver_`` methods, or again ``placed_layout``;
+- along an escapement apart from the glyphs' orientation, by the ``oriented_``
+  methods; ``paired_origins`` lays out paired advances the same way.
 
-GDI sends a run to the language pack unless it carries glyph indices,
-ETO_IGNORELANGUAGE or ETO_PDY, or the DC has character extra, and only
-when a character needs it: always for complex characters, for ASCII
-digits under ETO_NUMERICSLOCAL, and for neutrals (punctuation, spaces,
-symbols) when the DC's mirroring differs from the reading order
-(ETO_RTLREADING or TA_RTLREADING). ``text_encoding.language_flags``
-classifies each character. A run turned apart from its escapement that
-the language pack takes is measured as GetTextExtentExPoint does, break
-extra included, and drawn with the differences of those prefix extents
-as explicit advances (explicit advances given to the call pass
-through). The rounding of those whole logical advances moves glyphs and
-box edges by fractions of a pixel from where the run's own pen would
-put them. Any other run draws as on a left-to-right DC, mirrored.
-
-The language pack lays the run out as one paragraph, right to left where
-mirroring and reading order differ (``bidi.visual_runs``):
-trailing and enclosed neutrals take the paragraph's direction and the
-run is reordered. An upright run in several parts is placed as in any
-face: each part from the run's start by MulDiv(offset, end, W). Glyphs read right to left advance by their character
-widths, others by the measured advances; explicit advances replace both,
-and then a glyph read right to left draws its own width short of its
-cell's far end, a lead before a part's first glyph drawn as the font's
-blank glyph. A turned run reordered into one part is drawn in one call
-under the run's alignment and background mode.
-
-A turned run that splits into several levels is drawn in parts. The
-language pack draws a space of the run's width W under the run's
-alignment, which paints the background and carries the rules, measures
-the run's end vector as the current position that space leaves from the
-logical origin, floored, and draws each part transparently from the
-start by MulDiv(offset, end, W). W sums the parts' explicit advances,
-or else the right-to-left parts' advances and, for each other part, the
-width GetTextExtentExPoint reports for it alone: the span of its cells
-in the glyphs' frame, without bold, over a logical unit's device length
-along the glyph baseline, so that neither a world transform nor a
-stretched page changes it. Character widths are GetCharWidth's, in
-logical units of the font as GM_ADVANCED realizes it where text lays
-out so. Under TA_UPDATECP the run starts at the logical current
-position and leaves it where the space, drawn from there, leaves it:
-the device pixel its 28.4 position lies in (unmoved for TA_CENTER).
-
-A recording DC on a right-to-left layout reports a run's box as it lies
-on the reference device mirrored about that device's width. For a run
-turned apart from its escapement that the language pack draws, the
-metafile DC accumulates bounds only from the language pack's space of
-width W: its cell at the reference point under the alignment the DC
-holds, whatever the background mode, laid out as the DC draws it (on a
-mirrored DC, with the angles reflected). On a mirrored DC the recorded
-advances are the language pack's, glyphs read right to left taking
-their character widths. Under TA_UPDATECP the language pack leaves the
-current position as when drawing. A lone glyph read right to left draws at the far end of its
-cell whether or not the run reorders.
-
-A run in several parts whose advances come to nothing starts every part at
-the run's start. Where they come to less, the language pack's space covers
-the glyph cells instead: from the pen before the last glyph, where that lies
-behind the start, to a unit past the furthest cell end.
-
-Control characters shape as in raster faces (see :mod:`pillow_wmf.bitmap_font`).
-Other complex characters are refused in runs turned apart from their
-escapement, which GDI shapes or draws with a system fallback face.
+:mod:`pillow_wmf.text_placement` and :mod:`pillow_wmf.text_runs` choose among them,
+:mod:`pillow_wmf.text_realization` turns the angles on a reflected page, and
+:mod:`pillow_wmf.language_pack_text` places the parts of a run that Uniscribe reorders.
+Byte codes and control characters are as in raster faces: see
+:mod:`pillow_wmf.bitmap_font`.
 """
 
 from __future__ import annotations
@@ -411,6 +95,11 @@ class VectorFontFace(BitmapFontFace):
         reflect=None,
     ):
         """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's).
+
+        A positive height is the cell's, a negative one the cell's less its
+        internal leading, and zero is 16 pixels of the latter. Unless the
+        request gives an average width, the width follows from the height,
+        in GM_COMPATIBLE by the resolutions the font was digitized for.
 
         Under GM_ADVANCED, ``advanced`` is the world-to-device linear transform
         ``(m11, m12, m21, m22)``: the strike is laid out in logical units and
@@ -926,7 +615,12 @@ class VectorStrike(CodedGlyphs):
 
     @property
     def background_overhang(self):
-        """How far an opaque run reaches past its advance cells, and past its end."""
+        """How far an opaque run reaches past its advance cells, and past its end.
+
+        Italic adds half the cell height in design units, scaled and
+        truncated, and a pixel; bold adds its offset and a pixel to that,
+        but upright only the pixel.
+        """
         if not self.italic:
             return 0, int(self.bold)
         return 0, int(self.font.pixel_height // 2 * self.advance_scale) + 1 + (self.bold_offset + 1) * int(self.bold)
@@ -1472,12 +1166,23 @@ class VectorStrike(CodedGlyphs):
         return tuple(corners)
 
     def advance(self, width):
-        """A design width in device pixels: whole, or in 28.4 off the horizontal axis."""
+        """A design width in device pixels: whole, or in 28.4 off the horizontal axis.
+
+        GDI derives the scale in single precision, so an exact half on the
+        design grid can round down.
+        """
         scaled = int(width * self.advance_scale * 16)
         return Fraction(scaled, 16) if self.fractional_advances else (scaled + 8) >> 4
 
     def strokes(self, source):
-        """The glyph's strokes in 28.4 device units from its cell origin on the baseline."""
+        """The glyph's strokes in 28.4 device units from its cell origin on the baseline.
+
+        Points are held within the cell: no further right than the start of
+        its last pixel column, nor lower than a pixel above its bottom; the
+        cell reflects with the glyph. Italic moves a point right by half its
+        height above the bottom of the cell, in whole design units, and lets
+        it leave the cell on the right.
+        """
         font = self.font
         if self.matrix is not None:
             return self._turned_strokes(source)

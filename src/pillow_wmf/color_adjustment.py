@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import cached_property
 
-from .color_engine import ONE, antilog, colour_map, div, log10, mul, uses_engine
+from .color_engine import ONE, antilog, div, log10, mul, uses_engine
 from .sources import Source
 
 CA_NEGATIVE, CA_LOG_FILTER = 1, 2
@@ -61,10 +61,6 @@ class ColorAdjustment:
     tint: int = 0
 
     @property
-    def neutral(self) -> bool:
-        return not self.engine and self.neutral_tables
-
-    @property
     def neutral_tables(self) -> bool:
         return self.tables == NEUTRAL.tables
 
@@ -72,10 +68,6 @@ class ColorAdjustment:
     def engine(self) -> bool:
         """Whether colours are mapped through the colour engine before the tables apply."""
         return uses_engine(self.colorfulness, self.tint, self.illuminant)
-
-    @property
-    def colour_map(self) -> bytes:
-        return colour_map(self.colorfulness, self.tint, self.illuminant)
 
     @cached_property
     def tables(self) -> tuple[tuple[int, ...], ...]:

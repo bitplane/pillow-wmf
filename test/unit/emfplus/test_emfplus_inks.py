@@ -310,7 +310,7 @@ def test_textures_that_cannot_be_read():
     assert set(picture(everything(), brushes=[TextureBrush(0, nothing)]).get_flattened_data()) == {(255, 255, 255)}
     unknown = Bitmap.from_file(b"BM" + bytes(66))
     _, omissions = drawn(everything(), brushes=[TextureBrush(0, unknown)])
-    assert omissions == ["EMF+ FILLRECTS: Texture brushes with images whose pixels are not known are not yet supported"]
+    assert omissions == ["EMF+ FILLRECTS: Texture brushes with images whose pixels are not known"]
 
 
 @pytest.mark.parametrize("colors", [(BLUE,), (BLUE, RED, GREEN)])

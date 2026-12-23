@@ -1,4 +1,4 @@
-"""EMF+ sheets of the image files that ``load_image`` refuses, to learn what Windows draws for them.
+"""EMF+ sheets of the image files that ``load_image`` once refused, to learn what Windows draws for them.
 
 Each sheet draws its files at twice their size with nearest-neighbour
 sampling over the stripes of ``Sheet``, which show what is transparent. Files

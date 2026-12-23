@@ -265,6 +265,11 @@ def line_in_units(context, mode):
     context.line_to(72, 150 * down)
 
 
+def chord_in_a_mode(context, mode):
+    context.set_graphics_mode(mode)
+    context.chord(5, 5, 50, 45, 10, 10, 45, 15)
+
+
 @pytest.mark.parametrize(
     "draw,parted,alike",
     (
@@ -277,6 +282,8 @@ def line_in_units(context, mode):
         # MM_LOMETRIC against MM_TEXT: the live extents are in test_isotropic_extents.py too, and the sheet
         # emf-page-lometric has the played ones.
         (line_in_units, 2, 1),
+        # GM_COMPATIBLE, in which WMF sheets hold the curves, against the GM_ADVANCED of the EMF sheets.
+        (chord_in_a_mode, 1, 2),
     ),
 )
 def test_an_emf_replays_differently_only_where_windows_does(draw, parted, alike):

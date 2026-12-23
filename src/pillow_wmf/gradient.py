@@ -12,10 +12,7 @@ colour, without the bias. Pixels step one x at a time and keep each
 channel's top 8 bits.
 """
 
-import math
-import struct
-
-from .numeric import int32, trunc_div
+from .numeric import float32, int32, round_away, trunc_div
 
 MASK = (1 << 64) - 1
 ONE = 1 << 48
@@ -146,17 +143,8 @@ def triangle_spans(corners, top_limit, bottom_limit):
         yield first_row + offset, left, right, colour
 
 
-def _f32(value):
-    return struct.unpack("<f", struct.pack("<f", value))[0]
-
-
-def _round_float(value):
-    """bFToL: a single-precision value rounded half away from zero."""
-    return int(math.floor(abs(value) + 0.5)) * (1 if value >= 0 else -1)
-
-
 def _midpoint(p, q):
-    return [_round_float(_f32(_f32(_f32(b) - _f32(a)) * 0.5) + _f32(a)) for a, b in zip(p, q, strict=True)]
+    return [round_away(float32(float32(float32(b) - float32(a)) * 0.5) + float32(a)) for a, b in zip(p, q, strict=True)]
 
 
 def _in_bounds(p, q, r, clip):

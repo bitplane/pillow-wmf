@@ -1,4 +1,4 @@
-"""How Windows decodes the image files that the library refuses, and what version 2 of GDI+ changes for images.
+"""How Windows decodes the image files that the library refused at first, and what version 2 of GDI+ changes for images.
 
 Sections and their lines:
 
