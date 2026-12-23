@@ -43,6 +43,11 @@ joining forms, a dotted circle, and Balinese, which GDI+ takes for Latin. Anothe
 has Khmer and Myanmar, whose engines reorder vowel signs and medials and stack
 letters. One more has Sinhala letters that a zero width joiner joins in the three
 ways of real fonts: with a mark, with a glyph of its own width and as one glyph.
+``CLUSTERS`` has these again, and in four scripts pairs of letters that each feature
+joins, which shows whether it applies across clusters. ``WHOLE_CLUSTERS`` joins each
+letter with a vowel sign, too, to show whether it applies within them, and has another
+feature for Sinhala's repaya. Windows does not shape Khmer in either of the two, nor
+in a copy that has a GPOS table, but in one that has a GDEF table as well.
 
 The last font has characters of East Asia for vertical text. Some have another
 form there, and all have heights of their own. Its typographic metrics differ
@@ -89,6 +94,8 @@ RETURNS = "Pillow WMF Returns"
 SEPARATORS = "Pillow WMF Separators"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
 CONJUNCTS = "Pillow WMF Conjuncts"
+CLUSTERS, WHOLE_CLUSTERS = "Pillow WMF Clusters", "Pillow WMF Whole Clusters"
+KHMER_WITHOUT_GDEF, KHMER_WITH_GDEF = "Pillow WMF Khmer w9", "Pillow WMF Khmer w10"
 SYLLABICS = "Pillow WMF Syllabics"
 THAANA, PLAIN_THAANA = "Pillow WMF Thaana", "Pillow WMF Plain Thaana"
 ASTRAL = "Pillow WMF Astral"
@@ -783,6 +790,103 @@ languagesystem sinh dflt;
 feature akhn { script sinh; sub ka lakuna joiner ssa by ka_ssa; } akhn;
 feature vatu { script sinh; sub lakuna joiner ra by rakar; sub lakuna joiner ya by yansa; } vatu;
 """
+CLUSTERS_GLYPHS = {name: CONJUNCTS_GLYPHS[name] for name in CONJUNCTS_GLYPHS if name != "ellipsis"} | {
+    "circle": (0x25CC, 500, (60, 100, 440, 300)),
+    "nonjoiner": (0x200C, 0, None),
+    "e": (0xDD9, 300, (40, 0, 260, 840)),
+    "aa": (0xDCF, 260, (40, 0, 220, 360)),
+    "ee": (0xDDA, 560, (40, 0, 520, 60)),
+    "o": (0xDDC, 560, (40, 0, 520, 60)),
+    "ssa_lakuna": (None, 580, (40, 0, 540, 780)),
+    "repaya": (None, 250, (0, 600, 250, 840)),
+    "halanta": (0xF84, 0, (-300, -150, -60, -30)),
+    "khmr.e": (0x17C1, 300, (40, 0, 260, 840)),
+    "coeng": (0x17D2, 0, (-300, -150, -60, -30)),
+    "mym2.e": (0x1031, 300, (40, 0, 260, 840)),
+    "nga": (0x1004, 560, (40, 0, 520, 350)),
+    "asat": (0x103A, 0, (-180, 620, -60, 740)),
+    "virama": (0x1039, 0, (-300, -150, -60, -30)),
+    "medya": (0x103B, 220, (40, -100, 180, 350)),
+    "medwa": (0x103D, 0, (-440, -150, -320, -30)),
+    "medha": (0x103E, 0, (-180, -150, -60, -30)),
+    # Two letters as one glyph, a letter beside another, and a letter with a vowel sign after and before it.
+    "joined": (None, 1000, (40, 0, 960, 120)),
+    "beside": (None, 500, (40, 0, 460, 120)),
+    "sign_after": (None, 800, (40, 0, 760, 120)),
+    "sign_before": (None, 800, (40, 360, 760, 480)),
+}
+WHOLE_CLUSTERS_GLYPHS = {
+    "kka": (0x1780, 500, (40, 0, 460, 600)),
+    "khmr.aa": (0x17B6, 300, (40, 0, 260, 360)),
+    "mym2.aa": (0x102C, 300, (40, 0, 260, 360)),
+    "medra": (0x103C, 200, (40, -200, 160, 240)),
+}
+# What joins two letters of each script, x and y, within a cluster. ``pres`` joins them the other way round.
+CLUSTERS_FEATURES = {"sinh": "akhn", "tibt": "akhn", "khmr": "blwf", "mym2": "blwf"}
+CLUSTERS_LETTERS = {"sinh": "\u0d9c\u0da2", "tibt": "\u0f42\u0f44", "khmr": "\u1781\u1782", "mym2": "\u1002\u1003"}
+# A letter, those that each become one glyph with it if they are before it, in features of their own, then one that
+# changes before it in the feature above, one that does so in ``pres``, and one that becomes a glyph with a vowel sign.
+_SPLIT = "locl ccmp rphf pref blwf abvf pstf cfar pres abvs blws psts clig rlig rclt calt liga"
+CLUSTERS_PAIRS = {
+    "sinh": (
+        "\u0d9b\u0d9d\u0d9e\u0d9f\u0da0\u0da1\u0da3\u0da4\u0da5\u0da6\u0da7\u0da8\u0da9\u0daa"
+        "\u0dab\u0dac\u0dad\u0dae\u0daf\u0db0\u0db1\u0db3\u0db5\u0db6\u0db7\u0db8\u0db9",
+        "locl ccmp nukt akhn rphf pref rkrf half abvf blwf vatu cjct pstf "
+        "pres abvs blws psts haln rlig rclt calt liga clig",
+    ),
+    "khmr": ("".join(map(chr, range(0x1783, 0x1798))), _SPLIT),
+    "mym2": ("".join(map(chr, range(0x1005, 0x101A))), _SPLIT),
+}
+
+
+def _clusters(whole=False):
+    """The glyphs and features of a font for clusters."""
+    glyphs, rules = CLUSTERS_GLYPHS | (WHOLE_CLUSTERS_GLYPHS if whole else {}), {}
+
+    def add(feature, tag, rule):
+        rules.setdefault(feature, {}).setdefault(tag, []).append(rule)
+
+    for tag, (letters, features) in CLUSTERS_PAIRS.items():
+        names = [f"{tag}.{number}" for number in range(len(letters))]
+        glyphs |= {name: (ord(letter), 500, (40, 0, 460, 600)) for name, letter in zip(names, letters, strict=True)}
+        first, *pairs, early, late, signed = names
+        for name, feature in zip(pairs, features.split(), strict=True):
+            add(feature, tag, f"sub {name} {first} by joined;")
+            if whole:
+                add(feature, tag, f"sub {name} {'aa' if tag == 'sinh' else f'{tag}.aa'} by sign_after;")
+        add(CLUSTERS_FEATURES[tag], tag, f"sub {early}' {first} by beside;")
+        add("pres", tag, f"sub {late}' {first} by beside;")
+        sign = "e" if tag == "sinh" else f"{tag}.e"
+        add(CLUSTERS_FEATURES[tag], tag, f"sub {signed} {sign} by sign_after; sub {sign} {signed} by sign_before;")
+    for tag, (x, y) in CLUSTERS_LETTERS.items():
+        glyphs |= {
+            f"{tag}.x": (ord(x), 500, (40, 0, 460, 240)),
+            f"{tag}.y": (ord(y), 500, (40, 0, 460, 600)),
+            f"{tag}.xy": (None, 1000, (40, 0, 960, 120)),
+            f"{tag}.yx": (None, 1000, (40, 360, 960, 480)),
+        }
+        add(CLUSTERS_FEATURES[tag], tag, f"sub {tag}.x {tag}.y by {tag}.xy;")
+        add("pres", tag, f"sub {tag}.y {tag}.x by {tag}.yx;")
+    add("akhn", "sinh", "sub ka [lakuna joiner] [joiner lakuna] ssa by ka_ssa; sub ssa lakuna by ssa_lakuna;")
+    # Whether a repaya moves could depend on the feature that makes it.
+    add("akhn" if whole else "rphf", "sinh", "sub ra lakuna joiner by repaya;")
+    if whole:
+        add("akhn", "tibt", "sub tibt.x halanta tibt.y by tibt.xy;")
+    add("vatu", "sinh", "sub lakuna joiner ra by rakar; sub lakuna joiner ya by yansa;")
+    languages = "".join(f"languagesystem {tag} dflt;\n" for tag in CLUSTERS_LETTERS)
+    blocks = (
+        f"feature {feature} {{\n"
+        + "".join(f"script {tag}; {' '.join(found)}\n" for tag, found in scripts.items())
+        + f"}} {feature};\n"
+        for feature, scripts in rules.items()
+    )
+    return glyphs, "languagesystem DFLT dflt;\n" + languages + "".join(blocks)
+
+
+MYANMAR_MARK = """
+markClass [asat] <anchor -150 -20> @BELOW;
+feature blwm { script mym2; pos base [nga mym2.0] <anchor 300 -20> mark @BELOW; } blwm;
+"""
 KHMER_MYANMAR_GLYPHS = {
     ".notdef": (None, 500, (50, 0, 400, 500)),
     "space": (0x20, 300, None),
@@ -1068,6 +1172,24 @@ def universal_font_bytes():
 
 def conjuncts_font_bytes():
     return font_bytes(CONJUNCTS, CONJUNCTS_GLYPHS, CONJUNCTS_FEATURES)
+
+
+def clusters_font_bytes():
+    return font_bytes(CLUSTERS, *_clusters())
+
+
+def whole_clusters_font_bytes():
+    return font_bytes(WHOLE_CLUSTERS, *_clusters(whole=True))
+
+
+def khmer_with_gdef_font_bytes(family=KHMER_WITH_GDEF, **options):
+    """``WHOLE_CLUSTERS`` with a mark for Myanmar, and so with GPOS and GDEF tables that have nothing for Khmer."""
+    glyphs, features = _clusters(whole=True)
+    return font_bytes(family, glyphs, features + MYANMAR_MARK, **options)
+
+
+def khmer_without_gdef_font_bytes():
+    return khmer_with_gdef_font_bytes(KHMER_WITHOUT_GDEF, without=("GDEF",))
 
 
 def khmer_myanmar_font_bytes():
@@ -1403,6 +1525,10 @@ FILES = {
     "universal.ttf": universal_font_bytes,
     "khmer-myanmar.ttf": khmer_myanmar_font_bytes,
     "conjuncts.ttf": conjuncts_font_bytes,
+    "clusters.ttf": clusters_font_bytes,
+    "whole-clusters.ttf": whole_clusters_font_bytes,
+    "khmer-without-gdef.ttf": khmer_without_gdef_font_bytes,
+    "khmer-with-gdef.ttf": khmer_with_gdef_font_bytes,
     "syllabics.ttf": syllabics_font_bytes,
     "thaana.ttf": thaana_font_bytes,
     "plain-thaana.ttf": plain_thaana_font_bytes,

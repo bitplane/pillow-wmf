@@ -41,10 +41,12 @@ from pillow_wmf.emfplus.scripts import (
     KHMER,
     LAO,
     LATIN,
+    MYANMAR,
     SINHALA,
     SURROGATE,
     THAANA,
     THAI,
+    TIBETAN,
     code_units,
 )
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
@@ -592,7 +594,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 59
+    assert len(files) == 63
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -1142,6 +1144,99 @@ def test_a_conjunct_is_one_cluster():
     run = Shaping().shape(face, "\u0d9a\u0dca\u200d\u0dbb\u0d9a", SINHALA, characters_of(face))
     assert [order[index] for index in run.glyphs] == ["ka", "rakar", "ka"]
     assert run.clusters == [0, 0, 0, 0, 2]
+
+
+@pytest.mark.parametrize(
+    ("font", "script", "text", "names", "clusters"),
+    [
+        # Letters that a joiner joins are one letter for the vowel sign that goes before it, unless the font leaves
+        # their lakuna alone.
+        ("clusters", SINHALA, "\u0d9a\u0dca\u200d\u0dbb\u0dd9", "e ka rakar", [0, 0, 0, 0, 0]),
+        ("clusters", SINHALA, "\u0d9a\u0dca\u200d\u0db4\u0dd9", "ka lakuna space e pa", [0, 0, 0, 0, 0]),
+        ("clusters", SINHALA, "\u0d9a\u0dca\u0dbb\u0dd9", "ka lakuna e ra", [0, 0, 0, 0]),
+        ("clusters", SINHALA, "\u0d9a\u0dca\u200c\u0dbb\u0dd9", "ka lakuna space e ra", [0, 0, 0, 3, 3]),
+        # A repaya goes after its letter only if the feature for it has made it.
+        ("clusters", SINHALA, "\u0db4\u0dbb\u0dca\u200d\u0d9a\u0dd9", "pa e ka repaya", [0, 1, 1, 1, 1, 1]),
+        ("whole-clusters", SINHALA, "\u0db4\u0dbb\u0dca\u200d\u0d9a\u0dd9", "pa e repaya ka", [0, 1, 1, 1, 1, 1]),
+        ("whole-clusters", SINHALA, "\u0dbb\u0dca\u200d\u0dcf", "repaya circle aa", [0, 0, 0, 1]),
+        # Early features join within a cluster, late ones across clusters, too.
+        ("clusters", SINHALA, "\u0d9c\u0da2", "sinh.x sinh.y", [0, 1]),
+        ("clusters", SINHALA, "\u0da2\u0d9c", "sinh.yx", [0, 0]),
+        ("whole-clusters", SINHALA, "\u0d9d\u0dcf", "sign_after", [0, 0]),
+        ("clusters", MYANMAR, "\u1002\u1003", "mym2.x mym2.y", [0, 1]),
+        ("clusters", MYANMAR, "\u1003\u1002", "mym2.yx", [0, 0]),
+        ("clusters", TIBETAN, "\u0f42\u0f44", "tibt.x tibt.y", [0, 1]),
+        ("clusters", TIBETAN, "\u0f44\u0f42", "tibt.yx", [0, 0]),
+        ("whole-clusters", TIBETAN, "\u0f42\u0f84\u0f44", "tibt.x halanta tibt.y", [0, 0, 2]),
+        # Kinzi and the letter below another end with their cluster. Kinzi needs a letter before a vowel sign.
+        ("khmer-myanmar", MYANMAR, "\u1004\u103a\u1039\u1000\u1000", "mka kinzi mka", [0, 0, 0, 0, 2]),
+        ("whole-clusters", MYANMAR, "\u1004\u103a\u1039\u102c", "circle nga asat virama mym2.aa", [0, 0, 0, 0]),
+        # Medials have an order, and each is there once.
+        ("whole-clusters", MYANMAR, "\u1005\u103b\u103d\u103e", "mym2.0 medya medwa medha", [0, 0, 0, 0]),
+        ("whole-clusters", MYANMAR, "\u1005\u103d\u103b", "mym2.0 medwa circle medya", [0, 0, 2]),
+        ("whole-clusters", MYANMAR, "\u1005\u103b\u103b", "mym2.0 medya circle medya", [0, 0, 2]),
+        ("whole-clusters", MYANMAR, "\u1005\u102c\u103d", "mym2.0 mym2.aa circle medwa", [0, 0, 2]),
+        # Ha may follow aa but not asat, except that of a kinzi.
+        ("whole-clusters", MYANMAR, "\u1005\u102c\u103e", "mym2.0 mym2.aa medha", [0, 0, 0]),
+        ("whole-clusters", MYANMAR, "\u1005\u103a\u103e", "mym2.0 asat circle medha", [0, 0, 2]),
+        ("whole-clusters", MYANMAR, "\u1005\u103a\u103d", "mym2.0 asat medwa", [0, 0, 0]),
+        ("whole-clusters", MYANMAR, "\u1004\u103a\u1039\u1005\u103e", "mym2.0 nga asat virama medha", [0, 0, 0, 0, 0]),
+        # Khmer's features all apply across clusters, but cfar only after a coeng and ro, and rlig does not at all.
+        ("khmer-with-gdef", KHMER, "\u1783\u17d2\u1784\u17c1", "khmr.e khmr.0 coeng khmr.1", [0, 0, 0, 0]),
+        ("khmer-with-gdef", KHMER, "\u1781\u1782", "khmr.xy", [0, 0]),
+        ("khmer-with-gdef", KHMER, "\u1782\u1781", "khmr.yx", [0, 0]),
+        ("khmer-with-gdef", KHMER, "\u1787\u17b6", "sign_after", [0, 0]),
+        ("khmer-with-gdef", KHMER, "\u178b\u17b6", "khmr.8 khmr.aa", [0, 0]),
+        (
+            "khmer-with-gdef",
+            KHMER,
+            "\u1783\u17d2\u179a\u17d2\u178b\u17b6",
+            "coeng space khmr.0 coeng sign_after",
+            [0, 0, 0, 0, 0, 0],
+        ),
+        ("khmer-with-gdef", KHMER, "\u1791\u17b6", "khmr.14 khmr.aa", [0, 0]),
+        # Khmer is not shaped in a font that lacks a GDEF table.
+        ("khmer-without-gdef", KHMER, "\u1783\u17d2\u1784\u17c1", "khmr.0 coeng khmr.1 khmr.e", [0, 0, 2, 2]),
+        ("khmer-myanmar", KHMER, "\u1780\u17d2\u1780\u17c1", "ke_kka kka.sub", [0, 0, 0, 0]),
+    ],
+)
+def test_features_and_signs_in_clusters(font, script, text, names, clusters):
+    face = FontFace.from_path(FONTS / f"{font}.ttf")
+    order = face_order(face)
+    run = Shaping().shape(face, text, script, characters_of(face))
+    assert " ".join(order[glyph] for glyph in run.glyphs) == names
+    assert run.clusters == clusters
+
+
+@pytest.mark.parametrize("missing", ["GDEF", "GPOS"])
+def test_khmer_needs_tables(missing):
+    """Khmer is shaped only in a font with both tables, whatever scripts they are for. Myanmar needs neither."""
+    data = BytesIO()
+    with TTFont(FONTS / "khmer-with-gdef.ttf") as font:
+        del font[missing]
+        font.save(data)
+    face = FontFace(data.getvalue())
+    order = face_order(face)
+    shaped = lambda text, script: [order[at] for at in Shaping().shape(face, text, script, characters_of(face)).glyphs]  # noqa: E731
+    assert shaped("\u1783\u17c1", KHMER) == ["khmr.0", "khmr.e"]
+    assert shaped("\u1005\u1031", MYANMAR) == ["mym2.e", "mym2.0"]
+
+
+@pytest.mark.parametrize(
+    "font,script,text,shown",
+    [
+        ("khmer-with-gdef", KHMER, "\u1783\u1798", ["khmr.0", "space"]),
+        ("whole-clusters", MYANMAR, "\u1005\u1036", ["mym2.0", "space"]),
+        # An unshaped script has the box, and so does Sinhala.
+        ("whole-clusters", KHMER, "\u1783\u1798", ["khmr.0", ".notdef"]),
+        ("whole-clusters", SINHALA, "\u0d9a\u0dc6", ["ka", ".notdef"]),
+    ],
+)
+def test_khmer_and_myanmar_leave_out_what_the_font_lacks(font, script, text, shown):
+    face = FontFace.from_path(FONTS / f"{font}.ttf")
+    order = face_order(face)
+    run = Shaping().shape(face, text, script, characters_of(face))
+    assert [order[glyph] for glyph in run.glyphs] == shown
 
 
 def test_characters_beyond_the_basic_plane():
