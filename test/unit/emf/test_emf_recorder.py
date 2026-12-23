@@ -1769,6 +1769,7 @@ def recorded_bounds_scenarios():
         "frame_region": region("frame_region", 2, 1),
         "paint_region": region("paint_region"),
         "invert_region": region("invert_region"),
+        "select_clip_rectangle": lambda r, *box: r.select_clip_region(r.create_region(RegionGeometry((box,)))),
     }
 
     def position(words):

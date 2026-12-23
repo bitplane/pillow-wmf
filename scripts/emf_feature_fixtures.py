@@ -497,6 +497,73 @@ def partial_mask_blts(d):
         d.add(bitmaps.MaskBlt(**fields | {"src_x": 1, "src_y": src_y, "mask_x": 2, "mask_y": mask_y}, data=data))
 
 
+# Bits that differ from their neighbours every which way, so that one read a pixel off shows.
+SCATTERED = mono_dib(
+    16, 12, lambda x, y: (73 * x + 41 * y * y + 29 * x * y ^ x * x) % 7 < 3, ((0, 0, 0), (255, 255, 255))
+)
+
+
+def _brush_through_mask(d, world, place, mask_x=2, mask_y=1):
+    """A MaskBlt without a source: the brush where the mask is 1, the destination inverted elsewhere."""
+    fields, data = source_fields(bitmaps.MaskBlt, (b"", b"", *SCATTERED))
+    fields |= {"bitmap_offset": 0, "bits_offset": 0, "rop": 0x55F00021, "mask_x": mask_x, "mask_y": mask_y}
+    fields |= dict(zip(("x", "y", "width", "height"), place, strict=True))
+    d.add(fixed.SetWorldTransform(*world), bitmaps.MaskBlt(**fields, data=data))
+
+
+def scaled_brush_masks(d):
+    """MaskBlts without a source on pages that scale and mirror, and partly outside their mask."""
+    transfer_background(d)
+    whole, beyond, small = (0, 0, 13, 9), (0, 0, 20, 16), (0, 0, 14, 10)
+    cells = (
+        ((1.0, 1.0), whole),
+        ((2.0, 2.0), whole),
+        ((0.5, 0.5), small),
+        ((1.5, 0.75), whole),
+        ((-1.0, 1.0), whole),
+        ((1.0, -1.0), whole),
+        ((-2.0, -2.0), whole),
+        ((1.0, 1.0), (13, 0, -13, 9)),
+        ((1.0, 1.0), beyond, 0, 0),
+        ((1.0, 1.0), beyond, 5, 3),
+        ((1.5, 1.5), beyond, 5, 3),
+        ((1.0, 1.0), beyond, -3, -2),
+        ((0.5, 0.5), small),
+        ((0.5, 0.5), small),
+        ((2.0, 2.0), whole),
+        ((2.0, 2.0), whole),
+    )
+    d.brush(BS_SOLID, 0x4040FF)
+    for index, ((across, down), place, *offset) in enumerate(cells):
+        if index in (12, 13):
+            d.add(fixed.SetStretchBltMode(3 if index == 12 else HALFTONE))
+        if index == 15:
+            d.brush(BS_HATCHED, 0x0000C0, HS_DIAGCROSS)
+        x, y = 2 + 32 * (index % 4), 2 + 32 * (index // 4)
+        corner = x + 28 * (across < 0), y + 28 * (down < 0)
+        _brush_through_mask(d, (across, 0.0, 0.0, down, *map(float, corner)), place, *offset)
+
+
+def turned_brush_masks(d):
+    """MaskBlts without a source under rotations and shears, and partly outside their mask."""
+    transfer_background(d)
+    whole, beyond = (0, 0, 13, 9), (0, 0, 20, 16)
+    cells = (
+        ((0.96, 0.28, -0.28, 0.96, 6.0, 4.0), whole),
+        ((0.0, 1.0, -1.0, 0.0, 30.0, 6.0), whole),
+        ((1.0, 0.0, 0.5, 1.0, 6.0, 6.0), whole),
+        ((1.92, 0.56, -0.56, 1.92, 10.0, 4.0), whole),
+        ((0.96, 0.28, -0.28, 0.96, 10.0, 4.0), beyond, 5, 3),
+        ((-0.96, 0.28, 0.28, 0.96, 24.0, 6.0), whole),
+        ((0.96, 0.28, -0.28, 0.96, 6.0, 4.0), (13, 0, -13, 9)),
+        ((0.48, 0.14, -0.14, 0.48, 6.0, 4.0), (0, 0, 14, 10)),
+        ((0.96, 0.28, -0.28, 0.96, 10.0, 4.0), beyond, -3, -2),
+    )
+    d.brush(BS_SOLID, 0x4040FF)
+    for index, ((*turn, x, y), place, *offset) in enumerate(cells):
+        _brush_through_mask(d, (*turn, x + 42 * (index % 3), y + 42 * (index // 3)), place, *offset)
+
+
 def turned_partial_masks(d):
     """Rows of partial masks under a rotation, then PlgBlts onto a rectangle and onto a sheared one."""
     transfer_background(d)
@@ -1125,6 +1192,20 @@ def dashes_start_again(d):
         d.add(fixed.SetViewportOrgEx(32 * (index % 4), 32 * (index // 4)))
         d.add(fixed.MoveToEx(3, 4), fixed.LineTo(13, 22), *records)
         d.add(fixed.LineTo(20, 5), fixed.LineTo(28, 24), fixed.RestoreDC(-1))
+
+
+def lines_from_the_start(d):
+    """Lines from the current position that no record has set, once the page has moved or turned."""
+    box = (0, 0, 0, 0)
+    d.pen(PS_SOLID, 1, 0x000080)
+    cells = (
+        (fixed.SetViewportOrgEx(10, 6), fixed.ArcTo(8, 6, 40, 30, 40, 18, 8, 18)),
+        (fixed.SetWindowOrgEx(-70, -8), variable.PolyBezierTo(box, ((30, 2), (2, 40), (44, 44)))),
+        (fixed.SetWorldTransform(0.866, 0.5, -0.5, 0.866, 30.0, 70.0), fixed.ArcTo(8, 6, 40, 30, 40, 18, 8, 18)),
+        (fixed.SetWorldTransform(1.5, 0.0, 0.0, 1.2, 74.0, 68.0), variable.PolylineTo(box, ((30, 10), (8, 40)))),
+    )
+    for records in cells:
+        d.add(fixed.SaveDC(), *records, fixed.RestoreDC(-1))
 
 
 def comments(d):
@@ -2574,6 +2655,8 @@ FEATURES = (
     ("maskblt-unmasked", mask_blt(False), (128,)),
     ("maskblt-partial", partial_mask_blts, (128,)),
     ("masks-turned", turned_partial_masks, (128,)),
+    ("maskblt-brush-scaled", scaled_brush_masks, (128,)),
+    ("maskblt-brush-turned", turned_brush_masks, (128,)),
     ("plgblt", plg_blt(False), (128, 51)),
     ("plgblt-masked", plg_blt(True), (128,)),
     ("alphablend", alpha_blend(True), (128, 51)),
@@ -2659,6 +2742,7 @@ FEATURES = (
     ("after-arc", after_arc, (128,)),
     ("dashes-carry-on", dashes_carry_on, (128,)),
     ("dashes-start-again", dashes_start_again, (128,)),
+    ("lines-from-the-start", lines_from_the_start, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )
