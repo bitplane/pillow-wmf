@@ -34,7 +34,9 @@ from .constants import (
 from .flood import flood_spans
 from .geometry import Box, DevicePath, Polygon, coverage_spans, sides
 from .gradient import triangle_spans
+from .halftone import classify_content
 from .halftone_alpha import alpha_image
+from .halftone_fixup import fixup_bitmap
 from .limits import FILTERED_PAINT, MAX_GATHERED_SAMPLES, SOLID_RUN
 from .numeric import int32
 from .paint import pattern_rop2, rop2, rop2_row, rop3, rop3_row
@@ -49,6 +51,7 @@ from .stroke import (
 )
 from .surface import Surface
 from .transfer import AlphaTransfer, ParallelogramTransfer, SourceTransfer
+from .turned_bits import parallelogram
 from .widen import CAP_FLAT, CAP_ROUND, JOIN_MITER, JOIN_ROUND, PenShape
 from .widener import dashes, widen, widen_dashes
 from .widener import segments as widener_segments
@@ -790,13 +793,8 @@ class RasterPainter:
                 if sample is None or sample(u, v):
                     self.pixel(x, y, source.pixel(u, v), operation=R2_COPYPEN)
 
-    @staticmethod
-    def parallelogram(corners):
-        (x0, y0), (x1, y1), (x2, y2) = corners
-        return ((x0, y0), (x1, y1), (x1 + x2 - x0, y1 + y2 - y0), (x2, y2))
-
     def _parallelogram_spans(self, corners):
-        return self.contour_spans((self.parallelogram(corners),))
+        return self.contour_spans((parallelogram(corners),))
 
     def transform_blt(self, transfer: ParallelogramTransfer) -> None:
         """A transfer under a rotating or shearing transform.
@@ -815,25 +813,35 @@ class RasterPainter:
         left, top, width, height = transfer.rectangle
         brush = self.state.brush
 
-        spans = self._parallelogram_spans(corners)
-        bits = None
-        if transfer.turned_mask is not None:
-            spans = [(y, start, end) for y, start, end in spans if start < end]
-            if not spans:
-                return
-            first, first_row = min(start for _, start, _ in spans), min(y for y, _, _ in spans)
-            window = (first, first_row, max(end for *_, end in spans), max(y for y, _, _ in spans) + 1)
-            bits = transfer.turned_mask.rows(window)
+        spans = [(y, start, end) for y, start, end in self._parallelogram_spans(corners) if start < end]
+        if not spans:
+            return
+        rows, starts, ends = zip(*spans, strict=True)
+        window = first, first_row, *_ = min(starts), rows[0], max(ends), rows[-1] + 1
+        bits = transfer.turned_mask.rows(window) if transfer.turned_mask is not None else None
+        picture = transfer.turned_source.rows(window, missing=2) if transfer.turned_source is not None else None
+        smooth = None
+        if transfer.halftone_depth is not None and blend is None and transfer.sample is None and bits is None:
+            smooth = self._smoothed(transfer)
         for y, start, end in spans:
             charge_painting(end - start)
             for x in range(start, end):
                 if not self.state.clip.contains(x, y):
                     continue
+                if smooth is not None and (color := smooth(x, y)) is not None:
+                    self._pixels[x, y] = color
+                    continue
                 dx, dy = 16 * x - x0, 16 * y - y0
                 u = _nudged_index((dx * by - dy * bx) * width, det, by)
                 v = _nudged_index((ax * dy - ay * dx) * height, det, -ay)
                 u, v = min(width - 1, max(0, u)), min(height - 1, max(0, v))
-                sample = source.pixel(left + u, top + v)
+                if picture is not None:
+                    index = picture[y - first_row][x - first]
+                    if index == 2 and (transfer.rop >> 16) & 255 == 0xCC:
+                        continue
+                    sample = transfer.colors[index & 1]
+                else:
+                    sample = source.pixel(left + u, top + v)
                 if blend is not None:
                     paint = blend(sample, self._pixels[x, y], left + u, top + v)
                     if paint is not None:
@@ -849,6 +857,43 @@ class RasterPainter:
                     continue
                 pattern = self.brush_color_at(x, y, brush, opaque=True) or (0, 0, 0)
                 self._pixels[x, y] = rop3(operation, pattern, sample, self._pixels[x, y])
+
+    def _smoothed(self, transfer: ParallelogramTransfer):
+        """The turned picture with its edges smoothed as HALFTONE does without a stretch: a colour for a pixel, or None.
+
+        None stands for all pixels where it leaves the picture alone, and for a pixel beside the picture. Around
+        it the edges meet the source's first colour.
+        """
+        (x0, y0), (x1, y1), (x2, y2) = transfer.corners
+        ax, ay, bx, by = x1 - x0, y1 - y0, x2 - x0, y2 - y0
+        det = ax * by - ay * bx
+        left, top, width, height = transfer.rectangle
+        xs, ys = zip(*parallelogram(transfer.corners), strict=True)
+        first, last = max(0, (min(xs) >> 4) - 1), min(self._width, (max(xs) + 15 >> 4) + 2)
+        first_row, last_row = max(0, (min(ys) >> 4) - 1), min(self._height, (max(ys) + 15 >> 4) + 2)
+        if first >= last or first_row >= last_row:
+            return None
+        data, known = bytearray(), bytearray()
+        for y in range(first_row, last_row):
+            charge_painting(last - first)
+            for x in range(first, last):
+                dx, dy = 16 * x - x0, 16 * y - y0
+                u = _nudged_index((dx * by - dy * bx) * width, det, by)
+                v = _nudged_index((ax * dy - ay * dx) * height, det, -ay)
+                inside = 0 <= u < width and 0 <= v < height
+                data += bytes(transfer.source.pixel(left + u, top + v) if inside else transfer.colors[0])
+                known.append(inside)
+        columns, rows = last - first, last_row - first_row
+        picture = RGBBitmap(columns, rows, bytes(data))
+        if not classify_content(picture, 0, 0, columns, rows, depth=transfer.halftone_depth).fixup:
+            return None
+        picture = fixup_bitmap(picture, 0, 0, columns, rows)
+
+        def color(x, y):
+            x, y = x - first, y - first_row
+            return picture.pixel(x, y) if known[y * columns + x] else None
+
+        return color
 
     def transform_pat_blt(self, corners, rop) -> None:
         """PatBlt under a rotating transform: the brush fills the parallelogram."""

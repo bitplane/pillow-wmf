@@ -74,6 +74,20 @@ def mono_dib(width, height, bit, colours=((0, 0, 128), (255, 255, 0))):
     return header + table, b"".join(rows)
 
 
+def indexed_dib(width, height, depth, index, colours):
+    """A bottom-up 4 or 8-bit DIB split into (BitmapInfo, bits)."""
+    stride = (width * depth + 31) // 32 * 4
+    header = struct.pack("<IiiHHIIiiII", 40, width, height, 1, depth, 0, stride * height, 0, 0, len(colours), 0)
+    table = b"".join(bytes((b, g, r, 0)) for r, g, b in colours)
+    rows = []
+    for y in range(height - 1, -1, -1):
+        value = 0
+        for x in range(width):
+            value |= index(x, y) << (stride * 8 - depth * (x + 1))
+        rows.append(value.to_bytes(stride, "big"))
+    return header + table, b"".join(rows)
+
+
 def region_data(rectangles):
     left = min(r[0] for r in rectangles)
     top = min(r[1] for r in rectangles)
@@ -644,6 +658,38 @@ def turned_masks_by_mode(d):
         fields |= {"rop": (0xCCAA0029, 0xF0660046, 0xAACC0020)[row], "width": 13, "height": 9, "src_x": 1, "src_y": 2}
         beyond = row == 2 and column > 1
         d.add(bitmaps.MaskBlt(**fields | {"mask_x": 2, "mask_y": 4 if beyond else 1}, data=data))
+
+
+def turned_halftone(d):
+    """DIBs of 1, 4, 8 and 24 bits a pixel, turned in HALFTONE: hard edges, a wide stretch, and a BitBlt and a MaskBlt."""
+    transfer_background(d)
+    d.add(fixed.SetStretchBltMode(HALFTONE))
+    bit = lambda x, y: (73 * x + 41 * y * y + 29 * x * y ^ x * x) % 7 < 3  # noqa: E731
+    colours = tuple((40 * (n % 7), 60 * (n % 5), 85 * (n % 4)) for n in range(16))
+    pictures = (
+        mono_dib(16, 12, bit),
+        indexed_dib(16, 12, 4, lambda x, y: (x * y + bit(x, y)) % 16, colours),
+        indexed_dib(16, 12, 8, lambda x, y: (x * y + bit(x, y)) % 16, colours),
+        rgb_dib(16, 12, lambda x, y: colours[(x * y + bit(x, y)) % 16]),
+    )
+    offset = 8 + struct.calcsize("<" + bitmaps.StretchDIBits.wire_layout)
+    for row, (tilt, size) in enumerate((((1.0, 1.0), (16, 12)), ((1.7, 1.7), (14, 10)), ((0.7, 0.8), (16, 12)))):
+        for column, (info, bits) in enumerate(pictures):
+            world = (tilt[0] * 0.96, tilt[0] * 0.28, -tilt[1] * 0.28, tilt[1] * 0.96)
+            d.add(fixed.SetWorldTransform(*world, 7.0 + 32 * column, 1.0 + 32 * row))
+            placement = 0, 0, 0, 0, 16, 12, offset, len(info), offset + len(info), len(bits)
+            d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *placement, 0, SRCCOPY, *size, info + bits))
+    for column in range(3):
+        d.add(fixed.SetWorldTransform(1.2, 0.35, -0.35, 1.2, 7.0 + 32 * column, 97.0))
+        if column == 2:
+            info, bits = pictures[0]
+            placement = 0, 0, 0, 0, 16, 12, offset, len(info), offset + len(info), len(bits)
+            d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *placement, 0, SRCINVERT, 16, 12, info + bits))
+            continue
+        cls = bitmaps.MaskBlt if column else bitmaps.BitBlt
+        fields, data = source_fields(cls, (*pictures[3], *SCATTERED) if column else pictures[3])
+        fields |= {"width": 16, "height": 12, "rop": 0xAACC0020 if column else SRCCOPY}
+        d.add(cls(**fields, data=data))
 
 
 def turned_partial_masks(d):
@@ -2742,6 +2788,7 @@ FEATURES = (
     ("maskblt-brush-modes", brush_masks_by_mode, (128,)),
     ("maskblt-brush-clipped", clipped_brush_masks, (128,)),
     ("maskblt-turned-modes", turned_masks_by_mode, (128,)),
+    ("turned-halftone", turned_halftone, (128,)),
     ("plgblt", plg_blt(False), (128, 51)),
     ("plgblt-masked", plg_blt(True), (128,)),
     ("alphablend", alpha_blend(True), (128, 51)),

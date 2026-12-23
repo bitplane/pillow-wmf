@@ -24,7 +24,7 @@ from .paint import pattern_rop2
 from .palette import LogicalPalette, PaletteIndex
 from .sources import Source
 from .surface import Surface
-from .turned_mask import TurnedMask
+from .turned_bits import TurnedBits
 
 
 class TransferAction(Enum):
@@ -78,8 +78,12 @@ class ParallelogramTransfer:
     # Set for transfers made under a rotating transform, rather than PlgBlt.
     rop: int | None = None
     background_rop: int | None = None
-    # A mask that is turned by itself, in place of ``sample``.
-    turned_mask: TurnedMask | None = None
+    # A mask that is turned by itself, in place of ``sample``, and a picture of two colours that is.
+    turned_mask: TurnedBits | None = None
+    turned_source: TurnedBits | None = None
+    colors: tuple = ()
+    # The source's bits per pixel, where HALFTONE smooths the turned picture against ``colors[0]`` around it.
+    halftone_depth: int | None = None
     # ``blend(sample, destination, x, y)`` replaces the ROP for AlphaBlend and
     # TransparentBlt; ``x, y`` locate the sample and None leaves the pixel.
     blend: Callable | None = None
