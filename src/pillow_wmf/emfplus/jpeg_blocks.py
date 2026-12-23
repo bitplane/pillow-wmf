@@ -12,6 +12,8 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from itertools import batched, chain, islice
 from typing import NamedTuple
 
+from PIL import Image
+
 from ..budget import charge_bitmap_work
 from .decoding import DamagedImage
 from .jpeg_files import (
@@ -23,6 +25,9 @@ from .jpeg_files import (
     JPEG_TABLES,
     components_of,
     parts_of,
+    samples_of,
+    samplings,
+    scan_header,
 )
 from .jpeg_read_ahead import LONGEST_CODE, MOST_LEVELS, Codes, huffman_codes
 
@@ -216,20 +221,65 @@ def with_scans_apart(data: bytes, most: int = MOST_TOGETHER) -> bytes:
 
 
 def with_samples(data: bytes, chosen: Sequence[int]) -> bytes:
-    """The file with only these samples, each in scans of its own, and a third one without any if they are two."""
+    """The file with only these samples, each in scans of its own, and a third one without any if they are two. The
+    picture is as large as the largest of them."""
     data = with_scans_apart(data, 1)
     out, names = bytearray(data[:2]), []
     for marker, start, end in parts_of(data):
         part = data[start:end]
         if marker in HUFFMAN_FRAMES:
-            samples = [components_of(part)[index] for index in chosen]
+            every = components_of(part)
+            if len(every) <= max(chosen):
+                raise DamagedImage("a JPEG image with frames of other samples")
+            samples = [every[index] for index in chosen]
             names = [name for name, _, _ in samples]
             if len(samples) == 2:
                 samples.append(bytes((min({*range(3)} - {*names}), 0x11, samples[0][2])))
-            part = segment(marker, part[4:9] + bytes([len(samples)]) + b"".join(samples))
+            part = _frame_of(part, samples)
         if marker != JPEG_SCAN or any(name in names for name, _ in components_of(part)):
             out += part
     return bytes(out + JPEG_END)
+
+
+def reduced_samples(data: bytes) -> Sequence[Image.Image]:
+    """The samples after the first of a baseline file in the size that they are stored in, where the first has two
+    blocks for each of theirs across, down or both. libjpeg blends those, and Pillow has no switch for that."""
+    sampled = samplings(data)
+    if sampled[0] == (2, 2):
+        return samples_of(data, converted=False, halved=True).split()[1:]
+    if len(sampled) == 3:  # Which are four with the first in two, as many as libjpeg has together.
+        return samples_of(_first_in_two(data), converted=False).split()[2:]
+    return samples_of(with_samples(data, range(1, len(sampled))), converted=False).split()
+
+
+def _first_in_two(data: bytes) -> bytes:
+    """The file with the two blocks of its first sample as samples of their own, so that libjpeg finds all alike. The
+    levels of these two mean nothing, as each is stored as the difference from the other."""
+    out = bytearray(data[:2])
+    for marker, start, end in parts_of(data):
+        part = data[start:end]
+        if marker in HUFFMAN_FRAMES:
+            first, *others = [table for _, _, table in components_of(part)]
+            part = _frame_of(part, [bytes((name, 0x11, table)) for name, table in enumerate((first, first, *others))])
+        elif marker == JPEG_SCAN:
+            first, *others = [tables for _, tables in components_of(part)]
+            header = 7 + 2 * len(others)
+            part = scan_header(enumerate((first, first, *others)), part[header : header + 3]) + part[header + 3 :]
+        out += part
+    return bytes(out + JPEG_END)
+
+
+def _frame_of(part: bytes, samples: Sequence[bytes]) -> bytes:
+    """A frame of these samples in place of its own, for a picture as large as the largest of them."""
+    before, after = (
+        [max(factors) for factors in zip(*(divmod(factors, 16) for _, factors, _ in found), strict=True)]
+        for found in (components_of(part), samples)
+    )
+    height, width = struct.unpack_from(">HH", part, 5)
+    width, height = (
+        -(-length * new // max(old, 1)) for length, new, old in zip((width, height), after, before, strict=True)
+    )
+    return segment(part[1], part[4:5] + struct.pack(">HHB", height, width, len(samples)) + b"".join(samples))
 
 
 def _huffman_tables(part: bytes) -> Iterator[tuple[int, bytes]]:
