@@ -403,10 +403,14 @@ class _Run:
     @cached_property
     def rounded_spaces(self):
         """The character and break extra after each glyph, in whole 28.4 units."""
-        scale = self.scale * self.device_scale
+        return self._spaces(self.scale * self.device_scale)
+
+    def _spaces(self, scale, stretch=1):
+        """That extra, at a scale along the baseline that stretches the glyphs' own advances."""
         count, justified = self.justification
         extra, justified = _fixed_steps((self.extra * scale, justified * scale))
-        return glyph_spaces([glyph.advance * 16 for glyph in self.glyphs], self.breaks, extra, count, justified)
+        advances = [glyph.advance * 16 * stretch for glyph in self.glyphs]
+        return glyph_spaces(advances, self.breaks, extra, count, justified)
 
     def _moved_back(self, total):
         """How far the alignment moves a run of a 28.4 length back."""
@@ -918,6 +922,14 @@ class _SlantedRun(_Run):
         """The layout's pixels to a logical unit: the smaller axis's, where the page then stretches the run."""
         slant = self.strike.slant
         return Fraction(self.scale) if slant is None else Fraction(self.scale) / Fraction(slant[0])
+
+    @cached_property
+    def rounded_spaces(self):
+        """The extra in the layout's units, which rounds on the device: along the baseline as the page stretches it."""
+        if self.strike.slant is None:
+            return super().rounded_spaces
+        stretch = Fraction(self.strike.baseline_stretch(self.escapement))
+        return [space / stretch for space in self._spaces(self.least_scale * self.device_scale * stretch, stretch)]
 
     @cached_property
     def placed(self):

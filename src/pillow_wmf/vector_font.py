@@ -705,6 +705,12 @@ class VectorStrike(CodedGlyphs):
     def _stretch(self):
         return tuple(float(value) for value in self.slant) if self.slant is not None else (1.0, 1.0)
 
+    def baseline_stretch(self, escapement):
+        """How far the page stretches a length along a slanted run's baseline."""
+        sine, cosine = _single_sincos(escapement)
+        kx, ky = self._stretch()
+        return hypot(cosine * kx, sine * ky)
+
     def slanted_layout(self, widths, escapement, alignment, device=1, *, spacing=None, steps=None, placed=None):
         """Glyph origins, the box and the end of a GM_COMPATIBLE run turned off the axes.
 
@@ -770,7 +776,8 @@ class VectorStrike(CodedGlyphs):
             if spacing is not None:
                 pen += spacing[index]
         horizontal = alignment & 6
-        end = along(round_away(hypot(*turn(pen))))
+        # A spaced run moves back by the sum of its steps, others by their length along the baseline.
+        end = turn(pen) if spacing is not None else along(round_away(hypot(*turn(pen))))
         back_x, back_y = {0: (0, 0), 2: (-end[0], -end[1]), 6: (-int(end[0] / 2), -int(end[1] / 2))}[horizontal]
         extent = round_away(hypot(*turn(max(pen, reach))))
         origins = tuple((back_x + lift[0] + dx, back_y + lift[1] + dy) for dx, dy in pens)

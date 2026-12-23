@@ -265,6 +265,7 @@ def cases():
     yield "vector-vertical-cells", wmf(celled(vector))
     yield "raster-vertical-spaced", wmf(spaced(raster))
     yield "raster-vertical-cells", wmf(celled(raster))
+    yield "vector-slanted-spaced", wmf(spaced(vector, SLANTS))
 
 
 def emf_cases():

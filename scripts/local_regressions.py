@@ -131,6 +131,7 @@ vector-vertical-spaced
 vector-vertical-cells
 raster-vertical-spaced
 raster-vertical-cells
+vector-slanted-spaced
 bidi-vector-turned-dx
 reading-scaled-parts-dx
 reading-scaled-parts-natural
