@@ -1040,9 +1040,6 @@ def test_other_tiff_samples(tiffs):
     # A fourth sample of RGB is alpha without being declared, and signed 16-bit greys are read as unsigned.
     assert load(tiff([page(4, 8, rgb)]))[1] == load(tiff([page(4, 8, rgb, extra=(2,))]))[1]
     assert load(tiff([page(1, 16, grey, entries={339: (3, [2])})]))[1] == load(tiff([page(1, 16, grey)]))[1]
-    # What Windows does with a sample format below zero is not known.
-    with pytest.raises(UnsupportedOperation, match="sample format is below zero"):
-        load(tiff([page(1, 8, grey, entries={339: (8, [-1])})]))
     # Not floating point numbers of several samples, nor JPEG of single bits.
     for channels, extra in ((3, ()), (4, (2,))):
         floats = tiff(

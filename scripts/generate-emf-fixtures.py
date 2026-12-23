@@ -73,6 +73,7 @@ import text_width_fixtures
 import turned_cell_cases
 import upright_cell_fixtures
 import usage_feature_fixtures
+import vertical_face_cases
 import vertical_text_cases
 from emfplus_fixtures import with_windows
 
@@ -467,6 +468,7 @@ def drawings():
     yield from cleartype_reach_fixtures.cases()
     yield from aligned_extent_fixtures.cases()
     yield from accent_fixtures.cases()
+    yield from vertical_face_cases.emf_cases()
     yield from vertical_text_cases.emf_cases()
     yield from composite_fixtures.cases()
     yield from direction_fixtures.cases()

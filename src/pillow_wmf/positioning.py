@@ -106,17 +106,20 @@ class Positions(OpenTypeLayout):
             check_places([last], row)
         return both, {first: rows[firsts.get(first, 0)] for first in covered}, seconds
 
-    def position(self, entries, advances, size, lookups=None, *, backward=True, found=None):
+    def position(self, entries, advances, size, lookups=None, *, backward=True, wide_marks=False, found=None):
         """The advances and (right, up) offsets of shaped glyphs, in pixels.
 
         ``advances`` are the glyphs' whole-pixel ones in logical order and
         ``size`` the em's width and height in pixels. ``lookups`` are the
         enabled ones that can have an effect, if this is known. ``backward``
-        is for text that runs right to left. Upright glyphs put their marks'
+        is for text that runs right to left. Marks lose their advances unless
+        ``wide_marks`` says that they keep them. Upright glyphs put their marks'
         bases under "attached" and the widths that cursive joins give them, in
         font units, under "widths" of ``found``.
         """
-        run = (_UprightRun if self.UPRIGHT else _Run)(entries, advances, size, self.units_per_em, backward=backward)
+        run = (_UprightRun if self.UPRIGHT else _Run)(
+            entries, advances, size, self.units_per_em, backward=backward, wide_marks=wide_marks
+        )
         for index in sorted(self.enabled() if lookups is None else lookups):
             lookup, position = self.lookups[index], 0
             while position < len(entries):
@@ -211,10 +214,12 @@ class ArabicPositioner(Positions):
 class _Run(list):
     """Glyphs being positioned, with their pixel advances and placements."""
 
-    def __init__(self, entries, advances, size, units_per_em, *, backward=True):
+    def __init__(self, entries, advances, size, units_per_em, *, backward=True, wide_marks=False):
         super().__init__(entries)
+        self.wide_marks = wide_marks
         self.advances = [
-            0 if entry.mark_class == MARK else width for entry, width in zip(entries, advances, strict=True)
+            0 if entry.mark_class == MARK and not wide_marks else width
+            for entry, width in zip(entries, advances, strict=True)
         ]
         self.places = [[0, 0] for _ in entries]
         self.size, self.units_per_em, self.backward = size, units_per_em, backward
@@ -273,10 +278,10 @@ class _Run(list):
         self.places[mark] = [moved - anchor[0] + right + target[0], up + target[1] - anchor[1]]
 
     def settled(self):
-        """The advances and offsets, marks left without an advance."""
+        """The advances and offsets, marks left without an advance unless they keep theirs."""
         reach = 0
         for index, entry in enumerate(self):
-            if entry.mark_class != MARK:
+            if entry.mark_class != MARK or self.wide_marks:
                 reach = 0
                 continue
             if self.backward:

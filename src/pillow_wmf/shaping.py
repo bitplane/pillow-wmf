@@ -64,10 +64,11 @@ _SHADDA, _BELOW, _ABOVE = 33, 220, 230
 
 @dataclass(slots=True)
 class ShapedGlyph(Entry):
-    """A glyph of a shaped run: also whether it advances, and its justification class."""
+    """A glyph of a shaped run: also whether it advances, its justification class and how far its engine moves it."""
 
     advances: bool = True
     kind: int = 0
+    right: int = 0
 
     @property
     def mark(self):

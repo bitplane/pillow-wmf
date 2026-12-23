@@ -69,13 +69,11 @@ def read_tiff(data: bytes, limit: int) -> EncodedImage:
     # Only LZW and deflate have a predictor; Windows refuses one that it does not know or cannot undo.
     if predictor not in (1, 2, tiff_files.FLOATING):
         raise UnreadableImage(f"Windows does not open a TIFF image of predictor {predictor}")
-    if predictor == tiff_files.FLOATING and found.value(data, tiff_files.SAMPLE_FORMAT) != tiff_files.FLOAT:
+    if predictor == tiff_files.FLOATING and tiff_samples.sample_format(data, found) != tiff_files.FLOAT:
         raise UnreadableImage("Windows does not open a TIFF image whose predictor is for floating point numbers")
     if predictor == 2 and kind.bits not in (8, 16):
         raise UnreadableImage(f"Windows does not open a TIFF image of {kind.bits}-bit samples with the predictor")
     pieces = tiff_files.layout(data, found)
-    if min(found.values(data, tiff_files.SAMPLE_FORMAT, []), default=0) < 0:
-        raise UnsupportedOperation("TIFF images whose sample format is below zero")
     tiff_files.check_decoded(size, (pieces.width, pieces.rows) if pieces.tiled else None, kind.bits * kind.count, limit)
     # Strips may overlap, and then have more bytes than the file.
     charge_bitmap_work(max(sum(pieces.counts) - len(data), 0))

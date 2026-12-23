@@ -72,6 +72,7 @@ from io import BytesIO
 from pathlib import Path
 
 FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
+ANY_MARKS = "Pillow WMF Any Marks"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 UPRIGHT = "Pillow WMF Upright"
 UPRIGHT_CFF, UPRIGHT_POSITIONS = "Pillow WMF Upright CFF", "Pillow WMF Upright Positions"
@@ -259,6 +260,14 @@ feature mark {
     } hebrew;
 } mark;
 feature mkmk { script latn; pos mark [grave acute] <anchor 130 760> mark @ABOVE; } mkmk;
+"""
+# For any script, and no layout for Hebrew.
+ANY_MARKS_FEATURES = """
+languagesystem DFLT dflt;
+markClass [shindot holam] <anchor 0 460> @ABOVE;
+markClass [qamats patah] <anchor 80 -40> @BELOW;
+feature liga { sub alef bet by shin; } liga;
+feature mark { pos base [alef bet shin] <anchor 120 440> mark @ABOVE <anchor 250 -20> mark @BELOW; } mark;
 """
 
 UPRIGHT_GLYPHS = {
@@ -618,6 +627,8 @@ def font_bytes(
     units=1000,
     stock=None,
     without=(),
+    horizontal=None,
+    origins=None,
 ):
     """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages,
     ``more_unicode`` those of the second word of blocks.
@@ -625,7 +636,8 @@ def font_bytes(
     ``typographic`` has the ascender and descender that Windows does not take for horizontal text, and ``cells`` the
     heights and free tops of some glyphs in vertical text. A ``cff`` font has PostScript outlines. ``underline`` and
     ``strikeout`` are the positions and thicknesses of these lines. A ``stock`` font is described by a ``Stock``.
-    The tables named ``without`` are left out.
+    The tables named ``without`` are left out. ``horizontal`` has the ascender and descender of hhea, and ``origins``
+    the tops of glyphs in vertical text in a CFF font, that of the others under None.
     """
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
@@ -654,6 +666,8 @@ def font_bytes(
         builder.setupGlyf(glyphs)
     builder.setupHorizontalMetrics(metrics)
     ascent, descent = (850 * units // 1000, -150 * units // 1000) if stock is None else (windows[0], -windows[1])
+    if horizontal is not None:
+        ascent, descent = horizontal
     builder.setupHorizontalHeader(ascent=ascent, descent=descent, lineGap=0)
     style = "Bold" if stock is not None and stock.weight == 700 else "Regular"
     builder.setupNameTable(
@@ -692,6 +706,8 @@ def font_bytes(
         height = typographic[0] - typographic[1]
         builder.setupVerticalMetrics({name: cells.get(name, (height, tops[name])) for name in shapes})
         builder.setupVerticalHeader(ascent=500, descent=-500, lineGap=0)
+    if origins is not None:
+        builder.setupVerticalOrigins({name: top for name, top in origins.items() if name}, origins[None])
     addOpenTypeFeaturesFromString(builder.font, features)
     for tag in without:
         del builder.font[tag]
@@ -958,6 +974,16 @@ def marks_font_bytes():
     return font_bytes(MARKS, MARKS_GLYPHS, MARKS_FEATURES, **HEBREW_BITS)
 
 
+def any_marks_font_bytes():
+    """With presentation forms for alef with patah and for shin with dagesh, without and with its dot."""
+    forms = {
+        "alefpatah": (0xFB2E, 600, (40, 100, 520, 420)),
+        "shindagesh": (0xFB49, 700, (40, 0, 660, 200)),
+        "shindageshshindot": (0xFB2C, 700, (40, 200, 660, 500)),
+    }
+    return font_bytes(ANY_MARKS, MARKS_GLYPHS | forms, ANY_MARKS_FEATURES, **HEBREW_BITS)
+
+
 def plain_marks_font_bytes():
     """Without the points, which the shaping library composes by itself in such a font."""
     glyphs = {name: shape for name, shape in MARKS_GLYPHS.items() if not 0x591 <= (shape[0] or 0) <= 0x5C7}
@@ -1060,6 +1086,7 @@ THAANA_GLYPHS = {
     "sukun": (0x7B0, 0, (-280, 600, -100, 780)),
     "comma": (0x60C, 240, (40, 0, 200, 260)),
     "haa_sukun": (None, 560, (40, 0, 520, 760)),
+    "three": (0x33, 520, (160, 0, 360, 650)),
 }
 THAANA_FEATURES = """
 languagesystem DFLT dflt;
@@ -1503,6 +1530,7 @@ FILES = {
     "hebrew.ttf": hebrew_font_bytes,
     "marks.ttf": marks_font_bytes,
     "plain-marks.ttf": plain_marks_font_bytes,
+    "any-marks.ttf": any_marks_font_bytes,
     "upright.ttf": upright_font_bytes,
     "upright-cff.otf": upright_cff_font_bytes,
     "upright-positions.ttf": upright_positions_font_bytes,
