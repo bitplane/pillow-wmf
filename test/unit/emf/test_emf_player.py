@@ -1,7 +1,9 @@
 import random
 import struct
+import sys
 from collections import Counter
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,7 @@ from pillow_wmf import (
     RasterContext,
     TraceContext,
     UnsupportedOperation,
+    render,
 )
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import FormatError, LogFont, Metafile, UnknownRecord, bitmaps, fixed, text, variable
@@ -31,6 +34,7 @@ from pillow_wmf.objects import (
     UnicodeText,
 )
 from pillow_wmf.playback import DrawingError
+from pillow_wmf.plugin import EmfImageFile
 
 DIB = bytes.fromhex("28000000 01000000 01000000 0100 1800 00000000 04000000 00000000 00000000 00000000 00000000")
 PIXEL = bytes.fromhex("0000ff00")
@@ -38,6 +42,7 @@ MONO = bytes.fromhex("28000000 01000000 01000000 0100 0100 00000000 04000000 000
 PALETTE_DIB = MONO + bytes.fromhex("0900 1600") + bytes.fromhex("80000000")
 RESOLVED_DIB = MONO + bytes.fromhex("f0caa600 00800000") + bytes.fromhex("80000000")
 WHITE_BRUSH = 0x80000000
+BLACK_BRUSH = 0x80000004
 NULL_PEN = 0x80000008
 SYSTEM_FONT = 0x8000000D
 
@@ -450,6 +455,48 @@ def test_frames_native_playback_rejects():
         play(Metafile(replace(header, millimetres=(0, 1)), (variable.Eof(),)), TraceContext())
 
 
+# What Windows writes for a picture without any drawing.
+EMPTY = {"bounds": (0, 0, -1, -1), "frame": (0, 0, -26, -26)}
+
+
+@pytest.mark.parametrize("mode", ["gdi", "gdi+", "gdi+window", None])
+def test_a_picture_without_any_drawing_is_blank(mode):
+    data = Metafile.build([fixed.SetBkMode(1), fixed.Rectangle(0, 0, 9, 9)], **EMPTY).to_bytes()
+    image = render(data, (4, 4), playback=mode)
+    assert image.getcolors() == [(16, (255, 255, 255))] and "nothing was drawn" in image.info["wmf_warning"]
+    assert render(data, (4, 4), playback=mode, transparent=True).getcolors() == [(16, (255, 255, 255, 0))]
+    with EmfImageFile(BytesIO(data)) as opened:
+        assert opened.size == (1, 1)
+        opened.load(playback=mode)
+        assert opened.getcolors() == [(1, (255, 255, 255))] and "dpi" not in opened.info
+    trace = TraceContext()
+    assert play(Metafile.from_bytes(data), trace) == () and not trace.calls
+
+
+@pytest.mark.parametrize(
+    ("bounds", "frame", "device", "empty"),
+    [
+        ((0, 0, -1, -1), (0, 0, -26, -26), {}, True),
+        ((0, 0, -1, -1), (0, 0, -4, -4), {"device": (4800, 6600), "millimetres": (203, 279)}, True),
+        ((0, 0, -1, -1), (0, 0, -1, 0), {"device": (4800, 6600), "millimetres": (30, 30)}, True),
+        ((0, 0, -1, -1), (0, 0, -1, -1), {}, False),
+        ((0, 0, -1, -1), (0, 0, -26, 26), {}, False),
+        ((0, 0, -1, -1), (100, 100, 0, 0), {}, False),
+        ((0, 0, 9, 9), (0, 0, -26, -26), {}, False),
+        ((0, 0, -1, -1), (0, 0, -26, -26), {"device": (0, 0)}, False),
+        ((0, 0, -1, -1), (0, 0, 100, 100), {}, False),  # The frame that the program chose.
+    ],
+)
+def test_only_a_frame_of_one_pixel_less_than_nothing_is_empty(bounds, frame, device, empty):
+    metafile = Metafile.build([], bounds=bounds, frame=frame)
+    metafile = replace(metafile, header=replace(metafile.header, **device))
+    assert metafile.header.empty == empty
+    if not empty and frame != (0, 0, 100, 100):
+        for mode in ("gdi", "gdi+"):
+            with pytest.raises((PlaybackError, FormatError), match="reversed|device size"):
+                render(metafile.to_bytes(), (4, 4), playback=mode)
+
+
 def test_blits():
     blit = dict.fromkeys(bitmaps.BitBlt.fields, 0) | {"x": 1, "y": 2, "width": 3, "height": 4, "rop": 0x00F00021}
     blit |= {"src_m11": 1.0, "src_m22": 1.0, "data": b""}
@@ -615,9 +662,28 @@ def test_poly_and_small_text():
         Call.make("ext_text_out", x=1, y=2, text=UnicodeText("hi"), options=0, rectangle=None, advances=(7, 8)),
         Call.make("ext_text_out", x=5, y=6, text=UnicodeText(""), options=2, rectangle=(1, 2, 3, 4), advances=()),
         # 8-bit characters widen to code units; without a rectangle nothing is opaque.
-        Call.make("ext_text_out", x=1, y=2, text=UnicodeText("\xe9a"), options=2, rectangle=None, advances=()),
+        Call.make("ext_text_out", x=1, y=2, text=UnicodeText("\xe9a"), options=0, rectangle=None, advances=()),
         Call.make("ext_text_out", x=1, y=2, text=UnicodeText("x"), options=2, rectangle=(1, 2, 3, 4), advances=()),
     ]
+    assert not omissions
+
+
+@pytest.mark.parametrize("bounds", [(1, 2, 3, 4), None])
+@pytest.mark.parametrize("eight_bits", [False, True])
+def test_small_text_has_characters_or_glyph_indices(eight_bits, bounds):
+    data = b"\x02\xe9" if eight_bits else b"\x02\0\xe9\0"
+    flags = (0x200 if eight_bits else 0) | (0 if bounds else 0x100)
+    calls, omissions = run(
+        [text.SmallTextOut(1, 2, options | flags, 1, 0.0, 0.0, bounds, data) for options in (0x16, 0x06, 0x10)]
+    )
+    drawn = [dict(call.arguments) for call in calls if call.name == "ext_text_out"]
+    assert [call["text"] for call in drawn] == [
+        GlyphIndices((2, 0xE9)),
+        UnicodeText("\x02\xe9"),
+        GlyphIndices((2, 0xE9)),
+    ]
+    # Filling and clipping need the rectangle; the text does not.
+    assert [call["options"] for call in drawn] == ([0x16, 0x06, 0x10] if bounds else [0x10, 0, 0x10])
     assert not omissions
 
 
@@ -837,16 +903,95 @@ def test_embedded_metafiles_play_into_their_output_rectangle():
     assert nested["m11"] == pytest.approx(100 / (2000 / 100 * 1024 / 271), rel=1e-3)
 
 
-def test_an_embedded_metafile_plays_up_to_an_invalid_record_size():
+@pytest.mark.parametrize("invalid", [0, 1])
+def test_an_embedded_metafile_plays_up_to_an_invalid_record_size(invalid):
     inner = Metafile.build([fixed.Rectangle(0, 0, 9, 9), fixed.Ellipse(0, 0, 9, 9)], frame=UNIT_FRAME)
     data = bytearray(inner.to_bytes())
-    at = data.index(inner.records[1].to_bytes())
+    at = data.index(inner.records[invalid].to_bytes())
     data[at + 4 : at + 8] = struct.pack("<I", 3)
     trace = TraceContext()
     omissions = play(Metafile.build([multiformats(bytes(data))], frame=UNIT_FRAME), trace, rect=(0, 0, 128, 128))
     names = [call.name for call in trace.calls]
-    assert "rectangle" in names and "ellipse" not in names
+    assert ("rectangle" in names) == (invalid > 0) and "ellipse" not in names
     assert ["Invalid record size" in omission.reason for omission in omissions] == [True]
+
+
+@pytest.mark.parametrize(
+    ("frame", "sizes"),
+    [
+        (EMPTY["frame"], {}),
+        ((0, 0, -1, -1), {}),
+        ((0, 0, -26, 2500), {}),
+        ((0, 2500, 2500, 0), {}),
+        ((2500, 2500, 0, 0), {}),
+        (UNIT_FRAME, {"device": (0, 0), "millimetres": (0, 0)}),
+    ],
+)
+def test_the_outer_file_goes_on_after_one_that_cannot_play(frame, sizes):
+    metafile = Metafile.build([fixed.Rectangle(0, 0, 9, 9)], frame=frame)
+    empty = multiformats(replace(metafile, header=replace(metafile.header, **sizes)).to_bytes())
+    within = multiformats(Metafile.build([empty, fixed.Ellipse(0, 0, 9, 9)], frame=UNIT_FRAME).to_bytes())
+    trace = TraceContext()
+    metafile = Metafile.build([empty, within, fixed.SetPixelV(1, 1, 0)], frame=UNIT_FRAME)
+    assert play(metafile, trace, strict=True, rect=(0, 0, 128, 128)) == ()
+    names = [call.name for call in trace.calls]
+    assert "rectangle" not in names and names[-1] == "set_pixel" and names.count("ellipse") == 1
+
+
+def nested(levels, *records, handles=1):
+    """Files within each other, the innermost with these records. Each draws a pixel after the one within it."""
+    metafile = Metafile.build(records, frame=UNIT_FRAME)
+    for level in range(levels):
+        within = replace(metafile, header=replace(metafile.header, handle_count=handles)).to_bytes()
+        after = fixed.SetPixelV(level % 32, 31, 0xFF)
+        metafile = Metafile.build([multiformats(within, output=(0, 0, 128, 128)), after], frame=UNIT_FRAME)
+    return metafile
+
+
+def test_embedded_metafiles_nest_deeper_than_calls_in_python_can():
+    levels = 3 * sys.getrecursionlimit()
+    metafile = nested(
+        levels, fixed.SelectObject(NULL_PEN), fixed.SelectObject(BLACK_BRUSH), fixed.Rectangle(0, 0, 9, 9)
+    )
+    context = RasterContext(32, 32)
+    assert play(metafile, context, strict=True, rect=(0, 0, 128, 128)) == ()
+    assert sorted(context.image.getcolors()) == [(32, (255, 0, 0)), (81, (0, 0, 0)), (911, (255, 255, 255))]
+
+
+def test_embedded_metafiles_play_in_the_order_of_their_records():
+    trace = TraceContext()
+    play(nested(3), trace, rect=(0, 0, 128, 128))
+    assert [call.kwargs["x"] for call in trace.calls if call.name == "set_pixel"] == [0, 1, 2]
+    within = nested(1, fixed.Rectangle(0, 0, 9, 9)).to_bytes()
+    trace = TraceContext()
+    play(Metafile.build([multiformats(within)] * 2, frame=UNIT_FRAME), trace, rect=(0, 0, 128, 128))
+    drawn = [call.name for call in trace.calls if call.name in ("rectangle", "set_pixel")]
+    assert drawn == ["rectangle", "set_pixel"] * 2
+
+
+def test_an_omission_says_once_that_it_is_in_an_embedded_metafile():
+    unknown = fixed.AngleArc(0, 0, 5, 0.0, 90.0)
+
+    class Backend(TraceContext):
+        def invoke(self, call):
+            if call.name == "angle_arc":
+                raise UnsupportedOperation("No arcs")
+            return super().invoke(call)
+
+    (omission,) = play(nested(3, unknown), Backend(), rect=(0, 0, 128, 128))
+    assert (omission.record_index, omission.reason) == (0, "Embedded metafile: No arcs")
+    with pytest.raises(UnsupportedOperation, match="^Record 0: No arcs"):
+        play(nested(3, unknown), Backend(), strict=True, rect=(0, 0, 128, 128))
+    (omission,) = play(nested(3, multiformats(bytes(200))), TraceContext(), rect=(0, 0, 128, 128))
+    assert omission.reason.count("Embedded metafile: ") == 1
+
+
+def test_the_work_and_the_memory_of_embedded_metafiles_are_limited():
+    with pytest.raises(ResourceLimitError, match="work"):
+        play(nested(200), RasterContext(16, 16, max_bitmap_pixels=1), rect=(0, 0, 128, 128))
+    # A header of a hundred bytes can ask for a table of 65535 handles.
+    with pytest.raises(ResourceLimitError, match="memory"):
+        play(nested(1100, handles=65535), TraceContext(trace_calls=False), rect=(0, 0, 128, 128))
 
 
 CLIP = fixed.IntersectClipRect(0, 0, 8, 128)

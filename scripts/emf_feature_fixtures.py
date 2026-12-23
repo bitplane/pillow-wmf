@@ -1724,9 +1724,9 @@ def nested_reset(d):
     d.add(fixed.LineTo(d.u(100), d.u(124)))
 
 
-def embedded_emf(records):
+def embedded_emf(records, **header):
     """A comment with an EMF of these records, which plays 1:1 with a drawing of 128 units."""
-    data = Metafile.build(records, frame=(0, 0, 3388, 3383)).to_bytes()
+    data = Metafile.build(records, **{"frame": (0, 0, 3388, 3383)} | header).to_bytes()
     header = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 128, 128, 1)
     return variable.Comment(header + struct.pack("<4I", 0x464D4520, 0x00010000, len(data), 44) + data)
 
@@ -1811,6 +1811,37 @@ def nested_state(d):
         if index == 11:
             d.add(fixed.EndPath(), fixed.StrokeAndFillPath(0, 0, 0, 0))
         d.add(restore, fixed.Rectangle(x + 24, y + 18, x + 32, y + 31))
+
+
+def nested_empty_and_deep(d):
+    """Embedded files without a picture, which the outer file goes on after, and files embedded in one another."""
+
+    def empty(*records):
+        """What Windows writes for a recording that drew nothing."""
+        return embedded_emf(records, bounds=(0, 0, -1, -1), frame=(0, 0, -26, -26))
+
+    pixel = fixed.SetPixelV
+    changes = fixed.SetROP2(7), fixed.SetWorldTransform(1.5, 0.0, 0.0, 1.5, 7.0, 3.0), fixed.SaveDC()
+    embedded = [
+        (empty(),),
+        (empty(*changes, fixed.IntersectClipRect(0, 0, 1, 1)),),
+        (embedded_emf([pixel(4, 4, 0x0000FF), empty(*changes), fixed.Rectangle(80, 4, 88, 12)]),),
+        (fixed.BeginPath(), empty(*changes)),
+    ]
+    for index, records in enumerate(embedded):
+        d.pen(PS_SOLID, 3, 0x008000)
+        d.brush(BS_HATCHED, 0x0000C0, HS_DIAGCROSS)
+        d.add(*records, fixed.Rectangle(32 * index + 4, 14, 32 * index + 28, 34))
+    d.add(fixed.EndPath(), fixed.StrokeAndFillPath(0, 0, 0, 0))
+
+    # Each file draws at its own place before and after the one within it, and hands on a world that moves a pixel.
+    records = []
+    for level in reversed(range(60)):
+        color = 0x40 + 2 * level << 8 * (level % 3)
+        move = fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, 1.0, float(level % 2), 2)
+        pixels = [pixel(8, y, color) for y in range(48, 80, 4)]
+        records = [embedded_emf([*pixels, move, *records, fixed.Rectangle(4 + level, 90, 6 + level, 100 + level % 7)])]
+    d.add(*records, fixed.Rectangle(4, 118, 124, 124))
 
 
 def transform_limits(d):
@@ -2650,6 +2681,43 @@ def text_records(d):
     d.add(poly_text(text.PolyTextOutW, ((d.u(4), d.u(88), w("AB"), 0, (0, 0, -1, -1), None),)))
 
 
+def text_small(indexed):
+    def drawing(d):
+        """SmallTextOut in 16 and in 8 bits, with and without a rectangle, beside the same run as ExtTextOutW.
+
+        It is of characters, or of the glyph indices of the same ones. The last
+        row then has some past the face's, which as characters are letters.
+        """
+        text_font(d, -d.u(14), "Pillow WMF Encoding")
+        d.add(fixed.SetTextColor(0x802000), fixed.SetBkColor(0xC0E0F0))
+        opaque, clipped, no_rectangle, eight_bits = 0x02, 0x04, 0x100, 0x200
+        rows = (
+            ((2, 3, 1, 2), 0, 1),
+            ((3, 2, 3), opaque, 1),
+            ((2, 2, 3), clipped, 1),
+            ((3, 3, 2), 0, 2),
+            ((2, 3, 3), opaque | clipped, 2),
+            ((0x41, 3, 0x42), 0, 2),
+        )
+        characters = {1: " ", 2: "A", 3: "B", 0x41: "\xe9", 0x42: "A"}
+        for row, (glyphs, options, background) in enumerate(rows):
+            d.add(fixed.SetBkMode(background))
+            y = 3 + 21 * row
+            words = "".join(map(chr if indexed else characters.get, glyphs))
+            options |= 0x10 if indexed else 0
+            for column, small in enumerate((None, 0, eight_bits, no_rectangle, no_rectangle | eight_bits)):
+                x = 2 + 25 * column
+                rectangle = d.rect(x + 3, y + 2, x + 22, y + 10)
+                if small is None:
+                    d.add(ext_text_w(d, d.u(x), d.u(y), words, options=options, rectangle=rectangle))
+                    continue
+                data = words.encode("latin-1" if small & eight_bits else "utf-16-le")
+                bounds = None if small & no_rectangle else rectangle
+                d.add(text.SmallTextOut(d.u(x), d.u(y), options | small, 1, *TEXT_SCALES, bounds, data))
+
+    return drawing
+
+
 def text_transforms(d):
     """Controlled-font text under non-uniform, mirrored and rotating world transforms, in both record modes."""
     d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1))
@@ -3294,6 +3362,7 @@ FEATURES = (
     ("record-culling-dense", record_culling(True), (128,)),
     ("nested-reset", nested_reset, (128,)),
     ("nested-state", nested_state, (128,)),
+    ("nested-empty-and-deep", nested_empty_and_deep, (128,)),
     ("transform-limits", transform_limits, (51,)),
     ("gradient-rop2", gradient_rop2, (128,)),
     ("rotated-insideframe", rotated_insideframe, (128, 51)),
@@ -3320,6 +3389,8 @@ FEATURES = (
     ("text-apart-ink", text_apart_ink, (128,)),
     ("text-transforms", text_transforms, (128, 51)),
     ("text-records", text_records, (128, 51)),
+    ("text-small-glyphs", text_small(True), (128, 51)),
+    ("text-small-characters", text_small(False), (128, 51)),
     ("text-transform-styles", text_transform_styles, (128, 51)),
     ("arabic-transforms", arabic_transforms, (128, 51)),
     ("arabic-record-transforms", arabic_record_transforms, (128, 51)),
