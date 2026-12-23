@@ -2,7 +2,7 @@
 
 import pytest
 
-from pillow_wmf.emfplus.marks import composed, ordered_points, pointed
+from pillow_wmf.marks import composed, ordered_points, pointed
 
 GRAVE, ACUTE, CIRCUMFLEX, DOT, HORN = "̛̣̀́̂"
 BET, SHIN = "בש"

@@ -19,12 +19,13 @@ from functools import cached_property
 from itertools import accumulate
 from math import ceil, floor
 
+from .arabic_text import itemize_letters
 from .constants import TA_BASELINE, TA_CENTER
 from .gdi import InvalidOperation
 from .mapping import fixed, rounded
 from .numeric import float32, unscaled
 from .text_layout import TextLayout
-from .text_math import text_rotation
+from .text_math import glyph_spaces, text_rotation
 from .vector_font import VectorStrike, similarity
 
 
@@ -94,7 +95,9 @@ class _Pens:
     # The run's advance: in logical units if advances are explicit, else in 65536ths of a pixel.
     total: int
     exact: list
-    # The whole device advances summed, for an outline font without explicit advances.
+    # For an outline font without explicit advances: the sums of its device advances and the extra
+    # after each, and those in whole pixels.
+    spaced: list | None = None
     device: list | None = None
 
 
@@ -136,6 +139,8 @@ class _Run:
     reflected: bool = False
     # Whether the run is of glyph indices, or the ANSI code page holds all of its characters.
     ansi_run: bool = False
+    # Whether the run is a part of one that holds Arabic, see ``TextPreparation.plain_text``.
+    part: bool = False
     # Whether the face's advances are whole pixels (``FontFace.whole_advances``).
     whole_advances: bool = False
 
@@ -167,6 +172,11 @@ class _Run:
         """Whether the font is a raster or vector one: they advance by whole device pixels, not rounded through
         logical units, and pad an opaque run by a fixed overhang."""
         return self.font.background_overhang is not None
+
+    @property
+    def outline(self):
+        """Whether the font is an outline one."""
+        return not self.raster and not self.font.fractional_advances
 
     @cached_property
     def glyphs(self):
@@ -208,47 +218,53 @@ class _Run:
     def vertical(self):
         return self.alignment & TA_BASELINE
 
-    @property
-    def break_step(self):
-        """The break extra after each break, in 65536ths of a pixel.
-
-        Spacing accumulates before pixel placement. Fractional remainders are
-        kept instead of distributing rounded per-character additions.
-        """
-        count, extra = self.justification
-        return int(Fraction(extra * self.scale * 65536, count)) if count > 0 else 0
-
     @cached_property
     def pens(self):
         if self.advances:
             total, *totals = accumulate((advance + self.extra for advance in self.advances), initial=0)
             return _Pens(totals[-1], [total, *(total * self.scale for total in totals)])
-        scale, spacing = self.scale, int(self.extra * self.scale * 65536)
-        total, exact, device = 0, [0], [0]
-        for glyph, is_break in zip(self.glyphs, self.breaks, strict=True):
-            total += glyph.advance * 65536
-            if not self.raster or glyph.advance * 65536 + spacing > 0:
-                # Character extra never takes a raster advance to zero or below.
-                total += spacing
-            if is_break:
-                total += self.break_step
+        scale, total, exact, spaced, device = self.scale, 0, [0], [0], [0]
+        ends, begun, measured = self.item_ends, 0, 0
+        for number, (glyph, space) in enumerate(zip(self.glyphs, self.rounded_spaces, strict=True), 1):
+            total += glyph.advance * 65536 + space * 4096
+            if number in ends:
+                # The next item starts on the whole pixel this one ends in, but its measure is the nearest one.
+                measured += rounded(Fraction(total - begun, 65536)) * 65536
+                begun = total = total // 65536 * 65536
             if self.font.fractional_advances:
                 # A turned vector run places glyphs at their 28.4 pen positions.
                 exact.append(Fraction(total, 65536))
             elif self.raster:
                 # A raster run places glyphs at the spaced position rounded half up.
-                exact.append((total + 32768) >> 16)
+                exact.append(rounded(Fraction(total, 65536)))
             else:
-                # The accumulated device advance uses nearest-even ties before
-                # conversion to logical coordinates, whose rounding is distinct.
-                device.append(round(Fraction(total, 65536)))
+                # The pen rounds to a pixel before it converts to logical units, whose rounding is distinct.
+                spaced.append(Fraction(total, 65536))
+                device.append(rounded(spaced[-1]))
                 # Halves round up on the page: down along a run that goes back over it.
                 exact.append(self._logical(device[-1], down=self.quarters == 2) * scale)
-        return _Pens(total, exact, None if self.raster or self.font.fractional_advances else device)
+        if len(device) > 1 and not self.part:
+            # The extent of a whole run counts whole pixels alone.
+            device[-1] = total // 65536
+            exact[-1] = self._logical(device[-1], down=self.quarters == 2) * scale
+        return _Pens(measured if ends else total, exact, *((spaced, device) if self.outline else ()))
+
+    @cached_property
+    def item_ends(self):
+        """How many glyphs come before the end of each item of one script, where a run is placed item by item.
+
+        Windows does so with characters that the ANSI code page doesn't hold. Only extra can tell.
+        """
+        if self.ansi_run or self.part or not self.outline or not any(self.rounded_spaces):
+            return ()
+        return {indices[-1] + 1 for _, indices in itemize_letters(self.characters, range(len(self.characters)))}
 
     @property
     def box_pens(self):
-        """Where the opaque cell takes each glyph to be: of characters, by logical units however they are drawn."""
+        """Where the opaque cell takes each glyph to be: of characters, by logical units however they are drawn,
+        unless spaced."""
+        if self.spaced:
+            return self.pens.spaced
         indexed = self.glyph_indices is not None and self.pens.device is not None and not self.quarters
         return self.pens.device if indexed else self.pens.exact
 
@@ -256,6 +272,11 @@ class _Run:
         """A device length in whole logical units, through the float32 inverse scale; a half rounds up, or ``down``."""
         length = float32(pen * float32(1 / float32(float(self.scale))))
         return -rounded(-length) if down else rounded(length)
+
+    @property
+    def spaced(self):
+        """Whether character extra has an outline run placed and measured by pens between pixels."""
+        return bool(self.extra) and self.pens.spaced is not None
 
     @cached_property
     def rises(self):
@@ -337,12 +358,12 @@ class _Run:
             return self.aligned_x, offsets, rises
         turned = self.quarters
         if not self.advances and not turned:
-            # Without advances, each glyph rounds from the precise reference point: by
-            # its whole device advances if it has a glyph index, or in a face that GDI finds
-            # maps a few test characters (``FontFace.whole_advances``), otherwise by the
-            # logical units they round to.
-            if (self.whole_advances or self.glyph_indices is not None) and self.pens.device is not None:
-                return self.aligned_x, self.pens.device, rises
+            # Without advances, each glyph rounds from the precise reference point: by its
+            # device advances and the extra between them if it has a glyph index, with character
+            # extra, or in a face that GDI finds maps a few test characters
+            # (``FontFace.whole_advances``), otherwise by the logical units they round to.
+            if (self.extra or self.whole_advances or self.glyph_indices is not None) and self.pens.spaced is not None:
+                exact = self.pens.spaced
             start = precise[0]
             return self.aligned_x, [rounded(start + offset) - rounded(start) for offset in exact], rises
         if turned and not self.advances:
@@ -368,20 +389,10 @@ class _Run:
 
     @cached_property
     def turned_pens(self):
-        """The pens that place an outline run turned by right angles.
-
-        With character extra they are sums of whole device advances, the
-        extra after each rounded to 28.4.
-        """
-        if self.advances:
-            return self.pens.exact
-        if not self.extra:
-            return self.pens.device if self.whole_advances else self.pens.exact
-        steps = (
-            Fraction(glyph.advance * 16 + space, 16)
-            for glyph, space in zip(self.glyphs, self.rounded_spaces, strict=True)
-        )
-        return list(accumulate(steps, initial=0))
+        """The pens that place an outline run turned by right angles."""
+        if self.spaced:
+            return self.pens.spaced
+        return self.pens.device if self.whole_advances and not self.advances else self.pens.exact
 
     @property
     def turned_end(self):
@@ -391,14 +402,10 @@ class _Run:
     @cached_property
     def rounded_spaces(self):
         """The character and break extra after each glyph, in whole 28.4 units."""
-        count, justification = self.justification
-        device = self.device_scale
-        extra, justified = _fixed_steps((self.extra * self.scale * device, justification * self.scale * device))
-        gap = int(justified / count) if count > 0 else 0
-        return [
-            _space(glyph.advance * 16, extra, gap * is_break)
-            for glyph, is_break in zip(self.glyphs, self.breaks, strict=True)
-        ]
+        scale = self.scale * self.device_scale
+        count, justified = self.justification
+        extra, justified = _fixed_steps((self.extra * scale, justified * scale))
+        return glyph_spaces([glyph.advance * 16 for glyph in self.glyphs], self.breaks, extra, count, justified)
 
     def _moved_back(self, total):
         """How far the alignment moves a run of a 28.4 length back."""
@@ -631,8 +638,8 @@ class _Run:
         total, scale = self.pens.total, self.scale
         if self.advances:
             return ceil(total * scale)
-        if self.turned_outline and self.extra:
-            return ceil(self.turned_pens[-1])
+        if self.spaced:
+            return ceil(self.pens.spaced[-1])
         if self.raster:
             # Spacing a raster run in 16.16 fixed point leaves a fraction that the
             # opaque cell rounds up.
@@ -644,7 +651,7 @@ class _Run:
             # The cell takes the rounded logical extent, in 28.4: under a
             # non-uniform GM_ADVANCED scale, or for a run of characters that the
             # ANSI code page holds.
-            return ceil(Fraction(rounded(rounded(unscaled(Fraction(total, 65536), scale)) * scale * 16), 16))
+            return ceil(Fraction(rounded(rounded(unscaled(Fraction(total // 65536), scale)) * scale * 16), 16))
         # Other runs floor it.
         return ceil((Fraction(total, 65536) // scale) * scale)
 
@@ -757,7 +764,7 @@ class _Run:
         scale, device = self.scale, self.device_scale
         if self.advances:
             return [float((advance + self.extra) * scale * device * 16) for advance in self.advances], None
-        if not self.extra and not self.break_step:
+        if not self.extra and not any(self.justification):
             return None, None
         return None, [float(space) for space in self.rounded_spaces]
 
@@ -1021,15 +1028,6 @@ class _TurnedRun(_SlantedRun):
         xs, ys = zip(*((dx - sx, dy - sy) for dx, dy in self.placed[1]), strict=True)
         left, right, top, bottom = x + (min(xs) >> 4), x - (-max(xs) >> 4), y + (min(ys) >> 4), y - (-max(ys) >> 4)
         return self._past_far_edge(((left, top), (right, top), (right, bottom), (left, bottom)))
-
-
-def _space(advance, extra, gap):
-    """What character extra and a break's own extra add to an advance.
-
-    Character extra that would take the advance to zero or below is left out; a break shrinks to nothing.
-    """
-    spaced = advance + extra if advance + extra > 0 else advance
-    return max(spaced + gap, min(spaced, 0)) - advance
 
 
 def _fixed_steps(offsets):

@@ -197,7 +197,8 @@ def test_punctuation_read_left_to_right_is_shaped_reversed(text, glyphs, advance
     request = FontRequest(height=-20, charset=1, quality=3, face_name=CASES["FACE"])
     face = FONTS.resolve(request)
     run = ArabicRun(dc._text_preparation(), request, face, "ب", False, (0, 0), 24, 0, ())
-    item = run._shape_arabic(run.strike, text, list(range(len(text))), False)
+    run.characters = text
+    item = run._shape(False, ARABIC, False, list(range(len(text))))
     assert item.glyphs == [face.cmap[ord(character)] for character in glyphs]
     assert tuple(item.advances) == advances
 

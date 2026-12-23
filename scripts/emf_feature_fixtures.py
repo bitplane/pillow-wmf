@@ -2889,6 +2889,44 @@ def arabic_numbers(d):
             d.add(ext_text_w(d, x, y + d.u(14), string, options=options, advances=advances))
 
 
+def syriac(d):
+    """Syriac joined, marked, among Latin and digits and read either way, natural and spaced.
+
+    The face's bars tell each form by its height. The last rows have Alaph after each kind of letter that does not
+    join it, within the text and at its end, with marks, joiners and what ends a word beside it.
+    """
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
+    alaph, beth, dalath, waw, lamadh, pthaha = "\u0710\u0712\u0715\u0718\u0720\u0730"
+    abbreviation, stop, forced = "\u070f", "\u0700", "\u202d"
+    word = beth + lamadh + beth + alaph + " " + beth + " " + dalath + alaph
+    ends = beth + alaph + beth + " " + alaph * 2 + " " + lamadh + alaph
+    marked = beth + pthaha + lamadh + pthaha + beth + " " + pthaha + beth
+    mixed = f"A {beth}{lamadh}{alaph} 1{beth}"
+    signs = f"{abbreviation}{beth}{lamadh}{stop} {beth}\u200d {beth}\u200c{beth}"
+    after = f"{waw}{alaph} {beth}{waw}{alaph} {waw}{alaph}"
+    alaphs = f"{dalath}{alaph} {beth}{alaph}{alaph} {alaph}{alaph}"
+    points = f"{pthaha}{beth} {waw}{pthaha}{alaph} {waw}{alaph}{pthaha}"
+    joiners = f"{waw}\u200c{alaph} {beth}\u200c{alaph} \u200d{alaph}"
+    stops = f"{waw}{alaph}{stop} {dalath}{alaph}1 {waw}{alaph}{beth}"
+    # For each column a string, its options and whether it is spaced.
+    rows = (
+        ((word, 0, False), (word, 0, True)),
+        ((ends, 0, False), (ends, 0, True)),
+        ((marked, 0, False), (marked, 0, True)),
+        ((mixed, 0, False), (mixed, 0x80, False)),
+        ((mixed, 0, True), (mixed, 0x80, True)),
+        ((signs, 0, False), (forced + beth + lamadh + pthaha + beth, 0, False)),
+        ((after, 0, False), (alaphs, 0, False)),
+        ((points, 0, False), (points, 0, True)),
+        ((joiners, 0, False), (stops, 0, False)),
+    )
+    text_font(d, -d.u(10), "Pillow WMF Syriac")
+    for row, columns in enumerate(rows):
+        for column, (string, options, spaced) in enumerate(columns):
+            advances = tuple(d.u(8 - index % 3) for index in range(len(string))) if spaced else ()
+            d.add(ext_text_w(d, d.u(3 + 62 * column), d.u(11 + 14 * row), string, options=options, advances=advances))
+
+
 def text_minimum_em(d):
     """Text a transform squashes below the font driver's 2 pixel em, and to glyphs too narrow to draw."""
     d.add(fixed.SetTextColor(0x802000), fixed.SetBkColor(0xC0E0F0))
@@ -3019,6 +3057,111 @@ def rle_bands(d):
     placement = (d.u(4), d.u(60), 2, 1, 8, 5)
     blocks = (offset, len(info), offset + len(info), len(bits), 0, 1, 6)
     d.add(bitmaps.SetDIBitsToDevice(0, 0, 0, 0, *placement, *blocks, info + bits))
+
+
+def advanced_round_rects(d):
+    """Upright rounded boxes of GM_ADVANCED whose sides are an odd number of sixteenths of a pixel long.
+
+    Scaled up and down, mirrored, with a clockwise arc direction, and with each kind of pen. Below them are
+    boxes without width or height, and corners without either.
+    """
+    d.brush(BS_SOLID, 0xCC8844)
+    pens = (PS_SOLID, 0), (PS_SOLID, 3), (PS_NULL, 0), (PS_INSIDEFRAME, 4)
+    boxes = (3, 2, 27, 15, 30, 17), (3, 2, 16, 14, 8, 9), (2, 3, 25, 14, 11, 5), (2, 2, 15, 13, 13, 11)
+    worlds = (0.9425, 1.7694), (-1.0683, 1.3131), (0.8142, -1.5637), (-0.9425, -1.6869)
+    for row, (across, down) in enumerate(worlds):
+        d.add(fixed.SetArcDirection(1 + row // 2))
+        for column, (pen, box) in enumerate(zip(pens, boxes, strict=True)):
+            d.pen(*pen, 0x402010)
+            left, top = 32 * column + 32 * (across < 0), 25 * row + 25 * (down < 0)
+            d.add(fixed.SetWorldTransform(across, 0.0, 0.0, down, float(left), float(top)))
+            d.add(fixed.RoundRect(*box))
+    d.add(fixed.SetArcDirection(1))
+    d.brush(BS_HATCHED, 0x0000C0, HS_DIAGCROSS)
+    d.add(fixed.SetWorldTransform(1.4333, 0.0, 0.0, 1.4333, 0.0, 100.0))
+    for column, (pen, mode) in enumerate(
+        (((PS_SOLID, 0), 13), ((PS_NULL, 0), 13), ((PS_NULL, 0), 6), ((PS_DASH, 0), 7))
+    ):
+        d.pen(*pen, 0x402010)
+        d.add(fixed.SetROP2(mode))
+        x = 1 + 22 * column
+        d.add(fixed.RoundRect(x, 1, x, 9, 5, 4), fixed.RoundRect(x + 3, 1, x + 14, 1, 5, 4))
+        d.add(fixed.RoundRect(x + 3, 3, x + 11, 9, 0, 4), fixed.RoundRect(x + 13, 3, x + 20, 9, 5, 0))
+        d.add(fixed.RoundRect(x + 3, 11, x + 11, 18, 1, 1), fixed.RoundRect(x + 13, 11, x + 20, 18, -5, 40))
+
+
+def many_clip_rectangles(d):
+    """HALFTONE stretches with colour adjustment through a comb of nine rectangles, and of ten.
+
+    The clip has two more rectangles that lie outside each picture, before and after it.
+    """
+    transfer_background(d)
+    d.add(fixed.SetStretchBltMode(HALFTONE))
+    d.add(fixed.SetColorAdjustment(24, 0, 0, 10000, 10000, 10000, 0, 10000, 0, 0, 40, -30))
+    larger = rgb_dib(60, 38, lambda x, y: (x * 4, y * 6, 250 - 2 * x - 3 * y))
+    # Enlarged by each filter, turned over both ways, made smaller, and with too few colours to be filtered.
+    cells = (9, SOURCE, 1, 1), (10, SOURCE, 1, 1), (10, SOURCE, 1, -1), (10, SOURCE, -1, 1), (10, larger, 1, 1)
+    for index, (count, source, across, down) in enumerate((*cells, (10, STRIPES, 1, 1))):
+        left, top = 3 + 62 * (index % 2), 3 + 42 * (index // 2)
+        right, bottom = left + 56, top + 36
+        comb = [(x, top + 4, x + 3, bottom - 5) for x in range(left + 5, left + 5 + 5 * count, 5)]
+        outside = (left - 2, top - 2, left - 1, top - 1), (right + 1, bottom + 1, right + 2, bottom + 2)
+        d.add(variable.ExtSelectClipRgn(RGN_COPY, region_data([outside[0], *comb, outside[1]])))
+        corner = left if across > 0 else right, top if down > 0 else bottom
+        _stretch_dib_rop(d, (*corner, 56 * across, 36 * down), source, SRCCOPY)
+
+
+def rle_cut_short(d):
+    """RLE8 and RLE4 bitmaps whose size ends them within their last command, drawn as they are and stretched.
+
+    The last command holds literal pixels: all of them, without the byte that pads them, or only some.
+    """
+    transfer_background(d)
+    colors = [(37 * i % 256, 91 * i % 200, 60 + 53 * i % 190) for i in range(16)]
+    table = b"".join(bytes((b, g, r, 0)) for r, g, b in colors)
+    lines = {8: bytes((8, 1, 0, 0, 3, 2, 0, 0, 2, 3)), 4: bytes((8, 0x11, 0, 0, 3, 0x22, 0, 0, 2, 0x33))}
+    literals = {
+        8: ((5, "0405060708 00"), (5, "0405060708"), (5, "04050607"), (6, "040506070809"), (6, "0405060708"), (6, "04"))
+        + ((6, ""), (7, "04050607080900"), (7, "040506070809")),
+        4: ((5, "45678000"), (5, "456780"), (5, "4567"), (3, "4560"), (3, "45"), (6, "456789"), (6, "4567")),
+    }
+    streams = [
+        (depth, bytes((0, count)) + bytes.fromhex(data)) for depth in literals for count, data in literals[depth]
+    ]
+    streams += (8, b"\5"), (8, b"\0\2\1"), (8, b"\0\2")
+    offset = 8 + struct.calcsize("<" + bitmaps.SetDIBitsToDevice.wire_layout)
+    for index, (depth, last) in enumerate(streams):
+        bits = lines[depth] + last
+        info = struct.pack("<IiiHHIIiiII", 40, 8, 4, 1, depth, 1 + (depth == 4), len(bits), 0, 0, 16, 0) + table
+        # What follows the bits in the record would show as pixels of the last two colours.
+        source, blocks = info, (offset, len(info), offset + len(info), len(bits), 0)
+        data = info + bits + bytes((0xEF, 0xFE, 0xEF, 0xFE))[: -len(bits) % 4]
+        x, y = 4 + 12 * (index % 10), 6 + 60 * (index // 10)
+        d.add(bitmaps.SetDIBitsToDevice(0, 0, 0, 0, x, y, 0, 0, 8, 4, *blocks, 0, 4, data))
+        d.add(bitmaps.SetDIBitsToDevice(0, 0, 0, 0, x, y + 6, 0, 0, 8, 3, *blocks, 0, 3, data))
+        offset2 = 8 + struct.calcsize("<" + bitmaps.StretchDIBits.wire_layout)
+        fields = offset2, len(source), offset2 + len(source), len(bits), 0, SRCCOPY
+        d.add(bitmaps.StretchDIBits(0, 0, 0, 0, x, y + 12, 0, 0, 8, 4, *fields, 8, 4, data))
+        d.add(bitmaps.StretchDIBits(0, 0, 0, 0, x, y + 18, 0, 0, 8, 4, *fields, 10, 14, data))
+        d.add(bitmaps.StretchDIBits(0, 0, 0, 0, x, y + 48, 0, 0, 8, 4, *fields, 10, -14, data))
+    # Where an RLE4 stream ends after an odd number of pixels: two rows, stretched below the others.
+    pixels = "0003 4560"
+    ends = ["03 45", "02 45", f"{pixels} 0000", f"{pixels} 0001", f"{pixels} 0004 12", f"{pixels} 0002 01"]
+    ends += [f"{pixels} 05", f"{pixels} 02 45", f"{pixels} 0002 0100", "03 45 0001", "01 44 0004 5678"]
+    ends += ["01 44 0003 5670", "04 11 0005 45678000", "01 45", "", "03 45 0000"]
+    ways = [((0, 0, 8, 2), (10, 5), SRCCOPY, 3)] * len(ends)
+    ends += [pixels] * 4
+    ways += ((1, 0, 7, 2), (7, 2), SRCCOPY, 3), ((0, 0, 8, 2), (10, 5), 0x00C000CA, 3)
+    ways += ((0, 0, 8, 2), (10, 5), SRCCOPY, HALFTONE), ((0, 0, 8, 2), (8, 2), SRCCOPY, 3)
+    d.brush(BS_SOLID, 0x00FFFF)
+    for index, (end, (part, size, rop, mode)) in enumerate(zip(ends, ways, strict=True)):
+        bits = b"\x08\x11\0\0" + bytes.fromhex(end)
+        info = struct.pack("<IiiHHIIiiII", 40, 8, 2, 1, 4, 2, len(bits), 0, 0, 16, 0) + table
+        data = info + bits + bytes((0xEF, 0xFE, 0xEF, 0xFE))[: -len(bits) % 4]
+        x, y = 4 + 12 * (index % 10), 116 + 6 * (index // 10)
+        fields = offset2, len(info), offset2 + len(info), len(bits), 0, rop
+        d.add(fixed.SetStretchBltMode(mode))
+        d.add(bitmaps.StretchDIBits(0, 0, 0, 0, x, y, *part, *fields, *size, data))
 
 
 def invalid_modes(d):
@@ -3426,6 +3569,7 @@ FEATURES = (
     ("arabic-record-transforms", arabic_record_transforms, (128, 51)),
     ("arabic-transform-styles", arabic_transform_styles, (128, 51)),
     ("arabic-numbers", arabic_numbers, (128, 51)),
+    ("syriac", syriac, (128, 51)),
     ("text-minimum-em", text_minimum_em, (128,)),
     ("text-slants", text_slants, (128,)),
     ("text-stretched-ems", text_stretched_ems, (128,)),
@@ -3438,6 +3582,9 @@ FEATURES = (
     ("text-justification", text_justification, (128, 51)),
     ("plgblt-mirrored-masks", plgblt_mirrored_masks, (128,)),
     ("rle-bands", rle_bands, (128,)),
+    ("rle-cut-short", rle_cut_short, (128,)),
+    ("many-clip-rectangles", many_clip_rectangles, (128,)),
+    ("advanced-round-rects", advanced_round_rects, (128,)),
     ("invalid-modes", invalid_modes, (128,)),
     ("state-calls", state_calls, (128,)),
     ("layout-turns", layout_turns, (128,)),

@@ -22,6 +22,8 @@ from .sources import Source
 
 SCALE = 8192
 CACHED_ROWS = 5
+# More clip rectangles than this leave the engine's output rectangle loose.
+TIGHT_CLIP_RECTANGLES = 9
 
 
 def _instance_cache(instance, method, columns=0):
@@ -41,6 +43,28 @@ def _instance_cache(instance, method, columns=0):
 class HalftoneMode(Enum):
     NOOP = auto()
     REPLICATE = auto()
+
+
+def output_bounds(clip, surface, destination):
+    """The rectangle the engine draws, whose low corner sets the phase of its scans and dither.
+
+    It is the extent of the clip inside the destination, unless more than nine
+    of the clip's rectangles meet the destination: then the engine uses the
+    extent of the whole clip, cut to the destination.
+    """
+    left, top, right, bottom = destination
+    rectangles = list(clip.within((0, 0, surface.width, surface.height)).rectangles())
+    visible = [r for r in rectangles if r[0] < right and left < r[2] and r[1] < bottom and top < r[3]]
+    if not visible:
+        return None
+    if len(visible) <= TIGHT_CLIP_RECTANGLES:
+        rectangles = visible
+    return (
+        max(left, min(r[0] for r in rectangles)),
+        max(top, min(r[1] for r in rectangles)),
+        min(right, max(r[2] for r in rectangles)),
+        min(bottom, max(r[3] for r in rectangles)),
+    )
 
 
 def replication_candidate(sw, sh, width, height):

@@ -4,6 +4,7 @@ import struct
 from functools import partial
 
 from ..budget import charge_painting
+from ..dib_rle import decode_rle, rle_commands
 from .areas import Box
 from .constants import InterpolationMode, PixelFormat, WrapMode
 from .image_drawing import draw_image
@@ -62,37 +63,26 @@ def read(header: bytes, table: bytes, bits: bytes, limit: int) -> StoredPixels |
 def _unpacked_runs(data: bytes, width: int, height: int) -> bytes | None:
     """Rows of run-length encoded indexes with their padding, in the order of the file.
 
-    What the runs leave out has the index 0, and what reaches beyond a row is
-    cut off. None where GDI+ leaves the bitmap to GDI: without runs, or with
-    runs beyond its last row.
+    What the runs leave out has the index 0. None where GDI+ leaves the bitmap to GDI: without runs, with runs beyond
+    its last row, or with runs that end within one or within literal pixels. They may end within a delta.
     """
     if not data:
         return None
-    rows = [bytearray(width) for _ in range(abs(height))]
-    padding = bytes(-width % 4)
-    at = x = y = 0
-    while at + 1 < len(data):
-        count, value = data[at : at + 2]
-        at += 2
+    rows, y, last = abs(height), 0, 0
+    for at, end, count, value in rle_commands(data, 8):
+        last = end
+        if value == 1 and not count:
+            break
         if count or value > 2:
-            if y >= len(rows):
+            if y >= rows:
                 return None
-            indexes = bytes((value,)) * count if count else data[at : at + value]
-            if not count:
-                at += value + value % 2
-            visible = indexes[: max(width - x, 0)]
-            rows[y][x : x + len(visible)] = visible
-            x += len(indexes)
-        elif value == 0:
-            x, y = 0, y + 1
-        elif value == 1:
-            break
-        elif at + 1 < len(data):
-            x, y = x + data[at], y + data[at + 1]
-            at += 2
         else:
-            break
-    return b"".join(bytes(row) + padding for row in rows)
+            y += data[at + 3] if value else 1
+    else:
+        if last < len(data) and not data.startswith(b"\0\2", last):
+            return None
+    indexes, padding = decode_rle(data, width, rows, 8)[0], bytes(-width % 4)
+    return b"".join(indexes[at : at + width] + padding for at in range(0, width * rows, width))
 
 
 class _Rows:

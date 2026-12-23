@@ -309,7 +309,7 @@ class TextPreparation(LanguagePackText):
         return decoded.text, None, advances, rises
 
     def _arabic_text(self, args, face, characters, reversed_reading, origin, advances):
-        """Lay out a run that holds Arabic. It takes the DC's own font and alignment; its parts map them."""
+        """Lay out a run that holds Arabic or Syriac. It takes the DC's own font and alignment; its parts map them."""
         options = args.get("options", 0)
         run = ArabicRun(
             self,

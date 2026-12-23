@@ -1,6 +1,7 @@
 """Changes to the clip region of a DC that records, which the bounds of what is drawn next show.
 
-``clip_calls.json.gz`` holds the records Windows made of the cases in ``scripts/recorded_clip_cases.py``.
+``clip_calls.json.gz`` holds the records Windows made of the cases in ``scripts/recorded_clip_cases.py``,
+and what GetClipBox gives before anything is drawn on a DC with a bitmap of 128x128 pixels.
 """
 
 import gzip
@@ -13,6 +14,7 @@ import pytest
 from test_emf_recorder import FONTS, defined_bytes, text_font
 from test_state_calls import pairs, parse
 
+from pillow_wmf import RasterContext
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.clip import RegionMask
 from pillow_wmf.emf import Recorder, recorder
@@ -48,7 +50,16 @@ def perform(dc, case):
 
 @pytest.mark.parametrize("case", CASES, ids=range(len(CASES)))
 def test_records_are_those_of_windows(case):
-    assert perform(Recorder(fonts=FONTS), case).to_bytes() == defined_bytes(bytes.fromhex(NATIVE[case]))
+    assert perform(Recorder(fonts=FONTS), case).to_bytes() == defined_bytes(bytes.fromhex(NATIVE[case]["records"]))
+
+
+@pytest.mark.parametrize("case", CASES, ids=range(len(CASES)))
+def test_the_clip_box_is_that_of_windows(case):
+    dc = RasterContext(128, 128, fonts=FONTS)
+    if before := case.partition("pen 0; polyline")[0].rstrip("; "):
+        perform(dc, before)
+    box = NATIVE[case]["box"]
+    assert dc.get_clip_box() == (box and tuple(box))
 
 
 def _comb(dc, teeth):

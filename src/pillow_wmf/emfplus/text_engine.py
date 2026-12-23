@@ -11,6 +11,7 @@ from ..font_scaler import OBLIQUE, fix
 from ..glyph import Glyph
 from ..numeric import float32
 from ..objects import FontRequest
+from ..shaped_glyphs import Shaping
 from ..text import OUT_TT_ONLY_PRECIS, FontCollection
 from . import aliased
 from .antialias import EIGHT_BY_FOUR
@@ -31,7 +32,6 @@ from .glyphs import (
 from .inks import Ink
 from .objects import Font
 from .outline import Outline
-from .shaped_glyphs import Shaping
 from .single import Matrix, PointF, add, divide, f32, sub
 from .text_layers import (
     DEFAULT_CONTRAST,
