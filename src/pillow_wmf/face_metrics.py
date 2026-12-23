@@ -138,5 +138,5 @@ class UprightMetrics:
                     subtable = getattr(subtable, "ExtSubTable", subtable)
                     if subtable.LookupType == 1:
                         pairs = subtable.mapping.items()
-                        result.update((font.getGlyphID(old), font.getGlyphID(new)) for old, new in pairs)
+                        result.update((old, new) for old, new in pairs if new < font.getGlyphCount())
         return result

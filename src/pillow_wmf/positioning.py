@@ -23,7 +23,7 @@ the column by the anchors' heights, and the earlier glyph, or from right to
 left the later one, takes their distance across as its width.
 """
 
-from .opentype import MARK, OpenTypeLayout
+from .opentype import MARK, OpenTypeLayout, check_places
 
 
 class Positions(OpenTypeLayout):
@@ -38,18 +38,17 @@ class Positions(OpenTypeLayout):
         self.units_per_em = font["head"].unitsPerEm
 
     def _subtable(self, kind, table):
-        ids = self._glyph
         if kind in (7, 8):
             return self._context_table(kind == 8, table)
         if kind == 1:
             values = table.Value if table.Format == 2 else [table.Value] * len(table.Coverage.glyphs)
-            return {ids(name): _value(value) for name, value in zip(table.Coverage.glyphs, values, strict=False)}
+            return {glyph: _value(value) for glyph, value in zip(table.Coverage.glyphs, values, strict=False)}
         if kind == 2:
             return self._pairs(table)
         if kind == 3:
             return {
-                ids(name): (_anchor(record.EntryAnchor), _anchor(record.ExitAnchor))
-                for name, record in zip(table.Coverage.glyphs, table.EntryExitRecord, strict=False)
+                glyph: (_anchor(record.EntryAnchor), _anchor(record.ExitAnchor))
+                for glyph, record in zip(table.Coverage.glyphs, table.EntryExitRecord, strict=False)
             }
         if kind not in (4, 5, 6):
             raise ValueError(f"GPOS lookup type {kind}")
@@ -71,37 +70,40 @@ class Positions(OpenTypeLayout):
         nested = kind == 5
         return (
             {
-                ids(name): (record.Class, _anchor(record.MarkAnchor))
-                for name, record in zip(marks.glyphs, mark_array.MarkRecord, strict=False)
+                glyph: (record.Class, _anchor(record.MarkAnchor))
+                for glyph, record in zip(marks.glyphs, mark_array.MarkRecord, strict=False)
             },
             {
-                ids(name): [list(map(_anchor, part)) for part in anchors] if nested else list(map(_anchor, anchors))
-                for name, anchors in zip(targets.glyphs, bases, strict=False)
+                glyph: [list(map(_anchor, part)) for part in anchors] if nested else list(map(_anchor, anchors))
+                for glyph, anchors in zip(targets.glyphs, bases, strict=False)
             },
         )
 
     def _pairs(self, table):
-        ids = self._glyph
-        covered = [ids(name) for name in table.Coverage.glyphs]
+        covered = table.Coverage.glyphs
         both = bool(table.ValueFormat2)
         if table.Format == 1:
             return (
                 both,
                 {
                     first: {
-                        ids(record.SecondGlyph): (_value(record.Value1), _value(record.Value2))
+                        record.SecondGlyph: (_value(record.Value1), _value(record.Value2))
                         for record in pairs.PairValueRecord
                     }
                     for first, pairs in zip(covered, table.PairSet, strict=False)
                 },
                 None,
             )
-        firsts = self._ids_of(table.ClassDef1.classDefs)
-        seconds = self._ids_of(table.ClassDef2.classDefs)
+        firsts = dict(table.ClassDef1.classDefs)
+        seconds = dict(table.ClassDef2.classDefs)
         rows = [
             [(_value(record.Value1), _value(record.Value2)) for record in row.Class2Record]
             for row in table.Class1Record
         ]
+        # What has no second class is of class 0.
+        last = max(seconds.values(), default=0)
+        for row in rows:
+            check_places([last], row)
         return both, {first: rows[firsts.get(first, 0)] for first in covered}, seconds
 
     def position(self, entries, advances, size, lookups=None, *, backward=True, found=None):
@@ -126,19 +128,19 @@ class Positions(OpenTypeLayout):
             found.update(attached=run.attached, widths=run.widths)
         return run.settled()
 
-    def _apply_at(self, run, position, lookup, features):
+    def _apply_at(self, run, position, lookup, features, depth=0):
         """Apply the first subtable of ``lookup`` that positions the glyph; the position after, or None."""
         apply = {1: self._single, 2: self._pair, 3: self._cursive, 4: self._mark, 5: self._mark, 6: self._mark}.get(
-            lookup.kind, self._contextual
+            lookup.kind
         )
         for table in lookup.subtables:
-            following = apply(run, position, lookup, table)
+            if apply is None:
+                following = self._apply_context(run, position, lookup, None, table, depth)
+            else:
+                following = apply(run, position, lookup, table)
             if following is not None:
                 return following
         return None
-
-    def _contextual(self, run, position, lookup, table):
-        return self._apply_context(run, position, lookup, None, table)
 
     def _single(self, run, position, lookup, table):
         if run[position].glyph not in table:
@@ -334,7 +336,7 @@ def _value(record):
     if record is None:
         return None
     return tuple(
-        (getattr(record, name, 0) or 0, getattr(record, device, None))
+        (getattr(record, name, 0) or 0, _device(getattr(record, device, None)))
         for name, device in (
             ("XPlacement", "XPlaDevice"),
             ("YPlacement", "YPlaDevice"),
@@ -347,13 +349,20 @@ def _anchor(anchor):
     if anchor is None:
         return None
     return (
-        (anchor.XCoordinate, getattr(anchor, "XDeviceTable", None)),
-        (anchor.YCoordinate, getattr(anchor, "YDeviceTable", None)),
+        (anchor.XCoordinate, _device(getattr(anchor, "XDeviceTable", None))),
+        (anchor.YCoordinate, _device(getattr(anchor, "YDeviceTable", None))),
     )
 
 
+def _device(table):
+    """A device table's smallest em in pixels and its corrections from there on; variation indices correct nothing."""
+    if table is None or table.DeltaFormat not in (1, 2, 3):
+        return None
+    return table.StartSize, tuple(table.DeltaValue)
+
+
 def _correction(device, size):
-    """A device table's pixel correction at an em of ``size`` pixels; variation indices correct nothing."""
-    if device is None or device.DeltaFormat not in (1, 2, 3) or not device.StartSize <= size <= device.EndSize:
+    """A device table's pixel correction at an em of ``size`` pixels."""
+    if device is None or not 0 <= size - device[0] < len(device[1]):
         return 0
-    return device.DeltaValue[size - device.StartSize]
+    return device[1][size - device[0]]

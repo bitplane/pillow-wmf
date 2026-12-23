@@ -36,11 +36,9 @@ cluster's first glyph carries its character's justification class
 import unicodedata
 from copy import copy
 from dataclasses import dataclass
-from io import BytesIO
 from itertools import groupby, takewhile
 
 from .bidi import zero_width
-from .font_tables import NumberedFont
 from .joining import joining_type
 from .opentype import MARK, Entry
 from .positioning import ArabicPositioner
@@ -197,20 +195,19 @@ class ArabicShaper(Substitutions):
     extenders = ()
 
     @classmethod
-    def from_bytes(cls, data, index=0):
+    def read(cls, font):
         """The face's Arabic shaper, or None when its GSUB table has no ``arab`` script."""
-        with NumberedFont(BytesIO(data), fontNumber=index, lazy=True) as font:
-            if not cls.supports(font):
-                return None
-            shaper = cls(font)
-            if ArabicPositioner.supports(font):
-                shaper.positioner = ArabicPositioner(font)
-            if "JSTF" in font:
-                for record in font["JSTF"].table.JstfScriptRecord:
-                    if record.JstfScriptTag == "arab" and record.JstfScript.ExtenderGlyph is not None:
-                        names = record.JstfScript.ExtenderGlyph.ExtenderGlyph
-                        shaper.extenders = tuple(names[:10])
-            return shaper
+        if not cls.supports(font):
+            return None
+        shaper = cls(font)
+        if ArabicPositioner.supports(font):
+            shaper.positioner = ArabicPositioner(font)
+        if "JSTF" in font:
+            for record in font["JSTF"].table.JstfScriptRecord:
+                if record.JstfScriptTag == "arab" and record.JstfScript.ExtenderGlyph is not None:
+                    names = record.JstfScript.ExtenderGlyph.ExtenderGlyph
+                    shaper.extenders = tuple(filter(shaper._has, names[:10]))
+        return shaper
 
     def shape(self, text, cmap, blank):
         """The glyphs of one run of logical ``text`` in logical order."""

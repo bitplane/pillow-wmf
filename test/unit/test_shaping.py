@@ -6,10 +6,11 @@ from pathlib import Path
 import pytest
 from fontTools.ttLib import TTFont
 
+from pillow_wmf import FontFace
 from pillow_wmf.joining import joining_type
 from pillow_wmf.opentype import Entry
 from pillow_wmf.positioning import _UprightRun
-from pillow_wmf.shaping import ArabicShaper, clusters, joining_forms, ordered_text
+from pillow_wmf.shaping import clusters, joining_forms, ordered_text
 
 FONT = Path(__file__).resolve().parents[1] / "fonts/arabic.ttf"
 MARKS_FONT = FONT.with_name("arabic-marks.ttf")
@@ -56,7 +57,7 @@ def load(path):
     with TTFont(BytesIO(data)) as font:
         order = font.getGlyphOrder()
         cmap = {code: font.getGlyphID(name) for code, name in font.getBestCmap().items()}
-    return ArabicShaper.from_bytes(data), order, cmap
+    return FontFace(data).arabic_shaper, order, cmap
 
 
 @pytest.fixture(scope="module")
@@ -104,7 +105,7 @@ def test_ligatures_take_their_first_character(font):
 
 def test_faces_without_arabic_layout_have_no_shaper():
     layout = FONT.with_name("layout.ttf").read_bytes()
-    assert ArabicShaper.from_bytes(layout) is None
+    assert FontFace(layout).arabic_shaper is None
 
 
 SHADDA, KASRA, HEH, COMMA = "\u0651", "\u0650", "ه", "،"

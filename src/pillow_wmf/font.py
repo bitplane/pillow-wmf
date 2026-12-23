@@ -16,7 +16,7 @@ from .binary import FormatError
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
 from .font_queries import answering
 from .font_scaler import bold_reach, default_em_height, driver_matrix, strike_em, whole_em
-from .font_tables import Extents, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header
+from .font_tables import Extents, LaterTables, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header
 from .font_weight import simulates_bold
 from .freetype_face import FREETYPE, MOST_PIXELS_PER_EM, Face, UnrealizedFont
 from .gdi import UnsupportedOperation
@@ -195,26 +195,28 @@ class FontFace:
     @cached_property
     def arabic_shaper(self):
         """The face's OpenType Arabic shaping, read on first use; None without an ``arab`` GSUB script."""
-        return ArabicShaper.from_bytes(self.data, self.index)
+        with self.tables() as font:
+            return ArabicShaper.read(font)
 
-    def _tables(self):
-        return NumberedFont(BytesIO(self.data), fontNumber=self.index, lazy=True)
+    def tables(self) -> LaterTables:
+        """The font file, to be used in a ``with`` statement, for tables that are read on first use."""
+        return LaterTables(self.data, self.index, self.family)
 
     @cached_property
     def layout_scripts(self):
         """The OpenType scripts the face's GSUB and GPOS tables cover, read on first use."""
-        with self._tables() as font:
+        with self.tables() as font:
             return script_tags(font, "GSUB") | script_tags(font, "GPOS")
 
     @cached_property
     def substituted_scripts(self):
         """The OpenType scripts the face's GSUB table covers, read on first use."""
-        with self._tables() as font:
+        with self.tables() as font:
             return script_tags(font, "GSUB")
 
     @cached_property
     def _gasp(self) -> tuple[dict[int, int], int | None]:
-        with self._tables() as font:
+        with self.tables() as font:
             return (dict(font["gasp"].gaspRange), font["gasp"].version) if "gasp" in font else ({}, None)
 
     @property
@@ -270,7 +272,7 @@ class FontFace:
     @cached_property
     def scaled_widths(self) -> "ScaledWidths":
         """What the font says about its advances in whole pixels, read on first use."""
-        with self._tables() as font:
+        with self.tables() as font:
             return ScaledWidths.read(font)
 
     def answered(self, *, stretched: bool) -> bytes | None:
@@ -291,13 +293,13 @@ class FontFace:
     @cached_property
     def design_metrics(self) -> "DesignMetrics":
         """DirectWrite's metrics, read on first use. ``ascent`` and ``descent`` are GDI's."""
-        with self._tables() as font:
+        with self.tables() as font:
             return DesignMetrics.read(font)
 
     @cached_property
     def upright_metrics(self) -> UprightMetrics:
         """DirectWrite's metrics for upright glyphs in vertical text, read on first use."""
-        with self._tables() as font:
+        with self.tables() as font:
             return UprightMetrics.read(font)
 
     def __setstate__(self, state):

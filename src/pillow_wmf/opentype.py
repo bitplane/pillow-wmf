@@ -6,7 +6,11 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
+from .font_tables import damaged_table
+
 BASE, LIGATURE, MARK = 1, 2, 3
+# How deep contextual lookups may call others. Fonts do so three deep; one that calls itself could go on forever.
+MOST_NESTED = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +44,12 @@ def script_tags(font, tag):
     return frozenset() if scripts is None else frozenset(record.ScriptTag for record in scripts.ScriptRecord)
 
 
+def check_places(places, items):
+    """Raise ``IndexError`` unless there is an item for each of the places that a table gives glyphs."""
+    if max(places, default=-1) >= len(items):
+        raise IndexError("A layout table refers to more than it has")
+
+
 def _class_definition(table):
     return {} if table is None else dict(table.classDefs)
 
@@ -53,7 +63,7 @@ class OpenTypeLayout:
     """The lookups of one OpenType layout table for a script, and the GDEF classes of a face, by glyph index.
 
     ``SCRIPTS`` are the tags to look for, of which the first one in the font
-    counts. With ``FEATURES`` only the lookups they need are read. The script's
+    counts. Only the lookups of ``FEATURES``, or of all features, are read. The script's
     language system for ``LANGUAGE`` counts if it has one, and else its default.
     """
 
@@ -63,19 +73,15 @@ class OpenTypeLayout:
     RULE, RECORD = "", ""
 
     def __init__(self, font, scripts=None):
-        order = font.getGlyphOrder()
-        self._ids = {name: index for index, name in enumerate(order)}
+        self._family = font.family
+        self._count = font.getGlyphCount()
         gdef = font["GDEF"].table if "GDEF" in font else None
         classes = getattr(gdef, "GlyphClassDef", None)
-        self.classes = None if classes is None else self._ids_of(classes.classDefs)
+        self.classes = None if classes is None else dict(classes.classDefs)
         attach = getattr(gdef, "MarkAttachClassDef", None)
-        self.attach = {} if attach is None else self._ids_of(attach.classDefs)
+        self.attach = {} if attach is None else dict(attach.classDefs)
         sets = getattr(gdef, "MarkGlyphSetsDef", None)
-        self.mark_sets = (
-            []
-            if sets is None
-            else [frozenset(self._ids[name] for name in coverage.glyphs) for coverage in sets.Coverage]
-        )
+        self.mark_sets = [] if sets is None else [frozenset(coverage.glyphs) for coverage in sets.Coverage]
         table = font[self.TAG].table
         found = {record.ScriptTag: record.Script for record in reversed(table.ScriptList.ScriptRecord)}
         script = next(found[tag] for tag in scripts or self.SCRIPTS if tag in found)
@@ -89,7 +95,7 @@ class OpenTypeLayout:
             self.features.setdefault(records[index].FeatureTag, set()).update(records[index].Feature.LookupListIndex)
         self.required = set() if required == 0xFFFF else set(records[required].Feature.LookupListIndex)
         lookups = table.LookupList.Lookup if table.LookupList is not None else []
-        self._nested = set(range(len(lookups)) if self.FEATURES is None else self.enabled())
+        self._nested = self.required.union(*self.features.values()) if self.FEATURES is None else self.enabled()
         self.lookups = {}
         while self._nested:
             index = self._nested.pop()
@@ -105,26 +111,30 @@ class OpenTypeLayout:
         """Whether the face's table has one of the scripts."""
         return not script_tags(font, cls.TAG).isdisjoint(scripts or cls.SCRIPTS)
 
-    def _ids_of(self, mapping):
-        return {self._ids[name]: value for name, value in mapping.items() if name in self._ids}
+    def _has(self, *glyphs):
+        """Whether the font has some glyphs.
 
-    def _glyph(self, name):
-        return self._ids[name]
+        One that was cut down without its layout tables names glyphs that it
+        lost. Those match nothing in a text, and a substitution by one is left
+        out, as tools that cut down a font's tables too leave it out.
+        """
+        return max(glyphs, default=0) < self._count
 
     def _lookup(self, lookup):
         flag = lookup.LookupFlag
         mark_set = self.mark_sets[lookup.MarkFilteringSet] if flag & 0x10 else None
         kind = lookup.LookupType
-        subtables = []
-        for table in lookup.SubTable:
-            if lookup.LookupType == self.EXTENSION:
-                kind, table = table.ExtensionLookupType, table.ExtSubTable
-            subtables.append(self._subtable(kind, table))
+        tables = lookup.SubTable
+        if kind == self.EXTENSION:
+            kinds = {table.ExtensionLookupType for table in tables}
+            if len(kinds) > 1:
+                raise ValueError("A lookup's subtables are of different types")
+            kind, tables = max(kinds, default=kind), [table.ExtSubTable for table in tables]
+        subtables = [self._subtable(kind, table) for table in tables]
         return _Lookup(kind, flag, mark_set, tuple(subtables))
 
     def _context_table(self, chained, table):
         """A contextual subtable as matchers of (backtrack, input after the first, lookahead) and its rules."""
-        ids = self._glyph
         fmt = table.Format
         prefix = "Chain" if chained else ""
 
@@ -134,26 +144,27 @@ class OpenTypeLayout:
             return found
 
         if fmt == 1:
-            coverage = {ids(name): index for index, name in enumerate(table.Coverage.glyphs)}
+            coverage = {glyph: index for index, glyph in enumerate(table.Coverage.glyphs)}
             sets = getattr(table, f"{prefix}{self.RULE}RuleSet")
             rules = []
             for rule_set in sets:
                 group = []
                 for rule in getattr(rule_set, f"{prefix}{self.RULE}Rule") if rule_set else ():
-                    back = tuple(map(ids, rule.Backtrack)) if chained else ()
-                    ahead = tuple(map(ids, rule.LookAhead)) if chained else ()
-                    group.append((back, tuple(map(ids, rule.Input)), ahead, records(rule)))
+                    back = tuple(rule.Backtrack) if chained else ()
+                    ahead = tuple(rule.LookAhead) if chained else ()
+                    group.append((back, tuple(rule.Input), ahead, records(rule)))
                 rules.append(tuple(group))
+            check_places(coverage.values(), rules)
             return ("glyphs", coverage, None, tuple(rules))
         if fmt == 2:
-            coverage = {ids(name): 0 for name in table.Coverage.glyphs}
+            coverage = dict.fromkeys(table.Coverage.glyphs, 0)
             if chained:
                 definitions = tuple(
-                    self._ids_of(_class_definition(getattr(table, name)))
+                    _class_definition(getattr(table, name))
                     for name in ("BacktrackClassDef", "InputClassDef", "LookAheadClassDef")
                 )
             else:
-                definitions = (self._ids_of(_class_definition(table.ClassDef)),) * 3
+                definitions = (_class_definition(table.ClassDef),) * 3
             sets = getattr(table, f"{prefix}{self.RULE}ClassSet")
             rules = []
             for rule_set in sets:
@@ -167,7 +178,7 @@ class OpenTypeLayout:
             return ("classes", coverage, definitions, tuple(rules))
 
         def coverages(tables):
-            return tuple(frozenset(map(ids, c.glyphs)) for c in tables)
+            return tuple(frozenset(c.glyphs) for c in tables)
 
         if chained:
             back, inputs, ahead = (
@@ -228,7 +239,7 @@ class OpenTypeLayout:
                 return False
         return True
 
-    def _apply_context(self, buffer, position, lookup, features, table):
+    def _apply_context(self, buffer, position, lookup, features, table, depth):
         kind, coverage, definitions, rule_sets = table
         glyph = buffer[position].glyph
         if glyph not in coverage:
@@ -256,7 +267,11 @@ class OpenTypeLayout:
                     continue
                 before = len(buffer)
                 at = positions[sequence]
-                self._apply_at(buffer, at, self.lookups[nested], None)
+                if not 0 <= at < before:  # An earlier one took away what was there.
+                    continue
+                if depth == MOST_NESTED:
+                    raise damaged_table(self._family, self.TAG)
+                self._apply_at(buffer, at, self.lookups[nested], None, depth + 1)
                 delta = len(buffer) - before
                 if delta:
                     end += delta
