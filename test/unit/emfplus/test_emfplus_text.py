@@ -365,6 +365,18 @@ def test_simulated_styles(fonts):
     assert italic.getpixel((11, 16)) == WHITE and italic.getpixel((16, 16)) == BLACK
 
 
+@pytest.mark.parametrize("smoothing", Smoothing)
+@pytest.mark.parametrize(("across", "down", "upright"), [(100, 20, False), (20, 100, True), (40, 40, True)])
+def test_instructions_do_not_change_the_lean(face, smoothing, across, down, upright):
+    """The size that they work at has the lean in it, which makes it larger in a font stretched this far."""
+    em = across << 16, 0, 0, down << 16
+    options = {"smoothing": smoothing, "oblique": True, "upright": upright}
+    masks = [GlyphSource.create(face, em, hinted=hinted, **options).mask(A, 0, 0, 1 << 20) for hinted in (True, False)]
+    # Without smoothing, the sharp corners show less of a glyph without instructions.
+    instructed, plain = ((*mask.size, *mask.bearing) for mask in masks)
+    assert all(abs(value - other) <= 2 for value, other in zip(instructed, plain, strict=True))
+
+
 @pytest.mark.parametrize("style", [FontStyle.UNDERLINE, FontStyle.STRIKEOUT, FontStyle.BOLD | FontStyle.UNDERLINE])
 def test_decorated_fonts_draw_nothing(fonts, style):
     assert ink(text(fonts, "A", (10, 30), 20.0, style=style)) is None
