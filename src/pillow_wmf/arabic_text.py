@@ -62,7 +62,7 @@ from .mapping import rounded
 from .numeric import float32, mul_div
 from .objects import GlyphIndices, UnicodeText
 from .opentype import MARK
-from .shaping import attaches, clusters
+from .shaping import attaches, clusters, marked_letters
 from .text import LANGUAGE_PACK_FACE
 from .text_encoding import blank_control
 from .text_layout import TextLayout, carried_space
@@ -449,7 +449,7 @@ class ArabicRun:
     def _shape_arabic(self, strike, text, indices, backward):
         if backward:
             shaped = strike.shaper.shape(text, strike.cmap, strike.blank)
-            starts = clusters(text, shaped)
+            starts = clusters(shaped, map(attaches, text))
         else:
             shaped, starts = self._shape_leftward(strike, text)
         glyphs = [glyph.glyph for glyph in shaped]
@@ -490,20 +490,14 @@ class ArabicRun:
         glyph without undoing the reversal, so a joiner also blanks the
         character as far from the item's other end.
         """
-        groups = []
-        for index, character in enumerate(text):
-            if groups and attaches(character):
-                groups[-1].append(index)
-            else:
-                groups.append([index])
-        order = [index for group in reversed(groups) for index in group]
+        order = [index for group in reversed(marked_letters(text)) for index in group]
         source = "".join(text[index] for index in order)
         shaped = strike.shaper.shape(source, strike.cmap, strike.blank)
         last = len(text) - 1
         for glyph in shaped:
             if zero_width(source[last - glyph.cluster]):
                 glyph.glyph, glyph.advances = strike.blank, False
-        heads = clusters(source, shaped)
+        heads = clusters(shaped, map(attaches, source))
         ends = [min((start for start in heads if start > head), default=len(shaped)) for head in heads]
         starts = [0] * len(text)
         for position, index in enumerate(order):

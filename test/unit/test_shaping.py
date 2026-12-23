@@ -10,7 +10,7 @@ from pillow_wmf import FontFace
 from pillow_wmf.joining import joining_type
 from pillow_wmf.opentype import Entry
 from pillow_wmf.positioning import _UprightRun
-from pillow_wmf.shaping import clusters, joining_forms, ordered_text
+from pillow_wmf.shaping import attaches, clusters, joining_forms, ordered_text
 
 FONT = Path(__file__).resolve().parents[1] / "fonts/arabic.ttf"
 MARKS_FONT = FONT.with_name("arabic-marks.ttf")
@@ -140,10 +140,10 @@ def test_marks_take_their_shaping_order(text, ordered):
 def test_marks_join_the_cluster_of_their_letter(font):
     shaper, _, cmap = font
     text = BEH + LAM + FATHA + ALEF + FATHA
-    assert clusters(text, shaper.shape(text, cmap, cmap[32])) == [0, 1, 1, 3, 3]
+    assert clusters(shaper.shape(text, cmap, cmap[32]), map(attaches, text)) == [0, 1, 1, 3, 3]
     # The letters a ligature joins share its glyph.
     text = BEH + LAM + ALEF + FATHA
-    assert clusters(text, shaper.shape(text, cmap, cmap[32])) == [0, 1, 1, 1]
+    assert clusters(shaper.shape(text, cmap, cmap[32]), map(attaches, text)) == [0, 1, 1, 1]
 
 
 def test_justification_classes_follow_the_native_shapes(font):
@@ -222,7 +222,8 @@ def test_syriac_forms():
 
 
 def test_scripts_of_syriac_and_nko():
-    from pillow_wmf.emfplus.scripts import LATIN, RIGHT_TO_LEFT, SYRIAC, script
+    from pillow_wmf.emfplus.scripts import RIGHT_TO_LEFT, script
+    from pillow_wmf.scripts import LATIN, SYRIAC
 
     assert [script(character)[0] for character in "ܐ܏ܰߊ"] == [SYRIAC, SYRIAC, SYRIAC, LATIN]
     assert RIGHT_TO_LEFT.match("ܐ") and not RIGHT_TO_LEFT.match("ߊ")

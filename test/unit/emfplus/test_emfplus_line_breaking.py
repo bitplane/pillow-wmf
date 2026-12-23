@@ -4,19 +4,8 @@ import pytest
 
 from pillow_wmf.emfplus.directions import levels
 from pillow_wmf.emfplus.line_breaking import Paragraphs, Tabs, line_class
-from pillow_wmf.emfplus.scripts import (
-    ARABIC,
-    BRACKETS,
-    CONTROL,
-    HEBREW,
-    HIDDEN,
-    LATIN,
-    NUMBER,
-    SIMPLE,
-    SURROGATE,
-    code_units,
-    runs,
-)
+from pillow_wmf.emfplus.scripts import BRACKETS, CONTROL, HIDDEN, NUMBER, SIMPLE, SURROGATE, code_units, runs
+from pillow_wmf.scripts import ARABIC, HEBREW, LATIN
 
 
 def lines(text, margin, *, tabs=None, anywhere=False, base=None, wide=False, dictionary=False):

@@ -5,12 +5,13 @@ Each value is for a set in a regular expression. Characters beyond U+FFFF are no
 
 import re
 
+from ..scripts import BOPOMOFO, HAN, HANGUL, HIRAGANA, IDEOGRAPH, KANA, KATAKANA, YI
+
 # Runs of UTF-16 code units that stay upright in vertical text.
 UPRIGHT = re.compile(
     "[\u1100-\u11ff\u2460-\u24ff\u25a0-\u27ff\u2e80-\u2fdf\u3000-\u31bf\u3200-\ua4cf\uac00-\ud7af\ud840-\ud8bf"
     "\udb80-\udbff\ue000-\ufaff\ufe30-\ufe4f\uff00-\uff5f\uffe0-\uffef]+"
 )
-BOPOMOFO, HAN, HANGUL, KANA, HIRAGANA, KATAKANA, IDEOGRAPH, YI = 33, 34, 36, 37, 38, 39, 40, 41
 SCRIPTS = {
     BOPOMOFO: "\u3100-\u312f\u31a0-\u31bf",
     HAN: (

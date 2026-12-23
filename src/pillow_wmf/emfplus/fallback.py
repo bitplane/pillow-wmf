@@ -19,13 +19,12 @@ Without such a face the character keeps the font's own glyph 0.
 
 from ..font import FontFace
 from ..objects import FontRequest
-from .east_asia import BOPOMOFO, YI
-from .scripts import (
+from ..scripts import (
     ARMENIAN,
+    BOPOMOFO,
     BRAILLE,
     CANADIAN,
     CHEROKEE,
-    CONTROL,
     DEVANAGARI,
     ETHIOPIC,
     GEORGIAN,
@@ -39,7 +38,9 @@ from .scripts import (
     SYRIAC,
     THAANA,
     TIBETAN,
+    YI,
 )
+from .scripts import CONTROL
 from .text_engine import GENERIC_FAMILIES
 
 # The family that GDI+ names for a script, by its number for the script.

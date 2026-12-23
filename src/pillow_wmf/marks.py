@@ -187,7 +187,7 @@ def pointed(text: str) -> list[bool | None]:
             points = _Points.of(character)
             result.append(False)
         elif points is None:
-            # GDI+ does not look at a holam or a joiner that begins a run.
+            # The library does not look at a holam or a joiner that begins a run.
             alone = _KINDS[character] in (HOLAM, JOINER)
             points = _Points(_KINDS[character] if alone else NONE)
             result.append(False if alone else None)
