@@ -63,6 +63,18 @@ def enhanced_metafile(source: bytes, metafile: Metafile) -> bytes | None:
     return b"".join(pieces)
 
 
+def first_chunk(record) -> bytes | None:
+    """The data of a WMF's first record if it starts an embedded EMF: enough for the header of the EMF.
+
+    Whether the wrapper is intact takes the whole file to tell.
+    """
+    if not _comment(record):
+        return None
+    *_, count, size, left, total = HEADER.unpack_from(record.data)
+    data = record.data[HEADER.size : HEADER.size + size]
+    return data if count and len(data) == size <= MAX_CHUNK and size + left == total else None
+
+
 def _comment(record) -> bool:
     return (
         getattr(record, "kind", None) == RecordType.ESCAPE

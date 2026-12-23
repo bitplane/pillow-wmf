@@ -15,10 +15,14 @@ with Image.open("drawing.wmf") as image:
     image.save("drawing.png")
 ```
 
-Omit `load()` to draw at the file's own size. An EMF's picture frame is
-fitted to the requested size, as `PlayEnhMetaFile` does. A WMF that carries an
-embedded EMF draws that EMF. Anything that can't be drawn exactly raises,
-rather than giving a partial picture.
+Omit `load()` to draw at the file's own size. A WMF without a placeable header
+has none, so it takes the shape of the window it sets, 1024 pixels on the longer
+side, or is 128 pixels square if it sets none. `image.info["dpi"]` is the
+resolution, where the file says how big the picture really is.
+
+An EMF's picture frame is fitted to the requested size, as `PlayEnhMetaFile`
+does. A WMF that carries an embedded EMF draws that EMF. Anything that can't be
+drawn exactly raises, rather than giving a partial picture.
 
 An EMF with EMF+ records is drawn as GDI+ draws it. If something in it can't be
 drawn yet and the file also carries a GDI version of the picture, that is drawn

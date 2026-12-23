@@ -38,11 +38,18 @@ def test_pillow_opens_and_sizes_emf():
         assert isinstance(image, WmfImageFile)
         assert image.size == (128, 128)
         assert image.info["wmf_bbox"] == UNIT_FRAME
+        assert image.info["dpi"] == pytest.approx((95.96, 96.1), abs=0.01)
         image.load()
         assert image.getpixel((40, 20)) == (0, 0, 0)
     with Image.open(BytesIO(drawing())) as image:
         image.load(dpi=254)  # 3388 x 3383 hundredths of a millimetre.
         assert image.size == (338, 338)
+        assert image.info["dpi"] == pytest.approx((253.4, 253.8), abs=0.1)
+
+
+def test_emf_dpi_needs_a_frame():
+    with Image.open(BytesIO(drawing(frame=(10, 10, 0, 0)))) as image:
+        assert "dpi" not in image.info
 
 
 def test_pillow_reports_unrenderable_emf_as_oserror():

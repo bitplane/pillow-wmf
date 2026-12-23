@@ -99,3 +99,25 @@ def test_unsupported_drawing_in_a_selected_emf_raises_without_fallback(load_scri
         render(data, SIZE)
     with Image.open(io.BytesIO(data)) as image, pytest.raises(OSError, match=r"EMF\+ drawing"):
         image.load(size=SIZE)
+
+
+def test_embedded_emf_gives_its_frame(cases, monkeypatch):
+    """Also when the wrapper is damaged further on, as opening doesn't read that far."""
+    for name in ("native", *(name for name, selected in NATIVE["selected"].items() if selected)):
+        data, emf = cases[name]
+        with Image.open(io.BytesIO(data)) as image, Image.open(io.BytesIO(emf)) as direct:
+            assert image.size == direct.size == (64, 64) and image.info["dpi"] == direct.info["dpi"], name
+            assert "wmf_bbox" not in image.info
+            image.load(dpi=192)
+            direct.load(dpi=192)
+            assert image.size == direct.size and image.tobytes() == direct.tobytes()
+    data, _ = cases["native"]
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    with Image.open(io.BytesIO(data)) as image:
+        assert image.size == (10, 10)
+
+
+def test_placeable_bounds_come_before_an_embedded_frame(cases):
+    data = PlaceableHeader(0, 0, 2880, 1440).to_bytes() + cases["native"][0]
+    with Image.open(io.BytesIO(data)) as image:
+        assert image.size == (144, 72) and image.info["dpi"] == (72, 72)

@@ -51,10 +51,21 @@ def test_placeable_mapping_and_dpi():
     metafile = Metafile.from_bytes(recorder.to_bytes())
     data = Metafile.build(metafile.records, placeable=PlaceableHeader(100, 200, 1540, 3080)).to_bytes()
     with Image.open(BytesIO(data)) as image:
-        assert image.size == (72, 144)
+        assert image.size == (72, 144) and image.info["dpi"] == (72, 72)
         image.load(dpi=144)
-        assert image.size == (144, 288)
+        assert image.size == (144, 288) and image.info["dpi"] == (144, 144)
         assert image.getpixel((0, 0)) == (255, 0, 0)
+
+
+def test_dpi_follows_the_pixels_drawn():
+    data = PlaceableHeader(0, 0, 1440, 2880).to_bytes() + Recorder().to_bytes()
+    with Image.open(BytesIO(data)) as image:
+        image.load(size=(300, 300))
+        assert image.info["dpi"] == (300, 150)
+        saved = BytesIO()
+        image.save(saved, "JPEG", dpi=image.info["dpi"])
+    with Image.open(saved) as image:
+        assert image.info["dpi"] == (300, 150)
 
 
 def test_path_is_closed_after_loading(tmp_path):
