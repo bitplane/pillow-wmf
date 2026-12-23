@@ -198,7 +198,7 @@ def test_something_missing_in_one_drawing_makes_the_whole_picture_the_fallback(m
         if len(pages) == 2:
             raise UnsupportedOperation("Record 1: missing")
 
-    monkeypatch.setattr("pillow_wmf.emfplus.play", play)
+    monkeypatch.setattr("pillow_wmf.emfplus.player.play", play)
     writer = Writer(dual=True)
     writer.gdi(gdi.CreateBrushIndirect(1, 0, 0x0000FF, 0), gdi.SelectObject(1), gdi.Rectangle(2, 2, 12, 12))
     picture = render(emfplus(square(0xFF00FF00), writer=writer), (SIZE, SIZE), transparent=True)

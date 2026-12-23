@@ -1,17 +1,19 @@
 """Metafiles that still have around them what the clipboard, a document or gzip puts there.
 
-``Image.open``, ``render`` and ``Metafile.from_bytes`` read files through this
-module, and get the metafile inside. Most of the wrappers have no signature,
+``Image.open``, ``render``, ``play`` and ``Metafile.from_bytes`` read files through
+this module, and get the metafile inside. Most of the wrappers have no signature,
 so one counts only if its values are possible and a complete metafile header
 is where it says. How much is read has a limit whatever sizes a wrapper gives.
 A file in which no metafile is found stays as it is, for the reader of its
 format to refuse.
 """
 
+import os
 import struct
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
-from io import BytesIO
+from io import BytesIO, UnsupportedOperation
 
 from . import compressed
 from .binary import FormatError, Limits
@@ -219,6 +221,25 @@ def read_file(stream, limits: Limits) -> tuple[bytes, Limits, MetafilePict | Non
     """
     data, stored, pict = read(stream, limits.max_bytes + 1)
     return data, limits if stored is None else limits.compressed(stored), pict
+
+
+@contextmanager
+def opened(file):
+    """A stream of a file that is given as its path, open for reading as binary, or as its bytes."""
+    if isinstance(file, str | os.PathLike):
+        with open(file, "rb") as stream:
+            yield stream
+    elif isinstance(file, bytes):
+        yield BytesIO(file)
+    elif hasattr(file, "read"):
+        try:
+            file.seek(0)
+        except (AttributeError, UnsupportedOperation):
+            # As Pillow does with what cannot go back.
+            file = BytesIO(file.read())
+        yield file
+    else:
+        raise TypeError(f"Expected the path of a file, an open file or its bytes, not {type(file).__name__}")
 
 
 def unwrapped(data: bytes, limits: Limits) -> tuple[bytes, Limits, MetafilePict | None]:

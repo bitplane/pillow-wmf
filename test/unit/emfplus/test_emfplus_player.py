@@ -593,7 +593,7 @@ def test_a_fallback_lists_only_its_own_font_substitutions(monkeypatch):
         graphics.fonts.substitutions.append("a substitution in the picture that is not shown")
         raise UnsupportedOperation("Record 1: missing")
 
-    monkeypatch.setattr("pillow_wmf.emfplus.play", missing)
+    monkeypatch.setattr("pillow_wmf.emfplus.player.play", missing)
     writer = Writer(dual=True)
     writer.add(fill((0, 0, 4, 4)))
     writer.gdi(*square(6, 0))
