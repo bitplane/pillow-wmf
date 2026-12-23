@@ -19,6 +19,7 @@ from functools import cached_property
 from itertools import accumulate
 from math import ceil, floor
 
+from .constants import TA_BASELINE, TA_CENTER
 from .gdi import InvalidOperation
 from .mapping import fixed, rounded
 from .numeric import float32, unscaled
@@ -201,13 +202,11 @@ class _Run:
 
     @property
     def horizontal(self):
-        """GDI reads TA_CENTER, then TA_RIGHT; other bits are ignored."""
-        return 6 if self.alignment & 6 == 6 else self.alignment & 2
+        return self.alignment & TA_CENTER
 
     @property
     def vertical(self):
-        """GDI reads TA_BASELINE, then TA_BOTTOM."""
-        return 24 if self.alignment & 24 == 24 else self.alignment & 8
+        return self.alignment & TA_BASELINE
 
     @property
     def break_step(self):
@@ -274,13 +273,13 @@ class _Run:
             # A non-uniform GM_ADVANCED scale centres by the device advance,
             # without logical rounding.
             return Fraction(total // 65536)
-        if self.escapement % 900:
-            return Fraction(total, 65536)
         if self.device_layout and self.font.fractional_advances:
             # The driver's sum, before it rounds each advance.
             scale = self.strike.advance_scale
             lost = sum(w * scale - glyph.advance for w, glyph in zip(self.widths, self.glyphs, strict=True))
             return Fraction(rounded((Fraction(total, 65536) + lost) * 16), 16)
+        if self.placement is not None and not self.device_layout and _turns(self.transform):
+            return Fraction(rounded(Fraction(total, 4096)), 16)
         if self.raster:
             return -(-total // 65536)
         # The logical extent: the device advance through the float32 inverse scale, rounded.
@@ -295,7 +294,7 @@ class _Run:
                 # Explicit advances: subtract them before rounding the aligned reference
                 # point. Without, the rounded point moves back by whole pixels.
                 return rounded(self.precise_origin[0] - width)
-            if self.device_layout:
+            if self.device_layout or self.placement is not None and _turns(self.transform):
                 return self.x - width  # The device point rounds, not the width.
             return self.x - rounded(width)
         if horizontal == 6:
@@ -334,7 +333,7 @@ class _Run:
             offsets = _horizontal_script_offsets(self.characters, self.glyphs, exact)
         else:
             offsets = exact if self.font.fractional_advances else [rounded(offset) for offset in exact]
-        if precise is None or self.escapement % 900:
+        if precise is None:
             return self.aligned_x, offsets, rises
         turned = self.quarters
         if not self.advances and not turned:
@@ -576,13 +575,7 @@ class _Run:
         left, top, right, bottom = self.cell
         corners = (left, top), (right, top), (right, bottom), (left, bottom)
         if self.font.opaque_cell is None or not (self.escapement % 900 or self.placement is not None):
-            if self.raster or self.placement is not None or not self.escapement % 900:
-                return tuple(self._project(px, py) for px, py in corners)
-            # A turned outline run's keeps them to a sixteenth of a pixel.
-            return tuple(
-                tuple(Fraction(rounded(value * 16), 16) for value in self._project(px, py, snap=False))
-                for px, py in corners
-            )
+            return tuple(self._project(px, py) for px, py in corners)
         # A turned or transformed vector run's opaque box keeps 28.4 corners.
         x, y, escapement = self.x, self.y, self.escapement
         if escapement % 900:
@@ -602,9 +595,7 @@ class _Run:
         """The run's opaque cell in layout units: left, top, right and bottom."""
         font, baseline = self.font, self.baseline
         start, offsets, rises = self.rounded_pens
-        above, below = font.opaque_cell or (
-            font.background_cell if self.escapement % 900 else font.alignment_cell or (font.ascent, font.descent)
-        )
+        above, below = font.opaque_cell or font.alignment_cell or (font.ascent, font.descent)
         left, top, right, bottom = self._cell_left(), baseline - above, self._cell_right(), baseline + below
         if self.filtered and not self.escapement % 1800:
             left, right = left - 1, right + 1
@@ -620,7 +611,7 @@ class _Run:
             right += 1 - (font.background_overhang[1] if self.raster else 0)
             top += min(map(rounded, rises[:-1]), default=0)
             bottom += max(map(rounded, rises[:-1]), default=0)
-        elif not self.raster and font.opaque_cell is None and self.reflected and not self.escapement % 900:
+        elif not self.raster and font.opaque_cell is None and self.reflected and not self.escapement % 3600:
             # Through a transform that reflects an axis the opaque cell covers its far edge.
             right += 1
         return left, top, right, bottom
@@ -1157,12 +1148,10 @@ def paired_background(glyphs, offsets, vertical_offsets, origin_x, baseline, cel
         )
         for px, py in ((left, top), (right, top), (right, bottom), (left, bottom))
     )
-    if escapement % 900 == 0:
-        left, top = (min(p[i] for p in corners) // 1 for i in range(2))
-        right, bottom = (ceil(max(p[i] for p in corners)) for i in range(2))
-        if escapement % 1800:
-            bottom += 1
-        else:
-            right += 1
-        return ((left, top), (right, top), (right, bottom), (left, bottom))
-    return corners
+    left, top = (min(p[i] for p in corners) // 1 for i in range(2))
+    right, bottom = (ceil(max(p[i] for p in corners)) for i in range(2))
+    if escapement % 1800:
+        bottom += 1
+    else:
+        right += 1
+    return ((left, top), (right, top), (right, bottom), (left, bottom))
