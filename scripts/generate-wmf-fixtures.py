@@ -950,6 +950,26 @@ def stroke_cases():
     filled_box(recorder, (0, 0, 100, 100))
     yield "state-clip-offset-from-outside", recorder
 
+    # Hatched and patterned shapes left of excluded areas and cut by them, under a thin pen and a wide one.
+    recorder = mapped()
+    recorder.set_background_color(0x00B0E0FF)
+    for x in (28, 92):
+        recorder.exclude_clip_rect(x, 5, x + 9, 121)
+    tile = encode_dib24(RGBBitmap(3, 2, bytes(range(10, 190, 10))))
+    brushes = recorder.create_brush(2, 0x002040C0, 3), recorder.create_dib_pattern_brush(5, 0, tile)
+    for row, (brush, width) in enumerate(product(brushes, (1, 3))):
+        recorder.select_object(brush)
+        recorder.select_object(recorder.create_pen(0, width, 0x00109030))
+        y = 32 * row
+        recorder.rectangle(3, y + 3, 26, y + 29)
+        recorder.ellipse(34, y + 3, 61, y + 29)
+        recorder.polygon(((67, y + 4), (97, y + 12), (78, y + 28)))
+        recorder.pie(102, y + 3, 126, y + 29, 126, y + 5, 104, y + 29)
+    # Past the page's right edge, beside an area excluded there.
+    recorder.exclude_clip_rect(200, 0, 210, 128)
+    recorder.pat_blt(140, 10, 20, 20, 0x00F00021)
+    yield "state-clip-brushes-beside-exclusion", recorder
+
     recorder = mapped()
     recorder.intersect_clip_rect(24, 24, 64, 64)
     recorder.ellipse(24, 16, 25, 80)

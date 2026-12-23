@@ -245,6 +245,7 @@ polygon-double-wound-winding
 polyline-explicit-closure
 polyline-repeated-vertices
 state-clip-offset-from-outside
+state-clip-brushes-beside-exclusion
 region-clip-slot-zero-object
 region-clip-restore
 region-frame-native-fraction-hole-edge
