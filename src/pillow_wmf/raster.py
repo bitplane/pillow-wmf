@@ -22,6 +22,7 @@ from .constants import (
     BS_PATTERN,
     BS_SOLID,
     COLORONCOLOR,
+    DEVICE_DEFAULT_FONT,
     ETO_CLIPPED,
     ETO_OPAQUE,
     FLOODFILLBORDER,
@@ -913,6 +914,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             if self._default_palette is None:
                 self._default_palette = LogicalPalette.default()
             return self._default_palette
+        if index == DEVICE_DEFAULT_FONT:
+            return self.fonts.device_default_font
         font = STOCK_FONTS.get(index)
         if font is None:
             raise InvalidOperation(f"Stock object {index}")

@@ -791,6 +791,15 @@ def test_installed_system_face_is_the_default_font(raster_module, installed):
     )
 
 
+def test_the_stock_default_font_is_system_unless_configured(installed):
+    """Arial stands in only for a DC with no font selected."""
+    sans = installed("Liberation Sans")
+    assert SystemFontCollection(paths=[sans]).device_default_font.face_name == "System"
+    configured = SystemFontCollection(paths=[sans], default_font=request("Liberation Sans"))
+    assert configured.device_default_font == configured.default_font
+    assert configured.resolve(configured.device_default_font).family == "Liberation Sans"
+
+
 def test_undrawable_raster_modules_are_ignored(tmp_path, installed):
     broken = tmp_path / "broken.fon"
     broken.write_bytes(b"MZ" + bytes(62))

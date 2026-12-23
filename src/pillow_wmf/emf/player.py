@@ -589,9 +589,10 @@ CULLED_RECORDS = (
 # The reference display's resolution in pixels per millimetre.
 REFERENCE_DENSITY = (float32(1024 / 271), float32(768 / 203))
 AD_COUNTERCLOCKWISE = 1
-# Attributes native playback resets before the first record, after selecting
-# the white brush, black pen and default palette. The device default font
-# is also selected; that waits for the text work.
+# The stock objects native playback selects before the first record: the white
+# brush, black pen, device default font and default palette.
+RESET_OBJECTS = ((0, "select_object"), (7, "select_object"), (14, "select_object"), (15, "select_palette"))
+# Attributes it resets after that.
 RESET_ATTRIBUTES = (
     ("set_background_color", {"color": 0xFFFFFF}),
     ("set_text_color", {"color": 0}),
@@ -893,7 +894,8 @@ class Playback(Player):
             inner = (Omission(index, kind, f"Embedded metafile: {error}"),)
         for omission in inner:
             self.omissions.omit(index, kind, f"Embedded metafile: {omission.reason}")
-        self.invoke(index, kind, "restore_dc", {"saved_dc": -1})
+        # By its number: the embedded file may have left levels of its own open.
+        self.invoke(index, kind, "restore_dc", {"saved_dc": saved})
         self.set_transform(index, kind)
 
     def begin(self) -> bool:
@@ -902,7 +904,7 @@ class Playback(Player):
         self.invoke(-1, RecordType.HEADER, "set_graphics_mode", {"mode": GM_ADVANCED})
         self.set_transform(-1, RecordType.HEADER)
         self.invoke(-1, RecordType.HEADER, "set_meta_region", {})
-        for stock_index, name in ((0, "select_object"), (7, "select_object"), (15, "select_palette")):
+        for stock_index, name in RESET_OBJECTS:
             handle = self.lookup(-1, RecordType.HEADER, STOCK_OBJECT | stock_index)
             if handle is not None:
                 self.invoke(-1, RecordType.HEADER, name, {"handle": handle})

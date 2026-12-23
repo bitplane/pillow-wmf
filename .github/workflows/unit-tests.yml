@@ -30,3 +30,17 @@ jobs:
         run: git diff --exit-code -- src/pillow_wmf/fonts
       - name: Unit tests
         run: make test
+
+  lowest-versions:
+
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install uv
+        run: python -m pip install uv
+      - name: Test with the lowest versions of the dependencies
+        run: make test-lowest
