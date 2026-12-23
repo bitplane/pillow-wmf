@@ -46,11 +46,11 @@ SYSTEM_FONT = 0x8000000D
 UNIT_FRAME = (0, 0, 3388, 3383)
 IDENTITY = dict(m11=1.0, m12=0.0, m21=0.0, m22=1.0, dx=0.0, dy=0.0)
 PREAMBLE = [Call.make("set_graphics_mode", mode=2), Call.make("set_world_transform", **IDENTITY)]
-# Native playback makes the clip the meta region, selects the white brush,
-# black pen and default palette, then resets the DC's attributes.
+# Native playback makes the clip the meta region, selects the white brush, black
+# pen, default font and default palette, then resets the DC's attributes.
 RESET_NAMES = [
     "set_meta_region",
-    *("get_stock_object", "select_object") * 2,
+    *("get_stock_object", "select_object") * 3,
     "get_stock_object",
     "select_palette",
     "set_background_color",
@@ -201,13 +201,13 @@ def test_objects_use_explicit_slots():
     assert calls[2] == Call.make("create_palette", palette=PaletteEntries(((1, 2, 3, 0),)))
     assert calls[3] == Call.make("create_font", font=FontRequest(height=-12, face_name="Arial"))
     selected = [call.kwargs["handle"].serial for call in calls[4:9]]
-    # The reset's stock objects take serials 1 to 3.
-    assert selected == [4, 5, 7, 6, 4]
+    # The reset's stock objects take serials 1 to 4.
+    assert selected == [5, 6, 8, 7, 5]
 
 
 def test_creation_replaces_an_occupied_slot():
     calls, _ = run([fixed.CreatePen(1, 0, 1, 0, 0), fixed.CreatePen(1, 0, 2, 0, 0), fixed.SelectObject(1)])
-    assert calls[-1].kwargs["handle"].serial == 5
+    assert calls[-1].kwargs["handle"].serial == 6
 
 
 def test_stock_objects_are_fetched_once():
@@ -221,7 +221,7 @@ def test_stock_objects_are_fetched_once():
         ]
     )
     # The reset already fetched the white brush.
-    brush, pen, font = Handle(1, "brush", None), Handle(4, "pen", None), Handle(5, "font", None)
+    brush, pen, font = Handle(1, "brush", None), Handle(5, "pen", None), Handle(6, "font", None)
     assert calls == [
         Call.make("select_object", handle=brush),
         Call.make("get_stock_object", index=8),
@@ -246,7 +246,7 @@ def test_palette_edits_name_their_palette():
         ],
         strict=True,
     )
-    first, second = Handle(4, "palette", None), Handle(5, "palette", None)
+    first, second = Handle(5, "palette", None), Handle(6, "palette", None)
     assert [(call.name, call.kwargs) for call in calls[2:]] == [
         ("select_palette", {"handle": first}),
         ("set_palette_entries", {"palette": PaletteUpdate(0, ((7, 8, 9, 0),))}),
@@ -293,7 +293,7 @@ def test_restore_dc_brings_back_the_palette_that_edits_name():
         ],
         strict=True,
     )
-    first, second = Handle(4, "palette", None), Handle(5, "palette", None)
+    first, second = Handle(5, "palette", None), Handle(6, "palette", None)
     names = [call.name for call in calls]
     assert [(call.name, call.kwargs) for call in calls[names.index("restore_dc") + 1 :]] == [
         ("resize_palette", {"count": 4}),
@@ -642,12 +642,12 @@ def test_clip_regions_are_combined_from_device_rectangles():
     geometry = RegionGeometry(((0, 0, 4, 4), (5, 5, 9, 9)))
     assert calls == [
         Call.make("create_region", region=geometry),
-        Call.make("ext_select_clip_region", region=Handle(4, "region", None), mode=5),
-        Call.make("delete_object", handle=Handle(4, "region", None)),
+        Call.make("ext_select_clip_region", region=Handle(5, "region", None), mode=5),
+        Call.make("delete_object", handle=Handle(5, "region", None)),
         Call.make("ext_select_clip_region", region=None, mode=5),
         Call.make("create_region", region=geometry),
-        Call.make("ext_select_clip_region", region=Handle(5, "region", None), mode=1),
-        Call.make("delete_object", handle=Handle(5, "region", None)),
+        Call.make("ext_select_clip_region", region=Handle(6, "region", None), mode=1),
+        Call.make("delete_object", handle=Handle(6, "region", None)),
         Call.make("set_meta_region"),
     ]
     assert omissions == ()
@@ -855,6 +855,65 @@ def test_an_embedded_metafile_plays_up_to_an_invalid_record_size():
     names = [call.name for call in trace.calls]
     assert "rectangle" in names and "ellipse" not in names
     assert ["Invalid record size" in omission.reason for omission in omissions] == [True]
+
+
+CLIP = fixed.IntersectClipRect(0, 0, 8, 128)
+
+
+@pytest.mark.parametrize(
+    "inner",
+    [
+        [CLIP],
+        [CLIP, fixed.SaveDC()],
+        [fixed.SaveDC(), CLIP, fixed.SaveDC()],
+        [fixed.SaveDC(), fixed.SaveDC(), CLIP],
+        [fixed.SaveDC(), fixed.RestoreDC(-1), fixed.RestoreDC(-1), CLIP],
+        [fixed.SaveDC(), CLIP, UnknownRecord(fixed.Rectangle.kind, bytes(4))],
+    ],
+    ids=["none", "one-open", "two-open", "two-open-first", "restored-too-often", "ended-early"],
+)
+def test_an_embedded_metafile_leaves_the_outer_file_its_save_levels(inner):
+    outer = [
+        fixed.CreateBrushIndirect(1, 0, 0x0000FF, 0),
+        fixed.CreateBrushIndirect(2, 0, 0x00FF00, 0),
+        fixed.SelectObject(NULL_PEN),
+        fixed.SelectObject(1),
+        fixed.SaveDC(),
+        fixed.SelectObject(2),
+        multiformats(Metafile.build(inner, frame=UNIT_FRAME).to_bytes(), output=(0, 0, 128, 128)),
+        fixed.Rectangle(0, 0, 33, 17),
+        fixed.RestoreDC(-1),
+        fixed.Rectangle(0, 16, 33, 33),
+    ]
+    context = RasterContext(32, 32)
+    assert play(Metafile.build(outer, frame=UNIT_FRAME), context, rect=(0, 0, 128, 128)) == ()
+    assert context.image.crop((0, 0, 32, 16)).getcolors() == [(512, (0, 255, 0))]
+    assert context.image.crop((0, 16, 32, 32)).getcolors() == [(512, (255, 0, 0))]
+
+
+def test_text_before_any_font_is_selected_takes_the_default_font():
+    faces = [FontFace.from_path(Path(__file__).parents[2] / f"fonts/{name}.ttf") for name in ("system", "layout")]
+    string = "AB".encode("utf-16-le") + struct.pack("<2I", 12, 12)
+    words = text.ExtTextOutW((0, 0, -1, -1), 2, 0.0, 0.0, 2, 2, 2, 76, 0, (0, 0, -1, -1), 80, string)
+    embedded = multiformats(Metafile.build([words], frame=UNIT_FRAME).to_bytes(), output=(0, 0, 128, 128))
+
+    def select(height, face_name):
+        name = face_name.encode("utf-16-le").ljust(64, b"\0")
+        return variable.ExtCreateFontIndirectW(1, LogFont(height=height, face_name=name)), fixed.SelectObject(1)
+
+    def drawn(*records, **options):
+        context = RasterContext(64, 64, fonts=FontCollection(faces, **options))
+        assert play(Metafile.build(records, frame=UNIT_FRAME), context, rect=(0, 0, 128, 128)) == ()
+        return context.image.tobytes()
+
+    large = select(-40, "Pillow WMF Test")
+    system = drawn(fixed.SelectObject(SYSTEM_FONT), words)
+    assert drawn(words) == drawn(embedded) == drawn(*large, embedded) == system
+    assert drawn(*large, words) != system
+    # The caller's default stands in for it, in an embedded file too.
+    configured = drawn(*select(-20, "Pillow WMF Test"), words)
+    options = {"default_font": FontRequest(height=-20, face_name="Pillow WMF Test")}
+    assert drawn(words, **options) == drawn(*large, embedded, **options) == configured != system
 
 
 def test_comments_without_an_enhanced_metafile_format_do_not_play():

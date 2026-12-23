@@ -19,6 +19,7 @@ from .bitmap_font import (
     font_codepage,
     is_control,
 )
+from .constants import DEVICE_DEFAULT_FONT
 from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
 from .font import FontFace
@@ -242,8 +243,9 @@ class FontCollection:
     A character the selected face lacks draws its glyph 0 (``.notdef``), as
     native GDI does; ``missing_glyph="error"`` refuses such text instead.
 
-    Text drawn before any font is selected uses ``default_font``; without
-    one it uses the System stock font, as a native DC does.
+    Text drawn before any font is selected, or with the stock font
+    DEVICE_DEFAULT_FONT, uses ``default_font``; without one it uses the
+    System stock font, as a native DC does.
     """
 
     def __init__(
@@ -504,6 +506,11 @@ class FontCollection:
             return self._supplied(self._request(request), outline, families=False)
         except _Unavailable:
             return None
+
+    @property
+    def device_default_font(self):
+        """The stock font DEVICE_DEFAULT_FONT, which an EMF starts with: the configured default, else System."""
+        return self.default_font if self.default_font is not None else STOCK_FONTS[DEVICE_DEFAULT_FONT]
 
     def _request(self, request):
         """The request, or the default for text drawn before any font is selected."""
