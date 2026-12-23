@@ -535,7 +535,7 @@ WIDTH_FACES = (b"Pillow WMF Test Hdmx", b"Pillow WMF Test Ltsh", b"Pillow WMF Te
 
 
 def negative_justification():
-    """Justification that takes space from the breaks, or whose count has the highest bit of its word.
+    """Justification whose extra or count is negative.
 
     Rows are as they are at the left, and on a scaled page from its right edge.
     """
@@ -547,8 +547,8 @@ def negative_justification():
     rows = (
         *((2, extra) for extra in (-1, -3, -5, -9)),
         *((1, extra) for extra in (-2, -7)),
-        *((0xFFFF, extra) for extra in (5, -3)),
-        *((0xFFFE, extra) for extra in (5, 3, -5)),
+        *((-1, extra) for extra in (5, -3)),
+        *((-2, extra) for extra in (5, 3, -5)),
     )
     recorder.set_map_mode(8)
     for alignment, x, extent in ((0, 2, 128), (2, 100, 104)):
