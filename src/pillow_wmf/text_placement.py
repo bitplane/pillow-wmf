@@ -151,6 +151,11 @@ class _Run:
         return _vector(self.font)
 
     @property
+    def device_layout(self):
+        """Whether a vector run through a transform is laid out in device pixels, see ``axis_scales``."""
+        return self.strike is not None and self.strike.device_layout
+
+    @property
     def raster(self):
         """Whether the font is a raster or vector one: they advance by whole device pixels, not rounded through
         logical units, and pad an opaque run by a fixed overhang."""
@@ -243,6 +248,11 @@ class _Run:
             return Fraction(total // 65536)
         if self.escapement % 900:
             return Fraction(total, 65536)
+        if self.device_layout and self.font.fractional_advances:
+            # The driver's sum, before it rounds each advance.
+            scale = self.strike.advance_scale
+            lost = sum(w * scale - glyph.advance for w, glyph in zip(self.widths, self.glyphs, strict=True))
+            return Fraction(rounded((Fraction(total, 65536) + lost) * 16), 16)
         if self.raster:
             return -(-total // 65536)
         # The logical extent: the device advance through the float32 inverse scale, rounded.
@@ -257,6 +267,8 @@ class _Run:
                 # Explicit advances: subtract them before rounding the aligned reference
                 # point. Without, the rounded point moves back by whole pixels.
                 return rounded(self.precise_origin[0] - width)
+            if self.device_layout:
+                return self.x - width  # The device point rounds, not the width.
             return self.x - rounded(width)
         if horizontal == 6:
             if self.precise_origin is not None and self.device_run:
@@ -274,7 +286,9 @@ class _Run:
     def rounded_pens(self):
         """The run's start, and each pen's offset from it across and down, as GDI rounds them to layout units."""
         exact, rises, precise = self.pens.exact, self.rises, self.precise_origin
-        if self.advances and not self.vertical_advances and self.glyph_indices is None:
+        if self.placement is not None:
+            offsets = exact
+        elif self.advances and not self.vertical_advances and self.glyph_indices is None:
             offsets = _horizontal_script_offsets(self.characters, self.glyphs, exact)
         else:
             offsets = exact if self.font.fractional_advances else [rounded(offset) for offset in exact]
@@ -426,7 +440,7 @@ class _Run:
                 # Under a turning or shearing transform the driver's sums
                 # convert by a logical unit's length along the device baseline.
                 spacing = [length for length, _ in self.driver_spacing]
-                unit = self.strike.baseline_unit(transform)
+                unit = self.strike.baseline_unit(transform) * float(self.scale)
                 return self.strike.driver_extents(self.widths, self.escapement, spacing=spacing, unit=unit)
         return tuple(rounded(offset / self.scale) for offset in self.pens.exact[1:])
 
@@ -486,7 +500,12 @@ class _Run:
                 _escaped_corner(px, py, x, y, self.baseline, escapement, self.transform, self.device_reference)
                 for px, py in corners
             )
-        return tuple(_fixed_corner(px, py, x, y, self.placement, self.device_reference) for px, py in corners)
+        corners = [_fixed_corner(px, py, x, y, self.placement, self.device_reference) for px, py in corners]
+        if not self.device_layout:
+            return tuple(corners)
+        # It reaches whole pixels from the one that the run starts on.
+        sx, sy = self._project(self.start_x, self.baseline, snap=False)
+        return tuple((px + rounded(sx) - sx, py + rounded(sy) - sy) for px, py in corners)
 
     @property
     def cell(self):
@@ -755,7 +774,7 @@ class _ExplicitRun(_Run):
         """The glyphs' origins and the box's corners, in 28.4 from the reference point, and the run's advance."""
         dx, dy = self.strike.driver_drop(self.vertical)
         advances = [advance + self.extra for advance in self.advances]
-        unit = self.strike.baseline_unit(self.transform)
+        unit = self.strike.baseline_unit(self.transform) * float(self.scale)
         return self.strike.placed_layout(self.widths, (advances, unit), self.alignment, self.escapement, (-dx, -dy))
 
     @property
@@ -987,7 +1006,7 @@ def _vector_run_axis(escapement, placement):
             return None
         return 1 if escapement % 1800 else 0
     m11, m12, m21, m22 = placement
-    if m11 > 0 and not m12:
+    if m11 > 0 and not m12 and m22 > 0:
         return None
     if not m12 and not m21:
         return 0
