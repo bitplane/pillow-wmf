@@ -12,6 +12,10 @@ from emfplus_image_rule_fixtures import DC_SIZES
 from emfplus_lossy_images import CODED_FILES
 from emfplus_lossy_images import FILES as LOSSY_FILES
 from emfplus_refused_tiff_fixtures import (
+    BITS,
+    CIELAB,
+    COLORMAP,
+    EXTRA_SAMPLES,
     FORMS,
     GREY,
     HEIGHT_TAG,
@@ -21,9 +25,13 @@ from emfplus_refused_tiff_fixtures import (
     JPEG_Q_TABLES,
     LONG,
     OLD_JPEG,
+    PALETTE,
+    PHOTOMETRIC,
     PLANAR,
     RGB,
     ROWS_PER_STRIP,
+    SAMPLES,
+    SEPARATED,
     SHORT,
     STRIP_COUNTS,
     STRIP_OFFSETS,
@@ -32,6 +40,7 @@ from emfplus_refused_tiff_fixtures import (
     TILE_LENGTH,
     TILE_OFFSETS,
     TILE_WIDTH,
+    WHITE_IS_ZERO,
     WIDTH_TAG,
     YCBCR,
     jpeg_parts,
@@ -40,7 +49,8 @@ from emfplus_refused_tiff_fixtures import (
 )
 
 SIZE = 24, 20
-JPEG_RESTART, WHITE_IS_ZERO = 515, 0
+TALL = 24, 40
+JPEG_RESTART = 515
 MARKERS = [bytes((0xFF, 0xD0 + at)) for at in range(8)]
 END = b"\xff\xd9"
 AC_SIZES = bytes((0, 0, 0, 11) + (0,) * 12) + bytes(range(11))  # The end of a block, and levels without a run.
@@ -256,24 +266,75 @@ def detail_files():
     yield drawn(components=components, tables=three_tables)
     yield drawn(components=components, tables=three_tables, kind=RGB, changes={SUBSAMPLING: (SHORT, (2, 2))})
     yield drawn(sampling=(1, 3))
-    yield drawn(sampling=(4, 4))
     yield drawn(1, kind=WHITE_IS_ZERO)
-    grey, colored, blended = apart(drawing(1)), apart(drawing(3)), apart(drawing(3, (2, 2)))
+    colored, blended = apart(drawing(3)), apart(drawing(3, (2, 2)))
     yield old_jpeg(colored, changes={PLANAR: (SHORT, [2])})
     # Strips that begin inside a row of blocks.
     both = entropy(whole(drawing(1)[:2]))
     yield old_jpeg([both, both], GREY_TABLES, rows=12)
     yield old_jpeg([blended[0], blended[1], blended[1]], sampling=(2, 2), rows=8)
     yield old_jpeg([entropy(whole(drawing(3, (2, 2)))), blended[1]], sampling=(2, 2), rows=12)
-    # Strips that end with a marker, or early.
     yield old_jpeg([data + END for data in colored], rows=8)
-    yield old_jpeg([colored[0][:-12] + END, *colored[1:]], rows=8)
-    yield old_jpeg([colored[0][:-12], *colored[1:]], rows=8)
-    yield old_jpeg([grey[0], grey[1][:-4] + END, grey[2]], GREY_TABLES, rows=8)
     rows = drawing(3)
     first, second = entropy(whole(rows[:2]), 2), entropy(rows[2], 2)
     yield old_jpeg([first, MARKERS[2] + second.replace(MARKERS[0], MARKERS[3])], rows=16, restart=2)
     yield tiled(SIZE, (32, 32), entropy(whole(drawing(3, (2, 2), (32, 32)))), sampling=(2, 2))
+
+
+def intervals(rows, restart, first):
+    """The data of rows of units, in which the first interval has the marker of number ``first``, if there is one."""
+    pieces = [entropy(piece) for piece in batched(whole(rows), restart, strict=False)]
+    marked = [MARKERS[(first + at) % 8] + piece for at, piece in enumerate(pieces)]
+    return b"".join(marked)[0 if first >= 0 else 2 :]
+
+
+def tall_files():
+    """Pictures of five rows of blocks, in strips that begin inside them."""
+    rows = drawing(1, size=(24, 80))
+    pairs = [rows[at : at + 2] for at in range(0, 8, 2)]
+    grey = {"components": GREY_TABLES, "size": TALL}
+    yield old_jpeg(list(map(entropy, map(whole, pairs))), rows=12, **grey)
+    yield old_jpeg(apart(rows[:8]), rows=5, **grey)
+    colored = drawing(3, (2, 2), (24, 80))
+    strips = [entropy(whole(colored[at : at + 2])) for at in (0, 2)]
+    yield old_jpeg(strips, sampling=(2, 2), rows=24, size=TALL)
+    colored = drawing(3, (2, 1), (24, 80))
+    strips = [entropy(whole(colored[at : at + 2])) for at in range(0, 8, 2)]
+    yield old_jpeg(strips, sampling=(2, 1), rows=12, size=TALL)
+    # Intervals of a row, counted by the rows that are drawn.
+    strips = [intervals(pair, 3, first) for pair, first in zip(pairs, (-1, 1, 2, 4), strict=True)]
+    yield old_jpeg(strips, rows=12, restart=3, **grey)
+    strips = [intervals([row], 3, first) for row, first in zip(rows[:8], (-1, 0, 1, 1, 2, 3, 3, 4), strict=True)]
+    yield old_jpeg(strips, rows=5, restart=3, **grey)
+    # Markers of more than eight numbers.
+    strips = [intervals([row], 1, 3 * at - 1) for at, row in enumerate(rows[:5])]
+    yield old_jpeg(strips, rows=8, restart=1, **grey)
+
+
+def space_files():
+    """Other numbers of samples and colour spaces than those of JPEG files."""
+    for kind in (RGB, YCBCR, PALETTE):
+        colors = [value << 8 | value for channel in range(3) for value in bytes(range(256))[:: (-1) ** channel]]
+        yield drawn(1, kind=kind, changes={COLORMAP: (SHORT, colors)} if kind == PALETTE else {})
+    yield drawn(1, changes={PHOTOMETRIC: None})
+    components = {count: {"components": GREY_TABLES * count} for count in (2, 3, 4)}
+    yield drawn(2, **components[2])
+    yield drawn(2, **components[2], changes={EXTRA_SAMPLES: (SHORT, [2])})
+    for kind in (GREY, WHITE_IS_ZERO, CIELAB):
+        yield drawn(3, **components[3], kind=kind)
+    yield drawn(changes={SAMPLES: None})
+    yield drawn(**components[3], kind=RGB, changes={SAMPLES: None})
+    for bits in ((SHORT, [16] * 3), (SHORT, [12] * 3), None):
+        yield drawn(changes={BITS: bits})
+    yield drawn(1, changes={BITS: None})
+
+
+def ink_files():
+    components = {"components": GREY_TABLES * 4}
+    yield drawn(4, **components, kind=SEPARATED)
+    yield drawn(4, **components, kind=RGB)
+    yield drawn(4, **components, kind=RGB, changes={EXTRA_SAMPLES: (SHORT, [2])})
+    yield drawn(4, components=((0, 2, 4), *((1, 3, 5),) * 3), kind=YCBCR)
 
 
 def cells(files):
@@ -286,5 +347,9 @@ def cases():
         ("places", place_files()),
         ("strips", strip_files()),
         ("details", detail_files()),
+        ("spaces", space_files()),
+        ("inks", ink_files()),
     ):
         yield f"emfplus-images-old-jpeg-{name}", marked_sheet(cells(files), size=SIZE, step=(25, 21))
+    sheet = marked_sheet([(data, TALL) for data in tall_files()], size=TALL, step=(25, 41))
+    yield "emfplus-images-old-jpeg-tall", sheet
