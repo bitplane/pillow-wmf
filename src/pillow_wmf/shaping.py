@@ -34,7 +34,6 @@ cluster's first glyph carries its character's justification class
 """
 
 import unicodedata
-from copy import copy
 from dataclasses import dataclass
 from itertools import groupby, takewhile
 
@@ -227,18 +226,8 @@ class ArabicShaper(Substitutions):
             for entry in self.substituted(text, glyphs, forms)
         ]
 
-    def substituted(self, text, glyphs, forms, *, deleting=True):
-        """What becomes of the glyphs of single characters, which take the given forms.
-
-        Without ``deleting`` a substitution by no glyphs leaves the glyph.
-        """
-        lookups = self
-        if not deleting:  # A copy, as faces are shared between threads.
-            lookups = copy(self)
-            lookups.keeping = True
-        return lookups._substituted(text, glyphs, forms)
-
-    def _substituted(self, text, glyphs, forms):
+    def substituted(self, text, glyphs, forms):
+        """What becomes of the glyphs of single characters, which take the given forms."""
         buffer = []
         for index, (character, glyph, form) in enumerate(zip(text, glyphs, forms, strict=True)):
             features = _GLOBAL | ({form} if form else set())

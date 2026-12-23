@@ -81,6 +81,7 @@ STRING_FONTS = [
         "turned-arabic.ttf",
         "turned-deletion.ttf",
         "turned-alternate.ttf",
+        "deletion.ttf",
         "specials.ttf",
         "gaps.ttf",
         "hangul.ttf",

@@ -10,13 +10,12 @@ from pathlib import Path
 from threading import Lock
 
 import freetype as ft
-from fontTools.ttLib import TTLibError
 
 from .binary import FormatError
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
 from .font_queries import answering
 from .font_scaler import bold_reach, default_em_height, driver_matrix, strike_em, whole_em
-from .font_tables import Extents, LaterTables, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header
+from .font_tables import Extents, LaterTables, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header, reading_font
 from .font_weight import simulates_bold
 from .freetype_face import FREETYPE, MOST_PIXELS_PER_EM, Face, UnrealizedFont
 from .gdi import UnsupportedOperation
@@ -85,11 +84,13 @@ class FontFace:
     Windows loads no font without outlines, without an em or without a
     Windows cell (OS/2 usWinAscent and usWinDescent both zero, whatever the
     hhea table says); such data raises ``FormatError``, and the face is
-    missing as it is on Windows. Where OS/2 xAvgCharWidth is 0, Windows takes
-    half the width of head's font-wide box, rounded down, as the average
-    width. Where that is negative, Windows ignores a requested width. Where
-    it is 0, GM_COMPATIBLE ignores one too, but GM_ADVANCED draws no text at
-    all with one.
+    missing as it is on Windows. So does a file that is damaged or no
+    font, and a font without a family name, by which text asks for it.
+    Where OS/2 xAvgCharWidth is 0, Windows takes half the width of head's
+    font-wide box, rounded down, as the average width. Where that is
+    negative, Windows ignores a requested width. Where it is 0,
+    GM_COMPATIBLE ignores one too, but GM_ADVANCED draws no text at all
+    with one.
 
     Windows draws no text at all, not even its opaque cell, with a TrueType
     face whose font-wide box has no width (head xMax not past xMin; its
@@ -104,13 +105,15 @@ class FontFace:
     def __init__(self, data: bytes, *, index=0):
         self.data = bytes(data)
         self.index = index
-        with NumberedFont(BytesIO(self.data), fontNumber=index) as font:
+        with reading_font(), NumberedFont(BytesIO(self.data), fontNumber=index) as font:
             # Variable fonts draw their default instance; CFF and CFF2 outlines
             # are rasterized by FreeType like TrueType ones.
             outlines = next((tag for tag in ("glyf", "CFF ", "CFF2") if tag in font), None)
             if outlines is None:
                 raise FormatError("Windows loads no font without TrueType or CFF outlines")
             self.family = font["name"].getBestFamilyName()
+            if not self.family:
+                raise FormatError("The font has no family name")
             self.weight = font["OS/2"].usWeightClass
             self.italic = bool(font["OS/2"].fsSelection & 1)
             self.units_per_em = font["head"].unitsPerEm
@@ -297,8 +300,9 @@ class FontFace:
             self._answered = {}
         if stretched not in self._answered:
             try:
-                data = answering(self.data, self.index, stretched=stretched) if self.hinted else None
-            except (TTLibError, KeyError, ValueError):
+                with reading_font():
+                    data = answering(self.data, self.index, stretched=stretched) if self.hinted else None
+            except FormatError:
                 data = None
             self._answered[stretched] = data
         return self._answered[stretched]
@@ -322,6 +326,10 @@ class FontFace:
 
     @classmethod
     def from_path(cls, path, *, index=0):
+        """The face in a file, or the one at ``index`` of a font collection.
+
+        Raises ``FormatError`` for a font that ``FontFace`` refuses, and ``OSError`` only for a file that cannot be read.
+        """
         return cls(Path(path).read_bytes(), index=index)
 
     @classmethod
@@ -635,7 +643,7 @@ class FontFace:
             # Glyph IDs come from the selected cmap; FreeType only rasterizes.
             if outlines is None:
                 font.set_char_size(max(1, int(mask_width * 64)), max(1, whole * 64), 72, 72)
-        except ft.FT_Exception as error:
+        except (ft.FT_Exception, UnsupportedOperation) as error:
             raise UnsupportedOperation(
                 f"Cannot realize font {self.family!r} at {size.height} pixels: {error}"
             ) from error
