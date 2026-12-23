@@ -84,6 +84,7 @@ EAST_ASIA = 0x1F << 17  # The code pages of a font that give characters other cl
 REACH = 2.0**30  # GDI+ does not draw in a rectangle that reaches further than this many pixels.
 # The work of laying out a string, each of its characters, and each of those that get a place.
 STRING_WORK, CHARACTER_WORK, PLACED_WORK = 30_000, 400, 1500
+RESHAPED_WORK = 100  # And of each character whenever it is shaped again, after what the font lacks.
 # Primary languages whose digits replace those of the text under two kinds of substitution.
 OTHER_DIGITS = frozenset(
     (0x01, 0x1E, 0x20, 0x29, 0x39, *range(0x45, 0x52), 0x54, *range(0x57, 0x5A), *range(0x5F, 0x64))
@@ -901,37 +902,41 @@ class _Block(_Layout):
         if not visible:
             # Hidden ampersands alone.
             yield 0, 0, (None, shaping.shape(self.face, visible, script, self.cmap, **options))
-        at = 0
+        falls = self.fallback and self.stand_ins is not None
+        whole, begin, at = None, 0, 0
         while at < len(visible):
-            rest, falls = visible[at:], self.fallback and self.stand_ins is not None
-            try:
-                shaped = shaping.shape(self.face, rest, script, self.cmap, **options)
-            except UnsupportedOperation:
-                # Shaping that needs the font's own tables gives glyph 0 for what it lacks.
-                if not falls or self.cmap(rest[0])[0]:
-                    raise
-                lacking = next((count for count, glyph in enumerate(self.cmap(rest)) if glyph), len(rest))
-            else:
-                if not falls or 0 not in shaped.glyphs:
-                    yield at, len(visible), (None, shaped)
+            if whole is None or at - begin not in whole.restarts:
+                if at:
+                    # The text has been charged for once, but not for shaping what is left of it again and again.
+                    charge_bitmap_work(RESHAPED_WORK * (len(visible) - at))
+                begin = at
+                try:
+                    whole = shaping.shape(self.face, visible[at:], script, self.cmap, **options)
+                except UnsupportedOperation:
+                    # Shaping that needs the font's own tables gives glyph 0 for what it lacks.
+                    if not falls or self.cmap(visible[at])[0]:
+                        raise
+                    whole = None
+            start = at - begin
+            if whole is not None:
+                kept = whole.before_missing(start) if falls else None
+                if kept is None:
+                    yield at, len(visible), (None, whole.head(len(visible) - at, len(whole.glyphs), start))
                     return
-                missing = shaped.glyphs.index(0)
-                kept = sum(cluster < missing for cluster in shaped.clusters)
-                if kept:
-                    yield at, at + kept, (None, shaped.head(kept, missing).taken())
-                    at += kept
+                if kept.clusters:
+                    yield at, at + len(kept.clusters), (None, kept)
+                    at += len(kept.clusters)
                     continue
-                lacking = next(
-                    (count for count, cluster in enumerate(shaped.clusters) if shaped.glyphs[cluster]), len(rest)
-                )
-            faces = [self.stand_ins.face_for(ord(character), script) for character in rest[:lacking]]
-            count = next((count for count, face in enumerate(faces) if face is not faces[0]), len(faces))
-            face = faces[0]
-            if face is None:
-                yield at, at + count, (None, shaping.shape(self.face, rest[:count], script, self.cmap, **options))
-            else:
-                yield at, at + count, (face, shaping.shape(face, rest[:count], script, self.cmaps(face), **options))
-            at += count
+            face, end = self.stand_ins.face_for(ord(visible[at]), script), at + 1
+            while (
+                end < len(visible)
+                and (not self.cmap(visible[end])[0] if whole is None else whole.lacks(end - begin, start))
+                and self.stand_ins.face_for(ord(visible[end]), script) is face
+            ):
+                end += 1
+            cmap = self.cmap if face is None else self.cmaps(face)
+            yield at, end, (face, shaping.shape(face or self.face, visible[at:end], script, cmap, **options))
+            at = end
 
     def _block_of(self, run: _Run) -> "_Block":
         """The layout of a run in its own face: this one, or one that shares all but the font."""

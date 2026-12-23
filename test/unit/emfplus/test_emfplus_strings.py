@@ -7,6 +7,7 @@ and a space 0.3. At 20 pixels per em the A is a box of 10 by 14 pixels.
 import logging
 import math
 import runpy
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from fontTools.ttLib.tables import otTables
 from PIL import Image, ImageChops
 
 from pillow_wmf import FontCollection, FontFace, render, substitution
+from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, indic, play
 from pillow_wmf.emfplus.brushes import HatchBrush, PathGradientBrush
 from pillow_wmf.emfplus.constants import (
@@ -29,10 +31,11 @@ from pillow_wmf.emfplus.constants import (
 )
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
+from pillow_wmf.emfplus.east_asia import HANGUL
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
 from pillow_wmf.emfplus.line_breaking import by_dictionary
 from pillow_wmf.emfplus.objects import Font, StringFormat
-from pillow_wmf.emfplus.scripts import ARABIC, DEVANAGARI, LAO, SURROGATE, THAI, code_units
+from pillow_wmf.emfplus.scripts import ARABIC, DEVANAGARI, LAO, LATIN, SURROGATE, THAI, code_units
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.strings import THAI_AND_LAO
 from pillow_wmf.emfplus.validation import NO_OBJECT
@@ -438,6 +441,51 @@ def test_end_user_characters_keep_glyph_0(linked):
     image, reasons = playing(linked, "\ue800", (2, 2, 0, 0), **options)
     assert reasons == [] and spans(image) == spans(drawn(linked, "\ue800", (2, 2, 0, 0), flags=0x400, **options))
     assert spans(drawn(linked, "\ue000", (2, 2, 0, 0), **options)) != spans(image)
+
+
+def test_words_that_the_font_lacks_are_not_shaped_again_for_each_other(linked, monkeypatch):
+    """What is left of a run after each of them has the same glyphs as before."""
+    shaped, shape = [], Shaping.shape
+    monkeypatch.setattr(
+        Shaping, "shape", lambda self, face, text, *a, **k: shaped.append(text) or shape(self, face, text, *a, **k)
+    )
+    text = "\u3042\u3042 " * 200
+    drawn(linked, text, (2, 2, 120, 120), family="Pillow WMF Fallback", **PLAIN)
+    assert sum(map(len, shaped)) <= 2 * len(text)
+
+
+def test_shaping_again_counts_as_work(monkeypatch):
+    """The features of a font can depend on all that is left of the run."""
+    monkeypatch.setattr("pillow_wmf.emfplus.strings.RESHAPED_WORK", 1_000_000)
+    options = {"family": "Pillow WMF Arabic Marks", **PLAIN}
+    fonts = FontCollection([FontFace.from_path(FONTS / "arabic-marks.ttf")])
+    drawn(fonts, "\u0645 " * 5, (2, 2, 120, 120), **options)
+    with pytest.raises(ResourceLimitError):
+        drawn(fonts, "\u0645 " * 100, (2, 2, 120, 120), **options)
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "script"),
+    [
+        ("plain-marks", "A\u0301\u0301 \u0416\u0301 a\u0301\u0323\u0416\u200d\ud83d\ude00\u0301.", LATIN),
+        ("marks", "\u0416 \u0416\u200c\u0416 ", LATIN),
+        ("upright", "\uac00\ud55c \u1100\u1161\u11a8\u1102\u1161\u1100 \ud55c", HANGUL),
+        ("plain-scripts", "\u0915\u094d\u0937 \u0937\u093f\u200d\u0915", DEVANAGARI),
+        ("plain-scripts", "\u0628\u064e \u064e\u0628\u200c\u0628", ARABIC),
+    ],
+)
+@pytest.mark.parametrize("backward", [False, True])
+def test_the_rest_of_a_run_is_what_it_is_by_itself(name, text, script, backward):
+    face = FontFace.from_path(FONTS / f"{name}.ttf")
+    shape = lambda text: Shaping().shape(face, text, script, characters_of(face), backward=backward)  # noqa: E731
+    # The entries tell the shaper what to do. Without one it only matters whether there are any.
+    seen = lambda run: run and replace(run, entries=run.entries is None, restarts={})  # noqa: E731
+    whole = shape(text)
+    assert len(whole.restarts) > 2
+    for at in whole.restarts:
+        rest = shape(text[at:])
+        assert seen(whole.head(len(text) - at, len(whole.glyphs), at)) == seen(rest)
+        assert seen(whole.before_missing(at)) == seen(rest.before_missing(0))
 
 
 def ruled(fonts, text, style, left, right, **options):

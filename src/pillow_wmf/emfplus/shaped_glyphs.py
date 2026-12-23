@@ -24,9 +24,10 @@ Runs are in the order of the text, also those that are read from right to left.
 """
 
 import unicodedata
-from bisect import bisect_right
-from collections.abc import Callable, Sequence
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from io import BytesIO
 from itertools import chain, pairwise
 
@@ -284,14 +285,43 @@ class ShapedRun:
     turned: bool = False
     # The glyphs that DirectWrite has clusters start at, or None for the first glyph of each cluster.
     starts: frozenset[int] | None = None
+    # The characters from which on the rest of the text has the same glyphs as if it were shaped by itself, with the
+    # places of these glyphs. Empty where the font's features or an engine could make them depend on what is before.
+    restarts: Mapping[int, int] = field(default_factory=dict)
 
-    def head(self, characters: int, glyphs: int) -> "ShapedRun":
-        """The first characters, with the glyphs they have in the whole run."""
-        within = lambda places: frozenset(at for at in places if at < glyphs)  # noqa: E731
-        entries = None if self.entries is None else self.entries[:glyphs]
+    @cached_property
+    def _last_narrow(self) -> int:
+        return max(self.narrow, default=-1)
+
+    def before_missing(self, start: int) -> "ShapedRun | None":
+        """The characters from the first one or one of ``restarts`` on up to the first glyph that the font lacks,
+        as they are in the rest of the text shaped by itself. None if it lacks none, so that all of them are kept."""
+        first = self.restarts.get(start, 0)
+        try:
+            missing = self.glyphs.index(0, first)
+        except ValueError:
+            return None
+        if not self.restarts:
+            count = sum(cluster < missing for cluster in self.clusters)
+        else:
+            count = bisect_left(self.clusters, missing, start) - start if missing > first else 0
+        return self.head(count, missing, start).taken()
+
+    def lacks(self, character: int, start: int) -> bool:
+        """Whether the font lacks a character in the rest of the text from ``start`` on."""
+        return not self.glyphs[max(self.clusters[character], self.restarts.get(start, 0))]
+
+    def head(self, characters: int, glyphs: int, start: int = 0) -> "ShapedRun":
+        """Some characters and the glyphs they have in the run up to a place, or in what is left of it from one of
+        ``restarts`` on."""
+        first = self.restarts.get(start, 0)
+        within = lambda places: frozenset(at - first for at in range(first, glyphs) if at in places)  # noqa: E731
+        # What is left has them only if it has any glyph without a width itself.
+        entries = None if self.entries is None or first > max(self._last_narrow, 0) else self.entries[first:glyphs]
         return ShapedRun(
-            self.glyphs[:glyphs],
-            self.clusters[:characters],
+            self.glyphs[first:glyphs],
+            # Marks that begin the rest have lost the letter before them.
+            [max(cluster - first, 0) for cluster in self.clusters[start : start + characters]],
             entries,
             self.shaper,
             self.backward,
@@ -382,9 +412,10 @@ class ScriptShaper:
             self._covered[key] = frozenset().union(*(_first_glyphs(table) for table in lookup.subtables))
         return self._covered[key]
 
-    def substitute(self, buffer: list[Entry], features: Sequence[str] | None = None) -> None:
+    def substitute(self, buffer: list[Entry], features: Sequence[str] | None = None) -> bool:
         """Apply the lookups in their order, of all features or of some. Those of the features for jamo and of the
-        forms of joined letters reach only the entries that have them."""
+        forms of joined letters reach only the entries that have them. Returns whether any was tried."""
+        applied = False
         layout, present = self.substitutions, {entry.glyph for entry in buffer}
         wanted = layout.FEATURES if features is None else frozenset(features)
         for index in sorted(layout.enabled(wanted) if features is not None else layout.enabled()):
@@ -394,7 +425,8 @@ class ScriptShaper:
                     index in layout.features.get(tag, ()) for tag in wanted - SELECTIVE
                 )
                 layout.apply(buffer, index, EVERY | tags if common else frozenset(tags))
-                present = {entry.glyph for entry in buffer}
+                present, applied = {entry.glyph for entry in buffer}, True
+        return applied
 
     def positioned(self, entries: list[Entry], advances: Sequence[int], size: int, *, backward: bool, found=None):
         present = {entry.glyph for entry in entries}
@@ -504,10 +536,12 @@ def _generic(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, back
         buffer.append(Entry(glyph, at, EVERY, known.kind(glyph), tuple(range(at, at + count))))
         at += count
     attached = [_attached(text, at) for at in range(len(text))]
-    if shaper is not None and shaper.substitutions:
-        shaper.substitute(buffer)
+    substituted = shaper is not None and shaper.substitutions and shaper.substitute(buffer)
     blanks = [at for at, entry in enumerate(buffer) if len(entry.members) == 1 and text[entry.members[0]] in NARROW]
-    return _finished(buffer, attached, blanks, cmap, shaper, known.kind, backward=backward)
+    run = _finished(buffer, attached, blanks, cmap, shaper, known.kind, backward=backward)
+    if not substituted and run.shaper is None:
+        run.restarts = {entry.members[0]: at for at, entry in enumerate(buffer)}
+    return run
 
 
 def _attached(text: str, at: int) -> bool:
@@ -525,10 +559,12 @@ def _hangul(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, backw
     shaped = hangul.clusters(text)
     shown = [character for character, _, _ in shaped]
     buffer = _buffer(shown, cmap, known, [feature for _, feature, _ in shaped])
-    if shaper is not None and shaper.substitutions:
-        shaper.substitute(buffer)
+    substituted = shaper is not None and shaper.substitutions and shaper.substitute(buffer)
     attached = [not begins for _, _, begins in shaped]
     run = _finished(buffer, attached, [], cmap, shaper, known.kind, backward=backward)
+    if not substituted and run.shaper is None and len(shown) == len(text):
+        # Within a cluster the engine would find other clusters, or put a dotted circle before a mark.
+        run.restarts = {at: at for at, joined in enumerate(attached) if not joined}
     return _without_circles(run, shown, text)
 
 
@@ -721,7 +757,7 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
     if not (shaper and shaper.substitutions):
         # Without OpenType forms the letters keep their own glyphs, whatever presentation forms the font has, and
         # marks stand where they are.
-        return _finished(
+        run = _finished(
             [Entry(glyph, at, EVERY, 0, (at,)) for at, glyph in enumerate(cmap(text))],
             [attaches(character) for character in text],
             [at for at, character in enumerate(text) if character in NARROW],
@@ -730,6 +766,9 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
             lambda glyph: 0,
             backward=backward,
         )
+        if run.shaper is None:
+            run.restarts = {at: at for at in range(len(text))}
+        return run
     leading = next((at for at, character in enumerate(text) if not attaches(character)), len(text))
     text = ordered_text(text)
     shown = "".join(CIRCLE + mark for mark in text[:leading]) + text[leading:]
