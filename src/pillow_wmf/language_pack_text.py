@@ -135,7 +135,7 @@ def without_blanks(blanks, characters, runs):
 
 
 class LanguagePackText(TextRuns):
-    """A text call's runs as the language pack draws them. Those that hold Arabic or Syriac are in ``complex_text``."""
+    """A text call's runs as the language pack draws them. Those of scripts that need shaping are in ``complex_text``."""
 
     def _analysed(self, face):
         """Whether Uniscribe analyses a face's text: symbol, OEM and double-byte raster faces read left to right."""

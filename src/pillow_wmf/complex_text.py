@@ -1,13 +1,13 @@
-"""Runs holding Arabic or Syriac letters, laid out as Uniscribe's ScriptString functions do for the language pack.
+"""Runs in scripts that need shaping, laid out as Uniscribe's ScriptString functions do for the language pack.
 
 GDI hands the language pack the whole run. It breaks the run into items by
 bidirectional level (``bidi``) and script (``itemize``), with control
 characters and characters the face cannot draw in items of their own. Each
 item is shaped and placed whole:
 
-* an Arabic or Syriac item through the face's OpenType layout (``shaping``), its
-  glyphs advancing by their cached widths; Arabic punctuation read left to
-  right is shaped reversed;
+* an item of a script in ``ENGINES`` through the face's OpenType layout
+  (``shaping``, ``gdi_engines``), its glyphs advancing by their cached widths;
+  Arabic punctuation read left to right is shaped reversed;
 * any other item read right to left, digits of the Arabic scripts, marks on
   other letters and, in a face with an OpenType ``latn`` script, every item by
   cached widths too, mapped along the run to whole device pixels and back.
@@ -29,8 +29,8 @@ that neither its ascent nor its descent falls short of the face's: the same
 ratio that brings either to the face's, the smaller one, at least three
 quarters, and only when it differs from one by more than about a fortieth.
 A face without OpenType Arabic layout, or without all ten digits of an
-Arabic script, cannot draw its items. One without layout for Syriac draws
-its own letters here, where Windows takes another of its fonts.
+Arabic script, cannot draw its items. One without layout for Syriac, Thaana
+or Thai draws its own letters here, where Windows takes another of its fonts.
 
 Explicit advances fit each item to its characters' (``uniscribe``). A run of
 one item is drawn in one call under the run's own alignment. Otherwise the
@@ -53,6 +53,7 @@ import math
 import unicodedata
 from collections.abc import Callable
 from dataclasses import replace
+from enum import Enum
 from fractions import Fraction
 from functools import cached_property
 from typing import NamedTuple
@@ -77,6 +78,7 @@ ARABIC_CHARSET = 178
 ARABIC, SYRIAC, NUMBER, NEUTRAL, COMMON = "ARABIC", "SYRIAC", "number", "neutral", "common"
 CONTROL, WESTERN = "control", "LATIN"
 HANGUL = "HANGUL"
+SARA_AM = "\u0e33\u0eb3"
 _DIGITS = {
     name: "".join(map(chr, range(zero, zero + 10))) for name, zero in (("arabic-indic", 0x660), ("extended", 0x6F0))
 }
@@ -110,9 +112,27 @@ def _script(character):
     return NEUTRAL
 
 
-def has_complex(characters):
-    """Whether a run holds a character of the Arabic scripts, or of another in ``ENGINES``."""
-    return any(_presentation_form(c) or _script(c) in (*ENGINES, *_DIGITS) for c in characters)
+def has_complex(characters, face):
+    """Whether a run is laid out here: one with letters that join, with marks, or that the layout of ``face`` changes.
+
+    Letters of the other scripts in ``ENGINES`` are drawn like any others without these, and always where ``face`` is
+    None.
+    """
+    others = set()
+    for character in characters:
+        script = _script(character)
+        engine = ENGINES.get(script)
+        if script in _DIGITS or _presentation_form(character) or (engine and engine.joins):
+            return True
+        if engine and face is not None:
+            if _is_mark(character) or character in SARA_AM:
+                return True
+            others.add(script)
+    return any(ENGINES[script].changes(face, characters) for script in others)
+
+
+def _is_mark(character):
+    return unicodedata.category(character) == "Mn"
 
 
 def _cluster_script(characters, cluster):
@@ -315,9 +335,9 @@ class _Strike:
         wide, plain = (rounded(average * strike.advance_fixed / sy) for strike in (font, natural))
         return abs(mul_div(wide, vertical, plain)) if plain else vertical, vertical
 
-    def positioned(self, positioner, shaped, widths):
+    def positioned(self, positioner, shaped, widths, **options):
         """The logical advances and offsets a GPOS table of the face gives shaped glyphs of cached ``widths``."""
-        advances, offsets = positioner.position(shaped, self.pixels(widths), self.em)
+        advances, offsets = positioner.position(shaped, self.pixels(widths), self.em, **options)
         for index, glyph in enumerate(shaped):
             if not glyph.advances:
                 advances[index] = 0
@@ -396,6 +416,25 @@ def _joined_glyphs(strike, shaper, text, backward, forms=joining_forms):
     return shaped, starts
 
 
+def _apart(name):
+    """The engine of that name in ``gdi_engines``, which few files need, as a glyph function."""
+
+    def glyphs(strike, shaper, text, backward):
+        from . import gdi_engines
+
+        return getattr(gdi_engines, name)(strike, shaper, text)
+
+    return glyphs
+
+
+class Without(Enum):
+    """What draws the letters of a script in a face that has no layout for it."""
+
+    FALLBACK = "the fallback face"
+    OWN = "the face's own glyphs, where Windows takes another face"
+    ENGINE = "the engine, from the face's own glyphs"
+
+
 class _Engine(NamedTuple):
     """What shapes the items of a script."""
 
@@ -404,19 +443,36 @@ class _Engine(NamedTuple):
     # Gives the glyphs of an item and where each character's cluster starts, from its strike, the face's shaper for
     # the tag, the text and whether it reads right to left.
     glyphs: Callable
-    # Whether a face without the script's tables leaves its text to the fallback face, or draws its own letters.
-    falls_back: bool
+    without: Without
+    # Whether the letters join, so that kashidas can widen them.
+    joins: bool = False
+
+    def shaper(self, face):
+        """The face's layout for the script, None without any."""
+        return face.shaper(self.tag) if self.joins else face.script_shaper(self.tag)
+
+    def changes(self, face, characters):
+        """Whether the face's layout for a script whose letters do not join does anything with the characters."""
+        if (shaper := self.shaper(face)) is None:
+            return False
+        from .gdi_engines import changes
+
+        return changes(face, shaper, characters)
 
 
 # The scripts whose items are shaped; those of others take the glyph of each character.
 ENGINES = {
-    ARABIC: _Engine("arab", _joined_glyphs, True),
-    SYRIAC: _Engine("syrc", _syriac_glyphs, False),
+    ARABIC: _Engine("arab", _joined_glyphs, Without.FALLBACK, joins=True),
+    SYRIAC: _Engine("syrc", _syriac_glyphs, Without.OWN, joins=True),
+    "HEBREW": _Engine("hebr", _apart("hebrew"), Without.ENGINE),
+    "THAANA": _Engine("thaa", _apart("thaana"), Without.OWN),
+    "THAI": _Engine("thai", _apart("thai"), Without.OWN),
+    "LAO": _Engine("lao ", _apart("lao"), Without.ENGINE),
 }
 
 
 class ComplexRun:
-    """One ExtTextOut call whose characters hold Arabic or Syriac; ``context`` is the ``TextPreparation`` laying it out."""
+    """One ExtTextOut call that ``has_complex`` picks; ``context`` is the ``TextPreparation`` laying it out."""
 
     def __init__(self, context, request, face, characters, reversed_reading, origin, alignment, options, advances):
         self.context = context
@@ -461,16 +517,32 @@ class ComplexRun:
             indices = [index for cluster in clusters for index in cluster.indices]
             return [self._shape(backward, CONTROL, False, indices)]
         items = []
-        for script, members in itemize(self.characters, clusters):
+        for script, members in self._scripts(backward, clusters):
             pieces = []
             for index in members:
                 missing = self._missing(script, index)
+                if missing is None and pieces and not pieces[-1][0] and self._only_fallback_has(script, index):
+                    # The letter that a mark is on goes to the fallback face with it.
+                    owner = pieces.pop()[1]
+                    start = max((at for at, one in enumerate(owner) if not _is_mark(self.characters[one])), default=0)
+                    if start:
+                        pieces.append((False, owner[:start]))
+                    if start or not pieces:
+                        pieces.append((True, []))
+                    pieces[-1][1].extend(owner[start:])
                 if pieces and missing in (None, pieces[-1][0]):
                     pieces[-1][1].append(index)
                 else:
                     pieces.append((bool(missing), [index]))
             items += [self._shape(backward, script, *piece) for piece in pieces]
         return items[::-1] if backward else items
+
+    def _scripts(self, backward, clusters):
+        """The items of one level; see ``itemize``. Thai and Lao letters are of the same kind as western ones."""
+        indices = [index for cluster in clusters for index in cluster.indices]
+        if not backward and any(_script(self.characters[index]) in ("THAI", "LAO") for index in indices):
+            return itemize_letters(self.characters, indices)
+        return itemize(self.characters, clusters)
 
     def _missing(self, script, index):
         """Whether the fallback face draws a character; None where it goes with the one before it."""
@@ -481,22 +553,29 @@ class ComplexRun:
             return None
         return not self.strike.cmap.get(ord(character))
 
+    def _only_fallback_has(self, script, index):
+        """Whether a mark of a script whose letters do not join is in the fallback face and not in the run's."""
+        engine, character = ENGINES.get(script), self.characters[index]
+        if engine is None or engine.joins or not _is_mark(character) or self.strike.cmap.get(ord(character)):
+            return False
+        return self.fallback is not None and bool(self.fallback.cmap.get(ord(character)))
+
     def _shape(self, backward, script, missing, indices):
         text = "".join(self.characters[index] for index in indices)
         strike = self.strike
         engine = ENGINES.get(script)
-        shaper = engine and strike.face.shaper(engine.tag)
+        shaper = engine and engine.shaper(strike.face)
         if engine and shaper is None and not missing:
-            missing = engine.falls_back
-            if not missing:
+            missing = engine.without == Without.FALLBACK
+            if engine.without == Without.OWN:
                 self.context.fonts.report_unshaped(strike.request, strike.face, script.title())
         if missing:
             fallback = self.fallback
             strike = fallback or strike
-            shaper = engine and fallback and fallback.face.shaper(engine.tag)
+            shaper = engine and fallback and engine.shaper(fallback.face)
         if backward:
             text = "".join(map(mirrored, text))
-        if shaper:
+        if shaper or (engine and engine.without == Without.ENGINE):
             return self._shape_with(engine, shaper, strike, text, indices, backward)
         if script == CONTROL:
             alone = not all(strike.cmap.get(ord(character)) for character in text)
@@ -512,10 +591,15 @@ class ComplexRun:
         shaped, starts = engine.glyphs(strike, shaper, text, backward)
         glyphs = [glyph.glyph for glyph in shaped]
         widths, offsets = [strike.width(glyph) for glyph in glyphs], None
-        if shaper.positioner is None:
-            advances = [width if glyph.advances else 0 for glyph, width in zip(shaped, widths, strict=True)]
-        else:
+        if shaper and engine.joins and shaper.positioner:
+            # Letters that join are placed as if they read right to left whichever way they do.
             advances, offsets = strike.positioned(shaper.positioner, shaped, widths)
+        elif shaper and not engine.joins and shaper.positions:
+            advances, offsets = strike.positioned(shaper.positions, shaped, widths, backward=backward, wide_marks=True)
+        else:
+            advances = [width if glyph.advances else 0 for glyph, width in zip(shaped, widths, strict=True)]
+            if any(glyph.right for glyph in shaped):
+                offsets = [(glyph.right, 0) for glyph in shaped]
         kinds = [glyph.kind for glyph in shaped]
         marks = [glyph.mark for glyph in shaped]
         if backward:
@@ -532,9 +616,9 @@ class ComplexRun:
             marks,
             starts,
             offsets=offsets,
-            arabic=True,
+            arabic=engine.joins,
             strike=strike,
-            kashida=strike.kashida(shaper),
+            kashida=strike.kashida(shaper) if engine.joins else Kashida(),
             width=sum(advances),
         )
 
