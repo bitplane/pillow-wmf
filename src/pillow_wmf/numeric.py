@@ -17,6 +17,16 @@ def float32(value: float) -> float:
         return copysign(inf, value) if isinstance(value, float) else inf if value > 0 else -inf
 
 
+def float32_down(value) -> float:
+    """``float32`` towards minus infinity: GDI+ has the processor round so while it draws, also in GDI's own code."""
+    result = float32(value)
+    if not result > value:
+        return result
+    bits = _WORD.unpack(_BINARY32.pack(result))[0]
+    # The next one down has a smaller magnitude above zero, and a larger one below it.
+    return _BINARY32.unpack(_WORD.pack(bits - 1 if result > 0 else bits + 1 if result else 0x80000001))[0]
+
+
 def unscaled(value, scale) -> float:
     """A device length in logical units, by the single-precision inverse of the ``scale``, as GDI takes it.
 

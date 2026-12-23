@@ -22,11 +22,6 @@ MAX_SCALED_PIXELS = 0x7FFFFF
 MARGIN = 8  # Pixels that GDI may take from beside the place that a bitmap has on paper.
 
 
-def uses_source(rop: int) -> bool:
-    """Whether a ternary raster operation reads the source bitmap."""
-    return bool((rop << 2 ^ rop) & 0xCCCC0000)
-
-
 def no_operation(rop: int) -> bool:
     """Whether GDI+ drops a transfer because its raster operation keeps the destination."""
     return rop & 0xFFFF0000 == 0x00AA0000

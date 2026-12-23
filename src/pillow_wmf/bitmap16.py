@@ -123,6 +123,17 @@ class Bitmap16Layout:
         return Bitmap16Layout(self.width, self.height, self.device, stride, data, 0, device=self.device, complete=True)
 
 
+def monochrome_layout(bitmap: RGBBitmap) -> Bitmap16Layout:
+    """The monochrome device bitmap of an image in black and white."""
+    stride, width = _word_stride(bitmap.width), bitmap.width
+    data = bytearray(stride * bitmap.height)
+    for at, value in enumerate(bitmap.pixels[::3]):
+        if value:
+            y, x = divmod(at, width)
+            data[y * stride + (x >> 3)] |= 0x80 >> (x & 7)
+    return Bitmap16Layout(width, bitmap.height, 1, stride, bytes(data), 0, device=1, complete=True)
+
+
 def read_bitmap16(bitmap, *, native_pattern=False, max_pixels=DEFAULT_MAX_BITMAP_PIXELS):
     """Read a Bitmap16 as WMF playback creates it.
 

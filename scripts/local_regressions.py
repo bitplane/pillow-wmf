@@ -367,6 +367,11 @@ emfplus-wmf-window
 emfplus-wmf-bounds
 emfplus-wmf-unscaled
 emfplus-wmf-conversion-edges
+emfplus-wmf-damaged-dibs
+emfplus-wmf-conversion-points
+emfplus-wmf-conversion-shapes
+emfplus-wmf-metric-pages
+emfplus-wmf-far
 emfplus-wmf-embedded
 emfplus-wmf-embedded-placeable
 emfplus-version2-wmf-window
@@ -380,6 +385,7 @@ usage-colorrefs
 usage-colorrefs-palette
 usage-extents
 usage-lometric-dib
+damaged-dib-records
 usage-rop2
 usage-blits
 usage-background-modes

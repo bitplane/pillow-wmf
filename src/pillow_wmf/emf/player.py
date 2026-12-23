@@ -49,6 +49,7 @@ from ..objects import (
     RegionGeometry,
     UnicodeText,
 )
+from ..paint import uses_source
 from ..playback import DrawingError, Omissions, PlaybackError, PlaybackLimitError, Player, SaveLevels
 from ..playback import Omission as Omission
 from . import bitmaps, fixed, system, text, variable
@@ -299,7 +300,9 @@ def _plg_blt(record):
 
 def _stretch_dib(record, limit):
     if not record.bitmap_size:
-        raise Fails
+        if uses_source(record.rop):
+            raise Fails
+        return "pat_blt", {key: getattr(record, key) for key in ("x", "y", "width", "height", "rop")}
     return "stretch_dib", {
         "x": record.x,
         "y": record.y,
@@ -321,7 +324,7 @@ def _create_mono_brush(record, limit):
 
 
 def _set_dib_to_device(record):
-    """Native playback scales the transfer with the playback transform.
+    """Native playback stretches the bitmap by the frame fit alone; its size is in pixels of the reference device.
 
     A record carrying every scan line plays exactly as a SRCCOPY stretch of
     the whole source rectangle. So does a partial band, as a bitmap of its
@@ -735,6 +738,8 @@ class Playback(Player):
     ``play_record`` for those it wants played.
     """
 
+    fit_rounding = staticmethod(float32)
+
     def __init__(
         self,
         metafile: Metafile,
@@ -761,7 +766,10 @@ class Playback(Player):
         self.omissions = Omissions(strict=strict)
         self.levels = SaveLevels()
         self.transform = PlaybackTransform(
-            metafile.header, rect if rect is not None else (0, 0, *natural_size(metafile.header)), parent=parent
+            metafile.header,
+            rect if rect is not None else (0, 0, *natural_size(metafile.header)),
+            parent=parent,
+            rounded=self.fit_rounding,
         )
         self.selected_palette = None  # None is the stock default palette the DC starts with.
         self.saved_palettes = []  # The palette selected at each save level.
@@ -790,8 +798,9 @@ class Playback(Player):
             return None
         return handle
 
-    def set_transform(self, index, kind):
-        matrix = self.transform.device
+    def set_transform(self, index, kind, matrix=None):
+        """Set the target's transform to ``matrix``, by default the one that the records so far make."""
+        matrix = self.transform.device if matrix is None else matrix
         names = ("m11", "m12", "m21", "m22", "dx", "dy")
         self.invoke(index, kind, "set_world_transform", dict(zip(names, matrix, strict=True)))
 
@@ -1050,7 +1059,16 @@ class Playback(Player):
             for call in arguments:
                 self.invoke(index, kind, "ext_text_out", call)
         else:
+            fitted = isinstance(record, bitmaps.SetDIBitsToDevice) and not (
+                self.transform.fit == self.transform.device == IDENTITY_TRANSFORM
+            )
+            if fitted:
+                # The page and the world transform give its place, in pixels of the reference device, but not its size.
+                arguments |= zip(("x", "y"), self.transform.reference_pixel(record.x, record.y), strict=True)
+                self.set_transform(index, kind, self.transform.fit)
             ok, result = self.invoke(index, kind, name, arguments)
+            if fitted:
+                self.set_transform(index, kind)
         if font_xform:
             self.invoke(index, kind, "set_font_xform", {"x_scale": None, "y_scale": None})
         if creation:

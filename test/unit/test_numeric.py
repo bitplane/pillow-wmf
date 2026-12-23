@@ -8,7 +8,7 @@ from fractions import Fraction
 import pytest
 
 from pillow_wmf.mapping import round_half_away
-from pillow_wmf.numeric import float32, half_away, round_away, trunc_div
+from pillow_wmf.numeric import float32, float32_down, half_away, round_away, trunc_div
 
 BELOW_HALF = math.nextafter(0.5, 0)
 
@@ -46,3 +46,14 @@ def test_only_round_half_away_takes_what_is_not_finite():
 
 def test_integer_division_goes_towards_zero():
     assert [trunc_div(value, divisor) for value in (7, -7, 0) for divisor in (2, -2)] == [3, -3, -3, 3, 0, 0]
+
+
+@pytest.mark.parametrize("value", [Fraction(1, 3), Fraction(-1, 3), Fraction(1, 10), Fraction(-1, 10), 1e-60, -1e-60])
+def test_float32_down_is_the_next_value_below(value):
+    below, step = float32_down(value), max(2.0**-149, 2.0 ** (math.frexp(value)[1] - 24))
+    assert float32(below) == below <= value < below + step
+
+
+@pytest.mark.parametrize("value", [0, 1, -2.5, 2**-149, -(2**100)])
+def test_float32_down_keeps_what_fits(value):
+    assert float32_down(value) == value

@@ -911,6 +911,66 @@ def scan_bands(d):
         d.add(bitmaps.SetDIBitsToDevice(0, 0, 0, 0, *placement, *blocks, info + bits))
 
 
+def scaled_scans(d):
+    """SetDIBitsToDevice on scaled pages: the page places the bitmap, but only the frame scales it.
+
+    Below them, a StretchDIBits without a bitmap draws what needs none.
+    """
+    transfer_background(d)
+    d.brush(BS_HATCHED, 0x0000C0, HS_DIAGCROSS)
+    info = struct.pack("<IiiHHIIiiII", 40, 16, 12, 1, 24, 0, 0, 0, 0, 0, 0)
+    bits = b"".join(bytes(reversed(gradient(x, 11 - y))) for y in range(12) for x in range(16))
+    offset = 8 + struct.calcsize("<" + bitmaps.SetDIBitsToDevice.wire_layout)
+
+    def scans(x, y, start=0, count=12):
+        band = bits[start * 48 : (start + count) * 48]
+        blocks = (offset, len(info), offset + len(info), len(band), 0, start, count)
+        d.add(bitmaps.SetDIBitsToDevice(0, 0, 0, 0, x, y, 0, 0, 16, 12, *blocks, info + band))
+
+    identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    pages = (
+        ((1, 1), identity),
+        ((3, 2), identity),
+        ((1, 3), (0.5, 0.0, 0.0, 1.5, 2.0, 1.0)),
+        ((-2, -1), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)),
+        ((1, 1), (0.8, 0.6, -0.6, 0.8, 0.0, 0.0)),
+    )
+    d.add(fixed.SetMapMode(8), fixed.SetWindowExtEx(2, 2))
+    for index, (page, world) in enumerate(pages):
+        d.add(fixed.SetViewportExtEx(*page), fixed.SetViewportOrgEx(d.u(10 + 24 * index), d.u(8)))
+        d.add(fixed.SetWorldTransform(*world))
+        scans(3, 5)
+        scans(3, 5 + d.u(60) * (1 if page[1] > 0 else -1), 4, 5)
+        # Drawing goes on under the page's own transform.
+        d.add(fixed.Rectangle(0, 0, 5, 5))
+    d.add(fixed.SetWorldTransform(*identity), fixed.SetMapMode(1), fixed.SetViewportOrgEx(0, 0))
+    for index, rop in enumerate((0x00F00021, 0x005A0049, 0x00550009, 0x00CC0020, 0x00000042)):
+        box = (d.u(6 + 24 * index), d.u(100), 0, 0, 16, 12)
+        d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *box, 0, 0, 0, 0, 0, rop, d.u(20), d.u(20), b""))
+
+
+def clockwise_dashes(d):
+    """Dashes around ellipses and rounded rectangles in both directions, on mirrored pages, and with flat corners."""
+
+    def wide(slot):
+        style = PS_GEOMETRIC | PS_DASH | PS_ENDCAP_FLAT
+        return bitmaps.ExtCreatePen(slot, 0, 0, 0, 0, style, d.u(3), BS_SOLID, 0x008000, 0)
+
+    d.add(fixed.SetBkMode(TRANSPARENT), fixed.SetMapMode(8), fixed.SetWindowExtEx(1, 1))
+    for index, (across, down) in enumerate(((1, 1), (-1, 1), (1, -1), (-1, -1))):
+        d.add(fixed.SetViewportExtEx(across, down))
+        for row, direction in enumerate((AD_CLOCKWISE, 1)):
+            x, y = 32 * index + (32 if across < 0 else 0), 64 * row + (64 if down < 0 else 0)
+            d.add(fixed.SetViewportOrgEx(d.u(x), d.u(y)), fixed.SetArcDirection(direction))
+            d.pen(PS_DASH, 1, 0x000080)
+            d.add(fixed.Ellipse(*d.rect(2, 2, 30, 15)))
+            d.add(fixed.RoundRect(*d.rect(2, 17, 30, 31), d.u(12), d.u(9)))
+            d.pen(PS_DOT, 1, 0x800000)
+            d.add(fixed.RoundRect(*d.rect(2, 33, 30, 44), 0, d.u(8)))
+            d.select(wide)
+            d.add(fixed.RoundRect(*d.rect(4, 48, 28, 61), d.u(12), d.u(9)))
+
+
 def offset_ties(d):
     """OffsetClipRgn offsets that scale to exact half pixels, one cell each.
 
@@ -2874,6 +2934,8 @@ FEATURES = (
     ("pen-gaps", pen_gaps, (128,)),
     ("angle-arc-mirrored", angle_arc_mirrored, (128,)),
     ("text-metric-pages", text_metric_pages, (128,)),
+    ("scaled-scans", scaled_scans, (128, 51)),
+    ("clockwise-dashes", clockwise_dashes, (128, 51)),
     ("after-arc", after_arc, (128,)),
     ("dashes-carry-on", dashes_carry_on, (128,)),
     ("dashes-start-again", dashes_start_again, (128,)),

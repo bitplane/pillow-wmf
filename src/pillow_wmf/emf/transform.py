@@ -12,8 +12,6 @@ reference device's width through the window origin, as a DC does. The frame fit 
 extents from the header's millimetre size, not from a display's DPI.
 """
 
-import math
-import struct
 from copy import copy
 from fractions import Fraction
 
@@ -32,37 +30,14 @@ Transform = tuple[float, float, float, float, float, float]
 UNIT_SCALE_BOUNDS = (float32(0.999), float32(1.001))
 
 
-def _f32(value) -> float:
-    """Round an exact (rational) value once to binary32, ties to even."""
-    value = Fraction(value)
-    candidate = float32(float(value))
-    if Fraction(candidate) == value or not math.isfinite(candidate):
-        return candidate
-    bits = struct.unpack("<i", struct.pack("<f", candidate))[0]
-    neighbours = [struct.unpack("<f", struct.pack("<i", bits + step))[0] for step in (-1, 1)]
-    best = candidate
-    for neighbour in neighbours:
-        if not math.isfinite(neighbour):
-            continue
-        distance, current = abs(Fraction(neighbour) - value), abs(Fraction(best) - value)
-        if distance < current or (
-            distance == current and struct.unpack("<i", struct.pack("<f", neighbour))[0] % 2 == 0
-        ):
-            best = neighbour
-    return best
-
-
-def divide(numerator, denominator) -> float:
-    """A binary32 division of two binary32 values, correctly rounded."""
-    return _f32(Fraction(float32(numerator)) / Fraction(float32(denominator)))
-
-
 def _check_device(header: Header) -> None:
     if any(value <= 0 for value in (*header.device, *header.millimetres)):
         raise PlaybackError("EMF header has no reference device size")
 
 
-def frame_fit(header: Header, rect: tuple[int, int, int, int], parent: Transform = IDENTITY_TRANSFORM) -> Transform:
+def frame_fit(
+    header: Header, rect: tuple[int, int, int, int], parent: Transform = IDENTITY_TRANSFORM, *, rounded=float32
+) -> Transform:
     """Map reference-device logical units onto ``rect`` through the picture frame.
 
     A logical unit is one header device pixel, ``millimetres * 100 / pixels``
@@ -71,12 +46,16 @@ def frame_fit(header: Header, rect: tuple[int, int, int, int], parent: Transform
     makes native playback fail. The fit is composed with the target DC's
     transform (``parent``) and then, when neither has off-diagonal terms and
     both scales lie within [0.999, 1.001] in binary32, the scales become
-    exactly 1.
+    exactly 1. ``rounded`` is applied to every result before the composition.
     """
     _check_device(header)
     axes = []
     frame = header.frame
-    f = float32
+    f = rounded
+
+    def divide(numerator, denominator):
+        return f(Fraction(f(numerator)) / Fraction(f(denominator)))
+
     for axis in range(2):
         low, high = frame[axis], frame[axis + 2]
         target = rect[axis + 2] - rect[axis]
@@ -84,10 +63,11 @@ def frame_fit(header: Header, rect: tuple[int, int, int, int], parent: Transform
             raise PlaybackError("EMF picture frame is reversed")
         ratio = f(target + 1) if high == low else divide(target, high - low)
         scale = f(divide(f(f(header.millimetres[axis]) * 100), header.device[axis]) * ratio)
-        origin = f(f(rect[axis]) - f(f(low) * ratio))
+        origin = f(Fraction(f(rect[axis])) - Fraction(f(f(low) * ratio)))
         axes.append((scale, origin))
     (sx, ox), (sy, oy) = axes
     p11, p12, p21, p22, pdx, pdy = parent
+    f = float32  # The transforms are combined in the kernel, which always rounds to nearest.
     fit = [f(p11 * sx), f(p12 * sx), f(p21 * sy), f(p22 * sy)]
     fit += [f(f(f(p21 * oy) + f(p11 * ox)) + pdx), f(f(f(p22 * oy) + f(p12 * ox)) + pdy)]
     low, high = UNIT_SCALE_BOUNDS
@@ -150,9 +130,16 @@ class PlaybackTransform:
         fixed.SetLayout,
     )
 
-    def __init__(self, header: Header, rect: tuple[int, int, int, int], *, parent: Transform | None = None):
+    def __init__(
+        self,
+        header: Header,
+        rect: tuple[int, int, int, int],
+        *,
+        parent: Transform | None = None,
+        rounded=float32,
+    ):
         # An embedded metafile's rectangle is in its parent's logical units.
-        self.fit = frame_fit(header, rect, parent or IDENTITY_TRANSFORM)
+        self.fit = frame_fit(header, rect, parent or IDENTITY_TRANSFORM, rounded=rounded)
         device = ReferenceDevice(tuple(header.device), tuple(header.millimetres), None, header.micrometres)
         # Playback realizes a right-to-left layout in the hidden DC's page,
         # mirrored about the metafile's reference device width as a DC
@@ -179,6 +166,12 @@ class PlaybackTransform:
         hidden = multiply(self.world, self.page.matrix(), checked=False)
         hidden = tuple(f(f(value * 16) * 0.0625) for value in hidden[:4]) + hidden[4:]
         return multiply(hidden, self.fit)
+
+    def reference_pixel(self, x: int, y: int) -> tuple[int, int]:
+        """The pixel of the reference device at a logical point, by the hidden DC's page and world transform."""
+        page = copy(self.page)
+        page.world = self.world
+        return page.device_point(x, y)
 
     def save(self) -> None:
         self._saved.append((copy(self.page), self.world, self.device))

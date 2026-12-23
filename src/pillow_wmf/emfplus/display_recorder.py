@@ -6,11 +6,17 @@ from ..bitmap import RejectedBitmap
 from ..emf.recorder import Recorder, _Object
 from ..execution import CREATED_KINDS
 from ..gdi import Call
+from ..numeric import float32_down
 from ..objects import BitmapData
 
 
 class DisplayRecorder(Recorder):
-    """A ``Recorder`` for the calls of any WMF, whose bitmaps may be of any size, and damaged."""
+    """A ``Recorder`` for the calls of any WMF, whose bitmaps may be of any size, and damaged.
+
+    GDI+ has it made while the processor rounds down; see ``float32_down``.
+    """
+
+    scale_rounding = staticmethod(float32_down)
 
     def prepare(self, call: Call):
         source = call.kwargs.get("source")

@@ -3,16 +3,42 @@
 import heapq
 from dataclasses import replace
 
-from ..constants import ETO_PDY
+from ..bitmap import RejectedBitmap, read_dib
+from ..constants import BS_PATTERN, ETO_PDY
 from ..execution import REFERENCES
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
 from ..playback import Omission as Omission
 from ..playback import Omissions, PlaybackError, PlaybackLimitError, Player, SaveLevels
-from .binary import Limits
+from .binary import Limits, ResourceLimitError
 from .bindings import BY_KIND
 from .constants import RecordType
 from .file import CREATION_TYPES, Metafile
 from .records import UnknownRecord
+
+# The records that hold a packed DIB, and the parameter it becomes.
+DIB_USES = {
+    RecordType.DIBBITBLT: "source",
+    RecordType.DIBSTRETCHBLT: "source",
+    RecordType.DIBCREATEPATTERNBRUSH: "bitmap",
+    RecordType.SETDIBTODEV: "source",
+    RecordType.STRETCHDIB: "source",
+}
+
+
+def usable_dib(bitmap, color_usage: int, scans: int | None = None) -> bool:
+    """Whether playback uses a record's DIB: one with a core header, or that its record cuts short, is not used.
+
+    The bits of a scan band must be there for ``scans`` lines as well as for the height in the header.
+    """
+    try:
+        layout = read_dib(bitmap, color_usage=color_usage)
+    except RejectedBitmap:
+        return False
+    except ResourceLimitError:
+        return True  # The backend has the limit that counts.
+    if layout.header_size < 40 or not layout.complete:
+        return False
+    return scans is None or replace(layout, height=scans).complete
 
 
 class Playback(Player):
@@ -116,6 +142,15 @@ class Playback(Player):
 
         if name == "restore_dc":
             arguments["saved_dc"] = self.levels.backend_level(native_saved, level)
+
+        if record.kind in DIB_USES and arguments[DIB_USES[record.kind]] is not None:
+            field = DIB_USES[record.kind]
+            # Bit blocks and monochrome patterns always have RGB colours.
+            usage = 0 if arguments.get("style") == BS_PATTERN else arguments.get("color_usage", 0)
+            if not usable_dib(arguments[field], usage, arguments.get("scan_count")):
+                if record.kind != RecordType.STRETCHDIB:
+                    return True  # Nothing is drawn, whatever the operation, and nothing created.
+                arguments[field] = None
 
         slot = None
         if record.kind in CREATION_TYPES:

@@ -40,7 +40,7 @@ from .nesting import Nesting, Placement
 from .objects import Font, ImageAttributes, StringFormat
 from .paths import Path
 from .pens import Pen
-from .placement import Rect, emf_plus_transform, frame_world, gdi_rectangle
+from .placement import Rect, emf_plus_transform, gdi_rectangle
 from .records import Record, UnknownRecord, interpret_record, record_type
 from .regions import Region
 from .saves import SavedStates
@@ -97,20 +97,13 @@ class Player:
         self.bitmap = placement.bitmap
         self.context = placement.context(graphics)
         world = placement.world
-        gdi_rect = gdi_rectangle(placement.rect)
-        parent = astuple(world) if world is not None else None
-        left, top, right, bottom = gdi_rect
-        # Upright on the target, a file drawn whole or within another one fits its frame onto itself.
-        # Less its last pixel, a destination one pixel wide is empty.
-        if world is None and self.bitmap is None and right > left and bottom > top:
-            gdi_rect, parent = tuple(metafile.header.frame), frame_world(metafile.header, placement.rect)
         self.gdi = GdiRecords(
             metafile,
             self.context,
             strict=strict,
             limits=self.limits,
-            rect=gdi_rect,
-            parent=parent,
+            rect=gdi_rectangle(placement.rect),
+            parent=astuple(world) if world is not None else None,
             interpolation=outer.interpolation,
         )
         self.omissions = self.gdi.omissions

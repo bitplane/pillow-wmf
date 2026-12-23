@@ -17,6 +17,11 @@ def rop3(rop: int, pattern: RGB, source: RGB, destination: RGB) -> RGB:
     return tuple((a & ~p) | (b & p) for p, a, b in zip(pattern, zero, one, strict=True))
 
 
+def uses_source(rop: int) -> bool:
+    """Whether a ternary raster operation reads the source bitmap."""
+    return bool((rop << 2 ^ rop) & 0xCCCC0000)
+
+
 def pattern_rop2(rop: int) -> int | None:
     """Reduce a source-independent ROP3 to ROP2; otherwise return None."""
     table = (rop >> 16) & 255

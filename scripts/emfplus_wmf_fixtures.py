@@ -379,6 +379,109 @@ def conversion_edges(dc):
     dc.pat_blt(x, y, 18, 18, PATCOPY)
 
 
+def damaged_dibs(dc):
+    """Records whose DIB playback does not use: with a core header, or cut short. Then monochrome brushes.
+
+    One unit is one pixel, and the lime square fills the picture.
+    """
+    cells = grid()
+    dc.brush(LIME)
+    dc.pat_blt(0, 0, 128, 128, PATCOPY)
+    dc.brush(BLUE, 2, 4)
+    whole = stripes().data
+    core = BitmapData("dib", struct.pack("<IHHHH", 12, 16, 16, 1, 24) + whole[40:])
+    for source in (core, BitmapData("dib", whole[:-2])):
+        for rop in (SRCCOPY, PATCOPY, DSTINVERT):
+            x, y = next(cells)
+            dc.dib_bit_blt(x, y, 18, 18, 0, 0, rop, source)
+            x, y = next(cells)
+            dc.dib_stretch_blt(x, y, 18, 18, 0, 0, 16, 16, rop, source)
+            x, y = next(cells)
+            dc.stretch_dib(x, y, 18, 18, 0, 0, 16, 16, rop, 0, source)
+        x, y = next(cells)
+        dc.set_dib_to_device(x, y, 16, 16, 0, 0, 0, 16, 0, source)
+    # The whole DIB, but too few bits for the lines that the record counts.
+    x, y = next(cells)
+    dc.set_dib_to_device(x, y, 16, 16, 0, 0, 0, 17, 0, stripes())
+    # What needs no bitmap has none.
+    for rop in (PATCOPY, DSTINVERT):
+        x, y = next(cells)
+        dc.dib_stretch_blt(x, y, 18, 18, 0, 0, 16, 16, rop)
+    # Of a colour table one entry becomes white in a monochrome brush. A failure keeps the brush before it.
+    dc.set_text_color(RED)
+    top_down = BitmapData("dib", whole[:8] + struct.pack("<i", -16) + whole[12:])
+    light = BitmapData("dib", whole[:40] + whole[40:].replace(b"\0\xff\xff", b"\xff\xff\xff"))
+    for source in (bitmap(mono_dib(8, 8)), light, top_down, core):
+        dc.select_object(dc.create_dib_pattern_brush(3, 0, source))
+        x, y = next(cells)
+        dc.pat_blt(x, y, 18, 18, PATCOPY)
+
+
+def conversion_points(dc):
+    """Lines and polygons of too few points, between figures that show the pen and the brush."""
+    dc.brush(LIME)
+    dc.pat_blt(0, 0, 128, 128, PATCOPY)
+    dc.pen(0, 5, BLUE)
+    dc.brush(RED)
+    corners = ((0, 0), (22, 4), (12, 22))
+    counts = ((), (0,), (1,), (2,), (3,), (3, 1), (1, 3), (3, 0), (0, 3), (3, 2))
+    cells = iter([(6 + 31 * column, 6 + 31 * row) for row in range(4) for column in range(4)])
+    for count in (1, 2):
+        for draw in (dc.polyline, dc.polygon):
+            x, y = next(cells)
+            draw([(x + a, y + b) for a, b in corners[:count]])
+    for figures in counts:
+        x, y = next(cells)
+        dc.poly_polygon([[(x + a + 3 * i, y + b) for a, b in corners[:count]] for i, count in enumerate(figures)])
+    x, y = next(cells)
+    dc.rectangle(x, y, x + 20, y + 20)
+
+
+def conversion_shapes(dc):
+    """Boxes recorded on scaled and mirrored pages, whose far edges GDI moves in by a pixel, not by a unit."""
+    dc.brush(LIME)
+    dc.pat_blt(0, 0, 128, 128, PATCOPY)
+    dc.set_background_mode(1)
+    dc.set_map_mode(8)
+    for index, (across, down) in enumerate(((3, 3), (-3, 3), (3, -3), (-3, -3), (1, 2), (-2, 1))):
+        x, y = 43 * (index % 3), 64 * (index // 3)
+        dc.set_window_origin(0, 0)
+        dc.set_window_extent(40 * across, 60 * down)
+        dc.set_viewport_origin(x + (40 if across < 0 else 0), y + (60 if down < 0 else 0))
+        dc.set_viewport_extent(40, 60)
+        a, d = abs(across), abs(down)
+        dc.brush(RED, 1)
+        for style, width in ((2, 1), (0, 3 * a)):
+            dc.pen(style, width, BLUE)
+            top = 0 if width == 1 else 30 * d
+            dc.ellipse(2 * a, top + 2 * d, 18 * a, top + 27 * d)
+            dc.round_rect(20 * a, top + 2 * d, 38 * a, top + 14 * d, 7 * a, 7 * d)
+            dc.round_rect(20 * a, top + 16 * d, 38 * a, top + 27 * d, 0, 7 * d)
+
+
+def metric_pages(dc):
+    """Pens on pages in metric units: one narrower than a pixel and a half is drawn as one pixel wide."""
+    dc.brush(LIME)
+    dc.pat_blt(0, 0, 128, 128, PATCOPY)
+    for index, (mode, unit) in enumerate(((2, 1), (3, 10), (5, 4), (6, 6), (7, 1))):
+        dc.set_map_mode(mode)
+        dc.set_viewport_origin(4 + 42 * (index % 3), 4 + 62 * (index // 3))
+        for row, width in enumerate((2, 3, 4, 5)):
+            dc.pen(0, width * unit, BLUE)
+            dc.brush(RED)
+            top = -38 * unit * row
+            dc.rectangle(0, top, 40 * unit, top - 32 * unit)
+            dc.ellipse(50 * unit, top, 95 * unit, top - 32 * unit)
+
+
+def far(dc):
+    """A window at the end of its range, so that the picture is far from the display."""
+    dc.set_map_mode(8)
+    dc.set_window_origin(32767, 32767)
+    dc.set_window_extent(150, 128)
+    scene(dc)
+
+
 def cases():
     for name, draw, bounds in (
         ("mapping", mapping, (612, 50, 100, 562)),
@@ -395,6 +498,11 @@ def cases():
         ("bounds", scene, None),
         ("unscaled", unscaled, None),
         ("conversion-edges", conversion_edges, None),
+        ("damaged-dibs", damaged_dibs, None),
+        ("conversion-points", conversion_points, None),
+        ("conversion-shapes", conversion_shapes, None),
+        ("metric-pages", metric_pages, None),
+        ("far", far, None),
     ):
         dc = Drawing(bounds)
         draw(dc)

@@ -36,8 +36,12 @@ from local_regressions import LOCAL_CASES
 
 from pillow_wmf import Call, Metafile, Recorder, TraceContext, play
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
+from pillow_wmf.wmf.bindings import BY_KIND
 from pillow_wmf.wmf.fixed import PatBlt
 from pillow_wmf.wmf.objects import BitmapData, Region, Scan
+from pillow_wmf.wmf.player import DIB_USES, usable_dib
+
+DIB_CALLS = {BY_KIND[kind][0]: field for kind, field in DIB_USES.items()}
 
 FIXTURES = Path(__file__).resolve().parents[1] / "test" / "compatibility" / "wmf"
 
@@ -67,6 +71,9 @@ def all_cases():
     yield "escape-rgb-device", escape_cases.drawing((code, data) for _, code, data in escape_cases.escapes())
     yield from embedded_emf_cases.fixtures()
     yield from with_windows(emfplus_wmf_fixtures.cases())
+    r = emfplus_wmf_fixtures.Drawing()
+    emfplus_wmf_fixtures.damaged_dibs(r)
+    yield "damaged-dib-records", r
     yield from emfplus_version2_fixtures.wmf_cases()
     for name, recorder in text_option_cases.placement_cases():
         if name in {
@@ -2220,8 +2227,27 @@ def halftone_boundary_cases():
     yield "halftone-rop3", r
 
 
+def played_calls(calls):
+    """Recorded calls as WMF playback makes them, or None where a creation fails.
+
+    Its slot stays free, so the objects after it are not where the recorder put them.
+    """
+    played = [(call, played_call(call)) for call in calls]
+    if any(
+        call.name.startswith("create_") and (result is None or call.kwargs.get("region", call) is None)
+        for call, result in played
+    ):
+        return None
+    return [result for _, result in played if result is not None]
+
+
 def played_call(call):
-    """A recorded call as WMF playback makes it."""
+    """A recorded call as WMF playback makes it, or None if it makes none."""
+    field = DIB_CALLS.get(call.name)
+    if field is not None and call.kwargs[field] is not None:
+        usage = 0 if call.kwargs.get("style") == 3 else call.kwargs.get("color_usage", 0)
+        if not usable_dib(call.kwargs[field], usage, call.kwargs.get("scan_count")):
+            return Call.make(call.name, **call.kwargs | {field: None}) if call.name == "stretch_dib" else None
     if call.name == "create_font" and call.kwargs["font"].charset == 254:
         return Call.make("create_font", font=replace(call.kwargs["font"], charset=1))
     if call.name == "create_brush" and call.kwargs["style"] > 2:
@@ -2245,12 +2271,8 @@ def check_case_streams(first, second):
             raise ValueError(f"Lossy fixture round trip: {name}")
         trace = TraceContext()
         play(metafile, trace, strict=True)
-        if any(call.name == "create_region" and call.kwargs["region"] is None for call in recorder.calls):
-            # Native playback creates no region of no scans and leaves its slot free, so the objects after it are
-            # not where the recorder put them; such a recording is checked for its bytes alone.
-            continue
-        expected = [played_call(call) for call in recorder.calls]
-        if trace.calls != expected:
+        expected = played_calls(recorder.calls)
+        if expected is not None and trace.calls != expected:
             raise ValueError(f"Changed playback calls: {name}")
     return seen
 

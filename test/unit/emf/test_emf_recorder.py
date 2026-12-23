@@ -2060,3 +2060,60 @@ def test_text_in_a_path_replays_as_drawn_live():
     assert context.image.tobytes() == replay.image.tobytes()
     assert context.image.getpixel((11, 14))[:3] == (255, 255, 255)  # A glyph: a hole in its opaque cell.
     assert context.image.getpixel((10, 14))[:3] == (0, 0, 255)
+
+
+def recorded(draw):
+    """The records of a drawing, and the bounds of all that it draws."""
+    r = Recorder()
+    draw(r)
+    metafile = r.metafile()
+    return [type(record).__name__ for record in metafile.records[:-1]], metafile.header.bounds
+
+
+@pytest.mark.parametrize("width, reach", [(3, 0), (4, 2)])
+def test_a_pen_narrower_than_a_pixel_and_a_half_reaches_no_further_than_its_line(width, reach):
+    def draw(r):
+        r.set_map_mode(2)  # Three units are 1.13 pixels, four are 1.51.
+        r.select_object(r.create_pen(0, width, 0))
+        r.ellipse(50, 0, 100, -50)
+
+    assert recorded(draw)[1][0] == 19 - reach
+
+
+def test_a_round_rect_without_round_corners_has_the_bounds_of_a_rectangle():
+    def boxes(name, *corner):
+        def draw(r):
+            r.select_object(r.create_pen(0, 7, 0))
+            getattr(r, name)(60, 60, 100, 100, *corner)
+
+        return recorded(draw)[1]
+
+    assert boxes("round_rect", 0, 9) == boxes("round_rect", 9, 0) == boxes("rectangle") != boxes("round_rect", 9, 9)
+
+
+def test_calls_that_fail_or_change_nothing_are_not_recorded():
+    def draw(r):
+        r.polygon(())
+        r.polyline(())
+        r.poly_polygon(())
+        r.poly_polygon((((1, 1),),))
+        r.dib_bit_blt(0, 0, 9, 9, 0, 0, 0x00CC0020)
+        r.dib_stretch_blt(0, 0, 9, 9, 0, 0, 9, 9, 0x00CC0020)
+        r.stretch_dib(0, 0, 9, 9, 0, 0, 9, 9, 0x00CC0020, 0, None)
+        r.realize_palette()  # The default one.
+
+    assert recorded(draw) == ([], (0, 0, -1, -1))
+
+
+def test_a_transfer_that_needs_no_bitmap_is_recorded_without_one():
+    def draw(r):
+        r.dib_stretch_blt(0, 0, 9, 9, 0, 0, 9, 9, 0x00F00021)
+        r.stretch_dib(20, 0, 9, 9, 0, 0, 9, 9, 0x00F00021, 0, None)
+
+    assert recorded(draw) == (["BitBlt", "StretchDIBits"], (0, 0, 28, 8))
+
+
+@pytest.mark.parametrize("height, kinds", [(-4, ["CreateMonoBrush", "SelectObject"]), (4, [])])
+def test_the_monochrome_brush_of_a_wmf_is_recorded_as_one(height, kinds):
+    source = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 4, -height, 1, 24, 0, 0, 0, 0, 0, 0) + bytes(48))
+    assert recorded(lambda r: r.select_object(r.create_dib_pattern_brush(3, 0, source)))[0] == kinds

@@ -84,7 +84,14 @@ from .stroke import frame_footprint, wrapped_frame
 from .surface import Surface
 from .text import STOCK_FONTS, FontCollection
 from .text_preparation import TextPreparation, TurnedRectangle
-from .transfer import AlphaTransfer, ParallelogramTransfer, TransferPreparation, accepts_dib
+from .transfer import (
+    AlphaTransfer,
+    ParallelogramTransfer,
+    TransferPreparation,
+    accepts_dib,
+    accepts_pattern,
+    monochrome_pattern,
+)
 from .transfer import SourceTransfer as SourceTransfer
 from .transfer import TransferAction as TransferAction
 from .turned_bits import TurnedBits, parallelogram
@@ -949,43 +956,23 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_create_pattern_brush = _store_object
 
     def _prepare_create_dib_pattern_brush(self, a):
-        layout = read_pattern_dib(
-            a["bitmap"],
-            color_usage=0 if a["style"] == 3 else a["color_usage"],
-            max_pixels=self.max_bitmap_pixels,
-        )
-        pattern = (
-            None
-            if not accepts_dib(layout)
-            or layout.compression in (1, 2)
-            or (layout.header_size > 40 and layout.compression == 3)
-            else layout.decode(palette=self._state.palette.colors())
-        )
+        legacy = a["style"] == BS_PATTERN  # Made through a monochrome bitmap.
+        usage = 0 if legacy else a["color_usage"]
+        layout = read_pattern_dib(a["bitmap"], color_usage=usage, max_pixels=self.max_bitmap_pixels)
+        if legacy:
+            pattern = monochrome_pattern(layout)
+            return Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern, monochrome=True) if pattern is not None else None
+        pattern = layout.decode(palette=self._state.palette.colors()) if accepts_pattern(layout) else None
         if pattern is not None and layout.color_usage == 1 and layout.depth <= 8:
             # Validate the packed samples now, but retain their palette
             # references. Pattern colours are realized against the drawing
             # DC, including subsequent palette edits and selections.
             pattern = layout
-        if a["style"] == 3 and pattern is not None:
-            # The legacy record path realizes a monochrome DDB in a
-            # compatible memory DC. Its bitmap creation rejects top-down
-            # dimensions; failed selection preserves the previous brush.
-            pattern = None if layout.top_down else layout.monochrome()
-        if pattern is None and layout.color_usage == 2 and a["style"] != 3:
+        if pattern is None and layout.color_usage == 2 and accepts_pattern(replace(layout, color_usage=0)):
             # Only a 32-bit DIB_PAL_INDICES pattern draws on the RGB device;
             # one of any other depth is created as an RGB one would be, but paints nothing.
-            plain = replace(layout, color_usage=0)
-            if (
-                accepts_dib(plain)
-                and plain.compression not in (1, 2)
-                and not (plain.header_size > 40 and plain.compression == 3)
-            ):
-                return Brush((0, 0, 0), style=BS_PATTERN, realizable=False)
-        return (
-            Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern, monochrome=a["style"] == BS_PATTERN)
-            if pattern is not None
-            else None
-        )
+            return Brush((0, 0, 0), style=BS_PATTERN, realizable=False)
+        return Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern) if pattern is not None else None
 
     _apply_create_dib_pattern_brush = _store_object
 
@@ -1880,6 +1867,8 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_rectangle(self, call, prepared, result):
         """Rectangle, and the calls that draw in a box as it does: ellipses, arcs, chords, pies and rounded boxes."""
         name, a = call.name, call.kwargs
+        if name == "round_rect" and not (a["ellipse_width"] and a["ellipse_height"]):
+            name = "rectangle"
         painter = self._painter()
         pen = painter.realized_pen
         # Native EBOX decrements RTL logical X edges before transforming.
@@ -1956,12 +1945,15 @@ class RasterContext(ExecutionContext[DrawingState]):
         """
         logical_left, logical_right = sorted((a["left"], a["right"]))
         logical_top, logical_bottom = sorted((a["top"], a["bottom"]))
+        if name in ("ellipse", "round_rect") and self._state.arc_direction == 2:
+            # AD_CLOCKWISE starts these from the other side, which shows in their dashes.
+            logical_top, logical_bottom = logical_bottom, logical_top
         # Native maps three corners, in this order, and reflects the fourth through them.
         rt, lt, lb = self.mapping.fixed_points(
             ((logical_right, logical_top), (logical_left, logical_top), (logical_left, logical_bottom))
         )
         width = self._state.pen.width
-        covered = width > min(logical_right - logical_left, logical_bottom - logical_top)
+        covered = width > min(logical_right - logical_left, abs(logical_bottom - logical_top))
         if self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic and not covered:
             lt, rt, lb = self.mapping.inside_frame_corners(lt, rt, lb, width)
         if self._state.pen.style == PS_NULL and name != "rectangle":
@@ -2051,7 +2043,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             *box.pixels,
             null_pen=self._state.pen.style == PS_NULL,
             drawing_bounds=bounds,
-            clockwise=self.mapping.rtl,
+            clockwise=self.mapping.rtl != (self._state.arc_direction == 2),
         )
         if box.backward:
             mirror = (box.left + box.right - 1) * 16
@@ -2074,7 +2066,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             height,
             null_pen=self._state.pen.style == PS_NULL,
             drawing_bounds=box.oriented if advanced else bounds,
-            clockwise=self.mapping.rtl,
+            clockwise=self.mapping.rtl != (not advanced and self._state.arc_direction == 2),
             advanced=advanced,
             corners=box.corners,
         )
