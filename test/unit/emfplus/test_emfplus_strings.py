@@ -35,7 +35,18 @@ from pillow_wmf.emfplus.east_asia import HANGUL
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
 from pillow_wmf.emfplus.line_breaking import by_dictionary
 from pillow_wmf.emfplus.objects import Font, StringFormat
-from pillow_wmf.emfplus.scripts import ARABIC, DEVANAGARI, LAO, LATIN, SURROGATE, THAI, code_units
+from pillow_wmf.emfplus.scripts import (
+    ARABIC,
+    DEVANAGARI,
+    KHMER,
+    LAO,
+    LATIN,
+    SINHALA,
+    SURROGATE,
+    THAANA,
+    THAI,
+    code_units,
+)
 from pillow_wmf.emfplus.shaped_glyphs import Shaping
 from pillow_wmf.emfplus.strings import THAI_AND_LAO
 from pillow_wmf.emfplus.validation import NO_OBJECT
@@ -472,6 +483,10 @@ def test_shaping_again_counts_as_work(monkeypatch):
         ("upright", "\uac00\ud55c \u1100\u1161\u11a8\u1102\u1161\u1100 \ud55c", HANGUL),
         ("plain-scripts", "\u0915\u094d\u0937 \u0937\u093f\u200d\u0915", DEVANAGARI),
         ("plain-scripts", "\u0628\u064e \u064e\u0628\u200c\u0628", ARABIC),
+        # Fonts with features, but not for these letters.
+        ("marks", "\u0e01\u0e48 \u0e01\u0e34\u0e01 \u0e01", THAI),
+        ("kerning", "\u0780\u07a6\u0781 \u0780\u07a6", THAANA),
+        ("universal", "\u1780\u17b7 \u1780\u17b6\u1780", KHMER),
     ],
 )
 @pytest.mark.parametrize("backward", [False, True])
@@ -609,6 +624,17 @@ def test_thai_and_lao(family, text, names):
     script = THAI if text[0] < "\u0e80" or text[0] > "\u0eff" else LAO
     run = Shaping().shape(face, text, script, characters_of(face))
     assert [order[index] for index in run.glyphs] == names
+
+
+def test_a_thai_font_can_split_a_glyph(load_script):
+    script = load_script("thai_font.py")
+    lookup = "    sub yoYing' ["
+    features = script["FEATURES"].replace(lookup, f"    sub saraAiMaimalai by saraE saraA;\n{lookup}", 1)
+    face = FontFace(script["font_bytes"]("Split", script["GLYPHS"] | script["SHORT"], features, **script["BITS"]))
+    order = face_order(face)
+    run = Shaping().shape(face, "\u0e01\u0e44\u0e01", THAI, characters_of(face))
+    assert [order[index] for index in run.glyphs] == ["koKai", "saraE", "saraA", "koKai"]
+    assert run.clusters == [0, 1, 3]
 
 
 def face_order(face):
@@ -1107,6 +1133,18 @@ def test_universal_engine():
     assert [names[glyph] for glyph in run.glyphs][:2] == ["kombuva", "circle"]
     run = shaped("ᠠᠡᠠ", 31)
     assert [names[glyph] for glyph in run.glyphs] == ["mona.init", "mone.medi", "mona.fina"]
+
+
+def test_a_conjunct_is_one_cluster(load_script):
+    """A ligature with the letter after a joiner takes that letter into the cluster before it, as in HarfBuzz."""
+    script = load_script("kerning_font.py")
+    glyphs = script["UNIVERSAL_GLYPHS"] | {"joiner": (0x200D, 0, None), "sub": (None, 0, (-300, -300, -60, -200))}
+    rule = "feature rkrf { script sinh; sub lakuna joiner sika by sub; } rkrf;"
+    face = FontFace(script["font_bytes"]("Conjunct", glyphs, script["UNIVERSAL_FEATURES"] + rule))
+    order = face_order(face)
+    run = Shaping().shape(face, "\u0d9a\u0dca\u200d\u0d9a\u0d9a", SINHALA, characters_of(face))
+    assert [order[index] for index in run.glyphs] == ["sika", "sub", "sika"]
+    assert run.clusters == [0, 0, 0, 0, 2]
 
 
 def test_characters_beyond_the_basic_plane():
