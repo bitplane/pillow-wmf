@@ -362,25 +362,24 @@ def exif_resolution(kind, count, *values):
     return image.dpi
 
 
-@pytest.mark.parametrize(
-    "kind,count,value",
-    [
-        (5, 1, struct.pack("<II", 0, 1)),
-        (2, 12, b"ninety-six\0\0"),
-        (5, 2, struct.pack("<IIII", 96, 1, 96, 1)),
-        (12, 1, struct.pack("<d", float("nan"))),
-    ],
-)
-def test_jpeg_resolutions_that_are_no_numbers_are_absent(kind, count, value):
-    assert exif_resolution(kind, count, value, value) == REFERENCE_DPI
-
-
 @pytest.mark.parametrize("above", [0, 1])
 def test_a_fraction_of_nothing_in_exif_is_a_resolution_near_nothing(above):
     # The sheet emfplus-images-odd-resolutions stretches a pixel over the whole axis, for any from 0 to 4.
     of_nothing, some = struct.pack("<II", above, 0), struct.pack("<II", 48, 1)
     assert exif_resolution(5, 1, some, of_nothing) == (48.0, 1.0)
     assert exif_resolution(5, 1, of_nothing, some) == (1.0, 48.0)
+
+
+def test_exif_resolutions_of_no_dots_are_absent_and_those_that_are_no_fraction_are_one():
+    # As the sheet emfplus-images-exif-types has them, besides a fraction of zero.
+    nothing = struct.pack("<II", 0, 1)
+    assert exif_resolution(5, 1, nothing, nothing) == REFERENCE_DPI
+    for kind, count, value in (
+        (2, 12, b"ninety-six\0\0"),
+        (5, 2, struct.pack("<IIII", 96, 1, 96, 1)),
+        (12, 1, struct.pack("<d", float("nan"))),
+    ):
+        assert exif_resolution(kind, count, value, value) == (1.0, 1.0)
 
 
 def test_an_icon_that_ends_in_its_header_is_left_out():

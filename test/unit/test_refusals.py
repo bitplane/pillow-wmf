@@ -56,6 +56,32 @@ REFUSALS = {
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
     ("emfplus/inks.py", "Ink._image", "Texture brushes with {}"): WRAPPED,
     (
+        "emfplus/jpeg_files.py",
+        "load_jpeg",
+        "JPEG images that Pillow reads as {}",
+    ): "structural: Pillow reads JPEG as grey, RGB or CMYK",
+    (
+        "emfplus/tiff_pixels.py",
+        "_opened",
+        "TIFF images that Pillow does not open: {}",
+    ): "structural: what Windows does not open is refused before, and the rest is rewritten for Pillow",
+    # Windows draws these, or it is not known whether it does.
+    (
+        "emfplus/tiff_pixels.py",
+        "_tiff_zeros",
+        "TIFF images with alpha of a compression that Windows does not know",
+    ): "#485",
+    (
+        "emfplus/tiff_pixels.py",
+        "load_tiff",
+        "TIFF images of {} bits with the predictor of floating point numbers",
+    ): "#485",
+    (
+        "emfplus/tiff_samples.py",
+        "check_samples",
+        "TIFF images in {}, which are not read as Windows reads them",
+    ): "#485",
+    (
         "emfplus/wmf_picture.py",
         "stated_window",
         "GDI+ version 2 with a damaged window record after the drawing starts",

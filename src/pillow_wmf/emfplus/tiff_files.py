@@ -1,23 +1,20 @@
 """TIFF files as GDI+ draws them, where that is not what Pillow reads.
 
 The first directory is read here, and rewritten where Windows takes the file
-otherwise; Pillow then decodes the samples.
+otherwise; Pillow then decodes the samples, whose meaning is in ``tiff_samples``.
 
-- Only the first page counts, and the orientation is ignored, also where it is
-  not a single number.
-- Without a colour space, three samples are RGB.
+- Only the first page counts, and the orientation is ignored.
 - A compression that Windows does not know gives samples of zero: black, the
   first colour of a palette, white where zero is white, no ink in CMYK; no
   picture in other colour spaces, such as YCbCr.
 - JPEG of the old kind is the file where JPEGInterchangeFormat points, with or
-  without its length; there is no picture without it, unless tables in tags
-  describe one, which is drawn although Windows draws something else. Of
-  YCbCr the first sample takes the first table and the others the second;
-  other samples all take the first. Without these tables there is no picture.
+  without its length. Without that place, tables in tags describe a picture,
+  which is drawn although Windows draws something else. Of YCbCr the first
+  sample takes the first table and the others the second; other samples all
+  take the first. Without these tables there is no picture.
 - The first value of bits per sample counts for all samples, and without
-  values that can be read there is one bit; RGB of single bits has levels 0
-  and 255. RGB without samples per pixel has three and CMYK four. Planes of
-  one sample are none.
+  values that can be read there is one bit. RGB without samples per pixel has
+  three and CMYK four. Planes of one sample are none.
   In fill order 2 the bits of each stored byte are turned, except in CCITT and
   JPEG; another fill order counts as 1.
 - Windows reads as many strips or tiles as the image has, and ignores further
@@ -31,21 +28,6 @@ otherwise; Pillow then decodes the samples.
   strip that decodes whole has its predictor undone and, in a big-endian file,
   its samples of 16 bits turned; the others are read as little-endian. JPEG
   whose header the decoder refuses draws nothing.
-- Of RGB with further samples, the fourth is alpha, also where it is not
-  declared, and a first extra sample of 1 declares it premultiplied. Grey
-  takes a second sample as alpha if it is declared alpha, premultiplied or
-  not, or in planes if it is not declared; alpha beside indexes is ignored, as
-  alpha of 16 bits.
-- RGB of 16 bits goes through linear light, in steps of 1/8192, as GDI+'s
-  pixels of 48 bits do, and greys of 16 bits as those of PNG, signed or not.
-  Samples of 4 bits repeat their bits, and have no predictor.
-- Greys of 32 bits are floating point numbers of linear light, also where they
-  are declared integers, and 1 less the number where zero is white. There is
-  no picture of several samples of 32 bits, of JPEG of other than 8 bits, of
-  CMYK with extra samples, or of CIELab of other than 8 bits, whose extra
-  samples are ignored; nor of ten samples or more, indexes without colours, or
-  a predictor other than horizontal differences of 8 or 16 bits or that of
-  floating point numbers.
 """
 
 import struct
@@ -54,14 +36,11 @@ from array import array
 from dataclasses import dataclass
 from fractions import Fraction
 
-from PIL import Image
-
 from ..binary import ResourceLimitError
 from ..budget import charge_bitmap_work
 from ..limits import DEFAULT_LIMITS
 from . import fax_files
 from .decoding import inflated, per_centimetre, resolution
-from .light import GREY_STEPS, color_level, light_level
 from .pixels import UnreadableImage, check_size
 
 BYTE, SHORT, LONG, RATIONAL, UNDEFINED = 1, 3, 4, 5, 7
@@ -74,7 +53,7 @@ WIDTH, HEIGHT, BITS, COMPRESSION, PHOTOMETRIC = 256, 257, 258, 259, 262
 STRIP_OFFSETS, SAMPLES, ROWS_PER_STRIP, STRIP_COUNTS = 273, 277, 278, 279
 TILE_WIDTH, TILE_LENGTH, TILE_OFFSETS, TILE_COUNTS, SAMPLE_FORMAT = 322, 323, 324, 325, 339
 FILL_ORDER, T4_OPTIONS, T6_OPTIONS = 266, 292, 293
-FLOATING, SIGNED, FLOAT = 3, 2, 3  # The predictor of floating point numbers; sample formats.
+FLOATING, FLOAT = 3, 3  # The predictor and the sample format of floating point numbers.
 PLANAR, PREDICTOR, EXTRA_SAMPLES, JPEG_FORMAT, JPEG_LENGTH = 284, 317, 338, 513, 514
 JPEG_TABLES, JPEG_RESTART, JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES, SUBSAMPLING = 347, 515, 519, 520, 521, 530
 ACROSS, DOWN, RESOLUTION_UNIT, CENTIMETRE = 282, 283, 296, 3
@@ -96,13 +75,15 @@ SINGLE = frozenset(
         ACROSS,
         DOWN,
         RESOLUTION_UNIT,
+        JPEG_FORMAT,
+        JPEG_LENGTH,
     )
 )
 # The types in which Windows reads the tags that matter here.
 READ = {
     **dict.fromkeys((WIDTH, HEIGHT, COMPRESSION, PHOTOMETRIC, ROWS_PER_STRIP, TILE_WIDTH, TILE_LENGTH), (SHORT, LONG)),
     **dict.fromkeys((STRIP_OFFSETS, STRIP_COUNTS, TILE_OFFSETS, TILE_COUNTS), (SHORT, LONG)),
-    **dict.fromkeys((SAMPLES, PLANAR, PREDICTOR, FILL_ORDER, COLORMAP, RESOLUTION_UNIT, JPEG_RESTART), (SHORT,)),
+    **dict.fromkeys((SAMPLES, PLANAR, PREDICTOR, FILL_ORDER, COLORMAP, RESOLUTION_UNIT), (SHORT,)),
     **dict.fromkeys((T4_OPTIONS, T6_OPTIONS, JPEG_FORMAT, JPEG_LENGTH), (LONG,)),
     **dict.fromkeys((JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES), (LONG,)),
     BITS: NUMBERS,
@@ -111,7 +92,8 @@ READ = {
     ACROSS: (RATIONAL,),
     DOWN: (RATIONAL,),
     JPEG_TABLES: (UNDEFINED,),
-    SUBSAMPLING: INTEGERS,  # Known of SHORT and SSHORT.
+    JPEG_RESTART: (SHORT, LONG),
+    SUBSAMPLING: (SHORT, SSHORT, BYTE, SBYTE),
 }
 COUNTED_AS_MISSING = (SHORT, LONG, IFD)  # Of sizes of strips that are not read; in other types they end it.
 TILE_TAGS = {TILE_WIDTH, TILE_LENGTH, TILE_OFFSETS, TILE_COUNTS}
@@ -128,7 +110,7 @@ DEEPEST = 64  # Bits of a pixel of four samples of 16 bits.
 # Of a stored byte of LZW or PackBits, and of a byte and a row of fax codes.
 CODE_WORK, FAX_CODE_WORK, FAX_ROW_WORK = 30, 100, 200
 STRIP_WORK = 200  # Of a strip or tile, whatever its size.
-MOST_VALUES = 3 << 16  # Of a tag, but for the places of strips: the colours for indexes of 16 bits.
+MOST_VALUES = 1 << 16  # Of a tag, unless more are asked for: strips of a row each in JPEG of the old kind.
 
 
 @dataclass
@@ -286,8 +268,9 @@ class Layout:
     changes: dict  # What the file's tags need for Pillow to read the same.
 
 
-def _samples(data: bytes, found: Directory) -> int:
-    return found.value(data, SAMPLES, DEFAULT_SAMPLES.get(found.value(data, PHOTOMETRIC), 1))
+def sample_count(data: bytes, found: Directory) -> int:
+    """Samples per pixel; none count as not declared."""
+    return found.value(data, SAMPLES) or DEFAULT_SAMPLES.get(found.value(data, PHOTOMETRIC), 1)
 
 
 def _rows_per_strip(data: bytes, found: Directory) -> int:
@@ -308,7 +291,7 @@ def layout(data: bytes, found: Directory) -> Layout:
     """
     width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
     bits = found.values(data, BITS, [1])[0]
-    samples = _samples(data, found)
+    samples = sample_count(data, found)
     planes = samples if found.value(data, PLANAR, 1) == 2 and samples > 1 else 1
     chunky = 1 if planes > 1 else samples
     tile_width, tile_length = found.value(data, TILE_WIDTH), found.value(data, TILE_LENGTH)
@@ -415,7 +398,7 @@ def normalised(data: bytes, found: Directory) -> bytes:
     }
     if compression == MODIFIED_HUFFMAN and found.value(data, PHOTOMETRIC) == GREY:
         changes[PHOTOMETRIC] = [WHITE_IS_ZERO]
-    samples = _samples(data, found)
+    samples = sample_count(data, found)
     if samples != found.value(data, SAMPLES, 1):
         changes[SAMPLES] = [samples]
     if bits != [bits[0]] * samples:
@@ -635,8 +618,10 @@ def old_jpeg(data: bytes, found: Directory) -> tuple[bytes, bool]:
     Without it, the tables in tags and the entropy-coded data of the strips
     make a baseline file.
     """
+    if found.ignored.get(JPEG_FORMAT) == IFD:
+        raise UnreadableImage("Windows does not open a TIFF image whose JPEG file is the place of a directory")
     start, size = found.value(data, JPEG_FORMAT), found.value(data, JPEG_LENGTH)
-    if start is not None:
+    if start:
         return (data[start : start + size] if size is not None else data[start:]), False
     offsets, counts = found.values(data, STRIP_OFFSETS), found.values(data, STRIP_COUNTS)
     if not found.values(data, JPEG_Q_TABLES) or not offsets or not counts:
@@ -645,8 +630,10 @@ def old_jpeg(data: bytes, found: Directory) -> tuple[bytes, bool]:
         )
     # Windows' decoder takes the first table of each kind for the first sample and the second for the others of
     # YCbCr, and the first for all other samples. Without one of these, it draws nothing.
-    samples = found.value(data, SAMPLES, 1)
-    needed = 2 if samples > 1 and found.value(data, PHOTOMETRIC, YCBCR) == YCBCR else 1
+    samples, photometric = found.value(data, SAMPLES, 1), found.value(data, PHOTOMETRIC)
+    if samples == 3 and photometric is None:
+        raise UnreadableImage("Windows does not open a TIFF image in JPEG of the old kind without a colour space")
+    needed = 2 if samples > 1 and photometric in (YCBCR, None) else 1
     tags = (JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES)
     if any(len(found.values(data, tag) or []) < needed for tag in tags):
         raise UnreadableImage("Windows does not open a TIFF image in JPEG of the old kind without the tables it uses")
@@ -669,7 +656,8 @@ def _jpeg_of_tables(data: bytes, found: Directory, entropy: bytes, needed: int) 
         places.append(tables if len(tables) >= samples else tables[:1] + tables[needed - 1 : needed] * (samples - 1))
     quantisation, dc, ac = places
     width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
-    subsampling = found.values(data, SUBSAMPLING, [])[:2] if samples == 3 else [1, 1]
+    photometric = found.value(data, PHOTOMETRIC)
+    subsampling = found.values(data, SUBSAMPLING, [])[:2] if samples == 3 and photometric == YCBCR else [1, 1]
     across, down = subsampling if len(subsampling) == 2 else (2, 2)
     if not (0 < width <= 0xFFFF and 0 < height <= 0xFFFF and 0 < across <= 0xF and 0 < down <= 0xF):
         raise UnreadableImage(
@@ -684,6 +672,8 @@ def _jpeg_of_tables(data: bytes, found: Directory, entropy: bytes, needed: int) 
         return bytes((kind << 4 | number,)) + counts + data[at + 16 : at + 16 + sum(counts)]
 
     out = b"\xff\xd8"
+    if samples == 3 and photometric != YCBCR:
+        out += segment(0xEE, b"Adobe\0\x64" + bytes(5))  # Or a decoder takes three samples as YCbCr.
     out += b"".join(
         segment(0xDB, bytes((index,)) + data[at : at + 64]) for index, at in enumerate(quantisation[:samples])
     )
@@ -695,7 +685,7 @@ def _jpeg_of_tables(data: bytes, found: Directory, entropy: bytes, needed: int) 
     for index in range(samples):
         out += segment(0xC4, huffman(0, index, dc[index]) + huffman(1, index, ac[index]))
     restart = found.value(data, JPEG_RESTART)
-    if restart:
+    if restart and restart <= 0xFFFF:
         out += segment(0xDD, struct.pack(">H", restart))
     scan = bytes((samples,)) + b"".join(bytes((index + 1, index << 4 | index)) for index in range(samples))
     return out + segment(0xDA, scan + b"\0\x3f\0") + entropy + b"\xff\xd9"
@@ -733,69 +723,16 @@ def _lzw(data: bytes, size: int) -> bytes:
     return bytes(out[:size])
 
 
-LINEAR_LEVELS: list[int] = []
-
-
-def float_levels(image: Image.Image, white_is_zero: bool = False) -> bytes:
-    """8-bit levels of greys of floating point numbers, which hold linear light: Windows takes it in steps of
-    1/3354, as it does for greys of 16 bits. Where zero is white, the light is 1 less the number."""
-    values = array("f", image.tobytes("raw", "F"))
-    if white_is_zero:
-        values = array("f", (1 - value for value in values))
-    levels = bytearray()
-    for value in values:
-        if not value > 0:  # Not a number too.
-            levels.append(0)
-        elif value >= 1:
-            levels.append(255)
-        else:
-            levels.append(light_level(value, GREY_STEPS))
-    return bytes(levels)
-
-
-def little_endian(image: Image.Image) -> Image.Image:
-    """16-bit greys in the order that the rest of the code reads them."""
-    return Image.frombytes("I;16", image.size, image.tobytes("raw", "I;16B"), "raw", "I;16B")
-
-
-def sample_values(image: Image.Image, bits: int) -> bytearray | array:
-    """The samples of a picture read as greys: bytes of 8 or 4 bits, the latter 0 to 15, single bits as 0 or 255,
-    or 16-bit numbers."""
-    if bits == 1:
-        return bytearray(image.convert("L").tobytes())
-    if bits != 16:
-        values = bytearray(image.tobytes())
-        return bytearray(value // 17 for value in values) if bits == 4 else values  # Pillow repeats 4 bits.
-    if image.mode == "I;16B":
-        image = little_endian(image)
-    values = array("H", image.tobytes("raw", "I;16"))
-    if sys.byteorder == "big":
-        values.byteswap()
-    return values
-
-
-def undifferenced(values: bytearray | array, row: int, stride: int, bits: int) -> bytearray | array:
-    """Samples of the horizontal predictor added up: each after the first ``stride`` of a row of ``row`` adds the
-    one ``stride`` before it."""
+def undifferenced(values: bytes | bytearray | array, row: int, stride: int, bits: int, piece: int = 0):
+    """Samples of the horizontal predictor added up: in each ``piece`` of a row of ``row``, which is the whole row
+    unless given, each after the first ``stride`` adds the one ``stride`` before it."""
+    values = bytearray(values) if bits == 8 else values
     mask = (1 << bits) - 1
     for start in range(0, len(values), row):
-        for at in range(start + stride, start + row):
-            values[at] = values[at] + values[at - stride] & mask
+        for first in range(start, start + row, piece or row):
+            for at in range(first + stride, min(first + (piece or row), start + row)):
+                values[at] = values[at] + values[at - stride] & mask
     return values
-
-
-def levels(values: bytearray | array, bits: int, *, linear: bool = True) -> bytes:
-    """8-bit levels of samples: 4 bits repeat their bits, and 16 bits go through linear light, or keep the higher
-    byte without ``linear``. Single bits are 0 or 255 already."""
-    if bits == 4:
-        return bytes(value * 17 for value in values)
-    if bits != 16:
-        return bytes(values)
-    if not linear:
-        return bytes(value >> 8 for value in values)
-    if not LINEAR_LEVELS:
-        LINEAR_LEVELS.extend(map(color_level, range(1 << 16)))
-    return bytes(LINEAR_LEVELS[value] for value in values)
 
 
 def unknown_compression(data: bytes, found: Directory) -> tuple[int, int] | None:

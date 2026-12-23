@@ -30,8 +30,10 @@ PNG_END = b"\0\0\0\0IEND\xae\x42\x60\x82"
 
 
 def load_png(data: bytes, limit: int) -> StoredPixels:
-    data = with_right_crcs(_without_chunks_after_pixels(data))
+    data = with_right_crcs(_with_known_filters(_without_chunks_after_pixels(data)))
     header = png_chunk(data, b"IHDR")
+    if header is not None and len(header) >= 13 and header[12] > 1:
+        raise UnreadableImage(f"Windows does not open a PNG image of interlace method {header[12]}")
     physical, transparent = png_chunk(data, b"pHYs"), png_chunk(data, b"tRNS")
     colors_16 = header is not None and header[8:10] == bytes((16, PNG_RGB))
     if header is not None and header[8:9] == b"\x10" and transparent is not None:
@@ -73,6 +75,15 @@ def _without_chunks_after_pixels(data: bytes) -> bytes:
         elif pixels:
             return data[:at] + PNG_END
     return data
+
+
+def _with_known_filters(data: bytes) -> bytes:
+    """The file with filter method 0, the only one there is: Windows does not look at the number, but Pillow does."""
+    out = bytearray(data)
+    for at, name, size in png_chunks(data):
+        if name == b"IHDR" and size >= 13 and at + 8 + 13 <= len(data):
+            out[at + 8 + 11] = 0
+    return bytes(out)
 
 
 def _keyed(image: Image.Image, data: bytes, key: bytes) -> Image.Image:

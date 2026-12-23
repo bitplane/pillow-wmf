@@ -12,6 +12,7 @@ from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.pixels import UnreadableImage
+from pillow_wmf.gdi import UnsupportedOperation
 
 SIZE = 24, 18
 FILES = 2000  # Of each kind.
@@ -80,7 +81,7 @@ def test_damaged_files_end_in_a_picture_or_an_expected_error(kind):
             change(chance, data)
         try:
             image = load_image(Bitmap.from_file(bytes(data)), 1 << 16)
-        except (UnreadableImage, ResourceLimitError):
+        except (UnreadableImage, UnsupportedOperation, ResourceLimitError):
             continue
         assert all(math.isfinite(dots) and dots > 0 for dots in image.dpi), bytes(data)
         drawn += 1
