@@ -1,0 +1,264 @@
+"""Find how tall the clip regions are that GDI makes of outlines, and what it makes of small and of far ones.
+
+Each outline is tried as a path, as a rectangle under a shear, and as the region of ExtCreateRegion under one:
+
+    KIND ROWS made=BOOL seconds=S [box=L,T,R,B exact=BOOL count=N rectangles=...]
+    limit KIND made=ROWS failed=ROWS
+    turned JSON    what ExtCreateRegion makes of small rectangles, and of some at the end of its coordinates
+
+``exact`` tells whether the region has the pixels whose centres are within the outline. The outlines come in the
+order of what they answer, and the last ones are left out once the time is up.
+"""
+
+import ctypes
+import json
+import random
+import struct
+import sys
+import time
+from ctypes import wintypes
+
+from windows_wmf_render import bind, check, reference_surface
+
+MILLION = 1_000_000
+HEIGHTS = tuple(MILLION * rows for rows in (132, 100, 66, 33, 5))
+LEAN = 16
+RGN_AND, RGN_COPY = 1, 5
+HUGE = 2**27 - 1
+SECONDS = 600
+START = time.monotonic()
+
+
+class XForm(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_float) for name in ("m11", "m12", "m21", "m22", "dx", "dy")]
+
+
+def slanted(left, top, bottom, width=8):
+    """A parallelogram whose sides go ``LEAN`` pixels to the right on their way down."""
+    return (left, top), (left + width, top), (left + width + LEAN, bottom), (left + LEAN, bottom)
+
+
+def slanted_pixels(left, top, bottom, width=8):
+    """The rectangles of the pixels in it."""
+    starts = [top, *(top + step * (bottom - top) // LEAN + 1 for step in range(LEAN)), bottom]
+    return [
+        (left + step, first, left + step + width, end)
+        for step, (first, end) in enumerate(zip(starts, starts[1:], strict=False))
+        if first < end
+    ]
+
+
+def curved(half):
+    """A convex outline of 60 points."""
+    ys = [round(half * (step - 15) / 15) for step in range(31)]
+    side = [(round(2000 * (1 - (y / half) ** 2)), y) for y in ys]
+    return (*side, *((-x, y) for x, y in reversed(side[1:-1])))
+
+
+# What makes the outlines of a path from half its height.
+PATHS = {
+    "path-one": lambda half: (slanted(0, -half, half),),
+    "path-two": lambda half: (slanted(0, -half, half), slanted(40, -half, half)),
+    "path-triangle": lambda half: (((0, -half), (LEAN, -half), (LEAN, half)),),
+    "path-two-stacked": lambda half: (slanted(0, -half, -9), slanted(0, 9, half)),
+    "path-one-hollow": lambda half: (
+        ((0, -half), (4, -half), (4, half - 9), (12, half - 9), (12, -half), (16, -half), (16, half), (0, half)),
+    ),
+    "path-one-curved": lambda half: (curved(half),),
+}
+# The rectangles of a region from half its height.
+REGIONS = {
+    "region-one": lambda half: ((8, -half, 16, half),),
+    "region-two": lambda half: ((8, -half, 16, half), (48, -half, 56, half)),
+    "region-two-stacked": lambda half: ((8, -half, 16, -8), (8, 8, 16, half)),
+}
+KINDS = (
+    *("path-one", "path-two", "region-one", "region-two", "rectangle", "path-one-hollow"),
+    *("path-two-stacked", "region-two-stacked", "path-triangle", "path-one-curved"),
+)
+
+
+class Probe:
+    def __init__(self, gdi, dc):
+        ptr, integer, boolean = ctypes.c_void_p, ctypes.c_int, wintypes.BOOL
+        rect, dword = ctypes.POINTER(wintypes.RECT), wintypes.DWORD
+        self.dc = dc
+        four = integer, integer, integer, integer
+        self.create = bind(gdi, "CreateRectRgn", ptr, *four)
+        self.ext_create = bind(gdi, "ExtCreateRegion", ptr, ctypes.POINTER(XForm), dword, ctypes.c_char_p)
+        self.combine = bind(gdi, "CombineRgn", integer, ptr, ptr, ptr, integer)
+        self.region_box = bind(gdi, "GetRgnBox", integer, ptr, rect)
+        self.region_data = bind(gdi, "GetRegionData", dword, ptr, dword, ptr)
+        self.holds = bind(gdi, "PtInRegion", boolean, ptr, integer, integer)
+        self.delete = bind(gdi, "DeleteObject", boolean, ptr)
+        self.select_clip = bind(gdi, "SelectClipRgn", integer, ptr, ptr)
+        self.clip_region = bind(gdi, "GetClipRgn", integer, ptr, ptr)
+        self.intersect = bind(gdi, "IntersectClipRect", integer, ptr, *four)
+        self.begin, self.end = (bind(gdi, name, boolean, ptr) for name in ("BeginPath", "EndPath"))
+        self.polygon = bind(gdi, "Polygon", boolean, ptr, ptr, integer)
+        self.select_path = bind(gdi, "SelectClipPath", boolean, ptr, integer)
+        self.graphics_mode = bind(gdi, "SetGraphicsMode", integer, ptr, integer)
+        self.world = bind(gdi, "SetWorldTransform", boolean, ptr, ctypes.POINTER(XForm))
+
+    def box(self, region):
+        box = wintypes.RECT()
+        self.region_box(region, ctypes.byref(box))
+        return box.left, box.top, box.right, box.bottom
+
+    def rectangles(self, region, most=1 << 16):
+        """What GetRegionData gives of a region, or None if that is too long."""
+        size = self.region_data(region, 0, None)
+        if not 32 <= size <= 32 + 16 * most:
+            return None
+        data = ctypes.create_string_buffer(size)
+        check(self.region_data(region, size, data), "GetRegionData")
+        count = struct.unpack_from("<I", data.raw, 8)[0]
+        return [struct.unpack_from("<4i", data.raw, 32 + 16 * index) for index in range(count)]
+
+    def create_region(self, rectangles, transform):
+        header = struct.pack("<4I4i", 32, 1, len(rectangles), 16 * len(rectangles), 0, 0, 0, 0)
+        data = header + b"".join(struct.pack("<4i", *rectangle) for rectangle in rectangles)
+        return self.ext_create(ctypes.byref(XForm(*transform)) if transform else None, len(data), data)
+
+    def rows(self, region, half):
+        """The pixels of some rows, near where a side moves by one."""
+        return {
+            y: [x for x in range(-2, 68) if self.holds(region, x, y)]
+            for step in (0, 5, 11, 15)
+            for y in (-half + step * half // 8, -half + step * half // 8 + 1)
+        }
+
+    def clip(self, kind, half):
+        """Whether the clip can be made, and its region if it can."""
+        shear = 1.0, 0.0, LEAN / (2 * half), 1.0, 0.0, 0.0
+        if kind in REGIONS:
+            return self.create_region(REGIONS[kind](half), shear)
+        self.select_clip(self.dc, None)
+        # A clip that a call that fails leaves alone.
+        check(self.intersect(self.dc, 1, 1, 3, 3), "IntersectClipRect")
+        if kind == "rectangle":
+            self.select_clip(self.dc, None)
+            self.graphics_mode(self.dc, 2)
+            check(self.world(self.dc, ctypes.byref(XForm(*shear))), "SetWorldTransform")
+            made = self.intersect(self.dc, 8, -half, 16, half)
+            self.world(self.dc, ctypes.byref(XForm(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)))
+            self.graphics_mode(self.dc, 1)
+        else:
+            check(self.begin(self.dc), "BeginPath")
+            for outline in PATHS[kind](half):
+                points = (wintypes.POINT * len(outline))(*outline)
+                check(self.polygon(self.dc, points, len(outline)), "Polygon")
+            check(self.end(self.dc), "EndPath")
+            made = self.select_path(self.dc, RGN_COPY)
+        if not made:
+            return None
+        region = check(self.create(0, 0, 0, 0), "CreateRectRgn")
+        found = self.clip_region(self.dc, region)
+        self.select_clip(self.dc, None)
+        if found != 1:
+            self.delete(region)
+            print(f"GetClipRgn gives {found}", flush=True)
+            return None
+        return region
+
+    def attempt(self, kind, rows, look=True):
+        """Make one clip of about so many rows and print it; (made, exact)."""
+        started = time.monotonic()
+        half = rows // 2 if kind in PATHS else rows // 16 * 8  # Which a float holds.
+        region = self.clip(kind, half)
+        line = f"{kind} {2 * half} made={bool(region)} seconds={time.monotonic() - started:.2f}"
+        exact = None
+        if region:
+            line += " box={},{},{},{}".format(*self.box(region))
+            if look:
+                # A combination joins equal rows.
+                joined, all_of_it = self.create(0, 0, 0, 0), self.create(-HUGE, -HUGE, HUGE, HUGE)
+                combined = self.combine(joined, region, all_of_it, RGN_AND)
+                found = self.rectangles(joined, 4096) if combined else None
+                lefts = {"path-one": (0,), "region-one": (0,), "rectangle": (0,)}.get(kind, (0, 40))
+                if not combined:
+                    line += f" not joined, rows={self.rows(region, half)}"
+                elif kind in ("path-one", "path-two", "region-one", "region-two", "rectangle"):
+                    pixels = [rectangle for left in lefts for rectangle in slanted_pixels(left, -half, half)]
+                    exact = found is not None and sorted(found) == sorted(pixels)
+                    line += f" exact={exact}"
+                line += f" count={len(found) if found is not None else None}"
+                if found is not None and len(found) <= 40 and not exact:
+                    line += f" rectangles={found}"
+                self.delete(joined)
+                self.delete(all_of_it)
+            self.delete(region)
+        print(line, flush=True)
+        return bool(region), exact
+
+    def limits(self, kind):
+        """Try the heights, then find where the answers change."""
+        answers = {rows: self.attempt(kind, rows) for rows in HEIGHTS if not late()}
+        for name, index, precision in (("limit", 0, 2 if kind in PATHS else 16), ("inexact", 1, 1 << 16)):
+            known = [(rows, answer[index]) for rows, answer in answers.items() if answer[index] is not None]
+            fails = min((rows for rows, good in known if not good), default=None)
+            works = max((rows for rows, good in known if good and rows < (fails or 0)), default=None)
+            if fails is None or works is None:
+                print(f"{name} {kind} not found in {known}", flush=True)
+                continue
+            while fails - works > precision and not late():
+                rows = (works + fails) // (2 * precision) * precision
+                answer = self.attempt(kind, rows, look=index == 1)[index]
+                works, fails = (rows, fails) if answer else (works, rows)
+            print(f"{name} {kind} made={works} failed={fails}", flush=True)
+
+    def turned(self, rectangles, transform):
+        region = self.create_region(rectangles, transform)
+        result = {"rectangles": rectangles, "transform": transform, "made": bool(region)}
+        if region:
+            result |= {"box": self.box(region), "pixels": self.rectangles(region)}
+            self.delete(region)
+        print("turned " + json.dumps(result), flush=True)
+
+
+def late():
+    return time.monotonic() - START > SECONDS
+
+
+def small_regions():
+    """(rectangles, transform) of regions of a few rectangles, many of them too thin for a pixel."""
+    generator = random.Random(501)
+    turns = (0.8, 0.6, -0.6, 0.8), (0.0, 1.0, -1.0, 0.0), (0.5, 0.25, -0.125, 0.375), (1.0, 0.0, 0.5, 1.0)
+    for index in range(240):
+        rectangles = []
+        for _ in range(index % 4):
+            x, y = generator.randint(-40, 40), generator.randint(-40, 40)
+            rectangles.append((x, y, x + generator.choice((1, 2, 3, 20)), y + generator.choice((1, 2, 9, 30))))
+        offset = generator.choice((0.0, 0.5, -20_000.25)), generator.choice((0.0, -7.5, 1_000_000.0))
+        yield rectangles, (*turns[index // 4 % 4], *offset)
+
+
+def far_regions():
+    """Regions that end at and beyond the 27-bit coordinates, upright, turned and moved there."""
+    for end in (2**27 - 8, 2**27, 2**27 + 8):
+        for x, y in ((end, 40), (40, end)):
+            near, far = (x - 16, y - 16, x, y), (-x, -y, 16 - x, 16 - y)
+            for rectangle in (near, far):
+                yield [rectangle], None
+                yield [rectangle], (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+                yield [rectangle], (0.0, 1.0, -1.0, 0.0, 0.0, 0.0)
+        yield [(0, 0, 16, 16)], (0.0, 1.0, 1.0, 0.0, float(end - 16), 0.0)
+        yield [(0, 0, 16, 16)], (0.0, 1.0, 1.0, 0.0, 0.0, float(-end))
+
+
+def main():
+    print(f"windows {sys.getwindowsversion()}", flush=True)
+    with reference_surface(64, 64) as (gdi, dc, _):
+        probe = Probe(gdi, dc)
+        for rectangles, transform in (*small_regions(), *far_regions()):
+            probe.turned(rectangles, transform)
+        for kind in KINDS:  # What is found at a height without surprises.
+            probe.attempt(kind, 4000)
+        for kind in KINDS:
+            if not late():
+                probe.limits(kind)
+        print(f"done after {time.monotonic() - START:.0f} seconds", flush=True)
+
+
+if __name__ == "__main__":
+    main()
