@@ -6,13 +6,11 @@ character joins the cluster before it as long as the tables of states below
 allow it. Text without a letter to stand on has a circle.
 """
 
-from .gdi_indic import CIRCLE, JOINERS, ZWJ, ZWNJ, kinds_of, placed_glyphs
+from .gdi_indic import CIRCLE, IGNORED, JOINERS, ZWJ, ZWNJ, kinds_of, placed_glyphs, walked
 from .opentype import Entry
 from .scripts import KHMER
 from .shaped_glyphs import ENGINES, EVERY, FORMATTING, Shown
 
-# What stays in a cluster and draws nothing.
-_SELECTOR = "\ufe00"
 _ZERO_WIDTH_SPACE = "\u200b"
 
 # Consonants C, other letters V, vowel signs before the consonant l, above t, below b and after it r, signs above m, x and k,
@@ -23,9 +21,11 @@ _KHMER_KINDS = {
         "C80-a2 Va3-b5 rb6 tb7-ba bbb-bd tbe rbf-c0 lc1-c3 rc4-c5 mc6 vc7-c8 xc9-ca ocb kcc ocd-d1 Hd2 odd"
     ).items()
 }
+# The grapheme joiner joins nothing here.
+_KHMER_KINDS[0x34F] = "."
 _KHMER_SIGNS = frozenset("Hltbrkxomv")
 # The states of a cluster: which kinds of characters may follow, and the state that each leads to, None for the same.
-# J is the joiner, j the non-joiner and * anything else.
+# J is the joiner, j the non-joiner and * anything else, as ``walked`` takes them.
 _KEPT = {"J": None, "j": None}
 _BROKEN = {"J": "end", "j": "end"}
 _KHMER_MARKS = {"H": "last coeng", "m": "mark", "o": "mark", "v": "end", **_KEPT}
@@ -125,28 +125,17 @@ _MYANMAR_WITHIN = (
 _MYANMAR_ACROSS = (("pres", "abvs", "blws", "psts", "clig", "rlig", "rclt", "calt", "liga"),)
 
 
-def _walked(text, kinds, states, starts, keeps=""):
-    """The kind of each character with the states of its cluster before and after it, of which the first is None where
-    the character begins one. Those in ``keeps`` change no state but the last."""
-    state = None
-    for character in text:
-        kind = {ZWNJ: "j", ZWJ: "J", _SELECTOR: "~"}.get(character) or kinds.get(ord(character), "")
-        before = state
-        after = states[state] if state else {}
-        if state and (kind == "~" or (character in keeps and state != "end")):
-            pass
-        elif kind in after or "*" in after:
-            state = after.get(kind, after.get("*")) or state
-        else:
-            before, state = None, starts.get(kind, "end")
-        yield kind, before, state
+def _kinds(text, table):
+    others = {ZWNJ: "j", ZWJ: "J", **IGNORED}
+    return [table.get(ord(character)) or others.get(character, "") for character in text]
 
 
 def khmer(strike, shaper, text):
     """The glyphs of an item of Khmer, and the one that each character's cluster starts at."""
     found, numbers = [], []
-    for at, (kind, before, _) in enumerate(_walked(text, _KHMER_KINDS, _KHMER_STATES, _KHMER_STARTS)):
-        character = text[at]
+    kinds = _kinds(text, _KHMER_KINDS)
+    for at, (before, _) in enumerate(walked(kinds, _KHMER_STATES, _KHMER_STARTS)):
+        character, kind = text[at], kinds[at]
         if before is None:
             # A vowel sign that goes to the front of the cluster in the end, and the rest of it.
             first, rest = [], [Shown(CIRCLE, at)] if kind in _KHMER_SIGNS else []
@@ -172,9 +161,9 @@ def myanmar(strike, shaper, text):
     """As ``khmer``, for Myanmar. With the older layout of a font every character stays where it is, without circles."""
     older = shaper.substitutions.script == "mymr"
     found, numbers = [], []
-    for at, (kind, before, after) in enumerate(
-        _walked(text, _MYANMAR_KINDS, _MYANMAR_STATES, _MYANMAR_STARTS, keeps="\u034f")
-    ):
+    kinds = _kinds(text, _MYANMAR_KINDS)
+    for at, (before, after) in enumerate(walked(kinds, _MYANMAR_STATES, _MYANMAR_STARTS)):
+        kind = kinds[at]
         if before is None:
             found.append([("D", Shown(CIRCLE, at))] if kind in _MYANMAR_SIGNS and not older else [])
         numbers.append(len(found) - 1)

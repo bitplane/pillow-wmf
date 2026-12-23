@@ -122,6 +122,8 @@ _NEWER = {older: newer for newer, older in INDIC.values()}
 # Gurmukhi's signs that have no circle.
 _ALONE = ("\u0a51", "\u0a75")
 _OTHERS = {ZWNJ: "j", ZWJ: "J", NBSP: "P", CIRCLE: "D"}
+# The variation selector and the grapheme joiner.
+IGNORED = {"\ufe00": "~", "\u034f": "="}
 _BASES = frozenset("CRVDP")
 _MATRAS = frozenset("ltbwxyzr")
 _JOINER_KINDS = frozenset("Jj")
@@ -429,31 +431,38 @@ def _forms_last(entries, forms, signs):
     return entries[:begin] + entries[start:end] + entries[begin:start] + entries[end:]
 
 
-# The same as above for Sinhala, where s are vowel signs with a part before the consonant and one after it, l the others with one
-# before, r any others, and - what else takes a virama.
-_SINHALA_ABOVE = {"a": "after", "g": "after"}
-_SINHALA_AFTER = {
-    "l": {"l": "l", "s": "s", "r": "r", "J": "l joined", "j": "end", **_SINHALA_ABOVE},
-    "s": {"r": "r", "J": "r joined", "j": "end", **_SINHALA_ABOVE},
+# The states of a cluster of Sinhala, as ``walked`` takes them. H is the virama, J the joiner and j the non-joiner. Vowel
+# signs stand in the order of their parts before the letter e, above it i, below it u and after it r, where E has the
+# first two and s the first and the last. After them come the sign above n and the others a.
+_SINHALA_AFTER = {"a": "after"}
+_SINHALA_POST = {"r": "post", "n": "above", **_SINHALA_AFTER}
+_SINHALA_VOWELS = {"i": "upper", "u": "lower", **_SINHALA_POST}
+_SINHALA_LETTER = {"e": "before", "E": "upper", "s": "post", **_SINHALA_VOWELS}
+_SINHALA_JOINED = {
+    "letter": {"H": "virama", **_SINHALA_LETTER},
+    "before": _SINHALA_LETTER,
+    "upper": _SINHALA_VOWELS,
+    "lower": {"u": "lower", **_SINHALA_POST},
+    "post": _SINHALA_POST,
+    "above": {"n": "above", **_SINHALA_AFTER},
+    "after": _SINHALA_AFTER,
 }
-_SINHALA_AFTER["r"] = _SINHALA_AFTER["s"]
-_SINHALA_VOWEL_SIGNS = {sign: sign for sign in "lsr"}
 _SINHALA = {
-    "consonant": {"H": "virama", "J": "joined", "j": "end", **_SINHALA_ABOVE, **_SINHALA_VOWEL_SIGNS},
-    "joined": {"H": "virama", "j": "end", **_SINHALA_ABOVE, **_SINHALA_VOWEL_SIGNS},
-    "virama": {"C": "consonant", "V": "vowel", "J": "virama joined", "j": "end", "g": "hidden"},
+    **{state: {**after, "J": f"{state} joined", "j": "end"} for state, after in _SINHALA_JOINED.items()},
+    **{f"{state} joined": {**after, "j": "end"} for state, after in _SINHALA_JOINED.items()},
+    "virama": {"C": "letter", "V": "letter", "J": "virama joined", "j": "end", "=": "hidden"},
     "hidden": {"H": "virama"},
-    "virama joined": {"C": "consonant"},
-    "vowel": {"H": "virama", **_SINHALA_ABOVE},
-    "l joined": {"s": "s", "r": "r", "j": "end", **_SINHALA_ABOVE},
-    "r joined": {"r": "r", "j": "end", **_SINHALA_ABOVE},
-    "after": _SINHALA_ABOVE,
-    "blank": {"J": "end", "j": "end"},
+    "virama joined": {"C": "letter"},
+    "other": {"J": "end", "j": "end"},
     "end": {},
-    **_SINHALA_AFTER,
 }
-_SINHALA_STARTS = {"C": "consonant", "D": "consonant", "V": "vowel", "P": "vowel", "-": "vowel", " ": "blank"}
-_SINHALA_SIGNS = frozenset("Halsr")
+_SINHALA_STARTS = {**dict.fromkeys("CDVP-", "letter"), **dict.fromkeys("HeEsiurnaJj", "end")}
+_SINHALA_SIGNS = frozenset("HeEsiurna")
+_SINHALA_KINDS = kinds_of("n81 a82-83 Hca id2-d3 ud4 ud6 ed9 Eda edb sdc-de")
+# Vowel signs that make another letter of the vowel before them don't join it.
+_SINHALA_NEVER = frozenset(
+    ("\u0d85\u0dcf", "\u0d8b\u0ddf", "\u0d8f\u0ddf", "\u0d91\u0dd9", "\u0d91\u0ddc", "\u0d94\u0ddf")
+)
 _SINHALA_ENGINE = replace(
     ENGINES[SINHALA],
     split={"\u0dda": "\u0dd9\u0dca", "\u0ddc": "\u0dd9\u0dcf", "\u0ddd": "\u0dd9\u0ddd", "\u0dde": "\u0dd9\u0ddf"},
@@ -464,40 +473,57 @@ def _sinhala_kind(character):
     code = ord(character)
     if character in _OTHERS:
         return _OTHERS[character]
-    if character == " ":
-        return " "
-    if character == "\u034f":
-        return "g"
-    if not 0xD80 <= code < 0xE00 and unicodedata.combining(character):
-        return "a"
+    if character in " -":
+        return character
+    if character in IGNORED:
+        return IGNORED[character]
     if not 0xD80 <= code < 0xE00:
-        return "D" if "0" <= character <= "9" else "-" if character == "-" else ""
+        if unicodedata.combining(character):
+            return "r"
+        return "D" if "0" <= character <= "9" else "-" if character == "\xd7" else ""
     if 0xD9A <= code <= 0xDC6:
         return "C"
     if 0xD85 <= code <= 0xD96:
         return "V"
-    if code == 0xDCA:
-        return "H"
-    if character in _SINHALA_ENGINE.split:
-        return "s"
     if unicodedata.category(character)[0] == "M":
-        return "a" if code < 0xD84 else "l" if code in (0xDD9, 0xDDB) else "r"
+        return _SINHALA_KINDS.get(code & 0xFF, "r")
     return "-" if unicodedata.category(character) == "Nd" else ""
+
+
+def walked(kinds, states, starts, other="end", never=()):
+    """Go through the ``kinds`` of characters in a table of states, and give the states of each one's cluster before and
+    after it, of which the first is None where the character begins one. A state of the table has the kinds that may
+    follow, * for any other, and the state that each leads to, None for the same. ~ joins everywhere and changes nothing,
+    and = the same but at an end. Places in ``never`` begin a cluster anyway."""
+    state = None
+    for at, kind in enumerate(kinds):
+        before, after = state, states[state] if state else {}
+        if state and kind == "~":
+            pass
+        elif kind in after and at not in never:
+            state = after[kind] or state
+        elif state and kind == "=" and state != "end":
+            pass
+        elif "*" in after:
+            state = after["*"]
+        else:
+            before, state = None, starts.get(kind, other)
+        yield before, state
 
 
 def sinhala(strike, shaper, text):
     """An item of Sinhala, which has the engine of GDI+ but for its clusters and the parts of some vowel signs."""
-    shown, state = [], None
-    for at, character in enumerate(text):
-        kind = _sinhala_kind(character)
-        state = _SINHALA[state].get(kind) if state else None
-        joined = state is not None
-        if not joined:
-            state = _SINHALA_STARTS.get(kind, "end")
-            if kind in _SINHALA_SIGNS:
-                shown.append(Shown(CIRCLE, at))
-        for part in _SINHALA_ENGINE.split.get(character, character):
-            shown.append(Shown(part, at, joined or kind in _SINHALA_SIGNS or part != character))
+    shown, last = [], []
+    kinds = [_sinhala_kind(character) for character in text]
+    never = {at + 1 for at in range(len(text)) if text[at : at + 2] in _SINHALA_NEVER}
+    for at, (before, _) in enumerate(walked(kinds, _SINHALA, _SINHALA_STARTS, "other", never)):
+        character, sign = text[at], kinds[at] in _SINHALA_SIGNS
+        if before is None and sign:
+            shown.append(Shown(CIRCLE, at))
+        if kinds[at] != "~" or not at:
+            for part in _SINHALA_ENGINE.split.get(character, character):
+                shown.append(Shown(part, at, before is not None or sign or part != character))
+        last.append(len(shown) - 1)
     glyphs = [strike.cmap.get(ord(item.character), 0) for item in shown]
     # A font may do no more than place the marks.
     layout, substitute = shaper.positions, lambda *_: False
@@ -506,7 +532,6 @@ def sinhala(strike, shaper, text):
     entries = [Entry(glyph, at, EVERY, layout.glyph_class(glyph), (at,)) for at, glyph in enumerate(glyphs)]
     entries, shown, _ = in_clusters(entries, shown, _SINHALA_ENGINE, substitute)
     starts = clusters(entries, [item.joined for item in shown])
-    last = {item.source: at for at, item in enumerate(shown)}
     # Characters without a look are hidden by their glyphs, so if the font lacks one, all that it lacks are.
     hidden = {strike.cmap.get(ord(character), 0) for character in FORMATTING}
     glyphs = placed_glyphs(entries, "".join(item.character for item in shown), spaces=0, hidden=hidden)
@@ -515,4 +540,4 @@ def sinhala(strike, shaper, text):
             glyph.glyph, glyph.advances = strike.cmap.get(32, 0), True
         elif glyph.glyph in hidden:
             glyph.glyph = strike.cmap.get(32, 0)
-    return glyphs, [starts[last[at]] for at in range(len(last))]
+    return glyphs, [starts[at] for at in last]
