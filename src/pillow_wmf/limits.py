@@ -122,6 +122,6 @@ SLOT_BYTES = 8
 MAX_OUTLINE_CELLS = 1 << 20
 # Pixel rows a recording DC scans to find the box of a clip path's region.
 MAX_CLIP_PATH_ROWS = 1 << 20
-# The clip region of an EMF that is played turned is kept this many pixels beyond
-# the surface, for later offsets to move into view.
-CLIP_MARGIN = 4096
+# An outline in the clip that has no more rows than this becomes pixels, all of
+# them, once the clip moves. Taller ones are scanned again for each move.
+MOVED_OUTLINE_ROWS = 10_000

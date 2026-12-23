@@ -11,7 +11,7 @@ from .bitmap import RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
 from .bitmap16 import read_bitmap16
 from .blit import EdgeStretchAxis, StretchAxis
 from .budget import GeometryBudget, charge_bitmap_work, charge_geometry_points, charge_painting
-from .clip import PAINTED_END_WORK, ClipRegion, PolygonRegion, RegionMask, region_outlines, too_tall
+from .clip import PAINTED_END_WORK, ClipRegion, PolygonRegion, Region, RegionMask, region_outlines, too_tall
 from .color_adjustment import ColorAdjustment
 from .constants import (
     BLACKONWHITE,
@@ -42,6 +42,7 @@ from .constants import (
     R2_NOT,
     R2_WHITE,
     RGN_AND,
+    RGN_COPY,
     RGN_DIFF,
     SRCCOPY,
     WHITEONBLACK,
@@ -65,7 +66,7 @@ from .halftone_alpha import alpha_blend, alpha_pixel, constant_blend, unpremulti
 from .limits import DEFAULT_LIMITS, Limits
 from .mapping import IDENTITY_TRANSFORM, Mapping
 from .numeric import float32, int32
-from .objects import FontRequest
+from .objects import FontRequest, RegionOutline
 from .paint import pattern_rop2
 from .palette import DEFAULT_COLORS, LogicalPalette, logical_color
 from .raster_paint import RasterPainter
@@ -308,7 +309,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._geometry_budget = geometry
         self.fonts = fonts if fonts is not None else FontCollection()
         width, height = surface.width, surface.height
-        self._objects: dict[Handle, Pen | Brush | FontRequest | RegionMask | LogicalPalette | None] = {}
+        self._objects: dict[Handle, Pen | Brush | FontRequest | Region | LogicalPalette | None] = {}
         self._state = DrawingState(
             Mapping(window_extent=(width, height), viewport_extent=(width, height), surface_width=width)
         )
@@ -382,10 +383,14 @@ class RasterContext(ExecutionContext[DrawingState]):
         """The surface, as a rectangle of pixels."""
         return 0, 0, self.surface.width, self.surface.height
 
-    def _clip_mask(self, region):
-        if region is not None and self.mapping.rtl:
-            return region.transformed(lambda x, y: (self.surface.width - x, y))
-        return region
+    def _select_region(self, region: Region | None, mode: int = RGN_COPY):
+        """ExtSelectClipRgn. Without a region, which only RGN_COPY accepts, there is no clip."""
+        if region is None:
+            self._state.clip = self._state.clip.select(None)
+            return
+        if self.mapping.rtl:
+            region = region.whole().transformed(lambda x, y: (self.surface.width - x, y))
+        self._state.clip = self._state.clip.combine(region, mode, self._bounds)
 
     def _path_point(self, x: int, y: int) -> tuple[int, int]:
         """A 28.4 path vertex: whole pixels in GM_COMPATIBLE, sixteenths in GM_ADVANCED.
@@ -720,14 +725,16 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_create_dib_pattern_brush = _store_object
 
     def _prepare_create_region(self, a):
-        return RegionMask.from_rectangles(a["region"].rectangles) if a["region"] is not None else None
+        region = a["region"]
+        if isinstance(region, RegionOutline):
+            return region.polygons
+        return RegionMask.from_rectangles(region.rectangles) if region is not None else None
 
     _apply_create_region = _store_object
 
     def _apply_select_clip_region(self, call, prepared, result):
         a = call.kwargs
-        region = self._objects[a["region"]] if a["region"] is not None else None
-        self._state.clip = self._state.clip.select(self._clip_mask(region) if region is not None else None)
+        self._select_region(self._objects[a["region"]] if a["region"] is not None else None)
 
     def _prepare_ext_select_clip_region(self, a):
         if a["mode"] not in range(1, 6):
@@ -737,12 +744,7 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _apply_ext_select_clip_region(self, call, prepared, result):
         a = call.kwargs
-        region = self._objects[a["region"]] if a["region"] is not None else None
-        mask = self._clip_mask(region) if region is not None else None
-        if mask is None:  # RGN_COPY, which selects no clip.
-            self._state.clip = self._state.clip.select(None)
-        else:
-            self._state.clip = self._state.clip.combine(mask, a["mode"], self._bounds)
+        self._select_region(self._objects[a["region"]] if a["region"] is not None else None, a["mode"])
 
     def get_clip_box(self):
         """GetClipBox: the effective clip's bounding box in logical units, or None when empty.
@@ -781,8 +783,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             self._state.pen = obj
         elif isinstance(obj, FontRequest):
             self._state.text_state = replace(self._state.text_state, font=obj)
-        elif isinstance(obj, RegionMask):
-            self._state.clip = self._state.clip.select(self._clip_mask(obj))
+        elif isinstance(obj, RegionMask | PolygonRegion):
+            self._select_region(obj)
         elif obj is None:
             pass  # Selecting a null object fails without changing state.
         else:
@@ -1491,10 +1493,15 @@ class RasterContext(ExecutionContext[DrawingState]):
         region = self._objects[a["region"]]
         if region is None:
             return
+        region = region.whole()
+
+        def outlines():
+            loops = region_outlines(region.rectangles())
+            return tuple([self.mapping.figure_point(*point) for point in loop] for loop in loops)
+
         if self.mapping.rotated:
             # The region's outline is transformed and filled as a polygon.
-            loops = region_outlines(region.rectangles())
-            contours = tuple([self.mapping.figure_point(*point) for point in loop] for loop in loops)
+            contours = outlines()
             if too_tall(contours):
                 return
             region = PolygonRegion(contours).clipped(self._bounds)
@@ -1503,7 +1510,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         else:
             edges = (region.bands[0][0], region.bands[-1][1]) if region.bands else ()
             unmapped = self.mapping.linear_scale == (1, 1) and self.mapping.fixed_point(0, 0) == (0, 0)
-            if not unmapped and too_tall(([self.mapping.fixed_point(0, y) for y in edges],)):
+            ends = [self.mapping.fixed_point(0, y) for y in edges]
+            # The outlines are only found where it depends on them.
+            if not unmapped and too_tall((ends, ends)) and too_tall(outlines()):
                 return  # An unmapped region is drawn as it is, without a path.
             if name == "frame_region":
                 footprint = frame_footprint(a["width"], a["height"], *self.mapping.linear_scale)
@@ -1934,5 +1943,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         if not figures:
             return  # A path without figures makes no region; the clip is kept.
         contours = tuple(figure.flattened().vertices for figure in figures)
-        region = PolygonRegion(contours, self._state.polygon_fill_mode)
-        self._state.clip = self._state.clip.combine(region, call.kwargs["mode"], self._bounds)
+        if not too_tall(contours):  # Or the call fails.
+            region = PolygonRegion(contours, self._state.polygon_fill_mode)
+            self._state.clip = self._state.clip.combine(region, call.kwargs["mode"], self._bounds)

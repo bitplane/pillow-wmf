@@ -211,6 +211,8 @@ class BitmapFontFace:
     """The strikes of one raster face; a ``FontCollection`` face like ``FontFace``."""
 
     vector = False
+    # Its vertical face is a face of its own; see ``from_bytes``.
+    vertical_face = turned = None
     # As ``FontFace`` has them, for a face without OpenType tables.
     whole_advances = False
     substituted_scripts = frozenset()
@@ -253,6 +255,8 @@ class BitmapFontFace:
     def shaper(self, script):
         """As ``FontFace`` has it, for a face without OpenType tables."""
         return None
+
+    script_shaper = shaper
 
     @classmethod
     def from_bytes(cls, data: bytes) -> tuple[BitmapFontFace, ...]:

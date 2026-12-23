@@ -22,7 +22,7 @@ from pillow_wmf import (
 )
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import FormatError, LogFont, Metafile, UnknownRecord, bitmaps, fixed, text, variable
-from pillow_wmf.emf.player import embedded_metafile, fitted_rectangles, play, turned_rectangles
+from pillow_wmf.emf.player import embedded_metafile, fitted_rectangles, play, turned_region
 from pillow_wmf.numeric import float32
 from pillow_wmf.objects import (
     BitmapData,
@@ -1156,10 +1156,9 @@ def test_regions_lose_the_fraction_of_the_fit():
     assert fitted_rectangles([(0, 0, 4, 4)], half) == ((11, -3, 15, 1),)
     assert fitted_rectangles([(1, 1, 4, 4)], (0.5, 0.0, 0.0, 0.5, 0.4, -0.5)) == ((1, 0, 2, 1),)
     quarter = (0.0, 0.7, -0.7, 0.0, 20.4, 0.0)
-    (first, *_, last) = turned_rectangles([(2, 3, 10, 9)], quarter, (32, 32))
     # From 13.7 to 17.9 across and from 1.4 to 7 down.
-    assert (first[0], first[1], first[2], last[3]) == (14, 1, 18, 7)
-    assert turned_rectangles([], quarter, (32, 32)) == ()
+    assert turned_region([(2, 3, 10, 9)], quarter).rectangles == ((14, 1, 18, 7),)
+    assert turned_region([], quarter).rectangles == ()
 
 
 def one_bit(width, height, rows):

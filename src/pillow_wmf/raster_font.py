@@ -119,6 +119,8 @@ class RasterFont:
     # Upright glyphs keep only the columns from the origin of the font-wide bitmap that head's box sizes: the first
     # and the one past the last, and how far beyond them a glyph may reach before it is dropped instead.
     ink_window: tuple[int, int, int] | None = None
+    # The same for only the glyphs that lie on their side, in an upright font of a vertical face.
+    turned_masks: object = None
     # The transformed font whose outlines text adds to a path.
     path_outlines: object = None
     # Glyphs with more points or contours than maxp allows; see ``FontFace``.
@@ -175,8 +177,11 @@ class RasterFont:
         return glyph
 
     def _drawn(self, index, max_pixels):
-        if self.outlines is not None:
-            return replace(self._outline(index, max_pixels), path_source=self.path_outlines)
+        source = self.outlines
+        if source is None and self.turned_masks is not None and index in self.turned_masks.turned:
+            source = self.turned_masks
+        if source is not None:
+            return replace(self._outline(index, max_pixels, source), path_source=self.path_outlines)
         advance, masks = self._advance(index)
         glyph = self._strike_glyph(index, advance, max_pixels)
         return self._hinted_glyph(index, advance, masks, max_pixels) if glyph is None else glyph
@@ -422,8 +427,8 @@ class RasterFont:
             for value, units, scale in zip(point, design, self.plain_scale, strict=True)
         )
 
-    def _outline(self, index, max_pixels):
-        glyph = self.outlines.glyph(index, max_pixels)
+    def _outline(self, index, max_pixels, source):
+        glyph = source.glyph(index, max_pixels)
         units = self.design_advances[index]
         if self.escapement % 900:
             advance = units * Fraction(self.advance_scale)
@@ -432,7 +437,7 @@ class RasterFont:
             advance = (half_away(float32(units * float32(16 * self.advance_scale))) + 8) >> 4
         else:
             advance = rounded(units * self.advance_fixed)
-        start, end = (Fraction(self.advance_scale) * value for value in self.outlines.ink_spans.get(index, (0, 0)))
+        start, end = (Fraction(self.advance_scale) * value for value in source.ink_spans.get(index, (0, 0)))
         ink_span = rounded(start), rounded(end)
         return replace(
             glyph,
@@ -442,8 +447,8 @@ class RasterFont:
             # Through a plain scale, the column where the driver's black box starts.
             first_column=floor(start + Fraction(1, 2))
             if self.escapement or self.synthetic_bold or self.synthetic_italic
-            else self.outlines.black_box_left(index),
-            source=self.outlines,
+            else source.black_box_left(index),
+            source=source,
         )
 
 

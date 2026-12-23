@@ -35,6 +35,7 @@ import turned_cell_cases
 import unknown_function_cases
 import usage_feature_fixtures
 import vector_page_cases
+import vertical_face_cases
 import vertical_text_cases
 from emfplus_fixtures import with_windows
 from local_regressions import LOCAL_CASES
@@ -68,6 +69,7 @@ def all_cases():
     yield from vector_page_cases.cases()
     yield from stock_font_cases.wmf_cases()
     yield from turned_cell_cases.wmf_cases()
+    yield from vertical_face_cases.wmf_cases()
     yield from vertical_text_cases.cases()
     yield from pen_integration_fixtures.cases()
     short = Recorder()

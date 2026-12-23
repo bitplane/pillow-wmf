@@ -1731,6 +1731,63 @@ def embedded_emf(records, **header):
     return variable.Comment(header + struct.pack("<4I", 0x464D4520, 0x00010000, len(data), 44) + data)
 
 
+def clips_of_tall_paths(d):
+    """Clips of one and of two outlines that are 100 and 132 million rows tall, each after a clip that they replace."""
+    d.pen(PS_NULL, 0, 0)
+    for index in range(4):
+        x, y, height = 32 + 64 * (index % 2), 32 + 64 * (index // 2), (50_000_000, 66_000_000)[index // 2]
+        d.brush(BS_SOLID, (0x2060C0, 0xA06020)[index in (1, 2)])
+        d.add(fixed.SaveDC(), fixed.IntersectClipRect(*d.rect(x - 28, y - 28, x + 28, y + 4)), fixed.BeginPath())
+        for left in (-20, 4)[: 1 + index % 2]:
+            outline = ((left, -height), (left + 16, -height), (left + 16, height))
+            d.add(variable.Polygon((0, 0, 0, 0), tuple((d.u(x + dx), d.u(dy)) for dx, dy in outline)))
+        d.add(fixed.EndPath(), fixed.SelectClipPath(RGN_COPY))
+        d.add(fixed.Rectangle(*d.rect(x - 30, y - 30, x + 31, y + 31)), fixed.RestoreDC(-1))
+
+
+def turned_regions_moved_in(d):
+    """Clip regions of files that play turned within this one, made far outside the picture and moved into the cell.
+
+    One transform a row, and one use of the region a column.
+    """
+    worlds = (
+        (0.8, 0.6, -0.6, 0.8),
+        (0.0, 1.0, -1.0, 0.0),
+        (1.0, 0.25, 0.5, 1.0),
+        (-0.6, 0.8, 0.8, 0.6),
+        (0.96, -0.28, 0.28, 0.96),
+        (0.5, -1.0, 1.0, 0.25),
+    )
+    ways = (0, 1), (1, 0), (-1, 1), (0, -1), (1, -1), (0, 0)
+    save, restore = fixed.SaveDC(), fixed.RestoreDC(-1)
+    for index in range(36):
+        row, column = divmod(index, 6)
+        far, down = (20_000 * way for way in ways[row])
+
+        def region(mode, x=far, y=down):
+            holes = (x - 8, y - 7, x + 5, y - 3), (x - 8, y - 4, x - 5, y + 4), (x + 1, y - 4, x + 5, y + 4)
+            others = (x - 8, y + 3, x + 5, y + 5), (x + 4, y + 4, x + 9, y + 9), (x - 6, y + 7, x - 1, y + 8)
+            return variable.ExtSelectClipRgn(mode, region_data([*holes, *others]))
+
+        rectangle = fixed.IntersectClipRect(far - 6, down - 8, far + 7, down + 6)
+        moved = fixed.OffsetClipRgn(-far, -down)
+        records = (
+            (region(RGN_COPY), moved),
+            (rectangle, region(RGN_AND), moved),
+            (rectangle, region(RGN_OR), moved),
+            (rectangle, region(RGN_XOR), moved),
+            (rectangle, region(RGN_DIFF), moved),
+            (region(RGN_COPY), save, region(RGN_DIFF, far + 4), moved, restore, moved, region(RGN_XOR, 3, 2)),
+        )[column]
+        x, y = 12 + 21 * column, 12 + 21 * row
+        brush = fixed.CreateBrushIndirect(1, BS_SOLID, (0x2060C0, 0xA06020)[(row + column) % 2], 0)
+        paint = fixed.SelectObject(STOCK | 8), brush, fixed.SelectObject(1), fixed.Rectangle(-60, -60, 60, 60)
+        # The outer clip, which becomes the meta region of the file within, is not turned with it.
+        d.add(fixed.SaveDC(), fixed.IntersectClipRect(x - 10, y - 10, x + 11, y + 11))
+        d.add(fixed.SetWorldTransform(*worlds[row], float(x), float(y)), embedded_emf([*records, *paint]))
+        d.add(fixed.RestoreDC(-1))
+
+
 def nested_state(d):
     """The outer file goes on in its own state, whatever the metafile within it leaves behind.
 
@@ -2927,6 +2984,118 @@ def syriac(d):
             d.add(ext_text_w(d, d.u(3 + 62 * column), d.u(11 + 14 * row), string, options=options, advances=advances))
 
 
+def script_cells(d, rows):
+    """Rows of two texts each, of a face, a string, and how it is drawn if not as it stands."""
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
+    for row, columns in enumerate(rows):
+        for column, (face, string, *options) in enumerate(columns):
+            how = options[0] if options else {}
+            steps = how.get("steps") or ([8 - index % 3 for index in range(len(string))] if how.get("spaced") else ())
+            turn, size = how.get("turn", 0), how.get("size", 10)
+            text_font(d, -d.u(size), face, escapement=turn, orientation=turn)
+            if spread := how.get("spread", 0):
+                d.add(fixed.SetTextJustification(d.u(spread), string.count(" ")))
+            x, y, advances = d.u(3 + 62 * column), d.u(11 + 14 * row), tuple(map(d.u, steps))
+            d.add(ext_text_w(d, x, y, string, options=how.get("options", 0), advances=advances))
+            if spread:
+                d.add(fixed.SetTextJustification(0, 0))
+
+
+SPACED, FROM_THE_RIGHT = {"spaced": True}, {"options": 0x80, "spaced": True}
+SPREAD, ON_A_SLOPE = {"spread": 9}, {"turn": 60}
+
+
+def hebrew(d):
+    """Hebrew with points, in faces that place them, for the script or for any, and in one without layout.
+
+    Points come out of order, without a letter and one too many, with joiners and direction marks. A face without
+    points has a ligature and kerning. The lower rows have presentation forms, typed and in the place of letters with
+    points, and at twice the size points with widths of their own.
+    """
+    marks, plain, legacy, other = (f"Pillow WMF {name}" for name in ("Marks", "Hebrew", "Legacy Arabic", "Any Marks"))
+    alef, bet, gimel, vav, lamed, shin = "\u05d0\u05d1\u05d2\u05d5\u05dc\u05e9"
+    qamats, patah, holam, dagesh, dot = "\u05b8\u05b7\u05b9\u05bc\u05c1"
+    zwj, lrm, rlm, forced = "\u200d\u200e\u200f\u202d"
+    pointed = f"{shin}{qamats}{dot}{bet}{holam}{dagesh}{alef}{patah}"
+    wrong = f"{qamats}{bet} {patah}{alef}{qamats}{patah}{dot}"
+    mixed = f"A {bet}{dagesh}{alef}){shin}{dot}"
+    joiners = f"{bet}{zwj}{dagesh}{alef}{rlm}{patah}{lrm}{shin}"
+    joined = f"{alef}{lamed}{bet}{gimel}{vav}{bet}"
+    precomposed = f"\ufb2a{qamats}\ufb31{alef}{holam} {bet}{dagesh}"
+    wide = f"{bet}{patah}{holam}{alef}{patah} {qamats}{shin}{dagesh}{dot}"
+    script_cells(
+        d,
+        (
+            ((marks, pointed), (marks, pointed, SPACED)),
+            ((marks, wrong), (marks, wrong, SPACED)),
+            ((marks, mixed), (marks, mixed, FROM_THE_RIGHT)),
+            ((marks, joiners), (marks, forced + bet + dagesh + alef + qamats + bet)),
+            ((marks, f"{bet}{dagesh} {alef} {shin}{dot}", SPREAD), (marks, pointed, ON_A_SLOPE)),
+            ((plain, joined), (plain, joined, SPACED)),
+            ((legacy, pointed), (legacy, pointed, SPACED)),
+            ((legacy, wrong, SPACED), (legacy, precomposed)),
+            ((other, wide, {"size": 20}), (other, wide, {"size": 20, "steps": (12, 4, 5, 9, 4, 5, 3, 10, 2, 4)})),
+        ),
+    )
+
+
+def thaana(d):
+    """Thaana with its vowel signs, also without a letter, among other scripts and with joiners."""
+    face = "Pillow WMF Thaana"
+    haa, shaviyani, noonu, raa, baa, alifu = "\u0780\u0781\u0782\u0783\u0784\u0787"
+    aba, aabaa, ibi, eebee, ubu, sukun = "\u07a6\u07a7\u07a8\u07a9\u07aa\u07b0"
+    word = f"{haa}{aba}{noonu}{sukun}{raa}{ibi}{baa}{aabaa}"
+    ligature = f"{haa}{sukun}{alifu}{eebee} {shaviyani}{ubu}"
+    wrong = f"{aba}{raa} {ibi}{baa}{aba}{ibi}{noonu}"
+    mixed = f"A{baa}{ibi}\u060c {raa}{aba}3"
+    joiners = f"{haa}\u200d{sukun}{baa}\u200c{aba}\u200f{raa}"
+    after = f"{raa}.{aba}{noonu}3{ibi}{baa}"
+    script_cells(
+        d,
+        (
+            ((face, word), (face, word, SPACED)),
+            ((face, ligature), (face, ligature, SPACED)),
+            ((face, wrong), (face, wrong, SPACED)),
+            ((face, mixed), (face, mixed, FROM_THE_RIGHT)),
+            ((face, joiners), (face, joiners, SPACED)),
+            ((face, f"\u202d{haa}{sukun}{raa}{aba}{baa}"), (face, word, ON_A_SLOPE)),
+            ((face, f"{haa}{aba} {raa} {baa}{ibi}", SPREAD), (face, after)),
+            ((face, after, SPACED), (face, f"\u202d{haa}{sukun}{raa}{aba}{baa}", SPACED)),
+        ),
+    )
+
+
+def thai(d):
+    """Thai and Lao: sara am, marks on letters, on marks and on nothing, and letters losing a descender.
+
+    Lao is in a face without layout too.
+    """
+    face, plain = "Pillow WMF Thai", "Pillow WMF Plain Thai"
+    ko, yo, po, am, ek, tho, i, u = "\u0e01\u0e0d\u0e1b\u0e33\u0e48\u0e49\u0e34\u0e38"
+    lao_ko, lao_kho, lao_am, lao_ek, lao_i, lao_u = "\u0e81\u0e82\u0eb3\u0ec8\u0eb4\u0eb8"
+    marked = f"{ko}{ek}{ko}{i}{tho}{yo}{u}{po}{i}{ek}{po}{ek}"
+    apart = f"{ko}{am}{ko}{ek}{am}{po}{tho}{am}"
+    wrong = f"{ek}{ko}{ek}{ek} {i}{ko}\u200b{tho}"
+    mixed = f"A{ko}{ek}3 {po}{am}A"
+    alone = f"{am}{ko}{i} {am}3{i}"
+    lao = f"{lao_ko}{lao_i}{lao_ek}{lao_kho}{lao_u}{lao_ko}{lao_ek}{lao_am}"
+    lao_alone = f"{lao_i}{lao_ko} {lao_i}{lao_am}A{lao_i}"
+    script_cells(
+        d,
+        (
+            ((face, marked), (face, marked[:8], SPACED)),
+            ((face, apart), (face, apart, SPACED)),
+            ((face, wrong), (face, wrong, SPACED)),
+            ((face, mixed), (face, mixed, SPACED)),
+            ((face, f"{ko}{ek} {po}{am} {ko}", SPREAD), (face, marked[:8], ON_A_SLOPE)),
+            ((face, alone), (face, alone, SPACED)),
+            ((face, lao), (face, lao, SPACED)),
+            ((plain, lao), (plain, lao, SPACED)),
+            ((face, lao_alone), (face, lao_alone, SPACED)),
+        ),
+    )
+
+
 def text_minimum_em(d):
     """Text a transform squashes below the font driver's 2 pixel em, and to glyphs too narrow to draw."""
     d.add(fixed.SetTextColor(0x802000), fixed.SetBkColor(0xC0E0F0))
@@ -3488,6 +3657,8 @@ FEATURES = (
     ("brushes", brushes, (128, 51)),
     ("clip-regions", clip_regions, (128, 51)),
     ("clips-moved-in", clips_moved_in, (128, 51)),
+    ("clips-moved-in-turned", turned_regions_moved_in, (128,)),
+    ("clips-of-tall-paths", clips_of_tall_paths, (128,)),
     ("regions", regions, (128, 51)),
     ("flat-frames", flat_frames, (128,)),
     ("maskblt", mask_blt(True), (128, 51)),
@@ -3570,6 +3741,9 @@ FEATURES = (
     ("arabic-transform-styles", arabic_transform_styles, (128, 51)),
     ("arabic-numbers", arabic_numbers, (128, 51)),
     ("syriac", syriac, (128, 51)),
+    ("hebrew", hebrew, (128, 51)),
+    ("thaana", thaana, (128,)),
+    ("thai", thai, (128, 51)),
     ("text-minimum-em", text_minimum_em, (128,)),
     ("text-slants", text_slants, (128,)),
     ("text-stretched-ems", text_stretched_ems, (128,)),

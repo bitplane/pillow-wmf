@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, SystemFontCollection
-from pillow_wmf.arabic_text import FALLBACK_FACE
 from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.complex_text import FALLBACK_FACE
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.text_preparation import TextPreparation
