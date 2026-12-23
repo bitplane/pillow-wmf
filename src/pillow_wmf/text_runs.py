@@ -500,7 +500,9 @@ class TextRuns(TextRealization):
         )
         if not advances and rotating and advance_matrix is None:
             advances = turned_advances(font, indices, scale)
-        if not advances and not rotating:
+        # A run that only scales, by its own widths, is decorated to a whole pixel.
+        whole = not advances and not rotating
+        if whole:
             advances = mirrored_advances(font, indices, math.hypot(*world_baseline))
         run = place_run(
             font,
@@ -553,7 +555,7 @@ class TextRuns(TextRealization):
             for m, on in ((face.underline_metrics, request.underline), (face.strikeout_metrics, request.strikeout))
             if on
         ]
-        decorations = tuple(pixels(area) for area in decoration_areas(font, run, metrics))
+        decorations = tuple(pixels(area) for area in decoration_areas(font, run, metrics, whole=whole))
         position = fixed_position = None
         if alignment & TA_UPDATECP and alignment & 6 != 6:
             # The current position moves by the run's advance, back for TA_RIGHT.
@@ -569,8 +571,9 @@ class TextRuns(TextRealization):
         if reaches is not None:
             extents = [math.floor(Fraction(reach) / Fraction(scale) + Fraction(1, 2)) for reach in reaches]
         else:
-            # A scale-only run in GM_ADVANCED takes its extents from the em it asks for, others from the font driver.
-            em = None if rotating or compatible else extent_em
+            # A scale-only run in GM_ADVANCED takes its extents from the em it asks for, others, and those on
+            # the pages in metric units, from the font driver.
+            em = None if rotating or compatible or self._upward_page() else extent_em
             extents = logical_extents(font, indices, spacings, scale, em=em, rotating=rotating)
         glyph_scale = scale
         if advance_matrix is not None:
