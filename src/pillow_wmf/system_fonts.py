@@ -9,6 +9,7 @@ from bisect import bisect_right
 from copy import copy
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
+from itertools import takewhile
 from pathlib import Path
 
 from fontTools.ttLib import TTCollection
@@ -17,7 +18,7 @@ from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
 from .font import FontFace
 from .font_tables import FONT_ERRORS, NumberedFont, character_ranges, has_symbol_map, post_header
-from .font_weight import weight_cost
+from .font_weight import simulates_bold, weight_cost
 from .gdi import UnsupportedOperation
 from .objects import FontRequest
 from .text import (
@@ -265,25 +266,34 @@ def _host_paths():
     return tuple(font_paths())
 
 
+# The place of the bundled Liberation Sans in the lists below. Those for serif
+# and fixed-pitch text have none: there it is the last resort.
+BUNDLED = None
+SANS = ("Liberation Sans", "Arial", "Arimo", BUNDLED, "Nimbus Sans", "DejaVu Sans")
+# Families that stand where the lists put them only on a host without the ones
+# before them. Beside those they would only lend their symbols, ahead of DejaVu's.
+CLONES = ("Arimo", "Nimbus Sans", "Nimbus Roman", "Nimbus Mono PS")
 FAMILIES = {
-    "arial": ("Liberation Sans", "Arial", "DejaVu Sans"),
-    "helvetica": ("Liberation Sans", "Arial", "DejaVu Sans"),
-    "times new roman": ("Liberation Serif", "Times New Roman", "DejaVu Serif"),
-    "times": ("Liberation Serif", "Times New Roman", "DejaVu Serif"),
-    "courier new": ("Liberation Mono", "Courier New", "DejaVu Sans Mono"),
-    "courier": ("Liberation Mono", "Courier New", "DejaVu Sans Mono"),
+    "arial": SANS,
+    "helvetica": ("Liberation Sans", "Arial", "Arimo", "Nimbus Sans", BUNDLED, "DejaVu Sans"),
+    "times new roman": ("Liberation Serif", "Times New Roman", "Nimbus Roman", "DejaVu Serif"),
+    "times": ("Liberation Serif", "Times New Roman", "Nimbus Roman", "DejaVu Serif"),
+    "courier new": ("Liberation Mono", "Courier New", "Nimbus Mono PS", "DejaVu Sans Mono"),
+    "courier": ("Liberation Mono", "Courier New", "Nimbus Mono PS", "DejaVu Sans Mono"),
     # The stock fonts' faces: Windows' raster ones, and the dialogs' face that Windows maps to Microsoft Sans Serif.
-    "system": ("Liberation Sans", "Arial", "DejaVu Sans"),
-    "ms sans serif": ("Microsoft Sans Serif", "Liberation Sans", "Arial", "DejaVu Sans"),
-    "ms shell dlg": ("Microsoft Sans Serif", "Liberation Sans", "Arial", "DejaVu Sans"),
+    "system": SANS,
+    "ms sans serif": ("Microsoft Sans Serif", *SANS),
+    "ms shell dlg": ("Microsoft Sans Serif", *SANS),
     "terminal": ("Liberation Mono", "Courier New", "DejaVu Sans Mono"),
     "fixedsys": ("Liberation Mono", "Courier New", "DejaVu Sans Mono"),
 }
 GENERICS = {
-    "sans": ("Liberation Sans", "Arial", "DejaVu Sans"),
-    "serif": ("Liberation Serif", "Times New Roman", "DejaVu Serif"),
+    "sans": SANS,
+    "serif": ("Liberation Serif", "Times New Roman", "DejaVu Serif", "Nimbus Roman"),
     "mono": ("Liberation Mono", "Courier New", "DejaVu Sans Mono"),
 }
+# A letter for each code page whose letters the bundled Liberation Sans lacks.
+UNBUNDLED_LETTERS = {874: 0xE01, 932: 0x3042, 936: 0x4E00, 949: 0xAC00, 950: 0x4E00, 1256: 0x627, 1361: 0xAC00}
 
 
 # The stand-in for the System stock font when no System face is installed.
@@ -304,8 +314,10 @@ class SystemFontCollection(FontCollection):
 
     A missing font is never an error. Where no installed face can stand in,
     bundled ones do: Liberation Sans for text, Wingdings and Symbol fallbacks
-    for symbols. Each distinct substitution is recorded in ``substitutions``
-    and logged once, as a warning of the ``pillow_wmf`` logger.
+    for symbols. For sans serif text Liberation Sans also comes before
+    installed families that are not made to match Arial. Each distinct
+    substitution is recorded in ``substitutions`` and logged once, as a warning
+    of the ``pillow_wmf`` logger.
 
     Immutable catalogues are shared across jobs, including host discovery. They
     read only what the choice of a face needs, and the characters of a face when
@@ -391,8 +403,16 @@ class SystemFontCollection(FontCollection):
             self._rankings[key] = self._rank(*key)
         return self._rankings[key]
 
+    def _preferred(self, family, category):
+        """The casefolded families to look for in place of a missing one, nearest first, with the place of BUNDLED."""
+        names = FAMILIES.get(family, GENERICS[category])
+        nearer = takewhile(lambda name: name not in CLONES, names)
+        if any(name.casefold() in self._families for name in nearer):
+            names = [name for name in names if name not in CLONES]
+        return tuple(name and name.casefold() for name in names)
+
     def _rank(self, family, category, italic, weight):
-        preferred = tuple(n.casefold() for n in FAMILIES.get(family, GENERICS[category]))
+        preferred = self._preferred(family, category)
 
         def rank(face):
             name = face.family.casefold()
@@ -497,11 +517,23 @@ class SystemFontCollection(FontCollection):
         return request
 
     def _installed_choice(self, request, raster):
-        """The best ranked installed face that can stand for a request, or None; chosen once for equal requests."""
+        """The best ranked installed face for a request, or None for a bundled one; chosen once for equal requests."""
         key = *self._ranking_key(request), self._charset(request), raster
         if key not in self._chosen:
             self._chosen[key] = self._choose_installed(request, raster)
         return self._chosen[key]
+
+    def _outranks_bundled(self, entry, request):
+        """Whether an installed face stands in for a request before the bundled Liberation Sans does."""
+        name = entry.family.casefold()
+        family, category, _, weight = self._ranking_key(request)
+        preferred = self._preferred(family, category)
+        if name == family or BUNDLED not in preferred or name in preferred[: preferred.index(BUNDLED)]:
+            return True
+        if letter := UNBUNDLED_LETTERS.get(self._encoding_for(self._charset(request))[0]):
+            return letter in entry.coverage
+        # A real bold comes nearer to Arial's widths than the bundled face, a regular one, does with a simulated one.
+        return name == "nimbus sans" and simulates_bold(400, weight) and not simulates_bold(entry.weight, weight)
 
     def _choose_installed(self, request, raster):
         name = self._name(request).casefold()
@@ -522,6 +554,8 @@ class SystemFontCollection(FontCollection):
             if (entry.symbol or charset == 2 or name in {"wingdings", "symbol", "webdings"}) and (
                 entry.family.casefold() != name
             ):
+                continue
+            if not self._outranks_bundled(entry, request):
                 continue
             # Nor does an icon or single-script face that has no letters for
             # ordinary text. Asked last, as this reads the face's character map.

@@ -141,7 +141,8 @@ def test_a_face_without_readable_characters_is_not_installed(tmp_path):
     fonts = SystemFontCollection(paths=[good, bad])
     unusable, usable = fonts.inventory
     assert unusable.path == bad and not unusable.usable and not len(unusable.coverage) and usable.usable
-    face = fonts.resolve(None)
+    # A serif one, as the bundled Liberation Sans comes before other families for sans serif text.
+    face = fonts.resolve(Font(face_name=b"Unavailable", pitch_and_family=0x12))
     assert face.data == data and not fonts._load(unusable)
 
 

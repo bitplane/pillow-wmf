@@ -394,11 +394,12 @@ def test_system_fonts_report_substitutes(face, tmp_path):
     path = tmp_path / "font.ttf"
     path.write_bytes(face.data)
     fonts = SystemFontCollection(paths=[path])
-    request, found = resolve(fonts, Font(20.0, 0, 0, "Missing"))
+    # A serif family, as the bundled Liberation Sans comes before other families for sans serif text.
+    request, found = resolve(fonts, Font(20.0, 0, 0, "Times New Roman"))
     fonts.report_missing(request, found)
     assert [(entry.requested, entry.selected, entry.reason) for entry in fonts.substitutions] == [
-        ("Missing", FAMILY, "family"),
-        ("Missing", FAMILY, "missing glyph"),
+        ("Times New Roman", FAMILY, "family"),
+        ("Times New Roman", FAMILY, "missing glyph"),
     ]
 
 

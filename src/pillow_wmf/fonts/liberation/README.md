@@ -9,5 +9,6 @@ would have to be renamed.
 
 Its metrics are designed to match Arial's, which keeps the layout of text
 written for Arial. `SystemFontCollection` draws text with it where no installed face can,
-simulating bold and italic, and reports the substitution.
+and sans serif text where no installed family matches Arial. It simulates bold and italic,
+and reports the substitution.
 `FontFace.bundled_sans()` loads it offline; nothing is installed on the host.
