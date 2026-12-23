@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from pillow_wmf import PlaceableHeader, Recorder, render
+from pillow_wmf import PlaceableHeader, Recorder, UnsupportedOperation, render
 from pillow_wmf.binary import Limits
 from pillow_wmf.emfplus import Graphics, WindowGraphics, Writer, play, play_wmf
 from pillow_wmf.emfplus.constants import InterpolationMode, MetafileType, PixelFormat, SmoothingMode, UnitType
@@ -147,12 +147,21 @@ def test_the_plugin_takes_the_version():
         # The function word counts exactly.
         ((B, raw(0x050C, 128, 150), "draw"), B),
         ((B, raw(0x020C, 128, 150, 7, 9), "draw"), (B[0], A[1])),
-        ((B, raw(0x020C, 128), "draw"), None),
+        ((B, raw(0x000C, 128, 150), "draw"), B),
         ((A, raw(0x0940, 1), B, "draw"), A),
     ),
 )
 def test_the_window_that_a_file_states(steps, expected):
     assert window(*steps) == expected
+
+
+@pytest.mark.parametrize("damaged", (raw(0x020B, 9), raw(0x020C, 128)))
+def test_a_window_record_cut_short_leaves_no_window(damaged):
+    assert window(damaged, A, "draw") is None
+    assert window(A, damaged, "draw") is None
+    assert window("draw", damaged, A, "draw") is None
+    with pytest.raises(UnsupportedOperation, match="damaged window record"):
+        window(A, "draw", damaged)
 
 
 def test_a_stated_window_is_the_frame():

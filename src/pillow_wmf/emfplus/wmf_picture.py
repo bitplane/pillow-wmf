@@ -16,6 +16,7 @@ from ..binary import FormatError, Limits
 from ..constants import MFCOMMENT, MM_ANISOTROPIC
 from ..emf import Metafile as EnhancedMetafile
 from ..emf import loader as emf_loader
+from ..gdi import UnsupportedOperation
 from ..mapping import REFERENCE_DEVICE
 from ..playback import Omission
 from ..wmf import Metafile, RecordType
@@ -86,26 +87,29 @@ def stated_window(metafile: Metafile) -> tuple[tuple[int, int], tuple[int, int]]
     mirrored window extends from its origin to the right and down like any
     other.
 
-    The records count by the function word in the file and even if they are
-    damaged, unlike when they are played.
+    The records count by the function word in the file, and those that use the
+    window do so even if they are damaged, unlike when they are played. With an
+    origin or a size cut short the file has no window. Where that record would
+    not have counted, what Windows does is not known.
     """
-    origin = extent = None
+    values = {}
     used = False
     for record in metafile.records:
         function = record.function if isinstance(record, UnknownRecord) else record.function()
         if function in USES_WINDOW:
             used = True
-        elif function == RecordType.SETWINDOWORG and (origin is None or not used):
-            origin = _point(record)
-        elif function == RecordType.SETWINDOWEXT and (extent is None or not used):
-            extent = _point(record)
-    if extent is None or not all(extent):
+        elif function in (RecordType.SETWINDOWORG, RecordType.SETWINDOWEXT):
+            settled = used and function in values
+            if isinstance(record, UnknownRecord):
+                if settled:
+                    raise UnsupportedOperation("GDI+ version 2 with a damaged window record after the drawing starts")
+                return None
+            if not settled:
+                values[function] = record.x, record.y
+    width, height = values.get(RecordType.SETWINDOWEXT, (0, 0))
+    if not (width and height):
         return None
-    return origin or (0, 0), (abs(extent[0]), abs(extent[1]))
-
-
-def _point(record) -> tuple[int, int]:
-    return (0, 0) if isinstance(record, UnknownRecord) else (record.x, record.y)
+    return values.get(RecordType.SETWINDOWORG, (0, 0)), (abs(width), abs(height))
 
 
 def converted(metafile: Metafile, graphics: Graphics, limits: Limits, strict: bool):
