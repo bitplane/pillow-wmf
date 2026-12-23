@@ -148,6 +148,32 @@ def test_directory_discovery_without_fontconfig(monkeypatch, platform, expected)
     monkeypatch.setenv("XDG_DATA_HOME", "/xdg")
     assert font_paths() == [Path("/fonts/a.TTF"), Path("/fonts/b.ttc"), Path("/fonts/c.otf"), Path("/fonts/d.otc")]
     assert visited == expected
+    # A user without a home folder has the shared fonts. Only the desktop's own variable replaces one.
+    visited.clear()
+    monkeypatch.setattr(Path, "home", no_home)
+    assert len(font_paths()) == 4
+    assert visited == [root for root in expected if not root.startswith("/user")]
+    visited.clear()
+    monkeypatch.delenv("XDG_DATA_HOME")
+    font_paths()
+    assert visited == [root for root in expected if not root.startswith(("/user", "/xdg"))]
+
+
+def no_home():
+    raise RuntimeError("Could not determine home directory.")
+
+
+def test_a_picture_is_drawn_without_a_home_folder_or_fontconfig(monkeypatch):
+    def absent(*args, **kwargs):
+        raise FileNotFoundError("fc-list")
+
+    monkeypatch.setattr("pillow_wmf.system_fonts.subprocess.run", absent)
+    monkeypatch.setattr(Path, "home", no_home)
+    monkeypatch.setattr(Path, "rglob", lambda *args: iter(()))
+    recorder = Recorder()
+    recorder.text_out(4, 4, b"AB")
+    image = render(recorder.to_bytes(), (64, 32), fonts=SystemFontCollection())
+    assert image.getextrema() != ((255, 255),) * 3
 
 
 @pytest.mark.parametrize(

@@ -45,16 +45,24 @@ def font_paths():
             return sorted(paths)
     except (OSError, subprocess.SubprocessError):
         pass
-    home = Path.home()
+    try:
+        home = Path.home()
+    except RuntimeError:
+        home = None  # A service's user may have none.
     if sys.platform == "win32":
         roots = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"]
         if local := os.environ.get("LOCALAPPDATA"):
             roots.append(Path(local) / "Microsoft/Windows/Fonts")
     elif sys.platform == "darwin":
-        roots = [Path("/System/Library/Fonts"), Path("/Library/Fonts"), home / "Library/Fonts"]
+        roots = [Path("/System/Library/Fonts"), Path("/Library/Fonts")]
+        if home:
+            roots.append(home / "Library/Fonts")
     else:
-        roots = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts"), home / ".fonts"]
-        roots.append(Path(os.environ.get("XDG_DATA_HOME", home / ".local/share")) / "fonts")
+        roots = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts")]
+        if home:
+            roots.append(home / ".fonts")
+        if data := os.environ.get("XDG_DATA_HOME") or home and home / ".local/share":
+            roots.append(Path(data) / "fonts")
     return sorted(
         {
             p
