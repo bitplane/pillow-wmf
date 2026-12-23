@@ -1,118 +1,20 @@
 """Windows raster fonts: strike selection, integer scaling and simulated styles.
 
 A raster face is the set of FNT strikes sharing one family, weight, slant and
-charset. GDI realizes it as follows:
+charset. ``BitmapFontFace`` picks the strike and the whole factors to scale it
+by (``_strike_cost``), as GDI's mapper does, and realizes them as a
+``BitmapRaster``, whose ``_render`` replicates pixels and simulates bold and
+italic. Where no strike will do, ``FontCollection`` draws an outline face.
 
-* **Strike and scale.** Each strike offers one scale. A positive height
-  compares cells with the request (in device pixels, through 28.4); a
-  negative height compares character heights (cell less internal leading). A
-  strike under four sevenths of the request scales by the request plus a
-  quarter of the strike over the strike, rounded down, at most eight times;
-  one no more than two pixels taller than its own scale is passed over.
-  Without a requested width the horizontal factor is the vertical one, up to
-  five times; for strikes digitized for non-square pixels it instead restores
-  the square aspect as closely as a whole factor can. With a requested width
-  it is that width, in device pixels, over the strike's average width,
-  rounded half up, from one to five, and it never narrows the strike. The
-  mapper takes the least cost (``_strike_cost``): the height and width
-  differences, taller costing more than shorter, plus a price for scaling at
-  all, for each factor, and for factors that differ. Equal costs go to the
-  first strike in the font module. A strike 66 pixels short of the request
-  after scaling is no candidate, nor is one with no average width when a
-  width is requested. Where none is left, nor under SetMapperFlags(1) a
-  strike for square pixels, GDI draws the outline face the request's charset
-  and hints name (``default_face``), whatever the raster face's own family
-  and whatever the weight: not the raster default a missing family can take.
-  The default (zero) height is a 16 pixel device cell, whatever the mapping. At
-  PROOF_QUALITY strikes are offered unscaled in either direction. Scaling
-  replicates each pixel.
-* **Bold.** A weight more than 150 above the face's ORs each glyph with a
-  copy one device pixel to the right and widens every advance by one pixel.
-* **Italic.** Device row ``y`` of a cell ``h`` pixels high shifts right by
-  ``(h - 1) // 2 - y // 2``; advances are unchanged. Bold italic glyphs of a
-  scaled strike shift one pixel further. Emboldening a slanted row stops at
-  the last byte the row covers, so the pixel bold adds past a glyph is lost
-  where it starts a byte.
-* **Background.** An opaque run spans its advances, or the furthest advance
-  cell plus the italic overhang ``(h - 1) // 2`` if that reaches further,
-  plus one pixel for bold. Spaced runs round their 16.16 end up.
-* **Decorations.** Rules are a twelfth of the strike's cell thick, at least
-  one pixel, and scale with the strike. The underline starts half its
-  thickness plus one row below the baseline, no lower than the cell's last
-  row; the strikeout starts a third of the character height above it,
-  rounded up. Italic shifts the strikeout right by half its unscaled
-  distance above the baseline.
-* **Advances.** A run advances by whole device pixels, whatever the
-  mapping; GDI reports extents as those positions converted to logical units.
-  Character extra and justification, scaled to device units, accumulate in
-  16.16 fixed point (each break's share truncated) and each glyph starts at
-  its position rounded half up. Character extra that would leave an advance
-  at zero or below is not added to it.
-* **Orientation.** Escapement and orientation do not rotate raster text. A
-  GM_ADVANCED scale changes the realized height without stretching glyphs; a
-  quarter turn, with any scale, lays the run out upright (aligned, spaced or
-  updating the current position alike) and turns it about its reference
-  point (``transformed_run``); any other transform realizes an outline
-  substitute. A reflected GM_COMPATIBLE page draws the run upright. A centred
-  odd-width run puts its extra pixel before the reference point, except on a
-  horizontally reflected page or turned to read down the device.
-* **Paired advances.** Upright, an ETO_PDY run's rules follow each glyph and
-  reach over its italic slant. Turned by quarters it is placed by
-  ``paired_turn``. Under GM_ADVANCED it takes no character extra.
-* **Faces of a family.** The mapper weighs the strikes of all the family's
-  faces together, a weight or slant against a height (``cost``), so a bold
-  request near a regular strike's size takes that strike, emboldened.
-  SetMapperFlags(1) leaves only strikes digitized for square pixels.
-* **Metafiles.** A text record's font transform does not change the
-  realization. Where playback scales the world, an orientation off the right
-  angles then rules a raster face out.
-* **Control characters.** The language pack shapes runs that hold them, in
-  faces of a single-byte or UTF-8 charset, and every run of such a raster
-  face whose codes start past the space; in other faces, and past it, the
-  font draws each character as any other. It finds a code's character from
-  the font's first code to 0xFF, but none at U+0010 to U+001F nor any whose
-  code is the font's default character, unless that is the space. U+0080
-  to U+009F draw the font's space without its advance. Tabs, line ends and
-  U+001C to U+001F it does not find draw nothing. Text it does not find
-  outside the private use area comes from Microsoft Sans Serif, sized from
-  the request (``FontCollection._language_pack_face``), or the first link in
-  ``FontCollection(fallbacks=...)`` that shapes. Any other control it does
-  not find takes a system face natively: here that link, scaled from the
-  strike's cell to its ascent and descent, or else the font's default
-  character. A run of control and other characters opens with a space as
-  wide as the run, which paints the background and carries the rules.
-* **Right to left.** A run the language pack draws in parts takes the
-  advances Uniscribe gives each part, placed whole rather than split into
-  Uniscribe's script items. A part read left to right takes the
-  differences of GDI's extents along it; GDI converts device widths to
-  logical units through the single-precision inverse of the page scale,
-  rounded half away from zero, so halves round down on a page scaled by
-  four sevenths. A part read right to left takes Uniscribe's own placement.
-  Uniscribe caches each glyph's logical width from its ABC widths: the
-  advance plus the font's overhang (italic's slant and bold's pixel),
-  converted as GDI converts it, less the overhang so converted. Along the
-  part, in reading order, the running total of those widths maps to whole
-  device pixels and back to logical units, rounded half up; the advances are
-  the differences. On a page scaled by two thirds two upright 3 pixel bars
-  advance 5 and 6 logical units, italic ones 5 and 3. The parts lie from the
-  run's start by MulDiv(offset, end, W), as in every face. The end is
-  where a space of advance W leaves the current position: a whole device
-  pixel, read back through GDI's single-precision inverse of the page,
-  whose halves round up at four sevenths but down at two thirds and four
-  fifths. A run read right to left in one part takes the same advances.
+``CodedGlyphs`` finds the glyphs of raster and vector faces alike. Byte codes
+are glyph codes: text reaches them through the code page of the font's charset,
+glyph indices name them directly, and codes outside the font draw its default
+character. Control characters go through the language pack, which looks up codes
+in its own way (``shape``).
 
-Byte codes are glyph codes: text reaches them through the code page of the
-font's charset, glyph indices name them directly, and codes outside the font
-draw its default character. A font of an OEM or undefined charset decodes
-text and codes alike through the ANSI code page, so bytes name its glyphs
-whatever they mean there. GDI's mapper takes such a face for its own charset
-or DEFAULT_CHARSET only, and the face's charset decodes the text. A font of
-an East Asian charset draws its single-byte characters, and its default
-character for the others; it loads a second face whose name starts with @.
-A glyph index that stands for no character, as a lead byte does not, draws
-the default character. A font of fixed pitch advances by its cell whatever a
-glyph's width. Windows loads no font from version 1.0 or colour version 3.0
-resources, nor from a module that mixes raster and vector fonts.
+Escapement and orientation do not rotate raster text, which advances by whole
+device pixels whatever the mapping. Only a GM_ADVANCED transform by quarter
+turns does: see :mod:`pillow_wmf.turned_runs`.
 """
 
 from __future__ import annotations
@@ -243,7 +145,12 @@ def pitch_family_cost(font, requested):
 
 
 def _strike_cost(font, height, width, character, scaling):
-    """GDI's mapper's cost of one strike and the factors it would scale by, or None to rule it out."""
+    """GDI's mapper's cost of one strike and the factors it would scale by, or None to rule it out.
+
+    A strike under four sevenths of the request's height is scaled. Without a
+    requested width the factor across is the one down, or for a strike
+    digitized for non-square pixels the one that best restores their aspect.
+    """
     size = character_height(font) if character else font.pixel_height
     vertical = horizontal = 1
     cost = 0
