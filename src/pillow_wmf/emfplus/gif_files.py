@@ -41,10 +41,9 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageFile
 
-from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
-from .decoding import DAMAGED, DamagedImage, open_image, rgba
-from .pixels import StoredPixels, UnreadableImage, check_size
+from .decoding import DAMAGED, DamagedImage, EncodedImage, Rows, open_image, rgba
+from .pixels import UnreadableImage, check_size
 
 Color = tuple[int, int, int, int]  # Red, green, blue and alpha.
 BLACK, EMPTY = (0, 0, 0, 255), (0, 0, 0, 0)
@@ -379,8 +378,9 @@ def all_frames(gif: GifFile) -> Image.Image:
     return result
 
 
-def load_gif(data: bytes, limit: int) -> StoredPixels:
-    image = open_image(data, "GIF", limit)
+def read_gif(data: bytes, limit: int) -> EncodedImage:
+    image = open_image(data, "GIF")
+    check_size(*image.size, limit)
     gif = parse(data)
     if not all(gif.canvas):
         raise UnreadableImage(f"Windows does not draw a GIF image of {gif.canvas[0]}x{gif.canvas[1]} pixels")
@@ -392,30 +392,34 @@ def load_gif(data: bytes, limit: int) -> StoredPixels:
         canvas = covering(gif.frames[:1] if animated else gif.frames, canvas)
     # The first frame is decoded in whole, also beyond the canvas.
     check_size(*covering(gif.frames[:1], canvas), limit)
-    charge_bitmap_work(canvas[0] * canvas[1] * FILTERED_PIXEL_WORK * (len(gif.frames) if several else 1))
-    try:
-        if several and not animated:
-            return rgba(all_frames(gif))
-        first = gif.frames[0]
-        whole = (0, 0, *gif.canvas)
-        plain = first.code_size >= 2 and not first.cut
-        if (
-            plain
-            and first.box == whole
-            and first.table
-            and image.size == gif.canvas
-            and image.tile
-            and image.tile[0][1] == whole
-        ):
-            try:
-                return rgba(image)
-            except DamagedImage:
-                pass  # Codes without their end, for instance.
-        return rgba(one_frame(gif, animated=animated))
-    except UnreadableImage:
-        raise
-    except DAMAGED as error:
-        raise ValueError(f"GIF decoding failed where no file is known to reach: {error}") from error
+    frames = len(gif.frames) if several and not animated else 1
+
+    def rows() -> Rows:
+        try:
+            if several and not animated:
+                return rgba(all_frames(gif))
+            first = gif.frames[0]
+            whole = (0, 0, *gif.canvas)
+            plain = first.code_size >= 2 and not first.cut
+            if (
+                plain
+                and first.box == whole
+                and first.table
+                and image.size == gif.canvas
+                and image.tile
+                and image.tile[0][1] == whole
+            ):
+                try:
+                    return rgba(image)
+                except DamagedImage:
+                    pass  # Codes without their end, for instance.
+            return rgba(one_frame(gif, animated=animated))
+        except UnreadableImage:
+            raise
+        except DAMAGED as error:
+            raise ValueError(f"GIF decoding failed where no file is known to reach: {error}") from error
+
+    return EncodedImage(canvas, rows, work=frames * FILTERED_PIXEL_WORK)
 
 
 def _several_frames(image: Image.Image, frames: int) -> bool:

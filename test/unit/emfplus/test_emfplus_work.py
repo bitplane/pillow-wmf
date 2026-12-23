@@ -11,16 +11,19 @@ from PIL import Image
 
 from pillow_wmf import FontCollection, FontFace, Limits, play
 from pillow_wmf.binary import ResourceLimitError
+from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emf import Metafile, bitmaps
 from pillow_wmf.emf import fixed as gdi
-from pillow_wmf.emfplus import Graphics, Points, Writer, dib_scaling, fixed, gdi_records, image_records
+from pillow_wmf.emfplus import Graphics, Points, Writer, dib_scaling, fixed, gdi_records, image_records, tiff_files
 from pillow_wmf.emfplus.brushes import PathGradientBrush, SolidBrush
 from pillow_wmf.emfplus.constants import InterpolationMode, MetafileType, PixelFormat, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, DrawLines, DrawString, FillRects
+from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.player import Player, State
+from pillow_wmf.limits import FILTERED_PIXEL_WORK
 from pillow_wmf.mapping import ReferenceDevice
 
 DEVICE = ReferenceDevice((1280, 1024), (320, 256))
@@ -83,6 +86,46 @@ def test_decoding_counts_each_time():
     together, _ = work(metafile)
     apart, _ = work(metafile, limits=Limits(max_bitmap_pixels=301 * 301))  # Room for one of them at a time.
     assert apart - together > 5 * 300 * 300
+
+
+@pytest.mark.parametrize(
+    "file",
+    (
+        ("PNG", {}),
+        ("JPEG", {}),
+        ("GIF", {}),
+        ("BMP", {}),
+        ("TIFF", {}),
+        ("TIFF", {"compression": "tiff_lzw"}),
+        ("TIFF", {"compression": "tiff_adobe_deflate"}),
+        ("TIFF", {"compression": "jpeg"}),
+    ),
+    ids=str,
+)
+def test_a_pixel_costs_the_same_in_every_format(file):
+    side = 200
+    picture = Image.frombytes("RGB", (side, side), random.Random(3).randbytes(3 * side**2))
+    with BytesIO() as output:
+        picture.save(output, file[0], **file[1])
+        bitmap = Bitmap.from_file(output.getvalue())
+    budget = GeometryBudget(0, bitmap_work=100 * side**2)
+    with budget.activate():
+        load_image(bitmap, side**2)
+    used = 100 * side**2 - budget.bitmap_work
+    assert 1 <= used / (FILTERED_PIXEL_WORK * side**2) < 1.1
+
+
+def test_the_pixels_of_a_tile_beyond_the_picture_are_charged():
+    side = 160
+    with BytesIO() as output:
+        Image.new("RGB", (side, side)).save(output, "TIFF", compression="tiff_adobe_deflate")
+        data = output.getvalue()
+    found = tiff_files.directory(data)
+    changes = {tiff_files.WIDTH: [1], tiff_files.HEIGHT: [1], tiff_files.TILE_WIDTH: [side]}
+    changes |= {tiff_files.TILE_LENGTH: [side], tiff_files.ROWS_PER_STRIP: None}
+    bitmap = Bitmap.from_file(tiff_files.rewritten(data, found, changes))
+    with pytest.raises(ResourceLimitError, match="Bitmap work"), GeometryBudget(0, bitmap_work=side**2).activate():
+        load_image(bitmap, side**2)
 
 
 @pytest.mark.usefixtures("refusing")

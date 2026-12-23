@@ -9,7 +9,7 @@ from pathlib import Path
 from struct import pack
 from time import monotonic
 from types import SimpleNamespace
-from zlib import compressobj, decompress
+from zlib import compress, compressobj, decompress
 
 import pytest
 from PIL import Image
@@ -1012,11 +1012,37 @@ def test_tiff_images_in_jpeg_of_the_old_kind(tiffs):
     assert image.approximation == tiff_old_jpeg.REBUILT_JPEG
 
 
+@pytest.mark.parametrize("compression, predictor", [(1, 1), (8, 1), (8, 3), (32773, 1)])
+def test_floating_point_numbers_are_the_same_in_either_byte_order(tiffs, compression, predictor):
+    def picture(order):
+        lines = [pack(f"{order}8f", *(at / 63 for at in range(first, first + 8))) for first in range(0, 64, 8)]
+        if predictor == 3:  # The bytes of the numbers in planes, the highest first in any file.
+            planes = [
+                bytes(line[4 * at + (byte if order == ">" else 3 - byte)] for byte in range(4) for at in range(8))
+                for line in lines
+            ]
+            lines = [
+                bytes((byte - before) % 256 for byte, before in zip(line, b"\0" + line, strict=False))
+                for line in planes
+            ]
+        strip = b"".join(lines)
+        packed = {1: strip, 8: compress(strip), 32773: b"".join(b"\x1f" + line for line in lines)}[compression]
+        size = {256: (3, [8]), 257: (3, [8]), 278: (3, [8])}
+        entries = size | {317: (3, [predictor]), 339: (3, [3])}
+        page = tiffs["page"](1, 32, tiffs["GREY"], compression=compression, strips=[packed], entries=entries)
+        return load(tiffs["tiff"]([page], order))[1]
+
+    assert picture(">") == picture("<") and len({bytes(row) for row in picture("<")}) == 8
+
+
 def test_other_tiff_samples(tiffs):
     tiff, page, rgb, grey = tiffs["tiff"], tiffs["page"], tiffs["RGB"], tiffs["GREY"]
     # A fourth sample of RGB is alpha without being declared, and signed 16-bit greys are read as unsigned.
     assert load(tiff([page(4, 8, rgb)]))[1] == load(tiff([page(4, 8, rgb, extra=(2,))]))[1]
     assert load(tiff([page(1, 16, grey, entries={339: (3, [2])})]))[1] == load(tiff([page(1, 16, grey)]))[1]
+    # What Windows does with a sample format below zero is not known.
+    with pytest.raises(UnsupportedOperation, match="sample format is below zero"):
+        load(tiff([page(1, 8, grey, entries={339: (8, [-1])})]))
     # Not floating point numbers of several samples, nor JPEG of single bits.
     for channels, extra in ((3, ()), (4, (2,))):
         floats = tiff(

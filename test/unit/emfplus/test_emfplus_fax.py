@@ -35,7 +35,11 @@ def pillow(data):
 def windows(data):
     """The rows of a file of fax codes as Windows reads them, fax black as 1."""
     found = tiff_files.directory(data)
-    return Image.open(BytesIO(tiff_files.decoded(data, found))).tobytes()
+    pieces = tiff_files.layout(data, found)
+    rows = pieces.joined(tiff_files.strips(found, pieces), 0)
+    width, height = tiff_files.picture_size(data, found)
+    beside = pieces.row * pieces.columns
+    return b"".join(rows[at : at + (width + 7) // 8] for at in range(0, height * beside, beside))
 
 
 @pytest.mark.parametrize("compression", [2, 3, 4])
