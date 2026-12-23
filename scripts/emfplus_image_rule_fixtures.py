@@ -28,6 +28,7 @@ from emfplus_refused_tiff_fixtures import (
     BITS,
     CIELAB,
     COLORMAP,
+    FORMS,
     GREY,
     JPEG_AC_TABLES,
     JPEG_DC_TABLES,
@@ -35,6 +36,7 @@ from emfplus_refused_tiff_fixtures import (
     JPEG_Q_TABLES,
     LONG,
     OLD_JPEG,
+    PAIRS,
     PALETTE,
     PLANAR,
     PREDICTOR,
@@ -215,9 +217,8 @@ def replaced(data, fields):
     later = start + 2 + 12 * len(fields) + 4
     directory, extra = struct.pack("<H", len(fields)), b""
     for tag, (kind, values) in sorted(fields.items()):
-        form = {BYTE: "B", SHORT: "H", RATIONAL: "I"}.get(kind, "I")
-        packed = struct.pack(f"<{len(values)}{form}", *values)
-        if kind == RATIONAL:
+        packed = struct.pack(f"<{len(values)}{FORMS[kind]}", *values)
+        if kind in PAIRS:
             values = values[::2]
         if len(packed) > 4:
             packed, extra = struct.pack("<I", later + len(extra)), extra + packed + bytes(len(packed) % 2)

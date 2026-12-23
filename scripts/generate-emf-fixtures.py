@@ -37,7 +37,9 @@ import emfplus_fixtures
 import emfplus_gdi_fixtures
 import emfplus_get_dc_corpus_fixtures
 import emfplus_image_fixtures
+import emfplus_image_header_fixtures
 import emfplus_image_rule_fixtures
+import emfplus_jpeg_kind_fixtures
 import emfplus_record_fixtures
 import emfplus_refused_bmp_fixtures
 import emfplus_refused_icon_fixtures
@@ -47,6 +49,7 @@ import emfplus_refused_tiff_fixtures
 import emfplus_shape_fixtures
 import emfplus_string_fixtures
 import emfplus_text_fixtures
+import emfplus_tiff_layout_fixtures
 import emfplus_tiff_tag_fixtures
 import emfplus_turned_fixtures
 import emfplus_version2_fixtures
@@ -433,6 +436,9 @@ def drawings():
     yield from emfplus_bmp_png_edge_fixtures.cases()
     yield from emfplus_image_rule_fixtures.cases()
     yield from emfplus_tiff_tag_fixtures.cases()
+    yield from emfplus_tiff_layout_fixtures.cases()
+    yield from emfplus_jpeg_kind_fixtures.cases()
+    yield from emfplus_image_header_fixtures.cases()
     yield from emfplus_effect_fixtures.cases()
     yield from emfplus_brush_fixtures.cases()
     yield from emfplus_string_fixtures.cases()
