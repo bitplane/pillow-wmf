@@ -916,8 +916,20 @@ def test_an_embedded_metafile_plays_up_to_an_invalid_record_size(invalid):
     assert ["Invalid record size" in omission.reason for omission in omissions] == [True]
 
 
-def test_the_outer_file_goes_on_after_an_empty_one():
-    empty = multiformats(Metafile.build([fixed.Rectangle(0, 0, 9, 9)], **EMPTY).to_bytes())
+@pytest.mark.parametrize(
+    ("frame", "sizes"),
+    [
+        (EMPTY["frame"], {}),
+        ((0, 0, -1, -1), {}),
+        ((0, 0, -26, 2500), {}),
+        ((0, 2500, 2500, 0), {}),
+        ((2500, 2500, 0, 0), {}),
+        (UNIT_FRAME, {"device": (0, 0), "millimetres": (0, 0)}),
+    ],
+)
+def test_the_outer_file_goes_on_after_one_that_cannot_play(frame, sizes):
+    metafile = Metafile.build([fixed.Rectangle(0, 0, 9, 9)], frame=frame)
+    empty = multiformats(replace(metafile, header=replace(metafile.header, **sizes)).to_bytes())
     within = multiformats(Metafile.build([empty, fixed.Ellipse(0, 0, 9, 9)], frame=UNIT_FRAME).to_bytes())
     trace = TraceContext()
     metafile = Metafile.build([empty, within, fixed.SetPixelV(1, 1, 0)], frame=UNIT_FRAME)
@@ -970,9 +982,8 @@ def test_an_omission_says_once_that_it_is_in_an_embedded_metafile():
     assert (omission.record_index, omission.reason) == (0, "Embedded metafile: No arcs")
     with pytest.raises(UnsupportedOperation, match="^Record 0: No arcs"):
         play(nested(3, unknown), Backend(), strict=True, rect=(0, 0, 128, 128))
-    reversed_frame = multiformats(Metafile.build([], frame=(10, 0, 0, 10)).to_bytes())
-    (omission,) = play(nested(3, reversed_frame), TraceContext(), rect=(0, 0, 128, 128))
-    assert omission.reason == "Embedded metafile: EMF picture frame is reversed"
+    (omission,) = play(nested(3, multiformats(bytes(200))), TraceContext(), rect=(0, 0, 128, 128))
+    assert omission.reason.count("Embedded metafile: ") == 1
 
 
 def test_the_work_and_the_memory_of_embedded_metafiles_are_limited():

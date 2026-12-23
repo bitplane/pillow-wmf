@@ -921,9 +921,15 @@ class Playback(Player):
         self.set_transform(index, kind)
 
     def embedded_player(self, output, data):
-        """The player of a metafile that a comment holds, or None for an empty one."""
+        """The player of a metafile that a comment holds, or None for one of which Windows draws nothing.
+
+        PlayEnhMetaFile fails if the frame is reversed, as it is if nothing was drawn, and without a device size
+        there is nothing to see. What is around it goes on.
+        """
         metafile = Metafile.from_bytes(data, limits=self.limits, stop_at_invalid_size=True)
-        if metafile.header.empty:
+        header = metafile.header
+        left, top, right, bottom = header.frame
+        if right < left or bottom < top or any(value <= 0 for value in (*header.device, *header.millimetres)):
             return None
         kept = self.kept_bytes + PLAYER_BYTES + SLOT_BYTES * metafile.header.handle_count
         if kept > MAX_EMBEDDED_BYTES:
