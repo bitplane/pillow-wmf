@@ -7,7 +7,7 @@ pixels depend on it.
 
 import struct
 
-from emfplus_damaged_image_fixtures import BLACK, FAX_STRIPS, FILL_ORDER, ccitt_page
+from emfplus_damaged_image_fixtures import BLACK, FAX_STRIPS, FILL_ORDER, ccitt_page, lzw_tiff
 from emfplus_image_fixtures import HEIGHT, WIDTH, Sheet, bmp, exif, jpeg_marker, png, stored
 from emfplus_image_rule_fixtures import float_predicted, old_jpeg, pointed_beyond, replaced
 from emfplus_lossy_images import FILES as LOSSY_FILES
@@ -54,9 +54,13 @@ from emfplus_refused_tiff_fixtures import (
     TILE_WIDTH,
     UNDEFINED,
     UNKNOWN,
+    WHITE_IS_ZERO,
     WIDTH_TAG,
     YCBCR,
+    floats,
     jpeg_page,
+    levels,
+    packbits,
     page,
     predicted,
     rows,
@@ -69,6 +73,7 @@ from pillow_wmf.emfplus.drawing import FillRects
 from pillow_wmf.emfplus.images import Bitmap
 
 ACROSS, DOWN, RESOLUTION_UNIT, JPEG_TABLES = 282, 283, 296, 347
+LZW, PACKBITS = 5, 32773
 NO_UNIT, INCH, CENTIMETRE = 1, 2, 3
 COLUMNS = 10
 MANY = 0x10000  # More values than a count of 16 bits holds.
@@ -134,11 +139,11 @@ def type_files():
         yield old_jpeg_file(LOSSY_FILES["jpeg-444"], {JPEG_FORMAT: (kind, [8])})
 
 
-def float_page(kind):
+def float_page(kind, sample_format=3):
     """Greys of 32 bits whose predictor needs a sample format of floating point numbers."""
-    floats = float_predicted([((x * 29 + y * 7) % 256) / 255 for y in range(HEIGHT) for x in range(WIDTH)], WIDTH)
-    entries = {PREDICTOR: (SHORT, [3]), SAMPLE_FORMAT: one(kind, 3)}
-    return page(1, 32, GREY, compression=DEFLATE, strips=[stored(floats)], entries=entries)
+    numbers = float_predicted([((x * 29 + y * 7) % 256) / 255 for y in range(HEIGHT) for x in range(WIDTH)], WIDTH)
+    entries = {PREDICTOR: (SHORT, [3]), SAMPLE_FORMAT: one(kind, sample_format)}
+    return page(1, 32, GREY, compression=DEFLATE, strips=[stored(numbers)], entries=entries)
 
 
 def more_type_files():
@@ -163,6 +168,65 @@ def more_type_files():
     yield tiff([page(1, 8, GREY, entries={WIDTH_TAG: (LONG, [WIDTH]), HEIGHT_TAG: (LONG, [HEIGHT])})])
     entries = {TILE_WIDTH: (LONG, [16]), TILE_LENGTH: (LONG, [16])}
     yield tiff([page(1, 8, GREY, strips=[rows(1, 8, width=16, height=16)], entries=entries)])
+
+
+def sample_format_files():
+    """Sample formats below zero in the types that have such numbers, of samples whose picture depends on the format
+    and of others; and floating point numbers in the byte orders and compressions."""
+    for kind in (SBYTE, SSHORT, SLONG, SRATIONAL):
+        yield from grey(SAMPLE_FORMAT, (kind,), -1)
+    yield from grey(SAMPLE_FORMAT, (SHORT,), 0xFFFF)
+    yield from grey(SAMPLE_FORMAT, (LONG,), 0xFFFFFFFF)
+    yield from grey(SAMPLE_FORMAT, (SSHORT,), -3, bits=4)
+    yield from grey(SAMPLE_FORMAT, (SSHORT,), -1, bits=16)
+    yield from grey(SAMPLE_FORMAT, (SSHORT,), -1, compression=DEFLATE, strips=[stored(rows(1, 8))])
+    yield from grey(SAMPLE_FORMAT, (SSHORT,), -1, compression=UNKNOWN)
+    yield from grey(SAMPLE_FORMAT, (SSHORT,), -3, bits=32, strips=[floats(1)])
+    for bits, *formats in (
+        (8, -1, -1, -1),
+        (8, 1, -1, 1),
+        (16, -1, -1, -1),
+        (16, 1, -1, 1),
+        (16, 0xFFFF, 0xFFFF, 0xFFFF),
+        (16, 0, 0, 0),
+        (16, 7, 7, 7),
+        (16, -2, -2, -2),
+        (16, 0xFFFE, 0xFFFE, 0xFFFE),
+        (16, 0x10001, 0x10001, 0x10001),
+        (16, 0x10002, 0x10002, 0x10002),
+        (16, 0x10003, 0x10003, 0x10003),
+        (16, 2 - 0x10000, 2 - 0x10000, 2 - 0x10000),
+        (16, 3 - 0x10000, 3 - 0x10000, 3 - 0x10000),
+        (16, -1, 3, 3),
+        (16, 3, -1, -1),
+        (16, 1, 2, 2),
+    ):
+        entries = {SAMPLE_FORMAT: one(SLONG, *formats)}
+        yield tiff([page(3, bits, RGB, entries=entries)])
+    strips = [rows(3, 12, values=lambda x, y, *_: [level >> 4 for level in levels(x, y, 3, 16)])]
+    yield tiff([page(3, 12, RGB, strips=strips, entries={SAMPLE_FORMAT: one(SLONG, -1, -1, -1)})])
+    yield tiff([page(1, 8, PALETTE, entries={SAMPLE_FORMAT: one(SSHORT, -1)})])
+    jpeg = LOSSY_FILES["jpeg-444"]
+    entries = {SAMPLE_FORMAT: one(SSHORT, -1, -1, -1)}
+    fields, strips = jpeg_page(3, YCBCR, jpeg, (24, 20))
+    yield tiff([(fields | entries, strips)])
+    yield old_jpeg_file(jpeg, entries)
+    yield tiff([float_page(SSHORT, -3)])
+    little = floats(1)
+    big = b"".join(little[at : at + 4][::-1] for at in range(0, len(little), 4))
+    for order, plain in (("<", little), (">", big)):
+        for compression, strip in (
+            (1, plain),
+            (DEFLATE, stored(plain)),
+            (LZW, lzw_tiff(plain)),
+            (PACKBITS, packbits(plain)),
+            (DEFLATE, stored(plain)[:200]),  # Cut short.
+        ):
+            entries = {SAMPLE_FORMAT: (SHORT, [3])}
+            fields = page(1, 32, GREY, compression=compression, strips=[strip], entries=entries, order=order)
+            yield tiff([fields], order)
+        yield tiff([float_page(SHORT)], order)  # The predictor has the highest bytes first in any file.
+    yield tiff([page(1, 32, WHITE_IS_ZERO, compression=DEFLATE, strips=[stored(big)], entries=entries)], ">")
 
 
 def thirds(depth=8):
@@ -346,6 +410,7 @@ def sheets():
         "tiff-tag-types": cells(type_files()),
         "tiff-more-tag-types": cells(more_type_files()),
         "tiff-tag-places": place_cells(),
+        "tiff-sample-formats": cells(sample_format_files()),
         "tiff-tag-jpeg": cells(jpeg_files()),
         "tiff-resolutions": resolution_cells(resolution_files()),
         "odd-resolutions": resolution_cells(other_resolution_files()),
