@@ -695,8 +695,7 @@ class ArabicRun:
                     x += mul_div(drop, -end[1], self.total)
             layouts.append(self._draw(over, item, (x, y), alignment))
             offset += sum(item.drawn)
-        fixed = None if position is None else context.mapping.fixed_point(*position)
-        return replace(_merged(layouts), position=position, fixed_position=fixed)
+        return replace(_merged(layouts), position=position, fixed_position=None)
 
     def measure(self):
         """What a recording DC derives: the run's partial extents, its bounds and the current position.

@@ -1488,6 +1488,51 @@ def lines_from_the_start(d):
         d.add(fixed.SaveDC(), *records, fixed.RestoreDC(-1))
 
 
+def lines_after_arcs(d):
+    """Lines from the end of an arc that isn't seen, once the page or the world has changed.
+
+    GDI takes the sixteenths of a pixel that the arc ended at for whole ones, so arcs that end near the corner put
+    the starts of the lines all over the picture.
+    """
+    page = fixed.SetMapMode(8), fixed.SetWindowExtEx(100, 100), fixed.SetViewportExtEx(150, 125)
+
+    def world(*matrix):
+        return fixed.SetWorldTransform(*map(float, matrix))
+
+    def arc(x, y):
+        return fixed.ArcTo(x - 6, y - 4, x, y + 4, x - 3, y - 9, x + 9, y)
+
+    def angle_arc(x, y):
+        return fixed.AngleArc(x - 5, y, 5, 90.0, -90.0)
+
+    text_font(d, 12)
+    spaces = fixed.SetTextAlign(1), fixed.SetBkMode(TRANSPARENT), ext_text_w(d, 0, 0, "  ", advances=(1, 2), mode=2)
+    cells = (
+        ((), arc(1, 1), (fixed.SetWindowOrgEx(4, -6),), (30, 4)),
+        ((), arc(3, 1), (fixed.SetViewportOrgEx(-5, 4),), (62, 2)),
+        ((), arc(5, 1), (world(1, 0, 0, 1, -3, 8),), (93, 2)),
+        ((), arc(6, -3), (world(0.866, 0.5, -0.5, 0.866, 0, 10),), (110, -40)),
+        ((), arc(1, 3), (fixed.SetMapMode(8),), (28, 34)),
+        ((), arc(8, -8), (fixed.SetMapMode(2),), (170, -90)),
+        ((), arc(5, 3), (fixed.SetWindowOrgEx(0, 0),), (93, 34)),
+        (page, arc(6, 3), (fixed.SetViewportExtEx(120, 60),), (105, 72)),
+        (page, arc(1, 5), (fixed.ScaleWindowExtEx(3, 2, 3, 2),), (28, 66)),
+        ((), angle_arc(3, 5), (world(1, 0, 0, 1, 6, 3),), (52, 62)),
+        ((), angle_arc(5, 5), (fixed.SetWindowOrgEx(0, 9),), (93, 75)),
+        # Text goes on from the arc, and is where the line starts.
+        ((), arc(7, 5), (*spaces, world(1, 0, 0, 1, 2, 7)), (124, 60)),
+        # The first change is used by a shape, the second by the line.
+        ((world(0.5, 0, 0, 0.5, 0, 0),), arc(3, 14), (world(1, 0, 0, 1, 3, 4),), (30, 100)),
+        ((), arc(3, 7), (fixed.Rectangle(-9, -9, -5, -5), world(1, 0, 0, 1, 0, 0), world(1, 0, 0, 1, 5, 0)), (58, 98)),
+        ((), arc(5, 7), (fixed.SaveDC(), world(1, 0, 0, 1, 5, 0), fixed.RestoreDC(-1)), (93, 98)),
+        ((fixed.SetWindowOrgEx(0, 3),), arc(7, 10), (fixed.SetPixelV(-9, -9, 0), world(1, 0, 0, 1, 0, 2)), (124, 98)),
+    )
+    for index, (before, leave, change, end) in enumerate(cells):
+        d.add(fixed.SaveDC(), *before, fixed.SelectObject(STOCK | 8), leave, *change)
+        d.pen(PS_SOLID, 1, (0x000080, 0x800000, 0x008000, 0x800080)[index % 4])
+        d.add(fixed.LineTo(*end), fixed.RestoreDC(-1))
+
+
 def comments(d):
     embedded = Metafile.build([fixed.Rectangle(0, 0, 100, 100)], frame=(0, 0, 2000, 2000)).to_bytes()
     multiformats = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 100, 100, 1)
@@ -3308,10 +3353,11 @@ FEATURES = (
     ("dashes-carry-on", dashes_carry_on, (128,)),
     ("dashes-start-again", dashes_start_again, (128,)),
     ("lines-from-the-start", lines_from_the_start, (128,)),
+    ("lines-after-arcs", lines_after_arcs, (128, 171)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )
-SCALE_NAMES = {128: "unit", 51: "up-2-5"}
+SCALE_NAMES = {128: "unit", 51: "up-2-5", 171: "down"}
 
 
 NOP, PATAND, SRCAND, SRCPAINT = 0x00AA0029, 0x00A000C9, 0x008800C6, 0x00EE0086

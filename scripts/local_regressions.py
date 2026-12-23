@@ -266,6 +266,7 @@ state-review-delete-palette-saved1
 state-review-delete-pen-saved1
 state-review-null-frame_region-core-dib
 state-review-layout-turns
+state-review-lines-after-text
 state-review-unknown-modes
 """
 
