@@ -564,6 +564,8 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_set_map_mode(self, call, prepared, result):
         a = call.kwargs
         if a["mode"] in range(MM_TEXT, MM_ANISOTROPIC + 1):  # Other modes fail natively.
+            if a["mode"] not in (self.mapping.mode, MM_ANISOTROPIC):
+                self._state.restart_style()
             self.mapping.set_mode(a["mode"])
 
     def _apply_set_brush_origin(self, call, prepared, result):
@@ -693,6 +695,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         return transform
 
     def _apply_set_world_transform(self, call, prepared, result):
+        if not self.mapping.world == prepared == IDENTITY_TRANSFORM:
+            self._state.restart_style()
         self.mapping.world = prepared
 
     def _prepare_modify_world_transform(self, a):
@@ -708,6 +712,8 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _apply_set_layout(self, call, prepared, result):
         # Only right-to-left layout and bitmap orientation affect drawing.
+        if (self.mapping.layout ^ call.kwargs["layout"]) & 1:
+            self._state.restart_style()
         self.mapping.set_layout(call.kwargs["layout"] & 9)
 
     def _apply_set_polygon_fill_mode(self, call, prepared, result):
@@ -793,12 +799,16 @@ class RasterContext(ExecutionContext[DrawingState]):
         self.mapping.viewport_origin = a["x"], a["y"]
 
     def _apply_set_window_extent(self, call, prepared, result):
-        a = call.kwargs
-        self.mapping.set_extent(window=True, x=a["x"], y=a["y"])
+        self._set_extent(call, window=True)
 
     def _apply_set_viewport_extent(self, call, prepared, result):
-        a = call.kwargs
-        self.mapping.set_extent(window=False, x=a["x"], y=a["y"])
+        self._set_extent(call, window=False)
+
+    def _set_extent(self, call, *, window):
+        before = self.mapping.window_extent, self.mapping.viewport_extent
+        self.mapping.set_extent(window=window, x=call.kwargs["x"], y=call.kwargs["y"])
+        if (self.mapping.window_extent, self.mapping.viewport_extent) != before:
+            self._state.restart_style()
 
     def _apply_offset_window_origin(self, call, prepared, result):
         a = call.kwargs
@@ -813,13 +823,14 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_scale_window_extent(self, call, prepared, result):
         name = call.name
         a = call.kwargs
-        self.mapping.scale_extent(
+        if self.mapping.scale_extent(
             window=name == "scale_window_extent",
             xn=a["x_numerator"],
             xd=a["x_denominator"],
             yn=a["y_numerator"],
             yd=a["y_denominator"],
-        )
+        ):
+            self._state.restart_style()
 
     _apply_scale_viewport_extent = _apply_scale_window_extent
 
@@ -1045,6 +1056,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._state.position = a["x"], a["y"]
         self._state.device_position = None
         self._state.fixed_position = None
+        if not self._state.recording_path:
+            self._state.restart_style()
 
     def _prepare_line_to(self, a):
         # LineTo fails once its device end point's next 28.4 pixel overflows.
@@ -1111,6 +1124,7 @@ class RasterContext(ExecutionContext[DrawingState]):
                     run.append(end)
             if len(run) > 1:
                 painter.stroke_path(DevicePath.polyline(run))
+        self._state.dash = painter.state.dash
         return True
 
     def _prepare_poly_bezier(self, a):
@@ -1195,9 +1209,12 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _apply_poly_draw(self, call, prepared, result):
         figures, position, failed = prepared
+        # Points before the first PT_MOVETO go on from the current position, and from its last line.
+        extend = call.kwargs["types"][:1] != b"\x06"
         for commands, closed in figures:
             mapped = tuple(tuple(self._path_point(*point) for point in command) for command in commands)
-            self._stroke_path(DevicePath(mapped, closed=closed))
+            self._stroke_path(DevicePath(mapped, closed=closed), extend=extend)
+            extend = False
         if failed:
             return
         if figures or position != self._state.position:
@@ -1629,6 +1646,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             self._apply_flood_fill(call, prepared, result)
 
     def _capture_saved_state(self):
+        self._state.use_pen()
         return self._state.snapshot()
 
     def _restore_saved_state(self, state):
@@ -2105,9 +2123,10 @@ class RasterContext(ExecutionContext[DrawingState]):
             return
         if _overflows((path,)):
             return
-        self._painter().stroke_path(path, miter=miter)
+        self._painter().stroke_path(path, miter=miter, extend=extend)
 
     def _record_figure(self, path, *, extend=False):
+        self._state.use_pen()
         if not path.commands:
             return
         figures = list(self._state.path or ())

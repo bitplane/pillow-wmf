@@ -35,7 +35,7 @@ from ..constants import (
 from ..gdi import GDI, Handle, UnsupportedOperation
 from ..geometry import coverage_spans
 from ..limits import CLIP_MARGIN
-from ..mapping import CONVERSION_LIMIT, Mapping
+from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, Mapping
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
 from ..objects import (
@@ -972,8 +972,8 @@ class Playback(Player):
             return True
         if isinstance(record, PlaybackTransform.MAPPING_RECORDS):
             before = self.transform.device
-            self.transform.apply(record)
-            if self.transform.device != before:
+            # Set again to what it was, a transform still starts a pen's dashes again, unless it is the identity.
+            if self.transform.apply(record) and not before == self.transform.device == IDENTITY_TRANSFORM:
                 self.set_transform(index, kind)
             return True
         if isinstance(record, variable.ExtSelectClipRgn):

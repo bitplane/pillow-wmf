@@ -663,6 +663,32 @@ def foundation_cases():
         recorder.restore_dc(-1)
     yield "coords-mode-again", recorder
 
+    # What moves the page leaves a dashed pen where it was in its style; what scales it starts the style again.
+    recorder = mapped()
+    recorder.set_background_mode(1)
+    changes = (
+        lambda: None,
+        lambda: recorder.set_window_origin(0, 0),
+        lambda: recorder.set_window_extent(128, 128),
+        lambda: recorder.set_window_extent(100, 128),
+        lambda: recorder.set_viewport_extent(128, 100),
+        lambda: recorder.scale_window_extent(1, 1, 1, 1),
+        lambda: recorder.set_map_mode(8),
+        lambda: recorder.set_map_mode(1),
+        lambda: recorder.offset_viewport_origin(1, 0),
+    )
+    for index, change in enumerate(changes):
+        recorder.save_dc()
+        recorder.set_viewport_origin(4 + 42 * (index % 3), 4 + 42 * (index // 3))
+        recorder.select_object(recorder.create_pen(1, 1, 0))
+        recorder.move_to(0, 0)
+        recorder.line_to(9, 27)
+        change()
+        recorder.line_to(19, 2)
+        recorder.line_to(30, 29)
+        recorder.restore_dc(-1)
+    yield "coords-dashes-carry-on", recorder
+
     recorder = mapped()
     recorder.set_viewport_origin(8, 8)
     recorder.set_window_extent(64, 64)

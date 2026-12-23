@@ -52,7 +52,7 @@ def test_fractional_figure_starts_at_dash_phase_zero(closed):
     points = ((513, 519), (1001, 287), (1389, 1271))
     context = RasterContext(128, 128)
     context.select_object(context.create_pen(1, 1, 0))
-    fragments = list(context._painter()._cosmetic_fragments((DevicePath.polyline(points, closed=closed),)))
+    fragments = list(context._painter()._cosmetic_fragments(DevicePath.polyline(points, closed=closed), 0))
     foreground, gaps = ({pixel for pixel, mark in fragments if mark == kind} for kind in (True, False))
     first_span = list(cosmetic_line(*points[:2], 128, 128))
     assert set(first_span[:18]) <= foreground

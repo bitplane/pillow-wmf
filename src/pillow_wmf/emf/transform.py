@@ -220,17 +220,21 @@ class PlaybackTransform:
         self.page, self.world, self.device = self._saved[level]
         del self._saved[level:]
 
-    def apply(self, record) -> None:
+    def apply(self, record) -> bool:
+        """Follow a mapping record; whether playback sets the target's transform, be it to what it was."""
         if isinstance(record, fixed.ModifyWorldTransform) and record.mode == MWT_LEFTMULTIPLY:
             matrix = _record_matrix(record)
             if self._modify_world(MWT_LEFTMULTIPLY, matrix):
                 self.device = _modified(self.device, MWT_LEFTMULTIPLY, matrix) or self.device
-            return
+                return True
+            return False
         if not self._apply_page(record):
-            return
+            return False
         candidate = self.matrix()
-        if candidate is not None and (candidate == IDENTITY_TRANSFORM or in_range(candidate)):
-            self.device = candidate
+        if candidate is None or not (candidate == IDENTITY_TRANSFORM or in_range(candidate)):
+            return False
+        self.device = candidate
+        return True
 
     def _apply_page(self, record) -> bool:
         """Update the hidden DC; whether native playback goes on to set the target's transform."""
@@ -241,16 +245,21 @@ class PlaybackTransform:
             page.set_layout(record.layout & 9)
             return True
         if isinstance(record, fixed.SetMapMode):
+            if record.mode == page.mode != MM_ISOTROPIC:
+                return False
             page.set_mode(record.mode)
         elif isinstance(record, fixed.SetWindowOrgEx):
             page.window_origin = (record.x, record.y)
         elif isinstance(record, fixed.SetViewportOrgEx):
             page.viewport_origin = (record.x, record.y)
         elif isinstance(record, (fixed.SetWindowExtEx, fixed.SetViewportExtEx)):
-            page.set_extent(window=isinstance(record, fixed.SetWindowExtEx), x=record.cx, y=record.cy)
+            window = isinstance(record, fixed.SetWindowExtEx)
+            if page.mode not in (MM_ISOTROPIC, MM_ANISOTROPIC) or window and not (record.cx and record.cy):
+                return False
+            page.set_extent(window=window, x=record.cx, y=record.cy)
         elif isinstance(record, (fixed.ScaleWindowExtEx, fixed.ScaleViewportExtEx)):
-            if page.mode not in (MM_ISOTROPIC, MM_ANISOTROPIC):
-                return False  # Native playback skips the record.
+            if page.mode not in (MM_ISOTROPIC, MM_ANISOTROPIC) or not (record.x_denom and record.y_denom):
+                return False  # Native playback skips the record, or fails it.
             page.scale_extent(
                 window=isinstance(record, fixed.ScaleWindowExtEx),
                 xn=record.x_num,
