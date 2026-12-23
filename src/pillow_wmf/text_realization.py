@@ -322,19 +322,15 @@ class TextRealization:
 
     def _logical_em(self, request, face):
         """The height and width of an outline font's em in logical units, under a transform."""
-        upem = face.units_per_em
         m11, _, m21, m22 = (Fraction(value) for value in self._linear_transform())
-        if request.height < 0:
-            em_height = Fraction(-request.height)
-        elif request.height > 0:
-            em_height = Fraction(request.height * upem, face.ascent + face.descent)
-            em_height = Fraction(int(em_height * 65536), 65536)
+        if request.height:
+            em_height = Fraction(face.em_height(request.height))
         else:
             # The default height is a 16 pixel em on the device's y axis,
             # rounded to whole logical units.
             em_height = default_em_height(m21, m22)
         if request.width and not self._ignores_width(request, face):
-            em_width = Fraction(abs(request.width) * upem, face.average_width)
+            em_width = Fraction(abs(request.width) * face.units_per_em, face.average_width)
         else:
             em_width = em_height * self.font_aspect()
             if self.mapping.graphics_mode != GM_ADVANCED and self._world_identity():

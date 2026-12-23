@@ -11,14 +11,12 @@ from PIL import Image
 
 from .bitmap import RGBBitmap
 from .blit import StretchAxis
-from .halftone import ExpansionAxis, HalftoneExpansion
+from .halftone import ExpansionAxis, HalftoneExpansion, output_bounds
 
 # 255 / alpha as a rounded-up 8.24 fraction; a transparent sample is black.
 RECIPROCALS = (0, *((0xFF000000 + alpha - 1) // alpha for alpha in range(1, 256)))
 # Constant blends weigh both sides by shares of 255 in 8.8 fixed point.
 WHOLE = 255 << 8
-# More clip rectangles than this leave the engine's output rectangle loose.
-TIGHT_CLIP_RECTANGLES = 9
 
 
 def unpremultiplied(bitmap: RGBBitmap, alpha: bytes) -> RGBBitmap:
@@ -124,28 +122,6 @@ def alpha_mix(source, destination, alpha):
         return source
     weight = alpha * 257
     return tuple(d + ((s - d) * weight + 0x8000 >> 16) for s, d in zip(source, destination, strict=True))
-
-
-def output_bounds(clip, surface, destination):
-    """The rectangle the engine draws, whose low corner sets the phase of clipped alpha.
-
-    It is the extent of the clip inside the destination, unless more than nine
-    of the clip's rectangles meet the destination: then the engine uses the
-    extent of the whole clip, cut to the destination.
-    """
-    left, top, right, bottom = destination
-    rectangles = list(clip.within((0, 0, surface.width, surface.height)).rectangles())
-    visible = [r for r in rectangles if r[0] < right and left < r[2] and r[1] < bottom and top < r[3]]
-    if not visible:
-        return None
-    if len(visible) <= TIGHT_CLIP_RECTANGLES:
-        rectangles = visible
-    return (
-        max(left, min(r[0] for r in rectangles)),
-        max(top, min(r[1] for r in rectangles)),
-        min(right, max(r[2] for r in rectangles)),
-        min(bottom, max(r[3] for r in rectangles)),
-    )
 
 
 def _first_filtered_scan(source, destination, start):

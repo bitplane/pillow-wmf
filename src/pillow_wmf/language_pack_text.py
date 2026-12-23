@@ -135,7 +135,7 @@ def without_blanks(blanks, characters, runs):
 
 
 class LanguagePackText(TextRuns):
-    """A text call's runs as the language pack draws them. Those that hold Arabic are in ``arabic_text``."""
+    """A text call's runs as the language pack draws them. Those that hold Arabic or Syriac are in ``arabic_text``."""
 
     def _analysed(self, face):
         """Whether Uniscribe analyses a face's text: symbol, OEM and double-byte raster faces read left to right."""
@@ -509,14 +509,17 @@ class LanguagePackText(TextRuns):
         if not any(end):
             # GDI takes a vanishing end for a run along the x axis.
             end = total, 0
+        aligned = held & ~6 if self.half_centered else held
         glyphs, parts, decorations, start = self._parts(
-            draw, characters, runs, cells, widths, total, end, origin, held, True, bool(swap)
+            draw, characters, runs, cells, widths, total, end, origin, aligned, True, bool(swap)
         )
         x, cell = carried_space(origin[0], total, widths, cells)
         space = draw(self, " ", x, origin[1], held & ~TA_UPDATECP, (cell,))
         position = None
         if alignment & TA_UPDATECP:
-            if held & 6 == 0:
+            if self.half_centered:
+                position = end
+            elif held & 6 == 0:
                 position = start[0] + end[0], start[1] + end[1]
             else:
                 position = start if held & 6 == 2 else origin
@@ -560,12 +563,15 @@ class LanguagePackText(TextRuns):
             if not alignment & TA_UPDATECP:
                 space_origin = self.mapping.fixed_point(x, origin[1])
         space = self._oriented_vector_text(request, face, " ", None, space_origin, alignment, (cell,))
+        aligned = alignment & ~6 if self.half_centered else alignment
         glyphs, parts, decorations, _ = self._parts(
-            draw, characters, runs, widths, font_widths, total, end, origin, alignment, explicit
+            draw, characters, runs, widths, font_widths, total, end, origin, aligned, explicit
         )
         position = None
         if alignment & TA_UPDATECP:
-            position = self._language_pack_position(request, face, origin, alignment, total)
+            position = end
+            if not self.half_centered:
+                position = self._language_pack_position(request, face, origin, alignment, total)
         return TextLayout(glyphs, space.background, position, space.decorations + decorations, parts=parts)
 
     def _parts(

@@ -1,6 +1,6 @@
 """Staged execution and live recording must agree without partial rejection."""
 
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 
 import pytest
@@ -36,7 +36,28 @@ CULLED = {
 }
 
 
-@pytest.mark.parametrize("factory", [TraceContext, Recorder, lambda: RasterContext(16, 16)])
+@pytest.mark.parametrize(
+    "factory",
+    [
+        Recorder,
+        EmfRecorder,
+        partial(RasterContext, 16, 16),
+        lambda **options: RecordingContext(RasterContext(16, 16), Recorder(), **options),
+    ],
+)
+def test_a_context_keeps_its_calls_when_asked_to(factory):
+    context = factory()
+    context.move_to(1, 2)
+    with pytest.raises(AttributeError, match="trace_calls=True"):
+        context.calls  # noqa: B018
+    traced = factory(trace_calls=True)
+    traced.move_to(1, 2)
+    assert traced.calls == [Call.make("move_to", x=1, y=2)]
+
+
+@pytest.mark.parametrize(
+    "factory", [TraceContext, partial(Recorder, trace_calls=True), partial(RasterContext, 16, 16, trace_calls=True)]
+)
 def test_preparation_does_not_publish_and_tokens_are_single_use(factory):
     context = factory()
     operation = Call.make("create_pen", style=0, width=1, color=0)
@@ -72,7 +93,7 @@ def test_either_backend_can_reject_before_either_is_modified(rejecting_side):
 
     backends = [TraceContext(), TraceContext()]
     backends[rejecting_side] = Rejecting()
-    context = RecordingContext(*backends)
+    context = RecordingContext(*backends, trace_calls=True)
     with pytest.raises(InvalidOperation, match="preparation"):
         context.line_to(1, 2)
     assert not context.calls and all(not backend.calls for backend in backends)
@@ -81,8 +102,8 @@ def test_either_backend_can_reject_before_either_is_modified(rejecting_side):
 
 
 def test_unrepresentable_wmf_command_does_not_draw():
-    drawing, recorder = RasterContext(16, 16), Recorder()
-    context = RecordingContext(drawing, recorder)
+    drawing, recorder = RasterContext(16, 16, trace_calls=True), Recorder()
+    context = RecordingContext(drawing, recorder, trace_calls=True)
     before = context.image.tobytes()
     with pytest.raises(ValueError):
         context.line_to(100_000, 8)
@@ -172,7 +193,7 @@ def test_execution_failure_invalidates_the_pair_without_publishing_wrapper_state
 
     backends = [TraceContext(), TraceContext()]
     backends[failing_side] = Broken()
-    context = RecordingContext(*backends)
+    context = RecordingContext(*backends, trace_calls=True)
     with pytest.raises(RuntimeError, match="Failed drawing effect"):
         context.create_pen(0, 1, 0)
     assert not context.calls and not context._live and context._next_handle == 1
@@ -189,7 +210,7 @@ def test_recording_requires_fresh_exclusive_contexts():
     with pytest.raises(ValueError, match="distinct"):
         RecordingContext(fresh, fresh)
     drawing, recorder = TraceContext(), Recorder()
-    context = RecordingContext(drawing, recorder)
+    context = RecordingContext(drawing, recorder, trace_calls=True)
     token = context.prepare(Call.make("move_to", x=3, y=4))
     recorder.move_to(9, 9)
     with pytest.raises(RuntimeError, match="independently"):
@@ -208,7 +229,7 @@ def test_wrapper_translates_handles_and_absolute_and_relative_saved_states():
             result = super()._execute(prepared)
             return result + 100 if prepared.call.name == "save_dc" else result
 
-    drawing, recorder = OffsetSaves(), Recorder()
+    drawing, recorder = OffsetSaves(), Recorder(trace_calls=True)
     drawing._next_handle = 41
     recorder._next_handle = 81
     context = RecordingContext(drawing, recorder)
@@ -340,7 +361,6 @@ def test_recording_without_call_logs_preserves_nested_state_and_replay():
     replay = RasterContext(8, 8, trace_calls=False)
     assert play(recorder.metafile(), replay, strict=True) == ()
     assert context.image.tobytes() == replay.image.tobytes()
-    assert not context.calls and not drawing.calls and not recorder.calls and not replay.calls
     with pytest.raises(InvalidOperation, match="saved DC"):
         context.restore_dc(-1)
     # Exhausted restore is rejected without making the pair unusable.

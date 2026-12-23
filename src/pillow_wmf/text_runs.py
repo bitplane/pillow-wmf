@@ -30,7 +30,7 @@ from .mapping import round_half_away, rounded
 from .numeric import float32, round_away
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
 from .text_layout import TextLayout, shown_within
-from .text_math import text_rotation
+from .text_math import glyph_spaces, text_rotation
 from .text_placement import break_places, layout_text
 from .text_realization import TextRealization
 from .text_transform import (
@@ -215,6 +215,7 @@ class TextRuns(TextRealization):
                 and abs(sx) != abs(sy)
             ),
             measured=self.measuring,
+            part=parts,
             whole_advances=face.whole_advances,
             # GDI rounds the logical extent of a run of glyph indices, or of characters
             # that the ANSI code page holds, and floors any other's.
@@ -370,10 +371,9 @@ class TextRuns(TextRealization):
             glyphs = strike.shape(characters, limit, raw=raw)
         else:
             glyphs = tuple(strike.glyph_index(index, limit) for index in glyph_indices)
-        # Spacing scales as for upright text, explicit advances and character
-        # extra through the layout's scale (logical units under GM_ADVANCED,
-        # otherwise the smaller axis's scale) and break extra in 16.16 with
-        # each break's share truncated.
+        # Spacing and explicit advances scale as for upright text, through
+        # the layout's scale (logical units under GM_ADVANCED, otherwise the
+        # smaller axis's scale).
         scale = 1 if transform else min(abs(Fraction(sx)), abs(Fraction(sy)))
         similar = similarity(transform) if transform else None
         if similar is not None:
@@ -387,11 +387,14 @@ class TextRuns(TextRealization):
         if advances:
             steps = [(value + extra) * scale * 16 for value in advances]
         else:
-            break_count, break_extra = text_state.justification
-            step = int(Fraction(break_extra * scale * 65536, break_count)) if break_count > 0 else 0
-            spacing = []
-            for is_break in break_places(font, characters, glyph_indices):
-                spacing.append(Fraction(int(extra * scale * 65536) + step * is_break, 4096))
+            count, justified = text_state.justification
+            spacing = glyph_spaces(
+                [glyph.advance * 16 for glyph in glyphs],
+                break_places(font, characters, glyph_indices),
+                round_half_away(extra * scale * 16),
+                count,
+                round_half_away(justified * scale * 16),
+            )
         rises = [value * scale * 16 for value in vertical_advances] if vertical_advances else None
         widths = strike.design_widths(characters, glyph_indices, raw=raw)
         frame = []
@@ -498,13 +501,19 @@ class TextRuns(TextRealization):
         side = baseline_vector((matrix[1], 0, matrix[3], 0), world_side)
         scale = baseline[2]
         extra = round_half_away(float32(self._character_extra(face, advances) * scale))
-        # Explicit advances take no break extra.
-        break_count, break_total = (0, 0) if explicit_advances else text_state.justification
-        break_extra = int(round_half_away(float32(break_total * scale)) / break_count) if break_count > 0 else 0
-        space = stand_ins.get(chr(face.break_character)) or (font, face.cmap.get(face.break_character))
-        breaks = tuple(
-            number for number, (drawn, index) in enumerate(letters) if index and index == space[1] and drawn is space[0]
-        )
+        if explicit_advances:
+            # Explicit advances take no break extra.
+            spaces = [extra] * len(letters)
+        else:
+            count, justified = text_state.justification
+            space = stand_ins.get(chr(face.break_character)) or (font, face.cmap.get(face.break_character))
+            spaces = glyph_spaces(
+                [drawn.glyph_advance(index)[0] for drawn, index in letters],
+                [bool(index) and index == space[1] and drawn is space[0] for drawn, index in letters],
+                extra,
+                count,
+                round_half_away(float32(justified * scale)),
+            )
         rotating = bool(matrix[1] or matrix[2] or request.escapement % 3600)
 
         # Logical extents take the em width as realized in 28.4 device units
@@ -516,8 +525,9 @@ class TextRuns(TextRealization):
                 return abs(em_width)
             return Fraction(round_half_away(Fraction(length) * 16), 16) * Fraction(logical_length)
 
+        apart = spaces
         if not advances and rotating and advance_matrix is None:
-            advances = turned_advances(letters, scale)
+            advances, apart = turned_advances(letters, spaces, scale), None
         # A run that only scales, by its own widths, is decorated to a whole pixel.
         whole = not advances and not rotating
         if whole:
@@ -531,9 +541,7 @@ class TextRuns(TextRealization):
             vertical_advances=vertical_advances,
             baseline=baseline,
             side=side,
-            extra=extra,
-            break_extra=break_extra,
-            breaks=breaks,
+            spaces=apart,
             max_pixels=self.max_bitmap_pixels,
         )
 
@@ -546,7 +554,7 @@ class TextRuns(TextRealization):
         )
         glyphs = run.glyphs
         # The glyphs show only within the run's box.
-        spacing = text_state.character_extra * len(letters)
+        spacing = sum(spaces)
         cell = pixels(opaque_area(font, run, letters, explicit=True, drawn=True, spacing=spacing))
         a, b, c, d = matrix
         baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
@@ -582,19 +590,18 @@ class TextRuns(TextRealization):
             sign = -1 if alignment & 6 == 2 else 1
             fixed_position = tuple(start + sign * step for start, step in zip(fixed_origin, run.advance, strict=True))
             position = self.mapping.text_end(fixed_position)
-        spacings = [extra + (break_extra if place in breaks else 0) for place in range(len(letters))]
         reaches = length = None
         if advance_matrix is not None:
-            reaches, length = escapement_extents(font, letters, baseline, spacings)
+            reaches, length = escapement_extents(font, letters, baseline, spaces)
         elif rotating:
-            length = run_length(font, letters, spacings)
+            length = run_length(font, letters, spaces)
         if reaches is not None:
             extents = [math.floor(Fraction(reach) / Fraction(scale) + Fraction(1, 2)) for reach in reaches]
         else:
             # A scale-only run in GM_ADVANCED takes its extents from the em it asks for, others, and those on
             # the pages in metric units, from the font driver.
             em = None if rotating or compatible or self._upward_page() else extent_em
-            extents = logical_extents(letters, spacings, scale, em=em, rotating=rotating)
+            extents = logical_extents(letters, spaces, scale, em=em, rotating=rotating)
         glyph_scale = scale
         if advance_matrix is not None:
             # Widths follow the glyphs' own baseline, not the escapement.

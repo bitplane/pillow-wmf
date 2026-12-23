@@ -89,7 +89,7 @@ def test_pixel_budget_checked_before_allocation_and_before_context_commit():
     bitmap = encode_dib24(RGBBitmap(3, 2, bytes(18)))
     with pytest.raises(FormatError, match="limit"):
         decode_dib(bitmap, max_pixels=5)
-    context = RasterContext(16, 16, limits=Limits(max_bitmap_pixels=5))
+    context = RasterContext(16, 16, limits=Limits(max_bitmap_pixels=5), trace_calls=True)
     with pytest.raises(FormatError, match="limit"):
         context.create_dib_pattern_brush(5, 0, bitmap)
     assert context.calls == []

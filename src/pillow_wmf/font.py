@@ -1,5 +1,6 @@
 """Font faces: their bytes, what GDI reads from their tables, and their realization at a size."""
 
+import os
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cached_property
@@ -42,20 +43,16 @@ class _Size:
     """The em that a face is realized at, and how its glyphs are turned and styled there."""
 
     units_per_em: int
-    # The em in pixels.
+    # The em in pixels, and in the scaler's whole ones.
     height: Fraction
     width: Fraction
+    whole: int
     quality: int
     escapement: int
     bold: bool
     italic: bool
     # Too narrow a font has glyphs without ink.
     blank: bool
-
-    @cached_property
-    def whole(self) -> int:
-        """The scaler's whole pixels per em."""
-        return whole_em(self.height, self.units_per_em)
 
     @cached_property
     def matrix(self) -> tuple:
@@ -102,7 +99,7 @@ class FontFace:
     # Neither raster nor vector, as a face of a ``.fon`` module is.
     vector = False
 
-    def __init__(self, data: bytes, *, index=0):
+    def __init__(self, data: bytes, *, index: int = 0):
         self.data = bytes(data)
         self.index = index
         with reading_font(), NumberedFont(BytesIO(self.data), fontNumber=index) as font:
@@ -178,6 +175,7 @@ class FontFace:
                     ):
                         self.device_metrics = dict(sorted(table.groups[ratio["groupIndex"]].items()))
                         break
+        self._shapers = {}
         self._sizes = {}
         self._lock = Lock()
 
@@ -195,11 +193,12 @@ class FontFace:
         # Realized sizes hold FreeType handles; they are rebuilt on demand.
         return {key: value for key, value in vars(self).items() if key not in ("_sizes", "_lock")}
 
-    @cached_property
-    def arabic_shaper(self):
-        """The face's OpenType Arabic shaping, read on first use; None without an ``arab`` GSUB script."""
-        with self.tables() as font:
-            return ArabicShaper.read(font)
+    def shaper(self, script):
+        """The face's OpenType shaping of a joined script, read on first use; None where its GSUB table lacks it."""
+        if script not in self._shapers:
+            with self.tables() as font:
+                self._shapers[script] = ArabicShaper.read(font, script)
+        return self._shapers[script]
 
     def tables(self) -> LaterTables:
         """The font file, to be used in a ``with`` statement, for tables that are read on first use."""
@@ -325,7 +324,7 @@ class FontFace:
         self._lock = Lock()
 
     @classmethod
-    def from_path(cls, path, *, index=0):
+    def from_path(cls, path: str | os.PathLike[str], *, index: int = 0) -> "FontFace":
         """The face in a file, or the one at ``index`` of a font collection.
 
         Raises ``FormatError`` for a font that ``FontFace`` refuses, and ``OSError`` only for a file that cannot be read.
@@ -333,19 +332,19 @@ class FontFace:
         return cls(Path(path).read_bytes(), index=index)
 
     @classmethod
-    def bundled_wingdings(cls):
+    def bundled_wingdings(cls) -> "FontFace":
         """Load the prebuilt Unicode Wingdings fallback; selection stays explicit."""
         return cls(files("pillow_wmf").joinpath("fonts", "PillowWMFWingdingsFallback.ttf").read_bytes())
 
     @classmethod
-    def bundled_symbol(cls):
+    def bundled_symbol(cls) -> "FontFace":
         """Wine's unmodified Symbol face, retaining its legacy symbol cmap."""
         face = cls(files("pillow_wmf").joinpath("fonts", "symbol", "symbol.ttf").read_bytes())
         face.cmap = {0xF000 | byte: face.cmap[0xF000 | byte] for byte in WINDOWS_SYMBOL_BYTES}
         return face
 
     @classmethod
-    def bundled_sans(cls):
+    def bundled_sans(cls) -> "FontFace":
         """The unmodified Liberation Sans, metric-compatible with Arial."""
         return cls(files("pillow_wmf").joinpath("fonts", "liberation", "LiberationSans-Regular.ttf").read_bytes())
 
@@ -358,18 +357,13 @@ class FontFace:
         font transform).
         """
         sx, sy = scale
-        height = abs(request.height) * sy if request.height else default_em_height(0, sy) * abs(sy)
-        device_scale = 1
-        if request.height > 0:
-            # Cell-to-em conversion retains a fractional size for metrics;
-            # the outline grid is realized separately at integer ppem.
-            fitted = self._em_for_cell(height)
-            if fitted is not None:
-                device_scale = Fraction(fitted * (self.ascent + self.descent), self.units_per_em) / height
-                height = fitted
-            else:
-                height *= Fraction(self.units_per_em, self.ascent + self.descent)
-                height = Fraction(int(height * 65536), 65536)
+        height = self.em_height(request.height, sy) if request.height else default_em_height(0, sy) * abs(sy)
+        whole, device_scale = None, 1
+        if request.height > 0 and self.rounds_scales and not request.escapement % 3600:
+            whole, listed = self._em_for_cell(max(1, rounded(request.height * sy)))
+            if listed:
+                device_scale = Fraction(whole * (self.ascent + self.descent), self.units_per_em) / (request.height * sy)
+                height = whole
         if self.average_width <= 0 or not advanced and self.ignores_width(request, scale):
             request = replace(request, width=0)
         width = (
@@ -381,6 +375,7 @@ class FontFace:
             width = height * Fraction(abs(sx)) / Fraction(abs(sy)) * Fraction(aspect)
         return self.at_size(
             height,
+            whole=whole,
             width=width,
             quality=request.quality,
             missing_glyph=missing_glyph,
@@ -493,7 +488,7 @@ class FontFace:
         """Pixels per design unit as the font driver holds them, in 16.16."""
         return Fraction(round(Fraction(pixels) * 65536 / self.units_per_em), 65536)
 
-    def _scales(self, size, width) -> tuple[Fraction, Fraction]:
+    def _scales(self, size, width, whole=None) -> tuple[Fraction, Fraction]:
         """Pixels per design unit across and down, for an em of ``width`` by ``size`` pixels.
 
         For a font with a VDMX table the driver makes the em a whole number of
@@ -504,32 +499,44 @@ class FontFace:
         across = down if width is None else self._per_unit(width)
         if not self.rounds_scales:
             return across, down
-        whole = self._per_unit(whole_em(size, self.units_per_em))
+        whole = self._per_unit(whole_em(size, self.units_per_em) if whole is None else whole)
         if across == down or not whole or not rounded((across - whole) * self.average_width):
             return whole, whole
         return Fraction(round(across * whole / down * 65536), 65536), whole
 
-    def _em_for_cell(self, height):
-        """Use the first exact VDMX cell, or the entry before an overshoot.
+    def em_height(self, height, scale=1):
+        """The em of a font of a requested height at a scale: a positive one is of the cell, a negative one of the em."""
+        em = abs(height) * scale
+        if height > 0:
+            em = Fraction(int(em * Fraction(self.units_per_em, self.ascent + self.descent) * 65536), 65536)
+        return em
 
-        Device heights can repeat or even decrease as hinting changes. Search
-        in ppem order, rather than sorting by cell height or interpolating.
-        Outside the table's coverage, retain ordinary outline scaling.
+    def _em_for_cell(self, pixels) -> tuple[int, bool]:
+        """The whole-pixel em of an upright cell in a font with a VDMX table, and whether the table lists it.
+
+        It is the first em whose cell is as high, or else the last before a
+        higher cell. Where the table skips the em between those two, and past
+        its ends, the cells follow from the font's proportions, rounded.
+        Turned text never looks there.
         """
         previous = None
         for em, (ascent, bottom) in self.device_metrics.items():
-            cell = ascent - bottom
-            if cell == height:
-                return em
-            if cell > height:
-                return previous
+            if ascent - bottom == pixels:
+                return em, True
+            if ascent - bottom > pixels:
+                if previous == em - 1:
+                    return previous, True
+                break
             previous = em
-        return None
+        higher = Fraction((2 * pixels + 1) * self.units_per_em, 2 * (self.ascent + self.descent))
+        # The driver realizes no em shorter than 2 pixels.
+        return max(2, ceil(higher) - 1), False
 
     def at_size(
         self,
         size,
         *,
+        whole=None,
         width=None,
         quality=3,
         missing_glyph="notdef",
@@ -553,9 +560,10 @@ class FontFace:
             (Fraction(width) / units, 0, 0, -Fraction(size) / units), units
         )
         if enlargement != 1:
-            size, width = -down * units, across * units
-        quality = self.drawn_quality(quality, whole_em(size, units))
-        size = _Size(units, size, width, quality, escapement % 3600, synthetic_bold, synthetic_italic, blank)
+            size, width, whole = -down * units, across * units, None
+        whole = whole_em(size, units) if whole is None else whole
+        quality = self.drawn_quality(quality, whole)
+        size = _Size(units, size, width, whole, quality, escapement % 3600, synthetic_bold, synthetic_italic, blank)
         key = size, missing_glyph, underline, strikeout
         return self._kept(key, lambda: self._realized(size, missing_glyph, underline, strikeout))
 
@@ -630,7 +638,7 @@ class FontFace:
 
     def _realized(self, size, missing_glyph, underline, strikeout):
         units, whole = self.units_per_em, size.whole
-        across, down = self._scales(size.height, size.width)
+        across, down = self._scales(size.height, size.width, size.whole)
         stretched = across != down
         mask_width = across * units if stretched else whole
         outlines = self._outlines(size)
@@ -650,12 +658,13 @@ class FontFace:
                 f"Cannot realize font {self.family!r} at {size.height} pixels: {error}"
             ) from error
         ascent, descent = self._cell(size)
+        fitted = (across, 0, 0, -down) if self.rounds_scales and not size.escapement else size.fitted_matrix
         scan_masks = plain_masks = strike = None
         if not size.escapement:
             if size.quality == 3 and not self.hinted:
-                scan_masks = self._transformed(size, size.fitted_matrix)
+                scan_masks = self._transformed(size, fitted)
             if stretched and answered is not None:
-                plain_masks = self._transformed(size, size.fitted_matrix)
+                plain_masks = self._transformed(size, fitted)
             if outlines is None:
                 strike = self.strike(size.matrix, quality=size.quality, italic=size.italic, bold=size.bold)
         plain_width = font.size.x_ppem if stretched and self.scaled_widths.whole_pixels else mask_width
@@ -693,7 +702,7 @@ class FontFace:
             ink_window=self._ink_window(size, mask_width),
             overflowing=self.overflowing,
             # The same scaler as the glyphs'.
-            path_outlines=outlines or self._transformed(size, size.fitted_matrix),
+            path_outlines=outlines or self._transformed(size, fitted),
             decorations=self._rules(size, underline, strikeout),
         )
 
@@ -706,14 +715,13 @@ class FontFace:
 
     def _background_cell(self, size, cell):
         """The reach of an opaque run above and below its baseline."""
-        if not size.escapement % 1800:
+        if size.escapement % 1800 != 900:
             return cell
-        # General transforms bound the font's ink with an em/64
-        # safety margin. Quarter turns retain the Windows cell;
-        # oblique transforms use the font-wide outline bounding box.
-        cell = self.outline_cell if size.escapement % 900 else (self.ascent, self.descent)
+        # A quarter turn is a general transform, which bounds the Windows cell with an em/64 safety margin.
         margin, scale = self.units_per_em // 64, float32(size.height / self.units_per_em)
-        return tuple(ceil(Fraction(fixed(float32((units + margin) * scale)), 16)) for units in cell)
+        return tuple(
+            ceil(Fraction(fixed(float32((units + margin) * scale)), 16)) for units in (self.ascent, self.descent)
+        )
 
     def _alignment_cell(self, size):
         """The ascent and descent that align a run turned by a quarter; None for others, which take the cell's.

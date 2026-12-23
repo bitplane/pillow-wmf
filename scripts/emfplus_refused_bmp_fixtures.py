@@ -8,7 +8,7 @@ import struct
 
 from emfplus_fixtures import picture
 from emfplus_gdi_fixtures import BOUNDS, GREEN, SRCCOPY, fill
-from emfplus_image_fixtures import COLORS, HEIGHT, WIDTH, png_row, sample
+from emfplus_image_fixtures import COLORS, HEIGHT, WIDTH, Bitmap, Mode, Sheet, png_row, sample
 from emfplus_image_fixtures import png as plain_png
 from emfplus_refused_image_fixtures import sheet_of
 
@@ -157,10 +157,11 @@ def truncated_files():
 
 
 # Bitmaps of GDI records that GDI+ scales by itself.
-def run_dib(bits, width=10, height=12):
+def run_dib(bits, width=10, height=12, *, depth=8):
     """Stripes of four colours, as (info, bits); ``bits`` are the runs."""
     table = bytes((40, 40, 200, 0, 60, 160, 40, 0, 220, 60, 60, 0, 250, 250, 210, 0))
-    info = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 8, BI_RLE8, len(bits), 0, 0, 4, 0)
+    compression = BI_RLE8 if depth == 8 else BI_RLE4
+    info = struct.pack("<IiiHHIIiiII", 40, width, height, 1, depth, compression, len(bits), 0, 0, 4, 0)
     return info + table, bits
 
 
@@ -171,11 +172,11 @@ def stripes(width=10, height=12, *, top_down=False):
     return b"\0\0".join(lines) + b"\0\1"
 
 
-def dib_bits(x, y, width, height, source, src):
+def dib_bits(x, y, width, height, source, src, *, beyond=b"\0"):
     """StretchDIBits whose record has room for the bits up to four bytes, which their size leaves out."""
     info, bits = source
     offsets = (80, len(info), 80 + len(info), len(bits))
-    payload = (info + bits).ljust(-(-len(info + bits) // 4) * 4, b"\0")
+    payload = (info + bits).ljust(-(-len(info + bits) // 4) * 4, beyond)
     return bitmaps.StretchDIBits(*BOUNDS, x, y, *src, *offsets, 0, SRCCOPY, width, height, payload)
 
 
@@ -206,8 +207,87 @@ def gdi_runs():
     return picture(writer)
 
 
+def cut_literal_files():
+    """Runs that end in literal pixels: without the byte that pads them, or without some of the pixels."""
+
+    def ending(count, literal, bits=8, *, after=b"", size=None):
+        """The last row as ``literal``; ``size`` is what the header says of all rows, ``after`` lies beyond them."""
+        pixels = rle8_rows(HEIGHT - 1)[:-2] + b"\0\0" if bits == 8 else b"\x0b\x12\0\0" * (HEIGHT - 1)
+        pixels += bytes((0, count)) + bytes.fromhex(literal)
+        data = bytearray(rle(pixels + after, bits))
+        data[34:38] = struct.pack("<I", len(pixels) if size is None else size)
+        # Data is padded to four bytes in EMF+: a gap before the rows puts their end there.
+        offset, gap = struct.unpack_from("<I", data, 10)[0], -len(data) % 4
+        data[10:14] = struct.pack("<I", offset + gap)
+        return bytes(data[:offset] + bytes(gap) + data[offset:])
+
+    yield ending(7, "20 60 a0 e0 24 64 a4")
+    yield ending(7, "20 60 a0 e0 24 64")
+    yield ending(8, "20 60 a0 e0 24 64 a4")
+    yield ending(9, "20 60 a0 e0 24 64 a4", after=b"\x33\x44\x55\0\1")  # Cut by the size in the header only.
+    yield ending(9, "20 60 a0 e0 24 64 a4", after=b"\x33\x44\x55\0\1", size=0)
+    yield ending(10, "34 56 79 ab c1", 4)
+    yield ending(10, "34 56 79 ab", 4)
+    yield ending(9, "34 56 79 ab c0", 4)
+    yield ending(3, "34", 4)
+    yield ending(5, "34 56", 4, after=b"\x79\0\0\1")
+
+
+def sized_files():
+    """Two rows of runs, of which the header's size leaves some out, or counts more than there are."""
+    pixels = bytes((WIDTH, 0x12, 0, 0, 5, 0x35, 5, 0x79))
+    for size in (6, 5, 200, 1, 0xFFFFFFFF):
+        data = bytearray(rle(pixels, height=2))
+        data[34:38] = struct.pack("<I", size)
+        yield bytes(data)
+
+
+def cut_literal_dibs():
+    """The same in bitmaps of GDI records, as (DIB, source height, size in the picture)."""
+    start = stripes()[:30]
+    small = b"\x0a\x12\0\0" * 5
+    enlarged = 18, 20
+    ends = (
+        "0005 0102030102 00",
+        "0005 0102030102",
+        "0005 01020301",
+        "0006 0102030102",
+        "0006 01",
+        "0006",
+        "000a 0102030102030102",
+        "05",
+        "0002 0203 02",
+        "0002 02",
+        "0002",
+    )
+    for end in ends:
+        yield run_dib(start + bytes.fromhex(end)), 12, enlarged
+    yield run_dib(start + bytes.fromhex("0006 01020301"), height=-12), 12, enlarged
+    yield run_dib(start + bytes.fromhex("0006 01020301")), 12, (10, 12)
+    yield run_dib(start + bytes.fromhex("0006 01020301")), 9, enlarged
+    for end in ("0005 123120", "0005 1231", "0006 1231", "0009 12312312"):
+        yield run_dib(small + bytes.fromhex(end), depth=4), 12, enlarged
+
+
+def cut_literals():
+    sheet = Sheet()
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+    for index, data in enumerate(cut_literal_files()):
+        x, y = index % 5 * 25 + 1, index // 5 * 18 + 1
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, WIDTH, HEIGHT), (x, y, 2 * WIDTH, 2 * HEIGHT))
+    for index, data in enumerate(sized_files()):
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, WIDTH, 2), (index * 25 + 1, 37, 2 * WIDTH, 4))
+    records = []
+    for index, (dib, rows, (width, height)) in enumerate(cut_literal_dibs()):
+        x, y = index % 6 * 21 + 2, index // 6 * 28 + 42
+        records.append(dib_bits(x, y, width, height, dib, (0, 0, 10, rows), beyond=b"\3"))
+    sheet.writer.get_dc(*records)
+    return sheet.finished()
+
+
 def cases():
     yield "emfplus-images-bmp-headers", sheet_of(header_files())
     yield "emfplus-images-bmp-masks", sheet_of(mask_files())
     yield "emfplus-images-bmp-truncated", sheet_of(truncated_files())
     yield "emfplus-images-bmp-gdi-runs", gdi_runs()
+    yield "emfplus-images-bmp-cut-literals", cut_literals()

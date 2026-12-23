@@ -17,6 +17,7 @@ text-scaled-positions
 text-gray-positions
 text-cleartype-alignment
 text-device-widths
+text-negative-justification
 text-aligned-extents
 text-stubs
 escape-rgb-device
@@ -114,6 +115,10 @@ bidi-double-byte-dx
 bidi-vector-turned-natural
 vector-half-turned-mirrored
 text-without-font
+text-cell-heights
+text-lone-alignment
+text-turned-cell-heights
+text-turned-cell-alignment
 text-vertical-aligned
 text-vertical-spaced
 text-vertical-cells

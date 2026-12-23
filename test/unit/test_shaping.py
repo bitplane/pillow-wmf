@@ -10,7 +10,7 @@ from pillow_wmf import FontFace
 from pillow_wmf.joining import joining_type
 from pillow_wmf.opentype import Entry
 from pillow_wmf.positioning import _UprightRun
-from pillow_wmf.shaping import clusters, joining_forms, ordered_text
+from pillow_wmf.shaping import attaches, clusters, joining_forms, ordered_text
 
 FONT = Path(__file__).resolve().parents[1] / "fonts/arabic.ttf"
 MARKS_FONT = FONT.with_name("arabic-marks.ttf")
@@ -57,7 +57,7 @@ def load(path):
     with TTFont(BytesIO(data)) as font:
         order = font.getGlyphOrder()
         cmap = {code: font.getGlyphID(name) for code, name in font.getBestCmap().items()}
-    return FontFace(data).arabic_shaper, order, cmap
+    return FontFace(data).shaper("arab"), order, cmap
 
 
 @pytest.fixture(scope="module")
@@ -115,7 +115,7 @@ def test_ligatures_take_their_first_character(font):
 
 def test_faces_without_arabic_layout_have_no_shaper():
     layout = FONT.with_name("layout.ttf").read_bytes()
-    assert FontFace(layout).arabic_shaper is None
+    assert FontFace(layout).shaper("arab") is None
 
 
 SHADDA, KASRA, HEH, COMMA = "\u0651", "\u0650", "ه", "،"
@@ -140,10 +140,10 @@ def test_marks_take_their_shaping_order(text, ordered):
 def test_marks_join_the_cluster_of_their_letter(font):
     shaper, _, cmap = font
     text = BEH + LAM + FATHA + ALEF + FATHA
-    assert clusters(text, shaper.shape(text, cmap, cmap[32])) == [0, 1, 1, 3, 3]
+    assert clusters(shaper.shape(text, cmap, cmap[32]), map(attaches, text)) == [0, 1, 1, 3, 3]
     # The letters a ligature joins share its glyph.
     text = BEH + LAM + ALEF + FATHA
-    assert clusters(text, shaper.shape(text, cmap, cmap[32])) == [0, 1, 1, 1]
+    assert clusters(shaper.shape(text, cmap, cmap[32]), map(attaches, text)) == [0, 1, 1, 1]
 
 
 def test_justification_classes_follow_the_native_shapes(font):
@@ -205,6 +205,19 @@ def test_syriac_and_nko_fonts_are_reproducible(load_script):
     assert script["nko_font_bytes"]() == (fonts / "nko.ttf").read_bytes()
 
 
+def test_marks_that_begin_a_text_stand_on_circles():
+    """The clusters of such a text are those of its own characters. The abbreviation mark is not one of the marks."""
+    from pillow_wmf.shaping import CIRCLE, circled, uncircled
+
+    beth, pthaha, zqapha, abbreviation = "\u0712\u0730\u0733\u070f"
+    text = pthaha + zqapha + beth + pthaha
+    assert circled(text) == CIRCLE + pthaha + CIRCLE + zqapha + beth + pthaha
+    assert uncircled([0, 0, 2, 2, 4, 4], circled(text), text) == [0, 2, 4, 4]
+    for text in (beth + pthaha, abbreviation + beth, CIRCLE + pthaha):
+        assert circled(text) == text
+        assert uncircled([0, 1], text, text) == [0, 1]
+
+
 def test_syriac_forms():
     """No isolated forms, and Alaph's own forms where it does not join or another letter follows it."""
     from pillow_wmf.shaping import syriac_forms
@@ -218,11 +231,13 @@ def test_syriac_forms():
         None, None, None, "init", "med2", None, None, None, None, None,
     ]  # fmt: skip
     assert syriac_forms(waw + alaph) == [None, "fin2"]
+    assert syriac_forms(beth + alaph + alaph + " " + alaph + alaph) == ["init", "med2", "fin2", None, None, None]
     assert syriac_forms(beth + sam + beth) == ["init", None, "fina"]
 
 
 def test_scripts_of_syriac_and_nko():
-    from pillow_wmf.emfplus.scripts import LATIN, RIGHT_TO_LEFT, SYRIAC, script
+    from pillow_wmf.emfplus.scripts import RIGHT_TO_LEFT, script
+    from pillow_wmf.scripts import LATIN, SYRIAC
 
     assert [script(character)[0] for character in "ܐ܏ܰߊ"] == [SYRIAC, SYRIAC, SYRIAC, LATIN]
     assert RIGHT_TO_LEFT.match("ܐ") and not RIGHT_TO_LEFT.match("ߊ")

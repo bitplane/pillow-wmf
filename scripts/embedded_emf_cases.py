@@ -62,7 +62,7 @@ def native_records(dc):
 
 
 def _record(steps):
-    dc = Recorder()
+    dc = Recorder(trace_calls=True)
     for step in steps:
         if isinstance(step, bytes):
             dc.escape(MFCOMMENT, step)

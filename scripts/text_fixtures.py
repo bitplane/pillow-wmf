@@ -83,6 +83,7 @@ def cases():
     yield "text-turned-whole-em", turned_whole_em()
     yield "text-turned-curves", turned_curves()
     yield "text-device-widths", device_widths()
+    yield "text-negative-justification", negative_justification()
     yield "text-aligned-extents", aligned_extent_fixtures.wmf()
     yield "text-stubs", stubs()
 
@@ -531,6 +532,33 @@ def cleartype_alignment():
 
 # Copies of the layout font whose advances are whole pixels as a hinted font's are (``test_font.py``).
 WIDTH_FACES = (b"Pillow WMF Test Hdmx", b"Pillow WMF Test Ltsh", b"Pillow WMF Test Rounded", b"Pillow WMF Test Widths")
+
+
+def negative_justification():
+    """Justification whose extra or count is negative.
+
+    Rows are as they are at the left, and on a scaled page from its right edge.
+    """
+    recorder = Recorder()
+    fields = {"weight": 400, "quality": 3, "face_name": b"Pillow WMF Test".ljust(32, b"\0")}
+    recorder.select_object(recorder.create_font(Font(height=-10, width=0, **fields)))
+    recorder.set_background_color(0xAADDEE)
+    recorder.set_text_color(0xAA2200)
+    rows = (
+        *((2, extra) for extra in (-1, -3, -5, -9)),
+        *((1, extra) for extra in (-2, -7)),
+        *((-1, extra) for extra in (5, -3)),
+        *((-2, extra) for extra in (5, 3, -5)),
+    )
+    recorder.set_map_mode(8)
+    for alignment, x, extent in ((0, 2, 128), (2, 100, 104)):
+        recorder.set_window_extent(extent, extent)
+        recorder.set_viewport_extent(128, 128)
+        recorder.set_text_alignment(alignment)
+        for row, (count, extra) in enumerate(rows):
+            recorder.set_text_justification(count, extra)
+            recorder.text_out(x, (2 + 11 * row) * extent // 128, b"A B A B")
+    return recorder
 
 
 def device_widths():

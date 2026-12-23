@@ -2,9 +2,11 @@
 
 import struct
 from collections.abc import Sequence
+from operator import mul
 
 from ..bitmap import bitfield_planes, scan_lines
 from ..budget import charge_bitmap_work
+from ..dib_rle import decode_rle
 from .constants import PixelFormat
 from .decoding import RUN_BYTE_WORK, EncodedImage, Rows, per_metre, stored
 from .pixels import MASKED_FORMATS, ROWS, UnreadableImage, indexed_rows, turned_over
@@ -35,7 +37,7 @@ def read_bmp(data: bytes, limit: int) -> EncodedImage:
     if size == BMP_CORE:
         data = _from_core(data)
     try:
-        offset, size, width, height, _, bits, compression, _, across, down, used = struct.unpack_from(
+        offset, size, width, height, _, bits, compression, image_size, across, down, used = struct.unpack_from(
             "<10xIIiiHHIIiiI", data
         )
     except struct.error:
@@ -72,7 +74,10 @@ def read_bmp(data: bytes, limit: int) -> EncodedImage:
             palette = [0xFF000000 | color for (color,) in struct.iter_unpack("<I", table[: len(table) // 4 * 4])]
         if compression in BMP_RUNS:
             charge_bitmap_work(len(data) * RUN_BYTE_WORK)
-            pixels = bmp_run_pixels(data, start, width, abs(height), bits, palette)
+            if start > len(data):
+                raise UnreadableImage("Windows does not open a run-length encoded BMP image whose pixels lie beyond it")
+            runs = data[start : start + image_size if image_size else None]
+            pixels = bmp_run_pixels(runs, width, abs(height), bits, palette)
             found = stored(width, pixels, PixelFormat.RGB_32BPP)
         else:
             stride = (width * bits + 31) // 32 * 4
@@ -164,52 +169,14 @@ def _masked(pixels: bytes, width: int, height: int, bits: int, masks: tuple[int,
     return bytes(result)
 
 
-def bmp_run_pixels(data: bytes, at: int, width: int, height: int, bits: int, palette: Sequence[int]) -> bytes:
-    """Rows of 32-bit pixels from run-length encoded indexes of 4 or 8 bits.
-
-    What the runs leave out is black, and what reaches beyond a row is cut off.
-    Literal pixels beyond a row are skipped by their bytes, as many as they take.
-    Literal pixels that the file cuts short are left out, and a step without its
-    offsets ends the pixels as well.
-    """
+def bmp_run_pixels(data: bytes, width: int, height: int, bits: int, palette: Sequence[int]) -> bytes:
+    """Rows of 32-bit pixels from run-length encoded indexes of 4 or 8 bits. What the runs leave out is black."""
+    indexes, coverage = decode_rle(data, width, height, bits)
     colors = [(color | 0xFF000000).to_bytes(4, "little") for color in palette[: 1 << bits]]
-    colors += [BLACK] * ((1 << bits) - len(colors))
     pixels = bytearray(BLACK * (width * height))
-    x = y = 0
-    if at > len(data):
-        raise UnreadableImage("Windows does not open a run-length encoded BMP image whose pixels lie beyond it")
-    while y < height and at + 1 < len(data):
-        count, value = data[at : at + 2]
-        at += 2
-        visible = min(count or value, max(width - x, 0))
-        place = 4 * (y * width + x)
-        if count:
-            pair = colors[value] if bits == 8 else colors[value >> 4] + colors[value & 15]
-            pixels[place : place + 4 * visible] = (pair * visible)[: 4 * visible]
-            x += count
-        elif value == 0:
-            x, y = 0, y + 1
-        elif value == 1:
-            break
-        elif value == 2:
-            if at + 1 >= len(data):
-                break  # A step without its offsets ends the pixels.
-            x, y = x + data[at], y + data[at + 1]
-            at += 2
-        else:
-            size = (value * bits + 7) // 8
-            if visible:
-                indexes = data[at : at + size]
-                if len(indexes) < size:
-                    break  # Windows leaves out literal pixels that the file cuts short, and stops.
-                if bits == 4:
-                    indexes = [index for byte in indexes for index in (byte >> 4, byte & 15)]
-                pixels[place : place + 4 * visible] = b"".join(colors[index] for index in indexes[:visible])
-                at += size
-            else:
-                at += size
-            x += value
-            at += size % 2
+    for channel, levels in enumerate(zip(*colors, strict=True)):
+        plane = indexes.translate(bytes(levels).ljust(256, BLACK[channel : channel + 1]))
+        pixels[channel::4] = bytes(map(mul, plane, coverage)) if channel < 3 else plane
     return bytes(pixels)
 
 

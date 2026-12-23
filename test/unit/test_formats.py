@@ -57,7 +57,8 @@ def test_what_is_neither_format_is_refused():
         Recorder("svg")
 
 
-def test_a_wrong_placeable_checksum_does_not_stop_a_wmf():
+@pytest.mark.parametrize("Metafile", [Metafile, wmf.Metafile])
+def test_a_wrong_placeable_checksum_does_not_stop_a_wmf(Metafile):
     """The pictures ignore it, so reading does too, and leaves it to be seen, kept or checked."""
     data = recording("wmf").to_bytes(placeable=PlaceableHeader(0, 0, 8, 8, 96))
     wrong = data[:20] + bytes([data[20] ^ 1]) + data[21:]

@@ -208,3 +208,26 @@ def test_a_face_that_maps_the_test_characters_steps_by_device_advances(character
     # The 8's bar runs 19 to 28 pixels after its origin, up to 12 above the baseline at row 12.
     columns, rows = range(pen + 18, pen + 29), range(0, 14)
     assert placement(image, columns, rows, (18, 0), (19, 0)) == {"precise": True, "whole": False}
+
+
+# Each has the run's x and extra in logical units, then the 8's device x from the precise point, and from the
+# rounded point by whole pixels.
+@pytest.mark.parametrize("x,extra,precise,whole", [(15, 1, 60, 59), (16, 2, 60, 61)])
+def test_character_extra_adds_to_the_precise_reference_point(x, extra, precise, whole):
+    """4.3125 and 55.3125 pixels make 60, and so do 4.5625 and 55.5625: only the sum rounds, as in real files."""
+    recorder = Recorder()
+    recorder.set_background_mode(1)
+    recorder.set_text_alignment(24)
+    recorder.set_window_extent(448, 448)
+    font = Font(height=-384, weight=400, quality=3, face_name=b"Pillow WMF Digits".ljust(32, b"\0"))
+    recorder.select_object(recorder.create_font(font))
+    recorder.set_text_character_extra(extra)
+    recorder.ext_text_out(x, 42, b"18")
+    recorder.set_text_character_extra(0)
+    for pen, shift in ((precise, 18), (whole, 37)):
+        recorder.set_map_mode(1)
+        recorder.select_object(recorder.create_font(Font(height=-110, weight=400, quality=3, face_name=font.face_name)))
+        recorder.ext_text_out(pen + shift, 12, b"8")
+    image = render(recorder.to_bytes(), (128, 128), fonts=FontCollection([FontFace(mapping(CP1252))])).convert("RGB")
+    columns, rows = range(precise + 17, precise + 31), range(0, 14)
+    assert placement(image, columns, rows, (18, 0), (37, 0)) == {"precise": True, "whole": False}

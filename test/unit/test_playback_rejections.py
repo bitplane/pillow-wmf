@@ -17,7 +17,7 @@ FONT = Font(height=-24, quality=3, face_name=b"Pillow WMF Test".ljust(32, b"\0")
 
 def play_records(*records):
     fonts = FontCollection([FontFace.from_path(Path(__file__).parents[1] / "fonts/layout.ttf")])
-    dc = RasterContext(64, 32, fonts=fonts)
+    dc = RasterContext(64, 32, fonts=fonts, trace_calls=True)
     metafile = Metafile.build([*records, fixed.SetPixel(255, 31, 63)])
     assert play(Metafile.from_bytes(metafile.to_bytes()), dc, strict=True) == ()
     assert dc.image.getpixel((63, 31)) == (255, 0, 0)
@@ -52,7 +52,7 @@ def test_unusable_brush_styles_play_as_solid_black():
 
 
 def test_prepare_rejection_leaves_context_usable(monkeypatch):
-    dc = RasterContext(16, 16)
+    dc = RasterContext(16, 16, trace_calls=True)
 
     def reject(call):
         raise InvalidOperation("Bad input")
@@ -66,7 +66,7 @@ def test_prepare_rejection_leaves_context_usable(monkeypatch):
 
 
 def test_apply_failure_is_fatal_and_does_not_publish_a_handle(monkeypatch):
-    dc = RasterContext(16, 16)
+    dc = RasterContext(16, 16, trace_calls=True)
 
     def fail(call, prepared, result):
         dc.image.putpixel((0, 0), (255, 0, 0))

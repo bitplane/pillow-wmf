@@ -7,7 +7,7 @@ from pillow_wmf.stroke import cosmetic_line, dash_is_foreground
 
 
 def test_raster_realizes_negative_pen_width_as_its_magnitude() -> None:
-    context = RasterContext(8, 8)
+    context = RasterContext(8, 8, trace_calls=True)
     handle = context.create_pen(style=0, width=-1, color=0)
     assert context.calls[-1].kwargs["width"] == -1
     assert context.image.getpixel((0, 0)) == (255, 255, 255)
@@ -32,7 +32,7 @@ def test_create_pen_indirect_falls_back_to_solid_without_changing_wire_style(sty
         parsed = Metafile.from_bytes(source)
         assert parsed.records[0].style == requested
         assert parsed.to_bytes() == source
-        context = RasterContext(16, 16)
+        context = RasterContext(16, 16, trace_calls=True)
         assert play(parsed, context, strict=True) == ()
         assert context.calls[0].kwargs["style"] == requested
         images.append(context.image.tobytes())
@@ -191,7 +191,7 @@ def test_polypolygon_rejects_all_contours_if_any_has_fewer_than_two_points(short
 
 
 def test_nonstandard_background_mode_is_retained() -> None:
-    context = RasterContext(8, 8)
+    context = RasterContext(8, 8, trace_calls=True)
     context.set_background_mode(3)
     assert context._state.background_mode == 3
     assert context.calls[-1].kwargs["mode"] == 3

@@ -1,7 +1,9 @@
 """Play a WMF or an EMF into what draws it, records it or lists its calls."""
 
+import os
 import sys
 from dataclasses import replace
+from typing import TYPE_CHECKING, BinaryIO
 
 from .constants import MM_ANISOTROPIC
 from .emf import Metafile as EnhancedMetafile
@@ -14,9 +16,16 @@ from .wmf import loader as wmf_loader
 from .wmf.player import play as play_windows
 from .wrapped import opened, read_file
 
+if TYPE_CHECKING:
+    from .emfplus import Graphics
+
 
 def play(
-    metafile, target, *, rect: tuple[int, int, int, int] | None = None, strict: bool = False
+    metafile: WindowsMetafile | EnhancedMetafile | str | os.PathLike[str] | bytes | BinaryIO,
+    target: "GDI | Graphics",
+    *,
+    rect: tuple[int, int, int, int] | None = None,
+    strict: bool = False,
 ) -> tuple[Omission, ...]:
     """Draw a picture on part of another, or record it; return what could not be, which ``strict`` raises instead.
 
