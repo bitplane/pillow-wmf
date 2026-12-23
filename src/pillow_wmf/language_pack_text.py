@@ -101,7 +101,8 @@ def script_runs(face, characters):
             text = "".join(characters[index] for index in indices)
             # Hangul and the complex scripts have shaping engines of their own, whatever tables the face has.
             shaped = script == HANGUL or any(language_flags(character) == COMPLEX for character in text)
-            glyphs = shaped or not apart(text, False, control)
+            # A vertical face's characters get their glyphs from GDI, which knows its other forms.
+            glyphs = shaped or face.turned is None and not apart(text, False, control)
             runs.append(Run(False, tuple(indices), len(runs), glyphs=glyphs, control=control))
     return runs
 

@@ -386,7 +386,12 @@ class SystemFontCollection(FontCollection):
         _parsed_face.cache_clear()
 
     def _name(self, request):
-        return self.face_name(request)
+        """The family to look for: the requested one, or for the name of vertical faces the one that has them."""
+        name = self.face_name(request)
+        if not name.startswith("@") or name.casefold() in self._families:
+            return name
+        level = self._families.get(name[1:].casefold(), ())
+        return name[1:] if any(face and face.vertical_face for face in map(self._load, level)) else name
 
     def _ranking_key(self, request):
         """All that the order of the inventory for a request depends on."""
@@ -519,7 +524,8 @@ class SystemFontCollection(FontCollection):
         key = *self._ranking_key(request), self._charset(request), raster
         if key not in self._chosen:
             self._chosen[key] = self._choose_installed(request, raster)
-        return self._chosen[key]
+        face = self._chosen[key]
+        return face and self._facing(request, face)
 
     def _outranks_bundled(self, entry, request):
         """Whether an installed face stands in for a request before the bundled Liberation Sans does."""
@@ -567,7 +573,7 @@ class SystemFontCollection(FontCollection):
         name = self._name(request).casefold()
         charset = self._charset(request)
         if face := self._installed_choice(request, raster):
-            if name and face.family.casefold() != name:
+            if name and face.family.casefold() != self.face_name(request).casefold():
                 self._report(request, face, "family")
             elif (face.weight, face.italic) != (request.weight or 400, bool(request.italic)):
                 self._report(request, face, "style")
@@ -653,7 +659,7 @@ class SystemFontCollection(FontCollection):
         if isinstance(face, BitmapFontFace):
             return super().decode_run(request, face, data)
         charset = self._charset(request)
-        if charset in (1, 2) and face.family.casefold() == self._name(request).casefold():
+        if charset in (1, 2) and face.family.casefold() == self.face_name(request).casefold():
             charset = self._realized_charset(replace(request, charset=1), face)
         elif charset == 2:
             charset = 1
@@ -671,7 +677,10 @@ class SystemFontCollection(FontCollection):
                 if entry.symbol or entry.raster or not entry.coverage.intersects(missing):
                     continue
                 fallback = self._load(entry)
-                if fallback is None or fallback is face:
+                if fallback is None:
+                    continue
+                fallback = self._facing(request, fallback)
+                if fallback is face:
                     continue
                 faces.append(fallback)
                 missing.difference_update(c for c, glyph in fallback.cmap.items() if glyph)

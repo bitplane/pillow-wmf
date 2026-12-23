@@ -11,6 +11,7 @@ from .components import UNROUNDED, offset_grids, scaled_offsets
 from .embolden import embolden, postscript_turned, turned_contours
 from .freetype_face import FREETYPE, Face, UnrealizedFont, dropout_control
 from .glyph import Glyph, pixel_mask
+from .numeric import half_away
 from .outline_scan import (
     offset_contours,
     raw_contours,
@@ -41,6 +42,8 @@ class OutlineFont:
     composites: object = field(default=None, kw_only=True)
     # Whether the outlines are PostScript ones, whose contours are anticlockwise outside.
     postscript: bool = field(default=False, kw_only=True)
+    # The glyphs that lie on their side, for a vertical face; see ``vertical_face``.
+    turned: object = field(default=None, kw_only=True)
     # One FreeType face has one glyph slot: it is loaded and read under the lock, which a caller may hold already.
     # Copies made with dataclasses.replace share the face and the lock.
     _lock: RLock = field(default_factory=RLock, repr=False, compare=False, kw_only=True)
@@ -50,6 +53,22 @@ class OutlineFont:
 
     def _scaler(self):
         """The ``font_scaler`` for the outline's points; None where there is nothing to draw."""
+        raise NotImplementedError
+
+    def _glyph_scaler(self, index):
+        """The scaler for the points of one glyph."""
+        scale = self._scaler()
+        return scale.sideways() if scale is not None and self._sideways(index) else scale
+
+    def _sideways(self, index) -> bool:
+        return self.turned is not None and index in self.turned
+
+    def _glyph_matrix(self, index):
+        """The matrix that one glyph's own axes go through."""
+        return self.turned.matrix(self.matrix) if self._sideways(index) else self.matrix
+
+    def _shift(self, index) -> tuple:
+        """Where the outline of a glyph on its side starts from the origin, in device pixels."""
         raise NotImplementedError
 
     def _smeared(self) -> bool:
@@ -78,11 +97,11 @@ class OutlineFont:
         turned = (postscript_turned if self.postscript else turned_contours)(contours)
         return embolden(contours, strength + 1, max(0, strength), grid_fitted=self._grid_fitted(), turned=turned)
 
-    def _finished(self, pixels):
+    def _finished(self, pixels, index):
         """The pixels a scanned glyph is drawn with, more of them where simulated bold widens the bitmap."""
         if not self._smeared():
             return pixels
-        a, b, c, d = self.matrix
+        a, b, c, d = self._glyph_matrix(index)
         strength = self._strength()
         pixels = spread(pixels, (sign(a), sign(c)), strength + 1)
         return spread(pixels, (sign(b), sign(d)), strength)
@@ -99,11 +118,11 @@ class OutlineFont:
         """The glyph drawn, its contours of (point, on-curve) pairs in 26.6 device units, and whether they keep
         the font's orientation. With ``arcs`` they are to be filled as an outline, not scanned.
         """
-        scale = self._scaler()
         with self._lock:
             face = self._ft_face()
             if not 0 <= index < face.num_glyphs:
                 index = 0
+            scale = self._glyph_scaler(index)
             try:
                 face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
             except ft.FT_Exception as error:
@@ -117,6 +136,9 @@ class OutlineFont:
         if self.embolden and (arcs or not self._smeared()):
             stage = self._bolder(stage)
         mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
+        if self._sideways(index):
+            right, down = (half_away(64 * Fraction(pixels)) for pixels in self._shift(index))
+            mapped = [[((x + right, y + down), on) for (x, y), on in contour] for contour in mapped]
         # A mirroring transform reverses the outline's orientation.
         a, b, c, d = (Fraction(value) for value in self.matrix)
         closed = a * d - b * c < 0
@@ -143,9 +165,9 @@ class OutlineFont:
         if (max(xs) - min(xs)) * (max(ys) - min(ys)) > max_pixels << 12:
             # The scan holds every pixel the glyph covers.
             raise ResourceLimitError("Glyph pixel limit exceeded")
-        scale = self._scaler()
+        scale = self._glyph_scaler(index)
         if scale.diagonal:
             contours = [[(x + 1, *rest) for x, *rest in contour] for contour in contours]
         control = dropout_control(self.data, self.index, index, scale.pixels_across, scale.pixels_per_em)
         pixels = scan_outline(contours, closed=closed, **control)
-        return pixel_mask(self._finished(pixels), index, max_pixels)
+        return pixel_mask(self._finished(pixels, index), index, max_pixels)

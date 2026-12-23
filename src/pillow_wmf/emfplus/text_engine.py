@@ -106,9 +106,11 @@ def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
     )
     for family in (request.face_name, *GENERIC_FAMILIES):
         face = fonts.supplied_face(replace(request, face_name=family))
-        if isinstance(face, FontFace):
+        # The vertical faces are GDI's: to GDI+ their names are those of missing families.
+        if isinstance(face, FontFace) and face.turned is None:
             return request, face
-    return request, fonts.resolve(request)
+    face = fonts.resolve(request)
+    return request, face if face.turned is None else fonts.resolve(replace(request, face_name=GENERIC_FAMILIES[0]))
 
 
 class Text:

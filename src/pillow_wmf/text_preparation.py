@@ -201,7 +201,8 @@ class TextPreparation(LanguagePackText):
             return replace(layout, position=self.mapping.text_end(moved), fixed_position=moved)
         # GDI places outline text off the axes in one way, in either graphics mode.
         general = not vector and bool(self.general_text(request) or request.escapement % 900)
-        if not vector and (general or request.escapement % 3600) and analysed and runs is None:
+        parted = general or request.escapement % 3600 or face.turned is not None
+        if not vector and parted and analysed and runs is None:
             # Left to right, the language pack draws each script's characters in a part of their own,
             # and those of a single script in one call.
             runs = script_runs(face, characters)
