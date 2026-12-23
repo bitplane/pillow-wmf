@@ -67,6 +67,7 @@ import text_path_fixtures
 import text_width_fixtures
 import upright_cell_fixtures
 import usage_feature_fixtures
+import vertical_text_cases
 from emfplus_fixtures import with_windows
 
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
@@ -455,6 +456,7 @@ def drawings():
     yield from cleartype_reach_fixtures.cases()
     yield from aligned_extent_fixtures.cases()
     yield from accent_fixtures.cases()
+    yield from vertical_text_cases.emf_cases()
     yield from composite_fixtures.cases()
     yield from text_path_fixtures.cases(Drawing)
 
