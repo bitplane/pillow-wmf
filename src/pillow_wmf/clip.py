@@ -16,7 +16,7 @@ from .binary import ResourceLimitError
 from .budget import charge_painting
 from .constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR
 from .geometry import Polygon, coverage_spans
-from .limits import MAX_CLIP_PATH_ROWS, MAX_OUTLINE_CELLS
+from .limits import MAX_CLIP_PATH_ROWS, MAX_OUTLINE_CELLS, MOVED_OUTLINE_ROWS
 
 # What making a band of a region, making an end of a span in one, moving one through a
 # mapping, painting up to one, only visiting a band, scanning a row of polygons and
@@ -31,18 +31,26 @@ PART_WORK = 128
 # The memory of a region for what copying it takes, in bytes.
 WORK_BYTES = 44
 
-# A region's coordinates are 27-bit, and GDI stores one made from a path in
-# less than 2 GB: 24 bytes a row for a single convex outline, at least 32 for others.
+# A region's coordinates are 27-bit. The most rows that GDI makes one of outlines with, where that is a single
+# outline that has two sides in every row, and otherwise, however many sides there are.
 REGION_LIMIT = 1 << 27
+MOST_ROWS_OF_TWO_SIDES, MOST_ROWS = 107_374_182, 14_913_070
 
 type Rectangle = tuple[int, int, int, int]
 
 
 def too_tall(contours) -> bool:
-    """Whether GDI fails to make a region of 28.4 ``contours``, each taken to be convex."""
+    """Whether GDI fails to make a region of 28.4 ``contours``."""
     ys = [y for contour in contours for _, y in contour]
     rows = (max(ys) - min(ys) + 15) >> 4 if ys else 0
-    return rows * (24 if len(contours) == 1 else 32) >= 2**31 - 32
+    return rows > MOST_ROWS and (rows > MOST_ROWS_OF_TWO_SIDES or len(contours) > 1 or not _two_sided(contours[0]))
+
+
+def _two_sided(contour) -> bool:
+    """Whether an outline goes down once and up once."""
+    ys = [y for _, y in contour]
+    ways = [end > start for start, end in zip(ys, ys[1:] + ys[:1], strict=True) if start != end]
+    return sum(way != other for way, other in zip(ways, ways[1:] + ways[:1], strict=True)) <= 2
 
 
 def too_far(edges) -> bool:
@@ -144,6 +152,10 @@ class RegionMask:
             return None
         ((top, bottom, (left, right)),) = self.bands
         return left, top, right, bottom
+
+    def whole(self) -> "RegionMask":
+        """Itself, as other regions have to be scanned for theirs."""
+        return self
 
     def contains(self, x, y):
         index = bisect_right(self.tops, y) - 1
@@ -353,6 +365,8 @@ class PolygonRegion:
     contours: tuple[Polygon, ...]
     fill_mode: int = ALTERNATE
     moved: tuple[int, int] = (0, 0)
+    # Whether the box can hold more than the pixels, as that of a path's region does.
+    loose: bool = True
 
     @cached_property
     def bounds(self) -> Rectangle:
@@ -380,7 +394,7 @@ class PolygonRegion:
             return 0, 0, 0, 0
         left, right = min(start for _, start, _ in spans), max(end for _, _, end in spans)
         top, bottom = min(y for y, _, _ in spans), max(y for y, _, _ in spans) + 1
-        if len(self.contours) > 1:
+        if self.loose and len(self.contours) > 1:
             # The rows whose centres each edge passes, its end exclusive.
             edges = sorted(
                 tuple(sorted((-(-y0 // 16), -(-y1 // 16))))
@@ -397,12 +411,18 @@ class PolygonRegion:
         dx, dy = self.moved
         return left + dx, top + dy, right + dx, bottom + dy
 
+    def whole(self) -> RegionMask:
+        """All the pixels, for uses that need them at once."""
+        if self.bounds[3] - self.bounds[1] > MAX_CLIP_PATH_ROWS:
+            raise ResourceLimitError("Clip region row limit exceeded")
+        return self.clipped(self.bounds)
+
     @cached_property
     def rectangle(self) -> Rectangle | None:
         """The region if it is one rectangle, and none of the rows that GDI counts is empty."""
         if self.bounds[3] - self.bounds[1] > MAX_CLIP_PATH_ROWS:
             return None
-        rectangle = self.clipped(self.bounds).rectangle
+        rectangle = self.whole().rectangle
         return rectangle if rectangle == self.box else None
 
     def fits(self, rectangle: Rectangle) -> bool:
@@ -538,7 +558,7 @@ class ClipRegion:
     def _path_after(self, region: Region, mode: int):
         """What ``path`` is after a change."""
         # The box of a single figure holds only its pixels.
-        path = isinstance(region, PolygonRegion) and len(region.contours) > 1
+        path = isinstance(region, PolygonRegion) and region.loose and len(region.contours) > 1
         if mode == RGN_COPY or (mode == RGN_AND and self.mask is None):
             return (region, None) if path else None
         if mode == RGN_AND and self.path and (window := region.rectangle):
@@ -598,7 +618,11 @@ class ClipRegion:
             parts.append(part)
         clip = self
         for mode, region in reversed(parts):
-            clip = clip.combine(region.offset(dx, dy), mode, surface)
+            region = pixels = region.offset(dx, dy)
+            # Without outlines the clip has no history to go through again when it moves next.
+            if isinstance(region, PolygonRegion) and region.bounds[3] - region.bounds[1] <= MOVED_OUTLINE_ROWS:
+                pixels = region.whole()
+            clip = replace(clip._combined(pixels, mode, surface), path=clip._path_after(region, mode))
         return clip
 
     def with_meta(self, surface: Rectangle) -> "ClipRegion":
