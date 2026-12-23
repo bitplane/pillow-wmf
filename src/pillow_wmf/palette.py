@@ -12,6 +12,26 @@ class PaletteIndex:
     index: int
 
 
+DIBINDEX = 0x10FF0000
+
+
+def rgb(colorref: int) -> tuple[int, int, int]:
+    return colorref & 255, (colorref >> 8) & 255, (colorref >> 16) & 255
+
+
+def logical_color(colorref: int) -> tuple[int, int, int] | PaletteIndex:
+    # PALETTEINDEX is a flag, not an exclusive high-byte value. Other high
+    # bits do not cancel it, including sign-extended colours in legacy files.
+    if colorref & 0x01000000:
+        return PaletteIndex(colorref & 65535)
+    # Without it, the DIBINDEX bits name an entry of the target DIB's colour
+    # table, whatever else the high byte holds. The 32-bit reference DIB has
+    # none, and the logical palette plays no part: the colour is black.
+    if colorref & DIBINDEX == DIBINDEX:
+        return (0, 0, 0)
+    return rgb(colorref)
+
+
 DEFAULT_COLORS = (
     (0, 0, 0),
     (128, 0, 0),

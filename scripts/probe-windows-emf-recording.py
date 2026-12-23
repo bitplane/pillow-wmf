@@ -11,6 +11,7 @@ images are written.
 """
 
 import ctypes
+import json
 import platform
 import runpy
 import struct
@@ -2363,12 +2364,22 @@ def drawing_followup_scenarios():
 RECORDED_BOUNDS = runpy.run_path(str(Path(__file__).with_name("recorded_bounds_cases.py")))
 
 
-def recorded_bounds_scenarios():
-    """What a call's bounds take from the DC's state, and the clip box of paths whose figures cancel out."""
+def native_calls():
+    """The GDI calls by our methods' names, for the case files that the tests read too."""
 
-    def text(dc, x, y):
+    set_adjustment = api("SetColorAdjustment", boolean, ptr, ctypes.POINTER(ColorAdjustment))
+
+    def text(dc, x, y, characters="AB"):
         text_font(dc)
-        wide(dc, x, y, "AB")
+        wide(dc, x, y, characters)
+
+    def clip_twice(dc, left, top, right, bottom):
+        """A clip of a figure drawn twice, of which alternate filling leaves nothing."""
+        begin_path(dc)
+        for _ in range(2):
+            polygon(dc, *points((left, top), (right, top), (right, bottom), (left, bottom)))
+        end_path(dc)
+        return select_clip_path(dc, 5)
 
     def old(function):  # Its last argument returns the old value.
         return lambda dc, *arguments: function(dc, *arguments, None)
@@ -2393,16 +2404,34 @@ def recorded_bounds_scenarios():
 
         return call
 
-    calls = {
+    return {
         "set_graphics_mode": set_graphics_mode,
         "set_map_mode": set_map_mode,
         "set_window_extent": old(set_window_ext),
         "set_viewport_extent": old(set_viewport_ext),
         "scale_window_extent": old(scale_window_ext),
+        "scale_viewport_extent": old(api("ScaleViewportExtEx", boolean, ptr, *(integer,) * 4, ptr)),
         "set_window_origin": old(set_window_org),
         "set_viewport_origin": old(set_viewport_org),
         "offset_window_origin": old(offset_window_org),
+        "offset_viewport_origin": old(api("OffsetViewportOrgEx", boolean, ptr, integer, integer, ptr)),
         "set_world_transform": lambda dc, *matrix: set_world_transform(dc, ctypes.byref(XForm(*matrix))),
+        "modify_world_transform": lambda dc, *a: modify_world_transform(dc, ctypes.byref(XForm(*a[:6])), a[6]),
+        "set_layout": set_layout,
+        "set_rop2": set_rop2,
+        "set_polygon_fill_mode": set_poly_fill_mode,
+        "set_stretch_mode": set_stretch_mode,
+        "set_background_mode": set_bk_mode,
+        "set_background_color": set_bk_color,
+        "set_text_color": set_text_color,
+        "set_text_alignment": set_text_align,
+        "set_text_character_extra": set_text_extra,
+        "set_text_justification": set_text_justification,
+        "set_miter_limit": old(set_miter_limit),
+        "set_brush_origin": old(set_brush_org),
+        "set_mapper_flags": api("SetMapperFlags", dword, ptr, dword),
+        "set_icm_mode": api("SetICMMode", integer, ptr, integer),
+        "set_color_adjustment": lambda dc, *fields: set_adjustment(dc, ctypes.byref(ColorAdjustment(24, *fields))),
         "move_to": old(move_to),
         "line_to": line_to,
         "arc_to": arc_to,
@@ -2413,11 +2442,17 @@ def recorded_bounds_scenarios():
         "rectangle": rectangle,
         "ellipse": ellipse,
         "arc": arc,
+        "round_rect": round_rect,
+        "pie": pie,
+        "chord": chord,
         "polyline": lambda dc, vertices: polyline(dc, *points(*vertices)),
+        "polygon": lambda dc, *flat: polygon(dc, *points(*zip(flat[::2], flat[1::2], strict=True))),
+        "poly_bezier": lambda dc, *flat: poly_bezier(dc, *points(*zip(flat[::2], flat[1::2], strict=True))),
         "poly_polyline": figures(poly_polyline, dword),
         "poly_polygon": figures(poly_polygon, integer),
         "set_pixel": set_pixel,
         "text": text,
+        "words": lambda dc, x, y: text(dc, x, y, "A B"),
         "pat_blt": pat_blt,
         "transfers": transfers,
         "fill_region": region(fill_rgn, stock(4)),
@@ -2431,7 +2466,12 @@ def recorded_bounds_scenarios():
         "offset_clip_region": offset_clip_rgn,
         "set_meta_region": set_meta_rgn,
         "pen": lambda dc, width: select(dc, create_pen(0, width, 0xFF)),
+        "geometric_pen": lambda dc, width, style: select(
+            dc, ext_create_pen(0x00010000 | style, width, ctypes.byref(LogBrush(0, 0, 0)), 0, None)
+        ),
         "no_pen": lambda dc: select(dc, stock(8)),
+        "brush": lambda dc, color: select(dc, solid_brush(color)),
+        "clip_twice": clip_twice,
         "begin_path": begin_path,
         "end_path": end_path,
         "fill_path": fill_path,
@@ -2439,6 +2479,11 @@ def recorded_bounds_scenarios():
         "stroke_and_fill_path": stroke_and_fill_path,
         "select_clip_path": select_clip_path,
     }
+
+
+def recorded_bounds_scenarios():
+    """What a call's bounds take from the DC's state, and the clip box of paths whose figures cancel out."""
+    calls = native_calls()
 
     def position(words):
         def draw(dc):
@@ -2473,6 +2518,84 @@ def recorded_bounds_scenarios():
         yield f"clip path {case}", None, clip_path(case)
 
 
+STATE_CALLS = runpy.run_path(str(Path(__file__).with_name("state_call_cases.py")))
+
+
+def state_call_scenarios():
+    calls = native_calls()
+
+    def recorded(case):
+        def draw(dc):
+            for name, arguments in STATE_CALLS["parse"](case):
+                calls[name](dc, *arguments)
+
+        return draw
+
+    for case in STATE_CALLS["CASES"]:
+        yield case, None, recorded(case)
+
+
+def dc_state(dc):
+    """What the DC says its state is, by the names of our own."""
+
+    def pair(name, kind=wintypes.POINT):
+        value = kind()
+        api(name, boolean, ptr, ctypes.POINTER(kind))(dc, ctypes.byref(value))
+        return [getattr(value, field) for field, _ in kind._fields_]
+
+    miter = ctypes.c_float()
+    api("GetMiterLimit", boolean, ptr, ctypes.POINTER(ctypes.c_float))(dc, ctypes.byref(miter))
+    numbers = {
+        "map_mode": "GetMapMode",
+        "graphics_mode": "GetGraphicsMode",
+        "layout": "GetLayout",
+        "polygon_fill_mode": "GetPolyFillMode",
+        "rop2": "GetROP2",
+        "stretch_mode": "GetStretchBltMode",
+        "background_mode": "GetBkMode",
+        "background_color": "GetBkColor",
+        "text_color": "GetTextColor",
+        "text_alignment": "GetTextAlign",
+        "text_character_extra": "GetTextCharacterExtra",
+        "arc_direction": "GetArcDirection",
+    }
+    return {
+        **{key: api(name, dword, ptr)(dc) for key, name in numbers.items()},
+        "window_origin": pair("GetWindowOrgEx"),
+        "viewport_origin": pair("GetViewportOrgEx"),
+        "window_extent": pair("GetWindowExtEx", wintypes.SIZE),
+        "viewport_extent": pair("GetViewportExtEx", wintypes.SIZE),
+        "world": pair("GetWorldTransform", XForm),
+        "brush_origin": pair("GetBrushOrgEx"),
+        "position": pair("GetCurrentPositionEx"),
+        "color_adjustment": pair("GetColorAdjustment", ColorAdjustment),
+        "miter_limit": miter.value,
+        "icm_mode": api("SetICMMode", integer, ptr, integer)(dc, 3),  # ICM_QUERY
+    }
+
+
+def print_state_calls():
+    """What each call of the state cases returns and changes, on a recording DC and on a bitmap's, and what is drawn."""
+    calls = native_calls()
+    for case in STATE_CALLS["CASES"]:
+        for recording in (True, False):
+            with private_fonts(FONTS), reference_surface(128, 128) as (_, reference, bits):
+                dc = create_emf(reference, None, None, None) if recording else reference
+                before, steps = dc_state(dc), []
+                for name, arguments in STATE_CALLS["parse"](case):
+                    result = calls[name](dc, *arguments)
+                    after = dc_state(dc)
+                    changes = {key: value for key, value in after.items() if value != before[key]}
+                    steps.append([name, *arguments, result, changes])
+                    before = after
+                seen = {"case": case, "recording": recording, "steps": steps}
+                if recording:
+                    delete_emf(close_emf(dc))
+                elif (drawn := drawn_spans(bits)) != "none":
+                    seen["drawn"] = drawn
+            print("state calls " + json.dumps(seen), flush=True)
+
+
 def main():
     print(f"Windows EMF recording probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
@@ -2490,6 +2613,7 @@ def main():
         *drawing_path_scenarios(),
         *drawing_followup_scenarios(),
         *recorded_bounds_scenarios(),
+        *state_call_scenarios(),
     ):
         with private_fonts(FONTS), reference_surface(128, 128) as (_, reference, _bits):
             rect = wintypes.RECT(*frame) if frame else None
@@ -2503,6 +2627,7 @@ def main():
         print(f"\n[{name}] frame={frame} result={result!r}")
         for kind, length, payload in records(buffer.raw):
             print(f"  type={kind} size={length} payload={payload.hex()}")
+    print_state_calls()
 
 
 if __name__ == "__main__":
