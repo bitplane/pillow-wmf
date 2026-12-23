@@ -359,13 +359,11 @@ class _Run:
             return self.aligned_x, offsets, rises
         turned = self.quarters
         if not self.advances and not turned:
-            # Without advances, each glyph rounds from the precise reference point: by
-            # its whole device advances if it has a glyph index, or in a face that GDI finds
-            # maps a few test characters (``FontFace.whole_advances``), otherwise by the
-            # logical units they round to.
-            if (self.whole_advances or self.glyph_indices is not None) and self.pens.device is not None:
-                return self.aligned_x, self.pens.device, rises
-            if self.spaced:
+            # Without advances, each glyph rounds from the precise reference point: by its
+            # device advances and the extra between them if it has a glyph index, with character
+            # extra, or in a face that GDI finds maps a few test characters
+            # (``FontFace.whole_advances``), otherwise by the logical units they round to.
+            if (self.extra or self.whole_advances or self.glyph_indices is not None) and self.pens.spaced is not None:
                 exact = self.pens.spaced
             start = precise[0]
             return self.aligned_x, [rounded(start + offset) - rounded(start) for offset in exact], rises
