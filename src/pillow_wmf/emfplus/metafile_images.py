@@ -122,6 +122,8 @@ def play_metafile_image(
     graphics.charge(BYTE_WORK * len(image.data))
     metafile = image.metafile(limits)
     graphics.charge(RECORD_WORK * len(metafile.records))
+    if image.metafile_type != MetafileType.WMF_PLACEABLE and metafile.header.empty:
+        return ()
     if image.metafile_type == MetafileType.WMF_PLACEABLE:
         window = placeable_bounds(image.placeable)  # Otherwise the object was not accepted.
         inch = int.from_bytes(image.placeable[PLACEABLE_INCH], "little", signed=True)

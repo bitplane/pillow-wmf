@@ -415,6 +415,12 @@ def replace_frame(metafile):
     return replace(metafile, header=replace(metafile.header, millimetres=(0, 0)))
 
 
+def test_a_metafile_without_any_drawing_shows_nothing():
+    empty = emf.Metafile.build([gdi.Rectangle(0, 0, 9, 9)], bounds=(0, 0, -1, -1), frame=(0, 0, -26, -26))
+    image, omissions = drawn(holding(image_of(empty), (0.0, 0.0, 16.0, 16.0)))
+    assert empty.header.empty and not omissions and set(image.get_flattened_data()) == {WHITE}
+
+
 def test_a_destination_beside_the_picture_shows_nothing():
     for destination in ((40.0, 0.0, 16.0, 16.0), (0.0, 0.0, 0.0, 16.0), (1e30, 0.0, 16.0, 16.0)):
         image, omissions = drawn(holding(image_of(plain()), destination))

@@ -8,7 +8,7 @@ from fractions import Fraction
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
 from .bitmap16 import read_bitmap16
 from .blit import EdgeStretchAxis, StretchAxis
-from .budget import GeometryBudget, charge_geometry_points, charge_painting
+from .budget import GeometryBudget, charge_bitmap_work, charge_geometry_points, charge_painting
 from .clip import PAINTED_END_WORK, ClipRegion, PolygonRegion, RegionMask, region_outlines
 from .color_adjustment import ColorAdjustment
 from .constants import (
@@ -345,6 +345,10 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def extend_limits(self, size: int) -> None:
         self._geometry_budget.grow(size)
+
+    def charge_work(self, units: int) -> None:
+        with self._geometry_budget.activate():
+            charge_bitmap_work(units)
 
     @property
     def state(self) -> DrawingState:

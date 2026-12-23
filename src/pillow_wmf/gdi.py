@@ -308,6 +308,9 @@ class GDI:
     def extend_limits(self, size: int) -> None:
         """Allow what playing a file of this many bytes may take; nothing where drawing has no limits."""
 
+    def charge_work(self, units: int) -> None:
+        """Count work besides drawing, in units of about 10 nanoseconds, towards the limits; nothing where there are none."""
+
     def set_meta_region(self) -> None:
         """Make the current clip the meta region and reset the clip."""
         return self.invoke(Call.make("set_meta_region"))
@@ -887,5 +890,5 @@ OPERATION_NAMES = frozenset(
     for name, method in vars(GDI).items()
     if callable(method)
     and not name.startswith("_")
-    and name not in {"invoke", "is_null_object", "prepare", "apply", "get_clip_box", "extend_limits"}
+    and name not in {"invoke", "is_null_object", "prepare", "apply", "get_clip_box", "extend_limits", "charge_work"}
 )

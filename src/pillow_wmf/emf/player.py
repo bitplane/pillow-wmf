@@ -11,7 +11,9 @@ has no GDI fallback for it.
 
 import math
 import struct
+from collections import deque
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 
 from ..binary import FormatError, Limits, ResourceLimitError
@@ -35,7 +37,16 @@ from ..constants import (
 )
 from ..gdi import GDI, Handle, UnsupportedOperation
 from ..geometry import coverage_spans
-from ..limits import CLIP_MARGIN, DEFAULT_MAX_BITMAP_PIXELS
+from ..limits import (
+    CLIP_MARGIN,
+    DEFAULT_MAX_BITMAP_PIXELS,
+    MAX_EMBEDDED_BYTES,
+    METAFILE_BYTE_WORK,
+    METAFILE_RECORD_WORK,
+    METAFILE_WORK,
+    PLAYER_BYTES,
+    SLOT_BYTES,
+)
 from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, Mapping
 from ..mapping import fixed as to_fixed
 from ..numeric import float32
@@ -713,8 +724,8 @@ def emf_plus_only(metafile) -> bool:
 
 
 GDICOMMENT_MULTIFORMATS = 0x40000004
-# Embedded metafiles can embed others; native recursion has no such cap.
-MAX_EMBEDDED_DEPTH = 8
+# What the reason of an omission in an embedded metafile starts with, however deep that is.
+EMBEDDED = "Embedded metafile: "
 
 
 def embedded_metafile(record: variable.Comment):
@@ -745,6 +756,7 @@ class Playback(Player):
     """
 
     fit_rounding = staticmethod(float32)
+    kept_bytes = 0  # What the embedded metafiles take that are being played, this one included.
 
     def __init__(
         self,
@@ -756,14 +768,13 @@ class Playback(Player):
         rect: tuple[int, int, int, int] | None = None,
         comment: Callable[[int, variable.Comment], None] | None = None,
         parent: tuple[float, float, float, float, float, float] | None = None,
-        depth: int = 0,
     ):
         self.limits = limits if limits is not None else Limits()
         self.metafile = metafile
+        self.plus_only = emf_plus_only(metafile)
         self.backend = backend
         self.strict = strict
         self.comment = comment
-        self.depth = depth
         # Slot 0 refers to the metafile itself and is never an object.
         self.slots: list[object] = [None] * metafile.header.handle_count
         self.stock: dict[int, Handle] = {}
@@ -867,39 +878,65 @@ class Playback(Player):
         self.invoke(index, kind, "restore_dc", {"saved_dc": -1})
 
     def play_embedded(self, index, kind, output, data):
-        if self.depth >= MAX_EMBEDDED_DEPTH:
-            self.omissions.omit(index, kind, "Embedded metafiles nest too deeply")
-            return
+        """Play a metafile that a comment holds, and in turn those within it.
+
+        They can lie thousands deep, where playing each in a call of its own would be too much for Python's stack.
+        """
+        playing = [self.embedded(index, kind, output, data)]
+        while playing:
+            within = next(playing[-1], None)
+            if within is None:
+                playing.pop()
+            else:
+                playing.append(within)
+
+    def embedded(self, index, kind, output, data):
+        """Play a metafile that a comment holds, all but those within it, which are yielded as more of these."""
+        self.backend.charge_work(METAFILE_WORK + METAFILE_BYTE_WORK * len(data))
         try:
-            nested = Metafile.from_bytes(data, limits=self.limits, stop_at_invalid_size=True)
+            player = self.embedded_player(output, data)
         except ResourceLimitError:
             raise
         except (FormatError, PlaybackError) as error:
-            self.omissions.omit(index, kind, f"Embedded metafile: {error}")
+            self.omissions.omit(index, kind, f"{EMBEDDED}{error}")
             return
+        if player is None:
+            return
+        del data
+        self.backend.charge_work(METAFILE_RECORD_WORK * len(player.records))
         ok, saved = self.invoke(index, kind, "save_dc", {})
         if not ok:
             return
         try:
-            inner = play(
-                nested,
-                self.backend,
-                strict=self.strict,
-                limits=self.limits,
-                rect=output,
-                comment=None,
-                parent=self.transform.device,
-                depth=self.depth + 1,
-            )
-        except (DrawingError, ResourceLimitError):
+            yield from player.steps()
+            reasons = [omission.reason for omission in player.omissions.result()]
+        except DrawingError:
             raise
         except PlaybackError as error:
-            inner = (Omission(index, kind, f"Embedded metafile: {error}"),)
-        for omission in inner:
-            self.omissions.omit(index, kind, f"Embedded metafile: {omission.reason}")
+            reasons = [str(error)]
+        for reason in reasons:
+            self.omissions.omit(index, kind, EMBEDDED + reason.removeprefix(EMBEDDED))
         # By its number: the embedded file may have left levels of its own open.
         self.invoke(index, kind, "restore_dc", {"saved_dc": saved})
         self.set_transform(index, kind)
+
+    def embedded_player(self, output, data):
+        """The player of a metafile that a comment holds, or None for an empty one."""
+        metafile = Metafile.from_bytes(data, limits=self.limits, stop_at_invalid_size=True)
+        if metafile.header.empty:
+            return None
+        kept = self.kept_bytes + PLAYER_BYTES + SLOT_BYTES * metafile.header.handle_count
+        if kept > MAX_EMBEDDED_BYTES:
+            raise ResourceLimitError("Embedded metafiles nest too deeply for the memory they may take")
+        return EmbeddedPlayback(
+            metafile,
+            self.backend,
+            strict=self.strict,
+            limits=self.limits,
+            rect=output,
+            parent=self.transform.device,
+            kept_bytes=kept,
+        )
 
     def begin(self) -> bool:
         """Prepare the DC before the first record; False when nothing is visible, and so no record plays."""
@@ -940,7 +977,7 @@ class Playback(Player):
         if isinstance(record, variable.Comment):
             if self.comment is not None:
                 self.comment(index, record)
-            if index == 0 and emf_plus_only(self.metafile):
+            if index == 0 and self.plus_only:
                 self.omissions.omit(index, kind, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
             embedded = embedded_metafile(record)
             if embedded is not None:
@@ -1085,14 +1122,42 @@ class Playback(Player):
         """Play every record; return diagnostics for unsupported work."""
         records = enumerate(self.metafile.records)
         if self.begin() and all(self.play_record(index, record) for index, record in records):
-            self.stopped()
+            self.stopped(len(self.metafile.records))
         return self.omissions.result()
 
-    def stopped(self) -> None:
+    def stopped(self, index: int) -> None:
         """Report an invalid record size that ends the file early; earlier drawing remains."""
         if self.metafile.stopped_at is not None:
             message = f"Invalid record size at byte {self.metafile.stopped_at}; playback stops"
-            self.omissions.omit(len(self.metafile.records), 0, message)
+            self.omissions.omit(index, 0, message)
+
+
+class EmbeddedPlayback(Playback):
+    """A metafile in a comment of another, which leaves those in its own comments to what plays it."""
+
+    def __init__(self, metafile: Metafile, backend: GDI, *, kept_bytes: int, **options):
+        super().__init__(metafile, backend, **options)
+        self.kept_bytes = kept_bytes
+        self.waiting = None
+        # A comment has a copy of all that lies within it, so none is kept once it has been read.
+        self.records = deque(metafile.records)
+        self.metafile = replace(metafile, records=())
+
+    def play_embedded(self, index, kind, output, data):
+        self.waiting = self.embedded(index, kind, output, data)
+
+    def steps(self):
+        """Play as ``run`` does, but yield each embedded metafile, to be played before the next record."""
+        if not self.begin():
+            return
+        count = len(self.records)
+        for index in range(count):
+            if not self.play_record(index, self.records.popleft()):
+                return
+            if self.waiting is not None:
+                waiting, self.waiting = self.waiting, None
+                yield waiting
+        self.stopped(count)
 
 
 def play(
@@ -1103,8 +1168,6 @@ def play(
     limits: Limits | None = None,
     rect: tuple[int, int, int, int] | None = None,
     comment: Callable[[int, variable.Comment], None] | None = None,
-    parent: tuple[float, float, float, float, float, float] | None = None,
-    depth: int = 0,
 ) -> tuple[Omission, ...]:
     """Play into a supplied context; return diagnostics for unsupported work.
 
@@ -1120,10 +1183,12 @@ def play(
     A GDIC multi-format comment carrying an enhanced metafile plays it as
     PlayEnhMetaFile would: its frame is fitted to the comment's output
     rectangle in this metafile's logical units, under the current world
-    transform (``parent``), inside a saved DC.
+    transform, inside a saved DC. One whose header says that it is empty
+    (``Header.empty``) plays nothing, there or by itself.
     """
-    if depth == 0:  # An embedded file is part of the one that holds it.
-        backend.extend_limits(metafile.byte_count)
+    if metafile.header.empty:
+        return ()
+    backend.extend_limits(metafile.byte_count)
     return Playback(
         metafile,
         backend,
@@ -1131,6 +1196,4 @@ def play(
         limits=limits,
         rect=rect,
         comment=comment,
-        parent=parent,
-        depth=depth,
     ).run()
