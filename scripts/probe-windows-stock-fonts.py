@@ -327,6 +327,24 @@ def widths(font):
         return list(values)
 
 
+def strikes(font):
+    """The cell height and average width that a stock font's copy gets at each quarter of a scale up to 8."""
+    found = []
+    with reference_surface(8, 8) as (gdi, dc, _):
+        native = Native(gdi)
+        for quarters in range(1, 33):
+            request, metric = LogFont(), TextMetric()
+            check(native.get_object(native.stock(font), ctypes.sizeof(request), ctypes.byref(request)), "GetObjectW")
+            request.height, request.width = (value * quarters // 4 for value in (request.height, request.width))
+            handle = check(native.create_font(ctypes.byref(request)), "CreateFontIndirectW")
+            previous = native.select(dc, handle)
+            check(native.metrics(dc, ctypes.byref(metric)), "GetTextMetricsW")
+            native.select(dc, previous)
+            native.delete(handle)
+            found.append((quarters / 4, metric.height, metric.average))
+    return found
+
+
 def emf_cases():
     """Name -> an EMF whose text, recorded in either mode, plays under a world transform at once and twice its size."""
     from raster_font import RECORDED_SCALES
@@ -379,6 +397,8 @@ def main():
     def report(kind, values):
         print(f"{kind} {json.dumps(values)}", flush=True)
 
+    for font in (10, 11, 12, 13, 16):
+        report("strikes", {"case": f"windows-{font}", "strikes": strikes(font)})
     for fonts, context in (("windows", nullcontext()), ("named", private_fonts(NAMED))):
         with context:
             for key, font in FONTS.items():
