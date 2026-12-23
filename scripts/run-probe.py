@@ -80,6 +80,7 @@ PROBES = {
         "raster-fonts",
         {"raster-fonts": (), "raster-default": ("--default-only",), "raster-recorded": ("--recorded",)},
     ),
+    **_family("probe-windows-stock-fonts.py", "stock-fonts", {"stock-fonts": ()}),
     **_family("probe-windows-default-fallback.py", "default-fallback", {"default-fallback": ()}),
     **_family("probe-windows-vector-fonts.py", "vector-fonts", {"vector-fonts": ()}),
     **_family(
