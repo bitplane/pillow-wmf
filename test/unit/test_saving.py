@@ -109,12 +109,13 @@ def test_a_resolution_must_make_sense(format, dpi):
         ("a.wmf", {}, False),
         ("a.emf", {}, True),
         ("a.EMF", {}, True),
-        ("a.emf", {"format": "WMF"}, True),
+        ("a.emf", {"format": "WMF"}, False),
         ("a.wmf", {"format": "EMF"}, True),
         ("a.dat", {"format": "WMF"}, False),
+        ("a.dat", {"format": "emf"}, True),
     ],
 )
-def test_the_name_and_the_format_choose_the_kind_of_file(tmp_path, name, options, emf_expected):
+def test_the_format_or_else_the_name_chooses_the_kind_of_file(tmp_path, name, options, emf_expected):
     path = tmp_path / name
     sample("RGB").save(path, **options)
     assert is_emf(path.read_bytes()) == emf_expected
@@ -128,6 +129,15 @@ def test_the_name_and_the_format_choose_the_kind_of_file(tmp_path, name, options
 def test_a_stream_gets_the_kind_that_its_format_names():
     assert not is_emf(saved(sample("RGB"), "WMF").read())
     assert is_emf(saved(sample("RGB"), "EMF").read())
+    with pytest.raises(ValueError, match="unknown file extension"):
+        sample("RGB").save(BytesIO())
+
+
+@pytest.mark.parametrize("format", FORMATS)
+def test_an_opened_metafile_is_saved_in_its_own_format(format):
+    with Image.open(saved(sample("RGB"), format)) as image:
+        again = saved(image, image.format)
+    assert is_emf(again.read()) == (format == "EMF")
 
 
 @pytest.mark.parametrize("name", ["a.wmf", "a.emf"])
@@ -202,10 +212,27 @@ def test_a_handler_of_the_application_is_kept(monkeypatch, tmp_path):
     monkeypatch.setattr(WmfImagePlugin.WmfStubImageFile, "_handler", None)
     WmfImagePlugin.register_handler(Handler())
 
-    for name in ("a.wmf", "a.emf"):
-        sample("RGBA").save(tmp_path / name)
+    for name, options in (("a.wmf", {}), ("a.emf", {}), ("a.emf", {"format": "EMF"}), ("a.dat", {"format": "EMF"})):
+        sample("RGBA").save(tmp_path / name, **options)
         assert (tmp_path / name).read_bytes() == b"theirs"
-    assert is_emf(saved(sample("RGB"), "EMF").read())
+    for format in FORMATS:
+        assert saved(sample("RGBA"), format).read() == b"theirs"
+
+
+def test_a_handler_that_only_loads_does_not_stop_saving(monkeypatch):
+    class Handler:
+        def open(self, image):
+            pass
+
+        def load(self, image):
+            raise AssertionError("opened files are drawn here")
+
+    monkeypatch.setattr(WmfImagePlugin.WmfStubImageFile, "_handler", None)
+    WmfImagePlugin.register_handler(Handler())
+
+    for format in FORMATS:
+        with Image.open(saved(sample("RGB"), format)) as opened:
+            assert opened.format == format and same_pixels(opened, sample("RGB"))
 
 
 @pytest.mark.parametrize("name", ["a.wmf", "a.emf"])

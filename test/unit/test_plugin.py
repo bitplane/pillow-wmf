@@ -1,5 +1,7 @@
 """Pillow loading contracts, independent of installed fonts and native runners."""
 
+import copy
+import pickle
 import subprocess
 import sys
 from io import BytesIO
@@ -7,7 +9,7 @@ from pathlib import Path
 
 import freetype
 import pytest
-from PIL import Image, UnidentifiedImageError, WmfImagePlugin
+from PIL import Image, UnidentifiedImageError
 
 import pillow_wmf.plugin
 from pillow_wmf import (
@@ -24,7 +26,7 @@ from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emfplus import Writer
 from pillow_wmf.emfplus.drawing import FillRects
 from pillow_wmf.objects import FontRequest
-from pillow_wmf.plugin import WmfImageFile
+from pillow_wmf.plugin import EmfImageFile, WmfImageFile
 from pillow_wmf.wmf.objects import Font
 
 
@@ -166,18 +168,117 @@ def test_plugin_preserves_programming_errors(monkeypatch):
         image.load()
 
 
-def test_pillow_lazy_initialization_cannot_replace_registration():
-    subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from PIL import Image; import pillow_wmf; "
-            "Image.init(); from io import BytesIO; "
-            "from pillow_wmf.plugin import WmfImageFile; "
-            "assert isinstance(Image.open(BytesIO(pillow_wmf.Recorder().to_bytes())), WmfImageFile)",
-        ],
-        check=True,
+CLASSES = {"WMF": WmfImageFile, "EMF": EmfImageFile}
+
+
+def metafile(format):
+    recorder = Recorder(format.lower())
+    recorder.rectangle(2, 3, 40, 30)
+    return recorder.to_bytes()
+
+
+@pytest.mark.parametrize("format", CLASSES)
+def test_an_opened_file_says_its_own_format(format):
+    with Image.open(BytesIO(metafile(format))) as image:
+        assert type(image) is CLASSES[format] and image.format == format
+        assert image.get_format_mimetype() == {"WMF": "image/wmf", "EMF": "image/emf"}[format]
+        assert image.format_description == {"WMF": "Windows Metafile", "EMF": "Enhanced Metafile"}[format]
+        image.load()
+        assert image.format == format
+
+
+@pytest.mark.parametrize("format", CLASSES)
+def test_formats_admits_only_the_kinds_it_names(format):
+    other = {"WMF": "EMF", "EMF": "WMF"}[format]
+    data = metafile(format)
+    for formats in ([format], [format.lower()], ["WMF", "EMF"], ["EMF", "WMF"], None):
+        with Image.open(BytesIO(data), formats=formats) as image:
+            assert image.format == format
+    with pytest.raises(UnidentifiedImageError):
+        Image.open(BytesIO(data), formats=[other])
+    with pytest.raises(SyntaxError, match=f"No {other} header"):
+        CLASSES[other](BytesIO(data))
+
+
+def test_the_kind_is_that_of_the_file_and_not_of_its_name(tmp_path):
+    for format, name in (("WMF", "a.emf"), ("EMF", "a.wmf"), ("EMF", "a.png"), ("WMF", "a")):
+        (tmp_path / name).write_bytes(metafile(format))
+        with Image.open(tmp_path / name) as image:
+            assert image.format == format
+
+
+@pytest.mark.parametrize("format", CLASSES)
+def test_copies_and_pickles(format):
+    with Image.open(BytesIO(metafile(format))) as image:
+        for twin in (pickle.loads(pickle.dumps(image)), copy.deepcopy(image)):
+            assert type(twin) is CLASSES[format] and twin.format == format and twin == image
+            with pytest.raises(ValueError, match=f"{format} is already loaded"):
+                twin.load(size=(5, 5))
+        # As for any file that Pillow opens.
+        assert image.copy().format is None
+
+
+def python(code, *arguments):
+    """Run code in a new process, where nothing is registered yet."""
+    subprocess.run([sys.executable, "-c", code, *map(str, arguments)], check=True)
+
+
+@pytest.mark.parametrize(
+    "imports",
+    [
+        "import pillow_wmf",
+        "import pillow_wmf; from PIL import WmfImagePlugin",
+        "from PIL import WmfImagePlugin; import pillow_wmf",
+        "import pillow_wmf; Image.preinit(); Image.init()",
+        "import pillow_wmf; Image.init(); Image.preinit()",
+        "Image.preinit(); import pillow_wmf; Image.init()",
+        "Image.init(); import pillow_wmf; Image.preinit()",
+        # Pillow by itself has one stub for both.
+        "stub = Image.open(sys.argv[2]); assert type(stub).__module__ == 'PIL.WmfImagePlugin' and stub.format == 'WMF'; "
+        "import pillow_wmf",
+    ],
+)
+def test_registration_holds_in_any_order_of_imports(tmp_path, imports):
+    paths = [tmp_path / "a.wmf", tmp_path / "a.emf"]
+    for path, format in zip(paths, CLASSES, strict=True):
+        path.write_bytes(metafile(format))
+    python(
+        f"""
+import sys
+from PIL import Image
+{imports}
+from pillow_wmf.plugin import EmfImageFile, WmfImageFile
+for path, kind in zip(sys.argv[1:], (WmfImageFile, EmfImageFile)):
+    extension = path[-4:]
+    format = extension[1:].upper()
+    with Image.open(path) as image:
+        assert type(image) is kind and image.format == format
+    with Image.open(path, formats=[format]) as image:
+        assert type(image) is kind
+    assert Image.registered_extensions()[extension] == format
+    assert Image.MIME[format] == "image/" + extension[1:]
+    assert Image.ID.count(format) == 1
+""",
+        *paths,
     )
+
+
+def test_a_pickle_registers_the_formats_where_it_is_read(tmp_path):
+    with Image.open(BytesIO(metafile("EMF"))) as image:
+        (tmp_path / "pickle").write_bytes(pickle.dumps(image))
+    python(
+        """
+import pickle, sys
+with open(sys.argv[1], "rb") as stream:
+    image = pickle.load(stream)
+assert image.format == "EMF"
+image.save(sys.argv[2], image.format)
+""",
+        tmp_path / "pickle",
+        tmp_path / "saved",
+    )
+    with Image.open(tmp_path / "saved") as saved:
+        assert saved.format == "EMF" and saved.tobytes() == image.tobytes()
 
 
 def test_errors_name_the_format_and_the_mode_that_helps():
@@ -196,12 +297,11 @@ def test_errors_name_the_format_and_the_mode_that_helps():
         image.load()
 
 
-def test_emf_is_delegated(monkeypatch):
-    from pillow_wmf.plugin import _factory
-
-    sentinel = object()
-    monkeypatch.setattr(WmfImagePlugin, "WmfStubImageFile", lambda fp, filename: sentinel)
-    assert _factory(BytesIO(b"\x01\x00\x00\x00" + bytes(40)), "test.emf") is sentinel
+@pytest.mark.parametrize("key", [b"\xd7\xcd\xc6\x9a", b"\x01\0\0\0", b"\x01\0\x09\0", b"\x02\0\x09\0"])
+def test_a_metafile_with_a_damaged_header_is_not_left_to_the_stub_of_pillow(key):
+    for size in (0, 12, 40, 200):
+        with pytest.raises(UnidentifiedImageError):
+            Image.open(BytesIO(key + bytes(size)))
 
 
 def test_output_size_obeys_pillow_bomb_limit(monkeypatch):

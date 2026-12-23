@@ -1,10 +1,10 @@
 """Pillow's entry point for the metafile formats rendered here: WMF and EMF.
 
-Input no loader accepts remains with Pillow's existing handler.
+Pillow's own plugin has one stub, and one name, for both.
 """
 
 import math
-import os
+from functools import partial
 
 from PIL import Image, ImageFile, WmfImagePlugin
 
@@ -19,16 +19,8 @@ from .system_fonts import SystemFontCollection
 from .wmf import FormatError
 from .wmf import loader as wmf_loader
 
-# Each loader identifies its format from a prefix, reads the declared
-# placement from the headers, and plays the whole file into a context.
-LOADERS = (wmf_loader, emf_loader)
-HEADER_BYTES = max(loader.HEADER_BYTES for loader in LOADERS)
 # Of a file that says nothing about its size.
 DEFAULT_SIZE = (128, 128)
-
-
-def _loader(prefix):
-    return next((loader for loader in LOADERS if loader.accepts(prefix)), None)
 
 
 def _resolution(dpi) -> tuple[float, float]:
@@ -40,21 +32,23 @@ def _resolution(dpi) -> tuple[float, float]:
 
 
 class WmfImageFile(ImageFile.ImageFile):
-    """An opened WMF or EMF, drawn by ``load``.
+    """An opened WMF, drawn by ``load``.
 
-    Saving it, in these formats too, writes the pixels that were drawn and not
+    Saving it, in this format too, writes the pixels that were drawn and not
     the records. ``Metafile.from_bytes`` reads those, and writes them again.
     """
 
     format = "WMF"
     format_description = "Windows Metafile"
+    # Identifies the format from a prefix, reads the declared placement from
+    # the headers, and plays the whole file into a context.
+    _loader = wmf_loader
 
     def _open(self):
         # Identify from the headers only; load() reads and checks the records.
-        data = self.fp.read(HEADER_BYTES)
-        self._loader = _loader(data)
-        if self._loader is None:
-            raise SyntaxError("Not a supported metafile")
+        data = self.fp.read(self._loader.HEADER_BYTES)
+        if not self._loader.accepts(data):
+            raise SyntaxError(f"No {self.format} header")
         try:
             self._placement = self._loader.placement(data)
         except FormatError as error:
@@ -141,7 +135,7 @@ class WmfImageFile(ImageFile.ImageFile):
         if self._im is not None:
             options = size, dpi, fonts, playback, background, transparent, gdiplus_version, limits
             if any(option is not None for option in options):
-                raise ValueError(f"{self._loader.FORMAT} is already loaded; reopen it to change rendering options")
+                raise ValueError(f"{self.format} is already loaded; reopen it to change rendering options")
             return Image.Image.load(self)
         if size is not None and dpi is not None:
             raise ValueError("Specify size or dpi, not both")
@@ -178,7 +172,7 @@ class WmfImageFile(ImageFile.ImageFile):
                 limits=limits,
             )
         except (UnsupportedOperation, PlaybackError, FormatError) as error:
-            raise OSError(f"Cannot render {self._loader.FORMAT}: {error}") from error
+            raise OSError(f"Cannot render {self.format}: {error}") from error
         self._im = image.im
         self._mode = image.mode
         self._size = target
@@ -190,15 +184,19 @@ class WmfImageFile(ImageFile.ImageFile):
         return Image.Image.load(self)
 
 
-def _factory(fp, filename):
-    prefix = fp.read(HEADER_BYTES)
-    fp.seek(0)
-    if _loader(prefix) is not None:
-        return WmfImageFile(fp, filename)
-    return WmfImagePlugin.WmfStubImageFile(fp, filename)
+class EmfImageFile(WmfImageFile):
+    """An opened EMF, with or without EMF+ records: all else is as for a WMF."""
+
+    format = "EMF"
+    format_description = "Enhanced Metafile"
+    _loader = emf_loader
 
 
-def _write(image, fp, encode):
+def _save(encode, image, fp, filename):
+    """Write the image as ``encode`` does, unless the application gave Pillow's own plugin a handler that saves."""
+    if hasattr(WmfImagePlugin.WmfStubImageFile._handler, "save"):
+        WmfImagePlugin._save(image, fp, filename)
+        return
     dpi = image.encoderinfo.get("dpi")
     dpi = DEFAULT_DPI if dpi is None else _resolution(dpi)
     try:
@@ -208,28 +206,14 @@ def _write(image, fp, encode):
     fp.write(data)
 
 
-def _save_emf(image, fp, filename):
-    _write(image, fp, emf_bytes)
-
-
-def _save(image, fp, filename):
-    """Write the image as an EMF if the file is named so, or else as a WMF: Pillow has one name for both formats.
-
-    A handler that the application gave to Pillow's own plugin goes first.
-    """
-    if hasattr(WmfImagePlugin.WmfStubImageFile._handler, "save"):
-        WmfImagePlugin._save(image, fp, filename)
-    elif os.path.splitext(os.fsdecode(filename))[1].lower() == ".emf":
-        _save_emf(image, fp, filename)
-    else:
-        _write(image, fp, wmf_bytes)
-
-
 def register():
     # Importing the built-in module above first prevents lazy Pillow plugin
-    # initialization from subsequently replacing this registry entry.
-    Image.register_open("WMF", _factory, lambda prefix: _loader(prefix) is not None or WmfImagePlugin._accept(prefix))
-    Image.register_extension("WMF", ".wmf")
-    Image.register_save("WMF", _save)
-    # For a stream, which has no name to tell the formats apart.
-    Image.register_save("EMF", _save_emf)
+    # initialization from subsequently replacing these registry entries.
+    for kind, encode, extension, mime in (
+        (WmfImageFile, wmf_bytes, ".wmf", "image/wmf"),
+        (EmfImageFile, emf_bytes, ".emf", "image/emf"),
+    ):
+        Image.register_open(kind.format, kind, kind._loader.accepts)
+        Image.register_save(kind.format, partial(_save, encode))
+        Image.register_extension(kind.format, extension)
+        Image.register_mime(kind.format, mime)
