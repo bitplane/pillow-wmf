@@ -2,6 +2,7 @@
 
 from io import BytesIO
 
+from fontTools.pens.areaPen import AreaPen
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
 from PIL import ImageFont
@@ -151,6 +152,25 @@ def test_committed_accent_fonts_are_reproducible(load_script):
             for letters in factory["LETTERS"].values():
                 assert len(letters) == len(factory["SPOTS"])
                 assert all(glyf[cmap[ord(letter)]].isComposite() for letter in letters)
+
+
+def test_committed_direction_fonts_are_reproducible(load_script):
+    factory = load_script("direction_font.py")
+    drawn = []
+    for path, family in factory["FONTS"].items():
+        data = factory["font_bytes"](family)
+        assert data == factory["font_bytes"](family) == path.read_bytes()
+        with TTFont(BytesIO(data)) as font:
+            assert font["name"].getDebugName(1) == family
+            glyphs, cmap = font.getGlyphSet(), font.getBestCmap()
+            areas = {}
+            for letter in factory["CHARACTERS"]:
+                glyphs[cmap[ord(letter)]].draw(pen := AreaPen(glyphs))
+                areas[letter] = pen.value
+            drawn.append(areas)
+    # Counterclockwise is positive. Each letter has the same shape in both fonts, the other way round.
+    assert drawn[0] == {letter: -area for letter, area in drawn[1].items()}
+    assert [drawn[0][letter] < 0 for letter in "abcdefg"] == [True, False, True, False, False, True, False]
 
 
 def test_committed_composite_font_is_reproducible(load_script):

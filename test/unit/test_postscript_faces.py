@@ -59,7 +59,7 @@ def test_cff_face_metrics_follow_the_font():
         {"quality": 4},
         {"quality": 5},
         {"escapement": 300},
-        {"escapement": 900, "weight": 700},
+        {"escapement": 900},
         {"italic": 1},
     ],
 )

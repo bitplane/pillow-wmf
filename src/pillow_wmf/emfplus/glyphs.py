@@ -9,6 +9,7 @@ Windows' smoothing without being the same at every edge.
 from ctypes import byref
 from dataclasses import dataclass, field
 from enum import Enum
+from itertools import chain, pairwise
 from math import floor, isfinite
 
 import freetype as ft
@@ -17,6 +18,7 @@ from PIL import Image
 from ..binary import ResourceLimitError
 from ..budget import charge_bitmap_work, charge_painting
 from ..components import offset_grids, shift_outline
+from ..embolden import repeated
 from ..font import FontFace
 from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
 from ..freetype_face import RASTER_OVERFLOW, UnrealizedFont, draw_outline, load_placed
@@ -24,7 +26,7 @@ from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
-from ..outline_scan import bold_strength, device_contours, from_on_curve, scan_outline, spread
+from ..outline_scan import bold_strength, device_contours, from_on_curve, offset_contours, scan_outline, sign
 from ..transformed_font import SLANT
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
@@ -134,6 +136,26 @@ def _reduced(samples: Image.Image, left: int, top: int, smoothing: Smoothing, in
     return Glyph((width, height), (x, y), image.tobytes(), 0, index, len(bands))
 
 
+def _contours(outline) -> list[list[tuple[int, int, int]]]:
+    """The points of a FreeType outline, and whether each is on its curves."""
+    starts = 0, *(end + 1 for end in outline.contours)
+    points = [(x, y, tag & 1) for (x, y), tag in zip(outline.points, outline.tags, strict=True)]
+    return [points[start:end] for start, end in pairwise(starts)]
+
+
+def _redraw(outline, contours) -> None:
+    """Move the points of a FreeType outline, in place, to those of ``contours``."""
+    raw = outline._FT_Outline.points
+    for at, (x, y, *_) in enumerate(chain.from_iterable(contours)):
+        raw[at].x, raw[at].y = x, y
+
+
+def _transform(outline, matrix) -> None:
+    """Move the points of a FreeType outline through (xx, xy, yx, yy) in 16.16, y up, in place."""
+    xx, xy, yx, yy = matrix
+    ft.FT_Outline_Transform(byref(outline._FT_Outline), byref(ft.Matrix(xx, yx, xy, yy)))
+
+
 @dataclass
 class GlyphSource(OutlineFont):
     """Glyphs of a face for one em."""
@@ -169,6 +191,7 @@ class GlyphSource(OutlineFont):
             hinted=options.pop("hinted", face.hinted),
             whole=face.scaled_widths.whole_pixels,
             composites=face.composites,
+            postscript=not face.truetype,
             **options,
         )
 
@@ -195,7 +218,9 @@ class GlyphSource(OutlineFont):
         return em_scaler(self._leaned(), self.units_per_em, fitted=self.fitted, whole=self.whole)
 
     def _smeared(self) -> bool:
-        return self.embolden and 0 < self.pixels <= 50
+        """Up to 50 pixels per em, bold repeats the bitmap, but not in the gray text of TrueType outlines."""
+        gray = self.smoothing is Smoothing.GRAY and not self.postscript
+        return self.embolden and 0 < self.pixels <= 50 and not gray
 
     def _cleartype(self) -> bool:
         """Whether offsets keep ClearType's fractions of pixels, as they do in gray text too, unlike GDI's."""
@@ -221,13 +246,11 @@ class GlyphSource(OutlineFont):
         its samples. GDI+ counts these only to the begin of the last one.
         """
         xx, xy, yx, yy = self.em
-        slot = self._load(index)
+        smeared = self._smeared() and xx > 0 and yy > 0 and not xy and not yx
+        slot = self._load(index, bold=self.embolden and not smeared)
         if slot is None or not slot.outline.n_contours:
             return []
-        smeared = self._smeared() and xx > 0 and yy > 0 and not xy and not yx
         outline = slot.outline._FT_Outline
-        if self.embolden and not smeared:
-            self._embolden(outline)
         ft.FT_Outline_Transform(byref(outline), byref(ft.Matrix(SIXTHS << 16, 0, 0, 0x10000)))
         (left, right), (bottom, top) = (
             (min(values) + 31 >> 6, max(values) + 32 >> 6) for values in zip(*slot.outline.points, strict=True)
@@ -243,10 +266,6 @@ class GlyphSource(OutlineFont):
                     boxes.append((start + left, start + row.rfind(255), top - number - 1, top - number))
             return boxes
         return [(left, max(right, left + 1) + SIXTHS * smeared, bottom, max(top, bottom + 1))]
-
-    def _embolden(self, outline) -> None:
-        strength = max(0, bold_strength(self._pixels_down())) * 64
-        ft.FT_Outline_EmboldenXY(byref(outline), strength + 64, strength)
 
     def mask(self, index: int, across: int, down: int, max_pixels: int) -> Glyph:
         """A glyph at a position within its pixel, counted in the steps of the smoothing."""
@@ -269,24 +288,23 @@ class GlyphSource(OutlineFont):
         except UnrealizedFont:
             return index, [], True  # GDI+ leaves out a glyph whose outline it cannot read.
 
-    def _load(self, index: int):
+    def _load(self, index: int, *, bold: bool = False):
         """The face's glyph slot with an outline in 26.6 pixels, or None without one.
 
         GDI+ leaves out a glyph whose outline it cannot read, and keeps its advance.
         """
         try:
-            return self._loaded(index)
+            return self._loaded(index, bold)
         except ft.FT_Exception:
             return None
 
-    def _loaded(self, index: int):
+    def _loaded(self, index: int, bold: bool):
         face = self._ft_face()
-        instructed = self.hinted and self.fitted
         scale = self._scaler()
         if scale is None:
             return None
-        offsets = None
-        if instructed:
+        outline = face.glyph.outline
+        if self.hinted and self.fitted:
             xx, xy, yx, yy = self._leaned()
             width, height = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
             if self.whole:
@@ -295,30 +313,35 @@ class GlyphSource(OutlineFont):
             flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
             grids = offset_grids(scale.turn, cleartype=self._cleartype())
             load_placed(face, index, flags, self.composites, grids)
-            xx, xy, yx, yy = scale.turn
-        else:
-            face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-            xx, xy, yx, yy = (floor(value * 64 / self.units_per_em + 0.5) for value in self._leaned())
-            offsets = self._component_offsets(index, scale)
-            if offsets is not None:
-                # A component is scaled by itself, and then put where the scaler puts it.
-                shift_outline(face.glyph.outline, tuple((-ax, -ay) for ax, ay, _, _ in offsets))
-        ft.FT_Outline_Transform(byref(face.glyph.outline._FT_Outline), byref(ft.Matrix(xx, yx, xy, yy)))
+            if bold:
+                _redraw(outline, self._bolder(_contours(outline)))
+            _transform(outline, scale.turn)
+            return face.glyph
+        face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+        offsets = self._component_offsets(index, scale)
+        if bold:
+            # The outline becomes bold before a simulated italic slants it.
+            raw = ([((x, y), on) for x, y, on in contour] for contour in _contours(outline))
+            _redraw(outline, self._bolder(offset_contours(raw, scale, offsets)))
+            _transform(outline, scale.turn)
+            return face.glyph
+        if offsets is not None:
+            # A component is scaled by itself, and then put where the scaler puts it.
+            shift_outline(outline, tuple((-ax, -ay) for ax, ay, _, _ in offsets))
+        _transform(outline, (floor(value * 64 / self.units_per_em + 0.5) for value in self._leaned()))
         if offsets is not None:
             places = (scale.place(x, y) for _, _, x, y in offsets)
-            shift_outline(face.glyph.outline, tuple((x, -y) for x, y in places))
+            shift_outline(outline, tuple((x, -y) for x, y in places))
         return face.glyph
 
     def _render_outline(self, index: int, across: int, down: int, max_pixels: int) -> Glyph:
         empty = Glyph((0, 0), (0, 0), b"", 0, index, 1)
         smoothing = self.smoothing
-        slot = self._load(index)
+        smeared = self._smeared()
+        slot = self._load(index, bold=self.embolden and not smeared)
         if slot is None or not slot.outline.n_contours:
             return empty
         outline = slot.outline._FT_Outline
-        smeared = smoothing is Smoothing.NONE and self._smeared()
-        if self.embolden and not smeared:
-            self._embolden(outline)
         if smoothing is not Smoothing.NONE:
             samples = ft.Matrix(smoothing.across << 16, 0, 0, smoothing.down << 16)
             ft.FT_Outline_Transform(byref(outline), byref(samples))
@@ -329,19 +352,15 @@ class GlyphSource(OutlineFont):
         if not pixels:
             return empty
         left, top = left + across, down - top
-        if smoothing is not Smoothing.NONE:
-            return _reduced(Image.frombytes("L", size, pixels), left, top, smoothing, index)
+        samples = Image.frombytes("L", size, pixels)
         if smeared:
-            return self._smear(size, (left, top), pixels, index, max_pixels)
-        return Glyph(size, (left, top), pixels, 0, index, 1)
-
-    def _smear(self, size, bearing, pixels, index, max_pixels) -> Glyph:
-        """Up to 50 pixels per em, bold repeats each pixel once along the baseline."""
-        width, (left, top) = size[0], bearing
-        covered = {(left + at % width, top + at // width) for at, value in enumerate(pixels) if value}
-        xx, xy, _, _ = self.em
-        step = (xx > 0) - (xx < 0), (xy < 0) - (xy > 0)
-        return pixel_mask(spread(covered, step, 1), index, max_pixels)
+            # It does so for a pixel along the baseline.
+            xx, xy, _, _ = self.em
+            reach = sign(xx) * smoothing.across, -sign(xy) * smoothing.down
+            samples, left, top = repeated(samples, *reach), left + min(0, reach[0]), top + min(0, reach[1])
+        if smoothing is not Smoothing.NONE:
+            return _reduced(samples, left, top, smoothing, index)
+        return Glyph(samples.size, (left, top), samples.tobytes(), 0, index, 1)
 
     def figures(self, index: int) -> list[tuple[list[tuple[float, float]], bool]]:
         """The outline in pixels, y down: runs of points, and whether a run is a curve from the last point."""
