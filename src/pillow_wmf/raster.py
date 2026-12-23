@@ -9,7 +9,7 @@ from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, RejectedBitmap, encode_dib24, rea
 from .bitmap16 import read_bitmap16
 from .blit import EdgeStretchAxis, StretchAxis
 from .budget import GeometryBudget, charge_bitmap_work, charge_geometry_points, charge_painting
-from .clip import PAINTED_END_WORK, ClipRegion, PolygonRegion, RegionMask, region_outlines
+from .clip import PAINTED_END_WORK, ClipRegion, PolygonRegion, RegionMask, region_outlines, too_tall
 from .color_adjustment import ColorAdjustment
 from .constants import (
     BLACKONWHITE,
@@ -66,7 +66,7 @@ from .limits import (
     DEFAULT_MAX_GEOMETRY_POINTS,
     DEFAULT_MAX_PAINTED_PIXELS,
 )
-from .mapping import IDENTITY_TRANSFORM, Mapping, round_half_away
+from .mapping import IDENTITY_TRANSFORM, Mapping
 from .numeric import float32, int32
 from .objects import FontRequest
 from .paint import pattern_rop2
@@ -103,18 +103,6 @@ GEOMETRIC_DASHES = {1: (3, 1), 2: (1, 1), 3: (3, 1, 1, 1), 4: (3, 1, 1, 1, 1, 1)
 
 # A preparation for a call that fails natively without effect.
 NATIVE_FAILURE = object()
-
-
-# A region's coordinates are 27-bit, and GDI stores one made from a path in
-# less than 2 GB: 24 bytes a row for a single convex outline, at least 32 for others.
-REGION_LIMIT = 1 << 27
-
-
-def _too_tall(contours) -> bool:
-    """Whether GDI fails to make a region of 28.4 ``contours``, each taken to be convex."""
-    ys = [y for contour in contours for _, y in contour]
-    rows = (max(ys) - min(ys) + 15) >> 4 if ys else 0
-    return rows * (24 if len(contours) == 1 else 32) >= 2**31 - 32
 
 
 @dataclass(frozen=True)
@@ -1470,46 +1458,16 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_restore_dc = _apply_save_dc
 
     def _apply_intersect_clip_rect(self, call, prepared, result):
-        name = call.name
-        a = call.kwargs
-        if self.mapping.rotated:
-            if any(not -REGION_LIMIT <= a[edge] < REGION_LIMIT for edge in ("left", "top", "right", "bottom")):
-                return  # The call fails.
-            # Under rotation the clip rectangle becomes a filled parallelogram:
-            # IntersectClipRect rounds its corners to device pixels first,
-            # ExcludeClipRect keeps them in 28.4.
-            corners = (
-                (a["left"], a["top"]),
-                (a["right"], a["top"]),
-                (a["right"], a["bottom"]),
-                (a["left"], a["bottom"]),
-            )
-            if name == "intersect_clip_rect":
-                polygon = [tuple(16 * value for value in self.mapping.device_point(*point)) for point in corners]
-            else:
-                polygon = [self.mapping.fixed_point(*point) for point in corners]
-            if not _too_tall((polygon,)):
-                mode = RGN_AND if name == "intersect_clip_rect" else RGN_DIFF
-                self._state.clip = self._state.clip.combine(PolygonRegion((polygon,)), mode, self._bounds)
-            return
-        left, top = self.mapping.clip_point(a["left"], a["top"])
-        right, bottom = self.mapping.clip_point(a["right"], a["bottom"])
-        rectangle = (min(left, right), min(top, bottom), max(left, right), max(top, bottom))
-        if name == "intersect_clip_rect":
-            self._state.clip = self._state.clip.intersect(rectangle, self._bounds)
-        else:
-            self._state.clip = self._state.clip.exclude(rectangle, self._bounds)
+        shape = self._state.clip_shape(call.name, **call.kwargs)
+        if shape is not None:  # Or the call fails.
+            mode = RGN_AND if call.name == "intersect_clip_rect" else RGN_DIFF
+            self._state.clip = self._state.clip.combine(shape, mode, self._bounds)
 
     _apply_exclude_clip_rect = _apply_intersect_clip_rect
 
     def _apply_offset_clip_region(self, call, prepared, result):
-        a = call.kwargs
-        dx, dy = self.mapping.clip_displacement(a["x"], a["y"])
-        if self.mapping.rotated:
-            # The logical offset is mapped by the transform's linear part and rounded.
-            m11, m12, m21, m22 = self.mapping.device_world[:4]
-            dx, dy = (round_half_away(value) for value in (a["x"] * m11 + a["y"] * m21, a["x"] * m12 + a["y"] * m22))
-        self._state.clip = self._state.clip.offset(dx, dy, self._bounds)
+        displacement = self.mapping.clip_displacement(**call.kwargs)
+        self._state.clip = self._state.clip.offset(*displacement, self._bounds)
 
     def _region_brush(self, handle):
         """The brush a region fill uses: a pen fills with its own colour or brush."""
@@ -1529,7 +1487,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             # The region's outline is transformed and filled as a polygon.
             loops = region_outlines(region.rectangles())
             contours = tuple([self.mapping.figure_point(*point) for point in loop] for loop in loops)
-            if _too_tall(contours):
+            if too_tall(contours):
                 return
             region = PolygonRegion(contours).clipped(self._bounds)
             if name == "frame_region":
@@ -1537,7 +1495,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         else:
             edges = (region.bands[0][0], region.bands[-1][1]) if region.bands else ()
             unmapped = self.mapping.linear_scale == (1, 1) and self.mapping.fixed_point(0, 0) == (0, 0)
-            if not unmapped and _too_tall(([self.mapping.fixed_point(0, y) for y in edges],)):
+            if not unmapped and too_tall(([self.mapping.fixed_point(0, y) for y in edges],)):
                 return  # An unmapped region is drawn as it is, without a path.
             if name == "frame_region":
                 footprint = frame_footprint(a["width"], a["height"], *self.mapping.linear_scale)

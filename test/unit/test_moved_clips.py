@@ -126,9 +126,7 @@ def test_clips_of_polygons_match_sets_of_pixels(seed):
                 x, y, mode = generator.randint(-9, 9), generator.randint(-9, 9), generator.choice((RGN_AND, RGN_DIFF))
                 rectangle = (x, y, x + generator.randint(0, 9), y + generator.randint(0, 9))
                 region = RegionMask.from_rectangles((rectangle,))
-                clip = (clip.intersect if mode == RGN_AND else clip.exclude)(rectangle, SURFACE)
-            else:
-                clip = clip.combine(region, mode, SURFACE)
+            clip = clip.combine(region, mode, SURFACE)
             pixels = _pixels(region if isinstance(region, RegionMask) else region.clipped(AROUND))
             if mode == RGN_COPY or (mode == RGN_AND and reference is None):
                 reference = pixels
@@ -161,3 +159,22 @@ def test_moving_a_clip_of_many_polygons_is_charged():
     with pytest.raises(ResourceLimitError):
         for _ in range(20):
             dc.offset_clip_region(1, 0)
+
+
+@pytest.mark.parametrize("clip", (_rectangle, _path))
+@pytest.mark.parametrize(
+    "call, arguments",
+    (
+        ("intersect_clip_rect", (-200_000_000, -200_000_000, 20, 20)),
+        ("exclude_clip_rect", (-200_000_000, -200_000_000, 20, 20)),
+        ("offset_clip_region", (150_000_000, 0)),
+    ),
+)
+def test_a_call_that_takes_the_clip_too_far_fails(clip, call, arguments):
+    """As in ``recorded_clip_cases.py`` on Windows, for its bitmap as for its recording."""
+    dc = RasterContext(SIZE, SIZE, trace_calls=False)
+    dc.intersect_clip_rect(4, 4, 40, 40)
+    clip(dc, 24, 24, RGN_AND)
+    before = dc._state.clip
+    getattr(dc, call)(*arguments)
+    assert dc._state.clip == before

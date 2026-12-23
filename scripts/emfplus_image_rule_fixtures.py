@@ -95,11 +95,11 @@ DC_SIZES = bytes((0, 0, 0, 12) + (0,) * 12)  # Twelve codes of four bits, for ea
 AC_SIZES = bytes((1,) + (0,) * 15)  # One code of a bit, for the end of a block.
 
 
-def flat_jpeg(blocks, size=(WIDTH, HEIGHT)):
+def flat_jpeg(blocks, size=(WIDTH, HEIGHT), scans=None):
     """A baseline JPEG file of samples that are each block's level, given for each block across of each sample.
 
     Every quantisation step is 1 and every block has only its DC coefficient, which any decoder turns into the
-    same level.
+    same level. All samples are in one scan, unless ``scans`` says which samples each has.
     """
     width, height = size
     count = len(blocks)
@@ -112,23 +112,24 @@ def flat_jpeg(blocks, size=(WIDTH, HEIGHT)):
     dc = bytes((0x00,)) + DC_SIZES + bytes(range(12))
     ac = bytes((0x10,)) + AC_SIZES + b"\x00"
     out += b"\xff\xc4" + struct.pack(">H", len(dc) + len(ac) + 2) + dc + ac
-    scan = bytes((count,)) + b"".join(bytes((index + 1, 0x00)) for index in range(count)) + b"\x00\x3f\x00"
-    out += b"\xff\xda" + struct.pack(">H", len(scan) + 2) + scan
-    bits, previous = "", [0] * count
     across, down = -(-width // 8), -(-height // 8)
-    for _ in range(down):
-        for column in range(across):
-            for index, levels_across in enumerate(blocks):
-                value = (levels_across[column] - 128) * 8
-                difference, previous[index] = value - previous[index], value
-                size_bits = abs(difference).bit_length()
-                bits += f"{size_bits:04b}"
-                if size_bits:
-                    bits += f"{difference if difference > 0 else difference - 1 + (1 << size_bits):0{size_bits}b}"
-                bits += "0"  # The end of the block.
-    bits += "1" * (-len(bits) % 8)
-    entropy = int(bits, 2).to_bytes(len(bits) // 8, "big").replace(b"\xff", b"\xff\x00")
-    return out + entropy + b"\xff\xd9"
+    for scan in scans or [range(count)]:
+        header = bytes((len(scan),)) + b"".join(bytes((index + 1, 0x00)) for index in scan) + b"\x00\x3f\x00"
+        out += b"\xff\xda" + struct.pack(">H", len(header) + 2) + header
+        bits, previous = "", [0] * count
+        for _ in range(down):
+            for column in range(across):
+                for index in scan:
+                    value = (blocks[index][column] - 128) * 8
+                    difference, previous[index] = value - previous[index], value
+                    size_bits = abs(difference).bit_length()
+                    bits += f"{size_bits:04b}"
+                    if size_bits:
+                        bits += f"{difference if difference > 0 else difference - 1 + (1 << size_bits):0{size_bits}b}"
+                    bits += "0"  # The end of the block.
+        bits += "1" * (-len(bits) % 8)
+        out += int(bits, 2).to_bytes(len(bits) // 8, "big").replace(b"\xff", b"\xff\x00")
+    return out + b"\xff\xd9"
 
 
 def sample_files():

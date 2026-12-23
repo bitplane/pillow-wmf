@@ -348,11 +348,12 @@ def test_tiff_samples_beyond_any_depth_are_not_decoded(damaged, monkeypatch):
 
 
 def test_many_deep_tiff_samples_count_against_the_limit(damaged, monkeypatch):
-    """Nine planes of 16 bits take more than the pixels that they make."""
+    """Eight planes of 16 bits take more than the pixels that they make."""
     page, tiff = damaged["page"], damaged["tiff"]
     monkeypatch.setattr(tiff_files, "_packbits", lambda *_: pytest.fail("This would allocate the samples"))
-    entries = {256: (4, [30]), 257: (4, [30]), 278: (4, [30]), 258: (3, [16] * 9), 277: (3, [9]), 284: (3, [2])}
-    file = tiff([page(1, 8, 1, compression=PACKBITS, strips=[b"\x81\0"] * 9, entries=entries)])
+    entries = {256: (4, [30]), 257: (4, [30]), 278: (4, [30]), 258: (3, [16] * 8), 277: (3, [8]), 284: (3, [2])}
+    strips, extra = [b"\x81\0"] * 8, [2, 0, 0, 0, 0]
+    file = tiff([page(1, 8, 2, compression=PACKBITS, strips=strips, extra=extra, entries=entries)])
     with pytest.raises(ResourceLimitError, match="30x30"):
         load_image(Bitmap.from_file(file), 1 << 10)
 

@@ -234,7 +234,7 @@ def test_lzw_of_the_old_kind_and_floating_point_predictions(rules):
     assert plain.startswith(tiff_files._old_lzw(codes[:150], len(plain)))
     floats = [x / 7 for x in range(14)]
     predicted = rules["float_predicted"](floats, 7)
-    assert tiff_files._float_accumulated(predicted, 28, 1) == struct.pack("<14f", *floats)
+    assert tiff_files._float_accumulated(predicted, 28, 1, 32) == struct.pack("<14f", *floats)
 
 
 def test_rules_of_the_decoder(rules):

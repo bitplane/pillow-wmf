@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 from itertools import islice
 
 from .bitmap import DIBLayout, RGBBitmap
-from .clip import ClipRegion
+from .clip import ClipRegion, PolygonRegion, Region, RegionMask, too_far, too_tall
 from .color_adjustment import NEUTRAL, ColorAdjustment
 from .constants import (
     AD_CLOCKWISE,
@@ -310,6 +310,30 @@ class DrawingState:
 
     def snapshot(self):
         return replace(self, mapping=replace(self.mapping))
+
+    def clip_shape(self, name: str, left: int, top: int, right: int, bottom: int) -> Region | None:
+        """What IntersectClipRect or ExcludeClipRect changes the clip by, or None if the call fails."""
+        mapping = self.mapping
+        if not mapping.rotated:
+            edges = *mapping.clip_point(left, top), *mapping.clip_point(right, bottom)
+            return None if too_far(edges) else RegionMask.from_rectangles((edges,))
+        if too_far((left, top, right, bottom)):
+            return None
+        # Under rotation the clip rectangle becomes a filled parallelogram:
+        # IntersectClipRect rounds its corners to device pixels first,
+        # ExcludeClipRect keeps them in 28.4.
+        corners = ((left, top), (right, top), (right, bottom), (left, bottom))
+        if name == "intersect_clip_rect":
+            polygon = [tuple(16 * value for value in mapping.device_point(*point)) for point in corners]
+        else:
+            polygon = [mapping.fixed_point(*point) for point in corners]
+        if too_tall((polygon,)):
+            return None
+        sides = zip(polygon, polygon[1:] + polygon[:1], strict=True)
+        if name == "intersect_clip_rect" and all((x0 == x1) != (y0 == y1) for (x0, y0), (x1, y1) in sides):
+            xs, ys = ({value // 16 for value in values} for values in zip(*polygon, strict=True))
+            return RegionMask.from_rectangles(((min(xs), min(ys), max(xs), max(ys)),))  # Turned by a right angle.
+        return PolygonRegion((tuple(polygon),))
 
     # The current position
 

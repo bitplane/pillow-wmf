@@ -72,19 +72,9 @@ REFUSALS = {
     ): "structural: what Windows does not open is refused before, and the rest is rewritten for Pillow",
     # Windows draws these, or it is not known whether it does.
     (
-        "emfplus/tiff_pixels.py",
-        "_tiff_zeros",
-        "TIFF images with alpha of a compression that Windows does not know",
-    ): "#504",
-    (
-        "emfplus/tiff_pixels.py",
-        "load_tiff",
-        "TIFF images of {} bits with the predictor of floating point numbers",
-    ): "#504",
-    (
         "emfplus/tiff_samples.py",
-        "check_samples",
-        "TIFF images in {}, which are not read as Windows reads them",
+        "_check_tiles_beside",
+        "TIFF images of {}x{} {}-bit greys with alpha in such tiles",
     ): "#504",
     (
         "emfplus/wmf_picture.py",
@@ -97,6 +87,16 @@ REFUSALS = {
         "FontFace._realized",
         "Cannot realize font {} at {} pixels: {}",
     ): "structural: the error of a font file that FreeType cannot open; no size of a file it opens is known to give it",
+    (
+        "freetype_face.py",
+        "Face.from_bytes",
+        "FreeType cannot read the font: {}",
+    ): "structural: a damaged font file, which FreeType cannot open",
+    (
+        "raster_font.py",
+        "Strike.__init__",
+        "FreeType cannot read the font's bitmaps: {}",
+    ): "structural: a damaged font file, whose bitmap strikes FreeType cannot open",
     ("gdi.py", "GDI.apply", "Staged execution"): ABSTRACT,
     ("gdi.py", "GDI.get_clip_box", "get_clip_box"): ABSTRACT,
     ("gdi.py", "GDI.invoke", "{}"): ABSTRACT,

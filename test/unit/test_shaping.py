@@ -91,6 +91,16 @@ def test_substitutions(font, text, glyphs):
     assert " ".join(order[glyph.glyph] for glyph in reversed(shaped)) == glyphs
 
 
+@pytest.mark.parametrize(
+    ("text", "glyphs"),
+    [("\u0751", "noon"), ("\u0750\u0751\u0750", "beh.fina noon.medi beh.init"), ("\u0751" + FATHA, "fatha noon")],
+)
+def test_letters_that_the_font_deletes_stay(text, glyphs):
+    shaper, order, cmap = load(FONT.with_name("turned-deletion.ttf"))
+    shaped = shaper.shape(text, cmap, cmap[32])
+    assert " ".join(order[glyph.glyph] for glyph in reversed(shaped)) == glyphs
+
+
 def test_marks_and_joiners_do_not_advance(font):
     shaper, _, cmap = font
     shaped = shaper.shape(BEH + FATHA + ZWJ + BEH, cmap, cmap[32])

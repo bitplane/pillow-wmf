@@ -776,8 +776,7 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
         if any(map(attaches, text)):
             return _without_circles(_turned(shown, cmap, shaper, forms), shown, text)
         reading = shown[::-1]
-    # GDI+ deletes no glyph of the letters that it reads from left to right.
-    buffer = shaper.substitutions.substituted(reading, cmap(reading), forms(reading), deleting=reading is shown)
+    buffer = shaper.substitutions.substituted(reading, cmap(reading), forms(reading))
     if reading is not shown:
         last = len(shown) - 1
         buffer = [entry.renumbered(lambda at: last - at) for entry in reversed(buffer)]
@@ -815,7 +814,7 @@ def _turned(text: str, cmap, shaper: ScriptShaper, forms) -> ShapedRun:
             groups.append([at])
     order = [at for group in reversed(groups) for at in group]
     reading = "".join(text[at] for at in order)
-    shaped = shaper.substitutions.substituted(reading, cmap(reading), forms(reading), deleting=False)
+    shaped = shaper.substitutions.substituted(reading, cmap(reading), forms(reading))
     buffer = [entry.renumbered(order.__getitem__) for entry in reversed(shaped)]
     run = _joined(buffer, text, cmap, shaper, backward=False)
     group_of = {at: number for number, group in enumerate(groups) for at in group}

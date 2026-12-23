@@ -36,6 +36,14 @@ class Face(ft.Face):
             super().__del__()
 
     @classmethod
+    def from_bytes(cls, data, index=0):
+        """The face, or ``UnsupportedOperation`` where FreeType refuses the font."""
+        try:
+            return super().from_bytes(data, index=index)
+        except ft.FT_Exception as error:
+            raise UnsupportedOperation(f"FreeType cannot read the font: {error}") from error
+
+    @classmethod
     def outlines(cls, data, index=0):
         """The face whose outlines FreeType scales, whatever bitmap strikes it has."""
         face = cls.from_bytes(data, index=index)

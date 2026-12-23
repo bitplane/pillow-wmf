@@ -12,13 +12,13 @@ from functools import cached_property, lru_cache
 from itertools import takewhile
 from pathlib import Path
 
-from fontTools.ttLib import TTCollection
+from fontTools.ttLib.sfnt import readTTCHeader
 
 from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
 from .constants import DEVICE_DEFAULT_FONT
 from .font import FontFace
-from .font_tables import FONT_ERRORS, NumberedFont, character_ranges, has_symbol_map, post_header
+from .font_tables import NumberedFont, character_ranges, has_symbol_map, post_header, reading_font
 from .font_weight import simulates_bold, weight_cost
 from .gdi import UnsupportedOperation
 from .objects import FontRequest
@@ -155,10 +155,10 @@ class InstalledFace:
         if self.characters is not None:
             return self.characters
         try:
-            with NumberedFont(self.path, fontNumber=self.index, lazy=True) as font:
+            with reading_font(), NumberedFont(self.path, fontNumber=self.index, lazy=True) as font:
                 ranges = character_ranges(font)
                 return Coverage(font.getBestCmap() or ()) if ranges is None else Coverage.of_ranges(ranges)
-        except FONT_ERRORS:
+        except FormatError:
             return None
 
     @property
@@ -195,6 +195,32 @@ def _raster_faces(path):
         )
 
 
+def _outline_face(path, index) -> InstalledFace | None:
+    """The installed entry of an outline font, None without outlines or a family name."""
+    with reading_font(), NumberedFont(path, fontNumber=index, lazy=True) as font:
+        if not any(tag in font for tag in ("glyf", "CFF ", "CFF2")):
+            return None
+        family = font["name"].getBestFamilyName()
+        if not family:
+            return None
+        os2 = font["OS/2"]
+        category = "sans"
+        if post_header(font)[1]:
+            category = "mono"
+        elif 1 <= os2.sFamilyClass >> 8 <= 7:
+            category = "serif"
+        return InstalledFace(
+            path,
+            index,
+            family,
+            os2.usWeightClass,
+            bool(os2.fsSelection & 1),
+            has_symbol_map(font),
+            category,
+            postscript="glyf" not in font,
+        )
+
+
 def catalogue(paths):
     for path in sorted(set(map(Path, paths))):
         if path.suffix.lower() in RASTER_SUFFIXES:
@@ -203,39 +229,23 @@ def catalogue(paths):
             except (OSError, FormatError, UnsupportedOperation):
                 continue  # Undrawable modules.
             continue
-        try:
-            count = 1
-            if path.suffix.lower() in {".ttc", ".otc"}:
-                with TTCollection(path, lazy=True) as collection:
-                    count = len(collection.fonts)
-            for index in range(count):
-                with NumberedFont(path, fontNumber=index, lazy=True) as font:
-                    if not any(tag in font for tag in ("glyf", "CFF ", "CFF2")):
-                        continue
-                    family = font["name"].getBestFamilyName()
-                    if not family:
-                        continue
-                    os2 = font["OS/2"]
-                    category = "sans"
-                    if post_header(font)[1]:
-                        category = "mono"
-                    elif 1 <= os2.sFamilyClass >> 8 <= 7:
-                        category = "serif"
-                    symbol = has_symbol_map(font)
-                    yield InstalledFace(
-                        path,
-                        index,
-                        family,
-                        os2.usWeightClass,
-                        bool(os2.fsSelection & 1),
-                        symbol,
-                        category,
-                        postscript="glyf" not in font,
-                    )
-        except FONT_ERRORS:
-            # A stale inventory entry or unsupported installed face must not
-            # prevent use of other fonts. No WMF-supplied paths are searched.
-            continue
+        # A stale inventory entry or unsupported installed face must not
+        # prevent use of other fonts, nor a damaged one that of the others in
+        # its collection. No WMF-supplied paths are searched.
+        count = 1
+        if path.suffix.lower() in {".ttc", ".otc"}:
+            try:
+                with reading_font(), path.open("rb") as file:
+                    count = readTTCHeader(file).numFonts
+            except FormatError:
+                continue
+        for index in range(count):
+            try:
+                face = _outline_face(path, index)
+            except FormatError:
+                continue
+            if face is not None:
+                yield face
 
 
 @lru_cache(maxsize=16)
@@ -259,7 +269,7 @@ def _parsed_face(path, stamp, index, raster):
         if raster:
             return BitmapFontFace.from_path(path)[index]
         return FontFace.from_path(path, index=index)
-    except (*FONT_ERRORS, UnsupportedOperation, FormatError):
+    except (OSError, UnsupportedOperation, FormatError):
         return None
 
 

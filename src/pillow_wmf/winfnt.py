@@ -218,6 +218,8 @@ def read_fnt(data: bytes) -> FntFont:
     first, last = header["first_char"], header["last_char"]
     if height <= 0 or last < first:
         raise FormatError("Invalid font cell or character range")
+    if header["type"] & TYPE_VECTOR and not (header["horizontal_resolution"] and height != header["internal_leading"]):
+        raise FormatError("Vector font without a resolution or an em")
     flags = unpack_from("<I", data, V2_TABLE)[0] if version == FNT_V3 else 0
     font = FntFont(
         version=version,

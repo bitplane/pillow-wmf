@@ -169,6 +169,7 @@ PROBES = {
         {"font-edges": (), "font-links": ("--links",), "font-links-large": ("--large-links",)},
     ),
     "clip-box": Probe("probe-windows-clip-box.py", output="clip-box"),
+    "recorded-clips": Probe("probe-windows-recorded-clips.py", output="recorded-clips"),
     "arabic": Probe("probe-windows-arabic.py", ("--output", "arabic"), "arabic"),
     **_family(
         "probe-windows-arabic-layout.py",
