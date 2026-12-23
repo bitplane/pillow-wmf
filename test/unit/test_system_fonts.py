@@ -235,8 +235,11 @@ def test_family_substitution_and_default_are_reported_once(installed):
     fonts = SystemFontCollection(paths=[installed("Liberation Sans")])
     assert fonts.resolve(None).family == "Liberation Sans"
     assert fonts.resolve(request()).family == "Liberation Sans"
-    assert len(fonts.substitutions) == 1
-    assert fonts.substitutions[0].reason == "family"
+    assert fonts.resolve(None).family == "Liberation Sans"
+    assert [(item.requested, item.reason) for item in fonts.substitutions] == [
+        ("System", "family"),
+        ("Arial", "family"),
+    ]
 
 
 @pytest.mark.parametrize("family,target", [("Times New Roman", "Liberation Serif"), ("Courier New", "Liberation Mono")])
@@ -775,13 +778,10 @@ def test_request_hints_choose_the_outline_substitute(raster_module, installed, f
 
 
 def test_installed_system_face_is_the_default_font(raster_module, installed):
-    from pillow_wmf.text import DEFAULT_FONT
-
     sans = installed("Liberation Sans")
-    assert SystemFontCollection(paths=[sans]).default_font.face_name == "Arial"
     system = SystemFontCollection(paths=[raster_module("System", weight=700), sans])
-    assert system.default_font == DEFAULT_FONT
     assert system.resolve(None).family == "System"
+    assert not system.substitutions
     configured = request("Liberation Sans")
     assert (
         SystemFontCollection(paths=[raster_module("System", weight=700), sans], default_font=configured)
@@ -792,7 +792,6 @@ def test_installed_system_face_is_the_default_font(raster_module, installed):
 
 
 def test_the_stock_default_font_is_system_unless_configured(installed):
-    """Arial stands in only for a DC with no font selected."""
     sans = installed("Liberation Sans")
     assert SystemFontCollection(paths=[sans]).device_default_font.face_name == "System"
     configured = SystemFontCollection(paths=[sans], default_font=request("Liberation Sans"))

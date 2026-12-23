@@ -41,6 +41,7 @@ from ..constants import (
     BS_NULL,
     BS_PATTERN,
     BS_SOLID,
+    DEVICE_DEFAULT_FONT,
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
     ETO_OPAQUE,
@@ -75,6 +76,7 @@ from ..paint import uses_source
 from ..raster import RasterContext, brush_created, ext_pen_created, text_path_figures
 from ..raster_state import BOX_SHAPES, STATE_CALLS, TEXT_CALLS, DrawingState, Pen, RecordedPath
 from ..stroke import realize_pen, stroke_reach, widened_box
+from ..text import STOCK_FONTS
 from ..trace import TraceContext
 from ..transfer import monochrome_pattern
 from ..world import MWT_IDENTITY, MWT_SET
@@ -676,7 +678,10 @@ class Recorder(TraceContext):
     def _record_get_stock_object(self, a, state, records):
         index = a["index"]
         style = PS_NULL if index == NULL_PEN else BS_NULL if index == NULL_BRUSH else 0
-        self._created(state, _Object(STOCK_OBJECT_KINDS[index], stock=index, style=style))
+        request = STOCK_FONTS.get(index)
+        if index == DEVICE_DEFAULT_FONT and self.fonts is not None:
+            request = self.fonts.device_default_font
+        self._created(state, _Object(STOCK_OBJECT_KINDS[index], stock=index, style=style, request=request))
 
     def _record_create_pen(self, a, state, records):
         style, width, color = a["style"], a["width"], a["color"]

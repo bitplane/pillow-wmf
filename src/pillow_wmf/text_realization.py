@@ -124,6 +124,31 @@ class TextRealization:
         """The selected font; a collection's configured default, or System, stands in for none."""
         return self.fonts.realized_request(self.state.text_state.font or self.fonts.default_font or DEFAULT_FONT)
 
+    def _logical_font(self, request, face):
+        """A stock font as an ordinary font of the logical size that the page makes what Windows draws; any other
+        request as it is.
+
+        Windows' own raster faces stand behind ``StockFont``, so an outline ``face`` in the place of one takes the
+        size of its strike. It scales as any font does where Windows draws an outline face too: on pages that a
+        raster one cannot follow, and where a face of the stock font's own name is installed.
+        """
+        if not isinstance(request, StockFont):
+            return request
+        family = self.fonts.face_name(request).casefold()
+        raster = isinstance(face, BitmapFontFace) and not face.vector
+        if not raster and face.family.casefold() == family:
+            return request.ordinary()
+        scale = across, down = tuple(abs(Fraction(scale)) for scale in self.mapping.linear_scale)
+        advanced = self.mapping.graphics_mode == GM_ADVANCED
+        if advanced and quarter_turns(*self._linear_transform()) is None:
+            return request.ordinary()
+        # The mapper chooses among an installed face's own strikes, but keeps System at any scale.
+        if raster and (not advanced or family == "system"):
+            size = request.height, request.width
+        else:
+            size = None if raster else request.strike(scale if advanced else (1, 1))
+        return request.ordinary(size[0] / down, size[1] / across) if size else request.ordinary()
+
     def _resolve_font(self, request):
         """The face drawing ``request`` at the current mapping's scale."""
         sx, sy = self.mapping.linear_scale
@@ -135,15 +160,17 @@ class TextRealization:
         sx, sy = self.mapping.linear_scale
         request = self._current_font()
         face = self.plain_face or self.fonts.resolve(request, scale=(abs(sx), abs(sy)))
+        # Not even the opaque rectangle is drawn, nor any other part of the run, where GDI cannot realize
+        # the font. Realizing any font takes the device-to-world matrix unless world-to-device is the identity.
+        if not (self.mapping.identity or self.mapping.inverts):
+            raise UnrealizedFont("GDI cannot realize the font")
+        request = self._logical_font(request, face)
         if self._ignores_width(request, face):
             request = replace(request, width=0)
         if self._upward_page():
             # The letters stay upright, but angles run the way the page does.
             request = replace(request, escapement=-request.escapement, orientation=-request.orientation)
-        if not (self.mapping.identity or self.mapping.inverts) or not self._font_realizes(request, face):
-            # Not even the opaque rectangle is drawn, nor any other part of the
-            # run. Realizing any font takes the device-to-world matrix unless
-            # world-to-device is the identity.
+        if not self._font_realizes(request, face):
             raise UnrealizedFont("GDI cannot realize the font")
         if face.vector:
             request, turns = self._reflected_request(request)
@@ -201,8 +228,6 @@ class TextRealization:
             turns = turns or None
         elif min(self.mapping.linear_scale) < 0:
             turns = 0
-        if isinstance(request, StockFont):
-            scale = 1, 1
         square = bool(self.state.text_state.mapper_flags & ASPECT_FILTERING)
         strikes = self.fonts.nearest_strikes(request, face, scale, square=square)
         # A metafile record's font transform keeps the orientation where the world scales.
@@ -232,8 +257,6 @@ class TextRealization:
         scales = (*self._linear_transform(), *(self.font_xform or ()))
         if not all(map(math.isfinite, scales)):
             return False
-        if isinstance(request, StockFont):
-            return True
         m11, m12, m21, m22 = scales[:4]
         if isinstance(face, BitmapFontFace):
             if not face.vector:
