@@ -716,9 +716,9 @@ def record_name(kind: int) -> str:
 
 def emf_plus_only(metafile) -> bool:
     """Whether the file draws with EMF+ and gives GDI no fallback for it."""
-    from ..emfplus.validation import file_header
+    from .. import emfplus  # Never a module of it first: a thread that loads the whole then waits for this one.
 
-    header = file_header(metafile)
+    header = emfplus.validation.file_header(metafile)
     return header is not None and not header.dual
 
 

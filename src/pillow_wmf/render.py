@@ -32,9 +32,9 @@ def _gdi_records(metafile) -> bool:
 
 
 def _file_header(metafile):
-    from .emfplus.validation import file_header
+    from . import emfplus  # Never a module of it first: a thread that loads the whole then waits for this one.
 
-    return file_header(metafile)
+    return emfplus.validation.file_header(metafile)
 
 
 def draw(
