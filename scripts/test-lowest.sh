@@ -26,4 +26,5 @@ uv pip install --python "$venv" pytest pytest-xdist pyyaml
     test/unit/test_system_fonts.py \
     test/unit/test_text_font.py \
     test/unit/test_transparency.py \
-    test/unit/test_wingdings.py
+    test/unit/test_wingdings.py \
+    test/unit/test_wrapped.py

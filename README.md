@@ -15,7 +15,8 @@ with Image.open("drawing.wmf") as image:
     image.save("drawing.png")
 ```
 
-Compressed files, `.wmz` and `.emz`, open in the same way.
+Compressed files, `.wmz` and `.emz`, open in the same way. So do clipboard files,
+`.clp`, and metafiles that still have their clipboard or OLE header.
 
 Omit `load()` to draw at the file's own size. A WMF without a placeable header
 has none, so it takes the shape of the window it sets, 1024 pixels on the longer

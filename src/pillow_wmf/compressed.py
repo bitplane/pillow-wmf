@@ -2,10 +2,6 @@
 
 import struct
 import zlib
-from dataclasses import replace
-from io import BytesIO
-
-from .binary import Limits
 
 SIGNATURE = b"\x1f\x8b\x08"  # Of gzip, with deflate as the method. There is no other.
 HEADER_SIZE = 10
@@ -137,22 +133,6 @@ def read(stream, size: int) -> tuple[bytes, int | None]:
     prefix = stream.read(HEADER_SIZE)
     stream.seek(0)
     return _unpack(stream, size) if accepts(prefix) else (stream.read(size), None)
-
-
-def read_file(stream, limits: Limits) -> tuple[bytes, Limits]:
-    """A metafile from the start of a stream, and the limits to read and draw it with.
-
-    If it is longer than they allow, that is a byte more, for reading to refuse.
-    """
-    data, stored = read(stream, limits.max_bytes + 1)
-    return data, limits if stored is None else replace(limits, stored_bytes=stored)
-
-
-def unpacked(data: bytes, limits: Limits) -> tuple[bytes, Limits]:
-    """The same for the bytes of a file, which are returned as they are if they aren't compressed."""
-    if isinstance(data, bytes) and accepts(data):
-        return read_file(BytesIO(data), limits)
-    return data, limits
 
 
 def packed(data: bytes) -> bytes:
