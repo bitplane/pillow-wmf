@@ -200,6 +200,14 @@ class FontFace:
                 self._shapers[script] = ArabicShaper.read(font, script)
         return self._shapers[script]
 
+    def script_shaper(self, script):
+        """The face's OpenType layout of a script whose letters do not join, read on first use; None without any."""
+        if script not in self._shapers:
+            from .shaped_glyphs import ScriptShaper
+
+            self._shapers[script] = ScriptShaper.read(self, (script,))
+        return self._shapers[script]
+
     def tables(self) -> LaterTables:
         """The font file, to be used in a ``with`` statement, for tables that are read on first use."""
         return LaterTables(self.data, self.index, self.family)
