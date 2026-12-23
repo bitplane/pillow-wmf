@@ -4,6 +4,7 @@ Input no loader accepts remains with Pillow's existing handler.
 """
 
 import math
+import os
 
 from PIL import Image, ImageFile, WmfImagePlugin
 
@@ -13,6 +14,7 @@ from .limits import DEFAULT_MAX_PAINTED_PIXELS
 from .placement import Placement
 from .playback import PlaybackError, PlaybackMode
 from .render import draw
+from .saving import DEFAULT_DPI, emf_bytes, wmf_bytes
 from .system_fonts import SystemFontCollection
 from .wmf import FormatError, Limits
 from .wmf import loader as wmf_loader
@@ -29,7 +31,21 @@ def _loader(prefix):
     return next((loader for loader in LOADERS if loader.accepts(prefix)), None)
 
 
+def _resolution(dpi) -> tuple[float, float]:
+    """The horizontal and vertical resolution that a ``dpi`` option gives as one number or a pair."""
+    pair = tuple(dpi) if isinstance(dpi, (tuple, list)) else (dpi, dpi)
+    if len(pair) != 2 or any(not math.isfinite(v) or v <= 0 for v in pair):
+        raise ValueError("DPI must contain two positive finite values")
+    return pair
+
+
 class WmfImageFile(ImageFile.ImageFile):
+    """An opened WMF or EMF, drawn by ``load``.
+
+    Saving it, in these formats too, writes the pixels that were drawn and not
+    the records. ``Metafile.from_bytes`` reads those, and writes them again.
+    """
+
     format = "WMF"
     format_description = "Windows Metafile"
 
@@ -113,9 +129,7 @@ class WmfImageFile(ImageFile.ImageFile):
         if dpi is not None:
             if self._frame is None:
                 raise ValueError("DPI requires valid placeable bounds; use size instead")
-            density = dpi if isinstance(dpi, tuple) else (dpi, dpi)
-            if len(density) != 2 or any(not math.isfinite(v) or v <= 0 for v in density):
-                raise ValueError("DPI must contain two positive finite values")
+            density = _resolution(dpi)
             left, top, right, bottom = self._frame.bounds
             target = tuple(
                 max(1, int(extent * value / self._frame.units_per_inch))
@@ -152,8 +166,38 @@ def _factory(fp, filename):
     return WmfImagePlugin.WmfStubImageFile(fp, filename)
 
 
+def _write(image, fp, encode):
+    dpi = image.encoderinfo.get("dpi")
+    dpi = DEFAULT_DPI if dpi is None else _resolution(dpi)
+    try:
+        data = encode(image, dpi)
+    except ValueError as error:
+        raise OSError(f"Cannot save the image: {error}") from error
+    fp.write(data)
+
+
+def _save_emf(image, fp, filename):
+    _write(image, fp, emf_bytes)
+
+
+def _save(image, fp, filename):
+    """Write the image as an EMF if the file is named so, or else as a WMF: Pillow has one name for both formats.
+
+    A handler that the application gave to Pillow's own plugin goes first.
+    """
+    if hasattr(WmfImagePlugin.WmfStubImageFile._handler, "save"):
+        WmfImagePlugin._save(image, fp, filename)
+    elif os.path.splitext(os.fsdecode(filename))[1].lower() == ".emf":
+        _save_emf(image, fp, filename)
+    else:
+        _write(image, fp, wmf_bytes)
+
+
 def register():
     # Importing the built-in module above first prevents lazy Pillow plugin
     # initialization from subsequently replacing this registry entry.
     Image.register_open("WMF", _factory, lambda prefix: _loader(prefix) is not None or WmfImagePlugin._accept(prefix))
     Image.register_extension("WMF", ".wmf")
+    Image.register_save("WMF", _save)
+    # For a stream, which has no name to tell the formats apart.
+    Image.register_save("EMF", _save_emf)

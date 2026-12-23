@@ -55,6 +55,7 @@ import frame_micrometre_fixtures
 import half_pixel_fixtures
 import malformed_emf_cases
 import pal_indices_pattern_cases
+import saved_image_fixtures
 import scaled_em_fixtures
 import text_path_fixtures
 import text_width_fixtures
@@ -399,6 +400,7 @@ def drawings():
     yield from dib_malformed_cases.emf_cases()
     yield from core_dib_pattern_cases.emf_cases()
     yield from usage_feature_fixtures.emf_cases()
+    yield from saved_image_fixtures.emf_cases()
     yield from pal_indices_pattern_cases.emf_cases()
     yield from alpha_flag_cases.emf_cases()
     yield from alpha_bitfields_cases.cases()

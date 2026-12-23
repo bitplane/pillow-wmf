@@ -3,6 +3,10 @@
 from dataclasses import dataclass
 
 from ._values import freeze_fields
+from .binary import pack
+
+# The bits of a pixel and Pillow's name for its layout in a DIB, for each image mode that fits one unchanged.
+IMAGE_MODES = {"1": (1, "1"), "L": (8, "L"), "P": (8, "P"), "RGB": (24, "BGR")}
 
 
 @dataclass(frozen=True)
@@ -151,3 +155,35 @@ class BitmapData:
             raise ValueError("Unknown bitmap representation")
         if not isinstance(self.data, bytes):
             raise TypeError("Bitmap data must be immutable bytes")
+
+    @classmethod
+    def from_image(cls, image) -> "BitmapData":
+        """A packed DIB with exactly the pixels of a Pillow image, for calls such as ``stretch_dib``.
+
+        Images in modes 1, L, P and RGB fit without a change. Others raise
+        ValueError, because converting them loses something: transparency, the
+        range of the samples or the exact colours.
+        """
+        image.load()
+        if image.has_transparency_data:
+            raise ValueError(
+                "The image has transparency, which a DIB cannot keep: paste it on a background first, "
+                'or drop the transparency with convert("RGBA").convert("RGB")'
+            )
+        if image.mode not in IMAGE_MODES:
+            raise ValueError(f"A DIB cannot keep the pixels of mode {image.mode}: convert the image to RGB, L, P or 1")
+        depth, layout = IMAGE_MODES[image.mode]
+        width, height = image.size
+        if not width or not height:
+            raise ValueError("The image has no pixels")
+        stride = (width * depth + 31) // 32 * 4
+        if stride * height >= 1 << 32:
+            raise ValueError(f"An image of {width}x{height} pixels is too large for a DIB")
+        if image.mode == "P":
+            # A full table, since pixels may go beyond the palette of the image, where Pillow has black.
+            table = image.im.getpalette("RGB", "BGRX").ljust(1024, b"\0")
+        else:
+            greys = {1: (0, 255), 8: range(256)}.get(depth, ())
+            table = b"".join(bytes((grey, grey, grey, 0)) for grey in greys)
+        header = pack("IiiHHIIiiII", 40, width, height, 1, depth, 0, stride * height, 0, 0, 0, 0)
+        return cls("dib", header + table + image.tobytes("raw", layout, stride, -1))
