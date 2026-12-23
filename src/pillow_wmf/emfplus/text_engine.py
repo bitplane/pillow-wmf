@@ -29,7 +29,7 @@ from .glyphs import (
     sideways,
     upright_cell,
 )
-from .inks import Ink
+from .inks import PatternInk, SolidInk
 from .objects import Font
 from .outline import Outline
 from .single import Matrix, PointF, add, divide, f32, sub
@@ -38,11 +38,11 @@ from .text_layers import (
     HIGHEST_CONTRAST,
     Layer,
     glyph_box,
-    inked_layer,
     limited_contrast,
     mask_layers,
     merged_glyphs,
     misread,
+    pattern_layer,
 )
 
 NO_GLYPH = 0xFFFF
@@ -304,12 +304,11 @@ class TextEngine:
         )
         return realization and self._shared(realization)
 
-    def draw(
-        self, text: Text, realization: Realization, color: int, contrast: int, *, copy: bool, ink: Ink | None = None
-    ) -> list[Layer]:
+    def draw(self, text: Text, realization: Realization, contrast: int, *, copy: bool) -> list[Layer]:
+        """The layers of a text in the ink of its stage."""
         if realization.source is None:
-            return self._paths(text, realization, color, ink)
-        return self._bitmaps(text, realization, color, contrast, copy=copy, ink=ink)
+            return self._paths(text, realization)
+        return self._bitmaps(text, realization, contrast, copy=copy)
 
     def character_glyphs(self, face: FontFace, characters: str) -> tuple[int, ...]:
         if self.fonts.symbolic(face):
@@ -341,11 +340,9 @@ class TextEngine:
 
     # Bitmaps
 
-    def _bitmaps(
-        self, text: Text, realization: Realization, color: int, contrast: int, *, copy: bool, ink: Ink | None
-    ) -> list[Layer]:
+    def _bitmaps(self, text: Text, realization: Realization, contrast: int, *, copy: bool) -> list[Layer]:
         source, smoothing = realization.source, realization.smoothing
-        area = text.stage.area
+        area, ink = text.stage.area, text.stage.ink
         hidden = False  # Whether any glyph with pixels is wholly outside the clip.
         left, top, right, bottom = text.stage.clip
         limit = 4 * (right - left) * (bottom - top) + (1 << 22)
@@ -360,16 +357,16 @@ class TextEngine:
             (x, across), (y, down) = divmod(x, smoothing.across), divmod(y, smoothing.down)
             charge_bitmap_work(GLYPH_WORK)
             mask = source.mask(index, across, down, limit)
-            if copy and ink is None and smoothing is Smoothing.NONE:
+            if copy and isinstance(ink, SolidInk) and smoothing is Smoothing.NONE:
                 mask = misread(mask)
             if mask.pixels:
                 placed.append((x + mask.bearing[0], y + mask.bearing[1], mask))
         layers = []
         batches = [[glyph] for glyph in placed] if realization.separate else [placed]
-        if ink is not None:
+        if isinstance(ink, PatternInk):
             contrast = limited_contrast(contrast, smoothing)
             return [
-                inked_layer(
+                pattern_layer(
                     [glyph for glyph in batch if area.overlaps(glyph_box([glyph]))], area, smoothing, contrast, ink
                 )
                 for batch in batches
@@ -383,12 +380,12 @@ class TextEngine:
                 boxed = bool(batch) and area.encloses(glyph_box(batch)) and not (hidden and not realization.separate)
             for group in groups:
                 if (merged := merged_glyphs(group, text.stage.clip, smoothing)) is not None:
-                    layers += mask_layers(merged, smoothing, color, contrast, boxed=boxed)
+                    layers += mask_layers(merged, smoothing, ink, contrast, boxed=boxed)
         return [replace(layer, runs=text.stage.visible(iter(layer.runs))) for layer in layers]
 
     # Paths
 
-    def _paths(self, text: Text, realization: Realization, color: int, ink: Ink | None) -> list[Layer]:
+    def _paths(self, text: Text, realization: Realization) -> list[Layer]:
         """Glyphs as one path in world units, anti-aliased if the hint smooths other than by ClearType."""
         design = self._design(text)
         origins = text.world_origins(realization)
@@ -417,8 +414,8 @@ class TextEngine:
             points += [(add(x, u), add(y, v)) for u, v in outline.points]
             types += outline.types
         grid = EIGHT_BY_FOUR if realization.smoothing is Smoothing.GRAY else None
-        stage = replace(text.stage, grid=grid, ink=ink)
-        return [Layer(aliased.fill_shape(Outline(tuple(points), bytes(types), True), stage), color, grid, ink=ink)]
+        stage = replace(text.stage, grid=grid)
+        return [Layer(aliased.fill_shape(Outline(tuple(points), bytes(types), True), stage), stage.ink, grid)]
 
     def _design(self, text: Text) -> GlyphSource:
         """The face's outlines at one pixel per font unit.

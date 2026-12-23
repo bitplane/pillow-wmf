@@ -11,6 +11,7 @@ from pillow_wmf.emfplus.blending import covered, premultiplied
 from pillow_wmf.emfplus.compositing import SOURCE_COPY, SOURCE_OVER, Compositing, gamma_over
 from pillow_wmf.emfplus.constants import CompositingMode, CompositingQuality, SmoothingMode
 from pillow_wmf.emfplus.drawing import FillRects
+from pillow_wmf.emfplus.inks import SolidInk
 from pillow_wmf.mapping import ReferenceDevice
 
 GAMMA = Compositing(gamma=True)
@@ -118,7 +119,7 @@ def test_every_run_is_painted_pixel_by_pixel(way, opacity):
             for x in range(start, end):
                 under = (*reversed(graphics.image.getpixel((x, y))), opacity or 255)
                 expected[x, y] = way.combined(bytes((blue, green, red, alpha)), bytes(under))
-        graphics.paint(spans, color, EIGHT_BY_FOUR, way)
+        graphics.paint(spans, SolidInk(color), EIGHT_BY_FOUR, way)
         for (x, y), value in expected.items():
             assert color_at(graphics, x, y) == int.from_bytes(value, "little")
 

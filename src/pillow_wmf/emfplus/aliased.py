@@ -3,8 +3,8 @@
 ``fill`` and ``stroke`` take one drawing record and return the pixels that it
 covers, as spans in painting order. The caller chooses the objects that the
 record names, and paints the spans, which are within the stage's clip already.
-Nothing here depends on a colour except whether a pen is an opaque solid one,
-because GDI+ then draws thin lines in another way.
+The pixels depend on the stage's ink where GDI+ draws in another way with some
+brushes.
 
 That is without anti-aliasing. A stage with a ``grid`` has it: the spans then
 tell how much of their pixels is covered, as a fourth item.
@@ -84,16 +84,15 @@ class Stage:
 
     ``grid`` turns anti-aliasing on; see ``antialias.grid_of``.
 
-    ``ink`` is the brush if it is not a solid one. It learns of each shape
-    before that shape's spans.
+    ``ink`` is the brush. It learns of each shape before that shape's spans.
     """
 
     matrix: Matrix
     area: Area
+    ink: Ink
     dpi: float = 96.0
     grid: Grid | None = None
     dpi_y: float = 0.0
-    ink: Ink | None = None
 
     @property
     def clip(self) -> Clip:
@@ -184,8 +183,7 @@ def _enclosed(box: RectF, stage: Stage) -> bool:
 def _fill_figures(figures: list[Polygon], winding: bool, stage: Stage) -> Iterator[Drawn]:
     if stage.grid is None:
         return stage.visible(whole_pixels(figures, winding, stage.clip))
-    numbered = stage.ink is not None and stage.ink.numbered
-    return stage.visible(coverage(figures, winding, stage.clip, stage.grid, numbered=numbered))
+    return stage.visible(coverage(figures, winding, stage.clip, stage.grid, numbered=stage.ink.numbered))
 
 
 def _fill_outline(outline: Outline, matrix: Matrix, stage: Stage) -> Iterator[Drawn]:
@@ -196,7 +194,7 @@ def _fill_outline(outline: Outline, matrix: Matrix, stage: Stage) -> Iterator[Dr
 def _fill_path(outline: Outline, box: RectF, stage: Stage) -> Iterator[Drawn]:
     """Fill an outline with these bounds on the device, as GDI+ fills a path with a brush."""
     matrix = stage.matrix
-    if stage.ink is not None and (scaled := stage.ink.begin(box, path=True)) is not None:
+    if (scaled := stage.ink.begin(box, path=True)) is not None:
         scale, matrix = scaled
         outline = outline.transformed(scale)
     return _fill_outline(outline, matrix, stage)
@@ -225,8 +223,7 @@ def fill_rectangles(rects: Iterable[RectF], stage: Stage) -> Iterator[Drawn]:
     )
     if stage.matrix.simple and stage.grid is None:
         if _within(area):
-            if stage.ink is not None:
-                stage.ink.begin(area, whole=True)
+            stage.ink.begin(area, whole=True)
             for x, y, width, height in boxes:
                 if width > 0 and height > 0:
                     yield from stage.visible(_pixels(((x, y), (add(x, width), add(y, height))), stage))
@@ -264,7 +261,7 @@ def _near(pen: PenStyle, stage: Stage, *, inset: bool) -> Clip | None:
     Not where dashes or anchors are measured along them, nor where the stroke's
     pixels or bounds count beyond the clip: an inset pen's, or a brush's.
     """
-    if pen.dashed or pen.anchored or inset or stage.ink is not None:
+    if pen.dashed or pen.anchored or inset or stage.ink.bounded:
         return None
     reach = pen.reach(stage.matrix, stage.dpi, 3)
     if not reach < LIMIT:
@@ -344,8 +341,7 @@ def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
             parts += _inner_pixels(figures, area, stage)
         else:
             parts += [vertices for vertices, _ in polygons(area, IDENTITY, stage.clip)]
-    if stage.ink is not None:
-        stage.ink.begin(bounds([(f32(x) / 16, f32(y) / 16) for part in parts for x, y in part], IDENTITY))
+    stage.ink.begin(bounds([(f32(x) / 16, f32(y) / 16) for part in parts for x, y in part], IDENTITY))
     return _fill_figures(parts, True, stage)
 
 
@@ -355,15 +351,14 @@ def _wide(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
     area = _widened(figures, pen, stage)
     if area is None:
         return ()
-    if stage.ink is not None:
-        stage.ink.begin(bounds(area.points, IDENTITY))
+    stage.ink.begin(bounds(area.points, IDENTITY))
     return _fill_outline(area, IDENTITY, stage)
 
 
-def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF, *, opaque: bool) -> Iterable[Drawn]:
+def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF) -> Iterable[Drawn]:
     """The spans of one figure. ``box`` is the bounds that GDI+ has found for the whole record."""
     matrix, clip = stage.matrix, stage.clip
-    walked = opaque and stage.grid is None
+    walked = stage.ink.walks and stage.grid is None
     if not (pen.plain_caps and pen.hairline(matrix, stage.dpi)):
         return _wide(figures, pen, stage)
     if pen.dashed:
@@ -377,22 +372,20 @@ def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF, *, opaque
         return hairline.lines(dashes, matrix, stage.area, cut=cut, joined=False)
     if walked and not figures.curved:
         return hairline.lines(figures, matrix, stage.area, cut=not _enclosed(box, stage))
-    if stage.ink is not None:
-        stage.ink.begin(box)
+    stage.ink.begin(box)
     return _fill_figures(hairline.outlines(figures, matrix, clip), True, stage)
 
 
-def stroke_shape(figures: Outline, pen: PenStyle, stage: Stage, *, opaque: bool) -> Iterator[Drawn]:
-    """Stroke an outline with a pen whose brush is one solid, ``opaque`` colour or anything else."""
+def stroke_shape(figures: Outline, pen: PenStyle, stage: Stage) -> Iterator[Drawn]:
     count = len(figures.points)
     box = _grown(bounds(figures.points, stage.matrix), pen.reach(stage.matrix, stage.dpi, count))
     if not count or not _visible(box, stage):
         return iter(())
     with bounded_geometry():
-        return iter(_stroke(figures, pen, stage, box, opaque=opaque))
+        return iter(_stroke(figures, pen, stage, box))
 
 
-def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage, *, opaque: bool) -> Iterator[Drawn]:
+def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage) -> Iterator[Drawn]:
     rects = tuple(rects)
     if not rects:
         return
@@ -413,7 +406,7 @@ def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage, *, op
     for rect in rects:
         if rect[2] > EPSILON and rect[3] > EPSILON:
             with bounded_geometry():
-                spans = _stroke(rectangle(rect), pen, stage, box, opaque=opaque)
+                spans = _stroke(rectangle(rect), pen, stage, box)
             yield from spans
 
 
@@ -438,8 +431,7 @@ def fill_region(region: Region, stage: Stage) -> Iterator[Drawn]:
             area = region_area(region, stage.matrix, stage.clip) & Area(stage.clip)
         except UnknownNode:
             return iter(())
-    if stage.ink is not None:
-        stage.ink.begin(box, whole=True)
+    stage.ink.begin(box, whole=True)
     if stage.grid is None:
         return stage.visible(iter(area))
     return stage.visible((*span, stage.grid.full) for span in area)
@@ -457,19 +449,15 @@ def fill(record: Record, stage: Stage, path: Path | None = None, region: Region 
     return fill_shape(shape(record), stage)
 
 
-def stroke(record: Record, pen: Pen, stage: Stage, *, opaque: bool, path: Path | None = None) -> Iterator[Drawn]:
-    """The pixels that a drawing record paints with the brush of its pen.
-
-    ``opaque`` tells whether that brush is a solid colour with an alpha of 255,
-    which makes no difference with anti-aliasing.
-    """
+def stroke(record: Record, pen: Pen, stage: Stage, path: Path | None = None) -> Iterator[Drawn]:
+    """The pixels that a drawing record paints with the brush of its pen, which is that of the stage."""
     style = PenStyle.of(pen)
     match record:
         case fixed.DrawPath() | fixed.StrokeFillPath():
-            return stroke_shape(path_outline(path), style, stage, opaque=opaque)
+            return stroke_shape(path_outline(path), style, stage)
         case drawing.DrawRects():
-            return stroke_rectangles(record.rects, style, stage, opaque=opaque)
-    return stroke_shape(shape(record), style, stage, opaque=opaque)
+            return stroke_rectangles(record.rects, style, stage)
+    return stroke_shape(shape(record), style, stage)
 
 
 def clear(stage: Stage) -> Iterator[Span]:
