@@ -1862,6 +1862,36 @@ def gradient_rop2(d):
         d.add(variable.GradientFill((0, 0, 0, 0), 2, vertices, ((0, 1, 2),)))
 
 
+def mirrored_shapes(d):
+    """Shapes with inside-frame pens of odd and even widths, and an ordinary one, on mirrored pages.
+
+    By an extent across, by a world transform down and both ways, and by the layout.
+    """
+    d.add(fixed.SetMapMode(8), fixed.SetWindowExtEx(128, 128))
+    pages = ((-142, 154), None), ((142, 154), (1.0, -1.0)), ((142, 154), (-1.0, -1.0)), ((142, 154), None)
+    for page, (extent, world) in enumerate(pages):
+        left, top = page % 2 * 64, page // 2 * 64
+        if page == 3:
+            d.add(fixed.SetLayout(1))
+        across, down = world or (1.0, 1.0)
+        d.add(fixed.SetViewportExtEx(*extent))
+        # The reference device, whose right edge the layout measures from, is 1024 pixels wide.
+        d.add(fixed.SetViewportOrgEx(896 if page == 3 else left + 63 * (across * extent[0] < 0), top + 63 * (down < 0)))
+        d.add(fixed.SetWorldTransform(across, 0.0, 0.0, down, 0.0, 0.0))
+        d.brush(BS_SOLID, 0xCC8844)
+        for column, (style, width) in enumerate(((PS_INSIDEFRAME, 3), (PS_INSIDEFRAME, 4), (PS_SOLID, 3))):
+            d.pen(style, width, 0x402010)
+            x = 1 + 14 * column
+            d.add(fixed.Ellipse(x, 1, x + 12, 12), fixed.RoundRect(x, 14, x + 12, 25, 7, 6))
+            d.add(fixed.Arc(x, 27, x + 12, 38, x + 14, 30, x - 2, 36))
+            d.add(fixed.Chord(x, 40, x + 12, 51, x + 14, 43, x - 2, 49))
+            y = 1 + 13 * column
+            d.add(fixed.Pie(43, y, 55, y + 11, 57, y + 3, 41, y + 9))
+        # A pen that fills its box, whose edges are the wrong way round.
+        d.pen(PS_INSIDEFRAME, 11, 0x402010)
+        d.add(fixed.Ellipse(55, 51, 43, 40))
+
+
 def rotated_insideframe(d):
     """PS_INSIDEFRAME shapes under a rotating and a shearing world transform."""
     transforms = (
@@ -3294,6 +3324,7 @@ FEATURES = (
     ("invalid-modes", invalid_modes, (128,)),
     ("state-calls", state_calls, (128,)),
     ("layout-turns", layout_turns, (128,)),
+    ("mirrored-shapes", mirrored_shapes, (128,)),
     ("stroke-bounds", stroke_bounds, (128,)),
     ("low-gammas", low_gammas, (128,)),
     ("color-adjustment-combos", color_adjustment_combos, (128,)),
