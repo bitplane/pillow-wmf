@@ -29,6 +29,7 @@ import text_encoding_cases
 import text_fixtures
 import text_layout_cases
 import text_option_cases
+import turned_cell_cases
 import unknown_function_cases
 import usage_feature_fixtures
 import vector_page_cases
@@ -64,6 +65,7 @@ def cases(*, corpus=False):
 def all_cases():
     yield from vector_page_cases.cases()
     yield from stock_font_cases.wmf_cases()
+    yield from turned_cell_cases.wmf_cases()
     yield from vertical_text_cases.cases()
     yield from pen_integration_fixtures.cases()
     short = Recorder()

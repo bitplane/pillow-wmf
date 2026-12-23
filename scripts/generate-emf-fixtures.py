@@ -67,6 +67,7 @@ import scaled_em_fixtures
 import stock_font_cases
 import text_path_fixtures
 import text_width_fixtures
+import turned_cell_cases
 import upright_cell_fixtures
 import usage_feature_fixtures
 import vertical_text_cases
@@ -456,6 +457,7 @@ def drawings():
     yield from scaled_em_fixtures.cases()
     yield from upright_cell_fixtures.cases()
     yield from stock_font_cases.emf_cases()
+    yield from turned_cell_cases.emf_cases()
     yield from cleartype_reach_fixtures.cases()
     yield from aligned_extent_fixtures.cases()
     yield from accent_fixtures.cases()

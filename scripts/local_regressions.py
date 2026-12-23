@@ -114,6 +114,8 @@ bidi-double-byte-dx
 bidi-vector-turned-natural
 vector-half-turned-mirrored
 text-without-font
+text-turned-cell-heights
+text-turned-cell-alignment
 text-vertical-aligned
 text-vertical-spaced
 text-vertical-cells
