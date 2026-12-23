@@ -45,6 +45,11 @@ def too_tall(contours) -> bool:
     return rows * (24 if len(contours) == 1 else 32) >= 2**31 - 32
 
 
+def too_far(edges) -> bool:
+    """Whether GDI fails to make a region with these edges."""
+    return any(not -REGION_LIMIT <= edge < REGION_LIMIT for edge in edges)
+
+
 def _combined_row(first, second, keep) -> tuple[int, ...]:
     """The endpoints of what ``keep`` chooses from two rows. Each endpoint changes whether its row has what follows."""
     endpoints = []
@@ -125,8 +130,10 @@ class RegionMask:
 
     @cached_property
     def bounds(self) -> Rectangle:
-        """The smallest rectangle around a region that has any pixels."""
+        """The smallest rectangle around a region."""
         rows = [endpoints for _, _, endpoints in self.bands if endpoints]
+        if not rows:
+            return 0, 0, 0, 0
         tops = [(top, bottom) for top, bottom, endpoints in self.bands if endpoints]
         return min(row[0] for row in rows), tops[0][0], max(row[-1] for row in rows), tops[-1][1]
 
@@ -450,8 +457,12 @@ class ClipRegion:
                 return self.select(region)
             return ClipRegion(region.clipped(surface), self.meta, (None, RGN_COPY, region))
         mask = RegionMask.from_rectangles((surface,)) if self.mask is None else self.mask
-        if not self.history and mode in _EDITED and isinstance(region, RegionMask) and region.rectangle:
-            return self.select(_EDITED[mode](mask, region.rectangle))
+        if not self.history and mode in _EDITED and isinstance(region, RegionMask):
+            if region.rectangle:
+                return self.select(_EDITED[mode](mask, region.rectangle))
+            if mode == RGN_AND and mask.rectangle:
+                inside = _overlap(region.bounds, mask.rectangle) == region.bounds
+                return self.select(region if inside else region.clipped(mask.rectangle))
         history = None
         if self.history or isinstance(region, PolygonRegion):
             history = (self.history or (None, RGN_COPY, mask), mode, region)
@@ -459,8 +470,11 @@ class ClipRegion:
         return ClipRegion(_COMBINED[mode](mask, region), self.meta, history)
 
     def offset(self, dx: int, dy: int, surface: Rectangle) -> "ClipRegion":
-        """Move the clip, if there is one. The meta region stays where it is."""
+        """Move the clip, if there is one and GDI can. The meta region stays where it is."""
         if self.mask is None:
+            return self
+        left, top, right, bottom = self.mask.bounds
+        if too_far((left + dx, top + dy, right + dx, bottom + dy)):
             return self
         if self.history is None:
             return self.select(self.mask.offset(dx, dy))

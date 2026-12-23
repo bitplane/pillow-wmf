@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 from itertools import islice
 
 from .bitmap import DIBLayout, RGBBitmap
-from .clip import REGION_LIMIT, ClipRegion, PolygonRegion, Region, RegionMask, too_tall
+from .clip import ClipRegion, PolygonRegion, Region, RegionMask, too_far, too_tall
 from .color_adjustment import NEUTRAL, ColorAdjustment
 from .constants import (
     AD_CLOCKWISE,
@@ -315,8 +315,9 @@ class DrawingState:
         """What IntersectClipRect or ExcludeClipRect changes the clip by, or None if the call fails."""
         mapping = self.mapping
         if not mapping.rotated:
-            return RegionMask.from_rectangles(((*mapping.clip_point(left, top), *mapping.clip_point(right, bottom)),))
-        if any(not -REGION_LIMIT <= edge < REGION_LIMIT for edge in (left, top, right, bottom)):
+            edges = *mapping.clip_point(left, top), *mapping.clip_point(right, bottom)
+            return None if too_far(edges) else RegionMask.from_rectangles((edges,))
+        if too_far((left, top, right, bottom)):
             return None
         # Under rotation the clip rectangle becomes a filled parallelogram:
         # IntersectClipRect rounds its corners to device pixels first,
@@ -326,7 +327,13 @@ class DrawingState:
             polygon = [tuple(16 * value for value in mapping.device_point(*point)) for point in corners]
         else:
             polygon = [mapping.fixed_point(*point) for point in corners]
-        return None if too_tall((polygon,)) else PolygonRegion((polygon,))
+        if too_tall((polygon,)):
+            return None
+        sides = zip(polygon, polygon[1:] + polygon[:1], strict=True)
+        if name == "intersect_clip_rect" and all((x0 == x1) != (y0 == y1) for (x0, y0), (x1, y1) in sides):
+            xs, ys = ({value // 16 for value in values} for values in zip(*polygon, strict=True))
+            return RegionMask.from_rectangles(((min(xs), min(ys), max(xs), max(ys)),))  # Turned by a right angle.
+        return PolygonRegion((tuple(polygon),))
 
     # The current position
 

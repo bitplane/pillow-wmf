@@ -26,6 +26,7 @@ import heapq
 import struct
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
+from functools import lru_cache
 from itertools import batched
 from math import isfinite
 
@@ -108,7 +109,7 @@ REFERENCE_MICROMETRES = (270933, 203200)
 
 Rect = tuple[int, int, int, int]
 EMPTY_BOX: Rect = (0, 0, -1, -1)
-# What ExcludeClipRect cuts from on a recording DC without a clip region.
+# What IntersectClipRect and ExcludeClipRect change on a recording DC without a clip region.
 UNCLIPPED = RegionMask.from_rectangles(((-32768, -32768, 32767, 32767),))
 
 
@@ -219,16 +220,8 @@ def _turned_box(contours) -> Rect | None:
 
 
 def _mask_box(mask: RegionMask) -> Rect:
-    if not mask.bands:
-        return EMPTY_BOX
     left, top, right, bottom = mask.bounds
     return left, top, right - 1, bottom - 1
-
-
-def _within_rectangle(box: Rect, region: Region) -> bool:
-    """Whether a region is one rectangle around all of a box."""
-    rectangle = region.rectangle if isinstance(region, RegionMask) else None
-    return rectangle is not None and _intersection(box, _mask_box(region)) == box
 
 
 def _pixels(region: Region, box: Rect) -> RegionMask:
@@ -236,9 +229,15 @@ def _pixels(region: Region, box: Rect) -> RegionMask:
     if isinstance(region, RegionMask):
         return region
     left, top, right, bottom = box
-    if bottom - top > MAX_CLIP_PATH_ROWS:  # A turned rectangle too tall to scan: the rest is far out of sight.
-        top, bottom = max(top, -MAX_CLIP_PATH_ROWS // 2), min(bottom, MAX_CLIP_PATH_ROWS // 2)
     return region.clipped((left, top, right + 1, bottom + 1))
+
+
+def _outlives(region: Region, box: Rect, other: Region, other_box: Rect) -> bool:
+    """Whether a path's region stays as it is, box and all, in the RGN_AND with one rectangle around it."""
+    if not isinstance(region, PolygonRegion) or _intersection(box, other_box) != box:
+        return False
+    mask = _pixels(other, other_box)
+    return mask.rectangle is not None and _mask_box(mask) == other_box
 
 
 def _region_box(spans, contours) -> Rect:
@@ -425,6 +424,7 @@ class Recorder(TraceContext):
         self._budget = GeometryBudget.for_picture(
             *device.pixels, DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_PAINTED_PIXELS
         )
+        self._turned_pixels = lru_cache(4)(_pixels)  # A loop often sets the same large clip rectangle again.
 
     # Bookkeeping -----------------------------------------------------------
 
@@ -1371,19 +1371,19 @@ class Recorder(TraceContext):
         """
         if mode not in range(1, 6):
             return
-        clip, clip_box = state.clip, state.clip_box
-        if clip.mask is None and mode not in (RGN_AND, RGN_COPY):  # The surface is what changes.
-            clip = clip.select(RegionMask.from_rectangles(((0, 0, *self.device.pixels),)))
-            clip_box = _mask_box(clip.mask)
-        if mode == RGN_COPY or clip.mask is None or (mode == RGN_AND and _within_rectangle(box, clip.mask)):
-            state.clip, state.clip_box = clip.select(region), box
-        elif mode != RGN_AND or not _within_rectangle(clip_box, region):
-            shared = _intersection(clip_box, box) or EMPTY_BOX
-            with self._budget.activate():
-                clip = clip.select(_pixels(clip.mask, shared if mode == RGN_AND else clip_box))
+        clip, clip_box = state.clip.mask, state.clip_box
+        if clip is None and mode not in (RGN_AND, RGN_COPY):  # The surface is what changes.
+            clip = RegionMask.from_rectangles(((0, 0, *self.device.pixels),))
+            clip_box = _mask_box(clip)
+        with self._budget.activate():
+            if mode == RGN_COPY or clip is None or (mode == RGN_AND and _outlives(region, box, clip, clip_box)):
+                state.clip, state.clip_box = state.clip.select(region), box
+            elif mode != RGN_AND or not _outlives(clip, clip_box, region, box):
+                shared = _intersection(clip_box, box) or EMPTY_BOX
+                clip = state.clip.select(_pixels(clip, shared if mode == RGN_AND else clip_box))
                 region = _pixels(region, shared if mode in (RGN_AND, RGN_DIFF) else box)
                 state.clip = clip.combine(region, mode, clip_box)
-            state.clip_box = _mask_box(state.clip.mask)
+                state.clip_box = _mask_box(state.clip.mask)
 
     def _record_intersect_clip_rect(self, a, state, records):
         records.append(fixed.IntersectClipRect(**a))
@@ -1391,16 +1391,19 @@ class Recorder(TraceContext):
 
     def _record_exclude_clip_rect(self, a, state, records):
         records.append(fixed.ExcludeClipRect(**a))
-        if state.clip.mask is None:
-            state.clip, state.clip_box = state.clip.select(UNCLIPPED), _mask_box(UNCLIPPED)
         self._combine_clip_rect(state, "exclude_clip_rect", a, RGN_DIFF)
 
     def _combine_clip_rect(self, state, name, a, mode):
+        if state.clip.mask is None:
+            state.clip, state.clip_box = state.clip.select(UNCLIPPED), _mask_box(UNCLIPPED)
         shape = state.clip_shape(name, **a)
-        if shape is not None:
-            turned = isinstance(shape, PolygonRegion)
-            box = (_turned_box(shape.contours) or EMPTY_BOX) if turned else _mask_box(shape)
-            self._combine_clip(state, shape, box, mode)
+        if isinstance(shape, PolygonRegion):  # A turned rectangle, of which only what the clip reaches counts.
+            with self._budget.activate():
+                shape = self._turned_pixels(shape, state.clip_box)
+                state.clip = state.clip.select(_pixels(state.clip.mask, state.clip_box))
+            state.clip_box = _mask_box(state.clip.mask)
+        if shape is not None:  # Or the call fails.
+            self._combine_clip(state, shape, _mask_box(shape), mode)
 
     def _record_offset_clip_region(self, a, state, records):
         records.append(fixed.OffsetClipRgn(a["x"], a["y"]))
@@ -1408,8 +1411,9 @@ class Recorder(TraceContext):
             dx, dy = state.mapping.clip_displacement(a["x"], a["y"])
             left, top, right, bottom = state.clip_box
             with self._budget.activate():
-                state.clip = state.clip.offset(dx, dy, state.clip_box)
-            state.clip_box = (left + dx, top + dy, right + dx, bottom + dy)
+                moved = state.clip.offset(dx, dy, state.clip_box)
+            if moved is not state.clip and state.clip_box != EMPTY_BOX:  # Or the call does nothing.
+                state.clip, state.clip_box = moved, (left + dx, top + dy, right + dx, bottom + dy)
 
     def _record_set_meta_region(self, a, state, records):
         """The clip region narrows the meta region and is then as if never set."""
