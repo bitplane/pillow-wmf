@@ -31,7 +31,9 @@ from math import copysign, floor
 from ..binary import ResourceLimitError
 from ..bitmap import read_dib
 from ..bitmap16 import read_bitmap16
+from ..clip import region_outlines
 from ..constants import (
+    ALTERNATE,
     BS_HATCHED,
     BS_NULL,
     BS_SOLID,
@@ -171,6 +173,12 @@ def _across(points) -> Rect | None:
     return box and (box[0] >> 4, box[1] >> 4, (box[2] + 15) >> 4, (box[3] + 15) >> 4)
 
 
+def _spanned(points) -> Rect | None:
+    """The pixels whose corners lie between 28.4 points, the far edges left out."""
+    left, top, right, bottom = ((edge + 15) >> 4 for edge in _box(points))
+    return (left, top, right - 1, bottom - 1) if left < right and top < bottom else None
+
+
 def _box(points) -> Rect | None:
     points = tuple(points)
     if not points:
@@ -190,11 +198,22 @@ def _log_font(request: FontRequest) -> LogFont:
     return LogFont(**values, face_name=encoded.ljust(FACE_NAME_BYTES, b"\0"))
 
 
-def _fill_box(contours, left, top, right, bottom, fill_mode) -> Rect:
-    """``_region_box`` of the contours' fill, scanned row by row within the given pixel bounds."""
+def _fill_box(contours, fill_mode) -> Rect:
+    """``_region_box`` of the fill of closed 28.4 contours, scanned row by row."""
+    left, top, right, bottom = _box(point for points in contours for point in points)
+    left, top, right, bottom = left // 16 - 1, top // 16 - 1, right // 16 + 2, bottom // 16 + 2
     if bottom - top > MAX_CLIP_PATH_ROWS:
         raise ResourceLimitError("Clip path row limit exceeded")
     return _region_box(coverage_spans(contours, left, top, right, bottom, fill_mode=fill_mode), contours)
+
+
+def _turned_box(contours) -> Rect | None:
+    """The box of the pixels that filling a rotated region's 28.4 contours covers."""
+    try:
+        box = _fill_box(contours, ALTERNATE) if contours else EMPTY_BOX
+    except ResourceLimitError:  # Too tall to scan: a pixel more is far out of sight.
+        return _spanned(point for points in contours for point in points)
+    return box if box != EMPTY_BOX else None
 
 
 def _region_box(spans, contours) -> Rect:
@@ -880,10 +899,9 @@ class Recorder(TraceContext):
         if state.layout & 1:
             sx = -sx  # A mirrored DC's page runs leftward.
         (px, py), (mx, my) = self.device.pixels, self.device.millimetres
-        return tuple(
-            float32(float32(float32(float32(mm) * float32(scale)) * 100) / float32(pixels))
-            for mm, scale, pixels in ((mx, sx, px), (my, sy, py))
-        )
+        # GDI multiplies by the 100 last across and first down.
+        across, down = float32(float32(mx * sx) * 100), float32(float32(sy * 100) * my)
+        return float32(across / px), float32(down / py)
 
     def _text_record(self, state, x, y, units, options, rectangle, advances, bounds):
         data = b"".join(ord(unit).to_bytes(2, "little") for unit in units)
@@ -1426,12 +1444,7 @@ class Recorder(TraceContext):
         None for a path without figures, which makes no region and keeps the clip.
         """
         contours = tuple(list(path.flattened().vertices) for path in state.path_figures(close=True))
-        if not contours:
-            return None
-        xs = [x for points in contours for x, _ in points]
-        ys = [y for points in contours for _, y in points]
-        left, top, right, bottom = min(xs) // 16 - 1, min(ys) // 16 - 1, max(xs) // 16 + 2, max(ys) // 16 + 2
-        return _fill_box(contours, left, top, right, bottom, state.polygon_fill_mode)
+        return _fill_box(contours, state.polygon_fill_mode) if contours else None
 
     def _record_end_path(self, a, state, records):
         records.append(fixed.EndPath())
@@ -1477,11 +1490,30 @@ class Recorder(TraceContext):
             box = _union(box, (left, top, right - 1, bottom - 1))
         return box or EMPTY_BOX
 
+    def _drawn_region(self, state, geometry: RegionGeometry) -> Rect | None:
+        """The device pixels of a region that is drawn, as its corners map; rotated, its outline is filled."""
+        mapping = state.mapping
+        if mapping.rotated:
+            loops = region_outlines(geometry.rectangles)
+            return _turned_box([[mapping.fixed_point(*point) for point in loop] for loop in loops])
+        box = None
+        for left, top, right, bottom in geometry.rectangles:
+            x0, y0, x1, y1 = _box((mapping.region_point(left, top), mapping.region_point(right, bottom)))
+            if x0 < x1 and y0 < y1:
+                box = _union(box, (x0, y0, x1 - 1, y1 - 1))
+        return box
+
+    def _filled_corners(self, state, left, top, right, bottom) -> Rect | None:
+        """The pixels that filling a rotated rectangle covers, from the pixels its corners fall on."""
+        corners = ((left, top), (right, top), (right, bottom), (left, bottom))
+        return _turned_box([[(16 * x, 16 * y) for x, y in (self._device(state, *corner) for corner in corners)]])
+
     def _clip_rect(self, state, a) -> Rect:
         """The inclusive box of a clip rectangle: its corners' pixels, the far edges left out."""
         left, top, right, bottom = a["left"], a["top"], a["right"], a["bottom"]
-        corners = ((left, top), (right, top), (right, bottom), (left, bottom))
-        x0, y0, x1, y1 = _box(self._device(state, x, y) for x, y in corners)
+        if state.mapping.rotated:
+            return self._filled_corners(state, left, top, right, bottom) or EMPTY_BOX
+        x0, y0, x1, y1 = _box((self._device(state, left, top), self._device(state, right, bottom)))
         return x0, y0, x1 - 1, y1 - 1
 
     def _record_intersect_clip_rect(self, a, state, records):
@@ -1547,17 +1579,19 @@ class Recorder(TraceContext):
     def _record_fill_region(self, a, state, records):
         geometry = self._region(state, a["region"])
         brush = self._written(state, a["brush"], records)[0]
-        bounds = self._region_bounds(geometry)
-        records.append(variable.FillRgn(bounds=bounds, brush=brush, region=region_data(geometry.rectangles)))
+        bounds = self._clipped(state, self._drawn_region(state, geometry))
+        records.append(
+            variable.FillRgn(bounds=bounds or EMPTY_BOX, brush=brush, region=region_data(geometry.rectangles))
+        )
         self._draw(state, bounds)
 
     def _record_frame_region(self, a, state, records):
         geometry = self._region(state, a["region"])
         brush = self._written(state, a["brush"], records)[0]
-        bounds = self._region_bounds(geometry)
+        bounds = self._clipped(state, self._drawn_region(state, geometry))
         records.append(
             variable.FrameRgn(
-                bounds=bounds,
+                bounds=bounds or EMPTY_BOX,
                 brush=brush,
                 width=a["width"],
                 height=a["height"],
@@ -1568,20 +1602,36 @@ class Recorder(TraceContext):
 
     def _record_paint_region(self, a, state, records):
         geometry = self._region(state, a["region"])
-        bounds = self._region_bounds(geometry)
-        records.append(variable.PaintRgn(bounds=bounds, region=region_data(geometry.rectangles)))
+        bounds = self._clipped(state, self._drawn_region(state, geometry))
+        records.append(variable.PaintRgn(bounds=bounds or EMPTY_BOX, region=region_data(geometry.rectangles)))
         self._draw(state, bounds)
 
     def _record_invert_region(self, a, state, records):
         geometry = self._region(state, a["region"])
-        bounds = self._region_bounds(geometry)
-        records.append(variable.InvertRgn(bounds=bounds, region=region_data(geometry.rectangles)))
+        bounds = self._clipped(state, self._drawn_region(state, geometry))
+        records.append(variable.InvertRgn(bounds=bounds or EMPTY_BOX, region=region_data(geometry.rectangles)))
         self._draw(state, bounds)
 
     # Transfers
 
-    def _transfer_bounds(self, state, x, y, width, height) -> Rect:
-        return self._device_rect(state, x, y, x + width, y + height)
+    def _transfer_bounds(self, state, x, y, width, height, *, mirrored=False) -> Rect | None:
+        """The pixels between two opposite corners, without the right and bottom ones.
+
+        A ``mirrored`` transfer leaves out those of its second corner instead,
+        which a page that runs backward has on the left or at the top.
+        """
+        first, last = self._device(state, x, y), self._device(state, x + width, y + height)
+        left, top, right, bottom = _box((first, last))
+        if left == right or top == bottom:
+            return None
+        dx, dy = (int(mirrored and a > b) for a, b in zip(first, last, strict=True))
+        return left + dx, top + dy, right - 1 + dx, bottom - 1 + dy
+
+    def _blend_bounds(self, state, x, y, width, height) -> Rect | None:
+        if state.mapping.rotated:
+            corners = ((x, y), (x + width, y), (x + width, y + height), (x, y + height))
+            return _spanned(state.mapping.fixed_point(*corner) for corner in corners)
+        return self._transfer_bounds(state, x, y, width, height, mirrored=True)
 
     def _transfer(self, cls, bounds, values, state, records, *blocks):
         """Record a transfer into the device ``bounds``, as far as the clipping lets it draw."""
@@ -1590,7 +1640,7 @@ class Recorder(TraceContext):
         records.append(_offset_record(cls, values, *blocks))
         self._draw(state, bounds)
 
-    def _blit(self, cls, a, state, records, *, source=True, extra=None, mask=None):
+    def _blit(self, cls, a, state, records, *, source=True, extra=None, mask=None, place=None):
         values = {key: a[key] for key in ("x", "y", "width", "height")}
         values |= {"src_m11": 1.0, "src_m22": 1.0}
         values |= extra or {}
@@ -1598,7 +1648,7 @@ class Recorder(TraceContext):
         if source and a.get("source") is not None:
             values |= {"src_x": a["src_x"], "src_y": a["src_y"], "background": _source_background(a["source"], state)}
             blocks = (device_bitmap(a["source"]), mask)
-        bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"])
+        bounds = (place or self._transfer_bounds)(state, a["x"], a["y"], a["width"], a["height"])
         self._transfer(cls, bounds, values, state, records, *blocks)
 
     def _record_pat_blt(self, a, state, records):
@@ -1643,11 +1693,11 @@ class Recorder(TraceContext):
 
     def _record_alpha_blend(self, a, state, records):
         sizes = {"src_width": a["src_width"], "src_height": a["src_height"], "blend": a["blend"]}
-        self._blit(bitmaps.AlphaBlend, a, state, records, extra=sizes)
+        self._blit(bitmaps.AlphaBlend, a, state, records, extra=sizes, place=self._blend_bounds)
 
     def _record_transparent_blt(self, a, state, records):
         sizes = {"src_width": a["src_width"], "src_height": a["src_height"], "transparent": a["transparent"]}
-        self._blit(bitmaps.TransparentBlt, a, state, records, extra=sizes)
+        self._blit(bitmaps.TransparentBlt, a, state, records, extra=sizes, place=self._blend_bounds)
 
     def _record_mask_blt(self, a, state, records):
         if a["source"] is None:
@@ -1663,8 +1713,8 @@ class Recorder(TraceContext):
 
     def _record_plg_blt(self, a, state, records):
         (x0, y0), (x1, y1), (x2, y2) = a["points"]
-        corners = ((x0, y0), (x1, y1), (x2, y2), (x1 + x2 - x0, y1 + y2 - y0))
-        box = self._device_box(state, corners)
+        corners = [state.mapping.fixed_point(x, y) for x, y in a["points"]]
+        corners.append(tuple(b + c - a for a, b, c in zip(*corners, strict=True)))
         values = {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
         values |= {key: a[key] for key in ("src_x", "src_y", "src_width", "src_height", "mask_x", "mask_y")}
         values |= {"src_m11": 1.0, "src_m22": 1.0, "mask_usage": 2}
@@ -1672,22 +1722,24 @@ class Recorder(TraceContext):
         mask = None if a["mask"] is None else mask_bitmap(a["mask"])
         if mask is None and a["mask"] is not None:
             return  # GDI fails a PlgBlt whose mask is not a 1-bpp bitmap.
-        bounds = (box[0], box[1], box[2] - 1, box[3] - 1)
-        self._transfer(bitmaps.PlgBlt, bounds, values, state, records, device_bitmap(a["source"]), mask)
+        self._transfer(bitmaps.PlgBlt, _spanned(corners), values, state, records, device_bitmap(a["source"]), mask)
 
     def _record_set_dib_to_device(self, a, state, records):
         values = {key: a[key] for key in ("x", "y", "src_x", "src_y", "start_scan", "scan_count")}
         values |= {"src_width": a["width"], "src_height": a["height"]}
-        self._packed_transfer(bitmaps.SetDIBitsToDevice, a, values, state, records)
+        x, y = self._device(state, a["x"], a["y"])  # Its size is in pixels.
+        bounds = (x, y, x + a["width"] - 1, y + a["height"] - 1)
+        self._packed_transfer(bitmaps.SetDIBitsToDevice, bounds, a, values, state, records)
 
     def _record_stretch_dib(self, a, state, records):
         keys = ("x", "y", "width", "height", "src_x", "src_y", "src_width", "src_height", "rop")
-        self._packed_transfer(bitmaps.StretchDIBits, a, {key: a[key] for key in keys}, state, records)
+        mirrored = not state.mapping.rotated
+        bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"], mirrored=mirrored)
+        self._packed_transfer(bitmaps.StretchDIBits, bounds, a, {key: a[key] for key in keys}, state, records)
 
-    def _packed_transfer(self, cls, a, values, state, records):
+    def _packed_transfer(self, cls, bounds, a, values, state, records):
         """Record a transfer of a packed DIB, which is written as given."""
         usage = a["color_usage"]
-        bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"])
         self._transfer(cls, bounds, values | {"usage": usage}, state, records, split_dib(a["source"], usage))
 
     def _record_gradient_fill(self, a, state, records):

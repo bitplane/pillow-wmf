@@ -10,6 +10,8 @@ from .bitmap_font import BitmapFontFace
 from .constants import (
     ASPECT_FILTERING,
     GM_ADVANCED,
+    MM_LOMETRIC,
+    MM_TWIPS,
 )
 from .font_scaler import default_em_height, fix
 from .freetype_face import UnrealizedFont
@@ -63,11 +65,21 @@ class TextRealization:
         return tuple(-1 if scale < 0 else 1 for scale in self.font_xform)
 
     def _linear_transform(self):
-        """The world-to-device linear part (m11, m12, m21, m22), page scaling included."""
+        """The world-to-device linear part (m11, m12, m21, m22), page scaling included.
+
+        GM_ADVANCED keeps letters upright on the pages in metric units, which run upward.
+        """
         if self.mapping.rotated:
-            return self.mapping.device_world[:4]
-        (sx, _), (sy, _) = self.mapping._transform()
-        return (sx, 0.0, 0.0, sy)
+            m11, m12, m21, m22 = self.mapping.device_world[:4]
+        else:
+            (m11, _), (m22, _) = self.mapping._transform()
+            m12 = m21 = 0.0
+        if self._upward_page():
+            m21, m22 = -m21, -m22
+        return m11, m12, m21, m22
+
+    def _upward_page(self):
+        return not self._compatible_text() and MM_LOMETRIC <= self.mapping.mode <= MM_TWIPS
 
     def _world_identity(self):
         return tuple(self.mapping.world[:4]) == (1, 0, 0, 1)

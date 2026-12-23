@@ -418,12 +418,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             return region.transformed(lambda x, y: (self.surface.width - x, y))
         return region
 
-    def _region_point(self, x: int, y: int) -> tuple[int, int]:
-        """Region corners: GM_ADVANCED takes the ceiling of each 28.4 coordinate."""
-        if self.mapping.graphics_mode == GM_ADVANCED:
-            return tuple((value + 15) // 16 for value in self.mapping.fixed_point(x, y))
-        return self._point(x, y)
-
     def _path_point(self, x: int, y: int) -> tuple[int, int]:
         """A 28.4 path vertex: whole pixels in GM_COMPATIBLE, sixteenths in GM_ADVANCED.
 
@@ -1739,9 +1733,9 @@ class RasterContext(ExecutionContext[DrawingState]):
                 return  # An unmapped region is drawn as it is, without a path.
             if name == "frame_region":
                 footprint = frame_footprint(a["width"], a["height"], *self.mapping.linear_scale)
-                region = region.frame(*footprint, point=self._region_point)
+                region = region.frame(*footprint, point=self.mapping.region_point)
             else:
-                region = region.transformed(self._region_point)
+                region = region.transformed(self.mapping.region_point)
         brush = self._region_brush(a["brush"]) if "brush" in a else self._state.brush
         for left, top, right, bottom in region.rectangles():
             if name == "invert_region":

@@ -203,7 +203,7 @@ class TextRuns(TextRealization):
             # an odd width with its extra pixel after the reference point.
             extra_pixel_after=turns == 0 and sx < 0,
             precise_origin=precise_origin,
-            reflected=sx < 0 or sy < 0,
+            reflected=(sx < 0 or sy < 0) and not self._upward_page(),
             reference=reference,
             device_run=(
                 self.mapping.graphics_mode == GM_ADVANCED
