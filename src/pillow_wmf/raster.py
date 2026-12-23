@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
+from PIL import Image
+
 from .bitmap import RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
 from .bitmap16 import read_bitmap16
 from .blit import EdgeStretchAxis, StretchAxis
@@ -289,9 +291,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         width: int,
         height: int,
         *,
-        background=(255, 255, 255),
+        background: str | tuple[int, ...] = (255, 255, 255),
         limits: Limits | None = None,
-        trace_calls: bool = True,
+        trace_calls: bool = False,
         fonts: FontCollection | None = None,
     ):
         limits = limits if limits is not None else DEFAULT_LIMITS
@@ -352,7 +354,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         return self._geometry_budget
 
     @property
-    def image(self):
+    def image(self) -> Image.Image:
         """The live canvas owned by ``surface``."""
         return self.surface.image
 

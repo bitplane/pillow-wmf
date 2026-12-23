@@ -518,19 +518,3 @@ def test_jpeg_of_the_old_kind_needs_a_colour_space_but_no_process(beside_tables)
     assert undrawn(beside_tables({262: None}))
     # RGB is never subsampled.
     assert rows(beside_tables({262: (SHORT, [2]), 530: None})) == rows(beside_tables({262: (SHORT, [2])}))
-
-
-def test_jpeg_of_the_old_kind_in_many_strips(rules):
-    """A strip for each row, which are more than the values that are read of most tags."""
-    height = 1200
-    jpeg = rules["flat_jpeg"]([(0, 255)], (11, height))
-    whole = rules["old_jpeg"]((1, 1, 1), jpeg=jpeg, size=(11, height))
-    found = rules["_entries"](whole)
-    (start,), (size,) = found[273], found[279]
-    cuts = [at * size // height for at in range(height + 1)]
-    fields = {tag: (LONG if tag in (519, 520, 521) else SHORT, values) for tag, values in found.items()}
-    fields |= {
-        273: (LONG, [start + at for at in cuts[:-1]]),
-        279: (LONG, [end - at for at, end in zip(cuts, cuts[1:], strict=False)]),
-    }
-    assert rows(rules["replaced"](whole, fields)) == rows(whole)

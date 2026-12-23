@@ -1,6 +1,8 @@
 """Draw a WMF or an EMF completely; ``play`` draws what can be drawn and says what cannot."""
 
 import logging
+import os
+from typing import BinaryIO
 
 from PIL import Image
 
@@ -82,7 +84,7 @@ def draw(
             else:
                 play_wmf(data, target, strict=True, limits=limits, map_mode=map_mode)
             return target.surface, target.alpha
-        target = RasterContext(*size, fonts=fonts, trace_calls=False, background=page, limits=limits)
+        target = RasterContext(*size, fonts=fonts, background=page, limits=limits)
         if metafile is not None:
             emf_loader.fit(metafile, target, limits)
         else:
@@ -138,14 +140,14 @@ def draw(
 
 
 def render(
-    source,
+    source: str | os.PathLike[str] | bytes | BinaryIO,
     size: tuple[int, int] | None = None,
     *,
     dpi: float | tuple[float, float] | None = None,
     playback: PlaybackMode | str | None = None,
     gdiplus_version: int = 1,
     fonts: FontCollection | None = None,
-    background=None,
+    background: str | tuple[int, ...] | None = None,
     transparent: bool = False,
     limits: Limits | None = None,
 ) -> Image.Image:

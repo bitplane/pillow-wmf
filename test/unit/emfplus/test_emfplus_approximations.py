@@ -18,10 +18,8 @@ ACCEPTED = {
     # Windows converts these colours by its own colour management.
     "CMYK image colours converted by the FOGRA39L profile, not by Windows' own",
     "CIELab image colours converted by LittleCMS, not by Windows' colour management",
-    # Windows draws something unexplained for old-style JPEG in TIFF with its tables in tags, the same in two runs
-    # of the same file; the picture the tables describe is drawn instead. With two tables of each kind for three
-    # samples it draws nearly the same, yet 63 of 1920 pixels differ by up to 127 from three tables of the very same
-    # bytes, which its decoder takes alike: so those are rebuilt as well.
+    # Windows looks for the first strip where these files have something else, such as their tables, and draws that
+    # as pixels, or loses its place in the restart intervals or tiles: see tiff_old_jpeg.
     "JPEG of the old kind in TIFF rebuilt from the tables in its tags, where Windows draws something else",
     # Windows wraps Thai and Lao by a dictionary of its own.
     "Thai or Lao text wrapped between words that ICU's dictionary finds, not Windows'",

@@ -2,6 +2,9 @@
 
 from dataclasses import dataclass
 from functools import cached_property
+from typing import Protocol
+
+from PIL import Image
 
 from ._values import freeze_fields
 from .binary import pack
@@ -110,6 +113,12 @@ class FontRequest:
             raise TypeError("Font face name must be text or an encoded face name")
 
 
+class FormatFont(Protocol):
+    """A font as a file format has it, such as the WMF ``Font``, which says what it is to GDI."""
+
+    def to_gdi(self, operation: str) -> FontRequest: ...
+
+
 @dataclass(frozen=True)
 class PaletteEntries:
     entries: tuple[tuple[int, int, int, int], ...] = ()
@@ -167,7 +176,7 @@ class BitmapData:
             raise TypeError("Bitmap data must be immutable bytes")
 
     @classmethod
-    def from_image(cls, image) -> "BitmapData":
+    def from_image(cls, image: Image.Image) -> "BitmapData":
         """A packed DIB with exactly the pixels of a Pillow image, for calls such as ``stretch_dib``.
 
         Images in modes 1, L, P and RGB fit without a change. Others raise

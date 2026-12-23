@@ -104,10 +104,11 @@ def test_placeable_checksum_and_stream_size():
     assert len(data) == file.header.size * 2 + 22
     assert Metafile.from_bytes(data).to_bytes() == data
     corrupted = data[:20] + bytes([data[20] ^ 1]) + data[21:]
-    with pytest.raises(FormatError, match="checksum.*validate_checksum=False"):
-        Metafile.from_bytes(corrupted)
-    assert Metafile.from_bytes(corrupted, validate_checksum=False).to_bytes() == corrupted
-    assert Metafile.from_bytes(corrupted, validate_checksum=False).to_bytes(canonical=True) == data
+    assert Metafile.from_bytes(corrupted).to_bytes() == corrupted
+    assert Metafile.from_bytes(corrupted).to_bytes(canonical=True) == data
+    assert Metafile.from_bytes(data, validate_checksum=True).to_bytes() == data
+    with pytest.raises(FormatError, match="checksum"):
+        Metafile.from_bytes(corrupted, validate_checksum=True)
     assert PlaceableHeader(-10, -20, 100, 200).checksum_valid  # One that is worked out when written.
 
 
@@ -116,7 +117,7 @@ def test_a_placeable_header_without_a_unit_is_refused():
     data = bytearray(Metafile.build([], placeable=PlaceableHeader(0, 0, 100, 200)).to_bytes())
     data[14:16] = bytes(2)
     with pytest.raises(FormatError, match="header"):
-        Metafile.from_bytes(bytes(data), validate_checksum=False)
+        Metafile.from_bytes(bytes(data))
 
 
 @pytest.mark.parametrize("placeable", [None, PlaceableHeader(-10, -20, 100, 200)])

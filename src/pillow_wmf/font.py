@@ -1,5 +1,6 @@
 """Font faces: their bytes, what GDI reads from their tables, and their realization at a size."""
 
+import os
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cached_property
@@ -102,7 +103,7 @@ class FontFace:
     # Neither raster nor vector, as a face of a ``.fon`` module is.
     vector = False
 
-    def __init__(self, data: bytes, *, index=0):
+    def __init__(self, data: bytes, *, index: int = 0):
         self.data = bytes(data)
         self.index = index
         with reading_font(), NumberedFont(BytesIO(self.data), fontNumber=index) as font:
@@ -325,7 +326,7 @@ class FontFace:
         self._lock = Lock()
 
     @classmethod
-    def from_path(cls, path, *, index=0):
+    def from_path(cls, path: str | os.PathLike[str], *, index: int = 0) -> "FontFace":
         """The face in a file, or the one at ``index`` of a font collection.
 
         Raises ``FormatError`` for a font that ``FontFace`` refuses, and ``OSError`` only for a file that cannot be read.
@@ -333,19 +334,19 @@ class FontFace:
         return cls(Path(path).read_bytes(), index=index)
 
     @classmethod
-    def bundled_wingdings(cls):
+    def bundled_wingdings(cls) -> "FontFace":
         """Load the prebuilt Unicode Wingdings fallback; selection stays explicit."""
         return cls(files("pillow_wmf").joinpath("fonts", "PillowWMFWingdingsFallback.ttf").read_bytes())
 
     @classmethod
-    def bundled_symbol(cls):
+    def bundled_symbol(cls) -> "FontFace":
         """Wine's unmodified Symbol face, retaining its legacy symbol cmap."""
         face = cls(files("pillow_wmf").joinpath("fonts", "symbol", "symbol.ttf").read_bytes())
         face.cmap = {0xF000 | byte: face.cmap[0xF000 | byte] for byte in WINDOWS_SYMBOL_BYTES}
         return face
 
     @classmethod
-    def bundled_sans(cls):
+    def bundled_sans(cls) -> "FontFace":
         """The unmodified Liberation Sans, metric-compatible with Arial."""
         return cls(files("pillow_wmf").joinpath("fonts", "liberation", "LiberationSans-Regular.ttf").read_bytes())
 

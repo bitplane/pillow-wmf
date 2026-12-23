@@ -1,7 +1,7 @@
 """Explicit font selection, encoding policy and linked glyph runs."""
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, replace
@@ -30,7 +30,7 @@ from .font_weight import mapper_weight_cost, simulates_bold
 from .glyph import Glyph
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
-from .objects import EncodedFaceName, FontRequest
+from .objects import EncodedFaceName, FontRequest, FormatFont
 from .raster_font import RasterFont
 from .text_encoding import (
     BLANK_CONTROLS,
@@ -286,18 +286,18 @@ class FontCollection:
 
     def __init__(
         self,
-        faces=(),
+        faces: Iterable[FontFace | BitmapFontFace] = (),
         *,
-        ansi_codepage=1252,
-        oem_codepage=437,
-        mac_codepage=None,
-        aliases=None,
-        fallbacks=None,
-        missing_glyph="notdef",
-        synthesize_styles=True,
-        wingdings_fallback=False,
-        symbol_fallback=False,
-        default_font: FontRequest | None = None,
+        ansi_codepage: int = 1252,
+        oem_codepage: int = 437,
+        mac_codepage: int | None = None,
+        aliases: Mapping[str, str] | None = None,
+        fallbacks: Mapping[str, Iterable[str]] | None = None,
+        missing_glyph: str = "notdef",
+        synthesize_styles: bool = True,
+        wingdings_fallback: bool = False,
+        symbol_fallback: bool = False,
+        default_font: FontRequest | FormatFont | None = None,
     ):
         if ansi_codepage not in CODEPAGE_BITS:
             raise ValueError(f"Unsupported ANSI environment: {ansi_codepage}")
