@@ -26,7 +26,6 @@ from operator import attrgetter
 from ..budget import charge_bitmap_work, charge_painting
 from ..font import FontFace
 from ..font_scaler import OBLIQUE
-from ..gdi import UnsupportedOperation
 from ..numeric import float32
 from . import aliased
 from .antialias import EIGHT_BY_FOUR
@@ -951,27 +950,20 @@ class _Block(_Layout):
                     # The text has been charged for once, but not for shaping what is left of it again and again.
                     charge_bitmap_work(RESHAPED_WORK * (len(visible) - at))
                 begin = at
-                try:
-                    whole = self.shaping.shape(self.face, visible[at:], script, self.cmap, **options)
-                except UnsupportedOperation:
-                    # Shaping that needs the font's own tables gives glyph 0 for what it lacks.
-                    if not falls or self.cmap(visible[at])[0]:
-                        raise
-                    whole = None
+                whole = self.shaping.shape(self.face, visible[at:], script, self.cmap, **options)
             start = at - begin
-            if whole is not None:
-                kept = whole.before_missing(start) if falls else None
-                if kept is None:
-                    yield at, len(visible), (None, whole.head(len(visible) - at, len(whole.glyphs), start))
-                    return
-                if kept.clusters:
-                    yield at, at + len(kept.clusters), (None, kept)
-                    at += len(kept.clusters)
-                    continue
+            kept = whole.before_missing(start) if falls else None
+            if kept is None:
+                yield at, len(visible), (None, whole.head(len(visible) - at, len(whole.glyphs), start))
+                return
+            if kept.clusters:
+                yield at, at + len(kept.clusters), (None, kept)
+                at += len(kept.clusters)
+                continue
             face, end = self.stand_ins.face_for(ord(visible[at]), script), at + 1
             while (
                 end < len(visible)
-                and (not self.cmap(visible[end])[0] if whole is None else whole.lacks(end - begin, start))
+                and whole.lacks(end - begin, start)
                 and self.stand_ins.face_for(ord(visible[end]), script) is face
             ):
                 end += 1
