@@ -3047,14 +3047,14 @@ def devanagari(d):
     face = "Pillow WMF Devanagari"
     ka, ga, ta, na, pa, ya, ra, ssa, a = "\u0915\u0917\u0924\u0928\u092a\u092f\u0930\u0937\u0905"
     virama, nukta, anusvara, i, u, e, o = "\u094d\u093c\u0902\u093f\u0941\u0947\u094b"
-    zwnj, zwj, danda, one = "\u200c\u200d\u0964\u0967"
+    zwnj, zwj = "\u200c\u200d"
     signs = f"{ka}{i}{ka}{u}{ka}{e}{anusvara}{ka}{o}{a}{anusvara}"
     reph = f"{ra}{virama}{ka}{i}{ra}{virama}{ka}{anusvara}{ra}{virama}{ra}"
     half = f"{ka}{virama}{ta}{i}{ga}{virama}{na}{virama}{ya}{i}{ta}{virama}{ta}"
     below = f"{ka}{virama}{ra}{pa}{virama}{ra}{i}{ka}{virama}{ssa}{e}"
     joiners = f"{ka}{virama}{zwj}{ssa}{ka}{virama}{zwnj}{ssa}{ka}{virama}"
     wrong = f"{virama}{ka} {i} {ka}{i}{i} {ka}{nukta}{i}"
-    mixed = f"A{ka}{i}3{one}{danda}{ra}{virama}{ka}A"
+    mixed = f"A{ka}{i}3{ka}{u}{ra}{virama}{ka}A"
     script_cells(
         d,
         (
@@ -3090,14 +3090,13 @@ def indic_scripts(d):
 
 
 def indic_layouts(d):
-    """Indic scripts in fonts of the older layouts, of both and of positions only, and Sinhala.
+    """Indic scripts in fonts of the older layouts and of both, and Sinhala.
 
     Forms below, before and after the base have another glyph for each order of the consonant and its virama.
     """
-    one, more, both, places = (
-        f"Pillow WMF {name}" for name in ("Old Indic", "Old Indic More", "Both Devanagari", "Indic Positions")
-    )
+    one, more, both = (f"Pillow WMF {name}" for name in ("Old Indic", "Old Indic More", "Both Devanagari"))
     sinhala = "\u0d9a\u0dd9\u0d9a\u0ddc\u0dbb\u0dca\u200d\u0d9a\u0d9a\u0dca\u200d\u0dba\u0dda"
+    vowels = "\u0d9a\u0dd9\u0d9a\u0ddc\u0d9a\u0dca\u0d9a\u0dcf A\u0dd9"
     script_cells(
         d,
         (
@@ -3110,9 +3109,9 @@ def indic_layouts(d):
             ((more, "\u0c15\u0c4d\u0c15\u0c30\u0c4d\u200d\u0c15\u0c48"),)
             + ((more, "\u0c95\u0ccd\u0c95\u0cb0\u0ccd\u0c95\u0ccb"),),
             ((both, "\u0915\u094d\u0937\u0915\u094d\u0930\u093f"), (both, "\u0930\u094d\u0915\u094d\u0937", SPACED)),
-            ((places, "\u0915\u093f\u0915\u0947\u0902\u0930\u094d\u0915"),)
-            + ((places, "\u0915\u0915\u0941\u0902\u093f", SPACED),),
-            (("Pillow WMF Universal", sinhala), ("Pillow WMF Universal", sinhala, SPACED)),
+            ((more, "\u0a95\u0acd\u0a95\u0ab0\u0acd\u0a95\u0abf\u0a95\u0acd\u0ab7", SPACED),)
+            + ((more, "\u0a15\u0a4d\u0a30\u0a15\u0a4d\u0a2f\u0a3f", SPACED),),
+            (("Pillow WMF Universal", vowels), ("Pillow WMF Universal", vowels, SPACED)),
             (("Pillow WMF Conjuncts", "\u0d9a\u0dca\u200d\u0dba\u0d9a\u0dca\u200d\u0dc2\u0d9a\u0dca\u0dbb"),)
             + (("Pillow WMF Clusters", sinhala),),
         ),

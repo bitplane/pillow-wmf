@@ -16,6 +16,9 @@ import ctypes
 import gzip
 import json
 import random
+import sys
+import traceback
+from contextlib import contextmanager
 from ctypes import wintypes
 from itertools import product
 from pathlib import Path
@@ -81,6 +84,7 @@ def texts(alphabets):
         letter, virama = alphabet[:2]
         start = ord(letter) & ~0x7F
         extended = (*range(0x1CD0, 0x1D00), *range(0xA8E0, 0xA900), 0x964, 0x965) if start == 0x900 else ()
+        extended += (0xA0, 0x2D, 0x34F, 0x301, 0x200B, 0x200E, 0x200F, 0x2060, 0xFEFF)
         for code in (*range(start, start + 0x80), *extended):
             one = chr(code)
             contexts = "{}", "{0}{1}", "{1}{0}", "{1}{2}{0}", "{1}{0}{1}", "{1}{2}{0}{2}{1}", "{1}{0}{0}", "{0}{2}{1}"
@@ -251,13 +255,16 @@ class Surface:
         self.delete(self.font)
 
 
-def inks(surface, alphabets):
+def inks(surface, uniscribe, alphabets):
     """What random texts of an alphabet draw as they stand, with explicit advances and with wider spaces."""
     result, chance = [], random.Random(492)
     for alphabet in alphabets:
         weights = [5, 7, *(3 for _ in alphabet[2:]), *(1 for _ in COMMON)]
-        for number in range(70):
+        for number in range(200):
             text = "".join(chance.choices(alphabet + COMMON, weights, k=chance.randint(2, 8)))
+            # What the font lacks would have the pixels of a font of Windows' own.
+            if any(isinstance(item[3], str) or 0 in item[3] for item in uniscribe.items(text)):
+                continue
             advances = [chance.randint(15, 45) for _ in text]
             extra = 7 * text.count(" ") + 1 if number % 3 == 0 and " " in text else 0
             row = [text, surface.width(text), surface.drawn(text), advances, surface.drawn(text, advances)]
@@ -290,6 +297,7 @@ def main():
         ("plain-scripts", indic_font.PLAIN_SCRIPTS, "\u0995\u09b0\u09cd\u09bf\u09cb\u0996 A"),
         ("plain-scripts", indic_font.PLAIN_SCRIPTS, "\u0b95\u0bcd\u0bc6\u0bca\u0b99 A"),
         ("devanagari", indic_font.DEVANAGARI, plain + "\u0948\u0946\u0901"),
+        ("devanagari", indic_font.DEVANAGARI, "\u0915\u094d\u0967\u0964\u25cc\u200d 3A"),
         ("old-devanagari", indic_font.OLD_DEVANAGARI, plain),
         ("indic-positions", indic_font.INDIC_POSITIONS, plain),
         ("indic-alternates", indic_font.INDIC_ALTERNATES, plain),
@@ -298,28 +306,40 @@ def main():
     )
     names = dict.fromkeys(f"{name}.ttf" for name, *_ in (*rows, *others))
     files = [ROOT / "test/fonts" / name for name in names]
-    with private_fonts(files), reference_surface(WIDTH, HEIGHT) as (gdi, dc, bits):
+    with private_fonts(files), reference_surface(WIDTH, HEIGHT) as native:
         for name, family, glyphs, alphabets in rows:
-            surface, uniscribe = Surface(gdi, dc, bits, family, -1000), Uniscribe(dc)
-            asked = texts(alphabets) if alphabets else staged()
-            shapes[name] = [list(glyphs or ()), [[text, uniscribe.items(text)] for text in asked]]
-            print(f"{name}: {len(asked)} texts", flush=True)
-            uniscribe.close()
-            surface.close()
-            if alphabets:
-                surface = Surface(gdi, dc, bits, family, -50)
-                drawn[name] = inks(surface, alphabets)
-                surface.close()
+            with selected(native, family, -1000) as (surface, uniscribe):
+                asked = texts(alphabets) if alphabets else staged()
+                shapes[name] = [list(glyphs or ()), [[text, uniscribe.items(text)] for text in asked]]
+                print(f"{name}: {len(asked)} texts", flush=True)
         for name, family, alphabet in others:
-            surface = Surface(gdi, dc, bits, family, -1000)
-            uniscribe = Uniscribe(dc)
-            shapes.setdefault(f"{name} {alphabet}", [[], [[text, uniscribe.items(text)] for text in alphabet]])
-            uniscribe.close()
-            widths[f"{name} {alphabet}"] = extents(surface, alphabet)
-            surface.close()
-    save(output / "shapes.json.gz", shapes)
-    save(output / "ink.json.gz", drawn)
-    save(output / "extents.json.gz", widths)
+            with selected(native, family, -1000) as (surface, uniscribe):
+                shapes[f"{name} {alphabet}"] = [[], [[text, uniscribe.items(text)] for text in alphabet]]
+        save(output / "shapes.json.gz", shapes)
+        for name, family, alphabet in others:
+            with selected(native, family, -1000) as (surface, uniscribe):
+                widths[f"{name} {alphabet}"] = extents(surface, alphabet)
+        save(output / "extents.json.gz", widths)
+        for name, family, _, alphabets in rows:
+            if name in ("indic-positions", "indic-alternates"):
+                continue  # Windows draws them in a font of its own.
+            with selected(native, family, -50) as (surface, uniscribe):
+                drawn[name] = inks(surface, uniscribe, alphabets)
+                print(f"{name}: {len(drawn[name])} texts drawn", flush=True)
+        save(output / "ink.json.gz", drawn)
+
+
+@contextmanager
+def selected(native, family, height):
+    """A font in a DC, and Uniscribe with it. What goes wrong with one font does not take the others' answers along."""
+    surface, uniscribe = Surface(*native, family, height), Uniscribe(native[1])
+    try:
+        yield surface, uniscribe
+    except Exception:
+        traceback.print_exc(file=sys.stdout)
+    finally:
+        uniscribe.close()
+        surface.close()
 
 
 def staged():
