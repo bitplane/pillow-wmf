@@ -1,6 +1,7 @@
 """JPEG files as Windows decodes them: Pillow's pixels, but of files that Pillow does not read to their end too."""
 
 from PIL import Image
+from PIL.TiffImagePlugin import IFDRational
 
 from .decoding import DamagedImage, check_convertible, open_image, per_centimetre, profiled, resolution, rgba
 from .pixels import REFERENCE_DPI, StoredPixels, UnreadableImage
@@ -23,7 +24,8 @@ def load_jpeg(data: bytes, limit: int) -> StoredPixels:
     if "jfif" not in image.info:
         # Without a JFIF segment, the resolution of an Exif one counts.
         exif = image.getexif()
-        unit, density = {2: 1, 3: 2}.get(exif.get(EXIF_UNIT, 2)), tuple(exif.get(tag, 0) for tag in EXIF_DENSITY)
+        unit = {2: 1, 3: 2}.get(exif.get(EXIF_UNIT, 2))
+        density = tuple(_exif_dots(exif.get(tag, 0)) for tag in EXIF_DENSITY)
     dpi = REFERENCE_DPI
     if unit in (1, 2):
         dpi = resolution(*density, float if unit == 1 else per_centimetre)
@@ -41,6 +43,11 @@ def load_jpeg(data: bytes, limit: int) -> StoredPixels:
             except DamagedImage:
                 pass
         raise UnreadableImage("Windows does not draw a JPEG image whose decoder fails before its pixels") from None
+
+
+def _exif_dots(value):
+    """An Exif resolution; Windows takes a few dots at most for one over zero, which are not nothing."""
+    return 1 if isinstance(value, IFDRational) and value.denominator == 0 else value
 
 
 def _jpeg_pixels(image: Image.Image, dpi: tuple[float, float]) -> StoredPixels:

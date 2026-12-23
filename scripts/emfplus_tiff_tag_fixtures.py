@@ -127,18 +127,18 @@ def type_files():
         yield tiff([page(1, 8, GREY, strips=[tile], entries=sixteen | changes)])
     yield from grey(FILL_ORDER, (BYTE, LONG, UNDEFINED), 2)
     for kind in (BYTE, LONG, UNDEFINED):
-        yield float_file(kind)
+        yield tiff([float_page(kind)])
     for kind in (BYTE, SHORT, UNDEFINED):
         yield ccitt_page(3, FAX_STRIPS["2d"], t292=(kind, [1]))
     for kind in (SHORT, UNDEFINED, SLONG, IFD):
         yield old_jpeg_file(LOSSY_FILES["jpeg-444"], {JPEG_FORMAT: (kind, [8])})
 
 
-def float_file(kind):
+def float_page(kind):
     """Greys of 32 bits whose predictor needs a sample format of floating point numbers."""
     floats = float_predicted([((x * 29 + y * 7) % 256) / 255 for y in range(HEIGHT) for x in range(WIDTH)], WIDTH)
     entries = {PREDICTOR: (SHORT, [3]), SAMPLE_FORMAT: one(kind, 3)}
-    return tiff([page(1, 32, GREY, compression=DEFLATE, strips=[stored(floats)], entries=entries)])
+    return page(1, 32, GREY, compression=DEFLATE, strips=[stored(floats)], entries=entries)
 
 
 def more_type_files():
@@ -147,7 +147,7 @@ def more_type_files():
     fields, strips = page(1, 4, GREY)
     yield tiff([(fields | {BITS: (RATIONAL, [8, 2])}, strips)])
     for kind in (SBYTE, SSHORT, SLONG, RATIONAL, SRATIONAL, FLOAT, DOUBLE, IFD):
-        yield float_file(kind)
+        yield tiff([float_page(kind)])
     for kind in (SBYTE, SSHORT, SLONG, RATIONAL, IFD):
         yield tiff([page(4, 8, RGB, entries={EXTRA_SAMPLES: one(kind, 1)})])
     yield from grey(PHOTOMETRIC, (IFD, SSHORT), GREY)

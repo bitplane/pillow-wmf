@@ -32,6 +32,8 @@ def load_tiff(data: bytes, limit: int) -> StoredPixels:
     found = _directory(data)
     if found.ignored.get(tiff_files.COMPRESSION) == tiff_files.IFD:
         raise UnreadableImage("Windows does not open a TIFF image whose compression is the place of a directory")
+    if found.ignored.get(tiff_files.BITS) == tiff_files.DOUBLE:
+        raise UnreadableImage("Windows does not open a TIFF image whose bits per sample are in 64-bit floating point")
     if min(found.value(data, tiff_files.WIDTH, 0), found.value(data, tiff_files.HEIGHT, 0)) < 1:
         raise UnreadableImage("A TIFF image without pixels")
     if not found.values(data, tiff_files.BITS, [1]):  # Without values that can be read, there is one bit.

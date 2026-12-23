@@ -16,8 +16,8 @@ otherwise; Pillow then decodes the samples.
   other samples all take the first. Without these tables there is no picture.
 - The first value of bits per sample counts for all samples, and without
   values that can be read there is one bit; RGB of single bits has levels 0
-  and 255. RGB without
-  samples per pixel has three and CMYK four. Planes of one sample are none.
+  and 255. RGB without samples per pixel has three and CMYK four. Planes of
+  one sample are none.
   In fill order 2 the bits of each stored byte are turned, except in CCITT and
   JPEG; another fill order counts as 1.
 - Windows reads as many strips or tiles as the image has, and ignores further
@@ -32,8 +32,9 @@ otherwise; Pillow then decodes the samples.
   its samples of 16 bits turned; the others are read as little-endian. JPEG
   whose header the decoder refuses draws nothing.
 - Of RGB with further samples, the fourth is alpha, also where it is not
-  declared, and a first extra sample of 1 declares it premultiplied. Grey takes a second sample as alpha if it
-  is declared alpha, premultiplied or not, or in planes if it is not declared; alpha beside indexes is ignored, as
+  declared, and a first extra sample of 1 declares it premultiplied. Grey
+  takes a second sample as alpha if it is declared alpha, premultiplied or
+  not, or in planes if it is not declared; alpha beside indexes is ignored, as
   alpha of 16 bits.
 - RGB of 16 bits goes through linear light, in steps of 1/8192, as GDI+'s
   pixels of 48 bits do, and greys of 16 bits as those of PNG, signed or not.
@@ -63,8 +64,11 @@ from .decoding import inflated, per_centimetre, resolution
 from .light import GREY_STEPS, color_level, light_level
 from .pixels import UnreadableImage, check_size
 
-BYTE, ASCII, SHORT, LONG, RATIONAL, UNDEFINED, SLONG, IFD = 1, 2, 3, 4, 5, 7, 9, 13
-FORMS = {BYTE: "B", SHORT: "H", LONG: "I", RATIONAL: "II", UNDEFINED: "B", SLONG: "i"}
+BYTE, SHORT, LONG, RATIONAL, UNDEFINED = 1, 3, 4, 5, 7
+SBYTE, SSHORT, SLONG, SRATIONAL, DOUBLE, IFD = 6, 8, 9, 10, 12, 13
+INTEGERS = {BYTE: "B", SHORT: "H", LONG: "I", SBYTE: "b", SSHORT: "h", SLONG: "i"}
+NUMBERS = INTEGERS | {RATIONAL: "II", SRATIONAL: "ii"}
+FORMS = NUMBERS | {UNDEFINED: "B"}
 SIZES = {kind: struct.calcsize(form) for kind, form in FORMS.items()}
 WIDTH, HEIGHT, BITS, COMPRESSION, PHOTOMETRIC = 256, 257, 258, 259, 262
 STRIP_OFFSETS, SAMPLES, ROWS_PER_STRIP, STRIP_COUNTS = 273, 277, 278, 279
@@ -98,18 +102,18 @@ SINGLE = frozenset(
 READ = {
     **dict.fromkeys((WIDTH, HEIGHT, COMPRESSION, PHOTOMETRIC, ROWS_PER_STRIP, TILE_WIDTH, TILE_LENGTH), (SHORT, LONG)),
     **dict.fromkeys((STRIP_OFFSETS, STRIP_COUNTS, TILE_OFFSETS, TILE_COUNTS), (SHORT, LONG)),
-    **dict.fromkeys((SAMPLES, PLANAR, PREDICTOR, FILL_ORDER, COLORMAP, RESOLUTION_UNIT), (SHORT,)),
-    **dict.fromkeys((SUBSAMPLING, JPEG_RESTART), (SHORT,)),
+    **dict.fromkeys((SAMPLES, PLANAR, PREDICTOR, FILL_ORDER, COLORMAP, RESOLUTION_UNIT, JPEG_RESTART), (SHORT,)),
     **dict.fromkeys((T4_OPTIONS, T6_OPTIONS, JPEG_FORMAT, JPEG_LENGTH), (LONG,)),
     **dict.fromkeys((JPEG_Q_TABLES, JPEG_DC_TABLES, JPEG_AC_TABLES), (LONG,)),
-    BITS: (BYTE, SHORT, LONG, RATIONAL, SLONG),
+    BITS: NUMBERS,
+    SAMPLE_FORMAT: NUMBERS,
     EXTRA_SAMPLES: (BYTE, SHORT),
-    SAMPLE_FORMAT: (BYTE, SHORT, LONG),
     ACROSS: (RATIONAL,),
     DOWN: (RATIONAL,),
     JPEG_TABLES: (UNDEFINED,),
+    SUBSAMPLING: INTEGERS,  # Known of SHORT and SSHORT.
 }
-COUNTED_AS_MISSING = (ASCII, SHORT, LONG, IFD)  # Of sizes of strips that are not read; in other types they end it.
+COUNTED_AS_MISSING = (SHORT, LONG, IFD)  # Of sizes of strips that are not read; in other types they end it.
 TILE_TAGS = {TILE_WIDTH, TILE_LENGTH, TILE_OFFSETS, TILE_COUNTS}
 # Windows draws something unexplained for these, the same each time; this is the picture the tables describe.
 REBUILT_JPEG = "JPEG of the old kind in TIFF rebuilt from the tables in its tags, where Windows draws something else"
@@ -136,9 +140,17 @@ class Directory:
     ignored: dict[int, int]  # The types of the other tags, which mostly count as missing.
 
     def values(self, data: bytes, tag: int, default=None, most: int = MOST_VALUES):
-        """The first ``most`` values of a tag; a fraction gives two, the numerator first."""
+        """The first ``most`` values of a tag; of a fraction, the numerator."""
         if tag not in self.entries:
             return default
+        return self._numbers(data, tag, most)[:: len(FORMS[self.entries[tag][0]])]
+
+    def fraction(self, data: bytes, tag: int) -> Fraction | None:
+        """The value of a tag of one fraction, or None without one, or if it is one of nothing."""
+        above, below = self._numbers(data, tag, 1) if tag in self.entries else (0, 0)
+        return Fraction(above, below) if below else None
+
+    def _numbers(self, data: bytes, tag: int, most: int) -> list[int]:
         kind, count, field = self.entries[tag]
         form = FORMS[kind]
         numbers = f"{self.order}{min(count, most) * len(form)}{form[0]}"
@@ -188,8 +200,8 @@ def _readable(tag: int, kind: int, count: int, place: int, end: int) -> bool:
 
 def dots_per_inch(data: bytes, found: Directory) -> tuple[float, float]:
     """The resolution that the tags declare. Any unit but centimetres is an inch."""
-    across, down = (Fraction(*pair) if (pair := found.values(data, tag, [0, 0]))[1] else None for tag in (ACROSS, DOWN))
     centimetres = found.value(data, RESOLUTION_UNIT) == CENTIMETRE
+    across, down = found.fraction(data, ACROSS), found.fraction(data, DOWN)
     return resolution(across, down, per_centimetre if centimetres else float)
 
 
@@ -291,7 +303,8 @@ def layout(data: bytes, found: Directory) -> Layout:
     they are given; further ones are ignored. Without sizes, those of strips
     without compression follow from the rows, and a single one of compressed
     data reaches the end of the file. A place at or beyond the end leaves no
-    picture. Without a tile width, the places of tiles are those of strips.
+    picture. The places and sizes may be in the tags of strips or of tiles,
+    whichever the image has, and those of tiles count if it has both.
     """
     width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
     bits = found.values(data, BITS, [1])[0]
@@ -302,14 +315,15 @@ def layout(data: bytes, found: Directory) -> Layout:
     changes: dict = {}
     if tile_width and not tile_length:
         raise UnreadableImage("Windows does not open a TIFF image with a tile width but no tile length")
+    stored_places = TILE_OFFSETS if TILE_OFFSETS in found.entries else STRIP_OFFSETS
+    stored_sizes = TILE_COUNTS if TILE_COUNTS in found.entries else STRIP_COUNTS
     if tile_width:
-        places, sizes_tag = stored_places, stored_sizes = TILE_OFFSETS, TILE_COUNTS
+        places, sizes_tag = TILE_OFFSETS, TILE_COUNTS
+        changes |= dict.fromkeys({STRIP_OFFSETS, STRIP_COUNTS} & found.entries.keys())
         row = (tile_width * bits * chunky + 7) // 8
         each = -(-width // tile_width) * -(-height // tile_length)
     else:
-        places, sizes_tag = stored_places, stored_sizes = STRIP_OFFSETS, STRIP_COUNTS
-        if STRIP_OFFSETS not in found.entries and TILE_OFFSETS in found.entries:
-            stored_places, stored_sizes = TILE_OFFSETS, TILE_COUNTS
+        places, sizes_tag = STRIP_OFFSETS, STRIP_COUNTS
         changes |= dict.fromkeys(TILE_TAGS & found.entries.keys())
         rows = _rows_per_strip(data, found)
         if ROWS_PER_STRIP in found.entries and found.value(data, ROWS_PER_STRIP) != rows:
@@ -317,7 +331,7 @@ def layout(data: bytes, found: Directory) -> Layout:
         row = (width * bits * chunky + 7) // 8
         each = -(-height // rows)
     needed = each * planes
-    if found.ignored.get(stored_sizes, IFD) not in COUNTED_AS_MISSING:
+    if any(found.ignored.get(tag, IFD) not in COUNTED_AS_MISSING for tag in (STRIP_COUNTS, TILE_COUNTS)):
         raise UnreadableImage("Windows does not open a TIFF image whose strips' sizes are in a type it does not read")
     if found.count(stored_places) < needed:
         raise UnreadableImage("Windows does not open a TIFF image with fewer strips or tiles than it needs")
@@ -410,8 +424,8 @@ def normalised(data: bytes, found: Directory) -> bytes:
         changes[PLANAR] = None
     found_layout = layout(data, found)
     changes |= found_layout.changes
-    if compression == RAW and len(found_layout.offsets) == 1:
-        # A single strip of rows without compression is read whole from where it begins, whatever its size.
+    if compression == RAW and found_layout.places == STRIP_OFFSETS and len(found_layout.offsets) == 1:
+        # A single strip without compression is read whole from where it begins, whatever its size, but no tile is.
         whole = min(found_layout.sizes[0], len(data) - found_layout.offsets[0])
         if found_layout.counts != [whole]:
             changes |= {found_layout.places: found_layout.offsets, found_layout.sizes_tag: [whole]}

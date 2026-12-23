@@ -1,7 +1,7 @@
 """TIFF tags that Windows does not read, and damaged headers, as Windows draws them.
 
-The files are those of scripts/emfplus_damaged_image_fixtures.py, whose sheets
-emfplus-images-tiff-tag-counts and emfplus-images-damaged-tags Windows drew.
+The files are those of scripts/emfplus_damaged_image_fixtures.py and
+scripts/emfplus_tiff_tag_fixtures.py, whose sheets Windows drew.
 """
 
 import runpy
@@ -99,16 +99,31 @@ TYPES = {
     "COMPRESSION": {"LONG": READ, "BYTE": MISSING, "UNDEFINED": MISSING, "FLOAT": MISSING, "IFD": NOTHING},
     "WIDTH_TAG": {"LONG": READ, "BYTE": NOTHING, "SLONG": NOTHING, "FLOAT": NOTHING},
     "HEIGHT_TAG": {"LONG": READ, "UNDEFINED": NOTHING, "SLONG": NOTHING},
-    "BITS": {"BYTE": READ, "LONG": READ, "SLONG": READ, "RATIONAL": READ, "UNDEFINED": MISSING, "IFD": MISSING},
+    "BITS": {
+        **dict.fromkeys(("BYTE", "LONG", "SBYTE", "SSHORT", "SLONG", "RATIONAL", "SRATIONAL"), READ),
+        **dict.fromkeys(("UNDEFINED", "FLOAT", "IFD"), MISSING),
+        "DOUBLE": NOTHING,
+    },
+    "SAMPLE_FORMAT": {
+        **dict.fromkeys(("BYTE", "LONG", "SBYTE", "SSHORT", "SLONG", "RATIONAL", "SRATIONAL"), READ),
+        **dict.fromkeys(("UNDEFINED", "FLOAT", "DOUBLE", "IFD"), MISSING),
+    },
     "PHOTOMETRIC": {"LONG": READ, "BYTE": MISSING, "SLONG": MISSING, "RATIONAL": MISSING, "FLOAT": MISSING},
     "SAMPLES": {"BYTE": MISSING, "LONG": MISSING, "UNDEFINED": MISSING, "FLOAT": MISSING},
     "ROWS_PER_STRIP": {"BYTE": MISSING, "UNDEFINED": MISSING, "SLONG": MISSING, "IFD": MISSING},
     "STRIP_OFFSETS": {"SHORT": READ, "SSHORT": NOTHING, "SLONG": NOTHING, "IFD": NOTHING, "FLOAT": NOTHING},
-    "STRIP_COUNTS": {"SHORT": READ, "BYTE": NOTHING, "SSHORT": NOTHING, "UNDEFINED": NOTHING, "SLONG": NOTHING},
+    "STRIP_COUNTS": {
+        "SHORT": READ,
+        "IFD": MISSING,
+        **dict.fromkeys(("BYTE", "ASCII", "SSHORT", "UNDEFINED", "SLONG", "RATIONAL"), NOTHING),
+    },
     "PLANAR": {"BYTE": MISSING, "LONG": MISSING, "UNDEFINED": MISSING},
     "PREDICTOR": {"BYTE": MISSING, "LONG": MISSING, "UNDEFINED": MISSING, "FLOAT": MISSING},
     "FILL_ORDER": {"BYTE": MISSING, "LONG": MISSING, "UNDEFINED": MISSING},
-    "EXTRA_SAMPLES": {"BYTE": READ, "LONG": MISSING, "UNDEFINED": MISSING},
+    "EXTRA_SAMPLES": {
+        "BYTE": READ,
+        **dict.fromkeys(("LONG", "SBYTE", "SSHORT", "SLONG", "UNDEFINED", "RATIONAL", "IFD"), MISSING),
+    },
 }
 
 
@@ -120,6 +135,8 @@ def tag_case(tags, tag):
         return page(1, 8, grey, compression=deflate, strips=[tags["stored"](rows_of(1, 8))])
     if tag == "BITS":
         return page(1, 4, grey)
+    if tag == "SAMPLE_FORMAT":
+        return tags["float_page"](short)
     if tag == "SAMPLES":
         return page(4, 8, rgb)
     if tag == "ROWS_PER_STRIP":
@@ -173,6 +190,23 @@ def test_places_of_tiles_are_those_of_strips_without_a_tile_width(tags):
     assert rows(tags["tiff"]([fields])) == rows(tags["tiff"]([tags["page"](1, 8, tags["GREY"], strips=[data])]))
 
 
+def test_places_of_tiles_count_before_those_of_strips(tags):
+    width, length = tags["TILE_WIDTH"], tags["TILE_LENGTH"]
+    pixels = tags["rows"](1, 8, width=16, height=16)
+
+    def placed(entries):
+        fields, _ = tags["page"](1, 8, tags["GREY"], entries=entries)
+        return tags["replaced"](tags["tiff"]([(fields, [pixels])]), fields)
+
+    strips = {tags["STRIP_OFFSETS"]: (tags["LONG"], [8]), tags["STRIP_COUNTS"]: (tags["LONG"], [256])}
+    tiles = {tags["TILE_OFFSETS"]: (tags["LONG"], [40]), tags["TILE_COUNTS"]: (tags["LONG"], [216])}
+    sixteen = {width: (tags["SHORT"], [16]), length: (tags["SHORT"], [16])}
+    assert rows(placed(strips | tiles)) == rows(placed(tiles)) != rows(placed(strips))
+    # The places of strips are those of tiles where these have none. A tile that is too short is of zeros.
+    assert rows(placed(sixteen | strips)) == rows(tags["tiff"]([tags["page"](1, 8, tags["GREY"])]))
+    assert not any(b"".join(rows(placed(sixteen | strips | tiles))[at][:3] for at in range(8)))
+
+
 def test_more_strips_than_a_count_of_16_bits_are_read(tags):
     data, height = tags["many_strips"]()
     image = load_image(Bitmap.from_file(data))
@@ -212,6 +246,7 @@ def test_numbers_that_a_jpeg_header_cannot_hold(tags):
         {height: (long, [70000])},
         {subsampling: (short, [300, 1])},
         {subsampling: (short, [0, 0])},
+        {subsampling: (tags["SSHORT"], [-1, 1])},
     ):
         assert undrawn(tags["old_jpeg"]((3, 3, 3), changes=changes))
     # Windows draws these two as it does the file without the tag, though not what the tables describe.
