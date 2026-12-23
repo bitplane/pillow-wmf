@@ -132,12 +132,12 @@ def test_committed_reach_shapes_font_is_reproducible(load_script):
 
 def test_committed_accent_fonts_are_reproducible(load_script):
     factory = load_script("accent_font.py")
-    for path, family, whole in (("FONT_PATH", "FAMILY", False), ("WHOLE_PATH", "WHOLE_FAMILY", True)):
-        data = factory["font_bytes"](whole)
-        assert data == factory["font_bytes"](whole) == factory[path].read_bytes()
+    for path, family in factory["FONTS"].items():
+        data = factory["font_bytes"](family)
+        assert data == factory["font_bytes"](family) == path.read_bytes()
         with TTFont(BytesIO(data)) as font:
-            assert font["name"].getDebugName(1) == factory[family]
-            assert bool(font["head"].flags & 8) == whole
+            assert font["name"].getDebugName(1) == family
+            assert bool(font["head"].flags & 8) == (family == factory["WHOLE_FAMILY"])
             glyf, cmap = font["glyf"], font.getBestCmap()
             for letters in factory["LETTERS"].values():
                 assert len(letters) == len(factory["SPOTS"])

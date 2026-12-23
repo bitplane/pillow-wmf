@@ -1,4 +1,4 @@
-"""Build ``test/fonts/accent.ttf`` and ``accent-whole.ttf``, whose instructions move the accents of their letters.
+"""Build ``test/fonts/accent.ttf`` and its kin, whose instructions move the accents of their letters.
 
 Each letter is a composite glyph: a bar with a comb above it, four letters to a
 kind, whose combs begin at other fractions of a pixel. The kinds differ in what
@@ -7,18 +7,21 @@ the letter's own instructions do to the comb and in how they place it; see
 where the edges of the comb's teeth lie at each fifth of a pixel, across and
 down: the pixels that they cover tell where the comb is.
 
-Both fonts turn their instructions off at 18 pixels to the em. The second asks
-for whole pixels to the em in ``head``. The geometry and programs are original
-and dedicated to the public domain under CC0 1.0.
+The fonts turn their instructions off at 18 pixels to the em. ``accent-whole``
+asks for whole pixels to the em in ``head``, ``accent-native`` to have its
+instructions move points across in ClearType too, as newer fonts do. The
+geometry and programs are original and dedicated to the public domain under
+CC0 1.0.
 """
 
 from io import BytesIO
 from pathlib import Path
 
 FAMILY = "Pillow WMF Accent"
-WHOLE_FAMILY = "Pillow WMF Accent Whole"
+WHOLE_FAMILY, NATIVE_FAMILY = f"{FAMILY} Whole", f"{FAMILY} Native"
 FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/accent.ttf"
-WHOLE_PATH = FONT_PATH.with_name("accent-whole.ttf")
+WHOLE_PATH, NATIVE_PATH = (FONT_PATH.with_name(f"accent-{name}.ttf") for name in ("whole", "native"))
+FONTS = {FONT_PATH: FAMILY, WHOLE_PATH: WHOLE_FAMILY, NATIVE_PATH: NATIVE_FAMILY}
 # Component flags.
 ROUND, METRICS, SCALED, UNSCALED = 0x4, 0x200, 0x800, 0x1000
 # Left, right, bottom and top in units. The first corner of the comb, its left bottom, is its origin.
@@ -34,6 +37,7 @@ OFF = 18
 # A program that does nothing: a font program makes it one with instructions.
 FONT_PROGRAM = "PUSH[] 0 FDEF[] ENDF[]"
 PRE_PROGRAM = f"SVTCA[0] MPPEM[] PUSH[] {OFF} EQ[] IF[] PUSH[] 1 1 INSTCTRL[] EIF[]"
+NATIVE_PROGRAM = f"{PRE_PROGRAM} PUSH[] 4 3 INSTCTRL[]"
 
 
 def aligned(point, contours, *, grid="RTG[]"):
@@ -175,7 +179,7 @@ def _composite(components, program):
     return glyph
 
 
-def font_bytes(whole=False):
+def font_bytes(family=FAMILY):
     from fontTools.fontBuilder import FontBuilder
     from fontTools.ttLib import newTable
 
@@ -205,7 +209,6 @@ def font_bytes(whole=False):
     }
     builder.setupHorizontalMetrics(metrics)
     builder.setupHorizontalHeader(ascent=500, descent=-100, lineGap=0)
-    family = WHOLE_FAMILY if whole else FAMILY
     compact = family.replace(" ", "")
     builder.setupNameTable(
         {
@@ -233,7 +236,7 @@ def font_bytes(whole=False):
     )
     builder.setupPost()
     font = builder.font
-    for tag, text in (("fpgm", FONT_PROGRAM), ("prep", PRE_PROGRAM)):
+    for tag, text in (("fpgm", FONT_PROGRAM), ("prep", NATIVE_PROGRAM if family == NATIVE_FAMILY else PRE_PROGRAM)):
         font[tag] = newTable(tag)
         font[tag].program = _assembled(text)
     maxp = font["maxp"]
@@ -243,13 +246,13 @@ def font_bytes(whole=False):
     maxp.maxSizeOfInstructions = max(len(_assembled(text).getBytecode()) for text in programs)
     # Fixed timestamps keep the font byte-for-byte reproducible.
     font["head"].created = font["head"].modified = 3786912000
-    font["head"].flags |= 8 if whole else 0
+    font["head"].flags |= 8 if family == WHOLE_FAMILY else 0
     stream = BytesIO()
     builder.save(stream)
     return stream.getvalue()
 
 
 if __name__ == "__main__":
-    for path, whole in ((FONT_PATH, False), (WHOLE_PATH, True)):
-        path.write_bytes(font_bytes(whole))
+    for path, family in FONTS.items():
+        path.write_bytes(font_bytes(family))
         print(path)
