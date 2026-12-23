@@ -10,7 +10,9 @@ from fontTools.ttLib import TTFont
 from PIL import Image
 
 from .components import UNROUNDED, WHOLE, shift_outline, sized_offsets
+from .font_queries import controls_scan
 from .font_scaler import fix_div, fix_mul
+from .font_tables import FONT_ERRORS
 from .gdi import UnsupportedOperation
 
 # freetype-py shares one FT_Library, whose face list is not thread-safe:
@@ -131,20 +133,46 @@ def _rounded_across(face, index, flags, composites, scales, plain) -> bool:
     return rounded
 
 
+@lru_cache(maxsize=4096)
+def dropout_control(data, index, glyph, across, down) -> dict[str, bool]:
+    """Whether a glyph has dropout control, and whether that fills the tips of its strokes: the arguments of
+    ``scan_outline`` and ``smoothed_mask``.
+
+    The face's programs and the glyph's own decide, by the pixels per em ``across`` and ``down``. Where they leave it
+    to the rasterizer, glyphs have it up to 32 pixels per em, tips included.
+    """
+    unasked = {"dropout": down <= 32, "stubs": True}
+    try:
+        with FREETYPE:
+            face = _unsized(data, index)
+            # Sized for each glyph, so that the face's programs run again: FreeType 2.14 leaves a glyph that has no
+            # program with what the one of the glyph before asked for.
+            face.set_char_size(max(1, across) * 64, max(1, down) * 64, 72, 72)
+            face.load_glyph(glyph, ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
+            flags = face.glyph.outline.flags
+    except ft.FT_Exception:
+        return unasked
+    if flags & ft.FT_OUTLINE_REVERSE_FILL:
+        # CFF outlines, which have no programs.
+        return unasked
+    if flags & ft.FT_OUTLINE_IGNORE_DROPOUTS:
+        # FreeType's default, too, where no program asks.
+        return {"dropout": False, "stubs": True} if _controls_scan(data, index) else unasked
+    return {"dropout": True, "stubs": bool(flags & ft.FT_OUTLINE_INCLUDE_STUBS)}
+
+
+@lru_cache(maxsize=8)
+def _unsized(data, index):
+    """A face for ``dropout_control`` alone, whose lock guards it."""
+    return Face.outlines(data, index)
+
+
 @lru_cache(maxsize=32)
-def draws_stubs(data, index) -> bool:
-    """Whether dropout control fills the tips of a face's glyphs: unless the face's own programs, read here at 16
-    pixels per em, turn dropout control on without them (``SCANTYPE`` 1 and 5)."""
-    with FREETYPE:
-        face = Face.outlines(data, index)
-        face.set_char_size(16 * 64)
-        try:
-            face.load_glyph(0, ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
-        except ft.FT_Exception:
-            return True
-    # FreeType ignores dropouts where no program asks for them; Windows does not. CFF outlines fill reversed.
-    unasked = ft.FT_OUTLINE_IGNORE_DROPOUTS | ft.FT_OUTLINE_REVERSE_FILL
-    return bool(face.glyph.outline.flags & (unasked | ft.FT_OUTLINE_INCLUDE_STUBS))
+def _controls_scan(data, index):
+    try:
+        return controls_scan(data, index)
+    except FONT_ERRORS:
+        return False
 
 
 @lru_cache(maxsize=8)

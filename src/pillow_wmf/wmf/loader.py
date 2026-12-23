@@ -4,13 +4,14 @@ import struct
 from dataclasses import replace
 
 from ..binary import FormatError, Limits, Reader, ResourceLimitError, check_size
+from ..constants import MM_ISOTROPIC
 from ..emf import Metafile as EnhancedMetafile
 from ..emf import loader as emf_loader
 from ..placement import Placement as Placement
 from .constants import RecordType
 from .embedded import enhanced_metafile, first_chunk
 from .file import Header, Metafile
-from .page import PREFIX_BYTES, Page, find_page, records, shaped
+from .page import PREFIX_BYTES, MetafilePict, Page, find_page, records, shaped
 from .player import play
 from .records import decode_record
 
@@ -41,13 +42,17 @@ def placement(header: bytes) -> Placement | None:
     return None
 
 
-def page(prefix: bytes, max_pixels: int) -> Placement | Page | None:
+def page(prefix: bytes, max_pixels: int, pict: MetafilePict | None = None) -> Placement | Page | None:
     """What a file without a ``placement`` says about its size in its first ``PAGE_BYTES``.
 
-    That is the frame of an embedded EMF, or else the page that the records
-    set. The wrapper of the EMF is not checked, which would take the whole
-    file: if it is damaged, the records are the same picture.
+    That is the size that the clipboard gives with it, the frame of an
+    embedded EMF, or else the page that the records set. The wrapper of the
+    EMF is not checked, which would take the whole file: if it is damaged,
+    the records are the same picture.
     """
+    given = pict.page(max_pixels) if pict is not None else None
+    if given is not None:
+        return given
     source = prefix[PLACEABLE_SIZE:] if prefix.startswith(PLACEABLE_KEY) else prefix
     kind, function, payload = next(records(source), (None, 0, b""))
     embedded = first_chunk(decode_record(function, payload, Limits())) if kind == RecordType.ESCAPE else None
@@ -59,7 +64,7 @@ def page(prefix: bytes, max_pixels: int) -> Placement | Page | None:
         else:
             width, height = frame.size
             return frame if width * height <= max_pixels else replace(frame, size=shaped(width, height, max_pixels))
-    return find_page(source, max_pixels)
+    return find_page(source, max_pixels, pict and pict.mode)
 
 
 def read(data: bytes, limits: Limits | None = None) -> Metafile:
@@ -102,13 +107,16 @@ def picture(data: bytes, limits: Limits | None = None) -> tuple[Metafile, Enhanc
         return metafile, None
 
 
-def play_into(context, data: bytes, area: Placement | None, limits: Limits | None = None) -> None:
+def play_into(
+    context, data: bytes, area: Placement | None, limits: Limits | None = None, map_mode: int | None = None
+) -> None:
     """Render completely into a fresh context.
 
     An embedded EMF chosen by ``picture`` is fitted to the whole context, as
     EMF loading does. Otherwise the records play with any placement mapped
-    onto the context; records can override that initial mapping. Unsupported
-    drawing raises rather than leaving partial art.
+    onto the context, or in the ``map_mode`` that the clipboard gives; records
+    can override that initial mapping. Unsupported drawing raises rather than
+    leaving partial art.
     """
     metafile, enhanced = picture(data, limits)
     if enhanced is not None:
@@ -118,4 +126,9 @@ def play_into(context, data: bytes, area: Placement | None, limits: Limits | Non
         left, top, right, bottom = area.bounds
         context.mapping.window_origin = (left, top)
         context.mapping.window_extent = (right - left, bottom - top)
+    elif map_mode == MM_ISOTROPIC:
+        # The viewport stays the whole context, as a program sets it to where it wants the picture.
+        context.mapping.mode = map_mode
+    elif map_mode is not None:
+        context.set_map_mode(map_mode)
     play(metafile, context, strict=True, limits=limits)

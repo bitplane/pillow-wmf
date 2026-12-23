@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from fractions import Fraction
-from functools import lru_cache
+from functools import cache, lru_cache
 from itertools import chain, repeat
 from math import lcm, sqrt
 
@@ -355,6 +355,29 @@ def _vertices_by_line(contours, axis, unit):
     return found
 
 
+def _touches(vertices, axis):
+    """Where contours come to a centre line of ``axis`` and turn back, from the line's ``_vertices_by_line`` with the
+    arcs' control points: the first and last position there, whether the contour is at greater coordinates than the
+    line, and whether it turns clockwise, y down, or straight back."""
+    for contour, index in vertices:
+        before, first = contour[index - 1], contour[index]
+        if before[axis] == first[axis]:
+            continue
+        reached = [first]
+        for step in range(1, len(contour)):
+            after = contour[(index + step) % len(contour)]
+            if after[axis] != first[axis]:
+                break
+            reached.append(after)
+        greater = before[axis] > first[axis]
+        if greater != (after[axis] > first[axis]):
+            continue
+        turn = next((point for point in reached if point[:2] != first[:2]), after)
+        clockwise = (first[0] - before[0]) * (turn[1] - first[1]) >= (first[1] - before[1]) * (turn[0] - first[0])
+        corners = [point[1 - axis] for point in reached if len(point) == 2]
+        yield corners[0], corners[-1], greater, clockwise
+
+
 def _spans(crossings):
     out, winding, start = [], 0, None
     for position, direction in sorted(crossings):
@@ -365,22 +388,6 @@ def _spans(crossings):
         elif before and not winding:
             out.append((start, position))
     return out
-
-
-def _tips_by_line(contours, axis, unit):
-    """The pairs of crossings of the centre lines of ``axis`` that a contour joins without crossing another line, by
-    the line's pixel index: past the line there, the glyph ends."""
-    found = defaultdict(set)
-    for contour in contours:
-        crossed = []
-        for segment in _segments((contour,)):
-            lines = _crossings_by_line((segment,), axis, unit)
-            falling = segment[-1][axis] < segment[0][axis]
-            crossed += ((line, lines[line][0][0]) for line in sorted(lines, reverse=falling))
-        for (line, start), (following, end) in zip(crossed, crossed[1:] + crossed[:1], strict=True):
-            if line == following:
-                found[line].add((min(start, end), max(start, end)))
-    return found
 
 
 def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
@@ -396,7 +403,7 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
     glyph bitmap. A stretch beside a pixel
     already covered is left alone; rows go first, then each column from the
     top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
-    stretches at a tip of the glyph (see ``draws_stubs``). ``scale`` multiplies
+    stretches at a tip of the glyph (see ``dropout_control``). ``scale`` multiplies
     the points across and down first.
     """
     contours, unit = _integral(contours, scale)
@@ -448,7 +455,8 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
         )
         for axis in (0, 1)
     }
-    tips = {}
+
+    points = None if stubs else [_vertices_by_line(contours, axis, unit) for axis in (0, 1)]
 
     def after(start, end):
         """The pixel after a stretch that holds no pixel centre; None if it holds one.
@@ -461,24 +469,46 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
         pixel = -((half - start) // whole)
         return None if pixel * whole + half <= end else pixel
 
-    def skipped(axis, line, start, end):
-        if stubs:
-            return False
-        if axis not in tips:
-            tips[axis] = _tips_by_line(contours, axis, unit)
-        return start == end or (start, end) in tips[axis][line]
+    @cache
+    def crossed(axis, line):
+        """Where the outline crosses the centre ``line`` of ``axis``, with the ends of what only touches it if the
+        contour turns clockwise there."""
+        found = [position for position, _ in lines[axis][0].get(line, ())]
+        for first, last, greater, clockwise in _touches(points[axis].get(line, ()), axis):
+            # The crossings have those whose contour is at greater coordinates.
+            for position in (first, last):
+                if greater and not clockwise:
+                    found.remove(position)
+                elif clockwise and not greater:
+                    found.append(position)
+        return found
+
+    def crossings_between(axis, line, pixel):
+        """How often the outline crosses the centre ``line`` of ``axis`` between the centres of a pixel and the one
+        before it, or on one of them."""
+        return sum((pixel - 1) * whole + half <= position <= pixel * whole + half for position in crossed(axis, line))
+
+    def stub(axis, line, pixel):
+        """Whether the glyph ends beside a stretch on ``line``: of the square between its two pixel centres and those
+        of the next line either way, the outline crosses the other three sides less than twice."""
+        return any(
+            crossings_between(axis, beside, pixel)
+            + sum(crossings_between(1 - axis, side, max(line, beside)) for side in (pixel - 1, pixel))
+            < 2
+            for beside in (line - 1, line + 1)
+        )
 
     for row in rows:
         for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
             first = after(start, end)
-            if first is None or skipped(1, row, start, end):
+            if first is None or not stubs and stub(1, row, first):
                 continue
             if not covered & {(first - 1, row), (first, row)}:
                 covered.add((first - 1 if first - 1 >= left else first, row))  # the pixel to the left
     for column in columns:
         for start, end in sorted(_dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed)):
             first = after(start, end)
-            if first is None or skipped(0, column, start, end):
+            if first is None or not stubs and stub(0, column, first):
                 continue
             if not covered & {(column, first - 1), (column, first)}:
                 covered.add((column, first if first <= bottom else first - 1))  # the pixel below
