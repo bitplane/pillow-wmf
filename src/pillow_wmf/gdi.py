@@ -16,8 +16,7 @@ from .limits import DEFAULT_LIMITS, Limits
 from .objects import EncodedText, GlyphIndices, UnicodeText
 
 if TYPE_CHECKING:
-    from .objects import BitmapData, FontRequest, PaletteEntries, PaletteUpdate, RegionGeometry
-    from .wmf.objects import Font
+    from .objects import BitmapData, FontRequest, FormatFont, PaletteEntries, PaletteUpdate, RegionGeometry
 
 
 class UnsupportedOperation(NotImplementedError):
@@ -580,7 +579,7 @@ class GDI:
             Call.make("ext_text_out", x=x, y=y, text=text, options=options, rectangle=rectangle, advances=advances)
         )
 
-    def create_font(self, font: FontRequest | Font) -> Handle:
+    def create_font(self, font: FontRequest | FormatFont) -> Handle:
         return self.invoke(Call.make("create_font", font=font))
 
     def create_palette(self, palette: PaletteEntries | None) -> Handle:

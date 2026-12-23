@@ -8,7 +8,6 @@ from dataclasses import dataclass, field, fields, replace
 from fractions import Fraction
 from itertools import groupby
 from threading import Lock
-from typing import TYPE_CHECKING
 
 from .bitmap_font import (
     BLANK,
@@ -31,7 +30,7 @@ from .font_weight import mapper_weight_cost, simulates_bold
 from .glyph import Glyph
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
-from .objects import EncodedFaceName, FontRequest
+from .objects import EncodedFaceName, FontRequest, FormatFont
 from .raster_font import RasterFont
 from .text_encoding import (
     BLANK_CONTROLS,
@@ -44,9 +43,6 @@ from .text_encoding import (
     decode_codepage,
 )
 from .wingdings import decode_wingdings
-
-if TYPE_CHECKING:
-    from .wmf.objects import Font
 
 logger = logging.getLogger("pillow_wmf")
 
@@ -301,7 +297,7 @@ class FontCollection:
         synthesize_styles: bool = True,
         wingdings_fallback: bool = False,
         symbol_fallback: bool = False,
-        default_font: "FontRequest | Font | None" = None,
+        default_font: FontRequest | FormatFont | None = None,
     ):
         if ansi_codepage not in CODEPAGE_BITS:
             raise ValueError(f"Unsupported ANSI environment: {ansi_codepage}")

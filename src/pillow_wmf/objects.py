@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from functools import cached_property
+from typing import Protocol
 
 from PIL import Image
 
@@ -110,6 +111,12 @@ class FontRequest:
             object.__setattr__(self, "face_name", EncodedFaceName(bytes(self.face_name)))
         elif not isinstance(self.face_name, (str, EncodedFaceName)):
             raise TypeError("Font face name must be text or an encoded face name")
+
+
+class FormatFont(Protocol):
+    """A font as a file format has it, such as the WMF ``Font``, which says what it is to GDI."""
+
+    def to_gdi(self, operation: str) -> FontRequest: ...
 
 
 @dataclass(frozen=True)

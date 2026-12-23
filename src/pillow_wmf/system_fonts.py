@@ -12,7 +12,6 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from itertools import takewhile
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 from fontTools.ttLib.sfnt import readTTCHeader
 
@@ -22,6 +21,7 @@ from .font import FontFace
 from .font_tables import NumberedFont, character_ranges, has_symbol_map, post_header, reading_font
 from .font_weight import simulates_bold, weight_cost
 from .gdi import UnsupportedOperation
+from .objects import FontRequest, FormatFont
 from .text import (
     OUTLINE_PRECISIONS,
     FontCollection,
@@ -30,10 +30,6 @@ from .text import (
     keeps_family,
     symbol_substitute,
 )
-
-if TYPE_CHECKING:
-    from .objects import FontRequest
-    from .wmf.objects import Font
 from .text_encoding import decode_codepage
 
 # Windows raster font modules and bare raster fonts.
@@ -344,7 +340,7 @@ class SystemFontCollection(FontCollection):
         ansi_codepage: int = 1252,
         oem_codepage: int = 437,
         mac_codepage: int | None = None,
-        default_font: "FontRequest | Font | None" = None,
+        default_font: FontRequest | FormatFont | None = None,
     ):
         super().__init__(
             ansi_codepage=ansi_codepage,
