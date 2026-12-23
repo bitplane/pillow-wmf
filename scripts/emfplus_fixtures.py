@@ -33,7 +33,8 @@ OTHER_IN_WINDOW = frozenset(
         ("get-dc-alphablend-bitfields", "get-dc-corpus-drawing", "images-compositing"),
         ("plain-emf", "shapes-degenerate", "string-brushes", "text-brushes", "turned-clips", "turned-emf"),
         ("turned-emf-details",),
-        ("turned-emf-parts", "turned-get-dc", "turned-get-dc-parts", "turned-modes", "wmf-state"),
+        ("turned-emf-parts", "turned-get-dc", "turned-get-dc-parts", "turned-modes", "version2-images-copied"),
+        ("wmf-state",),
     )
     for name in names
 )

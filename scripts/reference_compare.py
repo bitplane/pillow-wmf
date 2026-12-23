@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image
-from reference_cases import comparisons, discover_pairs, playback_of
+from reference_cases import comparisons, discover_pairs, playback_of, version_of
 
 from pillow_wmf import FontCollection, FontFace, render
 
@@ -27,12 +27,12 @@ def comparison_status(differing_pixels, substitutions=()):
     return "different" if differing_pixels else "exact"
 
 
-def rendered(source, size, *, fonts, playback):
+def rendered(source, size, *, fonts, playback, version=1):
     """The picture of a playback mode, with its opacity if it is not opaque.
 
     Drawing the GDI fallback of EMF+ instead would compare two different pictures.
     """
-    picture = render(source, size, fonts=fonts, playback=playback)
+    picture = render(source, size, fonts=fonts, playback=playback, gdiplus_version=version)
     if (alpha := picture.info.get("wmf_alpha")) is not None:
         info = picture.info
         picture = picture.convert("RGBA")
@@ -42,7 +42,10 @@ def rendered(source, size, *, fonts, playback):
 
 
 def compare_reference(source_path, png_path, *, fonts=None, playback=None):
-    """Compare a file with its reference, in the playback mode that its name selects or in another one."""
+    """Compare a file with its reference, in the playback mode that its name selects or in another one.
+
+    Its name also selects the version of GDI+.
+    """
     source_path = Path(source_path)
     png_path = Path(png_path)
     with Image.open(png_path) as reference:
@@ -51,7 +54,9 @@ def compare_reference(source_path, png_path, *, fonts=None, playback=None):
         expected = reference.convert("RGBA" if "A" in reference.getbands() and playback == "gdi+" else "RGB")
     # Without supplied fonts, text is refused rather than drawn with the host's.
     fonts = fonts if fonts is not None else FontCollection()
-    actual_image = rendered(source_path.read_bytes(), expected.size, fonts=fonts, playback=playback)
+    actual_image = rendered(
+        source_path.read_bytes(), expected.size, fonts=fonts, playback=playback, version=version_of(source_path)
+    )
     differing_pixels = differing_channels = largest = 0
     first = None
     if "A" in actual_image.getbands():

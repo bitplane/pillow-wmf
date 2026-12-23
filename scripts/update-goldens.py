@@ -2,7 +2,8 @@
 
 Fixtures with EMF+ text come last, in a process of their own: their fonts are
 installed for the user while it runs, and GDI would find them as well. See
-emfplus_fonts.py.
+emfplus_fonts.py. So do those that GDI+ draws as version 2, whose settings
+last as long as the process.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from reference_cases import image_size, playback_of, reference_cases, uses_gdiplus
+from reference_cases import image_size, playback_of, reference_cases, uses_gdiplus, version_of
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "test" / "compatibility"
@@ -55,12 +56,23 @@ def render_emf_plus_text(cases, fonts, broken=()) -> None:
             save(render_emf_plus(source, *size, families=families, **target_of(fixture)), png)
 
 
+def render_version_2(cases) -> None:
+    from windows_wmf_render import render_emf_plus, render_wmf_plus
+
+    for fixture, png, size in cases:
+        if with_emf_plus_text(fixture):
+            raise ValueError(f"{fixture.name}: the fonts of EMF+ text are only installed for version 1")
+        draw = render_emf_plus if fixture.suffix.lower() == ".emf" else render_wmf_plus
+        save(draw(fixture.read_bytes(), *size, version=2, **target_of(fixture)), png)
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=FIXTURES)
     parser.add_argument("--size", type=image_size, help="Create a WIDTHxHEIGHT reference directory")
     parser.add_argument("--check", action="store_true", help="Linux-safe missing-reference preflight")
     parser.add_argument("--emf-plus-text", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--version-2", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     cases = list(reference_cases(args.root, args.size))
     if not cases:
@@ -74,20 +86,24 @@ def main(argv=None) -> int:
         return 0
     if os.name != "nt":
         raise SystemExit("Native reference rendering requires Windows")
+    version_2 = [case for case in missing if version_of(case[0]) == 2]
+    if args.version_2:
+        render_version_2(version_2)
+        return 0
     from windows_wmf_render import private_fonts, render_emf, render_emf_plus, render_wmf, render_wmf_plus
 
     fonts = [path for suffix in ("ttf", "otf", "fon") for path in sorted((ROOT / "test/fonts").glob(f"*.{suffix}"))]
     fonts.append(ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf")  # One with instructions.
     # Fonts with broken tables, which Windows may refuse.
     broken = sorted((ROOT / "test/fonts/broken").glob("*.ttf"))
-    text = [case for case in missing if with_emf_plus_text(case[0])]
+    text = [case for case in missing if case not in version_2 and with_emf_plus_text(case[0])]
     if args.emf_plus_text:
         render_emf_plus_text(text, fonts, broken)
         return 0
     with private_fonts(fonts, broken):
         for fixture, png, size in missing:
             enhanced = fixture.suffix.lower() == ".emf"
-            if (fixture, png, size) in text:
+            if (fixture, png, size) in (*text, *version_2):
                 continue
             if uses_gdiplus(fixture):
                 draw = render_emf_plus if enhanced else render_wmf_plus
@@ -97,8 +113,10 @@ def main(argv=None) -> int:
             else:
                 image = render_wmf(fixture.read_bytes(), *size, require_success=False)
             save(image, png)
-    if text:
-        command = [sys.executable, __file__, "--emf-plus-text", "--root", str(args.root)]
+    for option, separate in (("--emf-plus-text", text), ("--version-2", version_2)):
+        if not separate:
+            continue
+        command = [sys.executable, __file__, option, "--root", str(args.root)]
         if args.size:
             command += ["--size", "{}x{}".format(*args.size)]
         subprocess.run(command, check=True)

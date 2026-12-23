@@ -2,7 +2,7 @@ import ctypes
 import importlib
 import runpy
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -261,6 +261,45 @@ def test_updater_draws_emf_plus_text_in_a_process_of_its_own(monkeypatch, tmp_pa
     assert main(["--root", str(tmp_path), "--size", "128x128"]) == 0 and events.count("child") == 1
 
 
+def test_updater_draws_version_2_in_a_process_of_its_own(monkeypatch, tmp_path):
+    """No process may draw with both versions, as the settings of version 2 last until it ends."""
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    processes = [[]]
+
+    class Output:
+        def save(self, path, *, format):
+            path.write_bytes(b"new-reference")
+
+    def render(source, width, height, **options):
+        processes[-1].append((source, options))
+        return Output()
+
+    def child(command, check):
+        assert check and command[:2] == [sys.executable, str(SCRIPTS / "update-goldens.py")]
+        processes.append([])
+        assert main(command[2:]) == 0
+
+    names = ("render_wmf", "render_emf", "render_emf_plus", "render_wmf_plus")
+    renderer = SimpleNamespace(private_fonts=lambda *_: nullcontext(), **dict.fromkeys(names, render))
+    monkeypatch.setitem(sys.modules, "windows_wmf_render", renderer)
+    main = runpy.run_path(str(SCRIPTS / "update-goldens.py"))["main"]
+    monkeypatch.setitem(main.__globals__, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setitem(main.__globals__, "subprocess", SimpleNamespace(run=child))
+    for name in ("version2-a.emf", "version2-b.wmf", "window-version2-c.emf", "d.emf", "window-e.wmf"):
+        (tmp_path / f"emfplus-{name}").write_bytes(name.encode())
+    options = ["--root", str(tmp_path), "--size", "128x128"]
+    assert main(options) == 0
+    first, second = (dict(process) for process in processes)
+    assert first == {b"d.emf": {}, b"window-e.wmf": {"window": True}}
+    assert second == {
+        b"version2-a.emf": {"version": 2},
+        b"version2-b.wmf": {"version": 2},
+        b"window-version2-c.emf": {"version": 2, "window": True},
+    }
+    assert len(list(tmp_path.glob("128x128/*.png"))) == 5
+    assert main(options) == 0 and len(processes) == 2
+
+
 def test_explicit_pair_uses_png_dimensions_not_directory_label(tmp_path):
     source = tmp_path / "input.wmf"
     recorder = Recorder()
@@ -494,7 +533,7 @@ def test_gdiplus_references_are_never_compared_with_the_gdi_fallback(load_script
     # The alpha of a reference counts as well.
     drawn = Image.new("RGB", (2, 1), "white")
     drawn.save(tmp_path / "emfplus-fill.png")
-    monkeypatch.setitem(compare.__globals__, "rendered", lambda source, size, *, fonts, playback: drawn)
+    monkeypatch.setitem(compare.__globals__, "rendered", lambda *_, **__: drawn)
     assert compare(tmp_path / "emfplus-fill.emf", tmp_path / "emfplus-fill.png").differing_pixels == 0
     Image.new("RGBA", (2, 1), (255, 255, 255, 128)).save(tmp_path / "emfplus-fill.png")
     result = compare(tmp_path / "emfplus-fill.emf", tmp_path / "emfplus-fill.png")
