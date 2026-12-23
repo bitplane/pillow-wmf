@@ -9,7 +9,7 @@ from functools import partial
 
 from PIL import Image, ImageFile, WmfImagePlugin
 
-from . import compressed
+from . import compressed, wrapped
 from .emf import loader as emf_loader
 from .gdi import UnsupportedOperation
 from .limits import DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
@@ -24,6 +24,7 @@ from .wmf import loader as wmf_loader
 # Of a file that says nothing about its size.
 DEFAULT_SIZE = (128, 128)
 COMPRESSED_EXTENSIONS = (".wmz", ".emz")
+CLIPBOARD_EXTENSION = ".clp"
 
 
 def _resolution(dpi) -> tuple[float, float]:
@@ -35,7 +36,7 @@ def _resolution(dpi) -> tuple[float, float]:
 
 
 class WmfImageFile(ImageFile.ImageFile):
-    """An opened WMF, compressed or not, drawn by ``load``.
+    """An opened WMF, compressed or not, drawn by ``load``. It may still have its clipboard or OLE header.
 
     Saving it, in this format too, writes the pixels that were drawn and not
     the records. ``Metafile.from_bytes`` reads those, and writes them again.
@@ -51,12 +52,12 @@ class WmfImageFile(ImageFile.ImageFile):
 
     @classmethod
     def _accepts(cls, prefix):
-        # What is compressed shows when it is opened.
-        return cls._loader.accepts(prefix) or compressed.accepts(prefix)
+        # What is compressed or in a wrapper shows when it is opened.
+        return cls._loader.accepts(prefix) or wrapped.accepts(prefix)
 
     def _open(self):
         # Identify from the headers only; load() reads and checks the records.
-        data, stored = compressed.read(self.fp, self._loader.HEADER_BYTES)
+        data, stored, pict = wrapped.read(self.fp, self._loader.HEADER_BYTES)
         if not self._loader.accepts(data):
             raise SyntaxError(f"No {self.format} header")
         if stored is not None:
@@ -65,7 +66,7 @@ class WmfImageFile(ImageFile.ImageFile):
             self._placement = self._loader.placement(data)
         except FormatError as error:
             raise SyntaxError(str(error)) from error
-        # What gives the picture its real size: the placement, or the frame of an embedded EMF.
+        # What gives the picture its real size: the placement, the clipboard, or the frame of an embedded EMF.
         self._frame = self._placement
         # The resolution GDI draws at whatever the size, for a page in real units.
         self._page_dpi = None
@@ -79,8 +80,8 @@ class WmfImageFile(ImageFile.ImageFile):
             )
             self.info["wmf_bbox"] = self._placement.bounds
         else:
-            data, _ = compressed.read(self.fp, wmf_loader.PAGE_BYTES)
-            page = wmf_loader.page(data, Image.MAX_IMAGE_PIXELS or DEFAULT_MAX_PAINTED_PIXELS)
+            data, *_ = wrapped.read(self.fp, wmf_loader.PAGE_BYTES)
+            page = wmf_loader.page(data, Image.MAX_IMAGE_PIXELS or DEFAULT_MAX_PAINTED_PIXELS, pict)
             if isinstance(page, Placement):
                 self._frame = page
             elif page is not None:
@@ -119,7 +120,10 @@ class WmfImageFile(ImageFile.ImageFile):
 
         The default size of a WMF with a placeable header is its bounds at 72
         dots per inch, and that of an EMF its picture frame in pixels of the
-        device it was made on. Other WMFs take the size or shape of the page
+        device it was made on. The clipboard or OLE header of a WMF counts like
+        a placeable header, or gives only a shape if its size is negative, and
+        with a mapping mode that has units, the size is in those at 96 dots per
+        inch, as GDI draws them. Other WMFs take the size or shape of the page
         that their first records set, the longer side 1024 pixels if only the
         shape is known, and are 128 pixels square if they set none. Records
         can override the initial mapping.
@@ -169,13 +173,14 @@ class WmfImageFile(ImageFile.ImageFile):
         playback = None if playback is None else PlaybackMode(playback)
         try:
             # Bound the read before parsing; header sizes are only advisory.
-            data, limits = compressed.read_file(self.fp, limits or DEFAULT_LIMITS)
+            data, limits, pict = wrapped.read_file(self.fp, limits or DEFAULT_LIMITS)
             image = draw(
                 self._loader,
                 data,
                 target,
                 playback,
                 placement=self._placement,
+                map_mode=pict and pict.mode,
                 fonts=fonts,
                 background=background,
                 transparent=transparent,
@@ -212,6 +217,9 @@ def _save(encode, image, fp, filename):
     if hasattr(WmfImagePlugin.WmfStubImageFile._handler, "save"):
         WmfImagePlugin._save(image, fp, filename)
         return
+    extension = os.path.splitext(os.fsdecode(filename))[1].lower()
+    if extension == CLIPBOARD_EXTENSION:
+        raise OSError("Cannot save the image: clipboard files (.clp) can only be opened")
     dpi = image.encoderinfo.get("dpi")
     dpi = DEFAULT_DPI if dpi is None else _resolution(dpi)
     try:
@@ -220,7 +228,7 @@ def _save(encode, image, fp, filename):
         raise OSError(f"Cannot save the image: {error}") from error
     compress = image.encoderinfo.get("compressed")
     if compress is None:
-        compress = os.path.splitext(os.fsdecode(filename))[1].lower() in COMPRESSED_EXTENSIONS
+        compress = extension in COMPRESSED_EXTENSIONS
     fp.write(compressed.packed(data) if compress else data)
 
 
@@ -228,7 +236,7 @@ def register():
     # Importing the built-in module above first prevents lazy Pillow plugin
     # initialization from subsequently replacing these registry entries.
     for kind, encode, extensions, mime in (
-        (WmfImageFile, wmf_bytes, [".wmf", ".wmz"], "image/wmf"),
+        (WmfImageFile, wmf_bytes, [".wmf", ".wmz", CLIPBOARD_EXTENSION], "image/wmf"),
         (EmfImageFile, emf_bytes, [".emf", ".emz"], "image/emf"),
     ):
         Image.register_open(kind.format, kind, kind._accepts)
