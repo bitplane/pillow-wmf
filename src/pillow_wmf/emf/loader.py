@@ -7,7 +7,6 @@ from .file import accepts as accepts
 from .player import play
 from .transform import natural_size
 
-FORMAT = "EMF"
 # The base header object: enough for the frame and reference device.
 HEADER_BYTES = HEADER_SIZE
 FRAME_UNITS_PER_INCH = 2540  # The frame is in 0.01 mm.

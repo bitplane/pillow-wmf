@@ -5,7 +5,7 @@ from PIL import Image
 
 from pillow_wmf import GDI, InvalidOperation, RasterContext, render
 from pillow_wmf.emf import Metafile, fixed, loader
-from pillow_wmf.plugin import WmfImageFile
+from pillow_wmf.plugin import EmfImageFile
 
 UNIT_FRAME = (0, 0, 3388, 3383)  # 128 reference pixels square.
 
@@ -35,7 +35,7 @@ def test_render_fits_the_frame_to_the_canvas():
 
 def test_pillow_opens_and_sizes_emf():
     with Image.open(BytesIO(drawing())) as image:
-        assert isinstance(image, WmfImageFile)
+        assert type(image) is EmfImageFile
         assert image.size == (128, 128)
         assert image.info["wmf_bbox"] == UNIT_FRAME
         assert image.info["dpi"] == pytest.approx((95.96, 96.1), abs=0.01)

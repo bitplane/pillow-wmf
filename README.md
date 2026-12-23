@@ -83,10 +83,10 @@ with Image.open("photo.jpg") as image:
 ```
 
 `dpi` is a number or a pair, 72 if not given. To write to a stream, say
-`format="WMF"` or `format="EMF"`. Transparency can't be kept, so an image that
-has any is refused. A WMF opens at 72 DPI: `load(dpi=300)` draws one saved at
-300 with its own pixels. Saving an opened metafile saves the picture as it was
-drawn, not its records.
+`format="WMF"` or `format="EMF"`. These are also what `image.format` says of an
+opened file. Transparency can't be kept, so an image that has any is refused. A
+WMF opens at 72 DPI: `load(dpi=300)` draws one saved at 300 with its own pixels.
+Saving an opened metafile saves the picture as it was drawn, not its records.
 
 The records are there to read, play and write too, in either format:
 

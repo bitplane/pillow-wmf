@@ -15,7 +15,7 @@ from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, Points
 from pillow_wmf.emfplus.fixed import SetAntiAliasMode, SetInterpolationMode
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.wmf_picture import converted, stated_window
-from pillow_wmf.plugin import WmfImageFile
+from pillow_wmf.plugin import EmfImageFile
 from pillow_wmf.wmf import Metafile, UnknownRecord
 
 FIXTURES = Path(__file__).resolve().parents[2] / "compatibility/emf"
@@ -112,7 +112,7 @@ def test_the_version_changes_nothing_that_gdi_draws():
 
 def test_the_plugin_takes_the_version():
     data = image_file()
-    with WmfImageFile(BytesIO(data)) as image:
+    with EmfImageFile(BytesIO(data)) as image:
         with pytest.raises(ValueError):
             image.load(gdiplus_version=3)
         image.load(size=(10, 10), gdiplus_version=2)
