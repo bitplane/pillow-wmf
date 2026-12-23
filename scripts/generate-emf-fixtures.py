@@ -48,6 +48,7 @@ import emfplus_shape_fixtures
 import emfplus_string_fixtures
 import emfplus_text_fixtures
 import emfplus_turned_fixtures
+import emfplus_version2_fixtures
 import escapement_fixtures
 import extreme_emf_cases
 import font_edge_fixtures
@@ -436,6 +437,7 @@ def drawings():
     yield from emfplus_broken_font_fixtures.cases()
     yield from emfplus_turned_fixtures.cases()
     yield from emfplus_degenerate_fixtures.cases()
+    yield from emfplus_version2_fixtures.emf_cases()
     yield from half_pixel_fixtures.cases()
     yield from frame_micrometre_fixtures.cases()
     yield from escapement_fixtures.cases()

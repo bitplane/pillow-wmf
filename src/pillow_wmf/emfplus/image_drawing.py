@@ -14,6 +14,7 @@ from typing import Protocol
 from ..binary import ResourceLimitError
 from ..geometry import coverage_spans
 from ..numeric import float32
+from .antialias import Grid, coverage
 from .areas import Area
 from .constants import InterpolationMode, PixelOffsetMode, UnitType, WrapMode
 from .effects import Effect
@@ -33,6 +34,7 @@ from .image_geometry import (
     turned,
     whole_translation,
 )
+from .inks import Run, paint
 from .objects import ImageAttributes
 from .pixels import REFERENCE_DPI, ROW_CACHE, BlankPixels, CroppedRows, PixelSource, TurnedPixels, color_bytes
 from .red_eye import Memory
@@ -101,6 +103,8 @@ class Clip(Protocol):
 
     def runs(self, y: int, left: int, right: int) -> Iterable[tuple[int, int]]: ...
 
+    def clip(self, spans: Iterable[tuple[int, ...]]) -> Iterator[tuple[int, ...]]: ...
+
 
 def draw_image(
     target: Target,
@@ -115,6 +119,7 @@ def draw_image(
     attributes: ImageAttributes | None = None,
     clip: Clip | None = None,
     effect: Effect | None = None,
+    grid: Grid | None = None,
     shown: Box | None = None,
     red_eyes: Memory | None = None,
 ) -> None:
@@ -126,8 +131,11 @@ def draw_image(
     pixel offset modes HALF and HIGH_QUALITY, the translation by -0.5 device
     pixels that GDI+ adds. ``interpolation`` is the mode as the record has it.
     ``effect`` is one with valid parameters, for an image with straight rows.
-    ``shown`` is for a caller that needs only these pixels of the target. The
-    others are not drawn, but unlike a clip this does not affect the filters.
+    ``grid`` is that of the smoothing mode if it applies to the image's edges,
+    which are not smooth without it.
+    ``shown`` is for a caller without a grid that needs only these pixels of the
+    target. The others are not drawn, but unlike a clip this does not affect the
+    filters.
     ``red_eyes`` is what earlier red-eye corrections of the picture left.
     """
     area, matrix = source_to_world(source, destination, unit, image.dpi)
@@ -142,7 +150,12 @@ def draw_image(
         area = area._replace(x=add(area.x, -left), y=add(area.y, -top))
         matrix = translated_first(matrix, float(left), float(top))
     drawing = preparation.prepare(image, area, matrix, attributes)
-    if drawing is not None:
+    if drawing is None:
+        return
+    if grid is not None:
+        spans = clip.clip(drawing.rows(clip.box, grid))
+        paint(spans, _SmoothImage(drawing.sampler), grid, lambda x, y, pixels, _: target.blend(x, y, pixels))
+    else:
         for y, left, right in drawing.rows(clip.box):
             for begin, end in clip.runs(y, left, right):
                 if shown is None:
@@ -176,8 +189,25 @@ class _Drawing:
         edges = [value + 15 >> 4 for value in (min(xs), min(ys), max(xs), max(ys))]
         return max(edges[0], 0), max(edges[1], 0), min(edges[2], width), min(edges[3], height)
 
-    def rows(self, bounds: Box) -> Iterator[tuple[int, int, int]]:
-        return covered_rows(self._matrix, self._area, bounds)
+    def rows(self, bounds: Box, grid: Grid | None = None) -> Iterator[tuple[int, ...]]:
+        return covered_rows(self._matrix, self._area, bounds, grid)
+
+
+class _SmoothImage:
+    """A sampler as ``inks.paint`` takes a brush."""
+
+    def __init__(self, sampler: Sampler):
+        self.source = self
+        self._sampler = sampler
+
+    def run(self, y: int, left: int, right: int) -> Run | None:
+        # A smooth edge can reach a pixel to the left of those that a stretch has.
+        if isinstance(self._sampler, StretchSampler):
+            left = max(left, self._sampler.left)
+        return (left, self._sampler.span(y, left, right)) if left < right else None
+
+    def copies(self, grid: Grid | None) -> bool:
+        return False
 
 
 class _Preparation:
@@ -435,14 +465,16 @@ def _reduced_size(size: int, ratio: float) -> tuple[int, float]:
     return reduced, ratio
 
 
-def covered_rows(matrix: Matrix, area: Extent, bounds: Box) -> Iterator[tuple[int, int, int]]:
+def covered_rows(matrix: Matrix, area: Extent, bounds: Box, grid: Grid | None = None) -> Iterator[tuple[int, ...]]:
     """Row, left and right of the device pixels whose centres the transformed rectangle covers.
 
-    Aliased, as GDI+ draws the edges of images if it was started as version
-    1, whatever the smoothing mode. As version 2 it would fill the same
-    polygon with the smoothing mode of the drawing.
+    With a ``grid``, of the pixels that it covers in part too, with their
+    coverage and the number of their run.
     """
-    return coverage_spans((_outline(matrix, area),), *bounds)
+    outline = (_outline(matrix, area),)
+    if grid is None:
+        return coverage_spans(outline, *bounds)
+    return coverage(outline, True, bounds, grid, numbered=True)
 
 
 def _outline(matrix: Matrix, area: Extent) -> list[tuple[int, int]]:

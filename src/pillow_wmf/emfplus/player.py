@@ -310,6 +310,7 @@ class Player:
             compositing=self.state.blend,
             clip=clip,
             effect=effect,
+            grid=self.graphics.image_grid(self.state.smoothing),
         )
 
     def draw_metafile(self, record: Record, image: MetafileImage) -> str | None:

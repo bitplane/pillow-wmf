@@ -1,4 +1,4 @@
-"""How Windows decodes the image files that the library refused at first, and what version 2 of GDI+ changes for images.
+"""How Windows decodes the image files that the library refused at first.
 
 Sections and their lines:
 
@@ -6,17 +6,13 @@ Sections and their lines:
 * ``codecs``: each file of ``codecs`` in emfplus_image_fixtures.py, drawn
   without a filter, against Pillow's decoding of it: how many pixels differ,
   the largest difference, and the mean difference of red, green and blue.
-* ``version2``: the image fixtures drawn by GDI+ started as version 2, in a
-  process of its own, against version 1.
 
-The output directory gets the files, the EMFs and the pictures, and those of
-version 2 where they differ.
+The output directory gets the files, the EMFs and the pictures.
 """
 
 import argparse
 import platform
 import runpy
-import subprocess
 import sys
 import traceback
 from io import BytesIO
@@ -94,42 +90,14 @@ class Probe:
             box = left, top, left + size[0], top + size[1]
             print(f"codec {name} {size} {difference(picture.crop(box), expected.crop(box))}")
 
-    def version2(self):
-        sources = {name: metafile.to_bytes() for name, metafile in fixtures.cases()}
-        for name, source in sources.items():
-            self.path("version2", f"{name}.emf").write_bytes(source)
-        command = (sys.executable, __file__, "--version2", str(self.output / "version2"))
-        result = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=240)
-        print(f"version2 exit={result.returncode} {result.stdout.strip()} {result.stderr.strip()[:500]}")
-        for name, source in sources.items():
-            picture, path = attempt(source), self.output / "version2" / f"{name}.png"
-            if isinstance(picture, str) or not path.is_file():
-                print(f"version2 {name} [{picture if isinstance(picture, str) else 'missing'}]")
-                continue
-            with Image.open(path) as other:
-                print(f"version2 {name} {difference(picture, other)}")
 
-
-def render_version2(folder):
-    for path in sorted(Path(folder).glob("*.emf")):
-        picture = attempt(path.read_bytes(), version=2)
-        if isinstance(picture, str):
-            print(f"{path.stem}: {picture}")
-        else:
-            picture.save(path.with_suffix(".png"))
-
-
-SECTIONS = ("modules", "codecs", "version2")
+SECTIONS = ("modules", "codecs")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("emfplus-codecs"))
-    parser.add_argument("--version2", metavar="FOLDER", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    if args.version2:
-        render_version2(args.version2)
-        return 0
     probe = Probe(args.output.resolve())
     failed = []
     for section in SECTIONS:

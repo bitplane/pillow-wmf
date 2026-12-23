@@ -237,10 +237,9 @@ OPAQUE_WHITE = 0xFFFFFFFF
 
 # The version that GDI+ is started as. 1 is the default of GdiplusStartupInput
 # in the Windows headers, and what .NET Framework and .NET Core 3 use; .NET 5
-# and later start version 2. The choice affects pixels: only version 2 smooths
-# the edges of images, and it may use other arithmetic for blending and
-# scaling. Once a process has started version 2, its settings outlast
-# GdiplusShutdown, so one process must never mix the two.
+# and later start version 2. The choice affects pixels, see ``Graphics`` in
+# pillow_wmf.emfplus. Once a process has started version 2, its settings
+# outlast GdiplusShutdown, so one process must never mix the two.
 GDIPLUS_VERSION = 1
 
 
@@ -437,8 +436,8 @@ def render_emf_plus(
     white, with the settings of a new Graphics. Its source rectangle is the
     header frame in pixels of the header's device, plus one on both axes. With ``window`` it draws on a device context instead,
     which has no opacity. ``load`` makes the GDI+ image. GDI+ must find each of
-    ``families``, for text in EMF+ records. ``version`` and ``target`` exist for
-    probes.
+    ``families``, for text in EMF+ records. No process may draw with more than
+    one ``version``. ``target`` exists for probes.
 
     Unlike .NET, which ignores the failure of a metafile to draw, this raises
     on every failed call: a partial picture must not become a reference.

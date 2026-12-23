@@ -10,6 +10,9 @@ The beginning of a metafile's name tells what draws its reference:
 * ``emfplus-``: GDI+ on a bitmap of its own. Without a copy for the window the
   reference is for both;
 * any other: GDI, which ignores EMF+ records.
+
+With ``version2-`` after the prefix, GDI+ is started as version 2, or else as
+version 1.
 """
 
 import argparse
@@ -24,7 +27,7 @@ def image_size(value):
 
 
 METAFILE_SUFFIXES = (".wmf", ".emf")
-EMF_PLUS_PREFIX, WINDOW_PREFIX = "emfplus-", "emfplus-window-"
+EMF_PLUS_PREFIX, WINDOW_PREFIX, VERSION_2 = "emfplus-", "emfplus-window-", "version2-"
 
 
 def playback_of(source):
@@ -38,6 +41,12 @@ def playback_of(source):
 def uses_gdiplus(source):
     """Whether GDI+, rather than GDI, draws the references of this metafile."""
     return playback_of(source) != "gdi"
+
+
+def version_of(source):
+    """The version that GDI+ is started as for the references of this metafile."""
+    name = Path(source).name
+    return 2 if name.startswith((EMF_PLUS_PREFIX + VERSION_2, WINDOW_PREFIX + VERSION_2)) else 1
 
 
 def window_name(name):

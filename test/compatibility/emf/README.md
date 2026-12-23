@@ -13,8 +13,9 @@ references: commit new EMFs without PNGs and the job renders and commits them.
 
 The `emfplus-` fixtures are the exception: their references are what GDI+ draws
 on a 32-bit ARGB bitmap at 96 DPI, through `render_emf_plus` in
-`scripts/windows_wmf_render.py`, with GDI+ started as version 1. Fixtures named
-`emfplus-window-*` are drawn in a window instead. Text in them uses only the
+`scripts/windows_wmf_render.py`, with GDI+ started as version 1, or as version 2 if
+the name goes on with `version2-`. Fixtures named `emfplus-window-*` are drawn in
+a window instead. Text in them uses only the
 fonts in [`test/fonts`](../../fonts/README.md). Fixtures with another name keep
 their GDI references even if they contain EMF+ records.
 

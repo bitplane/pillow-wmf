@@ -369,6 +369,9 @@ emfplus-wmf-unscaled
 emfplus-wmf-conversion-edges
 emfplus-wmf-embedded
 emfplus-wmf-embedded-placeable
+emfplus-version2-wmf-window
+emfplus-version2-wmf-windows
+emfplus-version2-wmf-late-window
 """
 
 # Features that real files use, built from scratch: colours, extents, transfers and accepted records.

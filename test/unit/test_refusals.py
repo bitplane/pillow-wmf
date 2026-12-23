@@ -55,6 +55,11 @@ REFUSALS = {
     # The refusal an image's first decoding gave, kept with the image and raised again.
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
     ("emfplus/inks.py", "Ink._image", "Texture brushes with {}"): WRAPPED,
+    (
+        "emfplus/wmf_picture.py",
+        "stated_window",
+        "GDI+ version 2 with a damaged window record after the drawing starts",
+    ): "caller choice: gdiplus_version=2, for a damaged WMF whose picture in that version is not known",
     ("execution.py", "ExecutionContext._prepare", "{}"): UNKNOWN_CALL,
     (
         "font.py",

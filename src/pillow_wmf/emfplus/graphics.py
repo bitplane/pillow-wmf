@@ -15,11 +15,12 @@ from ..limits import (
     DEFAULT_MAX_GEOMETRY_POINTS,
     DEFAULT_MAX_PAINTED_PIXELS,
 )
+from ..playback import checked_gdiplus_version
 from ..raster import RasterContext
 from ..surface import Surface
 from ..text import FontCollection
 from .aliased import Drawn
-from .antialias import WHOLE_PIXELS, Grid
+from .antialias import WHOLE_PIXELS, Grid, grid_of
 from .blending import SAMPLES, blend_run, covered, mixed_channel, paint, paint_channels, premultiplied
 from .compositing import OPAQUE, SOURCE_COPY, SOURCE_OVER, Compositing, divide_255, over, unpremultiplied
 from .inks import Ink
@@ -56,6 +57,12 @@ class Graphics:
     ``approximations`` lists what is drawn other than as GDI+ draws it, each
     once. Each is also logged once, as a warning of the ``pillow_wmf`` logger.
 
+    ``gdiplus_version`` is what GDI+ is started as: version 1, as .NET
+    Framework does, or 2, as .NET 5 and later do. As version 2 it differs in
+    two ways. The smoothing mode also applies to the edges of images, see
+    ``image_grid``, and a WMF without placeable bounds is as large as the
+    window that it sets, see ``wmf_picture.converted``.
+
     ``red_eyes`` is what the picture's red-eye corrections leave in GDI+'s
     memory for the next one.
     """
@@ -67,12 +74,14 @@ class Graphics:
         *,
         background=(255, 255, 255),
         fonts: FontCollection | None = None,
+        gdiplus_version: int = 1,
         max_bitmap_pixels: int = DEFAULT_MAX_BITMAP_PIXELS,
         max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS,
         max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS,
         max_objects: int = DEFAULT_LIMITS.max_objects,
         max_saved_states: int = DEFAULT_LIMITS.max_saved_states,
     ):
+        self.gdiplus_version = checked_gdiplus_version(gdiplus_version)
         self.surface = Surface(width, height, background)
         self.alpha: Image.Image | None = None
         self.approximations: list[str] = []
@@ -112,6 +121,10 @@ class Graphics:
     def image(self) -> Image.Image:
         """The live canvas."""
         return self.surface.image
+
+    def image_grid(self, smoothing: int) -> Grid | None:
+        """The samples of a pixel at the edge of an image in this smoothing mode, or None if that has no effect."""
+        return grid_of(smoothing) if self.gdiplus_version == 2 else None
 
     def gdi_context(self, size: tuple[int, int] | None = None) -> RasterContext:
         """A device context for GDI records, on a bitmap of its own in the colour ``UNTOUCHED``.

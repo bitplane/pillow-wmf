@@ -1762,10 +1762,10 @@ class Recorder(TraceContext):
         """The inclusive device bounds of everything recorded, or (0, 0, -1, -1)."""
         return self._state.file.bounds or EMPTY_BOX
 
-    def frame(self) -> Rect:
-        """The picture frame native recording derives from the bounds, in 0.01 mm."""
+    def frame(self, box: Rect | None = None) -> Rect:
+        """The picture frame of an inclusive box of pixels, in 0.01 mm. Native recording derives it from the bounds."""
         (width, height), (mm_x, mm_y) = self.device.pixels, self.device.millimetres
-        left, top, right, bottom = self.bounds
+        left, top, right, bottom = self.bounds if box is None else box
         scale_x, scale_y = mm_x * 100 / width, mm_y * 100 / height
         return tuple(
             int(value * scale + copysign(0.5, value))  # A half goes away from zero.

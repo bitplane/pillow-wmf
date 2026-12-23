@@ -15,6 +15,13 @@ class PlaybackMode(StrEnum):
     GDI_PLUS_WINDOW = "gdi+window"  # The same in a window, where GDI draws on the picture itself.
 
 
+def checked_gdiplus_version(version: int) -> int:
+    """The version that GDI+ is started as, if it is one that exists."""
+    if version not in (1, 2):
+        raise ValueError(f"The version of GDI+ must be 1 or 2, not {version!r}")
+    return version
+
+
 class PlaybackError(ValueError):
     """A stream's handle references or backend results are invalid."""
 

@@ -13,6 +13,7 @@ import dib_boundary_cases
 import dib_format_fixtures
 import dib_malformed_cases
 import embedded_emf_cases
+import emfplus_version2_fixtures
 import emfplus_wmf_fixtures
 import escape_cases
 import layout_fixtures
@@ -66,6 +67,7 @@ def all_cases():
     yield "escape-rgb-device", escape_cases.drawing((code, data) for _, code, data in escape_cases.escapes())
     yield from embedded_emf_cases.fixtures()
     yield from with_windows(emfplus_wmf_fixtures.cases())
+    yield from emfplus_version2_fixtures.wmf_cases()
     for name, recorder in text_option_cases.placement_cases():
         if name in {
             "glyph-explicit",

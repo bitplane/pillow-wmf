@@ -11,7 +11,7 @@ from .emf import loader as emf_loader
 from .emf.records import record_type
 from .gdi import UnsupportedOperation
 from .limits import DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
-from .playback import PlaybackMode
+from .playback import PlaybackMode, checked_gdiplus_version
 from .raster import RasterContext
 from .system_fonts import SystemFontCollection
 from .text import FontCollection, substitutions_drawn
@@ -48,6 +48,7 @@ def draw(
     fonts,
     background=None,
     transparent=False,
+    gdiplus_version=1,
     **options,
 ):
     """The complete picture of a file that ``loader`` accepts, for ``render`` and the Pillow plugin.
@@ -58,6 +59,7 @@ def draw(
     """
     if transparent and background is not None:
         raise ValueError("Specify transparent or background, not both")
+    checked_gdiplus_version(gdiplus_version)
     metafile = emf_loader.read(data, limits) if loader is emf_loader else None
     header = _file_header(metafile) if metafile is not None else None
 
@@ -68,7 +70,7 @@ def draw(
             from . import emfplus
 
             surface = emfplus.WindowGraphics if playback is PlaybackMode.GDI_PLUS_WINDOW else emfplus.Graphics
-            target = surface(*size, fonts=fonts, background=page, **options)
+            target = surface(*size, fonts=fonts, background=page, gdiplus_version=gdiplus_version, **options)
             # Drawings of one picture share the list, so that each approximation is logged once.
             target.approximations = approximations
             if metafile is not None:
@@ -134,6 +136,7 @@ def render(
     size: tuple[int, int],
     *,
     playback: PlaybackMode | str | None = None,
+    gdiplus_version: int = 1,
     fonts: FontCollection | None = None,
     background=None,
     transparent: bool = False,
@@ -175,6 +178,12 @@ def render(
     Lao words by ICU's dictionaries, is listed in ``info["wmf_approximations"]``
     and logged as a warning.
 
+    ``gdiplus_version`` is the version that the GDI+ modes draw like. GDI+ is
+    started as version 1 by .NET Framework and as version 2 by .NET 5 and
+    later, which smooths the edges of images where the file has smoothing on,
+    and shows a WMF without placeable bounds in the window that it sets. It has
+    no effect on what GDI draws, whether by ``playback`` or by default.
+
     ``background`` is the colour of the page, white by default. ``transparent``
     leaves the page out instead: the image is RGBA, with colours that aren't
     multiplied by the opacity. What the picture paints itself stays, so one that
@@ -212,6 +221,7 @@ def render(
         fonts=fonts,
         background=background,
         transparent=transparent,
+        gdiplus_version=gdiplus_version,
         max_bitmap_pixels=max_bitmap_pixels,
         max_geometry_points=max_geometry_points,
         max_painted_pixels=max_painted_pixels,
