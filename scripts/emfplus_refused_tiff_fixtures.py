@@ -21,9 +21,10 @@ from pillow_wmf.emfplus.constants import InterpolationMode as Mode
 from pillow_wmf.emfplus.drawing import FillRects
 from pillow_wmf.emfplus.images import Bitmap
 
-BYTE, ASCII, SHORT, LONG = 1, 2, 3, 4
-SIZES = {BYTE: 1, ASCII: 1, SHORT: 2, LONG: 4}
-FORMS = {BYTE: "B", ASCII: "B", SHORT: "H", LONG: "I"}
+UNKNOWN_KIND, BYTE, ASCII, SHORT, LONG, RATIONAL, SBYTE, UNDEFINED, SSHORT, SLONG, SRATIONAL, FLOAT, DOUBLE = range(13)
+IFD, LONG8 = 13, 16
+FORMS = dict(enumerate("IBBHIIbBhiifd")) | {IFD: "I", LONG8: "Q"}
+PAIRS = RATIONAL, SRATIONAL  # Two numbers a value.
 (
     WIDTH_TAG,
     HEIGHT_TAG,
@@ -138,7 +139,8 @@ def tiff(pages, order="<", *, magic=42, tail=b""):
             data = struct.pack(f"{order}{len(values)}{FORMS[kind]}", *values)
             if len(data) > 4:
                 data, extra = struct.pack(f"{order}I", later + len(extra)), extra + data + bytes(len(data) % 2)
-            directory += struct.pack(f"{order}HHI", tag, kind, len(values)) + data.ljust(4, b"\0")
+            count = len(values) // 2 if kind in PAIRS else len(values)
+            directory += struct.pack(f"{order}HHI", tag, kind, count) + data.ljust(4, b"\0")
         out += directory
         link = len(out)
         out += bytes(4) + extra
