@@ -144,7 +144,7 @@ def test_layout_is_saved_with_mapping_not_baked_into_extents():
     assert dc.mapping.viewport_extent == (20, 12)
 
 
-def test_layout_bits_without_a_drawing_turn_the_page_over_where_it_is():
+def test_the_two_unused_orientation_bits_turn_the_page_over_in_place():
     dc = RasterContext(20, 12)
     dc.set_viewport_origin(5, 0)
     dc.set_layout(0x18)

@@ -155,11 +155,6 @@ class Mapping:
         return bool(self.layout & LAYOUT_RTL)
 
     @property
-    def turned(self) -> bool:
-        """Whether the layout turns the page over without mirroring it, by its two other orientation bits."""
-        return bool(self.layout & LAYOUT_ORIENTATIONMASK) and not self.rtl
-
-    @property
     def rotated(self) -> bool:
         """Whether the world transform mixes the axes (rotates or shears)."""
         return bool(self.world[1] or self.world[2])
@@ -536,13 +531,14 @@ class Mapping:
     def set_mode(self, mode: int) -> bool:
         """SetMapMode. Returns whether it changed the mode; the one already set leaves the extents alone.
 
-        GDI takes a layout off to change the mode, and does not put it back
-        when there is no such mode.
+        GDI takes a layout that turns the page over off to change the mode,
+        and does not put it back when there is no such mode.
         """
         if mode == self.mode:
             return False
         layout = self.layout
-        self.set_layout(0)
+        if layout & LAYOUT_ORIENTATIONMASK:
+            self.set_layout(0)
         if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
             return False
         self.mode = mode

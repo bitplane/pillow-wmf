@@ -27,7 +27,7 @@ import struct
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import batched
-from math import copysign, floor, isfinite
+from math import floor, isfinite
 
 from ..binary import ResourceLimitError
 from ..bitmap import read_dib, read_pattern_dib
@@ -58,9 +58,9 @@ from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
 from ..gdi import Call, Handle, InvalidOperation
 from ..geometry import coverage_spans
 from ..limits import DEFAULT_LIMITS, MAX_CLIP_PATH_ROWS
-from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice
+from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
 from ..mapping import fixed as to_fixed
-from ..numeric import float32
+from ..numeric import float32, int32
 from ..objects import BitmapData, FontRequest, RegionGeometry
 from ..paint import uses_source
 from ..raster import RasterContext, brush_created, ext_pen_created, text_path_figures
@@ -482,9 +482,10 @@ class Recorder(TraceContext):
         In GM_COMPATIBLE the device right and bottom edges are moved in by
         one pixel; in GM_ADVANCED the mapped edges are used as they are. Once
         the DC has held a non-identity world transform, a ``curved`` shape's
-        box keeps its GM_COMPATIBLE edges. Under rotation or shear the box spans the pixels its four corners'
-        exact positions lie across; the far edges are exclusive except for a
-        ``closed`` box (a GM_ADVANCED rectangle includes its lower-right edges).
+        box keeps its GM_COMPATIBLE edges. Under rotation or shear the box
+        spans the pixels its four corners' exact positions lie across; the far
+        edges are exclusive except for a ``closed`` box (a GM_ADVANCED
+        rectangle includes its lower-right edges).
         """
         if state.mapping.rotated:
             corners = ((left, top), (right, top), (right, bottom), (left, bottom))
@@ -999,13 +1000,14 @@ class Recorder(TraceContext):
         """The arc direction in world space, where playback takes it.
 
         GM_COMPATIBLE has it in device space, so a page mirrored along one
-        axis reverses it. A layout that turns the page over without mirroring
-        it has turned the direction as well.
+        axis reverses it. Where the mode fixes the scale, GDI goes by the mode
+        alone: the units of all but MM_TEXT run upward.
         """
-        across, down = self._mirrored(state)
-        across ^= state.mapping.turned
-        reversed_ = state.mapping.graphics_mode == GM_COMPATIBLE and across != down
-        return 3 - state.arc_direction if reversed_ else state.arc_direction
+        mode = state.mapping.mode
+        if state.mapping.graphics_mode != GM_COMPATIBLE or mode == MM_TEXT:
+            return state.arc_direction
+        across, down = self._mirrored(state) if mode in (MM_ISOTROPIC, MM_ANISOTROPIC) else (False, True)
+        return state.arc_direction if across == down else 3 - state.arc_direction
 
     def _arc_direction(self, state, records):
         direction = self._world_direction(state)
@@ -1694,13 +1696,15 @@ class Recorder(TraceContext):
         return self._state.file.bounds or EMPTY_BOX
 
     def frame(self, box: Rect | None = None) -> Rect:
-        """The picture frame of an inclusive box of pixels, in 0.01 mm. Native recording derives it from the bounds."""
-        (width, height), (mm_x, mm_y) = self.device.pixels, self.device.millimetres
-        left, top, right, bottom = self.bounds if box is None else box
-        scale_x, scale_y = mm_x * 100 / width, mm_y * 100 / height
+        """The picture frame of an inclusive box of pixels, in 0.01 mm. Native recording derives it from the bounds.
+
+        A hundred times a coordinate wraps to 32 bits.
+        """
         return tuple(
-            int(value * scale + copysign(0.5, value))  # A half goes away from zero.
-            for value, scale in zip((left, top, right, bottom), (scale_x, scale_y, scale_x, scale_y), strict=True)
+            round_half_away(Fraction(int32(value * 100) * size, pixels))
+            for value, size, pixels in zip(
+                self.bounds if box is None else box, self.device.millimetres * 2, self.device.pixels * 2, strict=True
+            )
         )
 
     def metafile(self, *, frame: Rect | None = None, description: str | None = None) -> Metafile:

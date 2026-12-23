@@ -1710,6 +1710,7 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     @property
     def _world_box(self) -> bool:
+        """Whether shapes are drawn as in GM_ADVANCED, as they still are with a world transform it left behind."""
         return self.mapping.graphics_mode == GM_ADVANCED or self.mapping.world != IDENTITY_TRANSFORM
 
     def _advanced_box(self, name, a, pen) -> ShapeBox:

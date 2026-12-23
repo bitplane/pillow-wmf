@@ -3000,7 +3000,7 @@ def stroke_bounds(d):
 
 
 def low_gammas(d):
-    """Gammas below the documented 2500, which GDI takes, alone and with other adjustments."""
+    """Gammas below the documented 2500. GDI takes them down to 1344, and else keeps the adjustment it had."""
     info, bits = rgb_dib(16, 16, lambda x, y: (16 * y + x, 255 - (16 * y + x), (7 * (16 * y + x)) % 256))
     offset = 8 + struct.calcsize("<" + bitmaps.StretchDIBits.wire_layout)
     d.add(fixed.SetStretchBltMode(HALFTONE))
