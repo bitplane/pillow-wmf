@@ -115,7 +115,7 @@ def test_embedded_emf_gives_its_frame(cases, monkeypatch):
     data, _ = cases["native"]
     monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
     with Image.open(io.BytesIO(data)) as image:
-        assert image.size == (10, 10)
+        assert image.size == (10, 10) and image.info["wmf_full_size"] == (64, 64)
 
 
 def test_placeable_bounds_come_before_an_embedded_frame(cases):

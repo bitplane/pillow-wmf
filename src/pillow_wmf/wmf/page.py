@@ -8,7 +8,6 @@ search, and are reported when they play.
 import struct
 from copy import copy
 from dataclasses import dataclass, field
-from math import sqrt
 
 from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT
 from ..mapping import REFERENCE_DEVICE, UNITS_PER_INCH, Mapping
@@ -103,25 +102,20 @@ class MetafilePict:
     width: int
     height: int
 
-    def page(self, max_pixels: int) -> Placement | Page | None:
+    def page(self) -> Placement | Page | None:
         """The real size of the picture, or its size in pixels; None if a side is zero, which suggests nothing."""
         width, height = abs(self.width), abs(self.height)
         if not (width and height):
             return None
         if self.mode in (MM_ISOTROPIC, MM_ANISOTROPIC):
             if self.width < 0 or self.height < 0:
-                return Page(shaped(width, height, max_pixels))
-            size = max(1, width * 72 // 2540), max(1, height * 72 // 2540)
-            if size[0] * size[1] > max_pixels:
-                size = shaped(width, height, max_pixels)
-            return Placement((0, 0, width, height), 2540, size)
+                return Page(shaped(width, height))
+            return Placement((0, 0, width, height), 2540)
         if self.mode == MM_TEXT:
-            size, dpi = (width, height), None
-        else:
-            dpi = REFERENCE_DEVICE.dpi
-            units = UNITS_PER_INCH[self.mode]
-            size = max(1, round(width * dpi[0] / units)), max(1, round(height * dpi[1] / units))
-        return Page(size, dpi) if size[0] * size[1] <= max_pixels else Page(shaped(width, height, max_pixels))
+            return Page((width, height))
+        dpi = REFERENCE_DEVICE.dpi
+        units = UNITS_PER_INCH[self.mode]
+        return Page((max(1, round(width * dpi[0] / units)), max(1, round(height * dpi[1] / units))), dpi)
 
 
 @dataclass
@@ -168,7 +162,7 @@ class _State:
             if scaled and window and self.window:
                 self.window = mapping.window_extent
 
-    def page(self, max_pixels: int) -> Page:
+    def page(self) -> Page:
         windows, viewports = self.mapping.extents
         if self.fixed:
             size = tuple(
@@ -177,12 +171,10 @@ class _State:
                     self.mapping.viewport_origin, self.window, viewports, windows, strict=True
                 )
             )
-            if size[0] * size[1] <= max_pixels:
-                real = self.mapping.mode in UNITS_PER_INCH and self.mapping.mode != MM_ISOTROPIC
-                return Page(size, REFERENCE_DEVICE.dpi if real else None)
-            return Page(shaped(*size, max_pixels))
+            real = self.mapping.mode in UNITS_PER_INCH and self.mapping.mode != MM_ISOTROPIC
+            return Page(size, REFERENCE_DEVICE.dpi if real else None)
         # The canvas on which the window's units are square.
-        return Page(shaped(*(abs(w / v) for w, v in zip(windows, viewports, strict=True)), max_pixels))
+        return Page(shaped(*(abs(w / v) for w, v in zip(windows, viewports, strict=True))))
 
 
 def _reach(origin: int, extent: float) -> int:
@@ -191,12 +183,9 @@ def _reach(origin: int, extent: float) -> int:
     return max(1, round(high + max(low, 0) if high > 0 else high - low))
 
 
-def shaped(width: float, height: float, max_pixels: int) -> tuple[int, int]:
-    """The size of a picture of the shape given, its longer side ``LONGER_SIDE`` unless that is too many pixels."""
+def shaped(width: float, height: float) -> tuple[int, int]:
+    """The size of a picture of which only the shape is known, its longer side ``LONGER_SIDE``."""
     scale = LONGER_SIDE / max(width, height)
-    if width * height * scale * scale > max_pixels:
-        scale = sqrt(max_pixels / (width * height))
-        return max(1, int(width * scale)), max(1, int(height * scale))
     return max(1, round(width * scale)), max(1, round(height * scale))
 
 
@@ -213,7 +202,7 @@ def records(source: bytes):
         offset = end
 
 
-def find_page(source: bytes, max_pixels: int, map_mode: int | None = None) -> Page | None:
+def find_page(source: bytes, map_mode: int | None = None) -> Page | None:
     """The page that the start of a WMF sets for its picture, or None if it sets no window extent.
 
     The clipboard can give the ``map_mode`` that it starts in.
@@ -250,4 +239,4 @@ def find_page(source: bytes, max_pixels: int, map_mode: int | None = None) -> Pa
                 outermost = len(levels)
     if outermost is None:
         return None
-    return [*levels, state][outermost].page(max_pixels)
+    return [*levels, state][outermost].page()
