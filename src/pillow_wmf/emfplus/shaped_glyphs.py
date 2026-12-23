@@ -28,12 +28,10 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
-from io import BytesIO
 from itertools import chain, pairwise
 
 from ..bidi import ZERO_WIDTH
 from ..font import FontFace
-from ..font_tables import NumberedFont
 from ..opentype import MARK, Entry
 from ..positioning import ArabicPositioner, Positions
 from ..shaping import STAGES, ArabicShaper, attaches, joining_forms, ordered_text, syriac_forms
@@ -391,7 +389,7 @@ class ScriptShaper:
         script = LAYOUTS.get(script, OTHERS)
         if face.layout_scripts.isdisjoint(script.tags):
             return None
-        with NumberedFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
+        with face.tables() as font:
             found = [
                 layout(font, script.tags) if layout and layout.supports(font, script.tags) else None
                 for layout in (upright and script.upright or script.layouts)
@@ -454,7 +452,7 @@ class _Face:
 
     @classmethod
     def create(cls, face: FontFace) -> "_Face":
-        with NumberedFont(BytesIO(face.data), fontNumber=face.index, lazy=True) as font:
+        with face.tables() as font:
             table = getattr(font["GDEF"].table, "GlyphClassDef", None) if "GDEF" in font else None
             classes = None
             if table is not None:

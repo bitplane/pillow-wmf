@@ -13,11 +13,23 @@ from threading import Lock
 
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont, TTLibError
+from fontTools.ttLib.tables.otBase import BaseTable
 
+from .binary import FormatError
 from .components import Composites
+from .playback import PlaybackError
 
 # What fontTools raises for damaged or unsupported files.
-FONT_ERRORS = (OSError, TTLibError, KeyError, ValueError, IndexError, AssertionError, struct.error)
+FONT_ERRORS = (
+    OSError,
+    TTLibError,
+    KeyError,
+    ValueError,
+    IndexError,
+    AssertionError,
+    ZeroDivisionError,
+    struct.error,
+)
 GLYPH_HEADER = struct.Struct(">5h")
 WORDS, SCALE, MORE, TWO_SCALES, MATRIX, INSTRUCTIONS = 0x1, 0x8, 0x20, 0x40, 0x80, 0x100
 
@@ -36,6 +48,43 @@ class NumberedFont(TTFont):
 
     def getGlyphID(self, glyphName):
         return glyphName
+
+
+# What is read when some text needs it, after the face has been accepted.
+LATER = frozenset(("GDEF", "GSUB", "GPOS", "JSTF", "gasp", "hdmx", "LTSH", "vmtx"))
+
+
+def damaged_table(family: str, tag: str) -> PlaybackError:
+    return PlaybackError(f"The font {family!r} has a damaged {tag} table")
+
+
+class LaterTables(NumberedFont):
+    """A loaded face's file, opened again for tables that the face was accepted without.
+
+    fontTools reads them piece by piece as they are used, so whatever is
+    wrong with one can come up anywhere in the ``with`` block. It leaves the
+    block as a ``PlaybackError`` that names the font and the table. Nothing
+    read here may be used outside the block, but for copies.
+    """
+
+    def __init__(self, data: bytes, index: int, family: str):
+        super().__init__(BytesIO(data), fontNumber=index, lazy=True)
+        self.family = family
+        self._latest = None
+
+    def __getitem__(self, tag):
+        if tag in LATER:
+            self._latest = tag
+        return super().__getitem__(tag)
+
+    def __exit__(self, kind, error, traceback):
+        super().__exit__(kind, error, traceback)
+        if self._latest is None or isinstance(error, (FormatError, PlaybackError)):
+            return
+        # fontTools has None where an offset is 0, and no attributes for what a table of its format does not have.
+        missing = isinstance(error, AttributeError) and isinstance(error.obj, BaseTable | None)
+        if missing or isinstance(error, FONT_ERRORS):
+            raise damaged_table(self.family, self._latest) from error
 
 
 def post_header(font: TTFont) -> tuple[tuple[int, int], int]:
@@ -235,6 +284,8 @@ class OutlineBoxes(_Boxes):
         with self._lock:  # Drawing an outline parses it in place.
             if self._opened is None:
                 font = TTFont(BytesIO(self._file), fontNumber=self._index, lazy=True)
+                if "vmtx" in font:
+                    del font["vmtx"]  # fontTools would read it along, but these boxes need nothing of it.
                 self._opened = font.getGlyphOrder(), font.getGlyphSet(), font["hmtx"]
             names, glyphs, metrics = self._opened
             if not 0 <= index < len(names):

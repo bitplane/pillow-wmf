@@ -6,7 +6,7 @@ extension subtables. A lookup goes through the glyphs from the first to the
 last, a reverse one the other way, and skips the glyph classes its flags ignore.
 """
 
-from .opentype import Entry, OpenTypeLayout
+from .opentype import Entry, OpenTypeLayout, check_places
 
 
 class Substitutions(OpenTypeLayout):
@@ -34,8 +34,10 @@ class Substitutions(OpenTypeLayout):
         if kind in (5, 6):
             return self._context_table(kind == 6, table)
         if kind == 8:
+            coverage = {ids(name): index for index, name in enumerate(table.Coverage.glyphs)}
+            check_places(coverage.values(), table.Substitute)
             return (
-                {ids(name): index for index, name in enumerate(table.Coverage.glyphs)},
+                coverage,
                 tuple(frozenset(map(ids, c.glyphs)) for c in table.BacktrackCoverage),
                 tuple(frozenset(map(ids, c.glyphs)) for c in table.LookAheadCoverage),
                 tuple(map(ids, table.Substitute)),
@@ -64,7 +66,7 @@ class Substitutions(OpenTypeLayout):
         entry.glyph = glyph
         entry.mark_class = self.glyph_class(glyph)
 
-    def _apply_at(self, buffer, position, lookup, features):
+    def _apply_at(self, buffer, position, lookup, features, depth=0):
         """Apply the first subtable of ``lookup`` that matches at ``position``; the position after, or None."""
         if lookup.kind == 8:
             self._reverse(buffer, position, lookup)
@@ -100,7 +102,7 @@ class Substitutions(OpenTypeLayout):
                             del buffer[other]
                         return position + 1
             elif lookup.kind in (5, 6):
-                following = self._apply_context(buffer, position, lookup, features, table)
+                following = self._apply_context(buffer, position, lookup, features, table, depth)
                 if following is not None:
                     return following
         return None
