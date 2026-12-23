@@ -4,7 +4,7 @@ import struct
 from dataclasses import replace
 
 from ..binary import FormatError, ResourceLimitError
-from ..bitmap import encode_dib24, read_dib, read_pattern_dib
+from ..bitmap import RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import encode_bitmap16
 from ..dib_rle import truncate_rle
 from ..gdi import UnsupportedOperation
@@ -95,17 +95,28 @@ def record_dib(record, info: bytes | None = None) -> BitmapData:
     return BitmapData("dib", info[: layout.offset].ljust(layout.offset, b"\0") + bits)
 
 
+# A memory DC's default bitmap: 1x1, monochrome, black.
+DEFAULT_MEMORY_BITMAP = BitmapData(
+    "dib",
+    struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 1, 0, 4, 0, 0, 0, 0) + bytes((0, 0, 0, 0, 255, 255, 255, 0, 0, 0, 0, 0)),
+)
+
+
 def source_dib(record) -> BitmapData:
     """The record's DIB with any palette-index colour table resolved.
 
     Playback realizes DIB_PAL_COLORS sources in a memory DC holding the
     default palette, whatever palette the metafile selected; indexes wrap.
-    A compressed source cannot be selected into that DC.
+    A compressed source cannot be selected into that DC. One without a row or
+    a column makes the bitmap that the DC has at first.
     """
     if compression_of(record.bitmap_info) in (1, 2):
         raise Fails
     if record.usage == DIB_RGB_COLORS:
-        return record_dib(record, info_header(record.bitmap_info))
+        info = info_header(record.bitmap_info)
+        if len(info) >= 40 and struct.unpack_from("<I", info)[0] >= 40 and 0 in struct.unpack_from("<ii", info, 4):
+            return DEFAULT_MEMORY_BITMAP
+        return record_dib(record, info)
     if record.usage != DIB_PAL_COLORS:
         raise Fails  # Other colour usages cannot realize a source bitmap.
     info = record.bitmap_info
@@ -235,10 +246,46 @@ def pen_dib(record) -> BitmapData:
 # Recording
 
 
-def split_dib(bitmap: BitmapData, color_usage: int) -> tuple[bytes, bytes]:
-    """The (BitmapInfo, bits) of a packed DIB that is recorded as given, but for a core header, which is widened."""
-    offset = read_dib(bitmap, color_usage=color_usage).offset
-    return info_header(bitmap.data[:offset], color_usage), bitmap.data[offset:]
+def recorded_dib(bitmap: BitmapData, color_usage: int, lines: int | None = None) -> tuple[bytes, bytes, set[str]]:
+    """The (BitmapInfo, bits) of a packed DIB that is recorded as given, and its faults.
+
+    A core header is widened. The bits are as many as the header asks for, or
+    ``lines`` of them. A fault is a "size" of zero or a header too short for
+    its channel masks, "masks" that are zero, a compressed bitmap in top-down
+    "order", or a "usage" that no transfer to a display takes. A recording DC
+    writes such a bitmap, whether or not the call then draws; with anything
+    else wrong it writes nothing, and this raises RejectedBitmap.
+    """
+    data, faults = bytearray(bitmap.data), set()
+    if len(data) >= 16:
+        header_size = struct.unpack_from("<I", data)[0]
+        # Read it as if what is zero were not, to find its bits.
+        for form, at in (("<H", 4), ("<H", 6), ("<H", 8)) if header_size == 12 else (("<i", 4), ("<i", 8), ("<H", 12)):
+            if not struct.unpack_from(form, data, at)[0]:
+                struct.pack_into(form, data, at, 1)
+                faults.add("size")
+        if compression_of(bitmap.data) == 3:
+            if 40 < header_size < 52:
+                struct.pack_into("<I", data, 16, 0)
+                faults.add("size")
+            elif len(data) >= 52 and not all(struct.unpack_from("<3I", data, 40)):
+                struct.pack_into("<3I", data, 40, 4, 2, 1)
+                faults.add("masks")
+    layout = read_dib(replace(bitmap, data=bytes(data)), color_usage=color_usage)
+    if layout.compression == 6 or not layout.complete:
+        raise RejectedBitmap("A DIB that no transfer takes")
+    if layout.compression in (1, 2) and layout.top_down:
+        faults.add("order")
+    if color_usage == DIB_PAL_INDICES and layout.depth != 32:
+        faults.add("usage")
+    info, size = bytearray(bitmap.data[: layout.offset]), layout.bits_size
+    if layout.compression not in (1, 2):
+        width, height, planes = struct.unpack_from("<HHH" if layout.header_size == 12 else "<iiH", info, 4)
+        size = (width * planes * layout.depth + 31) // 32 * 4 * (abs(height) if lines is None else lines)
+    if layout.header_size >= 40 and 0 < layout.depth <= 8:
+        colors = struct.unpack_from("<I", info, 32)[0]
+        struct.pack_into("<I", info, 32, min(colors, 1 << layout.depth))
+    return info_header(bytes(info), color_usage), bitmap.data[layout.offset : layout.offset + size], faults
 
 
 def _rows(layout) -> list[bytes]:
@@ -304,9 +351,9 @@ def device_bitmap(bitmap) -> tuple[bytes, bytes]:
     return header + struct.pack("<3I", *layout.masks), bits
 
 
-def mask_bitmap(bitmap) -> tuple[bytes, bytes] | None:
+def mask_bitmap(bitmap, color_usage: int = DIB_PAL_INDICES) -> tuple[bytes, bytes] | None:
     """A 1-bpp mask as written: no colour table, bottom-up, DIB_PAL_INDICES. None if it is not a 1-bpp bitmap."""
-    layout = read_dib(bitmap, color_usage=2)
+    layout = read_dib(bitmap, color_usage=color_usage)
     if layout.depth != 1 or layout.compression != 0 or not layout.complete:
         return None
     bits = b"".join(reversed(_rows(layout)))
@@ -357,18 +404,21 @@ def pattern_marker(bitmap, color_usage: int) -> bytes:
 
 
 def packed_bitmap(bitmap, color_usage: int = 0) -> tuple[bytes, bytes]:
-    """A packed DIB re-encoded as CreateDIBPatternBrushPt records it.
+    """A packed DIB re-encoded as CreateDIBPatternBrushPt records it. RejectedBitmap is of one that makes no pattern.
 
     One with a colour table or a core header gets a new BITMAPINFOHEADER that
     declares no colours used, and a table of full length, padded with zeros.
+    So does one of 16 or 32 bits without channel masks, which gets the masks.
     """
     layout = read_pattern_dib(bitmap, color_usage=color_usage)
-    if not layout.complete:
-        # Missing samples are recorded as zeros.
-        bitmap = replace(bitmap, data=bitmap.data.ljust(layout.offset + layout.stride * abs(layout.height), b"\0"))
-        layout = read_pattern_dib(bitmap, color_usage=color_usage)
+    masks_inside = layout.compression == 3 and layout.header_size > 40
+    if not layout.complete or layout.compression in (1, 2, 6) or masks_inside:
+        raise RejectedBitmap("A DIB that makes no pattern")
     bits = b"".join(reversed(_rows(layout)))
-    if layout.colors or layout.header_size == 12:
+    if layout.depth in (16, 32) and not layout.compression:
+        header = dib_header(layout.width, layout.height, layout.depth, 3, len(bits))
+        return header + struct.pack("<3I", *layout.masks), bits
+    if layout.depth <= 8 or layout.header_size == 12:
         if color_usage == 0:
             table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in layout.colors)
         else:

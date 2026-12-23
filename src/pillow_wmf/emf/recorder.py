@@ -31,11 +31,13 @@ from itertools import batched
 from math import isfinite
 
 from ..binary import ResourceLimitError
-from ..bitmap import read_dib, read_pattern_dib
+from ..bitmap import RejectedBitmap, read_dib, read_pattern_dib
 from ..bitmap16 import monochrome_layout, read_bitmap16
 from ..budget import GeometryBudget
 from ..clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines
 from ..constants import (
+    BS_DIBPATTERN,
+    BS_DIBPATTERNPT,
     BS_HATCHED,
     BS_NULL,
     BS_PATTERN,
@@ -80,12 +82,14 @@ from ..world import MWT_IDENTITY, MWT_SET
 from . import bitmaps, fixed, text, variable
 from .dib import (
     BRUSH_MARKER,
+    DEFAULT_MEMORY_BITMAP,
     device_bitmap,
     device_pattern,
+    dib_height,
     mask_bitmap,
     packed_bitmap,
     pattern_marker,
-    split_dib,
+    recorded_dib,
 )
 from .file import Metafile
 from .objects import FACE_NAME_BYTES, LogFont
@@ -388,7 +392,13 @@ class Recorder(TraceContext):
     def prepare(self, call: Call):
         token = super().prepare(call)
         state = self._state.snapshot()
-        records = self._record(token.call, state)
+        try:
+            records = self._record(token.call, state)
+        except RejectedBitmap:
+            # The call fails and has no record; what it creates is null.
+            records, state = [], self._state.snapshot()
+            if token.call.name in CREATED_KINDS:
+                self._created(state, _Object(CREATED_KINDS[token.call.name], null=True))
         if token.call.name == "restore_dc":
             saved = self._saved[self._saved_index(token.call.kwargs["saved_dc"])]
             state = replace(saved.snapshot(), file=state.file)
@@ -423,6 +433,8 @@ class Recorder(TraceContext):
         entry = self._object(state, handle)
         if entry.stock is not None:
             return STOCK_OBJECT | entry.stock, entry
+        if entry.create is None:
+            return STOCK_OBJECT, entry  # GDI writes the first stock object for one that it cannot write.
         if entry.slot is None:
             free, capacity = list(state.file.free), state.file.capacity
             if free:
@@ -671,10 +683,8 @@ class Recorder(TraceContext):
         padding = b"" if entries else bytes(4)
         info = bits = b""
         if a["bitmap"] is not None:
-            if read_dib(a["bitmap"], color_usage=color).compression in (1, 2):
-                # As for DIB pattern brushes, creation from an RLE DIB fails.
-                self._created(state, _Object("pen", null=True))
-                return
+            if brush_style == BS_DIBPATTERN:
+                brush_style = BS_DIBPATTERNPT
             info, bits = packed_bitmap(a["bitmap"], color)
             info = pattern_marker(a["bitmap"], color) + info[4:]  # The marker takes the header size's place.
 
@@ -714,8 +724,9 @@ class Recorder(TraceContext):
             self._created(state, _Object("brush", null=True))  # CreateBrushIndirect returns NULL.
             return
         if style == BS_HATCHED and hatch >= HS_API_MAX:
-            # GDI's internal hatches are solid brushes, recorded as such.
-            style, hatch = BS_SOLID, 0
+            style = BS_SOLID  # GDI's internal hatches are solid brushes, recorded as such.
+        if style == BS_SOLID:
+            hatch = 0
         if style == BS_NULL:
             # CreateBrushIndirect returns the stock NULL_BRUSH for BS_NULL.
             self._created(state, _Object("brush", stock=NULL_BRUSH, style=BS_NULL))
@@ -732,15 +743,14 @@ class Recorder(TraceContext):
         )
 
     def _record_create_pattern_brush(self, a, state, records):
-        layout = read_bitmap16(a["bitmap"])
-        if layout.device is not None:
-            layout = layout.device_bitmap()
-        if layout.device not in (1, 32):
-            # Native CreateBitmap only makes 1-bpp and display-depth bitmaps:
-            # creation fails.
-            self._created(state, _Object("brush", null=True))
-            return
-        self._created(state, self._device_brush(layout))
+        layout = read_bitmap16(a["bitmap"], native_pattern=a["bitmap"].format == "pattern16")
+        if layout.device is None:
+            entry = _Object("brush", null=True)  # CreateBitmap fails, so no brush is created.
+        elif (layout := layout.device_bitmap()).device not in (1, 32):
+            entry = _Object("brush")  # A brush that a DC of the display's depth does not take.
+        else:
+            entry = self._device_brush(layout)
+        self._created(state, entry)
 
     @staticmethod
     def _device_brush(layout) -> _Object:
@@ -756,10 +766,6 @@ class Recorder(TraceContext):
             pattern = monochrome_pattern(read_pattern_dib(a["bitmap"]))
             entry = _Object("brush", null=True) if pattern is None else self._device_brush(monochrome_layout(pattern))
             self._created(state, entry)
-            return
-        if read_dib(a["bitmap"], color_usage=a["color_usage"]).compression in (1, 2):
-            # Native creation from an RLE DIB fails, leaving nothing to record.
-            self._created(state, _Object("brush", null=True))
             return
         usage = a["color_usage"]
         block = packed_bitmap(a["bitmap"], usage)
@@ -1457,9 +1463,9 @@ class Recorder(TraceContext):
         records.append(_offset_record(cls, values, *blocks))
         self._draw(state, bounds)
 
-    def _blit(self, cls, a, state, records, *, source=True, extra=None, mask=None, place=None):
-        source = source and a.get("source") is not None
-        if not source and uses_source(a["rop"]):
+    def _blit(self, cls, a, state, records, *, extra=None, mask=None, place=None):
+        source = "rop" not in a or uses_source(a["rop"])
+        if source and a.get("source") is None:
             return  # The call fails.
         values = {key: a[key] for key in ("x", "y", "width", "height")}
         values |= {"src_m11": 1.0, "src_m22": 1.0}
@@ -1472,7 +1478,7 @@ class Recorder(TraceContext):
         self._transfer(cls, bounds, values, state, records, *blocks)
 
     def _record_pat_blt(self, a, state, records):
-        self._blit(bitmaps.BitBlt, a, state, records, source=False, extra={"rop": a["rop"]})
+        self._blit(bitmaps.BitBlt, a, state, records, extra={"rop": a["rop"]})
 
     def _record_bit_blt(self, a, state, records):
         """A legacy-bitmap BitBlt as a recording DC sees it (see ``_legacy_source``); without a source, PatBlt."""
@@ -1508,7 +1514,7 @@ class Recorder(TraceContext):
         self._blit(bitmaps.BitBlt, a, state, records, extra={"rop": a["rop"]})
 
     def _record_dib_stretch_blt(self, a, state, records):
-        if a["source"] is None:
+        if a["source"] is None or not uses_source(a["rop"]):
             self._record_pat_blt(a, state, records)
             return
         sizes = {"src_width": a["src_width"], "src_height": a["src_height"], "rop": a["rop"]}
@@ -1525,13 +1531,14 @@ class Recorder(TraceContext):
     def _record_mask_blt(self, a, state, records):
         if a["source"] is None:
             return  # Native recording writes nothing for a source-less MaskBlt.
-        mask = None if a["mask"] is None else mask_bitmap(a["mask"])
+        mask = None if a["mask"] is None else mask_bitmap(a["mask"], a["mask_usage"])
         if mask is None and a["mask"] is not None:
             return  # GDI fails a MaskBlt whose mask is not a 1-bpp bitmap.
         extra = {"rop": a["rop"], "mask_x": a["mask_x"], "mask_y": a["mask_y"], "mask_usage": 2}
         if a.get("src_size") is not None:
-            # A stretched source is a scaling source transform.
-            extra |= {"src_m11": a["src_size"][0] / a["width"], "src_m22": a["src_size"][1] / a["height"]}
+            # A stretched source is a scaling source transform, which an empty destination does not give.
+            across, down = a["src_size"]
+            extra |= {"src_m11": across / (a["width"] or across or 1), "src_m22": down / (a["height"] or down or 1)}
         self._blit(bitmaps.MaskBlt, a, state, records, extra=extra, mask=mask)
 
     def _record_plg_blt(self, a, state, records):
@@ -1542,31 +1549,45 @@ class Recorder(TraceContext):
         values |= {key: a[key] for key in ("src_x", "src_y", "src_width", "src_height", "mask_x", "mask_y")}
         values |= {"src_m11": 1.0, "src_m22": 1.0, "mask_usage": 2}
         values["background"] = _source_background(a["source"], state)
-        mask = None if a["mask"] is None else mask_bitmap(a["mask"])
+        mask = None if a["mask"] is None else mask_bitmap(a["mask"], a["mask_usage"])
         if mask is None and a["mask"] is not None:
             return  # GDI fails a PlgBlt whose mask is not a 1-bpp bitmap.
         self._transfer(bitmaps.PlgBlt, _spanned(corners), values, state, records, device_bitmap(a["source"]), mask)
 
     def _record_set_dib_to_device(self, a, state, records):
+        usage, first, count = a["color_usage"], a["start_scan"], a["scan_count"]
+        height = dib_height(a["source"].data) or 0
+        # GDI subtracts without a sign, so a first line past the last one leaves the count as it is.
+        lines = min(count, (abs(height) - first) & 0xFFFFFFFF)
+        *block, faults = recorded_dib(a["source"], usage, lines)
+        if not lines:
+            return
         values = {key: a[key] for key in ("x", "y", "src_x", "src_y", "start_scan", "scan_count")}
-        values |= {"src_width": a["width"], "src_height": a["height"]}
+        values |= {"src_width": a["width"], "src_height": a["height"], "usage": usage}
         x, y = self._device(state, a["x"], a["y"])  # Its size is in pixels.
         bounds = (x, y, x + a["width"] - 1, y + a["height"] - 1)
-        self._packed_transfer(bitmaps.SetDIBitsToDevice, bounds, a, values, state, records)
+        self._transfer(
+            bitmaps.SetDIBitsToDevice, None if faults & {"size", "order"} else bounds, values, state, records, block
+        )
 
     def _record_stretch_dib(self, a, state, records):
-        if a["source"] is None and uses_source(a["rop"]):
-            return  # The call fails.
         keys = ("x", "y", "width", "height", "src_x", "src_y", "src_width", "src_height", "rop")
+        values = {key: a[key] for key in keys} | {"usage": a["color_usage"]}
+        block, faults = (b"", b""), set()
+        if uses_source(a["rop"]):
+            if a["source"] is None:
+                return  # The call fails.
+            *block, faults = recorded_dib(a["source"], a["color_usage"])
         mirrored = not state.mapping.rotated
         bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"], mirrored=mirrored)
-        self._packed_transfer(bitmaps.StretchDIBits, bounds, a, {key: a[key] for key in keys}, state, records)
-
-    def _packed_transfer(self, cls, bounds, a, values, state, records):
-        """Record a transfer of a packed DIB, which is written as given; one without a bitmap has no blocks."""
-        usage = a["color_usage"]
-        blocks = () if a["source"] is None else (split_dib(a["source"], usage),)
-        self._transfer(cls, bounds, values | {"usage": usage}, state, records, *blocks)
+        self._transfer(
+            bitmaps.StretchDIBits,
+            None if faults & {"size", "masks", "usage"} else bounds,
+            values,
+            state,
+            records,
+            block,
+        )
 
     def _record_gradient_fill(self, a, state, records):
         vertices = tuple(tuple(vertex) for vertex in a["vertices"])
@@ -1654,11 +1675,6 @@ _PATH_CALLS = frozenset(
 
 # The reference display's colour depth.
 REFERENCE_BITS = 32
-# A memory DC's default bitmap: 1x1, monochrome, black.
-DEFAULT_MEMORY_BITMAP = BitmapData(
-    "dib",
-    struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 1, 0, 4, 0, 0, 0, 0) + bytes((0, 0, 0, 0, 255, 255, 255, 0, 0, 0, 0, 0)),
-)
 
 
 def _legacy_source(bitmap: BitmapData) -> BitmapData | None:

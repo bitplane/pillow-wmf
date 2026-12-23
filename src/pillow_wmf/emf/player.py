@@ -64,6 +64,7 @@ from ..playback import Omission as Omission
 from . import bitmaps, fixed, system, text, variable
 from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, RecordType
 from .dib import (
+    DEFAULT_MEMORY_BITMAP,
     DIB_PAL_INDICES,
     Fails,
     complete_dib,
@@ -146,21 +147,18 @@ def _font(record):
 
 
 def _source_blit(record):
+    # A recorded PatBlt is a BitBlt without a source bitmap.
+    # As a BitBlt, a source-less StretchBlt fills with the brush.
+    pattern = "pat_blt", {key: getattr(record, key) for key in ("x", "y", "width", "height", "rop")}
     if not record.bitmap_size:
-        # A recorded PatBlt is a BitBlt without a source bitmap.
-        # As a BitBlt, a source-less StretchBlt fills with the brush.
-        return "pat_blt", {
-            "x": record.x,
-            "y": record.y,
-            "width": record.width,
-            "height": record.height,
-            "rop": record.rop,
-        }
+        return pattern
     stretch = isinstance(record, bitmaps.StretchBlt)
     width, height = (record.src_width, record.src_height) if stretch else (record.width, record.height)
     source = _source_rectangle(record, record.src_x, record.src_y, width, height)
     if source is None:
         return None, None
+    if not uses_source(record.rop):
+        return pattern  # Whatever its bitmap holds, which may be nothing that GDI can realize.
     arguments = {
         "x": record.x,
         "y": record.y,
@@ -252,6 +250,12 @@ def _mask_blt(record):
         source = _source_rectangle(record, *source)
         if source is None:
             return None, None
+    if not record.bitmap_size:
+        bitmap = None
+    elif record.mask_size or uses_source(record.rop & 0xFFFFFF):
+        bitmap = source_dib(record)
+    else:
+        bitmap = DEFAULT_MEMORY_BITMAP  # Nothing reads it, so the record's own may be damaged.
     # The mask covers the mapped source rectangle and stretches with it.
     sized = {} if source[2:] == (record.width, record.height) else {"src_size": source[2:]}
     return "mask_blt", {
@@ -262,7 +266,7 @@ def _mask_blt(record):
         "src_x": source[0],
         "src_y": source[1],
         "rop": record.rop,
-        "source": source_dib(record) if record.bitmap_size else None,
+        "source": bitmap,
         "mask": mask_dib(record),
         "mask_x": record.mask_x,
         "mask_y": record.mask_y,

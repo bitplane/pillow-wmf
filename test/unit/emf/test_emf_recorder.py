@@ -1969,9 +1969,7 @@ def test_a_pattern_pen_widens_by_its_geometry_whatever_its_bitmap_holds():
         recorder.rectangle(0, 0, 60, 60)
         return recorder.bounds
 
-    # The recording DC creates the pen from a short bitmap, recording zeros
-    # for the missing samples; the drawing context cannot decode it.
-    assert clipped(BitmapData("dib", PACKED.data[:-6])) == clipped(PACKED) == (7, 10, 51, 41)
+    assert clipped(BitmapData("dib", PACKED.data[:-6] + bytes(6))) == clipped(PACKED) == (7, 10, 51, 41)
 
 
 @pytest.mark.parametrize("widen", [False, True])
