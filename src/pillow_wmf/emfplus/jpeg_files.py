@@ -1,6 +1,8 @@
 """JPEG files as Windows decodes them: Pillow's pixels, but of files that Pillow does not read to their end too."""
 
-from collections.abc import Iterator
+import re
+from collections.abc import Collection, Iterator
+from itertools import pairwise
 
 from PIL import Image
 
@@ -14,6 +16,8 @@ JPEG_SCAN, JPEG_RESTART, JPEG_APP1, JPEG_WITHOUT_LENGTH = 0xDA, 0xD0, 0xE1, (0x0
 JPEG_FRAMES = {*range(0xC0, 0xD0)} - {0xC4, 0xC8, 0xCC}
 # Markers of segments that may follow a scan: tables, restart intervals, comments and applications.
 JPEG_SEGMENTS_BETWEEN_SCANS = {0xC4, 0xCC, 0xDA, 0xDB, 0xDD, 0xFE, *range(0xE0, 0xF0)}
+JPEG_MARKER = re.compile(rb"\xff[^\0\xd0-\xd7\xff]")  # One that ends the pixels of a scan.
+JPEG_RESTARTS = re.compile(rb"(\xff[\xd0-\xd7])")
 EXIF, EXIF_STARTS = b"Exif\0\0", (b"II*\0", b"MM\0*")
 EXIF_UNITS = {2: float, 3: per_centimetre}
 
@@ -104,6 +108,91 @@ def _after_headers(data: bytes) -> int:
 def frame_marker(data: bytes) -> int | None:
     """The marker of the frame, which says how it is coded."""
     return next((marker for marker, _, _ in _header_segments(data) if marker in JPEG_FRAMES), None)
+
+
+def _parts(data: bytes) -> list[tuple[int, int, int]]:
+    """Marker, start and end of each segment of the file, that of a scan with its pixels."""
+    starts, at = [], 2
+    while (found := JPEG_MARKER.search(data, at)) and found[0] != JPEG_END:
+        starts.append(found.start())
+        at = found.end() + int.from_bytes(data[found.end() : found.end() + 2])
+    end = found.start() if found else len(data)
+    return [(data[start + 1], start, stop) for start, stop in pairwise([*starts, end])]
+
+
+def _components(part: bytes) -> list[bytes]:
+    """What the header of a frame or of a scan has for each component, its name first."""
+    at, size = (10, 3) if part[1] in JPEG_FRAMES else (5, 2)
+    found = [part[place : place + size] for place in range(at, at + size * int.from_bytes(part[at - 1 : at]), size)]
+    if not found or len(found[-1]) < size:
+        raise DamagedImage("a JPEG image whose headers end early")
+    return found
+
+
+def _frame(data: bytes) -> list[bytes]:
+    """Name, sampling and table of each component."""
+    frame = next((data[start:end] for marker, start, end in _parts(data) if marker in JPEG_FRAMES), None)
+    if frame is None:
+        raise DamagedImage("a JPEG image without a frame")
+    return _components(frame)
+
+
+def _refines(scan: bytes) -> bool:
+    """Whether a scan gives a further bit of the mean levels of blocks: one for each component in turn, uncoded."""
+    spectrum = scan[5 + 2 * len(_components(scan)) :][:3]
+    return spectrum[:2] == bytes(2) and spectrum[2:] >= b"\x10"
+
+
+def scanned_components(data: bytes, count: int) -> list[frozenset[int]]:
+    """Which of its ``count`` components, all of them sampled alike, are in the same scans and coded together."""
+    frame = _frame(data)
+    names = [name for name, _, _ in frame]
+    if len(set(names)) != count or len(frame) != count or any(sampling != 0x11 for _, sampling, _ in frame):
+        raise DamagedImage(f"a JPEG image of other than {count} components that are sampled alike")
+    parts = [data[start:end] for marker, start, end in _parts(data) if marker == JPEG_SCAN]
+    scans = [[name for name, _ in _components(part)] for part in parts if not _refines(part)]
+    if not scans or any(name not in names for scan in scans for name in scan):
+        raise DamagedImage("a JPEG image without scans, or with one of a component that it does not have")
+    return [frozenset(map(names.index, scan)) for scan in scans]
+
+
+def with_components(data: bytes, kept: Collection[int]) -> bytes:
+    """The file with only these components, which are coded together."""
+    frame = _frame(data)
+    taken = [frame[index] for index in sorted(kept)]
+    names = {name for name, _, _ in taken}
+    out = bytearray(data[:2])
+    for marker, start, end in _parts(data):
+        part = data[start:end]
+        if marker in JPEG_FRAMES:
+            size = (8 + 3 * len(taken)).to_bytes(2)
+            part = part[:2] + size + part[4:9] + bytes([len(taken)]) + b"".join(taken)
+        if marker == JPEG_SCAN:
+            part = _scan_of(part, names)
+        out += part
+    return bytes(out + JPEG_END)
+
+
+def _scan_of(part: bytes, names: Collection[int]) -> bytes:
+    """The scan with only the components of these names, or nothing."""
+    components = _components(part)
+    kept = [index for index, (name, _) in enumerate(components) if name in names]
+    if len(kept) in (0, len(components)) or not _refines(part):
+        return part if len(kept) == len(components) else b""
+    header = 5 + 2 * len(components)
+    out = part[:2] + (6 + 2 * len(kept)).to_bytes(2) + bytes([len(kept)]) + b"".join(components[at] for at in kept)
+    out += part[header : header + 3]
+    for piece in JPEG_RESTARTS.split(part[header + 3 :]):
+        if JPEG_RESTARTS.fullmatch(piece):
+            out += piece
+            continue
+        piece = piece.replace(b"\xff\0", b"\xff")
+        digits = f"{int.from_bytes(piece):0{8 * len(piece)}b}" if piece else ""
+        blocks = [digits[at : at + len(components)] for at in range(0, len(digits), len(components))]
+        bits = "".join(block[at : at + 1] for block in blocks for at in kept)
+        bits += "1" * (-len(bits) % 8)
+        out += bytes(int(bits[at : at + 8], 2) for at in range(0, len(bits), 8)).replace(b"\xff", b"\xff\0")
+    return out
 
 
 def _stray_marker(data: bytes) -> int | None:

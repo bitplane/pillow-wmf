@@ -4,16 +4,18 @@ they are in planes. Windows opens some of them only.
 Each sheet begins with a plain file of greys, as a sign that the others were tried.
 """
 
+import random
 import struct
 
 from emfplus_image_fixtures import HEIGHT, WIDTH, stored
-from emfplus_image_rule_fixtures import lzw_tiff, predicted_rows, reversed_bits
+from emfplus_image_rule_fixtures import flat_jpeg, lzw_tiff, predicted_rows, reversed_bits
 from emfplus_refused_tiff_fixtures import (
     BITS,
     CIELAB,
     COLORMAP,
     DEFLATE,
     GREY,
+    HEIGHT_TAG,
     ICCLAB,
     LONG,
     PALETTE,
@@ -21,6 +23,7 @@ from emfplus_refused_tiff_fixtures import (
     PLANAR,
     PREDICTOR,
     RGB,
+    ROWS_PER_STRIP,
     SAMPLE_FORMAT,
     SAMPLES,
     SEPARATED,
@@ -41,13 +44,16 @@ from emfplus_refused_tiff_fixtures import (
 )
 from emfplus_tiff_tag_fixtures import FILL_ORDER, cells, sheet_of
 
-LZW, PACKBITS, SGI_LOG = 5, 32773, 34676
+LZW, JPEG, PACKBITS, SGI_LOG = 5, 7, 32773, 34676
 UNSPECIFIED, PREMULTIPLIED, STRAIGHT = 0, 1, 2
 MASK, ITULAB, FILTERS, LOG_L, LOG_LUV, LINEAR_RAW = 4, 10, 32803, 32844, 32845, 34892
+FLOATING = 3  # The predictor of floating point numbers.
 SIGNED, FLOATS, NO_FORMAT, COMPLEX_INTEGERS, COMPLEX = 2, 3, 4, 5, 6
 WHOLE = (1, 2, 4, 8, 16, 32)
 ODD = (3, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15)
 TILE = 16
+# What the first extra sample is declared to be, or that none is.
+FIRST_EXTRA = (None, UNSPECIFIED, PREMULTIPLIED, STRAIGHT)
 
 
 def deep_levels(x, y, channels, bits):
@@ -96,6 +102,40 @@ def floats(form):
     return values
 
 
+def noise(seed, alpha=None):
+    """Any numbers; those before the sample ``alpha`` are premultiplied by it."""
+    source = random.Random(seed)
+
+    def values(x, y, channels, bits):
+        numbers = [source.getrandbits(bits) for _ in range(channels)]
+        if alpha is not None:
+            numbers[:alpha] = [number * numbers[alpha] >> bits for number in numbers[:alpha]]
+        return numbers
+
+    return values
+
+
+def lights(seed, *, premultiplied=False, bits=16):
+    """Light of any level and alpha of any size in 16-bit floating point numbers, or their higher ``bits``, and
+    a few numbers that are none."""
+    source = random.Random(seed)
+
+    def values(x, y, channels, _):
+        numbers = [source.random() ** 3 for _ in range(channels)]
+        if premultiplied:
+            numbers[:3] = [number * numbers[3] for number in numbers[:3]]
+        if source.random() < 0.1:
+            numbers[source.randrange(channels)] = source.choice((0, 1, 1.5, -0.5, float("inf"), float("nan")))
+        return [struct.unpack("<H", struct.pack("<e", number))[0] >> 16 - bits for number in numbers]
+
+    return values
+
+
+def extras(count, first):
+    """``count`` extra samples, of which only the first may mean something."""
+    return () if first is None or not count else (first, *(UNSPECIFIED,) * (count - 1))
+
+
 def layout(
     kind,
     bits,
@@ -109,6 +149,7 @@ def layout(
     compression=1,
     pack=bytes,
     tiled=False,
+    size=(WIDTH, HEIGHT),
     colors=None,
     entries=(),
 ):
@@ -116,7 +157,7 @@ def layout(
 
     ``pack`` compresses its strips; ``colors`` is the size of its colour table, by default as many as the indexes
     can name, up to 256."""
-    width, height = (TILE, TILE) if tiled else (WIDTH, HEIGHT)
+    width, height = (TILE, TILE) if tiled else size
     pixels = [
         [values(min(x, WIDTH - 1), min(y, HEIGHT - 1), channels, bits) for x in range(width)] for y in range(height)
     ]
@@ -132,6 +173,8 @@ def layout(
         entries[SAMPLE_FORMAT] = SHORT, [sample_format] * channels
     if tiled:
         entries |= {TILE_WIDTH: (SHORT, [TILE]), TILE_LENGTH: (SHORT, [TILE])}
+    elif size != (WIDTH, HEIGHT):
+        entries |= {WIDTH_TAG: (SHORT, [width]), HEIGHT_TAG: (SHORT, [height]), ROWS_PER_STRIP: (SHORT, [height])}
     if kind == PALETTE:
         entries.setdefault(COLORMAP, (SHORT, color_table(colors or min(1 << bits, 256))))
     entries[BITS] = SHORT, [bits] * channels
@@ -315,6 +358,142 @@ def space_files():
     yield tiff([page(1, 8, GREY, compression=UNKNOWN, entries={WIDTH_TAG: (SHORT, [0])})])
 
 
+def beside(kind, bits, channels, first=STRAIGHT, *, planes=False, **options):
+    """Noise in samples of which the first beside those of the colour space is declared to be ``first``, or not."""
+    own = 3 if kind == RGB else 1
+    alpha = own if first == PREMULTIPLIED and channels > own else None
+    values = noise(f"{kind} {bits} {channels} {first} {planes}", alpha)
+    options = {"values": values, "extra": extras(channels - own, first), "planes": planes} | options
+    return layout(kind, bits, channels, **options)
+
+
+def few_bit_files():
+    """Greys of a few or of 12 bits with extra samples."""
+    for bits in (3, 5, 7, 12):
+        for channels in (2, 3, 4, 5):
+            for first in FIRST_EXTRA:
+                yield beside(GREY, bits, channels, first, planes=True)
+                if channels == 2:
+                    yield beside(GREY, bits, channels, first)
+            if channels > 2:
+                yield beside(GREY, bits, channels)
+    for first in FIRST_EXTRA:
+        yield beside(GREY, 6, 2, first)
+    for kind in (WHITE_IS_ZERO, None):
+        for bits in (5, 12):
+            for first in FIRST_EXTRA:
+                yield beside(kind, bits, 2, first)
+            for channels in (2, 4):
+                yield beside(kind, bits, channels, PREMULTIPLIED, planes=True)
+
+
+def many_sample_files():
+    for kind in (GREY, RGB, PALETTE):
+        for bits in (5, 8, 12, 16):
+            for planes in (False, True):
+                for channels in (6, 7, 8):
+                    yield beside(kind, bits, channels, planes=planes)
+                yield beside(kind, bits, 6, None, planes=planes)
+        for planes in (False, True):
+            yield beside(kind, 8, 9, planes=planes)
+    for kind in (GREY, WHITE_IS_ZERO, None):
+        for bits, channels in ((8, 4), (8, 5), (16, 3), (16, 4), (16, 5)):
+            yield beside(kind, bits, channels, PREMULTIPLIED)
+        yield beside(kind, 16, 4, PREMULTIPLIED, planes=True)
+    for planes in (False, True):
+        for channels in (3, 4, 5):
+            for bits in (8, 16, 32):
+                yield beside(None, bits, channels, None, planes=planes)
+
+
+def more_rgba_files():
+    for planes in (False, True):
+        for first in FIRST_EXTRA:
+            for channels in (4, 5):
+                yield beside(RGB, 12, channels, first, planes=planes)
+            for channels in (4, 5, 6):
+                values = lights(f"{channels} {first} {planes}", premultiplied=first == PREMULTIPLIED)
+                yield beside(RGB, 16, channels, first, planes=planes, values=values, sample_format=FLOATS)
+        for bits in (3, 5, 7):
+            for channels in (4, 5, 6):
+                for first in (PREMULTIPLIED, STRAIGHT):
+                    yield beside(RGB, bits, channels, first, planes=planes)
+            for channels in (2, 3, 4, 5):
+                for first in (None, STRAIGHT):
+                    yield beside(PALETTE, bits, channels, first, planes=planes)
+    for channels, first in ((3, None), (4, PREMULTIPLIED), (4, STRAIGHT)):
+        values = lights(f"12 {first}", premultiplied=first == PREMULTIPLIED, bits=12)
+        yield beside(RGB, 12, channels, first, values=values, sample_format=FLOATS)
+
+
+def float_predicted(channels, bits, order):
+    """Compresses rows of samples in the order of a file by the floating point predictor, and stores them."""
+    row, size = -(-WIDTH * channels * bits // 8), max(bits // 8, 1)
+
+    def pack(strip):
+        out = b""
+        for start in range(0, len(strip), row):
+            line = strip[start : start + row]
+            if bits % 8 == 0:
+                highest_first = range(size) if order == ">" else reversed(range(size))
+                line = b"".join(line[byte::size] for byte in highest_first)
+            before = bytes(channels) + line
+            out += bytes(value - last & 0xFF for value, last in zip(line, before, strict=False))
+        return stored(out)
+
+    return pack
+
+
+def float_predictor_files():
+    """The predictor of floating point numbers, which Windows undoes for whole bytes; and samples of zero, which it
+    draws for a compression that it does not know."""
+    entries = {PREDICTOR: (SHORT, [FLOATING])}
+    for bits in (2, 3, 5, 6, 7, 8, 12, 16):
+        for order in "<>" if bits == 16 else "<":
+            for kind, channels, first in (
+                (GREY, 1, None),
+                (WHITE_IS_ZERO, 1, None),
+                (GREY, 2, STRAIGHT),
+                (RGB, 3, None),
+                (RGB, 4, PREMULTIPLIED),
+                (RGB, 4, STRAIGHT),
+            ):
+                options = {"pack": float_predicted(channels, bits, order), "compression": DEFLATE, "order": order}
+                if kind == RGB and bits == 16:
+                    options["values"] = lights(f"{channels} {order}", premultiplied=first == PREMULTIPLIED)
+                yield beside(kind, bits, channels, first, sample_format=FLOATS, entries=entries, **options)
+    for kind, channels in ((GREY, 2), (WHITE_IS_ZERO, 2), (WHITE_IS_ZERO, 4), (None, 2), (RGB, 4)):
+        for bits in (5, 8, 12, 16):
+            for first in FIRST_EXTRA:
+                yield beside(kind, bits, channels, first, compression=UNKNOWN)
+
+
+def jpeg_files():
+    source = random.Random(JPEG)
+    for kind in (GREY, WHITE_IS_ZERO, None, RGB, PALETTE):
+        own = 3 if kind == RGB else 1
+        for channels in range(own + 1, 9):
+            blocks = [(source.randrange(256), source.randrange(256)) for _ in range(channels)]
+            # A scan has no more than four samples.
+            scans = [range(first, min(first + 3, channels)) for first in range(0, channels, 3)]
+            strips = [flat_jpeg(blocks, scans=scans if channels > 4 else None)]
+            for first in FIRST_EXTRA if channels < 6 else (None, STRAIGHT):
+                extra = extras(channels - own, first)
+                yield jpeg_page(kind, channels, extra, strips)
+        for channels in (2, 3, 4):
+            planes = [flat_jpeg([blocks[sample]]) for sample in range(channels)]
+            yield jpeg_page(kind, channels, extras(channels - own, STRAIGHT), planes, {PLANAR: (SHORT, [2])})
+
+
+def jpeg_page(kind, channels, extra, strips, entries=()):
+    fields, _ = page(channels, 8, GREY if kind is None else kind, compression=JPEG, extra=extra, entries=entries)
+    if kind is None:
+        del fields[PHOTOMETRIC]
+    if kind == PALETTE:
+        fields[COLORMAP] = SHORT, color_table(256)
+    return tiff([(fields, strips)])
+
+
 def cases():
     for name, files in (
         ("indexes", index_files),
@@ -323,5 +502,10 @@ def cases():
         ("more-greys", more_grey_files),
         ("rgba", rgba_files),
         ("spaces", space_files),
+        ("few-bits", few_bit_files),
+        ("many-samples", many_sample_files),
+        ("more-rgba", more_rgba_files),
+        ("float-predictor", float_predictor_files),
+        ("jpeg-samples", jpeg_files),
     ):
         yield f"emfplus-images-tiff-{name}", sheet_of(cells([tiff([page(1, 8, GREY)]), *files()]))

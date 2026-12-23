@@ -73,18 +73,13 @@ REFUSALS = {
     # Windows draws these, or it is not known whether it does.
     (
         "emfplus/tiff_pixels.py",
-        "_tiff_zeros",
-        "TIFF images with alpha of a compression that Windows does not know",
-    ): "#504",
-    (
-        "emfplus/tiff_pixels.py",
-        "load_tiff",
-        "TIFF images of {} bits with the predictor of floating point numbers",
+        "_jpeg_apart",
+        "TIFF images in JPEG of over four samples whose scans overlap or differ by strip",
     ): "#504",
     (
         "emfplus/tiff_samples.py",
         "check_samples",
-        "TIFF images in {}, which are not read as Windows reads them",
+        "TIFF images of {}-bit greys with alpha in planes of tiles",
     ): "#504",
     (
         "emfplus/wmf_picture.py",

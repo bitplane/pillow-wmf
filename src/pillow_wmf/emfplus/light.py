@@ -1,6 +1,8 @@
 """Linear light: how Windows' image decoders and GDI+'s gamma correction take the levels of sRGB."""
 
+from bisect import bisect_right
 from functools import lru_cache
+from math import ceil, inf
 
 GREY_STEPS, COLOR_STEPS = 3354, 8192  # Of the light of a grey, and of a sample of RGB.
 
@@ -13,9 +15,22 @@ def linear_light(level: float) -> float:
 LIGHT = [linear_light(level / 255) for level in range(256)] + [1.0]  # The last is only for interpolating.
 
 
+def value_of_light(light: float) -> int:
+    """The 16-bit value of sRGB for linear light: 256 steps between two 8-bit levels, spread over 16 bits."""
+    if not 0 < light < inf:  # Infinite light is none, as what is not a number.
+        return 0
+    if light >= 1:
+        return 0xFFFF
+    level = bisect_right(LIGHT, light) - 1
+    part = (light - LIGHT[level]) / (LIGHT[level + 1] - LIGHT[level])
+    return (level * 256 + int(part * 256 + 0.5)) * 0x10101 >> 16
+
+
 def light_level(light: float, steps: int) -> int:
     """The 8-bit level of linear light, which counts in whole steps."""
-    light = int(light * steps + 0.5) / steps
+    step = light * steps
+    # Half a step is not enough for the next, but Windows takes 127.5 for 128.
+    light = (128 if step == 127.5 else ceil(step - 0.5)) / steps
     return int(255 * (12.92 * light if light <= 0.0031308 else 1.055 * light ** (1 / 2.4) - 0.055) + 0.5)
 
 

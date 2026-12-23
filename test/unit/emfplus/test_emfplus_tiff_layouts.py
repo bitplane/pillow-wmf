@@ -13,6 +13,7 @@ from image_rows import rows, undrawn
 
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
+from pillow_wmf.emfplus.light import light_level
 from pillow_wmf.gdi import UnsupportedOperation
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -87,19 +88,206 @@ def test_colours_in_floating_point_numbers(layouts, planes):
     assert undrawn(layouts["layout"](layouts["RGB"], 32, 3, **single))
 
 
-def test_layouts_that_are_not_read_as_windows_reads_them_are_reported(layouts):
-    layout, rgb, grey, palette = layouts["layout"], layouts["RGB"], layouts["GREY"], layouts["PALETTE"]
-    halves = {"values": layouts["floats"]("e"), "sample_format": FLOATS}
-    assert unsupported(layout(rgb, 16, 4, extra=(1,), **halves))
-    assert unsupported(layout(rgb, 12, 4, extra=(1,)))
-    assert unsupported(layout(grey, 5, 2))
-    assert unsupported(layout(palette, 5, 2, values=layouts["indexes"](32)))
-    # The floating point predictor of other numbers than those of 32 bits.
-    predictor = {layouts["PREDICTOR"]: (SHORT, [3])}
-    stored = {"compression": layouts["DEFLATE"], "pack": layouts["stored"], "entries": predictor}
-    assert unsupported(layout(grey, 16, sample_format=FLOATS, **stored))
-    # A compression that Windows does not know, for which it draws samples of zero.
-    assert unsupported(layout(rgb, 8, 4, extra=(2,), compression=layouts["SGI_LOG"]))
+@pytest.mark.parametrize("planes", [False, True])
+@pytest.mark.parametrize("sample_format", [2, 4])
+def test_colours_of_12_or_16_bits_are_plain_or_floating_point_numbers(layouts, sample_format, planes):
+    for bits in (12, 16):
+        for channels, first in ((3, None), (4, 1), (4, 2), (5, 1)):
+            assert undrawn(
+                layouts["beside"](layouts["RGB"], bits, channels, first, planes=planes, sample_format=sample_format)
+            )
+
+
+@pytest.mark.parametrize("planes", [False, True])
+@pytest.mark.parametrize("bits", [8, 16])
+def test_blue_that_is_declared_to_mean_nothing(layouts, bits, planes):
+    """RGB of three samples that has an extra one: Windows draws it if that is declared to be some alpha."""
+    layout, rgb = layouts["layout"], layouts["RGB"]
+    assert undrawn(layout(rgb, bits, 3, extra=(0,), planes=planes))
+    for alpha in (1, 2):
+        assert rows(layout(rgb, bits, 3, extra=(alpha,), planes=planes)) == rows(layout(rgb, bits, 3, planes=planes))
+
+
+def test_greys_of_32_bits_in_planes(layouts):
+    layout, grey = layouts["layout"], layouts["GREY"]
+
+    def lights(x, y, channels, bits):
+        return [struct.unpack("<I", struct.pack("<f", (x + 11 * y + sample) / 100))[0] for sample in range(channels)]
+
+    alone = rows(layout(grey, 32, 1, values=lights))
+    for channels in range(2, 7):
+        extra = (0,) * (channels - 1)
+        planes = layout(grey, 32, channels, extra=extra, planes=True, values=lights)
+        assert rows(planes) == alone if channels < 4 else undrawn(planes)
+        assert undrawn(layout(grey, 32, channels, extra=extra, values=lights))
+        assert undrawn(layout(grey, 32, channels, extra=(2, *extra[1:]), planes=True, values=lights))
+
+
+@pytest.mark.parametrize("planes", [False, True])
+def test_cielab_with_extra_samples(layouts, planes):
+    """Not on a sheet, because its colours are not exact."""
+
+    def lab(channels, extra):
+        def values(x, y, count, bits):
+            return [(x * 29 + y * 7 + sample * 50) % 256 for sample in range(count)]
+
+        return layouts["layout"](layouts["CIELAB"], 8, channels, extra=extra, planes=planes, values=values)
+
+    alone = rows(lab(3, ()))
+    for channels in range(4, 10):
+        declared = lab(channels, (2,) + (0,) * (channels - 4))
+        assert rows(declared) == alone if channels < 9 else undrawn(declared)
+        assert rows(lab(channels, ())) == alone if channels < 6 else undrawn(lab(channels, ()))
+
+
+def jpeg(layouts, count, scans):
+    """RGB, opaque alpha and extra samples in JPEG of which each scan has some, and the levels of one row."""
+    blocks = [(40 * sample, 255 - 30 * sample) if sample != 3 else (255, 255) for sample in range(count)]
+    strip = layouts["flat_jpeg"](blocks, scans=scans)
+    page = layouts["jpeg_page"](layouts["RGB"], count, layouts["extras"](count - 3, 2), [strip])
+    return page, [bytes(blocks[sample][x // 8] for sample in (2, 1, 0, 3)) for x in range(layouts["WIDTH"])]
+
+
+@pytest.mark.parametrize(
+    "scans",
+    [
+        [[0, 1, 2], [3, 4]],
+        [[0, 4], [1], [2, 3]],
+        [[1, 2, 3, 4], [0]],
+        [[4], [3], [2], [1], [0]],
+    ],
+)
+def test_jpeg_of_five_samples_in_any_scans(layouts, scans):
+    data, pixels = jpeg(layouts, 5, scans)
+    assert rows(data)[0] == b"".join(pixels)
+
+
+@pytest.mark.parametrize("missing", [0, 1])
+def test_jpeg_without_a_scan_of_a_sample_is_grey_in_it(layouts, missing):
+    data, pixels = jpeg(layouts, 5, [[sample for sample in range(5) if sample != missing]])
+    row = bytearray(b"".join(pixels))
+    row[2 - missing :: 4] = bytes([128]) * layouts["WIDTH"]
+    assert rows(data)[0] == row
+
+
+def refined_jpeg(levels, first, refined, restart=0):
+    """A progressive file of 16 blocks whose samples have the same level in all, the last bit in scans of its own."""
+    count, size = len(levels), 32
+    frame = struct.pack(">BHHB", 8, size, size, count) + b"".join(bytes((name, 0x11, 0)) for name in range(count))
+    table = bytes((0, 0, 0, 0, 12)) + bytes(12) + bytes(range(12))
+    out = b"\xff\xd8"
+    segments = [(0xDB, bytes([0] + [8] * 64)), (0xC2, frame), (0xC4, table), (0xDD, struct.pack(">H", restart))]
+    for marker, content in segments:
+        out += bytes((0xFF, marker)) + struct.pack(">H", len(content) + 2) + content
+    for scans, tail in ((first, b"\0\0\x01"), (refined, b"\0\0\x10")):
+        for scan in scans:
+            header = bytes([len(scan)]) + b"".join(bytes((name, 0)) for name in scan) + tail
+            out += b"\xff\xda" + struct.pack(">H", len(header) + 2) + header
+            blocks = restart or 16
+            for interval in range(16 // blocks):
+                if interval:
+                    out += bytes((0xFF, 0xD0 + interval - 1))
+                bits = ""
+                for block in range(blocks):
+                    for name in scan:
+                        value = levels[name] - 128
+                        if tail[-1] == 0x10:
+                            bits += str(value & 1)
+                        elif block or not value >> 1:
+                            bits += "0000"
+                        else:
+                            half = value >> 1
+                            length = abs(half).bit_length()
+                            bits += f"{length:04b}{half if half > 0 else half - 1 + (1 << length):0{length}b}"
+                bits += "1" * (-len(bits) % 8)
+                out += int(bits, 2).to_bytes(len(bits) // 8).replace(b"\xff", b"\xff\0")
+    return out + b"\xff\xd9"
+
+
+@pytest.mark.parametrize("restart", [0, 8])
+@pytest.mark.parametrize(
+    "first, refined",
+    [
+        ([[0, 1, 2, 3], [4]], [[0], [1, 2, 3, 4]]),
+        ([[0, 1], [2, 3], [4]], [[1, 2, 3, 4], [0]]),
+        ([[1, 2, 4], [0, 3]], [[0, 1, 2, 3], [4]]),
+    ],
+)
+def test_progressive_jpeg_of_five_samples_whose_scans_have_others_together(layouts, first, refined, restart):
+    square = {256: (SHORT, [32]), 257: (SHORT, [32]), layouts["ROWS_PER_STRIP"]: (SHORT, [32])}
+    for levels in ([61, 200, 121, 255, 171], [60, 201, 120, 255, 170], [255, 255, 255, 255, 255]):
+        strip = refined_jpeg(levels, first, refined, restart)
+        data = layouts["jpeg_page"](layouts["RGB"], 5, (2, 0), [strip], square)
+        assert set(rows(data)) == {bytes((levels[2], levels[1], levels[0], 255)) * 32}
+
+
+def test_jpeg_of_five_samples_whose_strips_differ_is_reported(layouts):
+    blocks = [(255, 255)] * 5
+    strips = [layouts["flat_jpeg"](blocks, scans=scans) for scans in ([[0, 1, 2, 3], [4]], [[0], [1, 2, 3, 4]])]
+    height = {257: (SHORT, [2 * layouts["HEIGHT"]]), layouts["ROWS_PER_STRIP"]: (SHORT, [layouts["HEIGHT"]])}
+    assert unsupported(layouts["jpeg_page"](layouts["RGB"], 5, (2, 0), strips, height))
+
+
+# How many of the last samples of a row are zero: by the number of planes, and of samples after the last four.
+LOST_OF_6_BITS = {2: (0, 0, 2, 1), 3: (0, 0, 0, 2), 4: (0, 1, 2, 3), 5: (0, 0, 0, 0), 6: (0, 0, 2, 1)}
+
+
+@pytest.mark.parametrize(
+    "space, channels, first, whole",
+    [
+        ("GREY", 2, 0, ()),
+        ("GREY", 3, 0, ()),
+        ("GREY", 2, 2, (3,)),
+        ("RGB", 3, None, ()),
+        ("RGB", 4, 2, ()),
+        ("RGB", 5, 2, ()),
+        ("RGB", 6, 2, ()),
+    ],
+)
+def test_the_last_samples_of_rows_of_6_bits_in_planes(layouts, space, channels, first, whole):
+    """Windows drew them so in rows of 1 to 12 pixels. ``whole`` are the rests that it reads to the end."""
+    layout, kind, deep = layouts["layout"], layouts[space], layouts["deep_levels"]
+    extra = () if first is None else (first,) + (0,) * (channels - (4 if space == "RGB" else 2))
+    fewer = 1 if space == "GREY" and first == 0 else channels  # Three greys of 8 bits are not opened.
+    for width in range(1, 13):
+        rest = width % 4
+        lost = 0 if rest in whole else LOST_OF_6_BITS[channels][rest]
+
+        def spread(x, y, _, bits, width=width, rest=rest, lost=lost):
+            numbers = [0] * channels if x >= width - lost else deep(x, y, channels, 6)
+            if channels == 5 and rest == 3 and x == width - 1:
+                before = deep(x - 1, y, channels, 6)
+                numbers = [0 if low & 3 else number for low, number in zip(before, numbers, strict=True)]
+            return [round(number * 255 / 63) for number in numbers[:fewer]]
+
+        size = width, layouts["HEIGHT"]
+        few = layout(kind, 6, channels, values=lambda x, y, n, _: deep(x, y, n, 6), extra=extra, planes=True, size=size)
+        expected = layout(kind, 8, fewer, values=spread, extra=extra if fewer > 1 else (), planes=fewer > 1, size=size)
+        assert rows(few) == rows(expected), width
+
+
+@pytest.mark.parametrize("bits", [5, 6, 7, 12])
+def test_few_bits_in_planes_of_tiles(layouts, bits):
+    """Windows drew greys, indexes and colours of 6 bits whole, whose last ones it changes in strips, but no greys
+    with alpha. Those of other numbers of bits were not seen."""
+    layout, space = layouts["layout"], {name: layouts[name] for name in ("GREY", "RGB", "PALETTE")}
+
+    def plain(kind, channels, **options):
+        wide = layout(kind, bits, channels, size=(layouts["TILE"], layouts["HEIGHT"]), **options)
+        return [row[: 4 * layouts["WIDTH"]] for row in rows(wide)]
+
+    for kind, channels, extra in ((space["GREY"], 2, (0,)), (space["RGB"], 3, ()), (space["RGB"], 4, (2,))):
+        options = {"extra": extra, "planes": True}
+        assert rows(layout(kind, bits, channels, tiled=True, **options)) == plain(kind, channels, **options)
+    alpha = layout(space["GREY"], bits, 2, extra=(1 if bits == 12 else 2,), planes=True, tiled=True)
+    assert undrawn(alpha) if bits == 6 else unsupported(alpha)
+
+
+def test_half_a_step_of_light():
+    """Windows drew 88 of the 8192 steps with a half as the lower one, but not 127.5."""
+    for step in (1, 127, 128, 254, 1023):
+        assert light_level((step + 0.5) / 8192, 8192) == light_level((step + (step == 127)) / 8192, 8192)
+    assert light_level(127.5 / 8192, 8192) > light_level(127 / 8192, 8192)
 
 
 @pytest.mark.parametrize("bits", [8, 16])
