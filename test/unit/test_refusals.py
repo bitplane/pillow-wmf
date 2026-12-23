@@ -77,6 +77,7 @@ REFUSALS = {
         "JPEG of the old kind in TIFF with more blocks in a unit than JPEG has, as in 4x4",
     ): "#554",
     ("emfplus/tiff_old_jpeg.py", "_described", "JPEG of the old kind in TIFF of more than {} columns or rows"): "#554",
+    ("emfplus/tiff_pixels.py", "read_tiff", "TIFF images whose sample format is below zero"): "#554",
     (
         "emfplus/wmf_picture.py",
         "stated_window",

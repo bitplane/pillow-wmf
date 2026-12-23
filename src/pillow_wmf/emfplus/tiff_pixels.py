@@ -75,7 +75,7 @@ def read_tiff(data: bytes, limit: int) -> EncodedImage:
         raise UnreadableImage(f"Windows does not open a TIFF image of {kind.bits}-bit samples with the predictor")
     pieces = tiff_files.layout(data, found)
     if min(found.values(data, tiff_files.SAMPLE_FORMAT, []), default=0) < 0:
-        raise UnreadableImage(f"A TIFF image whose tag {tiff_files.SAMPLE_FORMAT} is below zero")
+        raise UnsupportedOperation("TIFF images whose sample format is below zero")
     tiff_files.check_decoded(size, (pieces.width, pieces.rows) if pieces.tiled else None, kind.bits * kind.count, limit)
     # Strips may overlap, and then have more bytes than the file.
     charge_bitmap_work(max(sum(pieces.counts) - len(data), 0))
