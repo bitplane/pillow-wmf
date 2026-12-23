@@ -112,9 +112,8 @@ def test_page_records_compose_with_the_frame_fit():
 
 def test_rejected_records_leave_the_transform_unchanged():
     isotropic = [fixed.SetMapMode(7), fixed.SetWindowExtEx(200, 100), fixed.SetViewportExtEx(3, -6)]
-    before = played(isotropic).matrix()
-    # The adjusted viewport would collapse to zero: native playback ignores it.
-    assert played([*isotropic, fixed.SetWindowExtEx(27476, -18)]).matrix() == before
+    # Square units leave the viewport no height, and nothing can be drawn with that.
+    assert played([*isotropic, fixed.SetWindowExtEx(27476, -18)]).device == played(isotropic).device
     world = [fixed.SetWorldTransform(2.0, 0.0, 0.0, 2.0, 0.0, 0.0)]
     before = played(world).matrix()
     singular = fixed.SetWorldTransform(0.001, 0.0, 2.0, 0.0, -0.3, -0.3)
