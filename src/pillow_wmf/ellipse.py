@@ -528,8 +528,8 @@ def advanced_arc(
     )
 
 
-def angle_arc_figure(mapping, box, start, sweep, *, null_pen=False) -> tuple[DevicePath, tuple[float, float]]:
-    """What AngleArc draws of the circle in a logical box, and the direction of its end from the centre.
+def angle_arc_figure(mapping, box, start, sweep, *, null_pen=False) -> DevicePath:
+    """What AngleArc draws of the circle in a logical box.
 
     It sweeps counterclockwise for positive angles, whatever the arc
     direction; a negative sweep is the mirror image of its opposite. A
@@ -550,5 +550,4 @@ def angle_arc_figure(mapping, box, start, sweep, *, null_pen=False) -> tuple[Dev
             sweep=arc,
             whole_pixels=mapping.graphics_mode == GM_COMPATIBLE,
         ).commands
-    cosine, sine = arcs[0][1].normal
-    return DevicePath(commands), (cosine, -mirror * sine)
+    return DevicePath(commands)

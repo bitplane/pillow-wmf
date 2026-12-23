@@ -515,14 +515,13 @@ class LanguagePackText(TextRuns):
         )
         x, cell = carried_space(origin[0], total, widths, cells)
         space = draw(self, " ", x, origin[1], held & ~TA_UPDATECP, (cell,))
-        position = fixed = None
+        position = None
         if alignment & TA_UPDATECP:
             if held & 6 == 0:
                 position = start[0] + end[0], start[1] + end[1]
             else:
                 position = start if held & 6 == 2 else origin
-            fixed = self.mapping.fixed_point(*position)
-        return TextLayout(glyphs, space.background, position, space.decorations + decorations, fixed, parts=parts)
+        return TextLayout(glyphs, space.background, position, space.decorations + decorations, parts=parts)
 
     def _multi_part_vector_text(
         self, request, face, characters, runs, blanks, origin, fixed_origin, alignment, advances, explicit

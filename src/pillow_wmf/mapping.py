@@ -426,22 +426,6 @@ class Mapping:
             for value, (scale, origin) in zip((x, y), self._transform(), strict=True)
         )
 
-    def floor_logical(self, point) -> tuple[int, int]:
-        """The logical point at or below a 28.4 device point, as GetCurrentPositionEx reports it."""
-        if self.rotated:
-            m11, m12, m21, m22, dx, dy = self.device_world
-            x, y = point[0] / 16 - dx, point[1] / 16 - dy
-            det = m11 * m22 - m12 * m21
-            if not det or not all(map(isfinite, (x, y, det))):
-                return 0, 0  # GDI cannot invert the transform.
-            return floor((x * m22 - y * m21) / det), floor((y * m11 - x * m12) / det)
-        return tuple(
-            floor((Fraction(value, 16) - Fraction(origin)) / Fraction(scale))
-            if scale and isfinite(scale) and isfinite(origin)
-            else 0
-            for value, (scale, origin) in zip(point, self._transform(), strict=True)
-        )
-
     def device_logical_point(self, x: int, y: int) -> tuple[int, int]:
         """GDI's device-to-logical mapping of a whole pixel; see ``fixed_logical_point``."""
         return self.fixed_logical_point(x * 16, y * 16)

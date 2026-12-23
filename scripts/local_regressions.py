@@ -18,6 +18,7 @@ text-gray-positions
 text-cleartype-alignment
 text-device-widths
 text-aligned-extents
+text-stubs
 escape-rgb-device
 embedded-emf-multiple-chunks
 embedded-emf-drawing-then-comments
@@ -265,6 +266,7 @@ state-review-delete-palette-saved1
 state-review-delete-pen-saved1
 state-review-null-frame_region-core-dib
 state-review-layout-turns
+state-review-lines-after-text
 state-review-unknown-modes
 """
 

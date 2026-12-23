@@ -42,6 +42,15 @@ def test_committed_hinting_variants_are_reproducible(load_script):
                 assert bool(font["glyf"][glyph].program.getBytecode()) == instructed
 
 
+def test_committed_stub_fonts_are_reproducible(load_script):
+    factory = load_script("stub_font.py")
+    for path, family in factory["FAMILIES"].items():
+        data = factory["font_bytes"](path)
+        assert data == factory["font_bytes"](path) == path.read_bytes()
+        with TTFont(BytesIO(data)) as font:
+            assert font["name"].getDebugName(1) == family
+
+
 def test_committed_reach_font_is_reproducible(load_script):
     factory = load_script("reach_font.py")
     data = factory["font_bytes"]()
