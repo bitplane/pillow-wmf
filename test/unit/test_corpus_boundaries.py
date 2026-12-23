@@ -78,7 +78,7 @@ def test_a_damaged_placeable_header_is_not_refused(zero_units):
         wrapper[14:16] = b"\0\0"
     source = bytes(wrapper) + recorder.to_bytes()
     with pytest.raises(FormatError):
-        wmf.Metafile.from_bytes(source)
+        wmf.Metafile.from_bytes(source, validate_checksum=True)
     assert render(source, (100, 100)).getpixel((2, 3)) == (255, 0, 0)
     with pytest.raises(FormatError, match="byte limit"):
         render(source, (100, 100), limits=Limits(max_bytes=len(source) - 1))

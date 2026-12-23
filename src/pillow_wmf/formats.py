@@ -48,7 +48,7 @@ class Metafile(_Either):
 
         A wrong checksum in the placeable header of a WMF doesn't affect the
         picture, so it is kept as it is and shows in ``placeable.checksum_valid``.
-        ``validate_checksum`` refuses it instead, as ``wmf.Metafile`` does by default.
+        ``validate_checksum`` refuses it instead.
         ``stop_at_invalid_size`` ends an EMF at a record of an invalid size,
         as native playback does, instead of raising.
         """

@@ -101,7 +101,7 @@ class PlaceableHeader:
             raise FormatError("Invalid placeable header")
         header = cls(left, top, right, bottom, inch, handle, reserved, checksum)
         if validate_checksum and not header.checksum_valid:
-            raise FormatError("Invalid placeable checksum (validate_checksum=False accepts it)")
+            raise FormatError("Invalid placeable checksum")
         return header
 
 
@@ -180,7 +180,7 @@ class Metafile:
         return prefix + header.to_bytes() + b"".join(encoded) + self.trailing
 
     @classmethod
-    def from_bytes(cls, data: bytes, *, limits: Limits | None = None, validate_checksum: bool = True):
+    def from_bytes(cls, data: bytes, *, limits: Limits | None = None, validate_checksum: bool = False) -> "Metafile":
         limits = limits if limits is not None else Limits()
         if not isinstance(data, bytes):
             raise TypeError("Input must be immutable bytes")
