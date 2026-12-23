@@ -288,6 +288,10 @@ def layout(data: bytes, found: Directory) -> Layout:
     data reaches the end of the file. A place at or beyond the end leaves no
     picture. The places and sizes may be in the tags of strips or of tiles,
     whichever the image has, and those of tiles count if it has both.
+
+    Tiles as wide as the image have the rows of its strips, whatever their
+    length. Most files with tiles don't say how many a strip has, which is all
+    rows of the image, and then all planes are read from the first one's place.
     """
     width, height = found.value(data, WIDTH, 0), found.value(data, HEIGHT, 0)
     bits = found.values(data, BITS, [1])[0]
@@ -296,6 +300,8 @@ def layout(data: bytes, found: Directory) -> Layout:
     chunky = 1 if planes > 1 else samples
     tile_width, tile_length = found.value(data, TILE_WIDTH), found.value(data, TILE_LENGTH)
     changes: dict = {}
+    by_strips = not tile_width or tile_width == width
+    rows = _rows_per_strip(data, found) if by_strips else tile_length
     if tile_width and not tile_length:
         raise UnreadableImage("Windows does not open a TIFF image with a tile width but no tile length")
     stored_places = TILE_OFFSETS if TILE_OFFSETS in found.entries else STRIP_OFFSETS
@@ -303,12 +309,14 @@ def layout(data: bytes, found: Directory) -> Layout:
     if tile_width:
         places, sizes_tag = TILE_OFFSETS, TILE_COUNTS
         changes |= dict.fromkeys({STRIP_OFFSETS, STRIP_COUNTS} & found.entries.keys())
+        # Pillow reads no JPEG file of more rows than its tile.
+        if rows > tile_length or rows < tile_length and found.value(data, COMPRESSION, RAW) != JPEG:
+            changes[TILE_LENGTH] = [rows]
         row = (tile_width * bits * chunky + 7) // 8
-        each = -(-width // tile_width) * -(-height // tile_length)
+        each = -(-width // tile_width) * -(-height // rows)
     else:
         places, sizes_tag = STRIP_OFFSETS, STRIP_COUNTS
         changes |= dict.fromkeys(TILE_TAGS & found.entries.keys())
-        rows = _rows_per_strip(data, found)
         if ROWS_PER_STRIP in found.entries and found.value(data, ROWS_PER_STRIP) != rows:
             changes[ROWS_PER_STRIP] = [rows]  # One strip of all rows, for 0 or more rows than the image.
         row = (width * bits * chunky + 7) // 8
@@ -316,18 +324,23 @@ def layout(data: bytes, found: Directory) -> Layout:
     needed = each * planes
     if any(found.ignored.get(tag, IFD) not in COUNTED_AS_MISSING for tag in (STRIP_COUNTS, TILE_COUNTS)):
         raise UnreadableImage("Windows does not open a TIFF image whose strips' sizes are in a type it does not read")
-    if found.count(stored_places) < needed:
+    first_only = planes > 1 and bits < 4 and found.value(data, PHOTOMETRIC) in (GREY, WHITE_IS_ZERO, None)
+    required = each if first_only else needed  # Windows draws no other plane of such greys.
+    if found.count(stored_places) < required:
         raise UnreadableImage("Windows does not open a TIFF image with fewer strips or tiles than it needs")
-    if stored_sizes in found.entries and found.count(stored_sizes) < needed:
+    if stored_sizes in found.entries and found.count(stored_sizes) < required:
         raise UnreadableImage("Windows does not open a TIFF image with fewer sizes of strips or tiles than it needs")
     charge_bitmap_work(needed * STRIP_WORK)
     offsets = found.values(data, stored_places, most=needed)
     counts = found.values(data, stored_sizes, most=needed)
+    one_place = tile_width == width and planes > 1 and not found.value(data, ROWS_PER_STRIP)
+    if one_place or len(offsets) < needed or counts and len(counts) < needed:
+        offsets, counts = offsets[:each] * planes, counts and counts[:each] * planes
     # Listed only now: a few bytes can declare billions of strips.
-    if places == TILE_OFFSETS:
-        sizes = [row * tile_length] * needed
-    else:
+    if by_strips:
         sizes = [row * min(rows, height - rows * strip) for strip in range(each)] * planes
+    else:
+        sizes = [row * rows] * needed
     if counts is None or needed == 1 and counts[0] == 0:
         if found.value(data, COMPRESSION, RAW) == RAW:
             counts = sizes
@@ -339,7 +352,7 @@ def layout(data: bytes, found: Directory) -> Layout:
         raise UnreadableImage("Windows does not open a TIFF image whose pixels lie beyond it")
     # A file that is rewritten goes on after its end, with tags that are no pixels.
     counts = [min(count, len(data) - offset) for offset, count in zip(offsets, counts, strict=True)]
-    if found.count(places) != needed or counts != found.values(data, sizes_tag, most=needed + 1):
+    if one_place or found.count(places) != needed or counts != found.values(data, sizes_tag, most=needed + 1):
         changes |= {places: offsets, sizes_tag: counts}
     stride = samples if planes == 1 else 1
     return Layout(places, sizes_tag, offsets, counts, sizes, row, stride, changes)

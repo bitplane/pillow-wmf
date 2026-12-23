@@ -113,6 +113,7 @@ bidi-double-byte-natural
 bidi-double-byte-dx
 bidi-vector-turned-natural
 vector-half-turned-mirrored
+text-without-font
 text-vertical-aligned
 text-vertical-spaced
 text-vertical-cells
@@ -209,6 +210,7 @@ ellipse-fractional-rims-x-wide
 ellipse-fractional-rims-y-wide
 ellipse-fractional-rims-y-wider
 ellipse-fractional-rims-uniform
+mirrored-shapes
 ellipse-anisotropic-unfilled-wide
 ellipse-anisotropic-unfilled-narrow
 pen-subpixel-minor-axis-paths

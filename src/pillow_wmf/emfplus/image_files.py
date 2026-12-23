@@ -39,4 +39,6 @@ def load_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> Stored
         return load_jpeg(data, limit)
     if data.startswith(ICON):
         return load_icon(data, limit)
+    # Seen on a Windows Server, whose GDI+ lists decoders for the formats above only. Not known for a Windows with
+    # codecs from its store.
     raise UnreadableImage("Windows has no decoder for an image file of this format")

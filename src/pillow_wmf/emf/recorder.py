@@ -41,6 +41,7 @@ from ..constants import (
     BS_NULL,
     BS_PATTERN,
     BS_SOLID,
+    DEVICE_DEFAULT_FONT,
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
     ETO_OPAQUE,
@@ -75,6 +76,7 @@ from ..paint import uses_source
 from ..raster import RasterContext, brush_created, ext_pen_created, text_path_figures
 from ..raster_state import BOX_SHAPES, STATE_CALLS, TEXT_CALLS, DrawingState, Pen, RecordedPath
 from ..stroke import realize_pen, stroke_reach, widened_box
+from ..text import STOCK_FONTS
 from ..trace import TraceContext
 from ..transfer import monochrome_pattern
 from ..world import MWT_IDENTITY, MWT_SET
@@ -501,8 +503,8 @@ class Recorder(TraceContext):
 
     def _device_rect(
         self, state: _State, left: int, top: int, right: int, bottom: int, *, closed=False, curved=False
-    ) -> Rect:
-        """The inclusive device box of a logical box, as bounds count it.
+    ) -> Rect | None:
+        """The inclusive device box of a logical box, as bounds count it, or None for one without a pixel.
 
         In GM_COMPATIBLE the device right and bottom edges are moved in by
         one pixel; in GM_ADVANCED the mapped edges are used as they are. Once
@@ -521,28 +523,29 @@ class Recorder(TraceContext):
         place = state.mapping.region_point if closed else state.mapping.device_point
         (x0, y0), (x1, y1) = place(left, top), place(right, bottom)
         if state.mapping.graphics_mode == GM_COMPATIBLE and not (curved and state.file.world_transformed):
-            # A page mirrored by its layout leaves out the edge on the other side.
-            shift = int(state.mapping.rtl)
-            x0, x1, y1 = x0 + shift, x1 - 1 + shift, y1 - 1
+            x1, y1 = x1 - 1, y1 - 1
+            if x1 < x0 or y1 < y0:
+                return None
         return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
 
     @staticmethod
     def _mirrored(state: _State) -> tuple[bool, bool]:
         """Whether the page runs leftward, and whether it runs upward, on the device."""
-        mapping = state.mapping
-        across, down = ((w < 0) != (v < 0) for w, v in zip(*mapping.extents, strict=True))
-        return across != mapping.rtl, down
+        across, down = state.mapping.page_scale
+        return across < 0, down < 0
 
     def _reversed(self, state: _State) -> tuple[bool, bool]:
         """Whether logical x runs leftward, and logical y upward, on the device: through the world, then the page."""
         across, down = self._mirrored(state)
         return across != (state.mapping.world[0] < 0), down != (state.mapping.world[3] < 0)
 
-    def _shape_box(self, state: _State, a) -> tuple[Rect, Rect]:
+    def _shape_box(self, state: _State, a) -> tuple[Rect, Rect | None]:
         """A shape's logical box, and the box its record holds.
 
         In GM_COMPATIBLE both have their edges in device order. The record's
-        go to 28.4 device units and back, the far ones moved in by a pixel.
+        go to 28.4 device units and back, the far ones moved in by a pixel. A
+        shape less than a pixel wide or high has no record. It still counts
+        in the bounds if it is drawn.
         """
         left, top, right, bottom = (a[key] for key in ("left", "top", "right", "bottom"))
         if state.mapping.graphics_mode != GM_COMPATIBLE:
@@ -551,9 +554,11 @@ class Recorder(TraceContext):
         left, right = sorted((left, right), reverse=across)
         top, bottom = sorted((top, bottom), reverse=down)
         near, far = state.mapping.fixed_points(((left, top), (right, bottom)))
-        near = state.mapping.fixed_logical_point(*near)
-        far = state.mapping.fixed_logical_point(far[0] - 16, far[1] - 16)
-        return (left, top, right, bottom), (*near, *far)
+        far = far[0] - 16, far[1] - 16
+        if far[0] < near[0] or far[1] < near[1]:
+            return (left, top, right, bottom), None
+        logical = state.mapping.fixed_logical_point
+        return (left, top, right, bottom), (*logical(*near), *logical(*far))
 
     def _stroked(self, state: _State, box: Rect | None, *, frame: bool = False, fixed_points=()) -> Rect | None:
         """A figure's device box, as a stroke reaches past it.
@@ -676,7 +681,10 @@ class Recorder(TraceContext):
     def _record_get_stock_object(self, a, state, records):
         index = a["index"]
         style = PS_NULL if index == NULL_PEN else BS_NULL if index == NULL_BRUSH else 0
-        self._created(state, _Object(STOCK_OBJECT_KINDS[index], stock=index, style=style))
+        request = STOCK_FONTS.get(index)
+        if index == DEVICE_DEFAULT_FONT and self.fonts is not None:
+            request = self.fonts.device_default_font
+        self._created(state, _Object(STOCK_OBJECT_KINDS[index], stock=index, style=style, request=request))
 
     def _record_create_pen(self, a, state, records):
         style, width, color = a["style"], a["width"], a["color"]
@@ -982,18 +990,6 @@ class Recorder(TraceContext):
 
     # Drawing
 
-    def _turned_over(self, state, box) -> bool:
-        """Whether GM_COMPATIBLE's inclusive edges turn a shape's box over, as one without a width or height.
-
-        The recording DC then records nothing but a pending arc direction,
-        and nothing is drawn.
-        """
-        if state.mapping.graphics_mode != GM_COMPATIBLE:
-            return False
-        left, top, right, bottom = box
-        across, down = self._reversed(state)
-        return (right > left if across else right < left) or (bottom > top if down else bottom < top)
-
     @staticmethod
     def _shape_context(state: _State) -> RasterContext:
         """A raster DC with the recording DC's transform and arc direction, to build shapes as they are drawn."""
@@ -1020,9 +1016,8 @@ class Recorder(TraceContext):
     def _record_box(self, a, state, records, record_type, *extra):
         outer, inner = self._shape_box(state, a)
         self._arc_direction(state, records)  # Drawn the same either way, but recorded.
-        if self._turned_over(state, inner):
-            return
-        records.append(record_type(*inner, *extra))
+        if inner is not None:
+            records.append(record_type(*inner, *extra))
         rectangle = record_type is fixed.Rectangle or 0 in extra  # Without round corners it is a rectangle.
         advanced = state.mapping.graphics_mode == GM_ADVANCED
         style = state.pen_object.style
@@ -1039,9 +1034,14 @@ class Recorder(TraceContext):
                 arguments |= {"ellipse_width": extra[0], "ellipse_height": extra[1]}
             self._draw_figure(state, Call.make(name, **arguments))
             return
+        wide = state.extent() != (0, 0)
+        left, top, right, bottom = outer
+        left, right = state.mapping.shape_edges(left, right, twice=rectangle and wide)
         # A wide pen's rectangle takes a world transform that is left as the round shapes do.
-        wide = _world_left(state.mapping) and state.extent() != (0, 0)
-        box = self._device_rect(state, *outer, closed=rectangle, curved=not rectangle or wide)
+        curved = not rectangle or wide and _world_left(state.mapping)
+        box = self._device_rect(state, left, top, right, bottom, closed=rectangle, curved=curved)
+        if box is None:
+            return
         if state.pen_object.style == PS_NULL:
             if state.brush_null:
                 return  # Neither outline nor interior is drawn.
@@ -1052,9 +1052,8 @@ class Recorder(TraceContext):
             # A width too large to convert to 28.4 insets nothing.
             width = round(width) if width * 16 < CONVERSION_LIMIT else 0
             box = (box[0] + width // 2, box[1] + width // 2, box[2] - (width - 1) // 2, box[3] - (width - 1) // 2)
-        elif rectangle and advanced and state.extent() != (0, 0):
+        elif rectangle and advanced and wide:
             # A wide pen reaches out from where the corners are exactly.
-            left, top, right, bottom = outer
             corners = ((left, top), (right, top), (right, bottom), (left, bottom))
             exact = tuple(state.mapping.fixed_point(x, y) for x, y in corners)
             self._draw(state, self._stroked(state, None, frame=True, fixed_points=exact))
@@ -1074,9 +1073,8 @@ class Recorder(TraceContext):
         """Arcs, chords and pies count only the drawn sweep, and a pie its centre."""
         _, inner = self._shape_box(state, a)
         self._arc_direction(state, records)
-        if self._turned_over(state, inner):
-            return
-        records.append(record_type(*inner, a["start_x"], a["start_y"], a["end_x"], a["end_y"]))
+        if inner is not None:
+            records.append(record_type(*inner, a["start_x"], a["start_y"], a["end_x"], a["end_y"]))
         self._draw_figure(state, Call.make(name, **{k: a[k] for k in _RADIAL_ARGUMENTS}))
 
     def _record_arc(self, a, state, records):
@@ -1106,14 +1104,17 @@ class Recorder(TraceContext):
             if not state.file.world_transformed:
                 return self._shape_context(state).compatible_arc(a)
             inner = box
+        box, inner = (
+            (*state.mapping.shape_edges(left, right), top, bottom) for left, top, right, bottom in (box, inner)
+        )
         return advanced_arc(
             state.mapping,
-            inner,
+            inner[0::2] + inner[1::2],
             (a["start_x"], a["start_y"]),
             (a["end_x"], a["end_y"]),
-            direction=self._world_direction(state),
+            direction=3 - state.arc_direction if state.mapping.rtl else state.arc_direction,
             inside_frame=width,
-            radial_box=box,
+            radial_box=box[0::2] + box[1::2],
         )
 
     def _stroke_from_position(self, state, path):
@@ -1133,7 +1134,7 @@ class Recorder(TraceContext):
     def _record_arc_to(self, a, state, records):
         outer, inner = self._shape_box(state, a)
         self._arc_direction(state, records)
-        if self._turned_over(state, inner):
+        if inner is None:
             return
         start, end = (a["start_x"], a["start_y"]), (a["end_x"], a["end_y"])
         records.append(fixed.ArcTo(*inner, *start, *end))
@@ -1251,7 +1252,7 @@ class Recorder(TraceContext):
         if call.name in TEXT_CALLS:
             self._follow_text(call, state)
             return
-        if call.name in BOX_SHAPES and self._turned_over(state, self._shape_box(state, call.kwargs)[1]):
+        if call.name in BOX_SHAPES and self._shape_box(state, call.kwargs)[1] is None:
             return  # It records and draws nothing.
         compatible = state.mapping.graphics_mode != GM_ADVANCED
         path = None
@@ -1480,7 +1481,8 @@ class Recorder(TraceContext):
         A ``mirrored`` transfer leaves out those of its second corner instead,
         which a page that runs backward has on the left or at the top.
         """
-        first, last = self._device(state, x, y), self._device(state, x + width, y + height)
+        place = state.mapping.device_point if mirrored else state.mapping.edge_point
+        first, last = place(x, y), place(x + width, y + height)
         left, top, right, bottom = _box((first, last))
         if left == right or top == bottom:
             return None

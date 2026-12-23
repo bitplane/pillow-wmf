@@ -1,7 +1,7 @@
 import pytest
 
 from pillow_wmf import RasterContext
-from pillow_wmf.ellipse import arc_figure, ellipse_cubics
+from pillow_wmf.ellipse import arc_figure, corner_ellipse_cubics
 from pillow_wmf.raster_paint import RasterPainter
 
 
@@ -19,7 +19,7 @@ def test_insideframe_is_solid_for_unbounded_primitives(width):
 
 def test_insideframe_ellipse_preserves_half_pixel_inset():
     # Native GetPath, PS_INSIDEFRAME width 3; coordinates in device sixteenths.
-    curves = ellipse_cubics(5, 6, 26, 43, drawing_bounds=(104, 120, 392, 664))
+    curves = corner_ellipse_cubics(((104, 120), (392, 120), (392, 664), (104, 664)))
     assert curves == (
         ((392, 392), (392, 242), (328, 120), (248, 120)),
         ((248, 120), (168, 120), (104, 242), (104, 392)),
@@ -30,7 +30,8 @@ def test_insideframe_ellipse_preserves_half_pixel_inset():
 
 def test_insideframe_arc_normalizes_radials_against_original_box():
     # Native GetPath, width 7. Insetting the radial reference box changes angles.
-    path = arc_figure(5, 6, 26, 43, (35, 16), (-5, 34), drawing_bounds=(136, 152, 360, 632))
+    corners = (136, 152), (360, 152), (360, 632), (136, 632)
+    path = arc_figure(5, 6, 26, 43, (35, 16), (-5, 34), corners=corners)
     assert path.commands == (
         ((357, 334), (344, 227), (299, 152), (248, 152)),
         ((248, 152), (186, 152), (136, 260), (136, 392)),

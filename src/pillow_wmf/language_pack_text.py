@@ -22,7 +22,6 @@ from .constants import (
 from .font_weight import simulates_bold
 from .mapping import rounded
 from .numeric import mul_div, round_away, unscaled
-from .text import StockFont
 from .text_encoding import COMPLEX, SEPARATORS, blank_control, language_flags
 from .text_layout import TextLayout, carried_space
 from .text_runs import TextRuns
@@ -258,7 +257,7 @@ class LanguagePackText(TextRuns):
         font = self.fonts.layout_font(
             replace(request, escapement=0, orientation=0),
             face,
-            (1, 1) if isinstance(request, StockFont) else (abs(sx), abs(sy)),
+            (abs(sx), abs(sy)),
             characters=characters,
             advanced=self.mapping.graphics_mode == GM_ADVANCED,
             aspect=self.font_aspect(),

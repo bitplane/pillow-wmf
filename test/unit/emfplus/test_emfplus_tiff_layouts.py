@@ -17,7 +17,6 @@ from PIL import Image, ImageChops
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.light import light_level
-from pillow_wmf.gdi import UnsupportedOperation
 
 ROOT = Path(__file__).resolve().parents[3]
 BYTE, SHORT, LONG, SBYTE, UNDEFINED, SSHORT, SLONG, RATIONAL, FLOAT, IFD = 1, 3, 4, 6, 7, 8, 9, 5, 11, 13
@@ -32,12 +31,6 @@ def layouts():
 @pytest.fixture(scope="module")
 def rules():
     return runpy.run_path(str(ROOT / "scripts/emfplus_image_rule_fixtures.py"))
-
-
-def unsupported(data):
-    with pytest.raises(UnsupportedOperation):
-        load_image(Bitmap.from_file(data))
-    return True
 
 
 @pytest.mark.parametrize("colors", [256, 4096, 1 << 16])
@@ -327,35 +320,93 @@ def test_few_bits_in_planes_of_tiles(layouts, bits):
 
 
 @pytest.mark.parametrize("bits", [5, 6, 7, 8, 12, 16])
+@pytest.mark.parametrize("planes", [False, True])
 @pytest.mark.parametrize("channels, first", [(2, None), (2, 1), (2, 2), (3, 2), (4, 1), (4, 2), (5, 0)])
-def test_greys_with_alpha_in_tiles(layouts, bits, channels, first):
-    """Windows drew them where one tile was the whole picture, and of other widths none."""
+def test_greys_with_alpha_in_tiles(layouts, bits, planes, channels, first):
+    """Windows drew them where the picture is as wide as its tiles, and of other widths none."""
     layout, grey, tile = layouts["layout"], layouts["GREY"], layouts["TILE"]
     extra = () if first is None else (first,) + (0,) * (channels - 2)
-    if (channels, bits) == (3, 8):
+    if (channels, bits) == (3, 8) or channels > 2 and not planes and bits not in (8, 16):
         return  # Not opened in strips, either.
+    options = {"extra": extra, "planes": planes}
     for size in ((11, 8), (20, 18), (32, 16), (5, 18), (33, 5)):
-        assert undrawn(layout(grey, bits, channels, extra=extra, planes=True, tiled=True, size=size))
-    whole = {"extra": extra, "planes": True, "size": (tile, tile)}
-    assert rows(layout(grey, bits, channels, tiled=True, **whole)) == rows(layout(grey, bits, channels, **whole))
-    if channels == 2:
-        assert undrawn(layout(grey, bits, 2, extra=extra, tiled=True))
+        assert undrawn(layout(grey, bits, channels, tiled=True, size=size, **options))
+    for height in (8, tile):
+        options["size"] = tile, height
+        assert rows(layout(grey, bits, channels, tiled=True, **options)) == rows(
+            layout(grey, bits, channels, **options)
+        )
 
 
-@pytest.mark.parametrize("bits", [2, 3, 5, 6, 7, 8, 12, 16])
-@pytest.mark.parametrize("planes", [False, True])
-@pytest.mark.parametrize("height", [5, 16, 32])
-def test_greys_with_alpha_in_tiles_that_were_not_seen(layouts, bits, planes, height):
-    """No picture of Windows tells whether it draws these. They are read as in strips, or reported."""
-    layout, grey, tile = layouts["layout"], layouts["GREY"], layouts["TILE"]
-    options = {"extra": (2,), "planes": planes, "size": (tile, height)}
-    if bits < 5 and not planes or bits > 3 and planes and height == tile:
-        return  # Not opened in strips either, or seen.
-    tiles = layout(grey, bits, 2, tiled=True, **options)
-    if bits in (3, 5, 7) or planes and bits in (6, 12):
-        assert unsupported(tiles)
-    else:
-        assert rows(tiles) == rows(layout(grey, bits, 2, **options))
+@pytest.mark.parametrize("extra", [(), (1,), (2,)])
+def test_greys_with_alpha_in_jpeg_tiles_of_another_width(layouts, extra):
+    tile = layouts["flat_jpeg"]([[40, 200], [90, 160]], (16, 16))
+    size = {layouts["TILE_WIDTH"]: (SHORT, [16]), layouts["TILE_LENGTH"]: (SHORT, [16])}
+    assert undrawn(layouts["jpeg_page"](layouts["GREY"], 2, extra, [tile], size))
+
+
+def tiles_of(layouts, height, in_strip, **options):
+    """RGB in tiles of 16x16 as wide as the picture, with so many rows in a strip, and all its rows from strips."""
+    entries = {layouts["ROWS_PER_STRIP"]: in_strip and (LONG, [in_strip])}
+    options = {"size": (16, height)} | options
+    tiled = layouts["layout"](layouts["RGB"], 8, 3, tiled=True, entries=entries, **options)
+    return tiled, rows(layouts["layout"](layouts["RGB"], 8, 3, **options))
+
+
+BLACK_ROW = bytes((0, 0, 0, 255)) * 16
+
+
+@pytest.mark.parametrize("in_strip", [None, 32, 70000])
+def test_tiles_as_wide_as_the_picture_have_the_rows_of_a_strip(layouts, in_strip):
+    """Windows drew nothing but black where a tile without compression has fewer rows than that, and those that a
+    deflated one has."""
+    for height in (8, 16):
+        tiled, whole = tiles_of(layouts, height, in_strip)
+        assert rows(tiled) == whole
+    for height in (20, 32):
+        tiled, _ = tiles_of(layouts, height, in_strip)
+        assert set(rows(tiled)) == {BLACK_ROW}
+        tiled, whole = tiles_of(layouts, height, in_strip, compression=layouts["DEFLATE"], pack=layouts["stored"])
+        assert rows(tiled) == whole[:16] + [BLACK_ROW] * (height - 16)
+
+
+def test_the_last_tile_needs_the_rows_that_are_left(layouts):
+    tiled, whole = tiles_of(layouts, 32, 20)
+    # The second tile begins with the row 16 of the picture.
+    assert rows(tiled) == [BLACK_ROW] * 20 + whole[16:28]
+
+
+@pytest.mark.parametrize("in_strip", [4, 8])
+def test_tiles_as_wide_as_the_picture_are_too_few_for_short_strips(layouts, in_strip):
+    assert undrawn(tiles_of(layouts, 16, in_strip)[0])
+
+
+@pytest.mark.parametrize("bits", [3, 5, 8, 16])
+def test_greys_of_few_bits_need_the_places_of_the_first_plane_only(layouts, bits):
+    """Two places for two strips in each of two planes. Windows drew those of 3 bits, and none of more."""
+    options = {"extra": (2,), "planes": True, "values": layouts["levels"], "size": (16, 16)}
+    entries = {layouts["ROWS_PER_STRIP"]: (SHORT, [8])}
+    tiled = layouts["layout"](layouts["GREY"], bits, 2, tiled=True, entries=entries, **options)
+    if bits > 3:
+        assert undrawn(tiled)
+        return
+    whole = rows(layouts["layout"](layouts["GREY"], bits, 2, **options))
+    assert rows(tiled)[:8] == whole[:8]
+    # The second place is that of the other plane's tile here.
+    other = layouts["layout"](
+        layouts["GREY"], bits, 2, **options | {"values": lambda *at: layouts["levels"](*at)[::-1]}
+    )
+    assert rows(tiled)[8:] == rows(other)[:8]
+
+
+def test_planes_of_tiles_without_the_rows_of_a_strip_are_all_the_first(layouts):
+    """So Windows drew RGB as greys, but not where the tiles are narrower than the picture."""
+    for height in (8, 16):
+        tiled, whole = tiles_of(layouts, height, None, planes=True)
+        assert rows(tiled) == [b"".join(row[at + 2 : at + 3] * 3 + b"\xff" for at in range(0, 64, 4)) for row in whole]
+        assert rows(tiles_of(layouts, height, 16, planes=True)[0]) == whole
+    tiled, whole = tiles_of(layouts, 18, None, planes=True, size=(20, 18))
+    assert rows(tiled) == whole
 
 
 @pytest.mark.parametrize("bits", [2, 3])

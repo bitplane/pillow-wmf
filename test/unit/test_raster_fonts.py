@@ -501,11 +501,11 @@ def test_mixed_strikes_are_not_one_face(load_script):
 
 def test_stock_fonts_and_no_font_keep_their_device_size(load_script):
     # Native GDI draws text with no font selected exactly as the System stock
-    # font, and stock fonts 10-16 at their LOGFONT size in device pixels under
-    # any mapping or scaling world transform, in metafile playback too; a
-    # quarter turn still turns them. A font created from the same LOGFONT
-    # scales. Observed with Windows' own System font, whose bytes cannot be
-    # shipped; a controlled face takes its name here.
+    # font, which keeps its size in device pixels under any mapping or scaling
+    # world transform, in metafile playback too; a quarter turn still turns it.
+    # A font created from the same LOGFONT scales. Observed with Windows' own
+    # System font, whose bytes cannot be shipped; a controlled face takes its
+    # name here.
     script = load_script("raster_font.py")
     strikes = [
         script["fnt_bytes"](

@@ -16,16 +16,12 @@ from fontTools.ttLib.sfnt import readTTCHeader
 
 from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
-from .constants import DEVICE_DEFAULT_FONT
 from .font import FontFace
 from .font_tables import NumberedFont, character_ranges, has_symbol_map, post_header, reading_font
 from .font_weight import simulates_bold, weight_cost
 from .gdi import UnsupportedOperation
-from .objects import FontRequest
 from .text import (
-    DEFAULT_FONT,
     OUTLINE_PRECISIONS,
-    STOCK_FONTS,
     FontCollection,
     FontRun,
     hinted_category,
@@ -308,10 +304,6 @@ GENERICS = {
 UNBUNDLED_LETTERS = {874: 0xE01, 932: 0x3042, 936: 0x4E00, 949: 0xAC00, 950: 0x4E00, 1256: 0x627, 1361: 0xAC00}
 
 
-# The stand-in for the System stock font when no System face is installed.
-ARIAL_DEFAULT = FontRequest(height=-16, face_name="Arial")
-
-
 class SystemFontCollection(FontCollection):
     """Best-effort installed fonts; construct one collection per rendering job.
 
@@ -320,9 +312,8 @@ class SystemFontCollection(FontCollection):
     (``.fon``, ``.fnt``) are catalogued; unsupported formats are ignored. A raster face
     is chosen only by its own name and substitutes for no other family; under
     outline-only precisions or transforms it gives way to an outline face, as
-    in Windows' mapper; a vector face gives way only for those precisions. Text before any font is selected uses System when a
-    raster System face is installed, else Arial. Missing glyphs use .notdef
-    after installed Unicode fallbacks have been exhausted.
+    in Windows' mapper; a vector face gives way only for those precisions. Missing
+    glyphs use .notdef after installed Unicode fallbacks have been exhausted.
 
     A missing font is never an error. Where no installed face can stand in,
     bundled ones do: Liberation Sans for text, Wingdings and Symbol fallbacks
@@ -350,31 +341,11 @@ class SystemFontCollection(FontCollection):
             symbol_fallback=True,
             missing_glyph="notdef",
         )
-        if hasattr(default_font, "to_gdi"):
-            default_font = default_font.to_gdi("create_font")
-        self._default_font = default_font
+        self.default_font = default_font.to_gdi("create_font") if hasattr(default_font, "to_gdi") else default_font
         self._paths = None if paths is None else tuple(paths)
         self._loaded = {}
         self._rankings = {}
         self._chosen = {}
-
-    @property
-    def default_font(self):
-        """The configured default; else the System stock font when a System face is installed, else Arial."""
-        if self._default_font is not None:
-            return self._default_font
-        if any(entry.raster for entry in self._families.get("system", ())):
-            return DEFAULT_FONT
-        return ARIAL_DEFAULT
-
-    @default_font.setter
-    def default_font(self, value):
-        self._default_font = value
-
-    @property
-    def device_default_font(self):
-        """Without a configured default, the System stock font: Arial is only for a DC with no font selected."""
-        return self._default_font if self._default_font is not None else STOCK_FONTS[DEVICE_DEFAULT_FONT]
 
     @cached_property
     def inventory(self):
@@ -461,7 +432,7 @@ class SystemFontCollection(FontCollection):
         return self.resolve(request, outline=outline)
 
     def resolve(self, request, *, outline=False, scale=None):
-        request = request or self.default_font
+        request = self._request(request)
         effective = self._selection_request(request)
         raster = self._installed_raster_default(effective, scale) if scale is not None and not outline else None
         if raster is not None:

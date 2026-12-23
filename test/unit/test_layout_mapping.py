@@ -50,6 +50,35 @@ def test_driver_single_precision_boundary(coordinate, expected):
 
 
 @pytest.mark.parametrize(
+    "state,expected",
+    (
+        ({}, (4, 6, 20, 30)),
+        ({"viewport_extent": (-1, 1)}, (20, 6, 4, 30)),
+        ({"viewport_extent": (1, -1)}, (4, 30, 20, 6)),
+        ({"layout": 1}, (20, 6, 4, 30)),
+        ({"layout": 1, "viewport_extent": (-1, 1)}, (4, 6, 20, 30)),
+        ({"world": (-1, 0, 0, 1, 0, 0)}, (4, 6, 20, 30)),
+        ({"graphics_mode": 2, "viewport_extent": (-1, -1)}, (4, 6, 20, 30)),
+    ),
+)
+def test_only_a_mirrored_page_turns_the_box_that_a_figure_is_built_on(state, expected):
+    mapping = Mapping(**state)
+    left, top, right, bottom = expected
+    for box in ((4, 6, 20, 30), (20, 30, 4, 6)):
+        assert mapping.shape_box(*box) == expected
+        assert mapping.shape_box(*box, clockwise=True) == (left, bottom, right, top)
+
+
+@pytest.mark.parametrize("width", (3, 4))
+def test_an_inside_frame_pen_insets_each_corner_by_itself(width):
+    mapping = Mapping(window_extent=(128, 128), viewport_extent=(142, 128))
+    plain, inset = (mapping.shape_corners((8, 8, 40, 40), inside_frame=pen) for pen in (0, width))
+    across = [corner[0] - outer[0] for corner, outer in zip(inset, plain, strict=True)]
+    # An odd inset leaves the left and right edges a sixteenth out of upright.
+    assert across == {3: [27, -26, -27, 26], 4: [36, -35, -36, 35]}[width]
+
+
+@pytest.mark.parametrize(
     "layout,extent,expected", ((0, 48, 4), (1, 48, Fraction(7, 2)), (0, -48, Fraction(7, 2)), (1, -48, 4))
 )
 def test_pen_and_frame_consumers_share_layout_signed_scale(layout, extent, expected):
