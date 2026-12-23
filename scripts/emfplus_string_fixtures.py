@@ -1356,7 +1356,7 @@ def leftward_deletion(sheet):
 
 def deletion(sheet):
     """Latin letters of which the font deletes B: alone, between and beside others, and where A and o would join without
-    it. Then with lines, and from right to left.
+    it. Then with lines, and from right to left. GDI+ keeps B.
     """
     texts = (("B", 0), ("ABA", 0), ("BA", 0), ("AB", 0), ("ABo Ao", 0), ("B", UNDERLINE), ("ABA", STRIKEOUT), ("B", 0))
     for row, (text, style) in enumerate(texts):

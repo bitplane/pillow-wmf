@@ -13,6 +13,7 @@ from .components import offset_grids, scaled_offsets
 from .face_metrics import ScaledWidths, character_glyph
 from .font_scaler import OBLIQUE, scaler
 from .freetype_face import FREETYPE, Face, UnrealizedFont, dropout_control, load_glyph, load_placed, unpack_bitmap
+from .gdi import UnsupportedOperation
 from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start, pixel_mask
 from .mapping import rounded
 from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
@@ -28,7 +29,10 @@ class Strike:
     def __init__(self, data, index, number, *, scale=(1, 1), unit=(1, 0, 0, -1), cell=(0, 0), reach=(1, 0)):
         with FREETYPE:
             self.face = Face.from_bytes(data, index=index)
-        self.face.select_size(number)
+        try:
+            self.face.select_size(number)
+        except ft.FT_Exception as error:
+            raise UnsupportedOperation(f"FreeType cannot read the font's bitmaps: {error}") from error
         self.scale, self.unit, self.cell, self.reach = scale, unit, cell, reach
         self._lock = Lock()
 
