@@ -1,159 +1,123 @@
-"""Components lie where GDI puts them, however much FreeType rounds their offsets: that depends on its version."""
+"""Accents lie where GDI puts them, whether or not FreeType rounds their offsets across: that depends on its version."""
 
-from functools import partial
-from io import BytesIO
+from contextlib import contextmanager, nullcontext
+from ctypes import byref, c_uint
 from pathlib import Path
 
 import freetype as ft
 import pytest
-from fontTools.pens.ttGlyphPen import TTGlyphPen
-from fontTools.ttLib import TTFont, newTable
-from fontTools.ttLib.tables.ttProgram import Program
 
 from pillow_wmf import FontFace
-from pillow_wmf.components import INSTRUCTIONS, ROUND_XY, WHOLE, to_grid
+from pillow_wmf.components import UNROUNDED, WHOLE, shift_outline, sized_offsets
 from pillow_wmf.emfplus.glyphs import GlyphSource, Smoothing
-from pillow_wmf.font_scaler import fix_mul
-from pillow_wmf.freetype_face import Face, load_placed
+from pillow_wmf.freetype_face import FREETYPE, Face
 
-PATH = Path(__file__).resolve().parents[2] / "test/fonts/composite.ttf"
-CHARACTERS = "ABDEFHIJbfPSUVWXYZz01234\u00cb"
+FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
+NAMES = "accent", "accent-whole", "accent-native"
 MOST = 10**6
+UNHINTED = ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_HINTING
 
 
-def altered(change) -> bytes:
-    font, stream = TTFont(PATH), BytesIO()
-    change(font)
-    font.save(stream)
-    return stream.getvalue()
+@pytest.fixture
+def kinds(load_script):
+    """The letters of the accent fonts for each way of placing an accent, four of each."""
+    return load_script("accent_font.py")["LETTERS"]
 
 
-def program(*instructions) -> Program:
-    result = Program()
-    result.fromAssembly(list(instructions))
-    return result
+@contextmanager
+def interpreter(version):
+    """Run instructions as an older FreeType did. The older interpreter rounds offsets across in any version."""
+    library, name = ft.get_handle(), (b"truetype", b"interpreter-version")
+    usual = c_uint()
+    with FREETYPE:
+        assert not ft.FT_Property_Get(library, *name, byref(usual))
+        assert not ft.FT_Property_Set(library, *name, byref(c_uint(version)))
+        try:
+            yield
+        finally:
+            ft.FT_Property_Set(library, *name, byref(usual))
 
 
-def hinted(font) -> None:
-    """EMF+ text looks at the grid only for a font with instructions."""
-    font["fpgm"] = newTable("fpgm")
-    font["fpgm"].program = program("PUSHB[ ]", "0", "POP[ ]")
-
-
-def moved_origins(font) -> None:
-    """The components and the glyphs they make start elsewhere than their left side bearings say."""
-    hinted(font)
-    for name, (advance, bearing) in font["hmtx"].metrics.items():
-        font["hmtx"].metrics[name] = advance, bearing - (7 if font["glyf"][name].isComposite() else 4)
-
-
-def rounding(monkeypatch, face, across, down) -> None:
-    """Have FreeType leave hinted glyphs as if it rounded offsets ``across`` and ``down`` the em, or did not."""
-    load = Face.load_glyph
-
-    def loaded(self, index, flags):
-        load(self, index, flags)
-        if flags & (ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_HINTING):
-            return
-
-        def offset(component, *_, across=across, down=down):
-            x, y = map(fix_mul, component.offset(), (self.size.x_scale, self.size.y_scale))
-            asks = component.flags & ROUND_XY
-            return x, y, to_grid(x) if asks and across else x, to_grid(y) if asks and down else y
-
-        if face.composites.contour_shifts(index, partial(offset, across=True, down=True)) is None:
-            return
-        dropout = self.glyph.outline.flags
-        # Without hinting it never rounds.
-        load(self, index, flags | ft.FT_LOAD_NO_HINTING)
-        self.glyph.outline._FT_Outline.flags = dropout
-        shifts, points = face.composites.contour_shifts(index, offset), self.glyph.outline._FT_Outline.points
-        start = 0
-        for end, (x, y) in zip(self.glyph.outline.contours, shifts or (), strict=False):
-            for at in range(start, end + 1):
-                points[at].x, points[at].y = points[at].x + x, points[at].y + y
-            start = end + 1
-
-    monkeypatch.setattr(Face, "load_glyph", loaded)
-
-
-def drawn(face) -> dict:
-    """The characters through GDI and through EMF+ in every way of smoothing."""
-    glyphs = {}
-    for quality in (3, 4, 5):
-        font = face.at_size(20, quality=quality)
-        glyphs |= {(quality, character): font.glyph(character, MOST) for character in CHARACTERS}
-    for smoothing in Smoothing:
-        for lean in (False, True):
-            source = GlyphSource.create(face, (20 << 16, 0, 0, 20 << 16), 20, smoothing=smoothing, oblique=lean)
+def drawn(name, characters, qualities, smoothings) -> dict:
+    """The letters through GDI and EMF+, at even and uneven sizes and at the one without instructions."""
+    face, glyphs = FontFace.from_path(FONTS / f"{name}.ttf"), {}
+    for quality in qualities:
+        for em, width in ((20, 0), (16, 0), (18, 0), (20, 9), (20, 8)):
+            font = face.at_size(em, width=width or None, quality=quality)
+            glyphs |= {(quality, em, width, letter): font.glyph(letter, MOST) for letter in characters}
+    for smoothing in smoothings:
+        for em in (20, 16, 18, 19.6):
+            scale = round(em * 0x10000)
+            source = GlyphSource.create(face, (scale, 0, 0, scale), em, smoothing=smoothing)
             glyphs |= {
-                (smoothing, lean, character): source.mask(face.cmap[ord(character)], 0, 0, MOST)
-                for character in CHARACTERS
+                (smoothing, em, letter): source.mask(face.cmap[ord(letter)], 0, 0, MOST) for letter in characters
             }
     return {key: (glyph.size, glyph.bearing, glyph.pixels) for key, glyph in glyphs.items()}
 
 
-@pytest.mark.parametrize("change", [hinted, moved_origins])
-@pytest.mark.parametrize("across", [False, True])
-@pytest.mark.parametrize("down", [False, True])
-def test_glyphs_are_the_same_whatever_freetype_rounds(monkeypatch, change, across, down):
-    data = altered(change)
-    wanted = drawn(FontFace(data))
-    face = FontFace(data)
-    rounding(monkeypatch, face, across, down)
-    found = drawn(face)
-    # FreeType is trusted to round down the em in smoothed glyphs, as every version does.
-    smoothed = {4, 5, *(way for way in Smoothing if way.target != ft.FT_LOAD_TARGET_MONO)}
-    assert [key for key in wanted if found[key] != wanted[key] and (down or key[0] not in smoothed)] == []
+def differing(wanted, found):
+    return [key for key in wanted if found[key] != wanted[key]]
 
 
-def placed_post(*instructions, prep=(), width=20) -> tuple[int, int]:
-    """Where a post whose corner is a pixel across goes, placed 10.2 pixels across and 0.1 up by a glyph with these
-    instructions, in a font that rounds the ``width`` of its em."""
-
-    def change(font):
-        pen = TTGlyphPen(None)
-        pen.moveTo((50, 0))
-        for corner in ((50, 500), (150, 500), (150, 0)):
-            pen.lineTo(corner)
-        pen.closePath()
-        font["glyf"]["comb"] = pen.glyph()
-        placed = TTGlyphPen(font["glyf"].glyphs)
-        placed.addComponent("comb", (1, 0, 0, 1, 510, 5))
-        glyph = font["glyf"][font.getBestCmap()[ord("F")]] = placed.glyph()
-        glyph.components[-1].flags |= ROUND_XY | INSTRUCTIONS
-        glyph.program = program(*instructions)
-        font["hmtx"].metrics |= {"comb": (1000, 50), font.getBestCmap()[ord("F")]: (1000, 560)}
-        font["head"].flags |= 8
-        font["maxp"].maxSizeOfInstructions = font["maxp"].maxStackElements = 100
-        if prep:
-            font["prep"] = newTable("prep")
-            font["prep"].program = program(*prep)
-
-    face = FontFace(altered(change))
-    font = face.at_size(20, quality=3).font
-    font.set_char_size(round(width * 64), 20 * 64)
-    flags = ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
-    load_placed(font, face.cmap[ord("F")], flags, face.composites, (WHOLE, WHOLE))
-    return min(font.glyph.outline.points)
+@pytest.mark.parametrize("name", NAMES)
+def test_unsmoothed_accents_are_the_same_where_freetype_rounds_across(kinds, name):
+    arguments = name, "".join(kinds.values()), (3,), (Smoothing.NONE,)
+    wanted = drawn(*arguments)
+    with interpreter(35):
+        found = drawn(*arguments)
+    assert differing(wanted, found) == []
 
 
-# Round the corner across the em, and take the post along.
-ALIGN = "SVTCA[1]", "PUSHB[ ]", "0", "0", "MDAP[1]", "SHC[1]"
+@pytest.mark.skipif(ft.version() >= (2, 14), reason="FreeType rounds these offsets itself")
+def test_smoothed_accents_are_the_same_where_freetype_rounds_across(monkeypatch, kinds):
+    """From 2.14 on it does so for a font whose instructions work across in ClearType."""
+    load, composites = Face.load_glyph, FontFace.from_path(FONTS / "accent-native.ttf").composites
+    rounded = []
+
+    def loaded(self, index, flags):
+        hinted = not flags & UNHINTED and self.size.y_ppem != 18
+        smoothed = flags >> 16 & 15 != ft.FT_RENDER_MODE_MONO
+        with interpreter(35) if hinted and not smoothed else nullcontext():
+            load(self, index, flags)
+        if hinted and smoothed:
+            scales = self.size.x_scale, self.size.y_scale
+            shifts = composites.contour_shifts(
+                index, sized_offsets(*scales, applied=(UNROUNDED, WHOLE), grids=(WHOLE, WHOLE))
+            )
+            if shifts is not None:
+                rounded.append(index)
+                shift_outline(self.glyph.outline, shifts)
+
+    # Letters whose instructions leave the accent alone across.
+    characters = "".join(kinds[kind] for kind in ("none", "still", "raised", "unrounded", "nested", "metrics", "far"))
+    ways = (4, 5), [smoothing for smoothing in Smoothing if smoothing is not Smoothing.NONE]
+    wanted = drawn("accent-native", characters, *ways)
+    monkeypatch.setattr(Face, "load_glyph", loaded)
+    assert differing(wanted, drawn("accent-native", characters, *ways)) == []
+    assert rounded
 
 
-def test_a_component_stays_where_the_instructions_of_its_glyph_put_it():
-    # Not moved, it goes 10 pixels across.
-    assert placed_post("SVTCA[1]") == (11 * 64, 0)
-    # On a whole pixel, it is not rounded again.
-    assert placed_post(*ALIGN) == (11 * 64, 0)
-    # The instructions want it between two.
-    assert placed_post("RTHG[ ]", *ALIGN) == (11 * 64 + 32, 0)
+def places(kinds, name, kind, quality, em=20):
+    """Where the origins of a kind's four accents are, in 64ths of a pixel."""
+    face = FontFace.from_path(FONTS / f"{name}.ttf")
+    font, found = face.at_size(em, quality=quality), []
+    for letter in kinds[kind]:
+        font._load_placed(face.cmap[ord(letter)], font._target)
+        found.append(font.font.glyph.outline.points[4])
+    return found
 
 
-def test_offsets_are_rounded_both_ways_where_a_font_turns_its_instructions_off():
-    assert placed_post(*ALIGN, prep=("PUSHB[ ]", "1", "1", "INSTCTRL[ ]")) == (11 * 64, 0)
+# 0.3, 0.4, 0.6 and 0.7 pixels across, and 2.6, 2.7, 2.3 and 2.4 up.
+ROUNDED = [(0, 192), (0, 192), (64, 128), (64, 128)]
+SIXTEENTHS = [(20, 192), (28, 192), (40, 128), (44, 128)]
 
 
-def test_offsets_are_scaled_as_the_font_scales_its_points():
-    assert placed_post("SVTCA[1]", width=19.6) == (11 * 64, 0)
+@pytest.mark.parametrize("name", NAMES)
+def test_accents_are_rounded_before_the_instructions_of_their_letter_run(kinds, name):
+    for kind in ("none", "still", "whole"):
+        assert places(kinds, name, kind, 3) == ROUNDED
+        assert places(kinds, name, kind, 5) == SIXTEENTHS
+    # The letter's instructions move them on by a quarter of a pixel.
+    assert places(kinds, name, "quarter", 3) == [(x + 16, y + 16) for x, y in ROUNDED]
+    # At 18 pixels to the em the font turns its instructions off.
+    assert places(kinds, name, "quarter", 3, em=18) == places(kinds, name, "none", 3, em=18)

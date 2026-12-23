@@ -1,6 +1,6 @@
 """Faces and glyphs as FreeType loads them, which one lock shares among threads."""
 
-from ctypes import byref, cast, create_string_buffer, string_at
+from ctypes import byref, c_uint, cast, create_string_buffer, string_at
 from functools import lru_cache
 from io import BytesIO
 from threading import RLock
@@ -9,15 +9,19 @@ import freetype as ft
 from fontTools.ttLib import TTFont
 from PIL import Image
 
-from .components import placed_offsets, shift_outline
+from .components import UNROUNDED, WHOLE, shift_outline, sized_offsets
+from .font_scaler import fix_div, fix_mul
 from .gdi import UnsupportedOperation
 
 # freetype-py shares one FT_Library, whose face list is not thread-safe:
 # creating and destroying faces is serialized. Faces are destroyed by the
 # garbage collector in whichever thread releases them, hence re-entrancy.
+# So are loads that run instructions, whose interpreter is the library's too.
 FREETYPE = RLock()
 # FreeType's errors from running TrueType instructions, Invalid_Opcode to Too_Many_Instruction_Defs.
 INSTRUCTION_ERRORS = range(0x80, 0x8E)
+# What instructions leave in the tags of points they moved, FT_CURVE_TAG_TOUCH_BOTH.
+TOUCHED = 0x18
 
 
 class UnrealizedFont(UnsupportedOperation):
@@ -42,7 +46,8 @@ def load_glyph(face, index, flags) -> int:
     """Load a glyph, without hinting where the font program or the control value program fails: Windows then
     draws the outlines as they are. Return the flags that loaded it."""
     try:
-        face.load_glyph(index, flags)
+        with FREETYPE:
+            face.load_glyph(index, flags)
     except ft.FT_Exception as error:
         if flags & ft.FT_LOAD_NO_HINTING or error.errcode not in INSTRUCTION_ERRORS:
             raise
@@ -51,33 +56,79 @@ def load_glyph(face, index, flags) -> int:
     return flags
 
 
-def load_placed(face, index, flags, composites, grids) -> None:
+def load_placed(face, index, flags, composites, grids, *, whole=False) -> None:
     """Load a glyph at the face's size as ``load_glyph`` does, with its components where GDI's scaler puts them.
 
-    ``composites`` are the font's, None without any, and ``grids`` what ``offset_grids`` gives.
+    ``composites`` are the font's, None without any, and ``grids`` what ``offset_grids`` gives. A font of ``whole``
+    pixels per em has its instructions see the size in them.
     """
-    flags = load_glyph(face, index, flags)
     if composites is None or not composites.components(index):
+        load_glyph(face, index, flags)
         return
-    loaded = {index: face.glyph.outline.points}
-
-    def points(glyph):
-        if glyph not in loaded:
-            face.load_glyph(glyph, flags)
-            loaded[glyph] = face.glyph.outline.points
-        return loaded[glyph]
-
-    # Without smoothing, the instructions fit the glyph's origin too.
-    hinted, unsmoothed = not flags & ft.FT_LOAD_NO_HINTING, flags >> 16 & 15 == ft.FT_RENDER_MODE_MONO
-    fitted, smoothed = hinted and unsmoothed, hinted and not unsmoothed
-    # Smoothed glyphs are measured at the size's own scales, which are a little off for a font of whole pixels per em.
-    scales = composites.scales(face.size, hinted=fitted)
-    offsets = placed_offsets(composites, points, scales, grids=grids, fitted=fitted, smoothed=smoothed)
-    shifts = composites.contour_shifts(index, offsets)
-    if len(loaded) > 1:
-        face.load_glyph(index, flags)
+    face.load_glyph(index, flags | ft.FT_LOAD_NO_HINTING)
+    plain = face.glyph.outline.points
+    flags = load_glyph(face, index, flags)
+    size, applied = face.size, (UNROUNDED, UNROUNDED)
+    scales = size.x_scale, size.y_scale
+    # The control value program may turn instructions off. Then FreeType rounds no offset. Instructions may also move
+    # points back to where they were, but leave a mark on them.
+    outline = face.glyph.outline
+    if outline.points != plain or any(tag & TOUCHED for tag in outline.tags):
+        if whole:
+            scales = tuple(fix_div(pixels << 6, face.units_per_EM) for pixels in (size.x_ppem, size.y_ppem))
+        if flags >> 16 & 15 == ft.FT_RENDER_MODE_MONO:
+            _load_rounded(face, index, flags)
+            applied = WHOLE, WHOLE
+        else:
+            applied = WHOLE if _rounded_across(face, index, flags, composites, scales, plain) else UNROUNDED, WHOLE
+    shifts = composites.contour_shifts(index, sized_offsets(*scales, applied=applied, grids=grids))
     if shifts is not None:
         shift_outline(face.glyph.outline, shifts)
+
+
+def _load_rounded(face, index, flags) -> None:
+    """Load an unsmoothed glyph again, with its offsets in whole pixels before its own instructions see them.
+
+    Before FreeType 2.14 only the older interpreter rounds them across, which is otherwise the same without smoothing.
+    It takes what the control value program left from the load before.
+    """
+    library, name = ft.get_handle(), (b"truetype", b"interpreter-version")
+    usual, older = c_uint(), c_uint(35)
+    with FREETYPE:
+        # FreeType may be built with one interpreter only. Then these fail, and change nothing.
+        ft.FT_Property_Get(library, *name, byref(usual))
+        ft.FT_Property_Set(library, *name, byref(older))
+        try:
+            load_glyph(face, index, flags)
+        finally:
+            ft.FT_Property_Set(library, *name, byref(usual))
+
+
+def _rounded_across(face, index, flags, composites, scales, plain) -> bool:
+    """Whether the offsets across a smoothed glyph are in whole pixels. It is loaded, and has its points at ``plain``
+    without instructions.
+
+    FreeType rounds them from 2.14 on where the font's instructions may move points across. The instructions may, too.
+    """
+    points, contours = face.glyph.outline.points, face.glyph.outline.contours
+    scale, slack = fix_div(scales[0], face.size.x_scale), 2 * (scales[0] != face.size.x_scale)
+    still = [abs(x - fix_mul(at, scale)) <= slack for (x, _), (at, _) in zip(points, plain, strict=True)]
+    offsets = sized_offsets(*scales, applied=(UNROUNDED, WHOLE))
+    shifts = composites.contour_shifts(index, offsets) or ()
+    moved = (
+        across and not any(still[start : end + 1])
+        for start, end, (across, _) in zip((0, *(end + 1 for end in contours)), contours, shifts, strict=False)
+    )
+    if not any(moved):
+        return False
+    # If they were in whole pixels before, rounding them changes nothing.
+    unsmoothed = flags & ~(15 << 16) | ft.FT_LOAD_TARGET_MONO
+    load_glyph(face, index, unsmoothed)
+    points = face.glyph.outline.points
+    _load_rounded(face, index, unsmoothed)
+    rounded = face.glyph.outline.points == points
+    load_glyph(face, index, flags)
+    return rounded
 
 
 @lru_cache(maxsize=32)
@@ -86,11 +137,11 @@ def draws_stubs(data, index) -> bool:
     pixels per em, turn dropout control on without them (``SCANTYPE`` 1 and 5)."""
     with FREETYPE:
         face = Face.outlines(data, index)
-    face.set_char_size(16 * 64)
-    try:
-        face.load_glyph(0, ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
-    except ft.FT_Exception:
-        return True
+        face.set_char_size(16 * 64)
+        try:
+            face.load_glyph(0, ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
+        except ft.FT_Exception:
+            return True
     # FreeType ignores dropouts where no program asks for them; Windows does not. CFF outlines fill reversed.
     unasked = ft.FT_OUTLINE_IGNORE_DROPOUTS | ft.FT_OUTLINE_REVERSE_FILL
     return bool(face.glyph.outline.flags & (unasked | ft.FT_OUTLINE_INCLUDE_STUBS))

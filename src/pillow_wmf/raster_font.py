@@ -377,9 +377,10 @@ class RasterFont:
 
     def _load_placed(self, index, flags) -> None:
         """Load a glyph with its components where GDI's scaler puts them."""
-        grids = offset_grids((1, 0, int(self.synthetic_italic), 1), cleartype=self.quality not in (3, 4))
         flags |= ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
-        load_placed(self.font, index, flags, self.composites, grids)
+        grids = offset_grids((1, 0, int(self.synthetic_italic), 1), cleartype=self.quality not in (3, 4))
+        whole = self.scaled_widths is not None and self.scaled_widths.whole_pixels
+        load_placed(self.font, index, flags, self.composites, grids, whole=whole)
 
     def _settled_advance(self, index) -> int | None:
         """The advance of an upright glyph of a TrueType font, or None if its instructions have to tell.

@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import freetype as ft
 import pytest
 
 from pillow_wmf import FontFace
@@ -13,14 +12,16 @@ from pillow_wmf.components import (
     Component,
     _components,
     offset_grids,
-    placed_offsets,
     scaled_offsets,
+    sized_offsets,
     to_grid,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
 # 16.16 pixels per unit at 20 pixels to an em of 1000.
 SCALE = 83886
+# What FreeType rounds offsets to without instructions, and with them.
+PLAIN, HINTED = (UNROUNDED, UNROUNDED), (UNROUNDED, WHOLE)
 
 
 @pytest.fixture(scope="module")
@@ -28,15 +29,8 @@ def face():
     return FontFace.from_path(ROOT / "test/fonts/composite.ttf")
 
 
-def shifts(face, character, *, grids=(WHOLE, WHOLE)):
-    font = face.at_size(20).font
-
-    def points(glyph):
-        font.load_glyph(glyph, ft.FT_LOAD_NO_HINTING)
-        return font.glyph.outline.points
-
-    offsets = placed_offsets(face.composites, points, (SCALE, SCALE), grids=grids)
-    return face.composites.contour_shifts(face.cmap[ord(character)], offsets)
+def shifts(face, character, applied=PLAIN):
+    return face.composites.contour_shifts(face.cmap[ord(character)], sized_offsets(SCALE, SCALE, applied=applied))
 
 
 def test_halves_round_up():
@@ -53,11 +47,16 @@ def test_offsets_round_to_whole_pixels_only_where_the_component_asks(face):
     assert shifts(face, "f") is None
     # P places it 5.5 pixels left and 0.5 down: halves go up.
     assert shifts(face, "P") == ((32, 32),) * 3
+    # Hinted, FreeType has already rounded down the em, or both ways.
+    assert shifts(face, "F", HINTED) == ((32, 0),) * 3
+    assert shifts(face, "F", (WHOLE, WHOLE)) is None
     # ClearType rounds to sixteenths across: 10.5 pixels are some, and 10.1 (646 sixty-fourths) are not.
-    assert shifts(face, "F", grids=offset_grids(cleartype=True)) == ((0, 32),) * 3
-    assert shifts(face, "B", grids=offset_grids(cleartype=True)) == ((2, -6),) * 3
-    # Slanted, it does so down the em as well.
-    assert shifts(face, "F", grids=offset_grids((1, 0, 0.34, 1), cleartype=True)) is None
+    offsets = sized_offsets(SCALE, SCALE, applied=HINTED, grids=offset_grids(cleartype=True))
+    assert face.composites.contour_shifts(face.cmap[ord("F")], offsets) is None
+    assert face.composites.contour_shifts(face.cmap[ord("B")], offsets) == ((2, 0),) * 3
+    # Slanted, it does so down the em as well. FreeType rounded 0.5 pixels to one.
+    offsets = sized_offsets(SCALE, SCALE, applied=HINTED, grids=offset_grids((1, 0, 0.34, 1), cleartype=True))
+    assert face.composites.contour_shifts(face.cmap[ord("F")], offsets) == ((0, -32),) * 3
     assert offset_grids((0, 1, -1, 0), cleartype=True) == (WHOLE, SIXTEENTHS)
 
 
@@ -72,9 +71,9 @@ def test_a_matched_point_moves_its_component_with_the_point(face):
     composites = face.composites
     index = face.cmap[ord("Z")]
     assert composites.size(index) == (4, 16)
-    assert shifts(face, "Z") is None
+    assert composites.contour_shifts(index, sized_offsets(SCALE, SCALE, applied=PLAIN)) is None
 
-    def offset(component: Component, *_):
+    def offset(component: Component):
         return (0, 0, 64, 0) if component.glyph == composites.components(index)[0].glyph else (0, 0, 0, 0)
 
     # The comb moves a pixel, and the dot on its point with it.

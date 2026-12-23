@@ -189,7 +189,8 @@ class GlyphSource(OutlineFont):
         return self.embolden and 0 < self.pixels <= 50
 
     def _cleartype(self) -> bool:
-        return self.smoothing is Smoothing.CLEAR_TYPE
+        """Whether offsets keep ClearType's fractions of pixels, as they do in gray text too, unlike GDI's."""
+        return self.smoothing is not Smoothing.NONE
 
     def _strength(self) -> int:
         if self._smeared():
@@ -269,20 +270,13 @@ class GlyphSource(OutlineFont):
         except ft.FT_Exception:
             return None
 
-    def _place_components(self, index, outline) -> None:
-        """Move the components of a composite glyph that FreeType put on the device, y up, to where the scaler does."""
-        scale = self._scaler()
-        offsets = None if scale is None else self._component_offsets(index, scale)
-        if offsets is not None:
-            shifts = (scale.place(x - scale.across(ax), y - scale.up(ay)) for ax, ay, x, y in offsets)
-            shift_outline(outline, tuple((x, -y) for x, y in shifts))
-
     def _loaded(self, index: int):
         face = self._ft_face()
         instructed = self.hinted and self.fitted
         scale = self._scaler()
         if scale is None:
             return None
+        offsets = None
         if instructed:
             xx, xy, yx, yy = self._leaned()
             width, height = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
@@ -296,9 +290,14 @@ class GlyphSource(OutlineFont):
         else:
             face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
             xx, xy, yx, yy = (floor(value * 64 / self.units_per_em + 0.5) for value in self._leaned())
+            offsets = self._component_offsets(index, scale)
+            if offsets is not None:
+                # A component is scaled by itself, and then put where the scaler puts it.
+                shift_outline(face.glyph.outline, tuple((-ax, -ay) for ax, ay, _, _ in offsets))
         ft.FT_Outline_Transform(byref(face.glyph.outline._FT_Outline), byref(ft.Matrix(xx, yx, xy, yy)))
-        if not instructed:
-            self._place_components(index, face.glyph.outline)
+        if offsets is not None:
+            places = (scale.place(x, y) for _, _, x, y in offsets)
+            shift_outline(face.glyph.outline, tuple((x, -y) for x, y in places))
         return face.glyph
 
     def _render_outline(self, index: int, across: int, down: int, max_pixels: int) -> Glyph:
