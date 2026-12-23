@@ -587,7 +587,8 @@ class TextRuns(TextRealization):
             for m, on in ((face.underline_metrics, request.underline), (face.strikeout_metrics, request.strikeout))
             if on
         ]
-        decorations = tuple(pixels(area) for area in decoration_areas(font, run, metrics, whole=whole))
+        paired = letters if vertical_advances else ()
+        decorations = tuple(pixels(area) for area in decoration_areas(font, run, metrics, whole=whole, paired=paired))
         position = fixed_position = None
         if alignment & TA_UPDATECP and alignment & 6 != 6:
             # The current position moves by the run's advance, back for TA_RIGHT.
