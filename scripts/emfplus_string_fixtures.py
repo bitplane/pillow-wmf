@@ -45,6 +45,9 @@ from indic_font import (
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
 from kerning_font import (
     ASTRAL,
+    CLUSTERS,
+    CLUSTERS_LETTERS,
+    CLUSTERS_PAIRS,
     CONJUNCTS,
     CONTROLS,
     DELETION,
@@ -78,6 +81,7 @@ from kerning_font import (
     UPRIGHT_VERT,
     UPRIGHT_WIDTHS,
     VERT_FONTS,
+    WHOLE_CLUSTERS,
 )
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
@@ -107,6 +111,8 @@ from pillow_wmf.emfplus.objects import StringFormat
 NEAR, CENTER, FAR = StringAlignment.NEAR, StringAlignment.CENTER, StringAlignment.FAR
 HINTS = FITTED, UNFITTED
 GREEN = 0xFF40C040
+# Text without margins, on the pixels of its place.
+TIGHT = {"leading_margin": 0.0, "trailing_margin": 0.0, "tracking": 1.0, "trimming": 0, "corners": False}
 UNDERLINE, STRIKEOUT = FontStyle.UNDERLINE, FontStyle.STRIKEOUT
 NONE = 255  # An index without an object.
 FIRST_FORMAT = 32
@@ -1163,6 +1169,182 @@ def conjuncts(sheet):
                     x += width + (1 if line else 3.7)
 
 
+def _cells(sheet, cells, across, down, top=1):
+    """Texts beside one another in rows of ``across``, each of a font, without margins."""
+    for at, (text, family) in enumerate(cells):
+        x, y = 1 + 128 // across * (at % across), top + down * (at // across)
+        sheet.string(text, (x, y, 0, 0), 8.0, family=family, flags=Flag.NO_FONT_FALLBACK, **TIGHT)
+
+
+def _broken(sheet, cells, top):
+    """Lines that break in boxes of some widths."""
+    for at, (text, width, family) in enumerate(cells):
+        rect = 1 + 18 * at, top, width, 128 - top
+        sheet.string(text, rect, 8.0, family=family, flags=Flag.NO_FONT_FALLBACK, **TIGHT)
+
+
+def clusters(sheet):
+    """What engines for clusters of letters do within them, and across.
+
+    Sinhala conjuncts with a vowel sign that goes before the letter, which goes before what the font has joined and
+    after a lakuna that it has not. Myanmar's kinzi with letters after its own, and medial ra without a letter. Khmer
+    and Tibetan letters below others. Then two letters that the font would join, in a feature for clusters and in a
+    later one, in each of the four scripts. Below, lines that break.
+    """
+    sheet.hint(UNFITTED)
+    ka, pa, ya, ra, ssa, e, o = "\u0d9a\u0db4\u0dba\u0dbb\u0dc2\u0dd9\u0ddc"
+    lakuna = "\u0dca"
+    join = lakuna + ZWJ
+    sinhala = (
+        ka + join + ra + e,
+        ka + join + ya + e,
+        pa + ka + join + ra + e + pa,
+        ka + join + ssa + e,
+        ka + lakuna + ra + e,
+        ka + join + pa + e,
+        ka + join + ra + o,
+        ka + lakuna + "\u200c" + ra + e,
+    )
+    letter, kinzi, medial, stacked = "\u1000", "\u1004\u103a\u1039", "\u103c", "\u1039\u1000"
+    myanmar = (
+        kinzi + letter + letter,
+        kinzi + letter,
+        letter + kinzi + letter + "\u102d" + letter,
+        kinzi + letter + "\u1031" + letter,
+        kinzi + letter + medial + letter,
+        kinzi + letter + stacked + letter,
+        letter + stacked + letter,
+        medial + medial + letter + letter,
+        letter + medial + medial + letter + letter,
+    )
+    khmer = (
+        "\u1780\u17d2\u179a\u17c1",
+        "\u1780\u17d2\u1780\u17c1",
+        "\u1780\u17d2\u179a\u1780",
+        "\u1780\u17d2\u1780\u1780",
+        "\u1780\u17d2\u179a\u17c4",
+    )
+    tibetan = "\u0f40\u0f90\u0f72\u0f41", "\u0f41\u0f90\u0f41"
+    pairs = [pair for x, y in CLUSTERS_LETTERS.values() for pair in (x + y, y + x)]
+    cells = (sinhala, CLUSTERS), (myanmar + khmer, KHMER_MYANMAR), (tibetan, UNIVERSAL), (pairs, CLUSTERS)
+    _cells(sheet, [(text, family) for texts, family in cells for text in texts], 4, 11)
+    lines = (
+        (ka + join + pa, 6, CLUSTERS),
+        (pa + ka + join + pa, 10, CLUSTERS),
+        (ka + join + ra + e, 6, CLUSTERS),
+        (pa + ka + join + ra + e, 10, CLUSTERS),
+        (kinzi + letter + letter, 6, KHMER_MYANMAR),
+        (medial + medial + letter + letter, 6, KHMER_MYANMAR),
+        ("\u1780\u17d2\u1780\u1780", 6, KHMER_MYANMAR),
+    )
+    _broken(sheet, lines, 90)
+
+
+def cluster_rules(sheet):
+    """Which features of the font reach across clusters, in Sinhala and Myanmar, and more of what moves.
+
+    Khmer is not shaped in this font. Each row has pairs of letters that one feature joins, and then two of which one
+    changes beside the other. Below, Sinhala's repaya and conjuncts that the font joins in part, a letter that becomes
+    one glyph with a vowel sign before or after it, letters below others and kinzi that the font does not join, and
+    medials twice. Then Sinhala letters with a joiner before the lakuna, a letter that is one glyph with its lakuna,
+    and the vowel sign ee. At last lines that break, or not, at letters without a joiner and with others.
+    """
+    sheet.hint(UNFITTED)
+    rows = []
+    for (first, *letters), features in CLUSTERS_PAIRS.values():
+        *pairs, early, late, _ = (letter + first for letter in letters)
+        count = features.split().index("pres")
+        rows += ["".join(pairs[:count]) + early, "".join(pairs[count:]) + late]
+    _cells(sheet, [(text, CLUSTERS) for text in rows], 1, 11)
+    ka, pa, ya, ra, ssa, e, ee, aa = "\u0d9a\u0db4\u0dba\u0dbb\u0dc2\u0dd9\u0dda\u0dcf"
+    join = "\u0dca" + ZWJ
+    signed = [letters[-1] for letters, _ in CLUSTERS_PAIRS.values()]
+    texts = (
+        ra + join + ka,
+        pa + ra + join + ka + e,
+        ra + join + ka + aa,
+        ra + join + ka + join + ya,
+        ka + join + ra + join + ya,
+        ka + join + pa + join + ra + e,
+        ka + join + ra + join + pa + e,
+        signed[0] + e + pa + signed[1] + "\u17c1\u1783" + signed[2] + "\u1031",
+        "\u1783\u17d2\u1784\u17c1",
+        "\u1005\u1039\u1006\u1031",
+        "\u1004\u103a\u1039\u1005\u1031",
+        "\u1005\u103b\u103b\u1005\u103d\u103d",
+        ka + ZWJ + "\u0dca" + ssa + e,
+        ssa + join + ka + e,
+        pa + join + ra + ee + pa,
+        ra + join + ka + join + ra + e,
+    )
+    _cells(sheet, [(text, CLUSTERS) for text in texts], 4, 11, 67)
+    lines = (
+        ka + "\u0dca" + pa,
+        ka + "\u0dca\u200c" + pa,
+        ra + join + ka,
+        "\u0f42\u0f84\u0f44",
+        "\u1783\u17d2\u1784",
+        "\u1005\u1039\u1006",
+        "\u1005\u103e\u103e",
+    )
+    _broken(sheet, [(text, 6, CLUSTERS) for text in lines], 111)
+
+
+def cluster_features(sheet):
+    """Which features apply within clusters, and Khmer, which is not shaped in this font.
+
+    The first two rows are pairs of Khmer letters, and the next three a letter and its vowel sign for each feature: the
+    early ones of Sinhala, all of Khmer and the early ones of Myanmar. Then Khmer clusters with signs that could move,
+    repaya and kinzi before a letter that the font does not join, before two of them and before a vowel sign, and
+    Myanmar medials in other orders than their own. Below, two letters with a joining sign and with a joiner after it.
+    """
+    sheet.hint(UNFITTED)
+    (sinhala, _), (khmer, features), (myanmar, _) = CLUSTERS_PAIRS.values()
+    first, *pairs, early, late, signed = khmer
+    count = features.split().index("pres")
+    rows = [
+        "".join(letter + first for letter in pairs[:count] + [early]),
+        "".join(letter + first for letter in pairs[count:] + [late]),
+        "".join(letter + "\u0dcf" for letter in sinhala[1:14]),
+        "".join(letter + "\u17b6" for letter in pairs),
+        "".join(letter + "\u102c" for letter in myanmar[1 : count + 1]),
+    ]
+    _cells(sheet, [(text, WHOLE_CLUSTERS) for text in rows], 1, 11)
+    ka, pa, ra, aa = "\u0d9a\u0db4\u0dbb\u0dcf"
+    join = "\u0dca" + ZWJ
+    kinzi, letter, sign = "\u1004\u103a\u1039", "\u1005", "\u102c"
+    ya, medial, wa, ha = "\u103b\u103c\u103d\u103e"
+    texts = (
+        signed + "\u17c1\u1783",
+        "\u1783\u17d2\u1784\u17c1",
+        "\u1783\u17c1\u1784",
+        "\u1782\u1781\u1781\u1782",
+        ra + join + ka,
+        ra + join + ka + join + pa,
+        ra + join + aa,
+        kinzi + sign,
+        letter + wa + ya + letter,
+        letter + ha + wa + letter,
+        letter + wa + medial + letter,
+        letter + medial + ya + letter,
+        letter + "\u1031\u1031" + letter,
+        letter + sign + sign + letter,
+        letter + sign + wa + letter,
+        "\u0f42\u0f84\u0f44\u0f42\u0f84" + ZWJ + "\u0f44",
+    )
+    _cells(sheet, [(text, WHOLE_CLUSTERS) for text in texts], 4, 11, 56)
+    lines = (
+        "\u1783\u17d2\u1784",
+        f"\u1783\u17d2{ZWJ}\u1784",
+        "\u0f42\u0f84\u0f44",
+        f"\u0f42\u0f84{ZWJ}\u0f44",
+        f"\u1005\u1039{ZWJ}\u1006",
+        ka + "\u0dca" + ra,
+        letter + "\u1031\u1031",
+    )
+    _broken(sheet, [(text, 6, WHOLE_CLUSTERS) for text in lines], 104)
+
+
 def khmer_myanmar(sheet):
     """Khmer and Myanmar, each in an engine of its own.
 
@@ -2189,6 +2371,9 @@ SHEETS = {
     "universal": universal,
     "khmer-myanmar": khmer_myanmar,
     "conjuncts": conjuncts,
+    "clusters": clusters,
+    "cluster-rules": cluster_rules,
+    "cluster-features": cluster_features,
     "syllabics": syllabics,
     "thaana": thaana,
     "astral": astral,
