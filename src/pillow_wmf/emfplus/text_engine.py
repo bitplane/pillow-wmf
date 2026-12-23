@@ -177,7 +177,13 @@ class Text:
         return lru_cache(None)(measure)
 
     def hung(
-        self, index: int, cell: tuple[float, int, int], matrix: Matrix | None = None, *, from_ink: bool = False
+        self,
+        index: int,
+        cell: tuple[float, int, int],
+        matrix: Matrix | None = None,
+        *,
+        from_ink: bool = False,
+        as_path: bool = False,
     ) -> PointF:
         """How far the origin of an upright glyph is from its place on the baseline, through a matrix for font units.
 
@@ -188,12 +194,14 @@ class Text:
         x = sub(f32((metrics.ascent - width + metrics.descent) * 0.5), float(metrics.descent))
         if self.italic:
             # A simulated italic slants the glyph down the column, about the middle of its own advance in the design,
-            # without simulated bold, or else about the left of its ink.
-            if from_ink:
-                pivot = self.face.ink_spans.get(index, (0, 0))[0]
+            # without simulated bold, or else about the left of its ink. A path is moved as if it slanted that way
+            # too, though it slants across the column: in whole font units, with simulated bold in the advance.
+            if as_path:
+                top -= OBLIQUE * design_advance(self.face, index, embolden=self.bold) // 0x20000
+            elif from_ink:
+                top -= OBLIQUE / 0x10000 * self.face.ink_spans.get(index, (0, 0))[0]
             else:
-                pivot = self.face.design_advances.get(index, 0) / 2
-            top -= OBLIQUE / 0x10000 * pivot
+                top -= OBLIQUE / 0x10000 * self.face.design_advances.get(index, 0) / 2
         across, down = vector(self.baseline if matrix is None else matrix, x, float(top))
         if from_ink and self.bold:
             # In simulated bold as well, the glyph stands a 64th of a pixel further back across the column.
@@ -220,9 +228,10 @@ class Text:
 
     def slants_from_ink(self, realization: Realization) -> bool:
         """Whether upright glyphs slant about the left of their ink: in a simulated italic of PostScript outlines
-        fitted to the grid, which are drawn without their hints."""
+        by a hint that fits text to the grid, which are drawn without their hints."""
         source = realization.source
-        return self.italic and not self.face.truetype and source is not None and source.fitted
+        fitted = source is not None and source.fitted and realization.compatible
+        return self.italic and not self.face.truetype and fitted
 
     def drawn(self) -> bool:
         """Whether GDI+ draws text of this size through these transforms at all."""
@@ -233,15 +242,18 @@ class Text:
         units = self.face.units_per_em
         return f32(add(f32(y * y), f32(x * x)) * units * units) >= 0.01
 
-    def visible(self, index: int, matrix: Matrix, origin: PointF) -> bool:
+    def visible(self, index: int, matrix: Matrix, origin: PointF, *, as_path: bool = False) -> bool:
         """Whether the ink of a glyph can reach the clip. One without ink cannot."""
         span, height = self.face.ink_spans.get(index), self.face.ink_heights.get(index)
         if span is None or height is None:
             return False
         (left, right), (bottom, top) = span, height
-        lean = 0.34 * max(abs(top), abs(bottom)) if self.italic else 0
-        thick = self.face.units_per_em / 40 if self.bold else 0
-        corners = [(x, y) for x in (left - lean - thick, right + lean + thick) for y in (-top - thick, thick - bottom)]
+        wide = high = self.face.units_per_em / 40 if self.bold else 0
+        if self.italic and self.upright and not as_path:
+            high += 0.34 * max(abs(left), abs(right))
+        elif self.italic:
+            wide += 0.34 * max(abs(top), abs(bottom))
+        corners = [(x, y) for x in (left - wide, right + wide) for y in (-top - high, high - bottom)]
         clip = self.stage.clip
         for axis, (across, down) in enumerate(((matrix.m11, matrix.m21), (matrix.m12, matrix.m22))):
             edges = [origin[axis] + x * across + y * down for x, y in corners]
@@ -390,7 +402,11 @@ class TextEngine:
         points, types = [], bytearray()
         figures: dict[int, Outline] = {}
         for index, (x, y) in zip(text.glyphs, origins, strict=True):
-            if index == NO_GLYPH or not isfinite(x + y) or not text.visible(index, text.turned, to_pixels(x, y)):
+            if (
+                index == NO_GLYPH
+                or not isfinite(x + y)
+                or not text.visible(index, text.turned, to_pixels(x, y), as_path=True)
+            ):
                 continue
             if index not in figures:
                 figures[index] = design_outline(design, index, mapped)
@@ -403,7 +419,10 @@ class TextEngine:
         return [Layer(aliased.fill_shape(Outline(tuple(points), bytes(types), True), stage), color, grid, ink=ink)]
 
     def _design(self, text: Text) -> GlyphSource:
-        """The face's outlines at one pixel per font unit."""
+        """The face's outlines at one pixel per font unit.
+
+        A simulated italic slants those of upright characters as any others: across the column, unlike their bitmaps.
+        """
         face = text.face
         key = id(face.data), face.index, text.bold, text.italic
         if key not in self._designs:

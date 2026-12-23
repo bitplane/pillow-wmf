@@ -172,13 +172,18 @@ class GlyphSource(OutlineFont):
 
     # The differences from GDI's text
 
+    def _leaned(self) -> Em:
+        """The em as the glyphs are drawn, with the lean of a simulated italic."""
+        xx, xy, yx, yy = self.em
+        if not self.oblique:
+            return self.em
+        if self.upright:
+            # The x axis leans along the y axis, as that of the text turned sideways would lean along its x axis.
+            return xx - fix_mul(yx, OBLIQUE), xy - fix_mul(yy, OBLIQUE), yx, yy
+        return xx, xy, yx + fix_mul(xx, OBLIQUE), yy + fix_mul(xy, OBLIQUE)
+
     def _scaler(self):
-        em, oblique = self.em, self.oblique
-        if oblique and self.upright:
-            # The em's x axis leans along the y axis, as that of the text turned sideways would lean along its x axis.
-            xx, xy, yx, yy = em
-            em, oblique = (xx - fix_mul(yx, OBLIQUE), xy - fix_mul(yy, OBLIQUE), yx, yy), False
-        return em_scaler(em, self.units_per_em, oblique=oblique, fitted=self.fitted, whole=self.whole)
+        return em_scaler(self._leaned(), self.units_per_em, fitted=self.fitted, whole=self.whole)
 
     def _smeared(self) -> bool:
         return self.embolden and 0 < self.pixels <= 50
@@ -279,7 +284,7 @@ class GlyphSource(OutlineFont):
         if scale is None:
             return None
         if instructed:
-            xx, xy, yx, yy = self.em
+            xx, xy, yx, yy = self._leaned()
             width, height = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
             if self.whole:
                 width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
@@ -295,10 +300,7 @@ class GlyphSource(OutlineFont):
             xx, xy, yx, yy = scale.turn
         else:
             face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-            a, b, c, d = self.matrix
-            if self.oblique:
-                b, d = b + float(SLANT) * a, d + float(SLANT) * c
-            xx, xy, yx, yy = (floor(value * 64 * 65536 + 0.5) for value in (a, -c, b, -d))
+            xx, xy, yx, yy = (floor(value * 64 / self.units_per_em + 0.5) for value in self._leaned())
         ft.FT_Outline_Transform(byref(face.glyph.outline._FT_Outline), byref(ft.Matrix(xx, yx, xy, yy)))
         if not instructed:
             self._place_components(index, face.glyph.outline)

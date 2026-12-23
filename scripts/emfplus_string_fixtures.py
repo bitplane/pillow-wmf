@@ -20,11 +20,14 @@ from emfplus_text_fixtures import (
     BLACK,
     BOLD,
     CHARACTERS,
+    CLEAR,
     FITTED,
     HALF_BLUE,
     HALF_RED,
     ITALIC,
     RED,
+    SMOOTH,
+    SMOOTH_FITTED,
     UNFITTED,
     Sheet,
     patterns,
@@ -815,6 +818,55 @@ def upright_cff(sheet):
     sheet.hint(FITTED)
     glyphs = CHARACTERS | DriverStringOption.VERTICAL | ADVANCE
     sheet.text("\u4e00\u3042\u30fc", (100, 70), 9.6, options=glyphs, family=UPRIGHT_CFF, style=ITALIC)
+
+
+def upright_lean(sheet):
+    """An upright character in a simulated italic, which slants it down the column, or across it in a path.
+
+    First are cells for the hints that smooth, where the character is plain, and for the single-bit one: plain, in
+    italic and in bold italic, in the font with TrueType outlines and in that with PostScript outlines, then in italic
+    in ``DrawDriverString`` and in lines from right to left, in both fonts. Smoothed italics are left out: their edges
+    differ from GDI+'s by a fringe pixel, while their places do not.
+
+    Glyphs that are paths follow. Three are 210 pixels wide to the em but low, in gray, the second by
+    ``DrawDriverString`` and the third in a line from right to left. The last row has narrow and high ones in ClearType:
+    plain, in italic, in italic by ``DrawDriverString`` and in a line from right to left.
+    """
+    flags, glyphs = VERTICAL | Flag.NO_FONT_FALLBACK | Flag.NO_CLIP, CHARACTERS | DriverStringOption.VERTICAL
+    fonts = UPRIGHT, UPRIGHT_CFF
+    cells = [(SMOOTH, UPRIGHT, 0, flags), (SMOOTH_FITTED, UPRIGHT, 0, flags)]
+    cells += [(CLEAR, family, 0, flags) for family in fonts]
+    cells += [(FITTED, family, style, flags) for family in fonts for style in (0, ITALIC, BOLD | ITALIC)]
+    cells += [(FITTED, family, ITALIC, None) for family in fonts]
+    cells += [(FITTED, family, ITALIC, flags | LEFTWARD) for family in fonts]
+    for index, (hint, family, style, format_flags) in enumerate(cells):
+        x, y = 16 * (index % 8), 18 * (index // 8)
+        sheet.hint(hint)
+        # At 18 pixels per em each hint for smoothing has the fonts smoothed.
+        if format_flags is None:
+            sheet.text("\uac00", (x + 8, y - 1), 18.0, options=glyphs, family=family, style=style)
+        else:
+            rect = (x - 2, y - 4, 18, 0)
+            sheet.string("\uac00", rect, 18.0, family=family, style=style, flags=format_flags, corners=False)
+    wide = (SMOOTH, 0, -20, 37), (SMOOTH_FITTED, None, -20, 61), (SMOOTH, LEFTWARD, 0, 77)
+    slanted_paths(sheet, [(hint, UPRIGHT, ITALIC, *cell) for hint, *cell in wide])
+    high = (0, 0, 4, 44), (ITALIC, 0, 34, 64), (ITALIC, None, 64, 82), (ITALIC, LEFTWARD, 94, 64)
+    slanted_paths(sheet, [(CLEAR, UPRIGHT, *cell) for cell in high])
+
+
+def slanted_paths(sheet, cells):
+    """Upright characters in glyphs that are paths, wide and low ones for gray, and narrow and high ones for ClearType.
+    Each is a hint, a family, a style, flags for the format or None for ``DrawDriverString``, and a place."""
+    flags, glyphs = VERTICAL | Flag.NO_FONT_FALLBACK | Flag.NO_CLIP, CHARACTERS | DriverStringOption.VERTICAL
+    for hint, family, style, more, x, y in cells:
+        text, across, down = ("\u4e00", 0.14, 1.1) if hint == CLEAR else ("\u3042", 2.1, 0.24)
+        sheet.hint(hint)
+        sheet.add(Save(0), SetWorldTransform((across, 0.0, 0.0, down, x, y)))
+        if more is None:
+            sheet.text(text, (60, 0), 100.0, options=glyphs, family=family, style=style)
+        else:
+            sheet.string(text, (0, 0, 100, 0), 100.0, family=family, style=style, flags=flags | more, corners=False)
+        sheet.add(Restore(0))
 
 
 def upright_cff_origins(sheet):
@@ -2054,6 +2106,7 @@ SHEETS = {
     "upright-bold-italic": upright_bold_italic,
     "upright-slants": upright_slants,
     "upright-cff": upright_cff,
+    "upright-lean": upright_lean,
     "upright-cff-origins": upright_cff_origins,
     "upright-origins": upright_origins,
     "upright-marks": upright_marks,
