@@ -12,6 +12,7 @@ from PIL import Image
 
 from ..binary import ResourceLimitError
 from ..budget import charge_bitmap_work
+from ..compressed import inflate
 from ..gdi import UnsupportedOperation
 from ..limits import FILTERED_PIXEL_WORK
 from . import color_profiles
@@ -125,20 +126,11 @@ def inflated(stream: bytes, size: int) -> tuple[bytes, bool, bool]:
     """
     inflater, out = zlib.decompressobj(), bytearray()
     for at in range(0, len(stream), INFLATED_PIECE):
-        piece = stream[at : at + INFLATED_PIECE]
-        before = inflater.copy()
-        try:
-            # One more byte than wanted, so that the checksum after the last of them is read too.
-            out += inflater.decompress(piece, size + 1 - len(out))
-        except zlib.error:
-            inflater = before
-            for byte in range(len(piece)):
-                try:
-                    out += inflater.decompress(piece[byte : byte + 1], size + 1 - len(out))
-                except zlib.error:
-                    return bytes(out[:size]), False, True
-                if len(out) > size or inflater.eof:
-                    break
+        # One more byte than wanted, so that the checksum after the last of them is read too.
+        content, damaged = inflate(inflater, stream[at : at + INFLATED_PIECE], size + 1 - len(out))
+        out += content
+        if damaged:
+            return bytes(out[:size]), False, True
         if len(out) > size or inflater.eof:
             break
     return bytes(out[:size]), inflater.eof, False

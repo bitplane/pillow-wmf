@@ -197,6 +197,6 @@ class Metafile:
                 raise ResourceLimitError(f"Record at byte {offset}: {error}") from error
             records.append(record)
             if isinstance(record, Eof):
-                size = reader.position
+                size = limits.stored(reader.position)
                 return cls(header, tuple(records), placeable, reader.rest(), size)
         raise FormatError("Missing EOF record")

@@ -204,11 +204,12 @@ def play_wmf(
     the file becomes an EMF first, omissions of drawing that name a record of
     the EMF.
     """
+    limits = limits if limits is not None else Limits()
     if isinstance(data, Metafile):
+        limits = replace(limits, stored_bytes=data.byte_count or None)
         data = data.to_bytes()
     if not isinstance(data, bytes):
         raise TypeError(f"Expected the bytes of a WMF file or a wmf.Metafile, not {type(data).__name__}")
-    limits = limits if limits is not None else Limits()
     metafile = wmf_loader.read(data, limits)
     graphics.extend_limits(metafile.byte_count)
     bounds = placeable_bounds(data)

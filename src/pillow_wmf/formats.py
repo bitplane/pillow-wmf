@@ -3,8 +3,10 @@
 from abc import ABCMeta
 
 from . import emf, wmf
+from .compressed import unpacked
 from .emf.records import UnknownRecord as UnknownEmfRecord
 from .gdi import GDI
+from .limits import DEFAULT_LIMITS
 from .playback import Omission
 
 RECORDERS = {"wmf": wmf.Recorder, "emf": emf.Recorder}
@@ -40,7 +42,7 @@ class Metafile(_Either):
         validate_checksum: bool = False,
         stop_at_invalid_size: bool = False,
     ) -> wmf.Metafile | emf.Metafile:
-        """Decode a file of either format.
+        """Decode a file of either format, compressed (.wmz, .emz) or not. ``to_bytes`` never compresses.
 
         A wrong checksum in the placeable header of a WMF doesn't affect the
         picture, so it is kept as it is and shows in ``placeable.checksum_valid``.
@@ -48,6 +50,7 @@ class Metafile(_Either):
         ``stop_at_invalid_size`` ends an EMF at a record of an invalid size,
         as native playback does, instead of raising.
         """
+        data, limits = unpacked(data, limits or DEFAULT_LIMITS)
         if isinstance(data, bytes) and emf.accepts(data):
             return emf.Metafile.from_bytes(data, limits=limits, stop_at_invalid_size=stop_at_invalid_size)
         return wmf.Metafile.from_bytes(data, limits=limits, validate_checksum=validate_checksum)

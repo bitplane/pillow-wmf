@@ -4,10 +4,12 @@ Pillow's own plugin has one stub, and one name, for both.
 """
 
 import math
+import os
 from functools import partial
 
 from PIL import Image, ImageFile, WmfImagePlugin
 
+from . import compressed
 from .emf import loader as emf_loader
 from .gdi import UnsupportedOperation
 from .limits import DEFAULT_LIMITS, DEFAULT_MAX_PAINTED_PIXELS
@@ -21,6 +23,7 @@ from .wmf import loader as wmf_loader
 
 # Of a file that says nothing about its size.
 DEFAULT_SIZE = (128, 128)
+COMPRESSED_EXTENSIONS = (".wmz", ".emz")
 
 
 def _resolution(dpi) -> tuple[float, float]:
@@ -32,7 +35,7 @@ def _resolution(dpi) -> tuple[float, float]:
 
 
 class WmfImageFile(ImageFile.ImageFile):
-    """An opened WMF, drawn by ``load``.
+    """An opened WMF, compressed or not, drawn by ``load``.
 
     Saving it, in this format too, writes the pixels that were drawn and not
     the records. ``Metafile.from_bytes`` reads those, and writes them again.
@@ -43,12 +46,21 @@ class WmfImageFile(ImageFile.ImageFile):
     # Identifies the format from a prefix, reads the declared placement from
     # the headers, and plays the whole file into a context.
     _loader = wmf_loader
+    # As Office names it in its documents. Pillow has room for one type for each format, that of a plain file.
+    _compressed_mime = "image/x-wmz"
+
+    @classmethod
+    def _accepts(cls, prefix):
+        # What is compressed shows when it is opened.
+        return cls._loader.accepts(prefix) or compressed.accepts(prefix)
 
     def _open(self):
         # Identify from the headers only; load() reads and checks the records.
-        data = self.fp.read(self._loader.HEADER_BYTES)
+        data, stored = compressed.read(self.fp, self._loader.HEADER_BYTES)
         if not self._loader.accepts(data):
             raise SyntaxError(f"No {self.format} header")
+        if stored is not None:
+            self.custom_mimetype = self._compressed_mime
         try:
             self._placement = self._loader.placement(data)
         except FormatError as error:
@@ -67,7 +79,7 @@ class WmfImageFile(ImageFile.ImageFile):
             )
             self.info["wmf_bbox"] = self._placement.bounds
         else:
-            data += self.fp.read(wmf_loader.PAGE_BYTES - len(data))
+            data, _ = compressed.read(self.fp, wmf_loader.PAGE_BYTES)
             page = wmf_loader.page(data, Image.MAX_IMAGE_PIXELS or DEFAULT_MAX_PAINTED_PIXELS)
             if isinstance(page, Placement):
                 self._frame = page
@@ -157,8 +169,7 @@ class WmfImageFile(ImageFile.ImageFile):
         playback = None if playback is None else PlaybackMode(playback)
         try:
             # Bound the read before parsing; header sizes are only advisory.
-            self.fp.seek(0)
-            data = self.fp.read((limits or DEFAULT_LIMITS).max_bytes + 1)
+            data, limits = compressed.read_file(self.fp, limits or DEFAULT_LIMITS)
             image = draw(
                 self._loader,
                 data,
@@ -190,10 +201,14 @@ class EmfImageFile(WmfImageFile):
     format = "EMF"
     format_description = "Enhanced Metafile"
     _loader = emf_loader
+    _compressed_mime = "image/x-emz"
 
 
 def _save(encode, image, fp, filename):
-    """Write the image as ``encode`` does, unless the application gave Pillow's own plugin a handler that saves."""
+    """Write the image as ``encode`` does, unless the application gave Pillow's own plugin a handler that saves.
+
+    It is compressed if the option ``compressed`` or else the name of the file says so, whatever its format.
+    """
     if hasattr(WmfImagePlugin.WmfStubImageFile._handler, "save"):
         WmfImagePlugin._save(image, fp, filename)
         return
@@ -203,17 +218,20 @@ def _save(encode, image, fp, filename):
         data = encode(image, dpi)
     except ValueError as error:
         raise OSError(f"Cannot save the image: {error}") from error
-    fp.write(data)
+    compress = image.encoderinfo.get("compressed")
+    if compress is None:
+        compress = os.path.splitext(os.fsdecode(filename))[1].lower() in COMPRESSED_EXTENSIONS
+    fp.write(compressed.packed(data) if compress else data)
 
 
 def register():
     # Importing the built-in module above first prevents lazy Pillow plugin
     # initialization from subsequently replacing these registry entries.
-    for kind, encode, extension, mime in (
-        (WmfImageFile, wmf_bytes, ".wmf", "image/wmf"),
-        (EmfImageFile, emf_bytes, ".emf", "image/emf"),
+    for kind, encode, extensions, mime in (
+        (WmfImageFile, wmf_bytes, [".wmf", ".wmz"], "image/wmf"),
+        (EmfImageFile, emf_bytes, [".emf", ".emz"], "image/emf"),
     ):
-        Image.register_open(kind.format, kind, kind._loader.accepts)
+        Image.register_open(kind.format, kind, kind._accepts)
         Image.register_save(kind.format, partial(_save, encode))
-        Image.register_extension(kind.format, extension)
+        Image.register_extensions(kind.format, extensions)
         Image.register_mime(kind.format, mime)

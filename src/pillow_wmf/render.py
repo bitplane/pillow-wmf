@@ -6,6 +6,7 @@ from PIL import Image
 
 from .binary import ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
+from .compressed import unpacked
 from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
 from .emf.records import record_type
@@ -147,6 +148,8 @@ def render(
 ) -> Image.Image:
     """Render to an RGB image, or RGBA if ``transparent``, raising if any record cannot be rendered.
 
+    ``data`` is a WMF or an EMF, or either compressed, as .wmz and .emz files are.
+
     Size is the output canvas in pixels, of which there may be no more than
     ``max_painted_pixels``. WMF playback uses the file's mapping
     calls; neither placeable bounds nor drawing bounds implicitly fit the
@@ -197,11 +200,11 @@ def render(
     what reads the page, as raster operations that invert or mask it do, which
     looks as it does on white.
 
-    ``limits`` has the most bytes that a file may have, 64 MiB by default. A file
-    of any size may also decode bitmaps of ``max_bitmap_pixels``, have
+    ``limits`` has the most bytes that a file may have once it is unpacked, 64 MiB
+    by default. A file of any size may also decode bitmaps of ``max_bitmap_pixels``, have
     ``max_geometry_points`` generated from its curves and wide lines, and visit
     ``max_painted_pixels``. Those three are what a small file may use on a small
-    canvas, and grow with both.
+    canvas, and grow with both: with the size of a compressed file as it is stored.
 
     What cannot be drawn exactly raises ``UnsupportedOperation``, a malformed
     file ``FormatError`` or ``PlaybackError``, and one that needs more than the
@@ -216,7 +219,7 @@ def render(
         # Before anything is allocated.
         raise ResourceLimitError(f"A picture of {width}x{height} pixels exceeds the limit of {max_painted_pixels}")
     fonts = fonts if fonts is not None else SystemFontCollection()
-    limits = limits if limits is not None else Limits()
+    data, limits = unpacked(data, limits if limits is not None else Limits())
     loader = emf_loader if emf_loader.accepts(data[: emf_loader.HEADER_BYTES]) else wmf_loader
     return draw(
         loader,
