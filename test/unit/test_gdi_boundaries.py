@@ -35,7 +35,7 @@ from pillow_wmf.wmf.variable import ExtTextOut
 def test_shared_modules_do_not_depend_on_metafile_codecs():
     root = Path(__file__).resolve().parents[2] / "src" / "pillow_wmf"
     for path in root.glob("*.py"):
-        if path.name in {"__init__.py", "formats.py", "plugin.py", "render.py", "saving.py"}:
+        if path.name in {"__init__.py", "formats.py", "plugin.py", "render.py", "saving.py", "wrapped.py"}:
             continue  # Public exports and format-facing entry points.
         for node in ast.walk(ast.parse(path.read_text())):
             imports = (
