@@ -97,7 +97,7 @@ class WmfImageFile(ImageFile.ImageFile):
         if dpi is not None:
             self.info["dpi"] = dpi
 
-    def load(self, *, size=None, dpi=None, fonts=None, playback=None, background=None):
+    def load(self, *, size=None, dpi=None, fonts=None, playback=None, background=None, transparent=None):
         """Rasterize once; choose size or placement DPI before the first load.
 
         The default size of a WMF with a placeable header is its bounds at 72
@@ -118,14 +118,15 @@ class WmfImageFile(ImageFile.ImageFile):
         ``playback`` is "gdi", "gdi+" or "gdi+window", and by default the one that
         ``render`` chooses, which also describes ``info["wmf_playback"]`` and the
         other entries of ``info``. ``background`` is the colour of the page, white
-        by default, as in ``render``.
+        by default. ``transparent=True`` leaves the page out, which gives an image
+        in mode RGBA instead of RGB. Both are as in ``render``.
 
         Once it is drawn, the picture stays as it is: ``load`` without options
         does nothing more, and with any raises ValueError. After an error it can
         be called again, with every option anew.
         """
         if self._im is not None:
-            if any(option is not None for option in (size, dpi, fonts, playback, background)):
+            if any(option is not None for option in (size, dpi, fonts, playback, background, transparent)):
                 raise ValueError(f"{self._loader.FORMAT} is already loaded; reopen it to change rendering options")
             return Image.Image.load(self)
         if size is not None and dpi is not None:
@@ -151,11 +152,19 @@ class WmfImageFile(ImageFile.ImageFile):
             self.fp.seek(0)
             data = self.fp.read(Limits().max_bytes + 1)
             image = draw(
-                self._loader, data, target, playback, placement=self._placement, fonts=fonts, background=background
+                self._loader,
+                data,
+                target,
+                playback,
+                placement=self._placement,
+                fonts=fonts,
+                background=background,
+                transparent=transparent,
             )
         except (UnsupportedOperation, PlaybackError, FormatError) as error:
             raise OSError(f"Cannot render {self._loader.FORMAT}: {error}") from error
         self._im = image.im
+        self._mode = image.mode
         self._size = target
         self.info.update(image.info)
         self._set_dpi(self.info["wmf_playback"])

@@ -17,6 +17,8 @@ class Surface:
         if width <= 0 or height <= 0:
             raise ValueError("Image dimensions must be positive")
         self.image = Image.new("RGB", (width, height), background)
+        # Whether drawing has looked for a colour in the pixels, as a flood fill does.
+        self.searched = False
 
     @property
     def width(self) -> int:

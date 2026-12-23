@@ -40,6 +40,18 @@ GDI+ draws on a bitmap, and `"gdi+window"` what it draws in a window.
 started as version 1, as .NET Framework does; .NET 5 and later start version 2,
 whose pictures can differ.
 
+The page is white, or the colour given as `background`. `transparent=True` leaves
+it out, for a picture to put on something else:
+
+```python
+with Image.open("drawing.emf") as image:
+    image.load(size=(640, 480), transparent=True)
+    image.save("drawing.png")  # RGBA
+```
+
+Drawings that need the page, such as those that invert it, look as they do on
+white, and are listed in `image.info["wmf_approximations"]`.
+
 Fonts the file names needn't be installed. Missing ones are replaced with the
 closest installed font, or a bundled one, and listed in
 `image.info["wmf_font_substitutions"]`. Such text isn't exactly what Windows

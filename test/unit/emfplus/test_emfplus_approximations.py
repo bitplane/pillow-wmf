@@ -1,8 +1,9 @@
 """Every reason the library can give in ``info["wmf_approximations"]``.
 
 A picture that is drawn other than as Windows draws it says so. Each reason here
-was accepted with evidence that Windows' own pixels cannot be reproduced; a new
-one needs a deliberate change to ``ACCEPTED``.
+was accepted with evidence that Windows' own pixels cannot be reproduced, or, if
+only ``transparent=True`` gives it, that no RGBA image holds what is drawn on
+every page; a new one needs a deliberate change to ``ACCEPTED``.
 """
 
 import ast
@@ -28,6 +29,11 @@ ACCEPTED = {
     # mostly black areas. Windows drew cells of identical bytes in four ways, each as the correction
     # before had left the levels; test_emfplus_effects keeps what it drew.
     "Red eyes on black corrected by the levels the correction before left in GDI+'s memory",
+    # An RGBA pixel has one opacity, of 8 bits, and shows the page through it: test_transparency has pixels of each
+    # kind that need another opacity in each channel, or a colour that depends on the page.
+    "On another background, partly transparent pixels can be up to 2 levels off by rounding",
+    "ClearType text and what is blended in a gamma cover the background unevenly, which one opacity cannot hold",
+    "Part of the drawing depends on the background, as raster operations do, and looks as it does on white",
 }
 
 
