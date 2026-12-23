@@ -2889,6 +2889,44 @@ def arabic_numbers(d):
             d.add(ext_text_w(d, x, y + d.u(14), string, options=options, advances=advances))
 
 
+def syriac(d):
+    """Syriac joined, marked, among Latin and digits and read either way, natural and spaced.
+
+    The face's bars tell each form by its height. The last rows have Alaph after each kind of letter that does not
+    join it, within the text and at its end, with marks, joiners and what ends a word beside it.
+    """
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
+    alaph, beth, dalath, waw, lamadh, pthaha = "\u0710\u0712\u0715\u0718\u0720\u0730"
+    abbreviation, stop, forced = "\u070f", "\u0700", "\u202d"
+    word = beth + lamadh + beth + alaph + " " + beth + " " + dalath + alaph
+    ends = beth + alaph + beth + " " + alaph * 2 + " " + lamadh + alaph
+    marked = beth + pthaha + lamadh + pthaha + beth + " " + pthaha + beth
+    mixed = f"A {beth}{lamadh}{alaph} 1{beth}"
+    signs = f"{abbreviation}{beth}{lamadh}{stop} {beth}\u200d {beth}\u200c{beth}"
+    after = f"{waw}{alaph} {beth}{waw}{alaph} {waw}{alaph}"
+    alaphs = f"{dalath}{alaph} {beth}{alaph}{alaph} {alaph}{alaph}"
+    points = f"{pthaha}{beth} {waw}{pthaha}{alaph} {waw}{alaph}{pthaha}"
+    joiners = f"{waw}\u200c{alaph} {beth}\u200c{alaph} \u200d{alaph}"
+    stops = f"{waw}{alaph}{stop} {dalath}{alaph}1 {waw}{alaph}{beth}"
+    # For each column a string, its options and whether it is spaced.
+    rows = (
+        ((word, 0, False), (word, 0, True)),
+        ((ends, 0, False), (ends, 0, True)),
+        ((marked, 0, False), (marked, 0, True)),
+        ((mixed, 0, False), (mixed, 0x80, False)),
+        ((mixed, 0, True), (mixed, 0x80, True)),
+        ((signs, 0, False), (forced + beth + lamadh + pthaha + beth, 0, False)),
+        ((after, 0, False), (alaphs, 0, False)),
+        ((points, 0, False), (points, 0, True)),
+        ((joiners, 0, False), (stops, 0, False)),
+    )
+    text_font(d, -d.u(10), "Pillow WMF Syriac")
+    for row, columns in enumerate(rows):
+        for column, (string, options, spaced) in enumerate(columns):
+            advances = tuple(d.u(8 - index % 3) for index in range(len(string))) if spaced else ()
+            d.add(ext_text_w(d, d.u(3 + 62 * column), d.u(11 + 14 * row), string, options=options, advances=advances))
+
+
 def text_minimum_em(d):
     """Text a transform squashes below the font driver's 2 pixel em, and to glyphs too narrow to draw."""
     d.add(fixed.SetTextColor(0x802000), fixed.SetBkColor(0xC0E0F0))
@@ -3426,6 +3464,7 @@ FEATURES = (
     ("arabic-record-transforms", arabic_record_transforms, (128, 51)),
     ("arabic-transform-styles", arabic_transform_styles, (128, 51)),
     ("arabic-numbers", arabic_numbers, (128, 51)),
+    ("syriac", syriac, (128, 51)),
     ("text-minimum-em", text_minimum_em, (128,)),
     ("text-slants", text_slants, (128,)),
     ("text-stretched-ems", text_stretched_ems, (128,)),

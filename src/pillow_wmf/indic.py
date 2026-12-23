@@ -16,8 +16,8 @@ a syllable are one cluster.
 import unicodedata
 from dataclasses import dataclass
 
-from .marks import CIRCLE
 from .opentype import Entry
+from .shaping import CIRCLE
 
 CONSONANT, RA, VIRAMA, NUKTA, PRE_MATRA, MATRA, SIGN, VOWEL, JOINER, NON_JOINER, OTHER = range(11)
 # The basic features, each for its own glyphs and one after the other, and those for all after.
