@@ -5,6 +5,10 @@ A premultiplied source is divided by its alpha first, and its alpha channel is
 never filtered: enlargements replicate it and reductions average it.
 """
 
+from functools import cache
+
+from PIL import Image
+
 from .bitmap import RGBBitmap
 from .blit import StretchAxis
 from .halftone import ExpansionAxis, HalftoneExpansion
@@ -59,6 +63,46 @@ def alpha_pixel(source, destination, source_alpha, constant):
         (s + div255(d * remaining)) << shift for s, d, shift in zip(source, destination, (16, 8, 0), strict=True)
     )
     return total >> 16 & 255, total >> 8 & 255, total & 255
+
+
+# By alpha: 255 where a sample changes the destination, and where it is opaque.
+_SHOWN, _OPAQUE = bytes((0, *(255,) * 255)), bytes((*(0,) * 255, 255))
+
+
+@cache
+def _scaled_by(constant: int) -> bytes:
+    return bytes(div255(value * constant) for value in range(256))
+
+
+def alpha_image(source: bytes, under: Image.Image, alpha: bytes | None, constant: int) -> Image.Image:
+    """``alpha_pixel`` for every pixel of an RGB picture at once. ``under`` may be changed too.
+
+    Pasting through a mask is Pillow's ``div255`` of both sides' shares.
+    """
+    size = under.size
+    colors = Image.frombytes("RGB", size, source)
+    if alpha is None:
+        under.paste(colors, None, Image.new("L", size, constant))
+        return under
+    if constant != 255:
+        table = _scaled_by(constant)
+        source, opacity = source.translate(table), alpha.translate(table)
+        added = Image.frombytes("RGB", size, source)
+    else:
+        added, opacity = colors, alpha
+    dimmed = under.copy()
+    dimmed.paste((0, 0, 0), None, Image.frombytes("L", size, opacity))
+    # Added as numbers of 32 bits a pixel, a channel carries into the next one, and red into the unused byte.
+    total = sum(int.from_bytes(image.tobytes("raw", "XRGB")) for image in (added, dimmed))
+    result = Image.frombytes("RGB", size, total.to_bytes(4 * len(alpha)), "raw", "XRGB")
+    if constant != 255 and 255 in alpha:
+        mixed = under.copy()
+        mixed.paste(colors, None, Image.new("L", size, constant))
+        result.paste(mixed, None, Image.frombytes("L", size, alpha.translate(_OPAQUE)))
+    if 0 in alpha:
+        under.paste(result, None, Image.frombytes("L", size, alpha.translate(_SHOWN)))
+        return under
+    return result
 
 
 def constant_blend(constant: int):
