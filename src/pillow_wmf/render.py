@@ -10,6 +10,7 @@ from .binary import ResourceLimitError
 from .embedded_fonts import NO_FONTS, CarriedFonts
 from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
+from .emf import opengl
 from .emf.records import record_type
 from .gdi import UnsupportedOperation
 from .limits import Limits
@@ -27,6 +28,7 @@ logger = logging.getLogger("pillow_wmf")
 GDI_PLUS_MODES = (PlaybackMode.GDI_PLUS, PlaybackMode.GDI_PLUS_WINDOW)
 EMPTY_FALLBACK = "The file says that it has a GDI fallback, but it has no GDI records, so GDI draws nothing"
 EMPTY_PICTURE = "The header says that nothing was drawn in the picture, so it is blank"
+OPENGL = "The file holds a drawing made with OpenGL, which Windows doesn't play either, so it isn't in the picture"
 NOT_GDI = frozenset({EmfRecordType.HEADER, EmfRecordType.COMMENT, EmfRecordType.EOF})
 
 
@@ -129,6 +131,8 @@ def draw(
             warnings.append(EMPTY_PICTURE)
         elif playback not in GDI_PLUS_MODES and header is not None and header.dual and not _gdi_records(metafile):
             warnings.append(EMPTY_FALLBACK)
+        if metafile is not None and opengl.has_drawing(metafile):
+            warnings.append(OPENGL)
         if warnings:
             image.info["wmf_warning"] = "; ".join(warnings)
         image.info["wmf_playback"] = playback.value
@@ -204,7 +208,8 @@ def render(
     ``info["wmf_fallback"]`` says what that was. If GDI draws such a file blank
     because it has no GDI records at all, ``info["wmf_warning"]`` says so, as it
     does of an EMF whose header says that nothing was drawn, which is always blank
-    and one pixel large in Pillow. Most files that have EMF+ leave text
+    and one pixel large in Pillow, and of one that holds a drawing made with
+    OpenGL, which Windows doesn't play either. Most files that have EMF+ leave text
     to GDI, which on a bitmap does not see the picture and gives smoothed letters
     dark edges. Both GDI+ modes also change plain files: for one, the placeable
     bounds of a WMF then fill the canvas. The image's ``info["wmf_playback"]``
