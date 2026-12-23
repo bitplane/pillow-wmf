@@ -1247,12 +1247,16 @@ class VectorStrike(CodedGlyphs):
             width = self.advance(source.width) * 16
             above = int(font.ascent * self.vertical * 16)
             below = int((font.pixel_height - font.ascent) * self.vertical * 16)
+            along, up = (m11, m12), (m21, m22)
             if self.oriented is not None:
-                # The driver's cell: its 28.4 advance, ascent and descent.
+                # The driver's cell: its 28.4 advance, ascent and descent, which the page has stretched already.
                 width = self._driver_advance(source.width)
                 frame = self.driver_frame()
                 above, below = frame.ascent, -frame.descent
-            corners = [(u * m11 + v * m21, u * m12 + v * m22) for u in (0, width) for v in (-above, below)]
+                along, up = ([value / hypot(*row) for value in row] for row in (along, up))
+            corners = [
+                (u * along[0] + v * up[0], u * along[1] + v * up[1]) for u in (0, width) for v in (-above, below)
+            ]
             # Bold reaches past the cell along the glyph baseline.
             right = int(max(x for x, _ in corners)) - 16 + 16 * self.bold_offset * (m11 > 0)
             bottom = int(max(y for _, y in corners)) - 16 + 16 * self.bold_offset * (m12 > 0)
