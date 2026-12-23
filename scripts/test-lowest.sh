@@ -12,6 +12,7 @@ uv pip install --python "$venv" --resolution lowest-direct -e .
 uv pip install --python "$venv" pytest pytest-xdist pyyaml
 
 "$venv/bin/python" -m pytest -n auto --maxprocesses=4 \
+    test/unit/test_compressed.py \
     test/unit/test_damaged_layout.py \
     test/unit/test_emfplus_fonts.py \
     test/unit/test_font_*.py \
