@@ -5,6 +5,7 @@ from itertools import product
 from pillow_wmf import Recorder
 from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.bitmap16 import encode_bitmap16
+from pillow_wmf.wmf.fixed import RestoreDC
 from pillow_wmf.wmf.objects import Palette, Region, Scan
 
 
@@ -69,3 +70,38 @@ def cases():
         r.create_brush(0, 0xFF0000, 0)
         r.rectangle(48, 56, 80, 88)
         yield f"state-review-delete-{kind}-saved{int(saved)}", r
+
+    # Modes there are not, each after one that there is, and what they leave of it.
+    r = Recorder()
+    r.set_window_extent(128, 128)
+    unknown = (
+        *(("set_map_mode", mode) for mode in (0, 9, 99, 0x101, 0x108, 0xFFFF)),
+        *(("set_layout", layout) for layout in (0, 1, 2, 3, 4, 5, 8, 9, 0x10, 0x11, 0x8001, 0xFFFF)),
+        *(("set_rop2", mode) for mode in (0, 17, 0x107, 0xFFFF)),
+        *(("set_polygon_fill_mode", mode) for mode in (0, 3, 0x102, 0xFFFF)),
+        *(("set_background_mode", mode) for mode in (0, 3, 0x101, 0xFFFF)),
+    )
+    for index, (name, value) in enumerate(unknown):
+        r.save_dc()
+        r.set_viewport_origin(16 * (index % 4), 12 * (index // 4))
+        r.set_viewport_extent(128, 128)
+        brush = r.create_brush(2 if name == "set_background_mode" else 0, 0x2060FF + 0x1800 * (index % 7), 5)
+        r.select_object(brush)
+        r.set_background_color(0xFFFF00)
+        r.set_rop2(7 if name == "set_rop2" else 13)
+        r.set_polygon_fill_mode(2)
+        r.set_background_mode(1)
+        getattr(r, name)(value)
+        if name == "set_map_mode":
+            r.set_window_extent(64, 64)
+        r.polygon(((1, 1), (9, 1), (9, 8), (4, 8), (4, 3), (12, 3), (12, 10), (1, 10)))
+        r.restore_dc(-1)
+        r.delete_object(brush)
+    # Saved states there are not.
+    r.set_viewport_origin(4, 100)
+    r.save_dc()
+    r.set_viewport_origin(24, 100)
+    for index, level in enumerate((0, 2, -2, 5, -5, 1, 1, -1)):
+        r.records.append(RestoreDC(level))
+        r.rectangle(2 * index, 3 * index, 2 * index + 8, 3 * index + 3)
+    yield "state-review-unknown-modes", r

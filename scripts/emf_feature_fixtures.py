@@ -2894,6 +2894,52 @@ def invalid_modes(d):
     d.add(fixed.SetArcDirection(1))
 
 
+def state_calls(d):
+    """Map modes, layouts, world transforms, miter limits and colour adjustments there are not, each followed by a mark.
+
+    The cells take the left half. A layout from right to left mirrors the reference device, 1024 pixels wide, so that
+    only the second mark is on the picture, in the right half.
+    """
+    after = fixed.SetWindowExtEx(64, 64)
+    world, turn = fixed.SetWorldTransform(2.0, 0.0, 0.0, 2.0, 1.0, 1.0), (0.8, 0.6, -0.6, 0.8, 4.0, 0.0)
+    cells = (
+        *((fixed.SetMapMode(mode), after) for mode in (0, 9, 99, 0x101, 0x108, 0xFFFFFFFF)),
+        (fixed.SetMapMode(3), fixed.SetMapMode(0), after),
+        (fixed.SetLayout(1), fixed.SetMapMode(99), after),
+        *((fixed.SetLayout(layout),) for layout in (2, 3, 4, 5, 8, 9, 0x10, 0x11, 0x80000001, 0xFFFFFFFF)),
+        (fixed.SetLayout(1), fixed.SetLayout(0x10)),
+        (fixed.SetLayout(1), fixed.SetLayout(2)),
+        *((world, fixed.ModifyWorldTransform(*turn, mode)) for mode in (0, 1, 2, 3, 4, 5, 0xFFFFFFFF)),
+        (world, fixed.SetWorldTransform(1.0, 1.0, 1.0, 1.0, 0.0, 0.0)),
+        *((world, fixed.SetWorldTransform(scale, 0.0, 0.0, 1.0, 0.0, 0.0)) for scale in (math.nan, math.inf)),
+    )
+    d.pen(PS_SOLID, 0, 0x000000)
+    for index, records in enumerate(cells):
+        d.add(fixed.SaveDC(), fixed.SetMapMode(8), fixed.SetWindowExtEx(128, 128), fixed.SetViewportExtEx(128, 128))
+        x, y = 16 * (index % 4), 12 * (index // 4)
+        brush = d.brush(BS_SOLID, 0x301000 * (index % 5) + 0x0020FF - 0x18 * (index % 7))
+        mark = fixed.Rectangle(1, 1, 6, 4), fixed.MoveToEx(1, 1), fixed.LineTo(6, 5)
+        d.add(fixed.SetViewportOrgEx(x, y), *records, *mark, fixed.SetViewportOrgEx(1024 - 128 + x, y), *mark)
+        d.add(fixed.RestoreDC(-1), fixed.DeleteObject(brush))
+    d.slot += 1
+    d.add(bitmaps.ExtCreatePen(d.slot, 0, 0, 0, 0, PS_GEOMETRIC | PS_ENDCAP_FLAT | PS_JOIN_MITER, 3, 0, 0x803000, 0))
+    d.add(fixed.SelectObject(d.slot))
+    corner = variable.Polyline((0, 0, 0, 0), ((2, 4), (12, 7), (2, 10)))
+    for index, limit in enumerate((10, 0, 1, 4, 0xFFFFFFFF, 0x3F800000)):
+        d.add(fixed.SetViewportOrgEx(16 * index, 98), fixed.SetMiterLimit(10), fixed.SetMiterLimit(limit), corner)
+    d.add(fixed.SetViewportOrgEx(0, 0), fixed.SetStretchBltMode(HALFTONE))
+    info, bits = rgb_dib(6, 6, gradient)
+    offset = 8 + struct.calcsize("<" + bitmaps.StretchDIBits.wire_layout)
+    # Each field past its bounds, after an adjustment that shows, and with it a contrast that would.
+    changes = {}, {0: 4}, {1: 9}, {2: 2499}, {4: 65001}, {5: 4001}, {6: 5999}, {7: 101}, {8: -101}, {10: 101}
+    for index, change in enumerate(changes):
+        first = 0, 0, 10000, 10000, 10000, 0, 10000, 60, 0, 0, 0
+        second = [change.get(field, -30 if field == 7 else value) for field, value in enumerate(first)]
+        fields = (2 + 12 * index, 115, 0, 0, 6, 6, offset, len(info), offset + len(info), len(bits), 0, SRCCOPY)
+        d.add(fixed.SetColorAdjustment(24, *first), fixed.SetColorAdjustment(24, *second))
+        d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *fields, 10, 10, info + bits))
+
+
 def color_adjustment_combos(d):
     """Colour adjustment steps in combination, on every channel level.
 
@@ -3109,6 +3155,7 @@ FEATURES = (
     ("plgblt-mirrored-masks", plgblt_mirrored_masks, (128,)),
     ("rle-bands", rle_bands, (128,)),
     ("invalid-modes", invalid_modes, (128,)),
+    ("state-calls", state_calls, (128,)),
     ("color-adjustment-combos", color_adjustment_combos, (128,)),
     ("background-mode-values", background_mode_values, (128,)),
     ("pen-gaps", pen_gaps, (128,)),
