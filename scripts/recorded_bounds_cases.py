@@ -11,10 +11,12 @@ STEPS = {
     "compatible": (("set_graphics_mode", 1),),
     "page": (("set_map_mode", 8), ("set_window_extent", 100, 100), ("set_viewport_extent", 150, 125)),
     "isotropic": (("set_map_mode", 7), ("set_window_extent", 100, 100), ("set_viewport_extent", 150, 125)),
+    "tiny-page": (("set_map_mode", 8), ("set_window_extent", 2000, 2000), ("set_viewport_extent", 100, 100)),
     # Draw from the current position.
     "line-to": (("line_to", 40, 30),),
     "arc-to": (("arc_to", *RADIAL),),
     "angle-arc": (("angle_arc", 30, 30, 8, 30.0, 120.0),),
+    "angle-arc-back": (("angle_arc", 30, 30, 8, 30.0, -120.0),),
     # Move far off, the bounds clipped away.
     "far-line": (("intersect_clip_rect", 2, 2, 5, 5), ("line_to", 700, 450), ("select_clip_region", None)),
     "far-arc": (
@@ -45,6 +47,7 @@ STEPS = {
     "pixel": (("set_pixel", 33, 30, 0),),
     "text": (("text", 30, 30),),
     "wide-pen": (("pen", 10),),
+    "clockwise": (("set_arc_direction", 2),),
     "save": (("save_dc",),),
     "restore": (("restore_dc", -1),),
     "restore-first": (("restore_dc", 1),),
@@ -125,6 +128,10 @@ POSITIONS = (
     "advanced turn pixel",
     "advanced exclude-clip wide-lines",
     "advanced empty-clip begin rectangle end add-path wide-lines",
+    # AngleArc ignores the arc direction.
+    "advanced clockwise angle-arc line-to",
+    "compatible clockwise angle-arc-back line-to",
+    "compatible tiny-page clockwise ellipse line-to",
     # The end restores what is still saved.
     "advanced save",
     "compatible save save restore",

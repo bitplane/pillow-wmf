@@ -1109,7 +1109,8 @@ class Recorder(TraceContext):
     def _turned_over(self, state, box) -> bool:
         """Whether GM_COMPATIBLE's inclusive edges turn a shape's box over, as one without a width or height.
 
-        The recording DC then records nothing, and nothing is drawn.
+        The recording DC then records nothing but a pending arc direction,
+        and nothing is drawn.
         """
         if state.mapping.graphics_mode != GM_COMPATIBLE:
             return False
@@ -1140,9 +1141,9 @@ class Recorder(TraceContext):
 
     def _record_box(self, a, state, records, record_type, *extra):
         outer, inner = self._shape_box(state, a)
+        self._arc_direction(state, records)  # Drawn the same either way, but recorded.
         if self._turned_over(state, inner):
             return
-        self._arc_direction(state, records)  # Drawn the same either way, but recorded.
         records.append(record_type(*inner, *extra))
         rectangle = record_type is fixed.Rectangle
         box = self._device_rect(state, *outer, closed=rectangle, curved=not rectangle)
@@ -1176,9 +1177,9 @@ class Recorder(TraceContext):
     def _radial(self, a, state, records, record_type, name):
         """Arcs, chords and pies count only the drawn sweep, and a pie its centre."""
         _, inner = self._shape_box(state, a)
+        self._arc_direction(state, records)
         if self._turned_over(state, inner):
             return
-        self._arc_direction(state, records)
         records.append(record_type(*inner, a["start_x"], a["start_y"], a["end_x"], a["end_y"]))
         box = self._figure_box(state, Call.make(name, **{k: a[k] for k in _RADIAL_ARGUMENTS}))
         self._draw(state, self._stroked(state, box))
@@ -1240,10 +1241,10 @@ class Recorder(TraceContext):
 
     def _record_arc_to(self, a, state, records):
         outer, inner = self._shape_box(state, a)
+        self._arc_direction(state, records)
         if self._turned_over(state, inner):
             return
         start, end = (a["start_x"], a["start_y"]), (a["end_x"], a["end_y"])
-        self._arc_direction(state, records)
         records.append(fixed.ArcTo(*inner, *start, *end))
         path = self._arc_to_path(state, a)
         if path is None:
@@ -1315,7 +1316,6 @@ class Recorder(TraceContext):
 
     def _record_angle_arc(self, a, state, records):
         x, y, radius = a["x"], a["y"], a["radius"]
-        self._arc_direction(state, records)
         records.append(fixed.AngleArc(x, y, radius & 0xFFFFFFFF, a["start"], a["sweep"]))
         if radius < 0:
             return  # A radius past 2^31 fails natively.
