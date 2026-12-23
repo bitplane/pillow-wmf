@@ -8,6 +8,7 @@ import pytest
 
 from pillow_wmf import FontCollection, FontFace, Recorder, render
 from pillow_wmf.font_scaler import driver_matrix
+from pillow_wmf.glyph import GlyphCache
 from pillow_wmf.outline_scan import scan_outline
 from pillow_wmf.transformed_font import TransformedFont
 from pillow_wmf.wmf.objects import Font
@@ -142,7 +143,7 @@ def test_rotated_bold_is_cut_at_the_fonts_own_box():
     matrix = tuple(Fraction(value, 65536) for value in (41, 41, 22, -122))
     font = TransformedFont((ROOT / "test/fonts/layout.ttf").read_bytes(), 0, matrix, 1000, 700, 200, {}, embolden=True)
     assert font.glyph(2, 1000).size == (2, 1)
-    assert replace(font, bounds=(-50, -200, 550, 700), _glyphs={}).glyph(2, 1000).size == (1, 1)
+    assert replace(font, bounds=(-50, -200, 550, 700), _glyphs=GlyphCache()).glyph(2, 1000).size == (1, 1)
 
 
 @pytest.mark.parametrize("style", [{}, {"weight": 700}, {"quality": 4}])

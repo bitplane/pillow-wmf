@@ -7,14 +7,13 @@ world-to-device transform together.
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from math import floor, isfinite, sqrt
-from threading import Lock
 
 import freetype as ft
 
 from .binary import ResourceLimitError
 from .font_scaler import OBLIQUE, driver_matrix, fix, fix_mul, scaler, whole_em
 from .freetype_face import draws_stubs
-from .glyph import Glyph, cleartype_end, cleartype_start
+from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start
 from .numeric import efloat_sqrt, float32, half_away
 from .outline_font import OutlineFont
 from .outline_scan import (
@@ -162,7 +161,7 @@ class TransformedFont(OutlineFont):
     # Whether the face asks for whole pixels per em; see ``ScaledWidths``.
     whole_pixels: bool = False
     _frame: object = field(default=None, repr=False)
-    _glyphs: dict = field(default_factory=dict, repr=False)
+    _glyphs: GlyphCache = field(default_factory=GlyphCache, repr=False)
     _reflections: dict = field(default_factory=dict, repr=False)
     _plain: "TransformedFont | None" = field(default=None, repr=False, compare=False)
 
@@ -183,8 +182,7 @@ class TransformedFont(OutlineFont):
                     unit_matrix=unit,
                     strike=None,
                     _frame=None,
-                    _glyphs={},
-                    _lock=Lock(),
+                    _glyphs=GlyphCache(),
                     _reflections={},
                     _plain=None,
                 )
@@ -202,15 +200,14 @@ class TransformedFont(OutlineFont):
                     embolden=False,
                     strike=None,
                     _frame=None,
-                    _glyphs={},
-                    _lock=Lock(),
+                    _glyphs=GlyphCache(),
                     _reflections={},
                 )
             return self._plain
 
     def glyph(self, index: int, max_pixels: int) -> Glyph:
         with self._lock:
-            glyph = self._glyphs.get(index)
+            glyph = self._glyphs.lookup(index)
             if glyph is None:
                 drawn = (
                     None if self.blank or self.strike is None else self.strike.device_bitmap(index, bold=self.embolden)
@@ -221,7 +218,8 @@ class TransformedFont(OutlineFont):
                     glyph = Glyph(*drawn, 0, index, 1)
                 else:
                     glyph = self._draw(index, max_pixels)
-                self._glyphs[index] = glyph = replace(glyph, path_source=self)
+                glyph = replace(glyph, path_source=self)
+                self._glyphs.store(index, glyph)
         if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         return glyph

@@ -177,7 +177,7 @@ def bold_reach(matrix, units_per_em) -> tuple[int, int]:
 def scaler(matrix, units_per_em, *, oblique=False, embolden=False, whole=False) -> Scaler | None:
     """How the driver scales through a notional-to-device matrix; None where it cannot.
 
-    ``matrix`` is as for ``text_transform.TransformedFont``. ``oblique``
+    ``matrix`` is as for ``transformed_font.TransformedFont``. ``oblique``
     shears for a simulated italic, and ``embolden`` makes room for simulated
     bold above 50 pixels per em. ``whole`` is as for ``em_scaler``.
     """
