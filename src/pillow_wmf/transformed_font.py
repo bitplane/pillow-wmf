@@ -69,6 +69,13 @@ def fills_outlines(box, quality) -> bool:
     return box[1] > limit or box[0] > 2 * limit
 
 
+def most_pixels(quality) -> int:
+    """The pixels of the largest glyph that is drawn as a bitmap: the most that ``fills_outlines`` leaves, and a quarter
+    more for a slant. The box that a damaged font states can be far smaller than its glyphs, and each of their pixels
+    takes kilobytes."""
+    return 1600 * 1000 if quality == 3 else 800 * 500
+
+
 def realizes(bounds, matrix) -> bool:
     """Whether the font driver realizes a notional-to-device matrix; text in a font it refuses draws nothing.
 
@@ -274,7 +281,7 @@ class TransformedFont(OutlineFont):
         return self._scan(index, max_pixels) if self.quality == 3 else self._sampled(index, max_pixels)
 
     def _scan(self, index, max_pixels):
-        glyph = super()._scan(index, max_pixels)
+        glyph = super()._scan(index, min(max_pixels, most_pixels(3)))
         if self.matrix[0] < 0 and self._smeared() and not self.postscript:
             first, last = self._columns(index)
             if first == last:
@@ -292,7 +299,8 @@ class TransformedFont(OutlineFont):
         if not contours:
             return empty
         xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
-        if ((max(xs) - min(xs)) // 64 + 3) * ((max(ys) - min(ys)) // 64 + 1) > max_pixels:
+        most = min(max_pixels, most_pixels(self.quality))
+        if ((max(xs) - min(xs)) // 64 + 3) * ((max(ys) - min(ys)) // 64 + 1) > most:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         scale = self._scaler()
         if scale.diagonal:

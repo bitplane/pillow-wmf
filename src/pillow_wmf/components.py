@@ -88,7 +88,7 @@ class Composites:
     """The components of a font's composite glyphs, and the contours and points of each glyph, read on demand."""
 
     def __init__(self, glyph: Callable[[int], bytes], count: int):
-        self._glyph, self._count = glyph, count
+        self._glyph, self.count = glyph, count
         self._components: dict[int, tuple[Component, ...]] = {}
         self._sizes: dict[int, tuple[int, int]] = {}
 
@@ -97,7 +97,7 @@ class Composites:
 
     def components(self, index: int) -> tuple[Component, ...]:
         if index not in self._components:
-            data = self._glyph(index) if 0 <= index < self._count else b""
+            data = self._glyph(index) if 0 <= index < self.count else b""
             self._components[index] = _components(data)
         return self._components[index]
 
@@ -109,7 +109,7 @@ class Composites:
                 sizes = [self.size(component.glyph, depth + 1) for component in components] if depth < DEPTH else []
                 size = sum(contours for contours, _ in sizes), sum(points for _, points in sizes)
             else:
-                data = self._glyph(index) if 0 <= index < self._count else b""
+                data = self._glyph(index) if 0 <= index < self.count else b""
                 contours = struct.unpack_from(">h", data)[0] if len(data) >= 10 else 0
                 if contours > 0 and len(data) >= 10 + 2 * contours:
                     size = contours, struct.unpack_from(">H", data, 8 + 2 * contours)[0] + 1
