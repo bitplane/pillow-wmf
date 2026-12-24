@@ -5,19 +5,23 @@ the ink of ``latin`` and ``ends``, of those that it drew in the font asked for a
 the letters of one script (``fonts``) from another, the ``widths`` that it recorded of Thai and Myanmar in fonts that it
 kept, the glyphs of Thai (``forms``), the ink of ``syllables`` without and with explicit advances, which ``ordinary``
 digits it took from another font, the widths and both inks of Thai, Lao and Hangul in whole fonts (``laid out``), where
-each item of a text with Hangul starts (``items``), the ink of wide Hangul in narrow widths (``squeezed``), and the
-rules by which it kept a font for a script (``forms of india``). Left out are widths of Thai with a box for a
-form that the font lacks, where ours has the ordinary letter or mark, and of sara am after thanthakhat, which Windows
-leaves out.
+each item of a text with Hangul starts (``items``), the ink of wide Hangul in narrow widths (``squeezed``) and
+where an alef after it ends (``squeezed before alef``), Thai and Lao with ``joiners`` as in ``laid out``, what rules
+do that others call (``called rules``) in GDI and DirectWrite, the ink of ``turned hebrew``, also in a
+font without rules, and the rules by which it kept a font for a script (``forms of india``). Left out are widths of Thai
+with a box for a form that the font lacks, where ours has the ordinary letter or mark, and of sara am after thanthakhat,
+which Windows leaves out.
 """
 
 import gzip
 import json
 import runpy
+from io import BytesIO
 from pathlib import Path
 from string import printable
 
 import pytest
+from fontTools.ttLib import TTFont
 from kerning_font import font_bytes
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
@@ -25,6 +29,7 @@ from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.complex_text import ComplexRun, itemize_letters, lacking
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import FontRequest, UnicodeText
+from pillow_wmf.shaped_glyphs import Shaping
 
 SCRIPT = runpy.run_path(str(Path(__file__).parents[2] / "scripts/probe-windows-shaped-text.py"))
 NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("shaped_text.json.gz").read_bytes()))
@@ -287,3 +292,67 @@ def test_a_symbol_alone_that_a_font_lacks_comes_from_the_font_for_symbols():
     fonts = FontCollection([face, emoji])
     picture = written(RasterContext(480, 96, fonts=fonts, background="white"), face, "\u2764").image
     assert ink(picture) != drawn(face, "\u2764")
+
+
+@pytest.mark.parametrize("name", NATIVE["joiners"])
+def test_joiners_have_the_place_and_the_width_that_windows_gives_them(name):
+    """After digits or a space, at either end of the text and beside signs of Thai and Lao, without and with advances."""
+    face, native, ours = made(*WHOLE[name]), NATIVE["joiners"][name], {}
+    for text in native:
+        _, widths = recorded([face], text, -1000, as_windows=True)
+        ours[text] = [widths, drawn(face, text), drawn(face, text, advances=tuple(range(30, 30 + len(text))))]
+    assert ours == native
+
+
+def test_squeezed_hangul_moves_a_letter_read_from_the_right_that_follows_it():
+    """The alef is of another font on Windows, where it ends 8 pixels further to the right."""
+    face, native, ours = made(*WHOLE["hangul"]), NATIVE["squeezed before alef"], {}
+    for text in native:
+        last = drawn(face, text, advances=tuple(22 + at % 4 for at in range(len(text)))).split()[-1]
+        ours[text] = int(last.split(":")[0].split("-")[1]) + 8
+    assert ours == native
+
+
+@pytest.mark.parametrize("name", NATIVE["called rules"])
+def test_a_rule_that_another_calls_takes_no_glyphs_behind_those_of_the_other(name):
+    """What GDI draws, and the glyphs, advances and offsets of DirectWrite, which had even these texts left to right."""
+    ((glyphs, features),) = (font for of, *font in SCRIPT["nested_fonts"]() if of == name)
+    face, shaping, native, ours = made(glyphs, features), Shaping(), NATIVE["called rules"][name], {}
+    widths, script = [width for _, width, *_ in glyphs.values()], {"latn": 1, "arab": 7, "thai": 20}[name[:4]]
+    for text in native:
+        run = shaping.shape(face, text, script, lambda characters: [face.cmap.get(ord(one), 0) for one in characters])
+        advances, offsets = run.positioned(0, len(run.glyphs), [widths[glyph] for glyph in run.glyphs], 1000)
+        ours[text] = [drawn(face, text), run.glyphs, [*advances], [[*offset] for offset in offsets]]
+    assert ours == native
+
+
+def turned_hebrew(face, size, cells, height, advances):
+    """A picture of two letters at places and turns, in a font with other widths on the device than its outlines have."""
+    context = RasterContext(128, size, fonts=FontCollection([face]), background="white")
+    context.set_background_mode(1)
+    context.set_text_alignment(24)
+    for x, y, turn in cells:
+        turned = {"escapement": turn, "orientation": turn}
+        request = FontRequest(height=height, weight=400, charset=1, quality=3, face_name=face.family, **turned)
+        context.select_object(context.create_font(request))
+        context.ext_text_out(x, y, UnicodeText("\u05d0\u05d1"), advances=advances)
+    return context.image
+
+
+@pytest.mark.parametrize("name", NATIVE["turned hebrew"])
+def test_turned_hebrew_has_the_widths_of_its_turned_font(name):
+    """At five angles in explicit advances, in a font with a table of device widths and one whose letters set them."""
+    face = FontFace.from_path(Path(__file__).parents[1] / f"fonts/hebrew-{name}.ttf")
+    cells = (2, 28, 300), (30, 28, 450), (54, 28, 1200), (64, 14, 3450), (100, 4, 3000)
+    assert ink(turned_hebrew(face, 32, cells, -12, (17, 13))) == NATIVE["turned hebrew"][name]
+
+
+def test_turned_hebrew_has_the_widths_of_its_turned_font_without_rules_too():
+    with TTFont(Path(__file__).parents[1] / "fonts/hebrew-fitted.ttf") as font:
+        del font["GSUB"]
+        font.save(data := BytesIO())
+    face = FontFace(data.getvalue())
+    image = turned_hebrew(face, 40, [(4, 34, 300)], -14, (24, 20))
+    # The parts of the picture without ink of other text.
+    parts = (0, 20, 30, 40), (25, 0, 39, 20)
+    assert [ink(image.crop(part)) for part in parts] == NATIVE["turned hebrew without rules"]

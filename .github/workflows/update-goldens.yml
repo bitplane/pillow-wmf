@@ -138,6 +138,7 @@ on:
           - shaped-text
           - script-layouts
           - script-rules
+          - script-nested
           - vertical-faces
           - vertical-places
           - vertical-boxes

@@ -10,12 +10,13 @@ from itertools import accumulate, compress, groupby, pairwise
 from operator import add, sub
 
 from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
-from .complex_text import HANGUL, itemize_letters
+from .complex_text import HANGUL, ends_of_hangul, itemize_letters
 from .constants import (
     GM_ADVANCED,
     TA_CENTER,
     TRANSPARENT,
 )
+from .hangul import is_syllable
 from .mapping import round_half_away, rounded
 from .numeric import float32, mul_div, round_away, unscaled
 from .text_encoding import COMPLEX, SEPARATORS, blank_control, language_flags
@@ -204,9 +205,14 @@ class LanguagePackText(TextRuns):
 
         That is a lone part, under the run's own alignment, or a vector run
         whose parts line up along its baseline. Where its advances are
-        ``measured`` the glyphs advance by their own widths.
+        ``measured`` the glyphs advance by their own widths. Explicit ones are
+        set against the widths of the turned font, not of the level one.
         """
-        font_widths = (self if measured else self.unjustified())._reading_widths(run)
+        if measured:
+            font_widths = self._reading_widths(run)
+        else:
+            turned = not run.face.vector and run.request.escapement % 900
+            font_widths, _ = self.unjustified()._placed_widths(run, turned)
         leftward = [False] * len(run.characters)
         for one in run.runs:
             for index in one.indices:
@@ -221,13 +227,19 @@ class LanguagePackText(TextRuns):
 
         A combining mark's advance goes to the character it joins, less the
         mark's own width, which the mark keeps. A formatting character within
-        a run passes its advance on to the next character of the run; after
-        the last one, a positive rest goes to the last glyph.
+        an item of one script passes its advance on to the next character of
+        the item; after the last one, a positive rest goes to the last glyph.
         """
         advances, fitted = run.advances, list(run.advances)
+        items = []
         for one in runs if advances else ():
+            if one.backward:
+                items.append(sorted(one.indices))
+            elif not one.control:
+                items += [indices for _, indices in itemize_letters(run.characters, sorted(one.indices))]
+        for indices in items:
             base, passed = None, 0
-            for index in sorted(one.indices) if not one.control else ():
+            for index in indices:
                 character = run.characters[index]
                 if base is not None and combining(character):
                     (width,) = self._reading_widths(replace(run, characters=character, runs=(Run(True, (0,), 0),)))
@@ -239,7 +251,7 @@ class LanguagePackText(TextRuns):
                     base = index
                     fitted[index], passed = advances[index] + passed, 0
             if passed > 0:
-                fitted[max(one.indices)] += passed
+                fitted[indices[-1]] += passed
         return tuple(fitted)
 
     def _measured_advances(self, run):
@@ -566,7 +578,8 @@ class LanguagePackText(TextRuns):
                 return preparation._transformed_text(part)
             return preparation._turned_raster_text(part) if run.turns else preparation._upright_text(part, part=True)
 
-        if general or run.turns or run.request.escapement % 3600:
+        turned = general or run.turns or run.request.escapement % 3600
+        if turned:
             held = TextAlignment(updates=True).mirrored(rtl)
             measured = draw(self, self._part(run, " ", advances=(total,), alignment=held))
             # GetCurrentPositionEx maps back the whole pixel the space leaves it in.
@@ -577,8 +590,9 @@ class LanguagePackText(TextRuns):
         if not any(end):
             # GDI takes a vanishing end for a run along the x axis.
             end = total, 0
+        squeezed = not turned and run.face.outline and bool(run.advances)
         glyphs, parts, decorations = self._parts(
-            draw, replace(run, alignment=alignment), cells, widths, total, end, mirrored=rtl
+            draw, replace(run, alignment=alignment), cells, widths, total, end, mirrored=rtl, squeezed=squeezed
         )
         x, cell = carried_space(origin[0], total, widths, cells)
         space = draw(self, self._part(run, " ", (x, origin[1]), (cell,), run.alignment))
@@ -627,11 +641,13 @@ class LanguagePackText(TextRuns):
             position = end if run.alignment.half_centered else self._language_pack_position(run, total)
         return TextLayout(glyphs, space.background, position, space.decorations + decorations, parts=parts)
 
-    def _parts(self, draw, run, widths, font_widths, total, end, explicit=True, mirrored=False):
+    def _parts(self, draw, run, widths, font_widths, total, end, explicit=True, mirrored=False, squeezed=False):
         """The glyphs of a run's parts, drawn transparently by ``draw``, how many each has, and their rules.
 
         A run without a width draws every part at its start. ``mirrored``
-        right aligns each part from the run's end, as on a mirrored DC.
+        right aligns each part from the run's end, as on a mirrored DC. Where
+        ``squeezed`` the last glyph of an item of Hangul, which keeps its own
+        width in a narrower advance, moves the parts after it.
         """
         end_x, end_y = end
         first_x, first_y = map(sub, run.origin, run.alignment.of_parts.back(end))
@@ -645,6 +661,8 @@ class LanguagePackText(TextRuns):
             text = "".join(run.characters[index] for index, _ in placed)
             steps = [widths[index] for index, _ in placed]
             across = sum(steps)
+            if squeezed and any(map(is_syllable, text)):
+                across += sum(max(0, font_widths[placed[at][0]] - steps[at]) for at in ends_of_hangul(text))
             if explicit and any(far for _, far in placed):
                 lead, steps = _reading_steps(
                     steps, [font_widths[index] for index, _ in placed], [far for _, far in placed]
