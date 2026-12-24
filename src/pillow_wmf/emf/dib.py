@@ -368,9 +368,11 @@ def recorded_dib(bitmap: BitmapData, color_usage: int, lines: int | None = None)
 def with_every_colour(bitmap: BitmapData, color_usage: int, info: bytes, bits: bytes) -> tuple[bytes, bytes]:
     """The recorded bitmap of a call. If it declares more colours than its depth has, those are written too."""
     data = bitmap.data
+    if data[0] < 40:  # An old header declares none, and stays one if its colours are not in a table.
+        return info, bits
     depth, _, _, _, _, colors = struct.unpack_from("<HIIiiI", info, 14)
     declared = int.from_bytes(data[32:36], "little")
-    if data[0] < 40 or not 0 < depth <= 8 or declared <= colors:
+    if not 0 < depth <= 8 or declared <= colors:
         return info, bits
     start = int.from_bytes(data[:4], "little") + declared * (2 if color_usage else 4)
     return data[:start], data[start : start + len(bits)]
