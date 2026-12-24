@@ -173,6 +173,27 @@ def kinds_of(spec):
     return kinds
 
 
+def walked(kinds, states, starts, other="end", never=()):
+    """Go through the ``kinds`` of characters in a table of states, and give the states of each one's cluster before and
+    after it, of which the first is None where the character begins one. A state of the table has the kinds that may
+    follow, * for any other, and the state that each leads to, None for the same. ~ joins everywhere and changes nothing,
+    and = the same but at an end. Places in ``never`` begin a cluster anyway."""
+    state = None
+    for at, kind in enumerate(kinds):
+        before, after = state, states[state] if state else {}
+        if state and kind == "~":
+            pass
+        elif kind in after and at not in never:
+            state = after[kind] or state
+        elif state and kind == "=" and state != "end":
+            pass
+        elif "*" in after:
+            state = after["*"]
+        else:
+            before, state = None, starts.get(kind, other)
+        yield before, state
+
+
 _TABLES = {tag: {0x4D: "H", **kinds_of(spec), 0x30: "R"} for tag, spec in _KINDS.items()}
 # Gurmukhi's signs that have no circle.
 _ALONE = ("\u0a51", "\u0a75")

@@ -29,6 +29,7 @@ from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.complex_text import ComplexRun, itemize_letters, lacking
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import FontRequest, UnicodeText
+from pillow_wmf.scripts import KHMER
 from pillow_wmf.shaped_glyphs import Shaping
 
 SCRIPT = runpy.run_path(str(Path(__file__).parents[2] / "scripts/probe-windows-shaped-text.py"))
@@ -316,6 +317,15 @@ def test_characters_or_glyphs_of_one_cluster_share_its_width_as_windows_has_them
         sets = (), range(30, 30 + len(text)), range(60, 60 + 3 * len(text), 3)
         ours[text] = [widths, *(drawn(face, text, advances=tuple(advances)) for advances in sets)]
     assert ours == native
+
+
+def test_khmer_has_the_clusters_of_directwrite():
+    """The glyphs of an EMF+ run, and the one that each character's cluster starts at."""
+    face, ours = made(*SCRIPT["stacked_font"]()), {}
+    for text in NATIVE["stacked"]:
+        run = Shaping().shape(face, text, KHMER, lambda characters: [face.cmap.get(ord(one), 0) for one in characters])
+        ours[text] = [run.glyphs, run.clusters]
+    assert ours == NATIVE["stacked"]
 
 
 def test_squeezed_hangul_moves_a_letter_read_from_the_right_that_follows_it():

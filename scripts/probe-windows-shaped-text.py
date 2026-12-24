@@ -1503,14 +1503,20 @@ def pointed():
 KHMER = [*"\u1780\u179a\u17a5\u17d2\u17c1\u17be\u17b7\u17bb\u17b6\u17c6\u17c7\u17c9\u17cc\u17d0\u200c\u200d"]
 
 
-def stacked():
-    """How DirectWrite divides Khmer into clusters."""
-    import emfplus_fonts
-
+def stacked_font():
+    """The characters of ``KHMER``, with a form below and a mark that is placed."""
     glyphs = with_characters([*KHMER, "\u25cc"])
     rules = "feature blwf { sub u17D2 u1780 by other; } blwf;\nfeature abvm { pos A -1; } abvm;\n"
     marks = [name for name, (code, *_) in glyphs.items() if code and unicodedata.category(chr(code)) == "Mn"]
     features = "languagesystem DFLT dflt;\nlanguagesystem khmr dflt;\n" + rules + classed(glyphs, marks)
+    return glyphs, features
+
+
+def stacked():
+    """How DirectWrite divides Khmer into clusters."""
+    import emfplus_fonts
+
+    glyphs, features = stacked_font()
     texts = chosen(KHMER, 3, 7, 1500, 494)
     texts += [f"\u1780\u17d2{one}{other}" for one in KHMER for other in KHMER]
     with tempfile.TemporaryDirectory() as folder, emfplus_fonts.DirectWrite() as factory:
