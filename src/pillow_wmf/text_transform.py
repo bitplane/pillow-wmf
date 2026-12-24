@@ -62,7 +62,8 @@ def escapement_unit(escapement, world_to_device):
 class TransformedRun:
     """Glyph pixel origins, the 28.4 total advance and aligned origin, and
     the glyphs' 28.4 baseline offsets. ``length`` is the 28.4 total along the
-    baseline that explicit advances reach, before it is split across x and y.
+    baseline that explicit advances reach, before it is split across x and y;
+    where the run is ``measured``, by the letters' own device advances, it need not be whole.
     ``bounds`` is the 28.4 cell, along the glyphs' own baseline and across it, of
     a run placed by its glyphs' centres: left, right, top and bottom."""
 
@@ -70,8 +71,9 @@ class TransformedRun:
     advance: tuple[int, int]
     origin: tuple[int, int] = (0, 0)
     offsets: tuple = ()
-    length: int | None = None
+    length: float | None = None
     bounds: tuple[int, int, int, int] | None = None
+    measured: bool = False
 
 
 def place_run(
@@ -85,13 +87,15 @@ def place_run(
     baseline=None,
     side=None,
     spaces=None,
+    measured=False,
     max_pixels,
 ):
     """Place glyphs by native general-transform placement; ``origin`` is 28.4.
 
     ``baseline`` gives the unit baseline vector and the logical-to-28.4 scale
     along it; ``side`` the same across it, for paired (ETO_PDY) advances.
-    ``spaces`` are the 28.4 spacing along the baseline after each glyph.
+    ``spaces`` are the 28.4 spacing along the baseline after each glyph, with
+    its own device advance where the run is ``measured``.
     """
     spaces = spaces or (0,) * len(letters)
     vertical = alignment.vertical
@@ -136,7 +140,7 @@ def place_run(
         y = (origin_y + py - shift[1] + 8) >> 4
         glyphs.append((x + glyph.bearing[0], y + glyph.bearing[1], glyph))
     return TransformedRun(
-        tuple(glyphs), total, (origin_x - shift[0], origin_y - shift[1]), tuple(positions), length, bounds
+        tuple(glyphs), total, (origin_x - shift[0], origin_y - shift[1]), tuple(positions), length, bounds, measured
     )
 
 
@@ -317,7 +321,7 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
         left, right = min(left, position + start), max(right, position + end)
         position += half_away(float32(own.design_advances.get(index, 0) * base_length))
 
-    def along(vector):
+    def along(vector, whole=half_away):
         x, y = vector
         length = float32(
             sqrt(
@@ -327,14 +331,15 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
                 )
             )
         )
-        return half_away(float32(length * 16))
+        return whole(float32(length * 16))
 
     def ahead(vector):
         """The length from the run's start to a glyph, negative where the glyph lies behind it."""
-        return along(vector) if vector[0] * frame.base[0] + vector[1] * frame.base[1] >= 0 else -along(vector)
+        length = along(vector, int if run.measured else half_away)
+        return length if vector[0] * frame.base[0] + vector[1] * frame.base[1] >= 0 else -length
 
     # Explicit advances reach a length along the baseline, which GDI keeps.
-    length = along(run.advance) if run.length is None else run.length
+    length = along(run.advance) if run.length is None else half_away(run.length)
     if recorded_scale:
         # A recorded run without explicit advances spans its whole logical
         # length: the run's notional width through the matrix's x column,
@@ -362,9 +367,9 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
             ends = [16 * max(1, own.sampled_end(i)) for own, i in letters]
             starts = [16 * own.sampled_start(i) for own, i in letters]
             left = min(0, *(ahead(o) + start for o, start in zip(offsets, starts, strict=True)))
-        elif not by and bx < 0:
-            # Leftward, the cell covers each glyph's bitmap where it lies.
-            reaches = [own.mirrored_reach(i) for own, i in letters]
+        elif not by and bx < 0 or not bx and by < 0 and font.smoothing != "cleartype":
+            # Leftward and upward, the cell covers each glyph's bitmap where it lies.
+            reaches = [own.mirrored_reach(i) if bx else own.ink_reach(i) for own, i in letters]
             ends = [end for _, end in reaches]
             left = min(0, *(ahead(o) + start for o, (start, _) in zip(offsets, reaches, strict=True)))
         else:

@@ -382,7 +382,7 @@ class _Run:
     @cached_property
     def turned_pens(self):
         """The pens that place an outline run turned by right angles."""
-        if self.spaced:
+        if self.spaced or self.glyph_indices is not None and self.pens.spaced is not None:
             return self.pens.spaced
         return self.pens.device if self.whole_advances and not self.advances else self.pens.exact
 

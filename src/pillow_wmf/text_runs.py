@@ -486,10 +486,14 @@ class TextRuns(TextRealization):
                 return abs(em_width)
             return Fraction(round_half_away(Fraction(length) * 16), 16) * Fraction(logical_length)
 
-        apart = spaces
+        apart, steps = spaces, baseline
+        indexed = glyph_indices is not None and not advances
+        # Glyph indexes and character extra go by the letters' own device advances, not whole logical units.
+        measured = rotating and not advances and bool(extra or indexed)
+        if measured:
+            steps = *baseline[:2], 1.0
         if not advances and rotating and advance_matrix is None:
-            if extra:
-                # With character extra, the letters' own device advances space them, not whole logical units.
+            if measured:
                 advances = (0,) * len(letters)
                 own = (drawn.advance_length(index) for drawn, index in letters)
                 apart = [advance + space for advance, space in zip(own, spaces, strict=True)]
@@ -498,7 +502,8 @@ class TextRuns(TextRealization):
         # A run that only scales, by its own widths, is decorated to a whole pixel.
         whole = not advances and not rotating
         if whole:
-            advances, apart = mirrored_advances(letters, spaces, math.hypot(*world_baseline), face.whole_advances)
+            unrounded = face.whole_advances or indexed
+            advances, apart = mirrored_advances(letters, spaces, math.hypot(*world_baseline), unrounded)
         placed = place_run(
             font,
             letters,
@@ -506,9 +511,10 @@ class TextRuns(TextRealization):
             alignment,
             advances=advances,
             vertical_advances=vertical_advances,
-            baseline=baseline,
+            baseline=steps,
             side=side,
             spaces=apart,
+            measured=measured,
             max_pixels=self.max_bitmap_pixels,
         )
 
