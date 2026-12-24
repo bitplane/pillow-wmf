@@ -17,6 +17,7 @@ from bidi_font import FAMILY as BIDI
 from cff_font import FAMILY as CFF
 from cff_font import STEMS_FAMILY as CFF_STEMS
 from dbcs_cases import EXTENDED_FAMILY as EASTERN
+from direction_font import CURVED_POSTSCRIPT_FAMILY
 from emfplus_fixtures import picture
 from emfplus_text_fixtures import (
     ADVANCE,
@@ -75,6 +76,7 @@ from kerning_font import (
     PLAIN_MARKS,
     PLAIN_THAANA,
     RETURNS,
+    SPACED_INKED,
     SPECIALS,
     SYLLABICS,
     THAANA,
@@ -96,7 +98,7 @@ from kerning_font import (
 )
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
-from style_font import CURVED, DRAWN, GROUPED, PAIRED, WEIGHTS
+from style_font import CURVED, DRAWN, GROUPED, MADE, PAIRED, WEIGHTS
 from test_font import FAMILY
 from thai_font import LAO, PLAIN_THAI, THAI
 
@@ -2599,6 +2601,92 @@ def contrary_lines(sheet):
         sheet.text("ABA", (50, 108 + 15 * row), size, options=CHARACTERS, step=(9, 0), **look)
 
 
+def contrary_ways(sheet):
+    """The same down the page, from right to left, with an ellipsis and by driver strings, at 1000 and 2048 units."""
+    look, hebrew, matrix = {"style": BOLD | ITALIC}, "\u05d0\u05d1\u05d0 \u05d1\u05d1\u05d0", turn(30)
+    for half, family in enumerate(MADE):
+        look["family"], y = family, 64 * half
+        for index, (hint, size) in enumerate(((FITTED, 7.4), (UNFITTED, 7.4), (UNFITTED, 9.7))):
+            sheet.hint(hint)
+            sheet.string(
+                "AB BA", (1 + 12 * index, y + 1, 11, 60), size, flags=VERTICAL, trimming=0, corners=False, **look
+            )
+            rect = (38, y + 1 + 12 * index, 46, 11)
+            sheet.string(hebrew, rect, size, flags=LEFTWARD, trimming=0, corners=False, **look)
+            for column, (text, flags) in enumerate((("ABBABAAB", 0), (hebrew.replace(" ", "") * 2, LEFTWARD))):
+                rect = (86 + 21 * column, y + 1 + 12 * index, 20, 11)
+                flags |= Flag.NO_WRAP
+                trimming = StringTrimming.ELLIPSIS_CHARACTER
+                sheet.string(text, rect, size - 1, flags=flags, trimming=trimming, corners=False, **look)
+        for index, (hint, size) in enumerate(((UNFITTED, 8.3), (UNFITTED, 11.6))):
+            sheet.hint(hint)
+            sheet.text("ABAB", (40, y + 47 + 13 * index), size, **look)
+            sheet.text("ABA", (82, y + 47 + 13 * index), size, options=CHARACTERS, step=(9, 0), **look)
+        sheet.text("AB", (113, y + 42), 8.3, options=CHARACTERS | ADVANCE | DriverStringOption.VERTICAL, **look)
+        sheet.text("AB", (117, y + 52), 9.6, matrix=matrix, **look)
+
+
+def turned_bold(sheet):
+    """Large bold letters of PostScript fonts, turned and slanted."""
+    letters = (
+        (FITTED, 45, BOLD, "B", 64, (13, 28)),
+        (FITTED, 0, BOLD | ITALIC, "B", 64, (51, 34)),
+        (FITTED, 180, BOLD | ITALIC, "B", 55, (99, 13)),
+        (SMOOTH_FITTED, 90, BOLD, "B", 64, (75, 47)),
+        (CLEAR, 180, BOLD, "B", 55, (24, 55)),
+        (FITTED, 90, BOLD, "B", 55, (41, 62)),
+        (FITTED, 270, BOLD, "B", 55, (100, 86)),
+        (FITTED, 180, BOLD, "B", 51, (121, 14)),
+        (CLEAR, 90, BOLD, "B", 55, (42, 83)),
+        (SMOOTH_FITTED, 180, BOLD, "B", 51, (122, 91)),
+        (SMOOTH_FITTED, 270, BOLD, "B", 51, (27, 101)),
+        (CLEAR, 270, BOLD, "B", 55, (68, 116)),
+        (CLEAR, 45, BOLD, "B", 30, (85, 102)),
+        (FITTED, 200, BOLD | ITALIC, "B", 30, (19, 7)),
+        (CLEAR, 180, BOLD | ITALIC, "B", 30, (16, 111)),
+        (SMOOTH_FITTED, 180, BOLD | ITALIC, "B", 30, (30, 111)),
+        (FITTED, 10, BOLD, "B", 30, (113, 56)),
+        (FITTED, 100, BOLD, "B", 30, (88, 113)),
+        (FITTED, 100, BOLD | ITALIC, "b", 55, (31, 35)),
+        (CLEAR, 180, BOLD, "b", 55, (54, 0)),
+        (FITTED, 180, BOLD, "b", 55, (127, 61)),
+        (FITTED, 30, BOLD | ITALIC, "a", 30, (0, 46)),
+        (SMOOTH_FITTED, 200, BOLD, "a", 30, (50, 51)),
+        (SMOOTH_FITTED, 270, BOLD, "a", 30, (57, 56)),
+    )
+    for hint, degrees, style, text, size, at in letters:
+        sheet.hint(hint)
+        family = CFF if text == "B" else CURVED_POSTSCRIPT_FAMILY
+        sheet.text(text, at, float(size), matrix=turn(degrees) if degrees else None, style=style, family=family)
+
+
+def varied_driver_text(sheet):
+    """Simulated styles in driver strings of variable fonts, not fitted to the grid, by the advances of characters."""
+    sheet.hint(UNFITTED)
+    families = [WEIGHTS[name].family for name in ("weights.ttf", "weights.otf")]
+    for row, family in enumerate(f"{family}{name}" for family in families for name in (" Light", "")):
+        for column, style in enumerate((BOLD, ITALIC, BOLD | ITALIC)):
+            for line, size in enumerate((9.7, 13.3)):
+                sheet.text("ABA", (2 + 42 * column, 13 + 32 * row + 16 * line), size, style=style, family=family)
+
+
+KO = "\u0e81"
+
+
+def wide_spaces(sheet):
+    """Other spaces and dashes between such letters, along lines and down them."""
+    look = {"trimming": 0, "corners": False, "family": SPACED_INKED}
+    flags = Flag.NO_WRAP | Flag.NO_CLIP
+    others = "\u2002\u2003\u2007\u202f\u2011\u2013\u2014"
+    for row, (before, after) in enumerate((("\u05d0", "\u05d1"), (KO, KO), ("\u4e00", "\u4e00"))):
+        for column, other in enumerate(others):
+            sheet.string(before + other + after, (18 * column, 12 * row, 18, 12), 7.3, flags=flags, **look)
+    for row, letters in enumerate(("AB", "\u4e00\u4e00", KO * 2)):
+        for column, other in enumerate(others):
+            rect = (18 * column + 2, 37 + 30 * row, 12, 30)
+            sheet.string(letters[0] + other + letters[1], rect, 7.3, flags=flags | VERTICAL, **look)
+
+
 def _styles(sheet, families, styles):
     """Families in columns, styles in rows."""
     for column, family in enumerate(families):
@@ -2857,6 +2945,10 @@ SHEETS = {
     "separate-files": separate_files,
     "contrary-lines": contrary_lines,
     "contrary-names": contrary_names,
+    "contrary-ways": contrary_ways,
+    "turned-bold": turned_bold,
+    "varied-driver-text": varied_driver_text,
+    "wide-spaces": wide_spaces,
 }
 
 

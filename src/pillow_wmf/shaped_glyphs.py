@@ -610,7 +610,7 @@ class Shaping:
         if script == THAI and shaper is not None:
             return run_of(thai(text))
         if script == LAO and shaper is not None and shaper.substitutions and shaper.substitutions.script == "lao ":
-            return run_of(_lao(text))
+            return run_of(_lao(text, circled=cmap(CIRCLE)[0] != 0))
         if script == HANGUL:
             return run_of(_hangul(text), hidden=frozenset())
         if script in ENGINES and not upright and shaper is not None:
@@ -874,9 +874,9 @@ def thai(text: str) -> list[Shown]:
     return [Shown(character, at, is_mark(character)) for character, at in shown]
 
 
-def _lao(text: str) -> list[Shown]:
+def _lao(text: str, *, circled: bool = True) -> list[Shown]:
     """Clusters of a letter, the marks below it, a virama and the marks above, in which a sara am comes apart as in
-    Thai. A mark that has no letter, or comes after one of a later kind, stands on a dotted circle.
+    Thai. A mark that has no letter, or comes after one of a later kind, stands on a dotted circle if the font has it.
 
     A text that starts with a character of no script, such as a digit, has blanks for the nikhahits of its sara ams.
     """
@@ -896,11 +896,12 @@ def _lao(text: str) -> list[Shown]:
             shown.append(Shown(character, at, True))
             continue
         if alone := kind not in _LAO_NEXT[last]:
-            shown.append(Shown(CIRCLE, at))
+            if circled:
+                shown.append(Shown(CIRCLE, at))
             last = 0
         place = len(shown)
         if character == _LAO_AM:
-            while (mark := shown[place - 1].character) in JOINERS or is_mark(mark) and _lao_kind(mark) == 3:
+            while place and ((mark := shown[place - 1].character) in JOINERS or is_mark(mark) and _lao_kind(mark) == 3):
                 place -= 1
             shown.insert(place, Shown(_LAO_NIKHAHIT, at, True, blank=blank))
             shown.append(Shown(_LAO_AA, at, True))

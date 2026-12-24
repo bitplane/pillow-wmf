@@ -234,7 +234,7 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
             category = "mono"
         elif 1 <= os2.sFamilyClass >> 8 <= 7:
             category = "serif"
-        names = FontNames.read(font)
+        names = FontNames.read(font, styled=bool(named))
         face = InstalledFace(
             path,
             index,
