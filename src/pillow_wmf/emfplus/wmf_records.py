@@ -22,6 +22,7 @@ from ..constants import (
     PS_SOLID,
     SYSTEM_FONT,
 )
+from ..dib_header import INFO_SIZE, DIBHeader
 from ..numeric import float32 as single
 from ..paint import uses_source
 from ..wmf import RecordType, UnknownRecord, bitmaps, fixed, variable
@@ -52,7 +53,7 @@ def _int16(value: int) -> int:
 
 
 def _has_header(data: bytes) -> bool:
-    return len(data) >= 40 and 40 <= struct.unpack_from("<I", data)[0] <= len(data)
+    return INFO_SIZE <= DIBHeader.read(data).size <= len(data)
 
 
 class WmfRecords(GdiPlusRecords, Playback):
@@ -230,7 +231,7 @@ class WmfRecords(GdiPlusRecords, Playback):
         if dib is None:
             return record if native else None
         resolved = self.resolve_palette(dib)
-        if resolved is dib or dib.depth > 8:
+        if resolved is dib or dib.fields.depth > 8:
             return record
         return replace(record, style=BS_DIBPATTERN, color_usage=0, bitmap=resolved.packed)
 
@@ -253,14 +254,15 @@ class WmfRecords(GdiPlusRecords, Playback):
         dib, native = read_wmf_dib(data, 0)
         if dib is None:
             return record if native else None
-        if dib.depth == 1 and dib.table[:8] == MONOCHROME_TABLE:
+        if dib.fields.depth == 1 and dib.table[:8] == MONOCHROME_TABLE:
             # A black and white bitmap goes to GDI, with the colours of the records so far.
             with self.recorded_colors(index, record.kind):
                 return super().play_record(index, record)
         stretch = isinstance(record, bitmaps.DibStretchBlt)
         width, height = (record.src_width, record.src_height) if stretch else (record.width, record.height)
         # Rows count from the top here, and from the last row of the bitmap in StretchDIBits.
-        return self._transfer(index, record, dib, (record.src_x, dib.height - height - record.src_y, width, height))
+        src_y = dib.fields.height - height - record.src_y
+        return self._transfer(index, record, dib, (record.src_x, src_y, width, height))
 
     def stretch_dib(self, index, record):
         if no_operation(record.rop):
@@ -274,8 +276,7 @@ class WmfRecords(GdiPlusRecords, Playback):
         return self._transfer(index, record, dib, (record.src_x, record.src_y, record.src_width, record.src_height))
 
     def _transfer(self, index, record, dib, source):
-        declared = struct.unpack_from("<I", dib.header, 20)[0]
-        if dib.usage <= 1 and not 0 < declared < len(dib.bits):
+        if dib.usage <= 1 and not 0 < dib.fields.image_size < len(dib.bits):
             self._draw_dib(index, record, dib, source)
 
     def _device_points(self, *points) -> list[tuple[int, int]]:
