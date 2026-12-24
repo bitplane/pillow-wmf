@@ -14,9 +14,10 @@ from PIL import Image
 from .binary import FormatError
 from .components import SIXTEENTHS, UNROUNDED, WHOLE, shift_outline, sized_offsets, to_grid
 from .font_queries import controls_scan, deciding
-from .font_scaler import fix_div
+from .font_scaler import fix_div, fix_mul
 from .font_tables import FONT_ERRORS, reading_font
 from .gdi import UnsupportedOperation
+from .outline_scan import raw_contours
 
 # freetype-py shares one FT_Library, whose face list is not thread-safe:
 # creating and destroying faces is serialized. Faces are destroyed by the
@@ -124,6 +125,36 @@ def load_glyph(face, index, flags) -> int:
     return flags
 
 
+def design_contours(face, index, composites, offsets, pieces=8) -> tuple[list, dict]:
+    """The contours of a glyph's outline that the face has loaded in font units, as ``raw_contours`` gives them.
+
+    FreeType rounds the points of parts with a scale to whole units, and these are not rounded. ``offsets`` are what
+    ``contour_offsets`` gives. Those parts are returned, too, as ``Composites.scaled`` finds them. The face may then
+    have another glyph loaded.
+    """
+    contours = list(raw_contours(face.glyph.outline, pieces))
+    parts = _scaled_parts(face, index, composites)
+    for number, (part, points) in parts.items():
+        across, up, _, _ = offsets[number]
+        exact = (part.exact(*point) for point in points)
+        contours[number] = [
+            ((x + across, y + up), tag) for (x, y), (_, tag) in zip(exact, contours[number], strict=True)
+        ]
+    return contours, parts
+
+
+def _scaled_parts(face, index, composites) -> dict:
+    """What ``Composites.scaled`` finds; the face may then have another glyph loaded."""
+
+    def contours(part):
+        load_glyph(face, part, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+        outline = face.glyph.outline
+        starts = [0, *(end + 1 for end in outline.contours)]
+        return [outline.points[start:end] for start, end in pairwise(starts)]
+
+    return {} if composites is None else composites.scaled(index, contours)
+
+
 def load_placed(face, index, flags, composites, grids, *, whole=False) -> None:
     """Load a glyph at the face's size as ``load_glyph`` does, with its components where GDI's scaler puts them.
 
@@ -133,10 +164,11 @@ def load_placed(face, index, flags, composites, grids, *, whole=False) -> None:
     if composites is None or not composites.components(index):
         load_glyph(face, index, flags)
         return
+    parts = _scaled_parts(face, index, composites)
     face.load_glyph(index, flags | ft.FT_LOAD_NO_HINTING)
     plain = face.glyph.outline.points
     flags = load_glyph(face, index, flags)
-    size, applied = face.size, (UNROUNDED, UNROUNDED)
+    size, applied, origins = face.size, (UNROUNDED, UNROUNDED), UNROUNDED
     scales = size.x_scale, size.y_scale
     # The control value program may turn instructions off. Then FreeType rounds no offset. Instructions may also move
     # points back to where they were, but leave a mark on them.
@@ -152,11 +184,36 @@ def load_placed(face, index, flags, composites, grids, *, whole=False) -> None:
             fine = grids[0] == SIXTEENTHS
             rounded = _rounded_across(face, index, flags, composites, scales, plain, fine)
             applied = WHOLE if rounded else UNROUNDED, WHOLE
-    shifts = composites.contour_shifts(index, sized_offsets(*scales, applied=applied, grids=grids))
+        # FreeType keeps a rounded origin only where instructions may move points across.
+        moved = any(x != at for (x, _), (at, _) in zip(face.glyph.outline.points, plain, strict=True))
+        if moved and composites.instructed_origin(index):
+            origins = WHOLE
+    shifts = composites.contour_shifts(index, sized_offsets(*scales, applied=applied, grids=grids, origins=origins))
     if shifts is not None and applied == (UNROUNDED, WHOLE) and grids[0] == SIXTEENTHS:
-        shifts = _aligned(shifts, _moves(face.glyph.outline, plain))
+        origin = fix_mul(composites.origin(index), scales[0])
+        rounded = to_grid(origin, origins) - origin
+        shifts = _aligned(shifts, _moves(face.glyph.outline, [(x - rounded, y) for x, y in plain]))
     if shifts is not None:
         shift_outline(face.glyph.outline, shifts)
+    if parts:
+        unsmoothed = grids[0] == WHOLE and flags >> 16 & 15 == ft.FT_RENDER_MODE_MONO
+        _scale_once(face.glyph.outline, parts, *scales, unsmoothed=unsmoothed)
+
+
+def _scale_once(outline, parts, x_scale, y_scale, *, unsmoothed) -> None:
+    """Move the points of an outline's scaled ``parts`` from where FreeType rounded them, to the size and then after
+    each scale, to where they lie if they are only rounded in the end; see ``mirrored_place`` for ``unsmoothed`` text.
+    """
+    data = outline._FT_Outline
+    ends = [-1, *(data.contours[number] for number in range(data.n_contours))]
+    for number, (part, points) in parts.items():
+        for point, (x, y) in enumerate(points, ends[number] + 1):
+            sized = fix_mul(x, x_scale), fix_mul(y, y_scale)
+            applied = part.rounded(*sized)
+            across, up = part.exact(x, y)
+            place = part.mirrored_place(*sized) if unsmoothed and part.mirrored else fix_mul(across, x_scale)
+            data.points[point].x += place - applied[0]
+            data.points[point].y += fix_mul(up, y_scale) - applied[1]
 
 
 def _at_scales(face, index, flags, scales, plain):
@@ -230,7 +287,7 @@ def _rounded_across(face, index, flags, composites, scales, plain, fine) -> bool
     FreeType rounds them from 2.14 on where the font's instructions may move points across. The instructions may, too.
     """
     offsets = sized_offsets(*scales, applied=(UNROUNDED, WHOLE))
-    shifts = composites.contour_shifts(index, offsets) or ()
+    shifts = composites.contour_shifts(index, offsets, origins=False) or ()
     moves = _moves(face.glyph.outline, plain)
     # ClearType's instructions round to sixteenths, which moves points less than this rounding mostly does.
     if not any(

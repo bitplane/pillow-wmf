@@ -14,6 +14,7 @@ from fontTools.ttLib.tables.ttProgram import Program
 NPUSHB, NPUSHW, PUSHB, PUSHW = 0x40, 0x41, 0xB0, 0xB8
 _PUSHES = re.compile(rb"[\x40\x41\xb0-\xbf]")
 IUP, SHPIX, DELTAP, INSTCTRL = 0x30, 0x38, (0x5D, 0x71, 0x72), 0x8E
+GC = 0x46  # The one for where a point is now.
 # Opcodes without a meaning, but for the one that ``font_queries.answering`` gives one, and one that has a meaning in
 # variable fonts. FreeType leaves another number on the stack for 0x92, whatever it does.
 FREE = 0x28, 0x7B, 0x83, 0x84, 0x8F, 0x90, *range(0x93, 0xA0), *range(0xA1, 0xB0)
@@ -191,6 +192,9 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
     points of the twilight zone the font has. One more point is needed. ``None`` if the font leaves no room.
 
     ``corrected`` is whether a letter's advance is a whole number of pixels that instructions correct at single sizes.
+    Letters with GC[0] are not held to have one. In one and the same font Windows corrected letters that place points from
+    their advance's end, and not letters that read where it is, whatever flags and tables the font had. GC tells those
+    letters apart, but they differ in more than that, and what counts for Windows may be something else in them.
     """
     fpgm = programs.get("fpgm", b"")
     used = {opcode for code in (*programs.values(), *(code for code, _ in glyphs)) for _, opcode in opcodes(code)}
@@ -202,7 +206,7 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
     if not used & {0x76, 0x77}:
         unneeded |= {0x18, 0x19, 0x3D, 0x7D, 0x7C}
     free = [code for code in (*FREE, *([] if variable else [VARIABLE])) if code not in used]
-    if len(free) < 2 or max(storage + len(SLOTS), twilight) > 0x7FFF:
+    if len(free) < 3 or max(storage + len(SLOTS), twilight) > 0x7FFF:
         return None
     names = {name: str(storage + i) for i, name in enumerate(SLOTS)} | {"SCRATCH": str(twilight)}
 
@@ -229,11 +233,14 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
     # a whole pixel, and there it stays where the advance is not across.
     ends = f"""PUSH[] GLYPH RS[] IF[] PUSH[] POINTS RS[] PUSH[] 1 ADD[]
         DUP[] DUP[] GC[1] {SIXTEENTH} SWAP[] GC[0] SUB[] SHPIX[] EIF[]"""
-    starts = define(
-        f"""PUSH[] POINTS SWAP[] WS[] {"" if vertical or corrected else ends}
+    begin = """PUSH[] POINTS SWAP[] WS[] {}
         PUSH[] LEAST PUSH[] FIRST_LEAST RS[] WS[] PUSH[] CUTIN PUSH[] FIRST_CUTIN RS[] WS[]
         PUSH[] WHOLE 0 WS[] PUSH[] ZONE0 1 WS[] PUSH[] ZONE1 1 WS[] PUSH[] ZONE2 1 WS[]"""
-    )
+    reading = {code for code, _ in glyphs if corrected and any(opcode == GC for _, opcode in opcodes(code))}
+    ends = "" if vertical else ends
+    starts = define(begin.format("" if corrected else ends))
+    # As many points as no letter has: then no correction is one of its advance.
+    starts_reading = define(begin.format(ends + "PUSH[] POINTS 32767 WS[]")) if reading else starts
     corrects = define(texts[SHPIX]) if known else SHPIX
     # A font with nearly every instruction needs more than there are. Then the last ones stay as they are.
     wanted = [code for code in texts if code in kinds - unneeded]
@@ -250,6 +257,9 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
         PUSH[] GLYPH PUSH[] CLEARTYPE RS[] WS[] PUSH[] 4 3 INSTCTRL[]"""
     changed["prep"] = assembled(before) + bytes((starts,)) + changed.get("prep", b"") + assembled(after)
     changed["fpgm"] = b"".join(definitions) + changed.get("fpgm", b"")
-    sizes = {points for _, points in glyphs}
-    begins = {points: assembled(f"PUSH[] {min(points, 0x7FFF)}") + bytes((starts,)) for points in sizes}
-    return changed, [begins[points] + replaced(code, others) for code, points in glyphs], len(definitions)
+    counts = {points: assembled(f"PUSH[] {min(points, 0x7FFF)}") for _, points in glyphs}
+    codes = [
+        counts[points] + bytes((starts_reading if code in reading else starts,)) + replaced(code, others)
+        for code, points in glyphs
+    ]
+    return changed, codes, len(definitions)

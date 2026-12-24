@@ -319,6 +319,9 @@ class TrueTypeBoxes(_Boxes):
     def _glyph(self, index: int) -> bytes:
         return self._data[self._starts[index] : self._starts[index + 1]]
 
+    def _bearing(self, index: int) -> int:
+        return self._metrics[index][1] if index < len(self._metrics) else 0
+
     def _measure(self, index):
         if not 0 <= index < min(len(self._starts) - 1, len(self._metrics)):
             return None
@@ -352,7 +355,7 @@ class TrueTypeBoxes(_Boxes):
         count = len(self._starts) - 1
         if not any(self._data[start] & 0x80 for start, end in pairwise(self._starts) if end - start >= 10):
             return None
-        return Composites(self._glyph, count)
+        return Composites(self._glyph, count, self._bearing)
 
 
 class _Outline(T2OutlineExtractor):

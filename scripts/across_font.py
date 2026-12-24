@@ -258,9 +258,10 @@ def font_bytes(name):
     return built(FACES[name], drawn, cvt, prep, storage=len(TWILIGHT), smoothing=0x07 if "row" in name else 0x0F)
 
 
-def built(family, drawn, cvt, prep, *, em=EM, storage=0, smoothing=0x0F, flags=0x03, widths=None):
+def built(family, drawn, cvt, prep, *, em=EM, storage=0, smoothing=0x0F, flags=0x03, widths=None, old=False):
     """A font of glyphs by name, each with an advance, contours and instructions. The names of all but the first two
-    are their characters. ``widths`` are pixels of all glyphs, by pixels per em, for ``hdmx``."""
+    are their characters. ``widths`` are pixels of all glyphs, by pixels per em, for ``hdmx``.
+    ``old`` is for a ``gasp`` table from before ClearType, as the usual fonts have."""
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
     from fontTools.ttLib import newTable
@@ -321,7 +322,7 @@ def built(family, drawn, cvt, prep, *, em=EM, storage=0, smoothing=0x0F, flags=0
     font["cvt "] = newTable("cvt ")
     font["cvt "].values = array("h", cvt)
     font["gasp"] = newTable("gasp")
-    font["gasp"].version, font["gasp"].gaspRange = 1, {0xFFFF: smoothing}
+    font["gasp"].version, font["gasp"].gaspRange = (0, {8: 2, 17: 1, 0xFFFF: 3}) if old else (1, {0xFFFF: smoothing})
     if widths:
         font["hdmx"] = newTable("hdmx")
         font["hdmx"].hdmx = {ppem: dict.fromkeys(drawn, width) for ppem, width in widths.items()}
