@@ -364,6 +364,60 @@ def strings(gp, g):
         print("options", options, gp.attempt(name, g, glyphs, 3, font, black, positions, options, None))
 
 
+def attempt(gp, name, *arguments):
+    """Go on where a call fails, and say so."""
+    status = gp.attempt(name, *arguments)
+    if status != "Ok":
+        print("failed", name, status)
+
+
+def clip_rects(gp, g):
+    """Rectangles without area or with negative sizes, as a clip, among others to fill, and for a container."""
+    red, pen = gp.solid(RED), gp.pen()
+    for index, (width, height) in enumerate(((-3, 4), (3, -4), (-3, -4), (0, 4), (3, 0), (0, 0), (-3, 0))):
+        attempt(gp, "SetRenderingOrigin", g, index + 1, 0)
+        for mode in (0, 1, 2):
+            attempt(gp, "SetClipRect", g, 5.0, 5.0, float(width), float(height), mode)
+        attempt(gp, "SetClipRectI", g, 5, 5, width, height, 0)
+        attempt(gp, "SetClipRect", g, 5.5, 5.0, float(width), float(height), 0)
+    gp("ResetClip", g)
+    attempt(gp, "SetClipRegion", g, gp.make("CreateRegion"), 0)
+    attempt(gp, "SetClipPath", g, gp.path(), 0)
+    gp("ResetClip", g)
+    three = (1.0, 2.0, 3.0, 4.0, 9.0, 9.0, -5.0, 4.0, 5.0, 6.0, 7.0, 8.0)
+    attempt(gp, "FillRectangles", g, red, floats(three), 3)
+    attempt(gp, "DrawRectangles", g, pen, floats(three), 3)
+    attempt(gp, "FillRectangles", g, red, floats(three[4:8] * 2), 2)
+    for index, (destination, source) in enumerate(
+        (
+            ((0.0, 0.0, -5.0, 5.0), (0.0, 0.0, 5.0, 5.0)),
+            ((0.0, 0.0, 5.0, 5.0), (0.0, 0.0, -5.0, 5.0)),
+            ((0.0, 0.0, 0.0, 5.0), (0.0, 0.0, 5.0, 5.0)),
+            ((0.0, 0.0, 5.0, 5.0), (0.0, 0.0, 5.0, 0.0)),
+        )
+    ):
+        attempt(gp, "SetRenderingOrigin", g, index + 1, 1)
+        token = ctypes.c_uint32()
+        status = gp.attempt("BeginContainer", g, floats(destination), floats(source), PIXEL, ctypes.byref(token))
+        print("container", index, status, bool(token.value), gp.attempt("EndContainer", g, token.value))
+
+
+def long_records(gp, g):
+    """Drawings that are longer than a comment, without any object that is."""
+    count = 20000
+    attempt(
+        gp, "DrawLines", g, gp.pen(), floats([value for x in range(count) for value in (x / 200, x % 100 + 0.5)]), count
+    )
+    attempt(
+        gp, "DrawLinesI", g, gp.pen(), integers([value for x in range(count) for value in (x // 200, x % 100)]), count
+    )
+    rects = [value for x in range(10000) for value in (x % 100 + 0.5, x // 100, 0.5, 0.5)]
+    attempt(gp, "FillRectangles", g, gp.solid(RED), floats(rects), 10000)
+    family = gp.make("CreateFontFamilyFromName", "Arial", None)
+    font, box = gp.make("CreateFont", family, 2.0, 0, PIXEL), floats((0.0, 0.0, 100.0, 100.0))
+    print("long text", gp.attempt("DrawString", g, "long " * 8000, -1, font, box, None, gp.solid(BLACK)))
+
+
 def nothing(gp, g):
     """A file without a drawing."""
 
@@ -379,6 +433,8 @@ RECORDS = {
     "image-calls": image_calls,
     "device-contexts": device_contexts,
     "strings": strings,
+    "clip-rects": clip_rects,
+    "long-records": long_records,
     "nothing": nothing,
 }
 

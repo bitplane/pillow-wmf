@@ -469,13 +469,38 @@ SCENARIOS = {
     "effects": effects,
 }
 FRAME = (0.0, 0.0, float(SIZE), float(SIZE)), PIXEL, None
-VERSION_1 = "fills", "strokes", "pens", "paths", "regions", "states", "modes", "brushes", "images", "text", "gdi"
+VERSION_1 = [
+    "fills",
+    "strokes",
+    "pens",
+    "line-caps",
+    "paths",
+    "regions",
+    "clips",
+    "states",
+    "modes",
+    "brushes",
+    "images",
+    "split-image",
+    "text",
+    "gdi",
+    "object-table",
+    "object-overflow",
+    "repeated-states",
+    "saved-states",
+    "shape-calls",
+    "image-calls",
+    "clip-rects",
+    "long-records",
+    "nothing",
+]
 
 
 def recordings(version):
     """What to record: the name of each file, its kind, what to draw, and the frame, its unit and the description."""
     if version == 1:
-        yield from ((f"version-1-{name}-only", KINDS["only"], SCENARIOS[name], *FRAME) for name in VERSION_1)
+        scenarios = SCENARIOS | RECORDS
+        yield from ((f"version-1-{name}-only", KINDS["only"], scenarios[name], *FRAME) for name in VERSION_1)
         return
     for name, draw in (SCENARIOS | RECORDS).items():
         yield from ((f"{name}-{suffix}", kind, draw, *FRAME) for suffix, kind in KINDS.items())
@@ -520,7 +545,9 @@ def main(version=2):
 
     gdi = ctypes.WinDLL("gdi32", use_last_error=True)
     dc = bind(gdi, "CreateCompatibleDC", ctypes.c_void_p, ctypes.c_void_p)(None)
-    sample_images(OUTPUT)
+    if version != 1:
+        # The first process may still have loaded images open.
+        sample_images(OUTPUT)
     failed = 0
     gp = Gdiplus(library)
     for name, *how in recordings(version):
