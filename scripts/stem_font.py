@@ -5,11 +5,13 @@ The small letters are the capitals with their axes swapped, so what holds up hol
 
 from io import BytesIO
 from pathlib import Path
+from string import ascii_letters
 
 FAMILY = "Pillow WMF Bars"
 FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/bars.otf"
 ADVANCE = 700
 ZONES = {"BlueValues": [-15, 0, 500, 515, 700, 715]}
+STANDARD = {**ZONES, "StdHW": 180, "StdVW": 180, "StemSnapH": [60, 180], "StemSnapV": [60, 180]}
 # The stems of each letter, from its lower to its upper edge. Each has a bar of its own, side by side.
 STEMS = {
     "A": [(0, 180)],
@@ -41,6 +43,20 @@ STEMS = {
 }
 # Bars that aren't where the stems are.
 BARS = {"V": [(250, 520)], "W": [(0, 700)], "X": [(100, 500)]}
+# Single stems at many heights and of many widths, and edges alone as fonts have them, for a probe. Each edge has the
+# bars that it is for.
+PLACES = [(low, width) for low in (100, 150, 170, 190, 210, 230, 260, 300, 350, 400) for width in (60, 120, 180, 240)]
+EDGES = {
+    "A": ([(21, 0), (700, 680)], [(0, 700)]),
+    "B": ([(500, 480)], [(100, 500)]),
+    "C": ([(6, -15), (715, 695)], [(-15, 715)]),
+    "D": ([(610, 590)], [(100, 610)]),
+    "E": ([(121, 100)], [(100, 610)]),
+    "F": ([(0, 180), (700, 680)], [(0, 180), (520, 700)]),
+    "G": ([(21, 0), (520, 700)], [(0, 180), (520, 700)]),
+    "H": ([(-12, 168), (532, 712)], [(-12, 168), (532, 712)]),
+    "I": ([(332, 512)], [(332, 512)]),
+}
 TALL = "DEF"  # These have a bar without a stem beside the other, as high as the capitals.
 
 
@@ -105,14 +121,25 @@ def _programs():
     yield "seven", _program(ring, level=[(420, 512)], upright=[(520, 640)])
 
 
-def font_bytes(family=FAMILY, private=None):
+def places_programs():
+    for name, (low, width) in zip(ascii_letters, PLACES, strict=False):
+        yield name, _program(_bars([(low, low + width)]), level=[(low, low + width)])
+
+
+def edges_programs():
+    for name, (stems, bars) in EDGES.items():
+        yield name, _program(_bars(bars), level=stems)
+        yield name.lower(), _program(_swapped(_bars(bars)), upright=stems)
+
+
+def font_bytes(family=FAMILY, private=STANDARD, drawn=_programs, units=1000):
     from fontTools.fontBuilder import FontBuilder
     from fontTools.misc.psCharStrings import T2CharString
 
-    programs = {".notdef": [ADVANCE, "endchar"], "space": [ADVANCE, "endchar"], **dict(_programs())}
+    programs = {".notdef": [ADVANCE, "endchar"], "space": [ADVANCE, "endchar"], **dict(drawn())}
     digits = {name: 48 + i for i, name in enumerate(["zero", "one", "two", "three", "four", "five", "six", "seven"])}
     codes = {digits.get(name) or ord(name): name for name in list(programs)[2:]}
-    builder = FontBuilder(1000, isTTF=False)
+    builder = FontBuilder(units, isTTF=False)
     builder.setupGlyphOrder(list(programs))
     builder.setupCharacterMap({32: "space", **codes})
     name = family.replace(" ", "")

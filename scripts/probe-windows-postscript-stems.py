@@ -10,6 +10,7 @@ import zipfile
 from ctypes import wintypes
 from io import BytesIO
 from pathlib import Path
+from string import ascii_letters
 
 import stem_font
 from PIL import Image
@@ -17,8 +18,14 @@ from windows_wmf_render import bind, private_fonts, reference_surface
 
 SIDE_X, SIDE_Y = 512, 320
 NAME = "Pillow WMF Bars "
-STANDARD = {"StdHW": 180, "StdVW": 180, "StemSnapH": [60, 180], "StemSnapV": [60, 180]}
-FONTS = {"None": {}, "Zones": stem_font.ZONES, "Standard": {**stem_font.ZONES, **STANDARD}}
+FONTS = {
+    "None": {"private": {}},
+    "Zones": {"private": stem_font.ZONES},
+    "Standard": {},
+    "Places": {"private": {}, "drawn": stem_font.places_programs},
+    "Places 2000": {"private": {}, "drawn": stem_font.places_programs, "units": 2000},
+    "Edges": {"private": stem_font.ZONES, "drawn": stem_font.edges_programs},
+}
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567"
 # (Average width, angle, weight, italic) as a share of the em and otherwise as in CreateFont.
 STYLES = (
@@ -34,14 +41,14 @@ STYLES = (
 
 
 def fonts():
-    for name, private in FONTS.items():
-        yield NAME + name, stem_font.font_bytes(NAME + name, private)
+    for name, options in FONTS.items():
+        yield NAME + name, stem_font.font_bytes(NAME + name, **options)
 
 
 def cells():
     """The font, em, average width, angle, weight, italic, quality and text of each cell. A text of one letter is at
     (100, 240), the letters of others in rows of thirteen."""
-    for name in FONTS:
+    for name in ("None", "Zones", "Standard"):
         for em in range(8, 46):
             for quality in (3, 4):
                 yield name, em, 0, 0, 400, 0, quality, LETTERS
@@ -55,6 +62,17 @@ def cells():
         for letter in "AEGLRe":
             for quality in (3, 4):
                 yield "Zones", em, 0, 0, 400, 0, quality, letter
+    for em in range(12, 46, 3):
+        for quality in (3, 4):
+            yield "Places", em, 0, 0, 400, 0, quality, ascii_letters[: len(stem_font.PLACES)]
+            yield "Places 2000", 2 * em, 0, 0, 400, 0, quality, ascii_letters[: len(stem_font.PLACES)]
+    for em in (*range(8, 46), *range(47, 100, 4)):
+        for quality in (3, 4):
+            if em < 46:
+                yield "Edges", em, 0, 0, 400, 0, quality, "ABCDEFGHIabcdefghi"
+            else:
+                for letter in "ACFGHI":
+                    yield "Edges", em, 0, 0, 400, 0, quality, letter
 
 
 def places(text):

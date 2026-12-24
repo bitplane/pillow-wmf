@@ -180,6 +180,8 @@ class TransformedFont(OutlineFont):
     strike: object = None
     # The stems of a face with PostScript outlines, by glyph; see ``StandardStems``.
     standard_stems: object = None
+    # The hints of such a face; see ``StemHints``.
+    stem_hints: object = None
     # Rows of samples a pixel of ClearType ink; see ``FontFace.cleartype_rows``.
     cleartype_rows: int = 1
     # Whether the face asks for whole pixels per em; see ``ScaledWidths``.
@@ -330,7 +332,11 @@ class TransformedFont(OutlineFont):
         samples = GRAY_SAMPLES if self.smoothing else 1
         with self._lock:
             index, outline = self._loaded_outline(index)
-            contours = postscript_contours(outline, through, samples, touched=self._touched(), shift=shift)
+            touched = self._touched()
+            if not (touched or self._sideways(index)) and (not (b or c) or not (a or d)):
+                across, down = (abs(value) for value in ((a, d) if a else (b, c)))
+                outline = self.stem_hints.fitted(index, outline, across, down, smoothed=bool(self.smoothing))
+            contours = postscript_contours(outline, through, samples, touched=touched, shift=shift)
             return index, contours, a * d - b * c < 0
 
     def _sampled(self, index, max_pixels):

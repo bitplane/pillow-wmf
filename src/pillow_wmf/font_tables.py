@@ -355,7 +355,7 @@ class TrueTypeBoxes(_Boxes):
         return Composites(self._glyph, count)
 
 
-class _Outline(T2OutlineExtractor):
+class OutlineExtractor(T2OutlineExtractor):
     """Draws a PostScript outline, but not one whose subroutines call others until there is no end to it."""
 
     CALLS = 1 << 16
@@ -421,7 +421,7 @@ class OutlineBoxes(_Boxes):
                 return None
             name, pen, leaned = names[index], BoundsPen(glyphs), BoundsPen(glyphs)
             outline = glyphs.charStrings[name]
-            outline.outlineExtractor = _Outline
+            outline.outlineExtractor = OutlineExtractor
             outline.draw(TeePen(pen, TransformPen(leaned, (1, 0, OBLIQUE / 0x10000, 1, 0, 0))), glyphs.blender)
             if pen.bounds is None:
                 return None

@@ -49,6 +49,7 @@ from .opentype import script_tags
 from .raster_font import RasterFont, Strike
 from .shaping import ArabicShaper
 from .smoothing import CLEARTYPE_ROWS
+from .stem_hints import StemHints
 from .strikes import lent_sizes, strike_ems, strike_sizes
 from .symbol import WINDOWS_SYMBOL_BYTES, fitted_symbol
 from .text_math import glyph_rotation
@@ -181,7 +182,7 @@ class FontFace:
             self.design_advances = {i: advance for i, (advance, _) in font["hmtx"].metrics.items()}
             # Glyphs with more points or contours than maxp allows; text with one draws nothing.
             self.overflowing = frozenset()
-            self.composites = self.standard_stems = None
+            self.composites = self.standard_stems = self.stem_hints = None
             if outlines == "glyf":
                 boxes = TrueTypeBoxes(font)
                 self.hinted = "fpgm" in font or boxes.instructed()
@@ -192,6 +193,7 @@ class FontFace:
             else:
                 boxes = OutlineBoxes(self.data, self.index, self.family, outlines)
                 self.standard_stems = StandardStems.read(font, outlines)
+                self.stem_hints = StemHints(self.data, self.index)
                 self.leaned_spans = Extents(boxes, 2)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
@@ -566,6 +568,7 @@ class FontFace:
             composites=self.composites,
             postscript=not self.truetype,
             standard_stems=self.standard_stems,
+            stem_hints=self.stem_hints,
             simulated_slant=self.simulated_slant,
             turned=self.turned,
             whole_pixels=self.scaled_widths.whole_pixels,
@@ -791,6 +794,7 @@ class FontFace:
                 composites=self.composites,
                 postscript=not self.truetype,
                 standard_stems=self.standard_stems,
+                stem_hints=self.stem_hints,
                 simulated_slant=self.simulated_slant,
                 turned=self.turned,
                 strike=self.strike(matrix, smoothing=smoothing, italic=synthetic_italic, bold=synthetic_bold),
@@ -892,6 +896,7 @@ class FontFace:
             slant=slant,
             postscript=not self.truetype,
             standard_stems=self.standard_stems,
+            stem_hints=self.stem_hints,
             scan_masks=scan_masks,
             plain_masks=plain_masks,
             plain_scale=tuple(64 * float(pixels) / units for pixels in (plain_width, whole)),
