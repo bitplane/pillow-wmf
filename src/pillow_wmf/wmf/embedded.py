@@ -40,14 +40,14 @@ def enhanced_metafile(source: bytes | memoryview, metafile: Metafile) -> bytes |
     """
     records = metafile.records
     first = records[0] if records else None
-    if not _comment(first):
+    if not is_chunk(first):
         return None
     count, total = HEADER.unpack_from(first.data)[5::3]
     if not count or count > len(records) or total > len(source):
         return None
     pieces, remaining = [], total
     for record in islice(records, count):
-        if not _comment(record):
+        if not is_chunk(record):
             return None
         *_, chunk_count, size, left, chunk_total = HEADER.unpack_from(record.data)
         data = memoryview(record.data)[HEADER.size : HEADER.size + size]
@@ -92,14 +92,15 @@ def first_chunk(record) -> bytes | None:
 
     Whether the wrapper is intact takes the whole file to tell.
     """
-    if not _comment(record):
+    if not is_chunk(record):
         return None
     *_, count, size, left, total = HEADER.unpack_from(record.data)
     data = record.data[HEADER.size : HEADER.size + size]
     return data if count and len(data) == size <= MAX_CHUNK and size + left == total else None
 
 
-def _comment(record) -> bool:
+def is_chunk(record) -> bool:
+    """Whether a WMF record is a comment with a part of an embedded EMF, usable or not."""
     return (
         getattr(record, "kind", None) == RecordType.ESCAPE
         and record.escape_function == MFCOMMENT

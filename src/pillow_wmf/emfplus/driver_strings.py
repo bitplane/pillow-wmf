@@ -20,9 +20,10 @@ from . import aliased
 from .constants import DriverStringOption, FontStyle
 from .drawing import DrawDriverString
 from .east_asia import UPRIGHT
-from .glyphs import Realization, Smoothing
+from .glyphs import Realization, Smoothing, design_advance
 from .objects import Font
-from .single import Matrix, PointF, add, f32, sub
+from .outline import extent
+from .single import Matrix, PointF, RectF, add, f32, sub
 from .text_engine import NO_GLYPH, Text, TextEngine, TextMode, font_scale, resolve, vector
 from .text_layers import Layer
 
@@ -179,6 +180,59 @@ def driver_string_layers(
         if spans and record.options & DriverStringOption.REALIZED_ADVANCE:
             begin = text.following(realization)
     return layers
+
+
+def _whole_text(engine: TextEngine, record: DrawDriverString, font: Font, stage: aliased.Stage, page: float):
+    request, face = resolve(engine.fonts, font)
+    glyphs = _glyphs(engine, record, request, face)
+    return _DriverText(record, font, face, glyphs, stage, font_scale(font.unit, stage.dpi, page), engine.fonts)
+
+
+def realized_positions(
+    engine: TextEngine,
+    record: DrawDriverString,
+    font: Font,
+    stage: aliased.Stage,
+    mode: TextMode,
+    *,
+    page: float = 1.0,
+) -> list[PointF] | None:
+    """Where ``REALIZED_ADVANCE`` puts the glyphs of a record, in world units."""
+    text = _whole_text(engine, record, font, stage, page)
+    realization, inverse = engine.realize(text, mode), stage.matrix.inverse()
+    if realization is None or inverse is None:
+        return None
+    (dx, dy), mapped = text.offset, inverse.mapper()
+    places = (mapped(*place) for place in text.places(realization)[1:])
+    return [text.positions[0], *((sub(x, dx), sub(y, dy)) for x, y in places)]
+
+
+def driver_string_box(
+    engine: TextEngine,
+    record: DrawDriverString,
+    font: Font,
+    stage: aliased.Stage,
+    mode: TextMode,
+    *,
+    page: float = 1.0,
+) -> RectF | None:
+    """The box in pixels around the cells of the glyphs, from the font's ascent to its descent."""
+    text = _whole_text(engine, record, font, stage, page)
+    face, realization = text.face, engine.realize(text, mode)
+    if realization is None:
+        return None
+    metrics, matrix = face.design_metrics, stage.matrix.linear()
+    if text.shape is not None:
+        matrix = (text.shape @ matrix).linear()
+    top, bottom, mapped = f32(-metrics.ascent * text.unit), f32(metrics.descent * text.unit), matrix.mapper()
+    points = []
+    for index, (x, y) in zip(text.glyphs, text.places(realization), strict=True):
+        width = f32(design_advance(face, index, embolden=text.wider) * text.unit)
+        cell = (0.0, top), (width, top), (0.0, bottom), (width, bottom)
+        corners = (mapped(-down, across) if text.vertical else mapped(across, down) for across, down in cell)
+        points += [(add(x, across), add(y, down)) for across, down in corners]
+    left, top, right, bottom = extent(points)
+    return left, top, sub(right, left), sub(bottom, top)
 
 
 def _upright_spans(fonts: FontCollection, record: DrawDriverString, face: FontFace) -> set[tuple[int, int]]:

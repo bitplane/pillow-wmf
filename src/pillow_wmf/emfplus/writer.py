@@ -3,7 +3,7 @@
 from ..emf import Metafile
 from ..emf.variable import Comment
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
-from .constants import RecordType
+from .constants import VERSION_1_1, RecordType
 from .fixed import EndOfFile, GetDC
 from .objects import GraphicsObject, UnknownObject
 from .records import Record, UnknownRecord, record_type
@@ -29,9 +29,16 @@ class Writer:
     out; give ``metafile`` the bounds.
     """
 
-    def __init__(self, *, dual: bool = False, dpi: tuple[int, int] = (96, 96), display: bool = True):
+    def __init__(
+        self,
+        *,
+        dual: bool = False,
+        dpi: tuple[int, int] = (96, 96),
+        display: bool = True,
+        version: int = VERSION_1_1,
+    ):
         self.dual = dual
-        self._records = [self._encode(Header(device_flags=int(display), dpi_x=dpi[0], dpi_y=dpi[1], dual=dual))]
+        self._records = [self._encode(Header(version, int(display), *dpi, dual=dual))]
         self._pending: list[Record | UnknownRecord] = []
         self._size = 0
 
@@ -77,6 +84,11 @@ class Writer:
         self.add(GetDC())
         self.gdi(*records)
 
+    def records(self, closing: tuple = ()) -> tuple:
+        """The EMF records so far, completed, with those of ``closing`` before the end-of-file record of EMF+."""
+        self._flush()
+        return *self._records, *closing, self._encode(EndOfFile())
+
     def metafile(
         self,
         *,
@@ -86,6 +98,4 @@ class Writer:
         description: str | None = None,
     ):
         """The file so far, completed. Its parameters are those of ``emf.Metafile.build``."""
-        self._flush()
-        records = (*self._records, self._encode(EndOfFile()))
-        return Metafile.build(records, bounds=bounds, frame=frame, device=device, description=description)
+        return Metafile.build(self.records(), bounds=bounds, frame=frame, device=device, description=description)

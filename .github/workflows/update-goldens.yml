@@ -139,6 +139,8 @@ on:
           - script-layouts
           - script-rules
           - script-nested
+          - script-called
+          - script-clusters
           - vertical-faces
           - vertical-places
           - vertical-boxes
@@ -156,6 +158,7 @@ on:
           - opengl
           - face-metrics
           - wmf-conversion
+          - wmf-to-emf
   push:
     branches: [master]
     paths:

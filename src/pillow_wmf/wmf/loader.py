@@ -100,15 +100,22 @@ def picture(data: bytes, limits: Limits | None = None) -> tuple[Metafile, Enhanc
     limits = limits if limits is not None else Limits()
     metafile = read(data, limits)
     source = memoryview(data)[PLACEABLE_SIZE if data.startswith(PLACEABLE_KEY) else 0 :]
+    return metafile, embedded_picture(source, metafile, limits)
+
+
+def embedded_picture(
+    source: bytes | memoryview, metafile: Metafile, limits: Limits | None = None
+) -> EnhancedMetafile | None:
+    """The EMF of an intact wrapper, given the bytes of the WMF without a placeable header."""
     embedded = enhanced_metafile(source, metafile)
     if embedded is None or not emf_loader.accepts(embedded[: emf_loader.HEADER_BYTES]):
-        return metafile, None
+        return None
     try:
-        return metafile, emf_loader.read(embedded, limits)
+        return emf_loader.read(embedded, limits)
     except ResourceLimitError:
         raise
     except FormatError:
-        return metafile, None
+        return None
 
 
 def play_into(

@@ -23,6 +23,7 @@ from itertools import accumulate, pairwise
 from math import isfinite
 
 from ..budget import charge_bitmap_work
+from ..font import FontFace
 from ..numeric import trunc_div
 from ..scripts import ARABIC, DEVANAGARI, SYRIAC, THAANA
 from . import aliased, string_layout
@@ -85,6 +86,42 @@ class _Span:
 class _Block(ShapedLines):
     """Lines of text in units of 1/2048 em."""
 
+    def _whole_lines(self) -> tuple[list[Placed], int]:
+        lines, total = self._lines()
+        if self.trimming == StringTrimming.ELLIPSIS_PATH and self._shorten(lines):
+            lines, total = self._lines()
+        return lines, total
+
+    def _height(self, total: int) -> tuple[float, int]:
+        """The height of so many units of lines in world units, and the units that they leave free."""
+        height = divide(float(total), self.scale)
+        if self.format is None or self.format.leading_margin:
+            height = add(f32(self.size * 0.125), height)
+        return height, rounded(f32(self.down * self.scale)) - rounded(f32(self.scale * height))
+
+    def measure(self) -> RectF | None:
+        """The box around the lines in world units."""
+        if not self.across >= 0 or not self.characters or self.shaped.broken:
+            return None
+        lines, total = self._whole_lines()
+        if not lines:
+            return None
+        height, free = self._height(total)
+        down = 0
+        match self.format.line_alignment if self.format is not None else StringAlignment.NEAR:
+            case StringAlignment.CENTER:
+                down = trunc_div(free, 2)
+            case StringAlignment.FAR:
+                down = free
+        begin = min(placed.left for placed in lines) - self.leading
+        end = max(placed.left + placed.length for placed in lines) + self.trailing
+        along = divide(float(begin), self.scale), divide(float(end - begin), self.scale)
+        across = divide(float(down), self.scale), height
+        x, y = self.rect[:2]
+        if self.vertical:
+            along, across = across, along
+        return add(x, along[0]), add(y, across[0]), along[1], across[1]
+
     def draw(self) -> list[Drawn]:
         """What is drawn in turn."""
         shaped = self.shaped
@@ -92,19 +129,14 @@ class _Block(ShapedLines):
             return []
         # GDI+ gives up where it reaches a run that is too long for its tables.
         too_long = min((run.start for run in shaped.runs if (run.end - run.start) * 3 // 2 + 16 > 0xFFFF), default=None)
-        lines, total = self._lines()
-        if self.trimming == StringTrimming.ELLIPSIS_PATH and self._shorten(lines):
-            lines, total = self._lines()
+        lines, total = self._whole_lines()
         if not lines or (too_long is not None and lines[-1].line.end > too_long):
             return []
         self.guessed = any(placed.guessed for placed in lines)
         for font in (self.font, *self.substitutes.values()):
             if not font.realize(upright=bool(shaped.cells)):
                 return []
-        height = divide(float(total), self.scale)
-        if self.format is None or self.format.leading_margin:
-            height = add(f32(self.size * 0.125), height)
-        free = rounded(f32(self.down * self.scale)) - rounded(f32(self.scale * height))
+        _, free = self._height(total)
         room, top, down = rounded(f32(self.down * self.scale)), 0, 0
         match self.format.line_alignment if self.format is not None else StringAlignment.NEAR:
             case StringAlignment.CENTER:
@@ -650,13 +682,10 @@ def string_layers(
     if clips and not (width > 0 and height > 0 and _reaches(record.layout, stage)):
         return []
     request, face = resolve(engine.fonts, font)
-    vertical = bool(flags & Flag.DIRECTION_VERTICAL)
-    text = PlacedText(font, face, (), stage, font_scale(font.unit, stage.dpi, page), engine.fonts, vertical=vertical)
+    text = _placed(engine, face, format, font, stage, page)
     if not text.size > 0 or not isfinite(text.size) or stage.matrix.inverse() is None:
         return []
-    sized = SizedFace(engine, text, mode, (format or PLAIN).tracking)
-    parts = code_units(record.text), record.layout, format, font.style, sized
-    charge_bitmap_work(STRING_WORK + CHARACTER_WORK * len(record.text))
+    parts = _parts(engine, record, format, font, text, mode)
     layout = string_layout.Line(*parts)
     result = layout.draw()
     if result is not None:
@@ -688,6 +717,34 @@ def string_layers(
             pen = PenStyle(item.width, UnitType.PIXEL)
             layers.append(Layer(aliased.stroke_shape(polyline((item.start, item.end)), pen, own), own.ink, grid))
     return layers
+
+
+def _placed(engine: TextEngine, face: FontFace, format: StringFormat | None, font: Font, stage, page: float):
+    vertical = bool(format is not None and format.flags & Flag.DIRECTION_VERTICAL)
+    return PlacedText(font, face, (), stage, font_scale(font.unit, stage.dpi, page), engine.fonts, vertical=vertical)
+
+
+def _parts(engine: TextEngine, record: DrawString, format: StringFormat | None, font: Font, text, mode: TextMode):
+    """What lays out the text of a record."""
+    charge_bitmap_work(STRING_WORK + CHARACTER_WORK * len(record.text))
+    sized = SizedFace(engine, text, mode, (format or PLAIN).tracking)
+    return code_units(record.text), record.layout, format, font.style, sized
+
+
+def string_box(
+    engine: TextEngine,
+    record: DrawString,
+    format: StringFormat | None,
+    font: Font,
+    stage: aliased.Stage,
+    mode: TextMode,
+    *,
+    page: float = 1.0,
+) -> RectF | None:
+    """What GDI+ measures of a record in world units, with the margins beside its lines. None without a line."""
+    request, face = resolve(engine.fonts, font)
+    parts = _parts(engine, record, format, font, _placed(engine, face, format, font, stage, page), mode)
+    return _Block(*parts, shaping=engine.shaping, stand_ins=Fallback(engine.fonts, face, request)).measure()
 
 
 def _reaches(rect: tuple[float, float, float, float], stage: aliased.Stage) -> bool:

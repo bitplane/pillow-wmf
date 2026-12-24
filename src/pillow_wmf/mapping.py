@@ -281,18 +281,23 @@ class Mapping:
         """Whether the realized FLOAT transform leaves both axes unchanged."""
         return all(float32(scale) == 1 for scale in self.linear_scale)
 
+    def last_unit(self, width: int) -> int:
+        """How far the page is moved to mirror it on a surface of a width.
+
+        GDI's MirrorWindowOrg converts the last device pixel to a logical
+        integer with signed truncation before mapping back. At 3/2 scale the
+        reflection origin is 126, not 127. A collapsed page has no such unit.
+        """
+        (window, _), (viewport, _) = self.extents
+        return trunc_div((width - 1) * window, viewport) if viewport else 0
+
     def _axes(self):
         windows, viewports = self.extents
         for i in range(2):
             viewport, window = viewports[i], windows[i]
             window_origin, viewport_origin = self.window_origin[i], self.viewport_origin[i]
             if i == 0 and self.rtl:
-                # GDI's MirrorWindowOrg converts the last device pixel to a
-                # logical integer with signed truncation before mapping back.
-                # At 3/2 scale the reflection origin is 126, not 127.
-                # A collapsed page has no such unit.
-                last = trunc_div((self.surface_width - 1) * window, viewport) if viewport else 0
-                window_origin += last
+                window_origin += self.last_unit(self.surface_width)
                 viewport = -viewport
                 viewport_origin = -viewport_origin
             viewport = _page_extent(viewport, window)

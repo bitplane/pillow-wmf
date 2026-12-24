@@ -46,6 +46,7 @@ from ..constants import (
     ETO_IGNORELANGUAGE,
     ETO_OPAQUE,
     ETO_PDY,
+    ETO_RTLREADING,
     FLOODFILLBORDER,
     GM_ADVANCED,
     GM_COMPATIBLE,
@@ -60,7 +61,10 @@ from ..constants import (
     RGN_DIFF,
     SRCCOPY,
     STOCK_OBJECT,
+    TA_CENTER,
+    TA_RTLREADING,
 )
+from ..dib_header import DIBHeader
 from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure, circle_box
 from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
 from ..gdi import Call, Handle, InvalidOperation
@@ -93,6 +97,7 @@ from ..raster_state import (
 )
 from ..stroke import frame_pen, is_hairline, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
+from ..text_layout import TextAlignment
 from ..text_preparation import accepted_texts, text_path_figures
 from ..trace import TraceContext
 from ..transfer import is_monochrome, monochrome_pattern
@@ -368,6 +373,11 @@ class _State(DrawingState):
     # whatever transform follows, until RestoreDC.
     world_transformed: bool = False
 
+    # With ``Recorder``'s ``page_width``: what the window's origin is written with beside its own, and the alignment
+    # as it is written.
+    mirror_shift: int = 0
+    written_alignment: int = 0
+
     transform_changed: bool = False
     recording = True
 
@@ -416,6 +426,11 @@ class Recorder(TraceContext):
     ExtTextOut. With ``as_windows`` they are all written as they were given,
     also those that weren't drawn, and Hebrew and Arabic draw in another order.
     Without it they draw as the call did.
+
+    A right-to-left layout mirrors the page at ``page_width`` pixels. That is
+    the width of the device, where playback mirrors it, unless given: then the
+    page is written so that it plays as the calls draw it, which takes another
+    origin, arc direction, text alignment and reading order than Windows writes.
     """
 
     scale_rounding = staticmethod(float32)
@@ -428,16 +443,18 @@ class Recorder(TraceContext):
         trace_calls: bool = False,
         fonts: FontCollection | None = None,
         as_windows: bool = False,
+        page_width: int | None = None,
     ):
         super().__init__(trace_calls=trace_calls)
         self._as_windows = as_windows
+        self._page_width = page_width
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts
         self.device = device
         self.micrometres = device.micrometres
         self.records: list = []
         mapping = Mapping.pixels(device=device)
-        mapping.surface_width = device.pixels[0]
+        mapping.surface_width = device.pixels[0] if page_width is None else page_width
         self._state = _State(mapping)
         # What changing the clip region may cost.
         self._budget = GeometryBudget.for_picture(
@@ -710,7 +727,8 @@ class Recorder(TraceContext):
             self._budget.keep(state.saved_clips)
             return [fixed.SaveDC()]
         if name in STATE_CALLS:
-            return self._change_state(name, a, state)
+            records = self._change_state(name, a, state)
+            return records if self._page_width is None else [_placed(record, state) for record in records]
         handler = getattr(self, f"_record_{name}", None)
         if handler is None:
             # Every GDI operation has a recording; preparation rejects other names.
@@ -730,7 +748,26 @@ class Recorder(TraceContext):
         handler(a, state, records)
         if name == "arc_to":
             state.transform_changed = False  # Used once the line to the arc has its start.
+        if records and self._page_width is not None:
+            records = self._follow_layout(state, records)
         return records
+
+    def _follow_layout(self, state: _State, records: list) -> list:
+        """The records of a drawing call, after what they need written as the layout has changed since it was."""
+        mapping, result = state.mapping, []
+        shift = mapping.last_unit(self._page_width) - mapping.last_unit(self.device.pixels[0]) if mapping.rtl else 0
+        if shift != state.mirror_shift:
+            state.mirror_shift = shift
+            result.append(_shifted(state))
+        for record in records:
+            if isinstance(record, text.ExtTextOutW):
+                alignment, options = _reading(state, record.options)
+                if alignment != state.written_alignment:
+                    state.written_alignment = alignment
+                    result.append(fixed.SetTextAlign(alignment))
+                record = replace(record, options=options)
+            result.append(record)
+        return result
 
     @staticmethod
     def _change_state(name: str, a: dict, state: _State) -> list:
@@ -758,7 +795,7 @@ class Recorder(TraceContext):
         self._created(state, _Object(STOCK_OBJECT_KINDS[index], stock=index, style=style, request=request))
 
     def _record_create_pen(self, a, state, records):
-        style, width, color = a["style"], a["width"], a["color"]
+        style, width, color = a["style"], abs(a["width"]), a["color"]  # A pen keeps its width without a sign.
         if style & 15 == PS_NULL:
             # CreatePen returns the stock NULL_PEN for PS_NULL.
             self._created(state, _Object("pen", stock=NULL_PEN, style=PS_NULL))
@@ -973,9 +1010,9 @@ class Recorder(TraceContext):
         if mapping.rtl:
             sx = -sx  # A mirrored DC's page runs leftward.
         (px, py), (mx, my) = self.device.pixels, self.device.millimetres
-        # GDI multiplies by the 100 last across and first down.
-        across, down = rounded(rounded(mx * sx) * 100), rounded(rounded(sy * 100) * my)
-        return rounded(Fraction(across) / px), rounded(Fraction(down) / py)
+        # GDI divides by the pixels first across and last down.
+        across, down = rounded(sx * 100), rounded(rounded(sy * 100) * my)
+        return rounded(Fraction(across) * Fraction(rounded(Fraction(mx) / px))), rounded(Fraction(down) / py)
 
     def _text_record(self, state, x, y, units, options, rectangle, advances, bounds):
         data = b"".join(ord(unit).to_bytes(2, "little") for unit in units)
@@ -1083,7 +1120,7 @@ class Recorder(TraceContext):
 
     def _record_select_palette(self, a, state, records):
         handle = a["handle"]
-        if handle is None:
+        if handle is None or self._object(state, handle).null:
             return  # As a null object selection.
         index, state.palette_object = self._written(state, handle, records)
         if not state.palette_object.null:
@@ -1138,10 +1175,14 @@ class Recorder(TraceContext):
         axis reverses it. Where the mode fixes the scale, GDI goes by the mode
         alone: the units of all but MM_TEXT run upward.
         """
-        mode = state.mapping.mode
-        if state.mapping.graphics_mode != GM_COMPATIBLE or mode == MM_TEXT:
+        mapping, mode = state.mapping, state.mapping.mode
+        if mapping.graphics_mode != GM_COMPATIBLE:
             return state.arc_direction
-        across, down = self._mirrored(state) if mode in (MM_ISOTROPIC, MM_ANISOTROPIC) else (False, True)
+        across, down = self._mirrored(state)
+        if self._page_width is not None:
+            across ^= mapping.rtl  # The layout mirrors the page too, which Windows doesn't count.
+        elif mode not in (MM_ISOTROPIC, MM_ANISOTROPIC):
+            across, down = False, mode != MM_TEXT
         return state.arc_direction if across == down else 3 - state.arc_direction
 
     def _arc_direction(self, state, records):
@@ -1646,14 +1687,16 @@ class Recorder(TraceContext):
         """The pixels between two opposite corners, without the right and bottom ones.
 
         A ``mirrored`` transfer leaves out those of its second corner instead,
-        which a page that runs backward has on the left or at the top.
+        which a page that runs backward has on the left or at the top. A
+        right-to-left DC always leaves out the left one.
         """
         place = state.mapping.device_point if mirrored else state.mapping.edge_point
         first, last = _wrapped(place(x, y)), _wrapped(place(x + width, y + height))
         left, top, right, bottom = _box((first, last))
         if left == right or top == bottom:
             return None
-        dx, dy = (int(mirrored and a > b) for a, b in zip(first, last, strict=True))
+        dx = int(mirrored and (first[0] > last[0] or state.mapping.rtl))
+        dy = int(mirrored and first[1] > last[1])
         return left + dx, top + dy, right - 1 + dx, bottom - 1 + dy
 
     def _blend_bounds(self, state, x, y, width, height) -> Rect | None:
@@ -1868,15 +1911,20 @@ class Recorder(TraceContext):
     def _record_set_dib_to_device(self, a, state, records):
         usage, first, count = a["color_usage"], a["start_scan"], a["scan_count"]
         height = dib_height(a["source"].data) or 0
+        ends = [abs(height)]
+        if _from_wmf(a):  # Playback stops at the last line that it draws, but not in a bitmap that starts at the top.
+            ends = [height, a["src_y"] + a["height"]] if height >= 0 else []
         # GDI subtracts without a sign, so a first line past the last one leaves the count as it is.
-        lines = min(count, (abs(height) - first) & 0xFFFFFFFF)
+        lines = min([count, *((end - first) & 0xFFFFFFFF for end in ends)])
+        if _from_wmf(a):
+            count = lines
         info, bits, faults = recorded_dib(a["source"], usage, lines)
         if not lines:
             return
         if not isinstance(a["source"], PlayedSource):
             info, bits = with_every_colour(a["source"], usage, info, bits)
-        values = {key: a[key] for key in ("x", "y", "src_x", "src_y", "start_scan", "scan_count")}
-        values |= {"src_width": a["width"], "src_height": a["height"], "usage": usage}
+        values = {key: a[key] for key in ("x", "y", "src_x", "src_y", "start_scan")}
+        values |= {"src_width": a["width"], "src_height": a["height"], "scan_count": count, "usage": usage}
         x, y = state.mapping.device_point(a["x"], a["y"])  # Its size is in pixels.
         left, top, right, bottom = _box(map(_wrapped, ((x, y), (x + a["width"], y + a["height"]))))
         bounds = (left, top, right - 1, bottom - 1)
@@ -1901,11 +1949,15 @@ class Recorder(TraceContext):
                 block = with_every_colour(a["source"], a["color_usage"], *block)
             if self._as_windows and a["color_usage"] == DIB_PAL_INDICES and _depth(block[0]) in (1, 32):
                 faults ^= {"usage"}  # Windows gives bounds to the one that draws nothing, and none to the other.
-        mirrored = not state.mapping.rotated
+        stops = {"size", "planes", "masks", "usage", "order"}
+        copies = a["rop"] >> 16 & 255 == SRCCOPY >> 16
+        if copies:  # GDI has SetDIBitsToDevice copy a part of the bitmap at its own size.
+            stops -= {"masks"} if _copies_part(a, block[0]) else {"order"}
+        mirrored = copies and not state.mapping.rotated
         bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"], mirrored=mirrored)
         self._transfer(
             bitmaps.StretchDIBits,
-            None if faults & {"size", "planes", "masks", "usage"} else bounds,
+            None if faults & stops else bounds,
             values,
             state,
             records,
@@ -2042,6 +2094,14 @@ def _from_wmf(a) -> bool:
     return isinstance(source, PlayedSource) and source.from_wmf
 
 
+def _copies_part(a, info: bytes) -> bool:
+    """Whether a transfer with a DIB of this header keeps its size, and stays within it."""
+    header = DIBHeader.read(info)
+    across, down = a["src_width"], a["src_height"]
+    within = 0 <= a["src_x"] <= header.width - across and 0 <= a["src_y"] <= abs(header.height) - down
+    return within and (a["width"], a["height"]) == (across, down) and min(across, down) > 0
+
+
 def _monochrome_blit(a, state) -> dict:
     """The arguments of a transfer, with the bitmap that playback makes of a DIB with a black and white table.
 
@@ -2095,6 +2155,39 @@ def _matrix(a) -> tuple[float, ...]:
 def _record_world(a, state) -> list:
     """SetWorldTransform, and MWT_SET as well, are written both ways, one after the other."""
     return [fixed.SetWorldTransform(*_matrix(a)), fixed.ModifyWorldTransform(*_matrix(a), MWT_SET)]
+
+
+def _shifted(state) -> fixed.SetWindowOrgEx:
+    """The window's origin, as it is written."""
+    x, y = state.mapping.window_origin
+    return fixed.SetWindowOrgEx(x + state.mirror_shift, y)
+
+
+def _reading(state, options: int = 0) -> tuple[int, int]:
+    """The alignment and options of a text as they are written.
+
+    A right-to-left layout exchanges the edges to align with and the two
+    reading orders, but playback does neither.
+    """
+    flags = _dword(state.text_state.alignment)
+    if not state.mapping.rtl:
+        return flags, options
+    alignment = TextAlignment.read(flags, rtl=True).mirrored(True)
+    leftward = alignment.reading or options & ETO_RTLREADING
+    flags = flags & ~(TA_CENTER | TA_RTLREADING) | alignment.horizontal | (0 if leftward else TA_RTLREADING)
+    return flags, options & ~ETO_RTLREADING
+
+
+def _placed(record, state):
+    """A record of the page as it is written for a ``page_width``."""
+    if isinstance(record, fixed.SetWindowOrgEx):
+        return _shifted(state)
+    if isinstance(record, fixed.SetTextAlign):
+        state.written_alignment, _ = _reading(state)
+        return fixed.SetTextAlign(state.written_alignment)
+    if isinstance(record, fixed.SetMapMode) and not MM_TEXT <= record.mode <= MM_ANISOTROPIC:
+        return fixed.SetLayout(state.mapping.layout)  # The call takes a layout off, but not its record.
+    return record
 
 
 def _record_modified_world(a, state) -> list:

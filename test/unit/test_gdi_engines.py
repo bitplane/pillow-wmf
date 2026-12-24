@@ -31,6 +31,7 @@ RAFE, SIN_DOT = "\u05bf\u05c2"
 KO, YO, SARA_AM, NIKHAHIT, SARA_AA, MAI_EK = "\u0e01\u0e0d\u0e33\u0e4d\u0e32\u0e48"
 LAO_KO, LAO_MAI_EK = "\u0e81\u0ec8"
 HAA, RAA, ABAFILI = "\u0780\u0783\u07a6"
+ACUTE = "\u0301"
 BLANK, CIRCLE, ZWSP, ZWJ, RLM = " \u25cc\u200b\u200d\u200f"
 
 
@@ -88,8 +89,8 @@ def test_a_form_with_two_points_needs_no_form_with_one_in_the_font():
     ("text", "glyphs", "widths", "places"),
     [
         (BET + PATAH, PATAH + BET, [0, 560], [150, 0]),
-        # The point after a dagesh that has no form with its letter is a first one as well, any other keeps its width.
-        (BET + DAGESH + PATAH, PATAH + DAGESH + BET, [0, 0, 560], [150, 280, 0]),
+        # The point after another keeps its width, also after a dagesh that has no form with its letter.
+        (BET + DAGESH + PATAH, PATAH + DAGESH + BET, [260, 0, 560], [0, 280, 0]),
         (BET + HOLAM + PATAH, PATAH + HOLAM + BET, [260, 0, 560], [0, 210, 0]),
         (PATAH, PATAH, [260], [0]),
     ],
@@ -139,6 +140,26 @@ def test_hebrew_points_in_bitmap_and_vector_fonts(text, codes, raster, vector):
         widths = [width for item in items for width in item.advances]
         places = [right for item in items for right, _ in item.offsets or [(0, 0)] * len(item.glyphs)]
         assert (bytes(glyphs), widths, places) == (codes, *expected)
+
+
+@pytest.mark.parametrize("kind", ["raster", "vector"])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("A" + ACUTE + "AA", [(False, 22), (True, 27)]),
+        ("AA" + ACUTE * 2, [(True, 12), (False, 37)]),
+        (ACUTE + "A", [(False, 12), (True, 10)]),
+    ],
+)
+def test_an_accent_that_a_bitmap_or_vector_font_lacks_takes_its_letter_to_another_font(kind, text, expected):
+    """As Windows draws it, where the letters that keep their font stand after the advances of those before."""
+    fonts = FontCollection(BitmapFontFace.from_bytes((FONTS / f"hebrew-{kind}.fon").read_bytes()))
+    request = replace(request_of(f"Hebrew {kind.title()}"), height=-20, charset=177)
+    preparation = RasterContext(1, 1, fonts=fonts)._text_preparation()
+    assert has_complex(text, fonts.resolve(request), spaced=True)
+    run = TextRun(request, fonts.resolve(request), text, advances=(12, 10, 14, 13)[: len(text)])
+    laid = ComplexRun(preparation, run, False)
+    assert [(item.strike is laid.strike, item.width) for item in laid.items] == expected
 
 
 @pytest.mark.parametrize("name", ["hebrew-raster.fon", "hebrew-vector.fon"])

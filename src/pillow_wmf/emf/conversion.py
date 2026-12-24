@@ -1,0 +1,151 @@
+"""Convert a WMF to an EMF, as SetWinMetaFileBits does."""
+
+from __future__ import annotations
+
+import struct
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, RGN_COPY
+from ..mapping import UNITS_PER_INCH, ReferenceDevice, rounded
+from . import variable
+from .constants import CommentIdentifier, PublicComment
+from .file import Metafile
+from .loader import FRAME_UNITS_PER_INCH
+from .recorder import RECORDING_DEVICE, Recorder
+
+if TYPE_CHECKING:
+    from ..placement import Placement
+    from ..text import FontCollection
+    from ..wmf import Metafile as WindowsMetafile
+    from ..wmf.page import Page
+
+SIZED_MODES = (MM_ISOTROPIC, MM_ANISOTROPIC)
+WHITE_BRUSH, BLACK_PEN, SYSTEM_FONT, DEFAULT_PALETTE = 0, 7, 13, 15
+# Its identifiers, the version and the checksum of the WMF, flags and its size.
+WINDOWS_METAFILE = struct.Struct("<6I")
+
+
+def from_wmf(
+    metafile: WindowsMetafile,
+    *,
+    mode: int = MM_ANISOTROPIC,
+    extents: tuple[int, int] | None = None,
+    device: ReferenceDevice = RECORDING_DEVICE,
+    fonts: FontCollection | None = None,
+    as_windows: bool = False,
+) -> Metafile:
+    """The picture of a WMF as an EMF.
+
+    ``mode`` and ``extents`` are what the METAFILEPICT of the clipboard has
+    beside a WMF: the mapping mode that it starts in, and the size of the
+    picture, in 0.01 mm in the modes 7 and 8 and in units of the mode in the
+    others. Extents below zero only say what shape it has. By default they are
+    those of the placeable header, or else of the page that the records set.
+    Without either, the frame is put around what is drawn.
+
+    ``device`` is the one that the EMF is for. Give the ``fonts`` that the
+    picture is to be drawn with, as text is recorded with the places of its
+    letters. An EMF in the comments of the WMF, as ``GetWinMetaFileBits`` puts
+    it there, is returned as it is.
+
+    A record that cannot be converted raises ``UnsupportedOperation``. With
+    ``as_windows`` the EMF is what ``SetWinMetaFileBits`` makes: it has no use
+    for the page or the place of the placeable box, takes only extents above
+    zero in the modes 7 and 8, or else the size of the device, and leaves out
+    calls that fail.
+    """
+    from ..wmf import embedded, loader
+    from ..wmf.player import Playback
+
+    if mode not in (MM_TEXT, *SIZED_MODES, *UNITS_PER_INCH):
+        raise ValueError(f"Unknown mapping mode: {mode}")
+    prefix = metafile.to_bytes()
+    metafile = replace(metafile, placeable=None)
+    source = metafile.to_bytes()
+    intact = loader.embedded_picture(source, metafile)
+    if intact is not None:
+        return intact
+
+    box = loader.placement(prefix[: loader.HEADER_BYTES])
+    if as_windows:
+        size = extents if extents is not None or box is None else _size(box, device)
+        size = size if mode in SIZED_MODES and size is not None and min(size) > 0 else None
+    else:
+        pict = None if extents is None else loader.MetafilePict(mode, *extents)
+        page = (pict and pict.page()) or box or loader.find_page(source, mode)
+        size = None if page is None else _size(page, device)
+    pixels = device.pixels
+    if size is not None:
+        pixels = tuple(
+            rounded(extent * across / (100 * length))
+            for extent, across, length in zip(size, device.pixels, device.millimetres, strict=True)
+        )
+        if as_windows and not all(pixels):
+            raise ValueError("Windows does not convert a picture of less than a pixel")
+
+    width = None if as_windows else max(1, pixels[0])  # Windows mirrors a page at the device's, and loses it.
+    recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width)
+    recorder.extend_limits(metafile.byte_count)
+    # Windows can give the WMF back from this comment, but not if it was itself made from an EMF.
+    commented = mode == MM_ANISOTROPIC and not (metafile.records and embedded.is_chunk(metafile.records[0]))
+    if commented:
+        recorder.records.append(_comment(metafile, source))
+    if mode != MM_TEXT:
+        recorder.set_map_mode(mode)
+    recorder.set_viewport_extent(*(max(1, side) for side in pixels))
+    if box is not None and mode in SIZED_MODES and not as_windows:
+        left, top, right, bottom = box.bounds
+        recorder.set_window_origin(left, top)
+        recorder.set_window_extent(right - left, bottom - top)
+    else:
+        recorder.set_window_extent(*(max(1, side) for side in pixels))
+    _play(Playback(metafile, recorder, strict=not as_windows), recorder)
+    frame = None if size is None else (0, 0, *size)
+    result = recorder.metafile(frame=frame)
+    if commented:
+        total = sum(struct.unpack(f"<{result.header.size // 4}I", result.to_bytes()))
+        result = replace(result, records=(_comment(metafile, source, -total & 0xFFFFFFFF), *result.records[1:]))
+    return result
+
+
+def _size(page: Placement | Page, device: ReferenceDevice) -> tuple[int, int]:
+    """The size of a picture in 0.01 mm. One of so many pixels has them on the device."""
+    if hasattr(page, "bounds"):
+        left, top, right, bottom = page.bounds
+        return tuple(
+            max(1, rounded(side * FRAME_UNITS_PER_INCH / page.units_per_inch)) for side in (right - left, bottom - top)
+        )
+    return tuple(
+        max(1, rounded(side * 100 * length / across))
+        for side, length, across in zip(page.size, device.millimetres, device.pixels, strict=True)
+    )
+
+
+def _comment(metafile: WindowsMetafile, source: bytes, checksum: int = 0) -> variable.Comment:
+    """The comment with the WMF. The checksum is to make the DWORDs of the whole EMF add up to zero."""
+    kinds = CommentIdentifier.PUBLIC, PublicComment.WINDOWS_METAFILE
+    return variable.Comment(WINDOWS_METAFILE.pack(*kinds, metafile.header.version, checksum, 0, len(source)) + source)
+
+
+def _play(playback, recorder: Recorder) -> None:
+    """Play all of the WMF, then undo what it left behind, in the order that Windows does."""
+    from ..wmf.variable import PolyPolygon
+
+    font = recorder._state.text_state.font
+    for index, record in enumerate(playback.metafile.records):
+        if isinstance(record, PolyPolygon) and not record.polygons and not record.trailing:
+            continue  # Windows leaves out a count of zero that ends the record, but not one with more after it.
+        if not playback.play_record(index, record):
+            break
+    for index in BLACK_PEN, WHITE_BRUSH:
+        recorder.select_object(recorder.get_stock_object(index))
+    recorder.select_palette(recorder.get_stock_object(DEFAULT_PALETTE))
+    if recorder._state.text_state.font is not font:
+        recorder.select_object(recorder.get_stock_object(SYSTEM_FONT))
+    recorder.ext_select_clip_region(None, RGN_COPY)
+    if playback.levels:
+        recorder.restore_dc(-len(playback.levels))
+    for handle in playback.slots:
+        if handle not in (playback.EMPTY, playback.UNAVAILABLE):
+            recorder.delete_object(handle)
