@@ -3190,12 +3190,12 @@ def beside_scripts(d):
 def fitted_hebrew(d):
     """Hebrew with explicit advances, level and turned, in faces with other widths on the device than their outlines have.
 
-    Letters read from the right lie at the far ends of their cells, which shows the widths that Uniscribe has for them:
-    in a face with rules for Latin, which it always lays out, and in one without.
+    Letters read from the right lie at the far ends of their cells, which shows the widths that Uniscribe has for them.
+    One face has a table of widths for each size, and the other's instructions make its letters narrower.
     """
     d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
     alef, both = "\u05d0", "\u05d0\u05d1"
-    for column, face in enumerate(("Pillow WMF Hebrew Fitted", "Pillow WMF Hebrew Fitted Plain")):
+    for column, face in enumerate(("Pillow WMF Hebrew Fitted", "Pillow WMF Hebrew Instructed")):
         left = 64 * column
         # The place, the turn in tenths of a degree, the text and its advances.
         cells = (
