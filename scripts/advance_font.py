@@ -9,7 +9,9 @@ those of ``POINTS``. ``P`` has posts, which move for all to see.
 
 Every letter is there once for each of ``SIZES`` in pixels to the em, which all
 divide the em. ``characters`` says where. ``advance-native.ttf`` asks for
-ClearType's native mode. The geometry and programs are original and dedicated
+ClearType's native mode. The flagged ones say in ``head`` that instructions
+change advances, and one of them has a table of other advances than those. The
+sized one says that instructions depend on the size. The geometry and programs are original and dedicated
 to the public domain under CC0 1.0.
 """
 
@@ -18,7 +20,14 @@ from pathlib import Path
 from across_font import ACROSS, NATIVE, box, built
 
 FONT_DIRECTORY = Path(__file__).resolve().parents[1] / "test/fonts"
-FACES = {"advance.ttf": "Pillow WMF Advance", "advance-native.ttf": "Pillow WMF Advance Native"}
+FACES = {
+    "advance.ttf": "Pillow WMF Advance",
+    "advance-native.ttf": "Pillow WMF Advance Native",
+    "advance-flagged.ttf": "Pillow WMF Flagged",
+    "advance-flagged-native.ttf": "Pillow WMF Flagged Native",
+    "advance-flagged-widths.ttf": "Pillow WMF Flagged Widths",
+    "advance-sized.ttf": "Pillow WMF Sized",
+}
 EM = 15840
 SIZES = 16, 11, 8, 24, 48
 WIDTH = 8  # The advance in pixels.
@@ -93,7 +102,11 @@ def font_bytes(name):
     prep = "PUSH[] 511 SCANCTRL[] PUSH[] 1 SCANTYPE[]"
     # The table has font units, but these are in 64ths of a pixel at any size.
     cvt = f" PUSH[] 0 {64 * WIDTH + 40} WCVTP[] PUSH[] 1 45 WCVTP[]"
-    return built(FACES[name], drawn, [0, 0], prep + cvt + NATIVE * ("native" in name), em=EM)
+    flags = 0x03 | 0x10 * ("flagged" in name) | 0x04 * ("sized" in name)
+    # Neither the scaled advance, 8, nor what the instructions make of it, 9.
+    widths = {16: 10} if "widths" in name else None
+    prep += cvt + NATIVE * ("native" in name)
+    return built(FACES[name], drawn, [0, 0], prep, em=EM, flags=flags, widths=widths)
 
 
 if __name__ == "__main__":

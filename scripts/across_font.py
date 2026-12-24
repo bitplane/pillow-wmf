@@ -258,9 +258,9 @@ def font_bytes(name):
     return built(FACES[name], drawn, cvt, prep, storage=len(TWILIGHT), smoothing=0x07 if "row" in name else 0x0F)
 
 
-def built(family, drawn, cvt, prep, *, em=EM, storage=0, smoothing=0x0F):
+def built(family, drawn, cvt, prep, *, em=EM, storage=0, smoothing=0x0F, flags=0x03, widths=None):
     """A font of glyphs by name, each with an advance, contours and instructions. The names of all but the first two
-    are their characters."""
+    are their characters. ``widths`` are pixels of all glyphs, by pixels per em, for ``hdmx``."""
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
     from fontTools.ttLib import newTable
@@ -311,6 +311,7 @@ def built(family, drawn, cvt, prep, *, em=EM, storage=0, smoothing=0x0F):
     builder.setupPost(keepGlyphNames=all(name.isascii() for name in drawn))
     font = builder.font
     # Fixed timestamps keep the font byte-for-byte reproducible.
+    font["head"].flags = flags
     font["head"].created = font["head"].modified = 3786912000
     for tag, text in (("fpgm", FONT_PROGRAM), ("prep", prep)):
         font[tag] = newTable(tag)
@@ -321,6 +322,9 @@ def built(family, drawn, cvt, prep, *, em=EM, storage=0, smoothing=0x0F):
     font["cvt "].values = array("h", cvt)
     font["gasp"] = newTable("gasp")
     font["gasp"].version, font["gasp"].gaspRange = 1, {0xFFFF: smoothing}
+    if widths:
+        font["hdmx"] = newTable("hdmx")
+        font["hdmx"].hdmx = {ppem: dict.fromkeys(drawn, width) for ppem, width in widths.items()}
     maxp = font["maxp"]
     maxp.maxFunctionDefs, maxp.maxStackElements, maxp.maxSizeOfInstructions = 6, 32, 2048
     maxp.maxStorage, maxp.maxZones, maxp.maxTwilightPoints = storage, 2, 2
