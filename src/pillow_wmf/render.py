@@ -28,6 +28,7 @@ logger = logging.getLogger("pillow_wmf")
 GDI_PLUS_MODES = (PlaybackMode.GDI_PLUS, PlaybackMode.GDI_PLUS_WINDOW)
 EMPTY_FALLBACK = "The file says that it has a GDI fallback, but it has no GDI records, so GDI draws nothing"
 EMPTY_PICTURE = "The header says that nothing was drawn in the picture, so it is blank"
+REFUSED = "Nothing in the file leaves a mark, so GDI+ fails to draw it, and the picture is blank"
 OPENGL = "The file holds a drawing made with OpenGL, which Windows doesn't play either, so it isn't in the picture"
 NOT_GDI = frozenset({EmfRecordType.HEADER, EmfRecordType.COMMENT, EmfRecordType.EOF})
 
@@ -73,6 +74,7 @@ def draw(
     metafile = emf_loader.read(data, limits) if loader is emf_loader else None
     header = _file_header(metafile) if metafile is not None else None
     fonts = carried.over(fonts)
+    refusals = []
 
     def drawn(playback: PlaybackMode, page, approximations: list):
         """The surface after drawing on a page of this colour, and its opacity where drawing has ended that of the page."""
@@ -90,6 +92,7 @@ def draw(
                 play(metafile, target, strict=True, limits=limits)
             else:
                 play_wmf(data, target, strict=True, limits=limits, map_mode=map_mode)
+                refusals.append(target.refused)
             return target.surface, target.alpha
         target = RasterContext(*size, fonts=fonts, background=page, limits=limits)
         if metafile is not None:
@@ -129,6 +132,8 @@ def draw(
         warnings = [warning] if warning else []
         if metafile is not None and metafile.header.empty:
             warnings.append(EMPTY_PICTURE)
+        elif any(refusals):
+            warnings.append(REFUSED)
         elif playback not in GDI_PLUS_MODES and header is not None and header.dual and not _gdi_records(metafile):
             warnings.append(EMPTY_FALLBACK)
         if metafile is not None and opengl.has_drawing(metafile):
@@ -176,7 +181,8 @@ def render(
     that was to be printed, counted from 0 as Pillow counts frames. Without such
     a page, ``EOFError`` is raised, as ``seek`` does. If the file ends within a
     page, that one is left out, and the ``info["wmf_warning"]`` of the one before
-    it says so.
+    it says so. A spool file of Windows 95 or 98 only names the EMF file of each
+    page. Give the path of such a file, or open it from there, with those beside it.
 
     ``size`` is the output canvas in pixels, of which there may be no more than the
     ``max_painted_pixels`` of ``limits``. ``dpi``, one number or a pair, asks
@@ -208,17 +214,17 @@ def render(
     ``info["wmf_fallback"]`` says what that was. If GDI draws such a file blank
     because it has no GDI records at all, ``info["wmf_warning"]`` says so, as it
     does of an EMF whose header says that nothing was drawn, which is always blank
-    and one pixel large in Pillow, and of one that holds a drawing made with
-    OpenGL, which Windows doesn't play either. Most files that have EMF+ leave text
-    to GDI, which on a bitmap does not see the picture and gives smoothed letters
-    dark edges. Both GDI+ modes also change plain files: for one, the placeable
-    bounds of a WMF then fill the canvas. The image's ``info["wmf_playback"]``
-    says which it was. With "gdi+" its ``info["wmf_alpha"]`` is the opacity, as
-    an image in mode L, in the rare case that the drawing has made the bitmap
-    translucent. In the GDI+ modes, what is drawn only close to what Windows
-    draws, such as the colours of CMYK images or lines that wrap inside Thai or
-    Lao words by ICU's dictionaries, is listed in ``info["wmf_approximations"]``
-    and logged as a warning.
+    and one pixel large in Pillow, of a WMF that GDI+ fails to draw because nothing
+    in it leaves a mark, and of an EMF that holds a drawing made with OpenGL, which
+    Windows doesn't play either. Most files that have EMF+ leave text to GDI, which
+    on a bitmap does not see the picture and gives smoothed letters dark edges. Both
+    GDI+ modes also change plain files: for one, the placeable bounds of a WMF then
+    fill the canvas. The image's ``info["wmf_playback"]`` says which it was. With
+    "gdi+" its ``info["wmf_alpha"]`` is the opacity, as an image in mode L, in the
+    rare case that the drawing has made the bitmap translucent. In the GDI+ modes,
+    what is drawn only close to what Windows draws, such as the colours of CMYK
+    images or lines that wrap inside Thai or Lao words by ICU's dictionaries, is
+    listed in ``info["wmf_approximations"]`` and logged as a warning.
 
     ``gdiplus_version`` is the version that the GDI+ modes draw like. GDI+ is
     started as version 1 by .NET Framework and as version 2 by .NET 5 and

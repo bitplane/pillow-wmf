@@ -11,6 +11,7 @@ from collections.abc import Iterable
 from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, field
+from functools import cached_property
 from io import BytesIO
 
 from fontTools.ttLib.sfnt import SFNTReader, readTTCHeader
@@ -30,6 +31,8 @@ from .limits import POINT_WORK
 from .playback import PlaybackError
 from .style_cost import StyleCost, style_cost
 from .text import FontCollection, FontSubstitution
+from .type1_font import Type1Metrics, as_opentype
+from .type1_program import is_program
 
 COLLECTION = b"ttcf"
 # Compressed fonts are none of them: they could unpack to any size.
@@ -42,6 +45,8 @@ VARIANTS = 0, 5
 FACE, ENTRY = 1 << 16, 64
 # The most components that a glyph may be put together from: FreeType takes no more points than that.
 COMPONENTS = 0x7FFF
+# The checksums that say no more of a font than that it is a Type 1 font.
+TYPE1_IDS = 1, 2
 TYPE1_FAMILY = re.compile(rb"/FamilyName\s*\(([^()]{1,100})\)")
 
 
@@ -56,6 +61,34 @@ class CarriedFont:
     adds: bool = False
     # Why it cannot be used, if that shows before it is read.
     problem: str = ""
+    # The file that a Type 1 font has its metrics in.
+    metrics: bytes = b""
+
+    @property
+    def size(self) -> int:
+        return len(self.data) + len(self.metrics)
+
+    @cached_property
+    def checksums(self) -> frozenset[int]:
+        """What the file may know the font by. Which of the files of a Type 1 font counts, no one says."""
+        return frozenset(map(_checksum, filter(None, (self.data, self.metrics))))
+
+
+@dataclass(frozen=True, eq=False)
+class CarriedDesign:
+    """Which design of a multiple master font a file asks for."""
+
+    # What it knows the font by: a checksum, and a number that means nothing outside of the program that printed.
+    font: bytes
+    values: tuple[int, ...]
+
+
+def _checksum(data: bytes) -> int:
+    """The checksum of a font file, by MS-EMFSPOOL."""
+    total = 0
+    for (word,) in struct.iter_unpack("<I", data[: len(data) // 4 * 4]):
+        total = 257 * total + word & 0xFFFFFFFF
+    return max(total, 2)
 
 
 @dataclass(frozen=True)
@@ -111,6 +144,8 @@ class _Read:
     cost: int = 0
     # Of the variable fonts among them, by their numbers, how many styles they have and what each takes.
     styles: dict[int, tuple[int, StyleCost]] = field(default_factory=dict)
+    # Why the design that was asked for cannot be had.
+    undesigned: str = ""
     # Those whose styles are damaged, with the reason.
     unstyled: dict[int, str] = field(default_factory=dict)
 
@@ -230,6 +265,44 @@ def _named(data: bytes, index: int) -> list[FontFace]:
     return faces
 
 
+def _clock(limits: Limits, size: int) -> WorkClock:
+    """As long as drawing a page may take whose fonts have so many bytes."""
+    clock = WorkClock(limits.max_geometry_points * POINT_WORK)
+    clock.grow(limits.stored(size))
+    return clock
+
+
+def _converted(font: CarriedFont, design: tuple[int, ...] | None, clock: WorkClock) -> bytes:
+    """A Type 1 font as the others are."""
+    try:
+        return as_opentype(font.data, font.metrics, design, clock)
+    except ResourceLimitError as error:
+        raise FormatError("It would take too long to read") from error
+
+
+def _designed(read: _Read, font: CarriedFont, design: tuple[int, ...] | None, clock: WorkClock) -> bytes:
+    """A Type 1 font at a design, or at its own if it has no such one."""
+    if design is not None:
+        try:
+            return _converted(font, design, clock)
+        except FormatError as error:
+            read.undesigned = str(error)
+    return _converted(font, None, clock)
+
+
+def _owner(design: CarriedDesign, fonts: dict) -> int | bytes | None:
+    """The place among the fonts of the one that a design is for."""
+    checksum = int.from_bytes(design.font[:4], "little")
+    masters = {
+        key: font
+        for key, ((_, font), *_) in fonts.items()
+        if font.part_of is None and is_program(font.data) and b"/WeightVector" in font.data
+    }
+    if checksum in TYPE1_IDS:
+        return next(iter(masters)) if len(masters) == 1 else None
+    return next((key for key, font in reversed(masters.items()) if checksum in font.checksums), None)
+
+
 class _StyleAllowance:
     """What the named styles of a page's fonts may take: as long as drawing it, and as much memory as one record.
 
@@ -238,8 +311,7 @@ class _StyleAllowance:
     """
 
     def __init__(self, limits: Limits, size: int):
-        self._clock = WorkClock(limits.max_geometry_points * POINT_WORK)
-        self._clock.grow(limits.stored(size))
+        self._clock = _clock(limits, size)
         self._memory = limits.memory
 
     def _allows(self, count: int, cost: StyleCost) -> bool:
@@ -269,7 +341,7 @@ def _checked(font: CarriedFont) -> bytes:
     if font.problem:
         raise FormatError(font.problem)
     if font.data[:4] not in SIGNATURES:
-        raise FormatError("It is no TrueType or OpenType font")
+        raise FormatError("It is no TrueType, OpenType or Type 1 font")
     return font.data
 
 
@@ -281,6 +353,8 @@ def _name(font: CarriedFont, number: int) -> str:
             return _families(font.data, 0)[0]
     except (FormatError, IndexError):
         pass
+    if Type1Metrics.accepts(font.metrics) and (name := Type1Metrics.read(font.metrics).family):
+        return name
     if found := TYPE1_FAMILY.search(font.data[: 1 << 16]):
         return found[1].decode("latin-1")
     return f"font {number} in the file"
@@ -290,21 +364,36 @@ class FontReader:
     """Reads the fonts that a file carries, each once as long as pages ask for it."""
 
     def __init__(self):
-        self._read: dict[tuple[CarriedFont, ...], _Read] = {}
+        # By the parts of each, and by the design that it has.
+        self._read: dict[tuple, _Read] = {}
 
-    def read(self, fonts: Iterable[CarriedFont], limits: Limits) -> CarriedFonts:
+    def read(self, fonts: Iterable[CarriedFont | CarriedDesign], limits: Limits) -> CarriedFonts:
         """The faces of fonts in the order of the file. Raises ``ResourceLimitError`` if they take too much."""
         whole: dict[int | bytes, list[tuple[int, CarriedFont]]] = {}
+        asked = []
         for number, font in enumerate(fonts, 1):
+            if isinstance(font, CarriedDesign):
+                asked.append((number, font))
+                continue
             key = number if font.part_of is None else font.part_of
             if not font.adds:
                 whole.pop(key, None)  # A font that has been there starts anew.
             whole.setdefault(key, []).append((number, font))
-        allowance = _StyleAllowance(limits, sum(len(font.data) for parts in whole.values() for _, font in parts))
+        size = sum(font.size for parts in whole.values() for _, font in parts)
+        allowance, clock = _StyleAllowance(limits, size), _clock(limits, size)
         cost, faces, left_out, known = 0, [], [], {}
-        for parts in whole.values():
+        designs = {}
+        for number, design in asked:
+            if (owner := _owner(design, whole)) is None:
+                problem = "no multiple master font in the file is the one that it is for"
+                left_out.append(FontSubstitution(f"font {number} in the file", "", f"design left out: {problem}"))
+            else:
+                designs[owner] = design.values  # The last one counts, as with the fonts.
+        for owner, parts in whole.items():
             key = tuple(font for _, font in parts)
-            read = known[key] = self._read.get(key) or self._faces(key, limits)
+            design = designs.get(owner)
+            read = self._read.get((*key, design)) or self._faces(key, design, limits, clock)
+            known[*key, design] = read
             cost += read.cost
             _check_cost(cost, limits)
             unstyled = allowance.unstyled(read)
@@ -312,17 +401,25 @@ class FontReader:
             for index, problem in unstyled.items():
                 family = next(face.family for face in read.faces if face.index == index)
                 left_out.append(FontSubstitution(family, family, f"styles of a font in the file left out: {problem}"))
+            if read.undesigned and read.faces:
+                family = read.faces[0].family
+                left_out.append(
+                    FontSubstitution(family, family, f"design of a font in the file left out: {read.undesigned}")
+                )
             for place, problem in read.problems.items():
                 number, font = parts[place]
                 left_out.append(FontSubstitution(_name(font, number), "", f"font in the file left out: {problem}"))
         self._read = known
         return CarriedFonts(tuple(faces), tuple(left_out))
 
-    def _faces(self, parts: tuple[CarriedFont, ...], limits: Limits) -> _Read:
+    def _faces(self, parts: tuple[CarriedFont, ...], design, limits: Limits, clock: WorkClock) -> _Read:
         """The faces of a whole font, or of one that is in parts."""
-        read = _Read(cost=sum(len(font.data) for font in parts))
+        read = _Read(cost=sum(font.size for font in parts))
         try:
-            if parts[0].part_of is None:
+            if parts[0].part_of is None and is_program(parts[0].data) and not parts[0].problem:
+                data = _designed(read, parts[0], design, clock)
+                read.cost += len(data)
+            elif parts[0].part_of is None:
                 data = _checked(parts[0])
             else:
                 self._combine(read, parts)
@@ -351,9 +448,9 @@ class FontReader:
 
     def _combine(self, read: _Read, parts: tuple[CarriedFont, ...]) -> None:
         # Most of the parts have been put together for the page before.
-        done = next((count for count in range(len(parts) - 1, 0, -1) if parts[:count] in self._read), 0)
+        done = next((count for count in range(len(parts) - 1, 0, -1) if (*parts[:count], None) in self._read), 0)
         if done:
-            before = self._read[parts[:done]]
+            before = self._read[*parts[:done], None]
             read.font, read.problems = before.font, dict(before.problems)
         for place in range(done, len(parts)):
             try:
