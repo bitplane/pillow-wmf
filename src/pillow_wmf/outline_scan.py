@@ -4,7 +4,7 @@ from collections import defaultdict
 from fractions import Fraction
 from functools import cache, lru_cache, partial
 from itertools import chain, pairwise, repeat
-from math import ceil, lcm, sqrt
+from math import ceil, floor, lcm, sqrt
 
 from .budget import charge_painting
 from .font_scaler import fix_mul
@@ -35,9 +35,9 @@ def spread(pixels, direction, distance):
 # The horizontal emboldening strength, per mille of the em: a whole pixel
 # up to 50 pixels per em.
 EMBOLDEN_PER_MILLE = 20
-# The most 64ths of a sample from one end of an arc to the other, along an axis, for which ``sampled_arcs`` scans the
-# arc itself. Chosen, not read off Windows: any from 4000 to 6000 gives the same pictures.
-LONG_ARC = 5000
+# The most 64ths of a sample from one end of an arc to the other, along an axis, that ClearType's scan takes at once.
+# Windows' pictures allow 3190 to 3250.
+LONG_ARC = 3200
 
 
 def raw_contours(outline, pieces=8):
@@ -120,18 +120,15 @@ class Contours(list):
         )
 
 
-def scan_contours(raw, rows=None, *, turned=False, gray=False):
+def scan_contours(raw, rows=None, *, gray=False):
     """The ``Contours`` of 26.6 (point, on-curve) pairs, without the empty ones; for ``gray`` smoothing as for none (see
     ``turning_arcs``), and for ClearType of ``rows`` of samples a pixel, as ``sampled_arcs`` gives them.
-
-    ClearType ``turned`` off the axes has lines for its arcs. The arcs themselves come closer to Windows in most of
-    its glyphs, but not in all that lines get right.
     """
     raw = [list(contour) for contour in raw]
     if rows is None:
         contours = (turning_arcs(contour, gray=gray) for contour in raw)
     else:
-        contours = map(flatten, raw) if turned else (sampled_arcs(contour, rows) for contour in raw)
+        contours = (sampled_arcs(contour, rows) for contour in raw)
     points = [point for contour in raw for point, _ in contour]
     return Contours((contour for contour in contours if contour is not None), points)
 
@@ -178,6 +175,8 @@ def turning_arcs(raw, *, gray=False):
     """A contour of 26.6 (point, on-curve) pairs for ``scan_outline``: its corners as (x, y), and between two of them
     the control point (x, y, 0) of an arc. Arcs are cut where they turn along an axis.
 
+    Another number than 0 is the grain of an arc that is scanned coarsely; see ``_coarse_crossings``.
+
     The midpoints between two points off the curve are whole 64ths, a half to the right and up. For ``gray`` smoothing
     they stay halves, as those are whole in the samples' 64ths.
     """
@@ -197,23 +196,17 @@ def whole_arcs(raw):
 def sampled_arcs(raw, rows):
     """``whole_arcs`` for ClearType of ``rows`` of samples a pixel, in 64ths of a pixel.
 
-    How it takes the long arcs of large text is not known: neither these nor lines give all of its samples. A contour
-    with one past ``LONG_ARC`` has lines, which get right the few such glyphs that there are pictures of.
+    Windows keeps the numbers in its scan of these small: it halves arcs longer than ``LONG_ARC``, and scans coarsely
+    those that are still large.
     """
     scaled = [((x * CLEARTYPE_SAMPLES, y * rows), on) for (x, y), on in raw]
-    expanded = from_on_curve(scaled, _half_up)
-    if expanded is None:
-        return None
-    for i, (_, on) in enumerate(expanded):
-        start, end = expanded[i - 1][0], expanded[(i + 1) % len(expanded)][0]
-        if not on and max(abs(end[0] - start[0]), abs(end[1] - start[1])) > LONG_ARC:
-            return flatten(raw)
-    contour = _cut_arcs(expanded, _nearest)
-    return [(Fraction(x, CLEARTYPE_SAMPLES), Fraction(y, rows), *arc) for x, y, *arc in contour]
+    contour = _cut_arcs(from_on_curve(scaled, _half_up), _nearest, sampled=True)
+    return contour and [(Fraction(x, CLEARTYPE_SAMPLES), Fraction(y, rows), *arc) for x, y, *arc in contour]
 
 
-def _cut_arcs(expanded, rounding):
-    """The contour of ``turning_arcs`` from that of ``from_on_curve``, with ``rounding`` for the points it adds."""
+def _cut_arcs(expanded, rounding, *, sampled=False):
+    """The contour of ``turning_arcs`` from that of ``from_on_curve``, with ``rounding`` for the points it adds; or of
+    ``sampled_arcs``."""
     if expanded is None:
         return None
     contour = []
@@ -224,12 +217,51 @@ def _cut_arcs(expanded, rounding):
         arcs = [(expanded[i - 1][0], point, expanded[(i + 1) % len(expanded)][0])]
         for axis in (1, 0):
             arcs = [piece for arc in arcs for piece in _cut_at_turn(arc, axis, rounding)]
-        for j, (start, control, end) in enumerate(arcs):
+        if sampled:
+            arcs = [piece for arc in arcs for piece in _halved(arc)]
+        for j, arc in enumerate(arcs):
+            start, control, _ = arc
             if j:
                 contour.append(start)
-            if (control[0] - start[0]) * (end[1] - start[1]) != (end[0] - start[0]) * (control[1] - start[1]):
-                contour.append((*control, 0))
+            if area := _area(arc):
+                contour.append((*control, _grain(area, _length(arc)) if sampled else 0))
     return contour
+
+
+def _area(arc):
+    """Twice the area of the triangle of an arc's points."""
+    start, control, end = arc
+    return abs((control[0] - start[0]) * (end[1] - start[1]) - (end[0] - start[0]) * (control[1] - start[1]))
+
+
+def _length(arc):
+    """How far apart an arc's ends are along the axis along which they are further apart."""
+    start, _, end = arc
+    return max(abs(end[0] - start[0]), abs(end[1] - start[1]))
+
+
+def _halved(arc):
+    """An arc of whole points, y down, as the arcs no longer than ``LONG_ARC`` that Windows scans for it."""
+    if _length(arc) <= LONG_ARC:
+        return [arc]
+    start, control, end = arc
+    before, after = _halfway(start, control), _halfway(control, end)
+    middle = _halfway(before, after)
+    return _halved((start, before, middle)) + _halved((middle, after, end))
+
+
+def _halfway(first, last):
+    # Windows, whose y is up, rounds both down.
+    return (first[0] + last[0]) // 2, (first[1] + last[1] + 1) // 2
+
+
+def _grain(area, length):
+    """The 64ths of a sample to which an arc is rounded for its scan, or 0 for one that is scanned as it is.
+
+    Twice the grain makes the product of the two an eighth. Windows doubles it until their bits are 28 at most.
+    """
+    excess = area.bit_length() + length.bit_length() - 28
+    return 1 << -(-excess // 3) if excess > 0 else 0
 
 
 def _cut_at_turn(arc, axis, rounding):
@@ -240,18 +272,18 @@ def _cut_at_turn(arc, axis, rounding):
         return [arc]
     other = 1 - axis
     t = Fraction(first, first - last)
-    turn = rounding(start[axis] + first * t)
-    before = rounding(start[other] + (control[other] - start[other]) * t)
-    after = rounding(control[other] + (end[other] - control[other]) * t)
+    turn = rounding(start[axis] + first * t, axis)
+    before = rounding(start[other] + (control[other] - start[other]) * t, other)
+    after = rounding(control[other] + (end[other] - control[other]) * t, other)
     points = (
         (turn, value) if axis == 0 else (value, turn)
-        for value in (before, rounding(before + (after - before) * t), after)
+        for value in (before, rounding(before + (after - before) * t, other), after)
     )
     before, corner, after = points
     return [(start, before, corner), (corner, after, end)]
 
 
-def _fine(value):
+def _fine(value, _axis):
     """A coordinate rounded to a 1024th of a unit."""
     return Fraction(round(value * 1024), 1024)
 
@@ -261,9 +293,10 @@ def _half_up(value):
     return value // 2
 
 
-def _nearest(value):
-    """A coordinate, y down, rounded to the nearest unit, a half up."""
-    return ceil(value - Fraction(1, 2))
+def _nearest(value, axis):
+    """A coordinate, y down, rounded to the nearest unit, a half to the right or up."""
+    half = Fraction(1, 2)
+    return ceil(value - half) if axis else floor(value + half)
 
 
 def arc_commands(raw):
@@ -365,6 +398,9 @@ def _arc_crossings(arc, axis, unit, lines):
     bend, sweep = end[axis] - control[axis] - first, end[other] - control[other] - along
     rises = end[axis] > origin
     bulges = along * (end[axis] - origin) > (end[other] - position) * first
+    if control[2]:
+        yield from _coarse_crossings(arc, axis, unit, lines, control[2] * unit)
+        return
     # Far more than the error of the square root, and far less than any sample shows.
     aside = max(1, unit >> 20) * (-1 if bulges == rises else 1)
     for line in lines:
@@ -400,6 +436,36 @@ def _halved_crossing(arc, axis, unit, line):
         else:
             start, control = middle, tuple((b + c) >> 1 for b, c in zip(control, end, strict=True))
     return across * (end if centre == end[0] else start)[1]
+
+
+def _coarse_crossings(arc, axis, unit, lines, grain):
+    """``_arc_crossings`` where Windows rounds the arc and the pixel centres to the nearest ``grain`` from the arc's
+    start, a half away from it. A centre that is then on the arc is on its outer side, as without."""
+    other = 1 - axis
+    start, control, end = arc
+    signs = [1 if end[k] >= start[k] else -1 for k in (0, 1)]
+
+    def rounded(value, k):
+        return (2 * signs[k] * (value - start[k]) + grain) // (2 * grain)
+
+    first, along = rounded(control[axis], axis), rounded(control[other], other)
+    rise, run = rounded(end[axis], axis), rounded(end[other], other)
+    twice = along * rise - run * first
+    bulges = twice > 0
+    for line in lines:
+        centre = 64 * unit * line + 32 * unit
+        if centre in (start[axis], end[axis]):
+            yield start[other] if centre == start[axis] else end[other]
+            continue
+        height = rounded(centre, axis)
+        bend = rise - 2 * first
+        t = height / (first + sqrt(first * first + bend * height)) if height else 0
+        near = round(t * (2 * along + (run - 2 * along) * t))
+        # The arc's points have middle**2 == 4 * before * after, as weights of its start, control and end.
+        middle, after = near * rise - run * height, along * height - near * first
+        outside = middle * middle >= 4 * (twice - middle - after) * after
+        reached = near + (outside != bulges)
+        yield start[other] + signs[other] * (reached * grain - (grain + unit) // 2)
 
 
 def _crossings_by_line(segments, axis, unit, *, below=False):

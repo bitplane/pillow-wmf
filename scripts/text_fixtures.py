@@ -397,7 +397,7 @@ def large_gray_bold():
 
 
 def large_curves():
-    """A curved glyph at an em of 61 pixels, not smoothed and then in ClearType. Gray, or turned, a few shades differ."""
+    """A curved glyph at an em of 61 pixels, not smoothed and then in ClearType. In gray a few shades differ."""
     recorder = Recorder()
     recorder.set_background_mode(1)
     recorder.set_text_alignment(24)
@@ -440,7 +440,7 @@ def turned_curves():
     recorder.set_background_mode(1)
     recorder.set_text_alignment(24)
     name = b"Pillow WMF Curves".ljust(32, b"\0")
-    # Glyphs and ems whose curves pass no sample closely, and their angles in degrees.
+    # Glyphs, their ems and their angles in degrees.
     cells = (
         *((b"D", 19, 5), (b"D", 17, 10), (b"D", 18, 20), (b"O", 15, 25), (b"D", 14, 25), (b"D", 25, 35)),
         *((b"O", 25, 55), (b"D", 18, 60), (b"D", 15, 65), (b"O", 18, 80), (b"D", 14, 85), (b"D", 15, 95)),
