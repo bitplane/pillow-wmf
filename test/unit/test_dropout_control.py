@@ -302,6 +302,13 @@ def test_a_contour_by_itself_that_turns_the_other_way_is_open():
         assert {(column, row) for row, start, stop in runs for column in range(start, stop)} == wanted
 
 
+def test_dropout_control_goes_by_the_whole_outline_and_not_by_the_direction_of_a_part():
+    stem, spike = [(20, 20), (110, 20), (110, 300), (20, 300)], [(200, 20), (215, 20), (215, 300), (200, 300)]
+    wanted = scan_outline([stem, spike], closed=True)
+    assert {(2, row) for row in range(5)} < wanted
+    assert scan_outline([stem, spike[::-1]], closed=True, oriented=True) == wanted
+
+
 def test_a_stroke_without_any_width_loses_only_its_tips():
     down, across = [(40, 20), (40, 236)], [(20, 40), (236, 40)]
     assert scan_outline([down], closed=True, stubs=False, points=ROOM) == {(1, 1), (1, 2)}
