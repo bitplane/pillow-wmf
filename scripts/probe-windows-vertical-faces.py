@@ -144,31 +144,19 @@ def outline_fonts():
 
 def overhanging_fonts():
     """Fonts whose glyphs begin before their cells, with PostScript outlines and with TrueType ones."""
-    glyphs = {
-        ".notdef": (None, 500, (50, 0, 400, 500)),
-        "space": (0x20, 300, None),
-        "A": (0x41, 600, (-60, 0, 500, 700)),
-        "ideograph": (0x4E00, 900, (-60, 40, 620, 700)),
-        "comma": (0xFF0C, 1000, (-60, -60, 260, 160)),
-        "comma.vert": (None, 1000, (-60, -60, 260, 160)),
-    }
-    cells = {"ideograph": (940, -60), "comma": (700, -60), "comma.vert": (700, -60)}
-    forms = {tag: f"feature {tag} {{ sub comma by comma.vert; }} {tag};\n" for tag in ("vert", "vrt2")}
-    options = {"pages": LATIN | JAPANESE, "windows": (900, 200)}
     fonts = {
-        OVERHANGING[0]: (True, "vert vrt2", cells),
-        OVERHANGING[1]: (False, "vert vrt2", cells),
+        OVERHANGING[0]: (True, "vert vrt2", True),
+        OVERHANGING[1]: (False, "vert vrt2", True),
         # Whether each has a vertical face at all.
-        "Pillow WMF Curved Formless": (True, "", cells),
-        "Pillow WMF Curved Vert": (True, "vert", cells),
-        "Pillow WMF Curved Turning": (True, "vrt2", cells),
-        "Pillow WMF Curved Heightless": (True, "vert vrt2", None),
-        "Pillow WMF Curved Bare": (True, "", None),
-        "Pillow WMF Formless": (False, "", None),
+        "Pillow WMF Curved Formless": (True, "", True),
+        "Pillow WMF Curved Vert": (True, "vert", True),
+        "Pillow WMF Curved Turning": (True, "vrt2", True),
+        "Pillow WMF Curved Heightless": (True, "vert vrt2", False),
+        "Pillow WMF Curved Bare": (True, "", False),
+        "Pillow WMF Formless": (False, "", False),
     }
     for name, (curved, tags, heights) in fonts.items():
-        features = "".join(forms[tag] for tag in tags.split())
-        yield name, kerning_font.font_bytes(name, glyphs, features, cells=heights, cff=curved, **options)
+        yield name, vertical_font.overhanging_font_bytes(name, curved=curved, tags=tags.split(), heights=heights)
 
 
 def _as_cid(font):
@@ -283,7 +271,7 @@ SLANTED_CELLS = (
 )
 
 
-OVERHANGING = "Pillow WMF Curved Over", "Pillow WMF Over"
+OVERHANGING = vertical_font.OVER_CURVED, vertical_font.OVER
 CURVED = tuple(
     f"Pillow WMF Curved {name}" for name in ("Whole", "Origins", "Windows", "Typographic", "Horizontal", "Low", "All")
 )

@@ -28,6 +28,18 @@ FACES = {
     "advance-flagged-widths.ttf": "Pillow WMF Flagged Widths",
     "advance-sized.ttf": "Pillow WMF Sized",
 }
+# Fonts of few letters that say more in head, and some in gasp and hdmx, as the usual fonts do: the flags for
+# instructions that depend on the size, 4, for whole ems, 8, and for instructions that change advances, 16.
+SAYING = {
+    "advance-8.ttf": ("Pillow WMF Says 8", 0x08),
+    "advance-4-8.ttf": ("Pillow WMF Says 4 8", 0x0C),
+    "advance-8-16.ttf": ("Pillow WMF Says 8 16", 0x18),
+    "advance-4-16.ttf": ("Pillow WMF Says 4 16", 0x14),
+    "advance-4-8-16.ttf": ("Pillow WMF Says 4 8 16", 0x1C),
+    "advance-16-old.ttf": ("Pillow WMF Says 16 Old", 0x10),
+    "advance-8-16-old.ttf": ("Pillow WMF Says 8 16 Old", 0x18),
+    "advance-4-8-16-old.ttf": ("Pillow WMF Says 4 8 16 Old", 0x1C),
+}
 EM = 15840
 SIZES = 16, 11, 8, 24, 48
 WIDTH = 8  # The advance in pixels.
@@ -62,6 +74,9 @@ POINTS = {
     "K": (3, KNOWN),
     "N": (3, "PUSH[] {a} SRP0[] PUSH[] {p} 35 MSIRP[0]"),
 }
+# An end between pixels that a correction moves by a whole one, which only the fonts of few letters have.
+WHOLE = {"m": (40, "PUSH[] {ppem} SDB[] PUSH[] 0 {p} 1 DELTAP1[]")}
+FEW, FEW_SIZES = "abmefD", (16, 8)
 LETTERS = (*ENDS, *POINTS, "P", "I")
 
 
@@ -78,8 +93,8 @@ def shapes(ppem):
     letters = {}
     slab = box(0, 0, 6 * pixel, pixel)
     columns = [box(2 * pixel * column, 0, (2 * column + 1) * pixel, pixel) for column in range(3)]
-    for letter, (past, does) in (ENDS | POINTS).items():
-        ends = letter in ENDS
+    for letter, (past, does) in (ENDS | POINTS | WHOLE).items():
+        ends = letter not in POINTS
         names = {"a": BEGIN, "p": END} if ends else {"a": 4, "p": 7}
         at = 64 * WIDTH if ends else 0
         point = box(0, pixel // 4, pixel // 2 if ends else pixel * past // 64, 3 * pixel // 4)
@@ -97,11 +112,19 @@ def shapes(ppem):
 def font_bytes(name):
     pixel = EM // 16
     drawn = {".notdef": (8 * pixel, [box(pixel, 0, 7 * pixel, 7 * pixel)], ""), "space": (4 * pixel, [], "")}
-    for ppem in SIZES:
-        drawn |= shapes(ppem)
+    few = name in SAYING
+    for ppem in FEW_SIZES if few else SIZES:
+        kept = characters(FEW + "I" if few else LETTERS, ppem)
+        drawn |= {letter: shape for letter, shape in shapes(ppem).items() if letter in kept}
     prep = "PUSH[] 511 SCANCTRL[] PUSH[] 1 SCANTYPE[]"
     # The table has font units, but these are in 64ths of a pixel at any size.
     cvt = f" PUSH[] 0 {64 * WIDTH + 40} WCVTP[] PUSH[] 1 45 WCVTP[]"
+    if few:
+        family, flags = SAYING[name]
+        old = "old" in name
+        return built(
+            family, drawn, [0, 0], prep + cvt, em=EM, flags=flags | 3, widths={16: 10} if old else None, old=old
+        )
     flags = 0x03 | 0x10 * ("flagged" in name) | 0x04 * ("sized" in name)
     # Neither the scaled advance, 8, nor what the instructions make of it, 9.
     widths = {16: 10} if "widths" in name else None
@@ -110,6 +133,6 @@ def font_bytes(name):
 
 
 if __name__ == "__main__":
-    for name in FACES:
+    for name in (*FACES, *SAYING):
         (FONT_DIRECTORY / name).write_bytes(font_bytes(name))
-    print(*FACES)
+    print(*FACES, *SAYING)

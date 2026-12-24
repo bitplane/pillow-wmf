@@ -18,7 +18,8 @@ from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString
 from pillow_wmf.emfplus.line_breaking import Paragraphs, Tabs
 from pillow_wmf.emfplus.objects import Font, StringFormat
-from pillow_wmf.gdi_indic import _next, placed_glyphs
+from pillow_wmf.gdi_indic import placed_glyphs
+from pillow_wmf.indic import _next
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.opentype import MARK, Entry, _Lookup

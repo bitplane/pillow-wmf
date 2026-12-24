@@ -36,8 +36,9 @@ Two have the scripts of the first three in the older layouts, ``deva`` to ``knda
 ``dev2`` and ``deva``. There a form below, before or after the base has a glyph for each order that a consonant and
 its virama can be in, as the older layouts are written for the virama after it.
 
-Another has a letter for each feature, in ``dev2``, ``beng`` and ``sinh``, that only this feature changes. The last one
-has reph, a half form and a form below in each of the nine scripts, but like that one neither GDEF nor GPOS.
+Another has a letter for each feature, in ``dev2``, ``beng`` and ``sinh``, that only this feature changes. The last two
+have reph, a half form and a form below in each of the nine scripts. One of them, like that one, has neither GDEF nor
+GPOS, and in the other all signs are marks and keep their widths.
 
 FontTools is a development dependency; native probes use the committed TTFs.
 """
@@ -50,7 +51,7 @@ DEVANAGARI, INDIC, INDIC_MORE = "Pillow WMF Devanagari", "Pillow WMF Indic", "Pi
 PLAIN_SCRIPTS, OLD_DEVANAGARI = "Pillow WMF Plain Scripts", "Pillow WMF Old Devanagari"
 INDIC_POSITIONS, INDIC_ALTERNATES = "Pillow WMF Indic Positions", "Pillow WMF Indic Alternates"
 OLD_INDIC, OLD_INDIC_MORE = "Pillow WMF Old Indic", "Pillow WMF Old Indic More"
-INDIC_SIGNS = "Pillow WMF Indic Signs"
+INDIC_SIGNS, INDIC_WIDTHS = "Pillow WMF Indic Signs", "Pillow WMF Indic Widths"
 BOTH_DEVANAGARI, INDIC_FEATURES_FAMILY = "Pillow WMF Both Devanagari", "Pillow WMF Indic Features"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box.
@@ -542,10 +543,12 @@ SIGNS = {
 
 
 def sign_texts(texts, tag):
-    """Texts of a script: k is its ka, r its ra, v its virama, a its vowel sign aa, and J and j joiner and non-joiner."""
-    block = SIGNS[tag][0]
-    letters = {"k": 0x15, "r": 0x30, "v": 0x4D, "a": 0x3E}
+    """Texts of a script: k is its ka, y its ya, r its ra, v its virama, a its vowel sign aa, i the one before the
+    consonant, g its avagraha or its ka, w Oriya's wa or its ka, and J and j joiner and non-joiner."""
+    block, before, _ = SIGNS[tag]
+    letters = {"k": 0x15, "y": 0x2F, "r": 0x30, "v": 0x4D, "a": 0x3E, "w": 0x71 if tag == "ory2" else 0x15}
     names = {name: chr(block + place) for name, place in letters.items()}
+    names |= {"i": chr(before), "g": AVAGRAHAS.get(tag, names["k"])}
     return texts.translate(str.maketrans(names | {"J": "\u200d", "j": "\u200c"}))
 
 
@@ -554,6 +557,16 @@ AVAGRAHAS = {tag: chr(block + 0x3D) for tag, (block, _, _) in SIGNS.items() if t
 
 def indic_signs_font_bytes():
     """The nine scripts of India with few letters, avagraha, and joiners that would show. It has no GDEF or GPOS."""
+    return _signs_font_bytes(INDIC_SIGNS)
+
+
+def indic_widths_font_bytes():
+    """The same with GDEF and GPOS, a ya that has a form after the base, and vowel signs, reph and forms that are marks
+    with a width of their own. Malayalam's form for virama and ra stands before the base."""
+    return _signs_font_bytes(INDIC_WIDTHS, wide=True)
+
+
+def _signs_font_bytes(family, *, wide=False):
     glyphs = {
         ".notdef": (None, 500, (50, 0, 400, 500)),
         "space": (0x20, 300, None),
@@ -573,6 +586,13 @@ def indic_signs_font_bytes():
             f"{tag}.reph": (None, 0, (-300, 700, -100, 900)),
             f"{tag}.below": (None, 0, (-440, -300, -40, -200)),
         }
+        if wide:
+            glyphs |= {
+                f"{tag}.reph": (None, 260, (40, 640, 200, 900)),
+                f"{tag}.below": (None, 320, (40, 0, 260, 160)),
+                f"{tag}.ya": (block + 0x2F, 460, (40, 0, 400, 260)),
+                f"{tag}.after": (None, 300, (40, -200, 240, 260)),
+            }
         if tag in AVAGRAHAS:
             glyphs[f"{tag}.avagraha"] = ord(AVAGRAHAS[tag]), 400, (40, 200, 340, 500)
         for number, code in enumerate(others):
@@ -580,14 +600,23 @@ def indic_signs_font_bytes():
         ka, ra, virama = f"{tag}.ka", f"{tag}.ra", f"{tag}.virama"
         for feature, rule in (
             ("rphf", f"sub {ra} {virama} by {tag}.reph;"),
-            ("half", f"sub {ka} {virama} by {tag}.half;"),
-            ("blwf", f"sub {virama} {ra} by {tag}.below;"),
+            # A letter with a half form in front of a ra keeps it from going before the base.
+            *([] if wide and tag == "mlm2" else [("half", f"sub {ka} {virama} by {tag}.half;")]),
+            ("pref" if wide and tag == "mlm2" else "blwf", f"sub {virama} {ra} by {tag}.below;"),
+            *([("pstf", f"sub {virama} {tag}.ya by {tag}.after;")] if wide else ()),
         ):
             rules.setdefault(feature, []).append(f"script {tag}; {rule}")
     features = "".join(f"languagesystem {tag} dflt;\n" for tag in ("DFLT", *SIGNS))
     features += "".join(f"feature {name} {{ {' '.join(found)} }} {name};\n" for name, found in rules.items())
+    if wide:
+        signs = "aa", "before", "virama", "reph", "below", "after"
+        marks = " ".join(f"{tag}.{sign}" for tag in SIGNS for sign in signs)
+        bases = " ".join(name for name in glyphs if name[0] != "." and name.partition(".")[2] not in signs)
+        features += f"table GDEF {{ GlyphClassDef [{bases}], , [{marks}], ; }} GDEF;\n"
+        # GPOS has to have something, here for a text that nobody writes.
+        features += "feature kern { pos space space -100; } kern;\n"
     bits = sum(1 << bit for bit in (0, *range(15, 24)))
-    return font_bytes(INDIC_SIGNS, glyphs, features, unicode=bits, pages=0b1)
+    return font_bytes(family, glyphs, features, unicode=bits, pages=0b1)
 
 
 def devanagari_font_bytes():
@@ -618,6 +647,7 @@ FILES = {
     "both-devanagari.ttf": both_devanagari_font_bytes,
     "indic-features.ttf": indic_features_font_bytes,
     "indic-signs.ttf": indic_signs_font_bytes,
+    "indic-widths.ttf": indic_widths_font_bytes,
 }
 
 

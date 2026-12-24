@@ -8,7 +8,7 @@ import pytest
 from pillow_wmf import FontFace
 from pillow_wmf.font_queries import controls_scan, deciding
 from pillow_wmf.freetype_face import dropout_control
-from pillow_wmf.outline_scan import scan_contours, scan_outline, smoothed_mask
+from pillow_wmf.outline_scan import covered_runs, scan_contours, scan_outline, smoothed_mask
 from pillow_wmf.smoothing import GRAY_SAMPLES
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
@@ -280,6 +280,33 @@ def test_an_edge_on_the_next_line_counts_where_the_outline_turns_clockwise():
     bar = [(40, 96), (60, 96), (60, 300), (40, 300)]
     assert scan_outline([bar], closed=True, stubs=False, points=ROOM) == {(1, 2), (1, 3)}
     assert scan_outline([bar[::-1]], closed=True, stubs=False, points=ROOM) == {(1, 3)}
+
+
+def test_a_contour_by_itself_that_turns_the_other_way_is_open():
+    """The centres on its edges are left out. A hole turns the other way, too, but is no part by itself."""
+
+    def box(left, top, right, bottom):
+        return [(left, top), (right, top), (right, bottom), (left, bottom)]
+
+    outer, hole, other = box(32, 32, 352, 352), box(96, 96, 288, 288)[::-1], box(416, 32, 544, 160)
+    square = {(column, row) for column in range(6) for row in range(6)}
+    ring = square - {(column, row) for column in (2, 3) for row in (2, 3)}
+    closed = {(column, row) for column in (6, 7, 8) for row in range(3)}
+    for contours, wanted in (
+        ([outer, hole, other], ring | closed),
+        ([outer, hole, other[::-1]], ring | {(7, 1)}),
+    ):
+        found = scan_outline(contours, closed=True, oriented=True)
+        assert found == wanted
+        runs = covered_runs(contours, closed=True, oriented=True)
+        assert {(column, row) for row, start, stop in runs for column in range(start, stop)} == wanted
+
+
+def test_dropout_control_goes_by_the_whole_outline_and_not_by_the_direction_of_a_part():
+    stem, spike = [(20, 20), (110, 20), (110, 300), (20, 300)], [(200, 20), (215, 20), (215, 300), (200, 300)]
+    wanted = scan_outline([stem, spike], closed=True)
+    assert {(2, row) for row in range(5)} < wanted
+    assert scan_outline([stem, spike[::-1]], closed=True, oriented=True) == wanted
 
 
 def test_a_stroke_without_any_width_loses_only_its_tips():

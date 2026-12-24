@@ -1,5 +1,6 @@
 """Where the components of composite glyphs go: ``test/fonts/composite.ttf`` places a comb by known offsets."""
 
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -94,6 +95,59 @@ def test_scaled_offsets_are_scaled_by_themselves(face):
     assert face.composites.contour_offsets(face.cmap[ord("f")], offsets) == ((525, 25, 1050, 75),) * 3
     assert face.composites.contour_offsets(face.cmap[ord("F")], offsets) == ((525, 25, 1024, 75),) * 3
     assert face.composites.contour_offsets(face.cmap[ord("|")], offsets) is None
+
+
+@pytest.fixture(scope="module")
+def parts():
+    return FontFace.from_path(ROOT / "test/fonts/parts.ttf")
+
+
+def test_the_fonts_of_scaled_parts_are_reproducible(load_script):
+    script = load_script("parts_font.py")
+    assert all(script["font_bytes"](family) == path.read_bytes() for family, path in script["FACES"].items())
+
+
+@pytest.mark.parametrize(
+    ("name", "instructed"), [("parts", ""), ("parts-hinted", "KLOP")], ids=["plain", "with instructions"]
+)
+def test_a_glyphs_origin_is_its_own_or_that_of_the_part_that_lends_its_metrics(name, instructed):
+    """The post begins 192 units past its side bearing. In M and P the origin is at the outline's bearing."""
+    face = FontFace.from_path(ROOT / f"test/fonts/{name}.ttf")
+    origins = {letter: face.composites.origin(face.cmap[ord(letter)]) for letter in "KLMNOP"}
+    assert origins == {"K": 192, "L": 192, "M": 0, "N": 192, "O": 192, "P": 0}
+    run = [letter for letter in origins if face.composites.instructed_origin(face.cmap[ord(letter)])]
+    assert run == list(instructed)
+
+
+def test_the_origin_of_each_part_is_rounded_by_itself(parts):
+    """At a pixel to 128 units the post's origin is at one and a half, and both it and its letter's go to two."""
+    offsets = sized_offsets(0x8000, 0x8000, applied=PLAIN)
+    assert parts.composites.contour_offsets(parts.cmap[ord("K")], offsets) == ((-96, 0, -96, 0), (224, 0, 192, 0))
+    assert parts.composites.contour_offsets(parts.cmap[ord("K")], offsets, origins=False) == (
+        (0, 0, 0, 0),
+        (320, 0, 320, 0),
+    )
+
+
+def test_parts_with_a_scale_are_rounded_once(parts):
+    """Black and white bars of ``B``, at 0.81 of their size, against the same scale applied by hand."""
+    index = parts.cmap[ord("B")]
+    found = parts.composites.scaled(index, lambda _: [[(100, 7)]] * 6)
+    assert list(found) == [*range(6)]
+    part, points = found[0]
+    assert points == [(100, 7)]
+    assert not part.mirrored
+    assert part.exact(100, 7) == (Fraction(100 * round(0.81 * 0x4000), 0x4000), 7)
+    assert part.rounded(100, 7) == (81, 7)
+    assert parts.composites.scaled(parts.cmap[ord("A")], None) == {}
+
+
+def test_mirrored_parts_are_rounded_down(parts):
+    found = parts.composites.scaled(parts.cmap[ord("G")], lambda _: [[(100, 7)]])
+    part, _ = found[0]
+    assert part.mirrored
+    assert (part.rounded(101, 0)[0], part.mirrored_place(101, 0)) == (-82, -82)
+    assert (part.rounded(99, 0)[0], part.mirrored_place(99, 0)) == (-80, -81)
 
 
 def test_grayscale_masks_leave_out_columns_that_no_sample_covers(face):

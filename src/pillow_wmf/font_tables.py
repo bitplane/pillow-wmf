@@ -8,6 +8,7 @@ of text need, are measured one by one.
 
 import struct
 import zlib
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
@@ -17,7 +18,6 @@ from threading import Lock
 
 from fontTools.misc.psCharStrings import T2OutlineExtractor
 from fontTools.pens.boundsPen import BoundsPen
-from fontTools.pens.teePen import TeePen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont, TTLibError
 from fontTools.ttLib.tables.otBase import BaseTable
@@ -319,6 +319,9 @@ class TrueTypeBoxes(_Boxes):
     def _glyph(self, index: int) -> bytes:
         return self._data[self._starts[index] : self._starts[index + 1]]
 
+    def _bearing(self, index: int) -> int:
+        return self._metrics[index][1] if index < len(self._metrics) else 0
+
     def _measure(self, index):
         if not 0 <= index < min(len(self._starts) - 1, len(self._metrics)):
             return None
@@ -352,7 +355,7 @@ class TrueTypeBoxes(_Boxes):
         count = len(self._starts) - 1
         if not any(self._data[start] & 0x80 for start, end in pairwise(self._starts) if end - start >= 10):
             return None
-        return Composites(self._glyph, count)
+        return Composites(self._glyph, count, self._bearing)
 
 
 class _Outline(T2OutlineExtractor):
@@ -374,7 +377,7 @@ class _Outline(T2OutlineExtractor):
 class OutlineBoxes(_Boxes):
     """The bounds of PostScript outlines, which have to be drawn for it.
 
-    A third part of each is the extent along the baseline with the slant of a simulated italic, in whole units outwards.
+    A third part of each is how far the left side bearing moves the outline.
 
     ``family`` and ``tag`` name the font and the outlines' table in the ``PlaybackError`` for a damaged one.
     """
@@ -394,20 +397,24 @@ class OutlineBoxes(_Boxes):
         self._lock = Lock()
 
     def _measure(self, index):
+        found = self.drawn(index)
+        if found is None:
+            return None
+        bearing, bounds = found
+        left, bottom, right, top = (round(value) for value in bounds)
+        return (bearing, bearing + right - left), (bottom, top), bearing - left
+
+    def drawn(self, index: int, slant: int = 0) -> tuple | None:
+        """The left side bearing of a glyph and its bounds with a slant in 16.16; None without ink."""
         try:
-            found = self._drawn(index)
+            return self._drawn(index, slant)
         except MemoryError:
             raise
         except Exception as error:
             # Only fontTools runs in there, and it raises errors of any kind for what it did not expect in a table.
             raise damaged_table(self._family, self._tag) from error
-        if found is None:
-            return None
-        bearing, (left, bottom, right, top), leaned = found
-        return (bearing, bearing + right - left), (bottom, top), tuple(bearing - left + value for value in leaned)
 
-    def _drawn(self, index):
-        """The left side bearing and the bounds of a glyph, and its extent with a slant; None without ink."""
+    def _drawn(self, index, slant):
         with self._lock:  # Drawing an outline parses it in place.
             if self._opened is None:
                 font = TTFont(BytesIO(self._file), fontNumber=font_number(self._index), lazy=True)
@@ -419,14 +426,27 @@ class OutlineBoxes(_Boxes):
             names, glyphs, metrics = self._opened
             if not 0 <= index < len(names):
                 return None
-            name, pen, leaned = names[index], BoundsPen(glyphs), BoundsPen(glyphs)
+            name, pen = names[index], BoundsPen(glyphs)
             outline = glyphs.charStrings[name]
             outline.outlineExtractor = _Outline
-            outline.draw(TeePen(pen, TransformPen(leaned, (1, 0, OBLIQUE / 0x10000, 1, 0, 0))), glyphs.blender)
-            if pen.bounds is None:
-                return None
-            left, _, right, _ = leaned.bounds
-            return metrics[name][1], tuple(round(value) for value in pen.bounds), (floor(left), ceil(right))
+            outline.draw(TransformPen(pen, (1, 0, slant / 0x10000, 1, 0, 0)) if slant else pen, glyphs.blender)
+            return None if pen.bounds is None else (metrics[name][1], pen.bounds)
+
+
+class LeanedBoxes(_Boxes):
+    """The extents of PostScript outlines along the baseline with the slant of a simulated italic, in whole units
+    outwards. Few kinds of text need them, so that they are drawn apart from the others."""
+
+    def __init__(self, upright: OutlineBoxes):
+        super().__init__()
+        self._upright = upright
+
+    def _measure(self, index):
+        box = self._upright.box(index)
+        if box is None:
+            return None
+        _, (left, _, right, _) = self._upright.drawn(index, OBLIQUE)
+        return ((box[2] + floor(left), box[2] + ceil(right)),)
 
 
 class Extents:
@@ -447,6 +467,28 @@ class Extents:
         if extent is None:
             raise KeyError(index)
         return extent
+
+
+class DerivedAdvances(Mapping):
+    """Advances by glyph that ``derive`` makes from the glyph and its advance in ``base``, each when it is asked for."""
+
+    def __init__(self, base: Mapping[int, int], derive: Callable[[int, int], int]):
+        self._base, self._derive = base, derive
+        self._known: dict[int, int] = {}
+
+    def __getitem__(self, index: int) -> int:
+        if index not in self._known:
+            self._known[index] = self._derive(index, self._base[index])
+        return self._known[index]
+
+    def __contains__(self, index: int) -> bool:
+        return index in self._base
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(self._base)
+
+    def __len__(self) -> int:
+        return len(self._base)
 
 
 def _sound(data: bytes) -> bool:

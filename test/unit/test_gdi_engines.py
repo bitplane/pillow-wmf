@@ -120,6 +120,15 @@ def test_thai_sara_am_is_two_glyphs_of_one_cluster():
     assert run("Thai", KO + SARA_AM, (1000, 1000)).items[0].width == 2000
 
 
+@pytest.mark.parametrize(("given", "drawn_as"), [((400, 400), [400, 560]), ((700, 700), [700, 700])])
+def test_the_last_letter_of_thai_keeps_its_width_in_a_narrower_advance(given, drawn_as):
+    """So what follows starts later. The text as a whole is as wide as its advances."""
+    text = KO + KO
+    assert has_complex(text, FontFace.from_path(FONTS / FILES["Thai"]), spaced=True)
+    (item,) = run("Thai", text, given).items
+    assert (list(item.drawn), item.width) == (drawn_as, sum(given))
+
+
 @pytest.mark.parametrize(
     ("text", "glyphs"),
     [

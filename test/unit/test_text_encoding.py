@@ -411,7 +411,10 @@ def test_paired_advances_do_not_blank_control_glyphs(control_fonts):
         ("ก", 1),  # Thai
         ("─", 1),  # box drawing shared with East Asian code pages
         ("一", None),  # beyond every single-byte code page
-        ("\u2002", 4),  # an en space is, too, but doesn't need the language pack
+        ("\u2002", 4),  # a few spaces and a hyphen are, too, but don't need the language pack
+        ("\u2003", 4),
+        ("\u2009", 4),
+        ("\u2011", 4),
     ],
 )
 def test_language_pack_character_classes(character, flags):

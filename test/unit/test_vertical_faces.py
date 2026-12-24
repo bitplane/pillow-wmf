@@ -13,6 +13,7 @@ from pillow_wmf import Font, FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import ETO_GLYPH_INDEX
 from pillow_wmf.emfplus.objects import Font as PlusFont
 from pillow_wmf.emfplus.text_engine import resolve
+from pillow_wmf.font_tables import OutlineBoxes
 from pillow_wmf.objects import GlyphIndices, UnicodeText
 
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
@@ -52,7 +53,7 @@ def drawn(fonts, name, text, **settings):
 
 def test_vertical_fonts_are_reproducible(load_script):
     files = load_script("vertical_font.py")["FILES"]
-    assert len(files) == 5
+    assert len(files) == 9
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -303,3 +304,122 @@ def test_gdi_plus_knows_no_vertical_faces(face):
     font = PlusFont(em_size=20, unit=2, style=0, family=f"@{NAME}")
     _, chosen = resolve(fonts, font)
     assert chosen.turned is None
+
+
+@pytest.mark.parametrize(
+    "text, height, turn, ink",
+    [
+        (IDEOGRAPH, 40, 3300, (-13, 17, 20, 47)),
+        (IDEOGRAPH, 40, 3500, (0, 19, 30, 43)),
+        (IDEOGRAPH, 100, 2100, (-109, -70, -28, 5)),
+    ],
+)
+@pytest.mark.parametrize("smooth", [False, True])
+def test_glyphs_off_the_axes_start_no_sooner_than_the_box_of_the_font(face, text, height, turn, ink, smooth):
+    fonts = FontCollection([face])
+    context = RasterContext(400, 400, fonts=fonts)
+    font = Font(
+        height=-height,
+        escapement=turn,
+        orientation=turn,
+        weight=400,
+        quality=4 if smooth else 3,
+        charset=1,
+        face_name=f"@{NAME}".encode(),
+    )
+    context.select_object(context.create_font(font))
+    context.ext_text_out(200, 200, UnicodeText(text))
+    found = [edge - 200 for edge in box(context.image)]
+    assert all(abs(edge - expected) <= smooth for edge, expected in zip(found, ink, strict=True))
+
+
+@pytest.fixture(scope="module")
+def overhanging():
+    return FontCollection([FontFace.from_path(FONTS / f"vertical-over.{kind}") for kind in ("ttf", "otf")])
+
+
+@pytest.mark.parametrize(
+    "name, text, height, turn, ink, paper",
+    [
+        # The font's box cuts them, and their paper begins with the ink before the run.
+        ("Over", IDEOGRAPH, 48, 0, (-3, 20, 21, 53), (-3, 0, 45, 53)),
+        ("Over", f"A{IDEOGRAPH}", 48, 0, (-3, 9, 50, 53), (-3, 0, 74, 53)),
+        ("Over", "\uff0c", 48, 0, None, (0, 0, 34, 53)),
+        ("Over", "\uff0c", 30, 900, None, (0, -21, 35, 1)),
+        ("Over", "\uff0c", 30, 2700, None, (-35, 0, 0, 22)),
+        # A cell of the others takes in what is below the em.
+        ("Curved Over", IDEOGRAPH, 48, 0, (7, 15, 39, 48), (0, 0, 45, 48)),
+        ("Curved Over", "\uff0c", 30, 900, (21, -27, 30, -21), (0, -27, 30, 1)),
+        ("Curved Over", "\uff0c", 30, 1800, (-27, -30, -21, -21), (-27, -30, 1, 0)),
+    ],
+)
+def test_glyphs_that_begin_before_their_cells(overhanging, name, text, height, turn, ink, paper):
+    context = select(overhanging, f"@Pillow WMF {name}", height=-height, escapement=turn, orientation=turn)
+    context.set_background_mode(2)
+    context.set_background_color(0x808080)
+    context.ext_text_out(50, 50, UnicodeText(text))
+    for below, expected in ((64, ink), (255, paper)):
+        found = box(context.image, below=below)
+        assert (found and tuple(edge - 50 for edge in found)) == expected
+
+
+@pytest.fixture(scope="module")
+def boxed():
+    return FontCollection([FontFace.from_path(FONTS / f"vertical-{kind}-box.otf") for kind in ("large", "inside")])
+
+
+@pytest.mark.parametrize(
+    "name, text, height, turn, ink, paper",
+    [
+        # From 1.002 em below the em's start to 2.928 above it, and with it the ink on the page.
+        ("Large", f"{IDEOGRAPH}A", 24, 0, (4, 55, 44, 68), (0, 0, 47, 94)),
+        # The paper of a longer run begins with a blank glyph, here a pixel before the run.
+        ("Large", f"{IDEOGRAPH}A", 24, 900, (55, -44, 68, -4), (0, -47, 94, 2)),
+        ("Large", f"{IDEOGRAPH}A", 24, 1800, (-44, -68, -4, -55), (-47, -94, 2, 0)),
+        ("Large", f"{IDEOGRAPH}A", 24, 2700, (-68, 4, -55, 44), (-94, 0, 0, 48)),
+        ("Large", "\uff0c", 40, 900, (82, -13, 90, -4), (0, -28, 157, 1)),
+        # A cell of 40 pixels has an em of 10, whose cell is one pixel less.
+        ("Large", f"{IDEOGRAPH}A", -40, 0, (2, 23, 18, 29), (0, 0, 19, 39)),
+        # A box that begins inside the em leaves less below the baseline.
+        ("Inside", f"{IDEOGRAPH}A", 24, 0, (1, 12, 41, 24), (0, 0, 47, 24)),
+        ("Inside", f"{IDEOGRAPH}A", 24, 2700, (-24, 1, -12, 41), (-24, 0, 0, 48)),
+        ("Inside", "\uff0c", 40, 1800, (-8, -19, 1, -11), (-28, -40, 2, 0)),
+    ],
+)
+def test_the_box_of_the_font_makes_the_cell_of_postscript_outlines(boxed, name, text, height, turn, ink, paper):
+    font = Font(
+        height=-height,
+        escapement=turn,
+        orientation=turn,
+        weight=400,
+        quality=3,
+        charset=1,
+        face_name=f"@Pillow WMF {name} Box".encode(),
+    )
+    context = RasterContext(400, 400, fonts=boxed)
+    context.select_object(context.create_font(font))
+    context.set_background_mode(2)
+    context.set_background_color(0x808080)
+    context.ext_text_out(200, 200, UnicodeText(text))
+    for below, expected in ((64, ink), (255, paper)):
+        assert tuple(edge - 200 for edge in box(context.image, below=below)) == expected
+
+
+@pytest.mark.parametrize("name", ["Pillow WMF Large Box", "@Pillow WMF Large Box"])
+def test_only_the_outlines_of_the_text_are_measured(monkeypatch, name):
+    """Not those of the whole font, which may be 65,535."""
+    asked, draw = [], OutlineBoxes._drawn
+    monkeypatch.setattr(OutlineBoxes, "_drawn", lambda self, *asks: asked.append(asks) or draw(self, *asks))
+    fonts = FontCollection([FontFace.from_path(FONTS / "vertical-large-box.otf")])
+    for _ in range(2):
+        context = select(fonts, name)
+        context.set_background_mode(2)
+        context.ext_text_out(40, 40, UnicodeText(f"{IDEOGRAPH}A"))
+    face = fonts.resolve(Font(face_name=name.encode(), weight=400))
+    # A space draws the paper.
+    assert set(asked) <= {(face.cmap[ord(character)], 0) for character in f" A{IDEOGRAPH}"}
+    assert len(asked) == len(set(asked))
+    # The slant of a simulated italic takes a drawing of its own, when somebody asks.
+    asked.clear()
+    assert face.leaned_spans[face.cmap[ord("A")]]
+    assert sum(1 for _, slant in asked if slant) == 1

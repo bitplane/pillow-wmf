@@ -157,7 +157,8 @@ def _last_stretches(shown):
 def thai(strike, shaper, text):
     """Thai, where a mark or sara am needs a letter or a mark right before it, or stands on a dotted circle.
 
-    What explicit advances add goes after the last glyph of a cluster, which sara am does not leave.
+    What explicit advances add goes after the last glyph of a cluster, which sara am does not leave. The last glyph of
+    the text keeps its width under narrower ones, so what follows is moved on.
     """
     is_thai = lambda character: "\u0e01" <= character <= "\u0e4e"  # noqa: E731
     is_mark = lambda character: unicodedata.category(character) == "Mn" or character == SARA_AM  # noqa: E731
@@ -171,7 +172,9 @@ def thai(strike, shaper, text):
         item._replace(joined=item.joined or (item.character == SARA_AA and text[item.source] == SARA_AM))
         for item in shown
     ]
-    return _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), _last_stretches(shown), wide="\u200b")
+    glyphs, starts = _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), _last_stretches(shown), wide="\u200b")
+    glyphs[-1].kind = 0
+    return glyphs, starts
 
 
 def lao(strike, shaper, text):
