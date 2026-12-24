@@ -308,8 +308,10 @@ class LanguagePackText(TextRuns):
                         widths[index] = after - before
             return widths
         sx, sy = self.mapping.linear_scale
+        # The advances of glyphs on their side round otherwise at a quarter turn.
+        measured = request if face.turned is not None and not request.escapement % 900 else None
         font = self.fonts.layout_font(
-            replace(request, escapement=0, orientation=0),
+            measured or replace(request, escapement=0, orientation=0),
             face,
             (abs(sx), abs(sy)),
             characters=characters,
