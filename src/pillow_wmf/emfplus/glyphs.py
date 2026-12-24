@@ -495,10 +495,6 @@ class CompatibleMeasures:
         if not across and not up:
             return 0
         width, em = source.design_advances.get(index, 0), abs(xx)
-        if source.embolden and not self.face.truetype:
-            # The thickening of PostScript outlines is a part of the width that is rounded.
-            pixels = source._scaler().across(design_advance(self.face, index, embolden=True)) + 32 >> 6
-            return floor(float32(pixels * abs(across if em > abs(xy) else up)) * 65536 + 0.5)
         if self.tabled and (pixels := _scaled_width(self.face, index, self.tabled, em)) is not None:
             pixels += bool(source.embolden and pixels)
             return fix_div(pixels << 16, em)
