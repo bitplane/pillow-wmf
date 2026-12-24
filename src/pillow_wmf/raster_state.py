@@ -5,6 +5,7 @@ from itertools import islice
 
 from .bitmap import DIBLayout, RGBBitmap, read_pattern_dib
 from .bitmap16 import read_bitmap16
+from .budget import hold_memory
 from .clip import ClipRegion, PolygonRegion, Region, RegionMask, too_far, too_tall
 from .color_adjustment import NEUTRAL, ColorAdjustment
 from .constants import (
@@ -41,6 +42,7 @@ from .constants import (
     WINDING,
 )
 from .geometry import DevicePath
+from .limits import PATH_POINT_BYTES
 from .mapping import IDENTITY_TRANSFORM, Mapping
 from .numeric import float32, int32
 from .objects import FontRequest
@@ -259,6 +261,7 @@ class RecordedPath:
         # The last item of a piece is whether it continues the figure of the piece before.
         self._pieces = [(tuple(commands), closed, False) for commands, closed in figures]
         self._length = len(self._pieces)
+        self._bytes = sum(_path_bytes(commands) for commands, _, _ in self._pieces)
 
     def __bool__(self):
         return self._length > 0
@@ -301,7 +304,14 @@ class RecordedPath:
         path._pieces = self._pieces if len(self._pieces) == self._length else self._pieces[: self._length]
         path._pieces.append(piece)
         path._length = self._length + 1
+        path._bytes = self._bytes + _path_bytes(piece[0])
+        hold_memory(path._bytes)
         return path
+
+
+def _path_bytes(commands) -> int:
+    """About how much memory lines or curves take in a path."""
+    return PATH_POINT_BYTES * (1 + (len(commands) * len(commands[0]) if commands else 0))
 
 
 # The calls that only change the DC's state. ``DrawingState`` has a method for

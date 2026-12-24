@@ -8,6 +8,8 @@ from dataclasses import KW_ONLY, dataclass
 from typing import ClassVar
 
 from ..binary import Reader, pack
+from ..budget import hold_memory
+from ..limits import PLUS_RECTANGLE_BYTES
 from .constants import RecordType
 from .encodings import (
     PointEncoding,
@@ -68,6 +70,7 @@ class RectsRecord(FixedRecord):
         bits = cls.split_flags(flags)
         layout, size = ("4h", 8) if bits["compressed"] else ("4f", 16)
         count = check_count(reader.unpack("I")[0], reader, size, "rectangle")
+        hold_memory(PLUS_RECTANGLE_BYTES * count)
         rects = tuple(reader.unpack(layout) for _ in range(count))
         return cls(**values, rects=rects, **bits, trailing=reader.rest())
 

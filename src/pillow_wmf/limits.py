@@ -27,6 +27,10 @@ class Limits:
     spool file it is how large each page may be, and how much memory its fonts
     may take together.
 
+    A few kinds of records take hundreds of times their size, such as text of
+    millions of characters. What one of those takes may be 16 times ``max_bytes``,
+    or 1 GB if that is more, and so may all that saved states keep.
+
     The others are what a small file may use on a small picture, and grow with
     the sizes of both, that of a compressed file as it is stored.
     ``max_bitmap_pixels`` is how large a bitmap in the file may be,
@@ -68,13 +72,35 @@ class _CompressedLimits(Limits):
 
 def largest_bitmap(limit: int, size: int) -> int:
     """The most pixels that a bitmap of this many bytes may have, by the limit for a small one."""
-    return limit + limit * size // BITMAP_SHARE
+    return min(limit + limit * size // BITMAP_SHARE, max(limit, MAX_GROWN_BITMAP))
 
 
 DEFAULT_LIMITS = Limits()
 # The bytes of a bitmap that add this once more: by default a pixel for each bit,
 # so that only a compressed bitmap can be too large.
 BITMAP_SHARE = 1 << 21
+# Beyond this many pixels, which take about 1 GB while they are drawn, a bitmap has to keep to
+# ``max_bitmap_pixels`` itself, however many bytes it has.
+MAX_GROWN_BITMAP = 1 << 26
+# The memory that one record may take while it is drawn, or all saved states together, and
+# how many times the largest file if that is more.
+MAX_MEMORY = 1 << 30
+MEMORY_SHARE = 16
+# What the parts of some records take, as measured on records that are full of nothing else. A character
+# is one whose text is laid out and a glyph one that has its position. A path point is one of a DC's path,
+# a widened one of the outlines that WidenPath makes, and a saved state is counted without its clip.
+CHARACTER_BYTES = 1 << 10
+GLYPH_BYTES = 1 << 8
+PATH_POINT_BYTES = 160
+WIDENED_POINT_BYTES = 256
+SAVED_STATE_BYTES = 1 << 10
+POLYGON_BYTES = 1 << 9
+POLY_DRAW_BYTES = 192
+VERTEX_BYTES = 1 << 9
+RECTANGLE_BYTES = 1 << 9
+PLUS_RECTANGLE_BYTES = 1 << 8
+REGION_NODE_BYTES = 160
+PEN_NUMBER_BYTES = 128
 # The pixels of a picture that add its allowances for points and painted pixels
 # once more, so that covering a large one takes no greater part of them than
 # covering a small one.

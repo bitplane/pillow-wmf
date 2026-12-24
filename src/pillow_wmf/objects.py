@@ -31,8 +31,8 @@ class EncodedText:
         if not isinstance(self.data, bytes):
             raise TypeError("Encoded text must contain bytes")
 
-    def __bool__(self):
-        return bool(self.data)
+    def __len__(self):
+        return len(self.data)
 
 
 @dataclass(frozen=True)
@@ -46,8 +46,8 @@ class GlyphIndices:
         if any(not 0 <= index <= 65535 for index in self.indices):
             raise ValueError("Glyph indices must fit unsigned words")
 
-    def __bool__(self):
-        return bool(self.indices)
+    def __len__(self):
+        return len(self.indices)
 
 
 @dataclass(frozen=True)
@@ -75,8 +75,8 @@ class UnicodeText:
     def utf16(self) -> bytes:
         return b"".join(ord(unit).to_bytes(2, "little") for unit in self.text)
 
-    def __bool__(self):
-        return bool(self.text)
+    def __len__(self):
+        return len(self.text)
 
 
 @dataclass(frozen=True)

@@ -553,7 +553,7 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
         raise RejectedBitmap(f"DIB depth {depth}, compression {compression}")
     height = abs(signed_height)
     if width * height > largest_bitmap(max_pixels, len(data)):
-        raise ResourceLimitError("Decoded bitmap pixel limit exceeded")
+        raise ResourceLimitError("Decoded bitmap pixel limit exceeded, which a larger max_bitmap_pixels raises")
     offset = header_size
     masks = (0x7C00, 0x03E0, 0x001F) if depth == 16 else (0xFF0000, 0xFF00, 0xFF)
     if compression in (3, 6) and header_size != 64:  # OS/2 compression 3 is Huffman, not masks.

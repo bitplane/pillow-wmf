@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from .._values import freeze_fields
-from ..binary import FormatError, Reader, pack
+from ..binary import FormatError, Reader, ResourceLimitError, pack
+from ..budget import hold_memory
+from ..limits import PEN_NUMBER_BYTES
 from ..numeric import float32
 from .constants import VERSION_1_1, ObjectType
 from .encodings import check_count, pack_padding, pack_text, read_padding, read_text
@@ -82,6 +84,8 @@ def interpret_object(object_type: int, data: bytes) -> GraphicsObject | None:
     """The typed fields playback reads, even if they cannot reproduce the bytes; None without any."""
     try:
         return read_object(object_type, data)
+    except ResourceLimitError:
+        raise
     except FormatError:
         return None
 
@@ -108,6 +112,7 @@ def pack_sized_object(value: GraphicsObject) -> bytes:
 
 def read_floats(reader: Reader, what: str) -> tuple[float, ...]:
     count = check_count(reader.unpack("I")[0], reader, 4, what)
+    hold_memory(PEN_NUMBER_BYTES * count)
     return reader.unpack(f"{count}f")
 
 

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from itertools import chain, islice
 from operator import itemgetter
 
-from ..budget import charge_bitmap_work
+from ..budget import charge_bitmap_work, hold_memory
 from ..geometry import Polygon, gathered
 from .constants import SmoothingMode
 from .scan import Clip, fill
@@ -45,6 +45,7 @@ NO_CUTS: set[int] = set()
 EDGE_WORK = 25  # Of an edge in a row of samples.
 FEW_EDGES = 1 << 14  # So few take no more than some megabytes.
 EDGE_BYTES = 32  # Of each of many.
+MOST_EDGES = 1 << 24
 SAMPLE_BYTES = 4
 
 
@@ -241,10 +242,11 @@ def _turned(turns: Iterable[tuple[int, int]], winding: bool) -> list[tuple[int, 
 def _many(edges: Iterator[tuple[int, ...]], winding: bool, across: tuple[int, int], down: tuple[int, int]) -> _Edges:
     """Any number of edges, in rows of samples ``down`` from one to another, in whichever way takes less memory."""
     samples = (across[1] - across[0] + 1) * (down[1] - down[0])
-    most = max(FEW_EDGES, samples * SAMPLE_BYTES // EDGE_BYTES)
+    most = min(max(FEW_EDGES, samples * SAMPLE_BYTES // EDGE_BYTES), MOST_EDGES)
     few = _ManyEdges(islice(edges, most), winding, *across)
     if (further := next(edges, None)) is None:
         return few
+    hold_memory(SAMPLE_BYTES * samples)
     return _Turns(chain(few.edges(down[1]), (further,), edges), winding, *across)
 
 

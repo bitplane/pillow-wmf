@@ -1,6 +1,7 @@
 """The objects that a file defines, as its drawing records look them up."""
 
 from ..binary import Limits
+from ..budget import GeometryBudget
 from .objects import GraphicsObject
 from .records import Record, UnknownRecord
 from .stream import ObjectAssembler
@@ -15,7 +16,8 @@ class ObjectTable:
     slot, as GDI+ does when it plays the object's record.
     """
 
-    def __init__(self, limits: Limits):
+    def __init__(self, limits: Limits, budget: GeometryBudget):
+        self._budget = budget
         self._assembler = ObjectAssembler(limits)
         self._slots: dict[int, Object | GraphicsObject | None] = {}
         self._defaults: dict[int, Object | GraphicsObject | None] = {}
@@ -33,7 +35,8 @@ class ObjectTable:
     def _read(self, table: dict, key: int) -> GraphicsObject | None:
         value = table.get(key)
         if isinstance(value, Object):
-            value = value.interpret()
+            with self._budget.activate():
+                value = value.interpret()
             table[key] = value = value if object_accepted(value) else None
         return value
 
