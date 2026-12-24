@@ -246,8 +246,6 @@ _AHEAD = {"tel2": "always", "knd2": "always", "mlm2": "font"}
 _AFTER = "\u0930\u0ab0\u0d2f\u0d30\u0d32\u0d35"
 # Consonants after which a ra without a form is the base.
 _KEEPS = "\u0d31\u0d33\u0d34"
-# What else than half forms the consonants before the base take.
-_HALF = {"ory2": "haln"}
 _STAYS = ("dev2", "gjr2", "gur2", "knd2")
 _NO_NUKTA = ("tel2", "mlm2")
 # The order of what follows the base: forms below < and after >, the reph ^, kinds of signs or places in the block, and *
@@ -473,7 +471,8 @@ class _Syllable:
         self.never |= {"nukt"} if tag in _NO_NUKTA else set()
         self.dropped = self._joined_below() if tag == "knd2" and not old else set()
         kinds = [value for _, value in items]
-        self.reph = self._reph(kinds, reph)
+        # Only the ra of Bengali itself needs a font with a reph, not that of Assamese.
+        self.reph = self._reph(kinds, reph or items[0][0] == "\u09f0")
         self.base, self.forms = self._base(kinds)
 
     def _joined_below(self):
@@ -555,8 +554,8 @@ class _Syllable:
             feature, characters = forms[0]
             # Of a row of ras only the first goes before the base, and none does if what precedes it has a half form.
             row = at > 2 and kinds[at - 3 : at] == ["H", "R", "H"]
-            half = (self.layout, self.cmap, self.kind, "half", self.items[at - 2][0] + virama)
-            if feature == "pref" and (row or substitutes(*half)):
+            half = kinds[at - 3 : at - 2] != ["H"] and self._half(at - 2)
+            if feature == "pref" and (row or half):
                 return None
             if nukta and feature == "pstf":
                 return None
@@ -574,6 +573,10 @@ class _Syllable:
         elif self.moving:
             return None
         return "always"
+
+    def _half(self, at):
+        """Whether the font has a half form of a consonant."""
+        return substitutes(self.layout, self.cmap, self.kind, "half", self.items[at][0] + self.script.virama)
 
     def _entries(self):
         """The glyphs before any feature, and the vowel signs among them that are written before the consonants."""
@@ -616,7 +619,8 @@ class _Syllable:
             base = next((at + 1 for at, entry in enumerate(entries) if self.base in entry.members), 0)
             entries = entries[:base] + self._ordered(entries[base:])
         for stage in BASIC:
-            apply(self.layout, entries, _HALF.get(self.script.tag, stage) if stage == "half" else stage, stage)
+            if stage != "half" or self.script.tag != "ory2":
+                apply(self.layout, entries, stage)
         entries = self._finished(entries, first)
         for stage in PRESENTATION:
             apply(self.layout, entries, stage)
@@ -642,7 +646,9 @@ class _Syllable:
             joined = head[at].role in _JOINER_KINDS
             if entry.role == "H" and len(entry.members) == 1:
                 behind = tag != "mlm2" and at > 2 and head[at - 2].role in _JOINER_KINDS and head[at - 3].role != "D"
-                if not (behind or (tag == "ory2" and joined)):
+                # Oriya draws no half forms, but a vowel sign goes before a consonant that the font has one of.
+                half = tag == "ory2" and (joined or self._half(entry.members[0] - 1))
+                if not (behind or half):
                     stops.append(at + joined)
             elif entry.role in _BASES and (
                 (tag == "mlm2" and joined and entry.role != "V")
