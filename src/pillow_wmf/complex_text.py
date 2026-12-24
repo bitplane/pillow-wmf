@@ -203,6 +203,8 @@ _ALL_TEN = {zero: script for script, zero in _DIGITS_APART.items()} | {
     )
 }
 _WESTERN_SIGNS = "\ua92e\ua9cf"
+# The ganda and the rupee of Gujarati, which are apart from the letters of Bengali and Gujarati.
+_APART_SIGNS = "\u09fb\u0af1"
 _KHMER_DIGITS = "\u17d3\u17e0\u17e1\u17e2\u17e3\u17e4\u17e5\u17e6\u17e7\u17e8\u17e9"
 # The scripts of which a letter with a mark makes an item of its own, shaped as if it were Latin.
 _MARKED_APART = frozenset(("GREEK", "CYRILLIC", "ARMENIAN", "GEORGIAN"))
@@ -257,6 +259,9 @@ def _script(character):
         return unicodedata.name(character, "LATIN").split()[0]
     if category == "Nd" and (script := unicodedata.name(character).split()[0]) in (*_INDIAN, *_SARA_AM):
         return script + _OWN_DIGITS
+    if 0x900 <= code < 0xD80 and category[0] in "NPS" and character not in _APART_SIGNS:
+        # Fractions, currency signs and the like, which are of the script of their block.
+        return unicodedata.name(character).split()[0]
     return NEUTRAL
 
 
@@ -275,10 +280,10 @@ def _scripts_along(characters):
     """The scripts of a text's characters. A danda is of the script of India before it, else Devanagari.
 
     A variation selector after a syllable is of the script of that, and a space or a dotted circle of the script of the
-    sign that it carries.
+    sign that it carries. A grapheme joiner is of the script of India before it, whatever joiners stand between them.
     """
     characters = _whole(characters)
-    scripts, latest = [], None
+    scripts, latest, before = [], None, None
     for character, following in zip(characters, (*characters[1:], ""), strict=True):
         carries = character in _CARRIERS and following and _is_mark(following)
         script = _script(following if carries else character)
@@ -290,8 +295,12 @@ def _scripts_along(characters):
             script = scripts[-1]
         if character == GRAPHEME_JOINER and scripts and scripts[-1] in _UNIVERSAL:
             script = scripts[-1]
+        if character == GRAPHEME_JOINER and before in _INDIAN:
+            script = before
         if script not in (NEUTRAL, NUMBER):
             latest = script
+        if character not in JOINERS:
+            before = script
         scripts.append(script)
     return scripts
 

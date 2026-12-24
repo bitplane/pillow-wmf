@@ -224,6 +224,7 @@ _STILL = ("bng2", "gur2", "ory2")
 # Characters that are spaces without a width where the font does not merge them.
 BLANK = (*JOINERS, ZERO_WIDTH_SPACE)
 _STRESS = ("\u0951", "\u0952")
+_ACCENTS = "\u0953\u0954"
 # Kannada's signs of length.
 _LENGTHS = ("\u0cd5", "\u0cd6")
 # The features for forms of consonants around the base that each script has. The later ones only keep a consonant from
@@ -371,7 +372,8 @@ def shaped(text, cmap, layout, tag, gdi=False):
     """The glyphs of a text in their order, the characters that they are of, and the first glyph of each character's
     syllable. ``tag`` is the newer name of the script.
 
-    GDI draws the glyph that the font has for a space without a width, and no circle for a joiner after digits.
+    GDI draws the glyph that the font has for a space without a width, and no circle for a joiner after digits or for
+    the accents U+0953 and U+0954 at the start.
 
     A font's older layout, such as ``deva``, has a virama after the consonants
     that it changes the form of.
@@ -382,16 +384,15 @@ def shaped(text, cmap, layout, tag, gdi=False):
     below = substitutes(layout, cmap, layout.glyph_class, "blwf", script.virama + script.ra)
     starts, letters = syllables(text, script, reph, below)
     glyphs, heads, shown = [], [], ""
+    accents = len(text) - len(text.lstrip(_ACCENTS + "".join(JOINERS))) if gdi and text[0] in _ACCENTS else 0
     for start, end in pairwise([*starts, len(text)]):
         characters = list(split(text[start:end], script))
         kinds = [_kind(character, script) for character in characters]
         first = letters[start]
         # Signs that stand alone have no circle, and neither has a joiner before other text.
-        alone = (
-            first in ("", "j")
-            or text[start] in _ALONE
-            or (first == "J" and end == start + 1 and (end < len(text) or (gdi and _digits_end(text[:start], script))))
-        )
+        alone = first in ("", "j") or text[start] in _ALONE or start < accents
+        if first == "J" and end == start + 1:
+            alone |= end < len(text) or (gdi and _digits_end(text[:start], script))
         if not alone and first not in _BASES and not (first == "F" and end > start + 1):
             characters.insert(0, CIRCLE)
             kinds.insert(0, "D")
