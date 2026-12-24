@@ -193,7 +193,7 @@ PROBES = {
         {
             "shaped-text": (),
             "script-layouts": ("--only", "layouts", "needs"),
-            "script-rules": ("--only", "rules"),
+            "script-rules": ("--only", "rules", "least"),
         },
     ),
     "vertical-faces": Probe("probe-windows-vertical-faces.py", ("--output", "vertical-faces"), "vertical-faces"),
