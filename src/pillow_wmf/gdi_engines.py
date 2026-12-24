@@ -243,7 +243,7 @@ def _older_thai(strike, text):
             )
         # Explicit advances widen the last mark too where sara am comes apart.
         for last in glyphs[-1:] if characters[-1] != SARA_AA or len(cluster) == 1 else glyphs[-2:]:
-            last.kind = 0 if characters[-1] != ZERO_WIDTH_SPACE and zero_width(characters[-1]) else CHARACTER
+            last.kind = CHARACTER
     return glyphs, starts
 
 

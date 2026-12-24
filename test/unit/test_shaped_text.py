@@ -56,6 +56,7 @@ CLUSTERS = {
 }
 OF_SCRIPTS = {name: font for part in ("layout_fonts", "beside_fonts", "needs_fonts") for name, *font in SCRIPT[part]()}
 WHOLE = {name: font for part in ("whole_scripts", "hangul_fonts") for name, *font in SCRIPT[part]()}
+WHOLE["thai without rules"] = [{key: glyph for key, glyph in WHOLE["thai"][0].items() if glyph[0] != ord(".")}, ""]
 THUMB, SKIN, FACE = "\U0001f44d", "\U0001f3fd", "\U0001f600"
 KO, MAI_EK = "\u0e01\u0e48"
 

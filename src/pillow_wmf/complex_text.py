@@ -374,11 +374,12 @@ def has_complex(characters, face, spaced=False):
     ruled = face.outline and any(ENGINES[script].tag in face.substituted_scripts for script in others & _SARA_AM)
     if ZERO_WIDTH_SPACE in characters and (ruled or "THAI" in others):
         return True
-    if ruled and (spaced or any(joiner in characters for joiner in JOINERS)):
-        # The last letter keeps its width in a narrower advance.
+    joined = any(joiner in characters for joiner in JOINERS)
+    if ruled and (spaced or joined) or spaced and joined and "THAI" in others:
+        # The last letter keeps its width in a narrower advance, and a joiner without rules has its own.
         return True
     syllables = [ENGINES[script] for script in others if ENGINES[script].syllables]
-    if syllables and any(joiner in characters for joiner in JOINERS):
+    if syllables and joined:
         return True
     plain = {_plain_engine(script, face, characters) for script in {*along} - ENGINES.keys()} if face.outline else ()
     if any(engine and engine.changes(face, characters) for engine in plain):
