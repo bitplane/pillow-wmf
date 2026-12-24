@@ -225,6 +225,8 @@ class FontFace:
                         self.device_metrics = dict(sorted(table.groups[ratio["groupIndex"]].items()))
                         break
         self._shapers = {}
+        # The named styles that have been made, by their numbers. Copies share them.
+        self._designs = {}
         self._sizes = {}
         self._vertical = None
         self._lock = Lock()
@@ -240,6 +242,18 @@ class FontFace:
             styles.setdefault((style.suffix, style.weight, style.italic), StyledFace(self, style))
         whole = any(not suffix for suffix, _, _ in styles)
         return tuple(styles.values()) if whole else (self, *styles.values())
+
+    def design(self, number: int) -> "FontFace":
+        """The font at the design of a named style, or its default one if that one cannot be used."""
+        if number not in self._designs:
+            try:
+                face = FontFace(self.data, index=self.index | number << 16)
+                with FREETYPE:
+                    Face.outlines(face.data, face.index)  # It may not take a design whose default one it does.
+            except (FormatError, UnsupportedOperation):
+                face = self
+            self._designs[number] = face
+        return self._designs[number]
 
     @cached_property
     def thickened(self) -> "FontFace":
@@ -959,11 +973,7 @@ class StyledFace:
 
     @cached_property
     def _made(self) -> FontFace:
-        try:
-            face = FontFace(self._font.data, index=self._font.index | self._number << 16)
-        except FormatError:
-            # The design cannot be used, though the default one can.
-            face = copy(self._font)
+        face = copy(self._font.design(self._number))
         face.family, face.weight, face.italic = self.family, self.weight, self.italic
         face.bold_from = self.bold_from
         return face

@@ -428,7 +428,14 @@ class SystemFontCollection(FontCollection):
                 characters=Coverage(character for character, glyph in font.cmap.items() if glyph),
             )
             for face in font.listed():
-                entry = replace(own, index=len(entries), family=face.family, weight=face.weight, italic=face.italic)
+                entry = replace(
+                    own,
+                    index=len(entries),
+                    family=face.family,
+                    weight=face.weight,
+                    italic=face.italic,
+                    bold_from=face.bold_from,
+                )
                 entries.append(entry)
                 carrying._loaded[entry] = copy(face) if isinstance(face, FontFace) else face
         carrying.inventory = (*entries, *self.inventory)
