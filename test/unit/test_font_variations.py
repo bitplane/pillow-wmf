@@ -117,9 +117,30 @@ def test_a_style_has_its_own_outlines_widths_and_metrics(build):
     curved = [curves.resolve(request("Styles Curves", weight)) for weight in (400, 700)]
     for regular, heavy in ((plain, bold), curved):
         assert (regular.design_advances[2], heavy.design_advances[2]) == (400, 550)
-    # The cell of GDI stays that of the default design, but for PostScript outlines.
+    # The cell of GDI stays that of the default design, but for PostScript outlines. GDI+ and lines follow the style.
     assert (plain.ascent, bold.ascent) == (800, 800)
     assert [face.ascent for face in curved] == [800, 830]
+
+
+def test_the_ascent_of_gdi_plus_and_the_lines_are_those_of_the_style():
+    with TTFont(BytesIO(FontFace.from_path(FONTS / "styles.ttf").listed()[1].face.data)) as font:
+        moved = font["OS/2"].usWinAscent, font["post"].underlinePosition, font["OS/2"].yStrikeoutPosition
+    with TTFont(FONTS / "styles.ttf") as font:
+        usual = font["OS/2"].usWinAscent, font["post"].underlinePosition, font["OS/2"].yStrikeoutPosition
+    assert all(one != other for one, other in zip(moved, usual, strict=True))
+
+
+def test_gdi_plus_thickens_light_as_medium(build):
+    """The A of 500 is as wide as 450, and its line keeps the widths of Light."""
+    light, medium, bold = (
+        next(entry.face for entry in FontFace(build("weights")).listed() if entry.weight == weight)
+        for weight in (300, 500, 700)
+    )
+    assert (light.design_advances[2], light.thickened.design_advances[2]) == (350, 450)
+    assert medium.thickened is medium and bold.thickened is bold
+    curved = next(entry.face for entry in FontFace(build("curves")).listed() if entry.weight == 600)
+    static = FontFace.from_path(FONTS / "layout.ttf")
+    assert curved.thickened is curved and static.thickened is static
 
 
 def test_a_static_font_comes_before_a_style_of_the_same_name(build):

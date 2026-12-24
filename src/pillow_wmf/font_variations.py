@@ -33,6 +33,8 @@ class NamedStyle:
     suffix: str
     weight: int
     italic: bool
+    # The ascent and descent of the default design. With TrueType outlines GDI has them for all styles.
+    cell: tuple[int, int]
 
     def family(self, name: str) -> str:
         """The family of the style in a font whose family has a name."""
@@ -94,7 +96,7 @@ def _style(font: NumberedFont, number: int, location: dict[str, float]) -> Named
             continue
         parts.append(value)
     suffix = " ".join(filter(None, (names.getDebugName(value.ValueNameID) for value in parts)))
-    return NamedStyle(number, suffix, round(weight), italic)
+    return NamedStyle(number, suffix, round(weight), italic, (font["OS/2"].usWinAscent, font["OS/2"].usWinDescent))
 
 
 def _nominal(value) -> float:
@@ -108,10 +110,11 @@ def _distance(value, place: float) -> float:
     return abs(value.Value - place)
 
 
-def styled(data: bytes, index: int) -> tuple[bytes, int, NamedStyle | None]:
+def styled(data: bytes, index: int, weight: float | None = None) -> tuple[bytes, int, NamedStyle | None]:
     """A font at the design of the style that an index asks for, as plain font data, the index in those, and the style.
 
-    A font without such a style, or that cannot be varied, keeps its default design.
+    A font without such a style, or that cannot be varied, keeps its default design. ``weight`` moves TrueType
+    outlines along their axis of that.
     """
     index, number = font_number(index), index >> 16
     if not number:
@@ -126,6 +129,9 @@ def styled(data: bytes, index: int) -> tuple[bytes, int, NamedStyle | None]:
         try:
             with reading_font():
                 location = style_location(font, number)
+                axis = next((axis for axis in font["fvar"].axes if axis.axisTag == "wght"), None)
+                if weight is not None and axis is not None and "glyf" in font:
+                    location["wght"] = min(max(weight, axis.minValue), axis.maxValue)
                 if all(location[axis.axisTag] == axis.defaultValue for axis in font["fvar"].axes):
                     return data, index, style
                 return *_instance(font, location, number), style
@@ -149,8 +155,6 @@ def _instance(font: NumberedFont, location: dict[str, float], number: int) -> tu
     for tag in kept:
         if tag not in ("fvar", "avar"):
             del font[tag]
-    if not outlines and "MVAR" in font:
-        del font["MVAR"]
     instancer.instantiateVariableFont(
         font, location, inplace=True, overlap=instancer.OverlapMode.KEEP_AND_DONT_SET_FLAGS
     )

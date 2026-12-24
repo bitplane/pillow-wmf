@@ -46,6 +46,8 @@ from .vertical_face import VERTICAL_CODEPAGES, TurnedExtents, TurnedGlyphs, vert
 
 # How much wider simulated bold makes the advances of PostScript outlines, in font units.
 POSTSCRIPT_BOLD = 27
+# The lightest design of a variable font that GDI+ thickens.
+THICKENED_WEIGHT = 500
 # The gasp flag that asks ClearType to smooth vertically too.
 GASP_SYMMETRIC_SMOOTHING = 8
 # The characters a face's cmap must map for GDI to place runs without
@@ -122,8 +124,9 @@ class FontFace:
     # The weight from which GDI does not embolden the face.
     bold_from: float = 700
 
-    def __init__(self, data: bytes, *, index: int = 0):
-        self.data, self.index, style = styled(bytes(data), index)
+    def __init__(self, data: bytes, *, index: int = 0, _weight: float | None = None):
+        self._varied = bytes(data), index
+        self.data, self.index, style = styled(self._varied[0], index, _weight)
         with reading_font(), NumberedFont(BytesIO(self.data), fontNumber=font_number(self.index)) as font:
             # CFF and CFF2 outlines are rasterized by FreeType like TrueType ones.
             outlines = next((tag for tag in ("glyf", "CFF ", "CFF2") if tag in font), None)
@@ -137,6 +140,7 @@ class FontFace:
             self.styles = named_styles(font) if style is None else ()
             self.units_per_em = font["head"].unitsPerEm
             self.truetype = outlines == "glyf"
+            self.variable = style is not None or "fvar" in font
             if style is not None:
                 self.family, self.weight, self.italic = style.family(self.family), style.weight, style.italic
                 self.bold_from = 500 if self.truetype else inf
@@ -144,6 +148,8 @@ class FontFace:
             self.bounds = tuple(getattr(font["head"], name) for name in ("xMin", "yMin", "xMax", "yMax"))
             self.ascent = font["OS/2"].usWinAscent
             self.descent = font["OS/2"].usWinDescent
+            if style is not None and self.truetype:
+                self.ascent, self.descent = style.cell
             if self.units_per_em <= 0:
                 raise FormatError("Windows loads no font without an em")
             if not self.ascent + self.descent:
@@ -220,6 +226,19 @@ class FontFace:
             styles.setdefault((style.suffix, style.weight, style.italic), StyledFace(self, style))
         whole = any(not suffix for suffix, _, _ in styles)
         return tuple(styles.values()) if whole else (self, *styles.values())
+
+    @cached_property
+    def thickened(self) -> "FontFace":
+        """The design that GDI+ thickens for bold text: Windows thickened Light as Medium, with TrueType outlines."""
+        if not self.variable or not self.truetype or self.weight >= THICKENED_WEIGHT:
+            return self
+        data, index = self._varied
+        if not index >> 16:
+            return self
+        try:
+            return FontFace(data, index=index, _weight=THICKENED_WEIGHT)
+        except FormatError:
+            return self
 
     def emboldened(self, weight) -> bool:
         """Whether GDI emboldens the face for a request of a weight."""
@@ -741,6 +760,11 @@ class FontFace:
         units, whole = self.units_per_em, size.whole
         across, down = self._scales(size.height, size.width, size.whole)
         stretched = across != down
+        advancing, slant = across, self.simulated_slant
+        if stretched and not self.truetype:
+            # Glyphs with PostScript outlines advance as at an em of whole pixels, and lean before they are stretched.
+            advancing = Fraction(max(1, rounded(across * units)), units)
+            slant = round(slant * advancing / down)
         mask_width = across * units if stretched else whole
         outlines = self._outlines(size)
         if outlines is None and max(mask_width, whole) > MOST_PIXELS_PER_EM:
@@ -788,7 +812,7 @@ class FontFace:
             missing_glyph,
             natural_widths=size.natural_widths,
             em_width=size.width,
-            advance_fixed=across,
+            advance_fixed=advancing,
             scaled_widths=self.scaled_widths if self.hinted and self.truetype else None,
             square_em=0 if stretched else whole,
             pixels_per_em=whole,
@@ -799,7 +823,7 @@ class FontFace:
             alignment_cell=self._alignment_cell(size),
             synthetic_bold=size.bold,
             synthetic_italic=size.italic,
-            slant=self.simulated_slant,
+            slant=slant,
             postscript=not self.truetype,
             scan_masks=scan_masks,
             plain_masks=plain_masks,

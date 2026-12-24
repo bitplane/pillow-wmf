@@ -2260,7 +2260,10 @@ def fallback_lines(sheet):
 
 
 def named_styles(sheet):
-    """Styles of variable fonts, with the line's height and, in Arabic, letters that GPOS brings nearer by weight."""
+    """Styles of variable fonts, with the line's height and, in Arabic, letters that GPOS brings nearer by weight.
+
+    The bold one with lines has no Arabic, whose lines Windows draws a pixel longer than the letters' widths tell.
+    """
     lines = UNDERLINE | STRIKEOUT
     cells = (
         *((DRAWN, style) for style in (0, BOLD, ITALIC, BOLD | ITALIC, lines, BOLD | lines)),
@@ -2271,7 +2274,8 @@ def named_styles(sheet):
     )
     for index, (family, style) in enumerate(cells):
         rect = (1 + 21 * (index % 6), 1 + 42 * (index // 6), 0, 0)
-        sheet.string("BA\n\u0627\u062f", rect, 19.0, style=style, family=family, **TIGHT)
+        text = "BA" if (family, style) == (DRAWN, BOLD | lines) else "BA\n\u0627\u062f"
+        sheet.string(text, rect, 19.0, style=style, family=family, **TIGHT)
 
 
 def gaps(sheet):
