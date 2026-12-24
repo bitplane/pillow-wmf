@@ -185,7 +185,7 @@ def postscript_turned(contours) -> list[bool]:
 
 def postscript_repeats(em: int) -> int:
     """How many pixels wider GDI makes the bitmaps of PostScript outlines, by the whole pixels per em."""
-    return (em + 45) // 36
+    return (em + 47) // 37
 
 
 def repeated(image: Image.Image, across: int, down: int = 0) -> Image.Image:

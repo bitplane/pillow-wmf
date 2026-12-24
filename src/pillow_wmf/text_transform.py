@@ -368,7 +368,7 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
             ends = [end for _, end in reaches]
             left = min(0, *(ahead(o) + start for o, (start, _) in zip(offsets, reaches, strict=True)))
         else:
-            ends = [max(16, (own.ink(i)[1] + 15) & ~15) for own, i in letters]
+            ends = [max(16, own.drawn_end(i)) for own, i in letters]
             # Letters that step back behind the start widen the cell there.
             for (own, index), reach in zip(letters, map(ahead, offsets), strict=True):
                 if reach < 0:
@@ -543,8 +543,11 @@ def logical_extents(letters, spacings, scale, *, em, rotating):
         if em is None:
             extent = Fraction(device) / scale
         else:
-            # A pixel's 16.16 fraction for each unit of the em, which takes an exact half pixel down or up.
-            pixels += width * Fraction(half_away(Fraction(em(font)) * scale / 16 / font.units_per_em * 65536), 65536)
+            each = Fraction(em(font)) * scale / 16 / font.units_per_em
+            if not font.postscript:
+                # A pixel's 16.16 fraction for each unit of the em, which takes an exact half pixel down or up.
+                each = Fraction(half_away(each * 65536), 65536)
+            pixels += width * each
             extent = pixels * 16 / scale
         extents.append(floor(extent + Fraction(spaced) / scale + bold + half))
     return extents

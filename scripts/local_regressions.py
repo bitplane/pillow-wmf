@@ -120,6 +120,8 @@ text-cell-heights
 text-lone-alignment
 text-turned-cell-heights
 text-turned-cell-alignment
+text-postscript-outlines
+text-postscript-sizes
 text-vertical-faces
 text-vertical-aligned
 text-vertical-spaced

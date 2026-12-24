@@ -1,0 +1,97 @@
+"""PostScript outlines as GDI's driver for them scans and smooths them.
+
+Unlike the TrueType driver it does not round their points to 26.6, and gray
+smoothing makes up for stems thinner than a pixel.
+"""
+
+from fractions import Fraction
+from math import ceil, floor
+from typing import NamedTuple
+
+from .font_scaler import fix
+from .outline_scan import cubic_lines
+from .smoothing import GRAY_SAMPLES
+
+# Halved as often, points still are exact in a float.
+MOST_HALVINGS = 8
+FLAT = 2.4  # Found by measuring; see ``_halved``.
+# From this many samples an em, outlines paint every sample that they touch, and their curves have fewer lines.
+LARGE = 400
+LARGE_FLAT = 40
+
+
+def _middle(a, b):
+    return (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+
+
+def _halved(arc, area, depth=0):
+    """The ends of the lines that a cubic arc is drawn with.
+
+    It is halved, at least twice, until the length and the bend of each part, taken along the axes, multiply to
+    little: at most ``area``, some samples. This comes closest of what was tried to Windows' pictures of circles of 9
+    to 80 pixels. It isn't exact.
+    """
+    p0, p1, p2, p3 = arc
+    if depth > 1:
+        length = max(abs(end - start) for start, end in zip(p0, p3, strict=True))
+        bend = max(abs(start - a - b + end) for start, a, b, end in zip(*arc, strict=True))
+        if depth == MOST_HALVINGS or length * bend <= area:
+            return [p3]
+    p01, p12, p23 = _middle(p0, p1), _middle(p1, p2), _middle(p2, p3)
+    before, after = _middle(p01, p12), _middle(p12, p23)
+    middle = _middle(before, after)
+    parts = (p0, p01, before, middle), (middle, after, p23, p3)
+    return [end for part in parts for end in _halved(part, area, depth + 1)]
+
+
+def paints_touched(pixels_per_em, samples) -> bool:
+    """Whether a glyph covers the samples that its outline touches, ``samples`` a pixel, and not those whose centres
+    are in it."""
+    return pixels_per_em * samples >= LARGE
+
+
+def _reaches_a_row(heights, scale) -> bool:
+    """Whether a contour has sample centres between its top and bottom. If not, dropout control doesn't save it."""
+    return ceil(min(heights) * scale - 0.5) < ceil(max(heights) * scale - 0.5)
+
+
+def postscript_contours(outline, matrix, samples=1, *, touched=False, shift=(0, 0), fitted=None):
+    """The contours of an outline in font units as ``scan_outline`` takes them, through a ``matrix`` as in
+    ``OutlineFont`` and moved by ``shift`` pixels, for that many ``samples`` a pixel across and down. ``touched`` is
+    ``paints_touched``.
+
+    ``fitted`` has the points as FreeType's hints leave them, in 26.6 and y up. Theirs is the height of a point that
+    they move, by more than its rounding.
+    """
+    a, b, c, d = (fix(value) / 1024 for value in matrix)
+    right, down = (64 * float(pixels) for pixels in shift)
+    points = [(a * u + b * v + right, c * u + d * v + down) for u, v in outline.points]
+    if fitted is not None and len(fitted) == len(points):
+        points = [(x, -high if abs(high + y) > 1 else y) for (x, y), (_, high) in zip(points, fitted, strict=True)]
+    area = (64 / samples) ** 2 * (LARGE_FLAT if touched else FLAT)
+    contours, start = [], 0
+    for end in outline.contours:
+        raw = [(points[i], outline.tags[i] & 3) for i in range(start, end + 1)]
+        start = end + 1
+        lines = cubic_lines(raw, lambda *arc: _halved(arc, area))
+        if lines and (touched or _reaches_a_row([y for (_, y), _ in lines], samples / 64)):
+            contours.append([(Fraction(x), Fraction(y)) for (x, y), _ in lines])
+    return contours
+
+
+def covering_samples(stem, across) -> int:
+    """How many of a pixel's samples make it as good as covered: as many as the font's standard ``stem`` covers, at
+    ``across`` pixels per font unit. See ``gray_levels``."""
+    return max(1, min(GRAY_SAMPLES**2, floor(GRAY_SAMPLES**2 * stem * Fraction(fix(across), 65536))))
+
+
+class PlainOutline(NamedTuple):
+    """An outline that outlasts the glyph slot it was loaded to."""
+
+    points: list
+    tags: list
+    contours: list
+
+    @classmethod
+    def of(cls, outline):
+        return cls(outline.points, outline.tags, outline.contours)
