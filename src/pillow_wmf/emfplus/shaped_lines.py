@@ -23,7 +23,7 @@ from .line_breaking import Line, Paragraphs, Tabs
 from .objects import StringFormat
 from .scripts import CONTROL, HIDDEN, NUMBER, RIGHT_TO_LEFT, SPECIAL, runs
 from .single import add, divide, f32, rounded, sub
-from .sized_face import IDEAL, Glyphs, SizedFace, from_bases
+from .sized_face import Glyphs, SizedFace, from_bases
 from .string_layout import PLAIN, Layout, substitutes_digits
 from .taken_glyphs import before_missing, lacks, taken
 
@@ -444,9 +444,10 @@ class ShapedLines(Layout):
         charge_bitmap_work(KERNED_WORK * (last - first))
         base, shaped = whole.kerned[run.start]
         first, last = first - base, min(last - base, len(shaped.glyphs))
-        # GDI+ measures a font without its simulated bold, unless that has as many units as a block.
-        bold = font.text.wider and font.units == IDEAL
-        widths = [font.design_width(index, bold=bold, upright=run.upright) for index in shaped.glyphs[first:last]]
+        widths = [
+            font.design_width(index, bold=font.thickened_design, upright=run.upright)
+            for index in shaped.glyphs[first:last]
+        ]
         found: dict = {}
         widths, offsets = shaped.positioned(first, last, widths, font.units, found)
         attached = {mark: at for mark, at in found.get("attached", {}).items() if mark < count and at < count}

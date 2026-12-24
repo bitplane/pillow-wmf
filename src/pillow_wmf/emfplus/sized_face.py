@@ -228,6 +228,16 @@ class SizedFace:
         width = upright_cell(self.face, glyph)[0] if upright else self.face.design_advances.get(glyph, 0)
         return rounded(f32(width * factor))
 
+    @property
+    def thickened(self) -> bool:
+        """Whether simulated bold makes glyphs wider in a block."""
+        return self.text.bold and self.text.wider
+
+    @property
+    def thickened_design(self) -> bool:
+        """Whether it does so in font units. GDI+ measures other fonts without it."""
+        return self.thickened and self.units == IDEAL
+
     @cached_property
     def ideal_unit(self) -> float:
         return float32(f32(self.units * divide(self.em, float(self.units))) / self.units)
@@ -241,15 +251,14 @@ class SizedFace:
     def ideal_units(self, width: int, *, upright: bool = False) -> int:
         """An advance in units of the font as one in those of the block, with the tracking."""
         value = rounded(f32(float32(width * self.ideal_unit) * self.tracking))
-        # GDI+ itself makes the glyphs of simulated bold wider, by the same number whatever the size, unless
-        # the font has as many units as a block.
-        bold = self.text.bold and self.text.wider and self.units != IDEAL and not upright
+        # GDI+ itself makes the glyphs of simulated bold wider, by the same number whatever the size.
+        bold = self.thickened and not self.thickened_design and not upright
         wider = (2 * self.units - 1) // 100 if bold else 0
         return value + wider if value else 0
 
     def ideal_width(self, index: int, *, upright: bool = False) -> int:
         if (index, upright) not in self._known:
-            width = self.design_width(index, bold=self.text.wider and self.units == IDEAL, upright=upright)
+            width = self.design_width(index, bold=self.thickened_design, upright=upright)
             self._known[index, upright] = self.ideal_units(width, upright=upright)
         return self._known[index, upright]
 

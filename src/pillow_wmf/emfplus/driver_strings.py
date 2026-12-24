@@ -103,7 +103,8 @@ class _DriverText(Text):
         elif realization.compatible:
             width = self.drawn_advance(self.em_linear(self.turned))
         else:
-            width = lambda index: design_advance(self.face, index, embolden=self.wider)  # noqa: E731
+            face, bold = self.drawn_face, self.drawn_wider
+            width = lambda index: design_advance(face, index, embolden=bold)  # noqa: E731
         widths: dict[int, float] = {NO_GLYPH: 0.0}
         for index in self.glyphs:
             if index not in widths:
