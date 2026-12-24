@@ -19,7 +19,7 @@ import sys
 from ctypes import wintypes
 from pathlib import Path
 
-from axis_cases import BARE, NAMED, POSTSCRIPT, logfont, metafile, requests
+from axis_cases import BARE, NAMED, POSTSCRIPT, extension, logfont, metafile, requests
 from axis_font import BARE_PATH, FONT_PATH, variable_font
 from windows_wmf_render import bind, check, reference_surface, render_emf, render_emf_plus
 
@@ -161,7 +161,25 @@ def written(api, dc, fields, data):
     return result
 
 
+def families(api, dc):
+    """The families of the test fonts: GDI makes some of the instances' names."""
+    found = set()
+
+    @api.family_type
+    def visit(font, metric, kind, _):
+        found.add(text_of(ctypes.string_at(font, 420)[28:92]))
+        return 1
+
+    api.EnumFontFamiliesExW(
+        dc, ctypes.create_string_buffer(logfont({"face": "", "charset": 1}, 0).to_bytes()), visit, 0, 0
+    )
+    return sorted(name for name in found if name.startswith("Pillow WMF") and "Axes" in name)
+
+
 def enumerated(api, dc, face):
+    """Print the faces of a family, and return them as requests like those of ``axis_cases``."""
+    requests = []
+
     @api.family_type
     def visit(font, metric, kind, _):
         data, metrics = ctypes.string_at(font, 420), ctypes.string_at(metric, 748)
@@ -179,11 +197,67 @@ def enumerated(api, dc, face):
             f" axes={reserved:#x},{count},{axes}",
             flush=True,
         )
+        requests.append(
+            ({"face": names[0], "weight": weight, "italic": data[20]}, data[92 : 356 + 4 * min(vector[1], 16)])
+        )
         return 1
 
     api.EnumFontFamiliesExW(
         dc, ctypes.create_string_buffer(logfont({"face": face, "charset": 1}, 0).to_bytes()), visit, 0, 0
     )
+    return requests
+
+
+def handed_back(faces):
+    """Requests with what GDI enumerated: as it was, with other values, and with the values but no names."""
+    result = {}
+    for index, (fields, data) in enumerate(faces):
+        signature, count, *values = struct.unpack(f"<II{len(data) // 4 - 66}i", data[256:])
+        key = f"back-{index}-{fields['face'].removeprefix('Pillow WMF ')}-{'-'.join(str(v >> 16) for v in values)}"
+        result[key] = fields, data
+        if not count:
+            continue
+        for name, others in (
+            ("moved", (650 << 16, 130 << 16)),
+            ("whole", (700, 100)),
+            ("far", (1000 << 16, 300 << 16)),
+            ("one", (700 << 16,)),
+        ):
+            result[f"{key}-{name}"] = (
+                fields,
+                data[:256] + struct.pack(f"<II{len(others)}i", signature, len(others), *others),
+            )
+        result[f"{key}-unnamed"] = fields, bytes(256) + data[256:]
+        result[f"{key}-bold"] = fields | {"weight": 700}, data
+        result[f"{key}-plain-signature"] = fields, data[:256] + struct.pack("<I", 0x08007664) + data[260:]
+    return result
+
+
+def signatures(api, dc):
+    """The signatures with which the values choose the design, and with which GDI keeps them."""
+    for face in NAMED, POSTSCRIPT, BARE:
+        plain = direct(api, dc, {"face": face, "weight": 400}, extension())
+        for signature in range(0x08007600, 0x08007700):
+            for values in ((700 << 16, 100 << 16), (650 << 16, 130 << 16), (700, 100)):
+                line = direct(api, dc, {"face": face, "weight": 400}, extension(*values, signature=signature))
+                if (
+                    line is None
+                    or line.split(" held=")[0] != plain.split(" held=")[0]
+                    or f"{signature:#x},0," not in line
+                ):
+                    print(f"signature {signature:#x} {face} {values} {line}", flush=True)
+
+
+def kept(api):
+    """What GDI keeps of the values before any font is chosen."""
+    for face in "No Such Font", "Arial", NAMED:
+        for signature in 0x08007664, 0x08007674, 0x08007663:
+            request = logfont({"face": face}, EM).to_bytes() + extension(700, 100, signature=signature)
+            font = api.CreateFontIndirectExW(ctypes.create_string_buffer(request.ljust(420, b"\0"), 420))
+            held = ctypes.create_string_buffer(420)
+            length = api.GetObjectW(font, 420, held)
+            print(f"kept {face!r} {signature:#x}: {length} {struct.unpack_from('<II2i', held.raw, 348)}", flush=True)
+            api.DeleteObject(font)
 
 
 def main():
@@ -198,11 +272,14 @@ def main():
     for path in FONT_PATH, BARE_PATH, postscript:
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         print(f"font {path.name}: loaded={add(str(path.resolve()), FR_PRIVATE, None)} sha256={digest}", flush=True)
+    print(f"windows {sys.getwindowsversion()}", flush=True)
     cases = requests()
     with reference_surface(*SIZE) as (gdi, dc, _):
         api = Gdi(gdi)
-        for face in NAMED, BARE, POSTSCRIPT:
-            enumerated(api, dc, face)
+        kept(api)
+        faces = [request for face in families(api, dc) for request in enumerated(api, dc, face)]
+        back = handed_back(faces)
+        cases |= back
         for name, (fields, data) in cases.items():
             print(f"{name} direct {direct(api, dc, fields, data) or 'REFUSED'}", flush=True)
         for name, (fields, data) in cases.items():
@@ -213,14 +290,27 @@ def main():
         source = metafile([cases[name] for name in twice], SMALL, (180, 480))
         for name, line in zip(twice, played(api, dc, source), strict=False):
             print(f"together {name} {line}", flush=True)
-        for name in ("named-plain", "named-weight-700", "named-values-700-100", "named-one-value", "named-signature"):
+        for name in (
+            "named-plain",
+            "named-weight-700",
+            "named-values-700-100",
+            "named-one-value",
+            "named-signature",
+            *back,
+        ):
             print(f"written {name} {written(api, dc, *cases[name])}", flush=True)
+        signatures(api, dc)
     render_emf(source, 180, 480).save(output / "together.png")
-    for name in ("named-plain", "named-weight-700", "bare-weight-700", "named-values-700-100", "named-values-400-150"):
+    for name in (
+        "named-plain",
+        "named-weight-700",
+        "bare-weight-700",
+        "named-values-700-100",
+        "named-values-400-150",
+        *back,
+    ):
         source = metafile([cases[name]], SMALL, (180, 120))
-        render_emf(source, 180, 120).save(output / f"{name}.png")
         image = render_emf_plus(source, 180, 120)
-        image.save(output / f"{name}-gdiplus.png")
         print(f"gdiplus {name} ink={ink(image)} gdi={ink(render_emf(source, 180, 120))}", flush=True)
     return 0
 

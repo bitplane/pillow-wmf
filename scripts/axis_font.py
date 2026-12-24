@@ -22,7 +22,11 @@ INSTANCES = {
     "Condensed": (400, 60),
     "Black Wide": (900, 200),
 }
-# The version-1 OS/2 weight, and the tag, name and range of each axis.
+# What the STAT table calls the places on each axis. Regular is also the one that Bold is the bold of.
+STYLES = {
+    "wght": {200: "Light", 400: "Regular", 700: "Bold", 900: "Black"},
+    "wdth": {60: "Condensed", 100: "Normal", 200: "Wide"},
+}
 AXES = (("Weight", "wght", WEIGHTS), ("Width", "wdth", WIDTHS))
 
 
@@ -141,13 +145,33 @@ def variable_font(family, *, named=True, postscript=False):
         font = master(family, weight, width, postscript)
         document.addSource(SourceDescriptor(name=f"{weight}-{width}", font=font, location=location))
     for style, (weight, width) in INSTANCES.items() if named else ():
-        location = {"Weight": weight, "Width": width}
-        document.addInstance(InstanceDescriptor(familyName=family, styleName=style, designLocation=location))
+        instance = InstanceDescriptor(familyName=family, styleName=style)
+        instance.designLocation = {"Weight": weight, "Width": width}
+        instance.postScriptFontName = f"{family}-{style}".replace(" ", "")
+        document.addInstance(instance)
     font, *_ = varLib.build(document)
+    if named:
+        name_places(font)
     stream = BytesIO()
     font.recalcTimestamp = False
     font.save(stream)
     return stream.getvalue()
+
+
+def name_places(font):
+    """Give the font the STAT table of a retail one: a name for the places on its axes, plain ones left out of names."""
+    from fontTools.otlLib.builder import buildStatTable
+
+    axes = []
+    for name, tag, (_, default, _) in AXES:
+        values = [{"value": value, "name": style} for value, style in STYLES[tag].items()]
+        for value in values:
+            if value["value"] == default:
+                value["flags"] = 2  # ELIDABLE_AXIS_VALUE_NAME
+                if tag == "wght":
+                    value["linkedValue"] = 700
+        axes.append({"tag": tag, "name": name, "values": values})
+    buildStatTable(font, axes, elidedFallbackName=2)
 
 
 def font_bytes(path=FONT_PATH):
