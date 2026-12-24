@@ -1,10 +1,13 @@
 """Draw the bars of ``stem_font`` at many sizes, to see where Windows puts the stems of PostScript outlines.
 
-``cells.zip`` has the pictures of the cells that ``cells`` lists, black on gray.
+``cells.zip`` has the pictures of the cells that ``cells`` lists, black on gray, but those of fonts that Windows doesn't
+offer. ``widths.json.gz`` has the advances of ``stem_font.ADVANCES`` at each size.
 """
 
 import argparse
 import ctypes
+import gzip
+import json
 import tempfile
 import zipfile
 from ctypes import wintypes
@@ -13,6 +16,8 @@ from pathlib import Path
 from string import ascii_letters
 
 import stem_font
+import vertical_font
+from fontTools.ttLib import TTFont
 from PIL import Image
 from windows_wmf_render import bind, private_fonts, reference_surface
 
@@ -28,6 +33,8 @@ FONTS = {
     "Thin": {"private": {**stem_font.ZONES, "StdHW": 60, "StdVW": 60}},
     "Sideways": {"private": stem_font.ZONES, "sideways": True},
     "Thin Sideways": {"private": {**stem_font.ZONES, "StdHW": 60, "StdVW": 60}, "sideways": True},
+    "Advances": {"private": {}, "drawn": stem_font.advances_programs},
+    "Advances 2000": {"private": {}, "drawn": stem_font.advances_programs, "units": 2000},
     "Overlaps": {"private": {}, "drawn": stem_font.overlaps_programs},
     **{
         f"Over{name}": {"private": {**stem_font.WIDE_ZONES, **more}, "drawn": stem_font.overshoots_programs, **options}
@@ -55,12 +62,31 @@ STYLES = (
 )
 
 
+BOXES = "\u4e00\u3042\uff0c\u3042\u4e00"
 # At other angles, and on the side.
 TURNED = ((100, 400, 0), (300, 700, 0), (300, 400, 1), (450, 400, 0), (890, 400, 0), (900, 400, 0), (2700, 400, 0))
 SIDEWAYS = ((0, 400, 0), (0, 700, 0), (0, 400, 1), (300, 400, 0), (900, 400, 0), (2700, 400, 0))
 
 
+def boxes_font():
+    """A font for Japanese that Windows is known to take, with hints for its boxes."""
+    font = TTFont(BytesIO(vertical_font.outlines_font_bytes(NAME + "Boxes")))
+    top = font["CFF "].cff.topDictIndex[0]
+    for name, value in stem_font.ZONES.items():
+        setattr(top.Private, name, value)
+    for glyph, (_, _, box) in vertical_font.OUTLINE_GLYPHS.items():
+        if box:
+            left, low, right, high = box
+            shape = top.CharStrings[glyph]
+            shape.decompile()
+            shape.program[1:1] = [low, high - low, "hstem", left, right - left, "vstem"]
+    stream = BytesIO()
+    font.save(stream)
+    return stream.getvalue()
+
+
 def fonts():
+    yield NAME + "Boxes", boxes_font()
     for name, options in FONTS.items():
         yield NAME + name, stem_font.font_bytes(NAME + name, **options)
 
@@ -103,6 +129,10 @@ def cells():
                     yield name, em, 0, angle, *style, quality, LETTERS
         yield "@Sideways", em, 0, 0, 400, 0, 5, LETTERS
         yield "@Sideways", em, 0, 2700, 400, 0, 5, LETTERS
+    for em in range(8, 41):
+        for quality in (3, 4):
+            for angle in (0, 300, 900, 2700):
+                yield "@Boxes", em, 0, angle, 400, 0, quality, BOXES
     for em in range(8, 32):
         for quality in (3, 4):
             yield "Overlaps", em, 0, 0, 400, 0, quality, ascii_letters[26:][: len(stem_font.OVERLAPS)]
@@ -135,8 +165,13 @@ def draw(native, output, files):
     text_out = bind(gdi, "TextOutW", wintypes.BOOL, pointer, integer, integer, ctypes.c_wchar_p, integer)
     bind(gdi, "SetTextAlign", uint, pointer, uint)(dc, 24)
     bind(gdi, "SetBkMode", integer, pointer, integer)(dc, 1)
+    advance = bind(gdi, "GetCharWidth32W", wintypes.BOOL, pointer, uint, uint, pointer)
     flush = bind(gdi, "GdiFlush", wintypes.BOOL)
-    with private_fonts(files), zipfile.ZipFile(output / "cells.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+    missing, widths = [], {}
+    with (
+        private_fonts((), refusable=files),
+        zipfile.ZipFile(output / "cells.zip", "w", zipfile.ZIP_DEFLATED) as archive,
+    ):
         for number, (name, em, width, angle, weight, italic, quality, text) in enumerate(cells()):
             ctypes.memset(bits, 255, SIDE_X * SIDE_Y * 4)
             sideways, name = name.startswith("@"), name.removeprefix("@")
@@ -145,16 +180,30 @@ def draw(native, output, files):
             previous, got = select(dc, handle), ctypes.create_unicode_buffer(64)
             face(dc, 64, got)
             if got.value != family:
-                raise RuntimeError(f"Windows chose {got.value} for {family}")
+                missing.append([number, family, got.value])
+                select(dc, previous)
+                delete(handle)
+                continue
             far = name.startswith("Over") and name != "Overlaps"
             for letter, place in zip(text, places(text, far), strict=True):
-                text_out(dc, *place, chr(ord(letter) + stem_font.IDEOGRAPHS * sideways), 1)
+                text_out(dc, *place, chr(ord(letter) + stem_font.IDEOGRAPHS * (sideways and letter.isascii())), 1)
             flush()
             select(dc, previous)
             delete(handle)
             data, stream = ctypes.string_at(bits, SIDE_X * SIDE_Y * 4), BytesIO()
             Image.frombytes("RGB", (SIDE_X, SIDE_Y), data, "raw", "BGRX").save(stream, "PNG")
             archive.writestr(f"{number}.png", stream.getvalue())
+        for name in ("Advances", "Advances 2000"):
+            for em in range(3, 301):
+                handle = create(-em, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 3, 0, NAME + name)
+                previous, values = select(dc, handle), (integer * len(stem_font.ADVANCES))()
+                if not advance(dc, ord("a"), ord("a") + len(values) - 1, values):
+                    raise ctypes.WinError()
+                widths[f"{name} {em}"] = list(values)
+                select(dc, previous)
+                delete(handle)
+    (output / "widths.json.gz").write_bytes(gzip.compress(json.dumps(widths).encode(), mtime=0))
+    print(f"Cells without their font: {missing}", flush=True)
 
 
 def main():

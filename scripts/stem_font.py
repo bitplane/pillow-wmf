@@ -64,6 +64,14 @@ WIDE_ZONES = {"BlueValues": [-40, 0, 500, 540, 700, 740]}
 OVERSHOOTS = (0, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 23, 26, 30, 36)
 # Pairs of stems that overlap or touch: from 0 to 180, and these.
 OVERLAPS = [(low, width) for low in (20, 60, 100, 140, 180, 200) for width in (60, 120, 180, 240)]
+SIDEWAYS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem hani dflt;
+feature vert { sub seven by six; } vert;
+feature vrt2 { sub seven by six; } vrt2;
+"""
+ADVANCES = (50, 125, 150, 250, 300, 333, 350, 450, 500, 550, 580, 650, 700, 750, 850, 950, 1150, 1250)
 TALL = "DEF"  # These have a bar without a stem beside the other, as high as the capitals.
 
 
@@ -153,6 +161,13 @@ def overlaps_programs():
         yield name.lower(), _program(_swapped(_bars(pair)), upright=pair)
 
 
+def advances_programs():
+    """Letters without ink that advance by many widths, and one with a bar, since a font has a box."""
+    yield "Z", _program(_bars([(0, 700)]))
+    for name, advance in zip(ascii_letters, ADVANCES, strict=False):
+        yield name, [advance, "endchar"]
+
+
 def font_bytes(family=FAMILY, private=STANDARD, drawn=_programs, units=1000, sideways=False):
     """The font. With ``sideways`` it is one for Japanese, whose letters are ideographs too."""
     from fontTools.fontBuilder import FontBuilder
@@ -169,7 +184,8 @@ def font_bytes(family=FAMILY, private=STANDARD, drawn=_programs, units=1000, sid
     name = family.replace(" ", "")
     shapes = {glyph: T2CharString(program=program) for glyph, program in programs.items()}
     builder.setupCFF(name, {"FullName": family, "FamilyName": family, "Weight": "Regular"}, shapes, private or {})
-    builder.setupHorizontalMetrics({glyph: (ADVANCE, 0) for glyph in programs})
+    advances = drawn is advances_programs
+    builder.setupHorizontalMetrics({g: (program[0] if advances else ADVANCE, 0) for g, program in programs.items()})
     builder.setupHorizontalHeader(ascent=800, descent=-200, lineGap=100)
     builder.setupNameTable(
         {
@@ -191,12 +207,17 @@ def font_bytes(family=FAMILY, private=STANDARD, drawn=_programs, units=1000, sid
         usWinDescent=300,
         fsType=0,
         fsSelection=0x40,
+        ulUnicodeRange1=0x80000003 if sideways else 1,
+        ulUnicodeRange2=0x28010000 if sideways else 0,
         ulCodePageRange1=1 | sideways << 17,
         ulCodePageRange2=0,
     )
     if sideways:
-        # Windows only offers a font with PostScript outlines under its name with an @ if it has this feature.
-        builder.addOpenTypeFeatures("feature vrt2 { sub space by .notdef; } vrt2;")
+        # Windows only offers a font with PostScript outlines under its name with an @ if it has the feature vrt2.
+        builder.addOpenTypeFeatures(SIDEWAYS_FEATURES)
+        builder.setupVerticalMetrics({glyph: (1000, 100) for glyph in programs})
+        builder.setupVerticalHeader(ascent=500, descent=-500, lineGap=0)
+        builder.setupVerticalOrigins({}, 800)
     builder.setupPost()
     builder.font["head"].created = builder.font["head"].modified = 3786912000
     stream = BytesIO()
