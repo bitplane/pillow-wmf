@@ -6,6 +6,7 @@ other files beside them are not exact.
 """
 
 import random
+import re
 import runpy
 import struct
 from contextlib import suppress
@@ -230,6 +231,63 @@ def test_strips_of_another_size(files):
         with patch.object(tiff_pixels, "_jpeg_pictures", side_effect=AssertionError):
             assert undrawn(strip(bytes(data), kind, size=(24, 16)))
     assert len(rows(strip(jpeg(tall, size=(24, 8)), size=(24, 16)))) == 16
+
+
+def cut(data, part, scan=0):
+    """The file up to such a part of the data of a scan, without the end of the image."""
+    starts = [found.start() + 2 + int.from_bytes(found[1]) for found in re.finditer(rb"\xff\xda(..)", data, re.DOTALL)]
+    end = min(found for marker in (b"\xff\xda", b"\xff\xd9") if (found := data.find(marker, starts[scan])) > 0)
+    return data[: starts[scan] + round((end - starts[scan]) * part)]
+
+
+@pytest.mark.parametrize(
+    "sampling, part, kind, scans, colours",
+    [
+        (FULL, 0.3, YCBCR, ALL, {2: "a18790", 3: "a18790", 4: "a18790", 5: "a18790"}),
+        (FULL, 0.6, YCBCR, ALL, {4: "5f7970", 5: "5f7970"}),
+        (HALVES, 0.3, YCBCR, ALL, {2: "eeeeee", 5: "eeeeee"}),
+        (((1, 1),), 0.3, GREY, ((0,),), {2: "909090", 5: "909090"}),
+        (((1, 1),), 0.7, GREY, ((0,),), {4: "eeeeee", 5: "eeeeee"}),
+        (FULL, 0.5, RGB, ALL, {3: "519874", 4: "519874", 5: "519874"}),
+        (FULL, 0.5, YCBCR, ALONE, {3: "707070", 4: "707070", 5: "707070"}),
+    ],
+)
+def test_zeros_follow_a_strip_that_ends_early(files, sampling, part, kind, scans, colours):
+    """The colours of the blocks without data are from a picture that Windows drew."""
+    data = cut(files["jpeg"](sampling, scans, SMALL), part)
+    drawn = rows(files["strip"](data, kind, len(sampling), SMALL))
+    assert {block: block_colour(drawn, block) for block in colours} == colours
+
+
+def block_colour(drawn, block):
+    """That of every pixel in one of the blocks, three of which are beside each other."""
+    down, across = divmod(block, 3)
+    (colour,) = {drawn[down * 8 + y][at : at + 4] for y in range(8) for at in range(across * 32, across * 32 + 32, 4)}
+    return colour[2::-1].hex()
+
+
+def test_zeros_go_on_to_the_next_restart(files):
+    data = files["jpeg"](FULL, size=SMALL, restart=2)
+    marker = data.index(b"\xff\xd0")
+    for end, colour in ((-3, "808080"), (0, "808080"), (1, "808080"), (2, "808080"), (6, "606254")):
+        drawn = rows(files["strip"](data[: marker + end], size=SMALL))
+        assert [block_colour(drawn, block) for block in (3, 4, 5)] == [colour, "808080", "808080"]
+
+
+def test_strips_that_end_early_before_others(files):
+    """Windows draws nothing of two strips if the first ends early."""
+    whole = files["jpeg"](FULL, size=(24, 8))
+    early = cut(whole, 0.5)
+    entries = {files["WIDTH_TAG"]: (3, [24]), files["HEIGHT_TAG"]: (3, [16]), files["ROWS_PER_STRIP"]: (3, [8])}
+
+    def strips(*parts):
+        return files["tiff"]([files["page"](3, 8, YCBCR, compression=7, strips=parts, entries=entries)])
+
+    assert undrawn(strips(early, whole)) and undrawn(strips(early, early))
+    assert rows(strips(whole, early))[:8] == rows(strips(whole, whole))[:8]
+    assert rows(strips(whole[:-2], whole)) == rows(strips(whole, whole))
+    short = files["jpeg"](FULL, size=(24, 5))
+    assert rows(strips(short[:-2], whole)) == rows(strips(short, whole))
 
 
 def test_inks_with_more_blocks_together(files):

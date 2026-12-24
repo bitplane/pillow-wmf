@@ -274,6 +274,42 @@ def blended_down(plane: Image.Image, size: tuple[int, int]) -> Image.Image:
     return Image.frombytes("L", twice.size, bytes(down)).crop((1, 1, 1 + width, 1 + height))
 
 
+def read_on(data: bytes, tables: bytes, size: tuple[int, int]) -> bytes:
+    """A file of this ``size`` that ends in a scan, as Windows' decoder of TIFF reads it: zeros go on after the data, up
+    to the next restart, where libjpeg would leave the blocks grey.
+
+    ``tables`` is a file of those that are not in this one.
+    """
+    parts = parts_of(data)
+    if not parts or parts[-1][0] != JPEG_SCAN or parts[-1][2] < len(data):
+        return data
+    codes, interval, factors = {}, 0, []
+    for part in (tables[start:end] for _, start, end in parts_of(tables)), (data[start:end] for _, start, end in parts):
+        for each in part:
+            if each[1] == JPEG_TABLES:
+                codes |= _huffman_tables(each)
+            elif each[1] == JPEG_INTERVAL:
+                interval = int.from_bytes(each[4:6])
+            elif each[1] in HUFFMAN_FRAMES:
+                factors = [divmod(each, 16) for _, each, _ in components_of(each)]
+    if not codes or not factors or 0 in chain(*factors):
+        return data  # Which no decoder reads.
+    across, down = (max(found) for found in zip(*factors, strict=True))
+    units = -(-size[0] // (SIDE * across)) * -(-size[1] // (SIDE * down))
+    blocks = sum(across * down for across, down in factors)
+    # More of them do nothing. The first code of a table is of zeros, and stands for a level at least, whose size
+    # follows; in a refining scan so does a bit of each level.
+    first = [
+        (next(length for length, count in enumerate(table[:LONGEST_CODE], 1) if count), table[LONGEST_CODE])
+        for table in codes.values()
+        if any(table[:LONGEST_CODE]) and len(table) > LONGEST_CODE
+    ]
+    most = MOST_LEVELS * (1 + max((length + symbol % 16 for length, symbol in first), default=0))
+    zeros = min(units, interval or units) * blocks * most // 8
+    charge_bitmap_work(zeros)
+    return data + bytes(zeros) + JPEG_END
+
+
 def _first_in_two(data: bytes) -> bytes:
     """The file with the two blocks of its first sample as samples of their own, so that libjpeg finds all alike. The
     levels of these two mean nothing, as each is stored as the difference from the other."""

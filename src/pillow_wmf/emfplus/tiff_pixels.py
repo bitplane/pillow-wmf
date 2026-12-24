@@ -24,7 +24,7 @@ from .decoding import (
     profiled,
     rgba,
 )
-from .jpeg_blocks import MOST_TOGETHER, blended_down, reduced_samples, with_samples, with_scans_apart
+from .jpeg_blocks import MOST_TOGETHER, blended_down, read_on, reduced_samples, with_samples, with_scans_apart
 from .jpeg_files import (
     first_rows,
     first_sample,
@@ -101,6 +101,8 @@ def _decoded(found: Directory, kind: Samples, pieces: Layout, size: tuple[int, i
     if kind.space in PROFILED:
         check_convertible(PROFILED[kind.space], "TIFF")
     try:
+        if found.value(pieces.data, tiff_files.COMPRESSION) == tiff_files.JPEG:
+            pieces = _read_on(found, kind, pieces)
         planes = _planes(found, kind, pieces, size[0], _strips(found, kind, pieces))
     except DamagedImage:
         if found.value(pieces.data, tiff_files.COMPRESSION) == tiff_files.JPEG:
@@ -251,6 +253,33 @@ def _in_size(pieces: Layout) -> bool:
     return before == needed and width == last[0] and (rows == last[1] or rows > last[1] and not pieces.tiled)
 
 
+def _read_on(found: Directory, kind: Samples, pieces: Layout) -> Layout:
+    """With the JPEG files that end early as Windows reads them. It draws only the last strip or tile of these."""
+    stored, tables = list(pieces.stored), _jpeg_tables(found, pieces)
+    sizes = [(pieces.width, -(-size // pieces.row)) for size in pieces.sizes]
+    changed = [
+        read_on(part, tables, size) if (frame_size(part) or (0,))[0] == size[0] else part
+        for part, size in zip(stored, sizes, strict=True)
+    ]
+    if changed == stored:
+        return pieces
+    for part, longer, (width, height) in zip(stored[:-1], changed, sizes, strict=False):
+        if longer == part:
+            continue
+        # What Windows does if only the end is missing was not seen.
+        size = width, min(height, frame_size(part)[1])
+        if _jpeg_strip(part, tables, kind, size) != _jpeg_strip(longer, tables, kind, size):
+            raise DamagedImage("a TIFF image in JPEG with a strip that ends early before others")
+    return _with_stored(pieces, changed)
+
+
+def _with_stored(pieces: Layout, parts: list[bytes]) -> Layout:
+    """With other data of each strip or tile, after that of the file."""
+    counts = list(map(len, parts))
+    *offsets, _ = accumulate(counts, initial=len(pieces.data))
+    return replace(pieces, data=pieces.data + b"".join(parts), offsets=offsets, counts=counts)
+
+
 def _jpeg_tables(found: Directory, pieces: Layout) -> bytes:
     return bytes(found.values(pieces.data, tiff_files.JPEG_TABLES, b""))
 
@@ -263,10 +292,7 @@ def _jpeg_apart(found: Directory, kind: Samples, pieces: Layout, width: int) -> 
     planes = []
     for sample in range(kind.drawn):
         parts = with_component(stored, tables, sample, kind.count)
-        counts = list(map(len, parts))
-        *offsets, _ = accumulate(counts, initial=len(pieces.data))
-        data = pieces.data + b"".join(parts)
-        apart = replace(pieces, data=data, offsets=offsets, counts=counts, stride=4, row=4 * pieces.width)
+        apart = replace(_with_stored(pieces, parts), stride=4, row=4 * pieces.width)
         four = replace(kind, space=tiff_files.SEPARATED, count=4, alpha=None)
         planes.append(_planes(found, four, apart, width, None)[-1])
     return planes
