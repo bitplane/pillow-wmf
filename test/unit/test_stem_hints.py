@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 from fontTools.misc.psCharStrings import T2CharString
 from fontTools.ttLib import TTFont
+from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import TA_BASELINE
+from pillow_wmf.objects import UnicodeText
 from pillow_wmf.postscript_outline import PlainOutline
 from pillow_wmf.stem_hints import StemGrid, StemHints, Zones
 from pillow_wmf.wmf.objects import Font
@@ -34,6 +36,16 @@ def darkest(face, letter, *, em, quality, **style):
     return {row: value for row, value in darkness.items() if value}
 
 
+def furthest(face, letter, *, em, angle):
+    """How far from its origin the ink of an unsmoothed letter reaches along either axis."""
+    dc = RasterContext(120, 120, fonts=FontCollection([face]))
+    name = face.family.encode()
+    dc.select_object(dc.create_font(Font(height=-em, quality=3, escapement=angle, orientation=angle, face_name=name)))
+    dc.set_text_alignment(TA_BASELINE)
+    dc.text_out(60, 60, letter)
+    return max(abs(edge - 60) for edge in ImageChops.invert(dc.image.convert("L")).getbbox())
+
+
 def rows(*spans):
     return {row: 255 for start, stop in spans for row in range(start, stop)}
 
@@ -50,6 +62,12 @@ def rows(*spans):
         (b"O", 23, rows((15, 16))),
         (b"Q", 20, rows((0, 1), (7, 8), (13, 14))),
         (b"Q", 29, rows((0, 2), (9, 11), (19, 21))),
+        # Their bars reach beyond the stem, or beyond the edge.
+        (b"V", 15, rows((3, 7))),
+        (b"V", 22, rows((6, 12))),
+        (b"V", 32, rows((8, 16))),
+        (b"X", 15, rows((2, 8))),
+        (b"X", 32, rows((3, 16))),
     ],
 )
 def test_unsmoothed_stems_have_whole_pixels(bars, letter, em, expected):
@@ -79,6 +97,39 @@ def test_turned_letters_have_their_stems_moved_too(bars):
     assert turned == upright
 
 
+@pytest.mark.parametrize("angle", [0, 900])
+def test_moved_stems_are_cut_at_the_box_of_the_font(bars, angle):
+    # The last stem goes from 19.68 and 26.34 to 20 and 27, and the box ends at 26.34.
+    assert furthest(bars, b"y", em=37, angle=angle) == 26
+
+
+# What Windows draws of an ideograph at (60, 60): the darkness of its first column, its last column, and its rows.
+@pytest.mark.parametrize(
+    ("em", "quality", "expected"),
+    [
+        (16, 3, (0, 255, 10, 54, 62)),
+        (16, 4, (0, 115, 10, 54, 62)),
+        (20, 3, (1, 255, 13, 53, 63)),
+        (20, 4, (0, 38, 13, 53, 63)),
+        (22, 4, (1, 77, 15, 52, 63)),
+        (28, 3, (1, 255, 18, 50, 64)),
+        (28, 4, (0, 77, 18, 50, 64)),
+    ],
+)
+def test_glyphs_on_their_side_have_their_stems_moved(load_script, em, quality, expected):
+    probe = load_script("probe-windows-postscript-stems.py")
+    face = FontFace(probe["boxes_font"]())
+    dc = RasterContext(120, 120, fonts=FontCollection([face]))
+    name = face.vertical_face.family.encode()
+    dc.select_object(dc.create_font(Font(height=-em, quality=quality, charset=1, face_name=name)))
+    dc.set_text_alignment(TA_BASELINE)
+    dc.text_out(60, 60, UnicodeText("\u4e00"))
+    ink = ImageChops.invert(dc.image.convert("L"))
+    left, top, right, bottom = ink.getbbox()
+    first = max(ink.crop((left, 0, left + 1, 120)).get_flattened_data())
+    assert (left - 60, first, right - 61, top, bottom) == expected
+
+
 def grid(stems, pixels, *, zones=None, widths=(), groups=(), smoothed=False):
     """Where a coordinate goes, in pixels to the nearest hundredth, with an em of so many ``pixels``."""
     scale = round(pixels * UNIT / 1000)
@@ -90,6 +141,16 @@ def test_without_stems_nothing_moves():
     assert StemGrid((), 1234, None, (), (), True)(17.25) == 17.25
 
 
+def test_pixels_can_begin_elsewhere_than_at_the_coordinate_0():
+    # They begin at -100 units, or -1.4 pixels. The stem is at 3.5 pixels, or 4.9 from there.
+    moved = StemGrid([(250, 358)], round(14 * UNIT / 1000), None, (), (), False, -100)
+    assert [round(float(moved(value) + 100) * 0.014, 2) for value in (250, 358)] == pytest.approx([5, 7], abs=0.01)
+    # Whether the lower or the upper edge is the sharp one goes by the distance from there too.
+    near, far = (StemGrid([(150, 258)], round(14 * UNIT / 1000), None, (), (), True, at) for at in (0, -100))
+    assert float(near(150)) * 0.014 == pytest.approx(2, abs=0.01)
+    assert float(far(258) + 100) * 0.014 == pytest.approx(5, abs=0.01)
+
+
 def test_what_lies_between_two_stems_is_stretched():
     place = grid([(0, 100), (500, 600)], 14, smoothed=False)
     assert place(0, 100, 500, 600) == [0, 1, 7, 8]
@@ -97,8 +158,8 @@ def test_what_lies_between_two_stems_is_stretched():
 
 
 def test_what_lies_beyond_the_stems_moves_along():
-    # The stem goes from 3.5 and 5.01 to 3 and 5; with smoothing it keeps its width.
-    assert grid([(250, 358)], 14)(107, 458) == [1, 6.37]
+    # The stem goes from 3.5 and 5.01 to 3 and 5, and what is beside it comes nearer; with smoothing it keeps its width.
+    assert grid([(250, 358)], 14)(107, 458) == [1.13, 6.24]
     assert grid([(250, 358)], 14, smoothed=True)(107, 458) == pytest.approx([1.49, 6.4], abs=0.02)
 
 
@@ -107,8 +168,23 @@ def test_stems_are_wider_than_the_usual_width_by_whole_pixels():
     assert grid([(0, 135)], 20)(135) == [3]
     assert grid([(0, 135)], 20, widths=(120,))(135) == [2]
     assert grid([(0, 135)], 20, widths=(100,))(135) == [3]  # 0.7 more than usual
-    assert grid([(0, 135)], 20, widths=(140,))(135) == [3]  # Usual ones that are wider don't count.
+    assert grid([(0, 135)], 20, widths=(140,))(135) == [3]
     assert grid([(0, 135)], 20, widths=(120,), smoothed=True)(135) == [2.7]
+
+
+@pytest.mark.parametrize(
+    ("widths", "stem", "expected"),
+    [
+        ((130,), 115, 3),  # 2.3 pixels, and 2.6 for the usual width.
+        ((130,), 110, 2),  # 0.4 less than usual
+        ((130, 115), 115, 3),  # Usual widths less than a pixel apart count as the first of them.
+        ((130, 60), 90, 1),
+        ((130, 60, 80), 90, 1),
+    ],
+)
+def test_stems_near_a_usual_width_are_as_wide(widths, stem, expected):
+    assert grid([(0, stem)], 20, widths=widths)(stem) == [expected]
+    assert grid([(0, stem)], 20, widths=widths, smoothed=True)(stem) == [stem / 50]
 
 
 def test_three_equal_stems_stay_evenly_spaced():
@@ -135,6 +211,20 @@ ZONES = Zones(bottoms=((-15, 0), (-220, -200)), tops=((500, 515), (700, 715)))
 )
 def test_edges_in_zones_go_to_the_line_of_the_zone_in_small_letters(stem, em, expected):
     assert grid([stem], em, zones=ZONES)(*stem) == expected
+
+
+@pytest.mark.parametrize(
+    ("em", "smoothed", "place"),
+    [
+        (11, False, 5),  # 5.59 pixels, and 5.48 by the family's zone.
+        (11, True, 5),
+        (27, False, 13),
+        (27, True, 14),  # The zones are more than a sample apart, 13.72 and 13.45.
+    ],
+)
+def test_styles_of_a_family_are_as_high(em, smoothed, place):
+    zones = Zones(tops=((496, 508),), scale=0.0625, family_tops=((486, 498), (712, 724)))
+    assert grid([(372, 496)], em, zones=zones, smoothed=smoothed)(496) == pytest.approx([place], abs=0.02)
 
 
 @pytest.mark.parametrize(("ghost", "place"), [((21, 0), 0), ((700, 680), 14), ((715, 695), 14)])
@@ -164,6 +254,39 @@ def test_a_single_edge_in_no_zone_goes_to_a_pixel_or_a_sample(zones):
 def test_smoothed_overshoots_show_in_large_letters(stem, em, place):
     edge = stem[0] if stem[0] < 0 else stem[1]
     assert grid([stem], em, zones=ZONES, smoothed=True)(edge) == pytest.approx([place], abs=0.02)
+
+
+# How many pixels higher Windows draws tops that are so many units above the line of a zone of 40 units.
+@pytest.mark.parametrize("blue_scale", [0.03, 0.08])
+@pytest.mark.parametrize(
+    ("smoothed", "em", "expected"),
+    [
+        (False, 24, {0: 0, 7: 0, 36: 0}),
+        (False, 26, {0: 0, 6: 0, 7: 1, 36: 1}),
+        (False, 52, {7: 1, 36: 1}),
+        (False, 75, {18: 1, 20: 2}),
+        (False, 53, {7: 1, 30: 1, 36: 2}),
+        (False, 81, {5: 0, 6: 0, 16: 1, 18: 2, 30: 2, 36: 3}),
+        (False, 92, {5: 0, 6: 1, 14: 1, 15: 2, 26: 2, 30: 3}),
+        (True, 26, {0: 0, 36: 0}),
+        (True, 28, {30: 0, 36: 1}),
+        (True, 44, {18: 0, 20: 1, 36: 1}),
+        (True, 58, {11: 0, 12: 1, 30: 1, 36: 2}),
+        (True, 86, {5: 0, 6: 1, 20: 1, 23: 2, 30: 2, 36: 3}),
+    ],
+)
+def test_overshoots_grow_from_the_size_at_which_their_zone_fills_a_pixel(blue_scale, smoothed, em, expected):
+    zones = Zones(tops=((700, 740),), scale=blue_scale)
+
+    def top(beyond):
+        return grid([(520, 700 + beyond)], em, zones=zones, smoothed=smoothed)(700 + beyond)[0]
+
+    assert {beyond: round(top(beyond) - top(0)) for beyond in expected} == expected
+
+
+def test_overshoots_show_at_the_size_at_which_their_zone_fills_a_pixel():
+    zones = Zones(bottoms=((-40, 0),), scale=0.08)
+    assert [grid([(-beyond, 180)], 25, zones=zones)(-beyond) for beyond in (0, 5, 7, 36)] == [[0], [0], [-1], [-1]]
 
 
 @pytest.mark.parametrize("value", [None, [], [1], [float("inf"), 5], ["a", 3], [20, 10]])

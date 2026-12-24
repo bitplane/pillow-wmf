@@ -13,10 +13,16 @@ from fontTools.ttLib import TTFont
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import TA_BASELINE
-from pillow_wmf.font_tables import STANDARD_STEM, StandardStems, _standard_stem
+from pillow_wmf.font_tables import STANDARD_STEM, StandardStems
 from pillow_wmf.freetype_face import Face
 from pillow_wmf.outline_scan import covered_runs, scan_outline, touched_runs
-from pillow_wmf.postscript_outline import PlainOutline, covering_samples, postscript_contours, stem_darkening
+from pillow_wmf.postscript_outline import (
+    PlainOutline,
+    covering_samples,
+    postscript_contours,
+    stem_darkening,
+    whole_advance,
+)
 from pillow_wmf.smoothing import gray_levels, smeared_samples
 from pillow_wmf.wmf.objects import Font
 
@@ -86,6 +92,44 @@ def rows(pixels):
 def test_unsmoothed_stems_are_scanned_where_they_lie(left, right, expected):
     face = font(letters={"A": [box(left, 0, right, 700)]})
     assert columns(levels(face, em=10, quality=3)) == expected
+
+
+# A stem of 1.4 pixels loses the pixel whose centre is .05 inside its edge, one of 1.6 doesn't, nor does a font that
+# states none. What loses all keeps its middle.
+@pytest.mark.parametrize(
+    ("private", "left", "right", "expected"),
+    [
+        ({"StdVW": 140}, 145, 460, (2, 5)),
+        ({"StdVW": 160}, 145, 460, (1, 5)),
+        ({}, 145, 460, (1, 5)),
+        ({"StdHW": 140}, 100, 455, (1, 4)),
+        ({"StdVW": 60, "StdHW": 160}, 145, 460, (1, 5)),
+        ({"StdVW": 140}, 145, 155, (1, 2)),
+    ],
+)
+def test_letters_with_thin_stems_lose_what_is_just_inside_their_edges(private, left, right, expected):
+    face = font(letters={"A": [box(left, 0, right, 700)]}, private=private)
+    assert columns(levels(face, em=10, quality=3)) == expected
+
+
+def test_slanted_edges_lose_more():
+    # The left edge leans by a quarter of a pixel a row and the right one stands.
+    upright, slanted = (
+        levels(
+            font(letters={"A": [[(100, 0), (top, 700), (600, 700), (600, 0)]]}, private={"StdVW": 50}), em=10, quality=3
+        )
+        for top in (100, 275)
+    )
+    assert [min(x for x, y in upright if y == row) for row in range(-7, 0)] == [1] * 7
+    assert [min(x for x, y in slanted if y == row) for row in range(-7, 0)] == [3, 3, 2, 2, 2, 2, 1]
+
+
+def test_what_edges_take_leaves_no_gaps():
+    # A roof so flat that its edges take all of the third and the sixth column.
+    roof = [(0, 560), (400, 700), (800, 560), (800, 655), (400, 795), (0, 655)][::-1]
+    covered = levels(font(letters={"A": [roof]}, private={"StdVW": 90}, box_=(0, 0, 800, 800)), em=10, quality=3)
+    assert columns(covered) == (0, 8)
+    assert {x for x, _ in covered} == set(range(8))
 
 
 def test_points_are_not_rounded_to_a_64th_of_a_pixel():
@@ -216,12 +260,14 @@ def test_a_thin_standard_stem_makes_smoothed_text_darker():
     ],
 )
 def test_standard_stem_of_a_private_dictionary(private, stem):
-    assert _standard_stem(SimpleNamespace(**private)) == stem
+    assert StandardStems._stated([SimpleNamespace(**private)])[0] == stem
 
 
 def test_standard_stems_by_glyph():
     stems = StandardStems((80, 20), (0, 1, 7))
     assert [stems[glyph] for glyph in range(4)] == [80, 20, STANDARD_STEM, 80]
+    read = StandardStems._stated([SimpleNamespace(StdVW=80, StdHW=60), SimpleNamespace(StdVW=20, StdHW=60)], (0, 1))
+    assert [read.widest(glyph) for glyph in range(2)] == [80, 60]
 
 
 def test_standard_stems_that_cannot_be_read_are_the_usual_ones():
@@ -271,6 +317,21 @@ def test_advances_take_an_em_of_whole_pixels():
     assert second_letter(face, 20) == 13  # 12.5, up
     assert second_letter(face, 12) == 8  # 7.5
     assert second_letter(face, 20, width=3) == 3  # 0.625 of 5 is 3.1, of 4.8 it is 3.
+
+
+# All of them end in half a pixel, or in one but for the rounding.
+@pytest.mark.parametrize(
+    ("units", "em", "pixels"),
+    [(450, 50, 23), (450, 70, 31), (450, 90, 40), (450, 130, 59), (580, 125, 73), (580, 275, 159)]
+    + [(500, 17, 9), (500, 7, 4), (150, 70, 11), (250, 70, 17)],
+)
+def test_the_units_a_pixel_decide_what_is_halfway(units, em, pixels):
+    assert whole_advance(units, em, 1000) == pixels
+
+
+def test_an_advance_at_any_size_is_a_number():
+    assert whole_advance(500, 0, 1000) == 0
+    assert whole_advance(500, 1 << 30, 1000) == 1 << 29
 
 
 @pytest.mark.parametrize(("em", "above", "below"), [(5, 4, 1), (15, 12, 3), (20, 16, 4)])

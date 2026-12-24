@@ -11,6 +11,11 @@ from .font_scaler import fix_mul
 from .geometry import flatten_cubic
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES, cleartype_levels, gray_levels, smeared_samples
 
+# Parts of a pixel; see ``_without_edges``.
+EDGE_UPRIGHT, EDGE_MOST = Fraction(9, 100), Fraction(35, 100)
+# In pixels, what is higher than strokes are thick where they lie or lean.
+UPRIGHT = 3
+
 
 def bold_strength(em) -> int:
     """The whole pixels an em emboldens by vertically; it does by one more horizontally."""
@@ -630,6 +635,43 @@ def _centres(segments, unit, *, closed):
     return covered
 
 
+def _without_edges(covered, segments, unit):
+    """The ``covered`` pixels without those whose centres are only just inside lines, as unsmoothed text in thin
+    PostScript outlines has it. A stretch of a row that would lose all of them keeps the one at its middle, and so does
+    one of a column unless it runs along an upright edge.
+
+    An edge takes more the further it leans. What it takes is fitted to Windows' pictures of circles and slanted
+    strokes of 8 to 48 pixels; round letters come out a pixel or two off.
+    """
+    half, whole = 32 * unit, 64 * unit
+    rows = _crossings_by_line(segments, 1, unit)
+    takes = {}
+    for segment in segments:
+        (x, y, *_), *_, (next_x, next_y, *_) = segment
+        if y != next_y:
+            take = min(EDGE_UPRIGHT + Fraction(abs(next_x - x), abs(next_y - y)), EDGE_MOST)
+            for row, ((position, _),) in _crossings_by_line([segment], 1, unit).items():
+                takes[row, position] = max(take, takes.get((row, position), 0))
+    before, covered = covered, set(covered)
+    for row, crossings in rows.items():
+        for start, end in _spans(crossings):
+            first, stop = (start - half) // whole + 1, -((half - end) // whole)
+            held = {(column, row) for column in range(first - 1, stop + 1)} & covered
+            left, right = start + takes[row, start] * whole, end - takes[row, end] * whole
+            kept = {(column, row) for column, _ in held if left <= column * whole + half < right}
+            if held and not kept:
+                kept = {(floor((left + right) / (2 * whole)), row)}
+            covered -= held
+            covered |= kept
+    for column, crossings in _crossings_by_line(segments, 0, unit).items():
+        for start, end in _spans(crossings):
+            first, stop = (start - half) // whole + 1, -((half - end) // whole)
+            held = {(column, row) for row in range(first - 1, stop + 1)} & before
+            if end - start < UPRIGHT * whole and held and not held & covered:
+                covered.add((column, floor((start + end) / (2 * whole))))
+    return covered
+
+
 def scan_outline(
     contours,
     *,
@@ -640,6 +682,7 @@ def scan_outline(
     smart=False,
     postscript=False,
     touched=False,
+    thin=False,
     scale=(1, 1),
     points=(),
     halved=True,
@@ -665,6 +708,7 @@ def scan_outline(
     is the dropout control of the driver for such outlines, which is smart with exact
     middles, in a glyph bitmap of all pixels that the outline's extent reaches.
     ``scale`` multiplies the points across and down first. ``touched`` is for ``touched_runs`` instead.
+    ``thin`` leaves out what ``_without_edges`` does.
     ``points`` are more that the glyph bitmap has room for: those off the outline's curves, which ``Contours`` bring.
     A glyph whose bitmap would have no column or no row keeps the stretches at its tips whatever ``stubs`` says.
     ``halved`` is whether ``smart`` finds the ends of stretches as ``_halved_crossing`` and ``_stepped_crossing`` do.
@@ -687,6 +731,8 @@ def scan_outline(
     covered = set()
     for part, way in _by_orientation(contours, closed) if oriented else [(contours, closed)]:
         covered |= _centres(segments if part is contours else _segments(part), unit, closed=way)
+    if thin:
+        covered = _without_edges(covered, segments, unit)
     if not dropout:
         return covered
     # Dropout pixels stay inside the glyph bitmap, whose pixels have centres

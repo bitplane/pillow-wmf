@@ -24,7 +24,7 @@ from .font_scaler import driver_matrix, fix
 from .freetype_face import UnrealizedFont
 from .mapping import round_half_away, rounded
 from .numeric import float32, half_away, round_away
-from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
+from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, mixes_pages, single_byte_characters
 from .text_layout import TextAlignment, TextLayout, shown_within
 from .text_math import glyph_spaces, text_rotation
 from .text_placement import break_places, layout_text, parallelogram, run_glyphs
@@ -184,6 +184,7 @@ class TextRuns(TextRealization):
             or font.primary.outlines is not None
             or (face.turned is not None and face.truetype)
         )
+        ansi_page = font_codepage(None, self.fonts.ansi_codepage)
         lay = partial(
             layout_text,
             font,
@@ -217,10 +218,8 @@ class TextRuns(TextRealization):
             grows=not self.mapping.rotated and min(self.mapping.linear_scale) > 0,
             part=part,
             whole_advances=face.whole_advances,
-            # GDI rounds the logical extent of a run of glyph indices, or of characters
-            # that the ANSI code page holds, and floors any other's.
-            ansi_run=characters is None
-            or set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage)),
+            ansi_run=characters is None or set(characters) <= single_byte_characters(ansi_page),
+            mixed_run=characters is not None and mixes_pages(characters, ansi_page),
             covers_ink=face.turned is not None,
             coded=run.coded,
         )

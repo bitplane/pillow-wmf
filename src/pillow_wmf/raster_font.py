@@ -40,7 +40,14 @@ from .outline_scan import (
     smoothed_mask,
     spread,
 )
-from .postscript_outline import PlainOutline, covering_samples, paints_touched, postscript_contours
+from .postscript_outline import (
+    PlainOutline,
+    covering_samples,
+    loses_edges,
+    paints_touched,
+    postscript_contours,
+    whole_advance,
+)
 from .smoothing import GRAY_SAMPLES
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
 from .transformed_font import most_pixels
@@ -150,7 +157,7 @@ class RasterFont(RealizedFont):
     # Upright glyphs keep only the columns from the origin of the font-wide bitmap that head's box sizes: the first
     # and the one past the last, and how far beyond them a glyph may reach before it is dropped instead.
     ink_window: tuple[int, int, int] | None = None
-    # The same for the smoothed glyphs of PostScript outlines.
+    # The same for the glyphs of PostScript outlines.
     gray_window: tuple[int, int, int] | None = None
     # The same for only the glyphs that lie on their side, in an upright font of a vertical face.
     turned_masks: object = None
@@ -225,12 +232,12 @@ class RasterFont(RealizedFont):
         return hinting_target(self.smoothing)
 
     def _scaled_advance(self, index) -> int:
-        scale = self.advance_fixed
+        scale, units = self.advance_fixed, self.design_advances.get(index, 0)
         if self.postscript:
             # Other than the outlines, the advances are those of an em that is a whole number of pixels wide.
-            units = self.font.units_per_EM
-            scale = Fraction(rounded(scale * units), units)
-        return rounded(self.design_advances.get(index, 0) * scale)
+            em = self.font.units_per_EM
+            return whole_advance(units, rounded(scale * em), em)
+        return rounded(units * scale)
 
     def _advance(self, index):
         """A glyph's advance in pixels without simulated styles, and the transformed font that draws it unsmoothed,
@@ -253,8 +260,12 @@ class RasterFont(RealizedFont):
     def _driver_scaler(self, *, whole=False):
         """The driver's scaler with simulated styles, None where nothing is left; ``whole`` is as for ``em_scaler``."""
         units = self.font.units_per_EM
+        across, down = Fraction(self.advance_fixed), Fraction(self.pixels_per_em, units)
+        if self.smoothing == "cleartype" and self.square_em:
+            # Letters keep their proportions where the em was rounded. No picture tells for gray smoothing.
+            across = down
         return scaler(
-            (Fraction(self.advance_fixed), 0, 0, -Fraction(self.pixels_per_em, units)),
+            (across, 0, 0, -down),
             units,
             slant=self.slant * self.synthetic_italic,
             embolden=bool(self.synthetic_bold),
@@ -301,8 +312,9 @@ class RasterFont(RealizedFont):
         ppem = self.pixels_per_em or self.font.size.y_ppem
         sampled_end = samples = None
         if cleartype and not bold:
-            # Instructions that turn themselves off leave the plain outline.
-            sampled_end = self._sampled_end(index, self.hinted and (masks is None or masks is not self.plain_masks))
+            # Instructions that turn themselves off leave the plain outline, but not the ink of a stretched glyph.
+            off = masks is not None and masks is self.plain_masks and self.square_em
+            sampled_end = self._sampled_end(index, self.hinted and not off)
         if self.smoothing and not (bold and italic) and self.pixels_per_em and not self.hinted:
             samples = self._driver_samples(index)
         plain = PlainOutline.load(self.font, index) if self.postscript else None
@@ -424,12 +436,18 @@ class RasterFont(RealizedFont):
                 source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched
             )
         if not self.smoothing:
+            if self.postscript:
+                control["thin"] = loses_edges(self.standard_stems.widest(index), self.advance_fixed)
             contours, (right, down) = samples or (device_contours(slot.outline), (0, 0))
-            pixels = scan_outline(
+            covered = scan_outline(
                 contours, closed=True, oriented=not self.postscript, room=(sign(right), sign(down)), **control
             )
+            if self.postscript:
+                start, end, _ = self.gray_window
+                covered = {(column, row) for column, row in covered if start <= column < end}
             # Bold widens the finished bitmap.
-            mask = pixel_mask(spread(spread(pixels, (1, 0), right), (0, sign(down)), abs(down)), index, max_pixels)
+            covered = spread(spread(covered, (1, 0), right), (0, sign(down)), abs(down))
+            mask = pixel_mask(covered, index, max_pixels)
             return mask.size, mask.bearing, mask.pixels
         # Smoothed ink is sampled as GDI samples it.
         rows = self.cleartype_rows if self.smoothing == "cleartype" else None

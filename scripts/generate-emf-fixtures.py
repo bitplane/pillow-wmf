@@ -84,6 +84,7 @@ import samples_fixtures
 import saved_image_fixtures
 import scaled_em_fixtures
 import stock_font_cases
+import stretched_text_cases
 import stroke_tip_fixtures
 import text_path_fixtures
 import text_spacing_cases
@@ -464,6 +465,7 @@ def drawings():
     yield from centred_text_cases.emf_cases()
     yield from turned_text_cases.emf_cases()
     yield from level_text_cases.emf_cases()
+    yield from stretched_text_cases.emf_cases()
     yield from fitted_text_cases.emf_cases()
     yield from large_arc_fixtures.cases()
     yield from bold_letter_fixtures.cases()
