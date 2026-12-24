@@ -20,8 +20,9 @@ from fontTools.ttLib.sfnt import readTTCHeader
 from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
 from .font import FontFace, StyledFace
+from .font_family import FontNames, Member, family_name
 from .font_tables import NumberedFont, character_ranges, font_number, has_symbol_map, post_header, reading_font
-from .font_variations import named_styles
+from .font_variations import NamedStyle, named_styles
 from .font_weight import font_bold_from, simulates_bold, weight_cost
 from .gdi import UnsupportedOperation
 from .objects import FontRequest, FormatFont
@@ -155,6 +156,17 @@ class InstalledFace:
     # The entry of the variable font that a named style belongs to. They all map the same.
     font: "InstalledFace | None" = field(default=None, repr=False, compare=False)
 
+    # What its names say, none if DirectWrite lists the named styles of the font in its place, and which of those it is.
+    names: FontNames | None = field(default=None, repr=False, compare=False)
+    style: NamedStyle | None = field(default=None, repr=False, compare=False)
+
+    @cached_property
+    def member(self) -> Member | None:
+        """What the face is in its family for DirectWrite."""
+        if self.names is None:
+            return None
+        return self.names.member() if self.style is None else self.style.member(self.names)
+
     @cached_property
     def _read_coverage(self) -> Coverage | None:
         if self.characters is not None:
@@ -212,7 +224,8 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
     with reading_font(), data or path.open("rb") as file, NumberedFont(file, fontNumber=index, lazy=True) as font:
         if not any(tag in font for tag in ("glyf", "CFF ", "CFF2")):
             return ()
-        family = font["name"].getBestFamilyName()
+        named = named_styles(font)
+        family = family_name(font, styled=bool(named))
         if not family:
             return ()
         os2 = font["OS/2"]
@@ -221,6 +234,7 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
             category = "mono"
         elif 1 <= os2.sFamilyClass >> 8 <= 7:
             category = "serif"
+        names = FontNames.read(font)
         face = InstalledFace(
             path,
             index,
@@ -231,9 +245,10 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
             category,
             postscript="glyf" not in font,
             bold_from=font_bold_from(font),
+            names=None if named else names,
         )
         styles = {}
-        for style in named_styles(font):
+        for style in named:
             entry = replace(
                 face,
                 index=index | style.number << 16,
@@ -242,6 +257,8 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
                 italic=style.italic,
                 bold_from=style.bold_from(not face.postscript),
                 font=face,
+                names=names,
+                style=style,
             )
             styles.setdefault((entry.family, entry.weight, entry.italic), entry)
         # Windows lists the styles alone. Here the default design stays if none of them is called what it is.
@@ -428,6 +445,7 @@ class SystemFontCollection(FontCollection):
                 characters=Coverage(character for character, glyph in font.cmap.items() if glyph),
             )
             for face in font.listed():
+                named = isinstance(face, StyledFace)
                 entry = replace(
                     own,
                     index=len(entries),
@@ -435,12 +453,18 @@ class SystemFontCollection(FontCollection):
                     weight=face.weight,
                     italic=face.italic,
                     bold_from=face.bold_from,
+                    names=font.names if named or not font.styles else None,
+                    style=face.style if named else None,
                 )
                 entries.append(entry)
                 carrying._loaded[entry] = copy(face) if isinstance(face, FontFace) else face
         carrying.inventory = (*entries, *self.inventory)
-        vars(carrying).pop("_families", None)
+        for known in "_families", "_heaviest", "_alike":
+            vars(carrying).pop(known, None)
         return carrying
+
+    def _listed_faces(self):
+        return (entry for entry in self.inventory if entry.member is not None)
 
     def _name(self, request):
         """The family to look for: the requested one, or for the name of vertical faces the one that has them."""
