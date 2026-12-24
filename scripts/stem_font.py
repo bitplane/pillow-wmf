@@ -64,6 +64,13 @@ WIDE_ZONES = {"BlueValues": [-40, 0, 500, 540, 700, 740]}
 OVERSHOOTS = (0, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 23, 26, 30, 36)
 # Pairs of stems that overlap or touch: from 0 to 180, and these.
 OVERLAPS = [(low, width) for low in (20, 60, 100, 140, 180, 200) for width in (60, 120, 180, 240)]
+# Many zones close to each other, with all that a private dictionary says about them, and the tops of the letters.
+_CLOSE = [-12, 0, 486, 498, 518, 530, 574, 586, 638, 650, 656, 668, 712, 724]
+_BELOW = [-217, -205]
+_FAMILY = {"FamilyBlues": _CLOSE, "FamilyOtherBlues": _BELOW}
+CLOSE_ZONES = {"BlueValues": _CLOSE, "OtherBlues": _BELOW, **_FAMILY, "BlueScale": 0.0625, "BlueFuzz": 0}
+CLOSE_ZONES |= {"StdHW": 73, "StdVW": 84, "StemSnapH": [73], "StemSnapV": [84]}
+TOPS = _CLOSE[2:]
 SIDEWAYS_FEATURES = """
 languagesystem DFLT dflt;
 languagesystem latn dflt;
@@ -152,6 +159,17 @@ def overshoots_programs():
     for name, beyond in zip(ascii_letters[26:], OVERSHOOTS, strict=False):
         yield name, _program(_bars([(520 + beyond, 700 + beyond)]), level=[(520 + beyond, 700 + beyond)])
         yield name.lower(), _program(_bars([(-beyond, 180 - beyond)]), level=[(-beyond, 180 - beyond)])
+
+
+def tops_programs():
+    """Bars from the baseline to each of ``TOPS``: the capitals with a stem at the top, the small letters with one at
+    the bottom as well, the digits with an edge alone."""
+    digits = ("zero", "one", "two", "three", "four", "five", "six", "seven")
+    for name, top in zip(ascii_letters[26:], TOPS, strict=False):
+        yield name, _program(_bars([(0, top)]), level=[(top - 73, top)])
+        yield name.lower(), _program(_bars([(0, top)]), level=[(0, 73), (top - 73, top)])
+    for name, top in zip(digits, TOPS[:2] + TOPS[6:], strict=True):
+        yield name, _program(_bars([(0, top)]), level=[(top, top - 20)])
 
 
 def overlaps_programs():

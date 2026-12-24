@@ -1,7 +1,8 @@
 """Draw the bars of ``stem_font`` at many sizes, to see where Windows puts the stems of PostScript outlines.
 
 ``cells.zip`` has the pictures of the cells that ``cells`` lists, black on gray, but those of fonts that Windows doesn't
-offer. ``widths.json.gz`` has the advances of ``stem_font.ADVANCES`` at each size.
+offer. ``widths.json.gz`` has the advances of ``stem_font.ADVANCES`` at each size. ``strikes.json`` has the sizes that
+the bitmaps of the installed Courier New are for, as pixels across and down and bits a pixel.
 """
 
 import argparse
@@ -48,6 +49,35 @@ FONTS = {
         )
     },
 }
+# What a private dictionary says about its zones, all of it, without one thing, and with one thing alone.
+CLOSE = stem_font.CLOSE_ZONES
+_FAMILY = ("FamilyBlues", "FamilyOtherBlues")
+_STEMS = ("StdHW", "StdVW", "StemSnapH", "StemSnapV")
+
+
+def _without(*names):
+    return {name: value for name, value in CLOSE.items() if name not in names}
+
+
+TOPS = {
+    "All": CLOSE,
+    "No Family": _without(*_FAMILY),
+    "No Scale": _without("BlueScale"),
+    "No Fuzz": _without("BlueFuzz"),
+    "No Snap": _without("StemSnapH", "StemSnapV"),
+    "No Stems": _without(*_STEMS),
+    "No Below": _without("OtherBlues", "FamilyOtherBlues"),
+    "Only Zones": _without(*_FAMILY, *_STEMS, "BlueScale", "BlueFuzz"),
+    "Only Stems": _without(*_FAMILY, "BlueScale", "BlueFuzz"),
+    "Few Zones": {**_without(*_FAMILY), "BlueValues": [-12, 0, 486, 498, 656, 668]},
+    "Scale 3": {**CLOSE, "BlueScale": 0.03},
+    "Scale 5": {**CLOSE, "BlueScale": 0.05},
+    "Shift 0": {**CLOSE, "BlueShift": 0},
+    "Many Widths": {**CLOSE, "StemSnapH": [43, 57, 73, 91, 104], "StemSnapV": [53, 68, 84, 103]},
+    **{f"H {width}": {**CLOSE, "StdHW": width, "StemSnapH": [width]} for width in (20, 33, 45, 60, 85, 100, 125)},
+    **{f"V {width}": {**CLOSE, "StdVW": width, "StemSnapV": [width]} for width in (40, 125)},
+}
+FONTS |= {name: {"private": private, "drawn": stem_font.tops_programs} for name, private in TOPS.items()}
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567"
 # (Average width, angle, weight, italic) as a share of the em and otherwise as in CreateFont.
 STYLES = (
@@ -144,6 +174,10 @@ def cells():
                 for quality in (3, 4):
                     for letters in (ascii_letters[26:], ascii_letters):
                         yield name, em * (1 + name.endswith("2000")), 0, 0, 400, 0, quality, letters[:count]
+    for name in TOPS:
+        for em in range(8, 29):
+            for quality in (3, 4):
+                yield name, em, 0, 0, 400, 0, quality, "ABCDEFGHIJKLabcdefghijkl01234567"
 
 
 def places(text, far=False):
@@ -206,6 +240,30 @@ def draw(native, output, files):
     print(f"Cells without their font: {missing}", flush=True)
 
 
+def installed_strikes(gdi, dc):
+    """The size of each strike in the EBLC table of the installed Courier New, and nothing else of the font."""
+    integer, pointer, dword = ctypes.c_int, ctypes.c_void_p, wintypes.DWORD
+    create = bind(gdi, "CreateFontW", pointer, *(integer,) * 5, *(dword,) * 8, ctypes.c_wchar_p)
+    select = bind(gdi, "SelectObject", pointer, pointer, pointer)
+    delete = bind(gdi, "DeleteObject", wintypes.BOOL, pointer)
+    face = bind(gdi, "GetTextFaceW", integer, pointer, integer, ctypes.c_wchar_p)
+    read = bind(gdi, "GetFontData", dword, pointer, dword, dword, pointer, dword)
+    handle = create(-20, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 3, 0, "Courier New")
+    previous, got = select(dc, handle), ctypes.create_unicode_buffer(64)
+    face(dc, 64, got)
+    tag = int.from_bytes(b"EBLC", "little")
+    size = read(dc, tag, 0, None, 0)
+    strikes = None
+    if got.value == "Courier New" and size != 0xFFFFFFFF:
+        table = ctypes.create_string_buffer(size)
+        read(dc, tag, 0, table, size)
+        count = int.from_bytes(table.raw[4:8], "big")
+        strikes = [list(table.raw[8 + 48 * i :][44:47]) for i in range(count)]
+    select(dc, previous)
+    delete(handle)
+    return {"face": got.value, "strikes": strikes}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -218,6 +276,7 @@ def main():
             files[-1].write_bytes(data)
         with reference_surface(SIDE_X, SIDE_Y) as native:
             draw(native, output, files)
+            (output / "strikes.json").write_text(json.dumps(installed_strikes(*native[:2])))
 
 
 if __name__ == "__main__":
