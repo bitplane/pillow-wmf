@@ -24,7 +24,7 @@ from pillow_wmf.wmf import Recorder as WmfRecorder
 SCRIPT = runpy.run_path(str(Path(__file__).parents[3] / "scripts/damaged_recording_cases.py"))
 PLAYED = dict(SCRIPT["played"]())
 NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("damaged_calls.json.gz").read_bytes()))
-RECORDERS = {"emf": lambda: Recorder(fonts=FONTS), "wmf": WmfRecorder}
+RECORDERS = {"emf": lambda: Recorder(fonts=FONTS, as_windows=True), "wmf": lambda: WmfRecorder(as_windows=True)}
 # Bitmaps that are no valid DIBs, of which some calls are recorded otherwise than by Windows, and on purpose.
 UNSOUND = {
     *("header-0", "header-8", "header-16", "header-41", "header-249", "header-truncated"),

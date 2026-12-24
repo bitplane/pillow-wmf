@@ -64,7 +64,7 @@ class _Step:
     freed: int | None = None
 
 
-def _created_object(name: str, a: dict, whole: bool) -> _Object | None:
+def _created_object(name: str, a: dict, as_windows: bool) -> _Object | None:
     """The object that a call makes, or None if it fails."""
     stock = False
     if name == "create_brush":
@@ -73,7 +73,8 @@ def _created_object(name: str, a: dict, whole: bool) -> _Object | None:
         stock = a["style"] == BS_NULL
         if stock:
             a |= NULL_BRUSH
-        elif a["style"] == BS_SOLID or a["hatch"] >= HS_API_MAX:
+        elif a["style"] == BS_SOLID or a["hatch"] in (6, 7) or (as_windows and a["hatch"] >= HS_API_MAX):
+            # GDI writes all its internal hatches so, but from 8 on they draw in the colour of the text or background.
             a |= {"style": BS_SOLID, "hatch": 0}
     elif name == "create_pen":
         a |= {"style": pen_style(a["style"])}
@@ -86,10 +87,13 @@ def _created_object(name: str, a: dict, whole: bool) -> _Object | None:
     elif name == "create_region":
         if a["region"] is None or any(map(too_far, a["region"].rectangles)):
             return None
-        return _Object("region", variable.CreateRegion(_region(wire_arguments(name, a)["region"], whole)))
+        return _Object("region", variable.CreateRegion(_region(wire_arguments(name, a)["region"], as_windows)))
     elif name == "create_pattern_brush":
         layout = read_bitmap16(a["bitmap"], native_pattern=a["bitmap"].format == "pattern16")
-        return None if layout.device is None else _Object("brush", _device_pattern(layout.device_bitmap()))
+        if layout.device is None:
+            return None
+        if as_windows or layout.device in (1, 32):
+            return _Object("brush", _device_pattern(layout.device_bitmap()))
     elif name == "create_dib_pattern_brush" and a["style"] == BS_PATTERN:
         pattern = monochrome_pattern(read_pattern_dib(a["bitmap"]))
         return None if pattern is None else _Object("brush", _device_pattern(monochrome_layout(pattern)))
@@ -102,14 +106,15 @@ def _created_object(name: str, a: dict, whole: bool) -> _Object | None:
         a["style"] = BS_DIBPATTERN
         if layout.depth <= 8:
             a["bitmap"] = BitmapData("dib", b"".join(packed_bitmap(a["bitmap"], a["color_usage"])))
-        else:  # GDI writes one without a table in 24 bits.
+        elif as_windows or layout.color_usage != 2 or layout.depth == 32:
+            # GDI writes one without a table in 24 bits, which draws even where palette indices make a brush draw nothing.
             a |= {"bitmap": encode_dib24(layout.decode()), "color_usage": 0}
     return _Object(CREATED_KINDS[name], _record(Call.unchecked(name, **a)), stock)
 
 
-def _region(region: Region, whole: bool) -> Region:
+def _region(region: Region, as_windows: bool) -> Region:
     """The region with the header that GDI gives it. It counts no scan for an empty one, which playback can't make."""
-    if not whole and region.scans[0].top == region.scans[-1].bottom:
+    if as_windows and region.scans[0].top == region.scans[-1].bottom:
         region = replace(region, scans=())
     size = 24 + sum(len(scan.to_bytes()) for scan in region.scans)
     return replace(region, object_count=0x2F6, declared_size=size)
@@ -125,11 +130,11 @@ def _device_pattern(layout: Bitmap16Layout) -> Record | None:
     return None  # The display takes no such brush.
 
 
-def _transferred(name: str, a: dict, whole: bool) -> dict | None:
+def _transferred(name: str, a: dict, as_windows: bool) -> dict | None:
     """The arguments of a transfer as GDI writes them, or None for one that fails and so has no record.
 
     GDI writes only the lines that SetDIBitsToDevice draws, but doesn't play such a record, and it writes nothing for
-    a StretchDIBits of 16 or 32 bits that starts with its top row. With ``whole`` these can be played.
+    a StretchDIBits of 16 or 32 bits that starts with its top row. Unless ``as_windows`` is set, these can be played.
     """
     if name == "stretch_dib" and not uses_source(a["rop"]):
         return a | {"color_usage": a["color_usage"] & 0xFFFF, "source": None}
@@ -141,7 +146,7 @@ def _transferred(name: str, a: dict, whole: bool) -> dict | None:
         lines = min(a["scan_count"], (height - a["start_scan"]) & 0xFFFFFFFF)
         if not lines:
             return None
-        if whole:
+        if not as_windows:
             lines = None
     try:
         info, bits, faults = recorded_dib(a["source"], a["color_usage"], lines)
@@ -152,8 +157,12 @@ def _transferred(name: str, a: dict, whole: bool) -> dict | None:
     if not isinstance(a["source"], PlayedSource):
         info, bits = with_every_colour(a["source"], a["color_usage"], info, bits)
     height, _, depth = struct.unpack_from("<iHH", info, 8)
-    if name == "stretch_dib" and height < 0 and depth in (16, 32) and not whole:
+    if name == "stretch_dib" and height < 0 and depth in (16, 32) and as_windows:
         return None
+    if a["color_usage"] == 2 and depth == 32 and not as_windows:
+        a |= {
+            "color_usage": 0
+        }  # Palette indices draw as colours in 32 bits, but not at all in the 24 that are written.
     info, bits = _in_24_bits(info, bits, lines)
     return a | {"source": BitmapData("dib", info + bits)}
 
@@ -200,10 +209,13 @@ def _check_binding(call: Call) -> None:
 class Recorder(TraceContext):
     """A checked command recorder, not a rendering device-context emulator.
 
-    It writes what Windows does, each object where a call first uses it. Windows
-    leaves out changes to a palette, the removal of the clip region and, when it
-    plays an EMF, the bitmaps of BitBlt, StretchBlt and SetDIBitsToDevice. Beside
-    a drawing, in a ``RecordingContext``, those are written as well.
+    It writes what Windows does, each object where a call first uses it, and
+    besides that whatever Windows can play but leaves out: changes to a palette,
+    the removal of the clip region, text with pairs of advances, 16 and 32 bit
+    bitmaps from the top, all lines for a band of SetDIBitsToDevice and, of an EMF
+    that is played into it, the bitmaps of BitBlt, StretchBlt and
+    SetDIBitsToDevice. With ``as_windows`` it leaves those out too, so that the
+    file is the one that Windows writes, but may not draw what the calls draw.
 
     Use direct Record construction for reserved fields, unknown opcodes and
     intentionally invalid test cases. Public calls use logical backend handles.
@@ -213,8 +225,10 @@ class Recorder(TraceContext):
         self,
         *,
         trace_calls: bool = False,
+        as_windows: bool = False,
     ):
         super().__init__(trace_calls=trace_calls)
+        self._as_windows = as_windows
         self.records: list[Record] = []
         self._objects: dict[Handle, _Object] = {}
         self._stock: dict[str, _Object] = {}
@@ -241,7 +255,7 @@ class Recorder(TraceContext):
         _check_binding(token.call)
         if name in CREATED_KINDS:
             try:
-                made = _created_object(name, a, self._beside_drawing)
+                made = _created_object(name, a, self._as_windows)
             except RejectedBitmap:
                 made = None
             return replace(token, payload=made, null_object=made is None)
@@ -255,22 +269,22 @@ class Recorder(TraceContext):
             if played := self._played(token):
                 return played
             if name in ("stretch_dib", "set_dib_to_device"):
-                a = _transferred(name, a, self._beside_drawing)
+                a = _transferred(name, a, self._as_windows)
                 if a is None:
                     return token
-                if a["source"] is None and self._beside_drawing:
+                if a["source"] is None and not self._as_windows:
                     # Playback takes a STRETCHDIB record without a bitmap for a truncated one.
                     name, a = "pat_blt", {key: a[key] for key in ("x", "y", "width", "height", "rop")}
         return replace(token, payload=_Step([_record(Call.unchecked(name, **a))]))
 
     def _left_out(self, name, a):
-        """Whether Windows writes nothing for a call, and it matters to no picture that this recorder keeps."""
+        """Whether a call has no record: one that draws nothing, or that Windows leaves out."""
         if name in ("polygon", "polyline"):
             return not a["points"]
         paired = name == "ext_text_out" and a["options"] & ETO_PDY
         if paired and a["text"] and not a["advances"]:
             return True
-        return (paired or name in PALETTE_CHANGES) and not self._beside_drawing
+        return self._as_windows and (paired or name in PALETTE_CHANGES)
 
     def _played(self, token):
         """The token of a played transfer that isn't recorded as its call."""
@@ -279,7 +293,7 @@ class Recorder(TraceContext):
             return None
         if isinstance(source.record, Record):
             return replace(token, payload=_Step([source.record]))  # Playback copies it.
-        return None if self._beside_drawing or isinstance(source.record, StretchDIBits) else token
+        return token if self._as_windows and not isinstance(source.record, StretchDIBits) else None
 
     def _deleted(self, token, handle):
         """GDI doesn't write that the last selected object is deleted, nor uses its slot again."""
@@ -293,7 +307,7 @@ class Recorder(TraceContext):
         name, a = token.call.name, token.call.kwargs
         handles = [a[parameter] for parameter, _ in BINDINGS[name].references]
         if any(handle is None or self.is_null_object(handle) for handle in handles):
-            removes_clip = name == "select_clip_region" and self._beside_drawing
+            removes_clip = name == "select_clip_region" and not self._as_windows
             return replace(token, payload=_Step([fixed.SelectClipRegion(0)])) if removes_clip else token
         used = [self._objects[handle] for handle in handles]
         if any(made.creation is None for made in used):

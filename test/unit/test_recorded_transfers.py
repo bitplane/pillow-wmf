@@ -2,15 +2,23 @@
 
 import struct
 from itertools import product
+from pathlib import Path
 
 import pytest
 
-from pillow_wmf import Metafile, RasterContext, RecordingContext, play
+from pillow_wmf import FontCollection, FontFace, Metafile, RasterContext, RecordingContext, play
 from pillow_wmf.bitmap import RGBBitmap, encode_dib, encode_dib24
+from pillow_wmf.bitmap16 import encode_bitmap16
+from pillow_wmf.constants import BS_HATCHED, ETO_PDY
 from pillow_wmf.emf import Recorder as EmfRecorder
 from pillow_wmf.objects import BitmapData, PaletteEntries, PaletteUpdate, RegionGeometry
+from pillow_wmf.palette import PC_EXPLICIT
 from pillow_wmf.wmf import Recorder as WmfRecorder
+from pillow_wmf.wmf import RecordType
 
+FONTS = FontCollection([FontFace.from_path(Path(__file__).parents[1] / "fonts/layout.ttf")])
+PC_RESERVED = 1
+PATCOPY, BLACKNESS = 0xF00021, 0x42
 SIZE = 48, 48
 WIDTH, HEIGHT = 9, 7
 PIXELS = [(5 * x + 3 * y * y) % 16 for y in range(HEIGHT) for x in range(WIDTH)]
@@ -86,44 +94,127 @@ def test_a_recording_and_a_recording_of_it_draw_what_the_transfers_drew(recorder
     assert not different
 
 
-def _records(target, draw):
-    draw(target)
-    recorder = getattr(target, "recorder", target)
-    return [type(record).__name__ for record in Metafile.from_bytes(recorder.to_bytes()).records]
+def _clip(dc, boxes):
+    dc.select_clip_region(dc.create_region(RegionGeometry(boxes)))
 
 
-def _animated(dc):
-    palette = dc.create_palette(PaletteEntries(((255, 0, 0, 1),)))
-    dc.select_palette(palette)
-    dc.animate_palette(PaletteUpdate(0, ((0, 255, 0, 1),)))
-
-
-def _unclipped(dc):
-    dc.select_clip_region(dc.create_region(RegionGeometry(((2, 2, 9, 9),))))
+def _clip_removed(dc):
+    _clip(dc, ((2, 2, 9, 9),))
     dc.select_clip_region(None)
+    dc.pat_blt(0, 0, 20, 20, BLACKNESS)
+
+
+def _all_clipped(dc):
+    _clip(dc, ())
+    dc.pat_blt(0, 0, 20, 20, BLACKNESS)
+
+
+def _palette(change, flags=PC_RESERVED):
+    def draw(dc):
+        dc.select_palette(dc.create_palette(PaletteEntries(((255, 0, 0, flags), (0, 0, 255, flags)))))
+        dc.realize_palette()
+        if change:
+            change(dc)
+        for index in range(3):
+            dc.select_object(dc.create_brush(0, 0x01000000 | index, 0))
+            dc.pat_blt(10 * index, 0, 10, 10, PATCOPY)
+
+    return draw
+
+
+def _patterned(make):
+    def draw(dc):
+        dc.select_object(dc.create_brush(0, 0x2080F0, 0))
+        dc.select_object(make(dc))
+        dc.pat_blt(0, 0, *SIZE, PATCOPY)
+
+    return draw
+
+
+def _without_source(dc):
+    dc.select_object(dc.create_brush(0, 0x2080F0, 0))
+    dc.stretch_dib(3, 3, 20, 20, 0, 0, WIDTH, HEIGHT, PATCOPY, 0, BITMAPS["24-bit"])
+
+
+DEVICE_PATTERN = encode_bitmap16(8, 8, [value % 10 for value in range(64)], depth=8, pattern=True, native_pattern=True)
+# What a WMF can hold and Windows leaves out of it, or writes so that it doesn't play or draws something else.
+LEFT_OUT = {
+    "removal of the clip region": _clip_removed,
+    "empty clip region": _all_clipped,
+    "animated palette": _palette(lambda dc: dc.animate_palette(PaletteUpdate(0, ((0, 255, 0, 1),)))),
+    "palette entries": _palette(lambda dc: dc.set_palette_entries(PaletteUpdate(1, ((0, 255, 0, 0),)))),
+    "resized palette": _palette(lambda dc: dc.resize_palette(3)),
+    "pairs of advances": lambda dc: dc.ext_text_out(4, 4, b"AB", ETO_PDY, None, (12, 6, 9, 3)),
+    "16 bits from the top": lambda dc: dc.stretch_dib(0, 0, 18, 14, 0, 0, 9, 7, 0xCC0020, 0, _samples(16, -HEIGHT)),
+    "32 bits from the top": lambda dc: dc.stretch_dib(0, 0, 18, 14, 0, 0, 9, 7, 0xCC0020, 0, _samples(32, -HEIGHT)),
+    "palette indices of 32 bits": lambda dc: dc.stretch_dib(0, 0, 9, 7, 0, 0, 9, 7, 0xCC0020, 2, BITMAPS["32-bit"]),
+    "band": lambda dc: dc.set_dib_to_device(0, 0, WIDTH, 3, 0, 0, 0, 3, 0, BITMAPS["24-bit"]),
+    "no source": _without_source,
+    "hatch in the background colour": _patterned(lambda dc: dc.create_brush(BS_HATCHED, 0x2080F0, 10)),
+    "device pattern": _patterned(lambda dc: dc.create_pattern_brush(DEVICE_PATTERN)),
+    "pattern that draws nothing": _patterned(lambda dc: dc.create_dib_pattern_brush(5, 2, _samples(16, HEIGHT))),
+}
+# Those of an EMF, which Windows leaves out when it plays it into a WMF.
+PLAYED = {
+    "BitBlt": lambda dc: dc.dib_bit_blt(2, 3, 8, 6, 0, 0, 0xCC0020, BITMAPS["4-bit"]),
+    "StretchBlt": lambda dc: dc.dib_stretch_blt(2, 3, 30, 20, 0, 0, 9, 7, 0xCC0020, BITMAPS["8-bit"]),
+    "SetDIBitsToDevice": lambda dc: dc.set_dib_to_device(2, 3, 9, 7, 0, 0, 0, HEIGHT, 0, BITMAPS["24-bit"]),
+}
+
+
+def _page():
+    return RasterContext(*SIZE, fonts=FONTS)
+
+
+@pytest.mark.parametrize("draw", LEFT_OUT.values(), ids=LEFT_OUT)
+def test_a_wmf_recorder_leaves_out_what_was_drawn_only_as_windows(draw):
+    drawing = _page()
+    draw(drawing)
+    for as_windows in (False, True):
+        recorder = WmfRecorder(as_windows=as_windows)
+        draw(recorder)
+        assert (_play(recorder, _page()).image.tobytes() == drawing.image.tobytes()) is not as_windows
+
+
+# An EMF holds these two by calls that a WMF has no record for, which play reports.
+@pytest.mark.parametrize("name", sorted({*LEFT_OUT, *PLAYED} - {"empty clip region", "device pattern"}))
+def test_a_wmf_recorder_keeps_what_an_emf_draws(name):
+    draw = (LEFT_OUT | PLAYED)[name]
+    emf = EmfRecorder(fonts=FONTS)
+    draw(emf)
+    drawing = _play(emf, _page())
+    assert drawing.image.tobytes() == _play(_play(emf, WmfRecorder()), _page()).image.tobytes()
+    if name in PLAYED:
+        assert drawing.image.getextrema() != ((255, 255),) * 3
+        assert _play(emf, WmfRecorder(as_windows=True)).records[-1].kind == RecordType.RESTOREDC
+
+
+@pytest.mark.parametrize("draw", LEFT_OUT.values(), ids=LEFT_OUT)
+@pytest.mark.parametrize("recorder", [EmfRecorder, WmfRecorder])
+def test_a_recorder_writes_the_same_alone_and_beside_a_drawing(recorder, draw):
+    options = {"fonts": FONTS} if recorder is EmfRecorder else {}
+    alone, beside = recorder(**options), RecordingContext(_page(), recorder(**options))
+    draw(alone)
+    draw(beside)
+    assert alone.to_bytes() == beside.recorder.to_bytes()
 
 
 @pytest.mark.parametrize(
-    ("draw", "record"),
+    "draw",
     [
-        (lambda dc: dc.stretch_dib(0, 0, 9, 7, 0, 0, 9, 7, 0xCC0020, 0, _samples(32, -HEIGHT)), "StretchDib"),
-        (_unclipped, "SelectClipRegion"),
-        (_animated, "AnimatePalette"),
+        _palette(None, flags=PC_EXPLICIT),
+        _palette(lambda dc: dc.set_palette_entries(PaletteUpdate(1, ((0, 255, 0, PC_EXPLICIT),)))),
     ],
+    ids=["created", "set"],
 )
-def test_a_wmf_leaves_out_what_windows_does_unless_a_drawing_needs_it(draw, record):
-    alone = _records(WmfRecorder(), draw)
-    beside = _records(RecordingContext(RasterContext(*SIZE), WmfRecorder()), draw)
-    assert beside.count(record) == alone.count(record) + 1
-
-
-def test_a_wmf_keeps_the_lines_that_a_band_draws_unless_a_drawing_needs_them_all():
-    """Playback takes no record with a part of the lines, which is all that Windows writes."""
-    sizes = []
-    for target in (WmfRecorder(), RecordingContext(RasterContext(*SIZE), WmfRecorder())):
-        target.set_dib_to_device(0, 0, WIDTH, 3, 0, 0, 0, 3, 0, BITMAPS["24-bit"])
-        sizes.append(len(getattr(target, "recorder", target).to_bytes()))
-    assert sizes[1] - sizes[0] == (HEIGHT - 3) * 28
+def test_an_emf_recorder_clears_explicit_palette_entries_only_as_windows(draw):
+    """They name a colour of the hardware palette, which the drawing has not, and so draws black."""
+    drawing = _page()
+    draw(drawing)
+    for as_windows in (False, True):
+        recorder = EmfRecorder(as_windows=as_windows)
+        draw(recorder)
+        assert (_play(recorder, _page()).image.tobytes() == drawing.image.tobytes()) is not as_windows
 
 
 def test_a_palette_without_entries_takes_no_slot():

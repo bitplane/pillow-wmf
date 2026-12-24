@@ -73,7 +73,7 @@ from ..mapping import fixed as to_fixed
 from ..numeric import float32, int32
 from ..objects import BitmapData, FontRequest, PlayedSource, RegionGeometry
 from ..paint import uses_source
-from ..palette import PaletteIndex
+from ..palette import PC_EXPLICIT, PaletteIndex
 from ..raster import RasterContext
 from ..raster_state import (
     BOX_SHAPES,
@@ -385,7 +385,12 @@ class _State(DrawingState):
 
 
 class Recorder(TraceContext):
-    """A recording DC emulator producing native-shaped EMF records."""
+    """A recording DC emulator producing native-shaped EMF records.
+
+    Explicit palette entries, which draw black, stay explicit. With
+    ``as_windows`` they don't, as when Windows records, and a replay draws them
+    in their colours.
+    """
 
     scale_rounding = staticmethod(float32)
 
@@ -395,8 +400,10 @@ class Recorder(TraceContext):
         device: ReferenceDevice = RECORDING_DEVICE,
         trace_calls: bool = False,
         fonts: FontCollection | None = None,
+        as_windows: bool = False,
     ):
         super().__init__(trace_calls=trace_calls)
+        self._as_windows = as_windows
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts
         self.device = device
@@ -824,13 +831,17 @@ class Recorder(TraceContext):
 
         self._created(state, _Object("brush", create))
 
+    def _entries(self, palette) -> tuple:
+        """The entries as GDI writes them, without flags; but an explicit one, which draws black, has to stay one."""
+        kept = 0 if self._as_windows else PC_EXPLICIT
+        return tuple((r, g, b, flags & kept) for r, g, b, flags in palette.entries)
+
     def _record_create_palette(self, a, state, records):
         palette = a["palette"]
         if palette is None or not palette.entries:
             self._created(state, _Object("palette", null=True))  # A failed creation.
             return
-        # Native recording clears the palette entry flags.
-        entries = tuple((r, g, b, 0) for r, g, b, _ in palette.entries)
+        entries = self._entries(palette)
         self._created(state, _Object("palette", lambda slot: variable.CreatePalette(slot, entries, 0x300)))
 
     def _record_create_region(self, a, state, records):
@@ -964,8 +975,7 @@ class Recorder(TraceContext):
         slot = self._selected_palette_slot(state)
         if slot is not None:
             update = a["palette"]
-            colors = tuple((*entry[:3], 0) for entry in update.entries)
-            records.append(variable.SetPaletteEntries(slot, update.start, colors))
+            records.append(variable.SetPaletteEntries(slot, update.start, self._entries(update)))
             self._collect(state, update.entries)
 
     def _record_resize_palette(self, a, state, records):
