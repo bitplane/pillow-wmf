@@ -116,6 +116,8 @@ BOX_EDGE_WORK = 160
 FILTERED_PAINT = 8
 # Geometry points that each kashida filling a justified Arabic run counts as.
 KASHIDA_WORK = 16
+# The same for each glyph that a font adds to those of the characters.
+ADDED_GLYPH_WORK = 4
 # Samples of a row up to which a scaled transfer keeps their places, to read
 # whole rows at once.
 MAX_GATHERED_SAMPLES = 1 << 18

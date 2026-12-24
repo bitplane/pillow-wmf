@@ -9,7 +9,7 @@ syllable is one cluster. One that starts with a mark has a circle.
 
 import unicodedata
 from dataclasses import replace
-from itertools import pairwise
+from itertools import dropwhile, pairwise
 
 from .gdi_engines import moves
 from .indic import BASIC, EVERYWHERE, PRESENTATION, SCRIPTS, apply, form_of, split, substitutes
@@ -104,7 +104,8 @@ def _next(state, kind):
             allowed = rising and len(set(before) - set("lr")) < 2
         if not allowed:
             return None
-    return state + kind
+    # Any number of signs after the letter may follow each other, and the state is the same for all of them.
+    return signs if signs[-1] == kind == "r" else signs + kind
 
 
 def kinds_of(spec):
@@ -226,9 +227,9 @@ def indic(strike, shaper, text):
             kinds.insert(0, "D")
         items = _arranged(characters, kinds)
         heads += [len(glyphs)] * (end - start)
+        places = range(len(shown), len(shown) + len(items))
         glyphs += [
-            entry.renumbered([len(shown) + at for at in range(len(items))].__getitem__)
-            for entry in _Syllable(items, cmap, script, layout, old).glyphs()
+            entry.renumbered(places.__getitem__) for entry in _Syllable(items, cmap, script, layout, old).glyphs()
         ]
         shown += "".join(letter for letter, _ in items)
     return placed_glyphs(glyphs, shown), heads
@@ -240,7 +241,8 @@ def placed_glyphs(entries, shown, spaces=BLANK, hidden=()):
     Explicit advances go to the ``spaces`` among them, or else to the last glyph.
     """
     order = [member for entry in entries for member in entry.members]
-    order += [member for member in range(len(shown)) if member not in order]
+    kept = set(order)
+    order += [member for member in range(len(shown)) if member not in kept]
     shown = "".join(shown[member] for member in order)
     placed = {member: at for at, member in enumerate(order)}
     return [
@@ -297,9 +299,7 @@ class _Syllable:
         """How many characters at the start become a reph, which goes after the base."""
         if kinds[0] == "F":
             return int(len(kinds) > 1)
-        after = kinds[1:]
-        while after[:1] == ["j"]:
-            del after[0]
+        after = list(dropwhile("j".__eq__, kinds[1:]))
         if kinds[0] != "R" or after[:1] != ["H"] or after[1:2] in (["J"], ["j"]) or not _BASES.intersection(after):
             return 0
         ra_virama = self.script.ra + chr(self.script.block + 0x4D)

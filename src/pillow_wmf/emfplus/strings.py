@@ -14,6 +14,7 @@ are the exception: ICU's dictionary chooses those words, and
 ``TextEngine.approximate`` says so.
 """
 
+from bisect import bisect_left
 from collections.abc import Callable, Container, Iterator, Sequence
 from copy import copy as copied
 from dataclasses import dataclass, replace
@@ -47,7 +48,7 @@ from .text_layers import Layer
 THAI_AND_LAO = "Thai or Lao text wrapped between words that ICU's dictionary finds, not Windows'"
 REACH = 2.0**30  # GDI+ does not draw in a rectangle that reaches further than this many pixels.
 # The work of laying out a string, each of its characters, and each of those that get a place.
-STRING_WORK, CHARACTER_WORK, PLACED_WORK = 30_000, 400, 1500
+STRING_WORK, CHARACTER_WORK, RUN_WORK, PLACED_WORK = 30_000, 400, 3000, 1500
 
 
 @dataclass
@@ -158,8 +159,7 @@ class _Block(ShapedLines):
             cuts = sorted({shaped.clusters[start + at] - shaped.clusters[start] for at in cuts} - {0})
             keys = [
                 tuple(index - shaped.clusters[start] for index in (shaped.clusters[at + 1], shaped.before(at + 2)))
-                for at in self.hotkeys
-                if start <= at + 1 < end
+                for at in self.hotkeys[bisect_left(self.hotkeys, start - 1) : bisect_left(self.hotkeys, end - 1)]
             ]
             first, glyphs = line.positions[start - line.start], self._ideal(start, measured, end)
             if line.narrowed < end:
@@ -279,7 +279,7 @@ class _Block(ShapedLines):
 
         Returns them with how far their begin and end moved, and how far the baseline moved down.
         """
-        charge_bitmap_work(PLACED_WORK * len(run.glyphs))
+        charge_bitmap_work(RUN_WORK + PLACED_WORK * len(run.glyphs))
         along, glyphs, advances, offsets = part.place(first), run.glyphs, run.advances, run.offsets
         text = font.upright if run.upright else font.text
         realization = text.realization
@@ -352,9 +352,9 @@ class _Block(ShapedLines):
             points = font.hung(run, points, as_path=as_path)
         shown = [at for at in range(len(glyphs)) if at not in hidden]
         drawn: list[Drawn] = [text.placed(tuple(glyphs[at] for at in shown), [points[at] for at in shown])]
-        rules = []
+        rules, places = [], list(accumulate(span.advances, initial=0)) if keys else []
         for at, stop in keys:
-            before, width = sum(span.advances[:at]), sum(span.advances[at:stop])
+            before, width = places[at], places[stop] - places[at]
             if stop == len(glyphs) and ends:
                 width += span.short
             start, end = (divide(float(value), self.scale) for value in (before, before + width))
