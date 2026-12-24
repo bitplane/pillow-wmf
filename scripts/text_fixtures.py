@@ -88,6 +88,7 @@ def cases():
     yield "text-aligned-extents", aligned_extent_fixtures.wmf()
     yield "text-stubs", stubs()
     yield "text-smart-strokes", stroke_tip_fixtures.wmf()
+    yield "text-slivers", stroke_tip_fixtures.slivers()
 
     promoted = {
         "layout-cell21-PillowWMFTest": "text-cell-height",

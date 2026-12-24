@@ -21,6 +21,7 @@ text-negative-justification
 text-aligned-extents
 text-stubs
 text-smart-strokes
+text-slivers
 escape-rgb-device
 embedded-emf-multiple-chunks
 embedded-emf-drawing-then-comments

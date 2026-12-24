@@ -6,6 +6,9 @@ and 13 pixels to the em, at uneven sizes, in a simulated italic, turned half rou
 ``emfplus-text-strokes``
 is unsmoothed EMF+ text, fitted to the grid on the left and not on the right, in all three fonts, and the small
 letters again.
+``text-slivers`` is GDI's text in the font whose letters can miss every pixel's centre as a whole, and whose arcs meet
+between points off the curve: capitals, which ask for smart dropout control, and small letters at 8 to 15 pixels to the
+em, then round ones up to 23, at uneven sizes, upside down and smoothed.
 """
 
 import sys
@@ -18,12 +21,12 @@ if str(Path(__file__).parent) not in sys.path:
 
 from emfplus_fixtures import picture
 from emfplus_text_fixtures import CHARACTERS, FITTED, UNFITTED, Sheet
-from stub_font import FAMILIES, FONT_PATH, KINDS, LETTERS, SIZED_PATH, SMART_PATH, TURNS_OFF, TURNS_ON
+from stub_font import FAMILIES, FONT_PATH, KINDS, LETTERS, SIZED_PATH, SLIVERS_PATH, SMART_PATH, TURNS_OFF, TURNS_ON
 from verbatim_recorder import EagerRecorder as Recorder
 
 from pillow_wmf.wmf.objects import Font
 
-PLAIN, SIZED, SMART = (FAMILIES[path] for path in (FONT_PATH, SIZED_PATH, SMART_PATH))
+PLAIN, SIZED, SMART, SLIVERS = (FAMILIES[path] for path in (FONT_PATH, SIZED_PATH, SMART_PATH, SLIVERS_PATH))
 CAPITALS = "".join(LETTERS)
 # Without curves, which are sampled apart.
 STRAIGHT = "CDEFH"
@@ -33,12 +36,13 @@ TURNED = "ijkmnowy"
 PITCH = 5
 
 
-def wmf():
+def writer(family):
+    """A recorder, and what writes text of one ``family`` in it from the left end of a baseline."""
     recorder = Recorder()
     recorder.set_background_mode(1)
     recorder.set_text_alignment(24)
 
-    def text(at, letters, height, width=0, *, quality=3, turn=0, italic=0, advance=None, family=SMART):
+    def text(at, letters, height, width=0, *, quality=3, turn=0, italic=0, advance=None, family=family):
         font = Font(
             height=-height,
             width=width,
@@ -53,6 +57,34 @@ def wmf():
         advances = () if advance is None else (advance,) * len(letters)
         recorder.ext_text_out(*at, letters.encode(), advances=advances)
 
+    return recorder, text
+
+
+def slivers():
+    recorder, text = writer(SLIVERS)
+    y = 0
+    for height in range(8, 16):
+        y += height - 1
+        text((1, y), "ABDEFabdef", height, advance=3)
+        text((33, y), "CcGg", height, advance=8)
+        text((66, y), "OPQNU", height, advance=9)
+    for height, x in ((16, 1), (18, 32), (19, 66)):
+        text((x, 101), "OPQ", height, advance=height * 2 // 3)
+    text((102, 101), "PQ", 23, advance=13)
+    text((1, 113), "OPQ", 12, 8, advance=8)
+    text((27, 113), "OPQ", 14, 10, advance=9)
+    text((82, 105), "OPQ", 12, turn=1800, advance=9)
+    text((1, 126), "OPQ", 13, quality=4, advance=9)
+    text((30, 126), "OPQ", 14, quality=5, advance=9)
+    text((58, 126), "ABDEF", 9, quality=4, advance=4)
+    text((79, 126), "ABDEF", 9, quality=5, advance=4)
+    text((122, 118), "ABDEF", 9, turn=1800, advance=4)
+    text((101, 126), "ABDEF", 10, 5, advance=4)
+    return recorder
+
+
+def wmf():
+    recorder, text = writer(SMART)
     for height, y in ((9, 8), (11, 17), (12, 27), (14, 38), (15, 50)):
         for width, x in ((2, 2), (3, 20), (4, 43), (5, 74)):
             text((x, y), CAPITALS, height, width)
