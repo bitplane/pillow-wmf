@@ -76,13 +76,13 @@ def _combined_row(first, second, keep) -> tuple[int, ...]:
     return tuple(endpoints)
 
 
-def _runs(region: "RegionMask | None", y: int, start: int, end: int):
+def _runs(region: "RegionMask | None", y: int, start: int, end: int, charged: bool = True):
     """The half-open runs of ``[start, end)`` in a region on one scan line, none of them empty."""
     if region is None:
         if start < end:
             yield start, end
         return
-    for left, right in region.spans(y, start, end):
+    for left, right in region.spans(y, start, end, charged=charged):
         left, right = max(left, start), min(right, end)
         if left < right:
             yield left, right
@@ -177,7 +177,7 @@ class RegionMask:
         _, bottom, endpoints = self.bands[index]
         return y < bottom and bisect_right(endpoints, x) % 2 == 1
 
-    def spans(self, y, start=None, end=None):
+    def spans(self, y, start=None, end=None, *, charged=True):
         """Disjoint half-open intervals on a scan line, or only those that reach into ``[start, end)``."""
         index = bisect_right(self.tops, y) - 1
         if index >= 0:
@@ -185,7 +185,7 @@ class RegionMask:
             if y < bottom:
                 first = 0 if start is None else bisect_right(endpoints, start) & ~1
                 last = len(endpoints) if end is None else (bisect_left(endpoints, end) + 1) & ~1
-                if last - first > 2:  # The caller's own charge is for a whole run.
+                if charged and last - first > 2:  # The caller's own charge is for a whole run.
                     charge_painting(PAINTED_END_WORK * (last - first))
                 yield from zip(endpoints[first:last:2], endpoints[first + 1 : last : 2], strict=True)
 
@@ -559,11 +559,16 @@ class ClipRegion:
     def contains(self, x: int, y: int) -> bool:
         return all(region is None or region.contains(x, y) for region in (self.meta, self.mask))
 
-    def spans(self, y: int, start: int, end: int):
-        """Visible half-open runs of ``[start, end)`` on one scan line, none of them empty."""
+    def spans(self, y: int, start: int, end: int, *, charged: bool = True):
+        """Visible half-open runs of ``[start, end)`` on one scan line, none of them empty.
+
+        Not ``charged``, the caller pays for each pixel, hidden ones too, what
+        looking it up in the clip takes.
+        """
         if self.meta is None:
-            return _runs(self.mask, y, start, end)
-        return (run for within in _runs(self.meta, y, start, end) for run in _runs(self.mask, y, *within))
+            return _runs(self.mask, y, start, end, charged)
+        within = _runs(self.meta, y, start, end, charged)
+        return (run for part in within for run in _runs(self.mask, y, *part, charged))
 
     def select(self, region: RegionMask | None) -> "ClipRegion":
         """Replace the clip, keeping the meta region; None selects no clip."""
