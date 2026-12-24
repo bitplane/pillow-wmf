@@ -419,8 +419,10 @@ class FontCollection:
         primary = face.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
         faces = self._linked_faces(request, face)
         em = Fraction(primary.pixels_per_em) / abs(scale[1])
+        # A link has the em of the font, also where that was asked for by the height of its cell.
+        same = replace(request, height=-em) if request.height > 0 else request
         linked = tuple(
-            f.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
+            f.realize(same, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
             if _shapes(f)
             else f.realize(replace(request, height=em, width=0), scale, missing_glyph=self.missing_glyph)
             for f in faces
