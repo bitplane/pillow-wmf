@@ -174,7 +174,7 @@ def test_items_divide_by_script(text, items):
         ("A\uac00B", ["A", "\uac00", "B"]),
         ("A\u4e00\u3042B", ["A", "\u4e00", "\u3042", "B"]),
         ("\uac00 BA", ["\uac00 ", "BA"]),
-        ("\uac00\uac00.", ["\uac00\uac00."]),
+        ("\uac00\uac00.", ["\uac00\uac00", "."]),
         ("A\u0301\uac00", ["A\u0301", "\uac00"]),
     ],
 )

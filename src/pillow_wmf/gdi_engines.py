@@ -9,13 +9,13 @@ cluster starts at, both in logical order.
 """
 
 import unicodedata
+from typing import NamedTuple
 
 from .bidi import VARIATIONS, combining, zero_width
-from .characters import CIRCLE, ZERO_WIDTH_SPACE, ZWJ
+from .characters import CIRCLE, JOINERS, ZERO_WIDTH_SPACE, ZWJ, ZWNJ
 from .marks import is_point, ordered_points
 from .opentype import Entry
-from .shaped_glyphs import EVERY, NIKHAHIT, SARA_AA, SARA_AM, Shown
-from .shaped_glyphs import thai as thai_parts
+from .shaped_glyphs import ABOVE, EVERY, NIKHAHIT, SARA_AA, SARA_AM, Shown
 from .shaping import ShapedGlyph, clusters
 from .uniscribe import CHARACTER
 
@@ -37,6 +37,26 @@ _SHORT = {"\u0e0d": "\uf70f", "\u0e10": "\uf700"}
 _VOWELS_LEFT = dict(zip(_THAI_VOWELS + NIKHAHIT, "\uf710\uf701\uf702\uf703\uf704\uf712\uf711", strict=True))
 _TONES_LOW_LEFT, _TONES_LOW = "\uf705\uf706\uf707\uf708\uf709", "\uf70a\uf70b\uf70c\uf70d\uf70e"
 _TONES_LEFT, _BELOW_LOW = "\uf713\uf714\uf715\uf716\uf717", "\uf718\uf719\uf71a"
+
+
+class _Letters(NamedTuple):
+    """The letters of a script that marks stand on, its sara am, the parts that this has, and the marks above."""
+
+    letters: frozenset
+    sara_am: str
+    nikhahit: str
+    sara_aa: str
+    above: frozenset
+
+
+_THAI = _Letters(frozenset(map(chr, range(0xE01, 0xE2F))), SARA_AM, NIKHAHIT, SARA_AA, ABOVE)
+_LAO = _Letters(
+    frozenset(map(chr, (*range(0xE81, 0xEAF), 0xEBD, *range(0xEDC, 0xEE0)))),
+    "\u0eb3",
+    "\u0ecd",
+    "\u0eb2",
+    frozenset("\u0eb1\u0eb4\u0eb5\u0eb6\u0eb7\u0ebb\u0ec8\u0ec9\u0eca\u0ecb\u0ecc\u0ecd\u0ece"),
+)
 
 
 def changes(face, shaper, text):
@@ -224,35 +244,66 @@ def _thai_forms(characters):
 
 
 def thai(strike, shaper, text):
-    """Thai, where a mark or sara am needs a letter or a mark right before it, or stands on a dotted circle.
-
-    What explicit advances add goes after the last glyph of a cluster, which sara am does not leave. The last glyph of
-    the text keeps its width under narrower ones, so what follows is moved on.
-    """
-    face = strike.face
-    if not face.outline or "thai" not in face.substituted_scripts:
+    """Thai, in a font with substitutions for it or without."""
+    if not _substitutes(strike.face, "thai"):
         return _older_thai(strike, text)
-    is_thai = lambda character: "\u0e01" <= character <= "\u0e4e"  # noqa: E731
-    is_mark = lambda character: unicodedata.category(character) == "Mn" or character == SARA_AM  # noqa: E731
-    bare = [at for at in range(1, len(text)) if is_mark(text[at]) and not is_thai(text[at - 1])]
-    shown = []
-    for start, end in zip([0, *bare], [*bare, len(text)], strict=True):
-        if text[start:end].startswith(SARA_AM):
-            shown.append(Shown(CIRCLE, start))
-        shown += [item._replace(source=item.source + start) for item in thai_parts(text[start:end])]
-    shown = [
-        item._replace(joined=item.joined or (item.character == SARA_AA and text[item.source] == SARA_AM))
-        for item in shown
-    ]
-    glyphs, starts = _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), _last_stretches(shown), wide="\u200b")
-    glyphs[-1].kind = 0
-    return glyphs, starts
+    return _with_sara_am(strike, shaper, text, _THAI)
 
 
 def lao(strike, shaper, text):
-    """Lao, each of whose characters is a cluster of its own."""
+    """Lao, each of whose characters is a cluster of its own in a font without substitutions for it.
+
+    With them, sara am has the nikhahit of Thai in a text that begins with a space, sign or circle. Windows showed that
+    in a font without it, which leaves no trace.
+    """
+    if _substitutes(strike.face, "lao "):
+        own = "\u0e80" < text[0] <= "\u0eff"
+        return _with_sara_am(strike, shaper, text, _LAO if own else _LAO._replace(nikhahit=NIKHAHIT))
     shown = [Shown(character, at) for at, character in enumerate(text)]
     return _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), lambda at: True)
+
+
+def _substitutes(face, tag):
+    return face.outline and tag in face.substituted_scripts
+
+
+def _with_sara_am(strike, shaper, text, script):
+    """Thai or Lao, where marks and sara am need a letter, or stand on a dotted circle, which carries one mark only.
+
+    A mark below can't follow one above, nor any mark sara am. That comes apart, and its first part goes before the
+    marks above. Either part and the circle leave no trace if the font lacks them. What explicit advances add goes after
+    the last glyph of a cluster. The last glyph of the text keeps its width under narrower ones, so what follows is
+    moved on.
+    """
+    present = lambda character: character if strike.cmap.get(ord(character)) else ZWNJ  # noqa: E731
+    shown, carried, above = [], False, False
+    for at, character in enumerate(text):
+        if character in JOINERS:
+            shown.append(Shown(character, at, at > 0))
+            continue
+        mark = unicodedata.category(character) == "Mn" or character == script.sara_am
+        if not mark:
+            shown.append(Shown(character, at))
+            carried, above = character in script.letters or character == CIRCLE, False
+            continue
+        below = character not in script.above and character != script.sara_am
+        if not carried or (below and above):
+            shown.append(Shown(present(CIRCLE), at))
+            carried = above = False
+        if character == script.sara_am:
+            place = len(shown)
+            while shown[place - 1].joined and (shown[place - 1].character in (*script.above, *JOINERS)):
+                place -= 1
+            shown.insert(place, Shown(present(script.nikhahit), at, True))
+            character, carried = present(script.sara_aa), False
+        shown.append(Shown(character, at, True))
+        above = above or not below
+    # Windows showed this space as wide as a blank in fonts with neither a glyph for it nor GDEF, and nowhere else.
+    lacks_space = ord(ZERO_WIDTH_SPACE) not in strike.cmap and not strike.face.classes_glyphs
+    wide = ZERO_WIDTH_SPACE if lacks_space else ""
+    glyphs, starts = _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), _last_stretches(shown), wide)
+    glyphs[-1].kind = 0
+    return glyphs, starts
 
 
 def _added(character):

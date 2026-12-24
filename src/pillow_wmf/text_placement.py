@@ -20,7 +20,7 @@ from itertools import accumulate, pairwise
 from math import ceil, floor
 
 from .bitmap_font import BitmapRaster
-from .complex_text import itemize_letters
+from .complex_text import ends_of_hangul, itemize_letters
 from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT
 from .hangul import is_syllable
 from .mapping import fixed, rounded
@@ -1139,21 +1139,22 @@ def parallelogram(x, y, along, across):
 
 
 def _horizontal_script_offsets(characters, glyphs, offsets):
-    """Keep terminal Hangul glyphs at their natural width when squeezing.
+    """Keep the last glyph of each item of Hangul at its natural width when squeezing.
 
-    For precomposed Hangul, ScriptShape marks the last glyph of the run with
-    SCRIPT_JUSTIFY_NONE; preceding glyphs use SCRIPT_JUSTIFY_CHARACTER.
+    ScriptShape marks the last glyph of such an item, which may be a space after
+    the syllables, with SCRIPT_JUSTIFY_NONE; those before it use
+    SCRIPT_JUSTIFY_CHARACTER.
     ScriptApplyLogicalWidth leaves a non-adjustable glyph's natural width
     intact and applies only positive residual width at the run end. This
     affects subsequent ink placement, not the caller's logical advance sum.
     PDY and direct glyph-index output bypass this horizontal shaping step.
     """
-    hangul = [is_syllable(c) for c in characters]
-    placed = []
-    residual = 0
+    if not any(map(is_syllable, characters)):
+        return list(map(rounded, offsets))
+    ends, placed, residual = ends_of_hangul(characters), [], 0
     for i, glyph in enumerate(glyphs):
         placed.append(rounded(offsets[i] + residual))
-        if hangul[i] and (i + 1 == len(hangul) or not hangul[i + 1]):
+        if i in ends:
             requested = offsets[i + 1] - offsets[i]
             residual += max(0, glyph.advance - requested)
     placed.append(rounded(offsets[-1] + residual))

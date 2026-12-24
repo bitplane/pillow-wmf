@@ -103,7 +103,6 @@ _BEYOND = (
 _WITH_EMOJI = frozenset(("segoe ui emoji", "segoe ui symbol"))
 # The categories of arrows and symbols.
 _SIGNS = frozenset(("So", "Sm"))
-_ORDINARY_LETTERS = (*range(ord("A"), ord("Z") + 1), *range(ord("a"), ord("z") + 1))
 _ORDINARY_DIGITS = range(ord("0"), ord("9") + 1)
 # The letters that a font without substitutions for a script needs both of, or Windows draws it in another.
 _BOTH_LETTERS = {"THAI": (0xE01, 0xE02), "HEBREW": (0x5D0, 0x5D1)}
@@ -116,6 +115,7 @@ SUPPLEMENT = "Syriac supplement"
 CONTROL, WESTERN = "control", "LATIN"
 HANGUL, SINHALA, KHMER, MYANMAR, MANDAIC = "HANGUL", "SINHALA", "KHMER", "MYANMAR", "MANDAIC"
 SARA_AM = "\u0e33\u0eb3"  # Of Thai and Lao.
+_SARA_AM = frozenset(("THAI", "LAO"))  # The scripts that have it.
 _DIGITS = {
     name: "".join(map(chr, range(zero, zero + 10))) for name, zero in (("arabic-indic", 0x660), ("extended", 0x6F0))
 }
@@ -255,7 +255,7 @@ def _script(character):
         return NUMBER
     if category[0] in "LM":
         return unicodedata.name(character, "LATIN").split()[0]
-    if category == "Nd" and (script := unicodedata.name(character).split()[0]) in _INDIAN:
+    if category == "Nd" and (script := unicodedata.name(character).split()[0]) in (*_INDIAN, *_SARA_AM):
         return script + _OWN_DIGITS
     return NEUTRAL
 
@@ -282,7 +282,7 @@ def _scripts_along(characters):
     for character, following in zip(characters, (*characters[1:], ""), strict=True):
         carries = character in _CARRIERS and following and _is_mark(following)
         script = _script(following if carries else character)
-        if carries and not (script in ENGINES and ENGINES[script].syllables):
+        if carries and not (script in ENGINES and (ENGINES[script].syllables or script in _SARA_AM)):
             script = _script(character)
         if character in _DANDAS:
             script = latest if latest in _WITH_DANDAS else "DEVANAGARI"
@@ -316,8 +316,11 @@ def has_complex(characters, face, spaced=False):
             if _is_mark(character) or character in SARA_AM:
                 return True
             others.add(script)
-    if "THAI" in others and (ZERO_WIDTH_SPACE in characters or spaced and ENGINES["THAI"].shaper(face)):
-        # That space is as wide as a blank, and the last letter keeps its width in a narrower advance.
+    ruled = face.outline and any(ENGINES[script].tag in face.substituted_scripts for script in others & _SARA_AM)
+    if ZERO_WIDTH_SPACE in characters and (ruled or "THAI" in others):
+        return True
+    if ruled and (spaced or any(joiner in characters for joiner in JOINERS)):
+        # The last letter keeps its width in a narrower advance.
         return True
     syllables = [ENGINES[script] for script in others if ENGINES[script].syllables]
     if syllables and any(joiner in characters for joiner in JOINERS):
@@ -375,6 +378,12 @@ def _lack(script, face):
         enough = engine.tag in face.substituted_scripts or all(map(face.cmap.get, _BOTH_LETTERS[script]))
     elif script in _ANY_LAYOUT:
         enough = engine.tag in face.layout_scripts
+    elif script == "THAANA":
+        enough = engine.tag in face.substituted_scripts and engine.tag in face.positioned_scripts
+    elif script in _INDIAN:
+        from .gdi_indic import has_forms
+
+        enough = engine.shaper(face) is not None and has_forms(face, engine.tag)
     else:
         enough = not engine or engine.without != Without.OWN or engine.shaper(face) is not None
     return None if enough else f"no {script.title()} layout"
@@ -390,12 +399,26 @@ def _lacks_ordinary_digits(face):
 
 
 def takes_signs(characters, request, face, fonts):
-    """Whether one of the fonts that Windows has for symbols is there and draws one of a text, which ``face`` lacks."""
-    signs = {ord(one) for one in characters if unicodedata.category(one) in _SIGNS} if face.outline else ()
+    """Whether one of the fonts that Windows has for symbols is there and draws one of a text, not ``face``."""
+    signs = {one for one in characters if unicodedata.category(one) in _SIGNS} if face.outline else ()
+    lacked = {ord(sign) for sign in signs if ord(sign) not in face.cmap}
+    leaves = {ord(sign) for sign in signs if _leaves_to_emoji(sign, face)}
     return any(
-        any(sign in found.cmap and sign not in face.cmap for sign in signs)
-        for family in (_BEYOND[:3] if signs else ())
+        any(sign in found.cmap for sign in (lacked | leaves if family == _BEYOND[0] else lacked))
+        for family in (_BEYOND[:3] if lacked or leaves else ())
         if (found := fonts.installed_face(family, replace(request, charset=1)))
+    )
+
+
+def _leaves_to_emoji(character, face):
+    """Whether Windows takes a symbol from its font of emoji, if that has it, even though ``face`` has it too.
+
+    It leaves its own two fonts for symbols alone, and those with western letters, which it tells by the letter b.
+    """
+    return (
+        unicodedata.category(character) == "So"
+        and face.family.casefold() not in _WITH_EMOJI
+        and not face.cmap.get(ord("b"))
     )
 
 
@@ -467,7 +490,7 @@ def itemize_letters(characters, indices):
     letters = []
     for index, script in zip(indices, _scripts_along(characters[index] for index in indices), strict=True):
         apart = script in ENGINES and (
-            ENGINES[script].syllables or (script in ("THAI", "LAO") and letters and letters[-1][0] != script)
+            ENGINES[script].syllables or (script in _SARA_AM and letters and letters[-1][0] != script)
         )
         if letters and unicodedata.combining(characters[index]) and not apart:
             owner, members = letters[-1]
@@ -479,6 +502,11 @@ def itemize_letters(characters, indices):
         else:
             letters.append((script, [index]))
     return _join_items(characters, letters)
+
+
+def ends_of_hangul(characters):
+    """The places of the last character of each item of Hangul in a text without letters read right to left."""
+    return {members[-1] for script, members in itemize_letters(characters, range(len(characters))) if script == HANGUL}
 
 
 def _join_items(characters, scripts):
@@ -494,12 +522,20 @@ def _join_items(characters, scripts):
         after = tokens[position + 1][0] if position + 1 < len(tokens) else None
         if items:
             before, owner = items[-1]
-            joined = _joined(before, script)
+            if (before, script) == (HANGUL, NEUTRAL):
+                # Hangul keeps the spaces beside it, but no other sign.
+                kept = next((n for n, index in enumerate(members) if not characters[index].isspace()), len(members))
+                owner += members[:kept]
+                if members[kept:]:
+                    items.append((script, members[kept:]))
+                continue
+            signs = (before, script) == (NEUTRAL, HANGUL) and not all(characters[index].isspace() for index in owner)
+            joined = None if signs else _joined(before, script)
             if joined is not None:
                 if (
                     script == NEUTRAL
                     and before != NEUTRAL
-                    and after not in (None, before)
+                    and after not in (None, before, HANGUL)
                     and _joined(before, after) is None
                     and _joined(script, after)
                     and not characters[members[-1]].isspace()
@@ -927,7 +963,7 @@ class ComplexRun:
         indices = [index for cluster in clusters for index in cluster.indices]
         scripts = {*_scripts_along(self.characters[index] for index in indices)}
         syllables = any(ENGINES[script].syllables for script in scripts & ENGINES.keys())
-        if syllables or (not backward and scripts & {"THAI", "LAO", *PLAIN_ENGINES}):
+        if syllables or (not backward and scripts & {*_SARA_AM, *PLAIN_ENGINES}):
             return itemize_letters(self.characters, indices)
         return itemize(self.characters, clusters)
 
@@ -1132,22 +1168,14 @@ class ComplexRun:
         return self._fallback or None
 
     def _other(self, character):
-        """The strike of the face that draws a symbol or a character beyond U+FFFF; None where the run's own does.
-
-        Windows takes emoji from their font even if the run's has them, unless that is one of its own two for symbols
-        or an ordinary font of western letters. Which of those a font needs isn't known; here it is the alphabet.
-        """
+        """The strike of the face that draws a symbol or a character beyond U+FFFF; None where the run's own does."""
         if character not in self._others:
             self._others[character] = self._found(character)
         return self._others[character]
 
     def _found(self, character):
         fonts, own, code = self.context.fonts, self.strike, ord(character)
-        emoji = (
-            unicodedata.category(character) == "So"
-            and own.face.family.casefold() not in _WITH_EMOJI
-            and not all(map(own.cmap.get, _ORDINARY_LETTERS))
-        )
+        emoji = _leaves_to_emoji(character, own.face)
         has = own.cmap.get(code)
         request = replace(own.request, charset=1, underline=False, strikeout=False)
         for family in _BEYOND[: 1 if emoji else 0] if has else _BEYOND:

@@ -143,8 +143,8 @@ def test_thai_marks_without_a_letter_stand_on_circles(text, glyphs):
     assert drawn(run("Thai", text))[0] == glyphs
 
 
-def test_a_zero_width_space_in_thai_is_as_wide_as_a_blank():
-    assert drawn(run("Thai", KO + ZWSP + KO + MAI_EK))[1] == [560, 300, 560, 0]
+def test_a_zero_width_space_in_thai_has_no_width_in_a_font_with_gdef():
+    assert drawn(run("Thai", KO + ZWSP + KO + MAI_EK))[1] == [560, 0, 560, 0]
 
 
 @pytest.mark.parametrize("face", ["Thai", "Plain Thai"])

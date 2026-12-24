@@ -464,7 +464,7 @@ class ScriptShaper:
         if tag in _IN_ORDER:
             return cls.read(face, (tag,))
         tags, layouts = _ITEMS.get(tag, ((tag,), (_ItemSubstitutions, _UniversalPositions)))
-        shaper = cls.read(face, tags, layouts)
+        shaper = cls.read(face, tags, layouts, idle=tag in ("tml2", "mlm2"))
         if shaper is None or tag == "sinh":
             return shaper
         if shaper.substitutions is None:
@@ -479,13 +479,16 @@ class ScriptShaper:
         return replace(shaper, positions=None) if shaper.substitutions.script == "mymr" else shaper
 
     @classmethod
-    def read(cls, face: FontFace, tags: tuple[str, ...], layouts=(_Substitutions, _Positions)) -> "ScriptShaper | None":
-        """As ``create``, for what fonts may call the script and the tables to read."""
+    def read(
+        cls, face: FontFace, tags: tuple[str, ...], layouts=(_Substitutions, _Positions), *, idle: bool = False
+    ) -> "ScriptShaper | None":
+        """As ``create``, for what fonts may call the script and the tables to read, of which ``idle`` keeps those that
+        have the script but no rules for it."""
         if face.layout_scripts.isdisjoint(tags):
             return None
         with face.tables() as font:
             found = [layout(font, tags) if layout and layout.supports(font, tags) else None for layout in layouts]
-        substitutions, positions = (layout if layout and layout.enabled() else None for layout in found)
+        substitutions, positions = (layout if layout and (idle or layout.enabled()) else None for layout in found)
         return cls(substitutions, positions) if substitutions or positions else None
 
     def touches(self, glyphs: set[int]) -> bool:

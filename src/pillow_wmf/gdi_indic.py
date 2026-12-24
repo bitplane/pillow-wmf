@@ -19,11 +19,11 @@ from .characters import (
     is_mark,
 )
 from .gdi_engines import moves
-from .indic import OTHERS, SCRIPTS, in_order, kinds_of
+from .indic import OTHERS, SCRIPTS, apply, in_order, kinds_of
 from .indic import shaped as indic_shaped
 from .opentype import Entry
 from .scripts import SINHALA
-from .shaped_glyphs import ENGINES, EVERY, Shown, in_clusters
+from .shaped_glyphs import ENGINES, EVERY, INDIC, Shown, in_clusters
 from .shaping import ShapedGlyph, clusters
 from .uniscribe import BLANK
 
@@ -50,6 +50,41 @@ def glyphs(strike, shaper, text, tag, backward=False):
     from .gdi_universal import universal
 
     return universal(strike, shaper, text, tag, backward)
+
+
+def has_forms(face, tag):
+    """Whether Windows draws a script of India in a face that has a layout for it, and in no other.
+
+    It needs GDEF and the script in GPOS. All but Tamil and Malayalam need a form of a consonant with a virama too, in
+    the order that the font's layout has them in. The form of ra below a letter doesn't tell in two scripts.
+    """
+    tags = next(tags for tags in INDIC.values() if tag in tags)
+    if not face.classes_glyphs or face.positioned_scripts.isdisjoint(tags):
+        return False
+    if tag in ("tml2", "mlm2"):
+        return True
+    layout, script = face.script_shaper(tag).substitutions, SCRIPTS[tag]
+    virama = face.cmap.get(ord(script.virama), 0)
+    consonants = [glyph for code in range(script.block + 0x15, script.block + 0x3A) if (glyph := face.cmap.get(code))]
+    after = layout.script != tag  # An older layout has the virama last in all of them.
+    return bool(virama) and any(
+        _joins(layout, feature, (letter, virama) if after or feature in ("rphf", "half") else (virama, letter))
+        for feature in ("rphf", "half", "blwf", "pstf", "pref", "vatu")
+        if layout.features.get(feature)
+        for letter in consonants
+        if feature != "vatu" or tag not in ("dev2", "gjr2") or letter != face.cmap.get(ord(script.ra))
+    )
+
+
+def _joins(layout, feature, pair):
+    """Whether a feature does something to two glyphs that it doesn't do to either alone."""
+
+    def applied(glyphs):
+        entries = [Entry(glyph, 0, frozenset((feature,)), layout.glyph_class(glyph), ()) for glyph in glyphs]
+        apply(layout, entries, feature)
+        return [entry.glyph for entry in entries]
+
+    return applied(pair) != applied(pair[:1]) + applied(pair[1:])
 
 
 def changes(face, shaper, text, tag):
