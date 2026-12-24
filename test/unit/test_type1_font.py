@@ -422,12 +422,15 @@ def test_a_line_is_of_the_width_of_the_design(made):
         assert min(across) == 50 - width / 2
 
 
-def test_a_line_without_a_width(made):
-    for width in (0, -5):
-        with pytest.raises(FormatError, match="does not say how wide"):
-            converted(made.font_bytes(stroke=width))
-    with pytest.raises(FormatError, match="does not say how wide"):
-        converted(made.font_bytes(stroke=20).replace(b"/StrokeWidth", b"/StrokeOther"))
+def test_a_line_without_a_width_is_of_no_size(made):
+    """It depends on the pixels, so a font for no size has it as thin as can be."""
+    thinnest = converted(made.font_bytes(stroke=0))
+    assert converted(made.font_bytes(stroke="")) == thinnest
+    units = TTFont(BytesIO(thinnest))["head"].unitsPerEm
+    assert units > 1000 and FontFace(thinnest).design_advances[1] == 0.3 * units
+    assert min(x for contour in corners(contours_of(thinnest)) for x, _ in contour) == 0.05 * units - 0.5
+    with pytest.raises(FormatError, match="less than no width"):
+        converted(made.font_bytes(stroke=-5))
 
 
 @pytest.mark.parametrize(

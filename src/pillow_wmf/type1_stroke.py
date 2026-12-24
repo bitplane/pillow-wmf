@@ -6,6 +6,7 @@ FreeType's stroker does it. GDI's and GDI+'s in this package are for pens in pix
 from collections.abc import Iterator, Sequence
 from ctypes import byref
 from itertools import pairwise
+from math import hypot
 
 import freetype as ft
 from fontTools.misc.roundTools import otRound
@@ -13,14 +14,17 @@ from fontTools.misc.roundTools import otRound
 from .binary import FormatError
 from .budget import WorkClock
 from .freetype_face import FREETYPE
-from .type1_outlines import PART_WORK, POINTS, REACH, Point, Type1Glyph
+from .type1_outlines import POINTS, REACH, Point, Type1Glyph
 
+# Of a part of an outline or of a border, in units of about 10 nanoseconds as a ``WorkClock`` counts.
+PART_WORK = 500
 FINE = 256  # In how many parts of a font unit FreeType works.
 # The font does not say how lines are joined and end, so that is as PostScript starts a page: corners go to a point
 # unless that is ten times as far out as the line is wide, and ends are cut off square where the outline ends.
 JOIN, MITER_LIMIT = 3, 10 << 16  # FT_STROKER_LINEJOIN_MITER_FIXED, which freetype-py leaves out.
 LEAST = 2  # What goes less far in those parts has no direction to speak of.
 ON_CURVE = 1
+ASIDE = 2  # In font units: more than half of the narrowest line.
 NO_STEMS = frozenset(), frozenset()
 
 
@@ -46,6 +50,24 @@ def stroked(glyph: Type1Glyph, width: float, clock: WorkClock) -> Type1Glyph:
                         raise FormatError("Its glyphs have too many points")
     except ft.FT_Exception as error:
         raise FormatError(f"Its glyphs cannot be drawn with strokes: {error}") from error
+    return Type1Glyph(glyph.width, parts, accent=glyph.accent)
+
+
+def thinly_stroked(glyph: Type1Glyph, scale: Sequence[float], pixels: float, clock: WorkClock) -> Type1Glyph:
+    """The glyph with lines that are so many ``pixels`` wide each way once ``scale`` has made it larger.
+
+    ``scale`` is how many pixels a font unit across goes to the right, and one up to the right and up. A turn on the
+    device changes nothing for a round pen, so there is none in it.
+
+    Lines that lie or stand on a boundary of pixels would be in both or in none of them where text is not smoothed, as
+    the points of a font are at whole units. So all of them are off by ``ASIDE``, which has them in one.
+    """
+    across, lean, up = scale
+    pixel = 1 / max(across, hypot(lean, up))  # Outlines stay about as large as they are, as there are limits.
+    across, lean, up = across * pixel, lean * pixel, up * pixel
+    lines = stroked(glyph.placed((across, 0, lean, up, 0, 0)), pixels * pixel, clock)
+    lines = lines.placed((1 / across, 0, -lean / across / up, 1 / up, ASIDE, ASIDE))
+    parts = [(kind, tuple((otRound(x), otRound(y)) for x, y in points), stems) for kind, points, stems in lines.parts]
     return Type1Glyph(glyph.width, parts, accent=glyph.accent)
 
 

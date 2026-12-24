@@ -31,7 +31,8 @@ from .limits import POINT_WORK
 from .playback import PlaybackError
 from .style_cost import StyleCost, style_cost
 from .text import FontCollection, FontSubstitution
-from .type1_font import Type1Metrics, as_opentype
+from .type1_font import Type1Font, Type1Metrics
+from .type1_lines import ThinnestLines
 from .type1_program import is_program
 
 COLLECTION = b"ttcf"
@@ -272,15 +273,18 @@ def _clock(limits: Limits, size: int) -> WorkClock:
     return clock
 
 
-def _converted(font: CarriedFont, design: tuple[int, ...] | None, clock: WorkClock) -> bytes:
-    """A Type 1 font as the others are."""
+def _converted(font: CarriedFont, design: tuple[int, ...] | None, clock: WorkClock) -> tuple[Type1Font, bytes]:
+    """A Type 1 font, and the same as the others are."""
     try:
-        return as_opentype(font.data, font.metrics, design, clock)
+        read = Type1Font.read(font.data, font.metrics, design, clock)
+        return read, read.as_opentype(clock)
     except ResourceLimitError as error:
         raise FormatError("It would take too long to read") from error
 
 
-def _designed(read: _Read, font: CarriedFont, design: tuple[int, ...] | None, clock: WorkClock) -> bytes:
+def _designed(
+    read: _Read, font: CarriedFont, design: tuple[int, ...] | None, clock: WorkClock
+) -> tuple[Type1Font, bytes]:
     """A Type 1 font at a design, or at its own if it has no such one."""
     if design is not None:
         try:
@@ -414,10 +418,11 @@ class FontReader:
 
     def _faces(self, parts: tuple[CarriedFont, ...], design, limits: Limits, clock: WorkClock) -> _Read:
         """The faces of a whole font, or of one that is in parts."""
-        read = _Read(cost=sum(font.size for font in parts))
+        read, lines = _Read(cost=sum(font.size for font in parts)), None
         try:
             if parts[0].part_of is None and is_program(parts[0].data) and not parts[0].problem:
-                data = _designed(read, parts[0], design, clock)
+                font, data = _designed(read, parts[0], design, clock)
+                lines = ThinnestLines(font) if font.line_width == 0 else None
                 read.cost += len(data)
             elif parts[0].part_of is None:
                 data = _checked(parts[0])
@@ -433,6 +438,8 @@ class FontReader:
                 faces = _named(data, index)
                 read.cost += FACE * len(faces) + ENTRY * (len(faces[0].design_advances) + len(faces[0].cmap))
                 _check_cost(read.cost, limits)
+                for face in faces:
+                    face.lines = lines
                 read.faces += faces
                 if count := len({style.number for style in faces[0].styles}):
                     try:
