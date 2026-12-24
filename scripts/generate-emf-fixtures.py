@@ -18,6 +18,7 @@ import alpha_bitfields_cases
 import alpha_flag_cases
 import axis_cases
 import broken_fonts
+import centred_text_cases
 import cleartype_reach_fixtures
 import colour_space_fixtures
 import composite_fixtures
@@ -485,6 +486,7 @@ def drawings():
     yield from vertical_face_cases.emf_cases()
     yield from vertical_text_cases.emf_cases()
     yield from text_spacing_cases.emf_cases()
+    yield from centred_text_cases.emf_cases()
     yield from composite_fixtures.cases()
     yield from direction_fixtures.cases()
     yield from text_path_fixtures.cases(Drawing)

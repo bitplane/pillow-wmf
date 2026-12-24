@@ -501,7 +501,7 @@ class TextRuns(TextRealization):
         # A run that only scales, by its own widths, is decorated to a whole pixel.
         whole = not advances and not rotating
         if whole:
-            advances, apart = mirrored_advances(letters, spaces, math.hypot(*world_baseline)), None
+            advances, apart = mirrored_advances(letters, spaces, math.hypot(*world_baseline), face.whole_advances)
         placed = place_run(
             font,
             letters,

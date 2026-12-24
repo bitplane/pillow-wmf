@@ -308,20 +308,16 @@ class _Run:
 
     @cached_property
     def aligned_x(self):
-        """Where the alignment starts the run, on the reference point's pixel."""
+        """Where the alignment starts the run, from the reference point's pixel.
+
+        A run whose precise reference point is known starts where ``rounded_pens`` puts it instead.
+        """
         width, horizontal = self.width, self.alignment.horizontal
         if horizontal == TA_RIGHT:
-            if self.precise_origin is not None and self.advances:
-                # Explicit advances: subtract them before rounding the aligned reference
-                # point. Without, the rounded point moves back by whole pixels.
-                return rounded(self.precise_origin[0] - width)
             if self.device_layout or self.placement is not None and _turns(self.transform):
                 return self.x - width  # The device point rounds, not the width.
             return self.x - rounded(width)
         if horizontal == TA_CENTER:
-            if self.precise_origin is not None and self.device_run:
-                # Half the 28.4 advance, toward zero, before rounding the reference point.
-                return rounded(self.precise_origin[0] - Fraction(int(width * 16) // 2, 16))
             if self.mirrored_layout or self.extra_pixel_after:
                 return self.x - rounded(width) // 2
             # Monochrome GDI places cached glyphs at integer origins. Centering an
@@ -356,28 +352,20 @@ class _Run:
             offsets = exact if self.font.fractional_advances else [rounded(offset) for offset in exact]
         if precise is None:
             return self.aligned_x, offsets, rises
-        turned, level = self.quarters, self.raster and self.pens.spaced is not None
-        if not self.advances and not turned and not level:
-            # Without advances, each glyph rounds from the precise reference point: by its
-            # device advances and the extra between them if it has a glyph index, with character
-            # extra, or in a face that GDI finds maps a few test characters
-            # (``FontFace.whole_advances``), otherwise by the logical units they round to.
-            # On a reflected page the alignment moves that point before anything is rounded.
-            if (self.extra or self.whole_advances or self.glyph_indices is not None) and self.pens.spaced is not None:
-                exact = self.pens.spaced
-            start, x = precise[0], self.aligned_x
-            if self.reflected:
-                back, _ = self.alignment.back((_fixed_steps(exact)[-1], 0))
-                start -= Fraction(back, 16)
-                x = rounded(start)
-            return x, [rounded(start + offset) - rounded(start) for offset in exact], rises
+        turned = self.quarters
         if not self.advances:
-            exact = self.pens.spaced if level else self.turned_pens
+            # Without advances the glyphs go by their device advances and the extra between them if they have
+            # glyph indices or character extra, in a raster font, or in a face that GDI finds maps a few test
+            # characters (``FontFace.whole_advances``), otherwise by the logical units that they round to.
+            spaced = self.raster or self.extra or self.whole_advances or self.glyph_indices is not None
+            if turned:
+                exact = self.turned_pens
+            elif spaced and self.pens.spaced is not None:
+                exact = self.pens.spaced
             offsets = [rounded(pen) for pen in exact]
-        # Explicit advances, a turned run or a raster font: each glyph's pixel comes of the
-        # precise reference point and its 28.4 offset. Alignment moves the run back before the
-        # pixel is taken of a turned run or through a transform that reflects an axis, otherwise
-        # in whole pixels.
+        # Each glyph's pixel comes of the precise reference point and its 28.4 offset. Alignment moves the run back
+        # before the pixel is taken of a turned run or through a transform that reflects an axis, otherwise in whole
+        # pixels.
         steps, falls = _fixed_steps(exact), _fixed_steps(rises)
         back, up = self.alignment.back((steps[-1], falls[-1]))
         start, top = (floor(value * 16) + 8 for value in precise)

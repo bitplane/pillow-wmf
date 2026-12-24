@@ -138,6 +138,7 @@ vector-vertical-bidi
 vector-vertical-apart-bidi
 text-slanted-spaced
 text-spacing
+text-centred
 vector-slanted-spaced
 bidi-vector-turned-dx
 reading-scaled-parts-dx
