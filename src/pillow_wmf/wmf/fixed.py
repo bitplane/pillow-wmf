@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from .binary import Limits, Reader, pack
+from .binary import Reader, pack
 from .constants import RecordType
 from .records import FixedRecord, define, register
 
@@ -94,7 +94,7 @@ class SetLayout(FixedRecord):
         return super().payload() if self.reserved is not None else pack("H", self.layout)
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         if reader.remaining == 2:
             return cls(reader.unpack("H")[0], None, wire_function=function)
-        return super().read(reader, function, limits)
+        return super().read(reader, function)

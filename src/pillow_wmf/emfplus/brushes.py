@@ -8,7 +8,7 @@ from dataclasses import KW_ONLY, dataclass
 from typing import ClassVar
 
 from .._values import freeze_fields
-from ..binary import Limits, Reader, pack
+from ..binary import Reader, pack
 from .constants import BrushFlag, BrushType, ObjectType
 from .encodings import PointEncoding, Points, check_count
 from .images import Bitmap, MetafileImage
@@ -39,7 +39,7 @@ class BlendColors:
         return pack(f"I{count}f{count}I", count, *self.positions, *self.colors)
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits) -> "BlendColors":
+    def read(cls, reader: Reader) -> "BlendColors":
         count = check_count(reader.unpack("I")[0], reader, 8, "blend colour")
         return cls(reader.unpack(f"{count}f"), reader.unpack(f"{count}I"))
 
@@ -61,7 +61,7 @@ class BlendFactors:
         return pack(f"I{2 * count}f", count, *self.positions, *self.factors)
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits) -> "BlendFactors":
+    def read(cls, reader: Reader) -> "BlendFactors":
         count = check_count(reader.unpack("I")[0], reader, 8, "blend factor")
         return cls(reader.unpack(f"{count}f"), reader.unpack(f"{count}f"))
 
@@ -94,7 +94,7 @@ class SolidBrush(Brush):
         return pack("I", self.color)
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         return {"color": reader.unpack("I")[0]}
 
 
@@ -110,7 +110,7 @@ class HatchBrush(Brush):
         return pack("III", self.style, self.foreground, self.background)
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         return dict(zip(("style", "foreground", "background"), reader.unpack("III"), strict=True))
 
 
@@ -144,12 +144,12 @@ class TextureBrush(Brush):
         return pack("Ii", flags, self.wrap_mode) + pack_matrix(self.transform) + image
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         flags, wrap_mode = reader.unpack("Ii")
         transform = read_when(flags, BrushFlag.TRANSFORM, reader.unpack, "6f")
         return {
             "wrap_mode": wrap_mode,
-            "image": read_object(ObjectType.IMAGE, reader.rest(), limits) if reader.remaining else None,
+            "image": read_object(ObjectType.IMAGE, reader.rest()) if reader.remaining else None,
             "transform": transform,
             "gamma_corrected": bool(flags & BrushFlag.GAMMA_CORRECTED),
             "do_not_transform": bool(flags & BrushFlag.DO_NOT_TRANSFORM),
@@ -208,16 +208,16 @@ class LinearGradientBrush(Brush):
         )
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         flags, wrap_mode = reader.unpack("Ii")
         return {
             "wrap_mode": wrap_mode,
             "rect": reader.unpack("4f"),
             "colors": reader.unpack("4I"),
             "transform": read_when(flags, BrushFlag.TRANSFORM, reader.unpack, "6f"),
-            "preset_colors": read_when(flags, BrushFlag.PRESET_COLORS, BlendColors.read, reader, limits),
-            "horizontal_blend": read_when(flags, BrushFlag.BLEND_FACTORS_H, BlendFactors.read, reader, limits),
-            "vertical_blend": read_when(flags, BrushFlag.BLEND_FACTORS_V, BlendFactors.read, reader, limits),
+            "preset_colors": read_when(flags, BrushFlag.PRESET_COLORS, BlendColors.read, reader),
+            "horizontal_blend": read_when(flags, BrushFlag.BLEND_FACTORS_H, BlendFactors.read, reader),
+            "vertical_blend": read_when(flags, BrushFlag.BLEND_FACTORS_V, BlendFactors.read, reader),
             "gamma_corrected": bool(flags & BrushFlag.GAMMA_CORRECTED),
             "reserved_flags": flags & ~int(cls.FLAGS),
         }
@@ -281,14 +281,14 @@ class PathGradientBrush(Brush):
         return data
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         flags, wrap_mode, center_color, *center = reader.unpack("IiI2f")
         count = check_count(reader.unpack("I")[0], reader, 4, "surround colour")
         colors = reader.unpack(f"{count}I")
         if flags & BrushFlag.PATH:
-            boundary = read_sized_object(ObjectType.PATH, reader, limits)
+            boundary = read_sized_object(ObjectType.PATH, reader)
         else:
-            boundary = Points.read(reader, reader.unpack("I")[0], 0, limits)
+            boundary = Points.read(reader, reader.unpack("I")[0], 0)
         values = {
             "wrap_mode": wrap_mode,
             "center_color": center_color,
@@ -296,8 +296,8 @@ class PathGradientBrush(Brush):
             "surround_colors": colors,
             "boundary": boundary,
             "transform": read_when(flags, BrushFlag.TRANSFORM, reader.unpack, "6f"),
-            "preset_colors": read_when(flags, BrushFlag.PRESET_COLORS, BlendColors.read, reader, limits),
-            "blend": read_when(flags, BrushFlag.BLEND_FACTORS_H, BlendFactors.read, reader, limits),
+            "preset_colors": read_when(flags, BrushFlag.PRESET_COLORS, BlendColors.read, reader),
+            "blend": read_when(flags, BrushFlag.BLEND_FACTORS_H, BlendFactors.read, reader),
             "gamma_corrected": bool(flags & BrushFlag.GAMMA_CORRECTED),
             "reserved_flags": flags & ~int(cls.FLAGS),
         }
