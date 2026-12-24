@@ -12,8 +12,10 @@ import struct
 from collections.abc import Iterator
 
 from ..binary import FormatError, Limits, check_size
-from ..embedded_fonts import NO_FONTS, SIGNATURES, CarriedFont, CarriedFonts, FontReader
+from ..embedded_fonts import NO_FONTS, SIGNATURES, CarriedDesign, CarriedFont, CarriedFonts, FontReader
 from ..placement import Placement
+from ..type1_font import Type1Metrics
+from ..type1_program import is_program
 from . import loader
 from .constants import CommentIdentifier, RecordType
 
@@ -30,6 +32,8 @@ METAFILE, FORM_METAFILE, BW_METAFILE, BW_FORM_METAFILE, METAFILE_DATA = 1, 9, 0x
 PAGES = frozenset((METAFILE, FORM_METAFILE, BW_METAFILE, BW_FORM_METAFILE, METAFILE_DATA))
 ENGINE_FONT, TYPE1_FONT, DESIGN_VECTOR, SUBSET_FONT, DELTA_FONT = 2, 4, 6, 7, 8
 FONTS = frozenset((ENGINE_FONT, TYPE1_FONT, DESIGN_VECTOR, SUBSET_FONT, DELTA_FONT))
+# What starts a design: a signature and how many axes it has, 16 at most.
+DESIGN, DESIGN_SIGNATURE, AXES = struct.Struct("<II"), 0x08007664, 16
 # What starts a comment that has such records: its size, then two identifiers.
 FONT_COMMENT = struct.pack("<I", CommentIdentifier.EMFSPOOL) + b"FNOT"
 FONT_ID = 8  # The bytes that say which font a part belongs to.
@@ -58,7 +62,7 @@ class SpoolFile:
         self.ended = False  # Whether all of the pages are known.
         # The font records that are in the file itself, each with the page from which on it counts.
         self._loose: list[tuple[int, int, int, int]] = []
-        self._fonts: list[tuple[CarriedFont, ...]] = []
+        self._fonts: list[tuple[CarriedFont | CarriedDesign, ...]] = []
         self._reader = FontReader()
 
     @classmethod
@@ -138,7 +142,7 @@ class SpoolFile:
         fonts = [font for found in self._fonts[: page + 1] for font in found]
         return self._reader.read(fonts, limits) if fonts else NO_FONTS
 
-    def _fonts_of(self, page: int, limits: Limits) -> Iterator[CarriedFont]:
+    def _fonts_of(self, page: int, limits: Limits) -> Iterator[CarriedFont | CarriedDesign]:
         for counts_from, kind, start, size in self._loose:
             if counts_from == page:
                 data = self._at(start, min(size, limits.max_bytes + 1))
@@ -150,7 +154,7 @@ class SpoolFile:
             yield from _fonts_in(data)
 
 
-def _fonts_in(data: bytes) -> Iterator[CarriedFont]:
+def _fonts_in(data: bytes) -> Iterator[CarriedFont | CarriedDesign]:
     """The fonts in the comments of an EMF."""
     at = 0
     while at + RECORD.size <= len(data):
@@ -168,14 +172,14 @@ def _fonts_in(data: bytes) -> Iterator[CarriedFont]:
         at += size
 
 
-def _carried(kind: int, data: bytes) -> Iterator[CarriedFont]:
+def _carried(kind: int, data: bytes) -> Iterator[CarriedFont | CarriedDesign]:
     """The fonts in a font record."""
     if kind == ENGINE_FONT:
         yield from _files(data)
     elif kind == TYPE1_FONT:
-        yield CarriedFont(data, problem="Type 1 fonts are not supported")
+        yield from _type1_files(data)
     elif kind == DESIGN_VECTOR:
-        yield CarriedFont(b"", problem="The design of a multiple master font is not supported")
+        yield from _designs(data)
     elif kind in (SUBSET_FONT, DELTA_FONT):
         yield CarriedFont(data[FONT_ID:], part_of=data[:FONT_ID], adds=kind == DELTA_FONT)
 
@@ -195,3 +199,48 @@ def _files(data: bytes) -> Iterator[CarriedFont]:
         font = data[at : at + size]
         yield CarriedFont(font, problem="It is cut off" if len(font) < size else "")
         at += -(-size // 4) * 4
+
+
+def _type1_files(data: bytes) -> Iterator[CarriedFont]:
+    """The fonts in a record of Type 1 files. Which of them has the outlines and which the metrics, they tell."""
+    try:
+        _, count = struct.unpack_from("<II", data)
+        ends = struct.unpack_from(f"<{count}I", data, 8)
+    except struct.error:
+        ends = ()
+    if not ends or any(end <= start for start, end in zip((0, *ends), ends, strict=False)):
+        yield CarriedFont(b"", problem="The record of the font is damaged")
+        return
+    at = 8 + 4 * len(ends)
+    # As in ``_files``, they may start after a padding.
+    if not _is_type1(data[at:]) and _is_type1(data[at + 4 :]):
+        at += 4
+    cut = "It is cut off" if len(data) < at + ends[-1] else ""
+    metrics, outlines = [], []
+    for start, end in zip((0, *ends), ends, strict=False):
+        file = data[at + start : at + end]
+        if Type1Metrics.accepts(file):
+            metrics.append(file)
+        elif is_program(file) or file[:4] in SIGNATURES:
+            outlines.append(file)
+    if not outlines:
+        yield CarriedFont(b"", problem=cut or "It has no outlines")
+    for place, file in enumerate(outlines):
+        yield CarriedFont(file, metrics=metrics[place] if place < len(metrics) else b"", problem=cut)
+
+
+def _is_type1(data: bytes) -> bool:
+    return is_program(data) or Type1Metrics.accepts(data)
+
+
+def _designs(data: bytes) -> Iterator[CarriedFont | CarriedDesign]:
+    try:
+        signature, count = DESIGN.unpack_from(data, FONT_ID)
+        if signature != DESIGN_SIGNATURE or count > AXES:
+            raise FormatError
+        values = struct.unpack_from(f"<{count}i", data, FONT_ID + DESIGN.size)
+    except (struct.error, FormatError):
+        yield CarriedFont(b"", problem="The record of its design is damaged")
+        return
+    if values:
+        yield CarriedDesign(data[:FONT_ID], values)

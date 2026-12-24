@@ -10,6 +10,7 @@ from io import BytesIO
 from itertools import accumulate, pairwise
 from pathlib import Path
 from struct import iter_unpack, pack, unpack_from
+from types import SimpleNamespace
 
 import pytest
 from fontTools.cffLib import SubrsIndex
@@ -17,7 +18,7 @@ from fontTools.misc.psCharStrings import T2CharString
 from fontTools.ttLib import TTCollection, TTFont
 from fontTools.ttLib.sfnt import SFNTReader, SFNTWriter
 from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphComponent
-from PIL import Image, ImageSequence, UnidentifiedImageError
+from PIL import Image, ImageOps, ImageSequence, UnidentifiedImageError
 
 from pillow_wmf import (
     FontCollection,
@@ -327,6 +328,17 @@ def test_a_page_is_drawn_with_the_fonts_in_the_file(fonts, playback):
         assert render(page, (120, 40), fonts=collection, playback=playback) != expected
 
 
+def test_a_page_by_itself_is_drawn_without_its_fonts():
+    """Windows does not look at the font records of an EMF that it plays (``probe-windows-emf-fonts.py``)."""
+    for playback in ("gdi", "gdi+"):
+        page = writing("AB12", ACCENT, engine_font(font("accent")))
+        drawn, plain = (
+            render(file, (120, 40), fonts=FontCollection(), playback=playback)
+            for file in (page, writing("AB12", ACCENT))
+        )
+        assert drawn == plain
+
+
 def test_the_fonts_in_the_file_come_before_the_same_ones_of_the_host(tmp_path):
     """The file has the version that the document was made with."""
     path = tmp_path / "host.ttf"
@@ -574,6 +586,166 @@ def test_the_parts_of_a_font_make_the_tables_of_the_whole(name, text):
     assert {glyph: entries[glyph] for glyph in glyphs} == {glyph: expected[glyph] for glyph in glyphs}
 
 
+# Type 1 fonts, which are in several files, and the designs of those with masters.
+
+
+@pytest.fixture
+def made(load_script):
+    return SimpleNamespace(**load_script("type1_font.py"))
+
+
+def type1_font(*files, padding=0, number=0):
+    """A record of the files of Type 1 fonts, by where each of them ends."""
+    ends = accumulate(map(len, files))
+    return record(TYPE1_FONT, pack(f"<{2 + len(files)}I", number, len(files), *ends) + bytes(padding) + b"".join(files))
+
+
+def checksum(data):
+    total = 0
+    for (word,) in iter_unpack("<I", data[: len(data) // 4 * 4]):
+        total = (257 * total + word) % (1 << 32)
+    return total
+
+
+def design_of(font, *values, signature=0x08007664):
+    """The record of a design. The font is told by its checksum, or by a number instead of one."""
+    known = font if isinstance(font, int) else checksum(font)
+    return record(DESIGNVECTOR, pack(f"<4I{len(values)}i", known, 5, signature, len(values), *values))
+
+
+def ink(image):
+    """The letters on a page, wherever they are."""
+    page = image.convert("L").crop((1, 1, image.width - 1, image.height - 1))
+    return shown(page.crop(ImageOps.invert(page).getbbox()))
+
+
+@pytest.mark.parametrize("playback", ["gdi", "gdi+"])
+def test_a_type_1_font_is_drawn_like_its_opentype_twin(made, playback):
+    outlines, text, metrics = made.font_bytes(), made.font_bytes(text=True), made.metrics_bytes()
+    twin = FontFace(made.twin_bytes())
+    expected = render(writing("ABC", made.FAMILY), (120, 40), fonts=FontCollection([twin]), playback=playback)
+    assert expected != render(writing("ABC", made.FAMILY), (120, 40), fonts=FontCollection(), playback=playback)
+    for font in (
+        type1_font(outlines, metrics),
+        type1_font(metrics, outlines, number=7),
+        type1_font(outlines, metrics, padding=4),
+        type1_font(metrics, text),
+    ):
+        for file in (
+            spooled(printed(writing("ABC", made.FAMILY, font))),
+            spooled(font, printed(writing("ABC", made.FAMILY))),
+        ):
+            image = render(file, (120, 40), fonts=FontCollection(), playback=playback)
+            assert image == expected
+            assert image.info["wmf_font_substitutions"] == ()
+    # Without its metrics it has the same letters, in a cell that is made out from its box.
+    file = spooled(printed(writing("ABC", made.FAMILY, type1_font(outlines))))
+    image = render(file, (120, 40), fonts=FontCollection(), playback=playback)
+    assert image.info["wmf_font_substitutions"] == ()
+    assert ink(image) == ink(expected)
+
+
+@pytest.mark.parametrize(
+    "style", [{"weight": 700}, {"italic": True}, {"height": -13}, {"width": 20}, {"escapement": 300}]
+)
+def test_a_type_1_font_in_other_styles(made, style):
+    def page(*fonts):
+        recorder = Recorder("emf")
+        if fonts:
+            recorder.gdi_comment(pack("<I", 0) + b"FNOT" + b"".join(fonts))
+        recorder.select_object(recorder.create_font(FontRequest(**{"height": -40, "face_name": made.FAMILY} | style)))
+        recorder.text_out(20, 60, "ABC")
+        return recorder.to_bytes()
+
+    expected = render(page(), (200, 130), fonts=FontCollection([FontFace(made.twin_bytes())]))
+    font = type1_font(made.font_bytes(), made.metrics_bytes())
+    assert render(spooled(printed(page(font))), (200, 130), fonts=FontCollection()) == expected
+
+
+def test_several_type_1_fonts_in_a_record(made):
+    families = "Pillow One", "Pillow Other"
+    letters = made.GLYPHS, made.GLYPHS | {"A": made.GLYPHS["C"]}
+    fonts = [made.font_bytes(glyphs, family=family) for glyphs, family in zip(letters, families, strict=True)]
+    metrics = [made.metrics_bytes(family) for family in families]
+    for files in ((fonts[0], metrics[0], fonts[1], metrics[1]), (*metrics, *fonts)):
+        drawn = [drawn_without(spooled(printed(writing("ABC", family, type1_font(*files))))) for family in families]
+        assert drawn[0] == text_of(families[0], "ABC", FontFace(made.twin_bytes(families[0])))
+        assert drawn[0] != drawn[1]
+
+
+def masters(made, *designs, font=None):
+    font = font or type1_font(made.masters_bytes(), made.metrics_bytes(made.MASTERS_FAMILY))
+    return spooled(printed(writing("AAA", made.MASTERS_FAMILY, font, *designs)))
+
+
+def test_the_design_of_a_multiple_master_font(made):
+    outlines, metrics = made.masters_bytes(), made.metrics_bytes(made.MASTERS_FAMILY)
+    plain = drawn_without(masters(made))
+    expected = drawn_without(masters(made, font=type1_font(made.masters_bytes(weights="[0 0 0 1]"), metrics)))
+    assert plain != expected
+    # Windows knows a font by its checksum, or only says that it is a Type 1 font. The last design counts.
+    for known in (outlines, metrics, 1, 2):
+        assert drawn_without(masters(made, design_of(known, 800, 700))) == expected
+        assert drawn_without(masters(made, design_of(known, 200, 300), design_of(known, 800, 700))) == expected
+    assert drawn_without(masters(made, design_of(outlines))) == plain
+
+
+def test_a_design_that_cannot_be_had(made):
+    outlines = made.masters_bytes()
+    plain = shown(drawn_without(masters(made)))
+    for design in (design_of(1, 800, 700, signature=1), record(DESIGNVECTOR, bytes(12)), design_of(1, *range(17))):
+        assert (
+            shown(drawn_without(masters(made, design), ("font 2 in the file", "The record of its design is damaged")))
+            == plain
+        )
+    unknown = "design left out: no multiple master font in the file is the one that it is for"
+    odd = "design of a font in the file left out: "
+    for file, name, reason in (
+        (masters(made, design_of(outlines[:-4], 800, 700)), "font 2 in the file", unknown),
+        (masters(made, design_of(outlines, 800)), made.MASTERS_FAMILY, odd),
+        (masters(made, design_of(outlines, 800, 700, 1)), made.MASTERS_FAMILY, odd),
+    ):
+        image = render(file, (120, 40), fonts=FontCollection())
+        (found,) = image.info["wmf_font_substitutions"]
+        assert found.requested == name
+        assert found.reason.startswith(reason)
+        assert shown(image) == plain
+
+
+def test_a_design_for_no_font_with_masters_is_reported():
+    """Only Windows 2000 wrote designs, which had no variable fonts."""
+    file = spooled(printed(writing("AB12", ACCENT, design_of(font("accent"), 400), engine_font(font("accent")))))
+    image = render(file, (120, 40), fonts=FontCollection())
+    (found,) = image.info["wmf_font_substitutions"]
+    assert found.reason.startswith("design left out")
+    assert shown(image) == shown(text_of(ACCENT, "AB12", FontFace.from_path(FONTS / "accent.ttf")))
+
+
+def test_damaged_records_of_type_1_fonts(made):
+    outlines, metrics = made.font_bytes(), made.metrics_bytes()
+    whole = pack("<4I", 0, 2, len(outlines), len(outlines) + len(metrics)) + outlines + metrics
+    damaged, cut = "The record of the font is damaged", "It is cut off"
+    number = "font 1 in the file"
+    for data, name, problem in (
+        (b"", number, damaged),
+        (bytes(8), number, damaged),
+        (pack("<2I", 0, 0xFFFFFFFF), number, damaged),
+        (pack("<4I", 0, 2, 9, 9) + bytes(9), number, damaged),
+        (pack("<3I", 0, 1, 8) + b"a string", number, "It has no outlines"),
+        (pack("<3I", 0, 1, len(metrics)) + metrics, number, "It has no outlines"),
+        (whole[:-8], made.FAMILY, cut),
+    ):
+        file = spooled(printed(writing("ABC", made.FAMILY, record(TYPE1_FONT, data))))
+        assert shown(drawn_without(file, (name, problem))) == shown(text_of(made.FAMILY, "ABC"))
+
+
+def test_a_font_that_takes_too_long_to_read(made):
+    file = spooled(printed(writing("ABC", made.FAMILY, type1_font(made.font_bytes()))))
+    image = render(file, (120, 40), fonts=FontCollection(), limits=Limits(max_geometry_points=30))
+    found = image.info["wmf_font_substitutions"][0]
+    assert found.reason == "font in the file left out: It would take too long to read"
+
+
 # What a file may have for a font, and cannot be drawn with.
 
 
@@ -586,8 +758,9 @@ def drawn_without(file, *left_out, page=0, fonts=None, size=(120, 40)):
 
 
 def test_a_font_that_is_left_out_is_logged(caplog):
-    file = spooled(printed(writing("AB12", ACCENT, record(TYPE1_FONT, b"%!PS /FamilyName (Utopia) readonly def"))))
-    image = drawn_without(file, ("Utopia", "Type 1 fonts are not supported"))
+    font = type1_font(b"%!PS /FamilyName (Utopia) readonly def")
+    file = spooled(printed(writing("AB12", ACCENT, font)))
+    image = drawn_without(file, ("Utopia", "It has no glyphs"))
     assert shown(image) == shown(text_of(ACCENT, "AB12"))
     assert [message for message in caplog.messages if "Utopia" in message]
     caplog.clear()
@@ -595,15 +768,6 @@ def test_a_font_that_is_left_out_is_logged(caplog):
         image.load(size=(120, 40), fonts=FontCollection())
         assert image.info["wmf_font_substitutions"][0].requested == "Utopia"
     assert [message for message in caplog.messages if "Utopia" in message]
-
-
-def test_the_design_of_a_multiple_master_font_is_left_out():
-    fonts = record(DESIGNVECTOR, bytes(16)), engine_font(font("accent"))
-    image = drawn_without(
-        spooled(printed(writing("AB12", ACCENT, *fonts))),
-        ("font 1 in the file", "The design of a multiple master font is not supported"),
-    )
-    assert shown(image) == shown(text_of(ACCENT, "AB12", FontFace.from_path(FONTS / "accent.ttf")))
 
 
 def changed(name, tag, table=None):
