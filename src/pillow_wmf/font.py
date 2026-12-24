@@ -124,9 +124,12 @@ class FontFace:
     # The weight from which GDI does not embolden the face.
     bold_from: float = 700
 
-    def __init__(self, data: bytes, *, index: int = 0, _weight: float | None = None):
+    def __init__(self, data: bytes, *, index: int = 0):
         self._varied = bytes(data), index
-        self.data, self.index, style = styled(self._varied[0], index, _weight)
+        self._read(*styled(*self._varied))
+
+    def _read(self, data, index, style):
+        self.data, self.index = data, index
         with reading_font(), NumberedFont(BytesIO(self.data), fontNumber=font_number(self.index)) as font:
             # CFF and CFF2 outlines are rasterized by FreeType like TrueType ones.
             outlines = next((tag for tag in ("glyf", "CFF ", "CFF2") if tag in font), None)
@@ -230,15 +233,16 @@ class FontFace:
     @cached_property
     def thickened(self) -> "FontFace":
         """The design that GDI+ thickens for bold text: Windows thickened Light as Medium, with TrueType outlines."""
-        if not self.variable or not self.truetype or self.weight >= THICKENED_WEIGHT:
+        named = self._varied[1] >> 16
+        if not (named and self.variable and self.truetype and self.weight < THICKENED_WEIGHT):
             return self
-        data, index = self._varied
-        if not index >> 16:
-            return self
+        face = FontFace.__new__(FontFace)
+        face._varied = self._varied
         try:
-            return FontFace(data, index=index, _weight=THICKENED_WEIGHT)
+            face._read(*styled(*self._varied, THICKENED_WEIGHT))
         except FormatError:
             return self
+        return face
 
     def emboldened(self, weight) -> bool:
         """Whether GDI emboldens the face for a request of a weight."""
