@@ -31,6 +31,7 @@ import emfplus_broken_font_fixtures
 import emfplus_brush_fixtures
 import emfplus_cap_fixtures
 import emfplus_clipping_fixtures
+import emfplus_combination_fixtures
 import emfplus_compositing_fixtures
 import emfplus_coordinate_fixtures
 import emfplus_cut_jpeg_fixtures
@@ -394,6 +395,7 @@ def drawings():
     yield from usage_feature_fixtures.emf_cases()
     yield from rare_form_fixtures.emf_cases()
     yield from combination_fixtures.emf_cases()
+    yield from emfplus_combination_fixtures.emf_cases()
     yield from saved_image_fixtures.emf_cases()
     yield from pal_indices_pattern_cases.cases()
     yield from alpha_flag_cases.cases()
@@ -436,6 +438,7 @@ def drawings():
     yield from emfplus_other_format_fixtures.cases()
     yield from emfplus_effect_fixtures.cases()
     yield from emfplus_brush_fixtures.cases()
+    yield from emfplus_combination_fixtures.cases()
     yield from emfplus_string_fixtures.cases()
     yield from emfplus_broken_font_fixtures.cases()
     yield from emfplus_turned_fixtures.cases()
