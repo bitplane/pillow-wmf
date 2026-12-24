@@ -61,6 +61,7 @@ from ..constants import (
     SRCCOPY,
     STOCK_OBJECT,
 )
+from ..dib_header import DIBHeader
 from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure, circle_box
 from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
 from ..gdi import Call, Handle, InvalidOperation
@@ -758,7 +759,7 @@ class Recorder(TraceContext):
         self._created(state, _Object(STOCK_OBJECT_KINDS[index], stock=index, style=style, request=request))
 
     def _record_create_pen(self, a, state, records):
-        style, width, color = a["style"], a["width"], a["color"]
+        style, width, color = a["style"], abs(a["width"]), a["color"]  # A pen keeps its width without a sign.
         if style & 15 == PS_NULL:
             # CreatePen returns the stock NULL_PEN for PS_NULL.
             self._created(state, _Object("pen", stock=NULL_PEN, style=PS_NULL))
@@ -973,9 +974,9 @@ class Recorder(TraceContext):
         if mapping.rtl:
             sx = -sx  # A mirrored DC's page runs leftward.
         (px, py), (mx, my) = self.device.pixels, self.device.millimetres
-        # GDI multiplies by the 100 last across and first down.
-        across, down = rounded(rounded(mx * sx) * 100), rounded(rounded(sy * 100) * my)
-        return rounded(Fraction(across) / px), rounded(Fraction(down) / py)
+        # GDI divides by the pixels first across and last down.
+        across, down = rounded(sx * 100), rounded(rounded(sy * 100) * my)
+        return rounded(Fraction(across) * Fraction(rounded(Fraction(mx) / px))), rounded(Fraction(down) / py)
 
     def _text_record(self, state, x, y, units, options, rectangle, advances, bounds):
         data = b"".join(ord(unit).to_bytes(2, "little") for unit in units)
@@ -1083,7 +1084,7 @@ class Recorder(TraceContext):
 
     def _record_select_palette(self, a, state, records):
         handle = a["handle"]
-        if handle is None:
+        if handle is None or self._object(state, handle).null:
             return  # As a null object selection.
         index, state.palette_object = self._written(state, handle, records)
         if not state.palette_object.null:
@@ -1646,14 +1647,16 @@ class Recorder(TraceContext):
         """The pixels between two opposite corners, without the right and bottom ones.
 
         A ``mirrored`` transfer leaves out those of its second corner instead,
-        which a page that runs backward has on the left or at the top.
+        which a page that runs backward has on the left or at the top. A
+        right-to-left DC always leaves out the left one.
         """
         place = state.mapping.device_point if mirrored else state.mapping.edge_point
         first, last = _wrapped(place(x, y)), _wrapped(place(x + width, y + height))
         left, top, right, bottom = _box((first, last))
         if left == right or top == bottom:
             return None
-        dx, dy = (int(mirrored and a > b) for a, b in zip(first, last, strict=True))
+        dx = int(mirrored and (first[0] > last[0] or state.mapping.rtl))
+        dy = int(mirrored and first[1] > last[1])
         return left + dx, top + dy, right - 1 + dx, bottom - 1 + dy
 
     def _blend_bounds(self, state, x, y, width, height) -> Rect | None:
@@ -1868,15 +1871,20 @@ class Recorder(TraceContext):
     def _record_set_dib_to_device(self, a, state, records):
         usage, first, count = a["color_usage"], a["start_scan"], a["scan_count"]
         height = dib_height(a["source"].data) or 0
+        ends = [abs(height)]
+        if _from_wmf(a):  # Playback stops at the last line that it draws, but not in a bitmap that starts at the top.
+            ends = [height, a["src_y"] + a["height"]] if height >= 0 else []
         # GDI subtracts without a sign, so a first line past the last one leaves the count as it is.
-        lines = min(count, (abs(height) - first) & 0xFFFFFFFF)
+        lines = min([count, *((end - first) & 0xFFFFFFFF for end in ends)])
+        if _from_wmf(a):
+            count = lines
         info, bits, faults = recorded_dib(a["source"], usage, lines)
         if not lines:
             return
         if not isinstance(a["source"], PlayedSource):
             info, bits = with_every_colour(a["source"], usage, info, bits)
-        values = {key: a[key] for key in ("x", "y", "src_x", "src_y", "start_scan", "scan_count")}
-        values |= {"src_width": a["width"], "src_height": a["height"], "usage": usage}
+        values = {key: a[key] for key in ("x", "y", "src_x", "src_y", "start_scan")}
+        values |= {"src_width": a["width"], "src_height": a["height"], "scan_count": count, "usage": usage}
         x, y = state.mapping.device_point(a["x"], a["y"])  # Its size is in pixels.
         left, top, right, bottom = _box(map(_wrapped, ((x, y), (x + a["width"], y + a["height"]))))
         bounds = (left, top, right - 1, bottom - 1)
@@ -1901,11 +1909,15 @@ class Recorder(TraceContext):
                 block = with_every_colour(a["source"], a["color_usage"], *block)
             if self._as_windows and a["color_usage"] == DIB_PAL_INDICES and _depth(block[0]) in (1, 32):
                 faults ^= {"usage"}  # Windows gives bounds to the one that draws nothing, and none to the other.
-        mirrored = not state.mapping.rotated
+        stops = {"size", "planes", "masks", "usage", "order"}
+        copies = a["rop"] >> 16 & 255 == SRCCOPY >> 16
+        if copies:  # GDI has SetDIBitsToDevice copy a part of the bitmap at its own size.
+            stops -= {"masks"} if _copies_part(a, block[0]) else {"order"}
+        mirrored = copies and not state.mapping.rotated
         bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"], mirrored=mirrored)
         self._transfer(
             bitmaps.StretchDIBits,
-            None if faults & {"size", "planes", "masks", "usage"} else bounds,
+            None if faults & stops else bounds,
             values,
             state,
             records,
@@ -2040,6 +2052,14 @@ def _from_wmf(a) -> bool:
     """Whether these are the arguments of a transfer that a WMF record with a DIB asks for."""
     source = a.get("source")
     return isinstance(source, PlayedSource) and source.from_wmf
+
+
+def _copies_part(a, info: bytes) -> bool:
+    """Whether a transfer with a DIB of this header keeps its size, and stays within it."""
+    header = DIBHeader.read(info)
+    across, down = a["src_width"], a["src_height"]
+    within = 0 <= a["src_x"] <= header.width - across and 0 <= a["src_y"] <= abs(header.height) - down
+    return within and (a["width"], a["height"]) == (across, down) and min(across, down) > 0
 
 
 def _monochrome_blit(a, state) -> dict:

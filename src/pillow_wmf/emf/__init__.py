@@ -3,6 +3,7 @@
 from ..binary import FormatError, Limits
 from . import bitmaps, fixed, system, text, variable
 from .constants import CommentIdentifier, RecordType
+from .conversion import from_wmf
 from .file import Header, Metafile, accepts
 from .objects import LogFont
 from .recorder import Recorder
@@ -23,6 +24,7 @@ __all__ = [
     "accepts",
     "bitmaps",
     "fixed",
+    "from_wmf",
     "system",
     "text",
     "variable",
