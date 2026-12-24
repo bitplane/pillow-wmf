@@ -938,8 +938,8 @@ class _Shaped:
         return self.clusters[at] if at < len(self.clusters) else len(self.glyphs)
 
 
-class _Block(_Layout):
-    """Lines of text in units of 1/2048 em."""
+class _ShapedLines(_Layout):
+    """The characters of a block as glyphs, and the lines that these make, in units of 1/2048 em."""
 
     def __init__(self, *args, shaping: Shaping, stand_ins: Fallback):
         super().__init__(*args)
@@ -1511,7 +1511,9 @@ class _Block(_Layout):
             rounded(f32(design_advance(self.font.face, index, embolden=self.font.text.bold) * unit)) for index in glyphs
         ]
 
-    # Drawing
+
+class _Block(_ShapedLines):
+    """Lines of text in units of 1/2048 em."""
 
     def draw(self) -> list[Drawn]:
         """What is drawn in turn."""
