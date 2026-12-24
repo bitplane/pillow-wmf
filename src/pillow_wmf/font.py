@@ -245,7 +245,10 @@ class FontFace:
     def thickened(self) -> "FontFace":
         """The design that GDI+ thickens for bold text: the default one in place of any style of a variable font."""
         data, index = self._varied
-        return FontFace(data, index=index & 0xFFFF) if index >> 16 and self.variable else self
+        # A TrueType style that has that design is a font like others.
+        if not (index >> 16 and self.variable) or self.truetype and self.data is data:
+            return self
+        return FontFace(data, index=font_number(index))
 
     def emboldened(self, weight) -> bool:
         """Whether GDI emboldens the face for a request of a weight."""

@@ -132,9 +132,10 @@ def test_the_ascent_of_gdi_plus_and_the_lines_are_those_of_the_style():
 
 @pytest.mark.parametrize("name", ["weights.ttf", "weights.otf"])
 def test_gdi_plus_thickens_the_default_design_in_place_of_a_style(name):
-    """The A of 400 is as wide as 400, that of Light as 350. A font without styles is its own design."""
-    light = next(entry.face for entry in FontFace.from_path(FONTS / name).listed() if entry.weight == 300)
-    assert (light.design_advances[2], light.thickened.design_advances[2]) == (350, 400)
+    """The A of 400 is as wide as 400, that of Light as 350. A TrueType style of that design is thickened itself."""
+    faces = {entry.weight: entry.face for entry in FontFace.from_path(FONTS / name).listed()}
+    assert (faces[300].design_advances[2], faces[300].thickened.design_advances[2]) == (350, 400)
+    assert (faces[400].thickened is faces[400]) == name.endswith("ttf")
     static = FontFace.from_path(FONTS / "weight-500.ttf")
     assert static.thickened is static
 
