@@ -16,14 +16,14 @@ from pillow_wmf import Metafile, emf
 from pillow_wmf.emf.variable import Comment
 from pillow_wmf.emfplus import Recorder, dual
 from pillow_wmf.emfplus.brushes import HatchBrush
-from pillow_wmf.emfplus.constants import ObjectType, PixelFormat, UnitType
+from pillow_wmf.emfplus.constants import MetafileType, ObjectType, PixelFormat, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
 from pillow_wmf.emfplus.dual import NOTHING, Fallback
 from pillow_wmf.emfplus.dual_bitmaps import color_bitmap, masked_bitmaps
 from pillow_wmf.emfplus.dual_images import cut_axis
 from pillow_wmf.emfplus.dual_objects import ObjectPlaces
 from pillow_wmf.emfplus.fixed import MultiplyWorldTransform, SetWorldTransform
-from pillow_wmf.emfplus.images import Bitmap
+from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.player import comment_data
 from pillow_wmf.emfplus.stream import Payload
@@ -224,6 +224,18 @@ def turned_image(recorder, matrix=(0.0, 1.0, -1.0, 0.0, 50.0, 0.0)):
     recorder.draw_image(BITMAP, (0, 0, 20, 20), (0, 0, 2, 1))
 
 
+def metafile_image(draw, corners=(0, 0, 20, 20)):
+    """Draws a metafile image, whose own records ``draw`` makes, into a recorder."""
+    content = emf.Recorder()
+    draw(content)
+    image = MetafileImage(MetafileType.EMF, content.metafile().to_bytes())
+    return lambda recorder: recorder.draw_image(image, corners)
+
+
+def rectangle(content):
+    content.rectangle(0, 0, 10, 10)
+
+
 @pytest.mark.parametrize(
     ("draw", "message"),
     (
@@ -234,6 +246,12 @@ def turned_image(recorder, matrix=(0.0, 1.0, -1.0, 0.0, 50.0, 0.0)):
                 "A", Font(20.0, 2, 0, "Arial"), (0, 0, 50, 50), RED, StringFormat(flags=2)
             ),
             "vertical text",
+        ),
+        (metafile_image(rectangle, ((0, 0), (20, 5), (-5, 20))), "a metafile that is turned or mirrored"),
+        (metafile_image(rectangle, ((20, 0), (0, 0), (20, 20))), "a metafile that is turned or mirrored"),
+        (
+            metafile_image(lambda content: (content.set_pixel(1, 1, 0), rectangle(content))),
+            "a metafile with other records",
         ),
     ),
 )
