@@ -1,5 +1,5 @@
-"""Turned text of three kinds: runs of glyph indexes, raster letters that both the page and their font turn, and text on
-mirrored and sheared pages.
+"""Turned text: runs of glyph indexes, raster letters that both the page and their font turn, text on mirrored and
+sheared pages, and the paper of spaced and of upward runs.
 
 Programs record rotated labels as glyph indexes. The language pack leaves such runs alone, so without advances they
 don't go by whole logical units as characters do. The windows are those on which the two ways differ.
@@ -23,9 +23,12 @@ from vertical_text_cases import (
     VECTOR,
     Run,
     emf,
+    wmf,
 )
 
 ETO_GLYPH_INDEX, DEVICE = 0x10, "Pillow WMF Device Metrics"
+# A face that is placed by whole pixels (``FontFace.whole_advances``).
+WHOLE = "Pillow WMF Accent Whole"
 COMPATIBLE, ADVANCED = 1, 2
 INDICES, WORDS = "\2\3\2\3", "\2\1\3"  # "ABAB" and "A B".
 RULED, CROSSED = {"underline": 1}, {"strikeout": 1}
@@ -213,7 +216,109 @@ def _mirrored():
     yield from _rows(_sheared(), 6, 0, 86, 64 / 3, 21)
 
 
+# What slanted runs with character extra have besides their letters.
+SPACED_STYLES = (
+    {"opaque": True},
+    {"font": RULED, "alignment": RIGHT | BASELINE},
+    {"opaque": True, "alignment": CENTER | BASELINE},
+    {"alignment": UPDATE | BASELINE, "opaque": True},
+    {"font": CROSSED, "alignment": RIGHT},
+    {"text": "A B", "justification": (1, 3), "opaque": True},
+    {"alignment": UPDATE | RIGHT},
+)
+# Their angles, their character extra, and the window and signs of their pages. The paper of most ends elsewhere if the
+# letters go by whole logical units.
+SPACED = (
+    (300, 1, (100, 110), (-1, -1)),
+    (3300, 2, (60, 90), (1, 1)),
+    (2000, -1, (80, 80), (1, 1)),
+    (1500, 3, (110, 120), (-1, 1)),
+    (600, 2, (150, 60), (1, -1)),
+    (2450, -2, (120, 80), (1, -1)),
+    (300, 2, (110, 80), (-1, -1)),
+    (3300, -1, (120, 150), (-1, -1)),
+    (2000, 3, (100, 60), (1, 1)),
+    (1500, 2, (110, 150), (1, -1)),
+    (600, -2, (70, 150), (1, 1)),
+    (2450, 1, (150, 150), (1, -1)),
+    (300, -1, (70, 60), (1, -1)),
+    (3300, 3, (150, 100), (1, 1)),
+    (2000, 2, (80, 100), (-1, 1)),
+    (1500, -2, (100, 120), (-1, 1)),
+    (600, 1, (150, 100), (1, 1)),
+    (2450, 2, (150, 80), (1, 1)),
+    (300, 3, (110, 90), (-1, 1)),
+    (3300, 2, (80, 120), (-1, -1)),
+    (2000, -2, (150, 150), (1, 1)),
+    (1500, 1, (90, 80), (-1, -1)),
+    (600, 2, (100, 120), (1, 1)),
+    (2450, -1, (150, 80), (1, 1)),
+    (300, 2, (80, 110), (1, 1)),
+    (3300, -2, (60, 80), (1, 1)),
+    (2000, 1, (100, 150), (1, 1)),
+    (1500, 2, (110, 90), (1, -1)),
+    (600, -1, (80, 80), (1, 1)),
+    (2450, 3, (150, 60), (-1, -1)),
+    (300, -2, (80, 110), (-1, 1)),
+    (3300, 1, (120, 100), (-1, -1)),
+    (2000, 2, (60, 120), (1, 1)),
+    (1500, -1, (80, 110), (1, 1)),
+    (600, 3, (60, 60), (-1, -1)),
+    (2450, 2, (150, 100), (-1, 1)),
+)
+# Upward characters on paper: their window and strokes, by turns in either mode.
+UPWARD_ALIGNMENTS = LEFT, RIGHT | BASELINE, CENTER | BOTTOM, BASELINE
+UPWARD = (
+    ((120, 110), CROSSED),
+    ((120, 150), {}),
+    ((150, 80), RULED),
+    ((60, 110), RULED),
+    ((120, 80), {}),
+    ((60, 100), CROSSED),
+    ((150, 110), CROSSED),
+    ((90, 100), RULED),
+    ((120, 80), RULED),
+    ((80, 90), {}),
+    ((100, 100), CROSSED),
+    ((150, 120), {}),
+    ((70, 110), RULED),
+    ((120, 100), {}),
+    ((120, 120), CROSSED),
+    ((100, 110), CROSSED),
+    ((150, 150), {}),
+    ((120, 60), CROSSED),
+    ((150, 110), CROSSED),
+    ((90, 100), CROSSED),
+)
+
+
+def _spaced():
+    for number, (turn, extra, window, signs) in enumerate(SPACED):
+        # A face that goes by whole pixels, and one that goes by logical units.
+        whole = {"family": WHOLE, "text": "!!!", "size": 10} if number % 9 == 8 else {}
+        base = {"text": "ABA", "size": 8, "length": 14 + 2 * extra} | SPACED_STYLES[number % 7] | whole
+        yield Run(**base, turn=turn, extra=extra, window=window, signs=signs)
+
+
+def _upward():
+    for number, (window, font) in enumerate(UPWARD):
+        text = ("ABA", "AB", "A B")[number % 3]
+        base = Run(
+            text, length=5 * len(text), window=window, font=font, opaque=True, mode=(COMPATIBLE, ADVANCED)[number % 2]
+        )
+        base = replace(base, alignment=UPWARD_ALIGNMENTS[number // 2 % 4])
+        if number % 5 == 4:
+            yield replace(base, family=WHOLE, text="!!!", size=10, length=15)
+        else:
+            yield replace(base, justification=(1, 3) if text == "A B" else (0, 0))
+
+
+def cases():
+    yield "text-turned-spacing", wmf(_rows(_spaced(), 6, 0, 0, 64 / 3, 64 / 3))
+
+
 def emf_cases():
     yield "emf-text-turned-indices", emf(_indices())
     yield "emf-text-raster-turned-twice", emf(_rows(_raster(), 6, 0, 0, 64 / 3, 64 / 3))
     yield "emf-text-mirrored-edges", emf(_mirrored())
+    yield "emf-text-upward-paper", emf(_rows(_upward(), 10, 0, 0, 12.8, 64 / 3))
