@@ -120,6 +120,7 @@ text-cell-heights
 text-lone-alignment
 text-turned-cell-heights
 text-turned-cell-alignment
+text-slanted-cell-sizes
 text-vertical-faces
 text-vertical-aligned
 text-vertical-spaced
