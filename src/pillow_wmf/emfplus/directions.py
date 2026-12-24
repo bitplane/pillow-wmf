@@ -19,11 +19,26 @@ versions of Unicode: there are no isolates, many characters that had none yet
 count as left to right, and U+00A0 is a separator of numbers.
 """
 
+import re
 from bisect import bisect_right
 from enum import IntEnum
 
 from ..bidi_mirrors import MIRRORS as _MIRRORS
-from .scripts import HIDDEN
+from . import east_asia
+from .scripts import (
+    ARABIC_DIGITS,
+    ARABIC_LETTERS,
+    DIGITS,
+    HEBREW_LETTERS,
+    HIDDEN,
+    JOINERS,
+    MARKS,
+    PLUS_MINUS,
+    SCRIPT_MARKS,
+    SEPARATORS,
+    TERMINATORS,
+    UNIVERSAL_MARKS,
+)
 
 # The pairs of characters whose glyphs change places in text from right to left. Those of Uniscribe
 # are exact mirror images; DirectWrite, which shapes for GDI+, also takes what Unicode calls the best fit.
@@ -62,50 +77,46 @@ class Kind(IntEnum):
     OTHER = 19
 
 
-# Code points by kind. All others are ``LEFT``.
+# The characters of each kind, as sets in regular expressions. All others are ``LEFT``.
 KINDS = {
-    Kind.RIGHT: """05be 05c0 05c3 05c5-05ff 200f fb1d fb1f-fb28 fb2a-fb4f""",
-    Kind.ARABIC_DIGIT: """0660-0669 066b-066c""",
-    Kind.DIGIT: """0030-0039 00b2-00b3 00b9 06f0-06f9 2070-2079 2080-2089 2460-249b 24ea ff10-ff19""",
-    Kind.ARABIC: """0600-060b 060e-060f 0616-064a 0659-065f 066d-066f 0671-06d5 06dd 06e5-06e6 06ee-06ef 06fa-070e 0710
-        0712-072f 074b-07a5 07b1-07bf fb50-fd3d fd40-fdcf fdf0-fdff fe70-fefe""",
-    Kind.SIGN: """002b 002d ff0f""",
-    Kind.SEPARATOR: """002c 002e-002f 003a 00a0 060c fe50 fe52 fe55 ff0c ff0e ff1a""",
-    Kind.TERMINATOR: """0023-0025 00a2-00a5 00b0-00b1 066a 09f2-09f3 0e3f 17db 2030-2034 207a-207b 208a-208b 20a0-20cf 212e
-        2212-2213 fb29 fe5f fe62-fe63 fe69-fe6a ff03-ff05 ff0b ff0d ffe0-ffe1 ffe5-ffe6""",
-    Kind.MARK: """0300-036f 0483-0489 0590-05bd 05bf 05c1-05c2 05c4 0610-0615 064b-0658 0670 06d6-06dc 06de-06e4 06e7-06e8
-        06ea-06ed 0711 0730-074a 07a6-07b0 0901-0903 093c 093e-094d 0951-0957 0962-0963 0981-0983 09bc 09be-09cd
-        09d1-09d7 09e2-09e3 0a01-0a03 0a3c 0a3e-0a4d 0a51-0a57 0a62-0a63 0a70-0a71 0a81-0a83 0abc 0abe-0acd
-        0ad1-0ad7 0ae2-0ae3 0b01-0b03 0b3c 0b3e-0b4d 0b51-0b57 0b62-0b63 0b81-0b83 0bbc 0bbe-0bcd 0bd1-0bd7
-        0be2-0be3 0c01-0c03 0c3c 0c3e-0c4d 0c51-0c57 0c62-0c63 0c81-0c83 0cbc 0cbe-0ccd 0cd1-0cd7 0ce2-0ce3
-        0d01-0d03 0d3c 0d3e-0d4d 0d51-0d57 0d62-0d63 0dca 0dcf-0ddf 0df2-0df3 0e31 0e34-0e3e 0e47-0e4e 0eb1
-        0eb4-0ebc 0ec8-0ecf 0f0c 0f18-0f19 0f35 0f37 0f39 0f3e-0f3f 0f71-0fbd 0fc0-0fc3 0fc6 102c-103f 1056-1059
-        17b4-17d3 18a9 20d0-20ff 302a-302f 3099-309a fb1e fe20-fe2f""",
-    Kind.INVISIBLE: """0000-0008 000e-001b 007f-0084 0086-009f 070f 180b-180f 200b-200d 206a-206f fdd0-fdef feff fff9-fffb
-        fffe-ffff""",
-    Kind.PARAGRAPH: """000a 000d 001c-001e 0085 2029""",
-    Kind.EMBED_LEFT: """202a""",
-    Kind.OVERRIDE_LEFT: """202d""",
-    Kind.EMBED_RIGHT: """202b""",
-    Kind.OVERRIDE_RIGHT: """202e""",
-    Kind.POP: """202c""",
-    Kind.TAB: """0009 000b 001f""",
-    Kind.SPACE: """000c 0020 1680 2000-200a 2028 202f 3000""",
-    Kind.OTHER: """0021-0022 0026-002a 003b-0040 005b-0060 007b-007e 00a1 00a6-00a9 00ab-00af 00b4 00b6-00b8 00bb-00bf 00d7
-        00f7 02b9-02ba 02c2-02cf 02d2-02df 02e5-02ed 0370-0379 037b-0385 0387 058a 060d 06e9 0f3a-0f3d 169b-169c
-        1800-180a 1fbd 1fbf-1fc1 1fcd-1fcf 1fdd-1fdf 1fed-1ff1 1ffd-1fff 2010-2027 2035-2069 207c-207e 208c-209f
-        2100-2101 2103-2106 2108-2109 2114 2116-2118 211e-2123 2125 2127 2129 2132 213a 2153-215f 2190-2211
-        2214-2335 237b-2394 2396-245f 24eb-2aff 2e80-2fff 3001-3004 3008-3020 3030 3036-3037 303b-303f 309b-309c
-        30fb a490-a4ff fd3e-fd3f fe30-fe4f fe51 fe53-fe54 fe56-fe5e fe60-fe61 fe64-fe68 fe6b-fe6f ff01-ff02
-        ff06-ff0a ff1b-ff20 ff3b-ff40 ff5b-ff5e ff61-ff65 ffe2-ffe4 ffe8-ffee fff0-fff8 fffc-fffd""",
+    Kind.RIGHT: HEBREW_LETTERS + "\u200f",
+    Kind.ARABIC_DIGIT: ARABIC_DIGITS,
+    Kind.DIGIT: DIGITS + "\u2071-\u2073",
+    # With the Arabic Supplement and Thaana, which do not make GDI+ look for directions.
+    Kind.ARABIC: ARABIC_LETTERS + "\u0750-\u07a5\u07b1-\u07bf",
+    Kind.SIGN: PLUS_MINUS + "\uff0f",
+    Kind.SEPARATOR: SEPARATORS + "/",
+    Kind.TERMINATOR: TERMINATORS + "\u09f2\u09f3\u0e3f\u17db\u20b2-\u20cf",
+    Kind.MARK: MARKS + "\u0363-\u036f" + SCRIPT_MARKS + UNIVERSAL_MARKS + east_asia.MARKS,
+    Kind.INVISIBLE: JOINERS
+    + "\u0000-\u0008\u000e-\u001b\u007f-\u0084\u0086-\u009f\u070f\u180b-\u180f\u206a-\u206f\ufdd0-\ufdef\ufff9-\ufffb\ufffe-\uffff",
+    Kind.PARAGRAPH: "\u000a\u000d\u001c-\u001e\u0085\u2029",
+    Kind.EMBED_LEFT: "\u202a",
+    Kind.OVERRIDE_LEFT: "\u202d",
+    Kind.EMBED_RIGHT: "\u202b",
+    Kind.OVERRIDE_RIGHT: "\u202e",
+    Kind.POP: "\u202c",
+    Kind.TAB: "\u0009\u000b\u001f",
+    Kind.SPACE: "\u000c\u0020\u1680\u2000-\u200a\u2028\u202f\u3000",
+    Kind.OTHER: (
+        "\u0021-\u0022\u0026-\u002a\u003b-\u0040\u005b-\u0060\u007b-\u007e\u00a1\u00a6-\u00a9\u00ab-\u00af\u00b4"
+        "\u00b6-\u00b8\u00bb-\u00bf\u00d7\u00f7\u02b9-\u02ba\u02c2-\u02cf\u02d2-\u02df\u02e5-\u02ed\u0370-\u0379"
+        "\u037b-\u0385\u0387\u058a\u060d\u06e9\u0f3a-\u0f3d\u169b-\u169c\u1800-\u180a\u1fbd\u1fbf-\u1fc1\u1fcd-\u1fcf"
+        "\u1fdd-\u1fdf\u1fed-\u1ff1\u1ffd-\u1fff\u2010-\u2027\u2035-\u2069\u207c-\u207e\u208c-\u209f\u2100-\u2101"
+        "\u2103-\u2106\u2108-\u2109\u2114\u2116-\u2118\u211e-\u2123\u2125\u2127\u2129\u2132\u213a\u2153-\u215f"
+        "\u2190-\u2211\u2214-\u2335\u237b-\u2394\u2396-\u245f\u24eb-\u2aff\u2e80-\u2fff\u3001-\u3004\u3008-\u3020"
+        "\u3030\u3036-\u3037\u303b-\u303f\u309b-\u309c\u30fb\ua490-\ua4ff\ufd3e-\ufd3f\ufe30-\ufe4f\ufe51"
+        "\ufe53-\ufe54\ufe56-\ufe5e\ufe60-\ufe61\ufe64-\ufe68\ufe6b-\ufe6f\uff01-\uff02\uff06-\uff0a\uff1b-\uff20"
+        "\uff3b-\uff40\uff5b-\uff5e\uff61-\uff65\uffe2-\uffe4\uffe8-\uffee\ufff0-\ufff8\ufffc-\ufffd"
+    ),
 }
 
 
 def _edges():
     spans = sorted(
-        (int(first, 16), int(last or first, 16) + 1, kind)
-        for kind, text in KINDS.items()
-        for first, _, last in (span.partition("-") for span in text.split())
+        (ord(first), ord(last or first) + 1, kind)
+        for kind, characters in KINDS.items()
+        for first, last in re.findall(r"\\?(.)(?:-(.))?", characters, re.DOTALL)
     )
     starts, kinds = [0], [Kind.LEFT]
     for start, end, kind in spans:
