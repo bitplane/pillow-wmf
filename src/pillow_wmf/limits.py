@@ -28,7 +28,9 @@ class Limits:
 
     A few kinds of records take hundreds of times their size, such as text of
     millions of characters. What one of those takes may be 16 times ``max_bytes``,
-    or 1 GB if that is more, and so may all that saved states keep.
+    or 1 GB if that is more, and so may all that saved states keep. The styles of
+    variable fonts in a spool file that would take more than that, or too long to
+    make, are drawn with the default design.
 
     The others are what a small file may use on a small picture, and grow with
     the sizes of both, that of a compressed file as it is stored.
@@ -49,6 +51,11 @@ class Limits:
     def __post_init__(self):
         if min(vars(self).values()) < 0:
             raise ValueError("Limits must be nonnegative")
+
+    @property
+    def memory(self) -> int:
+        """How many bytes one record may take, or whatever else is far larger than its part of the file."""
+        return max(MAX_MEMORY, MEMORY_SHARE * self.max_bytes)
 
     def compressed(self, stored: int) -> "Limits":
         """The same limits for a file that is stored in this many bytes and larger once it is unpacked."""

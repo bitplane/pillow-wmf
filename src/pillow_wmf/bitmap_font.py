@@ -24,6 +24,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import cached_property
+from math import inf
 from pathlib import Path
 
 from .binary import ResourceLimitError
@@ -218,6 +219,7 @@ class BitmapFontFace:
     # As ``FontFace`` has them, for a face without OpenType tables.
     whole_advances = False
     substituted_scripts = frozenset()
+    bold_from = inf
 
     def __init__(self, fonts: Iterable[FntFont]):
         fonts = tuple(fonts)
@@ -323,7 +325,7 @@ class BitmapFontFace:
         slant = 0 if bool(request.italic) == self.italic else 1 if request.italic else 4
         if not request.weight:
             return best[0] + slant + (abs(self.weight - 400) * 19 >> 7)
-        return best[0] + slant + mapper_weight_cost(self.weight, request.weight, outline=False)
+        return best[0] + slant + mapper_weight_cost(self.weight, request.weight)
 
     def choose(self, request, scale):
         """The strike and factors for a request at a device scale, as ``select`` gives them."""
@@ -359,7 +361,7 @@ class BitmapFontFace:
         font, vertical, horizontal = choice
         if codepage is None:
             codepage = font_codepage(self.charset)
-        bold = simulates_bold(self.weight, request.weight, outline=False)
+        bold = simulates_bold(self.weight, request.weight)
         italic = bool(request.italic) and not self.italic
         key = (
             id(font),

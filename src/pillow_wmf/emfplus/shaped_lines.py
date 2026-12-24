@@ -425,7 +425,7 @@ class ShapedLines(Layout):
         base, shaped = whole.kerned[run.start]
         first, last = first - base, min(last - base, len(shaped.glyphs))
         # GDI+ measures a font without its simulated bold, unless that has as many units as a block.
-        bold = font.text.bold and font.units == IDEAL
+        bold = font.text.wider and font.units == IDEAL
         widths = [font.design_width(index, bold=bold, upright=run.upright) for index in shaped.glyphs[first:last]]
         found: dict = {}
         widths, offsets = shaped.positioned(first, last, widths, font.units, found)
@@ -676,5 +676,6 @@ class ShapedLines(Layout):
             glyphs = self.font.cmap(DOTS)
         unit = divide(self.font.em, float(self.font.units))
         return glyphs, [
-            rounded(f32(design_advance(self.font.face, index, embolden=self.font.text.bold) * unit)) for index in glyphs
+            rounded(f32(design_advance(self.font.face, index, embolden=self.font.text.wider) * unit))
+            for index in glyphs
         ]
