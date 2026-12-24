@@ -25,12 +25,10 @@ from .image_geometry import (
     between,
     bounding_box,
     ceiling,
-    determinant,
     onto,
     reaches,
     rounded,
     source_to_world,
-    translated_first,
     turned,
     whole_translation,
 )
@@ -172,7 +170,7 @@ def draw_image(
             return
         image, left, top = changed
         area = area._replace(x=add(area.x, -left), y=add(area.y, -top))
-        matrix = translated_first(matrix, float(left), float(top))
+        matrix = matrix.translated(float(left), float(top), append=False)
     drawing = preparation.prepare(image, area, matrix, attributes)
     if drawing is None:
         return
@@ -245,11 +243,7 @@ class _Preparation:
         """The source rectangle and its transform, with the pixel offset mode in the former."""
         if not self._centered:
             return area, matrix
-        return area.moved(-0.5), replace(
-            matrix,
-            dx=add(matrix.dx, add(f32(matrix.m21 * 0.5), f32(matrix.m11 * 0.5))),
-            dy=add(matrix.dy, add(f32(matrix.m12 * 0.5), f32(matrix.m22 * 0.5))),
-        )
+        return area.moved(-0.5), matrix.translated(0.5, 0.5, append=False)
 
     def visible(self, area: Extent, matrix: Matrix) -> bool:
         return reaches(bounding_box(matrix @ self._world_to_device, area), self._clip)
@@ -269,7 +263,7 @@ class _Preparation:
             return None
         context = self._world_to_device
         matrix = onto(area, points) @ context
-        if abs(determinant(matrix)) < EPSILON:
+        if abs(matrix.determinant) < EPSILON:
             return None
         if not whole_translation(matrix) and (turn := _turn(matrix)):
             image, area, matrix = self._turned(image, area, matrix, turn)
@@ -296,7 +290,7 @@ class _Preparation:
         swap, flip_x, flip_y = turn
         result = TurnedPixels(image, swap=swap, flip_x=flip_x, flip_y=flip_y)
         matrix = Matrix(dx=matrix.dx, dy=matrix.dy)
-        matrix = translated_first(matrix, float(-result.width * flip_x), float(-result.height * flip_y))
+        matrix = matrix.translated(float(-result.width * flip_x), float(-result.height * flip_y), append=False)
         x, y, width, height = area
         # The mirrored axes of the original image.
         if flip_y if swap else flip_x:

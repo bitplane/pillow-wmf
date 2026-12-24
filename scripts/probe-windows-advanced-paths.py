@@ -12,10 +12,9 @@ world transform cannot be set, are read under MM_ANISOTROPIC with the same
 
 import ctypes
 import platform
-import runpy
 from ctypes import wintypes
-from pathlib import Path
 
+from emf_drawing import EXTENTS, frame
 from windows_wmf_render import bind, check, module_versions, reference_surface
 
 from pillow_wmf.emf import Header
@@ -29,10 +28,9 @@ class XForm(ctypes.Structure):
 
 def fixture_scales():
     """The frame fits of the EMF fixtures, plus an offset and a mirrored variant."""
-    generator = runpy.run_path(str(Path(__file__).with_name("generate-emf-fixtures.py")))
     scales = {}
-    for name, extent in generator["EXTENTS"].items():
-        fit = frame_fit(Header.create((0, 0, -1, -1), generator["frame"](extent)), (0, 0, 128, 128))
+    for name, extent in EXTENTS.items():
+        fit = frame_fit(Header.create((0, 0, -1, -1), frame(extent)), (0, 0, 128, 128))
         scales[name] = (fit[0], fit[3], fit[4], fit[5])
     up = scales["up"]
     scales["offset"] = (up[0], up[1], 0.3125, -0.4375)

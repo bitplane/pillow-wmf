@@ -2,6 +2,7 @@
 
 import struct
 
+from emf_drawing import Drawing
 from emf_feature_fixtures import (
     BS_NULL,
     BS_SOLID,
@@ -427,8 +428,8 @@ SHEETS = {
 }
 
 
-def cases(drawing_class):
+def cases():
     for name, draw in SHEETS.items():
-        drawing = drawing_class(128)
+        drawing = Drawing(128)
         draw(drawing)
         yield name, drawing.metafile()

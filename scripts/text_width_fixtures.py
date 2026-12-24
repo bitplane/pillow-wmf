@@ -8,6 +8,7 @@ instructions are told, and that of test_font.py has none. Black text is of
 ANTIALIASED_QUALITY at a size where the font is not smoothed.
 """
 
+from emf_drawing import Drawing
 from emf_feature_fixtures import ext_text_w
 from font_edge_fixtures import font
 from state_font import FAMILY as STATE
@@ -84,8 +85,8 @@ def states(d):
         words(d, 0, 0, "ABCD", mode=2)
 
 
-def cases(drawing_class):
+def cases():
     for name, draw in (("qualities", qualities), ("styles", styles), ("states", states)):
-        drawing = drawing_class(128)
+        drawing = Drawing(128)
         draw(drawing)
         yield f"emf-text-widths-{name}", drawing.metafile()

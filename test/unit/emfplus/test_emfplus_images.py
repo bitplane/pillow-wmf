@@ -688,6 +688,10 @@ def test_negative_sizes_mirror():
     assert area == (0, 0, 144, 36) and matrix.m11 == pytest.approx(10 / 144) and matrix.m22 == pytest.approx(10 / 36)
 
 
+def test_an_empty_source_is_not_scaled():
+    assert source_to_world((1, 1, 0, 4), (10, 20, 6, 8)) == (Extent(1, 1, 0, 4), Matrix())
+
+
 @pytest.mark.parametrize("unit", (UnitType.WORLD, UnitType.DISPLAY, UnitType.PIXEL))
 def test_units_that_are_pixels(unit):
     assert source_to_world((1, 2, 3, 4), (1, 2, 3, 4), unit, (300.0, 300.0)) == (Extent(1, 2, 3, 4), Matrix())

@@ -1,7 +1,7 @@
 """EMF+ fixtures, whose references GDI+ draws.
 
 Names start with ``emfplus-``, which selects GDI+ in reference_cases.py. The
-pictures are laid out on the 128-unit design grid of generate-emf-fixtures.py.
+pictures are laid out on the 128-unit design grid of emf_drawing.py.
 Their device has 4 pixels per millimetre, so that frames are exact in pixels,
 and their frame is one pixel smaller than the picture on both axes, because
 GDI+ adds that pixel. GDI+ therefore draws an extent of 128 at 1:1 on the
