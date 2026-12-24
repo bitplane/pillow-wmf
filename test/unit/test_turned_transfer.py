@@ -3,11 +3,14 @@ from fractions import Fraction
 from math import ceil, floor
 
 import pytest
+from PIL import ImageChops
 
-from pillow_wmf import RasterContext
-from pillow_wmf.bitmap import encode_dib
-from pillow_wmf.constants import BLACKONWHITE, COLORONCOLOR, HALFTONE, SRCCOPY
+from pillow_wmf import Limits, RasterContext
+from pillow_wmf.bitmap import encode_dib, read_dib
+from pillow_wmf.constants import BLACKONWHITE, COLORONCOLOR, HALFTONE, SRCCOPY, WHITEONBLACK
+from pillow_wmf.geometry import coverage_spans
 from pillow_wmf.objects import BitmapData
+from pillow_wmf.turned_bits import TurnedBits, parallelogram
 from pillow_wmf.turned_transfer import Placement
 
 SIZE = 24
@@ -226,3 +229,72 @@ def test_a_null_brush_draws_nothing_where_an_operation_reads_it():
         context.select_object(context.create_brush(0, 0x3060C0, 0))
         call(context)
         assert not blank(context)
+
+
+def placed_bits(bits, corners, width, height, wide):
+    """Where each bit lies, one by one: its pixels, given its corners as fractions of a pixel."""
+    (x0, y0), (x1, y1), (x2, y2) = corners
+
+    def corner(u, v):
+        u, v = Fraction(u, 16 * width), Fraction(v, 16 * height)
+        return (
+            Fraction(y0, 16) + u * (y1 - y0) + v * (y2 - y0),
+            Fraction(x0, 16) + u * (x1 - x0) + v * (x2 - x0),
+        )
+
+    def crossing(start, end, row):
+        return ceil(start[1] + (row - start[0]) * (end[1] - start[1]) / (end[0] - start[0]))
+
+    for u, v in bits:
+        first, upper, lower, last = sorted(corner(u + i, v + j) for i in (0, 1) for j in (0, 1))
+        start, stop = ceil(first[0]), ceil(last[0])
+        # Bits between two rows of pixels show in the lower one.
+        thin = wide and start == stop
+        for row in range(start, stop + thin):
+            ends = (
+                crossing(first, upper, row) if row < upper[0] and not thin else crossing(upper, last, row),
+                crossing(first, lower, row) if row < lower[0] or thin else crossing(lower, last, row),
+            )
+            yield from ((x, row) for x in range(min(ends), max(ends) + wide))
+
+
+@pytest.mark.parametrize("mode", (BLACKONWHITE, WHITEONBLACK, COLORONCOLOR))
+def test_turned_bits_go_where_each_of_them_lies(mode):
+    choice = random.Random(mode)
+    for _ in range(150):
+        width, height = choice.randint(1, 30), choice.randint(1, 30)
+        marks = [int(choice.random() < choice.choice((0.05, 0.5, 0.95))) for _ in range(width * height)]
+        bitmap = read_dib(encode_dib(width, height, marks, depth=1, colors=((0, 0, 0), (255, 255, 255))))
+        corners = tuple((choice.randint(-150, 150), choice.randint(-150, 150)) for _ in range(3))
+        turned = TurnedBits(bitmap, (0, 0, width, height), corners, mode)
+        left, top, right, bottom = window = turned.box
+        winning = int(mode != BLACKONWHITE)
+        bits = [(i % width, i // width) for i, mark in enumerate(marks) if mark == winning]
+        chosen = set(placed_bits(bits, corners, width, height, mode != COLORONCOLOR))
+        inside = {
+            (x, y) for y, start, stop in coverage_spans((parallelogram(corners),), *window) for x in range(start, stop)
+        }
+        rows = turned.rows(window, missing=2)
+        for y in range(top, bottom):
+            for x in range(left, right):
+                expected = (winning if (x, y) in chosen else 1 - winning) if (x, y) in inside else 2
+                assert rows[y - top][x - left] in (expected, 2 if mode == COLORONCOLOR else expected)
+
+
+def test_a_picture_that_falls_between_two_pixels_draws_nothing():
+    context = RasterContext(9, 9)
+    context.set_graphics_mode(2)
+    context.set_stretch_mode(BLACKONWHITE)
+    context.set_world_transform(0.01, 0.02, 0.02, 0.01, 4.3, 4.3)
+    context.plg_blt(((0, 0), (9, 1), (1, 9)), 0, 0, 12, 12, BITS)
+    assert not ImageChops.invert(context.image).getbbox()
+
+
+@pytest.mark.parametrize("mode", (BLACKONWHITE, WHITEONBLACK))
+def test_a_large_turned_picture_costs_by_the_rows_it_reaches(mode):
+    size = 512
+    context = RasterContext(40, 40, trace_calls=False, limits=Limits(max_painted_pixels=500_000))
+    context.set_stretch_mode(mode)
+    picture = encode_dib(size, size, (1,) * size * size, depth=1, colors=((255, 0, 0), (0, 0, 255)))
+    context.plg_blt(((5, 0), (39, 5), (0, 34)), 0, 0, size, size, picture)
+    assert context.image.getpixel((20, 20)) == (0, 0, 255)

@@ -764,14 +764,7 @@ class TransferPreparation:
 
     def _turned_bits(self, bitmap, placement) -> TurnedBits:
         """A rectangle of a two-colour DIB, turned in the current stretch mode."""
-        left, top, width, height = placement.rectangle
-
-        def bit(u, v):
-            x, y = left + u, top + v
-            return bitmap.index(x, y) if 0 <= x < bitmap.width and 0 <= y < bitmap.height else None
-
-        whole = (width, height) == (bitmap.width, bitmap.height)
-        return TurnedBits(bit, placement.corners, width, height, whole, self.stretch_mode)
+        return TurnedBits(bitmap, placement.rectangle, placement.corners, self.stretch_mode)
 
     def _decode_device_rle(self, layout, horizontal, vertical):
         """Clip compressed runs at the transfer boundary, before RGB realization."""
