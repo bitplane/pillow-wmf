@@ -13,7 +13,7 @@ from fontTools.ttLib import TTFont
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import TA_BASELINE
-from pillow_wmf.font_tables import STANDARD_STEM, StandardStems, _standard_stem
+from pillow_wmf.font_tables import STANDARD_STEM, StandardStems
 from pillow_wmf.freetype_face import Face
 from pillow_wmf.outline_scan import covered_runs, scan_outline, touched_runs
 from pillow_wmf.postscript_outline import (
@@ -103,6 +103,7 @@ def test_unsmoothed_stems_are_scanned_where_they_lie(left, right, expected):
         ({"StdVW": 160}, 145, 460, (1, 5)),
         ({}, 145, 460, (1, 5)),
         ({"StdHW": 140}, 100, 455, (1, 4)),
+        ({"StdVW": 60, "StdHW": 160}, 145, 460, (1, 5)),
         ({"StdVW": 140}, 145, 155, (1, 2)),
     ],
 )
@@ -259,12 +260,14 @@ def test_a_thin_standard_stem_makes_smoothed_text_darker():
     ],
 )
 def test_standard_stem_of_a_private_dictionary(private, stem):
-    assert _standard_stem(SimpleNamespace(**private)) == stem
+    assert StandardStems._stated([SimpleNamespace(**private)])[0] == stem
 
 
 def test_standard_stems_by_glyph():
     stems = StandardStems((80, 20), (0, 1, 7))
     assert [stems[glyph] for glyph in range(4)] == [80, 20, STANDARD_STEM, 80]
+    read = StandardStems._stated([SimpleNamespace(StdVW=80, StdHW=60), SimpleNamespace(StdVW=20, StdHW=60)], (0, 1))
+    assert [read.widest(glyph) for glyph in range(2)] == [80, 60]
 
 
 def test_standard_stems_that_cannot_be_read_are_the_usual_ones():

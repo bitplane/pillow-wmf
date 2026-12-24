@@ -399,7 +399,7 @@ class RasterFont(RealizedFont):
             )
         if not self.smoothing:
             if self.postscript:
-                control["thin"] = loses_edges(self.standard_stems[index], self.advance_fixed)
+                control["thin"] = loses_edges(self.standard_stems.widest(index), self.advance_fixed)
             contours = device_contours(slot.outline) if samples is None else samples[0]
             covered = scan_outline(contours, closed=True, oriented=not self.postscript, **control)
             if self.postscript:

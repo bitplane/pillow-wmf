@@ -168,8 +168,23 @@ def test_stems_are_wider_than_the_usual_width_by_whole_pixels():
     assert grid([(0, 135)], 20)(135) == [3]
     assert grid([(0, 135)], 20, widths=(120,))(135) == [2]
     assert grid([(0, 135)], 20, widths=(100,))(135) == [3]  # 0.7 more than usual
-    assert grid([(0, 135)], 20, widths=(140,))(135) == [3]  # Usual ones that are wider don't count.
+    assert grid([(0, 135)], 20, widths=(140,))(135) == [3]
     assert grid([(0, 135)], 20, widths=(120,), smoothed=True)(135) == [2.7]
+
+
+@pytest.mark.parametrize(
+    ("widths", "stem", "expected"),
+    [
+        ((130,), 115, 3),  # 2.3 pixels, and 2.6 for the usual width.
+        ((130,), 110, 2),  # 0.4 less than usual
+        ((130, 115), 115, 3),  # Usual widths less than a pixel apart count as the first of them.
+        ((130, 60), 90, 1),
+        ((130, 60, 80), 90, 1),
+    ],
+)
+def test_stems_near_a_usual_width_are_as_wide(widths, stem, expected):
+    assert grid([(0, stem)], 20, widths=widths)(stem) == [expected]
+    assert grid([(0, stem)], 20, widths=widths, smoothed=True)(stem) == [stem / 50]
 
 
 def test_three_equal_stems_stay_evenly_spaced():
@@ -196,6 +211,20 @@ ZONES = Zones(bottoms=((-15, 0), (-220, -200)), tops=((500, 515), (700, 715)))
 )
 def test_edges_in_zones_go_to_the_line_of_the_zone_in_small_letters(stem, em, expected):
     assert grid([stem], em, zones=ZONES)(*stem) == expected
+
+
+@pytest.mark.parametrize(
+    ("em", "smoothed", "place"),
+    [
+        (11, False, 5),  # 5.59 pixels, and 5.48 by the family's zone.
+        (11, True, 5),
+        (27, False, 13),
+        (27, True, 14),  # The zones are more than a sample apart, 13.72 and 13.45.
+    ],
+)
+def test_styles_of_a_family_are_as_high(em, smoothed, place):
+    zones = Zones(tops=((496, 508),), scale=0.0625, family_tops=((486, 498), (712, 724)))
+    assert grid([(372, 496)], em, zones=zones, smoothed=smoothed)(496) == pytest.approx([place], abs=0.02)
 
 
 @pytest.mark.parametrize(("ghost", "place"), [((21, 0), 0), ((700, 680), 14), ((715, 695), 14)])

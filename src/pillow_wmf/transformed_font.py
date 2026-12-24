@@ -429,7 +429,7 @@ class TransformedFont(OutlineFont):
         control = super()._dropout_control(index)
         if self.postscript and not self.smoothing:
             a, _, c, _ = self.matrix
-            control["thin"] = loses_edges(self.standard_stems[index], hypot(a, c))
+            control["thin"] = loses_edges(self.standard_stems.widest(index), hypot(a, c))
         return control
 
     def _smeared(self) -> bool:
