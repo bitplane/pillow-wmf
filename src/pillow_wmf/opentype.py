@@ -6,6 +6,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from math import inf
+from threading import local
 
 from .font_tables import damaged_table
 
@@ -62,6 +63,15 @@ def _class_test(definition):
     return lambda value: lambda glyph: definition.get(glyph, 0) == value
 
 
+class _Progress(local):
+    """How many lookups the match at hand has led to, and where the glyphs of the rule that calls one end.
+
+    Each thread has its own, as they share the fonts.
+    """
+
+    applied, end = 0, inf
+
+
 class OpenTypeLayout:
     """The lookups of one OpenType layout table for a script, and the GDEF classes of a face, by glyph index.
 
@@ -72,8 +82,7 @@ class OpenTypeLayout:
 
     TAG, EXTENSION = "", 0
     SCRIPTS, FEATURES, LANGUAGE = ("arab",), None, None
-    # The lookups that the match at hand has led to.
-    _applied, _end = 0, inf
+    _progress = _Progress()
     # How fontTools names the table's contextual rules and their lookup records.
     RULE, RECORD = "", ""
 
@@ -217,20 +226,25 @@ class OpenTypeLayout:
                 return True
         return False
 
-    def _match(self, buffer, position, lookup, features, tests, end=inf):
-        """The positions after ``position`` matching ``tests`` in turn, passing over ignored glyphs, or None.
-
-        None may be at ``end`` or after it.
-        """
+    def _match(self, buffer, position, lookup, features, tests):
+        """The positions after ``position`` matching ``tests`` in turn, passing over ignored glyphs, or None."""
         matched, current = [], position
         for test in tests:
-            current = self._step(buffer, current, lookup, 1)
-            if current is None or current >= end or not test(buffer[current].glyph):
+            current = self._following(buffer, current, lookup)
+            if current is None or not test(buffer[current].glyph):
                 return None
             if features is not None and not features & buffer[current].features:
                 return None
             matched.append(current)
         return matched
+
+    def _following(self, buffer, position, lookup):
+        """The next glyph that a rule may take, or None.
+
+        A rule that another one calls for takes none behind those of that one. It may look at them, and at any before.
+        """
+        position = self._step(buffer, position, lookup, 1)
+        return None if position is None or position >= self._progress.end else position
 
     def _step(self, buffer, position, lookup, direction):
         position += direction
@@ -262,10 +276,9 @@ class OpenTypeLayout:
         else:
             candidates, tests = rule_sets, (lambda value: value.__contains__,) * 3
         if not depth:
-            self._applied, self._end = 0, inf
+            self._progress.applied, self._progress.end = 0, inf
         for back, inputs, ahead, records in candidates:
-            # A rule that another one calls for takes no glyphs behind those of that one.
-            matched = self._match(buffer, position, lookup, features, map(tests[1], inputs), self._end)
+            matched = self._match(buffer, position, lookup, features, map(tests[1], inputs))
             if matched is None:
                 continue
             positions = [position, *matched]
@@ -281,14 +294,14 @@ class OpenTypeLayout:
                 at = positions[sequence]
                 if not 0 <= at < before:  # An earlier one took away what was there.
                     continue
-                self._applied += 1
-                if depth == MOST_NESTED or self._applied > MOST_APPLIED:
+                self._progress.applied += 1
+                if depth == MOST_NESTED or self._progress.applied > MOST_APPLIED:
                     raise damaged_table(self._family, self.TAG)
-                outer, self._end = self._end, end
+                outer, self._progress.end = self._progress.end, end
                 try:
                     self._apply_at(buffer, at, self.lookups[nested], None, depth + 1)
                 finally:
-                    self._end = outer
+                    self._progress.end = outer
                 delta = len(buffer) - before
                 if delta:
                     end += delta

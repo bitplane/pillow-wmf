@@ -67,6 +67,9 @@ FIXED_SUBSTITUTES = {128: "MS Gothic", 129: "GulimChe", 134: "NSimSun", 136: "Mi
 DEFAULT_FACES = {"sans": "Arial", "serif": "Times New Roman", "mono": "Courier New"}
 # The face the language pack draws text in where the selected face and its links lack it.
 LANGUAGE_PACK_FACE = "Microsoft Sans Serif"
+# The one it draws punctuation and letterlike signs in first, but not the hyphen and the space that do not break.
+SYMBOL_FACE = "Segoe UI Symbol"
+SYMBOLIC = frozenset((*range(0x2010, 0x205F), *range(0x2100, 0x2150))) - {0x2011, 0x202F}
 # The raster faces the mapper's table names beside them, in its order of
 # preference, and the cell heights and internal leadings of their strikes
 # as Windows installs them, at 96 and 120 DPI.
@@ -303,8 +306,9 @@ class FontCollection:
     once, as a warning of the ``pillow_wmf`` logger; ``render`` lists those
     of a picture in its ``info["wmf_font_substitutions"]``.
 
-    A character the selected face lacks draws its glyph 0 (``.notdef``), as
-    native GDI does; ``missing_glyph="error"`` refuses such text instead.
+    A character the selected face lacks draws its glyph 0 (``.notdef``) where
+    native GDI does not take it from another font either (see
+    ``letter_fallback``); ``missing_glyph="error"`` refuses such text instead.
 
     Text drawn before any font is selected, or with the stock font
     DEVICE_DEFAULT_FONT, uses ``default_font``; without one it uses the
@@ -745,6 +749,36 @@ class FontCollection:
     def covering_face(self, request, codepoint):
         """A face for a character where Windows' own fallback finds none. Supplied fonts have none."""
         return None
+
+    def letter_fallback(self, request, face, codepoint):
+        """The family and face the language pack turns to for a character that an outline ``face`` lacks, or None.
+
+        Windows' own is taken even without the character, which it then draws as its missing glyph unless
+        ``missing_glyph`` is "error". Another stands in for it only where it has the character. None where a link of
+        ``face`` has it, or a fuller font of the same family, as a document's part of a font may leave to the host's.
+        """
+        fuller = self.covering_face(request, codepoint)
+        if fuller and fuller.family == face.family:
+            return None
+        if any(link.cmap.get(codepoint) for link in self._linked_faces(request, face)):
+            return None
+        request = replace(request, face_name=LANGUAGE_PACK_FACE, charset=0, underline=False, strikeout=False)
+        if codepoint in SYMBOLIC:
+            symbols = self.installed_face(SYMBOL_FACE, replace(request, charset=1))
+            if symbols and symbols.cmap.get(codepoint):
+                return SYMBOL_FACE, symbols
+        fallback = self.installed_face(LANGUAGE_PACK_FACE, request)
+        if fallback:
+            has = fallback.cmap.get(codepoint) or self.missing_glyph != "error"
+            return (LANGUAGE_PACK_FACE, fallback) if has else None
+        if self.missing_glyph == "error" or not self._stand_in_text(request).cmap.get(codepoint):
+            return None
+        return LANGUAGE_PACK_FACE, self.resolve(request, outline=True)
+
+    def _stand_in_text(self, request):
+        """The face that ``resolve`` draws a missing family of western text in, without a report."""
+        substitute = self._aliased(self._substitute(request))
+        return self._select_face((substitute, request.weight or 400, bool(request.italic))) or self._stand_in("")
 
     def arabic_fallback(self, request, characters, face):
         """The face that draws Arabic text the selected face cannot, or None to draw its nominal glyphs.

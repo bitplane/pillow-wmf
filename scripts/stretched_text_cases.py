@@ -1,8 +1,8 @@
 """Text on pages stretched more one way than the other, where a rule for square pages would be a pixel off.
 
 Lines through centred text whose half width is a whole and a half, a WMF's text, its paper and ClearType letters in fonts
-that go by whole pixels, lines under runs of two scripts whose cells leave a gap, and paper under spaces that no code page
-has.
+that go by whole pixels, lines under runs of two scripts whose cells leave a gap, paper under spaces that no code page
+has, and simulated italics.
 """
 
 from dataclasses import replace
@@ -18,6 +18,7 @@ CYRILLIC, HEBREW = {"charset": 204}, {"charset": 177}
 PAGES = (80, 150), (150, 80), (60, 90), (130, 70), (110, 120), (140, 60)
 # Those as high as wide come out alike by either rule.
 HALF_PAGES = (80, 150), (90, 150), (80, 130), (70, 150), (80, 80), (120, 120)
+SANS = "Liberation Sans"
 RARE_SPACES = "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u202f\u205f"
 
 
@@ -85,6 +86,23 @@ def _spaces():
         yield replace(run, text=f"\u0413{space}\u0414", font=CYRILLIC)
 
 
+def _leaning():
+    """Simulated italics of a font with instructions, whose letters are stretched by the page or a width of their own."""
+    styles = {"quality": 3}, CLEARTYPE, {"quality": 3, "weight": 700}, {"quality": 4}
+    for number, (window, style) in enumerate(product(PAGES, styles)):
+        width = {"width": (4, 12)[number // 4 % 2]} if number % 2 else {}
+        yield Run(
+            "Hd",
+            turn=0,
+            family=SANS,
+            size=14 if number % 4 < 3 else 22,
+            window=window,
+            mode=1 if width else 2,
+            length=24,
+            font={"italic": 1, **width, **style},
+        )
+
+
 def _upright(runs, columns, top, height):
     """``_rows`` for runs that upside down reach the other way from their points."""
     for run in _rows(runs, columns, top, height):
@@ -97,6 +115,7 @@ def emf_cases():
     yield "emf-text-stretched-filtered", emf(_rows(_filtered(), 4, 0, 21))
     yield "emf-text-stretched-gaps", emf(_upright(_gaps(), 4, 0, 31))
     yield "emf-text-stretched-spaces", emf(_rows(_spaces(), 4, 0, 21))
+    yield "emf-text-stretched-italics", emf(_rows(_leaning(), 4, 0, 21))
 
 
 def cases():

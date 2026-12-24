@@ -73,16 +73,6 @@ def strike_sizes(location: bytes) -> dict[tuple[int, int], int]:
     return sizes
 
 
-def strike_ems(location: bytes) -> frozenset[tuple[int, int]]:
-    """The ems, in pixels across and down, of all an EBLC table's strikes, whatever their depth."""
-    if len(location) < 8:
-        return frozenset()
-    (count,) = struct.unpack_from(">I", location, 4)
-    # A damaged count may be of billions.
-    places = range(8 + 44, min(8 + 48 * count, len(location) - 1), 48)
-    return frozenset((location[at], location[at + 1]) for at in places)
-
-
 def lent_sizes(scaling: bytes) -> dict[tuple[int, int], tuple[int, int]]:
     """An EBSC table's ems, in pixels across and down, each to the em of the strike it is lent."""
     if len(scaling) < 8:

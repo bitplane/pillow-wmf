@@ -93,6 +93,14 @@ WINDOWS_LOADED = {
     "strike-large.ttf": ("35ade361e57dccb194dd1801531e1063c9171f77cb6b9f8ae5bb15fc399d326d", 1),
     "strike-qualities.ttf": ("0a2e97b8714ea8e50ae8e6fa1f71d4bd781affa65f604f967fbd3f42c109db22", 1),
     "strike-scaled.ttf": ("4181b191cb075db1d3f4751e6e9dc227111afa3aefd9fcca19e895ce9fd5481a", 1),
+    "strike-smooth-1-gasp-0.ttf": ("39350e2f9d4deaa8766e64d8da3975dffdd9a4da4afa53505aa66caa3eb79540", 1),
+    "strike-smooth-1-gasp-1.ttf": ("cc5e82fe75fb577df856cdfe2c1011c408c11182974e4ef7dc32aa838b836f16", 1),
+    "strike-smooth-1-no-gasp.ttf": ("2d70725d741dea857182a8a7ec7123562f5d8e962b4cad876a675852c7d1d02f", 1),
+    "strike-smooth-1-symmetric.ttf": ("341f78714a185eaab176ceb81610c8dcef229aa47e55696cf10ab5d4e56b844c", 1),
+    "strike-smooth-4-gasp-0.ttf": ("18fc8f5ca4432465ea2f0d1d04f855443331e967dbfcfc7a4cf011ae292aeb94", 1),
+    "strike-smooth-4-gasp-1.ttf": ("a060ab57a46c381e2a84513824f851809ed0854f51f6514e45f0d0d46641e30a", 1),
+    "strike-smooth-4-no-gasp.ttf": ("bfcea15774f1b69d7664918e235815d7879459778d9fd5bd3f936f44fd40b571", 1),
+    "strike-smooth-4-symmetric.ttf": ("4166bcfe601959461bfd72dffcc5ec3c5e71241ac5233cba23457570ab9e517a", 1),
 }
 
 

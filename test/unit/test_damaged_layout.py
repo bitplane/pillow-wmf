@@ -270,7 +270,7 @@ def test_glyphs_that_a_lookup_took_away_are_passed_over():
     """A ligature may take glyphs that a later record of the same rule was meant for."""
     face = FontFace.from_path(FONTS / "arabic-marks.ttf")
     layout = copy(face.shaper("arab"))
-    rule = ((), (frozenset({2}),), (), ((0, 1), (1, 1)))
+    rule = ((), (frozenset({2}), frozenset({3}), frozenset({4})), (), ((0, 1), (1, 1)))
     layout.lookups = {
         0: _Lookup(6, 0, None, (("coverage", frozenset({1}), None, (rule,)),)),
         1: _Lookup(4, 0, None, ({1: (((2, 3, 4), 5),)},)),
@@ -278,6 +278,28 @@ def test_glyphs_that_a_lookup_took_away_are_passed_over():
     entries = [Entry(glyph, index, frozenset({"calt"}), 1, (index,)) for index, glyph in enumerate((1, 2, 3, 4))]
     layout.apply(entries, 0, frozenset({"calt"}))
     assert [entry.glyph for entry in entries] == [5]
+
+
+def test_a_rule_called_in_one_thread_limits_no_ligature_in_another():
+    layout = copy(FontFace.from_path(FONTS / "arabic-marks.ttf").shaper("arab"))
+    ligature, others = _Lookup(4, 0, None, ({1: (((2, 3), 5),)},)), []
+
+    def shaped(lookup):
+        entries = [Entry(glyph, index, frozenset({"calt"}), 1, (index,)) for index, glyph in enumerate((1, 2, 3))]
+        layout.apply(entries, lookup, frozenset({"calt"}))
+        return [entry.glyph for entry in entries]
+
+    class Lookups(dict):
+        def __getitem__(self, index):
+            if index == 1:
+                others.append(pool.submit(shaped, 2).result(timeout=10))
+            return super().__getitem__(index)
+
+    calling = _Lookup(6, 0, None, (("coverage", frozenset({1}), None, (((), (frozenset({2}),), (), ((0, 1),)),)),))
+    layout.lookups = Lookups({0: calling, 1: ligature, 2: ligature})
+    with ThreadPoolExecutor(1) as pool:
+        assert shaped(0) == [1, 2, 3]
+    assert others == [[5]]
 
 
 def overwritten(tag, at, byte):

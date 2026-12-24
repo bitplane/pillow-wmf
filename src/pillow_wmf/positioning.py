@@ -198,7 +198,7 @@ class Positions(OpenTypeLayout):
 
     def _pair(self, run, position, lookup, table):
         both, pairs, seconds = table
-        second = self._step(run, position, lookup, 1)
+        second = self._following(run, position, lookup)
         if run[position].glyph not in pairs or second is None:
             return None
         values, glyph = pairs[run[position].glyph], run[second].glyph
@@ -216,7 +216,7 @@ class Positions(OpenTypeLayout):
         if run[position].glyph not in table:
             return None
         follows = lookup.flag & 1
-        other = self._step(run, position, lookup, 1 if follows else -1)
+        other = self._following(run, position, lookup) if follows else self._step(run, position, lookup, -1)
         if other is None or run[other].glyph not in table:
             return None
         earlier, later = (position, other) if follows else (other, position)
