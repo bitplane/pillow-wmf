@@ -74,3 +74,24 @@ def test_gdi_items(font_of, text, names):
     items = ComplexRun(preparation, TextRun(request, face, text), False).items
     assert [order[glyph] for item in items for glyph in item.glyphs] == names
     assert [advance for item in items for advance in item.advances] == [150 * (name != "space") for name in names]
+
+
+@pytest.mark.parametrize("rule, sign", [("sub I' lookup NESTED M;", "I"), ("sub I' lookup NESTED M' P';", "I.wide")])
+def test_nested_rules_end_with_the_glyphs_of_the_outer_one(load_script, rule, sign):
+    """Noto Sans Gujarati has a wide sign for m-pi this way, which Windows doesn't draw, as the rule only takes two."""
+    glyphs = {".notdef": None, "anchored": None, "u0041": 65, "M": 0xAAE, "P": 0xAAA, "H": 0xACD, "I": 0xABF}
+    glyphs |= {"space": 32, "M.half": None, "I.wide": None}
+    features = f"""
+        languagesystem DFLT dflt;
+        languagesystem gjr2 dflt;
+        lookup WIDE {{ sub I by I.wide; }} WIDE;
+        lookup NESTED {{ sub I' lookup WIDE M.half' P'; }} NESTED;
+        feature half {{ script gjr2; sub M H by M.half; }} half;
+        feature pres {{ script gjr2; {rule.replace("M", "M.half")} }} pres;
+    """
+    script = load_script("probe-windows-emfplus-indic.py")
+    features += script["placed"](glyphs, (), None)
+    face = FontFace(script["numbered"]("Pillow WMF Nested", glyphs, features))
+    shaper, text = face.script_shaper("gjr2"), "\u0aae\u0acd\u0aaa\u0abf"
+    shaped, _ = gdi_indic.glyphs(SimpleNamespace(cmap=face.cmap), shaper, text, "gjr2")
+    assert [[*glyphs][glyph.glyph] for glyph in shaped] == [sign, "M.half", "P"]
