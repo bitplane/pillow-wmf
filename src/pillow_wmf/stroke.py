@@ -83,41 +83,31 @@ def realize_pen(width: int, scale_x=1, scale_y=1, *, geometric=False, hairline=T
     # rounding the original scale directly misses the half-sixteenth band
     # immediately below each half-pixel boundary.
     table_width = (diameters[0] + 8) // 16
-    table_pen = cosmetic or (circular and table_width <= 6)
-    if table_pen:
+    if cosmetic or (circular and table_width <= 6):
         half = [(x * 8, y * 8) for x, y in _SMALL_PENS[1 if cosmetic else max(1, table_width)]]
-    else:
-        # Preserve the orientation of the first transformed basis vector.
-        # The other radius has that same sign so the contour stays CCW.
-        sign = 1 if scale_x >= 0 else -1
-        if geometric:
+        return PenGeometry(tuple(half + [(-x, -y) for x, y in half]), cosmetic)
+    # Preserve the orientation of the first transformed basis vector.
+    # The other radius has that same sign so the contour stays CCW.
+    sign = 1 if scale_x >= 0 else -1
+    if geometric:
 
-            def half_fixed(value):
-                # Transform the full signed basis to 28.4 first, then halve
-                # away from zero. Scaling a positive radius is not equivalent.
-                full = floor(value + 0.5) if abs(value) < CONVERSION_LIMIT else 0
-                return (full + (full >= 0)) // 2
+        def half_fixed(value):
+            # Transform the full signed basis to 28.4 first, then halve
+            # away from zero. Scaling a positive radius is not equivalent.
+            full = floor(value + 0.5) if abs(value) < CONVERSION_LIMIT else 0
+            return (full + (full >= 0)) // 2
 
-            rx = half_fixed(width * scale_x * 16)
-            ry = sign * abs(half_fixed(-width * scale_y * 16))
-        else:
-            # Quantize the full diameter before halving outward.
-            rx, ry = (sign * ((diameter + 1) // 2) for diameter in diameters)
-        # bThicken uses bounded integer products: half-basis components must
-        # fit in 12 bits. Larger pens retain their ordinary cubic silhouette,
-        # including subpixel minor axes, rather than being thickened.
-        thicken = not geometric and max(abs(rx), abs(ry)) < 4096 and min(abs(rx), abs(ry)) <= 4
-        if thicken:
-            rx, ry = (sign * max(8, abs(radius)) for radius in (rx, ry))
-            # A collapsed CreatePen axis selects a diamond, not a cubic
-            # ellipse enlarged to the minimum thickness. Retain the same
-            # half-contour seam layout used by the ordinary pen constructor.
-            half = [(rx, 0), (0, -ry), (-rx, 0)]
-        else:
-            return ellipse_pen((rx, 0), (0, -ry))
-    if not table_pen:
-        charge_geometry_points(2 * len(half))
-    return PenGeometry(tuple(half + [(-x, -y) for x, y in half]), cosmetic, expanded=not table_pen)
+        rx = half_fixed(width * scale_x * 16)
+        ry = sign * abs(half_fixed(-width * scale_y * 16))
+        return ellipse_pen((rx, 0), (0, -ry))
+    # Quantize the full diameter before halving outward.
+    rx, ry = (sign * ((diameter + 1) // 2) for diameter in diameters)
+    if not _is_thin((rx, 0), (0, -ry)):
+        return ellipse_pen((rx, 0), (0, -ry))
+    # Unlike a pen that is turned, one that is taller than wide starts on the x axis too.
+    # That shows in lines, for the pen has two vertices where it starts.
+    rx, ry = (sign * max(8, abs(radius)) for radius in (rx, ry))
+    return _diamond_pen((rx, 0), (0, -ry))
 
 
 def ellipse_pen(first: Point, second: Point) -> PenGeometry:
@@ -210,6 +200,25 @@ def widened_box(box, reach: tuple[int, int] | None):
     return wide if all(-_MOST_FIXED - 1 <= value <= _MOST_FIXED for value in (*box, *wide)) else None
 
 
+def _is_thin(first, second) -> bool:
+    """Whether GDI thickens the pen with these 28.4 radii: its ellipse is a quarter pixel or less across.
+
+    Its integer products are bounded: it leaves a pen alone whose radii don't fit in 12 bits.
+    """
+    (ax, ay), (bx, by) = first, second
+    if any(abs(value) >= 4096 for value in (ax, ay, bx, by)):
+        return False
+    across = ay * bx - by * ax
+    return max(ax * ax + ay * ay, bx * bx + by * by) * 16 >= across * across
+
+
+def _diamond_pen(first, second) -> PenGeometry:
+    """The pen that GDI draws for a thin one: a diamond, not an ellipse of the least thickness."""
+    half = [first, second, (-first[0], -first[1])]
+    charge_geometry_points(2 * len(half))
+    return PenGeometry(tuple(half + [(-x, -y) for x, y in half]), False, expanded=True)
+
+
 def _thickened(first, second) -> PenGeometry | None:
     """A pen whose ellipse is a quarter pixel or less across, as GDI thickens it; None for others.
 
@@ -218,14 +227,10 @@ def _thickened(first, second) -> PenGeometry | None:
     it the pen is half a pixel, along the device axis nearest its normal.
     """
     halves = [tuple((value + (value >= 0)) >> 1 for value in vector) for vector in (first, second)]
-    if any(abs(value) >= 4096 for vector in halves for value in vector):
+    if not _is_thin(*halves):
         return None
-    (ax, ay), (bx, by) = halves
-    across = ay * bx - by * ax
-    lengths = ax * ax + ay * ay, bx * bx + by * by
+    lengths = [x * x + y * y for x, y in halves]
     major, length = (halves[0], lengths[0]) if lengths[0] > lengths[1] else (halves[1], lengths[1])
-    if length * 16 < across * across:
-        return None
     if length < 64:
         major = (8, 0)
     mx, my = major
@@ -237,9 +242,7 @@ def _thickened(first, second) -> PenGeometry | None:
         minor = (0, 8)
     else:
         minor = (8, 0)
-    half = [major, minor, (-mx, -my)]
-    charge_geometry_points(2 * len(half))
-    return PenGeometry(tuple(half + [(-x, -y) for x, y in half]), False, expanded=True)
+    return _diamond_pen(major, minor)
 
 
 def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> PenGeometry:

@@ -57,6 +57,17 @@ def test_diameter_rounding_and_collapsed_axis(width, scale_x, scale_y, radii, x_
     assert max(abs(y) for _, y in pen.vertices) == radii[1]
 
 
+@pytest.mark.parametrize("sign", (1, -1))
+@pytest.mark.parametrize("radii", ((20, 8), (8, 20), (8, 8)))
+def test_a_thin_pen_is_a_diamond_that_starts_on_the_x_axis(radii, sign):
+    scale_x, scale_y = (
+        Fraction(2 * radius if radius > 8 else thin, 16) for radius, thin in zip(radii, (1, 2), strict=True)
+    )
+    pen = realize_pen(1, sign * scale_x, scale_y, hairline=False)
+    x, y = (sign * radius for radius in radii)
+    assert pen.vertices == ((x, 0), (0, -y), (-x, 0), (-x, 0), (0, y), (x, 0))
+
+
 def test_minor_axis_minimum_does_not_enlarge_cosmetic_pen():
     assert realize_pen(1, Fraction(1, 4), 20) == realize_pen(0)
 

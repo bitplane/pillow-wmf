@@ -499,7 +499,11 @@ def test_coverage_fallback_preserves_primary_and_reports_holes(installed):
     assert len(run.fallbacks) == 1
     assert run.primary.cmap.get(65)
     assert run.fallbacks[0].cmap.get(66)
-    assert {s.reason for s in fonts.substitutions} == {"glyph coverage", "missing glyph"}
+    reported = list(fonts.substitutions)
+    assert {s.reason for s in reported} == {"glyph coverage", "missing glyph"}
+    # Text that finds the other face itself, as Uniscribe's and GDI+'s does, reports it as the same.
+    fonts.report_fallback(req, fonts.covering_face(req, 66))
+    assert fonts.substitutions == reported
 
 
 def test_a_character_for_private_use_has_no_covering_face(installed):
