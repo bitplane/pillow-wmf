@@ -118,6 +118,99 @@ class ShapeBox:
         return self.right <= self.left or self.bottom <= self.top
 
 
+def make_pen(a) -> Pen:
+    """The pen CreatePenIndirect makes of these arguments."""
+    # CreatePenIndirect uses CreatePen, not ExtCreatePen: unrecognized
+    # styles become PS_SOLID, including styles with join/cap bits.
+    # Normalize the realized object only; preserve the requested call.
+    style = a["style"] if a["style"] in range(PS_SOLID, PS_INSIDEFRAME + 1) else PS_SOLID
+    return Pen(logical_color(a["color"]), abs(a["width"]), style)
+
+
+def make_ext_pen(a, palette, max_pixels) -> Pen | None:
+    """The pen ExtCreatePen makes of these arguments, or None where it fails."""
+    if not ext_pen_created(a):
+        return None  # ExtCreatePen fails: a null object.
+    style = a["style"]
+    kind, line_style = style & 0x000F0000, style & 0x0F
+    cap, join = (style >> 8) & 0x0F, (style >> 12) & 0x0F
+    entries = tuple(a["entries"])
+    color = logical_color(a["color"])
+    brush = None
+    if a["brush_style"] == BS_HATCHED:
+        brush = make_brush({"style": BS_HATCHED, "color": a["color"], "hatch": a["hatch"]})
+    elif a["brush_style"] in (BS_DIBPATTERN, BS_DIBPATTERNPT):
+        # The LOGBRUSH colour of a DIB pattern pen is its colour usage.
+        arguments = {"style": BS_DIBPATTERN, "color_usage": a["color"], "bitmap": a["bitmap"]}
+        brush = make_dib_pattern_brush(arguments, palette, max_pixels)
+        if brush is None:
+            return None  # As a DIB pattern brush, creation fails.
+    elif a["brush_style"] == BS_NULL:
+        # A hollow brush makes a pen that draws nothing.
+        return Pen(color, 0, PS_NULL)
+    if not kind:
+        # Cosmetic pens are one device pixel wide whatever their width.
+        # User style units are three pixels, like the predefined styles.
+        pattern = {PS_ALTERNATE: (1, 1), PS_USERSTYLE: tuple(3 * e for e in entries)}.get(line_style, ())
+        return Pen(color, 0, PS_SOLID if pattern else line_style, pattern=pattern, cosmetic=True)
+    if line_style == PS_USERSTYLE:
+        pattern = entries
+    else:
+        pattern = tuple(a["width"] * factor for factor in GEOMETRIC_DASHES.get(line_style, ()))
+    return Pen(color, a["width"], line_style, geometric=True, cap=cap, join=join, pattern=pattern, brush=brush)
+
+
+def make_brush(a) -> Brush | None:
+    """The brush CreateBrushIndirect makes of these arguments, or None where it fails."""
+    if not brush_created(a):
+        return None
+    if a["style"] == BS_HATCHED and a["hatch"] in (6, 7):
+        return Brush(logical_color(a["color"]))  # GDI's internal solid and dithered hatches.
+    return Brush(logical_color(a["color"]), a["style"], a["hatch"])
+
+
+def make_pattern_brush(a, max_pixels) -> Brush | None:
+    """The brush of a device bitmap, or None where GDI makes none."""
+    layout = read_bitmap16(a["bitmap"], native_pattern=True, max_pixels=max_pixels)
+    if layout.device is None:
+        return None  # CreateBitmap fails, so no brush is created.
+    # A DDB keeps its device format. Only monochrome, the default
+    # indexed device palette, and matching RGB32 realize on this DC.
+    bitmap = layout.device_bitmap()
+    pattern = None
+    if bitmap.depth in (1, 8, 32):
+        colors = DEFAULT_COLORS[:10] + ((0, 0, 0),) * 236 + DEFAULT_COLORS[10:]
+        pattern = bitmap.decode(colors=colors if bitmap.depth == 8 else None)
+    return Brush(
+        (0, 0, 0),
+        style=BS_PATTERN,
+        pattern=pattern,
+        monochrome=bitmap.depth == 1,
+        realizable=pattern is not None,
+    )
+
+
+def make_dib_pattern_brush(a, palette, max_pixels) -> Brush | None:
+    """The brush of a DIB, its colours those of the selected ``palette``, or None where GDI makes none."""
+    legacy = a["style"] == BS_PATTERN  # Made through a monochrome bitmap.
+    usage = 0 if legacy else a["color_usage"]
+    layout = read_pattern_dib(a["bitmap"], color_usage=usage, max_pixels=max_pixels)
+    if legacy:
+        pattern = monochrome_pattern(layout)
+        return Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern, monochrome=True) if pattern is not None else None
+    pattern = layout.decode(palette=palette.colors()) if accepts_pattern(layout) else None
+    if pattern is not None and layout.color_usage == 1 and layout.depth <= 8:
+        # Validate the packed samples now, but retain their palette
+        # references. Pattern colours are realized against the drawing
+        # DC, including subsequent palette edits and selections.
+        pattern = layout
+    if pattern is None and layout.color_usage == 2 and accepts_pattern(replace(layout, color_usage=0)):
+        # Only a 32-bit DIB_PAL_INDICES pattern draws on the RGB device;
+        # one of any other depth is created as an RGB one would be, but paints nothing.
+        return Brush((0, 0, 0), style=BS_PATTERN, realizable=False)
+    return Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern) if pattern is not None else None
+
+
 def _overflows(paths) -> bool:
     """Whether the paths' 28.4 extent overflows 32 bits; native drawing then fails."""
     points = [point for path in paths for command in path.commands for point in command]
@@ -458,44 +551,12 @@ class RasterContext(ExecutionContext[DrawingState]):
         self.stroke_from_position(path)
 
     def _prepare_create_pen(self, a):
-        # CreatePenIndirect uses CreatePen, not ExtCreatePen: unrecognized
-        # styles become PS_SOLID, including styles with join/cap bits.
-        # Normalize the realized object only; preserve the requested call.
-        style = a["style"] if a["style"] in range(PS_SOLID, PS_INSIDEFRAME + 1) else PS_SOLID
-        return Pen(logical_color(a["color"]), abs(a["width"]), style)
+        return make_pen(a)
 
     _apply_create_pen = _store_object
 
     def _prepare_ext_create_pen(self, a):
-        if not ext_pen_created(a):
-            return None  # ExtCreatePen fails: a null object.
-        style = a["style"]
-        kind, line_style = style & 0x000F0000, style & 0x0F
-        cap, join = (style >> 8) & 0x0F, (style >> 12) & 0x0F
-        entries = tuple(a["entries"])
-        color = logical_color(a["color"])
-        brush = None
-        if a["brush_style"] == BS_HATCHED:
-            brush = self._prepare_create_brush({"style": BS_HATCHED, "color": a["color"], "hatch": a["hatch"]})
-        elif a["brush_style"] in (BS_DIBPATTERN, BS_DIBPATTERNPT):
-            # The LOGBRUSH colour of a DIB pattern pen is its colour usage.
-            arguments = {"style": BS_DIBPATTERN, "color_usage": a["color"], "bitmap": a["bitmap"]}
-            brush = self._prepare_create_dib_pattern_brush(arguments)
-            if brush is None:
-                return None  # As a DIB pattern brush, creation fails.
-        elif a["brush_style"] == BS_NULL:
-            # A hollow brush makes a pen that draws nothing.
-            return Pen(color, 0, PS_NULL)
-        if not kind:
-            # Cosmetic pens are one device pixel wide whatever their width.
-            # User style units are three pixels, like the predefined styles.
-            pattern = {PS_ALTERNATE: (1, 1), PS_USERSTYLE: tuple(3 * e for e in entries)}.get(line_style, ())
-            return Pen(color, 0, PS_SOLID if pattern else line_style, pattern=pattern, cosmetic=True)
-        if line_style == PS_USERSTYLE:
-            pattern = entries
-        else:
-            pattern = tuple(a["width"] * factor for factor in GEOMETRIC_DASHES.get(line_style, ()))
-        return Pen(color, a["width"], line_style, geometric=True, cap=cap, join=join, pattern=pattern, brush=brush)
+        return make_ext_pen(a, self._state.palette, self.max_bitmap_pixels)
 
     _apply_ext_create_pen = _store_object
 
@@ -523,11 +584,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_get_stock_object = _store_object
 
     def _prepare_create_brush(self, a):
-        if not brush_created(a):
-            return None
-        if a["style"] == BS_HATCHED and a["hatch"] in (6, 7):
-            return Brush(logical_color(a["color"]))  # GDI's internal solid and dithered hatches.
-        return Brush(logical_color(a["color"]), a["style"], a["hatch"])
+        return make_brush(a)
 
     _apply_create_brush = _store_object
 
@@ -537,44 +594,12 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_create_font = _store_object
 
     def _prepare_create_pattern_brush(self, a):
-        layout = read_bitmap16(a["bitmap"], native_pattern=True, max_pixels=self.max_bitmap_pixels)
-        if layout.device is None:
-            return None  # CreateBitmap fails, so no brush is created.
-        # A DDB keeps its device format. Only monochrome, the default
-        # indexed device palette, and matching RGB32 realize on this DC.
-        bitmap = layout.device_bitmap()
-        pattern = None
-        if bitmap.depth in (1, 8, 32):
-            colors = DEFAULT_COLORS[:10] + ((0, 0, 0),) * 236 + DEFAULT_COLORS[10:]
-            pattern = bitmap.decode(colors=colors if bitmap.depth == 8 else None)
-        return Brush(
-            (0, 0, 0),
-            style=BS_PATTERN,
-            pattern=pattern,
-            monochrome=bitmap.depth == 1,
-            realizable=pattern is not None,
-        )
+        return make_pattern_brush(a, self.max_bitmap_pixels)
 
     _apply_create_pattern_brush = _store_object
 
     def _prepare_create_dib_pattern_brush(self, a):
-        legacy = a["style"] == BS_PATTERN  # Made through a monochrome bitmap.
-        usage = 0 if legacy else a["color_usage"]
-        layout = read_pattern_dib(a["bitmap"], color_usage=usage, max_pixels=self.max_bitmap_pixels)
-        if legacy:
-            pattern = monochrome_pattern(layout)
-            return Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern, monochrome=True) if pattern is not None else None
-        pattern = layout.decode(palette=self._state.palette.colors()) if accepts_pattern(layout) else None
-        if pattern is not None and layout.color_usage == 1 and layout.depth <= 8:
-            # Validate the packed samples now, but retain their palette
-            # references. Pattern colours are realized against the drawing
-            # DC, including subsequent palette edits and selections.
-            pattern = layout
-        if pattern is None and layout.color_usage == 2 and accepts_pattern(replace(layout, color_usage=0)):
-            # Only a 32-bit DIB_PAL_INDICES pattern draws on the RGB device;
-            # one of any other depth is created as an RGB one would be, but paints nothing.
-            return Brush((0, 0, 0), style=BS_PATTERN, realizable=False)
-        return Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern) if pattern is not None else None
+        return make_dib_pattern_brush(a, self._state.palette, self.max_bitmap_pixels)
 
     _apply_create_dib_pattern_brush = _store_object
 
