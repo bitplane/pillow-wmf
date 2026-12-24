@@ -153,8 +153,8 @@ class VectorFontFace(BitmapFontFace):
         if request.width:
             if font.average_width <= 0:
                 raise UnrealizedFont("A requested width over a vector font's zero average width")
-            if request.escapement % 900 and (request.escapement - request.orientation) % 3600 == 0:
-                # A slanted run keeps the requested width unrounded.
+            if request.escapement % 3600 and (request.escapement - request.orientation) % 3600 == 0:
+                # A turned run keeps the requested width unrounded.
                 horizontal = Fraction(abs(request.width) * sx) / font.average_width
             else:
                 horizontal = Fraction(rounded(abs(request.width) * sx), font.average_width)

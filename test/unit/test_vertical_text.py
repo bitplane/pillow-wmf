@@ -148,6 +148,16 @@ HEBREW, THAI = {"charset": 177}, {"charset": 222}
             [(3, 8), (12, 19), (25, 30)],
         ),
         ((VECTOR, -6, UP, ACROSS, (8, 26), (-1, -2), "ABAB"), {"extra": -9}, [(14, 16), (17, 19), (20, 24)]),
+        (
+            (VECTOR, -6, UP, ACROSS, (72, 29), (-1, -1), "ABAB"),
+            {"font": {"width": 5}, "advances": STEPS},
+            [(0, 6), (7, 19), (21, 28)],
+        ),
+        (
+            (VECTOR, -6, BACK, ACROSS, (44, 38), (0, -1), "ABAB"),
+            {"font": {"width": 5}},
+            [(38, 45), (46, 52), (53, 60), (61, 67)],
+        ),
         ((VECTOR, -6, UP, ACROSS, (40, 26), (-1, 1), "A B A"), {"justification": (2, -5)}, [(20, 24), (25, 27)]),
         (
             (RASTER, -9, UP, ACROSS, (3, 8), (-1, -2), "ABAB"),
