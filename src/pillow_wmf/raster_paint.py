@@ -73,6 +73,8 @@ BAND_PIXELS = 256
 SEARCHED_ROWS = 16
 # Up to this many pixels of a gradient are faster to paint one by one.
 SINGLE_PIXELS = 6
+# From how many columns a source with gaps is faster to draw by rows than pixel by pixel.
+MASKED_COLUMNS = 24
 
 
 def _area(box: Box) -> int:
@@ -368,7 +370,7 @@ class RasterPainter:
         if len(columns) * max(most, 1) > MAX_GATHERED_SAMPLES or inside and len(inside) != inside[-1] + 1 - inside[0]:
             return None
         coverage = bitmap.coverage
-        if coverage is not None and (padded or most > 1):
+        if coverage is not None and (padded or most > 1 or len(columns) < MASKED_COLUMNS):
             return None
         near = inside[0] if inside else len(columns)
         before, after = bytes(3 * near), bytes(3 * (len(columns) - near - len(inside)))

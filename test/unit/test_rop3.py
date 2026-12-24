@@ -119,7 +119,8 @@ def test_whole_rows_of_a_transfer_are_what_each_pixel_gives(shape, axis, stretch
 @pytest.mark.parametrize("clipped", (False, True))
 @pytest.mark.parametrize("axis", (1, -1))
 @pytest.mark.parametrize("shape", [(50, 43, (17, 15)), (7, 5, (17, 15)), (17, 15, (17, 15)), (1, 1, (20, 4))])
-def test_whole_rows_leave_out_the_gaps_of_a_source(shape, axis, clipped):
+def test_whole_rows_leave_out_the_gaps_of_a_source(monkeypatch, shape, axis, clipped):
+    monkeypatch.setattr("pillow_wmf.raster_paint.MASKED_COLUMNS", 0)
     width, height, size = shape
     fast, slow = transferred(width, height, axis, size, 3, clipped, gaps=True)
     assert fast == slow

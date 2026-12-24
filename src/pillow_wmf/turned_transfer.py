@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from functools import cached_property, reduce
+from functools import cache, cached_property, reduce
 from typing import TYPE_CHECKING, Protocol
 
 from PIL import Image, ImageChops
@@ -24,6 +24,8 @@ if TYPE_CHECKING:
 BLACK = bytes(3)
 # As a mask, what is not 0 shows.
 SHOWN = bytes((0, *(255,) * 255))
+# From how many pixels a row run is faster to sample as a picture than pixel by pixel.
+SAMPLED_RUN = 48
 
 Position = tuple[int, int]
 Run = tuple[int, int, int]
@@ -137,6 +139,24 @@ class Placement:
                 last = first
         return start + first, start + max(first, last)
 
+    def sampled(self, image: Image.Image, y: int, start: int, end: int) -> Image.Image | None:
+        """What a row run that is ``within`` the rectangle takes of a picture, with 0 beside that.
+
+        Pillow finds each position in floating point, for the middle of the
+        pixel. Half a part more than the exact number of parts gives the same
+        sample while the rounding errors stay below that, and None is for
+        parts so small that they may not.
+        """
+        *axes, area = self._along(y, start)
+        coefficients = []
+        for value, step in axes:
+            twice = 2 * value + 1 - step
+            if abs(twice) + 2 * abs(step) * (end - start) >= min(1 << 50, area << 32):
+                return None
+            coefficients += step / area, 0, twice / (2 * area)
+        method, nearest = Image.Transform.PERSPECTIVE, Image.Resampling.NEAREST
+        return image.transform((end - start, 1), method, (*coefficients, 0, 0), nearest)
+
     def nearest(self, places: list[Position]) -> list[Position]:
         """The nearest position to each that is in the rectangle."""
         left, top, width, height = self.rectangle
@@ -162,25 +182,50 @@ class TurnedPicture:
     """The samples of a bitmap."""
 
     bitmap: RGBBitmap | IndexedBitmap
-    # What shows of the samples at some positions, given these and their RGB bytes.
-    opacity: Callable[[list[Position], bytes], bytes] | None = None
+    # How much of each pixel shows: a byte for each, or a large picture in shades of grey.
+    opacity: bytes | IndexedBitmap | None = None
     # Whether pixels beyond the bitmap are left as they are. Otherwise they get black.
     gaps: bool = False
 
     def reader(self, placement: Placement, runs: list[Run], clip: ClipRegion) -> RowReader:
-        partial = self.gaps and not self.holds(placement.rectangle)
+        bitmap, opacity = self.bitmap, self.opacity
+        size = width, height = bitmap.width, bitmap.height
+        if opacity is None and self.gaps and not self.holds(placement.rectangle):
+            opacity = b"\xff" * (width * height)
 
-        def read(y, start, end):
+        def by_pixel(y, start, end):
             places = placement.positions(y, start, end)
             if placement.filled:
                 places = placement.nearest(places)
-            colors = self.bitmap.gather(places, BLACK)
-            opacity = self.opacity(places, colors) if self.opacity is not None else None
-            if partial:
-                width, height = self.bitmap.width, self.bitmap.height
-                there = bytes([255 if 0 <= u < width and 0 <= v < height else 0 for u, v in places])
-                opacity = bytes(map(min, opacity, there)) if opacity is not None else there
-            return colors, opacity
+            colors = bitmap.gather(places, BLACK)
+            if opacity is None:
+                return colors, None
+            if isinstance(opacity, IndexedBitmap):
+                return colors, opacity.gather(places, BLACK)[::3]
+            return colors, bytes(
+                [opacity[v * width + u] if 0 <= u < width and 0 <= v < height else 0 for u, v in places]
+            )
+
+        if isinstance(bitmap, IndexedBitmap) or isinstance(opacity, IndexedBitmap):
+            return by_pixel
+
+        @cache
+        def image():
+            image = Image.frombytes("RGB", size, bitmap.pixels)
+            if opacity is not None:
+                image.putalpha(Image.frombytes("L", size, opacity))
+            return image
+
+        def read(y, start, end):
+            if end - start < SAMPLED_RUN:
+                return by_pixel(y, start, end)
+            first, last = placement.within(y, start, end)
+            row = placement.sampled(image(), y, first, last) if first < last else None
+            if row is None:
+                return by_pixel(y, start, end)
+            (before, hidden), (after, beyond) = by_pixel(y, start, first), by_pixel(y, last, end)
+            colors = before + row.tobytes("raw", "RGB") + after
+            return colors, None if opacity is None else hidden + row.tobytes("raw", "A") + beyond
 
         return read
 
@@ -209,15 +254,21 @@ class SmoothedPicture:
         left, top, right, bottom = _box(visible)
         size = columns, rows = right - left, bottom - top
         sample = self.picture.reader(placement, runs, clip)
-        samples, there, inside = bytearray(), [], bytearray(columns * rows)
+        samples, there, inside = bytearray(3 * columns * rows), [], bytearray(columns * rows)
+        parts = {y: (start, end) for y, start, end in reversed(visible)}  # The first part of each row,
+        lasts = {y: end for y, _, end in visible}  # and where its last one ends.
         for y in range(top, bottom):
             charge_painting(columns)
-            colors, opacity = sample(y, left, right)
-            samples += colors
-            there.append(opacity)
             row = (y - top) * columns - left
-            start, end = placement.within(y, left, right)
-            inside[row + start : row + end] = (opacity or b"\xff" * columns)[start - left : end - left]
+            first, last = placement.within(y, left, right)
+            # Nothing else of the box is looked at.
+            start, end = (parts[y][0], lasts[y]) if y in parts else (first, last)
+            if first < last:
+                start, end = min(start, first), max(end, last)
+            colors, opacity = sample(y, start, end)
+            samples[3 * (row + start) : 3 * (row + end)] = colors
+            there.append((start, opacity))
+            inside[row + first : row + last] = (opacity or b"\xff" * (end - start))[first - start : last - start]
         image, shown = Image.frombytes("RGB", size, samples), Image.frombytes("L", size, inside)
         edged = Image.new("RGB", size, self.around)
         edged.paste(image, None, shown)
@@ -228,9 +279,9 @@ class SmoothedPicture:
         data = image.tobytes()
 
         def read(y, start, end):
-            row, opacity = 3 * ((y - top) * columns - left), there[y - top]
-            shown = opacity[start - left : end - left] if opacity is not None else None
-            return data[row + 3 * start : row + 3 * end], shown
+            row, (first, opacity) = (y - top) * columns - left, there[y - top]
+            shown = opacity[start - first : end - first] if opacity is not None else None
+            return data[3 * (row + start) : 3 * (row + end)], shown
 
         return read
 
