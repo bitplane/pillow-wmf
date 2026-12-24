@@ -20,7 +20,8 @@ Compressed files, `.wmz` and `.emz`, open in the same way. So do clipboard files
 
 The pages of a print spool file, `.spl`, are the frames of its image, as in a
 TIFF: `image.seek(1)` goes to the second. They are drawn with the TrueType and
-OpenType fonts that the file carries.
+OpenType fonts that the file carries. Those of Windows 95 and 98 only name the
+EMF file of each page: keep these in the same directory.
 
 Omit `load()` to draw at the file's own size. A WMF without a placeable header
 has none, so it takes the shape of the window it sets, 1024 pixels on the longer

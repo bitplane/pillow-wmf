@@ -21,7 +21,7 @@ from .binary import FormatError, Limits
 from .constants import MM_ANISOTROPIC, MM_TEXT
 from .embedded_fonts import NO_FONTS, CarriedFonts
 from .emf import loader as emf_loader
-from .emf import spool
+from .emf import spool, spool_list
 from .wmf import loader as wmf_loader
 from .wmf.page import MetafilePict
 
@@ -87,7 +87,9 @@ def _may_be_text(length: int, start: bytes) -> bool:
 
 def accepts(prefix: bytes) -> bool:
     """Whether the first 16 bytes of a file may be those of a wrapper; only ``read`` finds out what is inside."""
-    if compressed.accepts(prefix) or prefix.startswith(wmf_loader.PLACEABLE_KEY) or spool.accepts(prefix):
+    if compressed.accepts(prefix) or prefix.startswith(wmf_loader.PLACEABLE_KEY):
+        return True
+    if spool.accepts(prefix) or spool_list.accepts(prefix):
         return True
     if len(prefix) < 16:
         return False
@@ -273,20 +275,29 @@ class File(NamedTuple):
     warning: str | None = None
 
 
+Pages = spool.SpoolFile | spool_list.SpoolList
+
+
+def spooled(stream) -> Pages | None:
+    """The pages of a spool file of any Windows, or None if a stream is none."""
+    pages = spool.SpoolFile.opened(stream)
+    return spool_list.SpoolList.opened(stream) if pages is None else pages
+
+
 def read_file(stream, limits: Limits, page: int = 0) -> File:
     """A metafile that a stream has, or one of the pages of a spool file, from 0.
 
     If it is longer than the limits allow, that is a byte more, for reading to
     refuse. Raises ``EOFError`` without such a page.
     """
-    if pages := spool.SpoolFile.opened(stream):
+    if pages := spooled(stream):
         return read_page(pages, limits, page)
     only_page(page)
     data, stored, pict = read(stream, limits.max_bytes + 1)
     return File(data, limits if stored is None else limits.compressed(stored), pict)
 
 
-def read_page(pages: spool.SpoolFile, limits: Limits, page: int) -> File:
+def read_page(pages: Pages, limits: Limits, page: int) -> File:
     data = pages.read(page, limits.max_bytes + 1)
     return File(data, limits, fonts=pages.fonts(page, limits), warning=pages.warning(page))
 
@@ -322,6 +333,6 @@ def unwrapped(data: bytes, limits: Limits) -> tuple[bytes, Limits]:
         # For the reader of the format to refuse.
         return data, limits
     stream = BytesIO(data)
-    if pages := spool.SpoolFile.opened(stream):
+    if pages := spooled(stream):
         return pages.read(0, limits.max_bytes + 1), limits
     return read_file(stream, limits)[:2]

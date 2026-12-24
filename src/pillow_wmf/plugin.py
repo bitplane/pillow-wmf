@@ -11,7 +11,6 @@ from PIL._util import DeferredError
 
 from . import compressed, wrapped
 from .emf import loader as emf_loader
-from .emf.spool import SpoolFile
 from .gdi import UnsupportedOperation
 from .limits import DEFAULT_LIMITS
 from .picture_size import NaturalSize, chosen_size, resolution
@@ -188,6 +187,8 @@ class EmfImageFile(WmfImageFile):
     The pages of a print spool file are its frames, each an EMF of its own size.
     ``seek`` goes to one, where ``info`` starts anew and ``load`` takes options
     again. The file stays open if it has several, as those of Pillow's formats do.
+    One of Windows 95 or 98 only names the EMF file of each page, which has to be
+    beside it. Opening or going to a page without its file raises ``OSError``.
     """
 
     format = "EMF"
@@ -195,16 +196,16 @@ class EmfImageFile(WmfImageFile):
     _loader = emf_loader
     _compressed_mime = "image/x-emz"
     # An image that was copied or unpickled has neither.
-    _pages: SpoolFile | None = None
+    _pages: wrapped.Pages | None = None
     _frame = 0
 
     def _open(self):
-        self._pages = SpoolFile.opened(self.fp)
+        self._pages = wrapped.spooled(self.fp)
         if self._pages is None:
             super()._open()
         else:
             self._fp = self.fp
-            self._show_page(0, self._pages.placement(0))
+            self._show_page(0, self._placement_of(0))
 
     def _describe(self, header, read_start):
         if names := emf_loader.names(header, read_start):
@@ -217,7 +218,14 @@ class EmfImageFile(WmfImageFile):
         self._describe(self._pages.read(frame, emf_loader.HEADER_BYTES), partial(self._pages.read, frame))
         self._show_size()
 
-    def _open_pages(self) -> SpoolFile:
+    def _placement_of(self, frame):
+        pages = self._open_pages()
+        try:
+            return pages.placement(frame)
+        except FormatError as error:
+            raise OSError(f"Cannot open page {frame + 1}: {error}") from error
+
+    def _open_pages(self) -> wrapped.Pages:
         if isinstance(self._fp, DeferredError):
             raise self._fp.ex
         return self._pages
@@ -240,11 +248,7 @@ class EmfImageFile(WmfImageFile):
         """Go to a page, from 0. Raises ``EOFError`` without such a page, and ``OSError`` for one with a damaged header."""
         if not self._seek_check(frame):
             return
-        pages = self._open_pages()
-        try:
-            placement = pages.placement(frame)
-        except FormatError as error:
-            raise OSError(f"Cannot open page {frame + 1}: {error}") from error
+        placement = self._placement_of(frame)
         self._im = None
         self._show_page(frame, placement)
 

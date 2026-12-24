@@ -57,6 +57,9 @@ class Graphics:
     ``image_grid``, and a WMF without placeable bounds is as large as the
     window that it sets, see ``wmf_picture.converted``.
 
+    ``refused`` is whether GDI+ fails to draw a WMF that has played, because
+    nothing in it leaves a mark.
+
     ``red_eyes`` is what the picture's red-eye corrections leave in GDI+'s
     memory for the next one.
     """
@@ -75,6 +78,7 @@ class Graphics:
         self.surface = Surface(width, height, background)
         self.alpha: Image.Image | None = None
         self.approximations: list[str] = []
+        self.refused = False
         self.red_eyes = Memory()
         self.fonts = fonts if fonts is not None else FontCollection()
         self.text = TextEngine(self.fonts, self.approximate)
