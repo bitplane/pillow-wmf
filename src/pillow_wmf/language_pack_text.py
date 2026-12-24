@@ -204,9 +204,14 @@ class LanguagePackText(TextRuns):
 
         That is a lone part, under the run's own alignment, or a vector run
         whose parts line up along its baseline. Where its advances are
-        ``measured`` the glyphs advance by their own widths.
+        ``measured`` the glyphs advance by their own widths. Explicit ones are
+        set against the widths of the turned font, not of the level one.
         """
-        font_widths = (self if measured else self.unjustified())._reading_widths(run)
+        if measured:
+            font_widths = self._reading_widths(run)
+        else:
+            turned = not run.face.vector and run.request.escapement % 900
+            font_widths, _ = self.unjustified()._placed_widths(run, turned)
         leftward = [False] * len(run.characters)
         for one in run.runs:
             for index in one.indices:
