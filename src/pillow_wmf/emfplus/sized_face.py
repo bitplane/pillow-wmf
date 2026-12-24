@@ -220,12 +220,13 @@ class SizedFace:
         under, thickness = self.metrics.underline
         return rounded(f32(-under * self.unit)), rounded(f32(thickness * self.unit))
 
-    def nominal_width(self, glyph: int, script: int) -> int:
+    def nominal_width(self, glyph: int, script: int, *, upright: bool = False) -> int:
         """The width of a character by itself. GDI+ takes Arabic ones for narrower, as they join."""
         factor = f32(self.unit * self.tracking)
         if script == ARABIC:
             factor *= 0.4
-        return rounded(f32(self.face.design_advances.get(glyph, 0) * factor))
+        width = upright_cell(self.face, glyph)[0] if upright else self.face.design_advances.get(glyph, 0)
+        return rounded(f32(width * factor))
 
     @cached_property
     def ideal_unit(self) -> float:
