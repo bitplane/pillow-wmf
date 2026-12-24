@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace, budget, limits, render
+from pillow_wmf import FontCollection, FontFace, limits, render
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.constants import PS_SOLID
 from pillow_wmf.emf import Recorder
@@ -128,9 +128,10 @@ def test_what_takes_much_memory_is_limited_by_the_largest_file(draw, monkeypatch
     data = data_of(draw)
     drawn = partial(render, data, SIZE, fonts=FONTS)
     expected = drawn()
-    monkeypatch.setattr(budget, "MAX_MEMORY", 1 << 16)
-    monkeypatch.setattr(budget, "MEMORY_SHARE", 0)
+    share = limits.MEMORY_SHARE
+    monkeypatch.setattr(limits, "MAX_MEMORY", 1 << 16)
+    monkeypatch.setattr(limits, "MEMORY_SHARE", 0)
     with pytest.raises(ResourceLimitError, match="a larger max_bytes raises"):
         drawn()
-    monkeypatch.setattr(budget, "MEMORY_SHARE", limits.MEMORY_SHARE)
+    monkeypatch.setattr(limits, "MEMORY_SHARE", share)
     assert drawn().tobytes() == expected.tobytes()

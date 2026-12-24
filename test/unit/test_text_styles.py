@@ -41,7 +41,15 @@ def test_synthetic_glyph_matches_native_controlled_rows(face, bold, italic):
 
 @pytest.mark.parametrize(
     ("weight", "chosen", "bold"),
-    [(500, 400, False), (550, 400, False), (600, 400, True), (620, 700, False), (700, 700, False), (900, 700, False)],
+    [
+        (500, 400, False),
+        (550, 400, False),
+        (600, 400, True),
+        (620, 700, False),
+        (700, 700, False),
+        (850, 700, False),
+        (900, 700, True),
+    ],
 )
 def test_the_weight_decides_between_a_bold_face_and_a_simulated_one(face, weight, chosen, bold):
     heavy = FontFace(face.data)
@@ -50,6 +58,9 @@ def test_the_weight_decides_between_a_bold_face_and_a_simulated_one(face, weight
     request = replace(REQUEST, weight=weight)
     assert fonts.resolve(request).weight == chosen
     assert fonts.realize(request, fonts.resolve(request), (1, 1)).primary.synthetic_bold == bold
+    # Unless it says that it is bold, as ordinary bold fonts do.
+    heavy.bold_from = 0
+    assert fonts.realize(request, fonts.resolve(request), (1, 1)).primary.synthetic_bold == (bold and chosen == 400)
     # Alone, a regular face is emboldened from 151 above its weight.
     assert face.realize(request, (1, 1)).synthetic_bold == (weight > 550)
 
