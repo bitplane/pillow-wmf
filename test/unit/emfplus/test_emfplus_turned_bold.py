@@ -107,6 +107,9 @@ def test_tilted_cleartype_letters_are_as_bold_as_windows(fonts, text, size, ital
 @pytest.mark.parametrize(
     "degrees, size, box, darkness",
     [
+        (0, 52, (-3, -28, 18, 11), 511319),
+        (0, 55, (-4, -29, 19, 11), 556715),
+        (0, 70, (-4, -37, 23, 15), 906827),
         (90, 30, (-7, -1, 16, 9), 140310),
         (180, 30, (-10, -6, 3, 15), 161436),
         (270, 30, (-16, -9, 7, 1), 140310),

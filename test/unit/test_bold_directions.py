@@ -218,11 +218,9 @@ def test_small_letters_of_disagreeing_contours_get_bold(face, letter, smoothing,
 
 
 @pytest.mark.parametrize("smoothing", [Smoothing.GRAY, Smoothing.CLEAR_TYPE])
-def test_smoothed_letters_get_bold_before_they_slant(face, smoothing):
-    """Else rows of slanted letters would get wider by more than those of upright ones do."""
+def test_smoothed_letters_get_as_bold_when_they_slant(face, smoothing):
+    """Rows of slanted letters get no wider than those of upright ones do."""
     if smoothing is Smoothing.GRAY and not face.truetype:
-        pytest.skip("In gray text PostScript letters slant first")
+        pytest.skip("In gray text PostScript letters slant first, and get wider")
     upright, slanted = (covered(emfplus(face, "a", 400, smoothing, italic=italic)) for italic in (False, True))
-    # PostScript letters paint every sample that a slanted edge touches, and get one more wider than upright ones.
-    wider, near = (0, 0.05) if face.truetype else (1, 0.2)
-    assert mean(slanted) == pytest.approx(mean(upright) + wider, abs=near)
+    assert mean(slanted) == pytest.approx(mean(upright), abs=0.05)
