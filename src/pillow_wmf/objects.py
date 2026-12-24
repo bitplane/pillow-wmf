@@ -14,7 +14,9 @@ if TYPE_CHECKING:
     from .clip import PolygonRegion
 
 # The bits of a pixel and Pillow's name for its layout in a DIB, for each image mode that fits one unchanged.
-IMAGE_MODES = {"1": (1, "1"), "L": (8, "L"), "P": (8, "P"), "RGB": (24, "BGR")}
+IMAGE_MODES = {"1": (1, "1"), "L": (8, "L"), "P": (8, "P"), "RGB": (24, "BGR"), "RGBX": (24, "BGR")}
+# What to do with the modes whose samples go beyond eight bits.
+WIDE_MODES = ("I", "F")
 
 
 @dataclass(frozen=True)
@@ -198,7 +200,7 @@ class BitmapData:
     def from_image(cls, image: Image.Image) -> "BitmapData":
         """A packed DIB with exactly the pixels of a Pillow image, for calls such as ``stretch_dib``.
 
-        Images in modes 1, L, P and RGB fit without a change. Others raise
+        Images in modes 1, L, P, RGB and RGBX fit without a change. Others raise
         ValueError, because converting them loses something: transparency, the
         range of the samples or the exact colours.
         """
@@ -208,23 +210,32 @@ class BitmapData:
                 "The image has transparency, which a DIB cannot keep: paste it on a background first, "
                 'or drop the transparency with convert("RGBA").convert("RGB")'
             )
-        if image.mode not in IMAGE_MODES:
-            raise ValueError(f"A DIB cannot keep the pixels of mode {image.mode}: convert the image to RGB, L, P or 1")
-        depth, layout = IMAGE_MODES[image.mode]
-        width, height = image.size
-        if not width or not height:
-            raise ValueError("The image has no pixels")
-        stride = row_bytes(width, depth)
-        if stride * height >= 1 << 32:
-            raise ValueError(f"An image of {width}x{height} pixels is too large for a DIB")
-        if image.mode == "P":
-            # A full table, since pixels may go beyond the palette of the image, where Pillow has black.
-            table = image.im.getpalette("RGB", "BGRX").ljust(1024, b"\0")
+        return opaque_dib(image)
+
+
+def opaque_dib(image: Image.Image) -> BitmapData:
+    """``BitmapData.from_image``, without a look at what the image says of transparency."""
+    if image.mode not in IMAGE_MODES:
+        if image.mode.startswith(WIDE_MODES):
+            advice = 'scale its values to 0 to 255 and use convert("L")'
         else:
-            greys = {1: (0, 255), 8: range(256)}.get(depth, ())
-            table = b"".join(bytes((grey, grey, grey, 0)) for grey in greys)
-        header = dib_header(width, height, depth, image_size=stride * height)
-        return cls("dib", header + table + image.tobytes("raw", layout, stride, -1))
+            advice = 'use convert("RGB")'
+        raise ValueError(f"A DIB cannot keep the pixels of mode {image.mode}: {advice} first")
+    depth, layout = IMAGE_MODES[image.mode]
+    width, height = image.size
+    if not width or not height:
+        raise ValueError("The image has no pixels")
+    stride = row_bytes(width, depth)
+    if stride * height >= 1 << 32:
+        raise ValueError(f"An image of {width}x{height} pixels is too large for a DIB")
+    if image.mode == "P":
+        # A full table, since pixels may go beyond the palette of the image, where Pillow has black.
+        table = image.im.getpalette("RGB", "BGRX").ljust(1024, b"\0")
+    else:
+        greys = {1: (0, 255), 8: range(256)}.get(depth, ())
+        table = b"".join(bytes((grey, grey, grey, 0)) for grey in greys)
+    header = dib_header(width, height, depth, image_size=stride * height)
+    return BitmapData("dib", header + table + image.tobytes("raw", layout, stride, -1))
 
 
 @dataclass(frozen=True, eq=False)
