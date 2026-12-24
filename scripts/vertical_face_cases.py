@@ -5,7 +5,19 @@ import struct
 
 from emf_feature_fixtures import ext_text_w
 from verbatim_recorder import EagerRecorder as Recorder
-from vertical_font import BARE, CHARACTERS, JAPANESE_ONLY, LATIN_FIRST, OUTLINES, OVER, OVER_CURVED, SYMBOLS, VERTICAL
+from vertical_font import (
+    BARE,
+    CHARACTERS,
+    INSIDE,
+    JAPANESE_ONLY,
+    LARGE,
+    LATIN_FIRST,
+    OUTLINES,
+    OVER,
+    OVER_CURVED,
+    SYMBOLS,
+    VERTICAL,
+)
 
 from pillow_wmf import Font
 from pillow_wmf.constants import ETO_IGNORELANGUAGE
@@ -206,10 +218,28 @@ PLACES = (
     (125, 118, OVER_CURVED, 30, 1800, COMMA),
 )
 
+# The same of glyphs in fonts whose box is larger than they are, or begins inside the em. The height of a font may be
+# that of its cell, below zero here.
+BOXED = (
+    (1, 1, LARGE, 10, 0, TEXT),
+    (25, 20, LARGE, 10, 900, TEXT),
+    (84, 41, LARGE, 10, 1800, TEXT),
+    (127, 1, LARGE, 10, 2700, TEXT),
+    (25, 23, LARGE, -24, 0, TEXT),
+    (40, 23, LARGE, -40, 0, TEXT),
+    (58, 104, LARGE, 24, 3300, TEXT),
+    (1, 66, INSIDE, 24, 0, TEXT),
+    (88, 72, INSIDE, 24, 900, TEXT),
+    (50, 118, INSIDE, 24, 1800, TEXT),
+    (127, 76, INSIDE, 24, 2700, TEXT),
+    (88, 85, INSIDE, 40, 1800, COMMA),
+    (1, 41, INSIDE, -24, 0, IDEOGRAPH),
+)
 
-def _places():
+
+def _placed(places):
     records = []
-    for number, (x, y, family, height, angle, text) in enumerate(PLACES):
+    for number, (x, y, family, height, angle, text) in enumerate(places):
         records += [
             *_font(1, family, -height, escapement=angle, orientation=angle),
             # The paper behind glyphs off the axes is not known to the pixel.
@@ -230,7 +260,8 @@ def emf_cases():
         "characters": _characters(CHARACTERS),
         "symbols": _characters(SYMBOLS, ETO_IGNORELANGUAGE),
         "outlines": _outlines(),
-        "places": _places(),
+        "places": _placed(PLACES),
+        "boxes": _placed(BOXED),
     }
     for name, records in sheets.items():
         yield f"emf-vertical-{name}", Metafile.build(records, frame=FRAME)
