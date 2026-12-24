@@ -84,6 +84,16 @@ class Member:
     def group(self) -> tuple[str, float, int]:
         return self.family, self.width, self.slope
 
+    @property
+    def stretched(self) -> tuple[bool, float]:
+        """The order of widths: the normal one, those that are narrower, and those that are wider."""
+        return self.width > 100, abs(self.width - 100)
+
+    @property
+    def place(self) -> tuple:
+        """The order in which DirectWrite lists the fonts of a family."""
+        return self.weight, self.stretched, self.slope
+
 
 @dataclass(frozen=True)
 class FontNames:

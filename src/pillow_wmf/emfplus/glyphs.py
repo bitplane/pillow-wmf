@@ -825,7 +825,7 @@ def grayscale(face: FontFace, pixels: int, *, bold: bool) -> bool:
     return (not face.grayscale_ranges and (bold or face.weight >= 600)) or face.smoothed_in_gray(pixels)
 
 
-def font_box(face: FontFace, linear: Linear, *, oblique: bool, cleartype: bool = False) -> tuple[int, int] | None:
+def font_box(face: FontFace, linear: Linear, *, oblique: bool) -> tuple[int, int] | None:
     """The width and height in pixels that all glyphs of a font need, or None for a font without any."""
     left, bottom, right, top = face.bounds
     straight = _aligned(linear)
@@ -835,10 +835,8 @@ def font_box(face: FontFace, linear: Linear, *, oblique: bool, cleartype: bool =
         return None
     if oblique:
         slant = OBLIQUE / 0x10000
-        # The sizes where Windows turns from ClearType to paths show that it slants the outlines' own bounds. Nothing
-        # has shown that yet for other text, where the ascent and descent are slanted.
-        high, low = (top, -bottom) if cleartype else (above, below)
-        left, right = left - slant * low, right + slant * high
+        # The outlines' own bounds are slanted, though the height is that of the lines.
+        left, right = left + slant * bottom, right + slant * top
     if right <= left:
         return None
     m11, m12, m21, m22 = linear
@@ -870,10 +868,7 @@ def realize(
     None for a font that GDI+ cannot realize, whose text is not drawn.
     """
     linear = enlarged((matrix.m11, matrix.m12, matrix.m21, matrix.m22), face.units_per_em)
-    if (
-        linear is None
-        or (box := font_box(face, linear, oblique=italic, cleartype=smoothing is Smoothing.CLEAR_TYPE)) is None
-    ):
+    if linear is None or (box := font_box(face, linear, oblique=italic)) is None:
         return None
     # ``hint_fitted`` is false for the hints without grid fitting, whose advances are the font's own.
     if smoothing is Smoothing.CLEAR_TYPE:
