@@ -319,8 +319,10 @@ def layout(data: bytes, found: Directory) -> Layout:
     sizes_tag = TILE_COUNTS if TILE_COUNTS in found.entries else STRIP_COUNTS
     if any(found.ignored.get(tag, IFD) not in COUNTED_AS_MISSING for tag in (STRIP_COUNTS, TILE_COUNTS)):
         raise UnreadableImage("Windows does not open a TIFF image whose strips' sizes are in a type it does not read")
-    few_bits = tile_width and planes > 1 and bits < 4 and found.value(data, PHOTOMETRIC) in (GREY, WHITE_IS_ZERO, None)
-    required = each if few_bits else needed  # Windows draws no other plane of such greys.
+    grey = found.value(data, PHOTOMETRIC) in (GREY, WHITE_IS_ZERO, None)
+    no_alpha = bits < 4 or samples < 4 and found.values(data, EXTRA_SAMPLES, [])[:1] == [0]
+    # Windows does not look for the tiles of samples that it takes neither for a grey nor for alpha.
+    required = each if tile_width and planes > 1 and grey and no_alpha else needed
     if found.count(places) < required:
         raise UnreadableImage("Windows does not open a TIFF image with fewer strips or tiles than it needs")
     if sizes_tag in found.entries and found.count(sizes_tag) < required:

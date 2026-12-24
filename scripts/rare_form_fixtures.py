@@ -379,8 +379,8 @@ RLE_TABLES = {
     4: (19, 18, 1, 0, 8, 7, 2, 3, 39, 20, 255, 254, 12, 16, 5, 17),
     8: tuple((7 * index + 19) % 40 for index in range(256)),
 }
-# White after an even and an odd entry that are light, first by an index past the end; and no white, but twice the
-# nearest to it.
+# No white at the first entry, which Windows takes for white all the same: white at later ones, at even and odd places
+# and by indexes past the end, and none but twice the nearest to it.
 LATER_WHITE = (8, 9, 1, 10, 0, 7, 39, 2, 19, 20, 255, 254, 19, 16, 5, 17)
 NO_WHITE = (8, 9, 1, 0, 7, 2, 3, 4, 30, 5, 10, 6, 16, 9, 8, 17)
 ENDS = b"", b"\0\0", b"\0\1", b"\0\2\1\0"

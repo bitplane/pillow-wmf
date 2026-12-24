@@ -257,9 +257,13 @@ def _alpha_blend(record):
 def _mask_blt(record, limit):
     source = (record.src_x, record.src_y, record.width, record.height)
     if record.bitmap_size:
-        source = _source_rectangle(record, *source)
-        if source is None:
-            return
+        mapped = _source_rectangle(record, *source)
+        if mapped is None:
+            # A source that is turned fails only where it is read, unlike one without a width or height.
+            flat = record.src_m11 * record.src_m22 == record.src_m12 * record.src_m21
+            if flat or record.mask_size or uses_source(record.rop & 0xFFFFFF):
+                return
+        source = mapped or source
     if not record.bitmap_size:
         bitmap = None
     elif record.mask_size or uses_source(record.rop & 0xFFFFFF):

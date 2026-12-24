@@ -1384,10 +1384,9 @@ def test_a_compressed_mask_of_a_number_of_bytes_that_is_no_multiple_of_four_draw
 @pytest.mark.parametrize(
     "usage, colors, expected",
     [
-        # The first that is white in the default palette, or nearest to it, and the lowest bit of any other.
-        (1, (0, 1, 19, 18), [0, 1, 1, 1]),
-        (1, (39, 0, 19, 0), [1, 1, 0, 1]),
-        (1, (8, 0, 10, 10), [0, 1, 1, 1]),
+        # The first entry whatever its colour, and the lowest bit of any other.
+        (1, (19, 0, 0, 18), [1, 1, 0, 1]),
+        (1, (8, 0, 19, 10), [1, 1, 0, 1]),
         (1, (8, 0), [1, 1, 0, 1]),
         (2, (), [0, 0, 0, 0]),
     ],
@@ -1414,6 +1413,24 @@ def test_a_transfer_with_a_source_scale_of_zero_fails(cls, scale):
     blocks = packed(1, 1, colors=(BLACK, WHITE))
     assert run([masked_record(cls, 0, *blocks)], strict=True)[0]
     assert not run([masked_record(cls, 0, *blocks, scale=scale)], strict=True)[0]
+
+
+@pytest.mark.parametrize(
+    "rop, with_mask, transform, drawn",
+    [
+        (0xAAF00021, False, {"src_m12": 0.5, "src_m21": 0.25}, True),
+        (0xAAF00021, False, {"src_m22": 0.0}, False),
+        (0xAACC0020, False, {"src_m12": 0.5, "src_m21": 0.25}, False),
+        (0xAAF00021, True, {"src_m12": 0.5, "src_m21": 0.25}, False),
+    ],
+)
+def test_a_mask_transfer_that_reads_no_source_fails_only_if_that_has_no_size(rop, with_mask, transform, drawn):
+    record = masked_record(bitmaps.MaskBlt, 0, *packed(1, 1, colors=(BLACK, WHITE)))
+    if not with_mask:
+        names = "mask_offset", "mask_size", "mask_bits_offset", "mask_bits_size"
+        record = replace(record, **dict.fromkeys(names, 0), data=record.data[: record.bitmap_size + record.bits_size])
+    calls, _ = run([replace(record, rop=rop, **transform)])
+    assert [call.name for call in calls] == ["mask_blt"] * drawn
 
 
 def test_monochrome_brushes_beyond_what_a_pattern_holds():
