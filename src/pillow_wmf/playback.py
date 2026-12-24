@@ -31,7 +31,7 @@ class DrawingError(PlaybackError, RuntimeError):
 
 @dataclass(frozen=True)
 class Omission:
-    """A record the backend did not draw; ``function`` is its format's record type."""
+    """A record the backend did not draw, or that a recording lacks; ``function`` is its format's record type."""
 
     record_index: int
     function: int
@@ -48,6 +48,10 @@ class Omissions:
     def omit(self, index: int, function: int, reason: str) -> None:
         if self.strict:
             raise UnsupportedOperation(f"Record {index}: {reason}")
+        self.note(index, function, reason)
+
+    def note(self, index: int, function: int, reason: str) -> None:
+        """Report what the picture looks the same without: that is no reason to refuse it, ``strict`` or not."""
         self._omissions.append(Omission(index, function, reason))
 
     def result(self) -> tuple[Omission, ...]:

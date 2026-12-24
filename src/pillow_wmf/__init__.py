@@ -13,6 +13,7 @@ from .objects import (
     GlyphIndices,
     PaletteEntries,
     PaletteUpdate,
+    PolyText,
     RegionGeometry,
     UnicodeText,
 )
@@ -61,6 +62,7 @@ __all__ = [
     "GlyphIndices",
     "PaletteEntries",
     "PaletteUpdate",
+    "PolyText",
     "RegionGeometry",
     "UnicodeText",
     "BitmapFontFace",

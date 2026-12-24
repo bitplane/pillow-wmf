@@ -149,6 +149,7 @@ on:
           - emfplus-indic
           - missing-styles
           - damaged-recording
+          - emf-system
           - opengl
           - face-metrics
   push:

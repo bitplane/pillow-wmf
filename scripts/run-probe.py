@@ -216,6 +216,7 @@ PROBES = {
     "damaged-recording": Probe(
         "probe-windows-damaged-recording.py", ("--output", "damaged-recording"), "damaged-recording"
     ),
+    "emf-system": Probe("probe-windows-emf-system.py", ("--output", "emf-system"), "emf-system"),
     "opengl": Probe("probe-windows-opengl.py", ("--output", "opengl"), "opengl"),
     "face-metrics": Probe("probe-windows-face-metrics.py", output="face-metrics"),
     "missing-styles": Probe("probe-windows-missing-styles.py", ("--output", "missing-styles"), "missing-styles"),

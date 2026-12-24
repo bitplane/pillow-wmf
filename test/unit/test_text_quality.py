@@ -22,6 +22,7 @@ from pillow_wmf.wmf.objects import Font
 aligned = TextAlignment.read
 
 ROOT = Path(__file__).resolve().parents[2]
+LIBERATION_SANS = ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf"
 
 
 @pytest.mark.parametrize("height,width,angle", [(-11, 0, 0), (24, 0, 0), (-24, 15, -27)])
@@ -280,3 +281,63 @@ def test_dropout_at_the_edges_of_a_mirrored_outline():
     # A vertex that only touches a row counts in both.
     tip = [(70, 32), (90, 224), (50, 224)]
     assert (1, 0) in scan_outline([tip], closed=True) & scan_outline([tip[::-1]], closed=False)
+
+
+def test_bold_loses_a_thin_stroke_that_belongs_beyond_the_plain_letter():
+    box = [(0, 0), (70, 0), (70, 64), (0, 64)]
+    stroke = [(130, 0), (150, 0), (150, 64), (130, 64)]
+    assert scan_outline([box, stroke], closed=True, smart=True) == {(0, 0), (1, 0)}
+    assert scan_outline([box, stroke], closed=True, smart=True, room=(1, 0)) == {(0, 0)}
+    # One nearer to the last column stays.
+    stroke = [(100, 0), (120, 0), (120, 64), (100, 64)]
+    assert scan_outline([box, stroke], closed=True, smart=True, room=(1, 0)) == {(0, 0), (1, 0)}
+    # And the same on the other three sides, if bold widens the letter that way.
+    for turn in (lambda x, y: (-x, y), lambda x, y: (y, x), lambda x, y: (y, -x)):
+        turned = [[turn(*point) for point in contour] for contour in (box, [(130, 0), (150, 0), (150, 64), (130, 64)])]
+        way = turn(1, 0)
+        kept, lost, other = (
+            scan_outline(turned, closed=True, smart=True, room=room) for room in ((0, 0), way, (-way[0], -way[1]))
+        )
+        assert len(kept) == 2 and len(lost) == 1 and kept == other
+
+
+def test_a_thin_stroke_is_placed_from_where_its_edges_start():
+    """The left edge crosses the row's centre at 116.5, which goes to 117 on the way down and to 116 on the way up."""
+    stroke = [(116, 0), (117, 64), (140, 64), (140, 0)]
+    sides = [[(x, 0), (x + 64, 0), (x + 64, 64), (x, 64)] for x in (0, 192)]
+    assert scan_outline([stroke, *sides], closed=True, smart=True) == {(0, 0), (2, 0), (3, 0)}
+    assert scan_outline([stroke[::-1], *sides], closed=True, smart=True) == {(0, 0), (1, 0), (3, 0)}
+
+
+def _inked(face, em, character, **style):
+    """The pixels of a glyph and their levels."""
+    glyph = face.at_size(em, **style).glyph(character, 1 << 16)
+    (left, top), width = glyph.bearing, glyph.size[0]
+    return {(left + at % width, top + at // width): value for at, value in enumerate(glyph.pixels) if value}
+
+
+@pytest.mark.parametrize("italic", [False, True])
+@pytest.mark.parametrize("em", [8, 9, 11, 14, 20, 40])
+def test_bold_repeats_the_pixels_of_a_plain_letter(em, italic):
+    face = FontFace.from_path(LIBERATION_SANS)
+    for character in "HEaosg":
+        plain, bold = (
+            _inked(face, em, character, quality=3, synthetic_bold=bold, synthetic_italic=italic).keys()
+            for bold in (False, True)
+        )
+        assert bold == plain | {(x + 1, y) for x, y in plain}
+
+
+@pytest.mark.parametrize("em, drawn, up", [(50, 50, 0), (51, 50, 1), (52, 51, 1), (101, 99, 2)])
+@pytest.mark.parametrize("quality", [3, 4])
+def test_bold_letters_above_50_pixels_are_smaller_ones_smeared(em, drawn, up, quality):
+    face = FontFace.from_path(LIBERATION_SANS)
+    for character in "HEaogk":
+        (left, top, right, bottom), bold = (
+            (min(xs), min(ys), max(xs), max(ys))
+            for xs, ys in (
+                zip(*_inked(face, size, character, quality=quality, synthetic_bold=thick), strict=True)
+                for size, thick in ((drawn, False), (em, True))
+            )
+        )
+        assert bold == (left, top - up, right + up + 1, bottom)
