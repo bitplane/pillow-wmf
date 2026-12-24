@@ -23,7 +23,6 @@ from .constants import (
 )
 from .face_metrics import character_glyph
 from .font_scaler import driver_matrix, fix
-from .font_weight import simulates_bold
 from .freetype_face import UnrealizedFont
 from .gdi import InvalidOperation
 from .mapping import round_half_away, rounded
@@ -666,7 +665,7 @@ class TextRuns(TextRealization):
             advance_matrix=advance_matrix,
             unit_matrix=unit_matrix,
             reversed_escapement=advance_matrix is not None and (request.escapement - orientation) % 3600 == 1800,
-            synthetic_bold=simulates_bold(face.weight, request.weight),
+            synthetic_bold=face.emboldened(request.weight),
             synthetic_italic=bool(request.italic) and not face.italic,
             blank=blank,
         )

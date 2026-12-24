@@ -16,7 +16,6 @@ from .constants import (
     TA_RIGHT,
     TRANSPARENT,
 )
-from .font_weight import simulates_bold
 from .mapping import rounded
 from .numeric import mul_div, round_away, unscaled
 from .text_encoding import COMPLEX, SEPARATORS, blank_control, language_flags
@@ -349,7 +348,7 @@ class LanguagePackText(TextRuns):
             pixel = Fraction(self._logical_em(request, face)[1]) / face.units_per_em * scale
             if steps == 1:
                 pixel = Fraction(rounded(pixel * 65536), 65536)  # The driver's 16.16 scale, as it advances glyphs.
-            return pixel, simulates_bold(face.weight, request.weight)
+            return pixel, face.emboldened(request.weight)
 
         glyphs = "".join(
             characters[index] for one in run.runs if one.glyphs for index in one.indices if index not in blanks
