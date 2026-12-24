@@ -98,6 +98,12 @@ def test_smoothed_letters_have_the_dropout_control_of_their_font(quality):
     assert plain.pixels != sized.pixels
 
 
+def test_a_narrow_font_keeps_the_scale_of_its_width():
+    """3.75 pixels to 1000 units are 246 parts in 65536 of a pixel to one, and that is a little more of them."""
+    font = FontFace(SIZED).at_size(15, width=Fraction(15, 4)).font
+    assert font.size.x_scale == 246 * 64
+
+
 def test_a_stroke_that_reaches_the_next_line_has_no_tip_there():
     stem = [(150, 20), (170, 20), (170, 300), (150, 300), (150, 70)]
     filled = {(2, row) for row in range(5)}

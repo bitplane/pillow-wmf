@@ -1,6 +1,6 @@
 """Faces and glyphs as FreeType loads them, which one lock shares among threads."""
 
-from ctypes import byref, c_uint, cast, create_string_buffer, string_at
+from ctypes import Structure, byref, c_int, c_long, c_uint, cast, create_string_buffer, string_at
 from functools import lru_cache
 from io import BytesIO
 from threading import RLock
@@ -30,10 +30,26 @@ class UnrealizedFont(UnsupportedOperation):
     """A font GDI selects but cannot realize, or a glyph whose outline it cannot read; text in it draws nothing."""
 
 
+class _SizeRequest(Structure):
+    """FreeType's ``FT_Size_RequestRec``, which freetype-py leaves out."""
+
+    _fields_ = (("type", c_int), ("width", c_long), ("height", c_long), ("across", c_uint), ("down", c_uint))
+
+
+# FT_SIZE_REQUEST_TYPE_SCALES: the size is given as its two scales.
+_SCALES = 4
+
+
 class Face(ft.Face):
     def __del__(self):
         with FREETYPE:
             super().__del__()
+
+    def scale_across(self, scale) -> None:
+        """Set the 16.16 scale of design units to 26.6 pixels across, which a size in 26.6 pixels per em rounds."""
+        error = ft.FT_Request_Size(self._FT_Face, byref(_SizeRequest(_SCALES, scale, self.size.y_scale, 0, 0)))
+        if error:
+            raise ft.FT_Exception(error)
 
     @classmethod
     def from_bytes(cls, data, index=0):
