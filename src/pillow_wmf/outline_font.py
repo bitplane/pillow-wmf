@@ -175,7 +175,8 @@ class OutlineFont:
     def _scan_contours(self, index, rows=None):
         """What ``_device_contours`` gives, with the contours as ``scan_contours`` has them."""
         index, contours, closed = self._device_contours(index)
-        return index, scan_contours(contours, rows), closed
+        a, b, c, d = self.matrix
+        return index, scan_contours(contours, rows, turned=bool((a or d) and (b or c))), closed
 
     def _component_offsets(self, index, scale):
         """For each contour of a composite glyph, its component's offset in font units and as the scaler places it;

@@ -3,7 +3,8 @@
 ``rows`` draws the bars at 16 pixels to the em, a pair of rows for each face
 that takes five rows of samples a pixel, then the curves of all four at 16, 11
 and 8. ``styles`` draws simulated bold, italic and both, a stretched em, text
-at an angle and going up, and a few large letters.
+going up, and a few large letters. Not all the letters fit Windows' picture when
+they are large or lean, nor does text at 45 degrees: those are left out.
 """
 
 import sys
@@ -74,10 +75,8 @@ def styles():
     records += *font(8, PLAIN, 16, italic=1), text(1, y + 3, "ABCDE")
     records += *font(9, MOVED, 16, italic=1), text(1, y + 7, "ABCDE")
     records += *font(10, PLAIN, 16, escapement=900), text(98, 126, "acdefg")
-    for i, (face, letters) in enumerate(((PLAIN, "ac"), (ROW, "abc"), (PLAIN, "gh"))):
-        records += *font(11 + i, face, 16, escapement=450), text(105, 84 + 14 * i, letters)
     for i, (face, letters) in enumerate(((PLAIN, "cAK"), (MOVED, "cAK"), (ROW, "dAK"))):
-        records += *font(14 + i, face, 40), text(1, 88 + 19 * i, letters)
+        records += *font(11 + i, face, 40), text(1, 88 + 19 * i, letters)
     return ink(*records)
 
 

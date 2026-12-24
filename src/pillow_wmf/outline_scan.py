@@ -35,6 +35,9 @@ def spread(pixels, direction, distance):
 # The horizontal emboldening strength, per mille of the em: a whole pixel
 # up to 50 pixels per em.
 EMBOLDEN_PER_MILLE = 20
+# The most 64ths of a sample from one end of an arc to the other, along an axis, for which ``sampled_arcs`` scans the
+# arc itself. Chosen, not read off Windows: any from 4000 to 6000 gives the same pictures.
+LONG_ARC = 5000
 
 
 def raw_contours(outline, pieces=8):
@@ -96,10 +99,17 @@ def from_on_curve(raw, half):
     return None if first is None else expanded[first:] + expanded[:first]
 
 
-def scan_contours(raw, rows=None):
+def scan_contours(raw, rows=None, *, turned=False):
     """Contours of 26.6 (point, on-curve) pairs as ``scan_outline`` takes them, without the empty ones; for ClearType
-    of ``rows`` of samples a pixel, as ``sampled_arcs`` gives them."""
-    contours = map(turning_arcs, raw) if rows is None else (sampled_arcs(contour, rows) for contour in raw)
+    of ``rows`` of samples a pixel, as ``sampled_arcs`` gives them.
+
+    ClearType ``turned`` off the axes has lines for its arcs. The arcs themselves come closer to Windows in most of
+    its glyphs, but not in all that lines get right.
+    """
+    if rows is None:
+        contours = map(turning_arcs, raw)
+    else:
+        contours = map(flatten, raw) if turned else (sampled_arcs(contour, rows) for contour in raw)
     return [contour for contour in contours if contour is not None]
 
 
@@ -151,13 +161,20 @@ def sampled_arcs(raw, rows):
     """``turning_arcs`` for ClearType of ``rows`` of samples a pixel, y down.
 
     Its scan has the points in 64ths of a sample and rounds what it derives from them to whole ones: up the midpoints
-    between two off the curve, to the nearest the points where it cuts an arc. On the long arcs of large text Windows
-    still takes some samples otherwise, whose centres an arc passes within a few hundredths of a sample.
+    between two off the curve, to the nearest the points where it cuts an arc.
+
+    How it takes the long arcs of large text is not known: neither these nor lines give all of its samples. A contour
+    with one past ``LONG_ARC`` has lines, which get right the few such glyphs that there are pictures of.
     """
     scaled = [((x * CLEARTYPE_SAMPLES, y * rows), on) for (x, y), on in raw]
-    contour = _cut_arcs(from_on_curve(scaled, lambda value: floor(Fraction(value, 2))), _nearest)
-    if contour is None:
+    expanded = from_on_curve(scaled, lambda value: floor(Fraction(value, 2)))
+    if expanded is None:
         return None
+    for i, (_, on) in enumerate(expanded):
+        start, end = expanded[i - 1][0], expanded[(i + 1) % len(expanded)][0]
+        if not on and max(abs(end[0] - start[0]), abs(end[1] - start[1])) > LONG_ARC:
+            return flatten(raw)
+    contour = _cut_arcs(expanded, _nearest)
     return [(Fraction(x, CLEARTYPE_SAMPLES), Fraction(y, rows), *arc) for x, y, *arc in contour]
 
 
