@@ -57,7 +57,7 @@ from ..constants import (
     RGN_DIFF,
     STOCK_OBJECT,
 )
-from ..ellipse import advanced_arc, angle_arc_figure
+from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure
 from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
 from ..gdi import Call, Handle, InvalidOperation
 from ..limits import (
@@ -1094,7 +1094,7 @@ class Recorder(TraceContext):
                 width, inner = pen.width, box
         if state.mapping.graphics_mode == GM_COMPATIBLE and not width:
             if not state.file.world_transformed:
-                return self._shape_context(state).compatible_arc(a)
+                return BoxFigures(self._shape_context(state).state).compatible_arc(a)
             inner = box
         box, inner = (
             (*state.mapping.shape_edges(left, right), top, bottom) for left, top, right, bottom in (box, inner)
