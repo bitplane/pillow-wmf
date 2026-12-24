@@ -6,6 +6,7 @@ import pytest
 
 from pillow_wmf import Font, FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import TA_UPDATECP, TRANSPARENT
+from pillow_wmf.language_pack_text import script_runs
 from pillow_wmf.objects import UnicodeText
 
 FONTS = Path(__file__).parents[1] / "fonts"
@@ -43,3 +44,16 @@ def test_each_script_of_level_text_has_its_own_line(fonts):
     left, _, right, bottom = image.getbbox()
     line = [image.getpixel((x, bottom - 1)) for x in range(left, right)]
     assert (len(line), line.count(0)) == (44, 1)
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "parts"),
+    [
+        ("other-scripts", "A\u0431\u03b1A", [(0, 1, 2, 3)]),
+        # The font has no rules of Cyrillic's own, so GDI gives that part its glyphs.
+        ("kerning", "A\u0413A", [(0,), (1,), (2,)]),
+    ],
+)
+def test_scripts_that_all_have_rules_are_drawn_as_one_part(name, text, parts):
+    face = FontFace.from_path(FONTS / f"{name}.ttf")
+    assert [run.indices for run in script_runs(face, text)] == parts
