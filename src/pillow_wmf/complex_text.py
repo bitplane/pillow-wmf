@@ -451,8 +451,11 @@ class _Strike:
 
     @cached_property
     def cmap(self):
-        # A raster or vector face maps characters once realized.
-        return self.face.cmap if self.face.outline else self.font.primary.cmap
+        if self.face.outline:
+            return self.face.cmap
+        # A raster or vector face maps characters once realized, and the index of a glyph is its byte code.
+        primary = self.font.primary
+        return {character: primary.character_code(chr(character)) for character, slot in primary.cmap.items() if slot}
 
     @cached_property
     def blank(self):
@@ -464,6 +467,10 @@ class _Strike:
             if self.context.general_text(self.request):
                 layout = self.context.plain_text((0, 0), GlyphIndices((glyph,)), self, BASELINE)
                 self._widths[glyph] = math.trunc(float32((layout.widths or layout.extents)[0]))
+            elif not self.face.outline:
+                # It has no ABC widths.
+                advance = self.font.glyph_index(glyph, self.context.max_bitmap_pixels).advance
+                self._widths[glyph] = rounded(advance / abs(self.scale[0]))
             else:
                 # The ABC widths convert from 28.4 pixels one by one.
                 mask = self.font.glyph_index(glyph, self.context.max_bitmap_pixels)

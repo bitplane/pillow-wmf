@@ -108,7 +108,9 @@ def hebrew(strike, shaper, text):
         width = 0
         for glyph in glyphs:
             if shown[glyph.cluster].joined:
-                glyph.advances, glyph.right = False, (width - strike.width(glyph.glyph)) // 2
+                # In a bitmap or vector font a dagesh stands beside its letter, as Windows showed with one on an alef.
+                if strike.face.outline or shown[glyph.cluster].character != "\u05bc":
+                    glyph.advances, glyph.right = False, int((width - strike.width(glyph.glyph)) / 2)
             else:
                 width = strike.width(glyph.glyph)
     return glyphs, starts
