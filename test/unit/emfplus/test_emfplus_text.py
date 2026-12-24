@@ -46,7 +46,6 @@ from pillow_wmf.emfplus.text_engine import TextEngine, TextMode, font_scale, res
 from pillow_wmf.emfplus.text_layers import contrast_alpha
 from pillow_wmf.emfplus.validation import NO_OBJECT
 from pillow_wmf.face_metrics import ScaledWidths
-from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
 
 FAMILY = "Pillow WMF Test"
@@ -687,29 +686,39 @@ def test_masks_in_memory_are_limited(face):
     assert source._masks.size <= source._masks.limit + 700 * 700
 
 
-# FreeType's limits
+def test_positions_within_a_pixel_share_the_samples_of_a_glyph(face, monkeypatch):
+    drawn = []
+    covered = GlyphSource._covered
+    monkeypatch.setattr(GlyphSource, "_covered", lambda *args: drawn.append(1) or covered(*args))
+    source = GlyphSource.create(face, (20 << 16, 0, 0, 20 << 16), 20, smoothing=Smoothing.GRAY)
+    masks = {source.mask(A, across, down, 1 << 20).pixels for across in range(4) for down in range(4)}
+    assert len(masks) > 1 and drawn == [1]
+
+
+# FreeType's rasterizer
 
 SMOOTHED = TextRenderingHint.ANTIALIAS, TextRenderingHint.CLEAR_TYPE_GRID_FIT
 
 
 @pytest.mark.parametrize("hint", SMOOTHED)
-def test_masks_do_not_depend_on_the_size_of_the_face(fonts, face, hint, monkeypatch):
-    """FreeType 2.14 refuses to draw in the glyph slot what is larger than ten times the size set for the face, and
-    these outlines are scaled without any."""
+def test_masks_do_not_come_from_freetype(fonts, face, hint, monkeypatch):
+    """Its versions round differently, and refuse large glyphs or those of many edges."""
     slanted = (0.98, 0.17, -0.17, 0.98, 0, 0)
 
     def refuse(*_):
         raise ft.FT_Exception(0x62)
 
     monkeypatch.setattr(ft.GlyphSlot, "render", refuse)
-    assert ink(text(fonts, "AB", (10, 40), 20.0, hint=hint, matrix=slanted, step=(20.0, 0.0)))
+    monkeypatch.setattr(ft, "FT_Outline_Get_Bitmap", refuse)
+    for matrix in None, slanted:
+        assert ink(text(fonts, "AB", (10, 40), 20.0, hint=hint, matrix=matrix, step=(20.0, 0.0)))
     measures = CompatibleMeasures.create(face, 12.0, (1.0, 0.0, 0.5, 1.0), embolden=False)
     assert measures.ink(A) != (0, 0)
 
 
 @pytest.fixture
 def comb(face, tmp_path):
-    """The A as a thousand separate teeth over 0.05 to 0.55 of the em, more than FreeType's rasterizer has memory for."""
+    """The A as a thousand separate teeth over 0.05 to 0.55 of the em."""
     with TTFont(BytesIO(face.data)) as font:
         pen, em = TTGlyphPen(None), font["head"].unitsPerEm
         for tooth in range(1000):
@@ -730,14 +739,6 @@ def test_glyphs_of_many_edges_are_drawn(comb, hint):
     assert abs(left - 12) <= 1 and abs(right - 32) <= 1 and (top, bottom) == (30, 50)
     measures = CompatibleMeasures.create(comb, 12.0, (1.0, 0.0, 0.5, 1.0), embolden=False)
     assert [value / 65536 for value in measures.ink(A)] == pytest.approx([0.05, 0.55], abs=0.06)
-
-
-def test_a_failure_to_draw_is_not_an_empty_glyph(face, monkeypatch):
-    """Only a glyph that cannot be read is left out."""
-    source = GlyphSource.create(face, (20 << 16, 0, 0, 20 << 16), 20, smoothing=Smoothing.GRAY)
-    monkeypatch.setattr(ft, "FT_Outline_Get_Bitmap", lambda *_: 0x40)
-    with pytest.raises(UnsupportedOperation, match="cannot be drawn: .*out of memory"):
-        source.mask(A, 0, 0, 1 << 20)
 
 
 # Brushes

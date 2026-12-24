@@ -161,10 +161,10 @@ def test_ink_is_measured_in_sixths_of_pixels(face):
     ):
         measures = CompatibleMeasures.create(face, 9.7, linear, embolden=False)
         assert [value / 65536 for value in measures.ink(face.cmap[ord("A")])] == pytest.approx(expected, abs=1e-4)
-    # The size of text at a slant is not rounded, and only whole rows of samples count.
+    # The size of text at a slant is not rounded, and whole rows of samples count, with the thin ends of its corners.
     slanted = CompatibleMeasures.create(face, 12.0, (1.0, 0.0, 0.5, 1.0), embolden=False)
-    start, end = (value / 65536 for value in slanted.ink(face.cmap[ord("A")]))
-    assert start == pytest.approx(0.05, abs=0.06) and end == pytest.approx(0.55, abs=0.06)
+    ink = [value / 65536 for value in slanted.ink(face.cmap[ord("A")])]
+    assert ink == pytest.approx([-1 / 72, 42 / 72], abs=1e-4)
 
 
 def test_hidden_ampersands_take_no_part_in_the_adjustment(fonts):

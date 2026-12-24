@@ -49,6 +49,9 @@ class OutlineFont:
     _lock: RLock = field(default_factory=RLock, repr=False, compare=False, kw_only=True)
     _face: object = field(default=None, repr=False, kw_only=True)
 
+    # The lines that a cubic arc becomes for the scan.
+    pieces = 8
+
     # What GDI and GDI+ answer differently
 
     def _scaler(self):
@@ -149,28 +152,33 @@ class OutlineFont:
             raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
         return index, face.glyph.outline
 
-    def _device_contours(self, index, *, arcs=False):
+    def _device_contours(self, index, *, arcs=False, bold=None):
         """The glyph drawn, its contours of (point, on-curve) pairs in 26.6 device units, and whether they keep
-        the font's orientation. With ``arcs`` they are to be filled as an outline, not scanned.
+        the font's orientation. With ``arcs`` they are to be filled as an outline, not scanned. ``bold`` says whether
+        simulated bold moves the points, which it does unless it widens the bitmap.
         """
         with self._lock:
             index, outline = self._loaded_outline(index)
             scale = self._glyph_scaler(index)
             if scale is None or not outline.n_contours:
                 return index, [], True
-            raw = list(raw_contours(outline, 64 if arcs else 8))
+            raw = list(raw_contours(outline, 64 if arcs else self.pieces))
         stage = offset_contours(raw, scale, self._component_offsets(index, scale))
-        # A glyph filled as an outline has no bitmap to embolden.
-        if self.embolden and (arcs or not self._smeared()):
+        if bold is None:
+            # A glyph filled as an outline has no bitmap to embolden.
+            bold = self.embolden and (arcs or not self._smeared())
+        if bold:
             stage = self._bolder(stage)
         mapped = [[(scale.place(x, y), on) for x, y, on in contour] for contour in stage]
         if self._sideways(index):
             right, down = (half_away(64 * Fraction(pixels)) for pixels in self._shift(index))
             mapped = [[((x + right, y + down), on) for (x, y), on in contour] for contour in mapped]
-        # A mirroring transform reverses the outline's orientation.
+        return index, mapped, self._closed()
+
+    def _closed(self) -> bool:
+        """Whether outlines keep the font's orientation on the device, which a mirroring matrix reverses."""
         a, b, c, d = (Fraction(value) for value in self.matrix)
-        closed = a * d - b * c < 0
-        return index, mapped, closed
+        return a * d - b * c < 0
 
     def _scan_contours(self, index, rows=None):
         """What ``_device_contours`` gives, with the contours as ``scan_contours`` has them."""
