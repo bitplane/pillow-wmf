@@ -76,6 +76,7 @@ import level_text_cases
 import malformed_emf_cases
 import moves_fixtures
 import overlap_fixtures
+import page_font_fixtures
 import pal_indices_pattern_cases
 import parts_fixtures
 import rare_form_fixtures
@@ -479,6 +480,7 @@ def drawings():
     yield from direction_fixtures.cases()
     yield from text_path_fixtures.cases()
     yield from axis_cases.cases()
+    yield from page_font_fixtures.cases()
 
 
 def main(argv=None):
