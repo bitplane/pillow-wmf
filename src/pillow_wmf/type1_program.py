@@ -18,6 +18,8 @@ SEGMENT, TEXT, BINARY, END = 0x80, 1, 2, 3
 TOKEN_WORK, BYTE_WORK = 200, 20
 # The designs of several masters are arrays of arrays of arrays, and an encoding has 256 names.
 DEPTH, LONGEST = 8, 4096
+# How deep the choices within each other of a procedure are kept. An axis may have eleven parts, each a choice.
+CHOICES = 32
 SPACE = re.compile(rb"[\s\0]*")
 WORD = re.compile(rb"/?[^\s\0()<>\[\]{}/%]*")
 IN_STRING = re.compile(rb"[()\\]")
@@ -31,13 +33,16 @@ OPENING, CLOSING = (b"[", b"{"), (b"]", b"}")
 # also has a value for every master, which is one deeper.
 VALUES = (
     dict.fromkeys((b"FontName", b"FullName", b"FamilyName", b"Weight"))
-    | dict.fromkeys((b"ItalicAngle", b"UnderlinePosition", b"UnderlineThickness", b"isFixedPitch", b"PaintType"), 0)
+    | dict.fromkeys((b"ItalicAngle", b"UnderlinePosition", b"UnderlineThickness", b"isFixedPitch"), 0)
+    | dict.fromkeys((b"PaintType", b"StrokeWidth"), 0)
     | dict.fromkeys((b"lenIV", b"BlueScale", b"BlueShift", b"BlueFuzz", b"ForceBold", b"ForceBoldThreshold"), 0)
     | dict.fromkeys((b"LanguageGroup", b"ExpansionFactor"), 0)
     | dict.fromkeys((b"FontMatrix", b"FontBBox", b"WeightVector", b"StdHW", b"StdVW"), 1)
     | dict.fromkeys((b"BlueValues", b"OtherBlues", b"FamilyBlues", b"FamilyOtherBlues", b"StemSnapH", b"StemSnapV"), 1)
     | {b"BlendDesignPositions": 2, b"BlendDesignMap": 3}
 )
+# The procedures that work out how much of each master a design has.
+PROCEDURES = b"NormalizeDesignVector", b"ConvertDesignVector"
 
 
 def is_program(data: bytes) -> bool:
@@ -91,6 +96,8 @@ class Type1Program:
     values: dict[bytes, object] = field(default_factory=dict)
     # Of a multiple master font, the values of all masters.
     blends: dict[bytes, list] = field(default_factory=dict)
+    # Of procedures, their words and numbers, and lists for those in them.
+    procedures: dict[bytes, list] = field(default_factory=dict)
     # The names of the glyphs by their codes; empty for one of the standard encodings.
     encoding: dict[int, str] = field(default_factory=dict)
     glyphs: dict[str, bytes] = field(default_factory=dict)
@@ -167,11 +174,30 @@ class _Reader:
                 arrays[-1].append(token if number is None else number)
         return result
 
-    def _skip(self) -> None:
-        """Past a procedure whose start has been read."""
-        depth = 1
+    def _skip(self, depth: int = 1) -> None:
+        """Past a procedure whose start has been read, or so many within each other."""
         while depth and (token := self._token()) is not None:
             depth += (token == b"{") - (token == b"}")
+
+    def _procedure(self) -> list | None:
+        """A procedure whose start has been read. None for one that is longer or deeper than those which are of use."""
+        nested, count = [[]], 0
+        while (token := self._token()) is not None:
+            count += 1
+            if count > LONGEST or len(nested) > CHOICES:
+                self._skip(len(nested) - (token == b"}") + (token == b"{"))
+                return None
+            if token == b"{":
+                nested[-1].append([])
+                nested.append(nested[-1][-1])
+            elif token == b"}":
+                done = nested.pop()
+                if not nested:
+                    return done
+            else:
+                number = _number(token)
+                nested[-1].append(token if number is None else number)
+        return None
 
     def read(self) -> None:
         while (token := self._token()) not in (None, b"closefile"):
@@ -196,6 +222,10 @@ class _Reader:
                 else:
                     self._glyphs({} if program.glyphs else program.glyphs)
                 return
+        elif name in PROCEDURES and self._token() == b"{":
+            if procedure := self._procedure():
+                program.procedures[name] = procedure
+            return
         elif name in VALUES:
             value, depth = self._value(), VALUES[name]
             if depth is None and isinstance(value, bytes):
