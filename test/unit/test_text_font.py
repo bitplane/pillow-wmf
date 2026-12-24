@@ -184,7 +184,7 @@ def test_committed_direction_fonts_are_reproducible(load_script):
     assert [drawn[0][letter] < 0 for letter in "abcdefg"] == [True, False, True, False, False, True, False]
 
 
-@pytest.mark.parametrize("script", ["samples_font.py", "moves_font.py"])
+@pytest.mark.parametrize("script", ["samples_font.py", "moves_font.py", "across_font.py", "advance_font.py"])
 def test_committed_fonts_with_and_without_instructions_are_reproducible(load_script, script):
     factory = load_script(script)
     for name in factory["FACES"]:

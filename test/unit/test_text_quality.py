@@ -8,8 +8,9 @@ import pytest
 from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
+from pillow_wmf.cleartype_programs import replaced
 from pillow_wmf.face_metrics import ScaledWidths
-from pillow_wmf.font_queries import GETINFO, REPLACEMENT, _replaced, answering
+from pillow_wmf.font_queries import GETINFO, REPLACEMENT, answering
 from pillow_wmf.glyph import cleartype_end, cleartype_start
 from pillow_wmf.objects import EncodedText
 from pillow_wmf.outline_scan import scan_outline
@@ -116,13 +117,10 @@ def test_instructions_learn_that_glyphs_are_stretched():
         assert [font.glyph(character, 1000).advance for character in "ABCD"] == widths
 
 
-def test_natural_widths_lack_what_a_glyph_moves_across_itself():
-    """A limit: Windows gives 12, 4, 6 and 16 pixels here, since it makes these moves with ClearType.
-
-    FreeType ignores every move across with ClearType, Windows only those in functions that it knows.
-    """
+def test_natural_widths_have_what_a_glyph_moves_across_itself():
+    """Windows' widths. FreeType ignores every move across with ClearType, Windows only some."""
     font = FontFace.from_path(ROOT / "test/fonts/state.ttf").at_size(13, width=12.984, quality=6)
-    assert [font.glyph(character, 1000).advance for character in "ABCD"] == [4, 4, 4, 4]
+    assert [font.glyph(character, 1000).advance for character in "ABCD"] == [12, 4, 6, 16]
 
 
 def test_tables_decide_on_widths_before_instructions():
@@ -191,8 +189,8 @@ def test_numbers_like_getinfo_stay_in_programs():
     parts = b"\xb1\x88\x88", b"\x40\x03\x88\x88\x88", b"\xb8\x88\x88", b"\x41\x01\x88\x88"
     program = b"".join(part + b"\x88" for part in parts)
     others = {GETINFO: REPLACEMENT}
-    assert _replaced(program, others) == b"".join(part + bytes([REPLACEMENT]) for part in parts)
-    assert _replaced(b"\x40", others) == b"\x40"
+    assert replaced(program, others) == b"".join(part + bytes([REPLACEMENT]) for part in parts)
+    assert replaced(b"\x40", others) == b"\x40"
     assert answering((ROOT / "test/fonts/layout.ttf").read_bytes(), stretched=True) is None
 
 
