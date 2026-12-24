@@ -254,6 +254,14 @@ def test_ellipsis_in_paths(text, width, expected):
     assert spans(image) == spans(drawn(fonts, expected, (2, 2, 400, 40), **options))
 
 
+def test_a_path_that_breaks_before_a_mark_is_shortened():
+    """The line ends between the space and the mark on it, which are one glyph cluster, so its end is a place to cut."""
+    fonts, family = FontCollection([FontFace.from_path(FONTS / "fallback.ttf")]), "Pillow WMF Fallback"
+    tabs = {"tab_stops": (10.0, 10.0, -5.0), "first_tab_offset": 7.0}
+    rect, text = (3, 3, 20, 120), "\t \u0323"
+    assert not playing(fonts, text, rect, 12.0, family=family, trimming=StringTrimming.ELLIPSIS_PATH, **tabs)[1]
+
+
 def test_decoration(fonts):
     """Lines under text are as long as it is, and at least one pixel wide."""
     plain = drawn(fonts, "AB", (10, 10, 60, 40))
