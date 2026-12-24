@@ -14,7 +14,11 @@ With ``--styles`` it instead lists the families and styles that GDI and GDI+ mak
 what each family gives for some weights, upright and italic:
 
     NAME direct WEIGHT upright|italic face=F ... (as above, B's width being another axis)
-    NAME gdiplus FAMILY STYLE available=N em=N ascent=N descent=N line=N ink=[columns with ink at 200 pixels per em]
+    gdiplus FAMILY STYLE available=N em=N ascent=N descent=N line=N ink=[columns with ink at 200 pixels per em]
+    lines FAMILY SIZE TEXT letters=[columns with ink] line=(columns of the underline)
+
+A font that is loaded from memory, as one that a print spool file carries, is asked the same, and drawn with by a print
+job made of such a file, where there is a printer that writes PDF.
 """
 
 import argparse
@@ -22,13 +26,16 @@ import ctypes
 import hashlib
 import importlib.util
 import struct
+import subprocess
 import sys
+import time
 from ctypes import wintypes
 from pathlib import Path
 
 from axis_cases import BARE, NAMED, POSTSCRIPT, extension, logfont, metafile, requests
 from axis_font import BARE_PATH, FONT_PATH, variable_font
-from style_font import FONTS, style_font
+from emfplus_fonts import installed_fonts
+from style_font import CURVED, DRAWN, FOLDER, FONTS, STATIC, style_font
 from windows_wmf_render import (
     HANDLE,
     HANDLE_OUT,
@@ -44,6 +51,7 @@ from windows_wmf_render import (
 EM, SIZE, SMALL = 1000, (1800, 1200), 100
 EMR_SELECTOBJECT, EMR_EXTCREATEFONT = 37, 82
 FR_PRIVATE = 0x10
+WEIGHTS = (400, 550, 551, 600, 601, 625, 650, 651, 699, 700, 701, 750, 751, 800, 801, 900, 1000)
 
 spec = importlib.util.spec_from_file_location("raster_probe", Path(__file__).with_name("probe-windows-raster-fonts.py"))
 raster_probe = importlib.util.module_from_spec(spec)
@@ -295,6 +303,8 @@ GDIPLUS_API = dict.fromkeys(METRICS.values(), (HANDLE, INT, SHORT_OUT)) | {
     "GdipCreateSolidFill": (UINT, HANDLE_OUT),
     "GdipDeleteBrush": (HANDLE,),
     "GdipDrawString": (HANDLE, ctypes.c_wchar_p, INT, HANDLE, ctypes.POINTER(RectF), HANDLE, HANDLE),
+    "GdipSetTextRenderingHint": (HANDLE, INT),
+    "GdipStringFormatGetGenericTypographic": (HANDLE_OUT,),
 }
 
 
@@ -306,21 +316,46 @@ def columns(image):
     return list(zip(edges[::2], edges[1::2], strict=False))
 
 
+def listed_families(gdiplus):
+    """GDI+'s families by name."""
+    collection, count = HANDLE(), INT()
+    gdiplus("GdipNewInstalledFontCollection", ctypes.byref(collection))
+    gdiplus("GdipGetFontCollectionFamilyCount", collection, ctypes.byref(count))
+    handles = (HANDLE * count.value)()
+    gdiplus("GdipGetFontCollectionFamilyList", collection, count, handles, ctypes.byref(count))
+    result = {}
+    for handle in map(HANDLE, handles):
+        name = ctypes.create_unicode_buffer(32)
+        gdiplus("GdipGetFamilyName", handle, name, 0)
+        result[name.value] = handle
+    return result
+
+
+def drawn_text(gdiplus, family, text, size, style, hint=0):
+    """A picture of text by GDI+, from the left edge on."""
+    layout, typographic = RectF(0, 0, 900, 300), HANDLE()
+    gdiplus("GdipStringFormatGetGenericTypographic", ctypes.byref(typographic))
+    with (
+        gdiplus.created("GdipCreateFont", family, size, style, 2, delete="GdipDeleteFont") as font,
+        gdiplus.created("GdipCreateSolidFill", 0xFF000000, delete="GdipDeleteBrush") as brush,
+    ):
+
+        def draw(graphics):
+            gdiplus("GdipSetTextRenderingHint", graphics, hint)
+            gdiplus("GdipDrawString", graphics, text, len(text), font, ctypes.byref(layout), typographic, brush)
+
+        return gdiplus_render(gdiplus, 900, 300, draw)
+
+
 def gdiplus_styles():
-    """What GDI+ lists of the fonts, and draws for each of the four styles."""
+    """What GDI+ lists of the fonts and draws for each of the four styles, and how long its lines are."""
     with gdiplus_session(api=GDIPLUS_API) as gdiplus:
-        collection, count = HANDLE(), INT()
-        gdiplus("GdipNewInstalledFontCollection", ctypes.byref(collection))
-        gdiplus("GdipGetFontCollectionFamilyCount", collection, ctypes.byref(count))
-        handles = (HANDLE * count.value)()
-        gdiplus("GdipGetFontCollectionFamilyList", collection, count, handles, ctypes.byref(count))
-        for handle in map(HANDLE, handles):
-            name = ctypes.create_unicode_buffer(32)
-            gdiplus("GdipGetFamilyName", handle, name, 0)
-            if not name.value.startswith("Styles"):
+        families = listed_families(gdiplus)
+        for name, handle in families.items():
+            if not name.startswith("Styles"):
                 continue
             for style in range(4):
-                available, line = INT(), f"gdiplus {name.value!r} {style}"
+                available, line = INT(), f"gdiplus {name!r} {style}"
                 try:
                     gdiplus("GdipIsStyleAvailable", handle, style, ctypes.byref(available))
                     line += f" available={available.value}"
@@ -328,40 +363,125 @@ def gdiplus_styles():
                         value = ctypes.c_ushort()
                         gdiplus(function, handle, style, ctypes.byref(value))
                         line += f" {key}={value.value}"
-                    with (
-                        gdiplus.created("GdipCreateFont", handle, 200, style, 2, delete="GdipDeleteFont") as font,
-                        gdiplus.created("GdipCreateSolidFill", 0xFF000000, delete="GdipDeleteBrush") as brush,
-                    ):
-                        layout = RectF(0, 0, 900, 300)
-
-                        def draw(graphics, font=font, layout=layout, brush=brush):
-                            gdiplus("GdipDrawString", graphics, "AB", 2, font, ctypes.byref(layout), None, brush)
-
-                        image = gdiplus_render(gdiplus, 900, 300, draw)
-                    line += f" ink={columns(image)}"
+                    line += f" ink={columns(drawn_text(gdiplus, handle, 'AB', 200, style))}"
                 except OSError as error:
                     line += f" {error}"
                 print(line, flush=True)
+        for family in DRAWN, f"{DRAWN} SemiBold", f"{DRAWN} Light", CURVED, f"{CURVED} SemiBold":
+            for text in "AB", "BA", "\u0627\u062f", "\u062f\u0627":
+                for size in range(10, 41):
+                    drawn_line(gdiplus, families[family], f"{family!r} {size} {ascii(text)}", text, size)
 
 
-def styles(output, add):
-    for key in FONTS:
-        path = output / f"{key}.{'otf' if FONTS[key].postscript else 'ttf'}"
-        path.write_bytes(style_font(key))
+def drawn_line(gdiplus, family, name, text, size):
+    """Print where letters are, and where the line under them, which is the lowest ink there is."""
+    letters, both = (drawn_text(gdiplus, family, text, size, style, 1) for style in (1, 5))
+    left, _, right, bottom = ink(both)
+    found = ink(both.crop((0, bottom - 1, both.width, bottom)))
+    print(f"lines {name} letters={columns(letters)} line={found[0], found[2]} all={left, right}", flush=True)
+
+
+CARRIED = "Styles Carried"
+
+
+def carried_requests():
+    names = [CARRIED, *(f"{CARRIED} {style}" for style in FONTS["carried"].instances)]
+    return [{"face": name, "weight": weight} for name in names for weight in (300, 400, 600, 700, 900)]
+
+
+def aligned(data):
+    return data + bytes(-len(data) % 4)
+
+
+def spool_file(data):
+    """A page with text for each request, and the font that it is in."""
+    page = metafile([(fields, extension()) for fields in carried_requests()], 40, (900, 1500))
+    name = "Carried\0".encode("utf-16-le")
+    header = struct.pack("<4I", 0x10000, 16 + len(name), 16, 0) + name
+    font = struct.pack("<3I", 0, 1, len(data))
+    # The font starts at a multiple of 8 from the start of the file.
+    font += bytes(-(len(header) + 8 + len(font)) % 8) + aligned(data)
+    font, drawing = (struct.pack("<2I", kind, len(body)) + aligned(body) for kind, body in ((2, font), (12, page)))
+    return header + font + drawing + struct.pack("<IIQ", 13, 8, len(drawing))
+
+
+class DocInfo(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_wchar_p) for name in ("name", "output", "datatype")]
+
+
+def print_job(output, data):
+    """Print a spool file to PDF, whose letters tell which design was drawn."""
+    listing = "Get-Printer | Format-List Name,DriverName,PortName,PrintProcessor,Datatype,PrinterStatus"
+    print(subprocess.run(["powershell", "-Command", listing], capture_output=True, text=True).stdout, flush=True)
+    source, target = spool_file(data), (output / "carried.pdf").resolve()
+    (output / "carried.spl").write_bytes(source)
+    spooler = ctypes.WinDLL("winspool.drv", use_last_error=True)
+    printer, written = PTR(), DWORD()
+    opened = bind(spooler, "OpenPrinterW", BOOL, ctypes.c_wchar_p, ctypes.POINTER(PTR), PTR)
+    start = bind(spooler, "StartDocPrinterW", DWORD, PTR, DWORD, ctypes.POINTER(DocInfo))
+    write = bind(spooler, "WritePrinter", BOOL, PTR, PTR, DWORD, ctypes.POINTER(DWORD))
+    end, close = (bind(spooler, name, BOOL, PTR) for name in ("EndDocPrinter", "ClosePrinter"))
+    if not opened("Microsoft Print to PDF", ctypes.byref(printer), None):
+        print(f"no printer: {ctypes.WinError(ctypes.get_last_error())}", flush=True)
+        return
+    job = start(printer, 1, ctypes.byref(DocInfo("Carried", str(target), "NT EMF 1.008")))
+    error = ctypes.get_last_error()
+    done = write(printer, ctypes.create_string_buffer(source, len(source)), len(source), ctypes.byref(written))
+    ended = end(printer)
+    time.sleep(20)
+    listing = "Get-PrintJob -PrinterName 'Microsoft Print to PDF' | Format-List *"
+    print(subprocess.run(["powershell", "-Command", listing], capture_output=True, text=True).stdout, flush=True)
+    size = target.stat().st_size if target.exists() else None
+    print(f"job={job} error={error} written={done},{written.value} ended={ended} pdf={size}", flush=True)
+    close(printer)
+
+
+def carried(output, gdi):
+    """What GDI gives of a font from memory, and what a print spool file draws with one that it carries."""
+    data, count = style_font("carried"), DWORD()
+    try:
+        print_job(output, data)
+    except OSError as error:
+        print(f"print job: {error}", flush=True)
+    add = bind(gdi, "AddFontMemResourceEx", PTR, PTR, DWORD, PTR, ctypes.POINTER(DWORD))
+    font = add(ctypes.create_string_buffer(data, len(data)), len(data), None, ctypes.byref(count))
+    print(f"font from memory: loaded={bool(font)} count={count.value}", flush=True)
+    with reference_surface(*SIZE) as (_, dc, _):
+        api = Gdi(gdi)
+        print(f"listed: {families(api, dc, lambda name: name.startswith(CARRIED))}", flush=True)
+        for fields in carried_requests():
+            print(f"memory {fields['face']!r} {fields['weight']} {direct(api, dc, fields, extension())}", flush=True)
+
+
+def styles(output, add, gdi):
+    carried(output, gdi)
+    paths = {}
+    for key, font in (FONTS | STATIC).items():
+        if key != "carried":
+            paths[key] = output / f"{key}.{'otf' if font.postscript else 'ttf'}"
+            paths[key].write_bytes(style_font(key))
+    installed = FOLDER / "styles.ttf", FOLDER / "styles.otf", *map(paths.get, (*STATIC, "curved-weights"))
+    try:
+        with installed_fonts(installed):
+            gdiplus_styles()
+    except (OSError, RuntimeError, LookupError) as error:
+        print(f"GDI+ failed: {error!r}", flush=True)
+    for path in paths.values():
         print(f"font {path.name}: loaded={add(str(path.resolve()), FR_PRIVATE, None)}", flush=True)
     with reference_surface(*SIZE) as (gdi, dc, _):
         api = Gdi(gdi)
         # Families by the names they are listed with, and those that would be there if every style were one.
         listed = families(api, dc, lambda name: name.startswith("Styles"))
-        named = {f"{font.family} {style}" for font in FONTS.values() for style in font.instances}
+        named = {
+            f"{font.family} {style}" for key, font in FONTS.items() if key != "carried" for style in font.instances
+        }
         for face in listed:
             enumerated(api, dc, face)
         for face in *listed, *sorted(named.difference(listed)):
             for italic in (0, 1):
-                for weight in (400, 550, 600, 601, 625, 650, 651, 699, 700, 900) if face in listed else (400, 700):
+                for weight in WEIGHTS if face in listed else (400, 700):
                     line = direct(api, dc, {"face": face, "weight": weight, "italic": italic}, extension())
                     print(f"{face!r} direct {weight} {'italic' if italic else 'upright'} {line}", flush=True)
-    gdiplus_styles()
     return 0
 
 
@@ -373,8 +493,8 @@ def main():
     output = options.output
     output.mkdir(parents=True, exist_ok=True)
     if options.styles:
-        add = bind(ctypes.WinDLL("gdi32", use_last_error=True), "AddFontResourceExW", INT, ctypes.c_wchar_p, DWORD, PTR)
-        return styles(output, add)
+        gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+        return styles(output, bind(gdi, "AddFontResourceExW", INT, ctypes.c_wchar_p, DWORD, PTR), gdi)
     postscript = output / "axes-postscript.otf"
     postscript.write_bytes(variable_font(POSTSCRIPT, postscript=True))
     gdi = ctypes.WinDLL("gdi32", use_last_error=True)

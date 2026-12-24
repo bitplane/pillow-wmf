@@ -167,6 +167,35 @@ FONTS = {
         postscript=True,
         drawn=True,
     ),
+    "curved-weights": Styled(
+        "Styles Curved Weights",
+        {"Regular": (400,), "Light": (300,), "Medium": (500,), "SemiBold": (600,), "Bold": (700,)},
+        {"wght": weights(300, 400, 500, 600, 700)},
+        postscript=True,
+    ),
+    "carried": Styled(
+        "Styles Carried",
+        {NAMES[weight]: (weight,) for weight in (400, 300, 600, 700, 900)},
+        {"wght": weights(300, 400, 600, 700, 900)},
+    ),
+}
+BOLD_FLAG = 0x20
+# Fonts of one weight, without axes. In some the flag for bold contradicts the weight.
+STATIC = {
+    f"static-{kind}-{weight}{'-flag' * flagged}".lower(): Styled(
+        f"Styles {kind} {weight}{' Flag' * flagged}",
+        {},
+        axes=(),
+        names={2: "Bold"} if flagged else {},
+        selection=BOLD_FLAG if flagged else 0x40,
+        weight=weight,
+        postscript=kind == "PostScript",
+    )
+    for kind in ("TrueType", "PostScript")
+    for weight, flagged in (
+        *((weight, False) for weight in (400, 450, 500, 550, 600, 650, 700, 800)),
+        *((weight, True) for weight in (400, 550)),
+    )
 }
 FOLDER = Path(__file__).resolve().parents[1] / "test/fonts"
 DRAWN, CURVED = (FONTS[name].family for name in ("styles.ttf", "styles.otf"))
@@ -190,7 +219,7 @@ def _master(styled, place):
     for number, text in styled.names.items():
         font["name"].setName(text, number, 3, 1, 0x409)
     font["OS/2"].usWeightClass, font["OS/2"].fsSelection = styled.weight, styled.selection
-    font["head"].macStyle = 2 if styled.selection & 1 else 0
+    font["head"].macStyle = 2 * bool(styled.selection & 1) | bool(styled.selection & BOLD_FLAG)
     if styled.drawn:
         heavier = (measures["wght"] - 400) // 10
         font["post"].underlinePosition, font["post"].underlineThickness = -100 - heavier, 50 + heavier
@@ -201,14 +230,23 @@ def _master(styled, place):
     return font
 
 
+def _bytes(font):
+    stream = BytesIO()
+    font.recalcTimestamp = False
+    font.save(stream)
+    return stream.getvalue()
+
+
 def style_font(key):
-    """The bytes of one of ``FONTS``."""
+    """The bytes of one of ``FONTS`` or ``STATIC``."""
     from fontTools import varLib
     from fontTools.designspaceLib import AxisDescriptor, DesignSpaceDocument, InstanceDescriptor, SourceDescriptor
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.otlLib.builder import buildStatTable
 
-    styled, document = FONTS[key], DesignSpaceDocument()
+    styled, document = (FONTS | STATIC)[key], DesignSpaceDocument()
+    if not styled.axes:
+        return _bytes(_master(styled, ()))
     defaults = tuple(axis[2][1] for axis in styled.axes)
     places = {defaults: None}
     for index, (name, tag, (least, default, most)) in enumerate(styled.axes):
@@ -235,10 +273,7 @@ def style_font(key):
     for instance in font["fvar"].instances:
         if moved := styled.moved.get(font["name"].getDebugName(instance.subfamilyNameID)):
             instance.coordinates = dict(zip((axis[1] for axis in styled.axes), moved, strict=True))
-    stream = BytesIO()
-    font.recalcTimestamp = False
-    font.save(stream)
-    return stream.getvalue()
+    return _bytes(font)
 
 
 def main():
