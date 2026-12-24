@@ -849,7 +849,7 @@ class Playback(Player):
         if player is None:
             return
         del data
-        self.backend.charge_work(METAFILE_RECORD_WORK * len(player.records))
+        self.backend.charge_work(METAFILE_RECORD_WORK * len(player.metafile.records))
         ok, saved = self.invoke(index, kind, "save_dc", {})
         if not ok:
             return
@@ -1144,9 +1144,6 @@ class EmbeddedPlayback(Playback):
         super().__init__(metafile, backend, **options)
         self.kept_bytes = kept_bytes
         self.waiting = None
-        # A comment has a copy of all that lies within it, so none is kept once it has been read.
-        self.records = deque(metafile.records)
-        self.metafile = replace(metafile, records=())
 
     def play_embedded(self, index, kind, output, data):
         self.waiting = self.embedded(index, kind, output, data)
@@ -1155,9 +1152,12 @@ class EmbeddedPlayback(Playback):
         """Play as ``run`` does, but yield each embedded metafile, to be played before the next record."""
         if not self.begin():
             return
-        count = len(self.records)
+        # A comment has a copy of all that lies within it, so the bytes of none are kept once it has been read.
+        read, pieces = self.metafile.records.read, deque(self.metafile.records.pieces())
+        self.metafile = replace(self.metafile, records=())
+        count = len(pieces)
         for index in range(count):
-            if not self.play_record(index, self.records.popleft()):
+            if not self.play_record(index, read(pieces.popleft(), 0)):
                 return
             if self.waiting is not None:
                 waiting, self.waiting = self.waiting, None

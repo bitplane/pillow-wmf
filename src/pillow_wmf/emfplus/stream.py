@@ -6,16 +6,25 @@ follows all the comments of a metafile.
 """
 
 import struct
-from collections.abc import Iterator
+from array import array
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 
 from .._values import freeze_fields
-from ..binary import FormatError, Limits, Reader, ResourceLimitError
+from ..binary import FormatError, Limits, ResourceLimitError
+from ..stored_records import StoredRecords
 from .constants import RecordType
 from .records import ENVELOPE_SIZE, Record, UnknownRecord, decode_record, record_type
 from .system import Object
 
 IDENTIFIER = b"EMF+"
+ENVELOPE = struct.Struct("<HHII")  # The type, the flags, the size and that of the data.
+
+
+def record_at(data: bytes, offset: int, limits: Limits) -> Record | UnknownRecord:
+    kind, flags, size, _ = ENVELOPE.unpack_from(data, offset)
+    return decode_record(kind, flags, data[offset + ENVELOPE_SIZE : offset + size], limits)
 
 
 @dataclass(frozen=True)
@@ -24,10 +33,11 @@ class Payload:
 
     ``trailing`` holds what follows the last whole record: fewer than the 12
     bytes of an envelope, or everything from an envelope whose sizes are
-    wrong. See ``valid``.
+    wrong. See ``valid``. The ``records`` of a comment that was read are
+    ``StoredRecords``, which read each when it is used.
     """
 
-    records: tuple[Record | UnknownRecord, ...]
+    records: Sequence[Record | UnknownRecord]
     trailing: bytes = b""
 
     def __post_init__(self):
@@ -48,26 +58,22 @@ class Payload:
 
     @classmethod
     def from_bytes(cls, data: bytes, *, limits: Limits | None = None) -> "Payload":
-        """Decode comment data. A record's size must be its data size plus 12, but need not be aligned."""
+        """Read comment data. A record's size must be its data size plus 12, but need not be aligned."""
         limits = limits if limits is not None else Limits()
         if data[: len(IDENTIFIER)] != IDENTIFIER:
             raise FormatError("Missing EMF+ identifier")
         if len(data) > limits.max_bytes:
             raise ResourceLimitError("EMF+ comment byte limit exceeded")
-        reader = Reader(data)
-        reader.take(len(IDENTIFIER))
-        records = []
-        while reader.remaining >= ENVELOPE_SIZE:
-            offset = reader.position
-            kind, flags, size, data_size = struct.unpack_from("<HHII", data, offset)
-            if size < ENVELOPE_SIZE or size > reader.remaining or data_size != size - ENVELOPE_SIZE:
+        data = bytes(data)  # The records are read later, so nothing may change it.
+        offset, end = len(IDENTIFIER), len(data)
+        offsets = array("Q")
+        while end - offset >= ENVELOPE_SIZE:
+            _, _, size, data_size = ENVELOPE.unpack_from(data, offset)
+            if size < ENVELOPE_SIZE or size > end - offset or data_size != size - ENVELOPE_SIZE:
                 break
-            reader.take(ENVELOPE_SIZE)
-            try:
-                records.append(decode_record(kind, flags, reader.take(data_size), limits))
-            except ResourceLimitError as error:
-                raise ResourceLimitError(f"EMF+ record at byte {offset}: {error}") from error
-        return cls(tuple(records), reader.rest())
+            offsets.append(offset)
+            offset += size
+        return cls(StoredRecords(data, offsets, partial(record_at, limits=limits)), data[offset:])
 
 
 def payloads(metafile, limits: Limits | None = None) -> Iterator[tuple[int, Payload]]:

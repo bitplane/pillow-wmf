@@ -84,7 +84,8 @@ with Image.open("survey.emf") as image:
     image.load(limits=Limits(max_bytes=1 << 30))
 ```
 
-Reading one takes up to about thirty times its size in memory.
+Its records are read as they are drawn, so the largest of them says how much
+memory it takes: a line of a million points takes about 600 MB.
 
 Images in mode 1, L, P or RGB can be saved in either format, as one bitmap:
 
