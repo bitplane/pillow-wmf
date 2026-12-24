@@ -354,4 +354,6 @@ def latin(strike, shaper, units):
     ]
     entries = _entries(strike.cmap, shaper, shown)
     glyphs, starts = _shaped(shaper, shown, entries, lambda at: at == 1 if joiner and at < 2 else not shown[at].joined)
+    for glyph in glyphs:
+        glyph.advances = glyph.advances and not glyph.mark
     return glyphs, [starts[at] for at, character in enumerate(text) for _ in range(1 + (character > "\uffff"))]

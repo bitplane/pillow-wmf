@@ -968,6 +968,8 @@ class _Engine(NamedTuple):
     joins: bool = False
     # Whether the letters and signs make syllables, which ``gdi_indic`` shapes.
     syllables: bool = False
+    # Whether marks keep the widths that the face gives them, for those after them to be placed by.
+    wide_marks: bool = True
 
     def shaper(self, face):
         """The face's layout for the script, None without any."""
@@ -1016,7 +1018,7 @@ ENGINES = {
 # What a face's layout does for letters that stand as they are without one, by the script of an item. Windows doesn't
 # apply what a face has for Coptic, Vai, Gothic or Deseret: they get its rules for Latin, like all others.
 PLAIN_ENGINES = {
-    script: _Engine(tag, _apart("latin"), Without.ENGINE)
+    script: _Engine(tag, _apart("latin"), Without.ENGINE, wide_marks=False)
     for script, tag in {
         "GREEK": "grek",
         "CYRILLIC": "cyrl",
@@ -1037,7 +1039,7 @@ PLAIN_ENGINES = {
         "NEW": "talu",
     }.items()
 }
-WESTERN_ENGINE = _Engine("latn", _apart("latin"), Without.ENGINE)
+WESTERN_ENGINE = _Engine("latn", _apart("latin"), Without.ENGINE, wide_marks=False)
 
 
 class ComplexRun:
@@ -1170,9 +1172,13 @@ class ComplexRun:
         return self._scaled(replace(request, face_name=face.family), face)
 
     def _only_fallback_has(self, script, index):
-        """Whether a mark of a script whose letters do not join is in the fallback face and not in the run's."""
+        """Whether a mark of a script whose letters do not join is in the fallback face and not in the run's.
+
+        So is an accent that a bitmap or vector font lacks.
+        """
         engine, character = ENGINES.get(script), self.whole[index]
-        if engine is None or engine.joins or not _is_mark(character) or self.strike.cmap.get(ord(character)):
+        unshaped = engine is None and (script != COMMON or self.strike.face.outline)
+        if unshaped or (engine and engine.joins) or not _is_mark(character) or self.strike.cmap.get(ord(character)):
             return False
         return self.fallback is not None and bool(self.fallback.cmap.get(ord(character)))
 
@@ -1243,7 +1249,9 @@ class ComplexRun:
         elif shaper and not engine.joins and shaper.positions:
             # Marks of Sinhala and Khmer lie from their letters as if they were read left to right.
             behind = backward and engine.tag not in ("sinh", "khmr")
-            advances, offsets = strike.positioned(shaper.positions, shaped, widths, backward=behind, wide_marks=True)
+            advances, offsets = strike.positioned(
+                shaper.positions, shaped, widths, backward=behind, wide_marks=engine.wide_marks
+            )
         else:
             advances = [width if glyph.advances else 0 for glyph, width in zip(shaped, widths, strict=True)]
             if any(glyph.right for glyph in shaped):

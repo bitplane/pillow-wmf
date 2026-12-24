@@ -283,6 +283,20 @@ def test_a_font_with_the_letter_b_keeps_its_own_symbols(letters, taken, beside):
     assert (ink(picture) != drawn(face, beside + "\u2764")) == taken
 
 
+@pytest.mark.parametrize(
+    ("text", "advances", "native"),
+    [
+        ("A\u0301\u0301A", (), "60-60:64-69 61-61:58-69 62-62:61-69 63-71:64-69"),
+        ("A\u0301\u0301A", (6, 8, 7, 6), "60-65:64-69 76-76:58-60 77-77:61-63 81-86:64-69"),
+        ("\u0301A", (), "60-60:64-69 61-61:62-69 62-65:64-69"),
+    ],
+)
+def test_an_accent_that_a_font_calls_a_mark_has_no_width(text, advances, native):
+    """Whatever width the font gives it, which doesn't count in the places of those after it either."""
+    face = FontFace.from_path(Path(__file__).parents[1] / "fonts/marks.ttf")
+    assert drawn(face, text, height=-10, advances=advances) == native
+
+
 def test_a_bitmap_font_draws_its_missing_character_for_an_emoji():
     (face,) = BitmapFontFace.from_path(Path(__file__).parents[1] / "fonts/raster.fon")
     context = RasterContext(480, 96, fonts=FontCollection([face]), background="white")
