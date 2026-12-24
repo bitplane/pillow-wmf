@@ -2,9 +2,9 @@
 
 from bisect import bisect_right
 from dataclasses import dataclass, replace
-from functools import cached_property, lru_cache, reduce
+from functools import cached_property, lru_cache, partial, reduce
 from itertools import chain, islice, pairwise
-from operator import and_, itemgetter, or_
+from operator import and_, attrgetter, itemgetter, or_
 from struct import iter_unpack
 
 from PIL import Image, ImageChops, ImageMath
@@ -33,7 +33,7 @@ from .constants import (
     WINDING,
 )
 from .flood import flood_spans
-from .geometry import Box, DevicePath, Polygon, coverage_spans, sides
+from .geometry import Box, DevicePath, Outlines, Point, Polygon, made, sides, spans_within, union
 from .gradient import triangle_spans
 from .halftone_alpha import alpha_image
 from .limits import FILTERED_PAINT, MAX_GATHERED_SAMPLES, MIXED_RUN, RUN_WORK, SOLID_RUN
@@ -718,9 +718,6 @@ class RasterPainter:
             return
         path = self._near_surface(path, miter=miter)
         if self.realized_pen.cosmetic:
-            # Opaque style gaps are painted beneath foreground marks, even
-            # when the figure retraces itself. Keep multiplicity in each pass.
-            passes = (False, True) if self.state.pen.styled and self._opaque_gaps else (True,)
             fragments = self._cosmetic_fragments(path, travelled if extend else 0)
             shown = self.state.clip.rectangle_within((0, 0, self._width, self._height))
             if shown and not self.state.pen.styled and self.state.rop2 == R2_COPYPEN:
@@ -730,12 +727,21 @@ class RasterPainter:
                     if left <= x < right and top <= y < bottom:
                         pixels[x, y] = color
                 return
-            if len(passes) > 1:
-                fragments = list(fragments)
-            for foreground in passes:
-                for (x, y), mark in fragments:
-                    if mark == foreground:
-                        self.pixel(x, y, self.state.pen.color if foreground else self.state.background_color)
+            # Opaque style gaps are painted beneath foreground marks, even
+            # when the figure retraces itself. Each is painted as often as the
+            # figure passes it.
+            beneath = self.state.pen.styled and self._opaque_gaps
+            marks: dict[Point, int] = {}
+            for pixel, mark in fragments:
+                if not mark:
+                    self.pixel(*pixel, self.state.background_color)
+                elif beneath:
+                    marks[pixel] = marks.get(pixel, 0) + 1
+                else:
+                    self.pixel(*pixel, self.state.pen.color)
+            for pixel, times in marks.items():
+                for _ in range(times):
+                    self.pixel(*pixel, self.state.pen.color)
             return
         # Geometric pens have no style gaps; their footprint is painted once.
         self.pen_spans(self._stroke_spans((path,), miter=miter))
@@ -841,11 +847,11 @@ class RasterPainter:
         # The style counts from the first emitted GIQ pixel, not from the
         # floor of the figure's fractional geometric starting point.
         # Advance through unclipped spans so clipping never resets style.
-        segments = zip(path.vertices, path.vertices[1:], strict=False)
+        vertices = path.vertices
         plain = not self.state.pen.styled
         width, height = 16 * self._width + 16, 16 * self._height + 16
-        charge_painting(4 * RUN_WORK * len(path.vertices))
-        for start, end in segments:
+        charge_painting(4 * RUN_WORK * len(vertices))
+        for start, end in pairwise(vertices):
             if plain and (
                 (start[0] < -16 and end[0] < -16)
                 or (start[1] < -16 and end[1] < -16)
@@ -880,26 +886,28 @@ class RasterPainter:
 
     def strokes(self, paths: tuple[DevicePath, ...], *, miter=False) -> bool:
         """Whether GDI strokes the figures: with a wide pen it draws nothing, not even their fill, past its bounds."""
-        points = [point for path in paths for command in path.commands for point in command]
-        if self.state.pen.style == PS_NULL or self.realized_pen.cosmetic or not points:
+        if self.state.pen.style == PS_NULL or self.realized_pen.cosmetic:
+            return True
+        box = union(path.extent for path in paths)
+        if box is None:
             return True
         shape = self.widen_shape
         miter_limit = shape.miter_limit if miter or shape.join == JOIN_MITER else None
         reach = stroke_reach(shape.width, self.state.mapping, square=shape.cap == CAP_SQUARE, miter_limit=miter_limit)
-        xs, ys = zip(*points, strict=True)
-        return widened_box((min(xs), min(ys), max(xs), max(ys)), reach) is not None
+        return widened_box(box, reach) is not None
 
     def _stroke_spans(self, paths: tuple[DevicePath, ...], *, miter=False) -> list[tuple[int, int, int]]:
         """The row runs that a stroke covers, in the order of their rows and columns."""
         if self.state.pen.style == PS_NULL:
             return []
         if self.realized_pen.cosmetic:
-            lines = ((line.start, line.end) for path in paths for line in path.segments)
+            lines = (line for path in paths for line in pairwise(path.vertices))
             pixels = {(y, x) for line in lines for x, y in cosmetic_line(*line, self._width, self._height)}
             return [(y, x, x + 1) for y, x in sorted(pixels)]
         # Wide pens fill the widened outlines by winding.
-        contours, counts = self._visible_outlines(paths, miter=miter)
-        return list(self.contour_spans(contours, fill_mode=WINDING, counts=counts))
+        outlines = Outlines(self._width, self._height)
+        self._widen_visible(paths, outlines, miter=miter)
+        return outlines.runs()
 
     @cached_property
     def _dash_reach(self):
@@ -934,7 +942,7 @@ class RasterPainter:
         Not where a style runs along them, since every piece moves the style on.
         """
         pen = self.state.pen
-        if pen.styled and (pen.geometric or self.realized_pen.cosmetic):
+        if path.straight or pen.styled and (pen.geometric or self.realized_pen.cosmetic):
             return path
         return replace(path, visible=self._surface_box(miter))
 
@@ -980,23 +988,22 @@ class RasterPainter:
             return [points for points, _, _ in widen_dashes(self.widen_shape, dashes)]
         return [points for points, _ in widen(self.widen_shape, paths)]
 
-    def _visible_outlines(
-        self, paths: tuple[DevicePath, ...], *, miter=False
-    ) -> tuple[tuple[Polygon, ...], tuple[int, ...]]:
-        """Outlines that wind as WidenPath's do on the surface, and how many times each one counts.
+    def _widen_visible(self, paths: tuple[DevicePath, ...], outlines: Outlines, *, miter=False) -> None:
+        """Add outlines that wind as WidenPath's do on the surface.
 
         Dashes that lie off the surface are left out. CreatePen's frames of
         rectangles are ``miter``, whatever the pen's joins.
         """
         box, picture = self._dash_box, self._picture_box
         if self.state.pen.geometric and self.state.pen.pattern:
-            dashes = [dash for path in paths for dash in self._dashes(widener_segments(path), path.closed, box)]
-            dashes = [dash for dash in dashes if dash[0] and self._reaches_surface(dash[0])]
-            figures = widen_dashes(self.widen_shape, dashes, box, picture)
-            return tuple(points for points, _, _ in figures), tuple(count for _, _, count in figures)
+            dashes = (dash for path in paths for dash in self._dashes(widener_segments(path), path.closed, box))
+            dashes = (dash for dash in dashes if dash[0] and self._reaches_surface(dash[0]))
+            for points, _, count in widen_dashes(self.widen_shape, dashes, box, picture):
+                outlines.add(points, count)
+            return
         shape = replace(self.widen_shape, join=JOIN_MITER) if miter else self.widen_shape
-        figures = widen(shape, paths, self._surface_box(miter), picture)
-        return tuple(points for points, _ in figures), (1,) * len(figures)
+        for points, _ in widen(shape, paths, self._surface_box(miter), picture):
+            outlines.add(points)
 
     @cached_property
     def _picture_box(self) -> Box:
@@ -1004,27 +1011,22 @@ class RasterPainter:
         return 0, 0, 16 * (self._width - 1), 16 * (self._height - 1)
 
     def contour_spans(self, contours: tuple[Polygon, ...], *, fill_mode=ALTERNATE, counts=None):
-        """Yield ``(y, start, end)`` covered runs, clipped to the image; ``counts`` as for ``coverage_spans``."""
-        if not contours:
-            return
-        left = max(0, min(p[0] for contour in contours for p in contour) // 16)
-        top = max(0, min(p[1] for contour in contours for p in contour) // 16)
-        right = min(self._width, max(p[0] for contour in contours for p in contour) // 16 + 1)
-        bottom = min(self._height, max(p[1] for contour in contours for p in contour) // 16 + 1)
-        yield from coverage_spans(contours, left, top, right, bottom, fill_mode=fill_mode, counts=counts)
+        """The ``(y, start, end)`` covered runs, clipped to the image; ``counts`` as for ``coverage_spans``."""
+        return spans_within(contours, self._width, self._height, fill_mode=fill_mode, counts=counts)
 
     def paint_polygons(self, paths: tuple[DevicePath, ...], *, miter=False, reserve_outline=False, brush=None) -> None:
         self.state.use_pen()
         if not self.strokes(paths, miter=miter):
             return
         brush = self.state.brush if brush is None else brush
-        paths = tuple(self._near_surface(path, miter=miter) for path in paths)
-        paths = tuple(path for path in paths if path.segments)
-        contours = tuple(path.vertices for path in paths)
+        paths = made(partial(self._near_surface, miter=miter), paths)
+        if not all(path.commands for path in paths):
+            paths = tuple(path for path in paths if path.commands)
+        contours = made(attrgetter("vertices"), paths)
         # Native copy-mode combined fill/stroke consumes the flattened contour.
         # Other ROP2 modes and stroke-only paths retain cubic tangents.
         if brush.style != BS_NULL and self.state.rop2 == R2_COPYPEN:
-            paths = tuple(path.flattened() for path in paths)
+            paths = made(DevicePath.flattened, paths)
         fill = (
             ()
             if brush.style == BS_NULL

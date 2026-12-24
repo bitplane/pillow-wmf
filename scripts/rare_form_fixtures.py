@@ -372,6 +372,162 @@ def conversions():
         yield fixed.DeleteObject(7)
 
 
+# Compressed bitmaps
+
+# Entries that are light and dark, odd and even, each at odd and even places, and some past the default palette's end.
+RLE_TABLES = {
+    4: (19, 18, 1, 0, 8, 7, 2, 3, 39, 20, 255, 254, 12, 16, 5, 17),
+    8: tuple((7 * index + 19) % 40 for index in range(256)),
+}
+# No white at the first entry, which Windows takes for white all the same: white at later ones, at even and odd places
+# and by indexes past the end, and none but twice the nearest to it.
+LATER_WHITE = (8, 9, 1, 10, 0, 7, 39, 2, 19, 20, 255, 254, 19, 16, 5, 17)
+NO_WHITE = (8, 9, 1, 0, 7, 2, 3, 4, 30, 5, 10, 6, 16, 9, 8, 17)
+ENDS = b"", b"\0\0", b"\0\1", b"\0\2\1\0"
+
+
+def literal(depth, values):
+    """An RLE command that lists its pixels, padded to a whole word."""
+    data = bytes(values) if depth == 8 else pairs(values)
+    return bytes((0, len(values))) + data + bytes(len(data) % 2)
+
+
+def pairs(values):
+    values = [*values, 0]
+    return bytes(values[at] << 4 | values[at + 1] for at in range(0, len(values) - 1, 2))
+
+
+def runs(depth, values):
+    """RLE commands of one or two pixels each."""
+    if depth == 8:
+        return b"".join(bytes((1, value)) for value in values)
+    return b"".join(bytes((min(2, len(values) - 2 * at), pair)) for at, pair in enumerate(pairs(values)))
+
+
+def rle_dib(depth, width, height, stream, table=b""):
+    """A compressed DIB of (BitmapInfo, bits); ``table`` holds the bytes of its colours or palette indexes."""
+    colors = len(table) // 2
+    header = struct.pack("<IiiHHIIiiII", 40, width, height, 1, depth, 1 + (depth == 4), len(stream), 0, 0, colors, 0)
+    return header + table, stream
+
+
+def every_index(depth):
+    """A square with every sample value, its rows by turns listed and in runs."""
+    rows = [[(16 * y + x if depth == 8 else 3 * y + x) % (1 << depth) for x in range(CELL)] for y in range(CELL)]
+    return b"".join((runs if y % 2 else literal)(depth, row) + b"\0\0" for y, row in enumerate(rows)) + b"\0\1"
+
+
+def with_gaps(depth):
+    """A square whose rows leave pixels out: in their middle, at their end, and two rows at a time."""
+    values = [5, 0, 7, 2, 1, 6] if depth == 4 else [5, 0, 27, 32, 201, 96]
+    rows = (
+        runs(depth, values) + b"\0\2\3\0" + literal(depth, values) + b"\0\0",
+        literal(depth, values[::-1]) + b"\0\0",
+        b"\0\2\6\0" + runs(depth, values) + b"\0\2\0\2" + literal(depth, values[:4]) + b"\0\0",
+    )
+    return b"".join(rows) * 3 + b"\0\1"
+
+
+def monochrome_uses(source, usage, x, y):
+    """A compressed bitmap as the pattern of a brush and of a pen, and as the mask of MaskBlt and PlgBlt, in a row."""
+    info, bits = source
+    source = info, bits + bytes(-len(bits) % 4)
+    yield mono_brush(5, usage, source)
+    yield fixed.SelectObject(5)
+    yield fixed.Rectangle(x, y, x + CELL, y + CELL)
+    yield fixed.SelectObject(2)
+    yield fixed.DeleteObject(5)
+    yield pen_with(5, PS_GEOMETRIC | PS_ENDCAP_FLAT, 14, BS_PATTERN, usage, source=source)
+    yield fixed.SelectObject(5)
+    yield fixed.MoveToEx(x + CELL, y + 8)
+    yield fixed.LineTo(x + 2 * CELL - 1, y + 8)
+    yield fixed.SelectObject(3)
+    yield fixed.DeleteObject(5)
+    picture = rgb_dib(CELL, CELL, lambda x, y: gradient(2 * x, 2 * y))
+    fields, data = source_fields(bitmaps.MaskBlt, (*picture, *source))
+    place = {"x": x + 2 * CELL, "y": y, "width": CELL - 1, "height": CELL - 1, "mask_usage": usage}
+    yield bitmaps.MaskBlt(**fields | place | {"rop": 0xAACC0020}, data=data)
+    fields, data = source_fields(bitmaps.PlgBlt, (*picture, *source))
+    left, side = x + 3 * CELL, CELL - 1
+    corners = {"x0": left, "y0": y, "x1": left + side, "y1": y, "x2": left, "y2": y + side}
+    yield bitmaps.PlgBlt(**fields | corners | {"src_width": side, "src_height": side, "mask_usage": usage}, data=data)
+
+
+def flat_sources(x, y):
+    """The records with a source whose transform makes it no height, in a row. Then some with that or a turned source,
+    or without one, that take no pixels from it."""
+    for index, record in enumerate(source_blits(plain_dib(24), 0, 0, 0)):
+        moved = {"src_m22": 0.0, "y": y} if "y" in record.fields else {"src_m22": 0.0, "y0": y, "y1": y, "y2": y + SIDE}
+        names = ("x",) if "x" in record.fields else ("x0", "x1", "x2")
+        moved |= {name: getattr(record, name) + x + index * CELL for name in names}
+        yield replace(record, **moved)
+    source, flat, turned = plain_dib(24), {"src_m22": 0.0}, {"src_m12": 0.5, "src_m21": 0.25}
+    cases = [(bitmaps.BitBlt, blocks, world) for blocks in (source, ()) for world in (flat, turned)]
+    cases += [(record, source, world) for record in (bitmaps.StretchBlt, bitmaps.MaskBlt) for world in (flat, turned)]
+    for index, (record, blocks, world) in enumerate(cases):
+        fields, data = source_fields(record, blocks)
+        place = {"x": x + 6 * CELL + index % 4 * SMALL, "y": y + index // 4 * SMALL, "width": 6, "height": 6}
+        whole = {"src_width": 6, "src_height": 6} if record is bitmaps.StretchBlt else {}
+        rop = 0xAAF00021 if record is bitmaps.MaskBlt else 0x00F00021
+        yield record(**fields | place | whole | world | {"rop": rop}, data=data)
+
+
+def odd_rows(x, y):
+    """RLE4 bitmaps of odd widths whose data ends before, at or after the end of their second row, stretched to twice
+    the height. A run past the end is a command of its own if it starts there."""
+    table = b"".join(bytes((40 * i % 256, 90 * i % 200, 250 - 15 * i, 0)) for i in range(16))
+    cases = [
+        (width, count, command, end)
+        for width in (3, 5)
+        for command in (runs, literal)
+        for count in range(width - 2, width + 4)
+        for end in ENDS
+    ]
+    offset = 8 + struct.calcsize("<" + bitmaps.StretchDIBits.wire_layout)
+    for index, (width, count, command, end) in enumerate(cases):
+        first, second = [1] * width, [2 + at for at in range(count)]
+        bits = literal(4, first) + b"\0\0" + command(4, second) + end
+        info = struct.pack("<IiiHHIIiiII", 40, width, 2, 1, 4, 2, len(bits), 0, 0, 16, 0) + table
+        fields = offset, len(info), offset + len(info), len(bits), 0, SRCCOPY
+        left, top = x + index % 16 * 8, y + index // 16 * 5
+        data = info + bits + bytes((0xEF, 0xFE, 0xEF, 0xFE))[: -len(bits) % 4]
+        yield bitmaps.StretchDIBits(0, 0, 0, 0, left, top, 0, 0, width, 2, *fields, width, 4, data)
+
+
+def compressed_sheet():
+    """Compressed bitmaps of palette indexes made monochrome, sources without height, and odd rows cut short."""
+    records = [
+        fixed.CreateBrushIndirect(1, BS_SOLID, 0xC0E0C0, 0),
+        fixed.CreateBrushIndirect(2, BS_SOLID, ORANGE, 0),
+        fixed.CreatePen(3, PS_NULL, 0, 0, 0),
+        fixed.SelectObject(1),
+        fixed.SelectObject(3),
+        fixed.Rectangle(0, 0, 129, 129),
+        fixed.SetStretchBltMode(3),
+        fixed.SelectObject(2),
+        fixed.SetTextColor(BLUE),
+        fixed.SetBkColor(0x00FFFF),
+    ]
+    for row, (stream, depth) in enumerate((stream, depth) for stream in (every_index, with_gaps) for depth in (4, 8)):
+        table = struct.pack(f"<{1 << depth}H", *RLE_TABLES[depth])
+        source = rle_dib(depth, CELL, CELL, stream(depth), table)
+        records.extend(monochrome_uses(source, DIB_PAL_COLORS, 0, CELL * row))
+        if stream is every_index:
+            source = rle_dib(depth, CELL, CELL, stream(depth))
+            records.extend(monochrome_uses(source, DIB_PAL_INDICES, 4 * CELL, CELL * row))
+        else:
+            table = struct.pack("<16H", *(LATER_WHITE if depth == 4 else NO_WHITE))
+            source = rle_dib(depth, CELL, CELL, every_index(depth), table)
+            records.extend(monochrome_uses(source, DIB_PAL_COLORS, 4 * CELL, CELL * row))
+    for column, depth in enumerate((4, 8)):
+        table = struct.pack("<4H", *RLE_TABLES[4][:4])  # The other sample values have no entry.
+        source = rle_dib(depth, CELL, CELL, every_index(depth), table)
+        records.extend(monochrome_uses(source, DIB_PAL_COLORS, 4 * CELL * column, 4 * CELL))
+    records.extend(flat_sources(2, 5 * CELL + 2))
+    records.extend(odd_rows(0, 6 * CELL + 1))
+    return Metafile.build(records, frame=frame(128), bounds=(0, 0, 127, 127))
+
+
 # Objects and text
 
 
@@ -476,6 +632,7 @@ def emf_cases(drawing):
     yield "emf-rare-headers", header_sheet()
     yield "emf-rare-long-header", long_header()
     yield "emf-rare-bitmap-colours", bitmap_sheet()
+    yield "emf-rare-compressed", compressed_sheet()
     d = drawing(128)
     object_sheet(d)
     yield "emf-rare-objects", d.metafile()

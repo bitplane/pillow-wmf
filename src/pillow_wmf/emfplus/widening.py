@@ -8,12 +8,15 @@ the winding rule covers them.
 Round joins and caps are Bezier curves, so the result still needs flattening.
 """
 
+from array import array
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
-from itertools import pairwise
+from itertools import chain, islice, pairwise
 
+from ..geometry import stretch
 from ..numeric import float32
+from ..points import PointArray
 from .constants import LineCap, LineJoin
 from .outline import BEZIER, CLOSE, DASH, LINE, START, Figure, Outline
 from .penstyle import ANCHOR, PenStyle
@@ -194,33 +197,41 @@ def _round_join(corner: Corner, left: float, right: float, *, loops: bool) -> li
 
 
 class _Track:
-    """One side of a figure, or a cap: points with their types."""
+    """One side of a figure, or a cap: points with their types.
+
+    The points are only numbers in a row, x before y, as a long line has millions.
+    """
 
     def __init__(self, points: Sequence[PointF] = (), types: bytes = b""):
-        self.points = list(points)
+        self.numbers = array("d", chain.from_iterable(points))
         self.types = bytearray(types)
+
+    def point(self, index: int) -> PointF:
+        return self.numbers[2 * index], self.numbers[2 * index + 1]
 
     def add(self, side: Side) -> None:
         points, curved = side
         if points:
-            self.points += points
+            self.numbers.extend(chain.from_iterable(points))
             self.types += bytes((LINE, *(BEZIER if curved else LINE,) * (len(points) - 1)))
 
     def backwards(self) -> "_Track":
         # A type belongs to the piece that ends at its point, so each one moves to the piece's other end.
-        return _Track(self.points[::-1], bytes((LINE, *self.types[:0:-1])))
+        track = _Track(types=bytes((LINE,)) + self.types[:0:-1])
+        track.numbers = self.numbers[::-1]
+        track.numbers[::2], track.numbers[1::2] = track.numbers[1::2], track.numbers[::2]
+        return track
 
     def continue_with(self, other: "_Track") -> None:
         """Connect another track, whose first point may be this one's last."""
-        shared = bool(self.points) and bool(other.points) and _apart(self.points[-1], other.points[0]) < TOLERANCE
-        self.points += other.points[shared:]
+        shared = bool(self.types) and bool(other.types) and _apart(self.point(-1), other.point(0)) < TOLERANCE
+        self.numbers += other.numbers[2 * shared :]
         self.types += other.types[shared:]
 
-    def closed(self) -> Outline:
-        types = bytearray(self.types)
-        types[0] = START
-        types[-1] |= CLOSE
-        return Outline(tuple(self.points), bytes(types), True)
+    def close(self) -> "_Track":
+        self.types[0] = START
+        self.types[-1] |= CLOSE
+        return self
 
 
 HALF_CIRCLE = (1.0, 0.0), (1.0, CURVE), (CURVE, 1.0), (0.0, 1.0), (-CURVE, 1.0), (-1.0, CURVE), (-1.0, 0.0)
@@ -274,39 +285,43 @@ def _triangle_cap(point: PointF, outwards: PointF, left: float, right: float, *,
 
 def _distinct(outline: Outline) -> Outline:
     """The outline without points that repeat the one before, and without figures of a single point."""
-    points: list[PointF] = []
+    numbers = array("d")
     types = bytearray()
     for part in outline.figures():
-        kept = [outline.points[part.first]]
-        for point in outline.points[part.first + 1 : part.last + 1]:
-            if abs(sub(point[0], kept[-1][0])) > EPSILON or abs(sub(point[1], kept[-1][1])) > EPSILON:
-                kept.append(point)
-        if len(kept) < 2:
+        points = iter(stretch(outline.points, part.first, part.last + 1))
+        last = next(points)
+        kept = array("d", last)
+        for point in points:
+            if abs(sub(point[0], last[0])) > EPSILON or abs(sub(point[1], last[1])) > EPSILON:
+                kept.extend(point)
+                last = point
+        if len(kept) < 4:
             continue
-        marks = bytearray((START, *(LINE,) * (len(kept) - 1)))
+        marks = bytearray((START,)) + bytes((LINE,)) * (len(kept) // 2 - 1)
         marks[0] |= outline.types[part.first] & DASH
         marks[-1] |= outline.types[part.last] & DASH | (CLOSE if part.closed else 0)
-        points += kept
+        numbers += kept
         types += marks
-    return Outline(tuple(points), bytes(types))
+    return Outline(PointArray.of(numbers), bytes(types))
 
 
-def _directions(points: Sequence[PointF]) -> list[PointF]:
+def _directions(points: Sequence[PointF]) -> PointArray:
     """Unit vectors to each point from the one before, and one more for the line that closes the figure."""
     first = points[0]
     before = next(point for point in reversed(points) if point != first)
-    result = []
-    for point in (*points, first):
+    result = array("d")
+    for point in chain(points, (first,)):
         x, y = sub(point[0], before[0]), sub(point[1], before[1])
         squared = add(f32(y * y), f32(x * x))
         if squared > 0:
             length = root(squared)
             x, y = divide(x, length), divide(y, length)
-        result.append((x, y))
+        result.extend((x, y))
         before = point
-    if result[-1] == (0, 0):
-        result[-1] = next((vector for vector in result[1:-1] if vector != (0, 0)), result[-1])
-    return result
+    if not any(result[-2:]):
+        vectors = islice(PointArray.of(result), 1, len(points))
+        result[-2:] = array("d", next((vector for vector in vectors if any(vector)), result[-2:]))
+    return PointArray.of(result)
 
 
 class _Widener:
@@ -366,10 +381,10 @@ class _Widener:
         outline = _distinct(outline)
         strips = self._strips()
         middle = f32(self.width * 0.5)
-        points: list[PointF] = []
+        numbers = array("d")
         types = bytearray()
         for part in outline.figures():
-            figure = outline.points[part.first : part.last + 1]
+            figure = stretch(outline.points, part.first, part.last + 1)
             directions = _directions(figure)
             caps = (
                 self._cap(self.pen.start_cap, outline.types[part.first]),
@@ -381,14 +396,14 @@ class _Widener:
                 if not abs(sub(left, right)) > EPSILON:
                     continue
                 for piece in self._figure(figure, directions, part, left, right, caps, single=single):
-                    points += piece.points
+                    numbers += piece.numbers
                     types += piece.types
             if not single and not part.closed:
                 ends = self._caps(figure, directions, caps, middle, sub(middle, self.width))
-                for piece in (track.closed() for track in ends if track.points):
-                    points += piece.points
+                for piece in (track.close() for track in ends if track.types):
+                    numbers += piece.numbers
                     types += piece.types
-        return Outline(tuple(points), bytes(types), True).transformed(self.exit)
+        return Outline(PointArray.of(numbers), bytes(types), True).transformed(self.exit)
 
     def _caps(self, points, directions, caps, left: float, right: float) -> tuple[_Track, _Track]:
         builders = {LineCap.ROUND: partial(_round_cap, double=self.inset), LineCap.TRIANGLE: _triangle_cap}
@@ -414,40 +429,35 @@ class _Widener:
             miter = abs(cross) > EPSILON and sub(squared, f32(f32(cross * cross) * limit)) <= 0
         return _angular_join(corner, left, right, limit, miter=miter, loops=loops)
 
-    def _figure(self, points, directions, part: Figure, left, right, caps, *, single: bool) -> list[Outline]:
-        normals = [(y, -x) for x, y in directions]
-
-        def corner(index, incoming, outgoing):
-            return Corner(
-                points[index], directions[incoming], directions[outgoing], normals[incoming], normals[outgoing]
-            )
+    def _figure(self, points, directions, part: Figure, left, right, caps, *, single: bool) -> list[_Track]:
+        def corner(point, before, after):
+            return Corner(point, before, after, (before[1], -before[0]), (after[1], -after[0]))
 
         sides = _Track(), _Track()
         count = len(points)
+        corners = map(corner, points, directions, islice(directions, 1, None))
         if part.closed:
             whole = points[0] == points[-1]
             # The last point repeats the first one's join.
-            for index in range(count - whole):
-                joined = self._join(corner(index, index, index + 1), left, right, loops=single)
-                for track, side in zip(sides, joined, strict=True):
+            for each in islice(corners, count - whole):
+                for track, side in zip(sides, self._join(each, left, right, loops=single), strict=True):
                     track.add(side)
-            return [sides[0].closed(), sides[1].backwards().closed()]
-        ends = _angular_join(corner(0, 0, 1), left, right, 0.0, miter=False, loops=single)
+            return [sides[0].close(), sides[1].backwards().close()]
+        ends = _angular_join(next(corners), left, right, 0.0, miter=False, loops=single)
         self._end(sides, [side[0][-1] for side in ends], directions[1], caps[0], 1)
-        for index in range(1, count - 1):
-            joined = self._join(corner(index, index, index + 1), left, right, loops=single)
-            for track, side in zip(sides, joined, strict=True):
+        for each in islice(corners, count - 2):
+            for track, side in zip(sides, self._join(each, left, right, loops=single), strict=True):
                 track.add(side)
-        ends = _angular_join(corner(count - 1, count - 1, count), left, right, 0.0, miter=False, loops=single)
+        ends = _angular_join(next(corners), left, right, 0.0, miter=False, loops=single)
         self._end(sides, [side[0][0] for side in ends], directions[count - 1], caps[1], -1)
         for track in sides:
-            self._straighten(track.points, directions[1], directions[count - 1])
+            self._straighten(track, directions[1], directions[count - 1])
         first, last = self._caps(points, directions, caps, left, right) if single else (_Track(), _Track())
         outline = sides[0]
         for track in last, sides[1].backwards(), first:
-            if track.points:
+            if track.types:
                 outline.continue_with(track)
-        return [outline.closed()]
+        return [outline.close()]
 
     def _end(self, sides, points: list[PointF], direction: PointF, cap: int, sign: int) -> None:
         """Add the end of both sides. A square cap moves them outwards by half the width."""
@@ -458,18 +468,18 @@ class _Widener:
             track.add(([(x, y)], False))
 
     @staticmethod
-    def _straighten(points: list[PointF], first: PointF, last: PointF) -> None:
+    def _straighten(track: _Track, first: PointF, last: PointF) -> None:
         """Drop an end that lies behind the join next to it."""
 
         def against(start, end, direction):
             across, down = sub(end[0], start[0]), sub(end[1], start[1])
             return add(f32(down * direction[1]), f32(across * direction[0])) < 0
 
-        if len(points) > 2:
-            if against(points[0], points[1], first):
-                points[0] = points[1]
-            if against(points[-2], points[-1], last):
-                points[-1] = points[-2]
+        if len(track.types) > 2:
+            if against(track.point(0), track.point(1), first):
+                track.numbers[:2] = track.numbers[2:4]
+            if against(track.point(-2), track.point(-1), last):
+                track.numbers[-2:] = track.numbers[-4:-2]
 
 
 def widen(outline: Outline, pen: PenStyle, matrix: Matrix, *, inset: bool = False) -> Outline | None:

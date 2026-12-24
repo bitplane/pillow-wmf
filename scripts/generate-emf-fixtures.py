@@ -47,6 +47,7 @@ import emfplus_jpeg_kind_fixtures
 import emfplus_jpeg_sampling_fixtures
 import emfplus_old_jpeg_fixtures
 import emfplus_other_format_fixtures
+import emfplus_rare_form_fixtures
 import emfplus_record_fixtures
 import emfplus_refused_bmp_fixtures
 import emfplus_refused_icon_fixtures
@@ -441,6 +442,7 @@ def drawings():
     yield from emfplus_text_fixtures.cases()
     yield from emfplus_compositing_fixtures.cases()
     yield from emfplus_cap_fixtures.cases()
+    yield from emfplus_rare_form_fixtures.cases()
     yield from emfplus_record_fixtures.cases()
     yield from emfplus_image_fixtures.cases()
     yield from emfplus_refused_image_fixtures.cases()
