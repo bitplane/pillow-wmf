@@ -1212,6 +1212,21 @@ def test_opening_reads_only_what_it_needs():
         assert stream.total < 2000
 
 
+def test_each_page_has_its_own_description():
+    first, last = BytesIO(), BytesIO()
+    Image.new("L", (3, 3)).save(first, "EMF", description=("Program", "First"))
+    Image.new("L", (3, 3)).save(last, "EMF", description="Last")
+    pages = first.getvalue(), PAGES[0], last.getvalue()
+    with Image.open(BytesIO(spooled(*map(printed, pages)))) as image:
+        assert image.info["description"] == ("Program", "First")
+        image.seek(1)
+        assert "description" not in image.info
+        image.seek(2)
+        assert image.info["description"] == ("pillow-wmf", "Last")
+        image.load()
+        assert image.info["description"] == ("pillow-wmf", "Last")
+
+
 def test_other_files_are_turned_down_after_a_few_bytes():
     noise = random.Random(521)
     starts = b"", FILE[:16], FILE[:40], spooled(), spooled(record(DEVMODE, bytes(220))), spooled(record(1, bytes(40)))
