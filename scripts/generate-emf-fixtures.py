@@ -67,6 +67,7 @@ import frame_micrometre_fixtures
 import half_pixel_fixtures
 import malformed_emf_cases
 import pal_indices_pattern_cases
+import postscript_italic_cases
 import rare_form_fixtures
 import saved_image_fixtures
 import scaled_em_fixtures
@@ -476,6 +477,7 @@ def drawings():
     yield from aligned_extent_fixtures.cases()
     yield from accent_fixtures.cases()
     yield from vertical_face_cases.emf_cases()
+    yield from postscript_italic_cases.cases()
     yield from vertical_text_cases.emf_cases()
     yield from composite_fixtures.cases()
     yield from direction_fixtures.cases()

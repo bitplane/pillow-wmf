@@ -5,7 +5,10 @@ widths of the vertical face tell which are on their side. It is made for many se
 has the answers by the character set asked for, also by the numbers of glyphs and by what is drawn, then the characters
 that each code page has in two bytes. ``cells.zip`` has opaque text in fonts of ours in three colors, as ``cells``
 lists it, and ``metrics.json.gz`` the metrics of the same glyphs at an em of 1000 and 2000 pixels. ``faces.json.gz``
-has the faces that names with an @ give.
+has the faces that names with an @ give, and ``advances.json.gz`` the widths of glyphs in regular and simulated bold.
+
+``slants.json.gz`` has the outlines of glyphs in simulated italic of fonts with PostScript outlines that differ in one
+thing each from a plain one for Latin 1, and ``slants.zip`` how some of them are drawn.
 """
 
 import argparse
@@ -22,6 +25,7 @@ from io import BytesIO
 from itertools import combinations
 from pathlib import Path
 
+import cff_font
 import kerning_font
 import vertical_font
 from PIL import Image
@@ -167,6 +171,118 @@ def overhanging_fonts():
         yield name, kerning_font.font_bytes(name, glyphs, features, cells=heights, cff=curved, **options)
 
 
+def _as_cid(font):
+    """Key the glyphs by number, as the fonts of East Asia do."""
+    from fontTools.cffLib import FDArrayIndex, FDSelect, FontDict
+
+    table = font["CFF "].cff
+    top = table.topDictIndex[0]
+    names = font.getGlyphOrder()
+    keyed = [".notdef", *(f"cid{number:05}" for number in range(1, len(names)))]
+    strings, private = top.CharStrings, top.Private
+    shapes = {new: strings[old] for old, new in zip(names, keyed, strict=True)}
+    cmap = {code: keyed[names.index(name)] for code, name in font.getBestCmap().items()}
+    font["hmtx"].metrics = {new: font["hmtx"].metrics[old] for old, new in zip(names, keyed, strict=True)}
+    entry = FontDict()
+    entry.setCFF2(False)
+    entry.FontName, entry.Private = top.FullName.replace(" ", "") + "-One", private
+    top.FDArray = FDArrayIndex()
+    top.FDArray.append(entry)
+    top.FDSelect = FDSelect()
+    top.FDSelect.gidArray = [0] * len(names)
+    top.ROS, top.CIDCount = ("Adobe", "Identity", 0), len(names)
+    del top.Private
+    top.rawDict.pop("Private", None)
+    top.charset = keyed
+    strings.charStrings = {name: number for number, name in enumerate(keyed)}
+    strings.charStringsIndex.items = [shapes[name] for name in keyed]
+    strings.charStringsIndex.fdArray, strings.charStringsIndex.fdSelect = top.FDArray, top.FDSelect
+    font.setGlyphOrder(keyed)
+    for table in font["cmap"].tables:
+        table.cmap = cmap
+    font["post"].formatType = 3
+
+
+def _leaning(font, *, post=0, cff=0, italic=False, bold=False):
+    font["post"].italicAngle = post
+    if cff:
+        font["CFF "].cff.topDictIndex[0].ItalicAngle = cff
+    if italic or bold:
+        font["OS/2"].fsSelection = italic * 1 | bold * 0x20
+        font["OS/2"].usWeightClass = 700 if bold else 400
+        font["head"].macStyle = bold * 1 | italic * 2
+
+
+def _paged(font, pages, version=3):
+    font["OS/2"].ulCodePageRange1, font["OS/2"].version = pages, version
+
+
+def _scaled(font, units):
+    from fontTools.ttLib.scaleUpem import scale_upem
+
+    scale_upem(font, units)
+
+
+SLANTED = {
+    "Plain": lambda font: None,
+    "Units": lambda font: _scaled(font, 2048),
+    "Keyed": _as_cid,
+    "Cyrillic": lambda font: _paged(font, 0b101),
+    "Pageless": lambda font: _paged(font, 0, 0),
+    "Japanese": lambda font: _paged(font, LATIN | JAPANESE),
+    "Japanese Only": lambda font: _paged(font, JAPANESE),
+    "Lean Post": lambda font: _leaning(font, post=-12),
+    "Lean Names": lambda font: _leaning(font, cff=-12),
+    "Lean Both": lambda font: _leaning(font, post=-12, cff=-12),
+    "Italic": lambda font: _leaning(font, post=-12, cff=-12, italic=True),
+    "Bold": lambda font: _leaning(font, bold=True),
+}
+SLANTED_NAME = "Pillow WMF Slant "
+
+
+def slanted_fonts():
+    """The plain font with PostScript outlines, changed in one thing each, and one with tables for vertical text."""
+    from fontTools.ttLib import TTFont
+
+    for name, change in SLANTED.items():
+        family = SLANTED_NAME + name
+        font = TTFont(BytesIO(cff_font.font_bytes()), recalcTimestamp=False)
+        top = font["CFF "].cff
+        top.fontNames, top.topDictIndex[0].FullName = [family.replace(" ", "")], family
+        top.topDictIndex[0].FamilyName = family
+        for record in font["name"].names:
+            text = {1: family, 3: family, 4: family, 6: family.replace(" ", "")}.get(record.nameID)
+            if text:
+                record.string = text
+        change(font)
+        stream = BytesIO()
+        font.save(stream)
+        yield family, stream.getvalue()
+    glyphs = {".notdef": (None, 500, (50, 0, 400, 500)), "A": (0x41, 600, (50, 0, 550, 700))}
+    family = SLANTED_NAME + "Tall"
+    yield family, kerning_font.font_bytes(family, glyphs, "", pages=LATIN, cells={"A": (940, 100)}, cff=True)
+
+
+# The family, em, angle, weight, italic, quality and text of the cells of ``slants.zip``.
+SLANTED_CELLS = (
+    *(
+        ("Plain", em, angle, weight, italic, quality, "AC")
+        for em in (14, 20, 30, 48, 100)
+        for angle in (0, 300, 900)
+        for weight in (400, 700)
+        for italic in (0, 1)
+        for quality in (3, 4, 5)
+    ),
+    *(
+        (name, em, 0, 400, 1, quality, "AC")
+        for name in SLANTED
+        if name != "Plain"
+        for em in (30, 100)
+        for quality in (3, 4)
+    ),
+)
+
+
 OVERHANGING = "Pillow WMF Curved Over", "Pillow WMF Over"
 CURVED = tuple(
     f"Pillow WMF Curved {name}" for name in ("Whole", "Origins", "Windows", "Typographic", "Horizontal", "Low", "All")
@@ -227,6 +343,7 @@ class Fonts:
         self.face = bind(gdi, "GetTextFaceW", integer, pointer, integer, ctypes.c_wchar_p)
         self.widths = bind(gdi, "GetCharWidth32W", wintypes.BOOL, pointer, uint, uint, pointer)
         self.widths_of_glyphs = bind(gdi, "GetCharWidthI", wintypes.BOOL, pointer, uint, uint, pointer, pointer)
+        self.extents = bind(gdi, "GetTextExtentPoint32W", wintypes.BOOL, pointer, ctypes.c_wchar_p, integer, pointer)
         self.outline = bind(gdi, "GetGlyphOutlineW", dword, pointer, uint, uint, pointer, dword, pointer, pointer)
         self.metrics = bind(gdi, "GetTextMetricsW", wintypes.BOOL, pointer, pointer)
         self.data = bind(gdi, "GetFontData", dword, pointer, dword, dword, pointer, dword)
@@ -243,8 +360,8 @@ class Fonts:
         self.flush = bind(gdi, "GdiFlush", wintypes.BOOL)
 
     @contextmanager
-    def chosen(self, family, em, *, charset=1, angle=0, weight=400, italic=0):
-        handle = self.create(-em, 0, angle, angle, weight, italic, 0, 0, charset, 0, 0, 3, 0, family)
+    def chosen(self, family, em, *, charset=1, angle=0, weight=400, italic=0, quality=3):
+        handle = self.create(-em, 0, angle, angle, weight, italic, 0, 0, charset, 0, 0, quality, 0, family)
         previous = self.select(self.dc, handle)
         try:
             name = ctypes.create_unicode_buffer(64)
@@ -253,6 +370,17 @@ class Fonts:
         finally:
             self.select(self.dc, previous)
             self.delete(handle)
+
+    def width(self, code):
+        """The advance of a character as GDI tells it."""
+        value = ctypes.c_int()
+        return value.value if self.widths(self.dc, code, code, ctypes.byref(value)) else None
+
+    def extent(self, text):
+        """The width and height of a run."""
+        size = wintypes.SIZE()
+        self.extents(self.dc, text, len(text), ctypes.byref(size))
+        return size.cx, size.cy
 
     def glyph_metrics(self, code, *, native=False):
         """The box, origin and advance of a glyph, and its outline's bytes."""
@@ -457,6 +585,62 @@ def ask_faces(native, output, files):
     save(output / "faces.json.gz", answers)
 
 
+def ask_slants(native, output, files):
+    """The outlines and cells of simulated italic, and the style of the face that was chosen."""
+    gdi, dc, bits = native
+    fonts, answers = Fonts(gdi, dc), []
+    fonts.mode(dc, 2)
+    fonts.paper(dc, 0x808080)
+    fonts.align(dc, 24)
+    styles = [(weight, italic) for weight in (400, 700) for italic in (0, 1)]
+    with zipfile.ZipFile(output / "slants.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        for family, path in files.items():
+            try:
+                with private_fonts([path]):
+                    for em, angle in ((1000, 0), (2000, 0), (1000, 300), (1000, 900), (100, 0), (20, 0)):
+                        for weight, italic in styles:
+                            with fonts.chosen(family, em, angle=angle, weight=weight, italic=italic) as face:
+                                metrics = ctypes.create_string_buffer(60)
+                                fonts.metrics(dc, metrics)
+                                outlines = [fonts.glyph_metrics(ord(character), native=True) for character in "AC"]
+                                texts = [fonts.width(65), fonts.extent("A"), fonts.extent("AA")]
+                                answers.append(
+                                    [family, em, angle, weight, italic, face, metrics.raw.hex(), outlines, texts]
+                                )
+                    for number, (name, em, angle, weight, italic, quality, text) in enumerate(SLANTED_CELLS):
+                        if SLANTED_NAME + name != family:
+                            continue
+                        ctypes.memset(bits, 255, SIDE * SIDE * 4)
+                        style = {"angle": angle, "weight": weight, "italic": italic, "quality": quality}
+                        with fonts.chosen(family, em, **style):
+                            fonts.draw(dc, CENTER, CENTER, 0, None, text, len(text), None)
+                        fonts.flush()
+                        stream = BytesIO()
+                        data = ctypes.string_at(bits, SIDE * SIDE * 4)
+                        Image.frombytes("RGB", (SIDE, SIDE), data, "raw", "BGRX").save(stream, "PNG")
+                        archive.writestr(f"{number}.png", stream.getvalue())
+            except OSError as error:
+                answers.append([family, f"refused: {error}"])
+                print(family, error, flush=True)
+    save(output / "slants.json.gz", answers)
+
+
+def ask_advances(native, output, files):
+    """The widths of glyphs and runs of fonts with PostScript outlines, in regular and simulated bold."""
+    gdi, dc, _ = native
+    fonts, answers = Fonts(gdi, dc), []
+    for family, path in files.items():
+        with private_fonts([path]):
+            for name in (f"@{family}", family):
+                for em in (*range(8, 60), 81, 82, 100, 117, 118, 150, 200, 500, 1000):
+                    for weight in (400, 700):
+                        with fonts.chosen(name, em, weight=weight) as face:
+                            widths = [fonts.width(ord(character)) for character in "\u4e00A"]
+                            extents = [fonts.extent(text)[0] for text in ("\u4e00", "\u4e00\u4e00", "A", "AA")]
+                            answers.append([name, face, em, weight, widths, extents])
+    save(output / "advances.json.gz", answers)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -468,12 +652,19 @@ def main():
             files[family] = Path(folder) / f"{family}.{'otf' if 'Curved' in family else 'ttf'}"
             files[family].write_bytes(data)
         curved = {family: path for family, path in files.items() if not family.startswith(NAME)}
-        with reference_surface(12 * 256, 12 * 256) as native:
-            ask_turned(native, output, files)
+        slanted = {}
+        for number, (family, data) in enumerate(slanted_fonts()):
+            slanted[family] = Path(folder) / f"slant{number}.otf"
+            slanted[family].write_bytes(data)
+        with reference_surface(SIDE, SIDE) as native:
+            ask_slants(native, output, slanted)
         with reference_surface(16, 16) as native:
             ask_faces(native, output, curved)
+            ask_advances(native, output, {family: files[family] for family in (CURVED[0], CURVED[-1])})
         with reference_surface(SIDE, SIDE) as native:
             ask_cells(native, output, [files[family] for family in CURVED + OVERHANGING])
+        with reference_surface(12 * 256, 12 * 256) as native:
+            ask_turned(native, output, files)
 
 
 if __name__ == "__main__":
