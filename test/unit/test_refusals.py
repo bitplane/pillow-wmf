@@ -54,6 +54,42 @@ REFUSALS = {
     ): "caller choice: Pillow without ImageCms cannot convert CMYK or CIELab colours",
     # The refusal an image's first decoding gave, kept with the image and raised again.
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
+    (
+        "emfplus/recorder.py",
+        "gdi_fallback",
+        "Dual files, with GDI records beside those of EMF+, are not written yet",
+    ): "#699",
+    (
+        "emfplus/recorder.py",
+        "Recorder.__init__",
+        "Windows writes version 1.1 alone, also for a program that asks for 1.0",
+    ): NO_RECORD,
+    ("emfplus/recorder.py", "Recorder.draw_image", "draw_image: version 1.0 has no effects"): NO_RECORD,
+    (
+        "emfplus/recorder.py",
+        "Recorder.draw_image",
+        "draw_image: a metafile needs a source, since its own size is not found yet",
+    ): "#699",
+    (
+        "emfplus/recorder.py",
+        "Recorder._own_size",
+        "draw_image: a point as place needs a bitmap, and its source in pixels",
+    ): "#699",
+    (
+        "emfplus/recorder.py",
+        "Recorder.set_smoothing_mode",
+        "set_smoothing_mode: version 1.0 has only one kind of anti-aliasing",
+    ): NO_RECORD,
+    (
+        "emfplus/object_table.py",
+        "_Form._of_windows",
+        "Windows writes the pixels of a bitmap as a PNG file of its own encoder; give the file with Bitmap.from_file",
+    ): "#699",
+    (
+        "emfplus/object_table.py",
+        "_of_emf_plus_only",
+        "It is not known what Windows keeps of a dual metafile as an image if a program drew with GDI in it",
+    ): "#699",
     ("emfplus/inks.py", "PatternInk._image", "Texture brushes with {}"): WRAPPED,
     (
         "emfplus/jpeg_files.py",
