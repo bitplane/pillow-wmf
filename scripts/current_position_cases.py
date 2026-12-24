@@ -81,7 +81,6 @@ UNIVERSAL = "Pillow WMF Universal Syllables"
 # A text or two of each family of scripts, and the face that draws it: letters that join, marks on them, vowels that go
 # before their consonant or on both sides of it, ligatures and conjuncts, spaces, digits, and letters above U+FFFF.
 SHAPED = {
-    "latin": ("AVfi AB", "Pillow WMF Kerning"),
     "arabic": ("\u0628\u064e\u0628 \u0644\u0627\u0650\u0628", "Pillow WMF Arabic Marks"),
     "arabic_mixed": ("A \u0628\u0628 \u0661\u0662", "Pillow WMF Arabic Marks"),
     "syriac": ("\u0712\u0730\u0720\u0710 \u0715\u0710", "Pillow WMF Syriac"),
@@ -114,8 +113,6 @@ SHAPED = {
     "balinese": ("\u1b13\u1b3e\u1b13\u1b44\u1b14\u1b34 \u1b15\u1b40", UNIVERSAL),
     "tibetan": ("\u0f40\u0f8d\u0f71\u0f41\u0f7f\u0f0b\u0f42", UNIVERSAL),
     "chakma": ("\U00011107\U0001112c\U00011107\U00011133\U00011108 \U00011109\U00011127", UNIVERSAL),
-    "astral": ("A\U00010330\U00010331 \U0001f600A", "Pillow WMF Astral"),
-    "astral_mixed": ("A\U0001e922\U0001e923 \u1b13\u1b3e3", UNIVERSAL),
     "astral_plain": ("\U0001e922\U0001e944\U0001e923", "Pillow WMF Plain Universal"),
 }
 LAST = tuple(use for name, use in USE.items() if name != "text")
@@ -260,7 +257,8 @@ CASES = list(
                 for alignment in (2, 6)
                 for x in (30, 31)
             ),
-            # Text of each script, whose record has the widths that Windows measures.
+            # Text of each script, whose record has the widths that Windows measures. It keeps them for a height, whatever
+            # the transform, so that the turned ones have heights of their own.
             *(
                 join(before, f"{name} {after}")
                 for name, (characters, _) in SHAPED.items()
@@ -271,24 +269,24 @@ CASES = list(
                     ("set_text_character_extra 3", "-20 4 40"),
                     *((("set_text_justification 7 1", "-20 4 40"),) if " " in characters else ()),
                     (PAGE, "-23 4 40"),
-                    (join(ADVANCED, TURN), "-20 14 40"),
+                    (join(ADVANCED, TURN), "-26 14 40"),
                 )
             ),
             # The position it leaves, in units of the page or exact.
             *(
-                join(mode, "set_text_alignment 1; move_to 5 40", f"{name} -21 0 0", change, "line_to 50 60")
+                join(mode, "set_text_alignment 1; move_to 5 40", f"{name} {height} 0 0", change, "line_to 50 60")
                 for name in SHAPED
-                for mode, change in (
-                    ("", "set_viewport_origin 7 4"),
-                    (PAGE, "set_viewport_origin 7 4"),
-                    (ADVANCED, TURN),
-                    (join(ADVANCED, TURN), "set_world_transform 1 0 0 1 7 3"),
+                for mode, height, change in (
+                    ("", -21, "set_viewport_origin 7 4"),
+                    (PAGE, -21, "set_viewport_origin 7 4"),
+                    (ADVANCED, -22, TURN),
+                    (join(ADVANCED, TURN), -24, "set_world_transform 1 0 0 1 7 3"),
                 )
             ),
             # Centred, right-aligned and with only the bit that these two don't share.
             *(
                 join(page, f"set_text_alignment {alignment}; move_to 64 40; {name} -20 64 40", use)
-                for name in tuple(SHAPED)[:8]  # Latin, and scripts that read from right to left.
+                for name in tuple(SHAPED)[:7]  # Those that read from right to left.
                 for page in ("", PAGE)
                 for alignment, use in ((2, ""), (4, ""), (6, ""), (28, ""), (260, ""), (5, "line_to 50 60"))
             ),

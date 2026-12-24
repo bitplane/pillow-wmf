@@ -234,6 +234,11 @@ def run_cases():
         at = position(dc)
         return close(dc), at
 
+    def bits_of(metafile):
+        buffer = ctypes.create_string_buffer(read_bits(metafile, 0, None))
+        read_bits(metafile, len(buffer), buffer)
+        return buffer.raw.hex()
+
     def played_path(metafile, size):
         """The path that playing leaves, before the end of the file restores the DC."""
         paths = []
@@ -257,6 +262,12 @@ def run_cases():
                 steps = list(parse(case))
                 bracketed = cases["bracketed"](steps)
                 result = seen[case] = {}
+                if any(name in cases["SHAPED"] for name, _ in steps):
+                    # Its first record is of a font that no other DC has drawn with.
+                    with surface(128, 128) as (_, dc, _bits):
+                        metafile, _ = record(dc, steps)
+                        result["first records"] = bits_of(metafile)
+                        delete(metafile)
                 with surface(128, 128) as (_, dc, bits):
                     perform(dc, steps)
                     result["position"] = position(dc)
@@ -267,9 +278,7 @@ def run_cases():
                     result["path"] = exact_path(dc)
                 with surface(128, 128) as (_, dc, bits):
                     metafile, result["recording position"] = record(dc, steps)
-                    buffer = ctypes.create_string_buffer(read_bits(metafile, 0, None))
-                    read_bits(metafile, len(buffer), buffer)
-                    result["records"] = buffer.raw.hex()
+                    result["records"] = bits_of(metafile)
                     play(dc, metafile, ctypes.byref(wintypes.RECT(0, 0, 128, 128)))
                     gdi.GdiFlush()
                     result["played"] = recording["drawn_spans"](bits)
