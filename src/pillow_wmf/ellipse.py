@@ -552,7 +552,7 @@ class BoxFigures:
             advanced = advanced and self.state.pen.style != PS_NULL and not pen.cosmetic
         width = self._inside_frame(pen)
         covered = width > min(abs(a["right"] - a["left"]), abs(a["bottom"] - a["top"]))
-        box = self._advanced_box(name, a, 0 if covered else width) if advanced or width else None
+        box = self._advanced_box(name, a, 0 if covered else width, pen) if advanced or width else None
         if not advanced:
             inset, box = box, self.compatible_box(name, a)
             box = replace(box, corners=inset.corners) if inset else box
@@ -583,18 +583,24 @@ class BoxFigures:
         """Whether shapes are drawn as in GM_ADVANCED, as they still are with a world transform it left behind."""
         return self.mapping.graphics_mode == GM_ADVANCED or self.mapping.world != IDENTITY_TRANSFORM
 
-    def _advanced_box(self, name, a, inside_frame) -> ShapeBox:
+    def _advanced_box(self, name, a, inside_frame, pen) -> ShapeBox:
         """The box of a GM_ADVANCED call.
 
         Its paths use the transformed 28.4 box itself, lower-right inclusive.
         The integer box takes the ceiling of each edge.
         """
         box = self.mapping.shape_box(a["left"], a["top"], a["right"], a["bottom"], clockwise=self._clockwise)
-        corners = self.mapping.shape_corners(box, inside_frame=inside_frame)
-        if name != "rectangle":
-            corners = _wrapped_corners(corners)
-            if self.state.pen.style == PS_NULL:
-                corners = null_pen_corners(corners)
+        if name == "rectangle" and pen.cosmetic and not self.mapping.rotated:
+            # Two corners give the box, which keeps its pixels where nothing scales it.
+            corners = self.mapping.fixed_point(*box[:2]), self.mapping.fixed_point(*box[2:])
+            if not self.mapping.translation_only:
+                corners = _wrapped_corners(corners)
+            (x0, y0), (x1, y1) = corners
+            corners = (x0, y0), (x1, y0), (x1, y1), (x0, y1)
+        else:
+            corners = _wrapped_corners(self.mapping.shape_corners(box, inside_frame=inside_frame))
+        if name != "rectangle" and self.state.pen.style == PS_NULL:
+            corners = null_pen_corners(corners)
         xs, ys = zip(*corners, strict=True)
         bounds = min(xs), min(ys), max(xs), max(ys)
         return ShapeBox(*((value + 15) // 16 for value in bounds), bounds, corners)
