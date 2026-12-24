@@ -174,11 +174,16 @@ def test_explicit_advances_do_not_widen_thaana_signs_and_letters_with_them(text,
 
 
 @pytest.mark.parametrize(
-    ("face", "text", "script"), [("Plain Thai", KO + MAI_EK, "Thai"), ("Plain Thaana", HAA + ABAFILI, "Thaana")]
+    ("face", "text", "shown", "script"),
+    [
+        # This face has no U+0E02, but the older form of the mark.
+        ("Plain Thai", KO + MAI_EK, KO + "\uf70a", "Thai"),
+        ("Plain Thaana", HAA + ABAFILI, HAA + ABAFILI, "Thaana"),
+    ],
 )
-def test_a_face_without_layout_draws_its_own_letters_and_says_so(face, text, script):
+def test_a_face_without_layout_draws_its_own_letters_and_says_so(face, text, shown, script):
     laid = run(face, text)
-    assert sorted(drawn(laid)[0]) == sorted(text)
+    assert sorted(drawn(laid)[0]) == sorted(shown)
     (report,) = laid.context.fonts.substitutions
     assert report.reason == f"no {script} layout; Windows draws another font"
 

@@ -147,7 +147,7 @@ def test_a_font_with_some_digits_of_a_script_is_reported(tmp_path, count, report
 
 @pytest.mark.parametrize(
     ("text", "expected"),
-    [(NKO, True), (KA + GA, False), (KA + SIGN_E, True), (KA + JOINER + GA, True), (KA + ZWJ, True), ("A 1", False)],
+    [(NKO, True), (KA + GA, False), (KA + SIGN_E, True), (KA + JOINER + GA, True), (KA + ZWJ, True), ("A B", False)],
 )
 def test_only_text_that_the_font_changes_is_shaped(text, expected):
     face = FontFace.from_path(FONTS / FILES["Universal Syllables"])

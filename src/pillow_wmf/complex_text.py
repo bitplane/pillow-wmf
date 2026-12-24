@@ -30,11 +30,12 @@ that neither its ascent nor its descent falls short of the face's: the same
 ratio that brings either to the face's, the smaller one, at least three
 quarters, and only when it differs from one by more than about a fortieth.
 A face without OpenType Arabic layout, or without all ten digits of an
-Arabic script, cannot draw its items. One without layout for a script whose
-engine is of ``Without.OWN``, or without all ten of a script's digits
+Arabic script, cannot draw its items. Nor can one with rules for Latin and
+without all ten ordinary digits draw an item of those. One without what a
+script takes (``_lack``), or without all ten of a script's digits
 (``_ALL_TEN``), draws its own here and reports that Windows takes another of
-its fonts. Emoji and characters beyond U+FFFF are drawn with the font that
-Windows has for them.
+its fonts. Symbols and characters beyond U+FFFF that the face lacks are drawn
+with the font that Windows has for them.
 
 Explicit advances fit each item to its characters' (``uniscribe``). A run that
 takes one call of GDI is drawn under the run's own alignment. Otherwise the
@@ -88,7 +89,7 @@ ITEM_WORK = 60_000
 BASELINE = TextAlignment(vertical=TA_BASELINE)
 FALLBACK_FACE = LANGUAGE_PACK_FACE
 ARABIC_CHARSET = 178
-# The fonts that Windows draws emoji and characters beyond U+FFFF with in one without them: the first that has it.
+# The fonts that Windows draws symbols and characters beyond U+FFFF with in one without them: the first that has it.
 _BEYOND = (
     "Segoe UI Emoji",
     "Segoe UI Historic",
@@ -100,6 +101,14 @@ _BEYOND = (
     "SimSun-ExtG",
 )
 _WITH_EMOJI = frozenset(("segoe ui emoji", "segoe ui symbol"))
+# The categories of arrows and symbols.
+_SIGNS = frozenset(("So", "Sm"))
+_ORDINARY_LETTERS = (*range(ord("A"), ord("Z") + 1), *range(ord("a"), ord("z") + 1))
+_ORDINARY_DIGITS = range(ord("0"), ord("9") + 1)
+# The letters that a font without substitutions for a script needs both of, or Windows draws it in another.
+_BOTH_LETTERS = {"THAI": (0xE01, 0xE02), "HEBREW": (0x5D0, 0x5D1)}
+# The scripts that any layout in a font is enough for, even one that does nothing.
+_ANY_LAYOUT = frozenset(("SINHALA", "TIBETAN", "MONGOLIAN", "PHAGS-PA"))
 # The scripts items are told apart by; others go by their Unicode names.
 ARABIC, SYRIAC, NUMBER, NEUTRAL, COMMON = "ARABIC", "SYRIAC", "number", "neutral", "common"
 PLACEHOLDER = "dotted circle"
@@ -293,13 +302,15 @@ def has_complex(characters, face, spaced=False):
     So is one with a character beyond U+FFFF, which is one glyph and may come from another font.
 
     Letters of the other scripts in ``ENGINES`` are drawn like any others without these. But explicit advances
-    (``spaced``) don't part the letters of India in a face that has layout for them, nor the jamo of Hangul in any, and
-    in the first those of Thai fit them in a way of their own.
+    (``spaced``) don't part the letters of scripts with syllables in a face that Windows draws them with, nor the jamo
+    of Hangul in any, and those of Thai fit them in a way of their own where the face has layout.
     """
     others, along = set(), _scripts_along(characters)
     for character, script in zip(_whole(characters), along, strict=True):
         engine = ENGINES.get(script)
         if script in _DIGITS or character > "\uffff" or _presentation_form(character) or (engine and engine.joins):
+            return True
+        if script == NUMBER and _lacks_ordinary_digits(face):
             return True
         if engine:
             if _is_mark(character) or character in SARA_AM:
@@ -314,7 +325,10 @@ def has_complex(characters, face, spaced=False):
     plain = {_plain_engine(script, face, characters) for script in {*along} - ENGINES.keys()} if face.outline else ()
     if any(engine and engine.changes(face, characters) for engine in plain):
         return True
-    if spaced and (any(map(_is_jamo, characters)) or any(engine.shaper(face) for engine in syllables)):
+    laid_out = any(engine.shaper(face) for engine in syllables) or any(
+        ENGINES[script].syllables and script != HANGUL and _lack(script, face) is None for script in others
+    )
+    if spaced and (any(map(_is_jamo, characters)) or laid_out):
         return True
     if spaced and "HEBREW" in others and any(_replaces(engine, face) for engine in (ENGINES["HEBREW"], WESTERN_ENGINE)):
         return True
@@ -355,10 +369,34 @@ def lacking(characters, face):
 
 
 def _lack(script, face):
+    """What a face lacks for Windows to draw the letters of a script in it, None if nothing."""
     engine = ENGINES.get(script)
-    if engine and engine.without == Without.OWN and engine.shaper(face) is None:
-        return f"no {script.title()} layout"
-    return None
+    if script in _BOTH_LETTERS:
+        enough = engine.tag in face.substituted_scripts or all(map(face.cmap.get, _BOTH_LETTERS[script]))
+    elif script in _ANY_LAYOUT:
+        enough = engine.tag in face.layout_scripts
+    else:
+        enough = not engine or engine.without != Without.OWN or engine.shaper(face) is not None
+    return None if enough else f"no {script.title()} layout"
+
+
+def _lacks_ordinary_digits(face):
+    """Whether Windows takes items of ordinary digits from another font, as in one with rules for Latin without all."""
+    return (
+        face.outline
+        and not all(map(face.cmap.get, _ORDINARY_DIGITS))
+        and WESTERN_ENGINE.tag in face.substituted_scripts
+    )
+
+
+def takes_signs(characters, request, face, fonts):
+    """Whether one of the fonts that Windows has for symbols is there and draws one of a text, which ``face`` lacks."""
+    signs = {ord(one) for one in characters if unicodedata.category(one) in _SIGNS} if face.outline else ()
+    return any(
+        any(sign in found.cmap and sign not in face.cmap for sign in signs)
+        for family in (_BEYOND[:3] if signs else ())
+        if (found := fonts.installed_face(family, replace(request, charset=1)))
+    )
 
 
 def _lacking_digits(character, face):
@@ -428,7 +466,9 @@ def itemize_letters(characters, indices):
     """The items of a left-to-right level, as ``itemize``'s, which tells its letters' scripts apart too."""
     letters = []
     for index, script in zip(indices, _scripts_along(characters[index] for index in indices), strict=True):
-        apart = script in ENGINES and ENGINES[script].syllables
+        apart = script in ENGINES and (
+            ENGINES[script].syllables or (script in ("THAI", "LAO") and letters and letters[-1][0] != script)
+        )
         if letters and unicodedata.combining(characters[index]) and not apart:
             owner, members = letters[-1]
             if owner in _MARKED_APART:
@@ -767,12 +807,10 @@ ENGINES = {
     SYRIAC: _Engine("syrc", _syriac_glyphs, Without.OWN, joins=True),
     "HEBREW": _Engine("hebr", _apart("hebrew"), Without.ENGINE),
     "THAANA": _Engine("thaa", _apart("thaana"), Without.OWN),
-    "THAI": _Engine("thai", _apart("thai"), Without.OWN),
+    "THAI": _Engine("thai", _apart("thai"), Without.ENGINE),
     "LAO": _Engine("lao ", _apart("lao"), Without.ENGINE),
-    **{
-        script: _syllables(tag, Without.OWN)
-        for script, tag in (*_INDIAN.items(), (SINHALA, "sinh"), (KHMER, "khmr"), (MYANMAR, "mym2"))
-    },
+    **{script: _syllables(tag, Without.OWN) for script, tag in (*_INDIAN.items(), (SINHALA, "sinh"), (KHMER, "khmr"))},
+    MYANMAR: _syllables("mym2", Without.ENGINE),
     HANGUL: _syllables("hang", Without.ENGINE),
     **{
         script: _syllables(tag, Without.OWN if script in ("MONGOLIAN", "PHAGS-PA", "TIBETAN") else Without.ENGINE)
@@ -903,13 +941,32 @@ class ComplexRun:
             return None
         if script in _DIGITS:
             return not all(self.strike.cmap.get(ord(digit)) for digit in _DIGITS[script])
+        if script == NUMBER and self._digits:
+            return self._digits
         if joining_type(character) == "T" or zero_width(character) or character in VARIATIONS:
             return None
         if script in ENGINES and ENGINES[script].syllables and _is_mark(character):
             return None
-        if (character > "\uffff" or unicodedata.category(character) == "So") and (other := self._other(character)):
+        if (character > "\uffff" or unicodedata.category(character) in _SIGNS) and (other := self._other(character)):
             return other
         return not self.strike.cmap.get(ord(character)) and (character < "\U00010000" or script in ENGINES)
+
+    @cached_property
+    def _digits(self):
+        """The strike of the face that draws items of ordinary digits, None where the run's own does."""
+        fonts, own = self.context.fonts, self.strike
+        if not _lacks_ordinary_digits(own.face):
+            return None
+        request = replace(own.request, charset=1, underline=False, strikeout=False)
+        face = fonts.installed_face(FALLBACK_FACE, request)
+        if face is None:
+            lacked = next(digit for digit in _ORDINARY_DIGITS if not own.cmap.get(digit))
+            if face := fonts.covering_face(request, lacked):
+                fonts.report_fallback(own.request, face)
+        if face is None or not all(map(face.cmap.get, _ORDINARY_DIGITS)):
+            fonts.report_unshaped(own.request, own.face, "not all ordinary digits")
+            return None
+        return self._scaled(replace(request, face_name=face.family), face)
 
     def _only_fallback_has(self, script, index):
         """Whether a mark of a script whose letters do not join is in the fallback face and not in the run's."""
@@ -944,7 +1001,10 @@ class ComplexRun:
             ruled = shaper is not None
             if engine is None and max(_whole(text)) > "\uffff":
                 engine = WESTERN_ENGINE
-        if shaper or (engine and engine.without == Without.ENGINE):
+        enough = engine and (
+            engine.without == Without.ENGINE or script in _ANY_LAYOUT and not _lack(script, strike.face)
+        )
+        if shaper or enough:
             item = self._shape_with(engine, shaper, strike, text, indices, backward)
             item.ruled = ruled
             return item
@@ -1074,7 +1134,8 @@ class ComplexRun:
     def _other(self, character):
         """The strike of the face that draws a symbol or a character beyond U+FFFF; None where the run's own does.
 
-        Windows takes emoji from their font even if the run's has them, unless that is one of its own two for symbols.
+        Windows takes emoji from their font even if the run's has them, unless that is one of its own two for symbols
+        or an ordinary font of western letters. Which of those a font needs isn't known; here it is the alphabet.
         """
         if character not in self._others:
             self._others[character] = self._found(character)
@@ -1082,7 +1143,11 @@ class ComplexRun:
 
     def _found(self, character):
         fonts, own, code = self.context.fonts, self.strike, ord(character)
-        emoji = unicodedata.category(character) == "So" and own.face.family.casefold() not in _WITH_EMOJI
+        emoji = (
+            unicodedata.category(character) == "So"
+            and own.face.family.casefold() not in _WITH_EMOJI
+            and not all(map(own.cmap.get, _ORDINARY_LETTERS))
+        )
         has = own.cmap.get(code)
         request = replace(own.request, charset=1, underline=False, strikeout=False)
         for family in _BEYOND[: 1 if emoji else 0] if has else _BEYOND:

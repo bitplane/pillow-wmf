@@ -132,6 +132,7 @@ on:
           - western
           - installed-fonts
           - shaped-text
+          - script-layouts
           - vertical-faces
           - vertical-places
           - vertical-boxes

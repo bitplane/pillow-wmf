@@ -380,7 +380,7 @@ def test_spaces_among_sinhala_letters_keep_their_width():
         ("Malayalam", "\u0d15", "Indic"),
         ("Sinhala", SINHALA_KA, "Clusters"),
         ("Khmer", KHMER_KA + KHMER_E, "Syllables"),
-        ("Myanmar", MYANMAR_KA + MYANMAR_E, "Syllables"),
+        ("", MYANMAR_KA + MYANMAR_E, "Syllables"),  # Windows takes no other font for Myanmar.
     ],
 )
 def test_a_font_without_layout_draws_its_own_letters_and_that_is_reported(tmp_path, script, letter, face):
@@ -390,7 +390,7 @@ def test_a_font_without_layout_draws_its_own_letters_and_that_is_reported(tmp_pa
             del font[tag]
         font.save(tmp_path / "plain.ttf")
     plain = FontFace.from_path(tmp_path / "plain.ttf")
-    for face, reasons in ((whole, []), (plain, [f"no {script} layout; Windows draws another font"])):
+    for face, reasons in ((whole, []), (plain, [f"no {script} layout; Windows draws another font"] if script else [])):
         fonts = FontCollection([face])
         dc = RasterContext(60, 60, fonts=fonts, background="white")
         dc.select_object(dc.create_font(FontRequest(height=-40, charset=1, quality=3, face_name=face.family)))
