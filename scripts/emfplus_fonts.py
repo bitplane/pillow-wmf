@@ -116,7 +116,6 @@ STRING_FONTS = [
         "indic-positions.ttf",
         "indic-alternates.ttf",
         "indic-signs.ttf",
-        "indic-widths.ttf",
         "hangul-more.ttf",
         "upright-cff.otf",
         "styles.ttf",
