@@ -205,14 +205,13 @@ class RasterPainter:
         """Apply a realized source."""
         bitmap, horizontal, vertical = transfer.bitmap, transfer.horizontal, transfer.vertical
         operation, mode, pad_bounds = transfer.operation, transfer.mode, transfer.pad_bounds
-        transparent, mask, blend = transfer.transparent, transfer.mask, transfer.blend
+        mask, blend = transfer.mask, transfer.blend
         coverage = bitmap.coverage
         table = (operation >> 16) & 255
         if (
             table == 0xCC
             and coverage is None
             and mask is None
-            and transparent is None
             and pad_bounds is None
             and isinstance(horizontal, BlitAxis)
             and abs(horizontal.step) == 1
@@ -248,7 +247,7 @@ class RasterPainter:
         column_samples = [clipped_samples(horizontal.samples(x, mode), width) for x in columns]
         cost = len(columns) * (1 if type(bitmap) is RGBBitmap else FILTERED_PAINT)
         rows = None
-        if reducer is not None and mask is None and transparent is None and blend is None:
+        if reducer is not None and mask is None and blend is None:
             rows = self._source_rows(
                 reducer, columns, column_samples, source_left, source_right, pad_bounds is not None
             )
@@ -291,8 +290,6 @@ class RasterPainter:
                     if not in_source and pad_bounds is None:
                         continue
                     source = source if in_source else (0, 0, 0)
-                    if transparent is not None and tuple(channel & 255 for channel in source) == transparent:
-                        continue
                     if op_table == 0xCC:
                         # SRCCOPY's truth table selects the source in every channel.
                         r, g, b = source if blend is None else blend(source, pixels[x, y], x, y)
