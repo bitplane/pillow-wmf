@@ -12,7 +12,7 @@ from pillow_wmf.constants import PS_SOLID
 from pillow_wmf.emf import Recorder
 from pillow_wmf.emfplus import Points, Writer, drawing, fixed
 from pillow_wmf.emfplus.brushes import PathGradientBrush, SolidBrush
-from pillow_wmf.emfplus.constants import CombineMode
+from pillow_wmf.emfplus.constants import CombineMode, LineStyle
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.regions import Region
@@ -95,6 +95,11 @@ def compound(writer):
     writer.add(drawing.DrawLines(Points.floats(POINTS[:2]), pen=0))
 
 
+def dashes(writer):
+    writer.define(0, Pen(3.0, SolidBrush(RED), line_style=LineStyle.DOT))
+    writer.add(drawing.DrawLines(Points.floats(POINTS), pen=0))
+
+
 def containers(writer):
     writer.add(*[fixed.Save(1)] * COUNT)
 
@@ -105,7 +110,7 @@ def wide_curve(writer):
 
 
 GDI = [text, outline, widened, saves, poly_draw, poly_polygon, gradient, region]
-GDIPLUS = [string, glyphs, rectangles, path_gradient, plus_region, compound, containers, wide_curve]
+GDIPLUS = [string, glyphs, rectangles, path_gradient, plus_region, compound, dashes, containers, wide_curve]
 
 
 def data_of(draw) -> bytes:

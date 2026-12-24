@@ -22,10 +22,9 @@ class Limits:
     ``max_bytes`` is how large the file may be, once it is unpacked if it is
     compressed. Give a larger number to read a larger file. Its records are read
     as they are drawn, so the largest of them says how much memory it takes: a
-    plain line of a million points takes about 40 MB, a smooth line or a thin
-    curve of GDI+ with as many up to 270 MB, and a wide curve about 650 MB. Of a
-    spool file it is how large each page may be, and how much memory its fonts
-    may take together.
+    plain line of a million points takes about 40 MB, and a smooth, wide or
+    curved one of GDI+ up to about 400 MB. Of a spool file it is how large each
+    page may be, and how much memory its fonts may take together.
 
     A few kinds of records take hundreds of times their size, such as text of
     millions of characters. What one of those takes may be 16 times ``max_bytes``,
@@ -101,6 +100,7 @@ RECTANGLE_BYTES = 1 << 9
 PLUS_RECTANGLE_BYTES = 1 << 8
 REGION_NODE_BYTES = 160
 PEN_NUMBER_BYTES = 128
+DASH_POINT_BYTES = 32
 # The pixels of a picture that add its allowances for points and painted pixels
 # once more, so that covering a large one takes no greater part of them than
 # covering a small one.

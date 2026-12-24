@@ -273,8 +273,11 @@ def _inner_pixels(figures: Outline, area: Iterable[Outline], stage: Stage) -> li
     first = next(stroked, None)
     if not inside or first is None:
         return []
-    xs, ys = zip(*(point for vertices in inside for point in vertices), strict=True)
-    box = min(xs) >> 4, min(ys) >> 4, (max(xs) >> 4) + 1, (max(ys) >> 4) + 1
+
+    def pixel(end, axis):
+        return end(point[axis] for vertices in inside for point in vertices) >> 4
+
+    box = pixel(min, 0), pixel(min, 1), pixel(max, 0) + 1, pixel(max, 1) + 1
     visible = max(min(box[3], clip[3]) - max(box[1], clip[1]), 0)
     charge_geometry_points(8 * (box[3] - box[1] - visible))  # About what a row takes.
     rows = Area.rows(whole_pixels(inside, figures.winding, box))
