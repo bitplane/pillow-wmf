@@ -157,10 +157,18 @@ class StandardStems:
     widths: tuple[int, ...] = (STANDARD_STEM,)
     # The font dictionary that each glyph takes its width from, where there are several.
     chosen: bytes | tuple[int, ...] = ()
+    # The wider of the standard widths of upright and of level stems.
+    wider: tuple[int, ...] = (STANDARD_STEM,)
 
     def __getitem__(self, glyph: int) -> int:
+        return self._of(self.widths, glyph)
+
+    def widest(self, glyph: int) -> int:
+        return self._of(self.wider, glyph)
+
+    def _of(self, widths, glyph):
         chosen = self.chosen[glyph] if glyph < len(self.chosen) else 0
-        return self.widths[chosen] if chosen < len(self.widths) else STANDARD_STEM
+        return widths[chosen] if chosen < len(widths) else STANDARD_STEM
 
     @classmethod
     def read(cls, font: TTFont, tag: str) -> "StandardStems":
@@ -170,22 +178,28 @@ class StandardStems:
             with reading_font():
                 top = font[tag].cff.topDictIndex[0]
                 if not hasattr(top, "FDArray"):
-                    return cls((_standard_stem(top.Private),))
+                    return cls._stated([top.Private])
                 chosen = tuple(top.FDSelect.gidArray) if getattr(top, "FDSelect", None) is not None else ()
-                return cls(tuple(_standard_stem(member.Private) for member in top.FDArray), chosen)
+                return cls._stated([member.Private for member in top.FDArray], chosen)
         except FormatError:
             return cls()
 
+    @classmethod
+    def _stated(cls, dictionaries, chosen=()):
+        stated = [_stated_stems(private) or (STANDARD_STEM,) for private in dictionaries]
+        return cls(tuple(widths[0] for widths in stated), chosen, tuple(map(max, stated)))
 
-def _standard_stem(private) -> int:
-    """A private dictionary's StdVW, or StdHW without it."""
+
+def _stated_stems(private) -> tuple[int, ...]:
+    """A private dictionary's StdVW and StdHW, as far as it has them."""
+    stated = []
     for name in ("StdVW", "StdHW"):
         width = getattr(private, name, None)
         if isinstance(width, list):
             width = width[0] if width else 0  # The default instance's, of a variable font.
         if width and width > 0:
-            return min(width, 0x7FFF)  # A damaged one can be infinite.
-    return STANDARD_STEM
+            stated.append(min(width, 0x7FFF))  # A damaged one can be infinite.
+    return tuple(stated)
 
 
 def has_symbol_map(font: TTFont) -> bool:

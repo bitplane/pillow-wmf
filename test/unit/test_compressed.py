@@ -22,6 +22,7 @@ from pillow_wmf import (
     emf,
     play,
     render,
+    unpacking,
 )
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emfplus import Graphics
@@ -52,6 +53,12 @@ def member(data, flags=0, level=6, extra=b"AB\x02\0\0\0", name=b"drawing.emf", c
     checksum = (zlib.crc32(data) + ("checksum" in wrong)) & 0xFFFFFFFF
     trailer = struct.pack("<II", checksum, len(data) + ("size" in wrong))
     return header + zlib.compress(data, level, wbits=-15) + trailer
+
+
+def unpacked(stream):
+    """What a stream holds, and how many bytes that is stored in."""
+    contents = unpacking.unpacked(stream, Limits())
+    return contents.read(1 << 20), contents.stored
 
 
 def pieces(data, size):
@@ -117,7 +124,7 @@ def test_a_stream_may_give_less_than_it_is_asked_for():
             return super().read(min(size, 3) if size >= 0 else 3)
 
     data = metafile("EMF", count=50)
-    assert compressed.read(Slow(member(data, 31)), 1 << 20) == (data, len(member(data, 31)))
+    assert unpacked(Slow(member(data, 31))) == (data, len(member(data, 31)))
 
 
 def test_files_are_told_by_what_they_hold(tmp_path):
@@ -182,14 +189,15 @@ class Counted(BytesIO):
 @pytest.mark.parametrize("start", [b"", metafile("EMF"), metafile("WMF")])
 def test_opening_reads_and_unpacks_only_the_headers(monkeypatch, start):
     sizes = []
-    original = compressed.inflate
+    original = compressed.inflated
 
-    def inflate(inflater, piece, size):
-        content, damaged = original(inflater, piece, size)
-        sizes.append(len(content))
-        return content, damaged
+    def inflated(inflater, piece):
+        for content in original(inflater, piece):
+            sizes.append(len(content))
+            yield content
+        return inflater.eof
 
-    monkeypatch.setattr(compressed, "inflate", inflate)
+    monkeypatch.setattr(compressed, "inflated", inflated)
     stream = Counted(member(start + os.urandom(1 << 20)))
     if start:
         Image.open(stream).close()
@@ -197,7 +205,7 @@ def test_opening_reads_and_unpacks_only_the_headers(monkeypatch, start):
         with pytest.raises(UnidentifiedImageError):
             Image.open(stream)
     assert stream.furthest <= 2 * compressed.PIECE
-    assert max(sizes) <= 108
+    assert 0 < max(sizes) <= compressed.STEP
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -229,7 +237,7 @@ def test_what_comes_before_the_damage_counts():
     head = packer.compress(plain[:at]) + packer.flush(zlib.Z_FULL_FLUSH)
     # A block of the kind that doesn't exist.
     data = compressed.PLAIN_HEADER + head + b"\x07" + bytes(100)
-    assert compressed.read(BytesIO(data), 1 << 20)[0] == plain[:at]
+    assert unpacked(BytesIO(data))[0] == plain[:at]
     left = Metafile.from_bytes(data, stop_at_invalid_size=True)
     assert left == Metafile.from_bytes(plain[:at], stop_at_invalid_size=True) and len(left.records) > 200
 
@@ -292,7 +300,7 @@ def test_a_small_file_does_not_get_the_allowance_of_the_large_one_inside():
 @pytest.mark.parametrize("data", [b"", b"abc", bytes(100_000), os.urandom(5000)])
 def test_what_is_packed_unpacks(data):
     packed = compressed.packed(data)
-    assert gzip.decompress(packed) == data == compressed.read(BytesIO(packed), 1 << 20)[0]
+    assert gzip.decompress(packed) == data == unpacked(BytesIO(packed))[0]
     assert packed[:10] == b"\x1f\x8b\x08\0\0\0\0\0\0\xff"
 
 

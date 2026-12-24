@@ -210,6 +210,7 @@ def test_the_designs_of_gdi_plus(name, style, expected):
         ("oblique", "", ["400 400", "400++ 400", "400/ 400", "400++/ 400"]),
         ("oblique", " Oblique", ["400* 400", "400*++ 400", "400*/ 400", "400*++/ 400"]),
         ("oblique", " Light", ["300 300", "400+ 300", "300/ 300", "400+ 300"]),
+        ("slanted", " SemiBold", ["600 600", "600 600", "400/ 600", "600/ 600"]),
         # Bold begins above 500.
         ("step", "", ["400 400", "400+ 400", "400/ 400", "400+ 400"]),
         ("step", " Step", ["510 510", "510 510", "400/ 510", "510/ 510"]),
@@ -218,6 +219,35 @@ def test_the_designs_of_gdi_plus(name, style, expected):
 def test_the_styles_that_gdi_plus_takes_for_each_others_bold_and_italic(build, key, style, expected):
     font = FontFace(build(key))
     assert designs(FontCollection([font]), font.family + style) == expected
+
+
+@pytest.mark.parametrize(
+    "key, family, expected",
+    [
+        # The names of a font without styles would say that these are the heavier and narrower ones of a family Styles.
+        ("thin", "styles thin", {(100, 100.0, 0), (400, 100.0, 0), (700, 100.0, 0)}),
+        (
+            "italic",
+            "styles italic",
+            {(400, 100.0, 0), (700, 100.0, 0), (300, 100.0, 2), (400, 100.0, 2), (700, 100.0, 2)},
+        ),
+        # The place on the axis tells the weight, whatever has the name, and the nearest class the width.
+        ("range", "styles range", {(400, 100.0, 0), (500, 100.0, 0), (650, 100.0, 0)}),
+        ("others", "styles others", {(300, 100.0, 0), (700, 100.0, 0)}),
+        (
+            "width",
+            "styles width",
+            {(400, 100.0, 0), (700, 100.0, 0), (600, 200.0, 0), (300, 62.5, 0), (400, 62.5, 0), (700, 62.5, 0)},
+        ),
+    ],
+)
+def test_the_styles_are_in_the_family_that_directwrite_has_them_in(build, tmp_path, key, family, expected):
+    path = tmp_path / "styles.ttf"
+    path.write_bytes(build(key))
+    installed = [entry.member for entry in SystemFontCollection(paths=[path]).inventory if entry.style]
+    for members in [face.member for face in FontFace.from_path(path).listed()], installed:
+        assert {member.family for member in members} == {family}
+        assert {(member.weight, member.width, member.slope) for member in members} == expected
 
 
 def test_the_host_has_the_same_designs_for_gdi_plus():

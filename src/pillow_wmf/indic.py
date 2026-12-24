@@ -16,7 +16,7 @@ import unicodedata
 from dataclasses import dataclass
 from itertools import chain, dropwhile, pairwise, takewhile
 
-from .characters import CIRCLE, JOINERS, ZERO_WIDTH_SPACE, ZWJ, ZWNJ
+from .characters import CIRCLE, JOINERS, NO_BREAK_SPACE, ZERO_WIDTH_SPACE, ZWJ, ZWNJ
 from .opentype import Entry
 
 # The basic features, each for its own glyphs and one after the other, and those for all after.
@@ -55,7 +55,6 @@ SCRIPTS = {
         "mlm2": 0xD00,
     }.items()
 }
-NBSP = "\xa0"
 # The kinds of characters by script, as places in its block: consonants C, vowels V, nuktas N, signs above a and after
 # e, and vowel signs before the consonants l, above t, below b, both above and below or before w, before and after x,
 # above and after y, all three z, and after r. All others stand alone.
@@ -208,7 +207,7 @@ _NEVER = frozenset(
 _NEVER_BELOW = frozenset(
     ("\u0a72\u0a3f", "\u0c0b\u0c3e", "\u0c0c\u0c3e", "\u0c12\u0c4c", "\u0c12\u0c55", "\u0c92\u0ccc")
 )
-OTHERS = {ZWNJ: "j", ZWJ: "J", NBSP: "P", CIRCLE: "D"}
+OTHERS = {ZWNJ: "j", ZWJ: "J", NO_BREAK_SPACE: "P", CIRCLE: "D"}
 _BASES = frozenset("CRVDP-")
 _MATRAS = frozenset("ltbwxyzr")
 _MATRAS_N = _MATRAS | {"N"}

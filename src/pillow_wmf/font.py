@@ -157,7 +157,7 @@ class FontFace:
             self.family = family_name(font, styled=bool(style or self.styles))
             if not self.family:
                 raise FormatError("The font has no family name")
-            self.names = FontNames.read(font)
+            self.names = FontNames.read(font, styled=bool(style or self.styles))
             self.member = style.member(self.names) if style is not None else self.names.member()
             self.units_per_em = font["head"].unitsPerEm
             self.truetype = outlines == "glyf"
@@ -1009,7 +1009,7 @@ class FontFace:
         return start, end, max(10, ((end - start + bold + 7) & ~7) >> 2)
 
     def _gray_window(self, across, *, italic):
-        """The columns that smoothed glyphs of upright PostScript outlines keep: whole pixels nearest to head's box,
+        """The columns that glyphs of upright PostScript outlines keep: whole pixels nearest to head's box,
         which simulated italic slants."""
         if self.truetype:
             return None
