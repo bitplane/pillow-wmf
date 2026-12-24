@@ -70,6 +70,7 @@ import half_pixel_fixtures
 import malformed_emf_cases
 import pal_indices_pattern_cases
 import rare_form_fixtures
+import samples_fixtures
 import saved_image_fixtures
 import scaled_em_fixtures
 import stock_font_cases
@@ -488,6 +489,7 @@ def drawings():
     yield from text_spacing_cases.emf_cases()
     yield from centred_text_cases.emf_cases()
     yield from composite_fixtures.cases()
+    yield from samples_fixtures.cases()
     yield from direction_fixtures.cases()
     yield from text_path_fixtures.cases(Drawing)
     yield from axis_cases.cases()

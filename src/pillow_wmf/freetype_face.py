@@ -112,6 +112,22 @@ def load_placed(face, index, flags, composites, grids, *, whole=False) -> None:
         shift_outline(face.glyph.outline, shifts)
 
 
+def halves_up(outline, design, size):
+    """Give the points that FreeType rounds a half down to, the 26.6 unit up that GDI's scaler rounds it to.
+
+    Only where the instructions left the point there or moved it by whole pixels: they round what else they move, or
+    place it between other points.
+    """
+    if len(outline.points) != len(design):
+        return
+    for i, place in enumerate(design):
+        point = outline._FT_Outline.points[i]
+        for axis, scale in (("x", size.x_scale), ("y", size.y_scale)):
+            exact = place[axis == "y"] * scale
+            if exact < 0 and exact % 0x10000 == 0x8000 and (getattr(point, axis) - (exact >> 16)) % 64 == 0:
+                setattr(point, axis, getattr(point, axis) + 1)
+
+
 def _load_rounded(face, index, flags) -> None:
     """Load an unsmoothed glyph again, with its offsets in whole pixels before its own instructions see them.
 
