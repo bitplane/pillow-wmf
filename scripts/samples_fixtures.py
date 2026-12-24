@@ -3,8 +3,8 @@
 ``rows`` draws the bars at 16 pixels to the em, a pair of rows for each face
 that takes five rows of samples a pixel, then the curves of all four at 16, 11
 and 8. ``styles`` draws simulated bold, italic and both, a stretched em, text
-going up, and a few large letters. Not all the letters fit Windows' picture when
-they are large or lean, nor does text at 45 degrees: those are left out.
+going up, and a few large letters. More large and leaning ones, and text at 45
+degrees, are in ``large_arc_fixtures``.
 """
 
 import sys
