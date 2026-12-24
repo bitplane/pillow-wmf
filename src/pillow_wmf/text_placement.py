@@ -153,7 +153,7 @@ class _Run:
     part: bool = False
     # Whether the face's advances are whole pixels (``FontFace.whole_advances``).
     whole_advances: bool = False
-    # Whether the text came as bytes of a code page.
+    # Whether the text is of a WMF, in bytes of a code page. That of an EMF counts as Unicode text.
     coded: bool = False
 
     def layout(self):
@@ -196,9 +196,9 @@ class _Run:
 
     @property
     def keeps_pixels(self):
-        """Whether a level run of Unicode text goes by its letters' whole pixels, not by the logical units they round to.
+        """Whether a level run goes by its letters' whole pixels, not by the logical units they round to.
 
-        Whether text of a code page does too isn't known.
+        Whether a WMF's text does too isn't known.
         """
         level = not self.escapement % 3600 and self.strike is None and self.placement is None
         return level and self.whole_advances and self.outline and not self.advances and not self.coded
@@ -275,10 +275,10 @@ class _Run:
     @property
     def box_pens(self):
         """Where the opaque cell takes each glyph to be: of characters, by logical units however they are drawn,
-        unless spaced, or in a face of whole pixels when the ANSI code page lacks one of them."""
+        unless spaced or by whole pixels without ClearType."""
         if self.spaced:
             return self.pens.spaced
-        whole = self.glyph_indices is not None or self.keeps_pixels and not self.ansi_run
+        whole = self.glyph_indices is not None or self.keeps_pixels and not self.filtered
         return self.pens.device if whole and self.pens.device is not None and not self.quarters else self.pens.exact
 
     def _logical(self, pen, *, down=False):
@@ -530,9 +530,9 @@ class _Run:
     def travel(self):
         """How far the run takes the current position, and the rules of a turned outline font.
 
-        An outline run of code page text placed by its own advances sums its words, each with the space after it and
+        An outline run of a WMF's text placed by its own advances sums its words, each with the space after it and
         rounded to logical units alone, or with character extra takes its exact length. Its opaque cell and its
-        alignment go by the whole run, as does all of Unicode text.
+        alignment go by the whole run, as does all text in an EMF.
         """
         own = not self.advances and self.pens.device is not None and self.strike is None and self.placement is None
         if own and self.spaced:

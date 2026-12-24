@@ -17,6 +17,7 @@ from .constants import (
     ETO_OPAQUE,
     ETO_PDY,
     ETO_RTLREADING,
+    GM_ADVANCED,
     OPAQUE,
 )
 from .dbcs import DecodedText, collapse_advances
@@ -195,7 +196,7 @@ class TextPreparation(LanguagePackText):
             advances,
             vertical_advances,
             options,
-            isinstance(args["text"], EncodedText),
+            isinstance(args["text"], EncodedText) and self.mapping.graphics_mode != GM_ADVANCED,
             turns,
         )
         analysed = language_pack and self._analysed(face)
