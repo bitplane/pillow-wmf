@@ -61,6 +61,7 @@ PRE_PROGRAM = " ".join(
         "PUSH[] 0 PUSH[] 0 RCVT[] ROUND[00] WCVTP[]",
     )
 )
+NATIVE = " PUSH[] 4 3 INSTCTRL[]"
 REFERENCE = "PUSH[] {a} SRP0[]"
 UP, ACROSS = "SVTCA[0]", "SVTCA[1]"
 READ = "PUSH[] {b} GC[0] PUSH[] {at} SUB[]"
@@ -250,14 +251,22 @@ def shapes(cvt):
 
 
 def font_bytes(name):
+    cvt = [27, 5]
+    drawn = {".notdef": (8 * PIXEL, [box(PIXEL, 0, 7 * PIXEL, 7 * PIXEL)], ""), "space": (4 * PIXEL, [], "")}
+    drawn |= shapes(cvt)
+    prep = PRE_PROGRAM + NATIVE * ("native" in name)
+    return built(FACES[name], drawn, cvt, prep, storage=len(TWILIGHT), smoothing=0x07 if "row" in name else 0x0F)
+
+
+def built(family, drawn, cvt, prep, *, em=EM, storage=0, smoothing=0x0F):
+    """A font of glyphs by name, each with an advance, contours and instructions. The names of all but the first two
+    are their characters."""
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.ttGlyphPen import TTGlyphPen
     from fontTools.ttLib import newTable
 
-    family, cvt = FACES[name], [27, 5]
-    drawn = {".notdef": (8 * PIXEL, [box(PIXEL, 0, 7 * PIXEL, 7 * PIXEL)], ""), "space": (4 * PIXEL, [], "")}
-    drawn |= shapes(cvt)
-    builder = FontBuilder(EM, isTTF=True)
+    pixel = em // 16
+    builder = FontBuilder(em, isTTF=True)
     builder.setupGlyphOrder(list(drawn))
     builder.setupCharacterMap({32: "space"} | {ord(letter): letter for letter in drawn if len(letter) == 1})
     glyphs, metrics = {}, {}
@@ -274,7 +283,7 @@ def font_bytes(name):
         metrics[letter] = advance, min((x for contour in contours for x, _ in contour), default=0)
     builder.setupGlyf(glyphs)
     builder.setupHorizontalMetrics(metrics)
-    builder.setupHorizontalHeader(ascent=12 * PIXEL, descent=-4 * PIXEL, lineGap=0)
+    builder.setupHorizontalHeader(ascent=12 * pixel, descent=-4 * pixel, lineGap=0)
     compact = family.replace(" ", "")
     builder.setupNameTable(
         {
@@ -289,21 +298,21 @@ def font_bytes(name):
         }
     )
     builder.setupOS2(
-        sTypoAscender=12 * PIXEL,
-        sTypoDescender=-4 * PIXEL,
+        sTypoAscender=12 * pixel,
+        sTypoDescender=-4 * pixel,
         sTypoLineGap=0,
-        usWinAscent=12 * PIXEL,
-        usWinDescent=4 * PIXEL,
+        usWinAscent=12 * pixel,
+        usWinDescent=4 * pixel,
         fsType=0,
         fsSelection=0x40,
         ulCodePageRange1=1,
         ulCodePageRange2=0,
     )
-    builder.setupPost()
+    builder.setupPost(keepGlyphNames=all(name.isascii() for name in drawn))
     font = builder.font
     # Fixed timestamps keep the font byte-for-byte reproducible.
     font["head"].created = font["head"].modified = 3786912000
-    for tag, text in (("fpgm", FONT_PROGRAM), ("prep", PRE_PROGRAM + " PUSH[] 4 3 INSTCTRL[]" * ("native" in name))):
+    for tag, text in (("fpgm", FONT_PROGRAM), ("prep", prep)):
         font[tag] = newTable(tag)
         font[tag].program = program(text)
     from array import array
@@ -311,10 +320,10 @@ def font_bytes(name):
     font["cvt "] = newTable("cvt ")
     font["cvt "].values = array("h", cvt)
     font["gasp"] = newTable("gasp")
-    font["gasp"].version, font["gasp"].gaspRange = 1, {0xFFFF: 0x07 if "row" in name else 0x0F}
+    font["gasp"].version, font["gasp"].gaspRange = 1, {0xFFFF: smoothing}
     maxp = font["maxp"]
     maxp.maxFunctionDefs, maxp.maxStackElements, maxp.maxSizeOfInstructions = 6, 32, 2048
-    maxp.maxStorage, maxp.maxZones, maxp.maxTwilightPoints = len(TWILIGHT), 2, 2
+    maxp.maxStorage, maxp.maxZones, maxp.maxTwilightPoints = storage, 2, 2
     stream = BytesIO()
     builder.save(stream)
     return stream.getvalue()

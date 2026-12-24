@@ -10,6 +10,7 @@ from pathlib import Path
 
 import accent_fixtures
 import across_fixtures
+import advance_fixtures
 import aligned_extent_fixtures
 import alpha_bitfields_cases
 import alpha_flag_cases
@@ -454,6 +455,7 @@ def drawings():
     yield from samples_fixtures.cases()
     yield from moves_fixtures.cases()
     yield from across_fixtures.cases()
+    yield from advance_fixtures.cases()
     yield from overlap_fixtures.cases()
     yield from emfplus_overlap_fixtures.cases()
     yield from emfplus_edge_fixtures.cases()
