@@ -159,21 +159,35 @@ class TurnedSource(Protocol):
 
 @dataclass(frozen=True)
 class TurnedPicture:
-    """The samples of a bitmap, black outside it."""
+    """The samples of a bitmap."""
 
     bitmap: RGBBitmap
     # What shows of the samples at some positions, given these and their RGB bytes.
     opacity: Callable[[list[Position], bytes], bytes] | None = None
+    # Whether pixels beyond the bitmap are left as they are. Otherwise they get black.
+    gaps: bool = False
 
     def reader(self, placement: Placement, runs: list[Run], clip: ClipRegion) -> RowReader:
+        partial = self.gaps and not self.holds(placement.rectangle)
+
         def read(y, start, end):
             places = placement.positions(y, start, end)
             if placement.filled:
                 places = placement.nearest(places)
             colors = self.samples(places)
-            return colors, self.opacity(places, colors) if self.opacity is not None else None
+            opacity = self.opacity(places, colors) if self.opacity is not None else None
+            if partial:
+                width, height = self.bitmap.width, self.bitmap.height
+                there = bytes([255 if 0 <= u < width and 0 <= v < height else 0 for u, v in places])
+                opacity = bytes(map(min, opacity, there)) if opacity is not None else there
+            return colors, opacity
 
         return read
+
+    def holds(self, rectangle: tuple[int, int, int, int]) -> bool:
+        """Whether a source rectangle stays within the bitmap."""
+        left, top, width, height = rectangle
+        return left >= 0 and top >= 0 and left + width <= self.bitmap.width and top + height <= self.bitmap.height
 
     def samples(self, places: list[Position]) -> bytes:
         pixels, width, height = self.bitmap.pixels, self.bitmap.width, self.bitmap.height
@@ -203,14 +217,16 @@ class SmoothedPicture:
             return self.picture.reader(placement, runs, clip)
         left, top, right, bottom = _box(visible)
         size = columns, rows = right - left, bottom - top
-        samples, inside = bytearray(), bytearray(columns * rows)
+        sample = self.picture.reader(placement, runs, clip)
+        samples, there, inside = bytearray(), [], bytearray(columns * rows)
         for y in range(top, bottom):
             charge_painting(columns)
-            places = placement.positions(y, left, right)
-            samples += self.picture.samples(placement.nearest(places))
+            colors, opacity = sample(y, left, right)
+            samples += colors
+            there.append(opacity)
             row = (y - top) * columns - left
             start, end = placement.within(y, left, right)
-            inside[row + start : row + end] = b"\xff" * (end - start)
+            inside[row + start : row + end] = (opacity or b"\xff" * columns)[start - left : end - left]
         image, shown = Image.frombytes("RGB", size, samples), Image.frombytes("L", size, inside)
         edged = Image.new("RGB", size, self.around)
         edged.paste(image, None, shown)
@@ -221,8 +237,9 @@ class SmoothedPicture:
         data = image.tobytes()
 
         def read(y, start, end):
-            row = 3 * ((y - top) * columns - left)
-            return data[row + 3 * start : row + 3 * end], None
+            row, opacity = 3 * ((y - top) * columns - left), there[y - top]
+            shown = opacity[start - left : end - left] if opacity is not None else None
+            return data[row + 3 * start : row + 3 * end], shown
 
         return read
 

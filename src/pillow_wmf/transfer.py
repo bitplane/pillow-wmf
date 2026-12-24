@@ -366,7 +366,7 @@ class TransferPreparation:
             return self._upright(name, a)
         if a["source"] is None or pattern_rop2(a["rop"]) is not None:
             return self._pattern(a, a["rop"])  # A source that the operation does not read may be damaged.
-        return self._turned(name, a)
+        return self._turned(name, a, copy=a["rop"] >> 16 & 255 == 0xCC)
 
     def _upright(self, name, a) -> Transfer:
         if a.get("color_usage", 0) not in (0, 1, 2):
@@ -539,7 +539,7 @@ class TransferPreparation:
         (x0, y0), (x1, y1), (x2, y2) = corners
         if y1 == y0 and x2 == x0 and not any(value & 15 for value in (x0, y0, x1, x2, y2)):
             return self._rectangular_plg_blt(a, x0 >> 4, y0 >> 4, (x1 - x0) >> 4, (y2 - y0) >> 4)
-        picture = self._turned_picture(read_dib(a["source"], max_pixels=self.max_bitmap_pixels))
+        picture = self._turned_picture(read_dib(a["source"], max_pixels=self.max_bitmap_pixels), gaps=True)
         if a["mask"] is not None:
             picture = replace(picture, opacity=self._mask(a).opacity(a["src_x"], a["src_y"]))
         rectangle = (a["src_x"], a["src_y"], a["src_width"], a["src_height"])
@@ -636,10 +636,13 @@ class TransferPreparation:
             raise InvalidOperation("Masks are complete 1-bpp DIBs")  # GDI fails the transfer.
         return TransferMask(mask, a["mask_x"], a["mask_y"])
 
-    def _turned(self, name, a, *, smoothed=True) -> Transfer:
-        """A rotating or shearing transform maps a destination rectangle to a parallelogram."""
+    def _turned(self, name, a, *, copy) -> Transfer:
+        """A rotating or shearing transform maps a destination rectangle to a parallelogram.
+
+        Only a ``copy`` is smoothed in HALFTONE, and leaves pixels alone that get no sample.
+        """
         layout = read_dib(a["source"], color_usage=a.get("color_usage", 0), max_pixels=self.max_bitmap_pixels)
-        source = picture = self._turned_picture(layout)
+        source = picture = self._turned_picture(layout, gaps=copy)
         width, height = a.get("src_width", a["width"]), a.get("src_height", a["height"])
         top = a["src_y"]
         if name == "stretch_dib" and not layout.top_down:
@@ -650,9 +653,8 @@ class TransferPreparation:
             raise FailedTransfer
         # Other calls get the picture from a device context, which has made its colours the display's.
         depth = layout.depth if name == "stretch_dib" else 32
-        copy = a["rop"] >> 16 & 255 == 0xCC
         colors = tuple(map(layout.with_palette(self.palette.colors()).color, (0, 1)))
-        if self.stretch_mode == HALFTONE and copy and smoothed:
+        if self.stretch_mode == HALFTONE and copy:
             indexed = depth <= 8 and layout.compression == 0
             source = SmoothedPicture(picture, depth, colors[0] if indexed else (0, 0, 0))
         elif self.stretch_mode in (BLACKONWHITE, WHITEONBLACK) and depth == 1 and layout.complete:
@@ -664,18 +666,18 @@ class TransferPreparation:
         x, y = a["x"], a["y"]
         return tuple(self.mapping.fixed_points(((x, y), (x + a["width"], y), (x, y + a["height"]))))
 
-    def _turned_picture(self, layout) -> TurnedPicture:
+    def _turned_picture(self, layout, *, gaps) -> TurnedPicture:
         """The source's samples; palette indices resolve through the DC palette and
         unwritten (RLE or truncated) pixels are black."""
         if accepts_dib(layout) and layout.complete and not layout.color_usage:
-            return TurnedPicture(layout.decode())
-        return TurnedPicture(layout.decode(palette=self.palette.colors(), gap_color=(0, 0, 0)))
+            return TurnedPicture(layout.decode(), gaps=gaps)
+        return TurnedPicture(layout.decode(palette=self.palette.colors(), gap_color=(0, 0, 0)), gaps=gaps)
 
     def _turned_mask_blt(self, a, arguments, foreground, background) -> Transfer:
         # The background may read a source that the foreground does not.
         tables = foreground >> 16 & 255, background >> 16 & 255
         masked = tables[0] != tables[1]
-        transfer = self._turned("dib_bit_blt", {**arguments, "rop": foreground}, smoothed=not masked)
+        transfer = self._turned("dib_bit_blt", {**arguments, "rop": foreground}, copy=tables == (0xCC, 0xCC))
         mask = self._mask(a)
         if not masked:
             return transfer
@@ -685,7 +687,7 @@ class TransferPreparation:
             # Only a masked copy reads the mask where it reads the source.
             return replace(transfer, mask=self._turned_mask(a, mask), background=background)
         opacity = mask.opacity(*transfer.placement.rectangle[:2])
-        return replace(transfer, source=replace(transfer.source, opacity=opacity))
+        return replace(transfer, source=replace(transfer.source, opacity=opacity, gaps=True))
 
     def _turned_mask(self, a, mask) -> TurnedBits | None:
         placement = Placement.oriented(self._corners(a), (mask.left, mask.top, a["width"], a["height"]))

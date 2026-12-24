@@ -1,33 +1,42 @@
-"""Two-colour pictures and pictures of palette entries, on turned and sheared pages."""
+"""Transfers on turned and sheared pages, a kind of source to each sheet."""
 
 import struct
 
 from emf_feature_fixtures import (
     BLACKONWHITE,
+    BS_HATCHED,
     BS_SOLID,
     DEFAULT_PALETTE,
     DIB_PAL_COLORS,
+    HALFTONE,
+    HS_DIAGCROSS,
+    SOURCE,
     SRCAND,
     SRCCOPY,
     SRCINVERT,
     mono_dib,
     palette_dib,
+    source_fields,
     transfer_background,
 )
 
 from pillow_wmf.emf import bitmaps, fixed, variable
 
-TILTED, SHEARED, MIRRORED = (0.96, 0.28, -0.28, 0.96), (1.0, 0.0, 0.4, 1.0), (-0.96, 0.28, 0.28, 0.96)
+TILTED, SHEARED = (0.96, 0.28, -0.28, 0.96), (1.0, 0.0, 0.4, 1.0)
+MIRRORED, QUARTER = (-0.96, 0.28, 0.28, 0.96), (0.0, 1.0, -1.0, 0.0)
 # How far right and down of its cell's corner each page has its origin.
-ORIGINS = {TILTED: (4, 1), SHEARED: (1, 2), MIRRORED: (14, 1)}
+ORIGINS = {TILTED: (4, 1), SHEARED: (1, 2), MIRRORED: (14, 1), QUARTER: (13, 2)}
 WHITEONBLACK, COLORONCOLOR = 2, 3
-MERGECOPY, NOTSRCCOPY = 0x00C000CA, 0x00330008
-# A part of a picture of 16 by 12 that goes beyond three of its edges.
-BEYOND = (-3, 2, 20, 12)
+MERGECOPY, PATPAINT = 0x00C000CA, 0x00FB0A09
+NOTSRCCOPY = 0x00330008
 
 
 def bit(x, y):
     return (73 * x + 41 * y * y + 29 * x * y ^ x * x) % 7 < 3
+
+
+# A part of a picture of 16 by 12 that goes beyond three of its edges.
+BEYOND = (-3, 2, 20, 12)
 
 
 def cells(d, content, across=6, height=32):
@@ -58,6 +67,28 @@ def stretch_dib(source, rop=SRCCOPY, *, mode=COLORONCOLOR, usage=0, place=(0, 0,
         d.add(bitmaps.StretchDIBits(0, 0, 0, 0, *place[:2], *crop, *blocks, usage, rop, *place[2:], info + bits))
 
     return draw
+
+
+def transfer(name, blocks, place=(0, 0, 12, 9), crop=(0, 0, 16, 12), *, mode=COLORONCOLOR, brush=None, **more):
+    """A record that draws ``blocks`` (a source, and perhaps a mask) from ``crop`` in ``place``."""
+    cls = getattr(bitmaps, name)
+    fields, data = source_fields(cls, blocks)
+    values = dict(zip(("x", "y", "width", "height"), place, strict=True))
+    values |= dict(zip(("src_x", "src_y", "src_width", "src_height"), crop, strict=True))
+    fields |= {key: value for key, value in values.items() if key in cls.fields} | more
+
+    def draw(d):
+        d.add(fixed.SetStretchBltMode(mode))
+        if brush:
+            brush(d)
+        d.add(cls(**fields, data=data))
+
+    return draw
+
+
+def plg_blt(corners, blocks=SOURCE, crop=(0, 0, 16, 12)):
+    names = ("x0", "y0", "x1", "y1", "x2", "y2")
+    return transfer("PlgBlt", blocks, crop=crop, **dict(zip(names, corners, strict=True)))
 
 
 def select_palette(d):
@@ -115,7 +146,50 @@ def two_colours(d):
     cells(d, content)
 
 
-SHEETS = (palette_bits, two_colours)
+def pictures(d):
+    """Transfers of a picture that are mirrored, clipped, thin, beyond its edges, or also of a brush; then PlgBlts."""
+
+    def hatched(d):
+        d.brush(BS_HATCHED, 0x0000C0, HS_DIAGCROSS)
+
+    content = [
+        (TILTED, transfer("StretchBlt", SOURCE, crop=(16, 0, -16, 12), rop=SRCCOPY)),
+        (TILTED, transfer("StretchBlt", SOURCE, crop=(0, 12, 16, -12), rop=SRCCOPY)),
+        (TILTED, transfer("StretchBlt", SOURCE, (12, 0, -12, 9), rop=SRCCOPY)),
+        (MIRRORED, transfer("StretchBlt", SOURCE, rop=SRCCOPY)),
+        (SHEARED, transfer("StretchBlt", SOURCE, rop=SRCINVERT)),
+        (QUARTER, transfer("BitBlt", SOURCE, crop=(2, 1, 0, 0), rop=SRCCOPY)),
+        (TILTED, transfer("StretchBlt", SOURCE, crop=BEYOND, rop=SRCCOPY)),
+        (TILTED, transfer("StretchBlt", SOURCE, crop=BEYOND, rop=SRCINVERT)),
+        (TILTED, stretch_dib(SOURCE, crop=BEYOND)),
+        (TILTED, stretch_dib(SOURCE, crop=BEYOND, mode=HALFTONE)),
+        (TILTED, transfer("StretchBlt", SOURCE, rop=MERGECOPY)),
+        (TILTED, transfer("StretchBlt", SOURCE, rop=PATPAINT, brush=hatched)),
+        (SHEARED, transfer("StretchBlt", SOURCE, rop=MERGECOPY, brush=hatched)),
+        (TILTED, transfer("StretchBlt", SOURCE, (4, 0, 1, 9), rop=SRCINVERT)),
+        (TILTED, stretch_dib(SOURCE, place=(0, 4, 12, 1), mode=HALFTONE)),
+        (TILTED, transfer("StretchBlt", SOURCE, (0, 4, 12, 1), rop=SRCCOPY)),
+        (TILTED, transfer("StretchBlt", SOURCE, rop=SRCCOPY), True),
+        (SHEARED, transfer("StretchBlt", SOURCE, rop=SRCINVERT), True),
+    ]
+    cells(d, content)
+    # PlgBlts, whose corners are on the page: upright pages for the first four.
+    corners = ((1, 2, 13, 2, 5, 11), (16, 1, 4, 4, 18, 11), (3, 1, 15, 4, 1, 10), (3, 1, 15, 4, 1, 10))
+    for column in range(6):
+        x, y = 21 * column, 96
+        d.add(fixed.SaveDC())
+        if column == 2:
+            d.add(
+                fixed.IntersectClipRect(x + 2, y + 2, x + 17, y + 14), fixed.ExcludeClipRect(x + 6, y + 5, x + 9, y + 8)
+            )
+        page = (1.0, 0.0, 0.0, 1.0) if column < 4 else (TILTED, SHEARED)[column - 4]
+        d.add(fixed.SetWorldTransform(*page, float(x + 2 * (column == 4)), float(y)))
+        crop = BEYOND if column == 3 else (0, 0, 16, 12)
+        plg_blt(corners[column % 4], crop=crop)(d)
+        d.add(fixed.RestoreDC(-1))
+
+
+SHEETS = (palette_bits, two_colours, pictures)
 
 
 def cases(drawing_class):

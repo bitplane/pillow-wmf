@@ -129,3 +129,37 @@ def test_a_damaged_source_does_not_stop_an_operation_that_ignores_it(turn):
         call(context)
         drawn.add(context.image.tobytes())
     assert len(drawn) == 1 and set(drawn.pop()) != {255}
+
+
+def turned():
+    context = RasterContext(SIZE, SIZE)
+    context.set_graphics_mode(2)
+    context.set_stretch_mode(COLORONCOLOR)
+    context.set_world_transform(0.8, 0.5, -0.5, 0.8, 9, 2)
+    return context
+
+
+def ones(width, height):
+    """A mask that selects every pixel."""
+    return encode_dib(width, height, (1,) * width * height, depth=1, colors=((0, 0, 0), (255, 255, 255)))
+
+
+BEYOND = {"left": (-1, 0, 5, 5), "top": (0, -1, 5, 5), "right": (8, 0, 5, 5), "bottom": (0, 8, 5, 5)}
+
+
+@pytest.mark.parametrize("source", BEYOND.values(), ids=BEYOND)
+def test_a_copy_leaves_alone_what_lies_beyond_the_picture(source):
+    left, top, width, height = source
+    black = encode_dib(12, 12, (0,) * 144, depth=24)
+    whole = ones(12, 12)
+    calls = (
+        lambda dc, *place: dc.dib_stretch_blt(0, 0, 10, 10, *place, SRCCOPY, black),
+        lambda dc, *place: dc.plg_blt(((0, 0), (10, 0), (0, 10)), *place, black),
+        lambda dc, *place: dc.mask_blt(0, 0, 10, 10, *place[:2], 0xAACC0020, black, whole, 0, 0, src_size=place[2:]),
+    )
+    for call in calls:
+        inside, partly = turned(), turned()
+        call(inside, 0, 0, width, height)
+        call(partly, *source)
+        full, part = (dc.image.convert("L").histogram()[0] for dc in (inside, partly))
+        assert 0 < part < full
