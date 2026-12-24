@@ -212,26 +212,6 @@ def test_no_layout_is_missed_in_bitmap_and_vector_fonts(name, face):
 def test_only_text_that_the_font_changes_is_shaped(name, text, expected):
     face = FontFace.from_path(FONTS / FILES[name])
     assert has_complex(text, face) == expected
-    # A recording DC, which measures the letters as they are, has no face to give.
-    assert not has_complex(text, None)
-
-
-@pytest.mark.parametrize(
-    ("face", "text", "widths"),
-    [
-        ("Hebrew", BET + GIMEL, [560, 440]),  # The face kerns the two.
-        ("Marks", BET + QAMATS, None),
-        ("Thai", KO + SARA_AM, None),
-    ],
-)
-def test_a_recording_dc_measures_these_letters_as_they_are_beside_arabic_too(face, text, widths):
-    preparation, request = context_of(face)
-    measured = ComplexRun(replace(preparation, measuring=True), TextRun(*request, "\u0628" + text), False)
-    (item,) = [item for item in measured.items if 0 not in item.characters]
-    cmap = item.strike.cmap
-    assert sorted(item.glyphs) == sorted(cmap[ord(character)] for character in text)
-    assert item.offsets is None
-    assert widths is None or sorted(item.advances) == sorted(widths)
 
 
 def test_the_engines_load_only_for_text_that_needs_them():

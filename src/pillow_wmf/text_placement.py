@@ -732,11 +732,13 @@ class _Run:
     def _cell_left(self):
         """The cell's left edge, which widens over protruding ink to the glyph bitmap's first column.
 
-        A recording DC bounds only a run with explicit advances so, and a run
-        whose extent is floored is not.
+        A recording DC bounds only a run with explicit advances or character
+        extra so, and a run whose extent is floored is not.
         """
         start = self.start_x
-        widened = self.advances or not self.measured and (self.device_run or self.ansi_run or self.covers_ink)
+        widened = (
+            self.advances or self.spaced or not self.measured and (self.device_run or self.ansi_run or self.covers_ink)
+        )
         if self.raster or not widened:
             return start
         inks = [

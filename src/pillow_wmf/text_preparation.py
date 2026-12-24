@@ -126,6 +126,16 @@ class TextPreparation(LanguagePackText):
         except UnrealizedFont:
             return TextLayout(), None  # GDI fails text output in a font it cannot realize.
 
+    def language_pack_draws(self, args):
+        """Whether GDI hands a text call to the language pack."""
+        if not args["text"]:
+            return False
+        try:
+            request, face, _ = self._selected()
+        except UnrealizedFont:
+            return False
+        return self._language_pack(args.get("options", 0), self._text(args, request, face)[0], face)[0]
+
     def _device_rectangle(self, rectangle):
         """The exclusive device box of a text rectangle."""
         if self.mapping.rotated:
@@ -187,8 +197,7 @@ class TextPreparation(LanguagePackText):
             turns,
         )
         analysed = language_pack and self._analysed(face)
-        # A recording DC measures letters that do not join as any others.
-        if analysed and has_complex(characters, None if self.measuring else face, explicit):
+        if analysed and has_complex(characters, face, explicit):
             return self._complex_text(args, run, reversed_reading)
         if oriented and language_pack and self.measuring:
             return self._recorded_language_pack_text(run, reversed_reading)
