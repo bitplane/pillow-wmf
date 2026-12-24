@@ -918,8 +918,9 @@ class RasterContext(ExecutionContext[DrawingState]):
 
         The outline runs through the 32-bit 28.4 box, which wraps: when that
         overflows or turns the box over, only the interior inside the outline
-        is filled, and nothing with a wide pen or in GM_COMPATIBLE; when it
-        merely wraps, the outline is drawn where it wrapped to.
+        is filled, and nothing with a wide pen or on a scaled page of
+        GM_COMPATIBLE; when it merely wraps, the outline is drawn where it
+        wrapped to.
         """
         left, top, right, bottom = box.pixels
         exact = box.advanced or tuple(value * 16 for value in (left, top, right - 1, bottom - 1))
@@ -928,7 +929,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         turned = overflows or edges[0] > edges[2] or edges[1] > edges[3]
         if not turned and exact == edges:
             return False
-        if turned and not (painter.realized_pen.cosmetic and box.advanced):
+        if turned and not (painter.realized_pen.cosmetic and (box.advanced or self.mapping.translation_only)):
             return True
         outline = int(self._state.pen.style != PS_NULL)
         if self._state.brush.style != BS_NULL and right - left > 1 + outline and bottom - top > 1 + outline:
