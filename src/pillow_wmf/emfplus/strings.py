@@ -319,16 +319,17 @@ class _SizedFace:
     def bearings(
         self,
         glyphs: Sequence[int],
+        cells: Sequence[range],
         *,
         backward: bool = False,
         upright: bool = False,
-        stacked: Container[int] = (),
         attached: Container[int] = (),
     ) -> tuple[int, int]:
         """What all ink leaves free at the begin and the end of a text, or less than nothing, in 1/16 pixels.
 
-        ``backward`` is for text whose begin is on the right. Upright glyphs in vertical text have the measures of
-        horizontal ones, though of a font that DirectWrite takes for turned.
+        The text is the glyphs that are in ``cells``. ``backward`` is for text whose begin is on the right. Upright
+        glyphs in vertical text have the measures of horizontal ones, though of a font that DirectWrite takes for
+        turned.
         """
         text = self.upright if upright else self.text
         realization, matrix = text.realization, text.turned
@@ -339,11 +340,11 @@ class _SizedFace:
         else:
             measures = self._design_measures()
         known: dict[int, tuple[int, int, int]] = {}
-        cells = text.cells(compatible=realization.compatible) if upright and attached else None
+        cell_of = text.cells(compatible=realization.compatible) if upright and attached else None
 
         def heights(index: int) -> int:
             """The height of an upright glyph's cell in 1/16 pixels."""
-            return truncate_int(f32(f32(cells(index)[1] * scale) * 16.0))
+            return truncate_int(f32(f32(cell_of(index)[1] * scale) * 16.0))
 
         def sixteenths(index: int) -> tuple[int, int, int]:
             if index not in known:
@@ -355,21 +356,15 @@ class _SizedFace:
                 )
             return known[index]
 
-        # The glyphs of an upright cluster share its place, as long as the longest of them. Each is measured as if it
-        # ended where the place ends, and a mark that GPOS attaches the height of its own cell before that.
-        clusters: list[list[int]] = []
-        for at in range(len(glyphs)):
-            if not clusters or at - 1 not in stacked:
-                clusters.append([])
-            clusters[-1].append(at)
-
-        def least(order: Iterable[list[int]], side: int, *, ending: bool) -> int:
+        def least(order: Iterable[range], side: int, *, ending: bool) -> int:
             result, position = limit, 0
-            for members in order:
+            for cell in order:
                 if position >= limit:
                     break
-                longest = max(sixteenths(glyphs[at])[1] for at in members)
-                for at in members:
+                # A cell is as long as the longest of its glyphs. Each is measured as if it ended where the cell
+                # ends, and a mark that GPOS attaches the height of its own cell before that.
+                longest = max(sixteenths(glyphs[at])[1] for at in cell)
+                for at in cell:
                     measure = sixteenths(glyphs[at])
                     early = heights(glyphs[at]) if at in attached else 0
                     result = min(result, position + measure[side] + (early if ending else longest - measure[1]))
@@ -377,7 +372,7 @@ class _SizedFace:
             return result
 
         before, after = (2, 0) if backward else (0, 2)
-        return least(clusters, before, ending=False), least(reversed(clusters), after, ending=True)
+        return least(cells, before, ending=False), least(reversed(cells), after, ending=True)
 
     def _design_measures(self) -> Callable[[int], tuple[int, int, int]]:
         face, bold = self.face, self.text.bold
@@ -428,21 +423,13 @@ class _SizedFace:
         if run.positioned is not None:
             moved, offsets = run.positioned(advances, floor(float32(factor * self.units) + 0.5))
             advances[: len(moved)] = moved
-            offsets = _from_stacked(offsets, advances, run.attached, run.stacked)
+            offsets = _from_bases(offsets, advances, run.attached, run.cells)
             offsets = [tuple(map(in_block, offset)) for offset in offsets]
             offsets += [(0, 0)] * (len(advances) - len(offsets))
-        # The last glyph of an upright cluster advances by the tallest cell of all its glyphs.
-        carried = set()
-        for at in range(len(advances)) if run.upright else ():
-            if at not in run.stacked and at - 1 in run.stacked:
-                begin = at
-                while begin - 1 in run.stacked:
-                    begin -= 1
-                advances[at] = max(pixels[run.glyphs[member]] for member in range(begin, at + 1))
-                carried.add(at)
-        return [
-            0 if at in run.empty and at not in carried else in_block(value) for at, value in enumerate(advances)
-        ], offsets
+        for cell in run.cells:
+            if len(cell) > 1:
+                advances[cell[-1]] = max(pixels[run.glyphs[at]] for at in cell)
+        return [0 if at in run.empty else in_block(value) for at, value in enumerate(advances)], offsets
 
     def side_by_side(self, run: "_Glyphs", offsets: Sequence[tuple[int, int]] | None) -> list[tuple[int, int]]:
         """The offsets of upright glyphs fitted to the grid, with the glyphs of a cluster side by side across the column.
@@ -452,73 +439,60 @@ class _SizedFace:
         rounded down, before the middle of the column. A simulated italic moves each glyph down the column by its
         middle's lean, in whole pixels. Each glyph then hangs by its own width.
         """
-        cells = self.upright.cells(compatible=True, natural=self.natural)
+        cell_of = self.upright.cells(compatible=True, natural=self.natural)
         _, factor, back = self._pixel_advance(True)
         pixels = (lambda units: floor(float32(units * factor) + 0.5)) if factor != 1 else (lambda units: units)
-        glyphs, stacked, widths = run.glyphs, run.stacked, run.widths
+        glyphs, widths = run.glyphs, run.widths
         result = list(offsets) if offsets else [(0, 0)] * len(glyphs)
         in_block = lambda value: rounded(f32(float32(value * back) * self.scale))  # noqa: E731
         lean = OBLIQUE if self.upright.italic else 0
-        at = 0
-        while at < len(glyphs):
-            end = at
-            while end in stacked:
-                end += 1
-            places = range(at, end + 1)
-            if end > at:
-                advances = [
-                    0 if place in run.marks else pixels(widths.get(place, cells(glyphs[place])[0])) for place in places
-                ]
-                pen = 1 - sum(advances) >> 1
-                for place, advance in zip(places, advances, strict=True):
-                    if place in run.attached:
-                        continue  # It keeps its place by the anchors.
-                    middle = (pixels(cells(glyphs[place])[0]) >> 1) + pen
-                    along, up = result[place]
-                    result[place] = along + in_block(lean * middle + 0x8000 >> 16), up + in_block(middle)
-                    pen += advance
-            at = end + 1
+        for cell in run.cells:
+            if len(cell) == 1:
+                continue
+            advances = [0 if at in run.marks else pixels(widths.get(at, cell_of(glyphs[at])[0])) for at in cell]
+            pen = 1 - sum(advances) >> 1
+            for at, advance in zip(cell, advances, strict=True):
+                if at in run.attached:
+                    continue  # It keeps its place by the anchors.
+                middle = (pixels(cell_of(glyphs[at])[0]) >> 1) + pen
+                along, up = result[at]
+                result[at] = along + in_block(lean * middle + 0x8000 >> 16), up + in_block(middle)
+                pen += advance
         return result
 
-    def hung(self, run: "_Glyphs", points: list[PointF], *, as_path: bool, side_by_side: bool) -> list[PointF]:
+    def hung(self, run: "_Glyphs", points: list[PointF], *, as_path: bool) -> list[PointF]:
         """The origins of upright glyphs, which hang from the line in their cells.
 
         The glyphs of a cluster stand side by side as in horizontal text, and the cluster in the middle of its cell.
-        If they are ``side_by_side`` already, each glyph hangs by its own width. Attached marks keep their places from
-        their bases' origins.
+        In whole pixels they are ``side_by_side`` already, and each glyph hangs by its own width. Attached marks keep
+        their places from their bases' origins.
         """
-        glyphs, stacked, marks, widths = run.glyphs, run.stacked, run.marks, run.widths
+        glyphs, marks, widths = run.glyphs, run.marks, run.widths
         text, realization = self.upright, self.upright.realization
-        cells = text.cells(compatible=realization.compatible and not as_path, natural=self.natural)
-        design = text.cells(compatible=False)
+        compatible = realization.compatible and not as_path
+        cell_of = text.cells(compatible=compatible, natural=self.natural)
         matrix, from_ink = text.baseline, text.slants_from_ink(realization)
         if as_path:
             # Glyphs that are paths have widths in the font's own direction with the tracking, as advances have.
             unit = divide(self.size, float(self.units))
             matrix = Matrix(f32(unit * self.tracking), 0.0, 0.0, unit)
-        result, at = [], 0
-        while at < len(glyphs):
-            end = at
-            while end in stacked:
-                end += 1
-            places = range(at, end + 1)
-            if side_by_side and end > at:
-                hangs = [cells(glyphs[place])[0] for place in places]
+        result = []
+        for cell in run.cells:
+            first, alone = cell[0], len(cell) == 1
+            if compatible and not alone:
+                hangs = [cell_of(glyphs[at])[0] for at in cell]
             else:
-                # A cluster of several glyphs stands in its cell by the font's own widths, whatever the hint.
-                measure = cells if end == at else design
-                sizes = [0 if place in marks else widths.get(place, measure(glyphs[place])[0]) for place in places]
-                if end == at and at not in widths and at not in marks and not as_path:
-                    sizes = [text.alone(glyphs[at], sizes[0], realization)]
+                sizes = [0 if at in marks else widths.get(at, cell_of(glyphs[at])[0]) for at in cell]
+                if alone and first not in widths and first not in marks and not as_path:
+                    sizes = [text.alone(glyphs[first], sizes[0], realization)]
                 # Centring a cluster narrower by twice the pen moves the glyph along by the pen.
                 hangs = [sum(sizes) - 2 * pen for pen in accumulate(sizes[:-1], initial=0)]
-            for place, hang in zip(places, hangs, strict=True):
+            for at, hang in zip(cell, hangs, strict=True):
                 # A mark hangs as the first glyph of its cluster.
-                _, height, top = cells(glyphs[at if place in marks else place])
-                across, down = text.hung(glyphs[place], (hang, height, top), matrix, from_ink=from_ink, as_path=as_path)
-                x, y = points[place]
+                _, height, top = cell_of(glyphs[first if at in marks else at])
+                across, down = text.hung(glyphs[at], (hang, height, top), matrix, from_ink=from_ink, as_path=as_path)
+                x, y = points[at]
                 result.append((add(x, across), add(y, down)))
-            at = end + 1
         for mark, at in run.attached.items():
             # The mark's offset from its place already holds its way from its base's.
             (x, y), (left, top) = result[at], points[at]
@@ -557,19 +531,22 @@ class _Layout:
             across, down = width, 0.0
         return max(float(rounded(root(add(f32(down * down), f32(across * across))))), 1.0)
 
-    def rules(self, start: PointF, length: float, styles: int) -> Iterator[Rule]:
-        """Lines under and through upright text that begins on the baseline at ``start``, in world units."""
-        unit = divide(self.size, float(self.font.units))
+    def rule(
+        self, font: _SizedFace, line: tuple[int, int], start: PointF, end: float, *, vertical: bool = False
+    ) -> Rule:
+        """A line under or through text, whose position and thickness the font has in its units.
+
+        The text begins on the baseline at ``start`` and reaches to ``end``, in world units.
+        """
+        position, thickness = line
+        unit = divide(font.size, float(font.units))
+        width, offset = self.pen_width(f32(thickness * unit)), f32(position * unit)
         x, y = start
-        for style, (position, thickness) in (
-            (FontStyle.UNDERLINE, self.font.metrics.underline),
-            (FontStyle.STRIKEOUT, self.font.metrics.strikeout),
-        ):
-            if not styles & style:
-                continue
-            width, offset = self.pen_width(f32(thickness * unit)), f32(position * unit)
-            down = sub(y, offset)
-            yield Rule((x, down), (add(x, length), down), width)
+        if vertical:
+            x = add(offset, x)
+            return Rule((x, y), (x, end), width)
+        y = sub(y, offset)
+        return Rule((x, y), (end, y), width)
 
 
 # One line
@@ -671,7 +648,7 @@ class _Line(_Layout):
 
     def _fit(self, alignment: int) -> bool:
         """Whether the ink stays within the margins. What it leaves of them can be used by a long line."""
-        before, after = self.font.bearings(self.glyphs)
+        before, after = self.font.bearings(self.glyphs, _cells_of_one(range(len(self.glyphs))))
         leading, trailing = (f32(self.matrix.m11 * margin) for margin in (self.leading, self.trailing))
         if f32(leading * 16.0) < -before or f32(trailing * 16.0) < -after:
             return False
@@ -744,7 +721,12 @@ class _Line(_Layout):
             return
         mapped = back.mapper()
         start, (end, _) = mapped(*start), mapped(add(start[0], length), start[1])
-        yield from self.rules(start, sub(end, start[0]), styles)
+        # Through the length, which is rounded.
+        end = add(start[0], sub(end, start[0]))
+        metrics = self.font.metrics
+        for style, line in ((FontStyle.UNDERLINE, metrics.underline), (FontStyle.STRIKEOUT, metrics.strikeout)):
+            if styles & style:
+                yield self.rule(self.font, line, start, end)
 
     def _nominal(self, format: StringFormat) -> list[Drawn]:
         """Glyphs at unrounded advances."""
@@ -899,8 +881,8 @@ class _Glyphs:
     script: int = LATIN
     # Whether the glyphs are not turned, in vertical text.
     upright: bool = False
-    # Upright glyphs that the next one shares a cluster with.
-    stacked: Container[int] = ()
+    # Which of upright glyphs share a cell. All but the last one of a cell are ``empty``.
+    cells: Sequence[range] = ()
     # Upright marks with the bases from whose origins GPOS places them, and widths in font units that cursive joins
     # give upright glyphs.
     attached: Mapping[int, int] = field(default_factory=dict)
@@ -922,8 +904,8 @@ class _Span:
     moved: int = 0
     short: int = 0
     upright: bool = False
-    # Upright glyphs that stand in the place of the cluster that the next one ends, and marks that GPOS attaches.
-    stacked: Container[int] = ()
+    # Which of upright glyphs share a cell, and marks that GPOS attaches.
+    cells: Sequence[range] = ()
     attached: Container[int] = ()
 
 
@@ -939,11 +921,8 @@ class _Shaped:
     # Glyphs without a width, and those of combining marks.
     empty: set[int]
     marks: set[int]
-    # Glyphs that are not turned, in vertical text, and those among them that share a cluster with the next.
-    uprights: set[int]
-    stacked: set[int]
-    # The last glyph of such a cluster, which advances by the tallest cell of all its glyphs, and these.
-    carried: dict[int, list[int]]
+    # Glyphs that are not turned, in vertical text: those of a cluster by its last one.
+    cells: dict[int, range]
     # The runs that GPOS or kerning moves glyphs of, by their begins: their first glyph and what moves them.
     kerned: dict[int, tuple[int, ShapedRun]]
     # Soft hyphens, by the place of their glyph: which character it is, and the glyph that it has at the end of a line.
@@ -1060,8 +1039,8 @@ class _Block(_Layout):
                 pieces.append((replace(run, start=first, end=last, font=font), shaped))
         glyphs: list[int] = []
         clusters: list[int] = []
-        joined, empty, marks, uprights, stacked = set(), set(), set(), set(), set()
-        carried, kerned, soft = {}, {}, {}
+        joined, empty, marks = set(), set(), set()
+        cells, kerned, soft = {}, {}, {}
         for run, shaped in pieces:
             base, places = len(glyphs), range(run.start, run.end)
             if shaped is None:
@@ -1090,16 +1069,14 @@ class _Block(_Layout):
                     empty.add(len(glyphs))
                     glyphs.append(run.font.blank)
             if run.upright:
-                uprights.update(range(base, len(glyphs)))
                 # The glyphs of a cluster stand at its place, and only the last one advances, by the tallest cell of
                 # them, marks too. Those that GPOS attaches keep their places from their bases.
-                for begin, end in pairwise(sorted({*shaped.clusters, len(shaped.glyphs)})):
-                    letters = list(range(base + begin, base + end))
-                    stacked.update(letters[:-1])
-                    if len(letters) > 1:
-                        carried[letters[-1]] = letters
+                for begin, end in pairwise(sorted({*clusters[run.start :], len(glyphs)})):
+                    cells[end - 1] = range(begin, end)
+                    if end - begin > 1:
+                        empty.update(range(begin, end - 1))
+                        empty.discard(end - 1)
             joined.update(at for at in places[1:] if clusters[at] == clusters[at - 1])
-        empty |= stacked
         edges = {edge for run, _ in pieces for edge in (run.start, run.end)}
         for found in SPECIAL.finditer(text):
             # One that belongs to the character before it is nothing special.
@@ -1122,9 +1099,7 @@ class _Block(_Layout):
             joined=joined,
             empty=empty,
             marks=marks,
-            uprights=uprights,
-            stacked=stacked,
-            carried=carried,
+            cells=cells,
             kerned=kerned,
             soft=soft,
             edges=sorted(edges),
@@ -1196,15 +1171,14 @@ class _Block(_Layout):
         shaped, result = self.shaped, []
         clusters, glyphs, joined = shaped.clusters, shaped.glyphs, shaped.joined
         for run in shaped.runs:
-            width = run.font.ideal_width
             for at in range(run.start, run.end):
                 first, end = clusters[at], clusters[at + 1] if at + 1 < len(clusters) else len(glyphs)
                 if at + 1 in joined:
                     result.append(0)
                     continue
                 # The glyphs of all that share the first one.
-                shown = [index for index in range(first, end) if index not in shaped.empty or index in shaped.carried]
-                result.append(sum(self._carrying(index, width) for index in shown))
+                shown = [index for index in range(first, end) if index not in shaped.empty]
+                result.append(sum(self._advance(run.font, index) for index in shown))
             if run.script == ARABIC:
                 for found in SPECIAL.finditer(self.characters, run.start, run.end):
                     if found.start() not in joined:
@@ -1218,11 +1192,12 @@ class _Block(_Layout):
                 )
         return result
 
-    def _carrying(self, index: int, width: Callable[..., int]) -> int:
-        """The width of a glyph, or of the tallest cell of the upright cluster that it ends."""
-        shaped = self.shaped
-        upright = index in shaped.uprights
-        return max(width(shaped.glyphs[member], upright=upright) for member in shaped.carried.get(index, (index,)))
+    def _advance(self, font: _SizedFace, at: int) -> int:
+        """The width of a glyph, or of the tallest in the upright cell that it ends."""
+        glyphs, cell = self.shaped.glyphs, self.shaped.cells.get(at)
+        if cell is None:
+            return font.ideal_width(glyphs[at])
+        return max(font.ideal_width(glyphs[member], upright=True) for member in cell)
 
     def _control_widths(self, places: range) -> list[int]:
         """Those of formatting characters. Simulated bold does not count."""
@@ -1282,16 +1257,13 @@ class _Block(_Layout):
         font = run.font
         if run.script == CONTROL:
             return _Glyphs(glyphs[:count], self._control_widths(range(first, first + count)), script=CONTROL)
+        cells = []
+        if run.upright:
+            ends = (whole.cells.get(at) for at in range(first, first + count))
+            cells = [range(cell.start - first, cell.stop - first) for cell in ends if cell]
         if run.start not in whole.kerned:
-            carried = whole.carried
-            advances = [
-                0 if at in empty and first + at not in carried else self._carrying(first + at, font.ideal_width)
-                for at in range(count)
-            ]
-            stacked = {at for at in range(count) if first + at in whole.stacked}
-            return _Glyphs(
-                glyphs[:count], advances, empty=empty, script=run.script, upright=run.upright, stacked=stacked
-            )
+            advances = [0 if at in empty else self._advance(font, first + at) for at in range(count)]
+            return _Glyphs(glyphs[:count], advances, empty=empty, script=run.script, upright=run.upright, cells=cells)
         base, shaped = whole.kerned[run.start]
         first, last = first - base, min(last - base, len(shaped.glyphs))
         # GDI+ measures a font without its simulated bold, unless that has as many units as a block.
@@ -1306,21 +1278,19 @@ class _Block(_Layout):
         for at in hyphens:
             if at in empty:
                 advances[at] = 0
-        standing, kept = {at for at in range(len(advances)) if base + first + at in whole.stacked}, list(advances)
-        # The glyphs of an upright cluster but its last stand in its place.
-        for at in range(len(advances)):
-            if at in standing:
-                advances[at] = 0
-            elif base + first + at in whole.carried:
-                advances[at] = self._carrying(base + first + at, font.ideal_width)
+        kept = list(advances)
+        for cell in cells:
+            if len(cell) > 1:
+                *others, at = cell
+                for other in others:
+                    advances[other] = 0
+                advances[at] = self._advance(font, base + first + at)
         unit = font.ideal_unit
         offsets = [tuple(rounded(float32(value * unit)) for value in offset) for offset in offsets]
         offsets += [(0, 0)] * (len(glyphs) - len(widths))
-        offsets = _from_stacked(offsets, kept, attached, standing)
+        offsets = _from_bases(offsets, kept, attached, cells)
         last = min(last, first + count)
         place = lambda advances, size: shaped.positioned(first, last, advances[: last - first], size)  # noqa: E731
-        # The glyphs of the block are counted from the run's first one here.
-        stacked = {at for at in range(count) if base + first + at in whole.stacked}
         cursive = {at: width for at, width in found.get("widths", {}).items() if at < count}
         return _Glyphs(
             glyphs[:count],
@@ -1331,7 +1301,7 @@ class _Block(_Layout):
             marks,
             run.script,
             run.upright,
-            stacked,
+            cells,
             attached,
             cursive,
         )
@@ -1562,7 +1532,7 @@ class _Block(_Layout):
             return []
         self.guessed = any(placed.guessed for placed in lines)
         for font in (self.font, *self.substitutes.values()):
-            if not font.realize(upright=bool(shaped.uprights)):
+            if not font.realize(upright=bool(shaped.cells)):
                 return []
         height = divide(float(total), self.scale)
         if self.format is None or self.format.leading_margin:
@@ -1762,7 +1732,7 @@ class _Block(_Layout):
         # From right to left GDI+ draws no mark that GPOS leaves unattached to an upright glyph, though its cell
         # still counts in the cluster's.
         hidden = {at for at in run.marks if at not in run.attached} if run.upright and backward else set()
-        span = _Span(glyphs, list(advances), leading, trailing, run.marks, upright=run.upright, stacked=run.stacked)
+        span = _Span(glyphs, list(advances), leading, trailing, run.marks, upright=run.upright, cells=run.cells)
         span.attached = run.attached
         adjusted = False
         as_path = realization.source is None
@@ -1802,8 +1772,7 @@ class _Block(_Layout):
             points = [(x, down) for down in accumulate(steps[:-1], follow, initial=y_)]
         else:
             points = [(across, y_) for across in accumulate(steps[:-1], follow, initial=x)]
-        spread = run.upright and bool(run.stacked) and realization.compatible and not as_path
-        if spread:
+        if realization.compatible and not as_path and any(len(cell) > 1 for cell in run.cells):
             offsets = font.side_by_side(run, offsets)
         if not (offsets and any(map(any, offsets))):
             offsets = None
@@ -1814,7 +1783,7 @@ class _Block(_Layout):
         if not as_path:
             points = self.matrix.transform(points)
         if run.upright:
-            points = font.hung(run, points, as_path=as_path, side_by_side=spread)
+            points = font.hung(run, points, as_path=as_path)
         shown = [at for at in range(len(glyphs)) if at not in hidden]
         drawn: list[Drawn] = [text.placed(tuple(glyphs[at] for at in shown), [points[at] for at in shown])]
         rules = []
@@ -1830,7 +1799,7 @@ class _Block(_Layout):
             else:
                 start, end = add(start, origin[axis]), add(end, origin[axis])
             begin[axis] = start
-            rules += self._between(font, tuple(begin), end)
+            rules.append(self.rule(font, font.metrics.underline, tuple(begin), end, vertical=self.vertical))
         # A path waits until after its lines.
         drawn = [*rules, *drawn] if as_path else [*drawn, *rules]
         return drawn, span.moved if begins else 0, span.short if ends else 0, shifted
@@ -1881,18 +1850,6 @@ class _Block(_Layout):
         along, up = (divide(float(value), self.scale) for value in offset)
         x, y = point
         return (add(up, x), add(along, y)) if self.vertical else (add(along, x), sub(y, up))
-
-    def _between(self, font: _SizedFace, start: PointF, end: float) -> Iterator[Rule]:
-        """The line under a hotkey."""
-        unit = divide(font.size, float(font.units))
-        position, thickness = font.metrics.underline
-        width, offset = self.pen_width(f32(thickness * unit)), f32(position * unit)
-        if self.vertical:
-            x = add(offset, start[0])
-            yield Rule((x, start[1]), (x, end), width)
-        else:
-            y = sub(start[1], offset)
-            yield Rule((start[0], y), (end, y), width)
 
     def _cell(self, origin: PointF, moved: int, *, whole: bool) -> PointF:
         """The begin of a run, at whole pixels from the origin of the transform if ``whole``."""
@@ -1948,11 +1905,14 @@ class _Block(_Layout):
         missing = sum(advances[at] for at in places) - sum(widths[at] for at in places)
         alignment = self._alignment(swapped=part.backward != self.backward)
         if (first or last) and not self.flags & Flag.NO_FIT_BLACK_BOX:
-            glyphs_here = [glyphs[at] for at in places]
-            stacked = [at - begin for at in places if at in span.stacked]
-            attached = [at - begin for at in places if at in span.attached]
-            options = {"backward": part.backward, "upright": span.upright, "stacked": stacked, "attached": attached}
-            before, after = font.bearings(glyphs_here, **options)
+            if span.upright:
+                # A blank at the end can be a part of a cell.
+                cells = [range(max(cell.start, begin), min(cell.stop, stop)) for cell in span.cells]
+                cells = [cell for cell in cells if cell]
+            else:
+                cells = _cells_of_one(places)
+            options = {"backward": part.backward, "upright": span.upright, "attached": span.attached}
+            before, after = font.bearings(glyphs, cells, **options)
             per_pixel = self._per_pixel(span.upright)
             if first:
                 free = rounded(f32(f32(before * per_pixel) * 0.0625))
@@ -2197,15 +2157,21 @@ def _smooth_rules(text: PlacedText, mode: TextMode) -> bool:
     return bool((values[1] or values[2]) and (values[0] or values[3]))
 
 
-def _from_stacked(offsets: list, advances: Sequence[int], attached: Mapping[int, int], stacked: Container[int]) -> list:
-    """The offsets of marks that GPOS attaches to an upright glyph standing in its cluster's place.
+def _cells_of_one(places: range) -> list[range]:
+    """Cells of one glyph each, as horizontal text has them."""
+    return [range(at, at + 1) for at in places]
 
-    GPOS places them from the base with its own advance, which the layout gives to the cluster's last glyph instead,
+
+def _from_bases(offsets: list, advances: Sequence[int], attached: Mapping[int, int], cells: Sequence[range]) -> list:
+    """The offsets of marks that GPOS attaches to an upright glyph that is not the last one in its cell.
+
+    GPOS places them from the base with its own advance, which the layout gives to the cell's last glyph instead,
     so they keep that advance in their offsets.
     """
     result = list(offsets)
+    moved = {at for cell in cells for at in cell[:-1]} if attached else ()
     for mark, base in attached.items():
-        if base in stacked and mark < len(result):
+        if base in moved and mark < len(result):
             along, up = result[mark]
             result[mark] = along + sum(advances[base:mark]), up
     return result
