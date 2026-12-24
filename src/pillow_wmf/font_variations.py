@@ -64,7 +64,10 @@ def named_styles(font: NumberedFont) -> tuple[NamedStyle, ...]:
         return ()
     try:
         with reading_font():
-            table, instances = font["STAT"].table, font["fvar"].instances
+            instances = font["fvar"].instances
+            if not instances or len(instances) * _listed(font.reader["STAT"]) > COMPARED:
+                return ()
+            table = font["STAT"].table
             if not table.DesignAxisRecord or not table.AxisValueArray:
                 return ()
             if compared(font) > COMPARED:
@@ -77,6 +80,15 @@ def named_styles(font: NumberedFont) -> tuple[NamedStyle, ...]:
             return tuple(styles)
     except FormatError:
         return ()
+
+
+def _listed(table: bytes) -> int:
+    """How many places on axes a ``STAT`` table gives names to. Names may share their bytes, but each gets a copy."""
+    count, start = struct.unpack_from(">HI", table, 12)
+    offsets = table[start : start + 2 * count]
+    places = (start + int.from_bytes(offsets[at : at + 2]) for at in range(0, len(offsets), 2))
+    # Those of format 4 have the number of their places after it.
+    return sum(int.from_bytes(table[at + 2 : at + 4]) if table[at : at + 2] == b"\0\4" else 1 for at in places)
 
 
 def compared(font: NumberedFont) -> int:
