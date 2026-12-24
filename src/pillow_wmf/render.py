@@ -11,6 +11,7 @@ from .embedded_fonts import NO_FONTS, CarriedFonts
 from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
 from .emf import opengl
+from .emf.color_profile import profile_of
 from .emf.records import record_type
 from .gdi import UnsupportedOperation
 from .limits import Limits
@@ -135,6 +136,11 @@ def draw(
             warnings.append(OPENGL)
         if warnings:
             image.info["wmf_warning"] = "; ".join(warnings)
+        if metafile is not None and (names := metafile.header.names):
+            image.info["description"] = names
+        # With EMF+ records, one bitmap of GDI may not be all of the picture.
+        if metafile is not None and header is None and (profile := profile_of(metafile)):
+            image.info["icc_profile"] = profile
         image.info["wmf_playback"] = playback.value
         image.info["wmf_font_substitutions"] = tuple(substitutions)
         return image
@@ -225,6 +231,11 @@ def render(
     later, which smooths the edges of images where the file has smoothing on,
     and shows a WMF without placeable bounds in the window that it sets. It has
     no effect on what GDI draws, whether by ``playback`` or by default.
+
+    ``info["description"]`` is the pair of the application and the title that the
+    header of an EMF names, if it has either. ``info["icc_profile"]`` is the colour
+    profile of an EMF that is one bitmap with a profile for RGB. The pixels are as
+    they are in the bitmap, as Windows only uses the profile if asked to.
 
     ``background`` is the colour of the page, white by default. ``transparent``
     leaves the page out instead: the image is RGBA, with colours that aren't

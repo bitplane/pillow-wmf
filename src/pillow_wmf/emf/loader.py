@@ -1,5 +1,7 @@
 """Load EMF data for rendering: identify it from its header, then play it."""
 
+from dataclasses import replace
+
 from ..binary import FormatError, Limits
 from ..placement import Placement
 from .file import HEADER_SIZE, Header, Metafile
@@ -9,6 +11,8 @@ from .transform import natural_size
 
 # The base header object: enough for the frame and reference device.
 HEADER_BYTES = HEADER_SIZE
+# Room for a description after that. One that goes further is only read when the picture is drawn.
+DESCRIBED_BYTES = 1 << 16
 FRAME_UNITS_PER_INCH = 2540  # The frame is in 0.01 mm.
 
 
@@ -18,6 +22,12 @@ def placement(header: bytes) -> Placement:
     if any(value <= 0 for value in (*header.device, *header.millimetres)):
         raise FormatError("EMF header has no reference device size")
     return Placement(header.frame, FRAME_UNITS_PER_INCH, natural_size(header))
+
+
+def names(data: bytes) -> tuple[str, str] | None:
+    """The application and the title that a file names, from its first ``DESCRIBED_BYTES``."""
+    header, size = Header.base(data)
+    return replace(header, extra=data[HEADER_SIZE:size]).names
 
 
 def read(data: bytes, limits: Limits | None = None) -> Metafile:

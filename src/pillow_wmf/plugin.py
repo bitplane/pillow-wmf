@@ -121,7 +121,8 @@ class WmfImageFile(ImageFile.ImageFile):
         ``info["dpi"]`` is the pair of the horizontal and vertical resolution,
         before loading and after, where the file has a real size.
         ``info["wmf_bbox"]`` holds the bounds of a placeable header in its own
-        units, or the frame of an EMF in 0.01 mm.
+        units, or the frame of an EMF in 0.01 mm. ``info["description"]`` is the
+        pair of the application and the title that the header of an EMF names.
 
         Opening validates only the headers; records are read and parsed here,
         so malformed records, like unsupported drawing, raise OSError rather
@@ -197,14 +198,21 @@ class EmfImageFile(WmfImageFile):
         self._pages = SpoolFile.opened(self.fp)
         if self._pages is None:
             super()._open()
+            data, *_ = wrapped.read(self.fp, emf_loader.DESCRIBED_BYTES)
+            self._describe(data)
         else:
             self._fp = self.fp
             self._show_page(0, self._pages.placement(0))
+
+    def _describe(self, data):
+        if names := emf_loader.names(data):
+            self.info["description"] = names
 
     def _show_page(self, frame, placement):
         self._frame, self._placement = frame, placement
         self.info = {"wmf_bbox": placement.bounds}
         self._natural = NaturalSize.placed(placement)
+        self._describe(self._pages.read(frame, emf_loader.DESCRIBED_BYTES))
         self._show_size()
 
     def _open_pages(self) -> SpoolFile:
@@ -250,12 +258,22 @@ class EmfImageFile(WmfImageFile):
             super()._finish_reading()
 
 
+def _handler_saves() -> bool:
+    return hasattr(WmfImagePlugin.WmfStubImageFile._handler, "save")
+
+
+def _emf_bytes(image, dpi):
+    options = image.encoderinfo
+    profile = options.get("icc_profile", image.info.get("icc_profile"))
+    return emf_bytes(image, dpi, description=options.get("description"), icc_profile=profile)
+
+
 def _save(encode, image, fp, filename):
     """Write the image as ``encode`` does, unless the application gave Pillow's own plugin a handler that saves.
 
     It is compressed if the option ``compressed`` or else the name of the file says so, whatever its format.
     """
-    if hasattr(WmfImagePlugin.WmfStubImageFile._handler, "save"):
+    if _handler_saves():
         WmfImagePlugin._save(image, fp, filename)
         return
     extension = os.path.splitext(os.fsdecode(filename))[1].lower()
@@ -273,15 +291,25 @@ def _save(encode, image, fp, filename):
     fp.write(compressed.packed(data) if compress else data)
 
 
+def _save_all(format, save, image, fp, filename):
+    """Write the only frame of an image. An application's own handler decides for itself what to do with several."""
+    frames = getattr(image, "n_frames", 1) + len(list(image.encoderinfo.get("append_images") or ()))
+    if frames > 1 and not _handler_saves():
+        raise OSError(f"Cannot save {frames} images: {format} holds one picture. Save each to a file of its own")
+    save(image, fp, filename)
+
+
 def register():
     # Importing the built-in module above first prevents lazy Pillow plugin
     # initialization from subsequently replacing these registry entries.
     for kind, encode, extensions, mime in (
         (WmfImageFile, wmf_bytes, [".wmf", ".wmz", CLIPBOARD_EXTENSION], "image/wmf"),
-        (EmfImageFile, emf_bytes, [".emf", ".emz", SPOOL_EXTENSION], "image/emf"),
+        (EmfImageFile, _emf_bytes, [".emf", ".emz", SPOOL_EXTENSION], "image/emf"),
     ):
         Image.register_open(kind.format, kind, kind._accepts)
-        Image.register_save(kind.format, partial(_save, encode))
+        save = partial(_save, encode)
+        Image.register_save(kind.format, save)
+        Image.register_save_all(kind.format, partial(_save_all, kind.format, save))
         Image.register_extensions(kind.format, extensions)
         Image.register_mime(kind.format, mime)
     # A spool file starts as an icon does. Pillow's plugin for those comes to an error in most, after which no other is

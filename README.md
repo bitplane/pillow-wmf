@@ -102,7 +102,7 @@ A thousand ordinary files all open with these, at up to 1024 by 1024 pixels. But
 they don't bound the time, and one record may still take 1 GB of memory. So also
 draw in a process of its own, with a time-out and a memory limit.
 
-Images in mode 1, L, P or RGB can be saved in either format, as one bitmap:
+Images can be saved in either format, as one bitmap:
 
 ```python
 with Image.open("photo.jpg") as image:
@@ -111,8 +111,14 @@ with Image.open("photo.jpg") as image:
 
 `dpi` is a number or a pair, 72 if not given. To write to a stream, say
 `format="WMF"` or `format="EMF"`. These are also what `image.format` says of an
-opened file. Transparency can't be kept, so an image that has any is refused. A
-WMF opens at 72 DPI: `load(dpi=300)` draws one saved at 300 with its own pixels.
+opened file. A WMF opens at 72 DPI: `load(dpi=300)` draws one saved at 300 with
+its own pixels. An EMF keeps transparency, which `load(transparent=True)` gives
+back. A WMF can't, so an image that has any is refused. So are modes other than
+1, L, P, RGB and those with transparency, and more than one frame.
+
+An EMF also has room for `description=`, a title or a pair of an application and
+a title, and for `icc_profile=`, by default that of the image, if it is one for
+RGB. Both are in `info` when it is opened, the profile once it is loaded.
 Saving an opened metafile saves the picture as it was drawn, not its records.
 A file named `.wmz` or `.emz` is compressed, and so is a stream with
 `compressed=True`.
