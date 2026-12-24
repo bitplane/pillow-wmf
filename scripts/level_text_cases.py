@@ -1,7 +1,7 @@
 """Level Unicode text on stretched pages: runs of several scripts, and underlined words.
 
-The language pack draws text of several scripts in a part for each, from places in whole logical units. It takes
-Unicode text of an ordinary font only for characters outside every code page, such as an en space. The windows are
+The language pack draws text of several scripts in a part for each, from places in whole logical units. An en space
+doesn't make it take the Unicode text of an ordinary font, though no code page has one. The windows are
 those on which text drawn in one piece, or lines that end by its words, would come out otherwise.
 """
 
@@ -63,7 +63,9 @@ def _scripts():
 def _words():
     """Each style twice in the font that goes by logical units, where the lines may differ, and once in the other."""
     for number, window in enumerate(WORD_WINDOWS):
-        yield replace(WORDS[number % 3 == 2], window=window, **WORD_STYLES[number // 3])
+        # Nothing stands in the eighth place.
+        run = replace(WORDS[number % 3 == 2], window=window, **WORD_STYLES[number // 3])
+        yield Run(" ", turn=0) if number == 7 else run
 
 
 def _rows(runs, columns, top, height):

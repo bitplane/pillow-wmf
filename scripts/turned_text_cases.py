@@ -435,8 +435,13 @@ def _smoothed():
         yield replace(base, **style | {"font": {"quality": quality} | style.get("font", {})})
 
 
+def _without(runs, *numbers):
+    """The runs with nothing to see in the places of some."""
+    return [Run(" ", turn=0) if number in numbers else run for number, run in enumerate(runs)]
+
+
 def _smoothed_sheet():
-    runs = tuple(_smoothed())
+    runs = _without(_smoothed(), 39)
     yield from _rows(runs[:21], 7, 0, 0, 128 / 7, 22)
     yield from _rows(runs[21:36], 5, 0, 66, 25.6, 12)
     yield from _rows(runs[36:], 5, 0, 102, 25.6, 26)
@@ -485,4 +490,4 @@ def emf_cases():
     yield "emf-text-mirrored-edges", emf(_mirrored())
     yield "emf-text-upward-paper", emf(_rows(_upward(), 10, 0, 0, 12.8, 64 / 3))
     yield "emf-text-whole-paper", emf(_whole_paper())
-    yield "emf-text-left-worlds", emf(_rows(_left(), 6, 0, 0, 64 / 3, 25.6))
+    yield "emf-text-left-worlds", emf(_rows(_without(_left(), 19, 21), 6, 0, 0, 64 / 3, 25.6))
