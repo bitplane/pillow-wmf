@@ -123,6 +123,14 @@ def test_slanted_edges_lose_more():
     assert [min(x for x, y in slanted if y == row) for row in range(-7, 0)] == [3, 3, 2, 2, 2, 2, 1]
 
 
+def test_what_edges_take_leaves_no_gaps():
+    # A roof so flat that its edges take all of the third and the sixth column.
+    roof = [(0, 560), (400, 700), (800, 560), (800, 655), (400, 795), (0, 655)][::-1]
+    covered = levels(font(letters={"A": [roof]}, private={"StdVW": 90}, box_=(0, 0, 800, 800)), em=10, quality=3)
+    assert columns(covered) == (0, 8)
+    assert {x for x, _ in covered} == set(range(8))
+
+
 def test_points_are_not_rounded_to_a_64th_of_a_pixel():
     # Rounded, the edge would lie on the first pixel's centre and cover it.
     outline = PlainOutline([(517, 0), (517, 2048), (2048, 2048), (2048, 0)], [1] * 4, [3])
@@ -308,10 +316,11 @@ def test_advances_take_an_em_of_whole_pixels():
     assert second_letter(face, 20, width=3) == 3  # 0.625 of 5 is 3.1, of 4.8 it is 3.
 
 
-# All of them end in half a pixel.
+# All of them end in half a pixel, or in one but for the rounding.
 @pytest.mark.parametrize(
     ("units", "em", "pixels"),
-    [(450, 50, 23), (450, 70, 31), (450, 90, 40), (450, 130, 59), (580, 125, 73), (580, 275, 159)],
+    [(450, 50, 23), (450, 70, 31), (450, 90, 40), (450, 130, 59), (580, 125, 73), (580, 275, 159)]
+    + [(500, 17, 9), (500, 7, 4), (150, 70, 11), (250, 70, 17)],
 )
 def test_the_units_a_pixel_decide_what_is_halfway(units, em, pixels):
     assert whole_advance(units, em, 1000) == pixels

@@ -65,11 +65,13 @@ def loses_edges(stem, across) -> bool:
 
 
 def whole_advance(units, em: int, units_per_em: int) -> int:
-    """The pixels of an advance at an em of whole pixels. The units a pixel, in 16.16, decide what is halfway."""
+    """The pixels of an advance at an em of whole pixels. The font units a pixel and the quotient by them, both in
+    16.16, decide what is halfway."""
     if not em:
         return 0
     per_pixel = rounded(Fraction(units_per_em << 16, em))
-    return rounded(Fraction(units << 16, per_pixel) if per_pixel else Fraction(units * em, units_per_em))
+    quotient = Fraction(units << 16, per_pixel) if per_pixel else Fraction(units * em, units_per_em)
+    return rounded(Fraction(rounded(quotient * 65536), 65536))
 
 
 def reaches_a_row(heights, scale) -> bool:

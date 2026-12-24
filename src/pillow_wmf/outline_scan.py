@@ -13,6 +13,8 @@ from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES, cleartype_levels, gray_l
 
 # Parts of a pixel; see ``_without_edges``.
 EDGE_UPRIGHT, EDGE_MOST = Fraction(9, 100), Fraction(35, 100)
+# In pixels, what is higher than strokes are thick where they lie or lean.
+UPRIGHT = 3
 
 
 def bold_strength(em) -> int:
@@ -635,7 +637,8 @@ def _centres(segments, unit, *, closed):
 
 def _without_edges(covered, segments, unit):
     """The ``covered`` pixels without those whose centres are only just inside lines, as unsmoothed text in thin
-    PostScript outlines has it. A stretch of a row that would lose all of them keeps the one at its middle.
+    PostScript outlines has it. A stretch of a row that would lose all of them keeps the one at its middle, and so does
+    one of a column unless it runs along an upright edge.
 
     An edge takes more the further it leans. What it takes is fitted to Windows' pictures of circles and slanted
     strokes of 8 to 48 pixels; round letters come out a pixel or two off.
@@ -649,7 +652,7 @@ def _without_edges(covered, segments, unit):
             take = min(EDGE_UPRIGHT + Fraction(abs(next_x - x), abs(next_y - y)), EDGE_MOST)
             for row, ((position, _),) in _crossings_by_line([segment], 1, unit).items():
                 takes[row, position] = max(take, takes.get((row, position), 0))
-    covered = set(covered)
+    before, covered = covered, set(covered)
     for row, crossings in rows.items():
         for start, end in _spans(crossings):
             first, stop = (start - half) // whole + 1, -((half - end) // whole)
@@ -660,6 +663,12 @@ def _without_edges(covered, segments, unit):
                 kept = {(floor((left + right) / (2 * whole)), row)}
             covered -= held
             covered |= kept
+    for column, crossings in _crossings_by_line(segments, 0, unit).items():
+        for start, end in _spans(crossings):
+            first, stop = (start - half) // whole + 1, -((half - end) // whole)
+            held = {(column, row) for row in range(first - 1, stop + 1)} & before
+            if end - start < UPRIGHT * whole and held and not held & covered:
+                covered.add((column, floor((start + end) / (2 * whole))))
     return covered
 
 
