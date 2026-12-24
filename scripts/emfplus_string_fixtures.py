@@ -2530,6 +2530,15 @@ def separate_files(sheet):
     _styles(sheet, (f"{GROUPED} Light", GROUPED, f"{GROUPED} SemiBold", f"{PAIRED} Light", PAIRED), range(4))
 
 
+def contrary_names(sheet):
+    """Families of files whose names say another weight, width or slope than their tables, a row for each."""
+    names = "Slope", "Words", "Near", "Near Medium", "Width", "Lean", "Both", "Tilt"
+    for row, name in enumerate(names):
+        for style in range(4):
+            rect = (3 + 32 * style, 1 + 16 * row, 0, 0)
+            sheet.string("AB", rect, 13.0, style=style, family=f"Pillow WMF {name}", **TIGHT)
+
+
 def _styles(sheet, families, styles):
     """Families in columns, styles in rows."""
     for column, family in enumerate(families):
@@ -2769,6 +2778,7 @@ SHEETS = {
     "slanted-styles": slanted_styles,
     "italic-styles": italic_styles,
     "separate-files": separate_files,
+    "contrary-names": contrary_names,
 }
 
 

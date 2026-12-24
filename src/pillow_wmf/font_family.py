@@ -1,34 +1,56 @@
 """The family that DirectWrite has a font in, which its names tell: GDI goes by the first two of them alone."""
 
+import re
+import string
 from dataclasses import dataclass
 
 from .font_tables import NumberedFont
 
 ITALIC, OBLIQUE = 1, 0x200  # Flags in OS/2 fsSelection.
-# What the names say of a font, whatever its tables do.
-WEIGHTS = {
-    "thin": 100,
-    **dict.fromkeys(("extralight", "ultralight"), 200),
-    "light": 300,
-    "medium": 500,
-    **dict.fromkeys(("demi", "demibold", "semibold"), 600),
-    "bold": 700,
-    **dict.fromkeys(("ultra", "extrabold", "ultrabold"), 800),
-    **dict.fromkeys(("black", "heavy", "nord"), 900),
-    **dict.fromkeys(("extrablack", "ultrablack"), 950),
-}
-WIDTHS = {
-    "ultracondensed": 1,
-    **dict.fromkeys(("extracondensed", "compressed"), 2),
-    **dict.fromkeys(("condensed", "cond"), 3),
-    **dict.fromkeys(("semicondensed", "narrow"), 4),
-    **dict.fromkeys(("semiexpanded", "wide"), 6),
-    **dict.fromkeys(("expanded", "extended"), 7),
-    "extraexpanded": 8,
-    "ultraexpanded": 9,
-}
-SLOPES = {**dict.fromkeys(("oblique", "slanted", "inclined"), 1), **dict.fromkeys(("italic", "cursive"), 2)}
-PLAIN = frozenset(("regular", "normal", "book", "roman", "upright"))
+SEPARATOR, SEPARATORS = r"[\s._-]", string.whitespace + "._-"
+
+
+def _patterns(*rows: tuple[int, str], suffix: str = "") -> tuple[tuple[int, re.Pattern], ...]:
+    """Words that say something in a name, wherever they are but at its beginning. A space may be any separators."""
+    form = f"(?<={SEPARATOR}){{}}{suffix}(?={SEPARATOR}|\\Z)"
+    return tuple(
+        (value, re.compile(form.format(word).replace(" ", f"{SEPARATOR}*"), re.IGNORECASE))
+        for value, words in rows
+        for word in words.split(", ")
+    )
+
+
+# As the white paper "WPF Font Selection Model" has them, in the order in which one of a kind is looked for.
+PLAIN = _patterns((0, "book, normal, regular, roman, upright"))
+SLOPES = _patterns(
+    (2, "ita, ital, italic, cursive, kursiv"),
+    (1, "inclined, oblique, backslanted, backslant, slanted"),
+)
+WIDTHS = _patterns(
+    (1, "extra compressed, ext compressed, ultra compressed, ultra condensed, ultra cond"),
+    (2, "compressed, extra condensed, ext condensed, extra cond, ext cond"),
+    (4, "narrow, compact, semi condensed, semi cond"),
+    (6, "wide, semi expanded, semi extended"),
+    (8, "extra expanded, ext expanded, extra extended, ext extended"),
+    (9, "ultra expanded, ultra extended"),
+    (3, "condensed, cond"),
+    (7, "expanded, extended"),
+)
+WEIGHTS = _patterns(
+    (100, "extra thin, ext thin, ultra thin"),
+    (200, "extra light, ext light, ultra light"),
+    (600, "semi bold, demi bold"),
+    (800, "extra bold, ext bold, ultra bold"),
+    (950, "extra black, ext black, ultra black"),
+    (700, "bold"),
+    (100, "thin"),
+    (300, "light"),
+    (500, "medium"),
+    (900, "black, heavy, nord"),
+    (600, "demi"),
+    (800, "ultra"),
+    suffix="(?: face)?",
+)
 # The widths of the classes in OS/2 usWidthClass, in percent, which are the places on the axis of a variable font.
 PERCENT = {1: 50.0, 2: 62.5, 3: 75.0, 4: 87.5, 5: 100.0, 6: 112.5, 7: 125.0, 8: 150.0, 9: 200.0}
 
@@ -83,28 +105,42 @@ class FontNames:
         return cls(family, style, os2.usWeightClass, os2.usWidthClass, os2.fsSelection)
 
     def member(self) -> Member:
-        """The place that the names give the font, by the last word of each kind in them, or else its classes."""
-        words = [*self.family.split(), *(word for word in self.style.split() if word.casefold() not in PLAIN)]
-        found = {}
-        for kind, known in (("slope", SLOPES), ("width", WIDTHS), ("weight", WEIGHTS)):
-            words, found[kind] = _taken(words, known)
-        weight = found["weight"] or self.weight
-        if weight == WEIGHTS["medium"] and self.weight >= 400:
-            weight = self.weight  # A font called medium may be a regular or a bold one of the family.
-        slope = 2 if self.selection & ITALIC else 1 if self.selection & OBLIQUE else 0
+        """The place that the names give the font, or its classes where they say nothing or agree well enough."""
+        family, face = self.family.strip(), _taken(f" {self.style}", PLAIN)[0]
+        # A family's name may have that of the style in it already.
+        if face and not re.search(f"{SEPARATOR}{re.escape(face)}(?:{SEPARATOR}|\\Z)", family, re.I):
+            family = f"{family} {face}"
+        family, slope = _taken(family, SLOPES)
+        family, width = _taken(family, WIDTHS)
+        family, weight = _taken(family, WEIGHTS)
+        own = 1 if self.selection & OBLIQUE else 2 if self.selection & ITALIC else 0
         return Member(
-            " ".join(words).casefold(),
-            weight,
-            PERCENT.get(found["width"] or self.width, 100.0),
-            found["slope"] or slope,
+            family.casefold(),
+            _weight(self.weight, weight),
+            PERCENT.get(self.width if width is None or (width - 5) * (self.width - 5) > 0 else width, 100.0),
+            own if slope is None else slope,
         )
 
 
-def _taken(words: list[str], known: dict[str, int | None]) -> tuple[list[str], int | None]:
-    """The words without the last that is known, which may be two of them, and what it says. The first one is a name."""
-    for at in reversed(range(len(words))):
-        for start in (at - 1, at):
-            word = "".join(words[start : at + 1]).replace("-", "").casefold() if start > 0 else ""
-            if word in known:
-                return words[:start] + words[at + 1 :], known[word]
-    return words, None
+def _taken(name: str, known: tuple[tuple[int, re.Pattern], ...]) -> tuple[str, int | None]:
+    """A name without the last of the first words of a kind that are in it, and what they say."""
+    for value, words in known:
+        if places := [found.span() for found in words.finditer(name)]:
+            start, end = places[-1]
+            return f"{name[:start].rstrip(SEPARATORS)} {name[end:].lstrip(SEPARATORS)}".strip(), value
+    return name.strip(), None
+
+
+def _weight(own: int, named: int | None) -> int:
+    """The weight of a font whose names say another, which is right if its own is one that fonts have for want of it."""
+    if 0 < own < 10:
+        own *= 100
+    if (
+        named is None
+        or max(own, named) < 400
+        or min(own, named) > 500 and own != 700
+        or {own, named} <= {400, 500}
+        or abs(own - named) <= 150 and own not in (400, 500, 700)
+    ):  # fmt: skip
+        return own
+    return named
