@@ -447,6 +447,8 @@ class Recorder(TraceContext):
     the width of the device, where playback mirrors it, unless given: then the
     page is written so that it plays as the calls draw it, which takes another
     origin, arc direction, text alignment and reading order than Windows writes.
+    What Windows' records lose is then written another way, such as changes of
+    the selected palette, or raises ``UnsupportedOperation``.
     """
 
     scale_rounding = staticmethod(float32)
@@ -1165,7 +1167,7 @@ class Recorder(TraceContext):
         if options & ETO_PDY and not advances:
             return  # The call fails.
         units, advances, box, position, fixed_position, borrowed = self._text_context(state).measure_text(
-            a, as_windows=self._as_windows
+            a, as_windows=self._as_windows, spaced=self._as_drawn
         )
         # Text in a path paints nothing and records no bounds.
         bounds = None if state.recording_path or borrowed else self._clipped(state, self._text_box(state, a, box))

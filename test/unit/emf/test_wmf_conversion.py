@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PIL import ImageOps
+from PIL import ImageChops, ImageOps
 
 from pillow_wmf import Font
 from pillow_wmf.bitmap_font import BitmapFontFace
@@ -23,6 +23,7 @@ from pillow_wmf.complex_text import FALLBACK_FACE
 from pillow_wmf.emf import Metafile, from_wmf
 from pillow_wmf.emf.recorder import RECORDING_DEVICE
 from pillow_wmf.font import FontFace
+from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.playing import play
 from pillow_wmf.raster import RasterContext
@@ -31,6 +32,7 @@ from pillow_wmf.text import FontCollection
 from pillow_wmf.wmf import FormatError, Recorder, loader
 from pillow_wmf.wmf import Metafile as WindowsMetafile
 from pillow_wmf.wmf.file import PlaceableHeader
+from pillow_wmf.wmf.fixed import SetWindowExt
 from pillow_wmf.wmf.variable import PolyPolygon
 
 ROOT = Path(__file__).parents[3]
@@ -254,6 +256,67 @@ def test_windows_leaves_out_glyphs_that_a_string_of_bytes_names():
 def test_the_cell_of_microsoft_sans_serif_is_the_one_windows_gives():
     heights = {-13: (13, 3), -24: (23, 6), 0: (16, 4), 17: (14, 3), 29: (23, 6), 288: (234, 54)}
     assert {height: system_cell(FALLBACK_FACE, height) for height in heights} == heights
+
+
+def share_that_differs(source: WindowsMetafile, **options) -> float:
+    """The part of the pixels in which the picture of a WMF is another one than that of the EMF made of it."""
+    result = from_wmf(source, fonts=FONTS, **options)
+    left, top, right, bottom = result.header.frame
+    size = tuple(
+        round((far - near) * pixels / (100 * size))
+        for near, far, pixels, size in zip(
+            (left, top), (right, bottom), RECORDING_DEVICE.pixels, RECORDING_DEVICE.millimetres, strict=True
+        )
+    )
+    ours, theirs = (render(x.to_bytes(), size, fonts=FONTS).convert("RGB") for x in (result, source))
+    difference = ImageChops.difference(ours, theirs).convert("L", (1, 1, 1, 0)).point(bool)
+    return difference.histogram()[1] / (size[0] * size[1])
+
+
+@pytest.mark.parametrize(
+    ("sheet", "limit"),
+    (
+        ("bitmap16-malformed-pattern", 0),
+        ("bitmap16-native-pattern-device-palette", 0),
+        ("brushes", 0),
+        ("chord-edge-same-ray", 0.001),
+        ("coords-isotropic-when-used", 0.005),
+        ("cp932-pdy", 0),
+        ("cp932-split", 0),
+        ("palette-entry-flags-1", 0),
+        ("palette-state-1-brush", 0),
+        ("palette-state-1-device", 0),
+        ("palettes", 0),
+        ("pie-wide-collapsed", 0.001),
+        ("text-slanted-spaced", 0.015),
+    ),
+)
+def test_what_windows_loses_is_in_the_picture(sheet, limit):
+    source = WindowsMetafile.from_bytes(next((ROOT / "test").rglob(f"{sheet}.wmf")).read_bytes())
+    sized = any(isinstance(record, SetWindowExt) for record in source.records)
+    options = {} if sized else {"extents": (3387, 3387)}  # 128 pixels
+    assert share_that_differs(source, **options) <= limit
+    assert share_that_differs(source, **options, as_windows=True) > limit
+
+
+def copying(rop, *source):
+    def draw(r):
+        r.select_object(r.create_brush(0, 0x3060C0, 0))
+        r.rectangle(5, 5, 45, 45)
+        r.bit_blt(0, 0, 30, 30, *source, rop, None)
+
+    return drawing(draw, (0, 0, 50, 50), 96)
+
+
+def test_a_copy_of_the_picture_itself_is_refused():
+    with pytest.raises(UnsupportedOperation, match="a part of its own picture"):
+        from_wmf(copying(0xCC0020, 10, 0))
+    assert from_wmf(copying(0xCC0020, 10, 0), as_windows=True)
+
+
+@pytest.mark.parametrize("rop", (0xCC0020, 0x330008, 0x660046, 0x8800C6, 0xEE0086, 0xC000CA, 0xB8074A, 0x5A0049))
+def test_a_copy_of_the_picture_onto_itself_is_kept(rop):
+    assert share_that_differs(copying(rop, 0, 0)) == 0
 
 
 def test_an_unknown_mapping_mode_is_refused():
