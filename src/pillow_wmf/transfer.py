@@ -175,7 +175,7 @@ class MaskedPattern:
         bounds = 0, 0, painter.surface.width, painter.surface.height
         clip = state.clip.within(bounds)
         if state.mapping.rotated:
-            if turned is None:
+            if turned is None or not painter.has_brush_for(self.foreground, self.background):
                 return
             box = turned.box
             across, down = box[2] - box[0], box[3] - box[1]
@@ -210,6 +210,11 @@ class MaskedPattern:
                     painter.pixel(x, y, color, operation=operations[bit])
 
 
+def device_indexes(layout) -> bool:
+    """Whether the pixels are indexes into the palette of a device of their depth, which the display is not."""
+    return layout.color_usage == 2 and layout.depth != 32
+
+
 def accepts_dib(layout):
     # The native reference surface is a 32-bit RGB DIB. PAL_INDICES avoids
     # colour translation and requires matching source/device pixel depths.
@@ -220,7 +225,7 @@ def accepts_dib(layout):
         and layout.compression in (0, 1, 2, 3)
         and layout.depth in (1, 4, 8, 16, 24, 32)
         and not (layout.header_size == 64 and layout.compression == 3)
-        and (layout.color_usage != 2 or layout.depth == 32)
+        and not device_indexes(layout)
     )
 
 
@@ -236,6 +241,14 @@ def accepts_pattern(layout):
 def monochrome_pattern(layout):
     """The pixels of the monochrome brush that a WMF makes of a DIB, or None: GDI makes no such bitmap top-down."""
     return layout.monochrome() if accepts_pattern(layout) and not layout.top_down else None
+
+
+def _check_blend(a, bitmap) -> None:
+    """Refuse a blend that has a negative size or reads beyond the bitmap."""
+    x, y, width, height = (a[key] for key in ("src_x", "src_y", "src_width", "src_height"))
+    inside = x >= 0 and y >= 0 and x + width <= bitmap.width and y + height <= bitmap.height
+    if min(a["width"], a["height"], width, height) < 0 or not inside:
+        raise FailedTransfer
 
 
 @dataclass(frozen=True)
@@ -366,7 +379,7 @@ class TransferPreparation:
             return self._upright(name, a)
         if a["source"] is None or pattern_rop2(a["rop"]) is not None:
             return self._pattern(a, a["rop"])  # A source that the operation does not read may be damaged.
-        return self._turned(name, a)
+        return self._turned(name, a, copy=a["rop"] >> 16 & 255 == 0xCC)
 
     def _upright(self, name, a) -> Transfer:
         if a.get("color_usage", 0) not in (0, 1, 2):
@@ -443,6 +456,7 @@ class TransferPreparation:
         transfer = replace(self, stretch_mode=COLORONCOLOR).dib_stretch_blt({**a, "rop": SRCCOPY})
         key = self.palette.colorref(logical_color(a["transparent"]))
         if isinstance(transfer, TurnedTransfer):
+            _check_blend(a, transfer.source.bitmap)
 
             def opacity(places, colors):
                 return bytes([255 * (colors[i : i + 3] != bytes(key)) for i in range(0, len(colors), 3)])
@@ -472,13 +486,12 @@ class TransferPreparation:
             alpha = b"".join(rows if layout.top_down else reversed(rows))
         transfer = replace(self, stretch_mode=COLORONCOLOR).dib_stretch_blt({**a, "rop": SRCCOPY})
         if isinstance(transfer, TurnedTransfer):
+            _check_blend(a, layout)
             if alpha is None:
                 return replace(transfer, constant=constant)
 
             def opacity(places, colors):
-                # Nothing shows where the rectangle runs past the source.
-                width, height = layout.width, layout.height
-                return bytes([alpha[v * width + u] if 0 <= u < width and 0 <= v < height else 0 for u, v in places])
+                return bytes([alpha[v * layout.width + u] for u, v in places])
 
             return replace(transfer, source=replace(transfer.source, opacity=opacity), constant=constant)
         if not isinstance(transfer, SourceTransfer):
@@ -505,10 +518,8 @@ class TransferPreparation:
         Both rectangles are ordered, so a right-to-left layout does not mirror
         the source. Under a partial constant the source's own alpha is ignored.
         """
-        x, y, width, height = source = tuple(a[key] for key in ("src_x", "src_y", "src_width", "src_height"))
-        inside = x >= 0 and y >= 0 and x + width <= layout.width and y + height <= layout.height
-        if min(a["width"], a["height"], width, height) < 0 or not inside:
-            raise FailedTransfer
+        _check_blend(a, layout)
+        source = tuple(a[key] for key in ("src_x", "src_y", "src_width", "src_height"))
         per_pixel = alpha is not None and constant == 255
         bitmap = a["source"]
         if per_pixel:
@@ -539,11 +550,14 @@ class TransferPreparation:
         (x0, y0), (x1, y1), (x2, y2) = corners
         if y1 == y0 and x2 == x0 and not any(value & 15 for value in (x0, y0, x1, x2, y2)):
             return self._rectangular_plg_blt(a, x0 >> 4, y0 >> 4, (x1 - x0) >> 4, (y2 - y0) >> 4)
-        picture = self._turned_picture(read_dib(a["source"], max_pixels=self.max_bitmap_pixels))
+        return self._turned_copy(a, corners, (a["src_width"], a["src_height"]), filled=False)
+
+    def _turned_copy(self, a, corners, size, *, filled) -> Transfer:
+        """The samples as they are, whose mask, if there is one, is read where the source is."""
+        picture = self._turned_picture(read_dib(a["source"], max_pixels=self.max_bitmap_pixels), gaps=True)
         if a["mask"] is not None:
             picture = replace(picture, opacity=self._mask(a).opacity(a["src_x"], a["src_y"]))
-        rectangle = (a["src_x"], a["src_y"], a["src_width"], a["src_height"])
-        placement = Placement.oriented(corners, rectangle, filled=False)
+        placement = Placement.oriented(corners, (a["src_x"], a["src_y"], *size), filled=filled)
         if placement is None:
             raise FailedTransfer
         return TurnedTransfer(placement, picture)
@@ -626,7 +640,7 @@ class TransferPreparation:
             return self._pattern(a, foreground)
         if not mask.holds(a["width"], a["height"]):
             raise FailedTransfer
-        turned = self._turned_mask(a, mask) if self.mapping.rotated else None
+        turned = self._turned_mask(a, mask, a["width"], a["height"]) if self.mapping.rotated else None
         rectangle = (a["x"], a["y"], a["width"], a["height"])
         return MaskedPattern(rectangle, mask, foreground, background, turned)
 
@@ -636,10 +650,15 @@ class TransferPreparation:
             raise InvalidOperation("Masks are complete 1-bpp DIBs")  # GDI fails the transfer.
         return TransferMask(mask, a["mask_x"], a["mask_y"])
 
-    def _turned(self, name, a, *, smoothed=True) -> Transfer:
-        """A rotating or shearing transform maps a destination rectangle to a parallelogram."""
+    def _turned(self, name, a, *, copy) -> Transfer:
+        """A rotating or shearing transform maps a destination rectangle to a parallelogram.
+
+        Only a ``copy`` is smoothed in HALFTONE, and leaves pixels alone that get no sample.
+        """
         layout = read_dib(a["source"], color_usage=a.get("color_usage", 0), max_pixels=self.max_bitmap_pixels)
-        source = picture = self._turned_picture(layout)
+        if device_indexes(layout):
+            return NOTHING
+        source = picture = self._turned_picture(layout, gaps=copy)
         width, height = a.get("src_width", a["width"]), a.get("src_height", a["height"])
         top = a["src_y"]
         if name == "stretch_dib" and not layout.top_down:
@@ -648,14 +667,13 @@ class TransferPreparation:
         placement = Placement.oriented(self._corners(a), (a["src_x"], top, width, height))
         if placement is None:
             raise FailedTransfer
-        # Other calls get the picture from a device context, which has made its colours the display's.
-        depth = layout.depth if name == "stretch_dib" else 32
-        copy = a["rop"] >> 16 & 255 == 0xCC
         colors = tuple(map(layout.with_palette(self.palette.colors()).color, (0, 1)))
-        if self.stretch_mode == HALFTONE and copy and smoothed:
+        if self.stretch_mode == HALFTONE and copy:
+            # Other calls get the picture from a device context, which has made its colours the display's.
+            depth = layout.depth if name == "stretch_dib" else 32
             indexed = depth <= 8 and layout.compression == 0
             source = SmoothedPicture(picture, depth, colors[0] if indexed else (0, 0, 0))
-        elif self.stretch_mode in (BLACKONWHITE, WHITEONBLACK) and depth == 1 and layout.complete:
+        elif self.stretch_mode in (BLACKONWHITE, WHITEONBLACK) and layout.depth == 1 and layout.complete:
             source = TurnedColors(self._turned_bits(layout, placement), colors, gaps=copy)
         return TurnedTransfer(placement, source, a["rop"])
 
@@ -664,31 +682,33 @@ class TransferPreparation:
         x, y = a["x"], a["y"]
         return tuple(self.mapping.fixed_points(((x, y), (x + a["width"], y), (x, y + a["height"]))))
 
-    def _turned_picture(self, layout) -> TurnedPicture:
+    def _turned_picture(self, layout, *, gaps) -> TurnedPicture:
         """The source's samples; palette indices resolve through the DC palette and
         unwritten (RLE or truncated) pixels are black."""
         if accepts_dib(layout) and layout.complete and not layout.color_usage:
-            return TurnedPicture(layout.decode())
-        return TurnedPicture(layout.decode(palette=self.palette.colors(), gap_color=(0, 0, 0)))
+            return TurnedPicture(layout.decode(), gaps=gaps)
+        return TurnedPicture(layout.decode(palette=self.palette.colors(), gap_color=(0, 0, 0)), gaps=gaps)
 
     def _turned_mask_blt(self, a, arguments, foreground, background) -> Transfer:
-        # The background may read a source that the foreground does not.
+        if pattern_rop2(foreground) is not None and pattern_rop2(background) is not None:
+            return self._masked_pattern(a, foreground, background)
         tables = foreground >> 16 & 255, background >> 16 & 255
-        masked = tables[0] != tables[1]
-        transfer = self._turned("dib_bit_blt", {**arguments, "rop": foreground}, smoothed=not masked)
+        # The mask covers the source rectangle and is scaled with it.
+        size = arguments.get("src_width", a["width"]), arguments.get("src_height", a["height"])
+        copied, masked = tables == (0xCC, 0xAA), tables[0] != tables[1]
+        if copied:
+            transfer = self._turned_copy(a, self._corners(a), size, filled=True)
+        else:
+            transfer = self._turned("dib_bit_blt", {**arguments, "rop": foreground}, copy=tables == (0xCC, 0xCC))
         mask = self._mask(a)
-        if not masked:
-            return transfer
-        if not mask.holds(a["width"], a["height"]):
+        if masked and not mask.holds(*size):
             raise FailedTransfer
-        if tables != (0xCC, 0xAA):
-            # Only a masked copy reads the mask where it reads the source.
-            return replace(transfer, mask=self._turned_mask(a, mask), background=background)
-        opacity = mask.opacity(*transfer.placement.rectangle[:2])
-        return replace(transfer, source=replace(transfer.source, opacity=opacity))
+        if copied or not masked:
+            return transfer
+        return replace(transfer, mask=self._turned_mask(a, mask, *size), background=background)
 
-    def _turned_mask(self, a, mask) -> TurnedBits | None:
-        placement = Placement.oriented(self._corners(a), (mask.left, mask.top, a["width"], a["height"]))
+    def _turned_mask(self, a, mask, width, height) -> TurnedBits | None:
+        placement = Placement.oriented(self._corners(a), (mask.left, mask.top, width, height))
         return self._turned_bits(mask.bitmap, placement) if placement is not None else None
 
     def _turned_bits(self, bitmap, placement) -> TurnedBits:

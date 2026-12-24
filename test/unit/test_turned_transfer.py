@@ -129,3 +129,100 @@ def test_a_damaged_source_does_not_stop_an_operation_that_ignores_it(turn):
         call(context)
         drawn.add(context.image.tobytes())
     assert len(drawn) == 1 and set(drawn.pop()) != {255}
+
+
+def turned():
+    context = RasterContext(SIZE, SIZE)
+    context.set_graphics_mode(2)
+    context.set_stretch_mode(COLORONCOLOR)
+    context.set_world_transform(0.8, 0.5, -0.5, 0.8, 9, 2)
+    return context
+
+
+def ones(width, height):
+    """A mask that selects every pixel."""
+    return encode_dib(width, height, (1,) * width * height, depth=1, colors=((0, 0, 0), (255, 255, 255)))
+
+
+BEYOND = {"left": (-1, 0, 5, 5), "top": (0, -1, 5, 5), "right": (8, 0, 5, 5), "bottom": (0, 8, 5, 5)}
+
+
+@pytest.mark.parametrize("source", BEYOND.values(), ids=BEYOND)
+def test_a_copy_leaves_alone_what_lies_beyond_the_picture(source):
+    left, top, width, height = source
+    black = encode_dib(12, 12, (0,) * 144, depth=24)
+    whole = ones(12, 12)
+    calls = (
+        lambda dc, *place: dc.dib_stretch_blt(0, 0, 10, 10, *place, SRCCOPY, black),
+        lambda dc, *place: dc.plg_blt(((0, 0), (10, 0), (0, 10)), *place, black),
+        lambda dc, *place: dc.mask_blt(0, 0, 10, 10, *place[:2], 0xAACC0020, black, whole, 0, 0, src_size=place[2:]),
+    )
+    for call in calls:
+        inside, partly = turned(), turned()
+        call(inside, 0, 0, width, height)
+        call(partly, *source)
+        full, part = (dc.image.convert("L").histogram()[0] for dc in (inside, partly))
+        assert 0 < part < full
+
+
+def blank(context):
+    return set(context.image.tobytes()) == {255}
+
+
+BLENDS = {
+    "alpha": lambda dc, *places: dc.alpha_blend(*places, 0x800000, COLORS),
+    "transparent": lambda dc, *places: dc.transparent_blt(*places, 0xFFFFFF, COLORS),
+}
+
+
+@pytest.mark.parametrize("blend", BLENDS.values(), ids=BLENDS)
+def test_a_blend_needs_all_of_its_source_and_no_negative_size(blend):
+    context = turned()
+    for source in BEYOND.values():
+        blend(context, 0, 0, 10, 10, *source)
+    for place in ((10, 0, -10, 10, 0, 0, 5, 5), (0, 10, 10, -10, 0, 0, 5, 5)):
+        blend(context, *place)
+    for source in ((5, 0, -5, 5), (0, 5, 5, -5)):
+        blend(context, 0, 0, 10, 10, *source)
+    assert blank(context)
+    blend(context, 0, 0, 10, 10, 7, 7, 5, 5)
+    assert not blank(context)
+
+
+@pytest.mark.parametrize("rop", (0xAACC0020, 0x66CC0020))
+def test_a_mask_is_as_large_as_the_source(rop):
+    def draw(columns, across, down):
+        context = turned()
+        context.mask_blt(0, 0, across, down, 2, 2, rop, COLORS, ones(columns, 6), 0, 0, src_size=(6, 6))
+        return context
+
+    assert not blank(draw(6, 12, 12))
+    assert blank(draw(5, 5, 6))
+
+
+@pytest.mark.parametrize("rop", (0xF0550009, 0x5A5A0049))
+def test_a_masked_operation_may_ignore_its_source(rop):
+    drawn = set()
+    for source in (None, COLORS, BitmapData("dib", COLORS.data[:20])):
+        context = turned()
+        context.select_object(context.create_brush(0, 0x3060C0, 0))
+        context.mask_blt(0, 0, 12, 12, 0, 0, rop, source, BITS, 0, 0)
+        drawn.add(context.image.tobytes())
+    assert len(drawn) == 1 and set(drawn.pop()) != {255}
+
+
+def test_a_null_brush_draws_nothing_where_an_operation_reads_it():
+    calls = (
+        lambda dc: dc.stretch_dib(0, 0, 12, 12, 0, 0, 12, 12, 0xB8074A, 0, COLORS),
+        lambda dc: dc.mask_blt(0, 0, 12, 12, 0, 0, 0xCCF00021, COLORS, BITS, 0, 0),
+        lambda dc: dc.mask_blt(0, 0, 12, 12, 0, 0, 0xF0CC0020, COLORS, BITS, 0, 0),
+        lambda dc: dc.mask_blt(0, 0, 12, 12, 0, 0, 0x55F00021, None, BITS, 0, 0),
+    )
+    for call in calls:
+        context = turned()
+        context.select_object(context.create_brush(1, 0, 0))
+        call(context)
+        assert blank(context)
+        context.select_object(context.create_brush(0, 0x3060C0, 0))
+        call(context)
+        assert not blank(context)
