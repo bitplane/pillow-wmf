@@ -1,5 +1,6 @@
 """How the characters that stand upright in vertical text slant in a simulated italic."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,8 @@ DRIVER = None  # In the place of the format's flags: by DrawDriverString.
 def drawn(name, character, at, em, hint, style=0, flags=RIGHTWARD, *, size=64, records=(), italic=False):
     """The picture of a character in a font, whose cell begins at a point, or around whose baseline it hangs."""
     face = FontFace.from_path(FONTS / name)
-    face.italic = italic
+    if italic:
+        face.italic, face.member = True, replace(face.member, slope=2)
     writer = Writer()
     writer.add(fixed.SetTextRenderingHint(hint=hint), *records)
     font = writer.define(0, Font(em, 0, style, face.family))

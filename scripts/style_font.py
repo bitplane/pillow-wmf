@@ -274,8 +274,37 @@ WEIGHTS = {
         weight=300,
     ),
 }
-FONTS |= WEIGHTS
-SHEETS = "styles.ttf", "styles.otf", *WEIGHTS
+
+
+def member(family, weight, face="", *, width="", italic=False, postscript=False, **more):
+    """One of the files of a family, with the names that such files have.
+
+    ``face`` is the name of its weight in the family. GDI knows no more than four of one name, so any but these names
+    a family of its own.
+    """
+    face = face or NAMES[weight]
+    apart = " ".join(part for part in (width, face) if part not in ("", "Regular", "Bold"))
+    bold = face == "Bold"
+    own = f"{family} {apart}" if apart else family
+    style = " ".join(["Bold"] * bold + ["Italic"] * italic) or "Regular"
+    whole = " ".join(
+        [width] * bool(width) + [face] * (face != "Regular" or not (width or italic)) + ["Italic"] * italic
+    )
+    full, single = own if style == "Regular" else f"{own} {style}", f"{family}-{whole}".replace(" ", "")
+    names = {2: style, 4: full, 6: single, 16: family, 17: whole}
+    selection = BOLD_FLAG * bold | italic or 0x40
+    more = {"names": names, "selection": selection, "weight": weight, "postscript": postscript} | more
+    return Styled(own, {}, axes=(), **more)
+
+
+# Families whose files are one only by their typographic names, with a bold one and without.
+GROUPED, PAIRED = "Pillow WMF Group", "Pillow WMF Pair"
+SEPARATE = {
+    **{f"group-{NAMES[weight].lower()}.ttf": member(GROUPED, weight) for weight in (300, 400, 600, 700)},
+    **{f"pair-{NAMES[weight].lower()}.otf": member(PAIRED, weight, postscript=True) for weight in (300, 400)},
+}
+FONTS |= WEIGHTS | SEPARATE
+SHEETS = "styles.ttf", "styles.otf", *WEIGHTS, *SEPARATE
 FOLDER = Path(__file__).resolve().parents[1] / "test/fonts"
 DRAWN, CURVED = (FONTS[name].family for name in SHEETS[:2])
 KERNING = """

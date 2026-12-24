@@ -49,6 +49,7 @@ from .text_layers import (
 NO_GLYPH = 0xFFFF
 # What GDI+ takes for a family that is not installed, in this order.
 GENERIC_FAMILIES = ("Microsoft Sans Serif", "Arial", "Tahoma")
+LIGHT = 350  # The least weight of a font that DirectWrite makes a bold one of.
 MEDIUM = 500  # The greatest weight of a font that is not one of the bold ones of its family.
 REACH = 2**30  # Pixels from the origin within which anything is drawn.
 SOURCES = 16  # Realized sizes that stay in memory.
@@ -110,34 +111,55 @@ def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
         face = fonts.supplied_face(replace(request, face_name=family))
         # The vertical faces are GDI's: to GDI+ their names are those of missing families.
         if face and face.outline and face.turned is None:
-            return request, _slanted(fonts, replace(request, face_name=family), face)
+            named = replace(request, face_name=family)
+            return request, _slanted(fonts, named, _of_one_name(fonts, named, face))
     face = fonts.resolve(request)
     return request, face if face.turned is None else fonts.resolve(replace(request, face_name=GENERIC_FAMILIES[0]))
 
 
-def _slanted(fonts: FontCollection, request: FontRequest, face: FontFace) -> FontFace:
-    """The face for a request that found one, which is another where italic text finds a bold style of a variable font.
+def _of_one_name(fonts: FontCollection, request: FontRequest, face: FontFace) -> FontFace:
+    """The face that GDI+ has of several with one name: the lightest, and for bold text the lightest that is bold.
 
-    GDI+ has that style for bold and for upright text. In place of the italic one it takes the file, which gives the
-    default design. That is upright, so it is slanted, but the lines are those of the style.
+    If none is, the lines are those of the one that is made bold.
     """
-    if not request.italic or request.weight > MEDIUM or face.weight <= MEDIUM or face.default_design is None:
+    weights = fonts.alike(face)
+    bold = request.weight > MEDIUM
+    weight = weights[min(weights, key=lambda weight: ((weight > MEDIUM) != bold, weight))]
+    if weight != face.weight:
+        face = fonts.supplied_face(replace(request, weight=weight))
+    heavy = _emboldened(fonts, face, request.italic) if bold and face.member.weight <= MEDIUM else None
+    return face if heavy in (None, face) else face.in_line_with(heavy)
+
+
+def _slanted(fonts: FontCollection, request: FontRequest, face: FontFace) -> FontFace:
+    """The face for a request that found one, which is another where italic text finds a bold one.
+
+    GDI+ slants the regular one instead. A family that has none may be that of a bold style of a variable font, which GDI+
+    has for bold and for upright text. In place of the italic one it takes the file, which gives the default design.
+    That is upright, so it is slanted, but the lines are those of the style.
+    """
+    if not request.italic or request.weight > MEDIUM or face.weight <= MEDIUM:
         return face
     upright = fonts.supplied_face(replace(request, italic=False))
-    return upright if upright.weight <= MEDIUM else face.default_in_line
+    upright = _of_one_name(fonts, request, upright)
+    if upright.weight <= MEDIUM:
+        return upright
+    return face if face.default_design is None else face.default_design.in_line_with(face)
 
 
-def _emboldened(face: FontFace, italic: bool) -> bool:
-    """Whether DirectWrite makes a bold font of one, and with that an oblique one.
+def _emboldened(fonts: FontCollection, face: FontFace, italic: bool) -> FontFace | None:
+    """The font that DirectWrite makes a bold one of, and with that an oblique one, if any has the name of the face.
 
-    Of a variable font it does so with the heaviest style of a width and slope, unless that is bold.
+    It does so with the heaviest font of a family's width and slope, be they styles of a variable font or files of their
+    own, unless that is bold or too light.
     """
-    if face.default_design is None:
-        return True
-    styles = face.default_design.styles
-    own = next(style for style in styles if style.number == face.style_number)
-    alike = [style.weight for style in styles if (style.width, style.italic) == (own.width, own.italic)]
-    return (italic or not own.italic) and max(alike) <= own.weight
+    weights, heaviest = fonts.alike(face), fonts.heaviest(face.member)
+    if face.member.slope and not italic or heaviest < LIGHT or heaviest not in weights:
+        return None
+    if heaviest == face.member.weight:
+        return face
+    named = FontRequest(face_name=face.family, weight=weights[heaviest], italic=face.italic, charset=1)
+    return fonts.supplied_face(replace(named, out_precision=OUT_TT_ONLY_PRECIS))
 
 
 class Text:
@@ -150,19 +172,31 @@ class Text:
     # A transform of the glyphs themselves, without a translation.
     shape: Matrix | None = None
 
-    def __init__(self, font: Font, face: FontFace, glyphs: Sequence[int], stage: aliased.Stage, scale: float):
+    def __init__(
+        self,
+        font: Font,
+        face: FontFace,
+        glyphs: Sequence[int],
+        stage: aliased.Stage,
+        scale: float,
+        fonts: FontCollection,
+    ):
+        self.fonts = fonts  # The collection that has the rest of the face's family.
         self.face, self.glyphs, self.stage, self.font, self.scale = face, glyphs, stage, font, scale
         self.size = f32(scale * font.em_size) if scale != 1 else font.em_size
         # A font that says it is bold is left alone, whatever its weight.
         italic = bool(font.style & FontStyle.ITALIC)
-        self.bold = bool(font.style & FontStyle.BOLD) and face.weight <= MEDIUM and face.bold_from > 0
+        self.bold = bool(font.style & FontStyle.BOLD) and face.member.weight <= MEDIUM and face.bold_from > 0
         # Whether the thickening makes the advances wider.
-        self.wider = self.bold and _emboldened(face, italic)
-        # GDI+ takes the file where DirectWrite makes no bold font, and thickens the default design without slanting it.
+        heavy = _emboldened(fonts, face, italic) if self.bold else None
+        self.wider = heavy is not None
+        # GDI+ takes the file where DirectWrite makes no bold font, and thickens its default design without slanting it.
         whole = self.bold and not self.wider
         # The face that the glyphs come from. Lines have the measures of the other.
-        self.drawn_face = face.default_design if whole else face
-        self.italic = italic and not face.italic and not whole
+        self.drawn_face = heavy or whole and face.default_design or face
+        self.italic = italic and not face.member.slope and not whole
+        # Glyphs become wider with it, but for the PostScript outlines of a default design in place of a style.
+        self.drawn_wider = self.bold and (self.wider or self.drawn_face is face or face.truetype)
         self.unit = divide(self.size, float(face.units_per_em)) if self.size > 0 else 0.0
 
     def origins(self, realization: Realization) -> Sequence[PointF]:
@@ -198,12 +232,11 @@ class Text:
     def drawn_advance(self, linear: Linear, *, natural: bool = False) -> Callable[[int], int]:
         """The function from a glyph to its advance in font units, in whole pixels of the design that is drawn.
 
-        With TrueType outlines, that of a default design in place of a style is a pixel wider for the thickening.
+        Thickening counts here even where the text is laid out without it.
         """
-        face, stands_in = self.drawn_face, self.drawn_face is not self.face
-        bold = face.truetype if stands_in else self.bold
-        drawn = stands_in and face.truetype
-        return compatible_advances(face, self.size, linear, embolden=bold, natural=natural, drawn=drawn)
+        face = self.drawn_face
+        drawn = face is not self.face and face.truetype
+        return compatible_advances(face, self.size, linear, embolden=self.drawn_wider, natural=natural, drawn=drawn)
 
     def cells(self, *, compatible: bool, natural: bool = False) -> Callable[[int], tuple[int, int, int]]:
         """The function from an upright glyph to its width, and the height and top of its cell, in font units."""
