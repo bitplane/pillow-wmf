@@ -134,6 +134,7 @@ on:
           - shaped-text
           - vertical-faces
           - postscript-text
+          - postscript-stems
           - emfplus-recording
           - emfplus-text
           - emfplus-codecs

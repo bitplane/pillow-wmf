@@ -190,6 +190,9 @@ PROBES = {
     "shaped-text": Probe("probe-windows-shaped-text.py", ("--output", "shaped-text"), "shaped-text"),
     "vertical-faces": Probe("probe-windows-vertical-faces.py", ("--output", "vertical-faces"), "vertical-faces"),
     "postscript-text": Probe("probe-windows-postscript-text.py", ("--output", "postscript-text"), "postscript-text"),
+    "postscript-stems": Probe(
+        "probe-windows-postscript-stems.py", ("--output", "postscript-stems"), "postscript-stems"
+    ),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
     "emfplus-codecs": Probe("probe-windows-emfplus-codecs.py", output="emfplus-codecs"),
