@@ -3156,6 +3156,36 @@ def hebrew(d):
     )
 
 
+def beside_scripts(d):
+    """Letters that need no layout beside Hebrew, in a face with rules for them, and Gothic, which are pairs of units.
+
+    Hebrew after Latin letters that a face has rules for lies elsewhere in the cells of its explicit advances. The last
+    rows have Hebrew with such advances turned and sheared, in a face with a ligature and kerning for it.
+    """
+    marks, plain, gothic = (f"Pillow WMF {name}" for name in ("Marks", "Hebrew", "Astral"))
+    bet, alef, dagesh, lamed, vav, gimel = "\u05d1\u05d0\u05bc\u05dc\u05d5\u05d2"
+    mixed, after = f"fi {bet}{dagesh}{alef} Aafi", f"{alef}{bet} fi {bet}{dagesh}"
+    ahsa, bairkan, mark = "\U00010330\U00010331\U0001d167"
+    letters = f"A{ahsa}{bairkan}{ahsa} {bairkan}{mark}\U00020000A"
+    joined = f"{alef}{lamed}{bet}{gimel}{vav}{bet}"
+    script_cells(
+        d,
+        (
+            ((marks, mixed), (marks, mixed, SPACED)),
+            ((marks, after), (marks, after, SPACED)),
+            ((marks, mixed, FROM_THE_RIGHT), (marks, after, FROM_THE_RIGHT)),
+            ((gothic, letters), (gothic, letters, SPACED)),
+            ((gothic, letters, SPREAD), (gothic, letters, ON_A_SLOPE)),
+            ((plain, joined, SPACED | ON_A_SLOPE), (plain, joined, SPACED | {"turn": 3540})),
+        ),
+    )
+    text_font(d, -d.u(28), plain)
+    for world, x, y in (((1.0, 0.0, 0.5, 1.0), 4, 118), ((0.8, 0.6, -0.6, 0.8), 74, 94)):
+        d.add(fixed.SetWorldTransform(*world, float(d.u(x)), float(d.u(y))))
+        d.add(ext_text_w(d, 0, 0, alef + bet, advances=(d.u(24), d.u(27))))
+    d.add(fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+
+
 def thaana(d):
     """Thaana with its vowel signs, also without a letter, among other scripts and with joiners."""
     face = "Pillow WMF Thaana"
@@ -4114,6 +4144,7 @@ FEATURES = (
     ("arabic-numbers", arabic_numbers, (128, 51)),
     ("syriac", syriac, (128, 51)),
     ("hebrew", hebrew, (128, 51)),
+    ("beside-scripts", beside_scripts, (128, 51)),
     ("thaana", thaana, (128,)),
     ("thai", thai, (128, 51)),
     ("devanagari", devanagari, (128, 51)),
