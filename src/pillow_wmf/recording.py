@@ -34,7 +34,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     in the pen selected before it.
 
     A WMF holds bitmaps of 16 and 32 bits in 24, as Windows records them, which
-    HALFTONE can shrink a little differently. Beside a drawing it also holds
+    HALFTONE can draw a little differently. Beside a drawing it also holds
     the transfers that Windows leaves out of a WMF; a recorder of its own
     leaves them out too.
 
