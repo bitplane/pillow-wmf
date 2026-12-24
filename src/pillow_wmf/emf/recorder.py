@@ -27,7 +27,6 @@ import struct
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import lru_cache
-from itertools import batched
 from math import isfinite
 
 from ..binary import ResourceLimitError
@@ -135,13 +134,13 @@ def _offset_record(cls, values: dict, *blocks, lead: bytes = b""):
     """
     values = dict.fromkeys(cls.fields, 0) | values
     offset = 8 + struct.calcsize("<" + cls.wire_layout) + len(lead)
-    names = (("bitmap_offset", "bitmap_size", "bits_offset", "bits_size"),)
-    names += (("mask_offset", "mask_size", "mask_bits_offset", "mask_bits_size"),)
+    names = ((("bitmap_offset", "bitmap_size"), ("bits_offset", "bits_size")),)
+    names += ((("mask_offset", "mask_size"), ("mask_bits_offset", "mask_bits_size")),)
     data = b""
     for group, block in zip(names, blocks, strict=False):
         if block is None:
             continue  # Absent blocks keep zero offsets and sizes.
-        for (start, size), part in zip(batched(group, 2, strict=True), block, strict=True):
+        for (start, size), part in zip(group, block, strict=True):
             values |= {start: offset + len(data), size: len(part)}
             data += part + bytes(-len(part) % 4)
     return cls(**values, data=lead + data)

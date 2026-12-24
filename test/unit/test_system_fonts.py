@@ -1,8 +1,10 @@
 """Automatic font policy tested with controlled inventories, never host fonts."""
 
+import gc
 import os
 import subprocess
 import sys
+import warnings
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,7 +20,7 @@ from pillow_wmf import (
     render,
 )
 from pillow_wmf.font import FontFace
-from pillow_wmf.system_fonts import UNBUNDLED_LETTERS, font_paths
+from pillow_wmf.system_fonts import UNBUNDLED_LETTERS, catalogue, font_paths
 from pillow_wmf.text import STOCK_FONTS, TEXT_CHARSETS, _drawn_substitutions, keeps_family
 from pillow_wmf.text_encoding import decode_codepage
 from pillow_wmf.wingdings import FALLBACK_FAMILY
@@ -589,6 +591,19 @@ def test_bad_font_inventory_entry_is_ignored(installed, tmp_path):
     broken.write_bytes(b"not a font")
     fonts = SystemFontCollection(paths=[broken, installed("Arial")])
     assert fonts.resolve(request()).family == "Arial"
+
+
+def test_files_that_are_no_outline_fonts_are_closed(installed, tmp_path):
+    type1, cut, replaced = tmp_path / "type1.pfb", tmp_path / "cut.ttf", installed("Arial")
+    type1.write_bytes(b"\x80\x01\x20\0\0\0%!PS-AdobeFont-1.0: Type1 001.000\n")
+    cut.write_bytes(replaced.read_bytes()[:40])
+    with warnings.catch_warnings(record=True, action="always") as caught:
+        (face,) = catalogue([type1, cut, replaced])
+        replaced.write_bytes(type1.read_bytes())
+        assert not face.usable
+        gc.collect()
+    names = [str(path) for path in (type1, cut, replaced)]
+    assert not [warning for warning in caught if any(name in str(warning.message) for name in names)]
 
 
 @pytest.mark.parametrize("suffix", [".ttc", ".otc"])
