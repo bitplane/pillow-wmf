@@ -32,7 +32,7 @@ from pillow_wmf.emfplus.constants import (
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
-from pillow_wmf.emfplus.line_breaking import by_dictionary
+from pillow_wmf.emfplus.line_breaking import Paragraphs
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.scripts import SURROGATE, code_units
 from pillow_wmf.emfplus.strings import THAI_AND_LAO
@@ -654,7 +654,7 @@ def face_order(face):
     ],
 )
 def test_lines_of_thai_break_only_where_no_dictionary_could(text, end, expected):
-    assert by_dictionary(text, end) == expected
+    assert Paragraphs(text, [10] * len(text)).by_dictionary(end) == expected
 
 
 @pytest.fixture

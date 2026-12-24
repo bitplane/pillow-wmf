@@ -63,11 +63,13 @@ def from_bases(offsets: list, advances: Sequence[int], attached: Mapping[int, in
     so they keep that advance in their offsets.
     """
     result = list(offsets)
-    moved = {at for cell in cells for at in cell[:-1]} if attached else ()
+    if not attached:
+        return result
+    moved, places = {at for cell in cells for at in cell[:-1]}, list(accumulate(advances, initial=0))
     for mark, base in attached.items():
-        if base in moved and mark < len(result):
+        if base in moved and base < mark < len(result):
             along, up = result[mark]
-            result[mark] = along + sum(advances[base:mark]), up
+            result[mark] = along + places[mark] - places[base], up
     return result
 
 
@@ -466,7 +468,8 @@ class SizedFace:
                 if alone and first not in widths and first not in marks and not as_path:
                     sizes = [text.alone(glyphs[first], sizes[0], realization)]
                 # Centring a cluster narrower by twice the pen moves the glyph along by the pen.
-                hangs = [sum(sizes) - 2 * pen for pen in accumulate(sizes[:-1], initial=0)]
+                *pens, width = accumulate(sizes, initial=0)
+                hangs = [width - 2 * pen for pen in pens]
             for at, hang in zip(cell, hangs, strict=True):
                 # A mark hangs as the first glyph of its cluster.
                 _, height, top = cell_of(glyphs[first if at in marks else at])

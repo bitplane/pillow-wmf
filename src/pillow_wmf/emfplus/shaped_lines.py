@@ -18,7 +18,7 @@ from .directions import MIRRORS, levels
 from .east_asia import UPRIGHT
 from .fallback import Fallback
 from .glyphs import design_advance
-from .line_breaking import Line, Paragraphs, Tabs, by_dictionary
+from .line_breaking import Line, Paragraphs, Tabs
 from .objects import StringFormat
 from .scripts import CONTROL, HIDDEN, NUMBER, RIGHT_TO_LEFT, SPECIAL, runs
 from .single import add, divide, f32, rounded, sub
@@ -29,7 +29,9 @@ from .taken_glyphs import before_missing, lacks, taken
 ENDLESS = 0x1000000  # The width of a line without a limit.
 ELLIPSIS, DOTS = "\u2026", "..."
 EAST_ASIA = 0x1F << 17  # The code pages of a font that give characters other classes for line breaking.
-RESHAPED_WORK = 100  # Of each character whenever it is shaped again, after what the font lacks.
+RESHAPED_WORK = 500  # Of each character whenever it is shaped again, after what the font lacks.
+KERNED_WORK = 300  # Of each glyph whenever the font positions it. A line can be measured many times over.
+PIECE_WORK, LINE_WORK = 2000, 3000  # Of a piece of a run in one face, and of a line, however short they are.
 ARABIC_DIGITS = frozenset((0x01, 0x20, 0x5F, 0x60, 0x63))
 
 
@@ -290,6 +292,7 @@ class ShapedLines(Layout):
                     charge_bitmap_work(RESHAPED_WORK * (len(visible) - at))
                 begin = at
                 whole = shape(self.font, visible[at:])
+            charge_bitmap_work(PIECE_WORK)
             start = at - begin
             kept = before_missing(whole, start) if self.fallback else None
             if kept is None:
@@ -418,6 +421,7 @@ class ShapedLines(Layout):
         if run.start not in whole.kerned:
             advances = [0 if at in empty else self._advance(font, first + at) for at in range(count)]
             return Glyphs(glyphs[:count], advances, empty=empty, script=run.script, upright=run.upright, cells=cells)
+        charge_bitmap_work(KERNED_WORK * (last - first))
         base, shaped = whole.kerned[run.start]
         first, last = first - base, min(last - base, len(shaped.glyphs))
         # GDI+ measures a font without its simulated bold, unless that has as many units as a block.
@@ -468,9 +472,10 @@ class ShapedLines(Layout):
             first, advances = shaped.clusters[begin], self._ideal(begin, stop).advances
             total = list(accumulate(advances, initial=0))
             for at in range(begin, stop):
-                shared = at + 1 < stop and at + 1 in shaped.joined
-                until = shaped.before(at + 1) - first
-                result.append(0 if shared else total[until] - total[shaped.clusters[at] - first])
+                if at + 1 < stop and at + 1 in shaped.joined:
+                    result.append(0)
+                    continue
+                result.append(total[shaped.before(at + 1) - first] - total[shaped.clusters[at] - first])
         return result
 
     @staticmethod
@@ -518,6 +523,7 @@ class ShapedLines(Layout):
             share = 1.0 if self.flags & Flag.LINE_LIMIT else 0.25 if self.trimming else 0.0
         text, lines = self.characters, []
         while at < len(text):
+            charge_bitmap_work(LINE_WORK)
             placed = self._line(at, 0 if wraps else self.trimming)
             if share > 0 and sub(height, float(total)) < f32(self.spacing * share):
                 if wraps and self.trimming not in (StringTrimming.NONE, StringTrimming.WORD) and lines:
@@ -567,7 +573,7 @@ class ShapedLines(Layout):
     def _broken(self, start: int, margin: int, *, anywhere: bool) -> tuple[Line, bool]:
         """A line, and whether ICU's dictionary has chosen where it ends, as it would end inside Thai or Lao words."""
         line = self.paragraphs.line(start, margin, anywhere=anywhere)
-        guessed = not line.complete and by_dictionary(self.paragraphs.text, line.end)
+        guessed = not line.complete and self.paragraphs.by_dictionary(line.end)
         if guessed:
             line = self.paragraphs.line(start, margin, anywhere=anywhere, dictionary=True)
         return self._hyphenated(line, margin), guessed
