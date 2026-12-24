@@ -31,6 +31,14 @@ LAYOUT = ("GDEF", "GSUB", "GPOS", "BASE", "JSTF")
 UNUSED = ("STAT", "COLR", "VARC", "GLYF", "GVAR", "LOCA", "MAXP", "HHEA", "HMTX", "VHEA", "VMTX")
 # How the advances vary, which the outlines of a TrueType font say themselves.
 ADVANCES = ("HVAR", "VVAR")
+# The tables that vary outlines, the values of instructions, metrics and advances, by fontTools' functions for them.
+VARYING = {
+    "gvar": "instantiateGvar",
+    "cvar": "instantiateCvar",
+    "MVAR": "instantiateMVAR",
+    "HVAR": "instantiateHVAR",
+    "VVAR": "instantiateVVAR",
+}
 # The version of a layout table that has other features for some designs.
 VARIED = b"\0\1\0\1"
 
@@ -182,6 +190,8 @@ def _instance(font: NumberedFont, location: dict[str, float], number: int) -> tu
     from fontTools.varLib import instancer  # It takes a while, and few pictures have use for it.
 
     normalized = instancer.AxisLimits(location).limitAxesAndPopulateDefaults(font).normalize(font)
+    # Windows keeps a place on an axis to 16 bits, which the instancer rounds to 14, as conditions in layout tables are.
+    place = {tag: otRound(value * 0x10000) / 0x10000 for tag, value in font.normalizeLocation(location).items()}
     # FreeType varies the outlines of a CFF2 font as they are drawn. To do it for all glyphs here can take many seconds.
     outlines = ("CFF2", "fvar", "avar") if "CFF2" in font else ()
     post = newTable("post")
@@ -194,6 +204,10 @@ def _instance(font: NumberedFont, location: dict[str, float], number: int) -> tu
     for tag in (*kept, *UNUSED, *(() if outlines else ADVANCES)):
         if tag in font and tag not in ("fvar", "avar"):
             del font[tag]
+    limits = instancer.NormalizedAxisLimits({tag: (value,) * 3 for tag, value in place.items()})
+    for tag, vary in VARYING.items():
+        if tag in font:
+            getattr(instancer, vary)(font, limits)
     instancer.instantiateVariableFont(
         font, location, inplace=True, overlap=instancer.OverlapMode.KEEP_AND_DONT_SET_FLAGS
     )

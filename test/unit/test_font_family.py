@@ -46,6 +46,25 @@ def alike(script):
     return make
 
 
+@pytest.fixture
+def stretched(script):
+    """Makes files that have one name from weights, negative for sloped ones, and width classes. A B is as wide as its
+    font."""
+
+    def make(*members, selection=1, name=NAME):
+        result = []
+        for each in members:
+            weight, width = each if isinstance(each, tuple) else (each, 5)
+            own = script["member"](name, 400, italic=weight < 0)
+            own = replace(own, weight=abs(weight), width=width, selection=selection if weight < 0 else 0x40)
+            font = script["_master"](own, ())
+            font["hmtx"]["B"] = 100 * width, 50
+            result.append(script["_bytes"](font))
+        return result
+
+    return make
+
+
 def collected(data):
     return FontCollection([FontFace(each) for each in data])
 
@@ -159,6 +178,104 @@ def test_fonts_of_one_name(alike, tmp_path, weights, expected):
         heavy = int(expected[1].strip("+"))
         assert face.design_metrics.ascent == 760 + heavy // 10
         assert face.design_advances[2] == 200 + (weights[0] if "+" in expected[1] else heavy) // 2
+
+
+def kinds(fonts, family=NAME):
+    """What GDI+ draws in the four styles: as in ``designs``, with the width class of the font after an @ unless that is
+    the normal one, and in brackets the font that lines are measured with where that is another."""
+    result = []
+    for style, design in enumerate(designs(fonts, family)):
+        font = Font(20.0, 0, style, family)
+        text = Text(font, resolve(fonts, font)[1], (), None, 1.0, fonts)
+        weight, width = (
+            [value(face) for face in (text.drawn_face, text.face)]
+            for value in (lambda face: face.member.weight, lambda face: face.design_advances[3] // 100)
+        )
+        result.append(design + f"@{width[0]}" * (width[0] != 5))
+        if (weight[0], width[0]) != (weight[1], width[1]):
+            result[-1] += f" ({weight[1]}" + f"@{width[1]}" * (width[1] != 5) + ")"
+    return result
+
+
+@pytest.mark.parametrize(
+    "members, expected",
+    [
+        # The lightest and the lightest bold one, whatever their widths.
+        ((400, 500, (800, 3)), ["400", "800@3", "400/", "800/@3"]),
+        ((400, 600, (550, 3)), ["400", "550@3", "400/", "550/@3"]),
+        ((400, (700, 1), (600, 9)), ["400", "600@9", "400/", "600/@9"]),
+        # Of one weight the normal width comes first, then a narrower one.
+        ((400, (600, 3), (600, 7)), ["400", "600@3", "400/", "600/@3"]),
+        ((400, (400, 3), (400, 7)), ["400", "400++", "400/", "400++/"]),
+        (((400, 3), (400, 7)), ["400@3", "400++@3", "400/@3", "400++/@3"]),
+        # So it is with those that are made bold, of which there is one for each width that is not too light.
+        (((300, 3), 400), ["300@3", "400++ (300@3)", "300/@3", "400++/ (300@3)"]),
+        (((400, 7), 300), ["300", "400++@7 (300)", "300/", "400++/@7 (300)"]),
+        (((500, 3), 400), ["400", "400++", "400/", "400++/"]),
+        # Italic ones of another width are as good.
+        ((400, (-400, 3)), ["400", "400++", "400i@3", "400i++@3"]),
+        ((400, (-300, 3), -400), ["400", "400++", "300i@3", "400i++ (300@3)"]),
+        ((400, -400, (600, 3)), ["400", "600@3", "400i", "400i++"]),
+        ((400, (700, 3), -700), ["400", "700@3", "400/", "700i"]),
+        ((400, (600, 3), -400, (-700, 3)), ["400", "600@3", "400i", "700i@3"]),
+    ],
+)
+def test_fonts_of_one_name_in_several_widths(stretched, tmp_path, members, expected):
+    data = stretched(*members)
+    paths = [tmp_path / f"{number}.ttf" for number in range(len(data))]
+    for path, each in zip(paths, data, strict=True):
+        path.write_bytes(each)
+    carried = FontReader().read(tuple(map(CarriedFont, data)), Limits()).faces
+    for fonts in (
+        collected(data),
+        collected(data[::-1]),
+        SystemFontCollection(paths=paths),
+        FontCollection([]).carrying(carried),
+    ):
+        assert kinds(fonts) == expected
+
+
+@pytest.mark.parametrize(
+    "members, expected",
+    [
+        # Bold text has the lightest one, thickened though another is bold already.
+        ((-300, -600), ["300i", "300i+", "300i", "600i"]),
+        ((-400, -500), ["400i", "400i+", "400i", "500i++ (400)"]),
+        ((-500, -550), ["500i", "500i+", "500i", "550i"]),
+        ((-300,), ["300i", "300i+", "300i", "300i+"]),
+        ((-600, -800), ["600i"] * 4),
+        # A regular one is italic rather than bold, a bold one upright, and an italic one regular rather than bold.
+        ((500, -300, -600), ["500", "500++", "300i", "600i"]),
+        ((700, -300), ["300i", "700", "300i", "700/"]),
+        ((700, -300, -600), ["300i", "700", "300i", "600i"]),
+        ((300, -700), ["300", "300+", "300/", "700i"]),
+        ((600, 800, -400), ["400i", "600", "400i", "400i++"]),
+        ((400, 600, -700), ["400", "600", "400/", "700i"]),
+    ],
+)
+def test_fonts_of_one_name_that_are_italic(stretched, tmp_path, members, expected):
+    data = stretched(*members)
+    paths = [tmp_path / f"{number}.ttf" for number in range(len(data))]
+    for path, each in zip(paths, data, strict=True):
+        path.write_bytes(each)
+    for fonts in collected(data), collected(data[::-1]), SystemFontCollection(paths=paths):
+        assert kinds(fonts) == expected
+
+
+def test_oblique_fonts_of_one_name_are_as_italic_ones(stretched):
+    assert kinds(collected(stretched(-300, -600, selection=0x200))) == ["300", "300+", "300", "600"]
+
+
+def test_gdi_takes_the_normal_width_of_a_weight(stretched, tmp_path):
+    data = stretched((400, 7), (400, 3), 400)
+    paths = [tmp_path / f"{number}.ttf" for number in range(3)]
+    for path, each in zip(paths, data, strict=True):
+        path.write_bytes(each)
+    for count, width in (3, 5), (2, 3):
+        for fonts in collected(data[:count]), SystemFontCollection(paths=paths[:count]):
+            assert fonts.resolve(FontRequest(height=-20, face_name=NAME)).design_advances[3] == 100 * width
+    with pytest.raises(ValueError, match="Ambiguous"):
+        collected([data[0], *stretched((400, 7))])
 
 
 @pytest.mark.parametrize("weight, wider", [(349, False), (350, True)])

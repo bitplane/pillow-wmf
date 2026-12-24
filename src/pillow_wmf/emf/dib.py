@@ -493,7 +493,7 @@ def pattern_marker(bitmap, color_usage: int) -> bytes:
 def packed_bitmap(bitmap, color_usage: int = 0) -> tuple[bytes, bytes]:
     """A packed DIB re-encoded as CreateDIBPatternBrushPt records it. RejectedBitmap is of one that makes no pattern.
 
-    One with a colour table or a core header gets a new BITMAPINFOHEADER that
+    One with a colour table or another header gets a new BITMAPINFOHEADER that
     declares no colours used, and a table of full length, padded with zeros.
     So does one of 16 or 32 bits without channel masks, which gets the masks.
     """
@@ -505,7 +505,7 @@ def packed_bitmap(bitmap, color_usage: int = 0) -> tuple[bytes, bytes]:
     if layout.depth in (16, 32) and layout.compression == Compression.RGB:
         header = dib_header(layout.width, layout.height, layout.depth, Compression.BITFIELDS, len(bits))
         return header + struct.pack("<3I", *layout.masks), bits
-    if layout.depth <= 8 or layout.header_size == CORE_SIZE:
+    if layout.depth <= 8 or layout.header_size != INFO_SIZE:
         if color_usage == 0:
             table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in layout.colors)
         else:

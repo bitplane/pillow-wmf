@@ -266,11 +266,18 @@ def _key(face) -> tuple[str, int, bool]:
     return face.family.casefold(), face.weight, face.italic
 
 
+def _stretched(face) -> tuple[bool, float]:
+    """The place of the face's width among those that fonts of one name, weight and slant have."""
+    return face.member.stretched if face.outline else (False, 0.0)
+
+
 def _listed(faces) -> tuple[dict[tuple[str, int, bool], "FontFace | BitmapFontFace | StyledFace"], tuple]:
     """The faces by their keys, with the named styles of variable fonts where no other font has the same, and the rest.
 
     GDI never draws with the rest, but GDI+ goes by the weight that a font has in its family, which may be another.
     """
+    # Of fonts with one key the last stays: where only their widths differ, the first in the order of widths.
+    faces = sorted(faces, key=_stretched, reverse=True)
     listed, others = {_key(face): face for face in faces if not (face.outline and face.styles)}, []
     for face in faces:
         for each in face.listed() if face.outline else ():
@@ -381,9 +388,9 @@ class FontCollection:
         self.fallbacks = {name.casefold(): tuple(targets) for name, targets in (fallbacks or {}).items()}
         faces, known = tuple(faces), set()
         for face in faces:
-            if _key(face) in known:
+            if (kind := (_key(face), _stretched(face))) in known:
                 raise ValueError(f"Ambiguous font face: {face.family}")
-            known.add(_key(face))
+            known.add(kind)
         self._faces, self._others = _listed(faces)
         if default_font is not None and self.supplied_face(default_font) is None:
             raise ValueError(f"Invalid default font: {self.face_name(default_font)!r} is not supplied")
@@ -924,8 +931,8 @@ class FontCollection:
     def _alike(self) -> dict[tuple, dict]:
         alike = {}
         for face in self._listed_faces():
-            alike.setdefault((face.family.casefold(), face.italic, face.member.group), {}).setdefault(
-                face.member.weight, face
+            alike.setdefault((face.family.casefold(), face.member.family), {}).setdefault(
+                (face.member, face.italic), face
             )
         return alike
 
@@ -938,13 +945,13 @@ class FontCollection:
         return self._weights.get(replace(member, slope=slope).group, (0,))
 
     def alike(self, face: FontFace) -> dict:
-        """The fonts that have the name, slant and width of one, by their weights in the family."""
-        found = self._alike.get((face.family.casefold(), face.italic, face.member.group), {})
-        return found | {face.member.weight: face}
+        """The fonts that have the name and the family of one, by what they are in it and whether GDI has them as italic."""
+        found = self._alike.get((face.family.casefold(), face.member.family), {})
+        return found | {(face.member, face.italic): face}
 
-    def face_alike(self, face: FontFace, weight: int) -> FontFace:
-        """The one of these that has a weight."""
-        return face if weight == face.member.weight else _made(self.alike(face)[weight])
+    def face_alike(self, face: FontFace, kind: tuple[Member, bool]) -> FontFace:
+        """The one of these that is of a kind."""
+        return face if kind == (face.member, face.italic) else _made(self.alike(face)[kind])
 
     def slanted_alike(self, face: FontFace, request: FontRequest) -> FontFace:
         """The outline font with the name of one that has the slant of a request, or the font itself if none has.
