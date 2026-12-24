@@ -14,6 +14,7 @@ from pillow_wmf import (
     GlyphIndices,
     PaletteEntries,
     PaletteUpdate,
+    PolyText,
     RasterContext,
     Recorder,
     RecordingContext,
@@ -93,6 +94,7 @@ HANDLE = thing(Handle("brush", 0, object()))
 REGION = RegionGeometry(((0, 0, 5, 5),))
 PALETTE = PaletteEntries(((1, 2, 3, 0),))
 FONT = FontRequest(height=1, italic=1)
+POLY_TEXT = PolyText(1, 1, b"ab")
 CHARACTERS = Kind(b"ab", (bytearray(b"ab"), EncodedText(b"ab")), (5, None, ["a"], object()))
 # By the type a call declares. One that isn't here needs its own examples.
 KINDS = {
@@ -104,6 +106,8 @@ KINDS = {
     "float": FLOAT,
     "float | None": optional(FLOAT),
     "bytes": Kind(b"ab", (bytearray(b"ab"), memoryview(b"ab")), (5, None, "ab", [1, 2])),
+    "str": Kind("a", (), (5, None, b"a", ["a"])),
+    "str | bytes": Kind(b"a", (bytearray(b"a"), memoryview(b"a")), (5, None, ["a"], object())),
     "tuple[int, ...]": many(INT),
     "tuple[int, int] | None": optional(POINT),
     "tuple[int, int, int, int] | None": optional(RECTANGLE),
@@ -118,6 +122,15 @@ KINDS = {
     "BitmapData | None": optional(BITMAP),
     "EncodedText | UnicodeText | str | bytes": CHARACTERS,
     "EncodedText | UnicodeText | GlyphIndices | str | bytes": CHARACTERS,
+    "tuple[PolyText, ...]": many(
+        thing(
+            POLY_TEXT,
+            replace(POLY_TEXT, x=1.5),
+            replace(POLY_TEXT, text=5),
+            replace(POLY_TEXT, advances=(1, "2")),
+            same=(replace(POLY_TEXT, x=Index(1)), replace(POLY_TEXT, text=bytearray(b"ab"))),
+        )
+    ),
     "FontRequest | FormatFont": thing(
         FONT,
         replace(FONT, height=1.5),

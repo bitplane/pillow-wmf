@@ -33,6 +33,7 @@ from .objects import (
     GlyphIndices,
     PaletteEntries,
     PaletteUpdate,
+    PolyText,
     RegionGeometry,
     RegionOutline,
     UnicodeText,
@@ -62,6 +63,30 @@ def _adapted(name: str, arguments: dict[str, object]) -> dict[str, object]:
     return {key: value.to_gdi(name) if hasattr(value, "to_gdi") else value for key, value in arguments.items()}
 
 
+def _with_text(name: str, arguments: dict[str, object]) -> dict[str, object]:
+    """The arguments of a text call, or of one of the texts of PolyTextOut, with a text that backends take."""
+    text = arguments["text"]
+    if isinstance(text, (bytes, bytearray, memoryview)):
+        text = bytes(text)
+        if arguments.get("options", 0) & ETO_GLYPH_INDEX:
+            # Compatibility with the original byte-oriented API.
+            text = GlyphIndices(tuple(int.from_bytes(text[i : i + 2], "little") for i in range(0, len(text) - 1, 2)))
+            stride = 2 if arguments.get("options", 0) & ETO_PDY else 1
+            arguments["advances"] = arguments.get("advances", ())[: len(text.indices) * stride]
+        else:
+            text = EncodedText(text)
+        arguments["text"] = text
+    elif isinstance(text, str):
+        text = arguments["text"] = UnicodeText(text)
+    if isinstance(text, GlyphIndices):
+        if name == "text_out":
+            raise InvalidOperation("Glyph indices require ext_text_out")
+        arguments["options"] = arguments.get("options", 0) | ETO_GLYPH_INDEX
+    elif arguments.get("options", 0) & ETO_GLYPH_INDEX:
+        raise InvalidOperation("Character text cannot be used with ETO_GLYPH_INDEX; use GlyphIndices")
+    return arguments
+
+
 @dataclass(frozen=True)
 class Call:
     name: str
@@ -87,27 +112,9 @@ class Call:
         """A call from a file, which may be damaged and must not fail for it, or from the arguments of another call."""
         arguments = _adapted(name, arguments)
         if name in ("text_out", "ext_text_out") and "text" in arguments:
-            text = arguments["text"]
-            if isinstance(text, (bytes, bytearray, memoryview)):
-                text = bytes(text)
-                if arguments.get("options", 0) & ETO_GLYPH_INDEX:
-                    # Compatibility with the original byte-oriented API.
-                    text = GlyphIndices(
-                        tuple(int.from_bytes(text[i : i + 2], "little") for i in range(0, len(text) - 1, 2))
-                    )
-                    stride = 2 if arguments.get("options", 0) & ETO_PDY else 1
-                    arguments["advances"] = arguments.get("advances", ())[: len(text.indices) * stride]
-                else:
-                    text = EncodedText(text)
-                arguments["text"] = text
-            elif isinstance(text, str):
-                text = arguments["text"] = UnicodeText(text)
-            if isinstance(text, GlyphIndices):
-                if name != "ext_text_out":
-                    raise InvalidOperation("Glyph indices require ext_text_out")
-                arguments["options"] = arguments.get("options", 0) | ETO_GLYPH_INDEX
-            elif arguments.get("options", 0) & ETO_GLYPH_INDEX:
-                raise InvalidOperation("Character text cannot be used with ETO_GLYPH_INDEX; use GlyphIndices")
+            arguments = _with_text(name, arguments)
+        elif name == "poly_text_out" and "texts" in arguments:
+            arguments["texts"] = tuple(PolyText(**_with_text(name, dict(vars(text)))) for text in arguments["texts"])
         call = cls(name, tuple(sorted((name, freeze(value)) for name, value in arguments.items())))
         # Made calls hold only GDI values, frozen, so adding immutable defaults needs no second pass.
         object.__setattr__(call, "_made", True)
@@ -151,6 +158,9 @@ class GDI:
     """
 
     limits: Limits = DEFAULT_LIMITS
+    # Whether a player should also make the calls that never draw, such as those of colour management, and
+    # report what it has no call for: the recorder of an EMF writes them again.
+    keeps_undrawn: bool = False
 
     def is_null_object(self, handle: Handle) -> bool:
         """Whether a creation produced a native null object rather than a resource.
@@ -335,6 +345,7 @@ class GDI:
         return self.invoke(Call.make("resize_palette", count=count))
 
     def delete_object(self, handle: Handle) -> None:
+        """Delete an object of any kind, a colour space too: there is no call of its own for that."""
         return self.invoke(Call.make("delete_object", handle=handle))
 
     def select_object(self, handle: Handle | None) -> None:
@@ -545,7 +556,7 @@ class GDI:
         return self.invoke(Call.make("set_layout", layout=layout))
 
     def get_stock_object(self, index: int) -> Handle:
-        """A stock brush, pen, font or palette (GetStockObject index, 0-19)."""
+        """A stock brush, pen, font, palette or colour space (GetStockObject index, 0-20)."""
         return self.invoke(Call.make("get_stock_object", index=index))
 
     def create_pen(self, style: int, width: int, color: DWORD) -> Handle:
@@ -625,6 +636,10 @@ class GDI:
             Call.make("ext_text_out", x=x, y=y, text=text, options=options, rectangle=rectangle, advances=advances)
         )
 
+    def poly_text_out(self, texts: tuple[PolyText, ...]) -> None:
+        """Several texts, in the font and the colours of the DC. The characters of Hebrew and Arabic stay in order."""
+        return self.invoke(Call.make("poly_text_out", texts=texts))
+
     def create_font(self, font: FontRequest | FormatFont) -> Handle:
         return self.invoke(Call.make("create_font", font=font))
 
@@ -652,6 +667,42 @@ class GDI:
     def gdi_comment(self, data: bytes) -> None:
         """A metafile comment (GdiComment); it draws nothing."""
         return self.invoke(Call.make("gdi_comment", data=data))
+
+    # What follows changes no pixel here, and only an EMF holds it.
+
+    def set_icm_mode(self, mode: int) -> None:
+        """Turn colour management off or on, or have colours matched outside the DC (SetICMMode; 1, 2 or 4)."""
+        return self.invoke(Call.make("set_icm_mode", mode=mode))
+
+    def set_icm_profile(self, profile: str | bytes) -> None:
+        """Name the file of the DC's output profile (SetICMProfile): a str for the W function, bytes for the A one."""
+        return self.invoke(Call.make("set_icm_profile", profile=profile))
+
+    def create_color_space(self, color_space: bytes) -> Handle:
+        """CreateColorSpace of a LOGCOLORSPACEW (588 bytes) or a LOGCOLORSPACEA (328).
+
+        Windows puts the path of its own profile into one of the kinds sRGB and Windows. Here the name is as given.
+        """
+        return self.invoke(Call.make("create_color_space", color_space=color_space))
+
+    def set_color_space(self, handle: Handle) -> None:
+        return self.invoke(Call.make("set_color_space", handle=handle))
+
+    def color_correct_palette(self, palette: Handle, first: DWORD, count: DWORD) -> None:
+        """Match ``count`` entries of a palette to the output profile (ColorCorrectPalette)."""
+        return self.invoke(Call.make("color_correct_palette", palette=palette, first=first, count=count))
+
+    def set_pixel_format(self, descriptor: bytes) -> None:
+        """The format of the pixels that OpenGL draws (SetPixelFormat), as a PIXELFORMATDESCRIPTOR of 40 bytes."""
+        return self.invoke(Call.make("set_pixel_format", descriptor=descriptor))
+
+    def add_gls_record(self, data: bytes, bounds: tuple[int, int, int, int] | None = None) -> None:
+        """OpenGL commands, as OpenGL itself adds them to an EMF, with the box that they draw in if it is known."""
+        return self.invoke(Call.make("add_gls_record", data=data, bounds=bounds))
+
+    def named_escape(self, driver: str, escape_function: int, data: bytes = b"") -> None:
+        """An escape for the printer driver of this name (NamedEscape)."""
+        return self.invoke(Call.make("named_escape", driver=driver, escape_function=escape_function, data=data))
 
     def bit_blt(
         self,
@@ -964,7 +1015,18 @@ def _int_or_dword(value):
         return _DWORD(value)
 
 
-_TEXTS = {EncodedText: {}, UnicodeText: {}, str: {}, bytes: {}, bytearray: {}, memoryview: {}}
+_ENCODED = {bytes: {}, bytearray: {}, memoryview: {}}
+_TEXTS = {EncodedText: {}, UnicodeText: {}, str: {}, **_ENCODED}
+_TEXT = instance(_TEXTS | {GlyphIndices: {"indices": several(_WORD)}})
+_INTEGERS = several(_INT)
+_POLY_TEXT = {
+    "x": _INT,
+    "y": _INT,
+    "text": _TEXT,
+    "options": _DWORD,
+    "rectangle": optional(_RECTANGLE),
+    "advances": _INTEGERS,
+}
 _FONT = dict.fromkeys(("height", "width", "escapement", "orientation", "weight"), _INT) | dict.fromkeys(
     ("italic", "underline", "strikeout", "charset", "out_precision", "clip_precision", "quality", "pitch_and_family"),
     _BYTE,
@@ -979,7 +1041,9 @@ KINDS = {
     "float": number,
     "float | None": optional(number),
     "bytes": octets,
-    "tuple[int, ...]": several(_INT),
+    "str": instance({str: {}}),
+    "str | bytes": instance({str: {}, **_ENCODED}),
+    "tuple[int, ...]": _INTEGERS,
     "tuple[int, int] | None": optional(group(_INT, _INT)),
     "tuple[int, int, int, int] | None": optional(_RECTANGLE),
     "tuple[tuple[int, int], ...]": _POINTS,
@@ -992,9 +1056,8 @@ KINDS = {
     "BitmapData": _BITMAP,
     "BitmapData | None": optional(_BITMAP),
     "EncodedText | UnicodeText | str | bytes": instance(_TEXTS | {GlyphIndices: {}}),  # Refused with its own words.
-    "EncodedText | UnicodeText | GlyphIndices | str | bytes": instance(
-        _TEXTS | {GlyphIndices: {"indices": several(_WORD)}}
-    ),
+    "EncodedText | UnicodeText | GlyphIndices | str | bytes": _TEXT,
+    "tuple[PolyText, ...]": several(instance({PolyText: _POLY_TEXT})),
     "FontRequest | FormatFont": instance({FontRequest: _FONT}),
     "PaletteEntries | None": optional(instance({PaletteEntries: {"entries": _COLORS}})),
     "PaletteUpdate": instance({PaletteUpdate: {"start": _DWORD, "entries": _COLORS}}),

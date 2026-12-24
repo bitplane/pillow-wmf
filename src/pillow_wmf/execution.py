@@ -15,6 +15,7 @@ CREATED_KINDS = {
     "create_region": "region",
     "create_pattern_brush": "brush",
     "create_dib_pattern_brush": "brush",
+    "create_color_space": "color_space",
 }
 # GetStockObject indexes and the kind of object each names.
 STOCK_OBJECT_KINDS = {
@@ -22,11 +23,14 @@ STOCK_OBJECT_KINDS = {
     **dict.fromkeys((6, 7, 8, 19), "pen"),
     **dict.fromkeys((10, 11, 12, 13, 14, 16, 17), "font"),
     15: "palette",
+    20: "color_space",
 }
 REFERENCES = {
-    "select_object": {"handle": {"pen", "brush", "font", "region"}},
-    "delete_object": {"handle": {"pen", "brush", "font", "region", "palette"}},
+    "select_object": {"handle": {"pen", "brush", "font", "region", "color_space"}},
+    "delete_object": {"handle": {"pen", "brush", "font", "region", "palette", "color_space"}},
     "select_palette": {"handle": {"palette"}},
+    "set_color_space": {"handle": {"color_space"}},
+    "color_correct_palette": {"palette": {"palette"}},
     "select_clip_region": {"region": {"region"}},
     "ext_select_clip_region": {"region": {"region"}},
     # A pen is a brush to GDI's region fills, though not to SelectObject.
