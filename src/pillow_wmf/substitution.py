@@ -6,7 +6,13 @@ extension subtables. A lookup goes through the glyphs from the first to the
 last, a reverse one the other way, and skips the glyph classes its flags ignore.
 """
 
+from .budget import charge_geometry_points
+from .font_tables import damaged_table
+from .limits import ADDED_GLYPH_WORK
 from .opentype import Entry, OpenTypeLayout, check_places
+
+# The most glyphs that a font may make of a text, sixteen for each character of the longest.
+MOST_GLYPHS = 1 << 20
 
 
 class Substitutions(OpenTypeLayout):
@@ -81,6 +87,10 @@ class Substitutions(OpenTypeLayout):
                     entry = buffer[position]
                     if not sequence:  # Deletes the glyph by the specification, but Windows leaves it.
                         return position + 1
+                    # A few lookups that each double the glyphs would else fill the memory.
+                    if len(buffer) + len(sequence) > MOST_GLYPHS:
+                        raise damaged_table(self._family, self.TAG)
+                    charge_geometry_points(ADDED_GLYPH_WORK * (len(sequence) - 1))
                     copies = [Entry(g, entry.cluster, entry.features, self.glyph_class(g), ()) for g in sequence[1:]]
                     self._set(buffer, position, sequence[0])
                     buffer[position + 1 : position + 1] = copies

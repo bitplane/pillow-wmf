@@ -23,6 +23,9 @@ the column by the anchors' heights, and the earlier glyph, or from right to
 left the later one, takes their distance across as its width.
 """
 
+from bisect import bisect_right
+from functools import cached_property
+
 from .opentype import MARK, OpenTypeLayout, check_places
 
 
@@ -211,19 +214,62 @@ class ArabicPositioner(Positions):
     FEATURES = frozenset(("curs", "kern", "mark", "mkmk", "dist"))
 
 
+# From how many advances on a sum is worth a tree.
+_MANY = 64
+
+
+class _Advances(list):
+    """Advances that change while sums of many of them in a row are wanted, as for each of the marks of one letter."""
+
+    # A Fenwick tree of them, from the first long sum on.
+    _tree = None
+
+    def add(self, position, value):
+        self[position] += value
+        if self._tree is not None:
+            at = position + 1
+            while at <= len(self):
+                self._tree[at] += value
+                at += at & -at
+
+    def between(self, start, end):
+        """The sum from one place up to another."""
+        if end - start < _MANY:
+            return sum(self[start:end])
+        if self._tree is None:
+            self._tree = [0, *self]
+            for at in range(1, len(self) + 1):
+                after = at + (at & -at)
+                if after <= len(self):
+                    self._tree[after] += self._tree[at]
+        return self._until(end) - self._until(start)
+
+    def _until(self, end):
+        total = 0
+        while end:
+            total += self._tree[end]
+            end &= end - 1
+        return total
+
+
 class _Run(list):
     """Glyphs being positioned, with their pixel advances and placements."""
+
+    # The axis of the placements that a cursive join levels.
+    LEVEL = 1
 
     def __init__(self, entries, advances, size, units_per_em, *, backward=True, wide_marks=False):
         super().__init__(entries)
         self.wide_marks = wide_marks
-        self.advances = [
+        self.advances = _Advances(
             0 if entry.mark_class == MARK and not wide_marks else width
             for entry, width in zip(entries, advances, strict=True)
-        ]
+        )
         self.places = [[0, 0] for _ in entries]
         self.size, self.units_per_em, self.backward = size, units_per_em, backward
-        self.joined = {}
+        # The earlier glyph that is joined to each one. When that one moves, so does the whole chain of those before
+        # it: ``shifts`` has how far a glyph must still move along with its chain, ``unlevelled`` the last such glyph.
+        self.joined, self.shifts, self.unlevelled = {}, {}, -1
         self.owners = {member: index for index, entry in enumerate(entries) for member in entry.members}
 
     def _pixels(self, value, axis):
@@ -237,41 +283,64 @@ class _Run(list):
 
     def base(self, position):
         """The glyph a mark sits on, and which of its components: the last letter before the mark."""
-        for character in range(self[position].cluster, -1, -1):
-            index = self.owners.get(character)
-            if index is not None and self[index].mark_class != MARK:
-                return index, self[index].members.index(character)
-        return None, 0
+        place = bisect_right(self._letters, self[position].cluster)
+        if not place:
+            return None, 0
+        character = self._letters[place - 1]
+        index = self.owners[character]
+        return index, self[index].members.index(character)
+
+    @cached_property
+    def _letters(self):
+        """The characters whose glyphs are no marks, in order."""
+        return sorted(character for character, index in self.owners.items() if self[index].mark_class != MARK)
 
     def adjust(self, position, value):
         if value is not None:
             right, up, advance = value
             self.places[position][0] += self._pixels(right, 0)
             self.places[position][1] += self._pixels(up, 1)
-            self.advances[position] += self._pixels(advance, 0)
+            self.advances.add(position, self._pixels(advance, 0))
 
     def join(self, earlier, later, leaving, entering, moving):
         """Meet the later glyph's entry with the earlier one's exit; ``moving`` levels with the other."""
+        self._level(earlier)
         leaving, entering = self._anchor(leaving), self._anchor(entering)
         still = later if moving == earlier else earlier
-        between = sum(self.advances[earlier + 1 : later])
-        self.advances[later] = (
+        between = self.advances.between(earlier + 1, later)
+        advance = (
             entering[0] - leaving[0] - between + (self.places[still][0] if still == later else -self.places[still][0])
         )
-        before = self.places[moving][1]
+        self.advances.add(later, advance - self.advances[later])
         level = leaving[1] - entering[1]
-        self.places[moving][1] = self.places[still][1] + (level if moving == later else -level)
-        if moving == earlier:
-            # Glyphs already joined to the moving one keep to it.
-            follower, shift = self.joined.get(moving), self.places[moving][1] - before
-            while follower is not None:
-                self.places[follower][1] += shift
-                follower = self.joined.get(follower)
+        self._join(earlier, later, moving, self.places[still][1] + (level if moving == later else -level))
+
+    def _join(self, earlier, later, moving, level):
+        """Move one of two glyphs to a level and join the earlier one to the later."""
+        shift = level - self.places[moving][self.LEVEL]
+        self.places[moving][self.LEVEL] = level
+        if moving == earlier and shift and moving in self.joined:
+            # Glyphs already joined to the moving one keep to it, but not yet: the next join may move them all again.
+            follower = self.joined[moving]
+            self.shifts[follower] = self.shifts.get(follower, 0) + shift
+            self.unlevelled = max(self.unlevelled, follower)
         self.joined[later] = earlier
 
+    def _level(self, first):
+        """Move all glyphs that still have to, if any of them comes at ``first`` or later."""
+        if first > self.unlevelled:
+            return
+        for position in range(self.unlevelled, -1, -1):
+            if shift := self.shifts.pop(position, 0):
+                self.places[position][self.LEVEL] += shift
+                if (follower := self.joined.get(position)) is not None:
+                    self.shifts[follower] = self.shifts.get(follower, 0) + shift
+        self.unlevelled = -1
+
     def attach(self, mark, base, target, anchor):
+        self._level(min(mark, base))
         target, anchor = self._anchor(target), self._anchor(anchor)
-        between = sum(self.advances[base + 1 : mark])
+        between = self.advances.between(base + 1, mark)
         right, up = self.places[base]
         # From right to left the mark is an advance further, otherwise the base and all in between are behind it.
         moved = self.advances[mark] + between if self.backward else -self.advances[base] - between
@@ -279,6 +348,7 @@ class _Run(list):
 
     def settled(self):
         """The advances and offsets, marks left without an advance unless they keep theirs."""
+        self._level(0)
         reach = 0
         for index, entry in enumerate(self):
             if entry.mark_class != MARK or self.wide_marks:
@@ -291,11 +361,13 @@ class _Run(list):
                 self.places[index][0] += reach
                 reach += self.advances[index]
             self.advances[index] = 0
-        return self.advances, [tuple(place) for place in self.places]
+        return list(self.advances), [tuple(place) for place in self.places]
 
 
 class _UprightRun(_Run):
     """Upright glyphs in vertical text, whose offsets are down the column and across it."""
+
+    LEVEL = 0
 
     def __init__(self, *args, **options):
         super().__init__(*args, **options)
@@ -309,25 +381,19 @@ class _UprightRun(_Run):
             self.places[position][1] += self._pixels(right, 0)
 
     def join(self, earlier, later, leaving, entering, moving):
+        self._level(earlier)
         level = self._pixels(leaving[1], 1) - self._pixels(entering[1], 1)
         still = later if moving == earlier else earlier
-        before = self.places[moving][0]
-        self.places[moving][0] = self.places[still][0] + (level if moving == earlier else -level)
-        if moving == earlier:
-            # Glyphs already joined to the moving one keep to it.
-            follower, shift = self.joined.get(moving), self.places[moving][0] - before
-            while follower is not None:
-                self.places[follower][0] += shift
-                follower = self.joined.get(follower)
-        self.joined[later] = earlier
+        self._join(earlier, later, moving, self.places[still][0] + (level if moving == earlier else -level))
         if self.backward:
             self.widths[later] = entering[0][0] - leaving[0][0]
         else:
             self.widths[earlier] = leaving[0][0] - entering[0][0]
 
     def attach(self, mark, base, target, anchor):
+        self._level(min(mark, base))
         target, anchor = self._anchor(target), self._anchor(anchor)
-        moved = sum(self.advances[base:mark])
+        moved = self.advances.between(base, mark)
         along, across = self.places[base]
         self.places[mark] = [
             along + (moved if self.backward else -moved) - target[1] + anchor[1],

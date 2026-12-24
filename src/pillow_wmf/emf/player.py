@@ -73,7 +73,9 @@ from .dib import (
     compression_of,
     dib_header,
     dib_height,
+    has_two_bits,
     info_header,
+    is_device_header,
     mask_dib,
     mono_pattern,
     mono_pen_dib,
@@ -206,8 +208,15 @@ def _source_edge(scale, value, offset):
     return math.floor(product + offset + 0.5)
 
 
+def _blend_source(record):
+    """The source rectangle of a blend. Its transform does not make up for recorded sizes that are negative."""
+    recorded = record.src_x, record.src_y, record.src_width, record.src_height
+    mapped = _source_rectangle(record, *recorded)
+    return mapped if mapped is None or min(recorded[2:]) >= 0 else recorded
+
+
 def _transparent_blt(record):
-    source = _source_rectangle(record, record.src_x, record.src_y, record.src_width, record.src_height)
+    source = _blend_source(record)
     if source is None:
         return
     arguments = {
@@ -227,7 +236,7 @@ def _gradient_fill(record):
 
 
 def _alpha_blend(record):
-    source = _source_rectangle(record, record.src_x, record.src_y, record.src_width, record.src_height)
+    source = _blend_source(record)
     if source is None:
         return
     bitmap = source_dib(record)
@@ -266,7 +275,7 @@ def _mask_blt(record, limit):
         source = mapped or source
     if not record.bitmap_size:
         bitmap = None
-    elif record.mask_size or uses_source(record.rop & 0xFFFFFF):
+    elif uses_source(record.rop & 0xFFFFFF) or (record.mask_size and uses_source(record.rop >> 8 & 0xFF0000)):
         bitmap = source_dib(record)
     else:
         bitmap = UNREAD_BITMAP  # The record's own may be damaged.
@@ -332,6 +341,8 @@ def _stretch_dib(record, limit):
             raise Fails
         yield from _pat_blt(record)
         return
+    if uses_source(record.rop) and has_two_bits(record.bitmap_info):
+        raise Fails
     arguments = {
         "x": record.x,
         "y": record.y,
@@ -360,10 +371,10 @@ def _set_dib_to_device(record):
     the whole source rectangle. So does a partial band, as a bitmap of its
     own; rows of the rectangle outside the band draw nothing.
     """
-    if not record.bitmap_size:
+    if not record.bitmap_size or not is_device_header(record.bitmap_info):
         raise Fails
     height, src_y = dib_height(record.bitmap_info), record.src_y
-    if record.start_scan == 0 and height is not None and record.scan_count >= abs(height):
+    if record.start_scan == 0 and height and record.scan_count >= abs(height):
         info = record.bitmap_info
         if compression_of(info) in (1, 2):
             if height < 0:
@@ -711,7 +722,9 @@ def fitted_rectangles(rectangles, fit):
     scale_x, _, _, scale_y, origin_x, origin_y = fit
 
     def edge(value, scale, origin):
-        return (to_fixed(float32(value * scale)) + 16 * whole_pixels(origin) + 8) // 16
+        # A unit scale is a translation, which is exact.
+        scaled = 16 * value if scale == 1 else to_fixed(float32(value * scale))
+        return (scaled + 16 * whole_pixels(origin) + 8) // 16
 
     result = []
     for left, top, right, bottom in rectangles:
@@ -1057,10 +1070,7 @@ class Playback(Player):
         else:
             geometry = RegionGeometry(fitted_rectangles(rectangles, fit))
         # ExtSelectClipRgn copies the region, so a temporary one suffices.
-        ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
-        if ok:
-            self.invoke(index, kind, "ext_select_clip_region", {"region": region, "mode": record.mode})
-            self.invoke(index, kind, "delete_object", {"handle": region})
+        self.with_region(index, kind, geometry, "ext_select_clip_region", {"mode": record.mode})
 
     def paint_region(self, index, kind, record):
         """Region painting records carry their region; the brush is a file slot."""
@@ -1076,9 +1086,14 @@ class Playback(Player):
             arguments["brush"] = brush
         if isinstance(record, variable.FrameRgn):
             arguments |= {"width": record.width, "height": record.height}
+        self.with_region(index, kind, geometry, REGION_CALLS[type(record)], arguments)
+
+    def with_region(self, index, kind, geometry, name, arguments):
+        """Make a call with a region, unless GDI cannot create that."""
         ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
         if ok:
-            self.invoke(index, kind, REGION_CALLS[type(record)], {"region": region, **arguments})
+            if not self.backend.is_null_object(region):
+                self.invoke(index, kind, name, {"region": region, **arguments})
             self.invoke(index, kind, "delete_object", {"handle": region})
 
     def flood_fill(self, index, kind, record):

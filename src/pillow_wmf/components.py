@@ -127,7 +127,7 @@ class Composites:
         """
         if not self.components(index):
             return None
-        segments = self._segments(index, offset, 0)
+        segments = self._segments(index, offset, 0, {})
         if segments is None:
             return None
         return tuple(placed for contours, _, placed in segments for _ in range(contours))
@@ -140,17 +140,26 @@ class Composites:
         shifts = tuple((x - ax, y - ay) for ax, ay, x, y in offsets)
         return shifts if any(shift != (0, 0) for shift in shifts) else None
 
-    def _segments(self, index, offset, depth):
-        """Runs of (contours, points, offsets) in the order FreeType assembles them; None where it would fail."""
+    def _segments(self, index, offset, depth, known):
+        """Runs of (contours, points, offsets) in the order FreeType assembles them; None where it would fail.
+
+        ``known`` has the runs found so far by glyph and depth: a few glyphs that nest each other twice at every depth
+        would take hours one by one.
+        """
+        if (index, depth) not in known:
+            known[index, depth] = self._assembled(index, offset, depth, known)
+        return known[index, depth]
+
+    def _assembled(self, index, offset, depth, known):
         components = self.components(index)
         if not components:
             contours, points = self.size(index)
-            return [(contours, points, (0, 0, 0, 0))]
+            return [(contours, points, (0, 0, 0, 0))] if contours else []
         if depth >= DEPTH:
             return None
         segments = []
         for component in components:
-            child = self._segments(component.glyph, offset, depth + 1)
+            child = self._segments(component.glyph, offset, depth + 1, known)
             if child is None:
                 return None
             if component.transform is not None:

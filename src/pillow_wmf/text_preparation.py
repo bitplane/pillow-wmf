@@ -9,6 +9,7 @@ from fractions import Fraction
 from .bitmap_font import (
     BitmapFontFace,
 )
+from .budget import charge_bitmap_work
 from .complex_text import ComplexRun, has_complex, lacking
 from .constants import (
     ETO_CLIPPED,
@@ -36,6 +37,8 @@ from .objects import EncodedText, GlyphIndices, UnicodeText
 from .position import CurrentPosition
 from .text_layout import TextLayout
 from .vector_font import keeps_axes
+
+CHARACTER_WORK = 2000  # Of a character of a text, in units of ``charge_bitmap_work``.
 
 
 class TurnedRectangle(tuple):
@@ -178,6 +181,8 @@ class TextPreparation(LanguagePackText):
         if self.mapping.rtl and alignment & 6 != 6:
             alignment ^= 2
         characters, glyph_indices, advances, vertical_advances = self._text(args, request, face)
+        if self.plain_face is None:  # Else this is a part of a text.
+            charge_bitmap_work(CHARACTER_WORK * len(characters or glyph_indices or ()))
         explicit = bool(advances)
         coded = isinstance(args["text"], EncodedText)
         language_pack, reversed_reading = self._language_pack(options, characters, face, coded)
