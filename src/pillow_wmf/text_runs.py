@@ -284,6 +284,7 @@ class TextRuns(TextRealization):
         language_pack,
     ):
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""
+        turns %= 4
         m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
         scale = (abs(m11 or m12), abs(m21 or m22))
         # The run advances along its escapement, but the strike is that of upright text.

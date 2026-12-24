@@ -228,6 +228,20 @@ def test_a_transform_spaces_a_run_like_its_font_turned(fonts, family, height, tu
     assert turned.tobytes() == level.tobytes()
 
 
+@pytest.mark.parametrize("settings", ({}, {"advances": (9, 14, 11)}, {"alignment": 2}))
+@pytest.mark.parametrize(
+    "world, turn, point",
+    (((0, -1, 1, 0), 2700, (-60, 50)), ((-1, 0, 0, -1), 1800, (-50, -60)), ((0, 1, -1, 0), 900, (60, -50))),
+)
+def test_a_raster_run_that_its_escapement_turns_back_is_level(fonts, world, turn, point, settings):
+    common = {"mode": GM_ADVANCED} | settings
+    level = _drawn(fonts, RASTER, 16, 0, (128, 128), (0, 0), (50, 60), "ABC", **common)
+    turned = _drawn(fonts, RASTER, 16, turn, (128, 128), (0, 0), point, "ABC", world=world, **common)
+
+    assert level.convert("L").getextrema()[0] < 255
+    assert turned.tobytes() == level.tobytes()
+
+
 @pytest.mark.parametrize("window", (ACROSS, DOWN))
 def test_a_control_character_takes_its_glyph_s_room(fonts, window):
     # A control character opens the run with a space of the run's measured width.

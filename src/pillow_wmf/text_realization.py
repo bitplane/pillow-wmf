@@ -243,7 +243,8 @@ class TextRealization:
                 if not isinstance(face, BitmapFontFace) or face.vector:
                     return face, None
             else:
-                turns = (turned + angle) % 4 or None
+                # Four are a run that its escapement turns back upright.
+                turns = turned + angle or None
                 if turned:
                     scale = abs(m11 or m12), abs(m21 or m22)
                     turns = 0 if compatible else turns
