@@ -5,7 +5,7 @@ DC is emulated: Windows rewrites some calls as it records them, and the
 header summarizes the drawing.
 
 - Objects are written lazily. A created pen, brush, font or palette gets its
-  creation record and the lowest free 1-based slot when it is first
+  creation record and the 1-based slot freed last, or a new one, when it is first
   selected; an object that is never selected never appears, nor does its
   deletion. Stock objects are selected as ``0x80000000 | index``.
 - In GM_COMPATIBLE, box shapes become lower-right inclusive: the right and
@@ -22,7 +22,6 @@ records as EMR_EXTTEXTOUTW, measured with the recorder's fonts.
 from __future__ import annotations
 
 import contextlib
-import heapq
 import struct
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -337,7 +336,7 @@ class _File:
     """What a recording has come to, which RestoreDC does not take back. Its containers are replaced, never changed."""
 
     objects: dict[int, _Object] = field(default_factory=dict)
-    # Free slots of the handle table below its capacity, as a heap.
+    # Free slots of the handle table below its capacity. The one freed last goes first.
     free: tuple[int, ...] = ()
     capacity: int = 1
     bounds: Rect | None = None
@@ -394,7 +393,7 @@ class _State(DrawingState):
         geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
         geometric = geometric and bool(pen.realize[1]["style"] & 0x00010000)
         if geometric:
-            thin = 0 < abs(pen.width * self.mapping.linear_scale[0]) <= 1
+            thin = abs(pen.width) == 1 and 0 < abs(self.mapping.linear_scale[0]) <= 1
         else:
             thin = is_hairline(pen.width, self.mapping)
         if pen.style == PS_NULL or thin:
@@ -517,7 +516,7 @@ class Recorder(TraceContext):
         if entry.slot is None:
             free, capacity = list(state.file.free), state.file.capacity
             if free:
-                slot = heapq.heappop(free)
+                slot = free.pop()
             else:
                 slot, capacity = capacity, capacity + 1
             entry = replace(entry, slot=slot)
@@ -1124,7 +1123,7 @@ class Recorder(TraceContext):
         entry = objects.pop(a["handle"].serial)
         if entry.slot is not None and entry.kind != "color_space":  # Windows leaves those in the file for good.
             records.append(fixed.DeleteObject(entry.slot))
-            heapq.heappush(free, entry.slot)
+            free.append(entry.slot)
         state.file = replace(state.file, objects=objects, free=tuple(free))
 
     def _record_restore_dc(self, a, state, records):
