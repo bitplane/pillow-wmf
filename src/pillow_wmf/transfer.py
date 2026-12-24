@@ -545,11 +545,14 @@ class TransferPreparation:
         (x0, y0), (x1, y1), (x2, y2) = corners
         if y1 == y0 and x2 == x0 and not any(value & 15 for value in (x0, y0, x1, x2, y2)):
             return self._rectangular_plg_blt(a, x0 >> 4, y0 >> 4, (x1 - x0) >> 4, (y2 - y0) >> 4)
+        return self._turned_copy(a, corners, (a["src_width"], a["src_height"]), filled=False)
+
+    def _turned_copy(self, a, corners, size, *, filled) -> Transfer:
+        """The samples as they are, whose mask, if there is one, is read where the source is."""
         picture = self._turned_picture(read_dib(a["source"], max_pixels=self.max_bitmap_pixels), gaps=True)
         if a["mask"] is not None:
             picture = replace(picture, opacity=self._mask(a).opacity(a["src_x"], a["src_y"]))
-        rectangle = (a["src_x"], a["src_y"], a["src_width"], a["src_height"])
-        placement = Placement.oriented(corners, rectangle, filled=False)
+        placement = Placement.oriented(corners, (a["src_x"], a["src_y"], *size), filled=filled)
         if placement is None:
             raise FailedTransfer
         return TurnedTransfer(placement, picture)
@@ -682,18 +685,18 @@ class TransferPreparation:
     def _turned_mask_blt(self, a, arguments, foreground, background) -> Transfer:
         # The background may read a source that the foreground does not.
         tables = foreground >> 16 & 255, background >> 16 & 255
-        masked = tables[0] != tables[1]
-        transfer = self._turned("dib_bit_blt", {**arguments, "rop": foreground}, copy=tables == (0xCC, 0xCC))
+        copied, masked = tables == (0xCC, 0xAA), tables[0] != tables[1]
+        if copied:
+            size = arguments.get("src_width", a["width"]), arguments.get("src_height", a["height"])
+            transfer = self._turned_copy(a, self._corners(a), size, filled=True)
+        else:
+            transfer = self._turned("dib_bit_blt", {**arguments, "rop": foreground}, copy=tables == (0xCC, 0xCC))
         mask = self._mask(a)
-        if not masked:
-            return transfer
-        if not mask.holds(a["width"], a["height"]):
+        if masked and not mask.holds(a["width"], a["height"]):
             raise FailedTransfer
-        if tables != (0xCC, 0xAA):
-            # Only a masked copy reads the mask where it reads the source.
-            return replace(transfer, mask=self._turned_mask(a, mask), background=background)
-        opacity = mask.opacity(*transfer.placement.rectangle[:2])
-        return replace(transfer, source=replace(transfer.source, opacity=opacity, gaps=True))
+        if copied or not masked:
+            return transfer
+        return replace(transfer, mask=self._turned_mask(a, mask), background=background)
 
     def _turned_mask(self, a, mask) -> TurnedBits | None:
         placement = Placement.oriented(self._corners(a), (mask.left, mask.top, a["width"], a["height"]))
