@@ -379,6 +379,10 @@ RLE_TABLES = {
     4: (19, 18, 1, 0, 8, 7, 2, 3, 39, 20, 255, 254, 12, 16, 5, 17),
     8: tuple((7 * index + 19) % 40 for index in range(256)),
 }
+# White after an even and an odd entry that are light, first by an index past the end; and no white, but twice the
+# nearest to it.
+LATER_WHITE = (8, 9, 1, 10, 0, 7, 39, 2, 19, 20, 255, 254, 19, 16, 5, 17)
+NO_WHITE = (8, 9, 1, 0, 7, 2, 3, 4, 30, 5, 10, 6, 16, 9, 8, 17)
 ENDS = b"", b"\0\0", b"\0\1", b"\0\2\1\0"
 
 
@@ -400,7 +404,7 @@ def runs(depth, values):
     return b"".join(bytes((min(2, len(values) - 2 * at), pair)) for at, pair in enumerate(pairs(values)))
 
 
-def rle_dib(depth, width, height, stream, table=()):
+def rle_dib(depth, width, height, stream, table=b""):
     """A compressed DIB of (BitmapInfo, bits); ``table`` holds the bytes of its colours or palette indexes."""
     colors = len(table) // 2
     header = struct.pack("<IiiHHIIiiII", 40, width, height, 1, depth, 1 + (depth == 4), len(stream), 0, 0, colors, 0)
@@ -450,26 +454,33 @@ def monochrome_uses(source, usage, x, y):
 
 
 def flat_sources(x, y):
-    """The records with a source whose transform makes it no height, in a row; the last two take no pixels from it."""
+    """The records with a source whose transform makes it no height, in a row. Then some with that or a turned source,
+    or without one, that take no pixels from it."""
     for index, record in enumerate(source_blits(plain_dib(24), 0, 0, 0)):
         moved = {"src_m22": 0.0, "y": y} if "y" in record.fields else {"src_m22": 0.0, "y0": y, "y1": y, "y2": y + SIDE}
         names = ("x",) if "x" in record.fields else ("x0", "x1", "x2")
         moved |= {name: getattr(record, name) + x + index * CELL for name in names}
         yield replace(record, **moved)
-    for index, blocks in enumerate((plain_dib(24), ())):
-        fields, data = source_fields(bitmaps.BitBlt, blocks)
-        place = {"x": x + (6 + index) * CELL, "y": y, "width": SIDE, "height": SIDE, "rop": 0x00F00021}
-        yield bitmaps.BitBlt(**fields | place | {"src_m22": 0.0}, data=data)
+    source, flat, turned = plain_dib(24), {"src_m22": 0.0}, {"src_m12": 0.5, "src_m21": 0.25}
+    cases = [(bitmaps.BitBlt, blocks, world) for blocks in (source, ()) for world in (flat, turned)]
+    cases += [(record, source, world) for record in (bitmaps.StretchBlt, bitmaps.MaskBlt) for world in (flat, turned)]
+    for index, (record, blocks, world) in enumerate(cases):
+        fields, data = source_fields(record, blocks)
+        place = {"x": x + 6 * CELL + index % 4 * SMALL, "y": y + index // 4 * SMALL, "width": 6, "height": 6}
+        whole = {"src_width": 6, "src_height": 6} if record is bitmaps.StretchBlt else {}
+        rop = 0xAAF00021 if record is bitmaps.MaskBlt else 0x00F00021
+        yield record(**fields | place | whole | world | {"rop": rop}, data=data)
 
 
 def odd_rows(x, y):
-    """RLE4 bitmaps of odd widths whose data ends within their second row, or with it, stretched to twice the height."""
+    """RLE4 bitmaps of odd widths whose data ends before, at or after the end of their second row, stretched to twice
+    the height. A run past the end is a command of its own if it starts there."""
     table = b"".join(bytes((40 * i % 256, 90 * i % 200, 250 - 15 * i, 0)) for i in range(16))
     cases = [
         (width, count, command, end)
-        for width in (3, 5, 7)
+        for width in (3, 5)
         for command in (runs, literal)
-        for count in range(width - 2, width + 2)
+        for count in range(width - 2, width + 4)
         for end in ENDS
     ]
     offset = 8 + struct.calcsize("<" + bitmaps.StretchDIBits.wire_layout)
@@ -499,9 +510,15 @@ def compressed_sheet():
     ]
     for row, (stream, depth) in enumerate((stream, depth) for stream in (every_index, with_gaps) for depth in (4, 8)):
         table = struct.pack(f"<{1 << depth}H", *RLE_TABLES[depth])
-        for column, usage in enumerate((DIB_PAL_COLORS, DIB_PAL_INDICES)):
-            source = rle_dib(depth, CELL, CELL, stream(depth), table if usage == DIB_PAL_COLORS else b"")
-            records.extend(monochrome_uses(source, usage, 4 * CELL * column, CELL * row))
+        source = rle_dib(depth, CELL, CELL, stream(depth), table)
+        records.extend(monochrome_uses(source, DIB_PAL_COLORS, 0, CELL * row))
+        if stream is every_index:
+            source = rle_dib(depth, CELL, CELL, stream(depth))
+            records.extend(monochrome_uses(source, DIB_PAL_INDICES, 4 * CELL, CELL * row))
+        else:
+            table = struct.pack("<16H", *(LATER_WHITE if depth == 4 else NO_WHITE))
+            source = rle_dib(depth, CELL, CELL, every_index(depth), table)
+            records.extend(monochrome_uses(source, DIB_PAL_COLORS, 4 * CELL, CELL * row))
     for column, depth in enumerate((4, 8)):
         table = struct.pack("<4H", *RLE_TABLES[4][:4])  # The other sample values have no entry.
         source = rle_dib(depth, CELL, CELL, every_index(depth), table)

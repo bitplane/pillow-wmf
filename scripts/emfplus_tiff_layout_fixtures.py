@@ -544,7 +544,7 @@ def jpeg_page(kind, channels, extra, strips, entries=()):
 
 def strip_place_files():
     """Samples in planes whose strips have no number of rows, or one that stands for all, beside the right one. Then greys
-    of a few bits with extra samples, of which only the strip of the first plane is listed."""
+    of a few bits with extra samples, of which only the strip of the first plane is listed, and both for tiles."""
     kinds = [
         (RGB, 8, 3, None, {}),
         (RGB, 8, 4, STRAIGHT, {}),
@@ -562,6 +562,13 @@ def strip_place_files():
             yield beside(GREY, bits, 2, first, planes=True, entries=entries)
         for kind, channels in ((WHITE_IS_ZERO, 2), (None, 2), (GREY, 3), (GREY, 4), (PALETTE, 2), (RGB, 3)):
             yield beside(kind, bits, channels, STRAIGHT, planes=True, entries=entries)
+    tiles = {"planes": True, "tiled": True, "size": (TILE, TILE)}  # As wide as the picture: Windows reads strips.
+    for bits in (1, 2, 3, 4, 8):
+        for first in FIRST_EXTRA:
+            yield beside(GREY, bits, 2, first, entries={ROWS_PER_STRIP: (SHORT, [HEIGHT])}, **tiles)
+    for in_strip in (None, (LONG, [0xFFFFFFFF]), (SHORT, [0]), (SHORT, [0xFFFF])):
+        for kind, bits, channels, first in ((RGB, 8, 3, None), (RGB, 4, 3, None), (GREY, 8, 2, STRAIGHT)):
+            yield beside(kind, bits, channels, first, entries={ROWS_PER_STRIP: in_strip}, **tiles)
 
 
 def planes_sheet():
