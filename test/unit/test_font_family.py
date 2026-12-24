@@ -57,7 +57,7 @@ def designs(fonts, family):
         text = Text(font, resolve(fonts, font)[1], (), None, 1.0, fonts)
         slope = "i" * text.drawn_face.italic
         weight = 2 * text.drawn_face.design_advances[2] - 400
-        result.append(f"{weight}{slope}{'+' * (text.bold + text.wider)}{'/' * text.italic}")
+        result.append(f"{weight}{slope}{'+' * text.bold * (1 + text.wider)}{'/' * text.italic}")
     return result
 
 
@@ -186,25 +186,156 @@ def member(family, style="Regular", weight=400, width=5, selection=0x40):
         (("Styles SemiBold", "Regular", 400), ("styles", 600, 100, 0)),
         (("Styles Medium", "Regular", 400), ("styles", 400, 100, 0)),
         (("Styles Medium", "Regular", 600), ("styles", 600, 100, 0)),
-        (("Styles Medium", "Regular", 300), ("styles", 500, 100, 0)),
+        (("Styles Medium", "Regular", 325), ("styles", 500, 100, 0)),
+        # That of the tables is near enough, or not one that fonts have for want of a better.
+        (("Styles Medium", "Regular", 350), ("styles", 350, 100, 0)),
+        (("Styles Medium", "Regular", 399), ("styles", 399, 100, 0)),
+        (("Styles Bold", "Regular", 549), ("styles", 549, 100, 0)),
+        (("Styles Bold", "Regular", 500), ("styles", 700, 100, 0)),
+        (("Styles Black", "Regular", 700), ("styles", 900, 100, 0)),
+        (("Styles SemiBold", "Regular", 800), ("styles", 800, 100, 0)),
+        (("Styles Narrow", "Regular", 400, 3), ("styles", 400, 75, 0)),
+        (("Styles Condensed", "Regular", 400, 6), ("styles", 400, 75, 0)),
+        (("Styles", "Regular", 7), ("styles", 700, 100, 0)),
+        (("Styles", "Regular", 1000), ("styles", 999, 100, 0)),
+        # Of slopes the last word counts, of weights and widths the one that is looked for first.
+        (("Styles Italic Oblique",), ("styles italic", 400, 100, 1)),
+        (("Styles Oblique Italic",), ("styles oblique", 400, 100, 2)),
+        (("Styles Light Bold",), ("styles light", 700, 100, 0)),
+        (("Styles Extra Light Bold",), ("styles bold", 200, 100, 0)),
+        (("Styles Heavy Black",), ("styles heavy", 900, 100, 0)),
+        (("Styles Black Heavy",), ("styles black", 900, 100, 0)),
+        (("Styles Wide Condensed",), ("styles condensed", 400, 112.5, 0)),
+        (("Styles Semi--Bold",), ("styles", 600, 100, 0)),
+        (("Styles Boldface",), ("styles", 700, 100, 0)),
+        # Numbers of styles that fit.
+        (("Styles", "46 Light Italic", 300, 5, 1), ("styles", 300, 100, 2)),
+        (("Styles", "45 Bold", 700), ("styles 45", 700, 100, 0)),
+        (("Styles", "57 Condensed"), ("styles", 400, 75, 0)),
+        (("Styles", "431 Basic Italic", 400, 5, 1), ("styles basic", 400, 100, 2)),
         # Words that say nothing, in the name of the style alone.
         (("Styles", "Book"), ("styles", 400, 100, 0)),
         (("Styles Book",), ("styles book", 400, 100, 0)),
         (("Styles", "Text"), ("styles text", 400, 100, 0)),
         (("Styles SemiLight",), ("styles semilight", 400, 100, 0)),
         (("Styles", "Regular", 450, 3, 0x41), ("styles", 450, 75, 2)),
-        (("Styles", "Regular", 450, 12, 0x240), ("styles", 450, 100, 1)),
+        (("Styles", "Regular", 450, 10, 0x240), ("styles", 450, 200, 1)),
     ],
 )
 def test_what_names_say_of_a_font(names, expected):
     assert member(*names) == expected
 
 
-def test_the_typographic_names_come_before_those_of_gdi(script):
-    make, build = script["member"], lambda styled: script["_bytes"](script["_master"](styled, ()))
-    optic = make(NAME, 400)
-    optic = replace(optic, names=optic.names | {21: f"{NAME} Caption", 22: "Regular"})
-    apart = collected([build(optic), build(make(NAME, 600))])
-    assert designs(apart, NAME)[1] == "400++"
-    loose = [build(replace(make(NAME, weight), names={})) for weight in (400, 600)]
-    assert designs(collected(loose), NAME)[1] == "400+"
+@pytest.fixture
+def named(script):
+    """What the entries of a ``name`` table and the classes make of a font."""
+
+    def read(entries, weight=400, selection=0x40, language=0x409):
+        own = script["Styled"](entries[1], {}, axes=(), names=entries, weight=weight, selection=selection)
+        font = script["_master"](own, ())
+        for entry in font["name"].names:
+            if entry.platformID == 3:
+                entry.langID = language
+        found = FontNames.read(font).member()
+        return found.family, found.weight, found.slope
+
+    return read
+
+
+@pytest.mark.parametrize(
+    "style, weight, expected",
+    [
+        ("L", 400, ("styles", 300, 0)),
+        ("l", 300, ("styles", 300, 0)),
+        ("L", 450, ("styles l", 450, 0)),
+        ("W3", 400, ("styles", 300, 0)),
+        ("W3", 500, ("styles w3", 500, 0)),
+        ("W45", 45, ("styles", 45, 0)),
+        ("Pro W3", 300, ("styles pro", 300, 0)),
+        ("L Italic", 300, ("styles", 300, 2)),
+        ("DB", 600, ("styles db", 600, 0)),
+    ],
+)
+def test_letters_of_a_weight(named, style, weight, expected):
+    assert named({1: f"Styles {style}", 2: "Regular", 16: "Styles", 17: style}, weight) == expected
+
+
+def test_letters_count_where_all_names_agree(named):
+    assert named({1: "Styles L", 2: "Regular"}, 300) == ("styles l", 300, 0)
+    assert named({1: "Styles Pro W3", 2: "Regular", 16: "Styles", 17: "W3"}, 300) == ("styles w3", 300, 0)
+
+
+@pytest.mark.parametrize(
+    "more, options, expected",
+    [
+        ({}, {}, ("styles", 300, 0)),
+        # The flag for a family that differs in nothing but weight, width and slope, and the entries for one.
+        ({}, {"selection": 0x140}, ("styles light", 400, 0)),
+        ({21: "Styles Caption", 22: "Light"}, {}, ("styles caption", 400, 0)),
+        ({21: "Styles Caption"}, {}, ("styles", 300, 0)),
+        ({22: "Light"}, {}, ("styles", 300, 0)),
+        # Names in Japanese say nothing.
+        ({}, {"language": 0x411}, ("styles light", 400, 0)),
+    ],
+)
+def test_names_that_are_left_alone(named, more, options, expected):
+    assert named({1: "Styles Light", 2: "Regular"} | more, **options) == expected
+
+
+@pytest.mark.parametrize(
+    "family, expected",
+    [
+        # What DirectWrite made bold is nearer to bold italic than the oblique font, and GDI+ slants it alone.
+        ("Slope", ["400", "400++", "400/", "400/"]),
+        ("Slope Oblique", ["400", "400+", "400", "400++"]),
+        ("Slope Bold Italic", ["400", "400", "400", "400"]),
+        ("Words", ["400", "400+", "400/", "400+/"]),
+        # DirectWrite makes a bold oblique font, though the family has one.
+        ("Both", ["400", "400++", "400/", "400++/"]),
+        # The one that it makes of the upright font is nearer than the italic one, which has a semibold one beside it.
+        ("Tilt", ["400", "400++", "400i", "400++/"]),
+        ("Lean", ["400", "400++", "400/", "400++/"]),
+        ("Width Condensed", ["600", "600", "600/", "600/"]),
+    ],
+)
+def test_families_whose_names_contradict_their_tables(script, tmp_path, family, expected):
+    paths = [script["FOLDER"] / name for name in script["CONTRARY"]]
+    carried = FontReader().read(tuple(CarriedFont(path.read_bytes()) for path in paths), Limits()).faces
+    for fonts in (
+        collected(path.read_bytes() for path in paths),
+        SystemFontCollection(paths=paths),
+        SystemFontCollection(paths=[]).carrying(carried),
+        collected(path.read_bytes() for path in paths[::2]).carrying(carried[1::2]),
+    ):
+        assert designs(fonts, f"Pillow WMF {family}") == expected
+
+
+@pytest.mark.parametrize(
+    "members, expected",
+    [
+        # GDI+ takes a bold font before a sloped one, however near that is.
+        ([("", 500, 0x40), (" Oblique", 550, 0x40)], ["500", "500++", "500/", "500/"]),
+        # Even before an italic file.
+        (
+            [("", 400, 0x40), ("", 400, 1), (" SemiBold Italic", 400, 0x40), (" Oblique", 400, 0x40)],
+            ["400", "400++", "400i", "400/"],
+        ),
+        # Only an oblique font that DirectWrite made bold is in the way of a bold oblique one.
+        ([("", 400, 0x40), (" Oblique", 555, 0x40)], ["400", "400++", "400/", "400++/"]),
+        ([("", 400, 0x40), (" Oblique", 345, 0x40)], ["400", "400++", "400/", "400++/"]),
+    ],
+)
+def test_what_comes_first_for_bold_italic(script, members, expected):
+    data = []
+    for face, weight, selection in members:
+        entries = {2: "Italic" if selection & 1 else "Regular"}
+        own = script["Styled"](NAME + face, {}, axes=(), names=entries, weight=weight, selection=selection)
+        data.append(script["_bytes"](script["_master"](own, ())))
+    assert designs(collected(data), NAME) == expected
+
+
+def test_lines_are_as_wide_as_the_bold_font_that_is_slanted_alone(script):
+    fonts = collected((script["FOLDER"] / name).read_bytes() for name in script["CONTRARY"])
+    font = Font(20.0, 0, 3, "Pillow WMF Slope")
+    text = Text(font, resolve(fonts, font)[1], (), None, 1.0, fonts)
+    assert (text.bold, text.italic, text.wider, text.drawn_wider) == (False, True, True, False)
