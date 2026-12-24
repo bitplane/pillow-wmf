@@ -67,16 +67,6 @@ REFUSALS = {
     ("emfplus/recorder.py", "Recorder.draw_image", "draw_image: version 1.0 has no effects"): NO_RECORD,
     (
         "emfplus/recorder.py",
-        "Recorder.draw_image",
-        "draw_image: a metafile needs a source, since its own size is not found yet",
-    ): "#699",
-    (
-        "emfplus/recorder.py",
-        "Recorder._own_size",
-        "draw_image: a point as place needs a bitmap, and its source in pixels",
-    ): "#699",
-    (
-        "emfplus/recorder.py",
         "Recorder.set_smoothing_mode",
         "set_smoothing_mode: version 1.0 has only one kind of anti-aliasing",
     ): NO_RECORD,

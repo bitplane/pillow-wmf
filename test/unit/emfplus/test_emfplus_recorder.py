@@ -10,7 +10,8 @@ from pathlib import Path as FilePath
 
 import pytest
 
-from pillow_wmf import Metafile, emf, emfplus, render
+import pillow_wmf
+from pillow_wmf import Metafile, PlaceableHeader, emf, emfplus, render
 from pillow_wmf.emfplus import Recorder, assemble, payloads
 from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
 from pillow_wmf.emfplus.constants import (
@@ -19,11 +20,15 @@ from pillow_wmf.emfplus.constants import (
     LineCap,
     LineJoin,
     LineStyle,
+    MetafileType,
     PixelFormat,
     UnitType,
 )
+from pillow_wmf.emfplus.drawing import DrawImagePoints
 from pillow_wmf.emfplus.effects import Blur
+from pillow_wmf.emfplus.image_geometry import Extent
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
+from pillow_wmf.emfplus.metafile_images import whole_pixels
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
@@ -488,6 +493,89 @@ def test_bounds(name):
     assert recorder.bounds == expected
 
 
+def one_image(kind):
+    """An image that covers no whole number of pixels, or has its own units to the inch."""
+    if kind == "bitmap":
+        return Bitmap.create(10, 20, PixelFormat.ARGB_32BPP, bytes(800))
+    if kind == "wmf":
+        file = pillow_wmf.Recorder().to_bytes(placeable=PlaceableHeader(-100, 50, 900, 1250, inch=1000))
+        return MetafileImage.from_placeable(file)
+    file = Recorder(frame=(100, 200, 3100, 2200)).metafile()
+    return MetafileImage(MetafileType.EMF, file.to_bytes())
+
+
+def drawn_images(recorder):
+    return [record for record in read(recorder.metafile().to_bytes()) if isinstance(record, DrawImagePoints)]
+
+
+WHOLE = {"bitmap": (0, 0, 10, 20), "emf": (4, 8, 114, 77), "wmf": (-100, 50, 1000, 1200)}
+PART = 0.1, 0.2, 0.3, 0.7
+
+
+@pytest.mark.parametrize(
+    ("kind", "page", "size"),
+    (
+        ("bitmap", (UnitType.PIXEL, 1.0), (10, 20)),
+        ("bitmap", (UnitType.MILLIMETER, 1.0), (2.6458333, 5.2916667)),
+        ("bitmap", (UnitType.INCH, 0.3), (0.34722222, 0.69444444)),
+        ("emf", (UnitType.PIXEL, 1.0), (114, 77)),
+        ("emf", (UnitType.MILLIMETER, 1.0), (30.1625, 20.372917)),
+        ("emf", (UnitType.PIXEL, 1.7), (67.058824, 45.294118)),
+        ("wmf", (UnitType.PIXEL, 1.0), (96, 115.2)),
+        ("wmf", (UnitType.INCH, 0.3), (3.3333333, 4.0)),
+    ),
+)
+def test_an_image_at_a_point_has_its_own_size(kind, page, size):
+    recorder = Recorder()
+    recorder.set_page_unit(page[0])
+    recorder.set_page_scale(page[1])
+    recorder.draw_image(one_image(kind), (1.5, 2.25))
+    drawn = drawn_images(recorder)[-1]
+    corner, right, below = drawn.points.coordinates
+    assert (drawn.unit, drawn.source) == (UnitType.PIXEL, WHOLE[kind])
+    assert (*corner, right[0] - corner[0], below[1] - corner[1]) == pytest.approx((1.5, 2.25, *size), abs=2e-5)
+
+
+@pytest.mark.parametrize(
+    ("kind", "unit", "source", "size"),
+    (
+        ("bitmap", UnitType.PIXEL, PART, PART[2:]),
+        ("bitmap", UnitType.POINT, (0.13333333, 0.26666667, 0.4, 0.93333334), (0.4, 0.93333334)),
+        ("emf", UnitType.PIXEL, PART, PART[2:]),
+        ("emf", UnitType.INCH, (9.59763718, 19.218914, 28.7929115, 67.2661972), (28.8, 67.2)),
+        ("emf", UnitType.MILLIMETER, (0.377859712, 0.75665015, 1.13357913, 2.64827538), (1.1338583, 2.6456693)),
+        ("wmf", UnitType.PIXEL, PART, (0.0288, 0.0672)),
+        ("wmf", UnitType.DOCUMENT, (0.33333333, 0.66666667, 1.0, 2.3333333), (0.096, 0.224)),
+    ),
+)
+def test_a_part_at_a_point_is_recorded_in_pixels(kind, unit, source, size):
+    recorder = Recorder()
+    recorder.draw_image(one_image(kind), (7, 8), PART, unit=unit)
+    drawn = drawn_images(recorder)[-1]
+    corner, right, below = drawn.points.coordinates
+    assert drawn.unit == UnitType.PIXEL and drawn.source == pytest.approx(source, rel=1e-6)
+    assert (*corner, right[0] - corner[0], below[1] - corner[1]) == pytest.approx((7, 8, *size), abs=2e-5)
+
+
+def test_only_a_rectangle_takes_all_of_an_emf_to_the_fraction():
+    recorder = Recorder()
+    for place in (5, 6, 30, 40.25), ((10, 10), (50.5, 20), (20, 60)):
+        recorder.draw_image(one_image("emf"), place)
+    assert [record.source for record in drawn_images(recorder)] == [
+        pytest.approx((3.77859688, 7.56650114, 114.357903, 76.6650085), rel=1e-7),
+        WHOLE["emf"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("size", "pixels"),
+    ((0.96, 1), (1.0, 1), (0.0175648, 2), (-0.04, 2), (-0.0, 2), (-1.08, 3), (-99.0, 101), (101, 101)),
+)
+def test_whole_pixels_of_a_small_or_backward_frame(size, pixels):
+    """GdipGetImageWidth and GdipGetImageBounds on Windows."""
+    assert whole_pixels(Extent(0.0, 0.0, size, 5.0))[2:] == (pixels, 5)
+
+
 # Liberation Sans, which is built in, has the metrics of Arial.
 @pytest.mark.parametrize(
     ("layout", "format", "expected"),
@@ -679,7 +767,7 @@ def test_dual_files_are_refused():
         ("fill_rectangle", (-1, (0, 0, 1, 1)), ValueError, "fill_rectangle: brush"),
         ("fill_rectangle", (RED, (0, 0, 1e30, 1)), InvalidOperation, "too far away"),
         ("fill_polygon", (RED, [(index, 0.5) for index in range(9000)]), InvalidOperation, "too long for a record"),
-        ("draw_image", (MetafileImage(4, b""), (0, 0)), UnsupportedOperation, "needs a source"),
+        ("draw_image", (MetafileImage(4, b""), (0, 0)), InvalidOperation, "no size of its own"),
         ("draw_string", (b"x", Font(9.0, 2, 0, "Arial"), (0, 0), RED), TypeError, "draw_string: text"),
         ("draw_driver_string", ("ab", Font(9.0, 2, 0, "Arial"), [(0, 0)], RED), InvalidOperation, "for each glyph"),
         ("draw_driver_string", ("a", Font(9.0, 2, 4, "Arial"), [(0, 0)], RED), InvalidOperation, "under or through"),
