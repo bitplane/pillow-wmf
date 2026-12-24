@@ -182,6 +182,7 @@ PROBES = {
     "indic": Probe("probe-windows-indic.py", ("--output", "indic"), "indic"),
     "syllables": Probe("probe-windows-syllables.py", ("--output", "syllables"), "syllables"),
     "universal": Probe("probe-windows-universal.py", ("--output", "universal"), "universal"),
+    "universal-more": Probe("probe-windows-universal-more.py", ("--output", "universal-more"), "universal-more"),
     "western": Probe("probe-windows-western.py", ("--output", "western"), "western"),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),

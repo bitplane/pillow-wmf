@@ -124,6 +124,7 @@ on:
           - indic
           - syllables
           - universal
+          - universal-more
           - western
           - emfplus-recording
           - emfplus-text
