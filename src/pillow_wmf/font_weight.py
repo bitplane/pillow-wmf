@@ -28,3 +28,10 @@ def mapper_weight_cost(weight, requested, *, bold_from=inf) -> int:
 def mapper_slant_cost(italic, requested) -> int:
     """The mapper's penalty for a face's slant: little, so that an upright face of the right weight is slanted instead."""
     return 0 if italic == requested else 1 if requested else 4
+
+
+def usual_place(face) -> int:
+    """The place of a face among the four usual ones of a family, as Windows lists its own: Regular, Bold, Bold Italic
+    and Italic. Of faces that cost the mapper the same it takes the one listed first, which was installed first."""
+    bold = face.bold_from == 0
+    return 3 - bold if face.italic else int(bold)
