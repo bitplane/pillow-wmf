@@ -3,7 +3,8 @@
 The output directory gets ``cases.json``, which has for each case the error
 code where Windows refuses it or the SHA-256 of the EMF, and ``emfs.zip`` with
 the EMFs by that hash. ``device NAME ...`` lines give the capabilities of the
-reference devices. A case that ends the process is lost with those after it.
+reference devices, and ``cells.json`` the ascents and descents of Microsoft
+Sans Serif by its em in pixels. A case that ends the process is lost with those after it.
 """
 
 import argparse
@@ -34,6 +35,25 @@ class MetafilePict(ctypes.Structure):
         ("height", wintypes.LONG),
         ("handle", ctypes.c_void_p),
     ]
+
+
+def cells(gdi):
+    """The ascent and descent of the language pack's fallback font at each em, and at some cell heights."""
+    ptr, integer = ctypes.c_void_p, ctypes.c_int
+    create = bind(gdi, "CreateFontW", ptr, *(integer,) * 5, *(wintypes.DWORD,) * 8, ctypes.c_wchar_p)
+    select = bind(gdi, "SelectObject", ptr, ptr, ptr)
+    delete = bind(gdi, "DeleteObject", wintypes.BOOL, ptr)
+    metrics = bind(gdi, "GetTextMetricsW", wintypes.BOOL, ptr, ptr)
+    found = {}
+    with reference_surface(128, 128) as (_, dc, _):
+        for height in (*range(-300, 301), -500, -1000, -2048):
+            font = create(height, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 3, 0, "Microsoft Sans Serif")
+            old, metric = select(dc, font), (integer * 16)()  # A TEXTMETRICW, which is shorter.
+            metrics(dc, metric)
+            found[height] = list(metric[1:4])
+            select(dc, old)
+            delete(font)
+    return found
 
 
 @contextmanager
@@ -76,6 +96,7 @@ def main():
     fonts = [path for suffix in ("ttf", "otf", "fon") for path in sorted((ROOT / "test/fonts").glob(f"*.{suffix}"))]
     fonts.append(ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf")
     broken = sorted((ROOT / "test/fonts/broken").glob("*.ttf"))
+    (output / "cells.json").write_text(json.dumps(cells(gdi)), encoding="utf-8")
     results, written = {}, set()
     try:
         with (
