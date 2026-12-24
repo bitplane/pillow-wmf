@@ -12,7 +12,6 @@ its own, which ``windows.json.gz`` names. The last stand-in has a made-up font l
 import argparse
 import ctypes
 import importlib.util
-import re
 import tempfile
 import zipfile
 from io import BytesIO
@@ -20,6 +19,7 @@ from pathlib import Path
 
 import missing_accent_cases as asked
 import missing_kana_cases
+from missing_accent_cases import SIDE, parts
 from PIL import Image
 from windows_wmf_render import bind, private_fonts, reference_surface
 
@@ -32,40 +32,8 @@ def _script(name):
 
 
 faces, fallback = _script("probe-windows-vertical-faces"), _script("probe-windows-default-fallback")
-SIDE, CENTER, EM = 320, 160, 40
+CENTER, EM = 160, 40
 TAGS = "GDEF", "GPOS", "GSUB", "kern", "morx"
-
-
-def parts(data):
-    """The bounds of each piece of ink and its number of pixels, and the same of all that is not white."""
-    ink = {found.start() for found in re.finditer(rb"[\x00-\x3f]", data)}
-    paper = [divmod(found.start(), SIDE) for found in re.finditer(rb"[^\xff]", data)]
-    found = []
-    while ink:
-        piece, edge = [], [ink.pop()]
-        while edge:
-            at = edge.pop()
-            piece.append(divmod(at, SIDE))
-            for near in (
-                at - SIDE - 1,
-                at - SIDE,
-                at - SIDE + 1,
-                at - 1,
-                at + 1,
-                at + SIDE - 1,
-                at + SIDE,
-                at + SIDE + 1,
-            ):
-                if near in ink:
-                    ink.remove(near)
-                    edge.append(near)
-        found.append(_bounds(piece))
-    return sorted(found), _bounds(paper) if paper else None
-
-
-def _bounds(places):
-    rows, columns = zip(*places, strict=True)
-    return [min(columns), min(rows), max(columns) + 1, max(rows) + 1, len(places)]
 
 
 class Asking:

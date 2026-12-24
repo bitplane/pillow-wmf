@@ -5,6 +5,7 @@ Windows look for another font: the four characters of ``WHOLE_GLYPHS``, rules fo
 ``stand_ins`` are fonts by the name of the Windows font that the accents come from, with a box for each letter.
 """
 
+import re
 from functools import cache
 
 from default_fallback_cases import raster_fnt, vector_fnt
@@ -13,6 +14,7 @@ from raster_font import fon_bytes
 from vector_font import DESCRIPTION
 
 NAME, WINDOWS = "Pillow WMF Lack", "Microsoft Sans Serif"
+SIDE = 320  # The pixels of each side of the page that a text is drawn on.
 LATIN, JAPANESE, CYRILLIC = 1, 1 << 17, 1 << 2
 LETTERS = {
     **{name: GLYPHS[name] for name in (".notdef", "space", "A", "B")},
@@ -138,3 +140,35 @@ def cases():
                     if text in ("inside", "given"):
                         result += [(family, vertical, turn, text, 30)]
     return result
+
+
+def parts(data):
+    """The bounds of each piece of ink and its number of pixels, and the same of all that is not white."""
+    ink = {found.start() for found in re.finditer(rb"[\x00-\x3f]", data)}
+    paper = [divmod(found.start(), SIDE) for found in re.finditer(rb"[^\xff]", data)]
+    found = []
+    while ink:
+        piece, edge = [], [ink.pop()]
+        while edge:
+            at = edge.pop()
+            piece.append(divmod(at, SIDE))
+            for near in (
+                at - SIDE - 1,
+                at - SIDE,
+                at - SIDE + 1,
+                at - 1,
+                at + 1,
+                at + SIDE - 1,
+                at + SIDE,
+                at + SIDE + 1,
+            ):
+                if near in ink:
+                    ink.remove(near)
+                    edge.append(near)
+        found.append(_bounds(piece))
+    return sorted(found), _bounds(paper) if paper else None
+
+
+def _bounds(places):
+    rows, columns = zip(*places, strict=True)
+    return [min(columns), min(rows), max(columns) + 1, max(rows) + 1, len(places)]

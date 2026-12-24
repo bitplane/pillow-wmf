@@ -375,6 +375,8 @@ def has_complex(characters, face, spaced=False):
             return True
         if character in _EASTERN_MARKS and (face.turned is not None or not face.cmap.get(ord(character))):
             return True
+        if not face.outline and zero_width(character) and character != ZERO_WIDTH_SPACE:
+            return True
         if engine:
             if _is_mark(character) or character in SARA_AM:
                 return True
@@ -792,7 +794,9 @@ class _Strike:
             return self.face.cmap | lacked if lacked else self.face.cmap
         # A raster or vector face maps characters once realized, and the index of a glyph is its byte code.
         primary = self.font.primary
-        return {character: primary.character_code(chr(character)) for character, slot in primary.cmap.items() if slot}
+        codes = {character: primary.character_code(chr(character)) for character, slot in primary.cmap.items() if slot}
+        # The font's default character counts as missing, though the font draws it, unless it is a space.
+        return {character: code for character, code in codes.items() if primary.finds(chr(character))}
 
     @cached_property
     def blank(self):
@@ -1422,9 +1426,9 @@ class ComplexRun:
         """The strike of the face Uniscribe falls back to, scaled to the run's; None where there is none."""
         if self._fallback is None:
             request = self.strike.request
-            request = replace(
-                request, face_name=FALLBACK_FACE, charset=ARABIC_CHARSET, underline=False, strikeout=False
-            )
+            # Letters without an engine come from this face also where it has no Arabic.
+            charset = 0 if ENGINES.keys().isdisjoint(_scripts_along(self.characters)) else ARABIC_CHARSET
+            request = replace(request, face_name=FALLBACK_FACE, charset=charset, underline=False, strikeout=False)
             face = self.context.fonts.arabic_fallback(request, self.characters, self.strike.face)
             self._fallback = () if face is None else self._scaled(request, face)
         return self._fallback or None
@@ -1531,6 +1535,9 @@ class ComplexRun:
     def _draw(self, context, items, point, alignment):
         """Lay out the items of one call at a logical point, as ``context`` draws it."""
         item, strike = items[0], items[0].strike
+        if not strike.face.outline and all(zero_width(self.characters[index]) for index in item.characters):
+            # The space of such a font can have ink.
+            return TextLayout()
         if item.text is not None:
             return context.plain_text(point, UnicodeText(item.text), strike, alignment, item.drawn)
         glyphs, advances, offsets = [], [], []
@@ -1589,7 +1596,8 @@ class ComplexRun:
             steps = [step for item in self.items for step in item.drawn]
             x, width = carried_space(self.origin[0], self.total, widths, steps)
             space = context.plain_text((x, self.origin[1]), UnicodeText(" "), self.strike, self.alignment, (width,))
-            layouts.append(space)
+            # Without a space, a raster or vector font would draw its default character.
+            layouts.append(space if self.strike.face.outline or self.strike.blank else replace(space, glyphs=()))
         placed, mirrored = self.alignment.of_parts, context.mapping.rtl
         end = self._end() if self.total else (0, 0)
         start = tuple(map(sub, self.origin, placed.back(end)))
