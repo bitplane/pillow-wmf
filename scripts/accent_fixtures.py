@@ -4,6 +4,7 @@ GDI draws it without smoothing, in gray and in ClearType: at 20 pixels to the
 em, at 16, at 18, where the fonts turn their instructions off, and at uneven
 sizes. ``DrawDriverString`` draws it fitted to the grid, in the same three.
 ``accent-native.ttf``, whose instructions work across in ClearType too, is in gray.
+A sheet of its own has both in ClearType, whatever their instructions move.
 """
 
 import struct
@@ -98,6 +99,13 @@ def native():
     return ink(*gdi_text(ANTIALIASED, plan)[0])
 
 
+def cleartype():
+    kinds = [kind for kind in LETTERS if kind not in {*FARS, *SMOOTH_FARS}]
+    some = [kind for kind in kinds if kind.startswith(("scaled", "metrics"))]
+    plan = [(family, em, 0, (sets,)) for em, sets in ((20, kinds), (16, some)) for family in (FAMILY, NATIVE_FAMILY)]
+    return ink(*gdi_text(CLEARTYPE, plan)[0])
+
+
 def emfplus_text(sheet, plan, y=1):
     for family, em, sets in plan:
         for kinds in sets:
@@ -134,7 +142,12 @@ def emfplus_smoothed():
 
 
 def cases():
-    for name, records in (("bilevel", bilevel()), ("smoothed", smoothed()), ("native", native())):
+    for name, records in (
+        ("bilevel", bilevel()),
+        ("smoothed", smoothed()),
+        ("native", native()),
+        ("cleartype", cleartype()),
+    ):
         yield f"emf-accents-{name}", Metafile.build(records, frame=(0, 0, 3200, 3200), device=SQUARE)
     yield "emfplus-accents-bilevel", emfplus()
     yield "emfplus-accents-smoothed", emfplus_smoothed()
