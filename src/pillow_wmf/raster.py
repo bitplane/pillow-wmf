@@ -30,7 +30,6 @@ from .constants import (
     GM_ADVANCED,
     GM_COMPATIBLE,
     HALFTONE,
-    MM_TEXT,
     PS_ALTERNATE,
     PS_INSIDEFRAME,
     PS_NULL,
@@ -1124,7 +1123,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if per_pixel:
             bitmap = encode_dib24(unpremultiplied(layout.decode(), alpha))
         across, down = nearest.horizontal, nearest.vertical
-        device = Mapping(mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), surface_width=self.surface.width)
+        device = Mapping.pixels(surface_width=self.surface.width)
         destination = (across.destination, down.destination, across.length, down.length)
         transfer = replace(
             self._transfer_preparation(), mapping=device, stretch_mode=HALFTONE, color_adjustment=ColorAdjustment()
@@ -1220,7 +1219,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if (width, height) != (sw, sh) or self._state.stretch_mode == HALFTONE:
             name = "dib_stretch_blt"
             arguments |= {"src_width": sw, "src_height": sh}
-        device = Mapping(mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), surface_width=self.surface.width)
+        device = Mapping.pixels(surface_width=self.surface.width)
         transfer = replace(self._transfer_preparation(), mapping=device).prepare_dib(name, arguments)
         if not isinstance(transfer, SourceTransfer):
             return transfer
