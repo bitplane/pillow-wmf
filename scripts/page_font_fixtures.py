@@ -24,7 +24,7 @@ TRANSPARENT = 1
 
 
 def called(family):
-    with TTFont(FONT_PATH) as face:
+    with TTFont(FONT_PATH, recalcTimestamp=False) as face:
         for number, name in ((1, family), (3, family), (4, family), (6, family.replace(" ", ""))):
             face["name"].setName(name, number, 3, 1, 0x409)
         stream = BytesIO()
