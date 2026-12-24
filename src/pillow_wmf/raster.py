@@ -112,6 +112,19 @@ class ShapeBox:
         return self.right <= self.left or self.bottom <= self.top
 
 
+@dataclass(frozen=True)
+class BoxFigure:
+    """What a call draws in a box."""
+
+    name: str  # The call's, or "rectangle" for a rounded box whose corners have no size.
+    box: ShapeBox
+    path: DevicePath
+    # Whether it draws as a rectangle, as a rounded box without a logical width or height does.
+    plain: bool
+    # Whether the box is narrower than its inside-frame pen, which then fills it.
+    covered: bool
+
+
 def _overflows(paths) -> bool:
     """Whether the paths' 28.4 extent overflows 32 bits; native drawing then fails."""
     points = [point for path in paths for command in path.commands for point in command]
@@ -385,7 +398,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     @property
     def _clockwise(self) -> bool:
         """Whether figures run clockwise: with AD_CLOCKWISE, or on a page that its layout mirrors, but not with both."""
-        return self.mapping.rtl != (self._state.arc_direction == 2)
+        return self.mapping.rtl != (self.state.arc_direction == 2)
 
     def _shape_arguments(self, a, *, twice=False) -> dict:
         """A shape's arguments, with its box where ``shape_edges`` puts it."""
@@ -405,8 +418,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             (a["end_x"], a["end_y"]),
             direction=1 + self._clockwise,
             closure=closure,
-            null_pen=self._state.pen.style == PS_NULL,
-            inside_frame=self._inside_frame(self._painter().realized_pen),
+            null_pen=self.state.pen.style == PS_NULL,
+            inside_frame=self._inside_frame(self.state.realize_pen()),
         )
 
     def stroke_from_position(self, path):
@@ -425,11 +438,14 @@ class RasterContext(ExecutionContext[DrawingState]):
         return self._path_point(*logical) if logical is not None else (start[0] & ~15, start[1] & ~15)
 
     def _apply_arc_to(self, call, prepared, result):
-        a = call.kwargs
-        path = self._advanced_arc(self._shape_arguments(a)) if self._world_box else self.compatible_arc(a)
+        path = self.arc_to_path(call.kwargs)
         if path is None:
             return  # A box narrower than an inside-frame pen: nothing happens.
         self.stroke_from_position(path)
+
+    def arc_to_path(self, a) -> DevicePath | None:
+        """The arc that ArcTo draws a line to; None if it draws nothing."""
+        return self._advanced_arc(self._shape_arguments(a)) if self._world_box else self.compatible_arc(a)
 
     def compatible_arc(self, a):
         """The figure a GM_COMPATIBLE Arc of the same box and radials draws; None if it draws nothing."""
@@ -923,48 +939,22 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _apply_rectangle(self, call, prepared, result):
         """Rectangle, and the calls that draw in a box as it does: ellipses, arcs, chords, pies and rounded boxes."""
-        name, a = call.name, call.kwargs
-        if name == "round_rect" and not (a["ellipse_width"] and a["ellipse_height"]):
-            name = "rectangle"
         painter = self._painter()
-        pen = painter.realized_pen
-        a = self._shape_arguments(a, twice=name == "rectangle" and not pen.cosmetic)
-        advanced = self._world_box
-        if self.mapping.graphics_mode == GM_COMPATIBLE and name == "rectangle" and not self.mapping.rotated:
-            advanced = advanced and self._state.pen.style != PS_NULL and not pen.cosmetic
-        width = self._inside_frame(pen)
-        covered = width > min(abs(a["right"] - a["left"]), abs(a["bottom"] - a["top"]))
-        box = self._advanced_box(name, a, 0 if covered else width) if advanced or width else None
-        if not advanced:
-            box = replace(self._compatible_box(name, a), corners=box and box.corners)
-        # In GM_COMPATIBLE an ExtCreatePen pen draws the far edges of an ellipse's box, and a
-        # geometric one those of a rectangle's, which CreatePen pens and paths leave out.
-        far = self._state.pen.geometric or (name == "ellipse" and self._state.pen.cosmetic)
-        if advanced or (far and name in ("rectangle", "ellipse") and not self._state.recording_path):
-            box = replace(box, right=box.right + 1, bottom=box.bottom + 1)
-        if box.empty:
+        figure = self.figure(call.name, call.kwargs, painter.realized_pen)
+        if figure is None:
             return
-        if covered and name in {"arc", "chord", "pie"}:
+        name, box, path, plain = figure.name, figure.box, figure.path, figure.plain
+        recording = self._state.recording_path
+        if name == "rectangle" and not self.mapping.rotated and not recording and self._draw_wrapped(painter, box):
             return
-        plain = name == "rectangle"
-        if plain and not self.mapping.rotated and not self._state.recording_path and self._draw_wrapped(painter, box):
-            return
-        if plain:
-            path = self._rectangle_path(box, pen)
-        elif name == "ellipse":
-            path = self._ellipse_path(box)
-        elif name == "round_rect":
-            path, plain = self._round_rect_path(a, box)
-        else:
-            path = self._arc_path(name, a, box)
-        if self._state.recording_path:
+        if recording:
             # A path keeps the box an inside-frame pen would fill.
             self._record_figure(path if name == "arc" else replace(path, closed=True))
         elif _overflows((path,)):
             return
-        elif covered:
+        elif figure.covered:
             painter.pen_spans(painter.contour_spans((path.vertices,)))
-        elif name == "rectangle" and self._draws_hairline(box, pen):
+        elif name == "rectangle" and self._draws_hairline(box, painter.realized_pen):
             painter.hairline_rectangle(*box.pixels)
         elif name == "arc":
             painter.stroke_path(path)
@@ -979,9 +969,40 @@ class RasterContext(ExecutionContext[DrawingState]):
             miter = plain and not self._state.pen.geometric
             painter.paint_polygons((path,), miter=miter, reserve_outline=plain, brush=brush)
 
+    def figure(self, name, a, pen) -> BoxFigure | None:
+        """What the call draws with its realized ``pen``; None if it draws nothing."""
+        if name == "round_rect" and not (a["ellipse_width"] and a["ellipse_height"]):
+            name = "rectangle"
+        a = self._shape_arguments(a, twice=name == "rectangle" and not pen.cosmetic)
+        advanced = self._world_box
+        if self.mapping.graphics_mode == GM_COMPATIBLE and name == "rectangle" and not self.mapping.rotated:
+            advanced = advanced and self.state.pen.style != PS_NULL and not pen.cosmetic
+        width = self._inside_frame(pen)
+        covered = width > min(abs(a["right"] - a["left"]), abs(a["bottom"] - a["top"]))
+        box = self._advanced_box(name, a, 0 if covered else width) if advanced or width else None
+        if not advanced:
+            box = replace(self._compatible_box(name, a), corners=box and box.corners)
+        # In GM_COMPATIBLE an ExtCreatePen pen draws the far edges of an ellipse's box, and a
+        # geometric one those of a rectangle's, which CreatePen pens and paths leave out.
+        far = self.state.pen.geometric or (name == "ellipse" and self.state.pen.cosmetic)
+        if advanced or (far and name in ("rectangle", "ellipse") and not self.state.recording_path):
+            box = replace(box, right=box.right + 1, bottom=box.bottom + 1)
+        if box.empty or covered and name in {"arc", "chord", "pie"}:
+            return None
+        plain = name == "rectangle"
+        if plain:
+            path = self._rectangle_path(box, pen)
+        elif name == "ellipse":
+            path = self._ellipse_path(box)
+        elif name == "round_rect":
+            path, plain = self._round_rect_path(a, box)
+        else:
+            path = self._arc_path(name, a, box)
+        return BoxFigure(name, box, path, plain, covered)
+
     def _inside_frame(self, pen) -> int:
         """The width of a wide inside-frame pen, which draws within a figure's box; otherwise 0."""
-        return self._state.pen.width if self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic else 0
+        return self.state.pen.width if self.state.pen.style == PS_INSIDEFRAME and not pen.cosmetic else 0
 
     @property
     def _world_box(self) -> bool:
@@ -996,7 +1017,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         """
         box = self.mapping.shape_box(a["left"], a["top"], a["right"], a["bottom"], clockwise=self._clockwise)
         corners = self.mapping.shape_corners(box, inside_frame=inside_frame)
-        if self._state.pen.style == PS_NULL and name != "rectangle":
+        if self.state.pen.style == PS_NULL and name != "rectangle":
             corners = null_pen_corners(corners)
         xs, ys = zip(*corners, strict=True)
         bounds = min(xs), min(ys), max(xs), max(ys)
@@ -1004,8 +1025,8 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _compatible_box(self, name, a) -> ShapeBox:
         """The box of a GM_COMPATIBLE call."""
-        left, top = self._point(a["left"], a["top"])
-        right, bottom = self._point(a["right"], a["bottom"])
+        left, top = self.mapping.device_point(a["left"], a["top"])
+        right, bottom = self.mapping.device_point(a["right"], a["bottom"])
         backward = False
         if name != "rectangle":
             # Curves are built from the 28.4 box, inclusive at the far
@@ -1062,7 +1083,7 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _rectangle_path(self, box, pen) -> DevicePath:
         # Hairline rectangles use the integer box, except in paths.
-        if box.corners and (self.mapping.rotated or not pen.cosmetic or self._state.recording_path):
+        if box.corners and (self.mapping.rotated or not pen.cosmetic or self.state.recording_path):
             lt, rt, rb, lb = box.corners
         else:
             x0, y0, x1, y1 = box.left * 16, box.top * 16, (box.right - 1) * 16, (box.bottom - 1) * 16
@@ -1074,7 +1095,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _ellipse_path(self, box) -> DevicePath:
         if box.corners:
             return DevicePath(corner_ellipse_cubics(box.corners), closed=True)
-        null_pen = self._state.pen.style == PS_NULL
+        null_pen = self.state.pen.style == PS_NULL
         commands = ellipse_cubics(*box.pixels, null_pen=null_pen, clockwise=self._clockwise)
         if box.backward:
             mirror = (box.left + box.right - 1) * 16
@@ -1094,7 +1115,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             *box.pixels,
             width,
             height,
-            null_pen=self._state.pen.style == PS_NULL,
+            null_pen=self.state.pen.style == PS_NULL,
             clockwise=self._clockwise,
             corners=box.corners,
         )
@@ -1102,7 +1123,7 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _arc_path(self, name, a, box) -> DevicePath | None:
         closure = "open" if name == "arc" else name
-        if self._world_box or self._inside_frame(self._painter().realized_pen):
+        if self._world_box or self._inside_frame(self.state.realize_pen()):
             return self._advanced_arc(a, closure)
         # GM_COMPATIBLE arcs run counterclockwise in device space, so
         # a mirroring mapping reflects the radials.
@@ -1114,7 +1135,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             (sx * a["start_x"], sy * a["start_y"]),
             (sx * a["end_x"], sy * a["end_y"]),
             closure=closure,
-            null_pen=self._state.pen.style == PS_NULL,
+            null_pen=self.state.pen.style == PS_NULL,
             radial_bounds=(x0, y0, x1, y1),
             clockwise=self._clockwise,
         )

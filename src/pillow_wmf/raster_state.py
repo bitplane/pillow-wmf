@@ -46,7 +46,7 @@ from .numeric import float32, int32
 from .objects import FontRequest
 from .palette import DEFAULT_COLORS, LogicalPalette, PaletteIndex, logical_color
 from .position import CurrentPosition
-from .stroke import is_hairline
+from .stroke import PenGeometry, is_hairline, realize_pen, realize_transformed_pen
 from .transfer import accepts_pattern, monochrome_pattern
 from .world import MWT_SET, modified
 
@@ -454,6 +454,17 @@ class DrawingState:
         if self.dash[0] is not self.pen:
             self.dash = (self.pen, 0)
         return self.dash[1]
+
+    def realize_pen(self) -> PenGeometry:
+        """The pen's outline under the mapping."""
+        mapping = self.mapping
+        if mapping.rotated:
+            pen = realize_transformed_pen(self.pen.width, mapping, geometric=self.pen.geometric)
+        else:
+            # A geometric pen is never a hairline, however thin it is across.
+            pen = realize_pen(self.pen.width, *mapping.linear_scale, hairline=not self.pen.geometric)
+        # Geometric pens are widened even below the cosmetic hairline width.
+        return replace(pen, cosmetic=False) if self.pen.geometric else pen
 
     def snapshot(self):
         return replace(self, mapping=replace(self.mapping))
