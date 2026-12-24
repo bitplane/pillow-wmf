@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from itertools import chain
+from itertools import accumulate, chain, compress
 
+from .bidi import zero_width
 from .budget import charge_bitmap_work, hold_memory
 from .complex_text import ComplexRun, has_complex, lacking, takes_letters, takes_signs
 from .constants import (
@@ -24,7 +25,6 @@ from .dbcs import DecodedText, collapse_advances
 from .freetype_face import UnrealizedFont
 from .gdi import InvalidOperation
 from .geometry import DevicePath
-from .hangul import is_syllable
 from .language_pack_text import LanguagePackText, blank_positions, script_runs, with_blanks, without_blanks
 from .limits import CHARACTER_BYTES
 from .mapping import rounded
@@ -222,6 +222,7 @@ class TextPreparation(LanguagePackText):
         if oriented and language_pack and not explicit:
             run = replace(run, advances=self._measured_advances(run))
         # A recording DC records the run in its logical order.
+        recorded = analysed and self.measuring and not explicit
         analysed, parted = analysed and not self.measuring, False
         if analysed:
             for lack in lacking(characters, face):
@@ -247,15 +248,13 @@ class TextPreparation(LanguagePackText):
             return self._oriented_vector_text(run)
         # An outline face shapes its control characters with character extra too.
         shaped_run = language_pack or face.outline
+        if recorded and any(map(zero_width, characters)):
+            return self._recorded_formatting(run, general, shaped_run)
         if turns:
-            layout = self._turned_raster_text(run, shaped_run)
-            # The current position is the turned run's end on the page.
-            return self._moved(run, layout, exact=bool(vertical_advances))
+            return self._single_text(run, general, shaped_run)
         parted = general or request.escapement % 3600 or face.turned is not None
-        # Level text of a raster face goes by the same widths either way. Squeezed Hangul moves what follows it,
-        # which parts, each with a start of its own, don't tell.
-        level = face.outline and not (analysed and run.advances and any(map(is_syllable, run.characters)))
-        if not vector and (parted or level) and analysed and not run.runs:
+        # Level text of a raster face goes by the same widths either way.
+        if not vector and (parted or face.outline) and analysed and not run.runs:
             # Left to right, the language pack draws each script's characters in a part of their own,
             # and those of a single script in one call.
             runs, blanks = script_runs(face, run.characters), blank_positions(face, run.characters)
@@ -264,11 +263,30 @@ class TextPreparation(LanguagePackText):
                 return self._multi_part_text(run, general)
             if not run.advances and (blanks or any(one.glyphs for one in runs)):
                 run = replace(run, advances=tuple(self._placed_widths(run, general)[0]))
+        return self._single_text(run, general, shaped_run)
+
+    def _single_text(self, run, general, shaped_run):
+        """Lay out a run that is drawn in one call, its glyphs along its orientation."""
+        if run.turns:
+            layout = self._turned_raster_text(run, shaped_run)
+            # The current position is the turned run's end on the page.
+            return self._moved(run, layout, exact=bool(run.vertical_advances))
         if general:
             return self._transformed_text(run)
         layout = self._upright_text(run, self.plain_face is not None, shaped_run)
         # A vector run laid out through a transform starts from the exact 28.4 point.
-        return self._moved(run, layout, exact=vector and self.vector_transform()[0] is not None)
+        return self._moved(run, layout, exact=run.face.vector and self.vector_transform()[0] is not None)
+
+    def _recorded_formatting(self, run, general, shaped_run):
+        """What a recording DC derives for a run with formatting characters, which it measures without an advance."""
+        shown = [not zero_width(character) for character in run.characters]
+        if not any(shown):
+            layout = self._single_text(replace(run, characters=" ", advances=(0,)), general, shaped_run)
+            return replace(layout, extents=(0,) * len(shown))
+        characters = "".join(compress(run.characters, shown))
+        layout = self._single_text(replace(run, characters=characters), general, shaped_run)
+        ends = (0, *layout.extents)
+        return replace(layout, extents=tuple(ends[count] for count in accumulate(shown)))
 
     def _moved(self, run, layout, exact):
         """Carry a layout's current position from the pixel it was laid out at to the run's 28.4 reference point.

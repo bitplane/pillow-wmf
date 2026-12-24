@@ -302,11 +302,16 @@ def _scripts_along(characters):
     """The scripts of a text's characters. A danda is of the script of India before it, else Devanagari.
 
     A variation selector after a syllable is of the script of that, and a space or a dotted circle of the script of the
-    sign that it carries. A grapheme joiner is of the script of India before it, whatever joiners stand between them.
+    sign that it carries, for Thai and Lao also over joiners. A grapheme joiner is of the script of India before it,
+    whatever joiners stand between them.
     """
     characters = _whole(characters)
     scripts, latest, before = [], None, None
-    for character, following in zip(characters, (*characters[1:], ""), strict=True):
+    for place, (character, following) in enumerate(zip(characters, (*characters[1:], ""), strict=True)):
+        if character in _CARRIERS and following in JOINERS:
+            places = range(place + 1, len(characters))
+            beyond = next((characters[at] for at in places if characters[at] not in JOINERS), "")
+            following = beyond if beyond and _script(beyond) in _SARA_AM else following
         carries = character in _CARRIERS and following and _is_mark(following)
         script = _script(following if carries else character)
         if carries and not (script in ENGINES and (ENGINES[script].syllables or script in _SARA_AM)):
@@ -572,9 +577,15 @@ def itemize(characters, clusters):
 
 
 def itemize_letters(characters, indices):
-    """The items of a left-to-right level, as ``itemize``'s, which tells its letters' scripts apart too."""
-    letters = []
-    for index, script in zip(indices, _scripts_along(characters[index] for index in indices), strict=True):
+    """The items of a left-to-right level, as ``itemize``'s, which tells its letters' scripts apart too.
+
+    Joiners that a text starts with are like western letters where a space follows them.
+    """
+    letters, scripts = [], _scripts_along(characters[index] for index in indices)
+    lead = next((place for place, index in enumerate(indices) if characters[index] not in JOINERS), 0)
+    if lead and indices[0] == 0 and characters[indices[lead]] == " ":
+        scripts[:lead] = [WESTERN] * lead
+    for index, script in zip(indices, scripts, strict=True):
         apart = script in ENGINES and (
             ENGINES[script].syllables or (script in _SARA_AM and letters and letters[-1][0] != script)
         )
