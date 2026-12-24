@@ -1130,14 +1130,15 @@ class ComplexRun:
             pieces = []
             for index in members:
                 missing = self._missing(script, index)
-                if missing is None and not (pieces and pieces[-1][0]) and self._only_fallback_has(script, index):
-                    # The letter that a mark is on goes to the fallback face with it.
+                lacked = missing is None and not (pieces and pieces[-1][0]) and self._lacked_mark(script, index)
+                if lacked:
+                    # The letter that a mark is on goes to the other face with it.
                     owner = pieces.pop()[1] if pieces else []
                     start = max((at for at, one in enumerate(owner) if not _is_mark(self.whole[one])), default=0)
                     if start:
                         pieces.append((False, owner[:start]))
                     if start or not pieces:
-                        pieces.append((True, []))
+                        pieces.append((lacked, []))
                     pieces[-1][1].extend(owner[start:])
                 if pieces and missing in (None, pieces[-1][0]):
                     pieces[-1][1].append(index)
@@ -1197,15 +1198,20 @@ class ComplexRun:
             return None
         return self._scaled(replace(request, face_name=face.family), face)
 
-    def _only_fallback_has(self, script, index):
-        """Whether a mark of a script whose letters do not join is in the fallback face and not in the run's.
+    def _lacked_mark(self, script, index):
+        """What draws a mark that the run's face lacks, as ``_missing`` has it, or False where that face does.
 
-        So is an accent that a bitmap or vector font lacks.
+        It is the fallback face for a script whose letters do not join, if that has the mark, and for an accent the one
+        that draws a letter which an outline face lacks. In vertical text one on a space or a kana stays with it.
         """
         engine, character = ENGINES.get(script), self.whole[index]
-        unshaped = engine is None and (script != COMMON or self.strike.face.outline)
-        if unshaped or (engine and engine.joins) or not _is_mark(character) or self.strike.cmap.get(ord(character)):
+        if (engine and engine.joins) or not _is_mark(character) or self.strike.cmap.get(ord(character)):
             return False
+        if engine is None:
+            letter = next((one for one in reversed(self.whole[:index]) if not _is_mark(one)), None)
+            if self.strike.face.turned and (letter == " " or script in _WITH_LOOSE_MARKS - {WESTERN}):
+                return False
+            return self._letter(character) or False
         return self.fallback is not None and bool(self.fallback.cmap.get(ord(character)))
 
     def _shape(self, backward, script, missing, indices):
@@ -1227,6 +1233,9 @@ class ComplexRun:
             backward = True  # Signs without a letter are of no direction, but its engine shows them from right to left.
         if backward:
             text = "".join(map(mirrored, text))
+        accented = any(_is_mark(one) and one not in VARIATIONS for one in text) and max(_whole(text)) <= "\uffff"
+        if engine is None and strike is not self.strike and accented:
+            return self._shape_accented(strike, text, indices, backward)
         ruled = False
         if engine is None and strike.face.outline:
             engine = _plain_engine(script, strike.face, text)
@@ -1350,6 +1359,20 @@ class ComplexRun:
             width=sum(widths),
             alone=alone,
         )
+
+    def _shape_accented(self, strike, text, indices, backward):
+        """Letters with accents in another face than the run's, which draws a letter and its only accent as one glyph."""
+        letters, starts = [], []
+        firsts = [at for at, character in enumerate(text) if not at or not _is_mark(character)]
+        for first, end in pairwise((*firsts, len(text))):
+            cluster = text[first:end]
+            whole = unicodedata.normalize("NFC", cluster) if len(cluster) == 2 else cluster
+            whole = whole if len(whole) == 1 and strike.cmap.get(ord(whole)) else cluster
+            starts += [len(letters)] * len(cluster)
+            letters += whole
+        item = self._shape_plain(strike, "".join(letters), indices, backward)
+        item.clusters = [len(letters) - 1 - start for start in starts] if backward else starts
+        return item
 
     def _shape_raw(self, strike, text, indices):
         """An item read left to right, which GDI measures and draws as characters."""
