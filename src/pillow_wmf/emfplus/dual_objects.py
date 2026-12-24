@@ -1,0 +1,89 @@
+"""Object identifiers of a dual file, in which GDI+ stores more objects than in the same file without GDI records."""
+
+from collections import OrderedDict
+from collections.abc import Hashable
+from dataclasses import replace
+
+from ..gdi import UnsupportedOperation
+from .objects import GraphicsObject
+from .records import Record
+from .system import Object
+from .validation import OBJECT_SLOTS
+
+REFERENCES = "image", "attributes", "brush", "pen", "path", "region", "font", "format"
+
+
+def references(record: Record) -> dict[str, int]:
+    """The fields of a record that name objects, without those that name none or a default one."""
+    names = {name: getattr(record, name, None) for name in REFERENCES}
+    if getattr(record, "color_brush", False):
+        del names["brush"]
+    return {name: index for name, index in names.items() if isinstance(index, int) and index < OBJECT_SLOTS}
+
+
+class ObjectPlaces:
+    """Gives the objects of a file new identifiers once there are others between them.
+
+    GDI+ puts an object that is new to it in the slot that it has not used
+    for longest, and stores it again if it needs it after that.
+    """
+
+    def __init__(self) -> None:
+        self._slots: OrderedDict[int, Hashable] = OrderedDict.fromkeys(range(OBJECT_SLOTS))
+        self._places: dict[int, int] = {}
+        self._records: dict[int, list[Object]] = {}
+        self._moved = False
+
+    def _take(self, owner: Hashable, slot: int | None = None) -> int:
+        slot = next(iter(self._slots)) if slot is None else slot
+        self._slots[slot] = owner
+        self._slots.move_to_end(slot)
+        return slot
+
+    def _holds(self, index: int) -> bool:
+        return index in self._places and self._slots[self._places[index]] == index
+
+    def store(self, record: Object, *, more: bool) -> Object:
+        """The record of an object of the file, or of one ``more`` part of the last one."""
+        index = record.object_id
+        if index >= OBJECT_SLOTS:
+            return record
+        if more and index in self._records:
+            self._records[index].append(record)
+        else:
+            self._records[index] = [record]
+            self._places[index] = self._take(index, None if self._moved else index)
+        return self._at(record, self._places[index])
+
+    @staticmethod
+    def _at(record: Object, slot: int) -> Object:
+        return record if record.object_id == slot else replace(record, object_id=slot)
+
+    def use(self, record: Record) -> tuple[Record, ...]:
+        """A record with the new identifiers, after the objects that have to be stored again for it."""
+        again, changed = [], {}
+        for name, index in references(record).items():
+            if index not in self._records:
+                if self._moved:
+                    raise UnsupportedOperation("No GDI records for a dual file yet: an object that the file lacks")
+                continue
+            if self._holds(index):
+                self._slots.move_to_end(self._places[index])
+            else:
+                slot = self._places[index] = self._take(index)
+                again += [self._at(part, slot) for part in self._records[index]]
+            if self._places[index] != index:
+                changed[name] = self._places[index]
+        return *again, replace(record, **changed) if changed else record
+
+    def add(self, value: GraphicsObject, *, once: bool) -> tuple[int, tuple[Object, ...]]:
+        """The slot of an object that the file did not have, and its record unless an equal one is there."""
+        owner = value.to_bytes()
+        if once:
+            for slot, other in self._slots.items():
+                if other == owner:
+                    self._slots.move_to_end(slot)
+                    return slot, ()
+        self._moved = True
+        slot = self._take(owner)
+        return slot, (Object.create(slot, value),)

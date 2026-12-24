@@ -22,6 +22,11 @@ class ObjectTable:
         self._slots: dict[int, Object | GraphicsObject | None] = {}
         self._defaults: dict[int, Object | GraphicsObject | None] = {}
 
+    @property
+    def pending(self) -> bool:
+        """Whether the last object still lacks parts."""
+        return self._assembler.pending
+
     def add(self, record: Record | UnknownRecord) -> None:
         """Take one object record, or a part of a split object."""
         whole = self._assembler.add(record)
