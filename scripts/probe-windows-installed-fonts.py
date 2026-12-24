@@ -3,8 +3,8 @@
 For each font ``installed-fonts.json.gz`` has the tags of its scripts and features, what it says of its blocks and code
 pages, its version, and the widths of a few texts by several calls: by ``GetTextExtentPoint32`` and character by
 character, and as far as ``ExtTextOutW`` moves the position with ``ETO_IGNORELANGUAGE``, with glyph indices and
-without either. Our own fonts, with and without such rules, are asked the same. No table, glyph or picture of a font of
-Windows is written.
+without either. Our own fonts, with and without such rules, are asked the same, also with and without the characters
+that let a face go by whole device advances. No table, glyph or picture of a font of Windows is written.
 """
 
 import argparse
@@ -40,6 +40,9 @@ TEXTS = (
 SIZES = ((-13, 100, 100), (-50, 100, 100), (-1000, 100, 100), (-20, 100, 250), (-300, 1000, 130))
 # The character set and quality that are asked for.
 REQUESTS = ((0, 0), (1, 3))
+# A face that maps these has its text placed by whole device advances.
+WHOLE = {"quotedbl": '"', "M": "M", "d": "d", "r": "r"}
+SANS = Path(__file__).parents[1] / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf"
 FAILED = 0xFFFFFFFF
 
 
@@ -128,6 +131,11 @@ class Calls:
         data = ctypes.create_string_buffer(size)
         return data.raw if self.font_data(number, 0, data, size) == size else None
 
+    def mapped(self, text):
+        indices = (ctypes.c_ushort * len(text))()
+        self.indices(text, len(text), indices, 1)  # GGI_MARK_NONEXISTING_GLYPHS
+        return "".join(character for character, index in zip(text, indices, strict=True) if index != 0xFFFF)
+
     def described(self):
         tables = {tag: self.table(tag) for tag in ("GSUB", "GPOS", "kern", "name", "head", "morx", "DSIG")}
         signature = (wintypes.DWORD * 6)()
@@ -141,6 +149,7 @@ class Calls:
             "signature": [f"{value:08x}" for value in signature],
             "language information": f"{self.language_information():#x}",
             "kerning pairs": self.kerning_pairs(0, None),
+            "maps": self.mapped("".join(WHOLE.values())),
         }
 
     def moved(self, draw):
@@ -223,17 +232,26 @@ def asked(native, calls, family, weight):
 
 
 def controls(signature):
-    """The rules and the other options of our fonts. ``signature`` has the blocks and code pages that Arial claims."""
-    variants, rules = WESTERN["VARIANTS"], WESTERN["rules"]
+    """The glyphs, rules and other options of our fonts. ``signature`` has the blocks and code pages that Arial claims."""
+    variants, rules, glyphs = WESTERN["VARIANTS"], WESTERN["rules"], WESTERN["glyphs"]()
     few = {"unicode": 1, "pages": 1}
-    result = {name: (variants[name], few) for name in ("both", "nothing", "language", "substitutions", "kerning")}
+    result = {
+        name: (glyphs, variants[name], few) for name in ("both", "nothing", "language", "substitutions", "kerning")
+    }
     every = rules((*WESTERN["BOTH"], *(f"{tag} dflt" for tag in ("arab", "cyrl", "grek", "hebr"))))
-    result["all scripts"] = every, few
+    result["all scripts"] = glyphs, every, few
     if signature:
         words = [int(value, 16) for value in signature]
         claims = {"unicode": words[0], "more_unicode": words[1], "pages": words[4] | words[5] << 32}
-        result["claims of Arial"] = variants["both"], claims
-        result["all scripts, claims of Arial"] = every, claims
+        result["claims of Arial"] = glyphs, variants["both"], claims
+        result["all scripts, claims of Arial"] = glyphs, every, claims
+    box = 60, 0, 440, 500
+    whole = {**glyphs, **{name: (ord(code), 500, box) for name, code in WHOLE.items() if name not in glyphs}}
+    for name in ("both", "nothing", "language", "kerning"):
+        result[f"{name}, whole"] = whole, variants[name], few
+    for name in WHOLE:
+        lacking = {**whole, name: (None, *whole[name][1:])}
+        result[f"both, whole but for {name}"] = lacking, variants["both"], few
     return result
 
 
@@ -258,12 +276,14 @@ def observe(native):
         print(f"{family} {weight}: asked", flush=True)
     signature = result["installed"].get("Arial 400", {}).get("signature")
     with tempfile.TemporaryDirectory() as folder:
-        for place, (name, (features, claims)) in enumerate(controls(signature).items()):
+        for place, (name, (glyphs, features, claims)) in enumerate(controls(signature).items()):
             family, path = f"Pillow WMF Control {place}", Path(folder) / f"{place}.ttf"
-            path.write_bytes(font_bytes(family, WESTERN["glyphs"](), features, **claims))
+            path.write_bytes(font_bytes(family, glyphs, features, **claims))
             with private_fonts([path]):
                 result["ours"][name] = asked(native, calls, family, 400)
             print(f"{name}: asked", flush=True)
+    with private_fonts([SANS]):
+        result["ours"]["Liberation Sans"] = asked(native, calls, "Liberation Sans", 400)
     return result
 
 
