@@ -311,8 +311,9 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
     for own, index in letters:
         start, end = own.ink(index)
         base_length = own.frame().base_length
-        if drawn and own.bounds is not None:
-            # Ink that the font-wide bitmap leaves out does not widen the cell.
+        if drawn and own.bounds is not None and not (own.turned is not None and own.postscript):
+            # Ink that the font-wide bitmap leaves out does not widen the cell. PostScript outlines on their side
+            # lie across these bounds.
             low, high = (half_away(float32(units * base_length)) for units in own.bounds[::2])
             start, end = max(start, low), min(end, high)
             if start >= end:

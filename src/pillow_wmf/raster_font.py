@@ -19,7 +19,7 @@ from .mapping import rounded
 from .numeric import float32, half_away
 from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
-from .transformed_font import SLANT, most_pixels
+from .transformed_font import most_pixels
 
 
 class Strike:
@@ -86,6 +86,8 @@ class RasterFont:
     escapement: int = 0
     synthetic_bold: bool = False
     synthetic_italic: bool = False
+    # The 16.16 share of y that a simulated italic shears x by.
+    slant: int = OBLIQUE
     decorations: tuple[tuple[int, int], ...] = ()
     background_cell: tuple[int, int] = (0, 0)
     # The ascent and descent TA_TOP and TA_BOTTOM move a quarter-turned run
@@ -223,7 +225,7 @@ class RasterFont:
         scale = scaler(
             (Fraction(self.advance_fixed), 0, 0, -Fraction(self.pixels_per_em, units)),
             units,
-            oblique=bool(self.synthetic_italic),
+            slant=self.slant * self.synthetic_italic,
             embolden=bool(self.synthetic_bold),
         )
         if scale is None:
@@ -252,7 +254,7 @@ class RasterFont:
         self._load_placed(index, self._target)
         slot = self.font.glyph
         # The pixels that the glyph touches before bold is simulated.
-        slope = float(SLANT) * italic
+        slope = self.slant / 0x10000 * italic
         xs = [x + slope * y for x, y in slot.outline.points] or [0]
         plain_start, plain_end = floor(min(xs) / 64), ceil(max(xs) / 64)
         if bold and cleartype:
@@ -261,7 +263,7 @@ class RasterFont:
         if bold and self.quality == 4 and samples is None:
             # Instructions have fitted the outline whose samples simulated bold smears.
             samples = (
-                device_contours(slot.outline, OBLIQUE * italic, cleartype=False),
+                device_contours(slot.outline, self.slant * italic, cleartype=False),
                 sampled_bold(bold_strength(ppem)),
             )
         if bold:
@@ -270,7 +272,7 @@ class RasterFont:
         if italic:
             # Measured native outline shear, distinct from FreeType's
             # default oblique angle. Real-font masks remain approximate.
-            shear = ft.Matrix(65536, OBLIQUE, 0, 65536)
+            shear = ft.Matrix(65536, self.slant, 0, 65536)
             ft.FT_Outline_Transform(byref(slot.outline._FT_Outline), byref(shear))
         ink_bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS)
         bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_PIXELS)
@@ -387,7 +389,7 @@ class RasterFont:
         if not outline.points:
             return 0
         if self.synthetic_italic:
-            shear = ft.Matrix(65536, OBLIQUE, 0, 65536)
+            shear = ft.Matrix(65536, self.slant, 0, 65536)
             ft.FT_Outline_Transform(byref(outline._FT_Outline), byref(shear))
         return cleartype_end(Fraction(self.font.glyph.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS).xMax, 64))
 
@@ -446,7 +448,7 @@ class RasterFont:
             background_ink_span=ink_span,
             # Through a plain scale, the column where the driver's black box starts.
             first_column=floor(start + Fraction(1, 2))
-            if self.escapement or self.synthetic_bold or self.synthetic_italic
+            if source.turned is None and (self.escapement or self.synthetic_bold or self.synthetic_italic)
             else source.black_box_left(index),
             source=source,
         )

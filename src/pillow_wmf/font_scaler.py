@@ -17,8 +17,13 @@ from .mapping import rounded
 from .numeric import efloat_sqrt, float32, half_away, int32
 
 DPI = 96
-# The 16.16 share of y that a simulated italic shears x by.
+# The 16.16 share of y that a simulated italic shears x by: of TrueType outlines, and of PostScript ones, ten degrees.
 OBLIQUE = 0x5700
+POSTSCRIPT_OBLIQUE = 0x2D24
+
+
+def simulated_slant(postscript: bool) -> int:
+    return POSTSCRIPT_OBLIQUE if postscript else OBLIQUE
 
 
 def _saturated(value):
@@ -128,7 +133,7 @@ def _reduced(value):
     return value + pixels if value < 0 else value - pixels
 
 
-def _driver_matrix(matrix, units_per_em, *, oblique=False, embolden=False):
+def _driver_matrix(matrix, units_per_em, *, slant=0, embolden=False):
     """The driver's 16.16 matrix in pixels per em, (xx, xy, yx, yy), and its em in 16.16 pixels before any room
     is made for simulated bold; None where it cannot scale. See ``scaler``."""
     a, b, c, d = matrix
@@ -155,9 +160,9 @@ def _driver_matrix(matrix, units_per_em, *, oblique=False, embolden=False):
                 # Too large to divide by exactly, the em rounds to whole points.
                 per_em = _divide((upem << 16) * 72, DPI * whole)
             rest = [fix_mul(value, int32(per_em)) for value in (xx, xy, yx, yy)]
-    if oblique:
-        rest[2] += fix_mul(rest[0], OBLIQUE)
-        rest[3] += fix_mul(rest[1], OBLIQUE)
+    if slant:
+        rest[2] += fix_mul(rest[0], slant)
+        rest[3] += fix_mul(rest[1], slant)
     em = int32(_divide(points * DPI, 72))
     rest = [fix_mul(value, em) for value in rest]
     if embolden and em + 0x8000 >> 16 > 50:
@@ -186,14 +191,14 @@ def bold_reach(matrix, units_per_em) -> tuple[int, int]:
     return down + 1, down
 
 
-def scaler(matrix, units_per_em, *, oblique=False, embolden=False, whole=False) -> Scaler | None:
+def scaler(matrix, units_per_em, *, slant=0, embolden=False, whole=False) -> Scaler | None:
     """How the driver scales through a notional-to-device matrix; None where it cannot.
 
-    ``matrix`` is as for ``transformed_font.TransformedFont``. ``oblique``
-    shears for a simulated italic, and ``embolden`` makes room for simulated
+    ``matrix`` is as for ``transformed_font.TransformedFont``. ``slant``
+    is the shear of a simulated italic in 16.16, and ``embolden`` makes room for simulated
     bold above 50 pixels per em. ``whole`` is as for ``em_scaler``.
     """
-    driver = _driver_matrix(matrix, units_per_em, oblique=oblique, embolden=embolden)
+    driver = _driver_matrix(matrix, units_per_em, slant=slant, embolden=embolden)
     if driver is None:
         return None
     return _fitted_scaler(driver[0], units_per_em, whole)

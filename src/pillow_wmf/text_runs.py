@@ -233,6 +233,7 @@ class TextRuns(TextRealization):
             # that the ANSI code page holds, and floors any other's.
             ansi_run=characters is None
             or set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage)),
+            covers_ink=face.turned is not None and not face.truetype,
         )
         layout = lay(
             characters=characters,
@@ -568,6 +569,8 @@ class TextRuns(TextRealization):
         protruding = characters is not None and (
             set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage))
             or self._language_pack(options, characters, face)[0]
+            or face.turned is not None
+            and not face.truetype
         )
         glyphs = run.glyphs
         # The glyphs show only within the run's box.
@@ -584,8 +587,8 @@ class TextRuns(TextRealization):
                     font,
                     run,
                     letters,
-                    # As upright, the cell widens over protruding ink with explicit advances, or for characters
-                    # that the ANSI code page holds or the language pack draws.
+                    # As upright, the cell widens over protruding ink with explicit advances, for characters that the
+                    # ANSI code page holds or the language pack draws, and in vertical faces of PostScript outlines.
                     explicit=(explicit_advances or protruding) and not self.measuring,
                     drawn=not self.measuring,
                     recorded_scale=scale if self.measuring and not explicit_advances and rotating else None,

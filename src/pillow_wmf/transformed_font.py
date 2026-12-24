@@ -13,9 +13,10 @@ from PIL import Image
 
 from .binary import ResourceLimitError
 from .embolden import postscript_repeats, repeated
-from .font_scaler import OBLIQUE, driver_matrix, fix, fix_mul, scaler, whole_em
+from .font_scaler import driver_matrix, fix, fix_mul, scaler, simulated_slant, whole_em
 from .freetype_face import dropout_control
 from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start
+from .mapping import rounded
 from .numeric import efloat_sqrt, float32, half_away
 from .outline_font import OutlineFont
 from .outline_scan import (
@@ -30,9 +31,6 @@ from .outline_scan import (
 )
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
 from .text_math import glyph_rotation
-
-# The driver's simulated italic shears x by this much of y (0x5700 in 16.16).
-SLANT = Fraction(OBLIQUE, 0x10000)
 
 
 @dataclass(frozen=True)
@@ -92,7 +90,7 @@ def realizes(bounds, matrix) -> bool:
     return width * height < 2**35
 
 
-def bitmap_extent(bounds, matrix, units_per_em, *, oblique=False) -> list[tuple[int, int]]:
+def bitmap_extent(bounds, matrix, units_per_em, *, slant=0) -> list[tuple[int, int]]:
     """The font-wide bitmap's first and past-last device pixels across and down.
 
     It is the box of the font's bounds (sheared for italic), widened by 1/64
@@ -100,8 +98,8 @@ def bitmap_extent(bounds, matrix, units_per_em, *, oblique=False) -> list[tuple[
     away from zero, then out to whole pixels.
     """
     left, bottom, right, top = bounds
-    if oblique:
-        left, right = left + half_away(SLANT * bottom), right + half_away(SLANT * top)
+    if slant:
+        left, right = (x + half_away(Fraction(slant * y, 0x10000)) for x, y in ((left, bottom), (right, top)))
     margin = units_per_em >> 6
     corners = [(u, v) for u in (left, right) for v in (bottom - margin, top + margin)]
     extent = []
@@ -128,7 +126,8 @@ def realizes_bitmap(face, matrix, *, oblique=False) -> bool:
     bounds = face.bounds
     if not (realized[0] or realized[3]):
         bounds = (bounds[0], -face.descent, bounds[2], face.ascent)
-    extent = bitmap_extent(bounds, realized if turned else matrix, face.units_per_em, oblique=oblique)
+    slant = simulated_slant(not face.truetype) if oblique else 0
+    extent = bitmap_extent(bounds, realized if turned else matrix, face.units_per_em, slant=slant)
     return all(low < high for low, high in extent)
 
 
@@ -422,11 +421,16 @@ class TransformedFont(OutlineFont):
             return 0
         return max(left, first)
 
+    @property
+    def slant(self) -> int:
+        """The 16.16 share of y that a simulated italic shears x by."""
+        return simulated_slant(self.postscript) if self.oblique else 0
+
     def _scaler(self):
         return scaler(
             self.matrix,
             self.units_per_em,
-            oblique=self.oblique,
+            slant=self.slant,
             # Only the bold of TrueType outlines has room made for it.
             embolden=self.embolden and not self.postscript,
             whole=self.whole_pixels,
@@ -441,7 +445,8 @@ class TransformedFont(OutlineFont):
         a, b, c, d = map(Fraction, self.matrix)
         descent = self.turned.descent
         if self.postscript:
-            top = self.turned.ascent
+            # Simulated italic shears them about the baseline, below which the descent lies.
+            top = self.turned.ascent - Fraction(self.slant, 0x10000) * descent
             return a * top - b * descent, c * top - d * descent
         if not (b or c) or not (a or d):
             _, top = self.turned.cell(index)
@@ -481,7 +486,7 @@ class TransformedFont(OutlineFont):
             shifts = self._shift(index)
             extent = [(floor(low + by), ceil(high + by)) for (low, high), by in zip(extent, shifts, strict=True)]
         else:
-            extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em, oblique=self.oblique)
+            extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em, slant=self.slant)
         for axis, (low, high) in enumerate(extent):
             size = high - low + (max(0, 2 * em - 1) // 100 + 1 if self.embolden else 0)
             box.append((low, high, max(10, em if axis else ((size + 7) & ~7) >> 2)))
@@ -616,7 +621,9 @@ class TransformedFont(OutlineFont):
                 start, size, backward = glyph.bearing[0], glyph.size[0], False
             return (-(start + size) * 16, -start * 16) if backward else (start * 16, (start + size) * 16)
         if self.oblique and not quarter:
-            span = tuple(float(x + SLANT * y) for x, y in zip(span, self.ink_heights[index], strict=True))
+            span = tuple(
+                float(x + Fraction(self.slant * y, 0x10000)) for x, y in zip(span, self.ink_heights[index], strict=True)
+            )
         length, _ = unit_vector(*matrix_column(self, 0))
         low, high = (half_away(float32(edge * length)) for edge in span)
         bold = 16 if self.embolden and not quarter else 0
@@ -690,8 +697,12 @@ class TransformedFont(OutlineFont):
         bottom = half_away(float32(float32(self.descent + margin) * side_length))
         ascent, descent = ((15 - top) >> 4) * 16, ((bottom + 15) >> 4) * 16
         if self.turned is not None and self.postscript:
-            # The vertical face keeps its upright cell, cut down to whole pixels.
-            ascent, descent = (int(units * side_length / 16) * 16 for units in (self.ascent, self.descent))
+            # The vertical face keeps its upright cell, an em high.
+            ascent, em = (
+                rounded(Fraction(half_away(float32(float(units) * side_length)), 16)) * 16
+                for units in (self.ascent, self.units_per_em)
+            )
+            descent = em - ascent
         return Frame(
             base,
             side,
@@ -738,7 +749,7 @@ class TransformedFont(OutlineFont):
         """
         face = self._ft_face()
         face.load_glyph(index if 0 <= index < face.num_glyphs else 0, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-        shear = SLANT if self.oblique else 0
+        shear = Fraction(self.slant, 0x10000)
         points = face.glyph.outline.points
         if self._sideways(index):
             _, top = self.turned.cell(index)
@@ -753,7 +764,7 @@ class TransformedFont(OutlineFont):
         end = self._span(index)[1] + self.embolden
         if self.bounds is not None and not self.matrix[0]:
             # The font-wide bitmap leaves no room for simulated bold.
-            right = self.bounds[2] + (half_away(SLANT * self.bounds[3]) if self.oblique else 0)
+            right = self.bounds[2] + half_away(Fraction(self.slant * self.bounds[3], 0x10000))
             end = min(end, Fraction(half_away(abs(Fraction(self.matrix[2])) * right * 16), 16))
         return cleartype_end(end)
 

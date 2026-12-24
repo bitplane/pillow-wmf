@@ -10,13 +10,14 @@ from fractions import Fraction
 from functools import cache
 from struct import unpack_from
 
-# The code pages of which a font needs one for a vertical face, by their bits in OS/2.
-CODEPAGES = {17: 932, 18: 936, 19: 949, 20: 950}
+# The code pages of which a font needs one for a vertical face, by their bits in OS/2. The first here that it lists
+# decides which characters lie on their side.
+CODEPAGES = {17: 932, 20: 950, 18: 936, 19: 949}
 VERTICAL_CODEPAGES = sum(1 << bit for bit in CODEPAGES)
 # Characters on their side in every font.
 SIDEWAYS = re.compile(
-    "[\xb2\xb3\xb9\u1100-\u11ff\u2000-\u206f\u2100-\u214f\u2460-\u24ff\u2e80-\u2fdf\u3000-\u31bf\u3200-\ua4cf"
-    "\uac00-\ud7af\ue000-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]"
+    "[\u1100-\u11ff\u2000-\u206f\u2100-\u214f\u2460-\u24ff\u25a0-\u27ff\u3001-\u319f\u31f0-\ua4cf\uac00-\ud7a3"
+    "\ue000-\ufaff\ufe30-\ufe4f\uff01-\uff60\uffe0-\uffee]"
 )
 # Where Windows writes other characters with two bytes than Python does: those it adds, often as one like them, and
 # those it has none for.
@@ -28,16 +29,27 @@ ADDED = {
     950: "\xa8\xb4\xb5\xb8\u0305\u2216\u2218\u2263\u2307",
 }
 LACKING = {932: re.compile("\u2212"), 950: re.compile("[\u0400-\u04ff\u223c]")}
+# The half-width letters of Hangul, which Windows writes as the full ones.
+HALF_HANGUL = re.compile("[\uffa0-\uffbe\uffc2-\uffc7\uffca-\uffcf\uffd2-\uffd7\uffda-\uffdc]")
 
 
 @cache
-def sideways_characters(codepage: int) -> frozenset[str]:
-    """The characters outside ``SIDEWAYS`` that a font of a code page has on their side: those of two bytes in it."""
+def sideways_characters(codepages: int) -> frozenset[str]:
+    """The characters outside ``SIDEWAYS`` on their side in a font that lists ``codepages``, the bits in OS/2.
+
+    They are those of two bytes in the code page that decides. Beside Latin 1 there are none.
+    """
+    codepage = next((page for bit, page in CODEPAGES.items() if codepages >> bit & 1), None)
+    if codepage is None or codepages & 1:
+        return frozenset()
     lacking = LACKING.get(codepage)
     return frozenset(ADDED[codepage]) | {
         character
-        for character in map(chr, (*range(0x80, 0x2E80), *range(0xFE50, 0xFE70)))
-        if len(character.encode(f"cp{codepage}", "ignore")) == 2 and not (lacking and lacking.match(character))
+        for character in map(chr, range(0x80, 0x10000))
+        if len(character.encode(f"cp{codepage}", "ignore")) == 2
+        and not (lacking and lacking.match(character))
+        or codepage == 949
+        and HALF_HANGUL.match(character)
     }
 
 
@@ -77,16 +89,15 @@ class TurnedGlyphs:
     def __init__(self, level):
         self.level = level
         self.ascent, self.descent = level.upright_metrics.ascent, level.upright_metrics.descent
-        self.typographic = self.ascent, self.descent
         self._all = not level.truetype
         if self._all:
             # The em is centred on the typographic cell.
             self.descent = Fraction(level.units_per_em - self.ascent + self.descent, 2)
+        self.em = level.units_per_em - self.descent, self.descent
         with level.tables() as font:
             forms = other_forms(font, postscript=self._all)
         self.cmap = {code: forms.get(glyph, glyph) for code, glyph in level.cmap.items()}
-        codepage = next(codepage for bit, codepage in CODEPAGES.items() if level.codepages >> bit & 1)
-        others = sideways_characters(codepage)
+        others = sideways_characters(level.codepages)
         self._glyphs = frozenset(
             glyph for code, glyph in self.cmap.items() if chr(code) in others or SIDEWAYS.match(chr(code))
         )

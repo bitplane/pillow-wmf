@@ -16,7 +16,7 @@ import freetype as ft
 from .binary import FormatError
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
 from .font_queries import answering
-from .font_scaler import bold_reach, default_em_height, driver_matrix, strike_em, whole_em
+from .font_scaler import bold_reach, default_em_height, driver_matrix, simulated_slant, strike_em, whole_em
 from .font_tables import Extents, LaterTables, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header, reading_font
 from .font_weight import simulates_bold
 from .freetype_face import FREETYPE, MOST_PIXELS_PER_EM, Face, UnrealizedFont
@@ -341,7 +341,7 @@ class FontFace:
                 face.turned = TurnedGlyphs(self)
                 face.cmap = face.turned.cmap
                 if not self.truetype:
-                    face.ascent, face.descent = face.turned.typographic
+                    face.ascent, face.descent = face.turned.em
                 face.design_advances = face.turned.advances()
                 face.ink_spans, face.ink_heights = (TurnedExtents(face.turned, axis) for axis in (0, 1))
                 self._vertical = face
@@ -637,7 +637,7 @@ class FontFace:
                 self.units_per_em,
                 # Vertical alignment takes the Windows cell along the device axes,
                 # and the font-wide outline bounds off them.
-                *((self.ascent, self.descent) if upright or quarter else self.outline_cell),
+                *((self.ascent, self.descent) if upright or quarter or self._typographic else self.outline_cell),
                 self.design_advances,
                 quality=quality,
                 ink_spans=self.ink_spans,
@@ -735,6 +735,7 @@ class FontFace:
             alignment_cell=self._alignment_cell(size),
             synthetic_bold=size.bold,
             synthetic_italic=size.italic,
+            slant=simulated_slant(not self.truetype),
             scan_masks=scan_masks,
             plain_masks=plain_masks,
             plain_scale=tuple(64 * float(pixels) / units for pixels in (plain_width, whole)),
@@ -752,14 +753,15 @@ class FontFace:
 
     @property
     def _typographic(self) -> bool:
-        """Whether the cell is the typographic one, cut down to whole pixels: a vertical face's of PostScript outlines."""
+        """Whether the cell is an em high, in whole pixels: a vertical face's of PostScript outlines."""
         return self.turned is not None and not self.truetype
 
     def _cell(self, size):
         """The font's ascent and descent in pixels."""
         vertical = self._per_unit(size.height)
         if self._typographic:
-            return int(self.ascent * vertical), int(self.descent * vertical)
+            ascent = rounded(Fraction(self.ascent) * Fraction(size.height) / self.units_per_em)
+            return ascent, size.whole - ascent
         cell = rounded(self.ascent * vertical), -rounded(self.descent * vertical)
         ascent, bottom = self.device_metrics.get(size.whole, cell)
         return ascent, -bottom

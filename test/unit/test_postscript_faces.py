@@ -60,7 +60,6 @@ def test_cff_face_metrics_follow_the_font():
         {"quality": 5},
         {"escapement": 300},
         {"escapement": 900},
-        {"italic": 1},
     ],
 )
 def test_cff_glyphs_match_the_same_truetype_shapes(style):

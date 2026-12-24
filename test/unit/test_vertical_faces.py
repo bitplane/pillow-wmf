@@ -52,7 +52,7 @@ def drawn(fonts, name, text, **settings):
 
 def test_vertical_fonts_are_reproducible(load_script):
     files = load_script("vertical_font.py")["FILES"]
-    assert len(files) == 2
+    assert len(files) == 5
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -148,13 +148,13 @@ LATIN_1 = [chr(code) for code in range(0xA1, 0x100) if code != 0xAD]
 OTHERS = "\u0391\u0401\u0411\u2010\u2015\u2018\u2026\u2030\u203b\u20b0\u2102\u2116\u2160\u2170\u2190\u2200\u2312"
 OTHERS += "\u2460\u2500\u2550\u3000\u3400\ue000\uff01\uac00"
 SIDEWAYS = {
-    CHINESE: "\xa2\xa3\xa4\xa5\xa7\xa8\xaf\xb0\xb1\xb2\xb3\xb4\xb5\xb7\xb9\xc0\xc1\xc8\xc9\xca\xcc\xcd\xd2\xd3\xd7\xd9\xda"
+    CHINESE: "\xa2\xa3\xa4\xa5\xa7\xa8\xaf\xb0\xb1\xb4\xb5\xb7\xc0\xc1\xc8\xc9\xca\xcc\xcd\xd2\xd3\xd7\xd9\xda"
     "\xdc\xe0\xe1\xe8\xe9\xea\xec\xed\xf2\xf3\xf7\xf9\xfa\xfc\u0391\u0401\u0411\u2010\u2015\u2018\u2026\u2030\u203b"
     "\u2102\u2116\u2160\u2170\u2190\u2312\u2460\u2500\u2550\u3000\u3400\ue000\uff01\uac00",
     KOREAN: "\xa1\xa2\xa3\xa4\xa5\xa7\xa8\xa9\xaa\xab\xac\xae\xb0\xb1\xb2\xb3\xb4\xb5\xb6\xb7\xb8\xb9\xba\xbb\xbc\xbd\xbe"
     "\xbf\xc6\xd0\xd7\xd8\xde\xdf\xe6\xf0\xf7\xf8\xfe\u0391\u0401\u0411\u2010\u2015\u2018\u2026\u2030\u203b\u2102\u2116"
     "\u2160\u2170\u2190\u2200\u2312\u2460\u2500\u3000\u3400\ue000\uff01\uac00",
-    TAIWANESE: "\xa2\xa3\xa5\xa7\xa8\xaf\xb0\xb1\xb2\xb3\xb4\xb5\xb7\xb8\xb9\xd7\xf7\u0391\u2010\u2015\u2018\u2026\u2030"
+    TAIWANESE: "\xa2\xa3\xa5\xa7\xa8\xaf\xb0\xb1\xb4\xb5\xb7\xb8\xd7\xf7\u0391\u2010\u2015\u2018\u2026\u2030"
     "\u203b\u2102\u2116\u2160\u2190\u2460\u2500\u2550\u3000\u3400\ue000\uff01\uac00",
 }
 
@@ -164,6 +164,37 @@ def test_characters_on_their_side_are_those_of_the_code_page(make, pages):
     characters = [*LATIN_1, *OTHERS]
     vertical = make({f"u{ord(c):04X}": (ord(c), 1000, None) for c in characters}, pages=pages).vertical_face
     assert "".join(c for c in characters if vertical.cmap[ord(c)] in vertical.turned) == SIDEWAYS[pages]
+
+
+@pytest.mark.parametrize(
+    "pages, decides",
+    [
+        (LATIN | JAPANESE, None),
+        (LATIN | JAPANESE | CHINESE | KOREAN | TAIWANESE, None),
+        (JAPANESE | CHINESE | KOREAN | TAIWANESE, JAPANESE),
+        (CHINESE | KOREAN | TAIWANESE, TAIWANESE),
+        (CHINESE | TAIWANESE, TAIWANESE),
+        (KOREAN | TAIWANESE, TAIWANESE),
+        (CHINESE | KOREAN, CHINESE),
+        # Others than these do not count: Latin 2, Cyrillic, Johab and the symbols.
+        (1 << 1 | JAPANESE, JAPANESE),
+        (1 << 2 | JAPANESE, JAPANESE),
+        (KOREAN | JOHAB, KOREAN),
+        (JAPANESE | 1 << 31, JAPANESE),
+    ],
+)
+def test_one_code_page_of_a_font_decides(make, pages, decides):
+    # Under a Latin one only those that lie on their side in every font: not the number, the letters or the arrow.
+    characters = "\xb1\u0391\u0411\u2190\u2200\uffa1\u2010\u2460\u3000\u4e00\uac00\uff01"
+    glyphs = {f"u{ord(c):04X}": (ord(c), 1000, None) for c in characters}
+    turned = []
+    for listed in (pages, decides):
+        if listed is not None:
+            vertical = make(glyphs, pages=listed).vertical_face
+            turned.append("".join(c for c in characters if vertical.cmap[ord(c)] in vertical.turned))
+    always = "\u2010\u2460\u4e00\uac00\uff01"
+    assert turned[0] == (always if decides is None else turned[1])
+    assert decides is None or set(always) < set(turned[0])
 
 
 def test_letters_and_glyphs_by_number(face):
@@ -183,15 +214,9 @@ def test_runs_are_measured_by_the_heights_of_cells(face):
     assert (left, top, right, bottom) == (0, 0, 31, 22)
 
 
-POSTSCRIPT = {
-    "A": (0x41, 600, (60, 0, 500, 700)),
-    "C": (0x43, 600, (60, 0, 260, 700)),
-    "C.side": (None, 700, (0, -400, 640, -60)),
-    "ideograph": (0x4E00, 900, (120, 40, 620, 700)),
-    "kana": (0x3042, 1000, (300, -100, 900, 300)),
-    "comma": (0xFF0C, 1000, (60, -60, 260, 160)),
-    "comma.vert": (None, 1000, (660, 560, 860, 780)),
-}
+@pytest.fixture(scope="module")
+def outlines():
+    return FontCollection([FontFace.from_path(FONTS / "vertical-outlines.otf")])
 
 
 @pytest.mark.parametrize(
@@ -208,22 +233,39 @@ POSTSCRIPT = {
         (IDEOGRAPH, {"height": -14, "escapement": 3300, "orientation": 3300}, (-6, 5, 6, 16)),
     ],
 )
-def test_postscript_outlines_all_lie_on_their_side(make, text, settings, ink):
+def test_postscript_outlines_all_lie_on_their_side(outlines, text, settings, ink):
     # Windows' picture shows the right edges of the kana and the C only as far as the cells beside them, 39 and 32.
-    face = make(
-        POSTSCRIPT,
-        "feature vert { sub comma by comma.vert; } vert;"
-        "feature vrt2 { sub comma by comma.vert; sub C by C.side; } vrt2;",
-        pages=LATIN | JAPANESE,
-        windows=(930, 210),
-        typographic=(740, -290),
-        horizontal=(880, -130),
-        strikeout=(280, 50),
-        cells={"ideograph": (940, 220), "kana": (800, 640), "comma.vert": (700, 40), "C.side": (700, 100)},
-        origins={None: 820, "kana": 900},
-        cff=True,
-    )
-    assert drawn(FontCollection([face]), f"@{NAME}", text, **settings) == ink
+    assert drawn(outlines, f"@{NAME} Outlines", text, **settings) == ink
+
+
+@pytest.mark.parametrize(
+    "text, height, turn, italic, ink, paper",
+    [
+        # An em high, and as wide as the cells of the glyphs.
+        (f"{IDEOGRAPH}A", 20, 0, 0, (1, 8, 34, 19), (0, 0, 40, 20)),
+        (f"{IDEOGRAPH}A", 30, 0, 0, (1, 12, 50, 28), (0, 0, 59, 30)),
+        (IDEOGRAPH, 30, 900, 0, (12, -21, 27, -1), (0, -28, 30, 1)),
+        # Simulated italic leans by ten degrees.
+        (IDEOGRAPH, 20, 0, 1, (0, 8, 15, 18), (0, 0, 19, 20)),
+        ("\u3042", 30, 0, 1, (13, 3, 29, 21), (0, 0, 29, 30)),
+        # The paper begins with ink that is before the run.
+        ("\uff0c", 20, 0, 0, (-1, 3, 4, 7), (-1, 0, 14, 20)),
+        ("\uff0c", 20, 0, 1, (1, 3, 6, 7), (0, 0, 14, 20)),
+        ("\uff0c", 30, 900, 0, (4, -5, 10, 1), (0, -21, 30, 2)),
+        ("\uff0c", 30, 2700, 0, (-10, -1, -4, 5), (-30, -1, 0, 22)),
+    ],
+)
+def test_paper_behind_postscript_outlines(outlines, text, height, turn, italic, ink, paper):
+    context = select(outlines, f"@{NAME} Outlines", height=-height, escapement=turn, orientation=turn, italic=italic)
+    context.set_background_mode(2)
+    context.set_background_color(0x808080)
+    context.ext_text_out(64, 64, UnicodeText(text))
+    for below, expected in ((64, ink), (255, paper)):
+        assert tuple(edge - 64 for edge in box(context.image, below=below)) == expected
+
+
+def test_simulated_italic_of_level_postscript_outlines(outlines):
+    assert drawn(outlines, f"{NAME} Outlines", IDEOGRAPH, height=-30, italic=1) == (4, 7, 22, 27)
 
 
 def test_a_name_with_an_at_sign_finds_the_vertical_face(face):
