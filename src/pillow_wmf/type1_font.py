@@ -20,10 +20,13 @@ from .binary import FormatError
 from .bitmap_font import font_codepage
 from .budget import WorkClock
 from .font_tables import reading_font
+from .type1_design import master_shares
 from .type1_outlines import Type1Outlines
-from .type1_program import Type1Program
+from .type1_program import PROCEDURES, Type1Program
+from .type1_stroke import stroked
 
 METRICS_VERSION, SYMBOL = 0x100, 2
+STROKED = 2  # The PaintType of a font whose letters are lines.
 # What precedes the name of the metrics' device: the version, the size, a notice, then the metrics themselves.
 METRICS = struct.Struct("<HI60s7H3BHB2HB2H4BH4I")
 EXTENDED = METRICS.size + 2
@@ -105,7 +108,7 @@ class Type1Metrics:
         return cls(family, ascent, max(height - ascent, 0), leading, weight, bool(italic), charset, average, strikeout)
 
 
-def _weights(program: Type1Program, design: Sequence[int] | None) -> Sequence[float]:
+def _weights(program: Type1Program, design: Sequence[int] | None, clock: WorkClock) -> Sequence[float]:
     """How much of each master a design has. Without one it is that of the font's own choice."""
     own = program.values.get(b"WeightVector", ())
     if design is None:
@@ -120,8 +123,12 @@ def _weights(program: Type1Program, design: Sequence[int] | None) -> Sequence[fl
     if len(places) != len(own) or len(at) != len(ends):
         raise FormatError("The axes of the font are damaged")
     if len(set(map(tuple, places))) != len(places) or prod(map(len, ends)) != len(places):
-        # The font has a procedure that chooses the weights then, in a language of its own.
-        raise FormatError("Fonts with masters between the others are not supported")
+        # Only the font's own procedures say how those are mixed whose masters stand between the others.
+        procedures = [program.procedures.get(name) for name in PROCEDURES]
+        if not all(procedures):
+            raise FormatError("It has masters between the others, and does not say how they are mixed")
+        within = [min(max(value, min(steps)[0]), max(steps)[0]) for steps, value in zip(maps, design, strict=True)]
+        return master_shares(*procedures, within, len(own), clock)
     near = [_nearness(axis, place) for axis, place in zip(ends, at, strict=True)]
     shares = {corner: prod(map(dict.get, near, corner)) for corner in product(*ends)}
     return [shares[tuple(place)] for place in places]
@@ -228,10 +235,8 @@ def as_opentype(data: bytes, metrics: bytes, design: Sequence[int] | None, clock
     """
     with reading_font():
         program = Type1Program.read(data, clock)
-        if program.values.get(b"PaintType", 0) == 2:
-            raise FormatError("Fonts that are drawn with strokes are not supported")
         read = Type1Metrics.read(metrics) if Type1Metrics.accepts(metrics) else None
-        weights = _weights(program, design)
+        weights = _weights(program, design, clock)
         if design is not None:
             program.values = _redesigned(program, weights)
         return _built(program, read, weights, design is not None, clock)
@@ -256,6 +261,9 @@ def _built(
     matrix = a * units, b * units, c * units, d * units, right * units, up * units
     if max(abs(own - usual) for own, usual in zip(matrix, (1, 0, 0, 1, 0, 0), strict=True)) < 1e-4:
         matrix = None
+    pen = values.get(b"StrokeWidth", 0) if values.get(b"PaintType", 0) == STROKED else None
+    if pen is not None and pen <= 0:
+        raise FormatError("Its letters are drawn with strokes, and it does not say how wide")
     codes = program.glyphs
     if len(codes) > GLYPHS:
         raise FormatError("It has too many glyphs")
@@ -265,6 +273,8 @@ def _built(
     charstrings, widths, boxes, accented = {}, {}, {}, {}
     for name in names:
         glyph = outlines.glyph(codes[name]) if name in codes else outlines.glyph(EMPTY)
+        if pen:
+            glyph = stroked(glyph, pen, clock)
         if matrix:
             glyph = glyph.placed(matrix)
         charstrings[name] = glyph.charstring()
@@ -319,7 +329,8 @@ def _built(
         font["cmap"].tableVersion, font["cmap"].tables = 0, [table]
     else:
         builder.setupCharacterMap(characters)
-    builder.setupCFF("Type1", {"FontBBox": box}, charstrings, _private(values))
+    # Zones are where the edges of letters lie, and lines have theirs elsewhere.
+    builder.setupCFF("Type1", {"FontBBox": box}, charstrings, {} if pen else _private(values))
     builder.setupHorizontalMetrics(advances)
     leading = otRound(metrics.leading * scale) if metrics else 0
     builder.setupHorizontalHeader(ascent=ascent, descent=-descent, lineGap=leading)

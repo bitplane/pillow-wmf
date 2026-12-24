@@ -439,26 +439,28 @@ class _Widener:
         return 0 if self.visible is None else sides((vertex,), self.visible)
 
     def _pieces(self, segments: Iterable[StrokeSegment], closed: bool):
-        """Each line that has a length, with its ends and whether its joint lies in a curve, and the closing one."""
+        """Each line that has a length, with its ends and whether its joint lies in a curve, and the closing one.
+
+        A dash's part of a line counts even where both its ends are at one point.
+        """
         start = position = None
         for segment in segments:
             position = segment.end
             if start is None:
                 start = segment.start
-            chord = (position[0] - segment.start[0], position[1] - segment.start[1])
+            chord = segment.chord or (position[0] - segment.start[0], position[1] - segment.start[1])
             if chord != (0, 0):
                 direction = segment.direction if segment.direction != (0, 0) else chord
-                yield segment.start, position, _Line(segment.chord or chord, direction), segment.curve
+                yield segment.start, position, _Line(chord, direction), segment.curve
         if closed and position != start:
             chord = (start[0] - position[0], start[1] - position[1])
             yield position, start, _Line(chord, chord), False
 
-    def figure(self, segments: Iterable[StrokeSegment], closed: bool, seam: int = 0, *, dash: bool = False):
+    def figure(self, segments: Iterable[StrokeSegment], closed: bool, seam: int = 0):
         """The outlines of one widened figure of segments carrying native directions and joint kinds.
 
         A ``seam`` is the closing joint of a closed figure whose last dash runs
-        on into its first: the right side up to it is moved to the front. A
-        ``dash`` of zero length still has caps, in its segment's direction.
+        on into its first: the right side up to it is moved to the front.
         A long outline for a ``visible`` box comes in pieces that wind as it does.
         """
         segments = iter(segments)
@@ -468,17 +470,14 @@ class _Widener:
         pieces = self._pieces(chain((head,), segments), closed)
         first = next(pieces, None)
         if first is None:
-            if dash and head.direction != (0, 0):
-                first = head.start, head.start, _Line((0, 0), head.direction), False
-            else:
-                # A figure of one point: round caps draw the pen there.
-                if self.shape.cap == CAP_ROUND:
-                    line = _Line((16, 0), (16, 0))
-                    self.vertex, self.left = head.start, []
-                    self.start_cap(line)
-                    self.end_cap(line)
-                    yield self.left, True
-                return
+            # A figure of one point: round caps draw the pen there.
+            if self.shape.cap == CAP_ROUND:
+                line = _Line((16, 0), (16, 0))
+                self.vertex, self.left = head.start, []
+                self.start_cap(line)
+                self.end_cap(line)
+                yield self.left, True
+            return
         self.left, self.right = [], []
         front = 0
         start, position, previous, _ = first
@@ -662,7 +661,7 @@ def dashes(shape: PenShape, figure: Iterable[StrokeSegment], pattern, *, closed=
     Dash ends lie on the line by its unit vector. A dash keeps the direction,
     chord and joint kinds of the lines it covers.
 
-    Returns ``(segments, closed, seam, dash, count)`` figures, each drawn
+    Returns ``(segments, closed, seam, count)`` figures, each drawn
     ``count`` times over. A closed figure drawn as one dash stays closed; one
     whose last dash is still drawing at the close runs that dash on into its
     first, ``seam`` being the closing joint. Given the ``visible`` box, grown
@@ -721,7 +720,7 @@ def _each_dash(shape: PenShape, lines: Iterator[StrokeSegment], pattern, closed:
                     if closed and held is None:
                         held = current
                     else:
-                        yield _drawn(current), False, 0, True, 1
+                        yield tuple(current), False, 0, 1
                     current = []
                     index = (index + 1) % len(entries)
                     remaining, drawing = entries[index], False
@@ -740,7 +739,7 @@ def _each_dash(shape: PenShape, lines: Iterator[StrokeSegment], pattern, closed:
                         if skipped:
                             point = _fraction(line, chord, length, distance)
                             dot = replace(line, start=point, end=point, curve=False, chord=chord)
-                            yield (dot,), False, 0, True, skipped * per_period
+                            yield (dot,), False, 0, skipped * per_period
                     left, distance = f(left - skipped * period), f(distance + skipped * period)
                 cursor, joint = _fraction(line, chord, length, distance), False
                 continue
@@ -751,17 +750,11 @@ def _each_dash(shape: PenShape, lines: Iterator[StrokeSegment], pattern, closed:
     if closed:
         if held is None:
             if current:
-                yield tuple(current), True, 0, False, 1
+                yield tuple(current), True, 0, 1
             return
-        yield _drawn(current + held), False, len(_drawn(current)), True, 1
+        yield tuple(current + held), False, len(current), 1
     elif current:
-        yield _drawn(current), False, 0, True, 1
-
-
-def _drawn(dash: list[StrokeSegment]) -> tuple[StrokeSegment, ...]:
-    """A dash's pieces of nonzero length, or its single zero-length piece."""
-    pieces = tuple(piece for piece in dash if piece.start != piece.end)
-    return pieces or tuple(dash[:1])
+        yield tuple(current), False, 0, 1
 
 
 def widen_dashes(shape: PenShape, figures, visible: Box | None = None, picture: Box | None = None):
@@ -770,6 +763,6 @@ def widen_dashes(shape: PenShape, figures, visible: Box | None = None, picture: 
     ``visible`` and ``picture`` are as for ``widen``.
     """
     widener = _Widener(shape, visible, picture)
-    for segments, closed, seam, dash, count in figures:
-        for points, ends in widener.figure(segments, closed, seam, dash=dash):
+    for segments, closed, seam, count in figures:
+        for points, ends in widener.figure(segments, closed, seam):
             yield points, ends, count

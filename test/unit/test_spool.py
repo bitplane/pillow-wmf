@@ -712,6 +712,41 @@ def test_a_design_that_cannot_be_had(made):
         assert shown(image) == plain
 
 
+def test_the_design_of_a_font_with_a_master_between_the_others(made):
+    metrics = made.metrics_bytes(made.MASTERS_FAMILY)
+
+    def drawn(data, *designs):
+        return drawn_without(masters(made, *designs, font=type1_font(data, metrics)))
+
+    font = made.between_bytes()
+    for design, weights in (
+        ((800, 700), "[0 0 0 1 0]"),
+        ((500, 500), "[0.1875 0.0625 0.1875 0.0625 0.5]"),
+    ):
+        assert drawn(font, design_of(font, *design)) == drawn(made.between_bytes(weights=weights)) != drawn(font)
+    # A font that does not say it in a way that is understood keeps its own design, and that is reported.
+    for procedures in (
+        "",
+        made.PROCEDURES.replace("2 mul", "2 mul (x) print"),
+        made.PROCEDURES.replace("pop pop\n}", "pop\n}"),
+    ):
+        font = made.between_bytes(procedures)
+        file = masters(made, design_of(font, 500, 500), font=type1_font(font, metrics))
+        image = render(file, (120, 40), fonts=FontCollection())
+        (found,) = image.info["wmf_font_substitutions"]
+        assert found.requested == made.MASTERS_FAMILY
+        assert found.reason.startswith("design of a font in the file left out: ")
+        assert shown(image) == shown(drawn(font))
+
+
+def test_a_type_1_font_whose_letters_are_lines(made):
+    def drawn(**options):
+        font = type1_font(made.font_bytes(**options), made.metrics_bytes())
+        return drawn_without(spooled(printed(writing("ABC", made.FAMILY, font))))
+
+    assert len({shown(drawn(**options)) for options in ({}, {"stroke": 20}, {"stroke": 60})}) == 3
+
+
 def test_a_design_for_no_font_with_masters_is_reported():
     """Only Windows 2000 wrote designs, which had no variable fonts."""
     file = spooled(printed(writing("AB12", ACCENT, design_of(font("accent"), 400), engine_font(font("accent")))))
