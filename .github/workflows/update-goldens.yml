@@ -124,6 +124,10 @@ on:
           - bidi
           - indic
           - syllables
+          - universal
+          - universal-more
+          - western
+          - installed-fonts
           - emfplus-recording
           - emfplus-text
           - emfplus-codecs
