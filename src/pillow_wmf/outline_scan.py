@@ -181,7 +181,7 @@ def turning_arcs(raw, *, gray=False):
     they stay halves, as those are whole in the samples' 64ths.
     """
     halves = (lambda value: Fraction(value, 2),) if gray else (lambda value: (value + 1) // 2, lambda value: value // 2)
-    return _cut_arcs(from_on_curve(raw, *halves), _fine)
+    return _cut_arcs(from_on_curve(raw, *halves), _fine if gray else _nearest)
 
 
 def whole_arcs(raw):

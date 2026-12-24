@@ -175,12 +175,14 @@ def test_committed_direction_fonts_are_reproducible(load_script):
             assert font["name"].getDebugName(1) == family
             glyphs, cmap = font.getGlyphSet(), font.getBestCmap()
             areas = {}
-            for letter in factory["CHARACTERS"]:
+            for letter in factory["CURVED_CHARACTERS" if "Curves" in family else "CHARACTERS"]:
                 glyphs[cmap[ord(letter)]].draw(pen := AreaPen(glyphs))
                 areas[letter] = pen.value
             drawn.append(areas)
-    # Counterclockwise is positive. Each letter has the same shape in both fonts, the other way round.
+    # Counterclockwise is positive. Each letter has the same shape in both fonts, the other way round,
+    # but for curves, whose points lie on whole units.
     assert drawn[0] == {letter: -area for letter, area in drawn[1].items()}
+    assert drawn[2] == pytest.approx({letter: -area for letter, area in drawn[3].items()}, rel=0.01)
     assert [drawn[0][letter] < 0 for letter in "abcdefg"] == [True, False, True, False, False, True, False]
 
 
