@@ -132,6 +132,11 @@ TABLE = {
 FEATURES = (None, "ljmo", "vjmo", "tjmo")
 
 
+def is_syllable(character: str) -> bool:
+    """Whether a character is a precomposed syllable."""
+    return "\uac00" <= character <= "\ud7a3"
+
+
 def kind(character: str) -> Kind:
     """The class of a character."""
     code = ord(character)
@@ -147,7 +152,7 @@ def kind(character: str) -> Kind:
         return Kind.TRAILING
     if 0x11C3 <= code < 0x1200 or 0xD7CB <= code < 0xD7FC:
         return Kind.OLD_TRAILING
-    if 0xAC00 <= code < 0xD7A4:
+    if is_syllable(character):
         return Kind.SYLLABLE
     if code in (0x2D, 0x2022, 0xD7, 0xA0, 0x25CC) or 0x2012 <= code < 0x2016 or 0x25FB <= code < 0x25FF:
         return Kind.BASE

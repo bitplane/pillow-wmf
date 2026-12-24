@@ -8,6 +8,9 @@ language system for Turkish, a feature that nobody asks for and a ``kern`` table
 outside GPOS would all be plain to see if Windows applied them. DirectWrite
 applies none of the three by default.
 
+Its copy ``kerning-whole.ttf`` has the four characters by which GDI finds that a
+font goes by whole pixels.
+
 A second font has Hebrew letters with ink outside their advances, brackets that
 differ, and kerning that moves glyphs to either side. Two more have Latin and
 Hebrew letters with combining marks, the second one without any OpenType layout.
@@ -72,6 +75,7 @@ from io import BytesIO
 from pathlib import Path
 
 FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
+FAMILY_WHOLE = "Pillow WMF Kerning Whole"
 ANY_MARKS = "Pillow WMF Any Marks"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
 UPRIGHT = "Pillow WMF Upright"
@@ -133,6 +137,13 @@ GLYPHS = {
     "thinspace": (0x2009, 200, None),
     "Ghe": (0x413, 560, (40, 0, 200, 700)),
     "De": (0x414, 640, (20, 0, 600, 300)),
+}
+# The characters by which GDI finds that a font goes by whole pixels.
+WHOLE_GLYPHS = {
+    "quotedbl": (0x22, 380, (60, 450, 300, 700)),
+    "M": (0x4D, 820, (60, 0, 760, 700)),
+    "d": (0x64, 560, (40, 0, 480, 720)),
+    "r": (0x72, 360, (60, 0, 340, 450)),
 }
 # These are for Basic Latin, Latin-1, Cyrillic and general punctuation, in Windows-1252 and Windows-1251.
 FEATURES = """
@@ -1300,6 +1311,10 @@ def upright_widths_font_bytes():
     return font_bytes(UPRIGHT_WIDTHS, WIDTHS_GLYPHS, UPRIGHT_FEATURES, **options)
 
 
+def whole_font_bytes():
+    return font_bytes(FAMILY_WHOLE, GLYPHS | WHOLE_GLYPHS)
+
+
 def fallback_font_bytes():
     return font_bytes(FALLBACK, FALLBACK_GLYPHS, "", unicode=0b1, pages=0b1)
 
@@ -1574,6 +1589,7 @@ FILES = {
     "upright-widths.ttf": upright_widths_font_bytes,
     "upright-mark-shapes.ttf": upright_shapes_font_bytes,
     **{name: partial(vert_font_bytes, name) for name in VERT_FONTS},
+    "kerning-whole.ttf": whole_font_bytes,
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,

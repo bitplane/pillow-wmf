@@ -10,7 +10,7 @@ import re
 import runpy
 import struct
 from contextlib import suppress
-from itertools import chain, product
+from itertools import batched, chain, product
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,7 +24,7 @@ from pillow_wmf.emfplus.decoding import decoded, open_image
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.jpeg_blocks import reduced_samples, with_samples, with_scans_apart
-from pillow_wmf.emfplus.jpeg_files import first_sample, samples_of, samplings
+from pillow_wmf.emfplus.jpeg_files import first_sample, parts_of, samples_of, samplings
 from pillow_wmf.emfplus.pixels import UnreadableImage
 from pillow_wmf.emfplus.tiff_old_jpeg import _picture
 from pillow_wmf.gdi import UnsupportedOperation
@@ -274,12 +274,22 @@ def test_zeros_go_on_to_the_next_restart(files):
         assert [block_colour(drawn, block) for block in (3, 4, 5)] == [colour, "808080", "808080"]
 
 
-@pytest.mark.parametrize("refined", [None, ALL])
-def test_strips_that_end_in_the_header_of_a_scan(files, refined):
-    """Which zeros would complete. Windows was not asked."""
-    data = files["jpeg"](FULL, size=SMALL, refined=refined)
+def test_zeros_complete_the_header_of_a_scan(files):
+    data = files["jpeg"](FULL, size=SMALL)
     header = data.index(b"\xff\xda")
-    assert undrawn(files["strip"](data[: header + 10], size=SMALL))
+    for length in (10, 14):
+        drawn = rows(files["strip"](data[: header + length], size=SMALL))
+        assert {pixel for row in drawn for pixel in batched(row, 4)} == {(128, 128, 128, 255)}
+
+
+def test_zeros_complete_the_header_of_a_later_scan(files):
+    """If they say what a scan can be. Those before it stay."""
+    data = files["jpeg"](FULL, size=(24, 24), refined=ALL)
+    header = data.rindex(b"\xff\xda")
+    strips = [files["strip"](data[: header + length], size=(24, 24)) for length in (0, 6, 13)]
+    assert middles(rows(strips[0]))[3:6] == ["727274", "cbf6ff", "9f897b"]
+    assert undrawn(strips[1])
+    assert middles(rows(strips[2]))[3:6] == ["828284", "7f7f81", "7e7e80"]
 
 
 def test_strips_that_end_early_before_the_colours(files):
@@ -291,20 +301,84 @@ def test_strips_that_end_early_before_the_colours(files):
     assert block_colour(greys[0], 5) == block_colour(greys[1], 5)
 
 
-def test_strips_that_end_early_before_others(files):
-    """Windows draws nothing of two strips if the first ends early."""
-    whole = files["jpeg"](FULL, size=(24, 8))
-    early = cut(whole, 0.5)
-    entries = {files["WIDTH_TAG"]: (3, [24]), files["HEIGHT_TAG"]: (3, [16]), files["ROWS_PER_STRIP"]: (3, [8])}
+def middles(drawn):
+    """The colour in the middle of each block."""
+    return [row[at : at + 3][::-1].hex() for row in drawn[4::8] for at in range(16, len(row), 32)]
 
-    def strips(*parts):
-        return files["tiff"]([files["page"](3, 8, YCBCR, compression=7, strips=parts, entries=entries)])
 
-    assert undrawn(strips(early, whole)) and undrawn(strips(early, early))
-    assert rows(strips(whole, early))[:8] == rows(strips(whole, whole))[:8]
-    assert rows(strips(whole[:-2], whole)) == rows(strips(whole, whole))
-    short = files["jpeg"](FULL, size=(24, 5))
-    assert rows(strips(short[:-2], whole)) == rows(strips(short, whole))
+def drawn_apart(files, count, size=(24, 8), comment=b"", **details):
+    """Files of one size, each with the next part of the drawing. A comment moves the data of a longer file."""
+    blocks = size[0] * size[1] // 64
+    data = files["jpeg"](FULL, size=(8 * blocks * count, 8), restart=blocks, **details)
+    out = [data[:2] + (files["segment"](0xFE, comment) if comment else b"")] * count
+    for marker, start, end in parts_of(data):
+        part = data[start:end]
+        if marker == 0xC0 or marker == 0xC2:
+            part = part[:5] + struct.pack(">HH", *reversed(size)) + part[9:]
+        # Each part of a scan starts on a byte, and from a level of zero.
+        first, *others = re.split(rb"\xff[\xd0-\xd7]", part) if marker == 0xDA else [part] * count
+        header = first[: 2 + int.from_bytes(first[2:4])] if marker == 0xDA else b""
+        if marker != 0xDD:
+            parts = first, *(header + other for other in others)
+            out = [file + part for file, part in zip(out, parts, strict=True)]
+    return [file + b"\xff\xd9" for file in out]
+
+
+def strips_of(files, *parts, entries=()):
+    fields = {files["WIDTH_TAG"]: (3, [24]), files["HEIGHT_TAG"]: (3, [24]), files["ROWS_PER_STRIP"]: (3, [8])}
+    page = files["page"](3, 8, YCBCR, compression=7, strips=parts, entries=fields | dict(entries))
+    return files["tiff"]([page])
+
+
+def test_strips_that_end_early_go_on_in_those_before(files):
+    """At the same place, with zeros after all of them. The colours are from a picture that Windows drew."""
+    first, second, third = drawn_apart(files, 3)
+    longer = drawn_apart(files, 3, comment=bytes(60))
+    data = first.index(b"\xff\xda") + 14
+    whole = middles(rows(strips_of(files, first, second, third)))
+    assert whole == [
+        *("215c1a", "a18792", "4e5f8b"),
+        *("d5a6a0", "807c97", "2d6826"),
+        *("b49aa5", "5f709c", "61322c"),
+    ]
+    for parts, changes in (
+        ((first, second[: data + 16], third), {4: "00d795", 5: "00c8ff"}),
+        ((first, second, third[: data + 16]), {7: "5f68c3", 8: "0d5c2c"}),
+        ((longer[0], second, third[: data + 16]), {7: "5f68c3", 8: "0d5c2c"}),
+        ((first, second, longer[2][: data + 80]), {7: "816099", 8: "815f9b"}),
+        ((first, second[:200], third), {3: "215c1a", 4: "a18792", 5: "4e5f8b"}),
+        ((first, second[:30], third), {3: "215c1a", 4: "a18792", 5: "4e5f8b"}),
+    ):
+        assert dict(enumerate(middles(rows(strips_of(files, *parts))))) == dict(enumerate(whole)) | changes
+
+
+def test_strips_that_end_early_with_tables_or_scans_apart(files):
+    """As Windows drew them."""
+    shared = {files["JPEG_TABLES"]: (7, list(b"\xff\xd8" + files["tables"]() + b"\xff\xd9"))}
+    first, second, third = drawn_apart(files, 3, with_tables=False)
+    drawn = middles(rows(strips_of(files, first, second, cut(third, 0.5), entries=shared)))
+    assert drawn[6:] == ["b49aa5", "5f68c3", "0d5c2c"]
+    first, second, third = drawn_apart(files, 3, refined=ALL)
+    drawn = middles(rows(strips_of(files, first, cut(second, 0.4, 2), third)))
+    assert drawn[3:] == ["d5a6a0", "807c93", "2d5e5a", "b49aa5", "5f709c", "61322c"]
+    drawn = middles(rows(strips_of(files, first, second, cut(third, 0.3, 1))))
+    assert drawn[3:] == ["d5a6a0", "807c97", "2d6826", "c7adb8", "5f709c", "61322c"]
+
+
+def test_strips_without_an_end_before_others(files):
+    """Windows draws nothing of the picture then, nor where another scan comes before the end."""
+    first, second, third = drawn_apart(files, 3)
+    longer = drawn_apart(files, 3, comment=bytes(60))
+    data = first.index(b"\xff\xda") + 14
+    for parts in (
+        (cut(first, 0.5), second, third),
+        (first[:-2], second, third),
+        (first, longer[1][:-6], third),
+        (third, first[:-2], second),
+        (longer[0], second[:-2], third),
+        (longer[0], second[: data + 16], third),
+    ):
+        assert undrawn(strips_of(files, *parts))
 
 
 def test_inks_with_more_blocks_together(files):

@@ -217,6 +217,7 @@ class TextRuns(TextRealization):
             ansi_run=characters is None
             or set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage)),
             covers_ink=face.turned is not None and not face.truetype,
+            coded=run.coded,
         )
         layout = lay(
             characters=characters,

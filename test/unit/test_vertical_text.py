@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fontTools.ttLib import TTFont
+from PIL import ImageChops
 from PIL.Image import Transpose
 
 from pillow_wmf import Font, FontCollection, FontFace, RasterContext
@@ -17,7 +18,7 @@ from pillow_wmf.objects import GlyphIndices, UnicodeText
 
 FONTS = Path(__file__).parents[1] / "fonts"
 OUTLINE, RASTER, VECTOR = "Pillow WMF Test", "Pillow WMF Raster", "Pillow WMF Several"
-WHOLE, SUBSTITUTED = "Pillow WMF Test Whole", "Pillow WMF Kerning"
+WHOLE, SUBSTITUTED, ACCENTED = "Pillow WMF Test Whole", "Pillow WMF Kerning", "Pillow WMF Accent Whole"
 ACROSS, DOWN = (80, 150), (150, 80)  # The window of a square viewport, stretched across or down.
 TA_RIGHT, TA_CENTER, TA_BASELINE = 2, 6, 24
 
@@ -67,9 +68,14 @@ def _drawn(fonts, family, height, turn, window, origin, point, text, **settings)
     return context.image
 
 
+def _marks(image):
+    """The pixels that are no longer white."""
+    return image.convert("L").point(lambda value: 255 * (value < 255))
+
+
 def _spans(image, axis):
     """The stretches of ink along an axis."""
-    ink = image.convert("L").point(lambda value: 255 * (value < 255))
+    ink = _marks(image)
     if axis == "x":
         ink = ink.transpose(Transpose.TRANSPOSE)
     lines = [False, *(ink.crop((0, y, 128, y + 1)).getbbox() is not None for y in range(128)), False]
@@ -78,7 +84,7 @@ def _spans(image, axis):
 
 
 UP, OVER, BACK = 900, 1800, 2700
-STEPS, PAIRS = (11, 6, 9, 5), (11, 2, 6, -3, 9, 1, 5, 2)
+STEPS, PAIRS, SHORT_PAIRS = (11, 6, 9, 5), (11, 2, 6, -3, 9, 1, 5, 2), (6, 2, 3, -3, 5, 1, 2, 2)
 HEBREW, THAI = {"charset": 177}, {"charset": 222}
 
 
@@ -215,6 +221,37 @@ def test_a_turned_run_covers_what_windows_drew(fonts, run, settings, spans):
     assert _spans(_drawn(fonts, *run, **settings), "x" if family == RASTER else "y") == spans
 
 
+@pytest.mark.parametrize(
+    "run,quality,advances,alignment,box",
+    [
+        ((OUTLINE, -9, UP, ACROSS, (8, 29), (-1, -2)), 4, PAIRS, 0, (0, 1, 11, 29)),
+        ((OUTLINE, -9, BACK, ACROSS, (87, 61), (0, -2)), 5, PAIRS, TA_RIGHT, (78, 32, 96, 60)),
+        ((OUTLINE, -5, UP, DOWN, (93, 67), (0, -1)), 5, SHORT_PAIRS, TA_RIGHT, (84, 65, 100, 93)),
+        ((OUTLINE, -5, BACK, DOWN, (44, 112), (1, -2)), 4, SHORT_PAIRS, TA_CENTER, (40, 95, 54, 123)),
+        ((OUTLINE, -5, OVER, DOWN, (77, 55), (1, 0)), 4, PAIRS, 0, (52, 51, 80, 66)),
+        ((OUTLINE, -9, OVER, ACROSS, (93, 44), (0, 1)), 5, SHORT_PAIRS, TA_RIGHT, (92, 40, 122, 52)),
+    ],
+)
+def test_the_paper_of_smoothed_letters_with_paired_advances_is_as_large_as_windows_drew_it(
+    fonts, run, quality, advances, alignment, box
+):
+    settings = {"advances": advances, "options": ETO_PDY, "alignment": alignment, "opaque": True}
+    image = _drawn(fonts, *run, "ABAB", font={"quality": quality}, **settings)
+    assert _marks(image).getbbox() == box
+
+
+@pytest.mark.parametrize("quality", (3, 5))
+@pytest.mark.parametrize("turn", (UP, OVER, BACK))
+def test_the_paper_of_turned_italics_with_paired_advances_is_under_every_letter(fonts, turn, quality):
+    run, font = (OUTLINE, -12, turn, ACROSS, (64, 64), (0, 0), "ABAB"), {"quality": quality, "italic": True}
+    letters, paper = (
+        _marks(_drawn(fonts, *run, font=font, advances=PAIRS, options=ETO_PDY, opaque=opaque))
+        for opaque in (False, True)
+    )
+    assert letters.getbbox() is not None
+    assert ImageChops.subtract(letters, paper).getbbox() is None
+
+
 @pytest.mark.parametrize("family,height", ((OUTLINE, -9), (VECTOR, -6)))
 @pytest.mark.parametrize("turn,world", ((UP, (0, -1, 1, 0)), (BACK, (0, 1, -1, 0))))
 @pytest.mark.parametrize(
@@ -302,3 +339,19 @@ def test_the_language_pack_draws_a_face_with_latin_substitutions_unless_its_adva
     assert encoded.tobytes() == wide.tobytes()
     # The language pack takes no glyph indices.
     assert (encoded.tobytes() == glyphs.tobytes()) is whole
+
+
+@pytest.mark.parametrize(
+    "run,settings,box",
+    [
+        ((ACCENTED, -5, BACK, (110, 80), (64, 64), (1, 1), "A!iB"), {"advances": (4, 2, 3, 2)}, (63, 48, 71, 70)),
+        ((ACCENTED, -5, OVER, (150, 80), (64, 64), (1, 0), "A!iB"), {"advances": (7, 4, 6, 5)}, (62, 63, 86, 68)),
+        ((ACCENTED, -8, OVER, (110, 120), (64, 64), (1, 1), "A!iB"), {"extra": 1}, (52, 64, 78, 69)),
+    ],
+)
+def test_the_paper_of_turned_cleartype_text_holds_the_samples_of_its_letters(run, settings, box):
+    # Without paired advances too. The accent of the "i" lies far from where the letter starts.
+    fonts = FontCollection([FontFace.from_path(FONTS / "accent-whole.ttf")])
+    alignment = TA_CENTER if "extra" in settings else TA_RIGHT
+    image = _drawn(fonts, *run, font={"quality": 5}, alignment=alignment, opaque=True, **settings)
+    assert _marks(image).getbbox() == box
