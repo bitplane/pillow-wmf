@@ -18,11 +18,6 @@ from .constants import (
     ETO_PDY,
     ETO_RTLREADING,
     OPAQUE,
-    TA_BASELINE,
-    TA_BOTTOM,
-    TA_CENTER,
-    TA_RIGHT,
-    TA_UPDATECP,
 )
 from .dbcs import DecodedText, collapse_advances
 from .freetype_face import UnrealizedFont
@@ -133,7 +128,7 @@ class TextPreparation(LanguagePackText):
         if options & ETO_PDY and args["text"] and not args.get("advances"):
             return TextLayout(), None  # GDI fails paired output without its advances.
         try:
-            return self._layout(args), rectangle
+            return self._layout(args, self.alignment), rectangle
         except UnrealizedFont:
             return TextLayout(), None  # GDI fails text output in a font it cannot realize.
 
@@ -164,7 +159,7 @@ class TextPreparation(LanguagePackText):
         box = (min(xs) // 16 + shift, min(ys) // 16, -(-max(xs) // 16) + shift, -(-max(ys) // 16))
         return TurnedRectangle(box, corners)
 
-    def _layout(self, args):
+    def _layout(self, args, alignment):
         """Lay out a call's run; ``UnrealizedFont`` where GDI cannot realize its font."""
         if not args["text"]:
             return TextLayout()
@@ -172,11 +167,9 @@ class TextPreparation(LanguagePackText):
         request, face, turns = self._selected()
         vector = face.vector
         oriented = vector and (request.escapement - request.orientation) % 3600
-        logical_origin, origin, fixed_origin = self._reference_point(args)
-        alignment = self._alignment()
+        logical_origin, origin, fixed_origin = self._reference_point(args, alignment.updates)
         # RTL layout swaps reference edges, not glyph masks or byte order.
-        if self.mapping.rtl and alignment & 6 != 6:
-            alignment ^= 2
+        alignment = alignment.mirrored(self.mapping.rtl)
         characters, glyph_indices, advances, vertical_advances = self._text(args, request, face)
         if self.plain_face is None:  # Else this is a part of a text.
             charge_bitmap_work(CHARACTER_WORK * len(characters or glyph_indices or ()))
@@ -311,35 +304,10 @@ class TextPreparation(LanguagePackText):
         )
         return replace(layout, position=self.mapping.text_end(moved), fixed_position=moved)
 
-    def _alignment(self):
-        """The DC's text alignment, where whatever lays out a run finds TA_RIGHT, TA_CENTER, TA_BOTTOM, TA_BASELINE
-        or neither of a pair.
-
-        TA_CENTER and TA_BASELINE are two bits each. Without the one it shares with TA_BOTTOM, TA_BASELINE stays what
-        it is; without the one it shares with TA_RIGHT, TA_CENTER becomes TA_RIGHT, except in an RTL layout.
-        """
-        alignment = self.state.text_state.alignment
-        if alignment & TA_BASELINE == TA_BASELINE ^ TA_BOTTOM:
-            alignment |= TA_BASELINE
-        if self.half_centered:
-            alignment ^= TA_RIGHT if self.mapping.rtl else TA_CENTER
-        return alignment
-
-    @property
-    def half_centered(self) -> bool:
-        """Whether the alignment has TA_CENTER without the bit it shares with TA_RIGHT.
-
-        The language pack knows no such alignment. It places the parts of a run as for TA_LEFT, over the box GDI draws
-        by its own reading, and TA_UPDATECP leaves the current position where it measured the run: at the end of one
-        that starts from the logical origin.
-        """
-        return self.state.text_state.alignment & TA_CENTER == TA_CENTER ^ TA_RIGHT
-
-    def _reference_point(self, args):
+    def _reference_point(self, args, updates):
         """Where the run starts: the logical point, its pixel, and its 28.4 device position."""
-        text_state = self.state.text_state
         logical = args["x"], args["y"]
-        if text_state.alignment & TA_UPDATECP:
+        if updates:
             logical, current = self.state.position, self.state.current
             if current.device is not None:
                 return logical, tuple((value + 8) >> 4 for value in current.device), current.device
@@ -375,7 +343,7 @@ class TextPreparation(LanguagePackText):
             characters,
             reversed_reading,
             tuple(map(math.floor, origin)),
-            self._alignment(),
+            self.alignment,
             options,
             advances,
         )
@@ -384,7 +352,7 @@ class TextPreparation(LanguagePackText):
         layout = run.measure()
         if not advances and options & (ETO_RTLREADING | ETO_NUMERICSLOCAL | ETO_NUMERICSLATIN):
             # The recorded advances are GetTextExtentExPoint's, which knows no options.
-            layout = replace(layout, extents=self._layout({**args, "options": 0}).extents)
+            layout = replace(layout, extents=self._layout({**args, "options": 0}, self.alignment).extents)
         return layout
 
     def plain_text(self, point, text, strike, alignment, advances=(), rises=None):
@@ -398,11 +366,11 @@ class TextPreparation(LanguagePackText):
         if rises is not None:
             options |= ETO_PDY
             advances = tuple(value for pair in zip(advances, rises, strict=True) for value in pair)
-        text_state = replace(self.state.text_state, alignment=alignment, font=strike.request)
+        text_state = replace(self.state.text_state, font=strike.request)
         state = replace(self.state, text_state=text_state, current=CurrentPosition(point, None))
         x, y = point
         args = {"x": x, "y": y, "text": text, "options": options, "advances": advances}
-        return replace(self, state=state, plain_face=strike.face)._layout(args)
+        return replace(self, state=state, plain_face=strike.face)._layout(args, alignment)
 
     def measure(self, args):
         """What a recording DC derives from text output.

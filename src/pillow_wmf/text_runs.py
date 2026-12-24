@@ -18,8 +18,8 @@ from .constants import (
     ETO_RTLREADING,
     GM_ADVANCED,
     OPAQUE,
-    TA_RTLREADING,
-    TA_UPDATECP,
+    TA_CENTER,
+    TA_RIGHT,
 )
 from .face_metrics import character_glyph
 from .font_scaler import driver_matrix, fix
@@ -29,7 +29,7 @@ from .gdi import InvalidOperation
 from .mapping import round_half_away, rounded
 from .numeric import float32, round_away
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
-from .text_layout import TextLayout, shown_within
+from .text_layout import TextAlignment, TextLayout, shown_within
 from .text_math import glyph_spaces, text_rotation
 from .text_placement import break_places, layout_text
 from .text_realization import TextRealization
@@ -82,6 +82,10 @@ def _opened_by_space(layout, lay, font, characters, advances, scale):
 class TextRuns(TextRealization):
     """A text call's ways to place characters or glyph indices that it draws in one part."""
 
+    @property
+    def alignment(self):
+        return TextAlignment.read(self.state.text_state.alignment, self.mapping.rtl)
+
     def _language_pack(self, options, characters, face=None, coded=False):
         """Whether GDI hands a run to the language pack, and whether the run reads right to left there.
 
@@ -103,7 +107,7 @@ class TextRuns(TextRealization):
             return False, False
         if self.plain_face is not None:
             return False, False
-        reading = bool(options & ETO_RTLREADING or self.state.text_state.alignment & TA_RTLREADING)
+        reading = bool(options & ETO_RTLREADING or self.alignment.reading)
         tested = (
             COMPLEX | (DIGIT if options & ETO_NUMERICSLOCAL else 0) | (NEUTRAL if reading != self.mapping.rtl else 0)
         )
@@ -305,9 +309,9 @@ class TextRuns(TextRealization):
             pens = [(rounded(u * along * 16), rounded(-v * across_run * 16)) for u, v in zip(across, down, strict=True)]
             opaque = self.state.background_mode == OPAQUE
             layout, end = paired_turn(font.primary, glyphs, pens, turns, fixed_origin, alignment, opaque)
-            if not alignment & TA_UPDATECP or alignment & 6 == 6:
+            if not alignment.updates or alignment.horizontal == TA_CENTER:
                 return layout
-            sign = -1 if alignment & 6 else 1
+            sign = -1 if alignment.horizontal else 1
             return replace(
                 layout,
                 position=tuple(
@@ -360,7 +364,7 @@ class TextRuns(TextRealization):
         text_state = self.state.text_state
         opaque = self.state.background_mode == OPAQUE
         # A centred run leaves the current position where it is.
-        update = alignment & TA_UPDATECP and alignment & 6 != 6
+        update = alignment.updates and alignment.horizontal != TA_CENTER
         sx, sy = self.mapping.linear_scale
         transform, compatible = self.vector_transform()
         font = self.fonts.layout_font(
@@ -600,9 +604,9 @@ class TextRuns(TextRealization):
         paired = letters if vertical_advances else ()
         decorations = tuple(pixels(area) for area in decoration_areas(font, run, metrics, whole=whole, paired=paired))
         position = fixed_position = None
-        if alignment & TA_UPDATECP and alignment & 6 != 6:
+        if alignment.updates and alignment.horizontal != TA_CENTER:
             # The current position moves by the run's advance, back for TA_RIGHT.
-            sign = -1 if alignment & 6 == 2 else 1
+            sign = -1 if alignment.horizontal == TA_RIGHT else 1
             fixed_position = tuple(start + sign * step for start, step in zip(fixed_origin, run.advance, strict=True))
             position = self.mapping.text_end(fixed_position)
         reaches = length = None

@@ -12,16 +12,15 @@ from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, z
 from .complex_text import HANGUL, itemize_letters
 from .constants import (
     GM_ADVANCED,
+    TA_CENTER,
     TA_RIGHT,
-    TA_RTLREADING,
-    TA_UPDATECP,
     TRANSPARENT,
 )
 from .font_weight import simulates_bold
 from .mapping import rounded
 from .numeric import mul_div, round_away, unscaled
 from .text_encoding import COMPLEX, SEPARATORS, blank_control, language_flags
-from .text_layout import TextLayout, carried_space
+from .text_layout import TextAlignment, TextLayout, carried_space
 from .text_runs import TextRuns, substitutes_latin
 
 
@@ -362,7 +361,7 @@ class LanguagePackText(TextRuns):
             else:
                 text = "".join(characters[index] for index in indices)
                 origin = self.mapping.fixed_point(0, 0)
-                measured = self._transformed_text(request, face, text, None, origin, 24, (), options, ())
+                measured = self._transformed_text(request, face, text, None, origin, TextAlignment(), (), options, ())
                 if measured.size is not None:
                     ends = measured.extents
                     width += measured.size[0]
@@ -375,7 +374,7 @@ class LanguagePackText(TextRuns):
                 widths[index] = after - before
         return widths, width
 
-    def _language_pack_width(self, request, face, characters, runs, advances, explicit, vertical, blanks=frozenset()):
+    def _language_pack_width(self, request, face, characters, runs, advances, explicit, blanks=frozenset()):
         """The width W of a turned run the language pack draws, and each glyph's advance.
 
         Explicit advances fit each part to them, and W is their sum.
@@ -404,7 +403,7 @@ class LanguagePackText(TextRuns):
                     text,
                     None,
                     self.mapping.fixed_point(0, 0),
-                    vertical,
+                    TextAlignment(),
                     (),
                 )
                 total += alone.size[0]
@@ -412,19 +411,17 @@ class LanguagePackText(TextRuns):
 
     def _language_pack_position(self, request, face, origin, alignment, total):
         """The logical current position the language pack's space of width W leaves; a centred run leaves it."""
-        if alignment & 6 == 6:
+        if alignment.horizontal == TA_CENTER:
             return origin
         return self._oriented_vector_text(
-            request, face, " ", None, self.mapping.fixed_point(*origin), alignment & ~TA_RTLREADING, (total,)
+            request, face, " ", None, self.mapping.fixed_point(*origin), alignment, (total,)
         ).position
 
-    def _language_pack_end(self, request, face, total, vertical):
+    def _language_pack_end(self, request, face, total):
         """The logical end vector of the language pack's space of width W, as GetCurrentPositionEx reports it."""
         # A mirrored DC holds TA_LEFT as TA_RIGHT, so there the space moves the position the other way.
-        held, sign = (vertical | TA_RIGHT, -1) if self.mapping.rtl else (vertical, 1)
-        measured = self._oriented_vector_text(
-            request, face, " ", None, self.mapping.fixed_point(0, 0), held | TA_UPDATECP, (total,)
-        )
+        held, sign = TextAlignment(updates=True).mirrored(self.mapping.rtl), -1 if self.mapping.rtl else 1
+        measured = self._oriented_vector_text(request, face, " ", None, self.mapping.fixed_point(0, 0), held, (total,))
         return tuple(sign * value for value in self.mapping.text_end(measured.fixed_position))
 
     def _recorded_language_pack_text(
@@ -440,23 +437,21 @@ class LanguagePackText(TextRuns):
         character widths. TA_UPDATECP moves the current position as the
         language pack does when drawing.
         """
-        held = alignment & ~(TA_UPDATECP | TA_RTLREADING)
-        layout = self._oriented_vector_text(request, face, characters, None, fixed_origin, held, advances)
+        layout = self._oriented_vector_text(request, face, characters, None, fixed_origin, alignment, advances)
         runs = [Run(False, tuple(range(len(characters))), 0)]
         if reorders(characters, reversed_reading):
             runs = visual_runs(characters, reversed_reading, apart=_drawn_apart(face))[0]
-        vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
         explicit = bool(advances)
         measured = advances or tuple(b - a for a, b in zip((0, *layout.extents), layout.extents, strict=False))
-        total, widths = self._language_pack_width(request, face, characters, runs, measured, explicit, vertical)
+        total, widths = self._language_pack_width(request, face, characters, runs, measured, explicit)
         if self.mapping.rtl and not explicit:
             # GetTextExtentExPoint measures through the language pack on a
             # mirrored DC: glyphs read right to left by their character widths.
             layout = replace(layout, extents=tuple(accumulate(widths)))
         position = None
-        if alignment & TA_UPDATECP:
+        if alignment.updates:
             position = self._language_pack_position(request, face, origin, alignment, total)
-        space = self._oriented_vector_text(request, face, " ", None, fixed_origin, held, (total,))
+        space = self._oriented_vector_text(request, face, " ", None, fixed_origin, alignment, (total,))
         return replace(layout, background=space.background, position=position, fixed_position=None)
 
     def transparent(self):
@@ -482,10 +477,10 @@ class LanguagePackText(TextRuns):
         if advances:
             total = sum(advances)
         # A mirrored DC holds the alignment's edges swapped; the language pack works in its own.
-        swap = 2 if self.mapping.rtl else 0
+        held, mirrored = alignment.mirrored(self.mapping.rtl), self.mapping.rtl
 
         def draw(preparation, text, x, y, aligned, steps):
-            aligned ^= 0 if aligned & 6 == 6 else swap
+            aligned = aligned.mirrored(mirrored)
             fixed_origin, start, steps = self.mapping.fixed_point(x, y), self.mapping.device_point(x, y), tuple(steps)
             if general:
                 return preparation._transformed_text(
@@ -497,10 +492,8 @@ class LanguagePackText(TextRuns):
             precise_origin = tuple(Fraction(value, 16) for value in fixed_origin)
             return preparation._upright_text(*run, aligned, steps, (), turns, precise_origin, True)
 
-        held = alignment ^ (0 if alignment & 6 == 6 else swap)
-        vertical = held & ~(6 | TA_UPDATECP | TA_RTLREADING)
         if general or turns or request.escapement % 3600:
-            measured = draw(self, " ", 0, 0, vertical | TA_UPDATECP, (total,))
+            measured = draw(self, " ", 0, 0, TextAlignment(updates=True), (total,))
             # GetCurrentPositionEx maps back the whole pixel the space leaves it in.
             pixel = measured.position
             if measured.fixed_position is not None:
@@ -511,20 +504,19 @@ class LanguagePackText(TextRuns):
         if not any(end):
             # GDI takes a vanishing end for a run along the x axis.
             end = total, 0
-        aligned = held & ~6 if self.half_centered else held
         glyphs, parts, decorations, start = self._parts(
-            draw, characters, runs, cells, widths, total, end, origin, aligned, True, bool(swap)
+            draw, characters, runs, cells, widths, total, end, origin, held, True, mirrored
         )
         x, cell = carried_space(origin[0], total, widths, cells)
-        space = draw(self, " ", x, origin[1], held & ~TA_UPDATECP, (cell,))
+        space = draw(self, " ", x, origin[1], held, (cell,))
         position = None
-        if alignment & TA_UPDATECP:
-            if self.half_centered:
+        if alignment.updates:
+            if alignment.half_centered:
                 position = end
-            elif held & 6 == 0:
+            elif held.horizontal == 0:
                 position = start[0] + end[0], start[1] + end[1]
             else:
-                position = start if held & 6 == 2 else origin
+                position = start if held.horizontal == TA_RIGHT else origin
         return TextLayout(glyphs, space.background, position, space.decorations + decorations, parts=parts)
 
     def _multi_part_vector_text(
@@ -544,8 +536,7 @@ class LanguagePackText(TextRuns):
         Where W is zero every part starts at the run's start; for a negative
         one see ``carried_space``.
         """
-        vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
-        total, widths = self._language_pack_width(request, face, characters, runs, advances, explicit, vertical, blanks)
+        total, widths = self._language_pack_width(request, face, characters, runs, advances, explicit, blanks)
         font_widths = self._vector_character_widths(request, face, characters, blanks)
 
         def draw(preparation, text, x, y, aligned, steps):
@@ -553,7 +544,7 @@ class LanguagePackText(TextRuns):
                 request, face, text, None, self.mapping.fixed_point(x, y), aligned, tuple(steps)
             )
 
-        end = self._language_pack_end(request, face, total, vertical)
+        end = self._language_pack_end(request, face, total)
         if not any(end):
             # GDI takes a vanishing end for a run along the x axis.
             end = total, 0
@@ -562,17 +553,16 @@ class LanguagePackText(TextRuns):
         if total < 0:
             # Native boxes reach one unit past the glyphs' character widths.
             x, cell = carried_space(origin[0], total, font_widths, advances, margin=1)
-            if not alignment & TA_UPDATECP:
+            if not alignment.updates:
                 space_origin = self.mapping.fixed_point(x, origin[1])
         space = self._oriented_vector_text(request, face, " ", None, space_origin, alignment, (cell,))
-        aligned = alignment & ~6 if self.half_centered else alignment
         glyphs, parts, decorations, _ = self._parts(
-            draw, characters, runs, widths, font_widths, total, end, origin, aligned, explicit
+            draw, characters, runs, widths, font_widths, total, end, origin, alignment, explicit
         )
         position = None
-        if alignment & TA_UPDATECP:
+        if alignment.updates:
             position = end
-            if not self.half_centered:
+            if not alignment.half_centered:
                 position = self._language_pack_position(request, face, origin, alignment, total)
         return TextLayout(glyphs, space.background, position, space.decorations + decorations, parts=parts)
 
@@ -585,19 +575,19 @@ class LanguagePackText(TextRuns):
         A run without a width draws every part at its start. ``mirrored``
         right aligns each part from the run's end, as on a mirrored DC.
         """
-        vertical = alignment & ~(6 | TA_UPDATECP | TA_RTLREADING)
+        horizontal = 0 if alignment.half_centered else alignment.horizontal
         end_x, end_y = end
         start_x, start_y = origin
-        if alignment & 6 == 2:
+        if horizontal == TA_RIGHT:
             start_x, start_y = start_x - end_x, start_y - end_y
-        elif alignment & 6 == 6:
+        elif horizontal == TA_CENTER:
             start_x, start_y = start_x - int(end_x / 2), start_y - int(end_y / 2)
         transparent = self.transparent()
         glyphs, parts, decorations, offset = [], [], [], 0
         first_x, first_y = start_x, start_y
         if mirrored:
             first_x, first_y, end_x, end_y = start_x + end_x, start_y + end_y, -end_x, -end_y
-            vertical |= 2
+        aligned = TextAlignment(vertical=alignment.vertical).mirrored(mirrored)
         for _, group in groupby(runs, key=lambda run: run.part):
             placed = [(index, run.far) for run in group for index in run.indices]
             text = "".join(characters[index] for index, _ in placed)
@@ -612,7 +602,7 @@ class LanguagePackText(TextRuns):
             x, y = first_x, first_y
             if total:
                 x, y = x + mul_div(offset, end_x, total), y + mul_div(offset, end_y, total)
-            part = draw(transparent, text, x, y, vertical, steps)
+            part = draw(transparent, text, x, y, aligned, steps)
             glyphs += part.glyphs
             parts.append(len(part.glyphs))
             decorations += part.decorations
