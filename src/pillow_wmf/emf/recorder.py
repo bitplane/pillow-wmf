@@ -65,7 +65,7 @@ from ..limits import (
     DEFAULT_MAX_GEOMETRY_POINTS,
     DEFAULT_MAX_PAINTED_PIXELS,
 )
-from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
+from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
 from ..mapping import fixed as to_fixed
 from ..numeric import float32, int32
 from ..objects import BitmapData, FontRequest, RegionGeometry
@@ -589,10 +589,12 @@ class Recorder(TraceContext):
         The line starts from the device point drawing last left, if that still
         holds, even when the transform has changed since: for a wide pen the
         exact point, for a one-pixel pen or a path the pixels it lies across.
-        A plain ``line`` starts from the logical point instead.
+        A plain ``line`` starts from the logical point instead, but not after a
+        figure that PolyDraw closed: there the device point is the figure's first.
         """
         logical, device = state.current.logical, state.current.device
-        if device is None or (line and logical is not None and state.plain_line):
+        plain = line and logical is not None and state.plain_line
+        if device is None or (plain and device == state.mapping.figure_point(*logical)):
             return (logical,), (), ()
         if self._wide(state):
             return (), (device,), ()
@@ -910,8 +912,6 @@ class Recorder(TraceContext):
             return
         units, measured, box, position, fixed_position = self._text_context(state).measure_text(a)
         recorded = advances or measured
-        if not advances:
-            state.invert_transform()  # The widths measured on the device are recorded in logical units.
         bounds = None
         if box is not None:
             left, top = _pixel(box[:2])
@@ -996,15 +996,17 @@ class Recorder(TraceContext):
         drawn = DrawingState(replace(state.mapping), arc_direction=state.arc_direction, recording_path=True)
         if state.pen_object.style == PS_NULL and _world_left(state.mapping):
             drawn.pen = replace(drawn.pen, style=PS_NULL)  # The shape is then a little larger.
+        elif state.pen_object.style == PS_INSIDEFRAME:
+            drawn.pen = _raster_pen(state.pen_object)
         return BoxFigures(drawn)
 
     def _draw_figure(self, state, name, a) -> None:
-        """Account a curved shape by the points of its figure, control points included."""
+        """Account a shape by the points of its figure, control points included."""
         figures = self._box_figures(state)
         figure = figures.figure(name, a, figures.state.realize_pen())
         points = [point for command in figure.path.commands for point in command] if figure is not None else ()
         box, points = (None, points) if self._wide(state) else (_across(points), ())
-        self._draw(state, self._stroked(state, box, fixed_points=points))
+        self._draw(state, self._stroked(state, box, frame=name == "rectangle", fixed_points=points))
 
     def _record_box(self, a, state, records, record_type, *extra):
         outer, inner = self._shape_box(state, a)
@@ -1014,16 +1016,13 @@ class Recorder(TraceContext):
         rectangle = record_type is fixed.Rectangle or 0 in extra  # Without round corners it is a rectangle.
         advanced = state.mapping.graphics_mode == GM_ADVANCED
         style = state.pen_object.style
-        if not rectangle and (
-            advanced
-            and style not in (PS_NULL, PS_INSIDEFRAME)
-            or style == PS_NULL
-            and _world_left(state.mapping)
-            and not state.brush_null
-        ):
-            self._draw_figure(state, "ellipse" if record_type is fixed.Ellipse else "round_rect", a)
-            return
         wide = state.extent() != (0, 0)
+        if (style == PS_INSIDEFRAME and wide) or (
+            not rectangle and (_world_left(state.mapping) and not state.brush_null if style == PS_NULL else advanced)
+        ):
+            curved = "ellipse" if record_type is fixed.Ellipse else "round_rect"
+            self._draw_figure(state, "rectangle" if rectangle else curved, a)
+            return
         left, top, right, bottom = outer
         left, right = state.mapping.shape_edges(left, right, twice=rectangle and wide)
         # A wide pen's rectangle takes a world transform that is left as the round shapes do.
@@ -1036,11 +1035,6 @@ class Recorder(TraceContext):
                 return  # Neither outline nor interior is drawn.
             # Without a pen only the interior is drawn.
             box = (box[0], box[1], box[2] - 1, box[3] - 1)
-        elif state.pen_object.style == PS_INSIDEFRAME:
-            width = abs(state.pen_object.width * state.mapping.linear_scale[0])
-            # A width too large to convert to 28.4 insets nothing.
-            width = round(width) if width * 16 < CONVERSION_LIMIT else 0
-            box = (box[0] + width // 2, box[1] + width // 2, box[2] - (width - 1) // 2, box[3] - (width - 1) // 2)
         elif rectangle and advanced and wide:
             # A wide pen reaches out from where the corners are exactly.
             corners = ((left, top), (right, top), (right, bottom), (left, bottom))
