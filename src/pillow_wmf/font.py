@@ -157,7 +157,7 @@ class FontFace:
             self.family = family_name(font, styled=bool(style or self.styles))
             if not self.family:
                 raise FormatError("The font has no family name")
-            self.names = FontNames.read(font)
+            self.names = FontNames.read(font, styled=bool(style or self.styles))
             self.member = style.member(self.names) if style is not None else self.names.member()
             self.units_per_em = font["head"].unitsPerEm
             self.truetype = outlines == "glyf"

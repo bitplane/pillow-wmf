@@ -54,8 +54,8 @@ class NamedStyle:
         return f"{name} {self.suffix}" if self.suffix else name
 
     def member(self, names: FontNames) -> Member:
-        """What the style is in the family of a font with these names, of which none is taken for that of a style."""
-        font = replace(names, settled=True).member()
+        """What the style is in the family of a font with these names."""
+        font = names.member()
         width = min(PERCENT.values(), key=lambda percent: abs(percent - self.width)) if self.width else font.width
         return replace(font, weight=min(round(self.place), 999), width=width, slope=2 * self.italic)
 

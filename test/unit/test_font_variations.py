@@ -210,6 +210,7 @@ def test_the_designs_of_gdi_plus(name, style, expected):
         ("oblique", "", ["400 400", "400++ 400", "400/ 400", "400++/ 400"]),
         ("oblique", " Oblique", ["400* 400", "400*++ 400", "400*/ 400", "400*++/ 400"]),
         ("oblique", " Light", ["300 300", "400+ 300", "300/ 300", "400+ 300"]),
+        ("slanted", " SemiBold", ["600 600", "600 600", "400/ 600", "600/ 600"]),
         # Bold begins above 500.
         ("step", "", ["400 400", "400+ 400", "400/ 400", "400+ 400"]),
         ("step", " Step", ["510 510", "510 510", "400/ 510", "510/ 510"]),
@@ -240,10 +241,13 @@ def test_the_styles_that_gdi_plus_takes_for_each_others_bold_and_italic(build, k
         ),
     ],
 )
-def test_the_styles_are_in_the_family_that_directwrite_has_them_in(build, key, family, expected):
-    members = [face.member for face in FontFace(build(key)).listed() if face.member]
-    assert {member.family for member in members} == {family}
-    assert {(member.weight, member.width, member.slope) for member in members} == expected
+def test_the_styles_are_in_the_family_that_directwrite_has_them_in(build, tmp_path, key, family, expected):
+    path = tmp_path / "styles.ttf"
+    path.write_bytes(build(key))
+    installed = [entry.member for entry in SystemFontCollection(paths=[path]).inventory if entry.style]
+    for members in [face.member for face in FontFace.from_path(path).listed()], installed:
+        assert {member.family for member in members} == {family}
+        assert {(member.weight, member.width, member.slope) for member in members} == expected
 
 
 def test_the_host_has_the_same_designs_for_gdi_plus():
