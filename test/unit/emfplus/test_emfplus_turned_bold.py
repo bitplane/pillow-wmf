@@ -104,6 +104,34 @@ def test_tilted_cleartype_letters_are_as_bold_as_windows(fonts, text, size, ital
     assert sum(ImageStat.Stat(negative).sum) == pytest.approx(darkness, rel=0.01)
 
 
+@pytest.mark.parametrize(
+    "degrees, size, box, darkness",
+    [
+        (0, 52, (-3, -28, 18, 11), 511319),
+        (0, 55, (-4, -29, 19, 11), 556715),
+        (0, 70, (-4, -37, 23, 15), 906827),
+        (90, 30, (-7, -1, 16, 9), 140310),
+        (180, 30, (-10, -6, 3, 15), 161436),
+        (270, 30, (-16, -9, 7, 1), 140310),
+        (90, 55, (-12, -3, 29, 16), 497569),
+        (180, 55, (-17, -12, 5, 28), 558115),
+        (270, 55, (-28, -16, 12, 3), 496904),
+        # Their tops are at whole samples, which matrices rounded to 16.16 put just beyond them.
+        (90, 77, (-16, -4, 40, 24), 1029048),
+        (180, 77, (-24, -17, 6, 39), 1087936),
+        (270, 77, (-39, -24, 17, 4), 1029048),
+        (90, 95, (-20, -5, 49, 29), 1550254),
+        (270, 95, (-48, -29, 21, 5), 1550954),
+    ],
+)
+def test_cleartype_letters_at_right_angles_are_as_bold_as_windows(fonts, degrees, size, box, darkness):
+    matrix = (*(float(round(value)) for value in turn(degrees)[:4]), 0.0, 0.0)
+    negative = ImageChops.invert(letter(fonts, BOLD, size=size, hint=CLEAR, matrix=matrix).convert("RGB"))
+    left, top, right, bottom = negative.getbbox()
+    assert (left - 64, top - 64, right - 64, bottom - 64) == box
+    assert sum(ImageStat.Stat(negative).sum) == darkness
+
+
 def test_large_mirrored_cleartype_letters_are_as_bold_as_windows(fonts):
     """Of this one, which is thickened, Windows cut off the top at the edge of the picture."""
     options = {"text": "a", "family": "Pillow WMF Turned Curves CFF", "at": (54, 2)}
