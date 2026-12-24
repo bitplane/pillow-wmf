@@ -20,7 +20,7 @@ class Function:
         self.calls.append((self.name, args))
         if self.name == "GdipRecordMetafileFileName":
             with open(args[0], "wb") as target:
-                target.write(b"recorded")
+                target.write(bytes(108))
         return self.calls.status(self.name)
 
 
@@ -49,15 +49,24 @@ def probe(load_script, monkeypatch, tmp_path):
     return module, calls, tmp_path / module["OUTPUT"]
 
 
-def test_every_scenario_is_recorded_in_both_kinds(probe, capsys):
+@pytest.mark.parametrize("version", (1, 2))
+def test_every_recording_is_made(probe, capsys, version):
     module, calls, output = probe
-    assert module["main"]() == 0
+    assert module["main"](version) == 0
     assert "FAILED" not in capsys.readouterr().out
     written = {path.name for path in output.glob("*.emf")}
-    assert written == {f"{name}-{kind}.emf" for name in module["SCENARIOS"] for kind in ("dual", "only")}
-    names = [name for name, _ in calls]
-    assert {name.removeprefix("Gdip") for name in names} >= set(module["SIGNATURES"])
-    assert names.count("GdipDeleteGraphics") == names.count("GdipDisposeImage") == len(written)
+    assert written == {f"{name}.emf" for name, *_ in module["recordings"](version)}
+    assert names_of(calls).count("GdipDeleteGraphics") == len(written)
+
+
+def names_of(calls):
+    return [name for name, _ in calls]
+
+
+def test_every_function_is_called(probe):
+    module, calls, _ = probe
+    module["main"]()
+    assert {name.removeprefix("Gdip") for name in names_of(calls)} >= set(module["SIGNATURES"])
 
 
 def test_a_failing_scenario_does_not_stop_the_others(probe, capsys):
@@ -65,5 +74,6 @@ def test_a_failing_scenario_does_not_stop_the_others(probe, capsys):
     calls.failing = {"GdipCreateEffect"}
     assert module["main"]() == 1
     out = capsys.readouterr().out
-    assert out.count("FAILED GdipCreateEffect: NotImplemented") == 2
-    assert out.count(" bytes") == 2 * len(module["SCENARIOS"]) - 2
+    failed = out.count("FAILED GdipCreateEffect: NotImplemented")
+    assert failed == 2 + sum(name.startswith("image-blur") for name in module["BOUNDS"])
+    assert out.count(" bytes") == len(list(module["recordings"](2))) - failed
