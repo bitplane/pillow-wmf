@@ -344,7 +344,24 @@ SLANTED = {
     for family, units in zip(MADE, (1000, 2048), strict=True)
     for style in ("", "Oblique", "Bold Italic")
 }
-FONTS |= WEIGHTS | SEPARATE | CONTRARY | SLANTED
+
+
+def several(family, *weights_):
+    """A font with styles of these weights in this order, of which those from 450 to 620 have one name."""
+    places = [
+        plain(400, "Regular"),
+        {"nominalValue": 500, "rangeMinValue": 450, "rangeMaxValue": 620, "name": "Middling"},
+    ]
+    places.append({"value": 700, "name": "Bold"})
+    return Styled(f"Styles {family}", {f"W{weight}": (weight,) for weight in weights_}, {"wght": places})
+
+
+SEVERAL = {
+    "later": several("Later", 400, 600, 500),
+    "thrice": several("Thrice", 400, 450, 500, 600, 700),
+    "limit": several("Limit", 400, 540, 551),
+}
+FONTS |= WEIGHTS | SEPARATE | CONTRARY | SLANTED | SEVERAL
 SHEETS = "styles.ttf", "styles.otf", *WEIGHTS, *SEPARATE, *CONTRARY, *SLANTED
 FOLDER = Path(__file__).resolve().parents[1] / "test/fonts"
 DRAWN, CURVED = (FONTS[name].family for name in SHEETS[:2])

@@ -83,12 +83,21 @@ def test_the_fonts_of_the_sheets_are_reproducible(load_script):
             [("", 400, False), ("", 700, False), ("", 400, True), ("", 700, True), (" Light", 300, True)],
         ),
         ("pair-italic", [("", 400, True), ("", 700, True), (" Light", 300, True)]),
-        # The nearest value names a place, and of two that are named alike the first counts.
-        ("range", [("", 400, False), (" Middling", 500, False), ("", 700, False)]),
+        # The nearest value names a place, so that several can have one name.
+        (
+            "range",
+            [
+                ("", 400, False),
+                (" Middling", 500, False),
+                (" Middling", 500, False),
+                ("", 700, False),
+                ("", 700, False),
+            ],
+        ),
         # A family need not have a regular style.
         ("others", [(" Light", 300, False), ("", 700, False)]),
         # Places outside of the axes are moved to their ends.
-        ("far", [("", 400, False), (" Black", 900, False)]),
+        ("far", [("", 400, False), (" Black", 900, False), (" Black", 900, False)]),
         ("curves", [("", 400, False), (" SemiBold", 600, False), ("", 700, False)]),
     ],
 )
@@ -214,6 +223,13 @@ def test_the_designs_of_gdi_plus(name, style, expected):
         # Bold begins above 500.
         ("step", "", ["400 400", "400+ 400", "400/ 400", "400+ 400"]),
         ("step", " Step", ["510 510", "510 510", "400/ 510", "510/ 510"]),
+        # Of styles with one name it takes the lightest, and for bold the lightest that is bold, whatever their order.
+        ("range", " Middling", ["500 500", "600 600", "500/ 500", "600/ 600"]),
+        ("later", " Middling", ["500 500", "600 600", "500/ 500", "600/ 600"]),
+        ("thrice", "", ["400 400", "700 700", "400/ 400", "700/ 700"]),
+        ("thrice", " Middling", ["450 450", "600 600", "450/ 450", "600/ 600"]),
+        # Both are bold, though the name stands for a weight that is not.
+        ("limit", " Middling", ["540 540", "540 540", "400/ 540", "540/ 540"]),
     ],
 )
 def test_the_styles_that_gdi_plus_takes_for_each_others_bold_and_italic(build, key, style, expected):
@@ -232,7 +248,7 @@ def test_the_styles_that_gdi_plus_takes_for_each_others_bold_and_italic(build, k
             {(400, 100.0, 0), (700, 100.0, 0), (300, 100.0, 2), (400, 100.0, 2), (700, 100.0, 2)},
         ),
         # The place on the axis tells the weight, whatever has the name, and the nearest class the width.
-        ("range", "styles range", {(400, 100.0, 0), (500, 100.0, 0), (650, 100.0, 0)}),
+        ("range", "styles range", {(weight, 100.0, 0) for weight in (400, 500, 600, 650, 700)}),
         ("others", "styles others", {(300, 100.0, 0), (700, 100.0, 0)}),
         (
             "width",
