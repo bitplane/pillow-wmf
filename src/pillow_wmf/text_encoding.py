@@ -116,6 +116,13 @@ def single_byte_characters(codepage):
     return frozenset(decode_single_byte(bytes(range(256)), codepage))
 
 
+def mixes_pages(text, codepage) -> bool:
+    """Whether a text has characters of a code page and others, which spaces that it lacks are not."""
+    page = single_byte_characters(codepage)
+    foreign = any(character not in page and unicodedata.category(character) != "Zs" for character in text)
+    return foreign and not page.isdisjoint(text)
+
+
 def decode_codepage(data, codepage):
     """Decode characters and their source spans through one code-page policy."""
     if codepage == UTF8_CODEPAGE:
