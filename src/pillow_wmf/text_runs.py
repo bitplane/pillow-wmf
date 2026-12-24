@@ -195,8 +195,7 @@ class TextRuns(TextRealization):
         signs = (1, 1) if isinstance(face, BitmapFontFace) else self._font_signs()
         flipped = signs != (1, 1)
         # Reflected glyphs, and outlines of a size that wraps, can leave the run's cell.
-        strike = getattr(font, "primary", None)
-        bounded = flipped or reflection is not None or getattr(strike, "outlines", None) is not None
+        bounded = flipped or reflection is not None or font.primary.outlines is not None
         lay = partial(
             layout_text,
             font,
@@ -244,7 +243,7 @@ class TextRuns(TextRealization):
             layout = _opened_by_space(layout, lay, font, characters, advances, along)
         if turns == 0:
             # A reflected page draws raster text upright, but its cell as a turned run's.
-            layout = transformed_run(layout, getattr(font.primary, "bold", False), 0, *origin)
+            layout = transformed_run(layout, font.primary.bold, 0, *origin)
             if reflection is not None:
                 layout = reflected_run(layout, reflection, *origin)
         if reflection is not None:

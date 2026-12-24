@@ -8,6 +8,7 @@ from copy import copy
 from dataclasses import dataclass, field, fields, replace
 from fractions import Fraction
 from itertools import groupby
+from operator import attrgetter
 from threading import Lock
 
 from .bitmap_font import (
@@ -445,7 +446,7 @@ class FontCollection:
         from the strike's cell (``_language_pack_size``). Glyphs of a turned
         vector run take no link.
         """
-        if getattr(strike, "matrix", None) is not None:
+        if strike.matrix is not None:
             return (), None, None
         if face.vector:
             height, width = rounded(strike.vertical * character_height(strike.font)), 0
@@ -493,7 +494,7 @@ class FontCollection:
         and a stand-in reported, only once text needs it; one that is no
         outline face leaves the text to the strike.
         """
-        if getattr(strike, "matrix", None) is not None:
+        if strike.matrix is not None:
             return None
         width = 0 if face.vector else (strike.cell_width or 0) * strike.horizontal
         if request.height:
@@ -952,61 +953,21 @@ class FontRun:
     # As ``FontCollection.named_links``.
     named_links: bool = True
 
-    @property
-    def ascent(self):
-        return self.primary.ascent
-
-    @property
-    def descent(self):
-        return self.primary.descent
-
-    @property
-    def alignment_cell(self):
-        return getattr(self.primary, "alignment_cell", None)
-
-    @property
-    def break_character(self):
-        return self.primary.break_character
+    ascent = property(attrgetter("primary.ascent"))
+    descent = property(attrgetter("primary.descent"))
+    alignment_cell = property(attrgetter("primary.alignment_cell"))
+    break_character = property(attrgetter("primary.break_character"))
+    decorations = property(attrgetter("primary.decorations"))
+    background_cell = property(attrgetter("primary.background_cell"))
+    background_overhang = property(attrgetter("primary.background_overhang"))
+    placement = property(attrgetter("primary.placement"))
+    transform = property(attrgetter("primary.transform"))
+    fractional_advances = property(attrgetter("primary.fractional_advances"))
+    bold_overflow = property(attrgetter("primary.bold_overflow"))
+    opaque_cell = property(attrgetter("primary.opaque_cell"))
 
     def is_break(self, index):
         return self.primary.is_break(index)
-
-    @property
-    def decorations(self):
-        return self.primary.decorations
-
-    @property
-    def background_cell(self):
-        return self.primary.background_cell
-
-    @property
-    def placement(self):
-        """A GM_ADVANCED vector run's logical-to-device matrix; None for other fonts."""
-        return getattr(self.primary, "placement", None)
-
-    @property
-    def transform(self):
-        """A GM_ADVANCED vector run's world-to-device ``(m11, m12, m21, m22)``; None for other fonts."""
-        return getattr(self.primary, "transform", None)
-
-    @property
-    def fractional_advances(self):
-        """Whether glyphs advance by fractional 28.4 widths: a turned vector run."""
-        return getattr(self.primary, "fractional_advances", False)
-
-    @property
-    def bold_overflow(self):
-        """Whether an opaque run reaches past its end by its glyphs' ink overflow: simulated bold vector text."""
-        return getattr(self.primary, "bold_overflow", False)
-
-    @property
-    def opaque_cell(self):
-        """A vector font's opaque cell above and below the baseline; None uses its metrics."""
-        return getattr(self.primary, "opaque_cell", None)
-
-    @property
-    def background_overhang(self):
-        return self.primary.background_overhang
 
     def glyph(self, character, max_pixels):
         return self.shape(character, max_pixels)[0]

@@ -331,7 +331,7 @@ class VectorStrike(CodedGlyphs):
     advance_scale: Fraction
     ascent: int
     descent: int
-    opaque_cell: tuple[int, int]
+    opaque_cell: tuple[int, int] = field()  # Required, whatever the base class has.
     cmap: dict[int, int]
     break_character: int
     symbol: bool = False

@@ -16,7 +16,7 @@ from .face_metrics import ScaledWidths, character_glyph
 from .font_scaler import OBLIQUE, scaler
 from .freetype_face import FREETYPE, Face, UnrealizedFont, dropout_control, load_glyph, load_placed, unpack_bitmap
 from .gdi import UnsupportedOperation
-from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start, pixel_mask
+from .glyph import Glyph, GlyphCache, RealizedFont, cleartype_end, cleartype_start, pixel_mask
 from .mapping import rounded
 from .numeric import float32, half_away
 from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
@@ -70,7 +70,7 @@ LONGEST_ADVANCE = 32767
 
 
 @dataclass
-class RasterFont:
+class RasterFont(RealizedFont):
     """Glyph generation is independent of GDI alignment and DC state."""
 
     font: ft.Face
@@ -96,8 +96,7 @@ class RasterFont:
     postscript: bool = False
     decorations: tuple[tuple[int, int], ...] = ()
     background_cell: tuple[int, int] = (0, 0)
-    # The ascent and descent TA_TOP and TA_BOTTOM move a quarter-turned run
-    # by; None where they are the cell's.
+    # What TA_TOP and TA_BOTTOM move a quarter-turned run by.
     alignment_cell: tuple[int, int] | None = None
     # An opaque run widens to cover ink protruding from its advance cells;
     # a raster font instead extends it by a fixed overhang in pixels.
@@ -121,8 +120,6 @@ class RasterFont:
     plain_scale: tuple[float, float] = (0.0, 0.0)
     # Too narrow a font has glyphs without ink.
     blank: bool = False
-    # A font too large for glyph bitmaps draws each glyph from this
-    # transformed font's outlines instead.
     outlines: object = None
     # Upright glyphs keep only the columns from the origin of the font-wide bitmap that head's box sizes: the first
     # and the one past the last, and how far beyond them a glyph may reach before it is dropped instead.
