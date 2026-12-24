@@ -72,7 +72,7 @@ from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Ma
 from ..numeric import float32, int32
 from ..objects import BitmapData, EncodedText, FontRequest, PlayedSource, RegionGeometry
 from ..paint import uses_source
-from ..palette import PC_EXPLICIT, PaletteIndex
+from ..palette import PC_EXPLICIT, LogicalPalette
 from ..raster import RasterContext
 from ..raster_state import (
     BOX_SHAPES,
@@ -294,6 +294,8 @@ class _Object:
     raster: Pen | None = None
     # Regions: the pixels, once a clip needs them.
     mask: RegionMask | None = None
+    # Palettes: the colours, which change with every edit of the palette.
+    palette: LogicalPalette | None = None
 
 
 def _raster_pen(entry: _Object) -> Pen:
@@ -445,7 +447,16 @@ class Recorder(TraceContext):
         result = self._commit(prepared.call)
         self._state = state
         self.records.extend(records)
+        self._edit_palette(prepared.call)
         return result
+
+    def _edit_palette(self, call: Call) -> None:
+        """Change the colours of the selected palette, which RestoreDC does not take back."""
+        if call.name in ("set_palette_entries", "animate_palette"):
+            update = call.kwargs["palette"]
+            self._state.palette.update(update.start, update.entries, animate=call.name == "animate_palette")
+        elif call.name == "resize_palette" and 1 <= call.kwargs["count"] <= 1024:
+            self._state.palette.resize(call.kwargs["count"])
 
     def _capture_saved_state(self):
         return self._state  # Calls change a copy of the state, so it stays as it is.
@@ -858,7 +869,10 @@ class Recorder(TraceContext):
             self._created(state, _Object("palette", null=True))  # A failed creation.
             return
         entries = self._entries(palette)
-        self._created(state, _Object("palette", lambda slot: variable.CreatePalette(slot, entries, 0x300)))
+        colours = LogicalPalette(palette.entries)
+        self._created(
+            state, _Object("palette", lambda slot: variable.CreatePalette(slot, entries, 0x300), palette=colours)
+        )
 
     def _record_create_region(self, a, state, records):
         region = a["region"]
@@ -976,6 +990,8 @@ class Recorder(TraceContext):
         if handle is None:
             return  # As a null object selection.
         index, state.palette_object = self._written(state, handle, records)
+        if not state.palette_object.null:
+            state.palette = state.palette_object.palette or LogicalPalette.default()
         records.append(fixed.SelectPalette(index))
 
     def _selected_palette_slot(self, state) -> int | None:
@@ -1860,8 +1876,7 @@ def _from_wmf(a) -> bool:
 def _monochrome_blit(a, state) -> dict:
     """The arguments of a transfer, with the bitmap that playback makes of a DIB with a black and white table.
 
-    It takes the colours of the text and the background. Those of a palette aren't
-    known here, but black and white stand for both of them when it is played again.
+    It takes the colours of the text and the background.
     """
     if not _from_wmf(a):
         return a
@@ -1872,11 +1887,10 @@ def _monochrome_blit(a, state) -> dict:
     if not is_monochrome(layout):
         return a
     data = a["source"].bitmap.data
-    colours = state.text_color, state.background_color
-    if not any(isinstance(colour, PaletteIndex) for colour in colours):
-        entry = "3B" if layout.header_size == 12 else "3Bx"
-        table = b"".join(struct.pack(entry, *reversed(colour)) for colour in colours)
-        data = data[: layout.header_size] + table + data[layout.header_size + len(table) :]
+    colours = map(state.palette.colorref, (state.text_color, state.background_color))
+    entry = "3B" if layout.header_size == 12 else "3Bx"
+    table = b"".join(struct.pack(entry, *reversed(colour)) for colour in colours)
+    data = data[: layout.header_size] + table + data[layout.header_size + len(table) :]
     if layout.top_down and a["rop"] >> 16 & 255 != SRCCOPY >> 16:  # Playback counts its rows from the bottom.
         a = {**a, "src_y": layout.height - a["src_y"] - a.get("src_height", a["height"])}
     return {**a, "source": BitmapData("dib", data), "source_background": 0xFFFFFF}

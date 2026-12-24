@@ -20,6 +20,7 @@ from pillow_wmf.objects import BitmapData, FontRequest, GlyphIndices, PaletteEnt
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.text import FontCollection
 from pillow_wmf.wmf import Metafile as WmfMetafile
+from pillow_wmf.wmf import Recorder as WmfRecorder
 from pillow_wmf.wmf.player import play as play_wmf
 
 NATIVE = json.loads((Path(__file__).with_name("native_recordings.json")).read_text())
@@ -1892,6 +1893,40 @@ def test_restore_dc_brings_back_the_palette_to_edit():
     recorder.set_palette_entries(PaletteUpdate(0, ((3, 0, 0, 0),)))
     created, *_, edited = recorder.records
     assert edited.object_index == created.object_index
+
+
+def test_a_black_and_white_dib_of_a_wmf_takes_the_colours_of_the_palette():
+    """Those that its entries have at that time, for a reader that knows only the table of the bitmap."""
+    drawing, expected = WmfRecorder(), []
+
+    def blit(text, background):
+        bitmap = encode_dib(8, 8, [0, 1] * 32, depth=1, colors=((0, 0, 0), (255, 255, 255)))
+        drawing.dib_bit_blt(0, 0, 8, 8, 0, 0, 0xCC0020, bitmap)
+        expected.append(bytes((0, 0, text, 0, 0, 0, background, 0)))
+
+    first, second = (
+        drawing.create_palette(PaletteEntries(((red, 0, 0, 0), (red + 1, 0, 0, 0), (red + 2, 0, 0, 1))))
+        for red in (10, 20)
+    )
+    drawing.set_text_color(0x01000001)
+    drawing.set_background_color(0x01000002)
+    drawing.select_palette(first)
+    blit(11, 12)
+    drawing.save_dc()
+    drawing.set_palette_entries(PaletteUpdate(1, ((31, 0, 0, 0),)))
+    blit(31, 12)
+    drawing.animate_palette(PaletteUpdate(1, ((41, 0, 0, 0), (42, 0, 0, 1))))  # Only a reserved entry changes.
+    blit(31, 42)
+    drawing.select_palette(second)
+    blit(21, 22)
+    drawing.restore_dc(-1)
+    blit(31, 42)
+    drawing.resize_palette(2)
+    blit(31, 10)  # The first entry stands for one that isn't there.
+    recorder = Recorder()
+    play(WmfMetafile.from_bytes(drawing.to_bytes()), recorder)
+    metafile = Metafile.from_bytes(recorder.to_bytes())
+    assert [record.bitmap_info[40:] for record in metafile.records if hasattr(record, "bitmap_info")] == expected
 
 
 @pytest.mark.parametrize("text, records", [(b"", 1), ("", 2)])
