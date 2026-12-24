@@ -1894,6 +1894,21 @@ def test_restore_dc_brings_back_the_palette_to_edit():
     assert edited.object_index == created.object_index
 
 
+@pytest.mark.parametrize("text, records", [(b"", 1), ("", 2)])
+def test_an_empty_opaque_text_is_recorded_once_if_it_is_of_bytes(text, records):
+    recorder = Recorder()
+    recorder.set_background_color(0x3060C0)
+    recorder.ext_text_out(4, 4, text, 2, (2, 3, 20, 15))
+    texts = [record for record in recorder.records if type(record).__name__ == "ExtTextOutW"]
+    assert len(texts) == records
+    live, played = RasterContext(32, 24), RasterContext(32, 24)
+    live.set_background_color(0x3060C0)
+    live.ext_text_out(4, 4, text, 2, (2, 3, 20, 15))
+    play(Metafile.from_bytes(recorder.to_bytes(frame=(0, 0, 3388, 3383))), played, rect=(0, 0, 128, 128))
+    assert played.image.tobytes() == live.image.tobytes()
+    assert len(live.image.getcolors()) == 2
+
+
 def test_recordings_play_back():
     recorder = Recorder()
     brush = recorder.create_brush(0, 0x0000FF, 0)

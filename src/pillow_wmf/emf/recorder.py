@@ -70,7 +70,7 @@ from ..limits import (
 )
 from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
 from ..numeric import float32, int32
-from ..objects import BitmapData, FontRequest, PlayedSource, RegionGeometry
+from ..objects import BitmapData, EncodedText, FontRequest, PlayedSource, RegionGeometry
 from ..paint import uses_source
 from ..palette import PC_EXPLICIT, PaletteIndex
 from ..raster import RasterContext
@@ -945,12 +945,12 @@ class Recorder(TraceContext):
         opaque = self._text_rectangle(state, rectangle) if rectangle is not None and options & ETO_OPAQUE else None
         if not content:
             if opaque is not None:
-                # GDI records the empty call, then fills the rectangle as glyph output.
-                records.append(self._text_record(state, a["x"], a["y"], "", options, rectangle, (), None))
                 bounds = self._clipped(state, opaque)
-                records.append(
-                    self._text_record(state, a["x"], a["y"], "", options | ETO_GLYPH_INDEX, rectangle, (), bounds)
-                )
+                if not isinstance(content, EncodedText):
+                    # GDI records the empty call of a wide string, then fills the rectangle as glyph output.
+                    records.append(self._text_record(state, a["x"], a["y"], "", options, rectangle, (), None))
+                    options |= ETO_GLYPH_INDEX
+                records.append(self._text_record(state, a["x"], a["y"], "", options, rectangle, (), bounds))
                 self._settle(state, bounds)  # The rectangle is painted, even inside a path bracket.
             return
         if options & ETO_PDY and not advances:
