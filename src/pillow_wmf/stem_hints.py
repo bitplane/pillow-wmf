@@ -33,6 +33,9 @@ STEPS = 128
 WIDER, NARROWER = Fraction(27, 40), Fraction(9, 25)
 # Between two usual widths that are both near enough, it is the narrower up to this share of the way to the other.
 NARROW_SHARE = Fraction(2, 3)
+# Of the usual widths between two that stems are compared with, the one nearest to this share of the way is next. Any
+# from 0.627 to 0.645 gives the widths in Windows' pictures of the Nimbus fonts and P052.
+BETWEEN = Fraction(7, 11)
 # A standard stem thinner than a pixel is drawn as wide as one, and tops that go to a zone of the font's family rise by
 # half of the difference, but by no more than this.
 MOST_RAISED = Fraction(3, 8)
@@ -168,11 +171,11 @@ def _nearest(value) -> int:
     return floor(value + Fraction(1, 2))
 
 
-def _used_widths(widths, scale, *, greatest=False):
+def _used_widths(widths, scale):
     """Those of a font's usual widths, the standard one first, that stems are compared with at a scale.
 
-    They are the standard width, the least, and then the middle one of those that aren't near either neighbour, until
-    there is none. A standard width of one pixel stands alone. With ``greatest``, that one comes before the middle ones.
+    They are the standard width, the least and the greatest, and then between any two of them the one nearest to
+    ``BETWEEN``, until all others are near one of them. A standard width of one pixel stands alone.
     """
     if not widths:
         return ()
@@ -182,14 +185,14 @@ def _used_widths(widths, scale, *, greatest=False):
         return used
     if (standard - listed[0]) * scale >= NARROWER:
         used.insert(0, listed[0])
-    if greatest and (listed[-1] - standard) * scale >= NARROWER:
+    if (listed[-1] - standard) * scale >= WIDER:
         used.append(listed[-1])
-    place = 0
-    while place <= len(used):
-        low, high = used[place - 1] if place else -inf, used[place] if place < len(used) else inf
+    place = 1
+    while place < len(used):
+        low, high = used[place - 1], used[place]
         between = [w for w in listed if (w - low) * scale >= WIDER and (high - w) * scale >= NARROWER]
         if between:
-            used.insert(place, between[len(between) // 2])
+            used.insert(place, min(between, key=lambda w: abs(w - low - (high - low) * BETWEEN)))
         else:
             place += 1
     return used
@@ -201,7 +204,7 @@ class StemGrid:
 
     def __init__(self, stems, scale, zones, widths, groups, smoothed, origin=0, touched=False):
         self._scale, self._smoothed, self._touched = Fraction(scale, 0x10000), smoothed, touched
-        self._widths = () if smoothed else _used_widths(widths, self._scale, greatest=touched)
+        self._widths = () if smoothed else _used_widths(widths, self._scale)
         self._origin = origin
         self._stems = sorted(filter(None, (self._placed(low, high, zones) for low, high in stems)))
         for group in groups:

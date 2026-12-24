@@ -187,10 +187,12 @@ def test_stems_near_a_usual_width_are_as_wide(widths, stem, expected):
     assert grid([(0, stem)], 20, widths=widths, smoothed=True)(stem) == [stem / 50]
 
 
-# What fonts of the Nimbus families list, the standard width first. The widths expected are Windows'.
+# What P052 and fonts of the Nimbus families list, the standard width first. The widths expected are Windows'.
 SANS_LYING = 81, 43, 46, 53, 57, 61, 68, 73, 78, 81, 91, 101, 104
 BOLD_LYING = 124, 61, 68, 73, 76, 80, 95, 106, 113, 118, 121, 124, 128
 ROMAN_STANDING = 138, 43, 61, 68, 93, 101, 126, 138, 148, 157, 161, 166, 178
+ROMAN_LYING = 38, 25, 29, 33, 38, 41, 44, 48, 54, 58, 62, 66, 105
+P052_LYING = 44, 31, 34, 38, 41, 44, 48, 51, 54, 58, 61, 64, 68
 ITALIC_LYING = 33, 23, 29, 33, 37, 41, 45, 49, 56, 63, 67, 72, 77
 
 
@@ -206,6 +208,11 @@ ITALIC_LYING = 33, 23, 29, 33, 37, 41, 45, 49, 56, 63, 67, 72, 77
         (ROMAN_STANDING, 12, 119, 1),
         (ROMAN_STANDING, 25, 94, 3),  # 101, not 93
         (ROMAN_STANDING, 17, 169, 3),  # 178
+        (SANS_LYING, 72, 68, 5),  # The bar of the "e".
+        (ROMAN_LYING, 60, 76, 4),  # 66, as 105 is taken first
+        (ROMAN_LYING, 72, 50, 3),  # Between 48 and 54.
+        (P052_LYING, 60, 77, 4),  # 68, the greatest
+        (P052_LYING, 67, 65, 5),
         (ITALIC_LYING, 26, 98, 3),  # The standard width is one pixel.
         (ITALIC_LYING, 22, 64, 1),
     ],
@@ -336,12 +343,6 @@ def test_thin_letters_of_cleartype_are_higher_by_the_least_usual_width(zone, wid
 def test_stems_keep_their_width_in_letters_that_paint_every_pixel_they_touch(stem, edges):
     moved = StemGrid([stem], round(20 * UNIT / 1000), ZONES, (), (), False, touched=True)
     assert [moved(edge) * 20 / 1000 for edge in stem] == pytest.approx(edges, abs=0.01)
-
-
-def test_the_greatest_usual_width_is_compared_before_the_middle_ones_in_such_letters():
-    widths = 44, 31, 34, 38, 41, 44, 48, 51, 54, 58, 61, 64, 68
-    moved = StemGrid([(0, 66)], round(72 * UNIT / 1000), None, widths, (), False, touched=True)
-    assert moved(66) - moved(0) == pytest.approx(68, abs=0.5)
 
 
 @pytest.mark.parametrize(("ghost", "place"), [((21, 0), 0), ((700, 680), 14), ((715, 695), 14)])
