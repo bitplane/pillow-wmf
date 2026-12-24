@@ -5,7 +5,7 @@ import struct
 import pytest
 
 from pillow_wmf import RasterContext
-from pillow_wmf.emf import Metafile, Recorder
+from pillow_wmf.emf import Metafile, Recorder, bitmaps
 from pillow_wmf.emf.player import Playback
 from pillow_wmf.objects import BitmapData, RegionGeometry
 from pillow_wmf.wmf import Metafile as WmfMetafile
@@ -45,6 +45,33 @@ def test_a_blend_of_negative_size_has_no_bounds(sizes):
     (record,) = recorded("AlphaBlend", recorder)
     assert bounds(record) == EMPTY
     assert (record.width, record.height, record.src_width, record.src_height) == sizes
+
+
+@pytest.mark.parametrize("core", (False, True))
+@pytest.mark.parametrize(
+    "place, drawn",
+    (((0, 0, 8, 6), True), ((3, 0, 5, 6), True), ((4, 0, 5, 6), False), ((9, 0, 1, 6), False), ((600, 0, 8, 6), False)),
+)
+@pytest.mark.parametrize("turned", (False, True))
+def test_a_source_that_its_transform_leaves_no_pixels_of_is_black_inside_the_bitmap(core, place, drawn, turned):
+    """Also for a BITMAPCOREHEADER, here with a table of palette indexes."""
+    width, height, scales = 8, 6, (1.0, 0.01)
+    if turned:
+        width, height, scales, place = height, width, scales[::-1], (place[1], place[0], place[3], place[2])
+    header = struct.pack("<IHHHH", 12, width, height, 1, 1) if core else dib(1, width, height).data[:40]
+    info, bits = header + struct.pack("<2H", 0, 1), bytes(4 * height)
+    start = 8 + struct.calcsize("<" + bitmaps.AlphaBlend.wire_layout)
+    fields = dict.fromkeys(bitmaps.AlphaBlend.fields, 0) | {"src_m11": scales[0], "src_m22": scales[1]}
+    fields |= dict(zip(("src_x", "src_y", "src_width", "src_height"), place, strict=True))
+    fields |= {"width": 8, "height": 6, "usage": 1, "blend": 0x00800000}
+    fields |= {"bitmap_offset": start, "bitmap_size": len(info)}
+    fields |= {"bits_offset": start + len(info), "bits_size": len(bits)}
+    metafile = Metafile.build([bitmaps.AlphaBlend(**fields, data=info + bits)], frame=(0, 0, 3388, 3383))
+    page = RasterContext(8, 6)
+    playback = Playback(metafile, page)
+    for index, record in enumerate(metafile.records):
+        playback.play_record(index, record)
+    assert (page.image.convert("L").getextrema() != (255, 255)) == drawn
 
 
 @pytest.mark.parametrize("sizes", SIZES)

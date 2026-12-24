@@ -420,13 +420,13 @@ def test_realized_metrics(fonts):
     turned = face.realize(Font(height=40, escapement=900, orientation=900, face_name=b""), (1, 1))
     assert (turned.matrix, turned.placement, turned.advance(26)) == ((0, -1, 1, 0), None, Fraction(277, 16))
     apart = face.realize(Font(height=40, escapement=900, face_name=b""), (1, 1))
-    assert (apart.oriented, apart.matrix, apart.placement) == ((900, 0, False), (1, 0, 0, 1), None)
+    assert (apart.oriented, apart.matrix, apart.placement) == ((900, 0, (1, 0, 0, 1)), (1, 0, 0, 1), None)
     # Each rule's height above the baseline, in pixels: the underline two design units below it.
     underlined = face.realize(Font(height=40, escapement=900, underline=1, strikeout=1, face_name=b""), (1, 1))
     assert underlined.rules == (-2, 8)
     # On an anisotropic page the run is laid out at the smaller axis's scale, then stretched.
     stretched = face.realize(Font(height=40, escapement=900, face_name=b""), (2, 1))
-    assert (stretched.vertical, stretched.oriented[3]) == (1, (2, 0, 0, 1))
+    assert (stretched.vertical, stretched.oriented[2]) == (1, (2, 0, 0, 1))
     assert face.realize(Font(height=40, escapement=900, underline=1, face_name=b""), (2, 1)).rules == (-2,)
     bold = face.realize(Font(height=40, escapement=900, weight=700, strikeout=1, face_name=b""), (1, 1))
     assert bold.rules == (8,)
