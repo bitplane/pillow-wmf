@@ -33,7 +33,7 @@ from .outline_scan import (
     smoothed_mask,
     spread,
 )
-from .postscript_outline import covering_samples, loses_edges, paints_touched, postscript_contours
+from .postscript_outline import covering_samples, loses_edges, paints_touched, postscript_contours, whole_advance
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
 from .text_math import glyph_rotation
 
@@ -758,6 +758,8 @@ class TransformedFont(OutlineFont):
         bold = 1 if bold and self.widened and units else 0
         # Rounded half up at the transformed x axis's whole pixels per em, for PostScript outlines always.
         em = int(sqrt(float(a) ** 2 + float(c) ** 2) * self.units_per_em + 0.5)
+        if self.postscript:
+            return whole_advance(units, em, self.units_per_em)
         return int(Fraction(units * em, self.units_per_em) + Fraction(1, 2)) + bold
 
     def vertical(self, units: int) -> tuple[int, int]:

@@ -12,6 +12,7 @@ from typing import NamedTuple
 from .font_scaler import fix
 from .font_tables import STANDARD_STEM
 from .freetype_face import fine_points
+from .mapping import rounded
 from .outline_scan import cubic_lines
 from .smoothing import GRAY_SAMPLES
 
@@ -61,6 +62,14 @@ def loses_edges(stem, across) -> bool:
     ``stem`` at ``across`` pixels per font unit. In fonts that state none they never are. Windows' pictures put the
     border between 1.44 and 1.6 pixels."""
     return stem != STANDARD_STEM and stem * across < 1.5
+
+
+def whole_advance(units, em: int, units_per_em: int) -> int:
+    """The pixels of an advance at an em of whole pixels. The units a pixel, in 16.16, decide what is halfway."""
+    if not em:
+        return 0
+    per_pixel = rounded(Fraction(units_per_em << 16, em))
+    return rounded(Fraction(units << 16, per_pixel) if per_pixel else Fraction(units * em, units_per_em))
 
 
 def reaches_a_row(heights, scale) -> bool:

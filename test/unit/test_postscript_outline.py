@@ -16,7 +16,13 @@ from pillow_wmf.constants import TA_BASELINE
 from pillow_wmf.font_tables import STANDARD_STEM, StandardStems, _standard_stem
 from pillow_wmf.freetype_face import Face
 from pillow_wmf.outline_scan import covered_runs, scan_outline, touched_runs
-from pillow_wmf.postscript_outline import PlainOutline, covering_samples, postscript_contours, stem_darkening
+from pillow_wmf.postscript_outline import (
+    PlainOutline,
+    covering_samples,
+    postscript_contours,
+    stem_darkening,
+    whole_advance,
+)
 from pillow_wmf.smoothing import gray_levels, smeared_samples
 from pillow_wmf.wmf.objects import Font
 
@@ -300,6 +306,20 @@ def test_advances_take_an_em_of_whole_pixels():
     assert second_letter(face, 20) == 13  # 12.5, up
     assert second_letter(face, 12) == 8  # 7.5
     assert second_letter(face, 20, width=3) == 3  # 0.625 of 5 is 3.1, of 4.8 it is 3.
+
+
+# All of them end in half a pixel.
+@pytest.mark.parametrize(
+    ("units", "em", "pixels"),
+    [(450, 50, 23), (450, 70, 31), (450, 90, 40), (450, 130, 59), (580, 125, 73), (580, 275, 159)],
+)
+def test_the_units_a_pixel_decide_what_is_halfway(units, em, pixels):
+    assert whole_advance(units, em, 1000) == pixels
+
+
+def test_an_advance_at_any_size_is_a_number():
+    assert whole_advance(500, 0, 1000) == 0
+    assert whole_advance(500, 1 << 30, 1000) == 1 << 29
 
 
 @pytest.mark.parametrize(("em", "above", "below"), [(5, 4, 1), (15, 12, 3), (20, 16, 4)])

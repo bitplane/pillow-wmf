@@ -31,7 +31,14 @@ from .glyph import Glyph, GlyphCache, RealizedFont, cleartype_end, cleartype_sta
 from .mapping import rounded
 from .numeric import float32, half_away
 from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
-from .postscript_outline import PlainOutline, covering_samples, loses_edges, paints_touched, postscript_contours
+from .postscript_outline import (
+    PlainOutline,
+    covering_samples,
+    loses_edges,
+    paints_touched,
+    postscript_contours,
+    whole_advance,
+)
 from .smoothing import GRAY_SAMPLES
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
 from .transformed_font import most_pixels
@@ -216,12 +223,12 @@ class RasterFont(RealizedFont):
         return hinting_target(self.smoothing)
 
     def _scaled_advance(self, index) -> int:
-        scale = self.advance_fixed
+        scale, units = self.advance_fixed, self.design_advances.get(index, 0)
         if self.postscript:
             # Other than the outlines, the advances are those of an em that is a whole number of pixels wide.
-            units = self.font.units_per_EM
-            scale = Fraction(rounded(scale * units), units)
-        return rounded(self.design_advances.get(index, 0) * scale)
+            em = self.font.units_per_EM
+            return whole_advance(units, rounded(scale * em), em)
+        return rounded(units * scale)
 
     def _advance(self, index):
         """A glyph's advance in pixels without simulated styles, and the transformed font that draws it unsmoothed,
