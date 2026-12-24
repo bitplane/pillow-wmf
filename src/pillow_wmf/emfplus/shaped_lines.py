@@ -647,8 +647,11 @@ class ShapedLines(Layout):
         return self.shaped.run_at(at).level
 
     def _boundary(self, line: Line, at: int, step: int) -> int:
-        """The next place on a line, from one on, that is not between characters of one glyph."""
-        while line.start + at in self.shaped.joined:
+        """The next place on a line, from one on, that is not between characters of one glyph.
+
+        The ends of the line are places too, also where the line was broken between such characters.
+        """
+        while 0 < at < line.end - line.start and line.start + at in self.shaped.joined:
             at += step
         return at
 
