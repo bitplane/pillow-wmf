@@ -13,6 +13,7 @@ from arabic_font import LEGACY_FAMILY as LEGACY
 from arabic_font import MARKS_FAMILY as JOINED
 from arabic_font import NUMBERS_FAMILY
 from bidi_font import FAMILY as BIDI
+from cff_font import FAMILY as CFF
 from dbcs_cases import EXTENDED_FAMILY as EASTERN
 from emfplus_fixtures import picture
 from emfplus_text_fixtures import (
@@ -2305,6 +2306,73 @@ def static_weights(sheet):
         sheet.string("AB", rect, 19.0, style=style, family=family, **TIGHT)
 
 
+def slanted_ink(sheet):
+    """Tight text in a simulated italic, whose slanted letters reach past the ends of the line: in italic and in bold
+    italic, and with letters that reach furthest at their feet, their middle and their tops.
+
+    The first rows have fonts with TrueType outlines, one of them in whole pixels, and one line in a font with
+    PostScript ones. Then come lines about their middle and before their end, one with margins and one not fitted to the
+    grid. Last are letters of more than 50 pixels per em, which bold thickens by outline, and ``DrawDriverString``.
+    """
+    italic, both, rounded = ITALIC, BOLD | ITALIC, f"{FAMILY} Rounded"
+    rows = (
+        (1, 9.6, ((FAMILY, italic, "BAA"), (FAMILY, both, "BAA"), (rounded, italic, "ABA"), (rounded, both, "BAB"))),
+        (13, 13.0, ((FAMILY, both, "BAA"), (rounded, italic, "BAB"), (rounded, both, "ABA"))),
+        (28, 19.0, ((FAMILY, both, "ABA"), (CFF, italic, "BAA"), (rounded, both, "BAA"))),
+    )
+    for y, size, cells in rows:
+        for column, (family, style, text) in enumerate(cells):
+            sheet.string(text, (2 + 2.15 * size * column, y, 0, 0), size, style=style, family=family, **TIGHT)
+    sheet.string("BAA", (20, 47, 0, 0), 18.7, style=both, alignment=CENTER, **TIGHT)
+    sheet.string("BAB", (79, 47, 0, 0), 18.7, style=both, alignment=FAR, **TIGHT)
+    sheet.string("BAA", (84, 47, 0, 0), 18.7, style=both, corners=False)
+    sheet.string("BAB", (2, 66, 0, 0), 14.6, style=italic, corners=False)
+    sheet.hint(UNFITTED)
+    sheet.string("BAA", (92, 67, 0, 0), 17.0, style=both, **TIGHT)
+    sheet.hint(FITTED)
+    sheet.string("AB", (2, 84, 0, 0), 55.0, style=both, **TIGHT)
+    sheet.text("BAA", (86, 124), 19.0, options=CHARACTERS | ADVANCE, style=both)
+
+
+def slanted_ink_turned(sheet):
+    """Tight text in a simulated italic under transforms, in columns with letters on their side and upright, and with the
+    hints that smooth it."""
+    italic, both = ITALIC, BOLD | ITALIC
+    cells = (
+        ((2.0, 0.0, 0.0, 1.0, 3, 2), 9.6, italic, "BAA"),
+        ((2.0, 0.0, 0.0, 1.0, 47, 2), 12.4, both, "BAA"),
+        ((0.5, 0.0, 0.0, 1.0, 104, 2), 19.0, both, "BAA"),
+        ((1.0, 0.0, 0.0, 2.0, 3, 16), 12.4, italic, "BAA"),
+        ((1.0, 0.0, 0.0, 2.0, 32, 16), 9.6, both, "ABA"),
+        ((-1.0, 0.0, 0.0, 1.0, 84, 18), 14.6, both, "BAA"),
+        ((-1.0, 0.0, 0.0, -1.0, 122, 42), 14.6, italic, "BAA"),
+        ((0.0, 1.0, -1.0, 0.0, 20, 46), 14.6, italic, "BAA"),
+        ((0.0, 1.0, -1.0, 0.0, 40, 46), 14.6, both, "BAA"),
+        ((0.0, -1.0, 1.0, 0.0, 42, 76), 14.6, both, "BAB"),
+    )
+    for matrix, size, style, text in cells:
+        sheet.add(Save(0), SetWorldTransform(matrix))
+        sheet.string(text, (0, 0, 0, 0), size, style=style, **TIGHT)
+        sheet.add(Restore(0))
+    columns = (
+        (UPRIGHT, italic, "BAB", 14.6),
+        (UPRIGHT, both, "BAB", 12.4),
+        (UPRIGHT, italic, "\uac00\uac00", 11.0),
+        (UPRIGHT, both, "\uac00\uac00", 14.6),
+        (UPRIGHT, both, "\u4e00\u4e00", 9.6),
+        (UPRIGHT_CFF, italic, "\uac00\uac00", 12.4),
+        (UPRIGHT_CFF, both, "\uac00\uac00", 12.4),
+    )
+    for index, (family, style, text, size) in enumerate(columns):
+        rect = (65 + 16 * (index % 4), 46 + 40 * (index // 4), 0, 0)
+        flags = VERTICAL | Flag.NO_FONT_FALLBACK
+        sheet.string(text, rect, size, style=style, family=family, flags=flags, **TIGHT)
+    for row, hint in enumerate((SMOOTH_FITTED, CLEAR)):
+        sheet.hint(hint)
+        for column, style in enumerate((italic, both)):
+            sheet.string("BA", (4 + 30 * column, 82 + 20 * row, 0, 0), 18.0, style=style, **TIGHT)
+
+
 def light_styles(sheet):
     """Bold text in Light and in the default style, fitted to the grid and not, whose advances differ."""
     families = (WEIGHTS[name].family for name in ("weights.ttf", "weights.otf"))
@@ -2524,6 +2592,8 @@ SHEETS = {
     "gaps": gaps,
     "named-styles": named_styles,
     "static-weights": static_weights,
+    "slanted-ink": slanted_ink,
+    "slanted-ink-turned": slanted_ink_turned,
     "light-styles": light_styles,
 }
 

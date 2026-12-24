@@ -167,6 +167,32 @@ def test_ink_is_measured_in_sixths_of_pixels(face):
     assert ink == pytest.approx([-1 / 72, 42 / 72], abs=1e-4)
 
 
+@pytest.mark.parametrize(
+    ("em", "bold", "sixths"),
+    [
+        (9.7, False, (3, 37)),
+        # Bold repeats the bitmap a pixel further, and above 50 pixels per em it moves the outline.
+        (9.7, True, (3, 43)),
+        (60.0, False, (18, 222)),
+        (60.0, True, (18, 237)),
+    ],
+)
+def test_the_ink_of_a_simulated_italic_is_slanted(face, em, bold, sixths):
+    """The foot of the A ends at 0.55 of the em without a slant, and its top, at 0.2 of the em, reaches further with it."""
+    options = {"embolden": bold, "oblique": True}
+    index, linear = face.cmap[ord("A")], (1.0, 0.0, 0.0, 1.0)
+    measures = CompatibleMeasures.create(face, em, linear, **options)
+    assert [value / 65536 * round(em) * 6 for value in measures.ink(index)] == pytest.approx(sixths, abs=0.1)
+    assert measures.advance(index) == CompatibleMeasures.create(face, em, linear, embolden=bold).advance(index)
+
+
+@pytest.mark.parametrize("style", [FontStyle.ITALIC, FontStyle.BOLD | FontStyle.ITALIC])
+def test_slanted_ink_stays_within_a_line_without_margins(fonts, style):
+    """The line is 19.95 pixels long, and its letters move together where the slant would take them out of it."""
+    image = drawn(fonts, "BA", (20, 20, 0, 0), 19.0, hint=FITTED, style=style, **PLAIN)
+    assert (ink(image)[0], ink(image)[2]) == (20, 40)
+
+
 def test_hidden_ampersands_take_no_part_in_the_adjustment(fonts):
     """At 6.6 pixels per em a B of 2.97 has 3, and five of them have to be as long as 14.85."""
     for size in (5.6, 6.6, 7.8):

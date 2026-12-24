@@ -246,7 +246,8 @@ class GlyphSource(OutlineFont):
         Upright and vertical text has one box for all of an outline, other text one for each row of
         its samples, from the top. GDI+ counts these only to the begin of the last one.
         """
-        xx, xy, yx, yy = self.em
+        # A simulated italic counts as turned too, but not that of ordinary letters with TrueType outlines.
+        xx, xy, yx, yy = self._leaned() if self.upright or self.postscript else self.em
         smeared = self._smeared() and xx > 0 and yy > 0 and not xy and not yx
         contours = self._sample_contours(index, SIXTHS, 1, bold=self.embolden and not smeared)
         if not contours:
@@ -415,6 +416,8 @@ class CompatibleMeasures:
 
     face: FontFace
     source: GlyphSource
+    # The same glyphs with the slant of a simulated italic, which changes their ink alone.
+    slanted: GlyphSource
     # Whole pixels per em where the font's tables can have advances for them, else 0.
     tabled: int
     # How much of the em, along the baseline, lies between pixels side by side and above each other.
@@ -431,13 +434,19 @@ class CompatibleMeasures:
         embolden: bool,
         natural: bool = False,
         drawn: bool = False,
+        oblique: bool = False,
+        upright: bool = False,
     ):
         """None for text at an angle, which keeps the font's own measures."""
         em, whole = raster_em(size, linear, whole=True)
         if all(em):
             return None
         smoothing = Smoothing.CLEAR_TYPE if natural else Smoothing.NONE
-        source = GlyphSource.create(face, em, whole, smoothing=smoothing, embolden=embolden)
+        source = slanted = GlyphSource.create(face, em, whole, smoothing=smoothing, embolden=embolden)
+        if oblique:
+            slanted = GlyphSource.create(
+                face, em, whole, smoothing=smoothing, embolden=embolden, oblique=True, upright=upright
+            )
         xx, xy, yx, yy = (float32(value / 65536) for value in em)
         determinant = float32(float32(yy * xx) - float32(xy * yx))
         across = up = 0.0
@@ -448,7 +457,7 @@ class CompatibleMeasures:
         if face.variable and (drawn or face.truetype and not embolden):
             # Exact halves are rounded up in a varied glyph's width.
             tabled = False
-        return cls(face, source, whole if tabled else 0, across, up)
+        return cls(face, source, slanted, whole if tabled else 0, across, up)
 
     def advance(self, index: int) -> int:
         source = self.source
@@ -493,7 +502,7 @@ class CompatibleMeasures:
             return 0, 0
         ends = [
             float32(float32(up * y) + float32(float32(x * float32(1 / SIXTHS)) * across))
-            for left, right, bottom, top in self.source.extents(index)
+            for left, right, bottom, top in self.slanted.extents(index)
             for x in (left, right)
             for y in (bottom, top)
         ]
