@@ -58,9 +58,9 @@ def paints_touched(pixels_per_em, samples) -> bool:
 
 
 def loses_edges(stem, across) -> bool:
-    """Whether unsmoothed letters are drawn without the pixels just inside their edges, by the wider of
-    the font's standard stems, ``stem``, at ``across`` pixels per font unit. In fonts that state none they never are.
-    Windows' pictures put the border between 1.44 and 1.6 pixels."""
+    """Whether unsmoothed letters are drawn without the pixels just inside their edges, by the wider of the font's
+    standard stems, ``stem``, at ``across`` pixels per font unit. In fonts that state none they never are. Windows'
+    pictures put the border between 1.44 and 1.6 pixels."""
     return stem != STANDARD_STEM and stem * across < 1.5
 
 
