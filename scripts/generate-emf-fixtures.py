@@ -15,6 +15,7 @@ import aligned_extent_fixtures
 import alpha_bitfields_cases
 import alpha_flag_cases
 import axis_cases
+import bold_letter_fixtures
 import broken_fonts
 import centred_text_cases
 import cleartype_reach_fixtures
@@ -467,6 +468,7 @@ def drawings():
     yield from stretched_text_cases.emf_cases()
     yield from fitted_text_cases.emf_cases()
     yield from large_arc_fixtures.cases()
+    yield from bold_letter_fixtures.cases()
     yield from composite_fixtures.cases()
     yield from samples_fixtures.cases()
     yield from moves_fixtures.cases()

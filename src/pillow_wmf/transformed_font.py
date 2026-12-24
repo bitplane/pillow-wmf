@@ -302,18 +302,7 @@ class TransformedFont(OutlineFont):
         return self._sampled(index, max_pixels) if self.smoothing else self._scan(index, max_pixels)
 
     def _scan(self, index, max_pixels):
-        most = min(max_pixels, most_pixels(None))
-        glyph = super()._scan(index, most)
-        if self._glyph_matrix(index)[0] >= 0 or not self._smeared() or self.postscript:
-            return glyph
-        # Simulated bold that smears to the left loses the ink of rows that spans no pixel centre, but not its place.
-        kept = super()._scan(index, most, across=False)
-        pixels, (width, _), (pitch, height) = bytearray(len(glyph.pixels)), glyph.size, kept.size
-        left, top = (inner - outer for inner, outer in zip(kept.bearing, glyph.bearing, strict=True))
-        for row in range(height):
-            start = (top + row) * width + left
-            pixels[start : start + pitch] = kept.pixels[row * pitch : (row + 1) * pitch]
-        return replace(glyph, pixels=bytes(pixels))
+        return super()._scan(index, min(max_pixels, most_pixels(None)))
 
     def _touched(self) -> bool:
         if not self.postscript:
