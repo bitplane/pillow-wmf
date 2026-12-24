@@ -133,6 +133,10 @@ class OutlineFont:
         pixels = spread(pixels, (sign(a), sign(c)), strength + 1)
         return spread(pixels, (sign(b), sign(d)), strength)
 
+    def _instructed(self, index, scale, contours):
+        """An outline as the font's instructions fit it, between the two steps of its scaling."""
+        return contours
+
     # Outlines
 
     def _ft_face(self):
@@ -164,6 +168,8 @@ class OutlineFont:
                 return index, [], True
             raw = list(raw_contours(outline, 64 if arcs else self.pieces))
         stage = offset_contours(raw, scale, self._component_offsets(index, scale))
+        if not arcs:
+            stage = self._instructed(index, scale, stage)
         if bold is None:
             # A glyph filled as an outline has no bitmap to embolden.
             bold = self.embolden and (arcs or not self._smeared())

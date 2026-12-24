@@ -93,6 +93,8 @@ class Scaler:
     # The pixels per em that choose dropout control: those of each axis's larger component.
     pixels_across: int
     pixels_per_em: int
+    # The 16.16 pixels per em that the first step scales each axis to.
+    per_em: tuple[int, int]
     # Whether an axis lies at 45 degrees. The outline then moves right by a 64th
     # of a sample before its bitmap is scanned, off the centres along its edges:
     # of a pixel, or of a ClearType column, once the points are overscaled.
@@ -122,6 +124,7 @@ class Scaler:
             turn=(yx, yy, -xx, -xy),
             pixels_across=self.pixels_per_em,
             pixels_per_em=self.pixels_across,
+            per_em=self.per_em[::-1],
         )
 
 
@@ -221,7 +224,8 @@ def _fitted_scaler(rest, units_per_em, whole):
         scale_x, scale_y = (value + 0x8000 & ~0xFFFF for value in (scale_x, scale_y))
         if not scale_x or not scale_y:
             return None
-    return Scaler(_axis(scale_x, units_per_em), _axis(scale_y, units_per_em), turn, *pixels, _diagonal(*rest))
+    ems = scale_x, scale_y
+    return Scaler(*(_axis(em, units_per_em) for em in ems), turn, *pixels, ems, _diagonal(*rest))
 
 
 def em_scaler(em, units_per_em, *, fitted=True, whole=False) -> Scaler | None:
@@ -238,8 +242,9 @@ def em_scaler(em, units_per_em, *, fitted=True, whole=False) -> Scaler | None:
     if not (xx or xy) or not (yx or yy):
         return None
     turn = tuple(fix_div(value, units_per_em << 16) for value in (xx, xy, yx, yy))
-    pixels = (max(map(abs, axis)) + 0x8000 >> 16 for axis in ((xx, xy), (yx, yy)))
-    return Scaler(_notional, _notional, turn, *pixels, _diagonal(xx, xy, yx, yy), fitted=False)
+    ems = tuple(max(map(abs, axis)) for axis in ((xx, xy), (yx, yy)))
+    pixels = (value + 0x8000 >> 16 for value in ems)
+    return Scaler(_notional, _notional, turn, *pixels, ems, _diagonal(xx, xy, yx, yy), fitted=False)
 
 
 def _notional(value):
