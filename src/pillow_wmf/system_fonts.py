@@ -716,6 +716,9 @@ class SystemFontCollection(FontCollection):
                 return face
         return None
 
+    def _stand_in_text(self, request):
+        return self._installed_choice(request, False) or self._stand_in("")
+
     def covering_face(self, request, codepoint):
         """The best ranked installed face with a glyph for a character, as the host may differ from Windows.
 

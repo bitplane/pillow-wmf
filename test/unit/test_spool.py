@@ -527,7 +527,7 @@ PARTS = [
     ("layout-ltsh", "AB"),
     ("composite", "AB12"),
 ]
-PARTS += [("upright", "A1B"), ("curves", "AB")]
+PARTS += [("upright", "A1B"), ("curves", "DO")]
 
 
 @pytest.mark.parametrize("playback", ["gdi", "gdi+"])

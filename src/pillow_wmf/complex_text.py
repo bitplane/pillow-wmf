@@ -69,6 +69,7 @@ from typing import NamedTuple
 
 from .bidi import VARIATIONS, combining, level_runs, mirrored, zero_width
 from .bidi_classes import KINDS, LATIN, Shape, Trait, kind_of
+from .bitmap_font import is_control
 from .budget import charge_bitmap_work
 from .characters import CIRCLE, GRAPHEME_JOINER, JOINERS, VARIATION_SELECTORS, ZERO_WIDTH_SPACE
 from .constants import ETO_OPAQUE, GM_ADVANCED, TA_BASELINE
@@ -79,7 +80,7 @@ from .objects import GlyphIndices, UnicodeText
 from .opentype import MARK
 from .shaping import attaches, circled, clusters, joining_forms, marked_letters, syriac_forms, uncircled
 from .text import LANGUAGE_PACK_FACE
-from .text_encoding import blank_control
+from .text_encoding import blank_control, private_use
 from .text_layout import TextAlignment, TextLayout, carried_space
 from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kashidas, space_item
 
@@ -101,8 +102,11 @@ _BEYOND = (
     "SimSun-ExtG",
 )
 _WITH_EMOJI = frozenset(("segoe ui emoji", "segoe ui symbol"))
-# The categories of arrows and symbols.
+# The categories of arrows and symbols. Those before the arrows go as letters do.
 _SIGNS = frozenset(("So", "Sm"))
+_FIRST_SIGN = "\u2190"
+# The spaces of a width of their own that stay with a font without them.
+_WIDE_SPACES = frozenset(map(chr, range(0x2000, 0x200B)))
 _ORDINARY_DIGITS = range(ord("0"), ord("9") + 1)
 # The letters that a font without substitutions for a script needs both of, or Windows draws it in another.
 _BOTH_LETTERS = {"THAI": (0xE01, 0xE02), "HEBREW": (0x5D0, 0x5D1)}
@@ -398,9 +402,13 @@ def _lacks_ordinary_digits(face):
     )
 
 
+def _is_sign(character):
+    return character >= _FIRST_SIGN and unicodedata.category(character) in _SIGNS
+
+
 def takes_signs(characters, request, face, fonts):
     """Whether one of the fonts that Windows has for symbols is there and draws one of a text, not ``face``."""
-    signs = {one for one in characters if unicodedata.category(one) in _SIGNS} if face.outline else ()
+    signs = set(filter(_is_sign, characters)) if face.outline else ()
     lacked = {ord(sign) for sign in signs if ord(sign) not in face.cmap}
     leaves = {ord(sign) for sign in signs if _leaves_to_emoji(sign, face, face.cmap)}
     return any(
@@ -410,13 +418,52 @@ def takes_signs(characters, request, face, fonts):
     )
 
 
+def _lacks(character, face):
+    """Whether Windows looks for a character of no complex script in another font as ``face`` lacks it.
+
+    One for private use, or a space of a width of its own, stays with the font.
+    """
+    return not (
+        face.cmap.get(ord(character))
+        or is_control(character)
+        or private_use(ord(character))
+        or character in _WIDE_SPACES
+        or (joining_type(character) == "T" and character != "\xad")
+        or zero_width(character)
+        or character in VARIATIONS
+    )
+
+
+def lacks_letters(characters, face):
+    """Whether the language pack looks through a text for what an outline ``face`` lacks, and there is something.
+
+    It leaves the text of a font whose advances are whole pixels to GDI, which draws the font's glyph 0. In a font
+    that substitutes Latin glyphs it also draws the wide spaces that the font lacks, as the ordinary one.
+    """
+    if not face.outline or face.symbol or face.whole_advances or face.turned is not None:
+        return False
+    spaces = _WIDE_SPACES if WESTERN_ENGINE.tag in face.substituted_scripts else ()
+    return any(_lacks(one, face) or (one in spaces and not face.cmap.get(ord(one))) for one in _whole(characters))
+
+
+def takes_letters(characters, request, face, fonts):
+    """Whether a text ``lacks_letters`` of which some come from another font, and not from a link of ``face``."""
+    if not lacks_letters(characters, face):
+        return False
+    lacked = {one for one in _whole(characters) if _lacks(one, face)}
+    return not lacked or any(fonts.letter_fallback(request, face, ord(one)) for one in lacked)
+
+
 def _leaves_to_emoji(character, face, cmap):
     """Whether Windows takes a symbol from its font of emoji, if that has it, even though ``face`` has it too.
 
     It leaves its own two fonts for symbols alone, and those with western letters, which it tells by the letter b.
     """
     return (
-        unicodedata.category(character) == "So" and face.family.casefold() not in _WITH_EMOJI and not cmap.get(ord("b"))
+        _is_sign(character)
+        and unicodedata.category(character) == "So"
+        and face.family.casefold() not in _WITH_EMOJI
+        and not cmap.get(ord("b"))
     )
 
 
@@ -604,7 +651,10 @@ class _Strike:
     @cached_property
     def cmap(self):
         if self.face.outline:
-            return self.face.cmap
+            spaces = _WIDE_SPACES if WESTERN_ENGINE.tag in self.face.substituted_scripts else ()
+            blank = self.face.cmap.get(32, 0)
+            lacked = {code: blank for code in map(ord, spaces) if not self.face.cmap.get(code)}
+            return self.face.cmap | lacked if lacked else self.face.cmap
         # A raster or vector face maps characters once realized, and the index of a glyph is its byte code.
         primary = self.font.primary
         return {character: primary.character_code(chr(character)) for character, slot in primary.cmap.items() if slot}
@@ -886,7 +936,7 @@ class ComplexRun:
         self.opaque = bool(run.options & ETO_OPAQUE)
         self.explicit = list(run.advances)
         self.strike = _Strike(context, request, run.face)
-        self._fallback, self._others = None, {}
+        self._fallback, self._letters, self._others = None, {}, {}
         runs = level_runs(characters, reversed_reading)
         self.items = [item for backward, clusters, control in runs for item in self._items(backward, clusters, control)]
         if self.explicit:
@@ -972,12 +1022,16 @@ class ComplexRun:
             return not all(self.strike.cmap.get(ord(digit)) for digit in _DIGITS[script])
         if script == NUMBER and self._digits:
             return self._digits
-        if joining_type(character) == "T" or zero_width(character) or character in VARIATIONS:
+        letter = script not in ENGINES and character < "\U00010000" and self.strike.face.outline
+        lacked = letter and _lacks(character, self.strike.face)
+        if not lacked and (joining_type(character) == "T" or zero_width(character) or character in VARIATIONS):
             return None
         if script in ENGINES and ENGINES[script].syllables and _is_mark(character):
             return None
-        if (character > "\uffff" or unicodedata.category(character) in _SIGNS) and (other := self._other(character)):
+        if (character > "\uffff" or _is_sign(character)) and (other := self._other(character)):
             return other
+        if letter:
+            return (lacked and self._letter(character)) or False
         return not self.strike.cmap.get(ord(character)) and (character < "\U00010000" or script in ENGINES)
 
     @cached_property
@@ -1044,7 +1098,7 @@ class ComplexRun:
         elif (
             backward
             or script in (COMMON, *_DIGITS)
-            or "latn" in strike.face.substituted_scripts
+            or ("latn" in strike.face.substituted_scripts and not any(_lacks(one, strike.face) for one in _whole(text)))
             or (script not in ENGINES or script in _UNIVERSAL)
             and any(zero_width(character) or _is_mark(character) for character in text)
         ):
@@ -1159,6 +1213,19 @@ class ComplexRun:
             face = self.context.fonts.arabic_fallback(request, self.characters, self.strike.face)
             self._fallback = () if face is None else self._scaled(request, face)
         return self._fallback or None
+
+    def _letter(self, character):
+        """The strike of the face that draws a letter or a sign that the run's own lacks, None where that draws it."""
+        own, code = self.strike, ord(character)
+        found = self.context.fonts.letter_fallback(own.request, own.face, code)
+        if found is None:
+            return None
+        family, face = found
+        if family not in self._letters:
+            charset = 0 if family == FALLBACK_FACE else 1
+            request = replace(own.request, face_name=family, charset=charset, underline=False, strikeout=False)
+            self._letters[family] = self._scaled(request, face)
+        return self._letters[family] if face.cmap.get(code) else self._other(character) or self._letters[family]
 
     def _other(self, character):
         """The strike of the face that draws a symbol or a character beyond U+FFFF; None where the run's own does."""

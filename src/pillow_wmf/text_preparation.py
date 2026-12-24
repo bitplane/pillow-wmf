@@ -7,7 +7,7 @@ from dataclasses import replace
 from itertools import chain
 
 from .budget import charge_bitmap_work, hold_memory
-from .complex_text import ComplexRun, has_complex, lacking, takes_signs
+from .complex_text import ComplexRun, has_complex, lacking, takes_letters, takes_signs
 from .constants import (
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
@@ -200,7 +200,11 @@ class TextPreparation(LanguagePackText):
             turns,
         )
         analysed = language_pack and self._analysed(face)
-        if analysed and (has_complex(characters, face, explicit) or takes_signs(characters, request, face, self.fonts)):
+        if analysed and (
+            has_complex(characters, face, explicit)
+            or takes_signs(characters, request, face, self.fonts)
+            or takes_letters(characters, request, face, self.fonts)
+        ):
             return self._complex_text(args, run, reversed_reading)
         if oriented and language_pack and self.measuring:
             return self._recorded_language_pack_text(run, reversed_reading)
