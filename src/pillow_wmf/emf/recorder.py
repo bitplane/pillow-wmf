@@ -1807,7 +1807,7 @@ _NULL_FAILS = {
     "paint_region": ("region",),
     "invert_region": ("region",),
 }
-# Calls that build the open path.
+# Calls that can change the clip region.
 _CLIP_CALLS = frozenset(
     (
         "intersect_clip_rect",
@@ -1820,6 +1820,7 @@ _CLIP_CALLS = frozenset(
         "restore_dc",
     )
 )
+# Calls that build the open path.
 _PATH_CALLS = frozenset(
     (
         "move_to",
