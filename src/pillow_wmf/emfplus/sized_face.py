@@ -242,7 +242,7 @@ class SizedFace:
         value = rounded(f32(float32(width * self.ideal_unit) * self.tracking))
         # GDI+ itself makes the glyphs of simulated bold wider, by the same number whatever the size, unless
         # the font has as many units as a block.
-        bold = self.text.wider and self.units != IDEAL and not upright
+        bold = self.text.bold and self.text.wider and self.units != IDEAL and not upright
         wider = (2 * self.units - 1) // 100 if bold else 0
         return value + wider if value else 0
 

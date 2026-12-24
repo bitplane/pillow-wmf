@@ -67,6 +67,7 @@ class Styled:
     # Whether ``head`` calls it bold, as ``OS/2`` does unless told.
     bold: bool | None = None
     weight: int = 400
+    width: int = 5
     postscript: bool = False
     # Places to give the instances after the font is built, outside of their axes.
     moved: dict = field(default_factory=dict)
@@ -217,7 +218,7 @@ FONTS = {
         {"wght": weights(300, 400, 600, 700, 900)},
     ),
 }
-BOLD_FLAG = 0x20
+BOLD_FLAG, OBLIQUE_FLAG = 0x20, 0x200
 # Fonts of one weight, without axes. In some the flag for bold contradicts the weight.
 STATIC = {
     f"static-{kind}-{weight}{'-flag' * flagged}".lower(): Styled(
@@ -303,8 +304,29 @@ SEPARATE = {
     **{f"group-{NAMES[weight].lower()}.ttf": member(GROUPED, weight) for weight in (300, 400, 600, 700)},
     **{f"pair-{NAMES[weight].lower()}.otf": member(PAIRED, weight, postscript=True) for weight in (300, 400)},
 }
-FONTS |= WEIGHTS | SEPARATE
-SHEETS = "styles.ttf", "styles.otf", *WEIGHTS, *SEPARATE
+# Families that are one by the words in their names alone, of which the tables say something else.
+CONTRARY = {
+    "slope-regular.ttf": Styled("Pillow WMF Slope", {}, axes=()),
+    "slope-oblique.ttf": Styled("Pillow WMF Slope Oblique", {}, axes=()),
+    "slope-bold-italic.ttf": Styled("Pillow WMF Slope Bold Italic", {}, axes=()),
+    "words-regular.ttf": Styled("Pillow WMF Words", {}, axes=()),
+    "words-oblique.ttf": Styled("Pillow WMF Words Oblique", {}, axes=()),
+    "words-black.ttf": Styled("Pillow WMF Words Black", {}, axes=()),
+    "near-regular.ttf": Styled("Pillow WMF Near", {}, axes=()),
+    "near-medium.ttf": Styled("Pillow WMF Near Medium", {}, axes=(), weight=375),
+    "width-regular.ttf": Styled("Pillow WMF Width", {}, axes=()),
+    "width-condensed.ttf": Styled("Pillow WMF Width Condensed", {}, axes=(), weight=600),
+    "lean-regular.ttf": Styled("Pillow WMF Lean", {}, axes=()),
+    "lean-italic.ttf": Styled("Pillow WMF Lean Italic", {}, axes=(), selection=OBLIQUE_FLAG),
+    # The one has a bold oblique font but no oblique one, the other a semibold italic one but no bold italic one.
+    "both-regular.ttf": Styled("Pillow WMF Both", {}, axes=()),
+    "both-bold-oblique.ttf": Styled("Pillow WMF Both Bold Oblique", {}, axes=()),
+    "tilt-regular.ttf": Styled("Pillow WMF Tilt", {}, axes=()),
+    "tilt-italic.ttf": Styled("Pillow WMF Tilt", {}, axes=(), names={2: "Italic"}, selection=1),
+    "tilt-semibold-italic.ttf": Styled("Pillow WMF Tilt SemiBold Italic", {}, axes=()),
+}
+FONTS |= WEIGHTS | SEPARATE | CONTRARY
+SHEETS = "styles.ttf", "styles.otf", *WEIGHTS, *SEPARATE, *CONTRARY
 FOLDER = Path(__file__).resolve().parents[1] / "test/fonts"
 DRAWN, CURVED = (FONTS[name].family for name in SHEETS[:2])
 KERNING = """
@@ -327,6 +349,7 @@ def _master(styled, place):
     for number, text in styled.names.items():
         font["name"].setName(text, number, 3, 1, 0x409)
     font["OS/2"].usWeightClass, font["OS/2"].fsSelection = styled.weight, styled.selection
+    font["OS/2"].usWidthClass = styled.width
     bold = styled.selection & BOLD_FLAG if styled.bold is None else styled.bold
     font["head"].macStyle = 2 * bool(styled.selection & 1) | bool(bold)
     if styled.drawn:

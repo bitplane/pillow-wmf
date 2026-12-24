@@ -2531,6 +2531,33 @@ def separate_files(sheet):
     _styles(sheet, (f"{GROUPED} Light", GROUPED, f"{GROUPED} SemiBold", f"{PAIRED} Light", PAIRED), range(4))
 
 
+def contrary_names(sheet):
+    """Families of files whose names say another weight, width or slope than their tables, a row for each."""
+    names = "Slope", "Words", "Near", "Near Medium", "Width", "Lean", "Both", "Tilt"
+    for row, name in enumerate(names):
+        for style in range(4):
+            rect = (3 + 32 * style, 1 + 16 * row, 0, 0)
+            sheet.string("AB", rect, 13.0, style=style, family=f"Pillow WMF {name}", **TIGHT)
+
+
+def contrary_lines(sheet):
+    """Lines of a font whose bold italic is slanted alone, though whole pixels leave room for its thickening."""
+    look = {"family": "Pillow WMF Slope", "style": BOLD | ITALIC}
+    for row, (text, size) in enumerate((("ABA BAB", 7.3), ("BABAAB", 9.4), ("AAB ABB", 11.6))):
+        for column, options in enumerate(({}, {"alignment": FAR}, {"flags": LEFTWARD})):
+            for line, hint in enumerate(HINTS):
+                sheet.hint(hint)
+                rect = (2 + 42 * column, 1 + 26 * row + 12 * line, 39, 12)
+                sheet.string(text, rect, size, corners=False, trimming=0, **look, **options)
+    sheet.hint(FITTED)
+    sheet.string("ABBA", (2, 80, 0, 0), 10.3, **TIGHT, **look)
+    sheet.string("ABBA", (44, 80, 0, 0), 10.3, **TIGHT, **look | {"style": BOLD | ITALIC | UNDERLINE})
+    sheet.string("ABA", (100, 80, 24, 46), 9.4, flags=VERTICAL, **look)
+    for row, size in enumerate((8.3, 11.6)):
+        sheet.text("ABAB", (4, 108 + 15 * row), size, options=CHARACTERS | ADVANCE, **look)
+        sheet.text("ABA", (50, 108 + 15 * row), size, options=CHARACTERS, step=(9, 0), **look)
+
+
 def _styles(sheet, families, styles):
     """Families in columns, styles in rows."""
     for column, family in enumerate(families):
@@ -2785,6 +2812,8 @@ SHEETS = {
     "slanted-styles": slanted_styles,
     "italic-styles": italic_styles,
     "separate-files": separate_files,
+    "contrary-lines": contrary_lines,
+    "contrary-names": contrary_names,
 }
 
 
