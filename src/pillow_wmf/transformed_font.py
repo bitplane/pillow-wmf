@@ -363,6 +363,7 @@ class TransformedFont(OutlineFont):
             contours,
             self.smoothing,
             closed=closed,
+            oriented=not self.postscript,
             **self._dropout_control(index),
             rows=rows,
             bold=bold,

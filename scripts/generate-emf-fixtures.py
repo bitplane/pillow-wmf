@@ -74,6 +74,7 @@ import malformed_emf_cases
 import moves_fixtures
 import overlap_fixtures
 import pal_indices_pattern_cases
+import parts_fixtures
 import rare_form_fixtures
 import samples_fixtures
 import saved_image_fixtures
@@ -462,6 +463,7 @@ def drawings():
     yield from moves_fixtures.cases()
     yield from across_fixtures.cases()
     yield from advance_fixtures.cases()
+    yield from parts_fixtures.cases()
     yield from overlap_fixtures.cases()
     yield from emfplus_overlap_fixtures.cases()
     yield from emfplus_edge_fixtures.cases()
