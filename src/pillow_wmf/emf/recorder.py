@@ -60,6 +60,7 @@ from ..constants import (
     RGN_DIFF,
     SRCCOPY,
     STOCK_OBJECT,
+    SYSTEM_FONT,
     TA_CENTER,
     TA_RTLREADING,
 )
@@ -341,7 +342,7 @@ class _File:
     """What a recording has come to, which RestoreDC does not take back. Its containers are replaced, never changed."""
 
     objects: dict[int, _Object] = field(default_factory=dict)
-    # Free slots of the handle table below its capacity. The one freed last goes first.
+    # Free slots of the handle table below its capacity. Windows takes the last one freed.
     free: tuple[int, ...] = ()
     capacity: int = 1
     bounds: Rect | None = None
@@ -359,6 +360,8 @@ class _State(DrawingState):
 
     file: _File = field(default_factory=_File)
     pen_object: _Object = field(default_factory=lambda: _Object("pen"))
+    # The selected font as the file names it.
+    font_index: int = STOCK_OBJECT | SYSTEM_FONT
     palette_object: _Object | None = None
     brush_null: bool = False
     # The background colour as given, which transfers record.
@@ -976,6 +979,7 @@ class Recorder(TraceContext):
             state.brush_null = entry.style == BS_NULL
         elif entry.kind == "font":
             state.text_state = replace(state.text_state, font=entry.request)
+            state.font_index = index
 
     def _record_create_color_space(self, a, state, records):
         data = a["color_space"]
@@ -1073,7 +1077,9 @@ class Recorder(TraceContext):
                 self._follow_text(Call("ext_text_out", tuple(measured.items())), state)
             if not self._as_windows and context.language_pack_draws(measured | {"options": options}):
                 options |= ETO_IGNORELANGUAGE
-            units, advances, box, position, fixed_position = context.measure_text(measured, as_windows=self._as_windows)
+            units, advances, box, position, fixed_position, _ = context.measure_text(
+                measured, as_windows=self._as_windows
+            )
             if self._as_windows and isinstance(given.text, GlyphIndices) and not given.advances:
                 # Windows takes the indices for characters here, and keeps their widths, not those that it draws.
                 characters = measured | {"text": UnicodeText(units), "options": 0}
@@ -1096,6 +1102,9 @@ class Recorder(TraceContext):
         content, options = a["text"], a.get("options", 0)
         rectangle, advances = a.get("rectangle"), tuple(a.get("advances", ()))
         opaque = self._text_rectangle(state, rectangle) if rectangle is not None and options & ETO_OPAQUE else None
+        # Windows writes no record of glyphs that a string of bytes names, though its header has their bounds.
+        unwritten = self._as_windows and isinstance(content, GlyphIndices) and content.encoded
+        records = [] if unwritten else records
         if not content:
             if opaque is not None:
                 bounds = self._clipped(state, opaque)
@@ -1108,14 +1117,34 @@ class Recorder(TraceContext):
             return
         if options & ETO_PDY and not advances:
             return  # The call fails.
-        units, advances, box, position, fixed_position = self._text_context(state).measure_text(
+        units, advances, box, position, fixed_position, borrowed = self._text_context(state).measure_text(
             a, as_windows=self._as_windows
         )
         # Text in a path paints nothing and records no bounds.
-        bounds = None if state.recording_path else self._clipped(state, self._text_box(state, a, box))
+        bounds = None if state.recording_path or borrowed else self._clipped(state, self._text_box(state, a, box))
         records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, advances, bounds))
         self._settle(state, bounds)
+        self._record_borrowed_fonts(state, borrowed, records)
         state.text_ended(position, fixed_position)
+
+    def _record_borrowed_fonts(self, state, steps, records):
+        """Fonts that the language pack makes and deletes itself, in the slots that the file has free."""
+        slots, free, capacity = {0: state.font_index}, list(state.file.free), state.file.capacity
+        for step in steps:
+            if step.request is not None:
+                if free:
+                    slots[step.number] = free.pop()
+                else:
+                    slots[step.number], capacity = capacity, capacity + 1
+                records.append(
+                    variable.ExtCreateFontIndirectW(slots[step.number], _log_font(step.request), FONT_EXTENSION)
+                )
+            elif step.deleted:
+                records.append(fixed.DeleteObject(slots[step.number]))
+                free.append(slots[step.number])
+            else:
+                records.append(fixed.SelectObject(slots[step.number]))
+        state.file = replace(state.file, free=tuple(free), capacity=capacity)
 
     def _record_select_palette(self, a, state, records):
         handle = a["handle"]
