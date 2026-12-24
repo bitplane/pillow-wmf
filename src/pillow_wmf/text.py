@@ -1104,9 +1104,10 @@ class FontRun:
         return self.primary.is_break(index)
 
     def breaks(self, character):
-        if not self.primary.breaks(character) or ord(character) == self.break_character:
-            return ord(character) == self.break_character
-        return not self.fallbacks and self._language_pack_fallback(character) is None
+        """Whether justification widens a character, which the font itself draws."""
+        if ord(character) == self.break_character:
+            return True
+        return self.primary.breaks(character) and not self.fallbacks and not self._leaves(character)
 
     def glyph(self, character, max_pixels):
         return self.shape(character, max_pixels)[0]
@@ -1183,14 +1184,16 @@ class FontRun:
                 glyphs.append((self.control_fallback or self).primary.glyph(character, max_pixels))
         return tuple(glyphs)
 
-    def _language_pack_fallback(self, character):
-        """The run drawing a character the language pack does not find in a strike; None for the strike's own."""
+    def _leaves(self, character):
+        """Whether the language pack does not find a character in a strike and takes it from another font."""
         strike = self.primary
         if not strike.scripted or is_control(character) or private_use(ord(character)) or character == WORD_JOINER:
-            return None
-        if strike.finds(character):
-            return None
-        return self.missing_fallback() if self.missing_fallback is not None else None
+            return False
+        return self.missing_fallback is not None and not strike.finds(character)
+
+    def _language_pack_fallback(self, character):
+        """The run drawing a character the language pack does not find in a strike; None for the strike's own."""
+        return self.missing_fallback() if self._leaves(character) else None
 
     def _symbol_glyphs(self, characters, max_pixels):
         """Shape a symbol face's run: separators take no room, and other control codes without a glyph one em."""
