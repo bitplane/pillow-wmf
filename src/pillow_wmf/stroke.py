@@ -104,9 +104,9 @@ def realize_pen(width: int, scale_x=1, scale_y=1, *, geometric=False, hairline=T
     rx, ry = (sign * ((diameter + 1) // 2) for diameter in diameters)
     if not _is_thin((rx, 0), (0, -ry)):
         return ellipse_pen((rx, 0), (0, -ry))
-    # Unlike a pen that is turned, one that is taller than wide starts on the x axis too.
+    # Unlike a pen that is turned, one that is taller than wide starts on the x axis too, and to the right if mirrored.
     # That shows in lines, for the pen has two vertices where it starts.
-    rx, ry = (sign * max(8, abs(radius)) for radius in (rx, ry))
+    rx, ry = (max(8, abs(radius)) for radius in (rx, ry))
     return _diamond_pen((rx, 0), (0, -ry))
 
 

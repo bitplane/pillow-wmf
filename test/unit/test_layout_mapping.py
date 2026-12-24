@@ -234,6 +234,12 @@ def test_the_distance_a_turned_clip_moves_is_in_single_precision():
     assert mapping.clip_displacement(-76695845, 19173961) == (-(2**26), -2)
 
 
+def test_the_distance_a_scaled_clip_moves_is_in_single_precision():
+    world = tuple(map(float32, (1.1, 0.0, 0.0, 0.7, 0.0, 0.0)))
+    mapping = Mapping.pixels(graphics_mode=2, world=world)
+    assert mapping.clip_displacement(3453723, -2325955) == (3799096, -1628169)
+
+
 def test_clockwise_ellipse_matches_native_fixed_controls_not_reversed_ccw():
     curves = ellipse_cubics(76, 28, 117, 45, clockwise=True)
     assert curves[0] == ((1856, 576), (1856, 647), (1713, 704), (1536, 704))

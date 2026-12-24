@@ -21,7 +21,7 @@ from .constants import (
     MM_TEXT,
     MM_TWIPS,
 )
-from .numeric import float32, half_away, int32, trunc_div, wrapped_pixel
+from .numeric import float32, int32, trunc_div, wrapped_pixel
 
 # GDI converts single-precision results to integers only below this magnitude.
 CONVERSION_LIMIT = 2**32
@@ -406,11 +406,9 @@ class Mapping:
 
         A coordinate whose product is too large to convert keeps the last one
         converted on its axis, zero at first; only the translation is added.
-        Under a rotating or shearing transform y converts before x, and x is
-        not converted where y cannot be, unless it is a quarter turn or x does
-        not depend on y; a sum that overflows float32 leaves every point at the
-        translation. With ``opened`` the first point is converted by itself, as
-        for a figure that opens with a move.
+        Under a rotating or shearing transform a sum that overflows float32
+        leaves every point at the translation. With ``opened`` the first point
+        is converted by itself, as for a figure that opens with a move.
         """
         if self.converts(points):
             if self.rotated:
@@ -437,21 +435,10 @@ class Mapping:
             if not all(map(isfinite, sums)):
                 yield from repeat((fixed_translation(dx), fixed_translation(dy)), len(points))
                 return
-        last, quarter = [0, 0], self.rotated and m11 == m22 == 0
+        last = [0, 0]
         for x, y in points:
-            if self.rotated and not quarter:
-                down = float32(float32(x * m12) + float32(y * m22))
-                size = abs(down) * 16
-                if size < CONVERSION_LIMIT:
-                    last[1] = fixed(down)
-                if size <= CONVERSION_LIMIT or m21 == 0 and size < 2**63:
-                    across = float32(float32(x * m11) + float32(y * m21))
-                    if abs(across) * 16 < CONVERSION_LIMIT:
-                        last[0] = fixed(across)
-                yield last[0] + fixed_translation(dx), last[1] + fixed_translation(dy)
-                continue
-            for axis, product in enumerate((y * m21, x * m12) if quarter else (x * m11, y * m22)):
-                product = float32(product)
+            for axis, (across, down) in enumerate(((m11, m21), (m12, m22))):
+                product = float32(float32(x * across) + float32(y * down))
                 if abs(product) * 16 < CONVERSION_LIMIT:
                     last[axis] = fixed(product)
             yield last[0] + fixed_translation(dx), last[1] + fixed_translation(dy)
@@ -584,14 +571,12 @@ class Mapping:
         return all(isfinite(value) and abs(value) < CONVERSION_LIMIT for value in translation)
 
     def clip_displacement(self, x: int, y: int) -> tuple[int, int]:
-        """OffsetClipRgn rounds transformed distances symmetrically at ties."""
-        if self.rotated:
+        """OffsetClipRgn rounds transformed distances symmetrically at ties, those of a world in single precision."""
+        if self.world != IDENTITY_TRANSFORM:
             m11, m12, m21, m22 = self.device_world[:4]
             x, y = float32(x), float32(y)
             across, down = (float32(float32(x * a) + float32(y * b)) for a, b in ((m11, m21), (m12, m22)))
             return round_half_away(across), round_half_away(down)
-        if self.world != IDENTITY_TRANSFORM:
-            return tuple(half_away(value * scale) for value, scale in zip((x, y), self.linear_scale, strict=True))
         result = []
         for value, window, viewport in zip((x, y), *self.extents, strict=True):
             numerator = value * viewport
