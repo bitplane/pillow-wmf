@@ -358,7 +358,7 @@ class Recorder:
         """The file so far. More can be recorded afterwards, for another one."""
         gdi = self._gdi if self._gdi is not None else GdiRecorder(device=self.device)
         frame = self._frame if self._frame is not None else gdi.frame(self.bounds)
-        # The GDI recorder ends its file with what its state needs, and
+        # What the GDI recorder adds to its own records at the end closes this file too.
         ending = gdi.metafile(frame=frame).records[len(gdi.records) :]
         records = (*self._writer.records(self._reaching()), *ending)
         if self._as_windows:
