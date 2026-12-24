@@ -88,8 +88,6 @@ STRING_FONTS = [
         "specials.ttf",
         "gaps.ttf",
         "spaced-inked.ttf",
-        "spaced-lacking.ttf",
-        "spaced-lao.ttf",
         "hangul.ttf",
         "syriac.ttf",
         "syriac-arabic.ttf",

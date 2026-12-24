@@ -287,9 +287,13 @@ class GlyphSource(OutlineFont):
         return self.fitted or self._placed_first()
 
     def _placed_first(self) -> bool:
-        """Whether PostScript letters are turned or slanted before they get bolder."""
+        """Whether PostScript letters are turned or slanted before they get bolder.
+
+        Those of ClearType that are only slanted are nearer to Windows' the other way round.
+        """
         xx, xy, yx, yy = self.em
-        return self.postscript and (self.oblique or not (xx > 0 and yy > 0 and not xy and not yx))
+        slanted = self.oblique and self.smoothing is not Smoothing.CLEAR_TYPE
+        return self.postscript and (slanted or not (xx > 0 and yy > 0 and not xy and not yx))
 
     def _sideways_cleartype(self) -> bool:
         return self.smoothing is Smoothing.CLEAR_TYPE and not (self.em[0] or self.em[3])
