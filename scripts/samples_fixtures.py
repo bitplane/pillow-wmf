@@ -28,7 +28,7 @@ CURVES = "".join(BLOBS)
 LEANING = CURVES[:12].replace("i", "")
 
 
-def font(slot, family, height, *, width=0, escapement=0, weight=400, italic=0):
+def font(slot, family, height, *, width=0, escapement=0, weight=400, italic=0, quality=CLEARTYPE):
     face = family.encode("utf-16-le").ljust(64, b"\0")
     logfont = LogFont(
         height=-height,
@@ -37,7 +37,7 @@ def font(slot, family, height, *, width=0, escapement=0, weight=400, italic=0):
         orientation=escapement,
         weight=weight,
         italic=italic,
-        quality=CLEARTYPE,
+        quality=quality,
         face_name=face,
     )
     extension = bytes(256) + struct.pack("<II", 0x08007664, 0)
