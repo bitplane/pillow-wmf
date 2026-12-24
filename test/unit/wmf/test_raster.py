@@ -4,6 +4,8 @@ from pillow_wmf import Metafile, RasterContext, Recorder, RegionGeometry, play
 from pillow_wmf.ellipse import ellipse_cubics
 from pillow_wmf.geometry import DevicePath
 from pillow_wmf.stroke import cosmetic_line, dash_is_foreground
+from pillow_wmf.wmf.fixed import CreatePenIndirect, SelectObject
+from pillow_wmf.wmf.variable import Polyline
 
 
 def test_raster_realizes_negative_pen_width_as_its_magnitude() -> None:
@@ -21,17 +23,18 @@ def test_raster_realizes_negative_pen_width_as_its_magnitude() -> None:
 
 @pytest.mark.parametrize("style", [7, 8, 0x0100, 0x0200, 0x1000, 0x2000, 0x1100, 0x2200, 0x1001, 0x1005, 0xFFFF])
 @pytest.mark.parametrize("width", [0, 1, 5])
-def test_create_pen_indirect_falls_back_to_solid_without_changing_wire_style(style, width):
+def test_create_pen_indirect_falls_back_to_a_solid_pen(style, width):
     images = []
     for requested in (0, style):
-        recorder = Recorder()
-        pen = recorder.create_pen(requested, width, 0x000000FF)
-        recorder.select_object(pen)
-        recorder.polyline(((2, 2), (13, 2), (8, 13)))
-        source = recorder.to_bytes()
+        points = ((2, 2), (13, 2), (8, 13))
+        records = [CreatePenIndirect(requested, width, 0, 0xFF), SelectObject(0), Polyline(points)]
+        source = Metafile.build(records).to_bytes()
         parsed = Metafile.from_bytes(source)
         assert parsed.records[0].style == requested
         assert parsed.to_bytes() == source
+        recorder = Recorder()
+        play(parsed, recorder, strict=True)
+        assert recorder.records[0].style == 0
         context = RasterContext(16, 16, trace_calls=True)
         assert play(parsed, context, strict=True) == ()
         assert context.calls[0].kwargs["style"] == requested

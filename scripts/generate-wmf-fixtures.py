@@ -40,9 +40,10 @@ import vertical_face_cases
 import vertical_text_cases
 from emfplus_fixtures import with_windows
 from local_regressions import LOCAL_CASES
+from verbatim_recorder import EagerRecorder as Recorder
 from verbatim_recorder import VerbatimRecorder
 
-from pillow_wmf import Call, Metafile, Recorder, TraceContext, play, wmf
+from pillow_wmf import Call, Metafile, TraceContext, play, wmf
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.paint import uses_source
 from pillow_wmf.wmf.bindings import BY_KIND

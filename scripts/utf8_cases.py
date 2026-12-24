@@ -5,8 +5,9 @@ from pathlib import Path
 
 from fontTools.ttLib import TTFont
 from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Font, Recorder
+from pillow_wmf import Font
 
 FAMILY = "Pillow WMF UTF8"
 

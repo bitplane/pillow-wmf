@@ -3,7 +3,8 @@
 from itertools import product
 from struct import pack
 
-from pillow_wmf import Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
 from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.wmf.objects import BitmapData, Palette
 

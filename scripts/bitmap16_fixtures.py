@@ -3,11 +3,11 @@
 from itertools import product
 from struct import pack
 
+from verbatim_recorder import EagerRecorder as Recorder
 from verbatim_recorder import VerbatimRecorder
 
 from pillow_wmf import Metafile
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
-from pillow_wmf.wmf import Recorder
 from pillow_wmf.wmf.objects import BitmapData, Palette
 
 

@@ -9,7 +9,8 @@ writes for the embedded EMF with an MM_ANISOTROPIC reference DC.
 
 import struct
 
-from pillow_wmf import Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.mapping import REFERENCE_DEVICE
 

@@ -3,7 +3,9 @@
 The run goes against its glyphs as on any page, though mirroring the two angles alone would bring them together.
 """
 
-from pillow_wmf import Font, Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
+from pillow_wmf import Font
 
 FAMILY = "Pillow WMF Several"
 ETO_PDY = 0x2000
