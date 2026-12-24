@@ -449,8 +449,8 @@ class TransferPreparation:
             )
         sy = a["src_y"]
         # STRETCHDIB exposes DIB-origin coordinates; DIB[STRETCH]BITBLT
-        # adapts the source to top-left. The native ternary path also retains
-        # the top-down storage distinction documented in gdi-dib-transfers.md.
+        # adapts the source to top-left. Anything but SRCCOPY counts the rows of
+        # a top-down DIB from the other end.
         if (name == "stretch_dib") != (layout.top_down and not copy):
             sy = layout.height - sy - a.get("src_height", a["height"])
         # A positive, unstretched SRCCOPY from the DIB origin can be sent
