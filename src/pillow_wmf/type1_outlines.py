@@ -42,6 +42,8 @@ class Type1Glyph:
     width: float = 0
     # What it is drawn with, each part with the stems that hold for it: one point to go to, or a line's, or a curve's.
     parts: list[tuple[str, tuple[Point, ...], tuple[frozenset, frozenset]]] = field(default_factory=list)
+    # After how many of the parts an outline is closed. To fill it that makes no difference, as it does to stroke it.
+    closed: set[int] = field(default_factory=set)
     # Three stems with equal counters between them, lying and standing.
     level_groups: list[tuple[Stem, ...]] = field(default_factory=list)
     upright_groups: list[tuple[Stem, ...]] = field(default_factory=list)
@@ -81,7 +83,7 @@ class Type1Glyph:
             x, y, *codes = accent
             accent = a * x + c * y, b * x + d * y, *codes
         level, upright = groups(self.level_groups, b, d, up), groups(self.upright_groups, c, a, right)
-        return Type1Glyph(self.width * a, parts, level, upright, accent)
+        return Type1Glyph(self.width * a, parts, self.closed, level, upright, accent)
 
     def charstring(self) -> T2CharString:
         """The glyph in the language of OpenType's PostScript outlines."""
@@ -220,6 +222,8 @@ class _Run:
         elif operator in (HSTEM, VSTEM):
             self._stem(operator == VSTEM, *stack[:2])
         elif operator == CLOSE:
+            if self._drawing:
+                self._glyph.closed.add(len(self._glyph.parts))
             self._drawing = False
         elif operator == MOVE:
             self._move(*stack[-2:])
