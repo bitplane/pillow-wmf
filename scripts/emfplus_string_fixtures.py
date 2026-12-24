@@ -2382,6 +2382,37 @@ def light_styles(sheet):
             sheet.string("AB", (1 + 42 * column, 1 + 32 * row, 0, 0), 28.0, style=BOLD, family=family, **TIGHT)
 
 
+def slanted_styles(sheet):
+    """Named styles of variable fonts without italic ones, in italic and in bold italic."""
+    varied, curved = (WEIGHTS[name].family for name in ("weights.ttf", "weights.otf"))
+    families = (
+        *(f"{varied}{name}" for name in (" Light", "")),
+        *(f"{curved}{name}" for name in (" Light", " Medium", " SemiBold", "")),
+        *(f"{DRAWN}{name}" for name in (" Light", " Medium", " SemiBold")),
+        f"{CURVED} SemiBold",
+    )
+    for index, family in enumerate(families):
+        for column, style in enumerate((ITALIC, BOLD | ITALIC)):
+            rect = (1 + 32 * (2 * (index % 2) + column), 1 + 25 * (index // 2), 0, 0)
+            sheet.string("AB", rect, 19.0, style=style, family=family, **TIGHT)
+
+
+def italic_styles(sheet):
+    """The styles of a variable font of which some have an italic one, a column for each: regular, Light, Medium and
+    SemiBold. Last are heavy ones and one in place of a bold one with lines, whose places depend on the weight."""
+    family, lines = WEIGHTS["italics.ttf"].family, UNDERLINE | STRIKEOUT
+    cells = (
+        *((f"{family}{name}", style) for style in range(4) for name in ("", " Light", " Medium", " SemiBold")),
+        (f"{DRAWN} SemiBold", ITALIC | lines),
+        (f"{DRAWN} SemiBold", BOLD | ITALIC | lines),
+        (f"{DRAWN} Medium", BOLD | ITALIC | lines),
+        (f"{CURVED} SemiBold", ITALIC | lines),
+    )
+    for index, (family, style) in enumerate(cells):
+        rect = (1 + 32 * (index % 4), 1 + 25 * (index // 4), 0, 0)
+        sheet.string("AB", rect, 19.0, style=style, family=family, **TIGHT)
+
+
 def gaps(sheet):
     """Code points unassigned after Thaana's letters, U+0000 and U+FFFF, between letters, from either side."""
     haa, naa, abafili = "\u0780\u07b1\u07a6"
@@ -2595,6 +2626,8 @@ SHEETS = {
     "slanted-ink": slanted_ink,
     "slanted-ink-turned": slanted_ink_turned,
     "light-styles": light_styles,
+    "slanted-styles": slanted_styles,
+    "italic-styles": italic_styles,
 }
 
 

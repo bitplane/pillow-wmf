@@ -5,7 +5,8 @@ full name, style and script, then a signature, a count and that many values. ``p
 for each, and ``metafile`` draws one, or several in one picture.
 
 ``cases`` are sheets: one of these, where GDI draws every cell as if the record had no values, one of the named
-styles that it chooses for a family and a weight, and one of what it thickens in fonts without axes.
+styles that it chooses for a family and a weight, one of them in italic, and one of what it thickens in fonts without
+axes.
 """
 
 import struct
@@ -128,6 +129,7 @@ def cases():
         records.append(ext_text_w(None, 1 + 42 * (index % 3), 32 * (index // 3) - 2, "AB"))
     yield "emf-text-axis-values", picture(records, (128, 128))
     yield "emf-text-named-styles", named_styles()
+    yield "emf-text-slanted-styles", slanted_styles()
     yield "emf-text-static-weights", static_weights()
 
 
@@ -150,6 +152,17 @@ def named_styles():
         *((CURVED, {"weight": weight, "charset": 178}, letters) for weight in (400, 700)),
     )
     return sheet(cells, 40, (56, 42), (224, 256))
+
+
+def slanted_styles():
+    """Named styles in italic and in bold italic, of fonts without italic styles and of one that has some."""
+    families = (
+        *(f"{WEIGHTS[name].family}{style}" for name in ("weights.ttf", "weights.otf") for style in ("", " Light")),
+        *(f"{WEIGHTS['weights.otf'].family} {style}" for style in ("Medium", "SemiBold")),
+        *(f"{WEIGHTS['italics.ttf'].family}{style}" for style in ("", " Light", " Medium", " SemiBold")),
+    )
+    cells = ((family, {"weight": weight, "italic": 1}, "AB") for family in families for weight in (400, 700))
+    return sheet(cells, 24, (32, 25), (128, 128))
 
 
 def static_weights():

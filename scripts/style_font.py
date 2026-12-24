@@ -214,6 +214,29 @@ WEIGHTS = {
         {"wght": weights(300, 400, 500, 600)},
         postscript=True,
     ),
+    # One with italic styles, and a default design that is not the regular one.
+    "italics.ttf": Styled(
+        "Pillow WMF Italics",
+        {
+            "Light": (300, 0),
+            "Light Italic": (300, 1),
+            "Regular": (400, 0),
+            "Italic": (400, 1),
+            "Medium": (500, 0),
+            "SemiBold": (600, 0),
+            "SemiBold Italic": (600, 1),
+        },
+        {"wght": weights(300, 400, 500, 600), "ital": ROMAN},
+        (("Weight", "wght", (100, 300, 900)), ITALIC),
+        {
+            1: "Pillow WMF Italics Light",
+            2: "Regular",
+            4: "Pillow WMF Italics Light",
+            16: "Pillow WMF Italics",
+            17: "Light",
+        },
+        weight=300,
+    ),
 }
 FONTS |= WEIGHTS
 SHEETS = "styles.ttf", "styles.otf", *WEIGHTS

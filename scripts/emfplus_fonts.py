@@ -124,6 +124,7 @@ STRING_FONTS = [
         "weight-flag-head.ttf",
         "weights.ttf",
         "weights.otf",
+        "italics.ttf",
         "layout-rounded.ttf",
         "cff.otf",
     )
