@@ -102,14 +102,10 @@ def raster_em(size: float, linear: Linear, *, whole: bool) -> tuple[Em, int]:
     return tuple(floor(value * 65536 + 0.5) for value in (xx, -xy, -yx, yy)), pixels
 
 
-# Strokes with PostScript outlines that miss every pixel centre have the nearest pixels, wherever they are.
-NEAREST = {"smart": True, "boxed": False}
-
-
 def _sampled(outline, index: int, max_pixels: int, control: dict[str, bool] | None = None):
     """What ``draw_outline`` gives, also for an outline that is too much for FreeType's rasterizer.
 
-    ``control`` is what the font asks of dropout control, of which FreeType follows only a part.
+    ``control`` is the dropout control of the font or its driver, of which FreeType follows only a part.
     """
     if control is None:
         try:
@@ -357,7 +353,7 @@ class GlyphSource(OutlineFont):
             raise ResourceLimitError("Glyph pixel limit exceeded")
         control = None
         if smoothing is Smoothing.NONE:
-            control = NEAREST if self.postscript else self._dropout_control(index)
+            control = {"postscript": True} if self.postscript else self._dropout_control(index)
         (left, top), size, pixels = _sampled(slot.outline, index, max_pixels, control)
         if not pixels:
             return empty

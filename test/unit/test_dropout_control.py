@@ -260,11 +260,11 @@ def test_smart_dropout_control_stays_in_the_glyph():
     assert scan_outline([stem], closed=True, smart=True) == {(2, row) for row in range(5)}
 
 
-def test_the_nearest_pixel_can_be_outside_the_bitmap():
+def test_the_nearest_pixel_of_a_postscript_stroke_can_be_beside_the_centres_it_reaches():
     """A stem that ends before the centres of the next column, and is nearer to those of the one before."""
     stem = [(225, 20), (286, 20), (286, 300), (225, 300)]
     assert scan_outline([stem], closed=True, smart=True) == {(4, row) for row in range(5)}
-    assert scan_outline([stem], closed=True, smart=True, boxed=False) == {(3, row) for row in range(5)}
+    assert scan_outline([stem], closed=True, postscript=True) == {(3, row) for row in range(5)}
 
 
 def test_a_stroke_that_reaches_the_next_line_has_no_tip_there():

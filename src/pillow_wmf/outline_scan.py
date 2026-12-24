@@ -390,7 +390,7 @@ def _spans(crossings):
     return out
 
 
-def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, boxed=True, scale=(1, 1)):
+def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, postscript=False, scale=(1, 1)):
     """Pixels a TrueType outline of 26.6 device points covers, y down; its contours are as in ``turning_arcs``.
 
     A pixel is covered when its centre lies inside the outline by the nonzero
@@ -405,9 +405,10 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, box
     top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
     stretches at a tip of the glyph (see ``dropout_control``). With ``smart`` the
     pixel is the one whose centre is nearer to the middle of the stretch; "rows"
-    leaves the columns' stretches as they are without it. ``boxed`` false allows
-    all pixels that the outline reaches into, not only those of the glyph
-    bitmap. ``scale`` multiplies the points across and down first.
+    leaves the columns' stretches as they are without it. ``postscript``
+    is the dropout control of the driver for such outlines, which is smart with exact
+    middles, in a glyph bitmap of all pixels that the outline's extent reaches.
+    ``scale`` multiplies the points across and down first.
     """
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
@@ -450,9 +451,10 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, box
     # frame): a choice outside it takes the other neighbour instead.
     left, bottom = (min(xs) + 31 * unit) // whole, (max(ys) + half) // whole - 1
     right, top = max(left, (max(xs) + half) // whole - 1), min(bottom, (min(ys) + 31 * unit) // whole)
-    if not boxed:
-        left, bottom = min(xs) // whole, -(-max(ys) // whole) - 1
-        right, top = -(-max(xs) // whole) - 1, min(ys) // whole
+    if postscript:
+        smart = True
+        left, top = min(xs) // whole, min(ys) // whole
+        right, bottom = max(left, (max(xs) - 1) // whole), max(top, (max(ys) - 1) // whole)
     corners = [[point for point in contour if len(point) == 2] for contour in contours]
     lines = {
         axis: (
@@ -514,6 +516,8 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, box
     def beyond(axis, start, end, pixel):
         """Twice how far the middle of a stretch is beyond the border of a pixel and the one before it, in 64ths. The
         ends are whole ones: the nearest to a line's, and the next to the left or above an arc's."""
+        if postscript:
+            return start + end - 2 * whole * pixel
         ends = (position + (0 if position in curved(axis) else unit // 2) for position in (start, end))
         return sum(end // unit for end in ends) - 128 * pixel
 
