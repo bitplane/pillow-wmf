@@ -362,11 +362,13 @@ class _Run:
             # On a reflected page the alignment moves that point before anything is rounded.
             if (self.extra or self.whole_advances or self.glyph_indices is not None) and self.pens.spaced is not None:
                 exact = self.pens.spaced
-            start, x = precise[0], self.aligned_x
+            start = precise[0]
+            back, _ = self.alignment.back((_fixed_steps(exact)[-1], 0))
             if self.reflected:
-                back, _ = self.alignment.back((_fixed_steps(exact)[-1], 0))
                 start -= Fraction(back, 16)
                 x = rounded(start)
+            else:
+                x = self.x - ((back + 8) >> 4)
             return x, [rounded(start + offset) - rounded(start) for offset in exact], rises
         if not self.advances:
             exact = self.pens.spaced if level else self.turned_pens
