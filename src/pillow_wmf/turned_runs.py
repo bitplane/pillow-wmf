@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from fractions import Fraction
 
 from PIL import Image
 
+from .constants import TA_BASELINE, TA_BOTTOM
 from .text_layout import TextLayout
 
 
@@ -141,17 +141,14 @@ def paired_turn(strike, glyphs, pens, turns, start, alignment, opaque):
     ``pens`` are the 28.4 device lengths of the run before each glyph and
     after the last, along the run and down across it, and ``start`` the
     reference point's 28.4 position. Glyphs lie at their turned pens, rounded
-    half up to a pixel; TA_RIGHT moves the run back by its whole end vector
-    and TA_CENTER by half of it, rounded toward zero. The box bounds the glyph
-    cells about the start's nearest pixel, a quarter pixel wider at each end
-    of the run, filling whole pixels and one more at the run's far end. Each glyph carries its own rules.
+    half up to a pixel. The box bounds the glyph cells about the start's
+    nearest pixel, a quarter pixel wider at each end of the run, filling whole
+    pixels and one more at the run's far end. Each glyph carries its own rules.
     """
     end = _turn(turns, *pens[-1])
-    if alignment & 6 == 2:
-        start = start[0] - end[0], start[1] - end[1]
-    elif alignment & 6 == 6:
-        start = start[0] - int(Fraction(end[0], 2)), start[1] - int(Fraction(end[1], 2))
-    baseline = 0 if alignment & 24 == 24 else -strike.descent if alignment & 8 else strike.ascent
+    back = alignment.back(end)
+    start = start[0] - back[0], start[1] - back[1]
+    baseline = {0: strike.ascent, TA_BOTTOM: -strike.descent, TA_BASELINE: 0}[alignment.vertical]
     slant = strike.italic_overhang
     placed, decorations = [], []
     for glyph, pen in zip(glyphs, pens, strict=False):

@@ -56,6 +56,9 @@ DEFAULT_COLORS = (
 )
 
 
+PC_EXPLICIT = 2  # The entry's flag that makes it name one of the hardware palette.
+
+
 @dataclass(eq=False)
 class LogicalPalette:
     entries: tuple
@@ -85,9 +88,8 @@ class LogicalPalette:
 
     def color(self, index):
         entry = self.entries[index % len(self.entries)]
-        # PC_EXPLICIT addresses a hardware palette. The RGB reference device
-        # has no hardware entries; its translation is black.
-        return (0, 0, 0) if entry[3] & 2 else entry[:3]
+        # The RGB reference device has no hardware entries; their translation is black.
+        return (0, 0, 0) if entry[3] & PC_EXPLICIT else entry[:3]
 
     def colorref(self, color):
         if isinstance(color, PaletteIndex):

@@ -9,8 +9,9 @@ from io import BytesIO
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Font, Recorder
+from pillow_wmf import Font
 
 FONT_ROOT = Path(__file__).resolve().parents[1] / "test/fonts"
 CHARSETS_FAMILY = "Pillow WMF Charsets"

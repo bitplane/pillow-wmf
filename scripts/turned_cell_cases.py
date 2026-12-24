@@ -8,8 +8,9 @@ import struct
 from math import cos, radians, sin
 
 from emf_feature_fixtures import ext_text_w
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Font, Recorder
+from pillow_wmf import Font
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf.objects import LogFont
 

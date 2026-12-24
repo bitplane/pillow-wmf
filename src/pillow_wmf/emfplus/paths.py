@@ -3,7 +3,7 @@
 from dataclasses import KW_ONLY, dataclass
 from typing import ClassVar
 
-from ..binary import Limits, Reader, pack
+from ..binary import Reader, pack
 from .constants import CustomLineCapFlag, CustomLineCapType, ObjectType, PathFlag
 from .encodings import PathTypes, Points, pack_padding, read_padding
 from .objects import GraphicsObject, pack_sized_object, read_sized_object, register
@@ -57,9 +57,9 @@ class Path(GraphicsObject):
         )
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         count, flags = reader.unpack("II")
-        points = Points.read(reader, count, flags, limits)
+        points = Points.read(reader, count, flags)
         points_padding = read_padding(reader, len(points.data))
         types = PathTypes.read(reader, count, bool(flags & PathFlag.RUN_LENGTH_TYPES))
         return {
@@ -120,12 +120,12 @@ class CustomLineCap(GraphicsObject):
         )
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         flags, base_cap, base_inset, start_cap, end_cap, join, miter, scale, *spots = reader.unpack("IIfIIIff2f2f")
         paths = {}
         for name, flag in ("fill_path", CustomLineCapFlag.FILL_PATH), ("line_path", CustomLineCapFlag.LINE_PATH):
             if flags & flag:
-                paths[name] = read_sized_object(ObjectType.PATH, reader, limits)
+                paths[name] = read_sized_object(ObjectType.PATH, reader)
         return {
             "base_cap": base_cap,
             "base_inset": base_inset,
@@ -178,7 +178,7 @@ class AdjustableArrowCap(GraphicsObject):
         )
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         names = (
             "width",
             "height",

@@ -90,6 +90,7 @@ RECORDS = {
 # Record fields named other than the handle parameter they hold.
 REFERENCE_FIELDS = {"delete_object": "object_index", "select_object": "object_index", "select_palette": "palette"}
 SIGNED_WORDS = {
+    **dict.fromkeys(("set_map_mode", "set_background_mode", "set_rop2", "set_polygon_fill_mode"), ("mode",)),
     "set_text_character_extra": ("extra",),
     "set_text_justification": ("break_count", "break_extra"),
     "set_dib_to_device": ("x", "y", "width", "height", "src_x", "src_y"),

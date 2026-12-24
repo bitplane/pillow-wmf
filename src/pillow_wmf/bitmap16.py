@@ -6,7 +6,7 @@ from struct import pack, unpack_from
 from PIL import Image
 
 from .binary import ResourceLimitError
-from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, DIBLayout, RejectedBitmap, RGBBitmap
+from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, ROW_BAND, DIBLayout, IndexedBitmap, RejectedBitmap, RGBBitmap
 from .limits import largest_bitmap
 from .objects import BitmapData
 
@@ -110,11 +110,15 @@ class Bitmap16Layout:
         return Bitmap16Layout(self.width, self.height, self.device, stride, data, 0, device=self.device, complete=True)
 
 
-def monochrome_layout(bitmap: RGBBitmap) -> Bitmap16Layout:
+def monochrome_layout(bitmap: RGBBitmap | IndexedBitmap) -> Bitmap16Layout:
     """The monochrome device bitmap of an image in black and white."""
-    stride, size = _word_stride(bitmap.width), (bitmap.width, bitmap.height)
-    bits = Image.frombytes("L", size, bitmap.pixels[::3]).point(lambda value: 255 * (value > 0), "1")
-    return Bitmap16Layout(*size, 1, stride, bits.tobytes("raw", "1", stride), 0, device=1, complete=True)
+    width, height, stride = bitmap.width, bitmap.height, _word_stride(bitmap.width)
+    bits, count = bytearray(), max(1, ROW_BAND // width)
+    for top in range(0, height, count):
+        rows = min(count, height - top)
+        levels = Image.frombytes("L", (width, rows), bitmap.rows(top, top + rows)[::3])
+        bits += levels.point(lambda value: 255 * (value > 0), "1").tobytes("raw", "1", stride)
+    return Bitmap16Layout(width, height, 1, stride, bytes(bits), 0, device=1, complete=True)
 
 
 def read_bitmap16(bitmap, *, native_pattern=False, max_pixels=DEFAULT_MAX_BITMAP_PIXELS):
@@ -162,7 +166,7 @@ def read_bitmap16(bitmap, *, native_pattern=False, max_pixels=DEFAULT_MAX_BITMAP
     if width < 0 or height < 0:
         raise RejectedBitmap("Negative Bitmap16 dimensions")
     if width * height > largest_bitmap(max_pixels, len(bitmap.data)):
-        raise ResourceLimitError("Decoded bitmap pixel limit exceeded")
+        raise ResourceLimitError("Decoded bitmap pixel limit exceeded, which a larger max_bitmap_pixels raises")
     zero = not width or not height
     device = 1 if zero else device_depth(planes, depth)
     return Bitmap16Layout(width, height, depth, stride, bitmap.data, offset, planes, device, complete=True)

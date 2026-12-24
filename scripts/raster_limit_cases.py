@@ -9,7 +9,9 @@ rules every strike out and Windows draws a system face instead; the unit
 tests keep what it drew (``test_raster_fonts.py``).
 """
 
-from pillow_wmf import Font, Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
+from pillow_wmf import Font
 
 RASTER, ASPECT = b"Pillow WMF Raster", b"Pillow WMF Raster Aspect"
 NONANTIALIASED, PROOF = 3, 2

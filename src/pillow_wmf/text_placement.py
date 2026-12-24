@@ -20,11 +20,10 @@ from itertools import accumulate, pairwise
 from math import ceil, floor
 
 from .complex_text import itemize_letters
-from .constants import TA_BASELINE, TA_CENTER
-from .gdi import InvalidOperation
+from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT
 from .mapping import fixed, rounded
 from .numeric import float32, unscaled
-from .text_layout import TextLayout
+from .text_layout import TextAlignment, TextLayout
 from .text_math import glyph_spaces, text_rotation
 from .vector_font import VectorStrike, similarity
 
@@ -34,13 +33,15 @@ def layout_text(font, characters, x, y, alignment, advances, *, glyph_indices=No
 
     ``settings`` are those of ``_Run``.
     """
-    count = len(characters) if glyph_indices is None else len(glyph_indices)
-    if advances and len(advances) != count:
-        raise InvalidOperation("Text advance count must match the character count")
-    if vertical_advances and len(vertical_advances) != count:
-        raise InvalidOperation("Vertical advance count must match the glyph count")
     kind = _kind(font, settings.get("escapement", 0), advances, vertical_advances)
     return kind(font, characters, glyph_indices, x, y, alignment, advances, vertical_advances, **settings).layout()
+
+
+def run_glyphs(font, characters, glyph_indices, max_pixels, *, raw):
+    """The glyphs of a run, of characters or else of glyph indices; ``raw`` characters bypass the language pack."""
+    if glyph_indices is not None:
+        return tuple(font.glyph_index(index, max_pixels) for index in glyph_indices)
+    return font.shape(characters, max_pixels, raw=raw)
 
 
 def break_places(font, characters, glyph_indices):
@@ -111,7 +112,7 @@ class _Run:
     # The reference point.
     x: int
     y: int
-    alignment: int
+    alignment: TextAlignment
     advances: tuple
     vertical_advances: tuple
     opaque: bool
@@ -184,9 +185,7 @@ class _Run:
 
     @cached_property
     def glyphs(self):
-        if self.glyph_indices is None:
-            return self.font.shape(self.characters, self.max_pixels, raw=self.raw)
-        return tuple(self.font.glyph_index(index, self.max_pixels) for index in self.glyph_indices)
+        return run_glyphs(self.font, self.characters, self.glyph_indices, self.max_pixels, raw=self.raw)
 
     @property
     def raw(self):
@@ -213,14 +212,6 @@ class _Run:
     def quarters(self):
         """How many right angles the run turns by; 0 off the device axes too."""
         return 0 if self.escapement % 900 else self.escapement // 900 % 4
-
-    @property
-    def horizontal(self):
-        return self.alignment & TA_CENTER
-
-    @property
-    def vertical(self):
-        return self.alignment & TA_BASELINE
 
     @cached_property
     def pens(self):
@@ -258,9 +249,10 @@ class _Run:
     def item_ends(self):
         """How many glyphs come before the end of each item of one script, where a run is placed item by item.
 
-        Windows does so with characters that the ANSI code page doesn't hold. Only extra can tell.
+        The language pack does so with characters that the ANSI code page doesn't hold, and takes no run with
+        character extra. Only break extra can tell.
         """
-        if self.ansi_run or self.part or not self.outline or not any(self.rounded_spaces):
+        if self.ansi_run or self.part or self.extra or not self.outline or not any(self.rounded_spaces):
             return ()
         return {indices[-1] + 1 for _, indices in itemize_letters(self.characters, range(len(self.characters)))}
 
@@ -295,7 +287,7 @@ class _Run:
         total, scale = self.pens.total, self.scale
         if self.advances:
             return total * scale
-        if self.device_run and self.horizontal == 6:
+        if self.device_run and self.alignment.horizontal == TA_CENTER:
             # A non-uniform GM_ADVANCED scale centres by the device advance,
             # without logical rounding.
             return Fraction(total // 65536)
@@ -314,8 +306,8 @@ class _Run:
     @cached_property
     def aligned_x(self):
         """Where the alignment starts the run, on the reference point's pixel."""
-        width, horizontal = self.width, self.horizontal
-        if horizontal == 2:
+        width, horizontal = self.width, self.alignment.horizontal
+        if horizontal == TA_RIGHT:
             if self.precise_origin is not None and self.advances:
                 # Explicit advances: subtract them before rounding the aligned reference
                 # point. Without, the rounded point moves back by whole pixels.
@@ -323,7 +315,7 @@ class _Run:
             if self.device_layout or self.placement is not None and _turns(self.transform):
                 return self.x - width  # The device point rounds, not the width.
             return self.x - rounded(width)
-        if horizontal == 6:
+        if horizontal == TA_CENTER:
             if self.precise_origin is not None and self.device_run:
                 # Half the 28.4 advance, toward zero, before rounding the reference point.
                 return rounded(self.precise_origin[0] - Fraction(int(width * 16) // 2, 16))
@@ -367,20 +359,24 @@ class _Run:
             # device advances and the extra between them if it has a glyph index, with character
             # extra, or in a face that GDI finds maps a few test characters
             # (``FontFace.whole_advances``), otherwise by the logical units they round to.
+            # On a reflected page the alignment moves that point before anything is rounded.
             if (self.extra or self.whole_advances or self.glyph_indices is not None) and self.pens.spaced is not None:
                 exact = self.pens.spaced
-            start = precise[0]
-            return self.aligned_x, [rounded(start + offset) - rounded(start) for offset in exact], rises
+            start, x = precise[0], self.aligned_x
+            if self.reflected:
+                back, _ = self.alignment.back((_fixed_steps(exact)[-1], 0))
+                start -= Fraction(back, 16)
+                x = rounded(start)
+            return x, [rounded(start + offset) - rounded(start) for offset in exact], rises
         if not self.advances:
             exact = self.pens.spaced if level else self.turned_pens
             offsets = [rounded(pen) for pen in exact]
         # Explicit advances, a turned run or a raster font: each glyph's pixel comes of the
-        # precise reference point and its 28.4 offset. Alignment moves the run back by its 28.4
-        # width (half of it toward zero for TA_CENTER): before the pixel is taken
-        # of a turned run or through a transform that reflects an axis, otherwise
-        # by that width in whole pixels.
+        # precise reference point and its 28.4 offset. Alignment moves the run back before the
+        # pixel is taken of a turned run or through a transform that reflects an axis, otherwise
+        # in whole pixels.
         steps, falls = _fixed_steps(exact), _fixed_steps(rises)
-        back, up = (self._moved_back(total[-1]) for total in (steps, falls))
+        back, up = self.alignment.back((steps[-1], falls[-1]))
         start, top = (floor(value * 16) + 8 for value in precise)
         if self.reflected or turned:
             start, back = start - back, 0
@@ -401,7 +397,7 @@ class _Run:
 
     @property
     def turned_end(self):
-        """The length of such a run, in whole 28.4 units."""
+        """The length of such a run, and of an upright one with character extra, in whole 28.4 units."""
         return Fraction(_fixed_steps(self.turned_pens[-1:])[0], 16)
 
     @cached_property
@@ -416,10 +412,6 @@ class _Run:
         advances = [glyph.advance * 16 * stretch for glyph in self.glyphs]
         return glyph_spaces(advances, self.breaks, extra, count, justified)
 
-    def _moved_back(self, total):
-        """How far the alignment moves a run of a 28.4 length back."""
-        return total if self.horizontal == 2 else int(total / 2) if self.horizontal == 6 else 0
-
     @property
     def start_x(self):
         return self.rounded_pens[0]
@@ -427,13 +419,13 @@ class _Run:
     @cached_property
     def baseline(self):
         ascent, descent = self.font.alignment_cell or (self.font.ascent, self.font.descent)
-        offset = ascent if self.vertical == 0 else -descent if self.vertical == 8 else 0
+        offset = {0: ascent, TA_BOTTOM: -descent, TA_BASELINE: 0}[self.alignment.vertical]
         baseline = self.y + (-offset if self.upended else offset)
-        if self.mirrored_layout and self.horizontal:
+        if self.mirrored_layout and self.alignment.horizontal:
             # Mirroring the run's reference edge translates both components of
             # paired spacing, while glyph order and individual offsets stay LTR.
             height = rounded(self.rises[-1])
-            baseline -= height if self.horizontal == 2 else height // 2
+            baseline -= height if self.alignment.horizontal == TA_RIGHT else height // 2
         return baseline
 
     # From layout units to the device.
@@ -480,7 +472,7 @@ class _Run:
         It moves back along its device baseline by half the mapped run
         length, truncated to 28.4.
         """
-        if self.placement is None or not self.escapement % 900 or self.horizontal != 6:
+        if self.placement is None or not self.escapement % 900 or self.alignment.horizontal != TA_CENTER:
             return None
         rx, ry = self.device_reference
         x, y = self._transformed(self.aligned_x, self.y)
@@ -515,16 +507,17 @@ class _Run:
     @property
     def position(self):
         """The current position that TA_UPDATECP leaves; a centred run leaves it as it was."""
-        if not self.alignment & 1 or self.horizontal == 6:
+        if not self.alignment.moves:
             return None
         if (end := self.advance_vector) is not None:
-            sign = -1 if self.horizontal else 1
-            return tuple(x + sign * Fraction(step, 16) for x, step in zip(self.device_reference, end, strict=True))
+            steps = self.alignment.onward(end)
+            return tuple(x + Fraction(step, 16) for x, step in zip(self.device_reference, steps, strict=True))
         width, height = self.travel, self.rises[-1]
         if self.turned_outline:
             height = Fraction(_fixed_steps((height,))[0], 16)
-        if self.horizontal:
-            width, height = -width, -height if self.mirrored_layout or self.turned_outline else height
+        width, rise = self.alignment.onward((width, height))
+        if self.mirrored_layout or self.turned_outline:
+            height = rise
         return self._project(self.x + width, self.y + height, snap=False)
 
     @property
@@ -532,10 +525,13 @@ class _Run:
         """How far the run takes the current position, and the rules of a turned outline font.
 
         An outline run placed by its own advances sums its words, each with the space after it and rounded to
-        logical units alone. Its opaque cell and its alignment go by the whole run.
+        logical units alone, or with character extra takes its exact length. Its opaque cell and its alignment go by
+        the whole run.
         """
-        spaced = self.advances or self.spaced or self.whole_advances
-        if spaced or self.pens.device is None or self.strike is not None or self.placement is not None:
+        own = not self.advances and self.pens.device is not None and self.strike is None and self.placement is None
+        if own and self.spaced:
+            return self.turned_end
+        if not own or self.whole_advances:
             return self.turned_end if self.turned_outline else self.width
         pens = self.pens.device
         words = {end for end, character in enumerate(self.characters or "", 1) if character == " "}
@@ -813,7 +809,7 @@ class _Run:
             device, matrix = (self.transform[0], None) if scales else (1, self.transform)
         steps, spacing = self._rule_steps()
         rules = self.strike.slanted_rules(self.widths, self.escapement, device, matrix, spacing=spacing, steps=steps)
-        return tuple(_parallelogram(x * 16 + sx, y * 16 + sy, along, across) for (sx, sy), along, across in rules)
+        return tuple(parallelogram(x * 16 + sx, y * 16 + sy, along, across) for (sx, sy), along, across in rules)
 
     def _rule_start(self):
         return self._project(self.start_x, self.baseline)
@@ -828,8 +824,7 @@ class _DriverRun(_Run):
     GDI places each glyph in 28.4 from the reference point, less the font's
     ascent or descent vector, by the sum of the font driver's 32.32 advance
     vectors rounded half up; alignment moves every glyph back by the rounded
-    sum (half of it toward zero for TA_CENTER), and each position rounds to a
-    pixel.
+    sum, and each position rounds to a pixel.
     """
 
     @cached_property
@@ -852,15 +847,11 @@ class _DriverRun(_Run):
 
     @cached_property
     def start(self):
-        start = [int(x * 16) - drop for x, drop in zip(self.device_reference, self._drop(), strict=True)]
-        if self.horizontal == 2:
-            return [x - total for x, total in zip(start, self.total, strict=True)]
-        if self.horizontal:
-            return [x - int(total / 2) for x, total in zip(start, self.total, strict=True)]
-        return start
+        reference, back = self.device_reference, self.alignment.back(self.total)
+        return [int(x * 16) - drop - moved for x, drop, moved in zip(reference, self._drop(), back, strict=True)]
 
     def _drop(self):
-        return self.strike.driver_drop(self.vertical)
+        return self.strike.driver_drop(self.alignment.vertical)
 
     @cached_property
     def origins(self):
@@ -889,7 +880,7 @@ class _DriverRun(_Run):
             return super().rules
         x, y = ((value + 8) & ~15 for value in self.start)
         return tuple(
-            _parallelogram(x + ox, y + oy, self.total, across) for (ox, oy), across in self.strike.driver_rules()
+            parallelogram(x + ox, y + oy, self.total, across) for (ox, oy), across in self.strike.driver_rules()
         )
 
 
@@ -908,7 +899,7 @@ class _ExplicitRun(_Run):
     @cached_property
     def placed(self):
         """The glyphs' origins and the box's corners, in 28.4 from the reference point, and the run's advance."""
-        dx, dy = self.strike.driver_drop(self.vertical)
+        dx, dy = self.strike.driver_drop(self.alignment.vertical)
         advances = [advance + self.extra for advance in self.advances]
         unit = self.strike.baseline_unit(self.transform) * float(self.scale)
         return self.strike.placed_layout(self.widths, (advances, unit), self.alignment, self.escapement, (-dx, -dy))
@@ -1040,7 +1031,7 @@ class _SlantedRun(_Run):
             return self._slanted_rules()
         # Paired advances draw each glyph's rules from its pixel origin.
         return tuple(
-            _parallelogram(x * 16 + ox, y * 16 + oy, along, across)
+            parallelogram(x * 16 + ox, y * 16 + oy, along, across)
             for (x, y), rules in zip(self.origins, self.strike.oriented_rules(self.widths), strict=True)
             for (ox, oy), along, across in rules
         )
@@ -1084,7 +1075,7 @@ def _offset_from(start, corners):
     return tuple((Fraction(x + dx, 16), Fraction(y + dy, 16)) for dx, dy in corners)
 
 
-def _parallelogram(x, y, along, across):
+def parallelogram(x, y, along, across):
     """The corners, in pixels, of the 28.4 parallelogram that two vectors span from a point."""
     (ax, ay), (tx, ty) = along, across
     return _offset_from((x, y), ((0, 0), (ax, ay), (ax + tx, ay + ty), (tx, ty)))

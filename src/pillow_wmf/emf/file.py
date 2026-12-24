@@ -4,7 +4,6 @@ import struct
 from array import array
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
-from functools import partial
 
 from ..binary import FormatError, Limits, Reader, check_size, pack
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
@@ -183,7 +182,7 @@ class Header:
         return header, size
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits) -> "Header":
+    def read(cls, reader: Reader) -> "Header":
         header, size = cls.base(reader.take(HEADER_SIZE))
         return replace(header, extra=reader.take(size - HEADER_SIZE))
 
@@ -213,9 +212,9 @@ def palette_count(eof: Record | UnknownRecord) -> int:
     return len(eof.entries)
 
 
-def record_at(data: bytes, offset: int, limits: Limits) -> Record | UnknownRecord:
+def record_at(data: bytes, offset: int) -> Record | UnknownRecord:
     kind, size = ENVELOPE.unpack_from(data, offset)
-    return decode_record(kind, data[offset + ENVELOPE_SIZE : offset + size], limits)
+    return decode_record(kind, data[offset + ENVELOPE_SIZE : offset + size])
 
 
 @dataclass(frozen=True)
@@ -301,12 +300,12 @@ class Metafile:
             raise TypeError("Input must be immutable bytes")
         check_size(data, limits)
         reader = Reader(data)
-        header = Header.read(reader, limits)
+        header = Header.read(reader)
         # Like WMF, records are walked to EOF within the supplied buffer. The
         # header's byte and record counts are preserved, never trusted.
         offset, end = reader.position, len(data)
         offsets = array("Q")
-        records = StoredRecords(data, offsets, partial(record_at, limits=limits))
+        records = StoredRecords(data, offsets, record_at)
         while offset < end:
             if end - offset < ENVELOPE_SIZE:
                 raise FormatError(f"Truncated record header at byte {offset}")

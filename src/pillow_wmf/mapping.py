@@ -152,6 +152,8 @@ class Mapping:
     # Whether MM_ISOTROPIC extents were set since the page was last used,
     # which is when GDI makes its units square.
     unsquared: bool = False
+    # Whether a layout has made a page of a metric mode anisotropic since the mode was set.
+    metric: bool = False
 
     @classmethod
     def pixels(cls, **options) -> Self:
@@ -166,6 +168,11 @@ class Mapping:
     def rotated(self) -> bool:
         """Whether the world transform mixes the axes (rotates or shears)."""
         return bool(self.world[1] or self.world[2])
+
+    @property
+    def upward(self) -> bool:
+        """Whether text in GM_ADVANCED takes the page to count upwards: by the mode that was set, whatever its extents."""
+        return self.metric or MM_LOMETRIC <= self.mode <= MM_TWIPS
 
     @property
     def device_world(self) -> tuple:
@@ -571,7 +578,7 @@ class Mapping:
             self.set_layout(0)
         if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
             return False
-        self.mode = mode
+        self.mode, self.metric = mode, False
         if mode == MM_TEXT:
             self.window_extent = (1, 1)
             self.viewport_extent = (1, 1)
@@ -593,7 +600,7 @@ class Mapping:
             self.viewport_origin = (-self.viewport_origin[0], self.viewport_origin[1])
         self.layout = layout
         if self.rtl:
-            self.mode = MM_ANISOTROPIC
+            self.mode, self.metric = MM_ANISOTROPIC, self.upward
         return bool(turned)
 
     def set_origin(self, *, window: bool, x: int, y: int) -> bool:

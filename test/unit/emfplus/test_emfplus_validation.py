@@ -9,7 +9,6 @@ from pillow_wmf import emf
 from pillow_wmf.emf.variable import Comment
 from pillow_wmf.emfplus import (
     ClipRects,
-    Limits,
     ObjectType,
     PathTypes,
     Payload,
@@ -210,7 +209,7 @@ def test_records():
     assert accepted(system.MultiFormatStart((), trailing=bytes(4)))
     assert accepted(fixed.SetClipPath(path=200, combine=15))
     assert not accepted(None)
-    assert not accepted(interpret_record(0x4009, 0, b"\0\0\0", Limits()))
+    assert not accepted(interpret_record(0x4009, 0, b"\0\0\0"))
 
 
 def test_object_records():
@@ -255,7 +254,7 @@ def test_effect_parameters():
     assert {*sizes, effects.RedEyeCorrection} == set(effects.EFFECT_CLASSES.values())
     for cls, size in sizes.items():
         data = (bytes(range(0x3C, 0x60)) * 30)[:size]
-        effect = effects.read_effect(cls.guid, data, Limits())
+        effect = effects.read_effect(cls.guid, data)
         assert type(effect) is cls
         assert effect.to_bytes() == data
         for wrong in data[:-1], data + b"\0":
@@ -263,7 +262,7 @@ def test_effect_parameters():
     table = effects.ColorLookupTable(bytes(256), b"\1" * 256, b"\2" * 256, b"\3" * 256)
     assert table.to_bytes()[::256] == b"\0\1\2\3"
     areas = struct.pack("<I4i", 1, 1, 2, 3, 4) + b"more"
-    effect = effects.read_effect(effects.RedEyeCorrection.guid, areas, Limits())
+    effect = effects.read_effect(effects.RedEyeCorrection.guid, areas)
     assert effect == effects.RedEyeCorrection(((1, 2, 3, 4),), b"more")
     assert effect.to_bytes() == areas
 
@@ -291,8 +290,8 @@ def test_file_header():
 
 def test_interpretation_feeds_validation():
     data = replace(LINE, version=0xDBC01001).to_bytes()
-    assert object_accepted(interpret_object(ObjectType.PATH, data, Limits()))
-    assert not object_accepted(interpret_object(ObjectType.PATH, data[:-5], Limits()))
+    assert object_accepted(interpret_object(ObjectType.PATH, data))
+    assert not object_accepted(interpret_object(ObjectType.PATH, data[:-5]))
 
 
 def test_path_types_are_checked_after_decoding_runs():

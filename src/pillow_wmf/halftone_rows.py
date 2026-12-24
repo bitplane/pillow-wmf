@@ -50,7 +50,7 @@ def cell_total(cells, sample):
 class ReducedRows:
     """Rows of RGB bytes for ``columns`` of a reduction, each of ``rows`` at a time.
 
-    ``view`` reduces a plain RGB bitmap on at least one axis. Neighbouring
+    ``view`` reduces a bitmap that holds its pixels on at least one axis. Neighbouring
     rows share their work when they are asked for in order, up or down.
     """
 
@@ -120,8 +120,7 @@ class ReducedRows:
         lanes = bytearray(3 * LANE * count)
         if not view.shrink_x:
             charge_bitmap_work(count)
-            start = 3 * (row * view.bitmap.width + view.x + self.first)
-            lanes[::LANE] = view.plain[start : start + 3 * count]
+            lanes[::LANE] = view.plain.run(row, view.x + self.first, view.x + self.stop)
             return bytes(lanes)
         number, place = divmod(row - self.low, BAND)
         height, band = self._band(number)
@@ -141,16 +140,14 @@ class ReducedRows:
         view = self.view
         top = self.low + number * BAND
         height = min(BAND, self.high - top)
-        stride = 3 * view.bitmap.width
-        block = view.plain[top * stride : (top + height) * stride]
         count = 3 * height
         half = _every(1 << SCALE_BITS - 1, count)
 
         @lru_cache(maxsize=2)  # Cells share the source column at their boundary.
         def column(x):
             charge_bitmap_work(SAMPLED_PIXEL_WORK + height * FILTERED_PIXEL_WORK)
-            at = 3 * max(0, min(view.bitmap.width - 1, view.x + x))
-            return _lanes(block[at::stride] + block[at + 1 :: stride] + block[at + 2 :: stride])
+            place = max(0, min(view.bitmap.width - 1, view.x + x))
+            return _lanes(b"".join(view.plain.column(place, top, top + height)))
 
         parts = []
         for x in range(self.first, self.stop):

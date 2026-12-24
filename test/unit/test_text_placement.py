@@ -6,7 +6,8 @@ from struct import pack
 import pytest
 
 from pillow_wmf import BitmapFontFace, FontCollection, FontFace, RasterContext
-from pillow_wmf.objects import EncodedText
+from pillow_wmf.gdi import InvalidOperation
+from pillow_wmf.objects import EncodedText, GlyphIndices
 from pillow_wmf.wmf.objects import Font
 
 
@@ -43,6 +44,21 @@ def test_invalid_glyph_ids_use_notdef_without_unicode_fallback():
     notdef.ext_text_out(0, 0, pack("<3H", 0, 0, 2), options=0x10)
     assert invalid.image.tobytes() == notdef.image.tobytes()
     assert invalid._state.position == (118, 80)
+
+
+@pytest.mark.parametrize("name", ["layout.ttf", "raster.fon", "vector.fon"])
+@pytest.mark.parametrize("angle,world", [(0, None), (300, None), (900, None), (0, (0.8, 0.6, -0.6, 0.8, 0, 0))])
+@pytest.mark.parametrize("options,advances", [(0, (6, 6)), (0, (6,) * 4), (0x2000, (6,) * 4), (0x2000, (6,) * 7)])
+def test_glyph_ids_need_an_advance_each_however_they_are_drawn(name, angle, world, options, advances):
+    path = Path(__file__).parents[1] / "fonts" / name
+    face = FontFace.from_path(path) if path.suffix == ".ttf" else BitmapFontFace.from_path(path)[0]
+    dc = RasterContext(64, 64, fonts=FontCollection([face]))
+    if world:
+        dc.set_graphics_mode(2)
+        dc.set_world_transform(*world)
+    dc.select_object(dc.create_font(Font(height=-9, quality=3, escapement=angle, face_name=face.family.encode())))
+    with pytest.raises(InvalidOperation, match="advance count"):
+        dc.ext_text_out(30, 30, GlyphIndices((2, 3, 2)), options=options, advances=advances)
 
 
 @pytest.mark.parametrize("alignment,position", [(25, (139, 67)), (27, (21, 67)), (31, (80, 80))])

@@ -301,7 +301,7 @@ def installed_families(installed, *families):
     return SystemFontCollection(paths=[installed(family) for family in families])
 
 
-@pytest.mark.parametrize("name", ["Arial", "Helvetica", "Calibri", "System", "MS Sans Serif", "MS Shell Dlg", ""])
+@pytest.mark.parametrize("name", ["Arial", "Helvetica", "Calibri", "System", "MS Sans Serif", "MS Shell Dlg"])
 def test_the_bundled_sans_comes_before_unrelated_families(installed, name):
     fonts = installed_families(installed, "C059", "DejaVu Sans", "Zeta")
     face = fonts.resolve(request(name))

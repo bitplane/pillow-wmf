@@ -14,8 +14,8 @@ import stroke_tip_fixtures
 import text_layout_cases
 import text_probe_cases
 import utf8_cases
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Recorder
 from pillow_wmf.wmf.objects import Font
 
 

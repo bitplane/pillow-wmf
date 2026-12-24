@@ -7,7 +7,9 @@ an ARGB colour where ``color_brush`` is set.
 from dataclasses import KW_ONLY, dataclass
 from typing import ClassVar
 
-from ..binary import Limits, Reader, pack
+from ..binary import Reader, pack
+from ..budget import hold_memory
+from ..limits import PLUS_RECTANGLE_BYTES
 from .constants import RecordType
 from .encodings import (
     PointEncoding,
@@ -44,7 +46,7 @@ class RectRecord(FixedRecord):
         return super().payload() + pack("4h" if self.compressed else "4f", *self.rect)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         values = read_fields(reader, cls.fields)
         bits = cls.split_flags(flags)
         rect = reader.unpack("4h" if bits["compressed"] else "4f")
@@ -63,11 +65,12 @@ class RectsRecord(FixedRecord):
         return super().payload() + pack("I", len(self.rects)) + rects
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         values = read_fields(reader, cls.fields)
         bits = cls.split_flags(flags)
         layout, size = ("4h", 8) if bits["compressed"] else ("4f", 16)
         count = check_count(reader.unpack("I")[0], reader, size, "rectangle")
+        hold_memory(PLUS_RECTANGLE_BYTES * count)
         rects = tuple(reader.unpack(layout) for _ in range(count))
         return cls(**values, rects=rects, **bits, trailing=reader.rest())
 
@@ -92,10 +95,10 @@ class PointsRecord(FixedRecord):
         return prefix + points.data + pack_padding(len(points.data), self.padding)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         values = read_fields(reader, cls.fields)
         count = reader.unpack("I")[0]
-        points = Points.read(reader, count, flags, limits)
+        points = Points.read(reader, count, flags)
         padding = read_padding(reader, len(points.data))
         bits = cls.split_flags(flags, points.encoding.mask)
         return cls(**values, points=points, padding=padding, **bits, trailing=reader.rest())
@@ -152,7 +155,7 @@ class DrawString(Record):
         return prefix + text + pack_padding(len(text), self.padding)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         brush, format, length, *layout = reader.unpack("III4f")
         text = read_text(reader, length)
         padding = read_padding(reader, 2 * length)
@@ -196,12 +199,12 @@ class DrawDriverString(Record):
         return data + pack_padding(len(data), self.padding)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         start = reader.position
         brush, options, present, count = reader.unpack("4I")
         check_count(count, reader, 10, "glyph")
         glyphs = reader.unpack(f"{count}H")
-        positions = Points.read(reader, count, 0, limits)
+        positions = Points.read(reader, count, 0)
         matrix = reader.unpack("6f") if present else None
         padding = read_padding(reader, reader.position - start)
         return cls(

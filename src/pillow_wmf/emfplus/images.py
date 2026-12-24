@@ -29,7 +29,7 @@ class Palette:
         return pack(f"II{len(self.colors)}I", self.flags, len(self.colors), *self.colors)
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits) -> "Palette":
+    def read(cls, reader: Reader) -> "Palette":
         flags, count = reader.unpack("II")
         check_count(count, reader, 4, "palette entry")
         return cls(reader.unpack(f"{count}I"), flags)
@@ -87,11 +87,11 @@ class Bitmap(Image):
         return fields + (self.palette.to_bytes() if self.palette else b"") + self.data
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         width, height, stride, pixel_format, bitmap_type = reader.unpack("iiiII")
         palette = None
         if not bitmap_type & BitmapType.COMPRESSED and pixel_format & INDEXED:
-            palette = Palette.read(reader, limits)
+            palette = Palette.read(reader)
         return {
             "width": width,
             "height": height,
@@ -149,7 +149,7 @@ class MetafileImage(Image):
         return prefix + self.data + pack_padding(len(self.data), self.padding)
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         metafile_type, size = reader.unpack("II")
         placeable = reader.take(PLACEABLE_STRUCTURE_SIZE) if metafile_type == MetafileType.WMF_PLACEABLE else b""
         data = reader.take(size)

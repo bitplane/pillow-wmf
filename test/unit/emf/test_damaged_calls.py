@@ -24,7 +24,14 @@ from pillow_wmf.wmf import Recorder as WmfRecorder
 SCRIPT = runpy.run_path(str(Path(__file__).parents[3] / "scripts/damaged_recording_cases.py"))
 PLAYED = dict(SCRIPT["played"]())
 NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("damaged_calls.json.gz").read_bytes()))
-RECORDERS = {"emf": lambda: Recorder(fonts=FONTS), "wmf": WmfRecorder}
+RECORDERS = {"emf": lambda: Recorder(fonts=FONTS, as_windows=True), "wmf": lambda: WmfRecorder(as_windows=True)}
+# Bitmaps that are no valid DIBs, of which some calls are recorded otherwise than by Windows, and on purpose.
+UNSOUND = {
+    *("header-0", "header-8", "header-16", "header-41", "header-249", "header-truncated"),
+    *("table-truncated", "bits-truncated", "width-negative", "planes-2", "planes-3", "compression-7"),
+    *("depth-2", "depth-3", "depth-5", "depth-48", "rgb-depth0", "core-depth16", "rle8-depth4", "rle4-depth8"),
+    *("bitfields-24", "bitfields-44", "alphabitfields-40", "alphabitfields-56"),
+}
 DIB = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 4, 3, 1, 24, *[0] * 6) + bytes(36))
 DC = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 4, -3, 1, 32, *[0] * 6) + bytes(7 * i % 256 for i in range(48)))
 
@@ -48,6 +55,9 @@ def play_records(data, target):
 def call(dc, function, head, bits, usage):
     """Give a bitmap to a function, and use the object that it may make."""
     name, _, variant = function.partition("-")
+    if usage in (1, 2) and head[0] == 40 and name in ("stretch_dib", "set_dib_to_device"):
+        # Its colours are words, or it has none.
+        head = head[: 40 + (2 * struct.unpack_from("<I", head, 32)[0] if usage == 1 else 0)]
     bitmap = BitmapData("dib", head + bits)
     dc.select_object(dc.create_brush(0, 0xFF, 0))
     if name == "stretch_dib":
@@ -140,6 +150,36 @@ def test_calls_with_damaged_bitmaps_are_recorded_as_windows_records_them(kind):
     }
     native = NATIVE[f"called {kind}"]
     assert {name: made[name] for name in native} == native
+
+
+def test_sound_bitmaps_are_recorded_as_windows_records_them():
+    """But for those that Windows draws and doesn't keep, or keeps as its playback refuses them."""
+    given = {(kind, name) for kind in RECORDERS for name in PLAYED if " sheet " not in name and " part " not in name}
+    given |= {
+        (f"called {kind}", name)
+        for kind in RECORDERS
+        for name, function, *_ in SCRIPT["CALLED"]
+        if kind == "emf" or function != "ext_create_pen"
+    }
+    different = {
+        (kind, name) for kind, name in given if name not in NATIVE[kind] and name.rpartition(" ")[2] not in UNSOUND
+    }
+    different.remove(("wmf", "wmf pattern_brush valid-8"))  # Of a device's bitmap that no display has.
+    assert {name for _, name in different if "set_dib_to_device" not in name} == {
+        "emf pen usage-2",
+        "emf pen-pt usage-2",
+    }
+    assert {kind for kind, _ in different} == {"emf"}
+
+
+def test_a_played_set_dib_to_device_keeps_its_bitmap():
+    """Windows records only the transform that it leaves on the page."""
+    recording = Metafile.from_bytes(
+        play_records(PLAYED["emf set_dib_to_device valid"], Recorder(fonts=FONTS)).to_bytes()
+    )
+    names = [type(record).__name__ for record in recording.records]
+    assert "StretchDIBits" in names
+    assert "SetWorldTransform" not in names
 
 
 def test_masks_are_recorded_of_a_blit_without_a_width():

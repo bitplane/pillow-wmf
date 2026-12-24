@@ -272,12 +272,12 @@ class Player:
 
     def define(self, record: system.Object):
         survey = self.survey
-        value = record.decode(LIMITS)
+        value = record.decode()
         if value.to_bytes() != record.data:
             survey.note(f"object bytes differ after a round trip: {record.type_name}", exact=False)
         if isinstance(value, UnknownObject):
             survey.note(f"opaque object {record.type_name}: data does not fit the fields")
-            value = record.interpret(LIMITS)
+            value = record.interpret()
         survey.count("Objects", type(value).__name__ if value is not None else f"opaque {record.type_name}")
         if surplus(value):
             survey.count("Bytes after the known fields", type(value).__name__)
@@ -413,7 +413,7 @@ class Player:
         self.gdi = True
 
     def on_serializableobject(self, record):
-        effect = record.effect(LIMITS)
+        effect = record.effect()
         self.effect = type(effect).__name__ if effect is not None else str(record.guid)
 
     def on_multiformatstart(self, record):

@@ -1,21 +1,28 @@
 """Metafiles as images of a file: each kind, its placement, and the limits on nesting."""
 
+import io
 import struct
+import sys
 from dataclasses import replace
+from weakref import WeakSet
 
 import pytest
+from PIL import Image as PillowImage
 
-from pillow_wmf import Limits, PlaceableHeader, Recorder, emf, play, wmf
+from pillow_wmf import Limits, PlaceableHeader, Recorder, emf, play, surface, wmf
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf import variable
-from pillow_wmf.emfplus import Graphics, Points, Writer, fixed, nesting
+from pillow_wmf.emfplus import Graphics, Points, Writer, fixed
+from pillow_wmf.emfplus import graphics as graphics_module
 from pillow_wmf.emfplus.brushes import TextureBrush
 from pillow_wmf.emfplus.constants import MetafileType, PixelOffsetMode, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, FillEllipse, FillRects
 from pillow_wmf.emfplus.image_geometry import Extent
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.metafile_bitmap import MetafileBitmap, world_pixel
+from pillow_wmf.emfplus.paths import Path
+from pillow_wmf.emfplus.player import Player
 from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.emfplus.validation import NO_OBJECT
 from pillow_wmf.mapping import ReferenceDevice
@@ -435,19 +442,143 @@ def test_a_destination_beside_the_picture_shows_nothing():
         assert not omissions and set(image.get_flattened_data()) == {WHITE}
 
 
-def nested(levels):
-    metafile = plain(*square(0, 0, 32, 32), extent=32)
-    for _ in range(levels):
-        metafile = holding(image_of(metafile), (0.0, 0.0, 32.0, 32.0), (0.0, 0.0, 32.0, 32.0))
+WHOLE = (0.0, 0.0, 32.0, 32.0)
+
+
+def nested(levels, metafile=None, *, destination=WHOLE, get_dc=()):
+    """Files within each other. Each draws a pixel in its column of the last row after the file within it."""
+    metafile = metafile or plain(*square(0, 0, 32, 32), extent=32)
+    for level in range(levels):
+        writer = Writer()
+        writer.define(0, image_of(metafile))
+        writer.get_dc(*get_dc)
+        writer.add(DrawImage(NO_OBJECT, UnitType.PIXEL, WHOLE, destination, image=0))
+        writer.add(fill(float(level % 32), 31.0, 1.0, 1.0))
+        metafile = writer.metafile(**frame(SIZE), device=DEVICE)
     return metafile
 
 
-def test_nesting_is_limited():
-    most = nesting.MAX_NESTED_METAFILES
-    image, omissions = drawn(nested(most))
-    assert not omissions and box(image, BLUE) == (0, 0, 32, 32)
-    with pytest.raises(ResourceLimitError, match="within each other"):
-        drawn(nested(most + 1))
+def test_metafiles_nest_deeper_than_calls_in_python_can():
+    """Several calls for each of them would be too many. Windows drew 256, the most that were tried."""
+    image, omissions = drawn(nested(sys.getrecursionlimit() // 2))
+    assert not omissions and sorted(image.getcolors()) == [(32, RED), (32 * 31, BLUE)]
+
+
+@pytest.mark.parametrize("levels", [1, 2, 9, 40])
+def test_metafiles_within_each_other_play_in_the_order_of_their_records(levels):
+    """GDI records come before the image in each file, and its own pixel after it."""
+    image, omissions = drawn(nested(levels, get_dc=square(0, 0, 32, 32, color=0x00FF00)))
+    assert not omissions and sorted(image.getcolors()) == [(min(levels, 32), RED), (1024 - min(levels, 32), BLUE)]
+    green = plus(fill(0.0, 0.0, 4.0, 4.0), extent=32, get_dc=square(8, 8, 32, 32, color=0x00FF00))
+    image, omissions = drawn(nested(levels, green, get_dc=square(4, 4, 32, 32)))
+    assert not omissions and image.getpixel((2, 2)) == RED and image.getpixel((5, 5)) == BLUE
+    assert image.getpixel((9, 9)) == (0, 255, 0) and image.getpixel((0, 31)) == RED
+
+
+def test_metafiles_mirror_each_other_at_any_depth():
+    corner = plain(*square(0, 0, 8, 8), extent=32)
+    for levels in 11, 12:
+        image, omissions = drawn(nested(levels, corner, destination=(32.0, 0.0, -32.0, 32.0)))
+        left, _, right, _ = box(image, BLUE)
+        assert not omissions and right - left in (7, 8) and (left > 16) == levels % 2
+
+
+def test_what_is_missing_at_any_depth_undoes_the_outermost_image():
+    writer = Writer()
+    writer.define(0, replace(image_of(plain()), data=bytes(200)))
+    writer.add(fill(0.0, 0.0, 32.0, 32.0), DrawImage(NO_OBJECT, UnitType.PIXEL, WHOLE, WHOLE, image=0))
+    metafile = nested(20, writer.metafile(**frame(SIZE), device=DEVICE))
+    image, (omission,) = drawn(metafile)
+    assert omission.reason.count("in its metafile") == 1 and "cannot be played" in omission.reason
+    assert sorted(image.getcolors()) == [(1, RED), (1023, WHITE)]  # What the outermost file draws itself.
+
+
+def test_the_memory_of_metafiles_within_each_other_is_limited():
+    """A few bytes can ask for a table of 65535 handles."""
+    metafile = plain(extent=32)
+    for _ in range(1100):
+        metafile = replace(metafile, header=replace(metafile.header, handle_count=65535))
+        metafile = nested(1, metafile)
+    with pytest.raises(ResourceLimitError, match="memory"):
+        drawn(metafile)
+
+
+@pytest.mark.parametrize("gdi_clip", [False, True])
+def test_the_clips_of_metafiles_within_each_other_are_limited(gdi_clip):
+    """As those of the saved states of one file are."""
+    points = [(float(31 * (y % 2)), float(y)) for y in range(32)]
+    stripes = struct.pack("<8I", 32, 1, 16, 256, 0, 0, 32, 32)
+    stripes += b"".join(struct.pack("<4i", 0, y, 32, y + 1) for y in range(0, 32, 2))
+
+    def clipped(levels):
+        metafile = plain(extent=32)
+        for _ in range(levels):
+            writer = Writer()
+            writer.define(0, image_of(metafile))
+            if gdi_clip:
+                writer.get_dc(variable.ExtSelectClipRgn(5, stripes))
+            else:
+                writer.define(1, Path.create(points, (0, *[1] * 30, 0x81)))
+                writer.add(fixed.SetClipPath(path=1, combine=0))
+            writer.add(DrawImage(NO_OBJECT, UnitType.PIXEL, WHOLE, WHOLE, image=0))
+            metafile = writer.metafile(**frame(SIZE), device=DEVICE)
+        return metafile
+
+    limits = Limits(max_geometry_points=400)
+    assert not play(clipped(2), Graphics(SIZE, SIZE, limits=limits))
+    with pytest.raises(ResourceLimitError, match="clip limit"):
+        play(clipped(200), Graphics(SIZE, SIZE, limits=limits))
+
+
+def test_waiting_metafiles_keep_no_more_pixels_than_one_may(monkeypatch):
+    """What they drop is decoded again when they need it."""
+    metafile, most, png = plain(extent=32), [], io.BytesIO()
+    PillowImage.new("RGB", (32, 32), RED).save(png, "PNG")
+    for _ in range(6):
+        writer = Writer()
+        writer.define(0, image_of(metafile))
+        writer.define(1, Bitmap.from_file(png.getvalue()))
+        small = DrawImage(NO_OBJECT, UnitType.PIXEL, WHOLE, (0.0, 0.0, 4.0, 4.0), image=1)
+        writer.add(small, DrawImage(NO_OBJECT, UnitType.PIXEL, WHOLE, WHOLE, image=0), small)
+        metafile = writer.metafile(**frame(SIZE), device=DEVICE)
+
+    def nesting_of(player, image, original=Player.nesting_of):
+        nesting = original(player, image)
+        most.append(nesting.pixels)
+        return nesting
+
+    monkeypatch.setattr(Player, "nesting_of", nesting_of)
+    pictures = []
+    for limits in Limits(), Limits(max_bitmap_pixels=2048):
+        graphics = Graphics(SIZE, SIZE)
+        assert not Player(metafile, graphics, strict=False, limits=limits).run()
+        pictures.append(graphics.image)
+    assert most == [1024 * level for level in range(1, 7)] + [1024, *[2048] * 5]
+    assert pictures[0] == pictures[1] and pictures[0].getpixel((1, 1)) == RED
+
+
+def test_waiting_metafiles_keep_no_canvas(monkeypatch):
+    """Each has one for its GDI records, as large as the picture, but none has pixels while one within it plays."""
+    most, held = 0, WeakSet()
+
+    class Canvas(surface.Surface):
+        def __init__(self, *args, **options):
+            super().__init__(*args, **options)
+            held.add(self)
+
+        def paste(self, *args, **options):
+            nonlocal most
+            super().paste(*args, **options)
+            most = max(most, sum("_image" in vars(canvas) for canvas in held))
+
+        def fill_span(self, *args):
+            nonlocal most
+            super().fill_span(*args)
+            most = max(most, sum("_image" in vars(canvas) for canvas in held))
+
+    monkeypatch.setattr(graphics_module, "Surface", Canvas)
+    image, omissions = drawn(nested(12, get_dc=square(0, 0, 9, 9)))
+    assert not omissions and len(held) > 0 and most == 2
 
 
 def test_the_work_of_all_metafiles_is_limited():

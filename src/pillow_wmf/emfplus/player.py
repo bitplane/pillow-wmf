@@ -8,16 +8,19 @@ Unlike a file played by GDI, the EMF+ in it is never ignored in silence: what
 cannot be drawn exactly is an omission, as in ``emf.player``.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import astuple, replace
 from functools import partial
 
 from ..binary import FormatError, Limits, ResourceLimitError
+from ..budget import hold_memory
 from ..emf import RecordType as EmfRecordType
 from ..emf.file import Metafile
 from ..emf.records import ENVELOPE_SIZE
 from ..emf.records import record_type as emf_record_type
+from ..emf.variable import Comment
 from ..gdi import UnsupportedOperation
+from ..limits import CHARACTER_BYTES, GLYPH_BYTES, IMAGE_COPIES, IMAGE_PLAYER_BYTES, SLOT_BYTES
 from ..playback import Omission, PlaybackError
 from . import aliased, drawing, fixed, system
 from .antialias import grid_of
@@ -33,7 +36,7 @@ from .graphics import Graphics
 from .image_records import ImagePainter
 from .images import Image, MetafileImage
 from .inks import Ink, PatternInk, SolidInk
-from .metafile_images import play_metafile_image
+from .metafile_images import Steps, play_metafile_image
 from .nesting import Nesting, Placement
 from .objects import Font, ImageAttributes, StringFormat
 from .paths import Path
@@ -52,6 +55,20 @@ from .waiting_effect import WaitingEffect
 
 VERSION_1_1_REVISION = 0xDBC01002  # Older files store whether to anti-alias, not the mode.
 NOTHING = system.SetTSClip(ClipRects.integers(()))  # What GDI+ makes of one with too little data.
+IN_METAFILE = "in its metafile, "
+
+
+def comment_data(record) -> bytes | None:
+    """The EMF+ records in a record of the file, none if its size is wrong. None if it is no EMF+ comment."""
+    if isinstance(record, Comment) and record.emf_plus:
+        return record.data
+    if emf_record_type(record) != EmfRecordType.COMMENT:
+        return None
+    body = record.to_bytes()[ENVELOPE_SIZE:]
+    size, data = int.from_bytes(body[:4], "little"), body[4:]
+    if data[:4] != IDENTIFIER:
+        return None
+    return data[:size] if 4 < size <= len(data) else IDENTIFIER
 
 
 class Player:
@@ -99,7 +116,7 @@ class Player:
             interpolation=outer.interpolation,
         )
         self.omissions = self.gdi.omissions
-        self.objects = ObjectTable(self.limits)
+        self.objects = ObjectTable(self.limits, self.graphics.geometry)
         self.images = ImagePainter(graphics)
         self.effect = WaitingEffect()
         self.state = replace(outer, clip=placement.clip)
@@ -113,32 +130,44 @@ class Player:
         self.drawn = self.lent and self.bitmap is not None
         # GDI+ ignores all records after the start of a choice of formats, also those that would choose one.
         self.choosing = False
+        # A metafile that the record just played draws, which is to play before the next one.
+        self.waiting: MetafileImage | None = None
 
     def run(self) -> tuple[Omission, ...]:
+        """Play the file, and in turn the metafiles within it.
+
+        They can lie thousands deep, where playing each in a call of its own would be too much for Python's stack.
+        """
+        playing = [self.steps()]
+        while playing:
+            within = next(playing[-1], None)
+            if within is None:
+                playing.pop()
+            else:
+                playing.append(within)
+        return self.omissions.result()
+
+    def steps(self) -> Steps[None]:
         if self.clip.empty:
-            return ()
+            return
         if self.gdi.begin():
-            records = enumerate(self.metafile.records)
-            if all(self.play_record(index, record) for index, record in records):
+            for index, record in enumerate(self.metafile.records):
+                data = comment_data(record)
+                if data is None:
+                    goes_on = self.play_record(index, record)
+                else:
+                    goes_on = self.header is None or (yield from self.play_comment(index, data))
+                if not goes_on:
+                    break
+            else:
                 self.gdi.stopped(len(self.metafile.records))
         self.release_dc()
         self.graphics.release(self.context)
-        return self.omissions.result()
 
     def play_record(self, index: int, record) -> bool:
-        """Play a record of the file; False where the playback ends."""
-        kind = emf_record_type(record)
-        if kind == EmfRecordType.EOF:
+        """Play a record for GDI; False where the playback ends."""
+        if emf_record_type(record) == EmfRecordType.EOF:
             return False
-        body = record.to_bytes()[ENVELOPE_SIZE:] if kind == EmfRecordType.COMMENT else b""
-        data = body[4:]
-        if data[:4] == IDENTIFIER:
-            if self.header is None:
-                return True
-            self.release_dc()
-            self.lent = False
-            size = int.from_bytes(body[:4], "little")
-            return not 4 < size <= len(data) or self.play_comment(index, kind, data[:size])
         if not self.lent:
             return True
         self.drawn = True
@@ -155,9 +184,22 @@ class Player:
 
     # EMF+ records
 
-    def play_comment(self, index: int, kind: int, data: bytes) -> bool:
+    def within_budget(self, records: Iterable) -> Iterator:
+        """The records, each of which is read when it is asked for."""
+        records = iter(records)
+        while True:
+            with self.graphics.geometry.activate():
+                record = next(records, None)
+            if record is None:
+                return
+            yield record
+
+    def play_comment(self, index: int, data: bytes) -> Steps[bool]:
+        """Play the records of a comment. Returns False where the playback ends."""
+        self.release_dc()
+        self.lent = False
         payload = Payload.from_bytes(data, limits=self.limits)
-        for record in payload.records:
+        for record in self.within_budget(payload.records):
             record_kind = record_type(record)
             if self.choosing:
                 # This one counts before it plays.
@@ -168,18 +210,21 @@ class Player:
                 continue
             read = record
             if isinstance(record, UnknownRecord):
-                read = interpret_record(record.type, record.flags, record.data, self.limits)
+                read = interpret_record(record.type, record.flags, record.data)
                 if read is None and record_kind == RecordType.SETTSCLIP:
                     read = NOTHING
             if accepted(read):
-                self.play_emf_plus(index, kind, read)
+                self.play_emf_plus(index, read)
+                if self.waiting is not None:
+                    image, self.waiting = self.waiting, None
+                    yield self.draw_metafile(index, read, image)
             else:
                 self.effect.refused(record)
         if not payload.valid:
-            self.omissions.omit(index, kind, "Invalid EMF+ record size; playback stops")
+            self.omissions.omit(index, EmfRecordType.COMMENT, "Invalid EMF+ record size; playback stops")
         return payload.valid
 
-    def play_emf_plus(self, index: int, kind: int, record: Record) -> None:
+    def play_emf_plus(self, index: int, record: Record) -> None:
         if isinstance(record, (fixed.Save, fixed.BeginContainer, fixed.BeginContainerNoParams)):
             if isinstance(record, fixed.Save):
                 self.save(record.stack_index, container=False)
@@ -192,18 +237,26 @@ class Player:
             with self.graphics.geometry.activate():
                 self.state = replace(self.state, **change(self, record))
         elif isinstance(record, system.SerializableObject):
-            self.effect.set(record.guid, record.effect(self.limits))
+            self.effect.set(record.guid, record.effect())
         elif isinstance(record, fixed.GetDC):
             self.lent = True
         elif isinstance(record, system.MultiFormatStart):
             self.choosing = True
         elif (draw := DRAWINGS.get(type(record))) is not None and (reason := draw(self, record)):
-            self.omissions.omit(index, kind, f"EMF+ {record.kind.name}: {reason}")
+            self.omit(index, record, reason)
+
+    def omit(self, index: int, record: Record, reason: str) -> None:
+        self.omissions.omit(index, EmfRecordType.COMMENT, f"EMF+ {record.kind.name}: {reason}")
+
+    @property
+    def clip_bytes(self) -> int:
+        """How many bytes the clip takes, with those of the saved states."""
+        last = self.saved.last
+        return self.state.saved_clips + self.state.clip.beyond(State().clip if last is None else last.clip)
 
     def save(self, index: int, *, container: bool) -> None:
-        last = self.saved.last
-        clips = self.state.saved_clips + self.state.clip.beyond(State().clip if last is None else last.clip)
-        self.graphics.geometry.keep(clips)
+        clips = self.clip_bytes
+        self.graphics.geometry.keep(clips, len(self.saved))
         self.saved.save(index, self.state, container=container)
         self.state = replace(self.state, saved_clips=clips)
 
@@ -256,10 +309,12 @@ class Player:
                 if isinstance(record, drawing.DrawString):
                     from .strings import string_layers  # Most files have none to lay out.
 
+                    hold_memory(CHARACTER_BYTES * len(record.text))
                     format = self.objects.get(record.format, StringFormat)
                     how["clipped"] = self.area_within
                     layers = string_layers(engine, record, format, font, stage, mode, **how)
                 else:
+                    hold_memory(GLYPH_BYTES * len(record.glyphs))
                     layers = driver_string_layers(engine, record, font, stage, mode, **how)
             except UnsupportedOperation as error:
                 return str(error)
@@ -282,7 +337,8 @@ class Player:
         if clip.empty:
             return None
         if isinstance(image, MetafileImage):
-            return self.draw_metafile(record, image)
+            self.waiting = image
+            return None
         return self.images.draw(
             record,
             image,
@@ -296,27 +352,53 @@ class Player:
             grid=self.graphics.image_grid(self.state.smoothing),
         )
 
-    def draw_metafile(self, record: Record, image: MetafileImage) -> str | None:
-        """Play a metafile where an image would go. If anything is missing from it, nothing is drawn."""
+    def draw_metafile(self, index: int, record: Record, image: MetafileImage) -> Steps[None]:
+        """Play a metafile where an image would go. If anything is missing from it, nothing is drawn.
+
+        A file that lacks an image is incomplete itself, so if this is within another, that one's image goes as well.
+        Only the outermost file has to undo it.
+        """
         self.graphics.charge_metafile()
-        before = self.graphics.snapshot()
+        nesting = self.nesting_of(image)
+        before = self.graphics.snapshot() if not self.nesting.depth else None
+        self.graphics.release(self.context)  # It holds nothing: this record's comment has taken it all.
         try:
-            missing = play_metafile_image(
+            missing = yield from play_metafile_image(
                 record,
                 image,
                 self.graphics,
                 limits=self.limits,
-                nesting=self.nesting,
+                nesting=nesting,
                 state=self.state,
             )
         except ResourceLimitError:
             raise
         except (FormatError, PlaybackError) as error:
-            missing = f"the metafile in it cannot be played: {error}"
-        if not missing:
-            return None
-        self.graphics.restore(before)
-        return missing if isinstance(missing, str) else f"in its metafile, {missing[0].reason}"
+            reason = f"the metafile in it cannot be played: {error}"
+        else:
+            if not missing:
+                return
+            # Of all the metafiles that it is in, the reason names the outermost and the innermost.
+            reason = IN_METAFILE + missing[0].reason.rpartition(IN_METAFILE)[2]
+        if before is not None:
+            self.graphics.restore(before)
+        self.omit(index, record, reason)
+
+    def nesting_of(self, image: MetafileImage) -> Nesting:
+        """The nesting of a metafile in this one, with what this one keeps until that has played.
+
+        The clips of all files that wait may take what those of saved states may in one. They also keep no more
+        decoded images than one file does, as those can be decoded again.
+        """
+        outer = self.nesting
+        handles = SLOT_BYTES * self.metafile.header.handle_count
+        kept = outer.kept + IMAGE_PLAYER_BYTES + handles + IMAGE_COPIES * len(image.data)
+        if kept > self.graphics.waiting_bytes:
+            raise ResourceLimitError("Metafiles nest too deeply for the memory they may take")
+        clips = outer.clips + self.clip_bytes + self.context.clip_bytes
+        self.graphics.geometry.keep(clips)
+        pixels = outer.pixels + self.images.trim(self.limits.max_bitmap_pixels - outer.pixels)
+        return Nesting(outer.depth + 1, kept, clips, pixels)
 
     def stage(self, brush: Brush) -> aliased.Stage:
         """Where and how shapes draw with a brush in the current state."""

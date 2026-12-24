@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from PIL import Image, ImageChops
 
-from .bitmap import RGBBitmap
+from .bitmap import IndexedBitmap, RGBBitmap
 from .budget import charge_painting
 from .clip import ClipRegion
 from .constants import SRCCOPY
@@ -161,7 +161,7 @@ class TurnedSource(Protocol):
 class TurnedPicture:
     """The samples of a bitmap."""
 
-    bitmap: RGBBitmap
+    bitmap: RGBBitmap | IndexedBitmap
     # What shows of the samples at some positions, given these and their RGB bytes.
     opacity: Callable[[list[Position], bytes], bytes] | None = None
     # Whether pixels beyond the bitmap are left as they are. Otherwise they get black.
@@ -174,7 +174,7 @@ class TurnedPicture:
             places = placement.positions(y, start, end)
             if placement.filled:
                 places = placement.nearest(places)
-            colors = self.samples(places)
+            colors = self.bitmap.gather(places, BLACK)
             opacity = self.opacity(places, colors) if self.opacity is not None else None
             if partial:
                 width, height = self.bitmap.width, self.bitmap.height
@@ -188,15 +188,6 @@ class TurnedPicture:
         """Whether a source rectangle stays within the bitmap."""
         left, top, width, height = rectangle
         return left >= 0 and top >= 0 and left + width <= self.bitmap.width and top + height <= self.bitmap.height
-
-    def samples(self, places: list[Position]) -> bytes:
-        pixels, width, height = self.bitmap.pixels, self.bitmap.width, self.bitmap.height
-        return b"".join(
-            [
-                pixels[(at := 3 * (v * width + u)) : at + 3] if 0 <= u < width and 0 <= v < height else BLACK
-                for u, v in places
-            ]
-        )
 
 
 @dataclass(frozen=True)

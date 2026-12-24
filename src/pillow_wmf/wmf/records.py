@@ -8,7 +8,7 @@ from dataclasses import dataclass, make_dataclass
 from typing import ClassVar
 
 from .._values import freeze_fields
-from .binary import FormatError, Limits, Reader, ResourceLimitError, pack
+from .binary import FormatError, Reader, pack
 from .constants import RecordType
 
 RECORD_CLASSES: dict[RecordType, type["Record"]] = {}
@@ -72,7 +72,7 @@ class FixedRecord(Record):
         return pack(self.wire_layout, *(getattr(self, name) for name in self.fields))
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         values = reader.unpack(cls.wire_layout)
         return cls(**dict(zip(cls.fields, values, strict=True)), wire_function=function, trailing=reader.rest())
 
@@ -107,7 +107,7 @@ class UnknownRecord:
         return pack("IH", 3 + len(self.data) // 2, self.function) + self.data
 
 
-def decode_record(function: int, payload: bytes, limits: Limits) -> Record | UnknownRecord:
+def decode_record(function: int, payload: bytes) -> Record | UnknownRecord:
     """Decode a payload as native playback reads it.
 
     Playback skips a record whose counts or fixed fields do not fit its size,
@@ -117,8 +117,6 @@ def decode_record(function: int, payload: bytes, limits: Limits) -> Record | Unk
     if kind is None:
         return UnknownRecord(function, payload)
     try:
-        return RECORD_CLASSES[kind].read(Reader(payload), function, limits)
-    except ResourceLimitError as error:
-        raise ResourceLimitError(f"{kind.name}: {error}") from error
+        return RECORD_CLASSES[kind].read(Reader(payload), function)
     except FormatError:
         return UnknownRecord(function, payload)

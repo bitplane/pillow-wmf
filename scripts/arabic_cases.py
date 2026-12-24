@@ -9,7 +9,9 @@ Others turn the run, underline it, set character and break extra, or draw in
 the face whose GPOS table joins, kerns and places marks.
 """
 
-from pillow_wmf import Font, Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
+from pillow_wmf import Font
 
 FAMILY = "Pillow WMF Arabic"
 MARKS_FAMILY = "Pillow WMF Arabic Marks"

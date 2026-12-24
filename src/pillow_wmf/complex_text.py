@@ -63,12 +63,13 @@ from enum import Enum
 from fractions import Fraction
 from functools import cached_property
 from itertools import pairwise
+from operator import add, sub
 from typing import NamedTuple
 
 from .bidi import combining, level_runs, mirrored, zero_width
 from .bidi_classes import KINDS, LATIN, Shape, Trait, kind_of
 from .budget import charge_bitmap_work
-from .constants import ETO_OPAQUE, GM_ADVANCED, OPAQUE, TA_RTLREADING, TA_UPDATECP
+from .constants import ETO_OPAQUE, GM_ADVANCED, TA_BASELINE
 from .joining import joining_type
 from .mapping import rounded
 from .numeric import float32, mul_div
@@ -77,12 +78,13 @@ from .opentype import MARK
 from .shaping import attaches, circled, clusters, joining_forms, marked_letters, syriac_forms, uncircled
 from .text import LANGUAGE_PACK_FACE
 from .text_encoding import blank_control
-from .text_layout import TextLayout, carried_space
+from .text_layout import TextAlignment, TextLayout, carried_space
 from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kashidas, space_item
 
 # What it takes to lay out an item besides its characters, in units of ``charge_bitmap_work``. A byte
 # of a file allows more, so that no file is refused for the text it holds.
 ITEM_WORK = 60_000
+BASELINE = TextAlignment(vertical=TA_BASELINE)
 FALLBACK_FACE = LANGUAGE_PACK_FACE
 ARABIC_CHARSET = 178
 # The scripts items are told apart by; others go by their Unicode names.
@@ -461,7 +463,7 @@ class _Strike:
         """A glyph's cached logical width."""
         if glyph not in self._widths:
             if self.context.general_text(self.request):
-                layout = self.context.plain_text((0, 0), GlyphIndices((glyph,)), self, 24)
+                layout = self.context.plain_text((0, 0), GlyphIndices((glyph,)), self, BASELINE)
                 self._widths[glyph] = math.trunc(float32((layout.widths or layout.extents)[0]))
             else:
                 # The ABC widths convert from 28.4 pixels one by one.
@@ -549,7 +551,7 @@ class _Strike:
         """The logical ascent and descent TEXTMETRIC reports, the descent as what its height leaves."""
         spans = None
         if self.request.escapement % 3600 or self.context.general_text(self.request):
-            spans = self.context.plain_text((0, 0), GlyphIndices((self.blank,)), self, 24).cell
+            spans = self.context.plain_text((0, 0), GlyphIndices((self.blank,)), self, BASELINE).cell
         if spans is None:
             inverse = float32(1 / float32(16 * float(abs(self.scale[1]))))
             spans = tuple(16 * value * inverse for value in (self.font.ascent, self.font.descent))
@@ -677,17 +679,17 @@ ENGINES = {
 class ComplexRun:
     """One ExtTextOut call that ``has_complex`` picks; ``context`` is the ``TextPreparation`` laying it out."""
 
-    def __init__(self, context, request, face, characters, reversed_reading, origin, alignment, options, advances):
+    def __init__(self, context, run, reversed_reading):
+        request, characters = run.request, run.characters
         self.context = context
         self.characters = characters
         # A recording DC takes the two units of a character above U+FFFF for characters.
         self.whole = characters if context.measuring else _whole(characters)
-        self.origin = origin
-        # The reading order is spent; the rest goes to GDI.
-        self.alignment = alignment & ~TA_RTLREADING
-        self.opaque = bool(options & ETO_OPAQUE)
-        self.explicit = list(advances)
-        self.strike = _Strike(context, request, face)
+        self.origin = run.origin
+        self.alignment = run.alignment
+        self.opaque = bool(run.options & ETO_OPAQUE)
+        self.explicit = list(run.advances)
+        self.strike = _Strike(context, request, run.face)
         self._fallback = None
         # A recording DC measures letters that do not join as any others.
         self.engines = {script: one for script, one in ENGINES.items() if one.joins or not context.measuring}
@@ -897,7 +899,7 @@ class ComplexRun:
 
     def _shape_raw(self, strike, text, indices):
         """An item read left to right, which GDI measures and draws as characters."""
-        layout = self.context.plain_text((0, 0), UnicodeText(text), strike, 24)
+        layout = self.context.plain_text((0, 0), UnicodeText(text), strike, BASELINE)
         extents = layout.extents
         widths = [after - before for before, after in zip((0, *extents), extents, strict=False)]
         count = len(text)
@@ -983,7 +985,7 @@ class ComplexRun:
     def _end(self):
         """The run's end vector in whole logical units: where a space of its width leaves the current position."""
         layout = self.context.plain_text(
-            (0, 0), UnicodeText(" "), self.strike, self.alignment & ~6 | TA_UPDATECP, (self.total,)
+            (0, 0), UnicodeText(" "), self.strike, TextAlignment(updates=True), (self.total,)
         )
         end = self.context.mapping.device_logical_point(*(value >> 4 for value in layout.fixed_position))
         return (self.total, 0) if end == (0, 0) else end
@@ -993,42 +995,30 @@ class ComplexRun:
         context, items = self.context, self.items
         charge_bitmap_work(ITEM_WORK * len(items))
         base = self.strike.cell[0]
-        update = bool(self.alignment & TA_UPDATECP)
         if len(items) == 1 and items[0].strike.cell[0] == base:
-            alignment = self.alignment
-            layout = self._draw(context, items[0], self.origin, alignment)
-            return layout if update else replace(layout, position=None, fixed_position=None)
+            layout = self._draw(context, items[0], self.origin, self.alignment)
+            return layout if self.alignment.updates else replace(layout, position=None, fixed_position=None)
         layouts = []
         request = self.strike.request
         fallen = any(item.strike is not self.strike for item in items)
-        transparent = context.state.background_mode != OPAQUE and not self.opaque
+        transparent = not (context.state.opaque_background or self.opaque)
         if not transparent or (fallen and (request.underline or request.strikeout)):
             widths = [width for item in self.items for width in item.advances]
             steps = [step for item in self.items for step in item.drawn]
             x, width = carried_space(self.origin[0], self.total, widths, steps)
-            space = context.plain_text(
-                (x, self.origin[1]), UnicodeText(" "), self.strike, self.alignment & ~TA_UPDATECP, (width,)
-            )
+            space = context.plain_text((x, self.origin[1]), UnicodeText(" "), self.strike, self.alignment, (width,))
             layouts.append(space)
-        horizontal, mirrored = 0 if context.half_centered else self.alignment & 6, context.mapping.rtl
+        placed, mirrored = self.alignment.of_parts, context.mapping.rtl
         end = self._end() if self.total else (0, 0)
-        start = self.origin
-        if horizontal == 2:
-            start = start[0] - end[0], start[1] - end[1]
-        elif horizontal == 6:
-            start = start[0] - int(end[0] / 2), start[1] - int(end[1] / 2)
+        start = tuple(map(sub, self.origin, placed.back(end)))
         position = None
-        if update and horizontal != 6:
+        if placed.moves:
             # Drawing leaves the current position in logical units.
-            if context.half_centered:
-                position = end
-            else:
-                position = start if horizontal == 2 else (start[0] + end[0], start[1] + end[1])
-        alignment = self.alignment & ~(6 | TA_UPDATECP)
+            position = end if self.alignment.half_centered else tuple(map(add, self.origin, placed.onward(end)))
+        alignment = TextAlignment(vertical=self.alignment.vertical).mirrored(mirrored)
         if mirrored:
             # On a mirrored DC each item is right aligned from the run's end.
             start, end = (start[0] + end[0], start[1] + end[1]), (-end[0], -end[1])
-            alignment |= 2
         offset, over = 0, context.transparent()
         for item in items:
             x, y = start
@@ -1061,7 +1051,7 @@ class ComplexRun:
         for width in self._logical_widths():
             total += width
             extents.append(total)
-        if not self.alignment & TA_UPDATECP:
+        if not self.alignment.updates:
             layout = replace(layout, position=None, fixed_position=None)
         return replace(layout, extents=tuple(extents))
 

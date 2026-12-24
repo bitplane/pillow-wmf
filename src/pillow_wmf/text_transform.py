@@ -23,6 +23,7 @@ from fractions import Fraction
 from itertools import accumulate
 from math import floor, hypot, sqrt
 
+from .constants import TA_BOTTOM
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
 from .numeric import efloat_sqrt, float32, half_away, unscaled
@@ -93,13 +94,13 @@ def place_run(
     ``spaces`` are the 28.4 spacing along the baseline after each glyph.
     """
     spaces = spaces or (0,) * len(letters)
-    horizontal, vertical = alignment & 6, alignment & 24
+    vertical = alignment.vertical
     origin_x, origin_y = origin
     frame = font.frame()
     if vertical == 0:
         up = frame.ascent_vector
         origin_x, origin_y = origin_x - up[0], origin_y - up[1]
-    elif vertical == 8:
+    elif vertical == TA_BOTTOM:
         down = frame.descent_vector
         origin_x, origin_y = origin_x - down[0], origin_y - down[1]
     positions = [(0, 0)]
@@ -127,12 +128,7 @@ def place_run(
             sx, sy = sx + dx + unit[0] * space, sy + dy + unit[1] * space
             positions.append((sx >> 32, sy >> 32))
     total = positions.pop()
-    if horizontal == 2:
-        shift = total
-    elif horizontal == 6:
-        shift = tuple(int(value / 2) for value in total)
-    else:
-        shift = (0, 0)
+    shift = alignment.back(total)
     glyphs = []
     for (drawn, index), (px, py) in zip(letters, positions, strict=True):
         glyph = drawn.glyph(index, max_pixels)
@@ -213,7 +209,7 @@ def _escapement_positions(font, letters, advances, baseline, spaces, rises=None)
     ux, uy, scale = baseline
     frame = font.frame()
     alpha, beta = _escapement_split(font, ux, uy) if font.advance_matrix is not None else (1.0, 0.0)
-    positions, carry, logical, risen, up, lift = [], 0, 0, 0, 0, (0, 0)
+    positions, carry, logical, spaced, risen, up, lift = [], 0, 0, 0, 0, 0, (0, 0)
     lefts, rights, heights = [], [], []
     for number, (drawn, index) in enumerate(letters):
         width, (dx, dy) = drawn.glyph_advance(index)
@@ -241,8 +237,8 @@ def _escapement_positions(font, letters, advances, baseline, spaces, rises=None)
             up = half_away(float32(float32(risen) * float32(side_scale)))
             lift = tuple(half_away(float32(value * float32(up))) for value in (vx, vy))
         if advances:
-            logical += advances[number]
-            carry = half_away(float32(float32(logical) * float32(scale)))
+            logical, spaced = logical + advances[number], spaced + spaces[number]
+            carry = half_away(float32(float32(logical) * float32(scale))) + spaced
         else:
             carry = carry + back + forward + spaces[number]
     if not advances:

@@ -1,6 +1,7 @@
 """Compare font-matching quality hints independently of explicit monochrome."""
 
-from pillow_wmf import Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
 from pillow_wmf.wmf.objects import Font
 
 SIZE = (320, 100)

@@ -20,5 +20,8 @@ Its Microsoft symbol cmap preserves byte positions, including Greek letters,
 mathematical signs and extensible equation pieces. It is not a Unicode font
 alias and does not implement MT Extra, Wingdings or Zapf Dingbats.
 At runtime, `FontFace.bundled_symbol()` limits cmap use to the Windows Symbol
-repertoire, excluding Wine's PostScript Apple glyph at byte 0xF0. The font file
-and editable source remain unmodified.
+repertoire, excluding Wine's PostScript Apple glyph at byte 0xF0, and moves and
+scales the font's own glyphs to the advances and boxes of Windows' Symbol, so
+that formulas stand as they were laid out. Those are plain numbers, measured
+through GDI and listed in `symbol-metrics.txt`; no outline of that font is used.
+The font file and editable source remain unmodified.

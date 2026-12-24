@@ -2,7 +2,9 @@
 
 from random import Random
 
-from pillow_wmf import Metafile, RasterContext, Recorder, play
+from verbatim_recorder import EagerRecorder as Recorder
+
+from pillow_wmf import Metafile, RasterContext, play
 from pillow_wmf.wmf.objects import Region, Scan
 
 

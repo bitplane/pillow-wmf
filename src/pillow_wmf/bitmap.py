@@ -2,19 +2,22 @@
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
-from functools import lru_cache, partial, reduce
+from functools import cached_property, lru_cache, partial, reduce
+from itertools import chain
 from operator import or_
-from struct import pack, pack_into, unpack_from
+from struct import iter_unpack, pack, pack_into, unpack_from
 
 from PIL import Image, ImageChops
 
 from .binary import FormatError, ResourceLimitError
 from .budget import charge_bitmap_work
 from .limits import DEFAULT_MAX_BITMAP_PIXELS as DEFAULT_MAX_BITMAP_PIXELS
-from .limits import largest_bitmap
+from .limits import LARGE_BITMAP, largest_bitmap
 from .objects import BitmapData
 from .palette import DEFAULT_COLORS
 from .sources import Source
+
+ROW_BAND = 1 << 14  # Pixels of an indexed bitmap that are looked up at once.
 
 
 class RejectedBitmap(FormatError):
@@ -29,6 +32,8 @@ class RGBBitmap(Source):
     height: int
     pixels: bytes
     coverage: bytes | None = None
+
+    direct = True
 
     def __post_init__(self):
         if self.width <= 0 or self.height <= 0:
@@ -48,8 +53,128 @@ class RGBBitmap(Source):
         offset = (y * self.width + x) * 3
         return tuple(self.pixels[offset : offset + 3])
 
+    def rows(self, top: int, stop: int) -> bytes:
+        return self.pixels[3 * self.width * top : 3 * self.width * stop]
 
-def encode_dib24(bitmap: RGBBitmap, *, top_down: bool = False) -> BitmapData:
+    def run(self, y: int, left: int, stop: int) -> bytes:
+        row = y * self.width
+        return self.pixels[3 * (row + left) : 3 * (row + stop)]
+
+    def column(self, x: int, top: int, stop: int) -> list[bytes]:
+        stride = 3 * self.width
+        return [self.pixels[top * stride + 3 * x + channel : stop * stride : stride] for channel in range(3)]
+
+    def gather(self, places, outside: bytes) -> bytes:
+        pixels, width, height = self.pixels, self.width, self.height
+        return b"".join(
+            [
+                pixels[(at := 3 * (y * width + x)) : at + 3] if 0 <= x < width and 0 <= y < height else outside
+                for x, y in places
+            ]
+        )
+
+
+@dataclass(frozen=True)
+class IndexedBitmap(Source):
+    """A picture that stays as the indexes in a colour table that a DIB stores, and is RGB only where it is read.
+
+    ``data`` has nothing but its rows, ``stride`` bytes each, the last one
+    first if they ``flip``, and ``colors`` one for every value of an index.
+    """
+
+    width: int
+    height: int
+    data: bytes | bytearray | memoryview
+    stride: int
+    depth: int
+    flip: bool
+    colors: tuple[tuple[int, int, int], ...]
+    coverage: bytes | None = None
+
+    direct = True
+
+    # What these keep has no reference to the bitmap, which would last until the next garbage collection.
+    @cached_property
+    def _read(self):
+        palette = bytes(chain.from_iterable(self.colors))
+        return partial(_indexed_rows, self.width, self.height, self.data, self.stride, self.depth, self.flip, palette)
+
+    @cached_property
+    def _band(self):
+        return lru_cache(maxsize=4)(self._read)
+
+    @cached_property
+    def _levels(self):
+        return lru_cache(maxsize=8)(partial(_index_levels, self.colors, self.depth))
+
+    @cached_property
+    def _entries(self) -> list[bytes]:
+        return [bytes(color) for color in self.colors]
+
+    def decoded(self) -> RGBBitmap:
+        return RGBBitmap(self.width, self.height, self.rows(0, self.height), self.coverage)
+
+    def pixel(self, x: int, y: int) -> tuple[int, int, int]:
+        if not (0 <= x < self.width and 0 <= y < self.height):
+            raise IndexError("Bitmap pixel outside bounds")
+        bit = x * self.depth
+        value = self.data[(self.height - 1 - y if self.flip else y) * self.stride + (bit >> 3)]
+        return self.colors[value >> 8 - self.depth - (bit & 7) & (1 << self.depth) - 1]
+
+    def row_pixels(self, columns: range, y: int):
+        forward = columns if columns.step > 0 else columns[::-1]
+        pixels = iter_unpack("3B", self.run(y, forward.start, forward.stop))
+        return pixels if columns.step > 0 else reversed(list(pixels))
+
+    def rows(self, top: int, stop: int) -> bytes:
+        return self._read(top, stop)
+
+    def run(self, y: int, left: int, stop: int) -> bytes:
+        # Short rows are looked up together, and filters come back to the last few.
+        height = max(1, ROW_BAND // self.width)
+        top = y - y % height
+        start = (y - top) * self.width
+        return self._band(top, min(self.height, top + height))[3 * (start + left) : 3 * (start + stop)]
+
+    def column(self, x: int, top: int, stop: int) -> list[bytes]:
+        first = self.height - stop if self.flip else top
+        start, end = first * self.stride + (x * self.depth >> 3), (first + stop - top) * self.stride
+        values = bytes(self.data[start : end : self.stride])
+        if self.flip:
+            values = values[::-1]
+        return [values.translate(levels) for levels in self._levels(x * self.depth & 7)]
+
+    def gather(self, places, outside: bytes) -> bytes:
+        data, depth, width, height = self.data, self.depth, self.width, self.height
+        first, step = ((height - 1) * self.stride, -self.stride) if self.flip else (0, self.stride)
+        colors, last, top = self._entries, 8 - depth, (1 << depth) - 1
+        return b"".join(
+            [
+                colors[data[first + y * step + ((bit := x * depth) >> 3)] >> last - (bit & 7) & top]
+                if 0 <= x < width and 0 <= y < height
+                else outside
+                for x, y in places
+            ]
+        )
+
+
+def _indexed_rows(width, height, data, stride, depth, flip, palette, top, stop) -> bytes:
+    """The RGB bytes of some rows of an ``IndexedBitmap``."""
+    first = (height - stop if flip else top) * stride
+    stored = memoryview(data)[first : first + (stop - top) * stride]
+    mode = "P" if depth == 8 else f"P;{depth}"
+    image = Image.frombuffer("P", (width, stop - top), stored, "raw", mode, stride, -1 if flip else 1)
+    image.putpalette(palette)
+    return image.convert("RGB").tobytes()
+
+
+def _index_levels(colors, depth, start) -> list[bytes]:
+    """The reds, the greens and the blues of the index at bit ``start``, from the left, for each value of its byte."""
+    indexes = [value >> 8 - depth - start & (1 << depth) - 1 for value in range(256)]
+    return [bytes(colors[index][channel] for index in indexes) for channel in range(3)]
+
+
+def encode_dib24(bitmap: RGBBitmap | IndexedBitmap, *, top_down: bool = False) -> BitmapData:
     """Build a 40-byte BITMAPINFOHEADER and DWORD-aligned BGR scanlines."""
     width, height = bitmap.width, bitmap.height
     stride = (width * 3 + 3) & ~3
@@ -58,7 +183,7 @@ def encode_dib24(bitmap: RGBBitmap, *, top_down: bool = False) -> BitmapData:
     )
     rows = range(height) if top_down else range(height - 1, -1, -1)
     for y in rows:
-        row = bytearray(bitmap.pixels[y * width * 3 : (y + 1) * width * 3])
+        row = bytearray(bitmap.run(y, 0, width))
         row[0::3], row[2::3] = row[2::3], row[0::3]
         data.extend(row)
         data.extend(bytes(stride - width * 3))
@@ -220,7 +345,12 @@ class DIBLayout:
         indexes = self.colors if self.color_usage == 1 else range(1 << self.depth)
         return replace(self, colors=tuple(palette[i % len(palette)] for i in indexes), color_usage=0)
 
-    def decode(
+    def decode(self, rows: int | None = None, **options) -> RGBBitmap:
+        """What ``source`` gives for the same arguments, all of it as RGB."""
+        bitmap = self.source(rows, **options)
+        return bitmap if isinstance(bitmap, RGBBitmap) else bitmap.decoded()
+
+    def source(
         self,
         rows: int | None = None,
         *,
@@ -230,8 +360,10 @@ class DIBLayout:
         clip_spans=None,
         gap_color=None,
         whole_bytes=False,
-    ) -> RGBBitmap:
+    ) -> RGBBitmap | IndexedBitmap:
         """Decode rows from the beginning of the pixel buffer, not a row offset.
+
+        A large image with a colour table stays as it is stored until it is read.
 
         For direct RLE scans, ``clip_spans`` provides top-down clip intervals.
         ``gap_color`` selects a realized background instead of palette index 0;
@@ -241,7 +373,7 @@ class DIBLayout:
         if self.compression not in (0, 1, 2, 3):
             raise RejectedBitmap(f"DIB compression {self.compression} has no RGB decoder")
         if self.color_usage and self.depth <= 8:
-            return self.with_palette(palette).decode(
+            return self.with_palette(palette).source(
                 rows,
                 replicate_channels=replicate_channels,
                 preserve_gaps=preserve_gaps,
@@ -269,36 +401,33 @@ class DIBLayout:
                 clip_spans=None if clip_spans is None else lambda y: clip_spans(rows - 1 - y),
                 whole_bytes=whole_bytes,
             )
-            samples = scan_lines(indexes, self.width, self.width, rows, flip=True)
+            shown = None
+            if preserve_gaps:
+                shown = scan_lines(coverage, self.width, self.width, rows, flip=True).tobytes()
+            colors = [*map(self.color, range(1 << self.depth)), *[(0, 0, 0)] * (256 - (1 << self.depth))]
+            if gap_color is None or 0 not in coverage:
+                return self._indexed(indexes, self.width, 8, rows, True, colors, shown)
+            gap = 16 if self.depth == 4 else next((index for index in range(256) if index not in indexes), None)
+            if gap is not None:
+                _set_gaps(indexes, coverage, gap)
+                colors[gap] = tuple(gap_color)
+                return self._indexed(indexes, self.width, 8, rows, True, colors, shown)
+            # No index is left for the gaps.
+            image = Image.frombytes(
+                "RGB",
+                (self.width, rows),
+                IndexedBitmap(self.width, rows, indexes, self.width, 8, True, tuple(colors)).rows(0, rows),
+            )
             covered = scan_lines(coverage, self.width, self.width, rows, flip=True)
-            image = Image.merge("RGB", [samples.point(channel) for channel in self._color_tables()])
-            if gap_color is not None:
-                image.paste(tuple(gap_color), mask=covered.point(lambda value: 0 if value else 255))
-            return RGBBitmap(self.width, rows, image.tobytes(), covered.tobytes() if preserve_gaps else None)
+            image.paste(tuple(gap_color), mask=covered.point(lambda value: 0 if value else 255))
+            return RGBBitmap(self.width, rows, image.tobytes(), shown)
         stride = self.stride
         if self.offset + stride * rows > len(self.data):
             raise RejectedBitmap("Truncated DIB pixel array")
         data = memoryview(self.data)[self.offset : self.offset + stride * rows]
         flip = not self.top_down
         if self.depth <= 8:
-            per_byte = 8 // self.depth
-            packed = scan_lines(data, stride, (self.width + per_byte - 1) // per_byte, rows, flip=flip)
-            if per_byte == 1:
-                samples = packed
-            else:
-                packed = packed.tobytes()
-                unpacked = bytearray(len(packed) * per_byte)
-                for position in range(per_byte):
-                    shift = 8 - self.depth * (position + 1)
-                    table = bytes(value >> shift & ((1 << self.depth) - 1) for value in range(256))
-                    unpacked[position::per_byte] = packed.translate(table)
-                line = len(unpacked) // rows
-                samples = scan_lines(unpacked, line, self.width, rows)
-            return RGBBitmap(
-                self.width,
-                rows,
-                Image.merge("RGB", [samples.point(channel) for channel in self._color_tables()]).tobytes(),
-            )
+            return self._indexed(data, stride, self.depth, rows, flip, map(self.color, range(1 << self.depth)))
         size = self.depth // 8
         packed = scan_lines(data, stride, self.width * size, rows, flip=flip).tobytes()
         pixels = bytearray(self.width * rows * 3)
@@ -311,13 +440,11 @@ class DIBLayout:
             pixels[channel::3] = plane
         return RGBBitmap(self.width, rows, bytes(pixels))
 
-    def _color_tables(self) -> list[list[int]]:
-        """The red, green and blue of every sample value."""
-        count = 1 << self.depth
-        colors = [self.color(index) for index in range(count)]
-        return [[color[channel] for color in colors] + [0] * (256 - count) for channel in range(3)]
+    def _indexed(self, data, stride, depth, rows, flip, colors, coverage=None) -> RGBBitmap | IndexedBitmap:
+        bitmap = IndexedBitmap(self.width, rows, data, stride, depth, flip, tuple(colors), coverage)
+        return bitmap if self.width * rows > LARGE_BITMAP else bitmap.decoded()
 
-    def monochrome(self) -> RGBBitmap:
+    def monochrome(self) -> RGBBitmap | IndexedBitmap:
         """Decode as GDI copies the image to a monochrome bitmap: ``white_entries``, or the pixels that are white."""
         if self.depth > 8:
             return self._white_pixels()
@@ -328,7 +455,7 @@ class DIBLayout:
             # GDI writes the lowest bit of the other indexes as it is.
             white = [chosen or index & 1 for index, chosen in enumerate(white)]
         colors = tuple((255 * w,) * 3 for w in white)
-        return replace(self, colors=colors, color_usage=0).decode(gap_color=(0, 0, 0))
+        return replace(self, colors=colors, color_usage=0).source(gap_color=(0, 0, 0))
 
     def white_entries(self) -> list[bool]:
         """Which sample values become white in a monochrome bitmap.
@@ -393,6 +520,14 @@ def scan_lines(data, stride, width, rows, *, flip=False):
     """``width`` bytes of each of ``rows`` scan lines ``stride`` apart, as a top-down "L" image."""
     image = Image.frombuffer("L", (stride, rows), data, "raw", "L", 0, -1 if flip else 1)
     return image if width == stride else image.crop((0, 0, width, rows))
+
+
+def _set_gaps(indexes: bytearray, coverage: bytes, gap: int) -> None:
+    """Give the pixels without coverage, whose index is 0, the index ``gap``."""
+    marks = bytes((gap, *bytes(255)))
+    for at in range(0, len(indexes), ROW_BAND):
+        part = slice(at, at + ROW_BAND)
+        indexes[part] = _either(indexes[part], coverage[part].translate(marks))
 
 
 def _either(first: bytes, second: bytes) -> bytes:
@@ -553,7 +688,7 @@ def read_dib(bitmap: BitmapData, *, color_usage: int = 0, max_pixels: int = DEFA
         raise RejectedBitmap(f"DIB depth {depth}, compression {compression}")
     height = abs(signed_height)
     if width * height > largest_bitmap(max_pixels, len(data)):
-        raise ResourceLimitError("Decoded bitmap pixel limit exceeded")
+        raise ResourceLimitError("Decoded bitmap pixel limit exceeded, which a larger max_bitmap_pixels raises")
     offset = header_size
     masks = (0x7C00, 0x03E0, 0x001F) if depth == 16 else (0xFF0000, 0xFF00, 0xFF)
     if compression in (3, 6) and header_size != 64:  # OS/2 compression 3 is Huffman, not masks.

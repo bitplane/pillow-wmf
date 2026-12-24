@@ -13,7 +13,6 @@ from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT
 from ..mapping import REFERENCE_DEVICE, UNITS_PER_INCH, Mapping
 from ..placement import Placement
 from ..playback import saved_index
-from .binary import Limits
 from .constants import RecordType
 from .fixed import (
     OffsetViewportOrg,
@@ -212,7 +211,6 @@ def find_page(source: bytes, map_mode: int | None = None) -> Page | None:
     something is drawn on. A page set after SaveDC counts only if none is set
     outside: programs put a picture in another one that way.
     """
-    limits = Limits()
     state, levels = _State(), []
     if map_mode not in (None, MM_ISOTROPIC):
         # MM_ISOTROPIC starts with all of the canvas, which has the shape of the window then.
@@ -224,7 +222,7 @@ def find_page(source: bytes, map_mode: int | None = None) -> Page | None:
             break
         if kind not in PAGE_KINDS:
             continue
-        record = decode_record(function, payload, limits)
+        record = decode_record(function, payload)
         if isinstance(record, SaveDC):
             levels.append(state.saved())
         elif isinstance(record, RestoreDC):

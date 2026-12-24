@@ -198,10 +198,10 @@ def test_polygon_with_missing_points_has_no_effect(payload):
 
 
 def test_scan_ignores_its_repeated_count_and_an_unpaired_endpoint():
-    assert Scan.read(Reader(bytes.fromhex("0200 0000 0100 0000 0100 0400")), Limits()) == Scan(0, 1, (0, 1))
-    assert Scan.read(Reader(bytes.fromhex("0300 0000 0100 0000 0100 0900 0300")), Limits()) == Scan(0, 1, (0, 1))
+    assert Scan.read(Reader(bytes.fromhex("0200 0000 0100 0000 0100 0400"))) == Scan(0, 1, (0, 1))
+    assert Scan.read(Reader(bytes.fromhex("0300 0000 0100 0000 0100 0900 0300"))) == Scan(0, 1, (0, 1))
     with pytest.raises(FormatError, match="endpoint count"):
-        Scan.read(Reader(bytes.fromhex("0280 0000 0100 0000 0100 0280")), Limits())
+        Scan.read(Reader(bytes.fromhex("0280 0000 0100 0000 0100 0280")))
 
 
 def test_missing_eof():
