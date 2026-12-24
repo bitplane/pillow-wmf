@@ -444,6 +444,11 @@ class DrawingState:
     palette: LogicalPalette = field(default_factory=LogicalPalette.default)
     text_state: TextState = field(default_factory=TextState)
 
+    @property
+    def opaque_background(self):
+        """Whether text, hatches and the gaps of a pen's style get the background colour."""
+        return self.background_mode == OPAQUE
+
     def path_figures(self, *, close):
         """The recorded figures as device paths, explicitly closed when ``close``."""
         result = []

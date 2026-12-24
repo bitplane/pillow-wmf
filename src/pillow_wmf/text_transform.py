@@ -23,7 +23,7 @@ from fractions import Fraction
 from itertools import accumulate
 from math import floor, hypot, sqrt
 
-from .constants import TA_BOTTOM, TA_CENTER, TA_RIGHT
+from .constants import TA_BOTTOM
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
 from .numeric import efloat_sqrt, float32, half_away, unscaled
@@ -94,7 +94,7 @@ def place_run(
     ``spaces`` are the 28.4 spacing along the baseline after each glyph.
     """
     spaces = spaces or (0,) * len(letters)
-    horizontal, vertical = alignment.horizontal, alignment.vertical
+    vertical = alignment.vertical
     origin_x, origin_y = origin
     frame = font.frame()
     if vertical == 0:
@@ -128,12 +128,7 @@ def place_run(
             sx, sy = sx + dx + unit[0] * space, sy + dy + unit[1] * space
             positions.append((sx >> 32, sy >> 32))
     total = positions.pop()
-    if horizontal == TA_RIGHT:
-        shift = total
-    elif horizontal == TA_CENTER:
-        shift = tuple(int(value / 2) for value in total)
-    else:
-        shift = (0, 0)
+    shift = alignment.back(total)
     glyphs = []
     for (drawn, index), (px, py) in zip(letters, positions, strict=True):
         glyph = drawn.glyph(index, max_pixels)

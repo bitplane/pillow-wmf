@@ -22,7 +22,6 @@ from .constants import (
     ETO_CLIPPED,
     ETO_OPAQUE,
     HALFTONE,
-    OPAQUE,
     PS_NULL,
     PS_USERSTYLE,
     R2_BLACK,
@@ -837,7 +836,7 @@ class RasterPainter:
     @property
     def _opaque_gaps(self) -> bool:
         """Whether the gaps of a style get the background colour. Those of an ExtCreatePen pen never do."""
-        return self.state.background_mode == OPAQUE and not self.state.pen.cosmetic
+        return self.state.opaque_background and not self.state.pen.cosmetic
 
     def _cosmetic_fragments(self, path, position):
         """The pixels of a one-pixel line and whether each is in a dash, from ``position`` pixels along its style."""
@@ -1165,7 +1164,5 @@ class RasterPainter:
         if mark:
             return self.state.palette.colorref(brush.color)
         return (
-            self.state.palette.colorref(self.state.background_color)
-            if opaque or self.state.background_mode == OPAQUE
-            else None
+            self.state.palette.colorref(self.state.background_color) if opaque or self.state.opaque_background else None
         )

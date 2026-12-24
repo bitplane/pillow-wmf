@@ -7,14 +7,13 @@ import unicodedata
 from dataclasses import replace
 from fractions import Fraction
 from itertools import accumulate, compress, groupby, pairwise
-from operator import add
+from operator import add, sub
 
 from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
 from .complex_text import HANGUL, itemize_letters
 from .constants import (
     GM_ADVANCED,
     TA_CENTER,
-    TA_RIGHT,
     TRANSPARENT,
 )
 from .font_weight import simulates_bold
@@ -521,6 +520,7 @@ class LanguagePackText(TextRuns):
         logical units: the mapping takes its space and each part alone.
         ``general`` draws an outline run through a transform, the run's
         ``turns`` a raster one by quarter turns; others lie along the page.
+        A centred run, too, leaves the current position in whole logical units.
         """
         widths, total = (self.unjustified() if run.advances else self)._placed_widths(run, general)
         cells = run.advances or tuple(widths)
@@ -548,19 +548,14 @@ class LanguagePackText(TextRuns):
         if not any(end):
             # GDI takes a vanishing end for a run along the x axis.
             end = total, 0
-        glyphs, parts, decorations, start = self._parts(
+        glyphs, parts, decorations = self._parts(
             draw, replace(run, alignment=alignment), cells, widths, total, end, mirrored=rtl
         )
         x, cell = carried_space(origin[0], total, widths, cells)
         space = draw(self, self._part(run, " ", (x, origin[1]), (cell,), run.alignment))
         position = None
         if alignment.updates:
-            if alignment.half_centered:
-                position = end
-            elif alignment.horizontal == 0:
-                position = start[0] + end[0], start[1] + end[1]
-            else:
-                position = start if alignment.horizontal == TA_RIGHT else origin
+            position = end if alignment.half_centered else tuple(map(add, origin, alignment.onward(end)))
         return TextLayout(glyphs, space.background, position, space.decorations + decorations, parts=parts)
 
     def _multi_part_vector_text(self, run, explicit):
@@ -592,7 +587,7 @@ class LanguagePackText(TextRuns):
             if not run.alignment.updates:
                 space_origin = self.mapping.fixed_point(x, run.origin[1])
         space = self._oriented_vector_text(replace(run, characters=" ", advances=(cell,), fixed_origin=space_origin))
-        glyphs, parts, decorations, _ = self._parts(
+        glyphs, parts, decorations = self._parts(
             TextRuns._oriented_vector_text, run, widths, font_widths, total, end, explicit
         )
         position = None
@@ -601,24 +596,17 @@ class LanguagePackText(TextRuns):
         return TextLayout(glyphs, space.background, position, space.decorations + decorations, parts=parts)
 
     def _parts(self, draw, run, widths, font_widths, total, end, explicit=True, mirrored=False):
-        """The glyphs of a run's parts, drawn transparently by ``draw``, how many each has, their rules, and the
-        logical start of the run.
+        """The glyphs of a run's parts, drawn transparently by ``draw``, how many each has, and their rules.
 
         A run without a width draws every part at its start. ``mirrored``
         right aligns each part from the run's end, as on a mirrored DC.
         """
-        horizontal = 0 if run.alignment.half_centered else run.alignment.horizontal
         end_x, end_y = end
-        start_x, start_y = run.origin
-        if horizontal == TA_RIGHT:
-            start_x, start_y = start_x - end_x, start_y - end_y
-        elif horizontal == TA_CENTER:
-            start_x, start_y = start_x - int(end_x / 2), start_y - int(end_y / 2)
+        first_x, first_y = map(sub, run.origin, run.alignment.of_parts.back(end))
         transparent = self.transparent()
         glyphs, parts, decorations, offset = [], [], [], 0
-        first_x, first_y = start_x, start_y
         if mirrored:
-            first_x, first_y, end_x, end_y = start_x + end_x, start_y + end_y, -end_x, -end_y
+            first_x, first_y, end_x, end_y = first_x + end_x, first_y + end_y, -end_x, -end_y
         aligned = TextAlignment(vertical=run.alignment.vertical)
         for _, group in groupby(run.runs, key=lambda one: one.part):
             placed = [(index, one.far) for one in group for index in one.indices]
@@ -639,4 +627,4 @@ class LanguagePackText(TextRuns):
             parts.append(len(part.glyphs))
             decorations += part.decorations
             offset += across
-        return tuple(glyphs), tuple(parts), tuple(decorations), (start_x, start_y)
+        return tuple(glyphs), tuple(parts), tuple(decorations)
