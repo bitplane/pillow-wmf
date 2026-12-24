@@ -94,6 +94,7 @@ from . import bitmaps, fixed, text, variable
 from .dib import (
     BRUSH_MARKER,
     DEFAULT_MEMORY_BITMAP,
+    PlayedSource,
     UnsizedLines,
     device_bitmap,
     device_pattern,
@@ -102,6 +103,7 @@ from .dib import (
     packed_bitmap,
     pattern_marker,
     recorded_dib,
+    transferred_part,
 )
 from .file import Metafile
 from .objects import FACE_NAME_BYTES, LogFont
@@ -205,11 +207,6 @@ def _spanned(points) -> Rect | None:
     """The pixels whose corners lie between 28.4 points, the far edges left out."""
     left, top, right, bottom = ((edge + 15) >> 4 for edge in _box(points))
     return (left, top, right - 1, bottom - 1) if left < right and top < bottom else None
-
-
-def _mirrored(a) -> bool:
-    """Whether a blend has a negative size, with which it draws nothing."""
-    return min(a["width"], a["height"], a["src_width"], a["src_height"]) < 0
 
 
 def _box(points) -> Rect | None:
@@ -452,7 +449,7 @@ class Recorder(TraceContext):
                 return
             if faults:  # Otherwise it is only the player that makes nothing of the bitmap.
                 self.invoke(call)
-        elif a.get("source") is DEFAULT_MEMORY_BITMAP:
+        elif isinstance(a.get("source"), PlayedSource):
             self.invoke(call)
 
     def is_null_object(self, handle: Handle) -> bool:
@@ -1511,21 +1508,45 @@ class Recorder(TraceContext):
         records.append(_offset_record(cls, values, *blocks))
         self._draw(state, bounds)
 
-    def _blit(self, cls, a, state, records, *, extra=None, mask=None, place=None, draws=True):
+    @staticmethod
+    def _source(a, sizes, transform, state) -> tuple[dict, tuple[bytes, bytes]]:
+        """The fields of a source that isn't a DIB, and the part of its bitmap that is written.
+
+        ``sizes`` names the arguments with the width and the height of what is read.
+        """
+        source, place = a["source"], ("src_x", "src_y", *sizes)
+        x, y, width, height = (a[name] for name in place)
+        if isinstance(source, PlayedSource):
+            record, source = source.record, source.bitmap
+            x, y, width, height = (getattr(record, name) for name in place)
+            transform = tuple(getattr(record, name) for name in bitmaps.SOURCE_XFORM)
+        part = transferred_part(source, transform, x, y, width, height)
+        *scales, dx, dy = transform
+        values = dict(zip(bitmaps.SOURCE_XFORM, (*scales, dx - part[0], dy - part[1]), strict=True))
+        values |= dict(zip(place, (x, y, width, height), strict=True))
+        values["background"] = _source_background(source, state)
+        return values, device_bitmap(source, part)
+
+    def _blit(
+        self, cls, a, state, records, *, extra, sizes=("width", "height"), transform=IDENTITY_TRANSFORM, mask=None
+    ):
         source = "rop" not in a or uses_source(a["rop"])
         if source and a.get("source") is None:
             return  # The call fails.
         values = {key: a[key] for key in ("x", "y", "width", "height")}
-        values |= {"src_m11": 1.0, "src_m22": 1.0}
-        values |= extra or {}
-        blocks = ()
+        values |= {"src_m11": 1.0, "src_m22": 1.0} | extra
+        blocks, draws, place = (), True, self._transfer_bounds
         if source:
-            values |= {"src_x": a["src_x"], "src_y": a["src_y"], "background": _source_background(a["source"], state)}
-            blocks = (device_bitmap(a["source"]), mask)
+            fields, block = self._source(a, sizes, transform, state)
+            values |= fields
+            blocks = (block, mask)
         elif mask is not None:  # MaskBlt keeps it, and the place of the source that it doesn't read.
             values |= {"src_x": a["src_x"], "src_y": a["src_y"]}
             blocks = (None, mask)
-        bounds = (place or self._transfer_bounds)(state, a["x"], a["y"], a["width"], a["height"])
+        if cls in (bitmaps.AlphaBlend, bitmaps.TransparentBlt):
+            place = self._blend_bounds
+            draws = min(values[name] for name in ("width", "height", *sizes, "src_m11", "src_m22")) >= 0
+        bounds = place(state, a["x"], a["y"], a["width"], a["height"])
         self._transfer(cls, bounds if draws else None, values, state, records, *blocks)
 
     def _record_pat_blt(self, a, state, records):
@@ -1568,18 +1589,22 @@ class Recorder(TraceContext):
         if a["source"] is None or not uses_source(a["rop"]):
             self._record_pat_blt(a, state, records)
             return
-        sizes = {"src_width": a["src_width"], "src_height": a["src_height"], "rop": a["rop"]}
-        self._blit(bitmaps.StretchBlt, a, state, records, extra=sizes)
+        if isinstance(a["source"], PlayedSource) and isinstance(a["source"].record, bitmaps.BitBlt):
+            self._record_dib_bit_blt(a, state, records)  # Its source is scaled.
+            return
+        self._blit(bitmaps.StretchBlt, a, state, records, extra={"rop": a["rop"]}, sizes=("src_width", "src_height"))
 
     def _record_alpha_blend(self, a, state, records):
-        sizes = {"src_width": a["src_width"], "src_height": a["src_height"], "blend": a["blend"]}
-        self._blit(bitmaps.AlphaBlend, a, state, records, extra=sizes, place=self._blend_bounds, draws=not _mirrored(a))
+        extra = {"blend": a["blend"]}
+        self._blit(bitmaps.AlphaBlend, a, state, records, extra=extra, sizes=("src_width", "src_height"))
 
     def _record_transparent_blt(self, a, state, records):
-        if _mirrored(a):
+        source = a["source"].record if isinstance(a["source"], PlayedSource) else None
+        sizes = (source.src_width, source.src_height) if source else (a["src_width"], a["src_height"])
+        if min(a["width"], a["height"], *sizes) <= 0:
             return  # The call fails.
-        sizes = {"src_width": a["src_width"], "src_height": a["src_height"], "transparent": a["transparent"]}
-        self._blit(bitmaps.TransparentBlt, a, state, records, extra=sizes, place=self._blend_bounds)
+        extra = {"transparent": a["transparent"]}
+        self._blit(bitmaps.TransparentBlt, a, state, records, extra=extra, sizes=("src_width", "src_height"))
 
     def _record_mask_blt(self, a, state, records):
         if a["source"] is None:
@@ -1588,24 +1613,26 @@ class Recorder(TraceContext):
         if mask is None and a["mask"] is not None:
             return  # GDI fails a MaskBlt whose mask is not a 1-bpp bitmap.
         extra = {"rop": a["rop"], "mask_x": a["mask_x"], "mask_y": a["mask_y"], "mask_usage": 2}
+        transform = IDENTITY_TRANSFORM
         if a.get("src_size") is not None:
             # A stretched source is a scaling source transform, which an empty destination does not give.
-            across, down = a["src_size"]
-            extra |= {"src_m11": across / (a["width"] or across or 1), "src_m22": down / (a["height"] or down or 1)}
-        self._blit(bitmaps.MaskBlt, a, state, records, extra=extra, mask=mask)
+            across, down = (
+                size / (a[name] or size or 1) for name, size in zip(("width", "height"), a["src_size"], strict=True)
+            )
+            transform = (across, 0.0, 0.0, down, a["src_x"] * (1 - across), a["src_y"] * (1 - down))
+        self._blit(bitmaps.MaskBlt, a, state, records, extra=extra, transform=transform, mask=mask)
 
     def _record_plg_blt(self, a, state, records):
         (x0, y0), (x1, y1), (x2, y2) = a["points"]
         corners = [state.mapping.fixed_point(x, y) for x, y in a["points"]]
         corners.append(tuple(b + c - a for a, b, c in zip(*corners, strict=True)))
         values = {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
-        values |= {key: a[key] for key in ("src_x", "src_y", "src_width", "src_height", "mask_x", "mask_y")}
-        values |= {"src_m11": 1.0, "src_m22": 1.0, "mask_usage": 2}
-        values["background"] = _source_background(a["source"], state)
+        values |= {"mask_x": a["mask_x"], "mask_y": a["mask_y"], "mask_usage": 2}
+        fields, block = self._source(a, ("src_width", "src_height"), IDENTITY_TRANSFORM, state)
         mask = None if a["mask"] is None else mask_bitmap(a["mask"], a["mask_usage"])
         if mask is None and a["mask"] is not None:
             return  # GDI fails a PlgBlt whose mask is not a 1-bpp bitmap.
-        self._transfer(bitmaps.PlgBlt, _spanned(corners), values, state, records, device_bitmap(a["source"]), mask)
+        self._transfer(bitmaps.PlgBlt, _spanned(corners), values | fields, state, records, block, mask)
 
     def _record_set_dib_to_device(self, a, state, records):
         usage, first, count = a["color_usage"], a["start_scan"], a["scan_count"]

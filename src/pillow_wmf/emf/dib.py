@@ -1,7 +1,8 @@
 """The device-independent bitmaps in EMF records: as playback reads them, and as a recording DC writes them."""
 
+import math
 import struct
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from ..binary import FormatError, ResourceLimitError
 from ..bitmap import RejectedBitmap, RGBBitmap, encode_dib24, read_dib, read_pattern_dib
@@ -9,6 +10,7 @@ from ..bitmap16 import encode_bitmap16, monochrome_layout
 from ..dib_rle import truncate_rle
 from ..gdi import UnsupportedOperation
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS, largest_bitmap
+from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM
 from ..objects import BitmapData
 from ..palette import DEFAULT_COLORS
 from ..transfer import accepts_dib
@@ -109,6 +111,53 @@ DEFAULT_MEMORY_BITMAP = BitmapData(
 )
 # The same for a transfer that reads no bitmap. It draws, which one that reads the default bitmap does not.
 UNREAD_BITMAP = replace(DEFAULT_MEMORY_BITMAP)
+
+
+@dataclass(frozen=True, eq=False)
+class PlayedSource(BitmapData):
+    """The source of a transfer that is played, whose call names pixels of the bitmap.
+
+    Windows has it in a device context with a transform, from which a recording DC writes ``bitmap`` with
+    the rectangle and the transform of the ``record``.
+    """
+
+    bitmap: BitmapData
+    record: object
+
+    @classmethod
+    def of(cls, record, bitmap: BitmapData, drawn: BitmapData | None = None) -> "PlayedSource":
+        """``drawn`` is what the call transfers, if it isn't the bitmap."""
+        drawn = drawn or bitmap
+        return cls(drawn.format, drawn.data, bitmap, record)
+
+    def __eq__(self, other):
+        """It stands for the bitmap that is transferred."""
+        return isinstance(other, BitmapData) and (self.format, self.data) == (other.format, other.data)
+
+    __hash__ = BitmapData.__hash__
+
+
+def source_rectangle(transform, x, y, width, height) -> tuple[int, int, int, int] | None:
+    """A logical source rectangle mapped through the transform of its device context.
+
+    Scales and mirrors give a bitmap-pixel rectangle with each edge rounded half up,
+    stretching the transfer; GDI refuses a rotated or sheared source DC and a
+    scale of 0, so the transfer draws nothing and this returns None.
+    """
+    m11, m12, m21, m22, dx, dy = transform
+    if transform == IDENTITY_TRANSFORM:
+        return x, y, width, height
+    if m12 or m21 or not (m11 and m22):
+        return None
+    left, top = _source_edge(m11, x, dx), _source_edge(m22, y, dy)
+    right, bottom = _source_edge(m11, x + width, dx), _source_edge(m22, y + height, dy)
+    return left, top, right - left, bottom - top
+
+
+def _source_edge(scale, value, offset):
+    """An edge mapped and rounded half up; a term GDI cannot convert to 28.4 counts as zero."""
+    product, offset = (term if abs(term) * 16 < CONVERSION_LIMIT else 0.0 for term in (scale * value, offset))
+    return math.floor(product + offset + 0.5)
 
 
 class UnsizedLines(BitmapData):
@@ -236,20 +285,24 @@ def _monochrome(info: bytes, bits: bytes, usage: int, limit: int) -> RGBBitmap:
     The bits are at their own offset, whatever the size of the BitmapInfo.
     A core header, the marker of another pattern in place of the header size,
     a table that is cut short and a bitmap that starts with its top row make none.
+    It is black if the copy fails, and has one pixel if the DIB has no row or no column.
     """
-    layout = _layout(BitmapData("dib", info + bits), usage if usage in (0, 1) else DIB_PAL_INDICES)
+    data, faults = _repaired(info + bits)
+    layout = _layout(BitmapData("dib", data), usage if usage in (0, 1) else DIB_PAL_INDICES)
     if layout is None or layout.offset > len(info) or layout.top_down:
         raise Fails
     if not accepts_dib(replace(layout, color_usage=0)):
         raise Fails
     layout = replace(layout, data=bits, offset=0)
-    if not layout.complete:
+    if not layout.complete and not faults & {"size", "planes"}:  # Such a one has no bits.
         raise Fails
     width, height = layout.width, layout.height
+    if 0 in struct.unpack_from("<ii", info, 4):
+        width = height = 1
     if width * height > largest_bitmap(limit, len(bits)):
         raise ResourceLimitError(f"A monochrome bitmap of {width}x{height} pixels exceeds the limit of {limit}")
-    if usage > DIB_PAL_INDICES:
-        return RGBBitmap(width, height, bytes(3 * width * height))  # An unknown usage copies nothing.
+    if usage > DIB_PAL_INDICES or faults:
+        return RGBBitmap(width, height, bytes(3 * width * height))  # The bitmap is there, but nothing is copied.
     if usage and layout.compression in (1, 2):
         raise UnsupportedOperation("A monochrome copy of a compressed bitmap of palette indexes")
     return layout.monochrome()
@@ -281,6 +334,30 @@ def pen_dib(record) -> BitmapData:
     return BitmapData("dib", info_header(info, record.color) + record.bits)
 
 
+def _repaired(stored: bytes) -> tuple[bytes, set[str]]:
+    """A packed DIB with a one for what its header has as zero and must not, so that its bits can be found.
+
+    Those are the faults: a "size", a count of "planes" or channel "masks". A header too short for its
+    masks counts as a fault of its size.
+    """
+    data, faults = bytearray(stored), set()
+    if len(data) >= 16:
+        header_size = struct.unpack_from("<I", data)[0]
+        fields = (("<H", 4), ("<H", 6), ("<H", 8)) if header_size == 12 else (("<i", 4), ("<i", 8), ("<H", 12))
+        for (form, at), fault in zip(fields, ("size", "size", "planes"), strict=True):
+            if not struct.unpack_from(form, data, at)[0]:
+                struct.pack_into(form, data, at, 1)
+                faults.add(fault)
+        if compression_of(stored) == 3:
+            if 40 < header_size < 52:
+                struct.pack_into("<I", data, 16, 0)
+                faults.add("size")
+            elif len(data) >= 52 and not all(struct.unpack_from("<3I", data, 40)):
+                struct.pack_into("<3I", data, 40, 4, 2, 1)
+                faults.add("masks")
+    return bytes(data), faults
+
+
 # Recording
 
 
@@ -295,23 +372,8 @@ def recorded_dib(bitmap: BitmapData, color_usage: int, lines: int | None = None)
     then draws; with anything else wrong it writes nothing, and this raises
     RejectedBitmap.
     """
-    data, faults = bytearray(bitmap.data), set()
-    if len(data) >= 16:
-        header_size = struct.unpack_from("<I", data)[0]
-        # Read it as if what is zero were not, to find its bits.
-        fields = (("<H", 4), ("<H", 6), ("<H", 8)) if header_size == 12 else (("<i", 4), ("<i", 8), ("<H", 12))
-        for (form, at), fault in zip(fields, ("size", "size", "planes"), strict=True):
-            if not struct.unpack_from(form, data, at)[0]:
-                struct.pack_into(form, data, at, 1)
-                faults.add(fault)
-        if compression_of(bitmap.data) == 3:
-            if 40 < header_size < 52:
-                struct.pack_into("<I", data, 16, 0)
-                faults.add("size")
-            elif len(data) >= 52 and not all(struct.unpack_from("<3I", data, 40)):
-                struct.pack_into("<3I", data, 40, 4, 2, 1)
-                faults.add("masks")
-    layout = read_dib(replace(bitmap, data=bytes(data)), color_usage=color_usage)
+    data, faults = _repaired(bitmap.data)
+    layout = read_dib(replace(bitmap, data=data), color_usage=color_usage)
     if layout.compression == 6 or not layout.complete:
         raise RejectedBitmap("A DIB that no transfer takes")
     if layout.compression in (1, 2) and layout.top_down:
@@ -343,6 +405,18 @@ def _rows(layout) -> list[bytes]:
     return rows if layout.top_down else rows[::-1]
 
 
+def _cut(rows, depth, left, right) -> list[bytes]:
+    """The columns of packed rows from ``left`` up to ``right``, each row padded to a DWORD."""
+    used, stride, end = (right - left) * depth, ((right - left) * depth + 31) // 32 * 4, right * depth
+    size = (used + 7) // 8
+    return [
+        ((int.from_bytes(row) >> len(row) * 8 - end & (1 << used) - 1) << size * 8 - used)
+        .to_bytes(size)
+        .ljust(stride, b"\0")
+        for row in rows
+    ]
+
+
 def _remap_indices(row: bytes, depth: int, width: int, remap) -> bytes:
     data = bytearray(row)
     per_byte, mask = 8 // depth, (1 << depth) - 1
@@ -353,8 +427,17 @@ def _remap_indices(row: bytes, depth: int, width: int, remap) -> bytes:
     return bytes(data)
 
 
-def device_bitmap(bitmap) -> tuple[bytes, bytes]:
-    """The (BitmapInfo, bits) a recording DC writes for a source DC's bitmap.
+def transferred_part(bitmap, transform, x, y, width, height) -> tuple[int, int, int, int]:
+    """The left, top, right and bottom of what a recording DC keeps of a source DC's bitmap: the
+    columns and rows that a transfer reads, with one before them and two after."""
+    layout = read_dib(bitmap)
+    x, y, width, height = source_rectangle(transform, x, y, width, height)
+    (left, right), (top, bottom) = sorted((x, x + width)), sorted((y, y + height))
+    return max(0, left - 1), max(0, top - 1), min(layout.width, right + 2), min(layout.height, bottom + 2)
+
+
+def device_bitmap(bitmap, part: tuple[int, int, int, int] | None = None) -> tuple[bytes, bytes]:
+    """The (BitmapInfo, bits) a recording DC writes for a source DC's bitmap, or a part of it.
 
     GetDIBits re-encodes it bottom-up with zero padding and its image size.
     Indexed bitmaps carry a full 2^depth colour table, padded with zeros,
@@ -364,8 +447,12 @@ def device_bitmap(bitmap) -> tuple[bytes, bytes]:
     layout = read_dib(bitmap)
     if layout.compression not in (0, 3) or not layout.complete or layout.depth not in (1, 4, 8, 16, 24, 32):
         # The source DC holds the decoded bitmap: unwritten pixels are black.
-        return device_bitmap(encode_dib24(layout.decode(gap_color=(0, 0, 0))))
-    rows = _rows(layout)
+        return device_bitmap(encode_dib24(layout.decode(gap_color=(0, 0, 0))), part)
+    left, top, right, bottom = part or (0, 0, layout.width, layout.height)
+    width, height = right - left, bottom - top
+    rows = _rows(layout)[top:bottom]
+    if width != layout.width:
+        rows = _cut(rows, layout.depth, left, right)
     if layout.depth <= 8:
         count = 1 << layout.depth
         colours = list(layout.colors[:count])
@@ -380,14 +467,14 @@ def device_bitmap(bitmap) -> tuple[bytes, bytes]:
                 )
 
             remap = [nearest(padded[i] if i < len(colours) else (0, 0, 0)) for i in range(count)]
-            rows = [_remap_indices(row, layout.depth, layout.width, remap) for row in rows]
+            rows = [_remap_indices(row, layout.depth, width, remap) for row in rows]
         bits = b"".join(reversed(rows))
         table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in padded)
-        return dib_header(layout.width, layout.height, layout.depth, 0, len(bits)) + table, bits
+        return dib_header(width, height, layout.depth, 0, len(bits)) + table, bits
     bits = b"".join(reversed(rows))
     if layout.depth == 24:
-        return dib_header(layout.width, layout.height, 24, 0, len(bits)), bits
-    header = dib_header(layout.width, layout.height, layout.depth, 3, len(bits))
+        return dib_header(width, height, 24, 0, len(bits)), bits
+    header = dib_header(width, height, layout.depth, 3, len(bits))
     return header + struct.pack("<3I", *layout.masks), bits
 
 
