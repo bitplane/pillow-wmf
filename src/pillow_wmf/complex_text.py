@@ -1279,14 +1279,14 @@ class ComplexRun:
         fonts, own, code = self.context.fonts, self.strike, ord(character)
         has = own.cmap.get(code)
         request = replace(own.request, charset=1, underline=False, strikeout=False)
-        installed = False
-        for family in _sign_faces(character, own.face) if has else _BEYOND:
+        families, installed = _sign_faces(character, own.face) if has else _BEYOND, False
+        for family in families:
             face = fonts.installed_face(family, request)
             installed = installed or bool(face)
             if face and face.cmap.get(code):
                 return self._scaled(replace(request, face_name=family), face)
         if has:
-            if not installed:
+            if families and not installed:
                 fonts.report_unshaped(own.request, own.face, "signs without western letters")
             return None
         face = fonts.covering_face(request, code)
