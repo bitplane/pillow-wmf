@@ -110,9 +110,10 @@ def test_the_picture_stays_where_a_wmf_can_hold_it(script, name):
     [
         "clips-moved-in-unit", "color-engine-offset-top-down-unit", "color-engine-replicated-bottom-up-unit",
         "core-dib-pattern-brushes", "extreme-transform-realize-thresholds", "extreme-transform-turned-axes",
-        "far-frames", "map-mode-again-up-2-5", "plgblt-up-2-5", "rare-headers", "record-culling-unit",
-        "record-culling-up-2-5", "rle-cut-short-unit", "rotated-frames-unit", "turned-odd-sources",
-        "turned-two-colours", "usage-pattern-brushes",
+        "far-frames", "gradient-edges-unit", "many-clip-rectangles-unit", "map-mode-again-up-2-5",
+        "maskblt-brush-modes-unit", "plgblt-up-2-5", "rare-headers", "record-culling-unit", "record-culling-up-2-5",
+        "rle-cut-short-unit", "rotated-frames-unit", "turned-odd-sources", "turned-two-colours",
+        "usage-pattern-brushes",
     ],
 )  # fmt: skip
 def test_the_picture_of_a_committed_emf_stays(name):

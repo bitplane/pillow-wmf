@@ -147,7 +147,7 @@ def from_emf(
     return Metafile.build(records)
 
 
-DITHER_SIZE = 65, 66  # Of the table that Windows dithers colours by as it adjusts them.
+DITHER_SIZE = 65, 65  # Of the table that Windows dithers colours by as it adjusts them.
 SRCAND = 0x008800C6
 SRCINVERT = 0x00660046
 MASK = 0x00FF0000  # MaskBlt's operation that draws the mask: white where it is set, black elsewhere.
@@ -1344,7 +1344,12 @@ class _Target(RasterContext):
         a, name = call.kwargs, call.name
         source = a.get("source")
         if name == "plg_blt" or name == "mask_blt" and (a["mask"] or self.mapping.rotated):
-            return self.mapping.rotated or name == "plg_blt" or not self._unscaled
+            if self.mapping.rotated or name == "plg_blt" or not self._unscaled:
+                return True
+            left, top, right, bottom = _around(self._transfer_corners(a))
+            page = self._bounds
+            # A mask without a picture starts elsewhere where the page cuts it off.
+            return a["source"] is None and (left < page[0] or top < page[1] or right > page[2] or bottom > page[3])
         if source is None or not uses_source(a.get("rop", SRCCOPY)):
             return False
         adjusted = self._state.color_adjustment != NEUTRAL and self._state.stretch_mode == HALFTONE
@@ -1364,7 +1369,7 @@ class _Target(RasterContext):
 
     def _stamp(self, call, corners):
         """Write what a call without a record of a WMF draws as a picture, if that doesn't depend on what is below."""
-        clip = self._state.clip.within(LARGEST_CLIP).bounds
+        clip = self._state.clip.within(self._bounds).bounds
         if clip is None:
             return
         left, top, right, bottom = _around(corners)
@@ -1397,14 +1402,20 @@ class _Target(RasterContext):
 
     def _stamped(self, call, left, top, width, height, paper):
         """What a call draws there. Where the dither of its colours starts depends on the place in the picture."""
+        near, far = (left, top), (left + width, top + height)
+        clip = self._state.clip.within(self._bounds)
+        if clip.bounds and clip.rectangle is None:  # It matters how many rectangles it has, also elsewhere.
+            whole = tuple(map(min, near, clip.bounds[:2])), tuple(map(max, far, clip.bounds[2:]))
+            if (whole[1][0] - whole[0][0]) * (whole[1][1] - whole[0][1]) <= self.max_bitmap_pixels:
+                near, far = whole
         x, y = (
-            (edge - start) % size for edge, start, size in zip((left, top), self._bounds, DITHER_SIZE, strict=False)
+            edge - first + (first - start) % size
+            for edge, first, start, size in zip((left, top), near, self._bounds, DITHER_SIZE, strict=False)
         )
-        pixels = self._drawn(
-            call, (left - x, top - y), width + x, height + y, rop=None, paper=paper, clip=self._state.clip
-        )
-        row = 3 * (width + x)
-        return b"".join(pixels[at + 3 * x : at + row] for at in range(row * y, len(pixels), row))
+        across, down = far[0] - left + x, far[1] - top + y
+        pixels = self._drawn(call, (left - x, top - y), across, down, rop=None, paper=paper, clip=self._state.clip)
+        rows = range(3 * (across * y + x), 3 * across * (y + height), 3 * across)
+        return b"".join(pixels[at : at + 3 * width] for at in rows)
 
     def _turned(self, call):
         """A turned picture is written as one of the box around it, clipped to its outline."""
@@ -1461,7 +1472,7 @@ class _Target(RasterContext):
             ]
         else:
             fore, back = a["rop"] >> 16 & 0xFF, a["rop"] >> 24
-            if a["mask"] is None:
+            if a["mask"] is None or fore == back and not self.as_windows:  # The same on both sides needs no mask.
                 return [(fore << 16, {"rop": SRCCOPY})]
             if a["source"] is None:  # The mask is the picture.
                 return [(_halves(fore)[0], {"rop": MASK}), (_halves(back)[1], {"rop": MASK})]
