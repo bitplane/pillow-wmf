@@ -1336,7 +1336,8 @@ CALLED_POSITIONS = {
 
 
 def whole_indian(glyphs, text):
-    """The glyphs and rules of a script of India with all that Windows asks a font for, in which a is ka and b virama."""
+    """The glyphs and rules of a script of India with what Uniscribe and DirectWrite ask a font for, in which a is ka and
+    b virama. As ka is glyph 0, GDI itself draws another font."""
     parts = [part for part in INDIAN if part not in ("classes", "half", "liga", *POSITIONS)]
     more, rules, bits = indian_font("dev2", parts)
     named = {"ka": "a", "virama": "b"}

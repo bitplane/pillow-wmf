@@ -50,6 +50,8 @@ def made(glyphs, features, options=()):
     return FontFace(SCRIPT["without_features"](data) if hollow else data)
 
 
+# Those for Devanagari are in the second.
+CALLED = [font for font in SCRIPT["nested_fonts"]() if font[0][:4] != "dev2"] + [*SCRIPT["called_fonts"]()]
 FIRST = {name: font for name, *font in SCRIPT["first_fonts"]()}
 CLUSTERS = {
     f"{part}: {name}": font for part in ("marked", "several", "pointed") for name, *font in SCRIPT[f"{part}_fonts"]()
@@ -364,14 +366,19 @@ def test_squeezed_hangul_moves_a_letter_read_from_the_right_that_follows_it():
 
 @pytest.mark.parametrize("name", NATIVE["called rules"])
 def test_a_rule_that_another_calls_takes_no_glyphs_behind_those_of_the_other(name):
-    """What GDI draws, and the glyphs, advances and offsets of DirectWrite, which had even these texts left to right."""
-    ((glyphs, features),) = (font for of, *font in SCRIPT["nested_fonts"]() if of == name)
-    face, shaping, native, ours = made(glyphs, features), Shaping(), NATIVE["called rules"][name], {}
-    widths, script = [width for _, width, *_ in glyphs.values()], {"latn": 1, "arab": 7, "thai": 20}[name[:4]]
-    for text in native:
+    """What GDI draws, None if in another font, and the glyphs, clusters, advances and offsets of DirectWrite, which had
+    even these texts left to right."""
+    ((glyphs, features, *more),) = (font for of, *font in CALLED if of == name)
+    face, shaping, native, ours = made(glyphs, features, *more), Shaping(), NATIVE["called rules"][name], {}
+    widths, script = (
+        [width for _, width, *_ in glyphs.values()],
+        {"latn": 1, "arab": 7, "dev2": 10, "thai": 20}[name[:4]],
+    )
+    for text, (ink, *_) in native.items():
         run = shaping.shape(face, text, script, lambda characters: [face.cmap.get(ord(one), 0) for one in characters])
         advances, offsets = run.positioned(0, len(run.glyphs), [widths[glyph] for glyph in run.glyphs], 1000)
-        ours[text] = [drawn(face, text), run.glyphs, [*advances], [[*offset] for offset in offsets]]
+        placed = [run.glyphs, run.clusters, [*advances], [[*offset] for offset in offsets]]
+        ours[text] = [ink and drawn(face, text), *placed]
     assert ours == native
 
 
