@@ -17,6 +17,7 @@ from bidi_font import FAMILY as BIDI
 from cff_font import FAMILY as CFF
 from cff_font import STEMS_FAMILY as CFF_STEMS
 from dbcs_cases import EXTENDED_FAMILY as EASTERN
+from direction_font import CURVED_POSTSCRIPT_FAMILY
 from emfplus_fixtures import picture
 from emfplus_text_fixtures import (
     ADVANCE,
@@ -75,6 +76,9 @@ from kerning_font import (
     PLAIN_MARKS,
     PLAIN_THAANA,
     RETURNS,
+    SPACED,
+    SPACED_INKED,
+    SPACED_LAO,
     SPECIALS,
     SYLLABICS,
     THAANA,
@@ -2624,6 +2628,94 @@ def contrary_ways(sheet):
         sheet.text("AB", (117, y + 52), 9.6, matrix=matrix, **look)
 
 
+def turned_bold(sheet):
+    """Large bold letters of PostScript fonts, turned and slanted."""
+    letters = (
+        (FITTED, 45, BOLD, "B", 64, (13, 28)),
+        (FITTED, 0, BOLD | ITALIC, "B", 64, (51, 34)),
+        (FITTED, 180, BOLD | ITALIC, "B", 55, (99, 13)),
+        (SMOOTH_FITTED, 90, BOLD, "B", 64, (75, 47)),
+        (CLEAR, 180, BOLD, "B", 55, (24, 55)),
+        (FITTED, 90, BOLD, "B", 55, (41, 62)),
+        (FITTED, 270, BOLD, "B", 55, (100, 86)),
+        (FITTED, 180, BOLD, "B", 51, (121, 14)),
+        (CLEAR, 90, BOLD, "B", 55, (42, 83)),
+        (SMOOTH_FITTED, 180, BOLD, "B", 51, (122, 91)),
+        (SMOOTH_FITTED, 270, BOLD, "B", 51, (27, 101)),
+        (CLEAR, 270, BOLD, "B", 55, (68, 116)),
+        (CLEAR, 45, BOLD, "B", 30, (85, 102)),
+        (FITTED, 200, BOLD | ITALIC, "B", 30, (19, 7)),
+        (CLEAR, 180, BOLD | ITALIC, "B", 30, (16, 111)),
+        (SMOOTH_FITTED, 180, BOLD | ITALIC, "B", 30, (30, 111)),
+        (FITTED, 10, BOLD, "B", 30, (113, 56)),
+        (FITTED, 100, BOLD, "B", 30, (88, 113)),
+        (FITTED, 100, BOLD | ITALIC, "b", 55, (31, 35)),
+        (CLEAR, 180, BOLD, "b", 55, (54, 0)),
+        (FITTED, 180, BOLD, "b", 55, (127, 61)),
+        (FITTED, 30, BOLD | ITALIC, "a", 30, (0, 46)),
+        (SMOOTH_FITTED, 200, BOLD, "a", 30, (50, 51)),
+        (SMOOTH_FITTED, 270, BOLD, "a", 30, (57, 56)),
+    )
+    for hint, degrees, style, text, size, at in letters:
+        sheet.hint(hint)
+        family = CFF if text == "B" else CURVED_POSTSCRIPT_FAMILY
+        sheet.text(text, at, float(size), matrix=turn(degrees) if degrees else None, style=style, family=family)
+
+
+def varied_driver_text(sheet):
+    """Simulated styles in driver strings of variable fonts, not fitted to the grid, by the advances of characters."""
+    sheet.hint(UNFITTED)
+    families = [WEIGHTS[name].family for name in ("weights.ttf", "weights.otf")]
+    for row, family in enumerate(f"{family}{name}" for family in families for name in (" Light", "")):
+        for column, style in enumerate((BOLD, ITALIC, BOLD | ITALIC)):
+            for line, size in enumerate((9.7, 13.3)):
+                sheet.text("ABA", (2 + 42 * column, 13 + 32 * row + 16 * line), size, style=style, family=family)
+
+
+KO, KO_VOWEL = "\u0e81", "\u0eb4"
+
+
+def no_break_spaces(sheet):
+    """No-break spaces between letters of several scripts, in fonts with and without them, along lines and down them."""
+    look = {"trimming": 0, "corners": False}
+    texts = (
+        "A\u00a0B",
+        "\u05d0\u00a0\u05d1",
+        "\u0627\u00a0\u062f",
+        f"{KO}\u00a0{KO}",
+        f"\u00a0{KO_VOWEL}{KO}",
+        f"{KO}\u00a0{KO_VOWEL}{KO}",
+        "\u0e01\u00a0\u0e01",
+        "\u4e00\u00a0\u4e00",
+        "A\u2007B",
+        "A\u3000B",
+    )
+    for row, family in enumerate(SPACED):
+        for index, text in enumerate(texts):
+            sheet.hint(HINTS[index // 5])
+            sheet.string(text, (25 * (index % 5), 24 * row + 12 * (index // 5), 25, 12), 9.6, family=family, **look)
+    sheet.hint(FITTED)
+    for index, text in enumerate(texts):
+        rect = (12.5 * index, 74, 12, 32)
+        sheet.string(text, rect, 9.6, family=SPACED_INKED, flags=VERTICAL, **look)
+    for index, text in enumerate(texts[2:7]):
+        sheet.text(text, (25 * index + 2, 122), 9.6, family=SPACED_LAO)
+
+
+def wide_spaces(sheet):
+    """Other spaces and dashes between such letters, along lines and down them."""
+    look = {"trimming": 0, "corners": False, "family": SPACED_INKED}
+    flags = Flag.NO_WRAP | Flag.NO_CLIP
+    others = "\u2002\u2003\u2007\u202f\u2011\u2013\u2014"
+    for row, (before, after) in enumerate((("\u05d0", "\u05d1"), (KO, KO), ("\u4e00", "\u4e00"))):
+        for column, other in enumerate(others):
+            sheet.string(before + other + after, (18 * column, 12 * row, 18, 12), 7.3, flags=flags, **look)
+    for row, letters in enumerate(("AB", "\u4e00\u4e00", KO * 2)):
+        for column, other in enumerate(others):
+            rect = (18 * column + 2, 37 + 30 * row, 12, 30)
+            sheet.string(letters[0] + other + letters[1], rect, 7.3, flags=flags | VERTICAL, **look)
+
+
 def _styles(sheet, families, styles):
     """Families in columns, styles in rows."""
     for column, family in enumerate(families):
@@ -2883,6 +2975,10 @@ SHEETS = {
     "contrary-lines": contrary_lines,
     "contrary-names": contrary_names,
     "contrary-ways": contrary_ways,
+    "turned-bold": turned_bold,
+    "varied-driver-text": varied_driver_text,
+    "no-break-spaces": no_break_spaces,
+    "wide-spaces": wide_spaces,
 }
 
 

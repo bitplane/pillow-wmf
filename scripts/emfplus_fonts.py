@@ -87,6 +87,9 @@ STRING_FONTS = [
         "deletions.ttf",
         "specials.ttf",
         "gaps.ttf",
+        "spaced-inked.ttf",
+        "spaced-lacking.ttf",
+        "spaced-lao.ttf",
         "hangul.ttf",
         "syriac.ttf",
         "syriac-arabic.ttf",
@@ -163,6 +166,7 @@ STRING_FONTS = [
         "layout-rounded.ttf",
         "cff.otf",
         "cff-stems.otf",
+        "direction-curves.otf",
     )
 ]
 LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"
