@@ -133,6 +133,20 @@ def samplings(data: bytes) -> tuple[tuple[int, int], ...]:
     return ()
 
 
+def frame_size(data: bytes) -> tuple[int, int] | None:
+    """The columns and rows that a file declares, or nothing without a frame."""
+    for marker, start, _ in header_segments(data):
+        if marker in JPEG_FRAMES:
+            return int.from_bytes(data[start + 7 : start + 9]), int.from_bytes(data[start + 5 : start + 7])
+    return None
+
+
+def first_rows(data: bytes, rows: int) -> bytes:
+    """The file with no more rows than these, as the decoder of TIFF takes one that has more than its strip."""
+    start = next(start for marker, start, _ in header_segments(data) if marker in JPEG_FRAMES)
+    return data[: start + 5] + rows.to_bytes(2) + data[start + 7 :]
+
+
 def in_one_scan(data: bytes) -> bool:
     """Whether the first scan has all of each component."""
     parts = {marker: data[start:end] for marker, start, end in header_segments(data)}

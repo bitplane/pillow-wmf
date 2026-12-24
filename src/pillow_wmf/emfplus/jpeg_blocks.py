@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from itertools import batched, chain, islice
 from typing import NamedTuple
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from ..budget import charge_bitmap_work
 from .decoding import DamagedImage
@@ -24,6 +24,7 @@ from .jpeg_files import (
     JPEG_SCAN,
     JPEG_TABLES,
     components_of,
+    in_one_scan,
     parts_of,
     samples_of,
     samplings,
@@ -242,14 +243,35 @@ def with_samples(data: bytes, chosen: Sequence[int]) -> bytes:
 
 
 def reduced_samples(data: bytes) -> Sequence[Image.Image]:
-    """The samples after the first of a baseline file in the size that they are stored in, where the first has two
-    blocks for each of theirs across, down or both. libjpeg blends those, and Pillow has no switch for that."""
+    """The samples after the first in the size that they are stored in, where the first has two blocks for each of
+    theirs across, down or both. libjpeg blends those, and Pillow has no switch for that."""
     sampled = samplings(data)
     if sampled[0] == (2, 2):
         return samples_of(data, converted=False, halved=True).split()[1:]
-    if len(sampled) == 3:  # Which are four with the first in two, as many as libjpeg has together.
+    if len(sampled) == 3 and in_one_scan(data):  # They are four with the first in two, as many as libjpeg has together.
         return samples_of(_first_in_two(data), converted=False).split()[2:]
-    return samples_of(with_samples(data, range(1, len(sampled))), converted=False).split()
+    others = len(sampled) - 1
+    return samples_of(with_samples(data, range(1, 1 + others)), converted=False).split()[:others]
+
+
+def blended_down(plane: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """A sample that is stored in half the height, as Windows' decoder of TIFF blends it: three parts of the row and one
+    of the next nearest. That of JPEG files, and libjpeg, round halves up in every other row, and this one in every
+    other column."""
+    width, height = size
+    stride, rows = width + 2 + width % 2, 2 * plane.height
+    # Each row twice, with one more of the outermost ones around them, which the filter leaves alone.
+    lines = [plane.crop((0, row, width, row + 1)) for row in (0, plane.height - 1)]
+    twice = Image.new("L", (stride, rows + 2))
+    twice.paste(plane.resize((width, rows), Image.Resampling.NEAREST), (1, 1))
+    for line, row in zip(lines, (0, rows + 1), strict=True):
+        twice.paste(line, (1, row))
+    down, up = (
+        bytearray(twice.filter(ImageFilter.Kernel((3, 3), (0, 1, 0, 0, 2, 0, 0, 1, 0), 4, offset)).tobytes())
+        for offset in (-0.25, 0)
+    )
+    down[::2] = up[::2]  # The first column is one of those around.
+    return Image.frombytes("L", twice.size, bytes(down)).crop((1, 1, 1 + width, 1 + height))
 
 
 def _first_in_two(data: bytes) -> bytes:

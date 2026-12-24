@@ -24,12 +24,21 @@ from .decoding import (
     profiled,
     rgba,
 )
-from .jpeg_blocks import MOST_TOGETHER, with_samples, with_scans_apart
-from .jpeg_files import frame_marker, parts_of, samples_of, samplings, with_component
+from .jpeg_blocks import MOST_TOGETHER, blended_down, reduced_samples, with_samples, with_scans_apart
+from .jpeg_files import (
+    first_rows,
+    first_sample,
+    frame_marker,
+    frame_size,
+    parts_of,
+    samples_of,
+    samplings,
+    with_component,
+)
 from .light import COLOR_STEPS, GREY_STEPS
 from .pixels import UnreadableImage
 from .tiff_files import Directory, Layout
-from .tiff_old_jpeg import read_old_jpeg
+from .tiff_old_jpeg import FROM_YCBCR, read_old_jpeg
 from .tiff_samples import PREMULTIPLIED, PROFILED, STRAIGHT, Samples
 
 # How Pillow reads so many samples of 8 bits without changing them.
@@ -41,6 +50,7 @@ UNCHANGED = {
 }
 JPEG_BYTE_WORK = 2  # Of finding the scans of a sample.
 JPEG_FILE_WORK = 5000  # Of a strip or tile as a file of its own, whatever its size.
+HALF_HEIGHT = (1, 2)  # The blocks of the first sample for each one of the others, across and down.
 TIFF_JPEG_FRAMES = (0xC0, 0xC1, 0xC2, None)  # Baseline, extended and progressive; the decoder fails without any.
 
 
@@ -168,29 +178,47 @@ def _strips(found: Directory, kind: Samples, pieces: Layout) -> list[bytes] | No
         return None
     tables = _jpeg_tables(found, pieces)
     charge_bitmap_work((len(pieces.counts) * JPEG_FILE_WORK + sum(pieces.counts) * JPEG_BYTE_WORK) * kind.count)
+    sizes = ((pieces.width, -(-size // pieces.row)) for size in pieces.sizes)
+    strips = (_jpeg_strip(part, tables, kind, size) for part, size in zip(pieces.stored, sizes, strict=True))
+    return [strip[:size] for strip, size in zip(strips, pieces.sizes, strict=True)]
+
+
+def _jpeg_strip(part: bytes, tables: bytes, kind: Samples, size: tuple[int, int]) -> bytes:
+    """The samples of the JPEG file of a strip or tile, with those of a pixel beside each other."""
+    width, height = frame_size(part)
+    if width != size[0] or height < size[1]:  # Before a picture of any size is decoded.
+        raise DamagedImage("a TIFF image in JPEG of another size")
+    # The decoder needs no more rows than the strip has, but blends the last ones with those after them.
+    part = first_rows(part, min(size[1] + 2, height))
     tables = b"".join(tables[start:end] for _, start, end in parts_of(tables))
-    strips = []
-    for part, size in zip(pieces.stored, pieces.sizes, strict=True):
-        image, *others = _jpeg_pictures(part[:2] + tables + part[2:], kind)
-        if image.width != pieces.width or image.height * pieces.row < size:
-            raise DamagedImage("a TIFF image in JPEG of another size")
-        strip = image.tobytes()
-        if kind.count not in (1, 3, 4):
-            planes = [*image.split(), *(plane for other in others for plane in other.split()[1:])]
-            strip = bytearray(len(planes[0].tobytes()) * kind.count)
-            for sample in range(kind.count):
-                strip[sample :: kind.count] = planes[sample].tobytes()
-        strips.append(bytes(strip[:size]))
-    return strips
+    image, *others = _jpeg_pictures(part[:2] + tables + part[2:], kind)
+    if kind.count in (1, 3, 4):
+        return image.tobytes()
+    planes = [*image.split(), *(plane for other in others for plane in other.split()[1:])]
+    strip = bytearray(len(planes[0].tobytes()) * kind.count)
+    for sample in range(kind.count):
+        strip[sample :: kind.count] = planes[sample].tobytes()
+    return bytes(strip)
 
 
 def _jpeg_pictures(file: bytes, kind: Samples) -> list[Image.Image]:
     """The samples of a file, or if Pillow has no pictures of so many, the first ones of them and then others that each
     come after the first sample again."""
     if kind.count in (1, 3, 4):
-        return [samples_of(with_scans_apart(file), converted=kind.space == tiff_files.YCBCR)]
+        return [_jpeg_picture(with_scans_apart(file), ycbcr=kind.space == tiff_files.YCBCR)]
     chosen = [(0, *others) for others in batched(range(1, kind.count), 3)]
-    return [samples_of(with_samples(file, samples), converted=False) for samples in chosen]
+    return [_jpeg_picture(with_samples(file, samples), ycbcr=False) for samples in chosen]
+
+
+def _jpeg_picture(file: bytes, *, ycbcr: bool) -> Image.Image:
+    sampled = samplings(file)
+    if len(sampled) < 2 or sampled[0] != HALF_HEIGHT:
+        return samples_of(file, converted=ycbcr)
+    first = first_sample(file)
+    charge_bitmap_work(first.width * first.height * (len(sampled) - 1) * FILTERED_PIXEL_WORK)
+    planes = [first, *(blended_down(plane, first.size) for plane in reduced_samples(file))]
+    image = Image.merge("RGB" if len(planes) == 3 else "CMYK", planes)
+    return image.convert("RGB", FROM_YCBCR) if ycbcr else image
 
 
 def _sampled_otherwise(found: Directory, kind: Samples, pieces: Layout) -> bool:
@@ -210,7 +238,17 @@ def _sampled_otherwise(found: Directory, kind: Samples, pieces: Layout) -> bool:
         taken = firsts == {declared}
     else:
         taken = len(firsts) == 1 and 3 not in chain(*firsts)
-    return not taken or any(across * down + kind.count - 1 > MOST_TOGETHER for across, down in firsts)
+    if not taken or any(across * down + kind.count - 1 > MOST_TOGETHER for across, down in firsts):
+        return True
+    # Pillow's decoder takes these, but rounds them otherwise. It also knows what to do with files of other sizes.
+    return HALF_HEIGHT in firsts and _in_size(pieces)
+
+
+def _in_size(pieces: Layout) -> bool:
+    """Whether the JPEG file of each strip or tile is as large, or has more rows in the last strip."""
+    *before, (width, rows) = [frame_size(part) for part in pieces.stored]
+    *needed, last = [(pieces.width, -(-size // pieces.row)) for size in pieces.sizes]
+    return before == needed and width == last[0] and (rows == last[1] or rows > last[1] and not pieces.tiled)
 
 
 def _jpeg_tables(found: Directory, pieces: Layout) -> bytes:

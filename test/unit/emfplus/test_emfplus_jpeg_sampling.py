@@ -11,12 +11,14 @@ import struct
 from contextlib import suppress
 from itertools import chain, product
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from image_rows import rows, undrawn
 
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.budget import GeometryBudget
+from pillow_wmf.emfplus import tiff_pixels
 from pillow_wmf.emfplus.decoding import decoded, open_image
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
@@ -30,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[3]
 QUARTERS, HALVES, FULL = (((factor, factor), (1, 1), (1, 1)) for factor in (4, 2, 1))
 ALL, ALONE = ((0, 1, 2),), ((0,), (1,), (2,))
 GREY, RGB, SEPARATED, YCBCR = 1, 2, 5, 6
+SMALL = 24, 16
 
 
 @pytest.fixture(scope="module")
@@ -193,6 +196,42 @@ def test_strips_of_other_samplings(files):
     assert rows(data) == apart[0] + apart[1]
 
 
+@pytest.mark.parametrize("size", [(1, 1), (2, 3), (7, 16), (24, 35)])
+def test_colours_of_half_the_height_are_blended(files, size):
+    """The sheet emfplus-images-jpeg-ratios has the same from Windows. libjpeg rounds by rows instead."""
+    strip, jpeg, (width, height) = files["strip"], files["jpeg"], size
+    data = jpeg(files["by"](1, 2), size=size)
+    level, *others = (samples_of(with_samples(data, (sample,)), converted=False) for sample in range(3))
+    planes = [list(level.tobytes())]
+    for plane in others:
+        found = plane.load()
+        planes.append([])
+        for y, x in product(range(height), range(width)):
+            beside = min(max(y // 2 + (1 if y % 2 else -1), 0), plane.height - 1)
+            planes[-1].append(3 * found[x, y // 2] + found[x, beside] + 1 + x % 2 >> 2)
+    for kind, colour in ((YCBCR, in_colour), (RGB, lambda *samples: samples)):
+        expected = bytes(chain.from_iterable((*reversed(colour(*pixel)), 255) for pixel in zip(*planes, strict=True)))
+        for scans, refined in ((ALL, None), (ALONE, None), (ALL, ALL)):
+            file = jpeg(files["by"](1, 2), scans, size, refined=refined)
+            assert b"".join(rows(strip(file, kind, size=size))) == expected
+
+
+def test_strips_of_another_size(files):
+    """As libtiff takes them: a last strip may have more rows, and none is decoded at a size that it only declares."""
+    strip, jpeg, tall = files["strip"], files["jpeg"], files["by"](1, 2)
+    for kind in (YCBCR, RGB):
+        assert (
+            rows(strip(jpeg(tall, size=(24, 40)), kind, size=(24, 16)))
+            == rows(strip(jpeg(tall, size=(24, 40)), kind, size=(24, 40)))[:16]
+        )
+        data = bytearray(jpeg(tall, size=(24, 16)))
+        frame = data.index(b"\xff\xc0") + 5
+        data[frame : frame + 4] = struct.pack(">HH", 2900, 60000)
+        with patch.object(tiff_pixels, "_jpeg_pictures", side_effect=AssertionError):
+            assert undrawn(strip(bytes(data), kind, size=(24, 16)))
+    assert len(rows(strip(jpeg(tall, size=(24, 8)), size=(24, 16)))) == 16
+
+
 def test_inks_with_more_blocks_together(files):
     """Windows drew these too, in colours of its own, but the same one for the same inks. They are the other way round
     in a strip."""
@@ -235,7 +274,7 @@ def test_every_strip_is_work(files):
 
 @pytest.mark.parametrize("place", ["strip", "pointed"])
 @pytest.mark.parametrize("refined", [None, ALL])
-@pytest.mark.parametrize("sampling", [(4, 4), (2, 1), (2, 2)])
+@pytest.mark.parametrize("sampling", [(4, 4), (2, 1), (1, 2), (2, 2)])
 def test_damaged_files_are_drawn_or_told(files, place, refined, sampling):
     data, source = files["jpeg"](files["by"](*sampling), restart=1, refined=refined), random.Random(567)
     damaged = [data[:end] for end in range(2, len(data), 7)]
