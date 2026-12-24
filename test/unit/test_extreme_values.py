@@ -106,12 +106,26 @@ def test_a_coordinate_too_large_keeps_the_last_one_converted(world):
     mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
     xs = [x for x, _ in mapping.fixed_points([(9, 1), (1, 1), (9, 2), (0, 3), (-9, 4)])]
     assert xs == [48, 1600000048, 1600000048, 48, 48]
-    # A solid cosmetic pen's polylines have a call of their own, where it counts as zero.
+    # A figure opens with a move, which converts its first point alone.
     dc = advanced(*world)
-    assert [x for x, _ in dc._mapped_path([(1, 1), (9, 1)])] == [1600000048] * 2
-    assert [x for x, _ in dc._mapped_path([(1, 1), (9, 1)], polyline=True)] == [1600000048, 48]
+    points = [(1, 1), (9, 1), (1, 1), (9, 1)]
+    assert [x for x, _ in dc._mapped_path(points)] == [1600000048, 48, 1600000048, 1600000048]
+    assert [x for x, _ in dc._mapped_path(points, opened=False)] == [1600000048] * 4
+    # A solid cosmetic pen's polylines have a call of their own, where it counts as zero.
+    assert [x for x, _ in dc._mapped_path(points, polyline=True)] == [1600000048, 48] * 2
     dc.select_object(dc.create_pen(1, 0, 0))
-    assert [x for x, _ in dc._mapped_path([(1, 1), (9, 1)], polyline=True)] == [1600000048] * 2
+    assert [x for x, _ in dc._mapped_path(points, polyline=True)] == [1600000048, 48, 1600000048, 1600000048]
+
+
+def test_where_y_cannot_be_converted_x_is_not_either_unless_it_is_on_the_limit_or_does_not_need_y():
+    def xs(world, *ys):
+        mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
+        return mapping.fixed_points([(2, y) for y in ys])
+
+    turned, sheared = (1.0, 0.5, 2.0**-20, 1.0, 0.0, 0.0), (1.0, 0.5, 0.0, 1.0, 0.0, 0.0)
+    assert xs(turned, 2**28 - 1) == [(4128, 0)]  # Just 2^28 pixels.
+    assert xs(turned, 2**28 + 64) == [(0, 0)]
+    assert xs(sheared, 2**28 + 64) == [(32, 0)]
 
 
 def test_page_scales_come_from_the_viewport_extent_in_wrapped_sixteenths():

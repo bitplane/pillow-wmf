@@ -120,6 +120,7 @@ on:
           - clip-box
           - recorded-clips
           - tall-clips
+          - far-clips
           - arabic
           - arabic-layout
           - arabic-unrealized

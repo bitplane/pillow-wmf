@@ -27,7 +27,7 @@ def test_driver_translation_is_quantized_before_point_conversion():
     # Rounding only the combined value (36.453125) would select pixel 36.
     assert mapping.point(-73, 19) == (36, 58)
     assert mapping.device_point(-73, 19) == (37, 59)
-    assert mapping.clip_point(-73, 19) == (37, 59)
+    assert mapping.clip_points([(-73, 19)]) == [(37, 59)]
 
 
 @pytest.mark.parametrize("width,height", ((4, 3), (-4, 3), (4, -3), (-4, -3), (0, 3), (4, 0)))
