@@ -438,6 +438,7 @@ usage-header-version100-disk
 rare-forms
 emfplus-rare-placeable
 combined-transfers
+parts-of-bitmaps
 emfplus-placeable-empty
 """
 

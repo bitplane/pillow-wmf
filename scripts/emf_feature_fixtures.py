@@ -13,6 +13,7 @@ from pathlib import Path
 
 import far_box_fixtures
 import far_clip_fixtures
+import figure_edge_fixtures
 import swapped_box_fixtures
 import universal_font
 from emf_drawing import EXTENTS, Drawing
@@ -4329,6 +4330,10 @@ FEATURES = (
     ("far-boxes", far_box_fixtures.far_boxes, (128,)),
     ("far-rectangles", far_box_fixtures.far_rectangles, (128,)),
     ("far-clips", far_clip_fixtures.far_clips(embedded_emf, region_data), (128,)),
+    ("far-figures", figure_edge_fixtures.far_figures, (128,)),
+    ("one-axis-too-large", figure_edge_fixtures.one_axis_too_large, (128,)),
+    ("half-moves", figure_edge_fixtures.half_moves(region_data), (128,)),
+    ("tall-thin-pens", figure_edge_fixtures.tall_thin_pens, (128,)),
     ("low-gammas", low_gammas, (128,)),
     ("color-adjustment-combos", color_adjustment_combos, (128,)),
     ("background-mode-values", background_mode_values, (128,)),
