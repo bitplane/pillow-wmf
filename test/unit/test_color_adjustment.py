@@ -1,8 +1,12 @@
 """COLORADJUSTMENT in HALFTONE stretching. Expected levels were read back natively."""
 
+import random
+
 import pytest
 
-from pillow_wmf.color_adjustment import ColorAdjustment
+from pillow_wmf import Limits, RasterContext
+from pillow_wmf.bitmap import RGBBitmap, encode_dib24
+from pillow_wmf.color_adjustment import AdjustedBitmap, ColorAdjustment
 
 
 @pytest.mark.parametrize(
@@ -34,3 +38,22 @@ def test_channel_mixing_adjustments_use_the_engine():
     assert ColorAdjustment(colorfulness=50).engine and ColorAdjustment(tint=-1).engine
     assert ColorAdjustment(illuminant=3).engine and not ColorAdjustment(illuminant=6).engine
     assert not ColorAdjustment(contrast=50).engine
+
+
+def test_rows_and_columns_are_adjusted_as_pixels_are():
+    adjustment = ColorAdjustment(contrast=30, brightness=-9, gamma=(20000, 10000, 5000))
+    plain = RGBBitmap(7, 5, random.Random(625).randbytes(105))
+    bitmap = AdjustedBitmap(plain, adjustment)
+    pixels = [[bytes(adjustment.apply(plain.pixel(x, y))) for x in range(7)] for y in range(5)]
+    assert bitmap.rows(1, 4) == b"".join(b"".join(row) for row in pixels[1:4])
+    assert bitmap.run(2, 3, 6) == b"".join(pixels[2][3:6])
+    assert list(map(bytes, zip(*bitmap.column(4, 1, 5), strict=True))) == [row[4] for row in pixels[1:5]]
+
+
+def test_an_adjusted_enlargement_costs_what_a_plain_one_does():
+    source = encode_dib24(RGBBitmap(2, 2, bytes(range(12))))
+    context = RasterContext(100, 100, trace_calls=False, limits=Limits(max_painted_pixels=10_000))
+    context.set_stretch_mode(4)
+    context.set_color_adjustment(0, 0, 20000, 10000, 10000, 0, 10000, 30, 0, 0, 0)
+    context.stretch_dib(0, 0, 100, 100, 0, 0, 2, 2, 0xCC0020, 0, source)
+    assert len(context.image.getcolors()) == 4

@@ -52,6 +52,7 @@ from .stroke import (
 from .surface import ZEROS, Surface
 from .transfer import AlphaTransfer, SourceTransfer
 from .turned_bits import parallelogram
+from .turned_transfer import SHOWN, row_mask
 from .widen import CAP_FLAT, CAP_ROUND, CAP_SQUARE, JOIN_MITER, JOIN_ROUND, PenShape
 from .widener import dashes, widen, widen_dashes
 from .widener import segments as widener_segments
@@ -272,7 +273,7 @@ class RasterPainter:
         tables = (table, (mask[1] >> 16) & 255) if mask is not None else (table,)
         needs_pattern = any((t & 15) != (t >> 4) for t in tables)
         combine = and_ if self.state.stretch_mode == BLACKONWHITE else or_
-        reducer = SampleReducer(bitmap, combine) if coverage is None and bitmap.direct else None
+        reducer = SampleReducer(bitmap, combine) if bitmap.direct else None
         left, top, right, bottom = pad_bounds or (
             horizontal.destination,
             vertical.destination,
@@ -304,10 +305,12 @@ class RasterPainter:
                 marks = read_mask(next(iter(mask_vertical.samples(y, mode)), None))
             row_samples = clipped_samples(vertical.samples(y, mode), height)
             in_rows = source_top <= y < source_bottom
-            if rows is not None:
+            if rows is not None and (coverage is None or len(row_samples) < 2):
                 line = rows(row_samples if in_rows and row_samples else None)
                 if line is not None:
-                    self._combine_row(y, *line, operation, marks and marks[line[0] - columns.start :], background)
+                    first, colors, shown = line
+                    part = marks and marks[first - columns.start :]
+                    self._combine_row(y, first, colors, operation, part, background, shown)
                 continue
             shown = [coverage[sy * width : (sy + 1) * width] for sy in row_samples] if coverage is not None else ()
             for start, end in clip.spans(y, columns.start, columns.stop):
@@ -321,7 +324,7 @@ class RasterPainter:
                     if len(xs) == 1 and len(row_samples) == 1:
                         sx, sy = xs[0], row_samples[0]
                         source = bitmap.pixel(sx, sy) if coverage is None or shown[0][sx] else None
-                    elif reducer is not None:
+                    elif reducer is not None and coverage is None:
                         source = reducer.pixel(xs, row_samples)
                     else:
                         samples = (
@@ -350,11 +353,12 @@ class RasterPainter:
 
     @staticmethod
     def _source_rows(reducer, columns, samples, left, right, padded):
-        """A function from source rows, or None, to what a transfer reads of them: (first column, RGB bytes).
+        """A function from source rows, or None, to what a transfer reads of them: (first column, RGB bytes, mask).
 
         ``samples`` are the source columns of each of ``columns``, and the
         source lies from ``left`` to ``right``; ``padded`` puts black around
-        it. None for columns that only a pixel by pixel transfer can do.
+        it. The mask is for a source with gaps, or None. None for columns that
+        only a pixel by pixel transfer can do.
         """
         inside = [
             number for number, (x, xs) in enumerate(zip(columns, samples, strict=True)) if xs and left <= x < right
@@ -363,10 +367,14 @@ class RasterPainter:
         most = max(map(len, chosen), default=0)
         if len(columns) * max(most, 1) > MAX_GATHERED_SAMPLES or inside and len(inside) != inside[-1] + 1 - inside[0]:
             return None
+        coverage = bitmap.coverage
+        if coverage is not None and (padded or most > 1):
+            return None
         near = inside[0] if inside else len(columns)
         before, after = bytes(3 * near), bytes(3 * (len(columns) - near - len(inside)))
         first = chosen[0][0] if chosen else 0
-        if most == 1 and all(xs[0] == first + number for number, xs in enumerate(chosen)):
+        in_order = most == 1 and all(xs[0] == first + number for number, xs in enumerate(chosen))
+        if in_order:
             gather = [itemgetter(slice(3 * first, 3 * (first + len(chosen))))]
         else:
             # A column with fewer samples than others repeats its last one.
@@ -375,10 +383,20 @@ class RasterPainter:
                 for depth in range(most)
             ]
 
+        def shown(y):
+            if coverage is None:
+                return None
+            if in_order:
+                marks = coverage[y * bitmap.width + first : y * bitmap.width + first + len(chosen)]
+            else:
+                row = coverage[y * bitmap.width : (y + 1) * bitmap.width]
+                marks = bytes([row[xs[0]] for xs in chosen])
+            return marks.translate(SHOWN)
+
         @lru_cache(maxsize=1)  # An enlargement repeats its rows.
         def read(rows):
             if rows is None or not inside:
-                return (columns.start, bytes(3 * len(columns))) if padded else None
+                return (columns.start, bytes(3 * len(columns)), None) if padded else None
             if len(rows) > 1 or most > 1:
                 data = reducer.combined_row(rows)
             else:
@@ -387,29 +405,30 @@ class RasterPainter:
             if most > 1:
                 joined = reduce(reducer.operation, (int.from_bytes(line) for line in lines))
                 lines = [joined.to_bytes(3 * len(chosen))]
-            return (columns.start, before + lines[0] + after) if padded else (columns.start + near, lines[0])
+            if padded:
+                return columns.start, before + lines[0] + after, None
+            return columns.start + near, lines[0], shown(rows[0])
 
         return read
 
-    def _combine_row(self, y, left, source, operation, marks=None, background=None) -> None:
+    def _combine_row(self, y, left, source, operation, marks=None, background=None, shown=None) -> None:
         """Transfer what the clip shows of a row of RGB bytes as ``rop_run`` does."""
         if marks is None and (operation >> 16) & 255 == 0xAA or not source:
             return  # The destination is unchanged.
         for start, end in self.state.clip.spans(y, left, left + len(source) // 3):
-            part = marks and marks[start - left : end - left]
-            self.rop_run(y, start, source[3 * (start - left) : 3 * (end - left)], operation, part, background)
+            part, there = (each and each[start - left : end - left] for each in (marks, shown))
+            self.rop_run(y, start, source[3 * (start - left) : 3 * (end - left)], operation, part, background, there)
 
-    def rop_run(self, y, left, source, operation, marks=None, background=None) -> None:
+    def rop_run(self, y, left, source, operation, marks=None, background=None, shown=None) -> None:
         """Transfer a run of RGB bytes through a ROP3, or a ``background`` one for the pixels whose ``marks`` are 0.
 
         The brush is one that ``has_brush_for`` these, and other marks are 255.
+        So is what is ``shown``, if not all is: the pixels where that is 0 stay.
         """
-        data, mask = self.rop_row(y, left, source, operation), None
-        if marks is not None:
-            mask = Image.frombytes("L", (len(marks), 1), marks)
-            if (background >> 16) & 255 != 0xAA:
-                self.surface.put_row(y, left, self.rop_row(y, left, source, background))
-        self.surface.put_row(y, left, data, mask)
+        data = self.rop_row(y, left, source, operation)
+        if marks is not None and (background >> 16) & 255 != 0xAA:
+            self.surface.put_row(y, left, self.rop_row(y, left, source, background), row_mask(shown))
+        self.surface.put_row(y, left, data, row_mask(marks, shown))
 
     def _copy_source(self, bitmap, horizontal, vertical, blend=None):
         left, right = horizontal.visible(bitmap.width, self._width)

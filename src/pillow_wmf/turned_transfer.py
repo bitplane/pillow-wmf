@@ -37,7 +37,7 @@ def _box(runs: list[Run]) -> tuple[int, int, int, int]:
     return min(starts), rows[0], max(ends), rows[-1] + 1
 
 
-def _mask(*parts: bytes | None) -> Image.Image | None:
+def row_mask(*parts: bytes | None) -> Image.Image | None:
     """A row's mask of what shows in all the parts, whose bytes are 0 or 255. A part that is None shows everything."""
     images = [Image.frombytes("L", (len(part), 1), part) for part in parts if part is not None]
     return reduce(ImageChops.multiply, images) if images else None
@@ -283,10 +283,10 @@ class TurnedTransfer:
             if self.constant is not None:
                 box = (start, y, end, y + 1)
                 blended = alpha_image(colors, surface.crop(box), opacity, self.constant)
-                surface.paste(blended, box, _mask(visible))
+                surface.paste(blended, box, row_mask(visible))
                 continue
             drawn = painter.rop_row(y, start, colors, self.operation)
             if bits is not None:
                 opacity = bits[y - top][start - left : end - left].translate(SHOWN)
-                surface.put_row(y, start, painter.rop_row(y, start, colors, self.background), _mask(visible))
-            surface.put_row(y, start, drawn, _mask(opacity, visible))
+                surface.put_row(y, start, painter.rop_row(y, start, colors, self.background), row_mask(visible))
+            surface.put_row(y, start, drawn, row_mask(opacity, visible))
