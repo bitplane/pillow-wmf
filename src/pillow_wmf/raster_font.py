@@ -274,10 +274,10 @@ class RasterFont(RealizedFont):
 
     @property
     def _stretched_slant(self) -> int:
-        """The 16.16 slope of simulated italic in a stretched outline: glyphs lean before they are stretched."""
+        """The 16.16 slope of simulated italic in a stretched outline, cut off: glyphs lean before they are stretched."""
         if self.postscript or self.square_em or not self.pixels_per_em:
             return self.slant
-        return round(self.slant * Fraction(self.advance_fixed) * self.font.units_per_EM / self.pixels_per_em)
+        return floor(self.slant * Fraction(self.advance_fixed) * self.font.units_per_EM / self.pixels_per_em)
 
     def _load_reduced(self, index, scale, design) -> None:
         """Load a glyph as instructions fit it at the em that the driver's ``scale`` makes a little smaller for bold."""
