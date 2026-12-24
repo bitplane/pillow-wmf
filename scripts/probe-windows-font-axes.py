@@ -4,10 +4,11 @@ For each request of ``axis_cases`` it prints what GDI realizes, asked directly (
 plays an EMF with the record (``EnumEnhMetaFile``). The letters of the fonts measure their axes (see ``axis_font.py``),
 so their widths at an em of 1000 pixels give the weight and width drawn:
 
-    NAME direct|played face=F style=S bold=W ascent=N average=N A=(a,b,c) B=(a,b,c) weight=W width=W ink=[...]
+    NAME direct|played face=F names=... bold=W ascent=N average=N A=(a,b,c) B=(a,b,c) weight=W width=W held=... ink=(...)
 
-``ink`` is the box of what the EMF draws. It also prints what the fonts are enumerated as, with their axes, the font
-records GDI itself writes for the requests, and pictures by GDI+ of a few of the EMFs.
+``held`` is the signature, count and values that GDI kept, ``ink`` the box of what the EMF draws. It also prints what
+the fonts are enumerated as, and asks for that again; what GDI keeps for a font that does not exist; any signature with
+which the values matter; the font records GDI itself writes for the requests; and where GDI+ draws some of the EMFs.
 """
 
 import argparse
