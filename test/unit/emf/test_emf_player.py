@@ -526,6 +526,8 @@ def test_blits():
             bitmaps.StretchBlt(**stretch),
             bitmaps.BitBlt(**sourced | {"src_m11": 2.0, "src_dx": 0.5}),
             bitmaps.BitBlt(**sourced | {"src_m12": 0.5}),
+            bitmaps.BitBlt(**sourced | {"src_m22": 0.0}),
+            bitmaps.BitBlt(**sourced | {"src_m22": 0.0, "rop": 0x00F00021}),
             bitmaps.BitBlt(**sourced | {"usage": 1, "bitmap_size": 44, "bits_offset": 144, "data": PALETTE_DIB}),
         ]
     )
@@ -539,8 +541,10 @@ def test_blits():
         Call.make(
             "dib_stretch_blt", **arguments | {"src_x": 1}, src_width=6, src_height=4, rop=0x00CC0020, source=source
         ),
-        # A rotated source DC fails without drawing; WORD palette indexes
-        # resolve against the default palette, wrapping.
+        # A source DC that is rotated or has no height fails without drawing,
+        # unless nothing is read from it.
+        Call.make("pat_blt", x=1, y=2, width=3, height=4, rop=0x00F00021),
+        # WORD palette indexes resolve against the default palette, wrapping.
         Call.make("dib_bit_blt", **arguments, rop=0x00CC0020, source=BitmapData("dib", RESOLVED_DIB)),
     ]
     assert omissions == ()
@@ -1377,11 +1381,23 @@ def test_a_compressed_mask_of_a_number_of_bytes_that_is_no_multiple_of_four_draw
         assert masked(cls, 0, info, bits + bytes(more), padding=4 - more) == [0] * 4
 
 
-@pytest.mark.parametrize("usage", (1, 2))
-def test_the_monochrome_copy_of_compressed_palette_indexes_is_refused(usage):
-    info, bits = compressed(1, 1, 1, 1, colors=(RED, WHITE))
-    with pytest.raises(UnsupportedOperation, match="compressed bitmap of palette indexes"):
-        list(patterned(usage, info, bits))
+@pytest.mark.parametrize(
+    "usage, colors, expected",
+    [
+        # The first that is white in the default palette, or nearest to it, and the lowest bit of any other.
+        (1, (0, 1, 19, 18), [0, 1, 1, 1]),
+        (1, (39, 0, 19, 0), [1, 1, 0, 1]),
+        (1, (8, 0, 10, 10), [0, 1, 1, 1]),
+        (1, (8, 0), [1, 1, 0, 1]),
+        (2, (), [0, 0, 0, 0]),
+    ],
+)
+def test_compressed_palette_indexes_that_become_monochrome(usage, colors, expected):
+    info, bits = compressed(0, 1, 2, 3, colors=(WHITE,))
+    table = struct.pack(f"<{len(colors)}H", *colors)
+    blocks = info[:32] + struct.pack("<I", len(colors)) + info[36:40] + table, bits
+    assert list(patterned(usage, *blocks)) == [expected] * 2
+    assert [masked(cls, usage, *blocks) for cls in (bitmaps.MaskBlt, bitmaps.PlgBlt)] == [expected] * 2
 
 
 def test_channel_masks_in_a_longer_header_leave_a_monochrome_bitmap_black():

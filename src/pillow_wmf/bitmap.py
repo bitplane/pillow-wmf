@@ -322,7 +322,10 @@ class DIBLayout:
         if self.depth > 8:
             return self._white_pixels()
         white = self.white_entries()
-        if self.compression in (1, 2):
+        if self.compression in (1, 2) and self.color_usage != 2:
+            if self.color_usage == 1:
+                named = tuple(DEFAULT_COLORS[index % len(DEFAULT_COLORS)] for index in self.colors)
+                white = replace(self, colors=named, color_usage=0).white_entries()
             # GDI writes the lowest bit of the other indexes as it is.
             white = [chosen or index & 1 for index, chosen in enumerate(white)]
         colors = tuple((255 * w,) * 3 for w in white)

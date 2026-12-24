@@ -181,6 +181,16 @@ def test_rle4_pixels_kept_in_pairs_stay_where_the_last_pair_is_whole():
         assert decode_rle(bytes.fromhex(data), 4, 1, 4, whole_bytes=True) == decode_rle(bytes.fromhex(data), 4, 1, 4)
 
 
+@pytest.mark.parametrize("pixels", ("06 78", "0006 787878", "04 78 02 78", "05 78 02 78"))
+def test_rle4_pixels_past_the_edge_are_no_second_of_a_pair(pixels):
+    data = bytes.fromhex(pixels)
+    assert decode_rle(data, 5, 1, 4)[0] == bytes((7, 8, 7, 8, 7))
+    assert decode_rle(data, 5, 1, 4, whole_bytes=True)[0] == bytes((7, 8, 7, 8, 0))
+    # Those of a run that starts past the edge after a delta were never there.
+    moved = bytes.fromhex("05 78 0002 0300 01 78")
+    assert decode_rle(moved, 5, 1, 4, whole_bytes=True) == decode_rle(moved, 5, 1, 4)
+
+
 def test_rle_size_is_bounded_by_payload_not_an_allocation_request():
     data = bytearray(encode_dib(3, 1, (0, 1, 0), depth=4, colors=((0, 0, 0), (255, 255, 255)), rle=True).data)
     pack_into("<I", data, 20, 0xFFFFFFFF)

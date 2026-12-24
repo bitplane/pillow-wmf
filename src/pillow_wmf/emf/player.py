@@ -156,19 +156,15 @@ def _create_font(record):
 
 
 def _source_blit(record):
-    if not record.bitmap_size:
-        # A recorded PatBlt is a BitBlt without a source bitmap.
-        # As a BitBlt, a source-less StretchBlt fills with the brush.
+    if not record.bitmap_size or not uses_source(record.rop):
+        # A recorded PatBlt is a BitBlt without a source bitmap. As a BitBlt, a source-less StretchBlt fills with the
+        # brush. A bitmap that the operation does not read may hold anything, and have any transform.
         yield from _pat_blt(record)
         return
     stretch = isinstance(record, bitmaps.StretchBlt)
     width, height = (record.src_width, record.src_height) if stretch else (record.width, record.height)
     source = _source_rectangle(record, record.src_x, record.src_y, width, height)
     if source is None:
-        return
-    if not uses_source(record.rop):
-        # Whatever its bitmap holds, which may be nothing that GDI can realize.
-        yield from _pat_blt(record)
         return
     arguments = {
         "x": record.x,
