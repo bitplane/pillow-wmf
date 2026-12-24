@@ -38,6 +38,7 @@ ROW_FILTER_WORK, COLUMN_FILTER_WORK = 100, 40
 # very little, times the pixels under the filter. A bilinear one has several steps for its few.
 LONG_ROW = 80
 LONG_ROW_WORK, LONG_LEVEL_WORK = 3500, 7
+LONG_COPY, COPY_WORK = 16, 4  # The same for pixels that are only copied, which takes no more for each row.
 START_WORK = 1500  # Of a run, before its pixels.
 KEPT_BYTES = 1 << 26
 LONGER_ROWS = 8  # How much longer than a run a row may be, to be read as a whole for it.
@@ -133,29 +134,67 @@ class _SteppedSampler:
         return self.part(y, left, right, left, right)
 
 
+def _stepped(at: int, step: int, begin: int, end: int) -> list[int]:
+    return [int32(at + index * step) for index in range(begin, end)]
+
+
+def _positions(axes: list[tuple[int, int]], begin: int, end: int):
+    return zip(*(_stepped(*axis, begin, end) for axis in axes), strict=True)
+
+
+class _Columns:
+    """The pixels of a row at some positions."""
+
+    def __init__(self, positions: list[int]):
+        columns = [at >> 16 for at in positions]
+        self._begin, self._end = min(columns), max(columns) + 1
+        self._chosen = itemgetter(*(column - self._begin for column in columns))
+        self.scattered = self._end - self._begin > LONGER_ROWS * len(columns)
+
+    def of(self, row: bytes, tiles: Tiles) -> bytes:
+        pixels = memoryview(tiles.columns(row, self._begin, self._end)).cast("I")
+        return array("I", self._chosen(pixels)).tobytes()
+
+
+@lru_cache(maxsize=4)
+def _columns(at: int, step: int, begin: int, end: int) -> _Columns:
+    return _Columns(_stepped(at, step, begin, end))
+
+
 class _FixedPointSampler(_SteppedSampler):
     bias = 0
 
     def positions(self, y: int, left: int, right: int, begin: int, end: int):
         """Image coordinates of the pixels ``begin`` to ``end`` of a run, as (x, y) in 16.16."""
+        return _positions(self.steps(y, left, right), begin - left, end - left)
+
+    def steps(self, y: int, left: int, right: int) -> list[tuple[int, int]]:
+        """Where a run starts along each axis, and its step from pixel to pixel."""
         start, stop = self._inverse.transform(((float(left), float(y)), (float(right), float(y))))
-        axes = []
-        for first, last in zip(start, stop, strict=True):
-            at = rounded(f32(first * ONE)) + self.bias
-            step = rounded(divide(f32(sub(last, first) * ONE), right - left))
-            axes.append([int32(at + index * step) for index in range(begin - left, end - left)])
-        return zip(*axes, strict=True)
+        return [
+            (rounded(f32(first * ONE)) + self.bias, rounded(divide(f32(sub(last, first) * ONE), right - left)))
+            for first, last in zip(start, stop, strict=True)
+        ]
 
 
 class NearestSampler(_FixedPointSampler):
     bias = HALF
 
     def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
-        tiles = self._tiles
-        charge_bitmap_work(START_WORK + (end - begin) * NEAREST_WORK)
+        tiles, count, axes = self._tiles, end - begin, self.steps(y, left, right)
+        if count >= LONG_COPY and tiles.width <= LONGER_ROWS * count:
+            across, (at, step) = axes
+            ends = at + (begin - left) * step, at + (end - left - 1) * step
+            if ends[0] >> 16 == ends[1] >> 16 == int32(ends[0]) >> 16:
+                row = tiles.row(ends[0] >> 16)
+                columns = _columns(*across, begin - left, end - left)
+                if row is None or isinstance(row, bytes) and not columns.scattered:
+                    charge_bitmap_work(START_WORK + count * COPY_WORK)
+                    return tiles.border * count if row is None else columns.of(row, tiles)
+        charge_bitmap_work(START_WORK + count * NEAREST_WORK)
         pixels = []
         rows = lru_cache(maxsize=1)(tiles.row)
-        for column, line in self.positions(y, left, right, begin, end):
+        for column, line in _positions(axes, begin - left, end - left):
             pixels.append(tiles.pixel(rows(line >> 16), tiles.column(column >> 16)))
         return b"".join(pixels)
 

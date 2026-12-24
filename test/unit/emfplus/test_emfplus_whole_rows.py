@@ -10,7 +10,7 @@ from pillow_wmf.emfplus import sampling
 from pillow_wmf.emfplus.constants import WrapMode
 from pillow_wmf.emfplus.image_geometry import Extent
 from pillow_wmf.emfplus.row_sums import PixelWeights, shifted, weighted, within_alpha
-from pillow_wmf.emfplus.sampling import SHARP_CUBIC, TENT, BilinearSampler, StretchSampler, Tiles
+from pillow_wmf.emfplus.sampling import SHARP_CUBIC, TENT, BilinearSampler, NearestSampler, StretchSampler, Tiles
 from pillow_wmf.emfplus.single import Matrix
 
 PIXEL_BY_PIXEL = 1 << 30
@@ -72,6 +72,24 @@ def test_level_runs(monkeypatch, wrap):
         assert whole == plain
 
 
+@pytest.mark.parametrize("wrap", WrapMode)
+def test_copied_runs(monkeypatch, wrap):
+    numbers = random.Random(wrap)
+    for _ in range(60):
+        width, height = numbers.choice((1, 2, numbers.randint(3, 60))), numbers.randint(1, 5)
+        image = tiles(numbers, width, height, wrap)
+        across = numbers.choice((0.25, 1 / 3, 1.0, 0.0, 20.0, 30000.0, numbers.uniform(-2, 2)))
+        turned = numbers.choice((0.0, 0.0, 0.002, -0.01))
+        inverse = Matrix(across, turned, 0.0, 0.3, numbers.uniform(-width, width), numbers.uniform(-2, 2))
+        sampler = NearestSampler(image, inverse)
+        results = []
+        for at_least in (PIXEL_BY_PIXEL, 2):
+            monkeypatch.setattr(sampling, "LONG_COPY", at_least)
+            runs = [sampler.span(y, -5, right) for y in range(12) for right in (-4, -3, 12, 100)]
+            results.append(runs + [sampler.part(3, -5, 100, 7, 50), sampler.span(100000, 0, 40)])
+        assert results[0] == results[1]
+
+
 @pytest.mark.parametrize("terms", (1, 2, 5, 64, 65, 200))
 def test_sums(terms):
     numbers = random.Random(terms)
@@ -105,3 +123,14 @@ def test_whole_rows_charge_less(monkeypatch, width, kernel):
                     drawn.span(y, 0, width)
             charged.append((1 << 40) - budget.bitmap_work)
         assert 0 < charged[1] < charged[0]
+
+
+def test_copied_runs_charge_less(monkeypatch):
+    image, charged = tiles(random.Random(1), 40, 8, WrapMode.CLAMP), []
+    for at_least in (PIXEL_BY_PIXEL, sampling.LONG_COPY):
+        monkeypatch.setattr(sampling, "LONG_COPY", at_least)
+        budget = GeometryBudget(0, bitmap_work=1 << 40)
+        with budget.activate():
+            NearestSampler(image, Matrix(0.4)).span(1, 0, 100)
+        charged.append((1 << 40) - budget.bitmap_work)
+    assert 0 < charged[1] < charged[0]
