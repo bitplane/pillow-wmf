@@ -19,6 +19,7 @@ from test_state_calls import pairs, parse, rows
 
 from pillow_wmf import play
 from pillow_wmf.emf import Metafile, Recorder
+from pillow_wmf.emf.player import Playback
 from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.objects import RegionGeometry
 from pillow_wmf.raster import RasterContext
@@ -39,7 +40,7 @@ DIFFERENT = {
     "records": {1050, 1079, 1104},
     "played": set(),
     "played path 128": set(),
-    "played path 90": {941, 1007, 1019, 1049, 1076, 1106, 1145, 1230},
+    "played path 90": set(),
 }
 
 
@@ -114,9 +115,13 @@ def results():
         play(Metafile.from_bytes(bytes.fromhex(native["records"])), played, rect=(0, 0, 128, 128))
         ours["played"] = checksum(played)
         records = Metafile.from_bytes(perform(new(Recorder), bracketed(calls)).to_bytes(frame=FRAME))
+        layout = 0  # Windows played one handle twice, and its hidden page has the layout of the first time still.
         for width, height in SIZES:
             dc = new(Drawing)
-            play(records, dc, rect=(0, 0, width, height))
+            playback = Playback(records, dc, rect=(0, 0, width, height))
+            playback.transform.page.set_layout(layout)
+            playback.run()
+            layout = playback.transform.page.layout
             ours[f"played path {width}"] = points(dc.ended)
         result[case] = ours
     return result
