@@ -39,6 +39,8 @@ MOST_RAISED = Fraction(3, 8)
 # Edges of two stems that overlap are close where less than this share of the wider stem is between them. In Windows'
 # pictures 1/9 is close and 2/9 isn't.
 CLOSE = Fraction(1, 6)
+# As many stems as a Type 2 glyph may have. Those of a damaged font with more are not compared with each other.
+MOST_STEMS = 96
 LEAST = Fraction(1, 1 << 20)
 # Without smoothing, what lies outside of all stems is whole parts of a pixel away from the nearest: so many to a pixel.
 # It gives up this share of what that stem was made wider by. Any from 3/16 to 19/96 does.
@@ -195,7 +197,7 @@ class StemGrid:
             self._space(sorted(group))
         self._overlaps = [
             (stem, other)
-            for stem, other in combinations(self._stems, 2)
+            for stem, other in combinations(self._stems if len(self._stems) <= MOST_STEMS else (), 2)
             if stem[0] < other[0] < min(stem[1], other[1]) and other[1] - other[0] <= stem[1] - stem[0]
         ]
 

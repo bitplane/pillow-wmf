@@ -231,6 +231,14 @@ def test_close_edges_of_stems_that_overlap_share_a_place(other, em, smoothed, ex
     assert grid([(0, 180), other], em, smoothed=smoothed)(0, 180, *other) == pytest.approx(expected, abs=0.02)
 
 
+def test_very_many_stems_are_not_compared_with_each_other():
+    """A damaged font may have thousands of them, and each pair would count for each point."""
+    stems = [(place, 20000 - place) for place in range(3000)]
+    many, few = (StemGrid(some, UNIT, None, (), (), False) for some in (stems, stems[:4]))
+    assert not many._overlaps
+    assert len(few._overlaps) == 6
+
+
 def test_three_equal_stems_stay_evenly_spaced():
     stems = (0, 100), (230, 330), (460, 560)
     assert grid(stems, 14)(0, 230, 460) == [0, 3, 7]
