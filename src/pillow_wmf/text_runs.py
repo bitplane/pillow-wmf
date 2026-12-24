@@ -576,7 +576,7 @@ class TextRuns(TextRealization):
         reaches = length = None
         if advance_matrix is not None:
             reaches, length = escapement_extents(font, letters, baseline, spaces)
-        elif rotating:
+        elif matrix[1] or matrix[2]:  # Upside down a run is as long as its last extent, like a level one.
             length = run_length(font, letters, spaces)
         if reaches is not None:
             extents = [math.floor(Fraction(reach) / Fraction(scale) + Fraction(1, 2)) for reach in reaches]

@@ -1,0 +1,113 @@
+"""Arabic, Hebrew and Thai where Uniscribe measures letters in whole logical units, on pages stretched more one way.
+
+Text turned and slanted, the positions that centred and right-aligned text leaves, and lines under runs of two scripts.
+"""
+
+from itertools import product
+from math import cos, radians, sin
+
+from vertical_text_cases import (
+    ARABIC,
+    BASELINE,
+    BIDI,
+    CENTER,
+    LEFT,
+    OVER,
+    READING,
+    RIGHT,
+    SIDE,
+    SLANTS,
+    STROKED,
+    THAI,
+    UPDATE,
+    WINDOWS,
+    Run,
+    emf,
+    wmf,
+)
+
+HEBREW_TEXT, ARABIC_TEXT, THAI_TEXT = "A\u05d0\u05d1", "\u0628\u0628 A", "\u0e01\u0e1b"
+PAGES = *WINDOWS, (60, 90), (130, 70)
+CHARSETS = {ARABIC: 178, THAI: 222, BIDI: 177, READING: 177, STROKED: 177}
+
+
+def _run(text, family, font=None, **fields):
+    return Run(text, family=family, font={"charset": CHARSETS[family]} | (font or {}), **fields)
+
+
+def turned(mode):
+    """Upside down and at a slant, with advances and without."""
+    scripts = (
+        (ARABIC_TEXT, ARABIC, (8, 7, 4, 8)),
+        ("\u0e1b\u0e34\u0e01A", THAI, (8, 0, 7, 8)),
+        (HEBREW_TEXT + "|", BIDI, (8, 7, 7, 5)),
+    )
+    # Where the first of four runs starts, down from the top of a script's part.
+    places = {OVER: (20, 11), 300: (62, 16), 2000: (19, 29), 600: (66, 40)}
+    for (row, (text, family, steps)), (turn, (x, y)) in product(enumerate(scripts), places.items()):
+        for column, (window, advances) in enumerate(product(WINDOWS, ((), steps))):
+            at = x + column * 16, y + row * 42
+            yield _run(text, family, turn=turn, window=window, advances=advances, size=10, mode=mode, at=at)
+
+
+def _moving():
+    """Text that moves the current position, a letter where it leaves it."""
+    scripts = (ARABIC_TEXT, ARABIC), (THAI_TEXT, THAI), (HEBREW_TEXT, BIDI)
+    for (row, (text, family)), (half, turn) in product(enumerate(scripts), enumerate((0, OVER))):
+        for (number, window), alignment in product(enumerate(PAGES), (CENTER, RIGHT)):
+            if turn and family == BIDI and alignment == CENTER and window in ((80, 150), (60, 90)):
+                alignment = LEFT  # Where its centred text leaves the position there is unknown.
+            across = (34 if turn else 60) if alignment == RIGHT else (14 if turn else 16)
+            at = across + number % 2 * 64, 7 + row * 40 + half * 15 + number // 2 * 10
+            yield _run(
+                text, family, turn=turn, window=window, alignment=alignment | UPDATE | BASELINE, size=9, mode=2, at=at
+            )
+
+
+def _lines():
+    """Lines under, and paper behind, runs of two scripts that leave a gap between them."""
+    groups = (HEBREW_TEXT + "|", READING), (HEBREW_TEXT + "|", STROKED), ("A \u0628\u0628 1", ARABIC)
+    for number, ((text, family), turn, window) in enumerate(product(groups, (0, OVER), PAGES)):
+        alignment = (RIGHT, CENTER, LEFT)[number % 3]
+        side = {RIGHT: 18, CENTER: 1, LEFT: -18}[alignment] * (-1 if turn else 1)
+        row, column = divmod(number, 3)
+        at = 20 + column * 42 + side, 13 + row * 16 - (11 if turn else 0)
+        yield _run(
+            text,
+            family,
+            {"strikeout": 1} if number % 2 == 0 else {"underline": 1},
+            turn=turn,
+            window=window,
+            alignment=alignment | BASELINE,
+            opaque=alignment == LEFT,
+            size=9,
+            mode=2,
+            at=at,
+        )
+
+
+def _slanted():
+    """A WMF's, each way aligned, with advances and without."""
+    hebrew, steps = (HEBREW_TEXT + "|", BIDI), (10, 8, 11, 7)
+    variants = [(*hebrew, side, advances, 30) for side, advances in product((LEFT, RIGHT, CENTER), (steps, ()))]
+    variants += [("A" + THAI_TEXT + "A", THAI, LEFT, (), 30), ("A" + THAI_TEXT + "A", THAI, RIGHT, (10, 9, 8, 6), 30)]
+    variants += [("A\u0628\u0628", ARABIC, LEFT, (), 24), ("A\u0628\u0628", ARABIC, CENTER, (10, 9, 8), 24)]
+    for row, (window, turn) in enumerate(product(WINDOWS, SLANTS)):
+        for column, (text, family, alignment, advances, length) in enumerate(variants):
+            side, angle = {LEFT: -1, RIGHT: 1, CENTER: 0}[alignment] * length // 2, radians(turn / 10)
+            at = (
+                round(column * SIDE // 10 + 6 + side * cos(angle)),
+                round((2 * row + 1) * SIDE // 8 - side * sin(angle)),
+            )
+            alignment |= BASELINE
+            yield _run(text, family, turn=turn, window=window, alignment=alignment, advances=advances, size=14, at=at)
+
+
+def emf_cases():
+    yield "emf-text-shaped-turned-advanced", emf(turned(mode=2))
+    yield "emf-text-shaped-moving", emf(_moving())
+    yield "emf-text-shaped-lines", emf(_lines())
+
+
+def cases():
+    yield "text-shaped-slanted", wmf(_slanted())
