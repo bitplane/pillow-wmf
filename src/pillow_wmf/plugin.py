@@ -65,7 +65,11 @@ class WmfImageFile(ImageFile.ImageFile):
         else:
             data, *_ = wrapped.read(self.fp, wmf_loader.PAGE_BYTES)
             self._natural = NaturalSize.paged(data, pict)
+        self._describe(data, lambda size: wrapped.read(self.fp, size)[0])
         self._show_size()
+
+    def _describe(self, header, read_start):
+        """Add what the header says of the picture. That of a WMF has no room for any."""
 
     def _show_size(self):
         """Be a picture of the natural size, not drawn yet."""
@@ -198,21 +202,19 @@ class EmfImageFile(WmfImageFile):
         self._pages = SpoolFile.opened(self.fp)
         if self._pages is None:
             super()._open()
-            data, *_ = wrapped.read(self.fp, emf_loader.DESCRIBED_BYTES)
-            self._describe(data)
         else:
             self._fp = self.fp
             self._show_page(0, self._pages.placement(0))
 
-    def _describe(self, data):
-        if names := emf_loader.names(data):
+    def _describe(self, header, read_start):
+        if names := emf_loader.names(header, read_start):
             self.info["description"] = names
 
     def _show_page(self, frame, placement):
         self._frame, self._placement = frame, placement
         self.info = {"wmf_bbox": placement.bounds}
         self._natural = NaturalSize.placed(placement)
-        self._describe(self._pages.read(frame, emf_loader.DESCRIBED_BYTES))
+        self._describe(self._pages.read(frame, emf_loader.HEADER_BYTES), partial(self._pages.read, frame))
         self._show_size()
 
     def _open_pages(self) -> SpoolFile:

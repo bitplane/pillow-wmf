@@ -430,6 +430,21 @@ def test_a_description_is_kept(given, back, compressed):
     assert render(stream.getvalue()).info["description"] == back
 
 
+def test_opening_reads_no_more_than_the_description():
+    class Counted(BytesIO):
+        total = 0
+
+        def read(self, size=-1):
+            data = super().read(size)
+            self.total += len(data)
+            return data
+
+    stream = Counted(saved(sample("RGB", (200, 200)), "EMF", description="x" * 1000).getvalue())
+    with Image.open(stream) as opened:
+        assert opened.info["description"] == ("pillow-wmf", "x" * 1000)
+        assert stream.total < 3000
+
+
 def test_a_description_is_stored_as_windows_stores_one():
     data = saved(sample("L"), "EMF", description=("Program", "Title")).getvalue()
 

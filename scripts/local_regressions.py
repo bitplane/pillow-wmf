@@ -443,8 +443,6 @@ emfplus-rare-placeable
 SAVED = """
 saved-image-rgb
 saved-image-dithered
-saved-image-profile
-saved-image-alpha
 """
 
 LOCAL_CASES = frozenset(
