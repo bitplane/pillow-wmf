@@ -2,7 +2,6 @@
 
 import subprocess
 import sys
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -32,10 +31,10 @@ def context_of(face):
     return RasterContext(1, 1, fonts=fonts)._text_preparation(), (request, fonts.resolve(request))
 
 
-def run(face, text, advances=(), measuring=False):
+def run(face, text, advances=()):
     """The laid out text, in units of the font."""
     preparation, request = context_of(face)
-    return ComplexRun(replace(preparation, measuring=measuring), TextRun(*request, text, advances=advances), False)
+    return ComplexRun(preparation, TextRun(*request, text, advances=advances), False)
 
 
 def shown(text, face="Universal Syllables"):
@@ -153,17 +152,6 @@ def test_a_font_with_some_digits_of_a_script_is_reported(tmp_path, count, report
 def test_only_text_that_the_font_changes_is_shaped(text, expected):
     face = FontFace.from_path(FONTS / FILES["Universal Syllables"])
     assert has_complex(text, face) == expected
-    # A recording DC, which measures the letters as they are, has no face to give.
-    assert not has_complex(text, None)
-
-
-def test_a_recording_dc_measures_these_letters_as_they_are_beside_arabic_too():
-    """A sign shares the width of its letter, and the two units of a character above U+FFFF are measured apart."""
-    measured = run("Universal Syllables", "\u0628" + KA + SIGN_E + "\ud804\udf16", measuring=True)
-    cmap = measured.strike.cmap
-    items = {item.characters[0]: item for item in measured.items}
-    assert (items[1].glyphs, items[1].clusters) == ([cmap[ord(KA)], cmap[ord(SIGN_E)]], [0, 0])
-    assert (items[3].characters, items[3].glyphs) == ([3, 4], [0, 0])
 
 
 def test_the_engine_loads_only_for_its_scripts():

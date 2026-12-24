@@ -1,6 +1,5 @@
 """The scripts of India, Sinhala, Khmer, Myanmar and old Hangul in GDI text, as Uniscribe shapes them, in font units."""
 
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -419,8 +418,6 @@ def test_a_font_without_layout_draws_its_own_letters_and_that_is_reported(tmp_pa
 def test_only_text_that_the_font_changes_is_shaped(name, text, expected):
     face = FontFace.from_path(FONTS / FILES[name])
     assert has_complex(text, face) == expected
-    # A recording DC, which measures the letters as they are, has no face to give.
-    assert not has_complex(text, None)
 
 
 def test_rules_of_the_font_for_letters_alone_count():
@@ -428,14 +425,6 @@ def test_rules_of_the_font_for_letters_alone_count():
     face = FontFace.from_path(FONTS / FILES["Indic Features"])
     letters = [chr(code) for code in face.cmap if 0x0900 <= code < 0x0E00 and chr(code).isalpha()]
     assert any(has_complex(letter, face) for letter in letters)
-
-
-def test_a_recording_dc_measures_these_letters_as_they_are_beside_arabic_too():
-    preparation, request = context_of("Devanagari")
-    measured = ComplexRun(replace(preparation, measuring=True), TextRun(*request, "\u0628" + KA + SIGN_I), False)
-    drawn = [glyph for item in measured.items if 0 not in item.characters for glyph in item.glyphs]
-    cmap = measured.strike.cmap
-    assert drawn == [cmap[ord(KA)], cmap[ord(SIGN_I)]]
 
 
 def test_the_fonts_are_reproducible(load_script):

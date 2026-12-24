@@ -38,6 +38,7 @@ from .constants import (
     RGN_AND,
     RGN_COPY,
     RGN_DIFF,
+    TA_UPDATECP,
     WINDING,
 )
 from .ellipse import (
@@ -288,6 +289,8 @@ class RasterContext(ExecutionContext[DrawingState]):
                 self._state.use_transform(call.name)
                 if call.name in TEXT_CALLS:
                     self._state.realize_font(self._font_xform)
+                    if self._state.text_state.alignment & TA_UPDATECP and self.language_pack_draws(call.kwargs):
+                        self._state.invert_transform()  # It asks for the current position.
                 handler(call, prepared, result)
                 if call.name == "arc_to":
                     self._state.transform_changed = False  # Used once the line to the arc has its start.
@@ -988,6 +991,9 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def prepare_text(self, args):
         return self._text_preparation().prepare(args)
+
+    def language_pack_draws(self, args):
+        return self._text_preparation().language_pack_draws(args)
 
     def measure_text(self, args):
         """What a recording DC derives from text output; see ``TextPreparation.measure``."""
