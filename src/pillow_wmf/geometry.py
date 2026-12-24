@@ -8,7 +8,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cached_property
-from itertools import chain, islice, pairwise
+from itertools import chain, islice, pairwise, repeat
 from operator import attrgetter, itemgetter
 
 from .binary import ResourceLimitError
@@ -49,6 +49,15 @@ def extent(points: Iterable[Point]) -> Box:
 def stretch(points: Polygon, first: int, end: int) -> Polygon:
     """A slice of the points, which stays an array if they are one."""
     return points.part(first, end) if isinstance(points, PointArray) else points[first:end]
+
+
+def kept(points: Iterable, kind: str) -> Sequence:
+    """The points as a tuple or, if they are many, as an array of numbers of this ``kind``."""
+    if isinstance(points, PointArray) and len(points) > SHORT_PATH:
+        return points
+    points = iter(points)
+    first = tuple(islice(points, SHORT_PATH + 1))
+    return first if len(first) <= SHORT_PATH else PointArray(chain(first, points), kind)
 
 
 def union(boxes: Iterable[Box | None]) -> Box | None:
@@ -441,7 +450,7 @@ def contains(polygons: tuple[Polygon, ...], x: int, y: int, *, fill_mode: int = 
 
 
 def coverage_spans(
-    polygons: tuple[Polygon, ...], left: int, top: int, right: int, bottom: int, *, fill_mode: int = 1, counts=None
+    polygons: Iterable[Polygon], left: int, top: int, right: int, bottom: int, *, fill_mode: int = 1, counts=None
 ) -> list[tuple[int, int, int]]:
     """The ``(y, start, end)`` runs where ``contains`` holds within bounds.
 
@@ -451,15 +460,18 @@ def coverage_spans(
     precisely for ``16 * x * |dy| < t``, so it contributes its direction to
     every pixel left of the integer cutoff ``ceil(t / (16 * |dy|))``.
     Runs are ordered by row, then column, and adjacent runs are merged.
+    Polygons that are only made when they are read are not kept if they are many.
     """
     if left >= right or top >= bottom:
         return []
-    points = sum(map(len, polygons))
-    if many_edges(points, (left, top, right, bottom)):
-        winding = Winding((left, top, right, bottom))
-        for polygon, count in zip(polygons, counts or (1,) * len(polygons), strict=True):
+    box = left, top, right, bottom
+    polygons, many = gathered(polygons, few_edges(box))
+    if many:
+        winding = Winding(box)
+        for polygon, count in zip(polygons, counts or repeat(1), strict=False):
             winding.add(polygon, count)
         return list(winding.runs(fill_mode))
+    points = sum(map(len, polygons))
     charge_painting(points)
     polygons = tuple(map(tuple, polygons))
     return recall(
@@ -469,10 +481,22 @@ def coverage_spans(
     )
 
 
-def many_edges(points: int, box: Pixels) -> bool:
-    """Whether a ``Winding`` takes less memory than this many edges."""
+def gathered(polygons: Iterable[Polygon], most: int) -> tuple[Iterable[Polygon], bool]:
+    """The polygons, and whether they have more points than ``most``. Then the others are only made when they are read."""
+    polygons = iter(polygons)
+    first, points = [], 0
+    for polygon in polygons:
+        first.append(polygon)
+        points += len(polygon)
+        if points > most:
+            return chain(first, polygons), True
+    return first, False
+
+
+def few_edges(box: Pixels) -> int:
+    """The most points of outlines whose edges take no more memory than a ``Winding``, or little."""
     left, top, right, bottom = box
-    return points > FEW_POINTS and points * _EDGE_BYTES > 8 * (right - left + 1) * (bottom - top)
+    return max(FEW_POINTS, 8 * (right - left + 1) * (bottom - top) // _EDGE_BYTES)
 
 
 class Winding:
@@ -544,7 +568,7 @@ class Outlines:
         self._polygons.append(outline)
         self._counts.append(count)
         self._points += len(outline)
-        if many_edges(self._points, (0, 0, *self._size)):
+        if self._points > few_edges((0, 0, *self._size)):
             self._winding = Winding((0, 0, *self._size))
             for polygon, times in zip(self._polygons, self._counts, strict=True):
                 self._winding.add(polygon, times)

@@ -203,7 +203,7 @@ class _Track:
     """
 
     def __init__(self, points: Sequence[PointF] = (), types: bytes = b""):
-        self.numbers = array("d", chain.from_iterable(points))
+        self.numbers = array("f", chain.from_iterable(points))
         self.types = bytearray(types)
 
     def point(self, index: int) -> PointF:
@@ -285,12 +285,12 @@ def _triangle_cap(point: PointF, outwards: PointF, left: float, right: float, *,
 
 def _distinct(outline: Outline) -> Outline:
     """The outline without points that repeat the one before, and without figures of a single point."""
-    numbers = array("d")
+    numbers = array("f")
     types = bytearray()
     for part in outline.figures():
         points = iter(stretch(outline.points, part.first, part.last + 1))
         last = next(points)
-        kept = array("d", last)
+        kept = array("f", last)
         for point in points:
             if abs(sub(point[0], last[0])) > EPSILON or abs(sub(point[1], last[1])) > EPSILON:
                 kept.extend(point)
@@ -309,7 +309,7 @@ def _directions(points: Sequence[PointF]) -> PointArray:
     """Unit vectors to each point from the one before, and one more for the line that closes the figure."""
     first = points[0]
     before = next(point for point in reversed(points) if point != first)
-    result = array("d")
+    result = array("f")
     for point in chain(points, (first,)):
         x, y = sub(point[0], before[0]), sub(point[1], before[1])
         squared = add(f32(y * y), f32(x * x))
@@ -320,7 +320,7 @@ def _directions(points: Sequence[PointF]) -> PointArray:
         before = point
     if not any(result[-2:]):
         vectors = islice(PointArray.of(result), 1, len(points))
-        result[-2:] = array("d", next((vector for vector in vectors if any(vector)), result[-2:]))
+        result[-2:] = array("f", next((vector for vector in vectors if any(vector)), result[-2:]))
     return PointArray.of(result)
 
 
@@ -381,7 +381,7 @@ class _Widener:
         outline = _distinct(outline)
         strips = self._strips()
         middle = f32(self.width * 0.5)
-        numbers = array("d")
+        numbers = array("f")
         types = bytearray()
         for part in outline.figures():
             figure = stretch(outline.points, part.first, part.last + 1)

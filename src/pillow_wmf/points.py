@@ -39,7 +39,9 @@ class PointArray(Sequence):
         return cls.of(values)
 
     def part(self, first: int, end: int) -> PointArray:
-        """The points from ``first`` up to ``end``."""
+        """The points from ``first`` up to ``end``, or these themselves if that is all of them."""
+        if first == 0 and end == len(self):
+            return self
         return PointArray.of(self._values[2 * first : 2 * end])
 
     def to_bytes(self, kind: str) -> bytes | None:
