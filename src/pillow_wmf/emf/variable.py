@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from ..binary import FormatError, Limits, Reader, pack
+from ..points import PointArray, pack_points
 from .constants import CommentIdentifier, RecordType
 from .objects import LogFont, pack_palette_entries, read_palette_entries
 from .records import ENVELOPE_SIZE, Record, register
@@ -13,14 +14,11 @@ Point = tuple[int, int]
 Rect = tuple[int, int, int, int]
 
 
-def read_points(reader: Reader, count: int, point_format: str) -> tuple[Point, ...]:
-    if count > reader.remaining // struct.calcsize(point_format):
+def read_points(reader: Reader, count: int, point_format: str) -> PointArray:
+    size = struct.calcsize(point_format)
+    if count > reader.remaining // size:
         raise FormatError("Invalid point count")
-    return tuple(reader.unpack(point_format) for _ in range(count))
-
-
-def pack_points(points, point_format: str) -> bytes:
-    return b"".join(pack(point_format, *point) for point in points)
+    return PointArray.from_bytes(reader.take(size * count), point_format[0])
 
 
 def alignment_padding(size: int, padding: bytes | None) -> bytes:

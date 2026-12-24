@@ -2,10 +2,12 @@
 
 Their glyphs are boxes, and more than 256, since a glyph's number may count as well as its character. The main font
 has two sizes of glyph: boxes of an em for pictures, and glyphs without ink whose widths, of three ems and more, tell
-by where the current position ends which glyph was taken and which way it is laid. The other has neither metrics nor
-other glyphs for vertical text. The geometry is original and dedicated to the public domain under CC0 1.0.
+by where the current position ends which glyph was taken and which way it is laid. The bare one has neither metrics nor
+other glyphs for vertical text, and another has PostScript outlines. In two that differ only in the code pages they
+list, every glyph is an upright bar, for the characters that lie on their side and those next to them. The geometry is original and dedicated to the public domain under CC0 1.0.
 """
 
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 
@@ -14,6 +16,8 @@ from kerning_font import font_bytes
 FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
 VERTICAL = "Pillow WMF Vertical"
 BARE = f"{VERTICAL} Bare"
+OUTLINES = f"{VERTICAL} Outlines"
+LATIN_FIRST, JAPANESE_ONLY = f"{VERTICAL} Latin", f"{VERTICAL} Japanese"
 LATIN, JAPANESE, KOREAN = (1 << bit for bit in (0, 17, 19))
 # The numbers of glyphs of one byte.
 PADDED = 256
@@ -95,6 +99,69 @@ feature vrt2 { script kana; sub vrt2_only by changed; } vrt2;
 """
 
 
+# Around the borders of the ranges of characters on their side, then those of two bytes in Japanese and others like them.
+CHARACTERS = (
+    "\u10ff\u1100\u11ff\u1200\u1ffe\u20ac\u2150\u245f\u2800\u3001\u319f\u31a0\u31ef\u31f0\ua4cf\ua4d0"
+    "\uabfe\uac00\ud7a3\ue000\uf8ff\uf900\ufaff\ufb00\ufb01\ufe20\ufe30\ufe4f\ufe50\ufe70\uff01\uff60"
+    "\uff61\uffe0\uffee\uffef\ufffdA~\\\uff71"
+    "\xa2\xa3\xa5\xa6\xa7\xa8\xa9\xab\xac\xae\xaf\xb0\xb1\xb4\xb5\xb6\xb7\xb8\xba\xbb\xbc"
+    "\xc6\xd6\xd7\xd8\xdf\xe9\xf6\xf7\xf8\u0390\u0391\u03a1\u03a3\u03a9\u03aa\u03b0\u03b1\u03c1\u03c2"
+    "\u03c3\u03c9\u03ca\u0400\u0401\u0402\u040f\u0410\u044f\u0450\u0451\u0452"
+)
+# Those that Windows takes from other fonts unless it is told not to shape the text.
+SYMBOLS = (
+    "\u1fff\u2000\u2010\u206f\u2070\u20ff\u2100\u214f\u2460\u24ff\u2500\u259f\u25a0\u27ff\ud7b0\ud7fb"
+    "\uffa1\uffc2\uffdc\xb2\xb3\xb9\u2200\u2201\u2202\u2211\u2212\u221a\u221e\u2225\u223d\u2252"
+    "\u2260\u2261\u22bf\u2312\u2501\u254b\u254c"
+)
+BAR = 1000, (125, 0, 375, 750)
+
+
+def characters_font_bytes(family, pages):
+    # Windows cuts a glyph on its side to the size of the font's box, which the first one makes large enough.
+    glyphs = {".notdef": (None, 1000, (0, 0, 1000, 850)), "space": (0x20, 300, None)}
+    glyphs |= {f"u{ord(character):04X}": (ord(character), *BAR) for character in CHARACTERS + SYMBOLS}
+    cells = {name: (1000, 125) for name in glyphs if name.startswith("u")}
+    return _finished(font_bytes(family, glyphs, "", pages=pages, cells=cells))
+
+
+OUTLINE_GLYPHS = {
+    ".notdef": (None, 500, (50, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 600, (60, 0, 500, 700)),
+    "C": (0x43, 600, (60, 0, 260, 700)),
+    "C.side": (None, 700, (0, -400, 640, -60)),
+    **{name: BOXES[name] for name in ("ideograph", "kana", "comma", "comma.vert")},
+}
+OUTLINE_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem hani dflt;
+languagesystem latn dflt;
+feature vert { sub comma by comma.vert; } vert;
+feature vrt2 { sub comma by comma.vert; sub C by C.side; } vrt2;
+"""
+# Its vertical metrics all differ.
+OUTLINE_METRICS = {
+    "windows": (930, 210),
+    "typographic": (740, -290),
+    "horizontal": (880, -130),
+    "origins": {None: 820, "kana": 900},
+}
+
+
+def outlines_font_bytes(family=OUTLINES, **metrics):
+    return font_bytes(
+        family,
+        OUTLINE_GLYPHS,
+        OUTLINE_FEATURES,
+        pages=LATIN | JAPANESE,
+        strikeout=(280, 50),
+        cells={"ideograph": (940, 220), "kana": (800, 640), "comma.vert": (700, 40), "C.side": (700, 100)},
+        cff=True,
+        **(OUTLINE_METRICS | metrics),
+    )
+
+
 def _glyphs():
     pads = {f"pad{number}": (None, 0, None) for number in range(PADDED - len(LOW) - 2)}
     edges = {"last": (0x5000, WIDE, None)}, {"first": (0x5001, WIDE, None)}
@@ -147,6 +214,9 @@ def _finished(data):
 FILES = {
     "vertical.ttf": lambda: vertical_font_bytes(),
     "vertical-bare.ttf": lambda: vertical_font_bytes(BARE, features="", heights=False),
+    "vertical-outlines.otf": outlines_font_bytes,
+    "vertical-latin.ttf": partial(characters_font_bytes, LATIN_FIRST, LATIN | JAPANESE),
+    "vertical-japanese.ttf": partial(characters_font_bytes, JAPANESE_ONLY, JAPANESE),
 }
 
 

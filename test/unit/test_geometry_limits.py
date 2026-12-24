@@ -90,7 +90,7 @@ def _unculled(monkeypatch):
     from pillow_wmf import geometry, raster_paint, widener
 
     monkeypatch.setattr(raster_paint.RasterPainter, "_near_surface", lambda self, path, miter=False: path)
-    monkeypatch.setattr(widener._Widener, "_beyond", lambda self, vertices: [0] * len(vertices))
+    monkeypatch.setattr(widener._Widener, "_beyond", lambda self, vertex: 0)
     monkeypatch.setattr(widener, "_skipped_periods", lambda *arguments: 0)
     monkeypatch.setattr(geometry, "MAX_CURVE_POINTS", 1 << 30)
 

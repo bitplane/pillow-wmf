@@ -266,7 +266,7 @@ def run_length(font, letters, spacing):
     for (drawn, index), extra in zip(letters, spacing, strict=True):
         a, _, c, d = drawn._device_matrix()
         units = drawn.design_advances.get(index, 0)
-        extra += 16 if drawn.embolden and units else 0
+        extra += 16 if drawn.widened and units else 0
         if a or d:
             dx, dy = (Fraction(float32(units * float32(16 * value))) for value in (a, c))
         else:
@@ -311,8 +311,9 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
     for own, index in letters:
         start, end = own.ink(index)
         base_length = own.frame().base_length
-        if drawn and own.bounds is not None:
-            # Ink that the font-wide bitmap leaves out does not widen the cell.
+        if drawn and own.bounds is not None and not (own.turned is not None and own.postscript):
+            # Ink that the font-wide bitmap leaves out does not widen the cell. PostScript outlines on their side
+            # lie across these bounds.
             low, high = (half_away(float32(units * base_length)) for units in own.bounds[::2])
             start, end = max(start, low), min(end, high)
             if start >= end:
@@ -501,7 +502,7 @@ def turned_advances(letters, spaces, scale):
     """
     logical, previous, bold, device = [], 0, 0, 0
     for (font, index), space in zip(letters, spaces, strict=True):
-        bold += 1 if font.embolden and font.design_advances.get(index, 0) else 0
+        bold += 1 if font.widened and font.design_advances.get(index, 0) else 0
         device += font.glyph_advance(index, bold=False)[0] + space
         position = half_away(Fraction(device + 16 * bold) / Fraction(scale))
         logical.append(position - previous)
@@ -540,7 +541,7 @@ def logical_extents(letters, spacings, scale, *, em, rotating):
         # A rotating run adds simulated bold's pixel itself.
         device += font.glyph_advance(index, bold=not rotating)[0]
         spaced += spacing
-        if font.embolden and width and (rotating or em is not None):
+        if font.widened and width and (rotating or em is not None):
             # Simulated bold widens each glyph by a device pixel, which a whole-pixel advance holds already.
             bold += 16 / scale
         if em is None:

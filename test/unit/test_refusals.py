@@ -57,7 +57,6 @@ REFUSALS = {
         "check_convertible",
         "{} images in {} without Pillow's ImageCms to convert them",
     ): "caller choice: Pillow without ImageCms cannot convert CMYK or CIELab colours",
-    ("emf/dib.py", "_monochrome", "A monochrome copy of a compressed bitmap of palette indexes"): "#526",
     # The refusal an image's first decoding gave, kept with the image and raised again.
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
     ("emfplus/inks.py", "PatternInk._image", "Texture brushes with {}"): WRAPPED,

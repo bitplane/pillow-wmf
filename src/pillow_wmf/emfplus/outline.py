@@ -5,12 +5,15 @@ from a file is one without conversion. The functions below build the other
 shapes: rectangles, ellipses, arcs, pies and cardinal splines.
 """
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import starmap
 from math import atan2, cos, isfinite, pi, sin
 
+from ..geometry import SHORT_PATH, extent, stretch
 from ..numeric import float32
+from ..points import PointArray
 from .constants import PathPointFlag, PathPointType
 from .paths import Path
 from .single import (
@@ -49,7 +52,7 @@ class Figure:
 
 @dataclass(frozen=True)
 class Outline:
-    points: tuple[PointF, ...] = ()
+    points: Sequence[PointF] = ()
     types: bytes = b""
     winding: bool = False
 
@@ -58,7 +61,11 @@ class Outline:
         return any(value & KIND == BEZIER for value in self.types)
 
     def transformed(self, matrix: Matrix) -> "Outline":
-        return Outline(tuple(matrix.transform(self.points)), self.types, self.winding) if matrix.kind else self
+        if not matrix.kind:
+            return self
+        if len(self.points) > SHORT_PATH:
+            return Outline(PointArray(starmap(matrix.mapper(), self.points), "d"), self.types, self.winding)
+        return Outline(tuple(matrix.transform(self.points)), self.types, self.winding)
 
     def figures(self) -> Iterator[Figure]:
         """Split at the start points, as everything but the validation of a path does."""
@@ -69,10 +76,12 @@ class Outline:
                 yield Figure(first, last, last > first and bool(self.types[last] & CLOSE))
 
     def figure(self, part: Figure) -> "Outline":
-        return Outline(self.points[part.first : part.last + 1], self.types[part.first : part.last + 1])
+        return Outline(stretch(self.points, part.first, part.last + 1), self.types[part.first : part.last + 1])
 
     def __add__(self, other: "Outline") -> "Outline":
         """Both, with the fill mode of this one."""
+        if not other.points:
+            return self
         return Outline(self.points + other.points, self.types + other.types, self.winding)
 
 
@@ -118,7 +127,7 @@ class Builder:
 
 
 def polyline(points: Iterable[PointF], *, closed: bool = False, winding: bool = False) -> Outline:
-    points = tuple(points)
+    points = points if isinstance(points, PointArray) else tuple(points)
     types = bytearray((START, *(LINE,) * (len(points) - 1))) if points else bytearray()
     if closed and types:
         types[-1] |= CLOSE
@@ -133,7 +142,7 @@ def rectangle(rect: RectF) -> Outline:
 
 def beziers(points: Iterable[PointF]) -> Outline:
     """Joined curves. GDI+ draws nothing unless the points are complete."""
-    points = tuple(points)
+    points = points if isinstance(points, PointArray) else tuple(points)
     if len(points) < 4 or len(points) % 3 != 1:
         return Outline()
     return Outline(points, bytes((START, *(BEZIER,) * (len(points) - 1))))
@@ -278,9 +287,8 @@ def bounds(points: tuple[PointF, ...], matrix: Matrix) -> RectF:
     """The box of the points, transformed as a box. Sizes within the tolerance are zero."""
     if len(points) < 2:
         return 0.0, 0.0, 0.0, 0.0
-    xs, ys = zip(*points, strict=True)
-    left, top = min(xs), min(ys)
-    width, height = sub(max(xs), left), sub(max(ys), top)
+    left, top, right, bottom = extent(points)
+    width, height = sub(right, left), sub(bottom, top)
     if width < TOLERANCE and height < TOLERANCE:
         return 0.0, 0.0, 0.0, 0.0
     return transformed_box(left, top, add(left, width), add(top, height), matrix)
