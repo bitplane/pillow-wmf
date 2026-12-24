@@ -121,7 +121,10 @@ JOINS = PS_JOIN_ROUND, PS_JOIN_BEVEL, PS_JOIN_MITER
 
 
 def pens(d):
-    """Hatched pens over both backgrounds, patterns with dashes, then dashes and dots with each end and corner."""
+    """Hatched pens over both backgrounds, patterns with dashes, then dashes and dots with each end and corner.
+
+    Beside the hatches are the monochrome patterns of deep bitmaps, and bitmaps of which some rows are drawn.
+    """
     d.brush(BS_SOLID, 0xE0F0D0)
     d.pen(PS_NULL, 0, 0)
     d.add(whole(), fixed.SetTextColor(0x202080), fixed.SetBkColor(0x60E0F0))
@@ -155,6 +158,14 @@ def pens(d):
         d.select(lambda slot, style=style: pen_with(slot, style, 3, BS_SOLID, BLUE))
         corners = (x + 3, y + 14), (x + 8, y + 3), (x + 11, y + 14), (x + 18, y + 14), (x + 18, y + 3)
         d.add(variable.Polyline((0, 0, 0, 0), corners))
+    for index, source in enumerate(channel_formats()):
+        filled(d, lambda slot, source=source: mono_brush(slot, DIB_RGB_COLORS, source), 64 + index * CELL, 16)
+    for index, (top_down, src_y, height) in enumerate(((1, 0, 7), (1, 1, 5), (1, 3, 7), (0, 1, 5), (1, -2, 6))):
+        source = header_dib(40, 24, top_down=bool(top_down))
+        d.add(set_dib(source, 64 + index * CELL, 24, src_y=src_y, height=height))
+    for index, (src_y, height) in enumerate(((0, 7), (1, 5), (3, 7)), 5):
+        x = 64 + index * CELL
+        d.add(stretch_dib(header_dib(40, 24, top_down=True), (x, 24, DRAWN, height), (0, src_y, DRAWN, height)))
 
 
 # Headers
@@ -215,11 +226,34 @@ def other_formats():
         yield DIB_RGB_COLORS, header_dib(size, 32, own=True)
 
 
-def set_dib(source, x, y, usage=DIB_RGB_COLORS):
+def channel_formats():
+    """Pixels with all bits of the channels, those that 255 has there, some, or none, by the channels and the header."""
+    for size, depth, bits in (
+        (40, 32, (10, 10, 10)),
+        (52, 32, (10, 10, 10)),
+        (40, 32, (8, 8, 8)),
+        (52, 32, (8, 8, 8)),
+        (124, 32, (8, 8, 8)),
+        (40, 16, (5, 5, 5)),
+        (52, 16, (5, 5, 5)),
+        (52, 32, (5, 6, 5)),
+    ):
+        red, green, blue = bits
+        masks = (1 << red) - 1 << green + blue, (1 << green) - 1 << blue, (1 << blue) - 1
+        converted = sum(mask & 0xFF * (mask & -mask) << max(bit - 8, 0) for mask, bit in zip(masks, bits, strict=True))
+        samples = (sum(masks), converted, masks[0] | masks[1], 0)
+        data = encode_dib(
+            8, 8, [samples[x // 2] for _ in range(8) for x in range(8)], depth=depth, masks=masks, header_size=size
+        ).data
+        split = len(data) - 8 * depth
+        yield data[:split], data[split:]
+
+
+def set_dib(source, x, y, usage=DIB_RGB_COLORS, *, src_y=0, height=DRAWN):
     info, bits = source
     offset = 8 + struct.calcsize("<" + bitmaps.SetDIBitsToDevice.wire_layout)
     blocks = offset, len(info), offset + len(info), len(bits), usage, 0, 8
-    return bitmaps.SetDIBitsToDevice(0, 0, 0, 0, x, y, 0, 0, DRAWN, DRAWN, *blocks, info + bits)
+    return bitmaps.SetDIBitsToDevice(0, 0, 0, 0, x, y, 0, src_y, DRAWN, height, *blocks, info + bits)
 
 
 def filled(d, creation, x, y):
@@ -295,10 +329,10 @@ def small_text(x, y, string, options=0):
     return text.SmallTextOut(x, y, options | NO_RECT, 2, *scales, None, data)
 
 
-def poly(x, y, string, options=0, *, narrow=False, rectangle=(0, 0, -1, -1)):
+def poly(x, y, string, options=0, *, narrow=False, rectangle=(0, 0, -1, -1), mode=1):
     cls = text.PolyTextOutA if narrow else text.PolyTextOutW
     data = string.encode("latin-1") if narrow else utf16(string)
-    return poly_text(cls, ((x, y, data, options, rectangle, (5,) * len(string)),), unit=1 if narrow else 2)
+    return poly_text(cls, ((x, y, data, options, rectangle, (5,) * len(string)),), unit=1 if narrow else 2, mode=mode)
 
 
 def texts(d):
@@ -346,6 +380,17 @@ def texts(d):
     for option in (REVERSE_INDEX_MAP, REVERSE_INDEX_MAP | NARROW):
         left, top = next(cells)
         d.add(small_text(left + 3, top, word, option))
+    slots = [(left + shift, top) for left, top in cells for shift in (1, 11, 21)]
+    text_font(d, -8, "Pillow WMF Bidi", charset=177)
+    glyphs = "\x05\x06"
+    d.add(
+        poly(*slots[0], HEBREW[1:]),
+        poly(*slots[1], "\xe01", narrow=True),
+        poly(*slots[2], HEBREW[1:], 0x80, mode=2),
+        ext_text_w(d, *slots[3], glyphs, options=REVERSE_INDEX_MAP | 0x10),
+    )
+    text_font(d, -8, "Pillow WMF Arabic", charset=178)
+    d.add(poly(*slots[4], "\u0628\u0628"))
 
 
 def emf_cases():

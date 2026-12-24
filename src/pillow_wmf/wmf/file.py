@@ -93,8 +93,6 @@ class PlaceableHeader:
         return self.checksum is None or self.checksum == self._summed()[1]
 
     def to_bytes(self, *, canonical: bool = False) -> bytes:
-        if self.inch == 0:
-            raise ValueError("Placeable units per inch must be nonzero")
         prefix, checksum = self._summed()
         return prefix + pack("H", checksum if canonical or self.checksum is None else self.checksum)
 
@@ -102,7 +100,7 @@ class PlaceableHeader:
     def read(cls, reader: Reader, validate_checksum: bool):
         raw = reader.take(22)
         key, handle, left, top, right, bottom, inch, reserved, checksum = Reader(raw).unpack("IH4hHIH")
-        if key != 0x9AC6CDD7 or inch == 0:
+        if key != 0x9AC6CDD7:
             raise FormatError("Invalid placeable header")
         header = cls(left, top, right, bottom, inch, handle, reserved, checksum)
         if validate_checksum and not header.checksum_valid:
