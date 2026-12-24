@@ -399,7 +399,7 @@ class ShapedRun:
         What draws glyphs from right to left puts them an advance before their right ends, but takes the font's one
         for this. DirectWrite has the difference from it in the offsets.
         """
-        before, narrow = list(advances), [at - start for at in self.narrow if start <= at < end]
+        before, narrow = list(advances), [at - start for at in range(start, end) if at in self.narrow]
         advances = list(before)
         for at in narrow:
             advances[at] = 0

@@ -596,7 +596,7 @@ class LanguagePackText(TextRuns):
         elif alignment & 6 == 6:
             start_x, start_y = start_x - int(end_x / 2), start_y - int(end_y / 2)
         transparent = self.transparent()
-        glyphs, parts, decorations, offset = (), (), (), 0
+        glyphs, parts, decorations, offset = [], [], [], 0
         first_x, first_y = start_x, start_y
         if mirrored:
             first_x, first_y, end_x, end_y = start_x + end_x, start_y + end_y, -end_x, -end_y
@@ -617,7 +617,7 @@ class LanguagePackText(TextRuns):
                 x, y = x + mul_div(offset, end_x, total), y + mul_div(offset, end_y, total)
             part = draw(transparent, text, x, y, vertical, steps)
             glyphs += part.glyphs
-            parts += (len(part.glyphs),)
+            parts.append(len(part.glyphs))
             decorations += part.decorations
             offset += across
-        return glyphs, parts, decorations, (start_x, start_y)
+        return tuple(glyphs), tuple(parts), tuple(decorations), (start_x, start_y)

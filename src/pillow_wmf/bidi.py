@@ -481,7 +481,8 @@ class _Directions:
 
     def _next_strong(self, position, embedding, inside):
         """Whether the next strong direction is left to right; a number takes ``inside``'s."""
-        for token in self.tokens[position:]:
+        for at in range(position, len(self.tokens)):
+            token = self.tokens[at]
             traits = token.traits
             if traits & Trait.CLOSE:
                 return bool(traits & Trait.CLOSE_LEFT)
