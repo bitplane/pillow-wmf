@@ -114,6 +114,17 @@ def test_the_weight_chooses_a_style_and_the_rest_is_thickened(build):
     assert chosen(fonts, "Styles Curves SemiBold", 900) == (600, False, True)
 
 
+@pytest.mark.parametrize("kind", ["truetype", "postscript"])
+def test_a_font_of_one_weight_is_thickened_unless_it_says_it_is_bold(build, kind):
+    """Whatever its weight, for a request of more than 150 above it."""
+    asked = 550, 600, 700, 900, 1000
+    for weight in (400, 450, 500, 550, 600, 650, 700, 800):
+        face = FontFace(build(f"static-{kind}-{weight}"))
+        assert [face.emboldened(each) for each in asked] == [each - weight > 150 for each in asked]
+    for weight in (400, 550):
+        assert not any(map(FontFace(build(f"static-{kind}-{weight}-flag")).emboldened, asked))
+
+
 def test_a_style_has_its_own_outlines_widths_and_metrics(build):
     """The A is as wide as 400 and what the weight adds: 50 for each 100."""
     plain, bold = (FontCollection([FontFace(build("stat"))]).resolve(request("Styles Stat", w)) for w in (400, 700))
