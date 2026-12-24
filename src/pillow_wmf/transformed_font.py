@@ -925,12 +925,14 @@ class TransformedFont(OutlineFont):
             return (self.offset(-units)[0] or (1 if b < 0 else -1), 0)
         return self.offset(-units)
 
-    def blank_begins_before(self) -> bool:
-        """Whether the pixel that a blank glyph has lies before its start in a run that goes back over the page.
+    def blank_begins_before(self, index: int) -> bool:
+        """Whether a glyph is blank and has its pixel before its start, in a run that goes back over the page.
 
         PostScript outlines on their side have it at the top of their cell, if the font's box reaches that far.
         """
-        return self._sideways(0) and self.postscript and self.bounds is not None and self.bounds[3] > self.turned.ascent
+        if not self.postscript or self.bounds is None or index in self.ink_spans or not self._sideways(index):
+            return False
+        return self.bounds[3] > self.turned.ascent and min(self.frame().base) < 0
 
     def turned_samples(self) -> bool:
         """Whether ClearType samples the glyphs along the run as it would upright.
