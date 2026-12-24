@@ -50,7 +50,7 @@ def paints_touched(pixels_per_em, samples) -> bool:
     return pixels_per_em * samples >= LARGE
 
 
-def _reaches_a_row(heights, scale) -> bool:
+def reaches_a_row(heights, scale) -> bool:
     """Whether a contour has sample centres between its top and bottom. If not, dropout control doesn't save it."""
     return ceil(min(heights) * scale - 0.5) < ceil(max(heights) * scale - 0.5)
 
@@ -74,7 +74,7 @@ def postscript_contours(outline, matrix, samples=1, *, touched=False, shift=(0, 
         raw = [(points[i], outline.tags[i] & 3) for i in range(start, end + 1)]
         start = end + 1
         lines = cubic_lines(raw, lambda *arc: _halved(arc, area))
-        if lines and (touched or _reaches_a_row([y for (_, y), _ in lines], samples / 64)):
+        if lines and (touched or reaches_a_row([y for (_, y), _ in lines], samples / 64)):
             contours.append([(Fraction(x), Fraction(y)) for (x, y), _ in lines])
     return contours
 

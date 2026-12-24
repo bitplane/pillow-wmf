@@ -144,7 +144,7 @@ def test_pictures_play_with_the_fonts_installed_for_them():
     # The sheets of brushes have many. Smoothed text in them is clipped to where it has no edges.
     # Those of hints, synthetic styles and the lean of upright characters are about smoothing.
     for name, source in fixtures:
-        if name.endswith(("-brushes", "-hints", "-synthetic", "-upright-lean")):
+        if name.endswith(("-brushes", "-hints", "-synthetic", "-upright-lean", "-upright-smooth")):
             continue
         graphics = Graphics(128, 128, fonts=fonts)
         play(emf.Metafile.from_bytes(source), graphics)
