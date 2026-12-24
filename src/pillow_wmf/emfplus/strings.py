@@ -119,7 +119,6 @@ class PlacedText(Text):
     """Glyphs with their places in pixels, or in world units if they are to become a path."""
 
     points: Sequence[PointF] = ()
-    # That of upright glyphs, if not that of the layout.
     realization: Realization | None = None
 
     def __init__(self, *args, vertical: bool = False):
@@ -154,31 +153,49 @@ class PlacedText(Text):
 type Drawn = PlacedText | Rule
 
 
-@dataclass
-class _Layout:
-    """What both ways of laying out text begin with."""
+class _SizedFace:
+    """A face at the size of a text: the font's own, or one that stands in for it.
 
-    # Whether a dictionary that is not Windows' has broken a line inside Thai or Lao words.
-    guessed = False
+    It measures in font units, in units of the block, and in pixels as far as the
+    transform allows.
+    """
 
-    characters: str
-    rect: tuple[float, float, float, float]
-    format: StringFormat | None
-    style: int
-    text: PlacedText  # The font at its size, without any glyphs.
-    mode: TextMode
-    realize: Callable[[Text], Realization | None]
-    cmap: Callable[[str], list[int]]
-
-    def __post_init__(self):
-        self.flags = self.format.flags if self.format is not None else 0
-        self.face: FontFace = self.text.face
+    def __init__(
+        self, engine: TextEngine, text: PlacedText, mode: TextMode, tracking: float, scale: float | None = None
+    ):
+        self.engine, self.mode, self.tracking = engine, mode, tracking
+        self.text = text  # The font at its size, without any glyphs.
+        self.face: FontFace = text.face
         self.metrics = self.face.design_metrics
-        self.units = self.face.units_per_em
-        self.matrix: Matrix = self.text.stage.matrix
-        self.size = self.text.size
+        self.units, self.size = self.face.units_per_em, text.size
+        # Units of a block to one of the world, which a face that stands in for the font shares with it.
+        self.scale = divide(IDEAL, self.size) if scale is None else scale
+        # An em and a font unit in units of the block. A division of
+        # ``em`` can give another font unit, so the two do not replace each other.
+        self.em = f32(self.size * self.scale)
+        self.unit = f32(divide(self.size, float(self.units)) * self.scale)
+        self._known: dict[tuple[int, bool], int] = {}
         self._measured: dict[bool, Callable[[int], tuple[int, int, int]]] = {}
         self._pixels: dict[bool, tuple[Callable[[int], int], float, float]] = {}
+
+    def substitute(self, face: FontFace) -> "_SizedFace":
+        """Another face in the place of this one."""
+        return _SizedFace(self.engine, self.text.substitute(face, self.face), self.mode, self.tracking, self.scale)
+
+    def realize(self, *, upright: bool = False) -> bool:
+        """Find out how the face is drawn, also ``upright`` in vertical text. False if it is not drawn at all."""
+        self.text.realization = self.engine.realize(self.text, self.mode)
+        if self.text.realization is None:
+            return False
+        if upright:
+            self.upright = self.text.standing()
+            self.upright.realization = self.engine.realize(self.upright, self.mode)
+            return self.upright.realization is not None
+        return True
+
+    def cmap(self, characters: str) -> list[int]:
+        """The glyphs of single characters."""
+        return list(self.engine.character_glyphs(self.face, characters))
 
     @cached_property
     def blank(self) -> int:
@@ -193,23 +210,115 @@ class _Layout:
     def natural(self) -> bool:
         return self.mode.smoothing is Smoothing.CLEAR_TYPE
 
-    @property
-    def fallback(self) -> bool:
-        """Whether GDI+ looks for another font for characters that this one lacks."""
-        return not self.flags & Flag.NO_FONT_FALLBACK and not self.face.symbol
+    def cell(self) -> tuple[int, int]:
+        """The rows of pixels above and below the baseline that the font needs, for upright text."""
+        down = _fixed(self.text.baseline.m22)
+        top, bottom = _fixed_product(down, -self.metrics.ascent), _fixed_product(down, self.metrics.descent)
+        if down < 1:
+            return bottom, top  # Upside down.
+        if self.grid_fitted:
+            # The font can have measured what its instructions do.
+            entry = self.face.device_metrics.get(_fixed_product(down, self.units))
+            if entry is not None:
+                top, bottom = min(top, -entry[0]), max(bottom, -entry[1])
+        return top, bottom
 
-    def pen_width(self, width: float) -> float:
-        """A width in world units as whole pixels, at least one."""
-        matrix = self.matrix
-        across, down = f32(matrix.m11 * width), f32(matrix.m12 * width)
-        if not matrix.kind:
-            across, down = width, 0.0
-        return max(float(rounded(root(add(f32(down * down), f32(across * across))))), 1.0)
+    def cell_height(self, text: Text | None = None) -> int:
+        matrix = (text or self.text).turned
+        if matrix.m12 or matrix.m21:
+            linear = matrix.m11, matrix.m12, matrix.m21, matrix.m22
+            return (font_box(self.face, linear, oblique=self.text.italic) or (0, 0))[1]
+        top, bottom = self.cell()
+        return bottom - top
+
+    @cached_property
+    def underline(self) -> tuple[int, int]:
+        """The place below the baseline and the thickness of the face's underline, in units of the block."""
+        under, thickness = self.metrics.underline
+        return rounded(f32(-under * self.unit)), rounded(f32(thickness * self.unit))
+
+    def nominal_width(self, glyph: int, script: int) -> int:
+        """The width of a character by itself. GDI+ takes Arabic ones for narrower, as they join."""
+        factor = f32(self.unit * self.tracking)
+        if script == ARABIC:
+            factor *= 0.4
+        return rounded(f32(self.face.design_advances.get(glyph, 0) * factor))
+
+    @cached_property
+    def ideal_unit(self) -> float:
+        return float32(f32(self.units * divide(self.em, float(self.units))) / self.units)
+
+    def design_width(self, index: int, *, bold: bool, upright: bool) -> int:
+        """An advance in units of the font, with the simulated bold of upright glyphs in any case."""
+        if upright:
+            return upright_cell(self.face, index, embolden=self.text.bold)[0]
+        return design_advance(self.face, index, embolden=bold)
+
+    def ideal_units(self, width: int, *, upright: bool = False) -> int:
+        """An advance in units of the font as one in those of the block, with the tracking."""
+        value = rounded(f32(float32(width * self.ideal_unit) * self.tracking))
+        # GDI+ itself makes the glyphs of simulated bold wider, by the same number whatever the size, unless
+        # the font has as many units as a block.
+        bold = self.text.bold and self.units != IDEAL and not upright
+        wider = (2 * self.units - 1) // 100 if bold else 0
+        return value + wider if value else 0
+
+    def ideal_width(self, index: int, *, upright: bool = False) -> int:
+        if (index, upright) not in self._known:
+            width = self.design_width(index, bold=self.text.bold and self.units == IDEAL, upright=upright)
+            self._known[index, upright] = self.ideal_units(width, upright=upright)
+        return self._known[index, upright]
+
+    def compatible_advance(self, linear: Linear) -> Callable[[int], int]:
+        """Advances of whole pixels as font units."""
+        return compatible_advances(self.face, self.size, linear, embolden=self.text.bold, natural=self.natural)
+
+    @cached_property
+    def realized_advance(self) -> Callable[[int], int]:
+        """Advances in font units of the font as it is drawn."""
+        if self.text.realization.compatible:
+            return self.compatible_advance(self.text.em_linear(self.text.turned))
+        return lambda index: design_advance(self.face, index, embolden=self.text.bold)
+
+    def _pixel_advance(self, upright: bool) -> tuple[Callable[[int], int], float, float]:
+        """Advances in font units, the pixels to such a unit, and back to world units."""
+        if upright not in self._pixels:
+            self._pixels[upright] = self._pixel_measures(upright)
+        return self._pixels[upright]
+
+    def _pixel_measures(self, upright: bool) -> tuple[Callable[[int], int], float, float]:
+        matrix, small = self.text.stage.matrix, 2.0**-16
+        m11, m12, m21, m22 = (abs(value) for value in (matrix.m11, matrix.m12, matrix.m21, matrix.m22))
+        factor = 1.0
+        if m12 < small and m21 < small:
+            sides = m11, m22
+        elif m11 < small and m22 < small:
+            sides = m12, m21
+        else:
+            sides = 0.0, 1.0
+        if abs(float32(sides[0] - sides[1])) < small:
+            factor = float32(float32(self.size * sides[0]) / self.units)
+        whole = float32(factor * self.units)
+        linear = matrix.m11, matrix.m12, matrix.m21, matrix.m22
+        advance = self.compatible_advance(linear)
+        if upright:
+            found = CompatibleMeasures.create(
+                self.face, self.size, sideways(linear), embolden=self.text.bold, natural=self.natural
+            )
+            # Glyphs of PostScript outlines keep the cells of their design.
+            if found is None or not self.face.truetype:
+                advance = lambda index: upright_cell(self.face, index, embolden=self.text.bold)[0]  # noqa: E731
+            else:
+                advance = lambda index: self.units * found.cell(index)[0] + 0x8000 >> 16  # noqa: E731
+        return (
+            advance,
+            factor,
+            float32(self.size / whole) if whole else 0.0,
+        )
 
     def bearings(
         self,
         glyphs: Sequence[int],
-        realization: Realization,
         *,
         backward: bool = False,
         upright: bool = False,
@@ -222,7 +331,7 @@ class _Layout:
         horizontal ones, though of a font that DirectWrite takes for turned.
         """
         text = self.upright if upright else self.text
-        matrix = text.turned
+        realization, matrix = text.realization, text.turned
         scale = matrix.x_scale
         limit = self.cell_height(text) * 32
         if realization.compatible:
@@ -307,38 +416,154 @@ class _Layout:
         self._measured[upright] = lru_cache(None)(measures)
         return self._measured[upright]
 
-    def compatible_advance(self, linear: Linear) -> Callable[[int], int]:
-        """Advances of whole pixels as font units."""
-        return compatible_advances(self.face, self.size, linear, embolden=self.text.bold, natural=self.natural)
+    def fitted(self, run: "_Glyphs") -> tuple[list[int], list[tuple[int, int]] | None]:
+        """Advances and offsets of whole pixels, in units of the block."""
+        advance, factor, back = self._pixel_advance(run.upright)
+        pixels = {index: advance(index) for index in {*run.glyphs, *([0] if run.defaulted else [])}}
+        if factor != 1:
+            pixels = {index: floor(float32(units * factor) + 0.5) for index, units in pixels.items()}
+        in_block = lambda value: rounded(f32(float32(value * back) * self.scale))  # noqa: E731
+        advances = [pixels[0 if at in run.defaulted else index] for at, index in enumerate(run.glyphs)]
+        offsets = None
+        if run.positioned is not None:
+            moved, offsets = run.positioned(advances, floor(float32(factor * self.units) + 0.5))
+            advances[: len(moved)] = moved
+            offsets = _from_stacked(offsets, advances, run.attached, run.stacked)
+            offsets = [tuple(map(in_block, offset)) for offset in offsets]
+            offsets += [(0, 0)] * (len(advances) - len(offsets))
+        # The last glyph of an upright cluster advances by the tallest cell of all its glyphs.
+        carried = set()
+        for at in range(len(advances)) if run.upright else ():
+            if at not in run.stacked and at - 1 in run.stacked:
+                begin = at
+                while begin - 1 in run.stacked:
+                    begin -= 1
+                advances[at] = max(pixels[run.glyphs[member]] for member in range(begin, at + 1))
+                carried.add(at)
+        return [
+            0 if at in run.empty and at not in carried else in_block(value) for at, value in enumerate(advances)
+        ], offsets
 
-    def cell_height(self, text: Text | None = None) -> int:
-        matrix = (text or self.text).turned
-        if matrix.m12 or matrix.m21:
-            linear = matrix.m11, matrix.m12, matrix.m21, matrix.m22
-            return (font_box(self.face, linear, oblique=self.text.italic) or (0, 0))[1]
-        top, bottom = self.cell()
-        return bottom - top
+    def side_by_side(self, run: "_Glyphs", offsets: Sequence[tuple[int, int]] | None) -> list[tuple[int, int]]:
+        """The offsets of upright glyphs fitted to the grid, with the glyphs of a cluster side by side across the column.
 
-    def cell(self) -> tuple[int, int]:
-        """The rows of pixels above and below the baseline that the font needs, for upright text."""
-        down = _fixed(self.text.baseline.m22)
-        top, bottom = _fixed_product(down, -self.metrics.ascent), _fixed_product(down, self.metrics.descent)
-        if down < 1:
-            return bottom, top  # Upside down.
-        if self.grid_fitted:
-            # The font can have measured what its instructions do.
-            entry = self.face.device_metrics.get(_fixed_product(down, self.units))
-            if entry is not None:
-                top, bottom = min(top, -entry[0]), max(bottom, -entry[1])
-        return top, bottom
+        GDI+ has them from DirectWrite, which turns a cluster of sideways glyphs in whole pixels: the middle of each
+        glyph is half its own width, rounded down, after its pen, and the pens begin half the cluster's advances,
+        rounded down, before the middle of the column. A simulated italic moves each glyph down the column by its
+        middle's lean, in whole pixels. Each glyph then hangs by its own width.
+        """
+        cells = self.upright.cells(compatible=True, natural=self.natural)
+        _, factor, back = self._pixel_advance(True)
+        pixels = (lambda units: floor(float32(units * factor) + 0.5)) if factor != 1 else (lambda units: units)
+        glyphs, stacked, widths = run.glyphs, run.stacked, run.widths
+        result = list(offsets) if offsets else [(0, 0)] * len(glyphs)
+        in_block = lambda value: rounded(f32(float32(value * back) * self.scale))  # noqa: E731
+        lean = OBLIQUE if self.upright.italic else 0
+        at = 0
+        while at < len(glyphs):
+            end = at
+            while end in stacked:
+                end += 1
+            places = range(at, end + 1)
+            if end > at:
+                advances = [
+                    0 if place in run.marks else pixels(widths.get(place, cells(glyphs[place])[0])) for place in places
+                ]
+                pen = 1 - sum(advances) >> 1
+                for place, advance in zip(places, advances, strict=True):
+                    if place in run.attached:
+                        continue  # It keeps its place by the anchors.
+                    middle = (pixels(cells(glyphs[place])[0]) >> 1) + pen
+                    along, up = result[place]
+                    result[place] = along + in_block(lean * middle + 0x8000 >> 16), up + in_block(middle)
+                    pen += advance
+            at = end + 1
+        return result
+
+    def hung(self, run: "_Glyphs", points: list[PointF], *, as_path: bool, side_by_side: bool) -> list[PointF]:
+        """The origins of upright glyphs, which hang from the line in their cells.
+
+        The glyphs of a cluster stand side by side as in horizontal text, and the cluster in the middle of its cell.
+        If they are ``side_by_side`` already, each glyph hangs by its own width. Attached marks keep their places from
+        their bases' origins.
+        """
+        glyphs, stacked, marks, widths = run.glyphs, run.stacked, run.marks, run.widths
+        text, realization = self.upright, self.upright.realization
+        cells = text.cells(compatible=realization.compatible and not as_path, natural=self.natural)
+        design = text.cells(compatible=False)
+        matrix, from_ink = text.baseline, text.slants_from_ink(realization)
+        if as_path:
+            # Glyphs that are paths have widths in the font's own direction with the tracking, as advances have.
+            unit = divide(self.size, float(self.units))
+            matrix = Matrix(f32(unit * self.tracking), 0.0, 0.0, unit)
+        result, at = [], 0
+        while at < len(glyphs):
+            end = at
+            while end in stacked:
+                end += 1
+            places = range(at, end + 1)
+            if side_by_side and end > at:
+                hangs = [cells(glyphs[place])[0] for place in places]
+            else:
+                # A cluster of several glyphs stands in its cell by the font's own widths, whatever the hint.
+                measure = cells if end == at else design
+                sizes = [0 if place in marks else widths.get(place, measure(glyphs[place])[0]) for place in places]
+                if end == at and at not in widths and at not in marks and not as_path:
+                    sizes = [text.alone(glyphs[at], sizes[0], realization)]
+                # Centring a cluster narrower by twice the pen moves the glyph along by the pen.
+                hangs = [sum(sizes) - 2 * pen for pen in accumulate(sizes[:-1], initial=0)]
+            for place, hang in zip(places, hangs, strict=True):
+                # A mark hangs as the first glyph of its cluster.
+                _, height, top = cells(glyphs[at if place in marks else place])
+                across, down = text.hung(glyphs[place], (hang, height, top), matrix, from_ink=from_ink, as_path=as_path)
+                x, y = points[place]
+                result.append((add(x, across), add(y, down)))
+            at = end + 1
+        for mark, at in run.attached.items():
+            # The mark's offset from its place already holds its way from its base's.
+            (x, y), (left, top) = result[at], points[at]
+            result[mark] = add(x, sub(points[mark][0], left)), add(y, sub(points[mark][1], top))
+        return result
+
+
+@dataclass
+class _Layout:
+    """What both ways of laying out text begin with."""
+
+    # Whether a dictionary that is not Windows' has broken a line inside Thai or Lao words.
+    guessed = False
+
+    characters: str
+    rect: tuple[float, float, float, float]
+    format: StringFormat | None
+    style: int
+    font: _SizedFace
+
+    def __post_init__(self):
+        self.flags = self.format.flags if self.format is not None else 0
+        self.matrix: Matrix = self.font.text.stage.matrix
+        self.size = self.font.size
+
+    @property
+    def fallback(self) -> bool:
+        """Whether GDI+ looks for another font for characters that this one lacks."""
+        return not self.flags & Flag.NO_FONT_FALLBACK and not self.font.face.symbol
+
+    def pen_width(self, width: float) -> float:
+        """A width in world units as whole pixels, at least one."""
+        matrix = self.matrix
+        across, down = f32(matrix.m11 * width), f32(matrix.m12 * width)
+        if not matrix.kind:
+            across, down = width, 0.0
+        return max(float(rounded(root(add(f32(down * down), f32(across * across))))), 1.0)
 
     def rules(self, start: PointF, length: float, styles: int) -> Iterator[Rule]:
         """Lines under and through upright text that begins on the baseline at ``start``, in world units."""
-        unit = divide(self.size, float(self.units))
+        unit = divide(self.size, float(self.font.units))
         x, y = start
         for style, (position, thickness) in (
-            (FontStyle.UNDERLINE, self.metrics.underline),
-            (FontStyle.STRIKEOUT, self.metrics.strikeout),
+            (FontStyle.UNDERLINE, self.font.metrics.underline),
+            (FontStyle.STRIKEOUT, self.font.metrics.strikeout),
         ):
             if not styles & style:
                 continue
@@ -361,16 +586,15 @@ class _Line(_Layout):
             return None
         if not self.glyphs:
             return [], False
-        self.realization = realization = self.realize(self.text)
-        if realization is None:
+        if not self.font.realize():
             return [], False
-        if realization.source is None:
+        if self.font.text.realization.source is None:
             return None
         self.slack = self._slack(format.alignment, self.leading, self.trailing)
-        if not self.flags & Flag.NO_FIT_BLACK_BOX and not self._fit(format.alignment, realization):
+        if not self.flags & Flag.NO_FIT_BLACK_BOX and not self._fit(format.alignment):
             return None
         clipped = self._clipped()
-        if self.grid_fitted and not self.metrics.monospaced:
+        if self.font.grid_fitted and not self.font.metrics.monospaced:
             drawn = self._fitted(format)
         else:
             drawn = self._nominal(format)
@@ -387,29 +611,29 @@ class _Line(_Layout):
             return False
         self.leading, self.trailing = f32(self.size * format.leading_margin), f32(self.size * format.trailing_margin)
         limit = self.rect[2] if not flags & Flag.NO_WRAP or format.trimming else 0.0
-        unit = divide(self.size, float(self.units))
+        unit = divide(self.size, float(self.font.units))
         self.scale = rounded(f32(f32(unit * matrix.m11) * WHOLE))
         if self.scale > WHOLE:
             return False
-        metrics = self.metrics
-        self.height = divide(f32((metrics.ascent + metrics.descent) * self.size), float(self.units))
+        metrics = self.font.metrics
+        self.height = divide(f32((metrics.ascent + metrics.descent) * self.size), float(self.font.units))
         if self.leading:
             self.height = add(f32(self.size * 0.125), self.height)
         self.hotkey = None
-        glyphs = self.cmap(characters)
+        glyphs = self.font.cmap(characters)
         if format.hotkey_prefix and not self._remove_hotkeys(glyphs):
             return False
         if self.fallback and 0 in glyphs:
             return False
-        self.advances = [design_advance(self.face, index, embolden=self.text.bold) for index in glyphs]
+        self.advances = [design_advance(self.font.face, index, embolden=self.font.text.bold) for index in glyphs]
         if format.tracking != 1:
             self.advances = [rounded(f32(width * format.tracking)) for width in self.advances]
-        in_world = lambda width: divide(f32(width * self.size), float(self.units))  # noqa: E731
+        in_world = lambda width: divide(f32(width * self.size), float(self.font.units))  # noqa: E731
         self.width = in_world(f32(sum(self.advances)))
         if limit > 0 and limit < add(add(self.width, self.leading), self.trailing):
             return False
         if not flags & Flag.MEASURE_TRAILING_SPACES:
-            while glyphs and glyphs[-1] == self.blank:
+            while glyphs and glyphs[-1] == self.font.blank:
                 glyphs.pop()
                 self.width = sub(self.width, in_world(float(self.advances.pop())))
         self.glyphs = glyphs
@@ -445,9 +669,9 @@ class _Line(_Layout):
                 return floor_int(f32(leading * across))
         return 0
 
-    def _fit(self, alignment: int, realization: Realization) -> bool:
+    def _fit(self, alignment: int) -> bool:
         """Whether the ink stays within the margins. What it leaves of them can be used by a long line."""
-        before, after = self.bearings(self.glyphs, realization)
+        before, after = self.font.bearings(self.glyphs)
         leading, trailing = (f32(self.matrix.m11 * margin) for margin in (self.leading, self.trailing))
         if f32(leading * 16.0) < -before or f32(trailing * 16.0) < -after:
             return False
@@ -502,7 +726,7 @@ class _Line(_Layout):
         """Where the text begins, in pixels."""
         x, y = self.corner
         x = add(add(self.shift, self.leading), x)
-        y = sub(y, divide(float(self.cell()[self.matrix.m22 <= 0]), self.matrix.m22))
+        y = sub(y, divide(float(self.font.cell()[self.matrix.m22 <= 0]), self.matrix.m22))
         return self.matrix.mapper()(x, y)
 
     def _styled(self, format: StringFormat, points: Sequence[PointF], widths: Sequence[float], first: int):
@@ -527,12 +751,12 @@ class _Line(_Layout):
         x, y = self._baseline()
         widths = [f32(f32(width * self.scale) * 2.0**-16) for width in self.advances]
         points = [(x, y) for x in accumulate(widths[:-1], add, initial=x)]
-        return [self.text.placed(tuple(self.glyphs), points), *self._styled(format, points, widths, 0)]
+        return [self.font.text.placed(tuple(self.glyphs), points), *self._styled(format, points, widths, 0)]
 
     def _fitted(self, format: StringFormat) -> list[Drawn]:
         """Glyphs at whole pixels."""
-        matrix = self.text.turned
-        advance = self.compatible_advance(self.text.em_linear(matrix))
+        matrix = self.font.text.turned
+        advance = self.font.compatible_advance(self.font.text.em_linear(matrix))
         scale = matrix.x_scale
         pixels = {index: rounded(f32(advance(index) * scale)) for index in set(self.glyphs)}
         first, offset, widths = self._adjusted([pixels[index] for index in self.glyphs])
@@ -542,7 +766,7 @@ class _Line(_Layout):
         glyphs = tuple(self.glyphs[first : first + len(widths)])
         if not glyphs:
             return []
-        return [self.text.placed(glyphs, points), *self._styled(format, points, list(map(float, widths)), first)]
+        return [self.font.text.placed(glyphs, points), *self._styled(format, points, list(map(float, widths)), first)]
 
     def _adjusted(self, pixels: list[int]) -> tuple[int, int, list[int]]:
         """Advances that sum up to the unrounded length, or nearly.
@@ -550,7 +774,7 @@ class _Line(_Layout):
         Returns the number of blanks at the begin, which are left out as those
         at the end are, their width in 1/16 pixels, and the advances of the others.
         """
-        glyphs, ideal, blank, scale = self.glyphs, self.advances, self.blank, self.scale
+        glyphs, ideal, blank, scale = self.glyphs, self.advances, self.font.blank, self.scale
         first, end = 0, len(glyphs)
         while first < end and glyphs[first] == blank:
             first += 1
@@ -564,7 +788,7 @@ class _Line(_Layout):
         total, actual = sum(ideal), 16 * sum(pixels)
         missing = _quotient(total * scale // 0x1000 - actual + 8, 16)
         # The room beside the text takes the difference first.
-        moved = max(missing, -self.slack) if missing < 0 else min(missing, self.units * scale >> 16)
+        moved = max(missing, -self.slack) if missing < 0 else min(missing, self.font.units * scale >> 16)
         if moved:
             match self.format.alignment if self.format is not None else 0:
                 case StringAlignment.CENTER:
@@ -575,7 +799,7 @@ class _Line(_Layout):
         if not missing or count < 2:
             return first, offset, pixels
         room = _quotient(in_blanks[0] * scale + 0x8000, WHOLE)
-        least = _quotient(self.units * scale + 0x50000, 0x60000)
+        least = _quotient(self.font.units * scale + 0x50000, 0x60000)
         if spaces and max(least * spaces, _quotient(room, 2)) - room <= missing <= room:
             # Blanks become wider or narrower, down to a half.
             width = _quotient((16 * in_blanks[1] + missing * 16) * 16, spaces)
@@ -622,11 +846,11 @@ class _Run:
     start: int
     end: int
     script: int
-    level: int = 0
+    level: int
     # Whether the glyphs are not turned, in vertical text.
-    upright: bool = False
-    # The face of characters that the font lacks, if another one has them.
-    face: FontFace | None = None
+    upright: bool
+    # The font, or the face that stands in for it where it lacks the characters.
+    font: _SizedFace
 
 
 @dataclass
@@ -743,26 +967,24 @@ class _Shaped:
 class _Block(_Layout):
     """Lines of text in units of 1/2048 em."""
 
-    def __init__(self, *args, shaping: Shaping, stand_ins: Fallback | None = None, cmaps=None):
+    def __init__(self, *args, shaping: Shaping, stand_ins: Fallback):
         super().__init__(*args)
-        # What stands in for characters that the face lacks, and the glyphs of single characters in a face.
-        self.stand_ins, self.cmaps = stand_ins, cmaps
+        # What chooses a face for characters that the font lacks.
+        self.stand_ins = stand_ins
         flags, format = self.flags, self.format or PLAIN
         self.vertical = bool(flags & Flag.DIRECTION_VERTICAL)
         # In vertical text the flag tells only where the first line is.
         self.leftward = bool(flags & Flag.DIRECTION_RIGHT_TO_LEFT)
         self.backward = self.leftward and not self.vertical
-        self.scale = divide(IDEAL, self.size)
+        self.scale = self.font.scale
         _, _, width, height = self.rect
         self.across, self.down = (height, width) if self.vertical else (width, height)
-        em = f32(self.size * self.scale)
         self.leading, self.trailing = (
-            rounded(f32(em * margin)) for margin in (format.leading_margin, format.trailing_margin)
+            rounded(f32(self.font.em * margin)) for margin in (format.leading_margin, format.trailing_margin)
         )
-        self.unit = f32(divide(self.size, float(self.units)) * self.scale)
-        metrics = self.metrics
+        metrics = self.font.metrics
         self.ascent, self.descent, self.spacing = (
-            rounded(f32(value * self.unit))
+            rounded(f32(value * self.font.unit))
             for value in (metrics.ascent, metrics.descent, metrics.ascent + metrics.descent + metrics.line_gap)
         )
         self.trimming = format.trimming
@@ -785,7 +1007,7 @@ class _Block(_Layout):
         if format.hotkey_prefix:
             text = self._hide(text, format.hotkey_prefix)
         charge_painting(len(text))
-        self.tracking, self.shaping = format.tracking, shaping
+        self.shaping = shaping
         # What an ellipsis has taken the place of: where it begins and ends.
         self.hidden: dict[int, int] = {}
         self._analyse(text)
@@ -794,17 +1016,18 @@ class _Block(_Layout):
         self.characters = text
         found = levels(text, right_to_left=self.backward) if self.backward or RIGHT_TO_LEFT.search(text) else None
         shown = text
-        if found and not self.face.symbol:
+        if found and not self.font.face.symbol:
             shown = "".join(MIRRORS.get(c, c) if level & 1 else c for c, level in zip(text, found, strict=True))
         numbers = _substitutes_digits(self.format, text)
         whole = [
-            _Run(*run, found[run[0]] if found else 0, self.vertical and bool(UPRIGHT.match(text[run[0]])))
+            _Run(*run, found[run[0]] if found else 0, self.vertical and bool(UPRIGHT.match(text[run[0]])), self.font)
             for run in runs(text, found, numbers=numbers, vertical=self.vertical)
         ]
+        # The faces that stand in for the font, by their identity.
+        self.substitutes: dict[int, _SizedFace] = {}
         self.shaped = shaped = self._shape(whole, shown)
         # Where text is shaped in parts, which the begins of lines add to, and the soft hyphens that end a line.
         self.parts, self.shown = list(shaped.edges), set()
-        self.known, self.blocks = {}, {}
         self.widths, kerned = self._character_widths(), bool(shaped.kerned)
         self.paragraphs = Paragraphs(
             text,
@@ -815,7 +1038,7 @@ class _Block(_Layout):
             found,
             int(self.backward),
             self._nominal_widths() if kerned else None,
-            wide=bool(self.face.codepages & EAST_ASIA),
+            wide=bool(self.font.face.codepages & EAST_ASIA),
         )
 
     def _shape(self, whole: list[_Run], characters: str) -> _Shaped:
@@ -830,11 +1053,11 @@ class _Block(_Layout):
                 pieces.append((run, None))
                 continue
             shown = self._visible(run)
-            for start, end, (face, shaped) in self._fallen_back(run, "".join(characters[at] for at in shown)):
+            for start, end, font, shaped in self._fallen_back(run, "".join(characters[at] for at in shown)):
                 # Hidden ampersands belong to the next character.
                 first = shown[start] if start else run.start
                 last = shown[end] if end < len(shown) else run.end
-                pieces.append((replace(run, start=first, end=last, face=face), shaped))
+                pieces.append((replace(run, start=first, end=last, font=font), shaped))
         glyphs: list[int] = []
         clusters: list[int] = []
         joined, empty, marks, uprights, stacked = set(), set(), set(), set(), set()
@@ -843,11 +1066,11 @@ class _Block(_Layout):
             base, places = len(glyphs), range(run.start, run.end)
             if shaped is None:
                 clusters += range(base, base + len(places))
-                for at, glyph in zip(places, self.cmap(text[run.start : run.end]), strict=True):
+                for at, glyph in zip(places, self.font.cmap(text[run.start : run.end]), strict=True):
                     # Other formatting characters are drawn if the font has them.
                     if text[at] in "\t\n\r" + HIDDEN + self.invisible or not glyph:
                         empty.add(len(glyphs))
-                        glyph = self.blank
+                        glyph = self.font.blank
                     glyphs.append(glyph)
                 continue
             shown = self._visible(run)
@@ -865,7 +1088,7 @@ class _Block(_Layout):
                 else:
                     clusters.append(len(glyphs))
                     empty.add(len(glyphs))
-                    glyphs.append(self.cmaps(run.face)(" ")[0] if run.face else self.blank)
+                    glyphs.append(run.font.blank)
             if run.upright:
                 uprights.update(range(base, len(glyphs)))
                 # The glyphs of a cluster stand at its place, and only the last one advances, by the tallest cell of
@@ -889,7 +1112,7 @@ class _Block(_Layout):
             if character == "\u00ad" and at not in joined and at + 1 not in joined:
                 index = clusters[at]
                 soft[index] = at, glyphs[index]
-                glyphs[index] = self.blank
+                glyphs[index] = self.font.blank
                 empty.add(index)
         edges.update(*self.hidden.items())
         result = _Shaped(
@@ -915,8 +1138,8 @@ class _Block(_Layout):
         """The places of a run's characters without hidden ampersands."""
         return [at for at in range(run.start, run.end) if self.characters[at] != HIDDEN or at in self.literal]
 
-    def _fallen_back(self, run: _Run, visible: str) -> Iterator[tuple[int, int, tuple]]:
-        """The pieces of a run that one face draws: where they begin and end, their face if another one, and glyphs.
+    def _fallen_back(self, run: _Run, visible: str) -> Iterator[tuple[int, int, _SizedFace, ShapedRun]]:
+        """The pieces of a run that one face draws: where they begin and end, their face, and glyphs.
 
         GDI+ shapes what is left of the run with the font. The characters before the first glyph that it lacks keep
         their glyphs. Those that it lacks from there on go to one face of the fallback, as far as it stays the same.
@@ -924,13 +1147,12 @@ class _Block(_Layout):
         script = run.script
         if script == NUMBER and self.format.digit_language & 0x3FF in ARABIC_DIGITS:
             script = ARABIC
-        shape = lambda face, text, cmap: taken(  # noqa: E731
-            self.shaping.shape(face, text, script, cmap, backward=bool(run.level & 1), upright=run.upright)
+        shape = lambda font, text: taken(  # noqa: E731
+            self.shaping.shape(font.face, text, script, font.cmap, backward=bool(run.level & 1), upright=run.upright)
         )
         if not visible:
             # Hidden ampersands alone.
-            yield 0, 0, (None, shape(self.face, visible, self.cmap))
-        falls = self.fallback and self.stand_ins is not None
+            yield 0, 0, self.font, shape(self.font, visible)
         whole, begin, at = None, 0, 0
         while at < len(visible):
             if whole is None or at - begin not in whole.restarts:
@@ -938,14 +1160,14 @@ class _Block(_Layout):
                     # The text has been charged for once, but not for shaping what is left of it again and again.
                     charge_bitmap_work(RESHAPED_WORK * (len(visible) - at))
                 begin = at
-                whole = shape(self.face, visible[at:], self.cmap)
+                whole = shape(self.font, visible[at:])
             start = at - begin
-            kept = before_missing(whole, start) if falls else None
+            kept = before_missing(whole, start) if self.fallback else None
             if kept is None:
-                yield at, len(visible), (None, whole.head(len(visible) - at, len(whole.glyphs), start))
+                yield at, len(visible), self.font, whole.head(len(visible) - at, len(whole.glyphs), start)
                 return
             if kept.clusters:
-                yield at, at + len(kept.clusters), (None, kept)
+                yield at, at + len(kept.clusters), self.font, kept
                 at += len(kept.clusters)
                 continue
             face, end = self.stand_ins.face_for(ord(visible[at]), script), at + 1
@@ -955,17 +1177,14 @@ class _Block(_Layout):
                 and self.stand_ins.face_for(ord(visible[end]), script) is face
             ):
                 end += 1
-            cmap = self.cmap if face is None else self.cmaps(face)
-            yield at, end, (face, shape(face or self.face, visible[at:end], cmap))
+            font = self.font if face is None else self._substitute(face)
+            yield at, end, font, shape(font, visible[at:end])
             at = end
 
-    def _block_of(self, run: _Run) -> "_Block":
-        """The layout of a run in its own face: this one, or one that shares all but the font."""
-        if run.face is None:
-            return self
-        if id(run.face) not in self.blocks:
-            self.blocks[id(run.face)] = _Substitute(self, run.face)
-        return self.blocks[id(run.face)]
+    def _substitute(self, face: FontFace) -> _SizedFace:
+        if id(face) not in self.substitutes:
+            self.substitutes[id(face)] = self.font.substitute(face)
+        return self.substitutes[id(face)]
 
     @cached_property
     def invisible(self) -> str:
@@ -977,7 +1196,7 @@ class _Block(_Layout):
         shaped, result = self.shaped, []
         clusters, glyphs, joined = shaped.clusters, shaped.glyphs, shaped.joined
         for run in shaped.runs:
-            width = self._block_of(run)._ideal_width
+            width = run.font.ideal_width
             for at in range(run.start, run.end):
                 first, end = clusters[at], clusters[at + 1] if at + 1 < len(clusters) else len(glyphs)
                 if at + 1 in joined:
@@ -991,7 +1210,7 @@ class _Block(_Layout):
                     if found.start() not in joined:
                         for at in range(*found.span()):
                             if result[at]:
-                                result[at] = self._nominal_width(self._block_of(run), glyphs[clusters[at]], ARABIC)
+                                result[at] = run.font.nominal_width(glyphs[clusters[at]], ARABIC)
         for run in shaped.runs:
             if run.script == CONTROL:
                 result[run.start : run.end] = self._control_widths(
@@ -1007,25 +1226,17 @@ class _Block(_Layout):
 
     def _control_widths(self, places: range) -> list[int]:
         """Those of formatting characters. Simulated bold does not count."""
-        unit = divide(f32(self.size * self.scale), float(self.units))
-        width = lambda glyph: f32(f32(self.face.design_advances.get(glyph, 0) * unit) * self.tracking)  # noqa: E731
+        unit = divide(self.font.em, float(self.font.units))
+        width = lambda glyph: f32(f32(self.font.face.design_advances.get(glyph, 0) * unit) * self.font.tracking)  # noqa: E731
         return [0 if at in self.shaped.empty else rounded(width(self.shaped.glyphs[at])) for at in places]
 
     def _nominal_widths(self) -> list[int]:
         """The widths of characters by themselves."""
         result = []
         for run in self.shaped.runs:
-            block = self._block_of(run)
-            glyphs = block.cmap(self.characters[run.start : run.end])
-            result += [self._nominal_width(block, glyph, run.script) for glyph in glyphs]
+            glyphs = run.font.cmap(self.characters[run.start : run.end])
+            result += [run.font.nominal_width(glyph, run.script) for glyph in glyphs]
         return result
-
-    def _nominal_width(self, block: "_Block", glyph: int, script: int) -> int:
-        """The width of a character by itself. GDI+ takes Arabic ones for narrower, as they join."""
-        factor = f32(f32(divide(block.size, float(block.units)) * self.scale) * self.tracking)
-        if script == ARABIC:
-            factor *= 0.4
-        return rounded(f32(block.face.design_advances.get(glyph, 0) * factor))
 
     def _pieces(self, start: int, end: int) -> Iterator[tuple[int, int]]:
         """What is shaped by itself of the characters between two places."""
@@ -1041,9 +1252,8 @@ class _Block(_Layout):
         run = self.shaped.run_at(start)
         if run.script == ARABIC and start not in self.shaped.joined and SPECIAL.fullmatch(self.characters[start:end]):
             # Line Services places a special character by itself, with the width that GDI+ gives it as a character.
-            block = self._block_of(run)
             advances = [
-                0 if at in result.empty else self._nominal_width(block, glyph, run.script)
+                0 if at in result.empty else run.font.nominal_width(glyph, run.script)
                 for at, glyph in enumerate(result.glyphs)
             ]
             result = replace(result, advances=advances)
@@ -1069,14 +1279,13 @@ class _Block(_Layout):
         if whole.marks:
             marks = {at for at in range(last - first) if first + at in whole.marks}
         run = whole.run_at(start)
-        if (block := self._block_of(run)) is not self:
-            return block._shaped_ideal(start, end, stop)
+        font = run.font
         if run.script == CONTROL:
             return _Glyphs(glyphs[:count], self._control_widths(range(first, first + count)), script=CONTROL)
         if run.start not in whole.kerned:
             carried = whole.carried
             advances = [
-                0 if at in empty and first + at not in carried else self._carrying(first + at, self._ideal_width)
+                0 if at in empty and first + at not in carried else self._carrying(first + at, font.ideal_width)
                 for at in range(count)
             ]
             stacked = {at for at in range(count) if first + at in whole.stacked}
@@ -1086,12 +1295,12 @@ class _Block(_Layout):
         base, shaped = whole.kerned[run.start]
         first, last = first - base, min(last - base, len(shaped.glyphs))
         # GDI+ measures a font without its simulated bold, unless that has as many units as a block.
-        bold = self.text.bold and self.units == IDEAL
-        widths = [self._design_width(index, bold=bold, upright=run.upright) for index in shaped.glyphs[first:last]]
+        bold = font.text.bold and font.units == IDEAL
+        widths = [font.design_width(index, bold=bold, upright=run.upright) for index in shaped.glyphs[first:last]]
         found: dict = {}
-        widths, offsets = shaped.positioned(first, last, widths, self.units, found)
+        widths, offsets = shaped.positioned(first, last, widths, font.units, found)
         attached = {mark: at for mark, at in found.get("attached", {}).items() if mark < count and at < count}
-        advances = [self._ideal_units(width, upright=run.upright) for width in widths] + [0] * (
+        advances = [font.ideal_units(width, upright=run.upright) for width in widths] + [0] * (
             len(glyphs) - len(widths)
         )
         for at in hyphens:
@@ -1103,8 +1312,8 @@ class _Block(_Layout):
             if at in standing:
                 advances[at] = 0
             elif base + first + at in whole.carried:
-                advances[at] = self._carrying(base + first + at, self._ideal_width)
-        unit = self._ideal_unit
+                advances[at] = self._carrying(base + first + at, font.ideal_width)
+        unit = font.ideal_unit
         offsets = [tuple(rounded(float32(value * unit)) for value in offset) for offset in offsets]
         offsets += [(0, 0)] * (len(glyphs) - len(widths))
         offsets = _from_stacked(offsets, kept, attached, standing)
@@ -1162,31 +1371,6 @@ class _Block(_Layout):
                 self.hotkeys.append(at)
             at += 2
         return "".join(characters)
-
-    @cached_property
-    def _ideal_unit(self) -> float:
-        return float32(f32(self.units * divide(f32(self.size * self.scale), float(self.units))) / self.units)
-
-    def _design_width(self, index: int, *, bold: bool, upright: bool) -> int:
-        """An advance in units of the font, with the simulated bold of upright glyphs in any case."""
-        if upright:
-            return upright_cell(self.face, index, embolden=self.text.bold)[0]
-        return design_advance(self.face, index, embolden=bold)
-
-    def _ideal_units(self, width: int, *, upright: bool = False) -> int:
-        """An advance in units of the font as one in those of the block, with the tracking."""
-        value = rounded(f32(float32(width * self._ideal_unit) * self.tracking))
-        # GDI+ itself makes the glyphs of simulated bold wider, by the same number whatever the size, unless
-        # the font has as many units as a block.
-        bold = self.text.bold and self.units != IDEAL and not upright
-        wider = (2 * self.units - 1) // 100 if bold else 0
-        return value + wider if value else 0
-
-    def _ideal_width(self, index: int, *, upright: bool = False) -> int:
-        if (index, upright) not in self.known:
-            width = self._design_width(index, bold=self.text.bold and self.units == IDEAL, upright=upright)
-            self.known[index, upright] = self._ideal_units(width, upright=upright)
-        return self.known[index, upright]
 
     def _tabs(self) -> Tabs:
         if self.format is None:
@@ -1274,7 +1458,7 @@ class _Block(_Layout):
         index = self.shaped.clusters[at] if line.end > line.start and not line.complete else None
         if index not in self.shaped.soft:
             return line
-        width = self._ideal_width(self.cmap("\x01")[0], upright=False)
+        width = self.font.ideal_width(self.font.cmap("\x01")[0], upright=False)
         if line.length + width > margin:
             return line
         self.shown.add(at)
@@ -1354,12 +1538,12 @@ class _Block(_Layout):
     @cached_property
     def ellipsis(self) -> tuple[list[int], list[int]]:
         """Its glyphs and their advances."""
-        glyphs = self.cmap(ELLIPSIS)
+        glyphs = self.font.cmap(ELLIPSIS)
         if not glyphs[0]:
-            glyphs = self.cmap(DOTS)
-        unit = divide(f32(self.size * self.scale), float(self.units))
+            glyphs = self.font.cmap(DOTS)
+        unit = divide(self.font.em, float(self.font.units))
         return glyphs, [
-            rounded(f32(design_advance(self.face, index, embolden=self.text.bold) * unit)) for index in glyphs
+            rounded(f32(design_advance(self.font.face, index, embolden=self.font.text.bold) * unit)) for index in glyphs
         ]
 
     # Drawing
@@ -1377,15 +1561,9 @@ class _Block(_Layout):
         if not lines or (too_long is not None and lines[-1].line.end > too_long):
             return []
         self.guessed = any(placed.guessed for placed in lines)
-        for block in (self, *self.blocks.values()):
-            block.realization = block.text.realization = self.realize(block.text)
-            if block.realization is None:
+        for font in (self.font, *self.substitutes.values()):
+            if not font.realize(upright=bool(shaped.uprights)):
                 return []
-            if shaped.uprights:
-                block.upright = block.text.standing()
-                block.upright.realization = self.realize(block.upright)
-                if block.upright.realization is None:
-                    return []
         height = divide(float(total), self.scale)
         if self.format is None or self.format.leading_margin:
             height = add(f32(self.size * 0.125), height)
@@ -1424,8 +1602,8 @@ class _Block(_Layout):
         shifted = 0
         main = _Part(0, placed.left + (placed.length if self.backward else 0), self.backward)
         parts = [main]
-        # The lines along runs, each with its block, are drawn in their places once all of the line is known.
-        drawn: list[Drawn | tuple[_Block, int, int, int]] = []
+        # The lines along runs, each with its face, are drawn in their places once all of the line is known.
+        drawn: list[Drawn | tuple[_SizedFace, int, int, int]] = []
         for start, measured in placed.pieces:
             end = min(measured, line.end)
             if start >= end:
@@ -1436,7 +1614,7 @@ class _Block(_Layout):
             part = self._part(line, start, run.level, parts)
             if run.script == CONTROL:
                 if self.characters[start] == "\t" and styles:
-                    drawn += self._decorated(placed, part, y + shifted, start, end)
+                    drawn += self._decorated(run.font, placed, part, y + shifted, start, end)
                 if all(at in shaped.empty for at in range(shaped.clusters[start], shaped.before(end))):
                     continue
             # GDI+ cuts at the number of the character in the text, though it counts those of the run.
@@ -1450,17 +1628,17 @@ class _Block(_Layout):
             first, glyphs = line.positions[start - line.start], self._ideal(start, measured, end)
             if line.narrowed < end:
                 glyphs = self._narrowed(glyphs, shaped.clusters[max(line.narrowed, start)] - shaped.clusters[start])
-            block = self._block_of(run)
-            glyph_run, moved, short, shift = block._glyph_run(placed, part, first, y, glyphs, cuts, keys)
+            glyph_run, moved, short, shift = self._glyph_run(run.font, placed, part, first, y, glyphs, cuts, keys)
             shifted = shifted or shift
             drawn += glyph_run
             if styles:
-                drawn += block._decorated(placed, part, y + shifted, start, end, moved, short)
+                drawn += self._decorated(run.font, placed, part, y + shifted, start, end, moved, short)
         yield from self._ruled_line(drawn, styles)
         if placed.ellipsis is not None:
             glyphs, advances = self.ellipsis
             keys = [(at + 1, at + 2) for at in self.hotkeys if at + 1 < len(glyphs)]
-            yield from self._glyph_run(placed, main, placed.ellipsis, y, _Glyphs(glyphs, advances), [], keys)[0]
+            dots = _Glyphs(glyphs, advances)
+            yield from self._glyph_run(self.font, placed, main, placed.ellipsis, y, dots, [], keys)[0]
 
     def _part(self, line: Line, at: int, level: int, parts: list[_Part]) -> _Part:
         """What the characters of a run on a line are in. ``parts`` are those around the run before."""
@@ -1482,18 +1660,26 @@ class _Block(_Layout):
         return replace(run, advances=[*run.advances[:first], *[0] * (len(run.advances) - first)])
 
     def _decorated(
-        self, placed: _Placed, part: _Part, y: int, start: int, end: int, moved: int = 0, short: int = 0
-    ) -> list[tuple["_Block", int, int, int]]:
+        self,
+        font: _SizedFace,
+        placed: _Placed,
+        part: _Part,
+        y: int,
+        start: int,
+        end: int,
+        moved: int = 0,
+        short: int = 0,
+    ) -> list[tuple[_SizedFace, int, int, int]]:
         """Where lines go along the characters between two places, though not along the blanks at the end of the line.
 
-        That is this block, the begin, the baseline and the length, if there is any.
+        That is the face, the begin, the baseline and the length, if there is any.
         """
         first, last = (placed.line.positions[at - placed.line.start] for at in (start, end))
         length = min(last, placed.line.length) - first
         if length <= 0:
             return []
         begin, length = part.place(first) + moved, length + short
-        return [(self, begin - moved - length if part.backward else begin, y, length - moved)]
+        return [(font, begin - moved - length if part.backward else begin, y, length - moved)]
 
     def _ruled_line(self, drawn: list, styles: int) -> Iterator[Drawn]:
         """The glyphs and lines of a line. Each run has its own strikeout, in its face.
@@ -1505,37 +1691,31 @@ class _Block(_Layout):
         underline = None
         if styles & FontStyle.UNDERLINE and spans:
             total = sum(length for *_, length in spans)
-            sums = [sum(block._underline[at] * length for block, *_, length in spans) for at in (0, 1)]
+            sums = [sum(font.underline[at] * length for font, *_, length in spans) for at in (0, 1)]
             underline = tuple(floor_int(add(divide(float(value), float(total)), 0.5)) for value in sums)
         for item in drawn:
             if isinstance(item, tuple):
-                block, along, y, length = item
-                yield from block._styled(along, y, length, styles, underline)
+                font, along, y, length = item
+                yield from self._styled(font, along, y, length, styles, underline)
             else:
                 yield item
-
-    @cached_property
-    def _underline(self) -> tuple[int, int]:
-        """The place below the baseline and the thickness of the face's underline, in units of the block."""
-        under, thickness = self.metrics.underline
-        return rounded(f32(-under * self.unit)), rounded(f32(thickness * self.unit))
 
     def _world(self, along: int, y: int) -> PointF:
         x, y = (y, along) if self.vertical else (along, y)
         return add(divide(float(x), self.scale), self.rect[0]), add(divide(float(y), self.scale), self.rect[1])
 
     def _styled(
-        self, along: int, y: int, length: int, styles: int, underline: tuple[int, int] | None = None
+        self, font: _SizedFace, along: int, y: int, length: int, styles: int, underline: tuple[int, int] | None
     ) -> Iterator[Rule]:
-        """The lines of a run. ``underline`` replaces the place and thickness of the face's own."""
+        """The lines of a run. ``underline`` is the place and thickness of the line's."""
         if length < 1:
             return
-        unit = self.unit
+        unit = font.unit
         distance = divide(float(length), self.scale)
-        over, struck = self.metrics.strikeout
+        over, struck = font.metrics.strikeout
         for style, offset, thickness in (
             (FontStyle.STRIKEOUT, -rounded(f32(over * unit)), rounded(f32(struck * unit))),
-            (FontStyle.UNDERLINE, *(underline or self._underline)),
+            (FontStyle.UNDERLINE, *(underline or font.underline)),
         ):
             if not styles & style or (style == FontStyle.STRIKEOUT and not self._crosses(-offset, thickness)):
                 continue
@@ -1550,6 +1730,7 @@ class _Block(_Layout):
 
     def _glyph_run(
         self,
+        font: _SizedFace,
         placed: _Placed,
         part: _Part,
         first: int,
@@ -1564,8 +1745,8 @@ class _Block(_Layout):
         """
         charge_bitmap_work(PLACED_WORK * len(run.glyphs))
         along, glyphs, advances, offsets = part.place(first), run.glyphs, run.advances, run.offsets
-        text = self.upright if run.upright else self.text
-        realization = text.realization or self.realization
+        text = font.upright if run.upright else font.text
+        realization = text.realization
         backward, whole = part.backward, sum(advances)
         near, far, left, right = self.leading, self.trailing, along, placed.left + placed.length
         if not self.vertical:
@@ -1588,14 +1769,15 @@ class _Block(_Layout):
         arabic = run.script in (ARABIC, SYRIAC)
         # Arabic and the scripts of India have whole pixels whatever the hint.
         in_pixels = arabic or run.script in (DEVANAGARI, THAANA)
-        wanted = not self.metrics.monospaced and (self.grid_fitted or leading < 0 or trailing < 0)
+        wanted = not font.metrics.monospaced and (font.grid_fitted or leading < 0 or trailing < 0)
         wanted = wanted and run.script != CONTROL
         if not as_path and (wanted or in_pixels):
             adjusted = True
-            if self.grid_fitted or in_pixels:
-                span.advances, offsets = self._fitted(run)
+            if font.grid_fitted or in_pixels:
+                span.advances, offsets = font.fitted(run)
             for start, end in pairwise([0, *cuts, len(glyphs)]):
                 self._adjust(
+                    font,
                     span,
                     advances,
                     start,
@@ -1622,27 +1804,17 @@ class _Block(_Layout):
             points = [(across, y_) for across in accumulate(steps[:-1], follow, initial=x)]
         spread = run.upright and bool(run.stacked) and realization.compatible and not as_path
         if spread:
-            offsets = self._side_by_side(run, offsets)
+            offsets = font.side_by_side(run, offsets)
         if not (offsets and any(map(any, offsets))):
             offsets = None
         if backward:
-            points = self._backward(points, glyphs, offsets, as_path=as_path, upright=run.upright)
+            points = self._backward(font, points, glyphs, offsets, as_path=as_path, upright=run.upright)
         elif offsets:
             points = [self._shifted(point, offset) for point, offset in zip(points, offsets, strict=True)]
         if not as_path:
             points = self.matrix.transform(points)
         if run.upright:
-            points = self._hung(
-                points,
-                glyphs,
-                realization,
-                as_path=as_path,
-                stacked=run.stacked,
-                side_by_side=spread,
-                marks=run.marks,
-                attached=run.attached,
-                widths=run.widths,
-            )
+            points = font.hung(run, points, as_path=as_path, side_by_side=spread)
         shown = [at for at in range(len(glyphs)) if at not in hidden]
         drawn: list[Drawn] = [text.placed(tuple(glyphs[at] for at in shown), [points[at] for at in shown])]
         rules = []
@@ -1658,13 +1830,14 @@ class _Block(_Layout):
             else:
                 start, end = add(start, origin[axis]), add(end, origin[axis])
             begin[axis] = start
-            rules += self._between(tuple(begin), end)
+            rules += self._between(font, tuple(begin), end)
         # A path waits until after its lines.
         drawn = [*rules, *drawn] if as_path else [*drawn, *rules]
         return drawn, span.moved if begins else 0, span.short if ends else 0, shifted
 
     def _backward(
         self,
+        font: _SizedFace,
         points: list[PointF],
         glyphs: Sequence[int],
         offsets: Sequence[tuple[int, int]] | None,
@@ -1677,14 +1850,16 @@ class _Block(_Layout):
         That of ``upright`` glyphs is the height of their cells. Glyphs that are paths have it with the tracking.
         """
         if as_path:
-            unit, factor = divide(f32(self.size * self.scale), float(self.units)), self.tracking
-            width = lambda index: design_advance(self.face, index, embolden=self.text.bold)  # noqa: E731
+            unit, factor = divide(font.em, float(font.units)), font.tracking
+            width = lambda index: design_advance(font.face, index, embolden=font.text.bold)  # noqa: E731
         else:
-            matrix = self.text.turned
+            matrix = font.text.turned
             unit, factor = self.per_pixel, matrix.x_scale
-            width = self._realized_advance
+            width = font.realized_advance
         if upright:
-            cells = self.upright.cells(compatible=self.realization.compatible and not as_path, natural=self.natural)
+            cells = font.upright.cells(
+                compatible=font.text.realization.compatible and not as_path, natural=font.natural
+            )
             width = lambda index: cells(index)[1]  # noqa: E731
         widths = {index: rounded(f32(f32(width(index) * unit) * factor)) for index in set(glyphs)}
         axis, result = int(self.vertical), []
@@ -1701,116 +1876,16 @@ class _Block(_Layout):
             result.append(tuple(place))
         return result
 
-    def _side_by_side(self, run: _Glyphs, offsets: Sequence[tuple[int, int]] | None) -> list[tuple[int, int]]:
-        """The offsets of upright glyphs fitted to the grid, with the glyphs of a cluster side by side across the column.
-
-        GDI+ has them from DirectWrite, which turns a cluster of sideways glyphs in whole pixels: the middle of each
-        glyph is half its own width, rounded down, after its pen, and the pens begin half the cluster's advances,
-        rounded down, before the middle of the column. A simulated italic moves each glyph down the column by its
-        middle's lean, in whole pixels. Each glyph then hangs by its own width.
-        """
-        cells = self.upright.cells(compatible=True, natural=self.natural)
-        _, factor, back = self._pixel_advance(True)
-        pixels = (lambda units: floor(float32(units * factor) + 0.5)) if factor != 1 else (lambda units: units)
-        glyphs, stacked, widths = run.glyphs, run.stacked, run.widths
-        result = list(offsets) if offsets else [(0, 0)] * len(glyphs)
-        in_block = lambda value: rounded(f32(float32(value * back) * self.scale))  # noqa: E731
-        lean = OBLIQUE if self.upright.italic else 0
-        at = 0
-        while at < len(glyphs):
-            end = at
-            while end in stacked:
-                end += 1
-            places = range(at, end + 1)
-            if end > at:
-                advances = [
-                    0 if place in run.marks else pixels(widths.get(place, cells(glyphs[place])[0])) for place in places
-                ]
-                pen = 1 - sum(advances) >> 1
-                for place, advance in zip(places, advances, strict=True):
-                    if place in run.attached:
-                        continue  # It keeps its place by the anchors.
-                    middle = (pixels(cells(glyphs[place])[0]) >> 1) + pen
-                    along, up = result[place]
-                    result[place] = along + in_block(lean * middle + 0x8000 >> 16), up + in_block(middle)
-                    pen += advance
-            at = end + 1
-        return result
-
-    def _hung(
-        self,
-        points: list[PointF],
-        glyphs: Sequence[int],
-        realization: Realization,
-        *,
-        as_path: bool,
-        stacked: Container[int] = (),
-        side_by_side: bool = False,
-        marks: Container[int] = (),
-        attached: Mapping[int, int] | None = None,
-        widths: Mapping[int, int] | None = None,
-    ):
-        """The origins of upright glyphs, which hang from the line in their cells.
-
-        The glyphs of a cluster stand side by side as in horizontal text, and the cluster in the middle of its cell.
-        If they are ``side_by_side`` already, each glyph hangs by its own width. ``widths`` replace those of some
-        glyphs, and ``attached`` marks keep their places from their bases' origins.
-        """
-        widths = widths or {}
-        text = self.upright
-        cells = text.cells(compatible=realization.compatible and not as_path, natural=self.natural)
-        design = text.cells(compatible=False)
-        matrix, from_ink = text.baseline, text.slants_from_ink(realization)
-        if as_path:
-            # Glyphs that are paths have widths in the font's own direction with the tracking, as advances have.
-            unit = divide(self.size, float(self.units))
-            matrix = Matrix(f32(unit * self.tracking), 0.0, 0.0, unit)
-        result, at = [], 0
-        while at < len(glyphs):
-            end = at
-            while end in stacked:
-                end += 1
-            places = range(at, end + 1)
-            if side_by_side and end > at:
-                hangs = [cells(glyphs[place])[0] for place in places]
-            else:
-                # A cluster of several glyphs stands in its cell by the font's own widths, whatever the hint.
-                measure = cells if end == at else design
-                sizes = [0 if place in marks else widths.get(place, measure(glyphs[place])[0]) for place in places]
-                if end == at and at not in widths and at not in marks and not as_path:
-                    sizes = [text.alone(glyphs[at], sizes[0], realization)]
-                # Centring a cluster narrower by twice the pen moves the glyph along by the pen.
-                hangs = [sum(sizes) - 2 * pen for pen in accumulate(sizes[:-1], initial=0)]
-            for place, hang in zip(places, hangs, strict=True):
-                # A mark hangs as the first glyph of its cluster.
-                _, height, top = cells(glyphs[at if place in marks else place])
-                across, down = text.hung(glyphs[place], (hang, height, top), matrix, from_ink=from_ink, as_path=as_path)
-                x, y = points[place]
-                result.append((add(x, across), add(y, down)))
-            at = end + 1
-        for mark, at in (attached or {}).items():
-            # The mark's offset from its place already holds its way from its base's.
-            (x, y), (left, top) = result[at], points[at]
-            result[mark] = add(x, sub(points[mark][0], left)), add(y, sub(points[mark][1], top))
-        return result
-
-    @cached_property
-    def _realized_advance(self) -> Callable[[int], int]:
-        """Advances in font units of the font as it is drawn."""
-        if self.realization.compatible:
-            return self.compatible_advance(self.text.em_linear(self.text.turned))
-        return lambda index: design_advance(self.face, index, embolden=self.text.bold)
-
     def _shifted(self, point: PointF, offset: tuple[int, int]) -> PointF:
         """A place in world units that is moved along the text and up."""
         along, up = (divide(float(value), self.scale) for value in offset)
         x, y = point
         return (add(up, x), add(along, y)) if self.vertical else (add(along, x), sub(y, up))
 
-    def _between(self, start: PointF, end: float) -> Iterator[Rule]:
+    def _between(self, font: _SizedFace, start: PointF, end: float) -> Iterator[Rule]:
         """The line under a hotkey."""
-        unit = divide(self.size, float(self.units))
-        position, thickness = self.metrics.underline
+        unit = divide(font.size, float(font.units))
+        position, thickness = font.metrics.underline
         width, offset = self.pen_width(f32(thickness * unit)), f32(position * unit)
         if self.vertical:
             x = add(offset, start[0])
@@ -1831,72 +1906,9 @@ class _Block(_Layout):
             y = divide(float(rounded(f32(m22 * y))), m22) if m22 else y
         return x, y
 
-    def _pixel_advance(self, upright: bool) -> tuple[Callable[[int], int], float, float]:
-        """Advances in font units, the pixels to such a unit, and back to world units."""
-        if upright not in self._pixels:
-            self._pixels[upright] = self._pixel_measures(upright)
-        return self._pixels[upright]
-
-    def _pixel_measures(self, upright: bool) -> tuple[Callable[[int], int], float, float]:
-        matrix, small = self.matrix, 2.0**-16
-        m11, m12, m21, m22 = (abs(value) for value in (matrix.m11, matrix.m12, matrix.m21, matrix.m22))
-        factor = 1.0
-        if m12 < small and m21 < small:
-            sides = m11, m22
-        elif m11 < small and m22 < small:
-            sides = m12, m21
-        else:
-            sides = 0.0, 1.0
-        if abs(float32(sides[0] - sides[1])) < small:
-            factor = float32(float32(self.size * sides[0]) / self.units)
-        whole = float32(factor * self.units)
-        linear = matrix.m11, matrix.m12, matrix.m21, matrix.m22
-        advance = self.compatible_advance(linear)
-        if upright:
-            found = CompatibleMeasures.create(
-                self.face, self.size, sideways(linear), embolden=self.text.bold, natural=self.natural
-            )
-            # Glyphs of PostScript outlines keep the cells of their design.
-            if found is None or not self.face.truetype:
-                advance = lambda index: upright_cell(self.face, index, embolden=self.text.bold)[0]  # noqa: E731
-            else:
-                advance = lambda index: self.units * found.cell(index)[0] + 0x8000 >> 16  # noqa: E731
-        return (
-            advance,
-            factor,
-            float32(self.size / whole) if whole else 0.0,
-        )
-
-    def _fitted(self, run: _Glyphs) -> tuple[list[int], list[tuple[int, int]] | None]:
-        """Advances and offsets of whole pixels, in units of the block."""
-        advance, factor, back = self._pixel_advance(run.upright)
-        pixels = {index: advance(index) for index in {*run.glyphs, *([0] if run.defaulted else [])}}
-        if factor != 1:
-            pixels = {index: floor(float32(units * factor) + 0.5) for index, units in pixels.items()}
-        in_block = lambda value: rounded(f32(float32(value * back) * self.scale))  # noqa: E731
-        advances = [pixels[0 if at in run.defaulted else index] for at, index in enumerate(run.glyphs)]
-        offsets = None
-        if run.positioned is not None:
-            moved, offsets = run.positioned(advances, floor(float32(factor * self.units) + 0.5))
-            advances[: len(moved)] = moved
-            offsets = _from_stacked(offsets, advances, run.attached, run.stacked)
-            offsets = [tuple(map(in_block, offset)) for offset in offsets]
-            offsets += [(0, 0)] * (len(advances) - len(offsets))
-        # The last glyph of an upright cluster advances by the tallest cell of all its glyphs.
-        carried = set()
-        for at in range(len(advances)) if run.upright else ():
-            if at not in run.stacked and at - 1 in run.stacked:
-                begin = at
-                while begin - 1 in run.stacked:
-                    begin -= 1
-                advances[at] = max(pixels[run.glyphs[member]] for member in range(begin, at + 1))
-                carried.add(at)
-        return [
-            0 if at in run.empty and at not in carried else in_block(value) for at, value in enumerate(advances)
-        ], offsets
-
     def _adjust(
         self,
+        font: _SizedFace,
         span: _Span,
         advances: list[int],
         start: int,
@@ -1908,10 +1920,10 @@ class _Block(_Layout):
         arabic: bool,
     ) -> None:
         """Make advances sum up to the unrounded ones, or nearly, for the glyphs from ``start`` to ``end``."""
-        blank, glyphs, widths = self.blank, span.glyphs, span.advances
+        blank, glyphs, widths = font.blank, span.glyphs, span.advances
         is_blank = lambda at: glyphs[at] == blank and widths[at] != 0  # noqa: E731
-        width = f32(f32(design_advance(self.face, blank, embolden=self.text.bold) * self.size) * self.scale)
-        width = rounded(divide(width, float(self.units)))
+        width = f32(f32(design_advance(font.face, blank, embolden=font.text.bold) * font.size) * self.scale)
+        width = rounded(divide(width, float(font.units)))
         begin, stop = start, end
         while begin < stop and is_blank(begin):
             widths[begin] = width
@@ -1936,12 +1948,11 @@ class _Block(_Layout):
         missing = sum(advances[at] for at in places) - sum(widths[at] for at in places)
         alignment = self._alignment(swapped=part.backward != self.backward)
         if (first or last) and not self.flags & Flag.NO_FIT_BLACK_BOX:
-            realization = self.upright.realization if span.upright else self.realization
             glyphs_here = [glyphs[at] for at in places]
             stacked = [at - begin for at in places if at in span.stacked]
             attached = [at - begin for at in places if at in span.attached]
             options = {"backward": part.backward, "upright": span.upright, "stacked": stacked, "attached": attached}
-            before, after = self.bearings(glyphs_here, realization, **options)
+            before, after = font.bearings(glyphs_here, **options)
             per_pixel = self._per_pixel(span.upright)
             if first:
                 free = rounded(f32(f32(before * per_pixel) * 0.0625))
@@ -1976,7 +1987,7 @@ class _Block(_Layout):
             if last:
                 span.short = half - missing
             return
-        em = rounded(f32(self.size * self.scale))
+        em = rounded(font.em)
         # The room beside the text takes the difference first.
         held = 0
         if alignment == StringAlignment.NEAR and last:
@@ -2014,7 +2025,7 @@ class _Block(_Layout):
             else:
                 span.moved += em
                 missing -= em
-        least = rounded(divide(f32(self.size * self.scale), 6.0))
+        least = rounded(divide(font.em, 6.0))
         if arabic and missing > 0 and not spaces:
             # Letters that join would come apart.
             half = missing // 2
@@ -2080,32 +2091,6 @@ class _Block(_Layout):
                 wider -= 1
 
 
-class _Substitute(_Block):
-    """A block as it lays out the characters of a face that stands in for its font."""
-
-    def __init__(self, block: _Block, face: FontFace):
-        text = block.text.substitute(face, block.face)
-        _Layout.__init__(
-            self,
-            block.characters,
-            block.rect,
-            block.format,
-            block.style,
-            text,
-            block.mode,
-            block.realize,
-            block.cmaps(face),
-        )
-        self.unit = f32(divide(self.size, float(self.units)) * block.scale)
-        self.known = {}
-        # All else is the block's: the direction, the units, the lines around the glyphs, and the glyphs themselves.
-        self.vertical, self.backward = block.vertical, block.backward
-        self.scale, self.tracking = block.scale, block.tracking
-        self.leading, self.trailing = block.leading, block.trailing
-        self.ascent, self.descent = block.ascent, block.descent
-        self.shaped, self.shown, self.blocks = block.shaped, block.shown, block.blocks
-
-
 # Painting
 
 
@@ -2143,32 +2128,18 @@ def string_layers(
     text = PlacedText(font, face, (), stage, font_scale(font.unit, stage.dpi, page), vertical=vertical)
     if not text.size > 0 or not isfinite(text.size) or stage.matrix.inverse() is None:
         return []
-    cmap = lambda characters: list(engine.character_glyphs(face, characters))  # noqa: E731
-    parts = (
-        code_units(record.text),
-        record.layout,
-        format,
-        font.style,
-        text,
-        mode,
-        lambda text: engine.realize(text, mode),
-        cmap,
-    )
+    sized = _SizedFace(engine, text, mode, (format or PLAIN).tracking)
+    parts = code_units(record.text), record.layout, format, font.style, sized
     charge_bitmap_work(STRING_WORK + CHARACTER_WORK * len(record.text))
     layout = _Line(*parts)
     result = layout.draw()
     if result is not None:
         drawn, clip = result
     else:
-        options = {
-            "shaping": engine.shaping,
-            "stand_ins": Fallback(engine.fonts, face, request),
-            "cmaps": lambda face: lambda characters: list(engine.character_glyphs(face, characters)),
-        }
-        layout = _Block(*parts, **options)
+        layout = _Block(*parts, shaping=engine.shaping, stand_ins=Fallback(engine.fonts, face, request))
         drawn, clip = layout.draw(), clips
-        for block in layout.blocks.values():
-            engine.fonts.report_fallback(request, block.face)
+        for other in layout.substitutes.values():
+            engine.fonts.report_fallback(request, other.face)
     if not drawn:
         return []
     if layout.guessed:
@@ -2180,13 +2151,13 @@ def string_layers(
         if stage.clip[0] >= stage.clip[2] or stage.clip[1] >= stage.clip[3]:
             return []
     layers = []
-    grid = EIGHT_BY_FOUR if _smooth_rules(layout, mode) else None
+    grid = EIGHT_BY_FOUR if _smooth_rules(text, mode) else None
     for item in drawn:
         # A brush is prepared for each shape, before any of them is painted.
         own = replace(stage, grid=grid, ink=copied(stage.ink))
         if isinstance(item, PlacedText):
             item.stage = own
-            layers += engine.draw(item, item.realization or layout.realization, mode.contrast, copy=copy)
+            layers += engine.draw(item, item.realization, mode.contrast, copy=copy)
         else:
             pen = PenStyle(item.width, UnitType.PIXEL)
             layers.append(Layer(aliased.stroke_shape(polyline((item.start, item.end)), pen, own), own.ink, grid))
@@ -2214,14 +2185,14 @@ def _substitutes_digits(format: StringFormat | None, characters: str) -> bool:
     return format.digit_language & 0x3FF in OTHER_DIGITS and any(c in "0123456789" for c in characters)
 
 
-def _smooth_rules(layout: _Layout, mode: TextMode) -> bool:
+def _smooth_rules(text: PlacedText, mode: TextMode) -> bool:
     """Whether lines are anti-aliased, as the glyphs may be."""
-    as_path = layout.realization.source is None
-    if mode.smoothing is not Smoothing.GRAY or layout.realization.smoothing is not Smoothing.GRAY:
+    as_path = text.realization.source is None
+    if mode.smoothing is not Smoothing.GRAY or text.realization.smoothing is not Smoothing.GRAY:
         return False
     if not mode.fitted or as_path:
         return True
-    matrix = layout.text.turned
+    matrix = text.turned
     values = [_fixed(value) for value in (matrix.m11, matrix.m12, matrix.m21, matrix.m22)]
     return bool((values[1] or values[2]) and (values[0] or values[3]))
 
