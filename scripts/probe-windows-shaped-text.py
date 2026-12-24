@@ -720,7 +720,107 @@ def layouts():
     return in_fonts([*layout_fonts(), *beside_fonts()], (*SYSTEM, "Tahoma"), ask)
 
 
-LAYOUTS = {"layouts": layouts}
+# What a font without rules for Thai or Hebrew has beside the letter that is asked: too little in the first, enough in
+# the second.
+SPARSE = {"thai": ("\u0e01\u0e48", "\u0e02\u0e32\u0e33\u0e34"), "hebrew": ("\u05d0\u05b8", "\u05d1")}
+LETTERS_OF = {"thai": range(0xE01, 0xE5C), "hebrew": (*range(0x5D0, 0x5EB), *range(0x5B0, 0x5C8), *range(0x5F0, 0x5F5))}
+# The arrows, shapes, symbols and dingbats, the characters beyond U+FFFF, and the code pages of old IBM machines.
+SIGN_BLOCKS, SIGN_PAGES = (37, 45, 46, 47, 57), (30, 31, 63)
+TONES = "\u0e48\u0e49\u0e4a\u0e4b\u0e4c"
+
+
+def with_characters(characters):
+    """Glyphs each of a width of its own, but for marks, which have none."""
+    found = dict(BASIC) | {"other": (None, 2000, (40, 0, 1900, 700))}
+    for at, character in enumerate(dict.fromkeys(characters)):
+        mark = unicodedata.category(character) == "Mn"
+        box = (-300, 700, -100, 760) if mark else (40, 0, 400, 300)
+        found.setdefault(f"u{ord(character):04X}", (ord(character), 0 if mark else 600 + at, box))
+    return found
+
+
+def needs_fonts():
+    """Fonts without rules that have few characters of a script, or signs with what OS/2 tells of them."""
+    for script, (few, more) in SPARSE.items():
+        yield f"{script}: few", with_characters(few), ""
+        yield f"{script}: enough", with_characters(few + more), ""
+        for character in map(chr, LETTERS_OF[script]):
+            if unicodedata.category(character) != "Cn" and character not in few:
+                yield f"{script}: with {ord(character):04X}", with_characters(few + character), ""
+        for character in few + more:
+            kept = (few + more).replace(character, "")
+            yield f"{script}: without {ord(character):04X}", with_characters(kept), ""
+    for place in (0, 1):
+        yield f"letter {place}", with_characters(letters[place] for _, letters, *_ in LETTERS.values()), ""
+    thai = "".join(chr(code) for code in LETTERS_OF["thai"] if code not in range(0xE3B, 0xE3F))
+    yield "thai: all", with_characters(thai), ""
+    yield "thai: all, variants", with_characters([*thai, *map(chr, range(0xF700, 0xF71B))]), ""
+
+    signs, face = SYMBOLS, "\U0001f600"
+    everything = "".join(map(chr, range(0x20, 0x7F)))
+    everything += "".join(bytes(range(128, 256)).decode(f"cp{page}", "ignore") for page in (437, 850, 1250, 1251, 1252))
+    everything = "".join(character for character in everything if character.isprintable())
+    yield "signs", with_characters(signs + face), ""
+    for block in SIGN_BLOCKS:
+        yield f"signs: block {block}", with_characters(signs + face), "", described((block,), ())
+    for page in SIGN_PAGES:
+        yield f"signs: page {page}", with_characters(signs + face), "", described((), (page,))
+    yield "signs: blocks", with_characters(signs + face), "", described(SIGN_BLOCKS, ())
+    yield "signs: blocks and pages", with_characters(signs + face), "", described(SIGN_BLOCKS, SIGN_PAGES)
+    yield "signs: rules", with_characters(signs + face), "languagesystem DFLT dflt;\n" + RULES + PLACES
+    yield "signs: western", with_characters(everything + signs + face), ""
+    all_bits = {"unicode": 0xFFFFFFFF, "more_unicode": 0xFFFFFFFF, "pages": (1 << 64) - 1}
+    yield "signs: all bits", with_characters(signs + face), "", all_bits
+    yield "signs: western, all bits", with_characters(everything + signs + face), "", all_bits
+    for sign in signs + face:
+        yield f"signs: only {ord(sign):04X}", with_characters(sign), ""
+        yield f"signs: without {ord(sign):04X}", with_characters((signs + face).replace(sign, "")), ""
+
+    glyphs = with_characters("".join(letters + signs for _, letters, signs, *_ in LETTERS.values()))
+    systems = "\n".join(f"languagesystem {tag} dflt;" for tag, *_ in LETTERS.values())
+    older = systems.replace("dev2", "deva").replace("tml2", "taml").replace("mym2", "mymr")
+    classes = "table GDEF { GlyphClassDef [A],,[u0E48],; } GDEF;"
+    yield "layout: rules, classes", glyphs, systems + RULES + classes
+    yield "layout: places, classes", glyphs, systems + PLACES + classes
+    yield "layout: rules, places, classes", glyphs, systems + RULES + PLACES + classes
+    yield "layout: older, rules, places", glyphs, older + RULES + PLACES
+    yield "layout: older, rules, places, classes", glyphs, older + RULES + PLACES + classes
+
+
+def needs_texts(name):
+    if name.startswith("signs") or name in SYSTEM:
+        return [*SYMBOLS, "\U0001f600", "A\u2665", "\u05d0\u2665"]
+    if name.startswith("thai: all"):
+        letters = "\u0e01\u0e1b\u0e0d\u0e10\u0e0e"
+        above, below = "\u0e31\u0e34\u0e35\u0e4d", "\u0e38\u0e39\u0e3a"
+        found = [letter + mark for letter in letters for mark in above + below + TONES + "\u0e33"]
+        found += [letter + mark + tone for letter in letters for mark in above + below for tone in TONES[:2]]
+        return found + [letter + tone + "\u0e33" for letter in letters for tone in TONES]
+    if name.startswith(("letter", "layout")):
+        return [character for _, letters, *_ in LETTERS.values() for character in letters]
+    return {"thai": ["\u0e01", "\u0e02", "\u0e01\u0e48"], "hebrew": ["\u05d0", "\u05d1", "\u05d0\u05b8"]}[
+        name.split(":")[0]
+    ]
+
+
+def needs():
+    """Which characters of a script a font has to have, or what it tells of itself, for Windows to draw them in it."""
+
+    def ask(calls, surface, name, height):
+        if height != -1000:
+            return None
+        shaper = INDIC["Uniscribe"](surface.dc)
+        result = [
+            [text, of_text(calls, surface, text), shaper.items(text) if max(text) < "\ud800" else None]
+            for text in needs_texts(name)
+        ]
+        shaper.close()
+        return result
+
+    return in_fonts(needs_fonts(), SYSTEM, ask)
+
+
+LAYOUTS = {"layouts": layouts, "needs": needs}
 PARTS = {"beyond": beyond, "digits": digits, "latin": latin, "ends": ends}
 
 
@@ -742,7 +842,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--part")
-    parser.add_argument("--only", choices=LAYOUTS)
+    parser.add_argument("--only", nargs="+", choices=LAYOUTS)
     options = parser.parse_args()
     output = options.output
     output.mkdir(parents=True, exist_ok=True)
@@ -771,7 +871,7 @@ def main():
             for way in WAYS:
                 scaled[f"{way} {size[0]}"] = ask(f"{way},{size[0]},{size[1]}")
         save("scaled", scaled)
-    for name in [options.only] if options.only else PARTS:
+    for name in options.only or PARTS:
         save(name, ask(name))
     for kept in output.glob("*.json"):
         kept.unlink()

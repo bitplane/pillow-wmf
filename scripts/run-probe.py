@@ -190,7 +190,7 @@ PROBES = {
     **_family(
         "probe-windows-shaped-text.py",
         "shaped-text",
-        {"shaped-text": (), "script-layouts": ("--only", "layouts")},
+        {"shaped-text": (), "script-layouts": ("--only", "layouts", "needs")},
     ),
     "vertical-faces": Probe("probe-windows-vertical-faces.py", ("--output", "vertical-faces"), "vertical-faces"),
     "postscript-text": Probe("probe-windows-postscript-text.py", ("--output", "postscript-text"), "postscript-text"),
