@@ -43,8 +43,7 @@ CAPS = {
 FLAG_BITS = [1 << bit for bit in (4, 5, 6, 7, 8, 12, 15, 16, 24, 31)]
 SHEET_KINDS = ["screen-8", "screen-1", "screen-7"]
 KINDS = [
-    *SHEET_KINDS, *(f"screen-{mode}" for mode in (0, 2, 3, 4, 5, 6, 9)), "memory", "printer",
-    *(f"flag-{bit}" for bit in FLAG_BITS), *(f"plus-{flags}" for flags in (0, 1, 2, 4)),
+    *(f"plus-{flags}" for flags in (0, 1, 2, 3, 4)),
 ]  # fmt: skip
 
 
@@ -94,7 +93,7 @@ def convert_all(kind, start, output):
     if way == "plus":
         plus = ctypes.WinDLL("gdiplus")
         token = ctypes.c_size_t()
-        startup = struct.pack("<I4xPii", 1, 0, 0, 0)
+        startup = struct.pack("@IPii", 1, 0, 0, 0)  # GdiplusStartupInput
         if plus.GdiplusStartup(ctypes.byref(token), startup, None):
             raise OSError("GdiplusStartup failed")
         plus_convert = bind(plus, "GdipEmfToWmfBits", uint, ptr, uint, ptr, ctypes.c_int, ctypes.c_int)
