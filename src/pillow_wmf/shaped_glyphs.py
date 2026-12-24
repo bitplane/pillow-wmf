@@ -155,6 +155,8 @@ _KHMER_VOWELS = "\u17b6\u17b7\u17b8\u17b9\u17ba\u17bb\u17bc\u17bd\u17be\u17bf\u1
 # Myanmar's medials in their order, and what comes after them, but for the vowel sign aa that medial ha may follow.
 _MEDIALS, _AA = "\u103b\u103c\u103d\u103e", "\u102b\u102c"
 _AFTER_MEDIALS = "\u102d\u102e\u102f\u1030\u1031\u1032\u1033\u1034\u1035\u1036\u1037\u1038"
+# The layout tables beside GSUB. The engines of India need one of them, and that of Khmer both.
+_BESIDE = frozenset(("GDEF", "GPOS"))
 # The scripts that the shaping library shapes in clusters: Sinhala, Tibetan and Mongolian with its universal engine,
 # and Khmer and Myanmar with engines of their own.
 ENGINES = {
@@ -185,7 +187,7 @@ ENGINES = {
         split={vowel: "\u17c1" + vowel for vowel in "\u17be\u17bf\u17c0\u17c4\u17c5"},
         joiners=("\u17d2",),
         never_after=dict.fromkeys(_KHMER_VOWELS, _KHMER_VOWELS),
-        needs=frozenset(("GDEF", "GPOS")),
+        needs=_BESIDE,
         hides_glyphs=True,
     ),
     MYANMAR: _Engine(
@@ -448,7 +450,8 @@ class ScriptShaper:
         """As ``create``, for text of GDI in the script that fonts call ``tag``, or some also by an older name.
 
         The engines for syllables, but for that of Sinhala, shape nothing in a font without substitutions for the
-        script, and that of Khmer nothing in one that lacks some tables.
+        script, those of India nothing in one without another layout table, and that of Khmer nothing in one that
+        lacks either of these.
         """
         if tag in _IN_ORDER:
             return cls.read(face, (tag,))
@@ -461,6 +464,9 @@ class ScriptShaper:
         if tag == "khmr":
             with face.tables() as font:
                 return shaper if ENGINES[KHMER].needs.issubset(font.keys()) else None
+        if tags in INDIC.values():
+            with face.tables() as font:
+                return None if _BESIDE.isdisjoint(font.keys()) else shaper
         # The older layout of Myanmar places nothing.
         return replace(shaper, positions=None) if shaper.substitutions.script == "mymr" else shaper
 
@@ -579,10 +585,10 @@ class Shaping:
         if script in (ARABIC, SYRIAC):
             forms = syriac_forms if script == SYRIAC else joining_forms
             return _arabic(text, cmap, shaper, backward=backward, forms=forms)
-        if script in INDIC and (shaper is None or shaper.substitutions is None):
-            # Without substitutions for the script the engines of India do nothing of their own: each character has
-            # its glyph, in the order of the text, no mark gets a dotted circle, and the font's positions for the
-            # script are not applied either.
+        if script in INDIC and (shaper is None or shaper.substitutions is None or known.tables.isdisjoint(_BESIDE)):
+            # Without substitutions for the script, or in a font with no other layout table, the engines of India do
+            # nothing of their own: each character has its glyph, in the order of the text, no mark gets a dotted
+            # circle, and the font's positions for the script are not applied either.
             return _generic(text, cmap, None, known, backward=backward)
         if script in INDIC:
             return _indic(text, cmap, shaper, known, indic.SCRIPTS[INDIC[script][0]], backward=backward)

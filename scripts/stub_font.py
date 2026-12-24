@@ -4,8 +4,9 @@ The programs of ``stubs.ttf`` turn dropout control on without the tips of stroke
 ``stubs-sized.ttf`` ask for the tips up to 10 pixels per em, leave them out up to 13, and turn dropout control off
 above; its letters F and G have programs of their own, which ask for it with and without the tips. ``stubs-smart.ttf``
 asks for smart dropout control, with the tips up to 10 pixels per em (``SCANTYPE`` 4 and 5). Its small letters are a
-thin stem on a foot, each with a program of its own that changes one thing about that (``ASKED``). No program moves a
-point, and all fonts ask for gray smoothing at every size. The geometry and programs are original and dedicated to the
+thin stem on a foot, each with a program of its own that changes one thing about that (``ASKED``). ``stubs-slivers.ttf``
+leaves out the tips too, smartly for its capitals; its letters A to F can lie between two columns or rows of pixels
+as a whole, and its round ones have most of their points off the curve. No program moves a point, and all fonts ask for gray smoothing at every size. The geometry and programs are original and dedicated to the
 public domain under CC0 1.0.
 """
 
@@ -15,10 +16,12 @@ from pathlib import Path
 FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/stubs.ttf"
 SIZED_PATH = FONT_PATH.with_name("stubs-sized.ttf")
 SMART_PATH = FONT_PATH.with_name("stubs-smart.ttf")
+SLIVERS_PATH = FONT_PATH.with_name("stubs-slivers.ttf")
 FAMILIES = {
     FONT_PATH: "Pillow WMF Stubs",
     SIZED_PATH: "Pillow WMF Stubs Sized",
     SMART_PATH: "Pillow WMF Stubs Smart",
+    SLIVERS_PATH: "Pillow WMF Stubs Slivers",
 }
 GRIDFIT, DOGRAY = 1, 2
 # Widths asked of GDI are in fractions of the average width: those of 800 give ems of whole 64ths of a pixel.
@@ -141,10 +144,138 @@ LETTERS = {
         [(400, 200), (620, 200)],
     ],
 }
+SLIVERS = {
+    # A stem, one with a dot, a dash, a dot, a slanted stem and a drop.
+    "A": [[(57, 0), (57, 700), (121, 700), (121, 0)]],
+    "B": [[(57, 0), (57, 510), (121, 510), (121, 0)], [(57, 610), (57, 700), (121, 700), (121, 610)]],
+    "C": [[(40, 270), (40, 334), (470, 334), (470, 270)]],
+    "D": [[(57, 270), (57, 334), (121, 334), (121, 270)]],
+    "E": [[(45, 0), (80, 700), (133, 700), (98, 0)]],
+    "F": [[(90, 0), (55, 350, 0), (90, 700), (125, 350, 0)]],
+    # Two stems.
+    "G": [[(57, 0), (57, 700), (121, 700), (121, 0)], [(400, 0), (400, 510), (464, 510), (464, 0)]],
+    # Three rings, an arch and a bowl, whose pixels show how the points between their arcs are rounded.
+    "O": [
+        [
+            (30, 252, 0),
+            (33, 397, 0),
+            (163, 514, 0),
+            (411, 517, 0),
+            (543, 407, 0),
+            (545, 105, 0),
+            (407, -15, 0),
+            (168, -9, 0),
+        ],
+        [
+            (190, 54, 0),
+            (382, 53, 0),
+            (448, 128, 0),
+            (446, 381, 0),
+            (384, 451, 0),
+            (193, 456, 0),
+            (125, 371, 0),
+            (132, 134, 0),
+        ],
+    ],
+    "P": [
+        [
+            (20, 262, 0),
+            (22, 426, 0),
+            (141, 542, 0),
+            (377, 546, 0),
+            (497, 424, 0),
+            (502, 108, 0),
+            (372, -15, 0),
+            (144, -8, 0),
+        ],
+        [
+            (170, 58, 0),
+            (353, 53, 0),
+            (408, 132, 0),
+            (409, 403, 0),
+            (347, 479, 0),
+            (170, 481, 0),
+            (105, 398, 0),
+            (110, 136, 0),
+        ],
+    ],
+    "Q": [
+        [
+            (65, 265, 0),
+            (64, 430, 0),
+            (192, 554, 0),
+            (427, 552, 0),
+            (559, 431, 0),
+            (553, 112, 0),
+            (424, -15, 0),
+            (191, -12, 0),
+        ],
+        [
+            (219, 59, 0),
+            (399, 58, 0),
+            (462, 136, 0),
+            (461, 406, 0),
+            (402, 480, 0),
+            (220, 482, 0),
+            (150, 397, 0),
+            (152, 143, 0),
+        ],
+    ],
+    "N": [
+        [
+            (406, 0),
+            (406, 337),
+            (402, 397, 0),
+            (375, 465, 0),
+            (321, 462),
+            (231, 463, 0),
+            (158, 389, 0),
+            (159, 308),
+            (159, 0),
+            (72, 0),
+            (72, 532),
+            (155, 532),
+            (158, 441),
+            (194, 499, 0),
+            (291, 544, 0),
+            (349, 542),
+            (425, 545, 0),
+            (489, 456, 0),
+            (493, 354),
+            (493, 0),
+        ],
+    ],
+    "U": [
+        [
+            (126, 518),
+            (126, 189),
+            (130, 130, 0),
+            (151, 66, 0),
+            (203, 68),
+            (284, 68, 0),
+            (348, 146, 0),
+            (350, 218),
+            (350, 518),
+            (428, 518),
+            (428, 0),
+            (353, 0),
+            (350, 88),
+            (311, 26, 0),
+            (228, -13, 0),
+            (177, -10),
+            (109, -9, 0),
+            (44, 79, 0),
+            (47, 173),
+            (47, 518),
+        ],
+    ],
+}
+SLIVERS |= {letter.lower(): SLIVERS[letter] for letter in "ABCDEFG"}
 PROGRAMS = {
     FONT_PATH: "PUSHW[] 511 SCANCTRL[] PUSHB[] 1 SCANTYPE[]",
     SIZED_PATH: "PUSHW[] 269 SCANCTRL[] PUSHB[] 1 SCANTYPE[] MPPEM[] PUSHB[] 11 LT[] IF[] PUSHB[] 0 SCANTYPE[] EIF[]",
     SMART_PATH: "PUSHW[] 511 SCANCTRL[] PUSHB[] 5 SCANTYPE[] MPPEM[] PUSHB[] 11 LT[] IF[] PUSHB[] 4 SCANTYPE[] EIF[]",
+    SLIVERS_PATH: "PUSHW[] 511 SCANCTRL[] PUSHB[] 5 SCANTYPE[]",
 }
 STEM = [(0, 0), (0, 90), (172, 90), (172, 520), (187, 520), (187, 90), (250, 90), (250, 0)]
 # What the small letters ask: a kind of dropout control, or when to turn it on or off, at up to 12 pixels per em.
@@ -166,6 +297,7 @@ OWN = {
         "G": "PUSHW[] 511 SCANCTRL[] PUSHB[] 1 SCANTYPE[]",
     },
     SMART_PATH: ASKED,
+    SLIVERS_PATH: {letter: "PUSHB[] 1 SCANTYPE[]" for letter in SLIVERS if letter.islower()},
 }
 
 
@@ -199,6 +331,7 @@ def font_bytes(path=FONT_PATH):
 
     family = FAMILIES[path]
     letters = {**LETTERS, **{letter: [STEM] for letter in ASKED}} if path == SMART_PATH else LETTERS
+    letters = SLIVERS if path == SLIVERS_PATH else letters
     names = [".notdef", "space", *letters]
     builder = FontBuilder(EM, isTTF=True)
     builder.setupGlyphOrder(names)

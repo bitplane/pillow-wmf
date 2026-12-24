@@ -87,23 +87,50 @@ def cubic_lines(raw, divided):
     return contour
 
 
-def from_on_curve(raw, half):
-    """A contour of (point, on-curve) pairs from an on-curve point, with the midpoints implied between offs."""
+def from_on_curve(raw, half, half_down=None):
+    """A contour of (point, on-curve) pairs from an on-curve point, with the midpoints implied between offs.
+
+    ``half`` halves the sum of two coordinates, and ``half_down``, if given, that of two coordinates down.
+    """
+    half_down = half_down or half
     expanded = []
     for i, (point, on) in enumerate(raw):
         previous, previous_on = raw[i - 1]
         if not on and not previous_on:
-            expanded.append(((half(point[0] + previous[0]), half(point[1] + previous[1])), 1))
+            expanded.append(((half(point[0] + previous[0]), half_down(point[1] + previous[1])), 1))
         expanded.append((point, on))
     first = next((i for i, (_, on) in enumerate(expanded) if on), None)
     return None if first is None else expanded[first:] + expanded[:first]
 
 
-def scan_contours(raw, rows=None):
-    """Contours of 26.6 (point, on-curve) pairs as ``scan_outline`` takes them, without the empty ones; for ClearType
-    of ``rows`` of samples a pixel, as ``sampled_arcs`` gives them."""
-    contours = map(turning_arcs, raw) if rows is None else (sampled_arcs(contour, rows) for contour in raw)
-    return [contour for contour in contours if contour is not None]
+class Contours(list):
+    """Contours for ``scan_outline``, with all ``points`` of the glyph, for which its bitmap has room."""
+
+    __slots__ = ("points",)
+
+    def __init__(self, contours, points):
+        super().__init__(contours)
+        self.points = points
+
+    def moved(self, across):
+        """These contours ``across`` further to the right."""
+        return Contours(
+            ([(x + across, *rest) for x, *rest in contour] for contour in self),
+            [(x + across, y) for x, y in self.points],
+        )
+
+
+def scan_contours(raw, rows=None, *, gray=False):
+    """The ``Contours`` of 26.6 (point, on-curve) pairs, without the empty ones; for ``gray`` smoothing as for none (see
+    ``turning_arcs``), and for ClearType of ``rows`` of samples a pixel, as ``sampled_arcs`` gives them.
+    """
+    raw = [list(contour) for contour in raw]
+    if rows is None:
+        contours = (turning_arcs(contour, gray=gray) for contour in raw)
+    else:
+        contours = (sampled_arcs(contour, rows) for contour in raw)
+    points = [point for contour in raw for point, _ in contour]
+    return Contours((contour for contour in contours if contour is not None), points)
 
 
 def flatten(raw):
@@ -144,13 +171,17 @@ def _arc_weights(count):
     return tuple(((count - step) ** 2, 2 * (count - step) * step, step * step) for step in range(1, count))
 
 
-def turning_arcs(raw):
+def turning_arcs(raw, *, gray=False):
     """A contour of 26.6 (point, on-curve) pairs for ``scan_outline``: its corners as (x, y), and between two of them
     the control point (x, y, 0) of an arc. Arcs are cut where they turn along an axis.
 
     Another number than 0 is the grain of an arc that is scanned coarsely; see ``_coarse_crossings``.
+
+    The midpoints between two points off the curve are whole 64ths, a half to the right and up. For ``gray`` smoothing
+    they stay halves, as those are whole in the samples' 64ths.
     """
-    return _cut_arcs(from_on_curve(raw, lambda value: Fraction(value, 2)), _fine)
+    halves = (lambda value: Fraction(value, 2),) if gray else (lambda value: (value + 1) // 2, lambda value: value // 2)
+    return _cut_arcs(from_on_curve(raw, *halves), _fine)
 
 
 def whole_arcs(raw):
@@ -382,6 +413,31 @@ def _arc_crossings(arc, axis, unit, lines):
         yield position + round(t * (2 * along + sweep * t)) + aside | 1
 
 
+def _halved_crossing(arc, axis, unit, line):
+    """Where an arc of ``_integral`` points crosses the centre ``line`` of ``axis``, in whole 64ths.
+
+    Windows halves the arc, y up, down to a point on the line, or to one that no half gets closer. It rounds the
+    halves' control points down, and the point between them to the nearest, a half down.
+    """
+    other = 1 - axis
+    # Points are along the axis and across it.
+    along, across = (-1, 1) if axis else (1, -1)
+    start, control, end = (
+        (along * ((2 * point[axis] + unit) // (2 * unit)), across * ((2 * point[other] + unit) // (2 * unit)))
+        for point in arc
+    )
+    centre = along * (64 * line + 32)
+    while centre not in (start[0], end[0]):
+        middle = tuple((a + 2 * b + c + 1) >> 2 for a, b, c in zip(start, control, end, strict=True))
+        if middle in (start, end):
+            break
+        if min(start[0], middle[0]) <= centre <= max(start[0], middle[0]):
+            control, end = tuple((a + b) >> 1 for a, b in zip(start, control, strict=True)), middle
+        else:
+            start, control = middle, tuple((b + c) >> 1 for b, c in zip(control, end, strict=True))
+    return across * (end if centre == end[0] else start)[1]
+
+
 def _coarse_crossings(arc, axis, unit, lines, grain):
     """``_arc_crossings`` where Windows rounds the arc and the pixel centres to the nearest ``grain`` from the arc's
     start, a half away from it. A centre that is then on the arc is on its outer side, as without."""
@@ -569,6 +625,7 @@ def scan_outline(
     touched=False,
     scale=(1, 1),
     points=(),
+    halved=True,
 ):
     """Pixels a TrueType outline of 26.6 device points covers, y down; its contours are as in ``turning_arcs``.
 
@@ -576,8 +633,8 @@ def scan_outline(
     rule. A centre exactly on the outline is covered when ``closed`` (the
     font's own orientation) and not when the outline is mirrored. With
     ``oriented`` that is by itself for each part of the outline that turns the
-    other way. Dropout control then fills, along every row and column centre line, each stretch
-    of interior that holds no pixel centre (including vertices that only touch
+    other way. Dropout control then fills, along every row and column centre
+    line, each stretch of interior that holds no pixel centre (including vertices that only touch
     the line, and edges that do so unless the outline is mirrored): the pixel to
     the left or below, or the other neighbour when that one lies outside the
     glyph bitmap. A stretch beside a pixel
@@ -590,15 +647,19 @@ def scan_outline(
     is the dropout control of the driver for such outlines, which is smart with exact
     middles, in a glyph bitmap of all pixels that the outline's extent reaches.
     ``scale`` multiplies the points across and down first. ``touched`` is for ``touched_runs`` instead.
-    ``points`` are more that the glyph bitmap has room for: those off the outline's curves.
+    ``points`` are more that the glyph bitmap has room for: those off the outline's curves, which ``Contours`` bring.
+    A glyph whose bitmap would have no column or no row keeps the stretches at its tips whatever ``stubs`` says.
+    ``halved`` is whether ``smart`` finds the ends of stretches on arcs as ``_halved_crossing`` does.
     """
+    points = points or getattr(contours, "points", ())
     if touched:
         return {(column, row) for row, start, stop in touched_runs(contours, scale) for column in range(start, stop)}
     if oriented:
         parts = _by_orientation(contours, closed)
         if len(parts) > 1:
-            control = {"dropout": dropout, "across": across, "stubs": stubs, "smart": smart, "postscript": postscript}
-            return set(_scanned_apart(scan_outline, parts, points=points, scale=scale, **control))
+            control = {"dropout": dropout, "across": across, "stubs": stubs, "smart": smart, "halved": halved}
+            control |= {"postscript": postscript, "points": points, "scale": scale}
+            return set(_scanned_apart(scan_outline, parts, **control))
         ((contours, closed),) = parts
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
@@ -642,7 +703,9 @@ def scan_outline(
     xs += (x * scale[0] * unit for x, _ in points)
     ys += (y * scale[1] * unit for _, y in points)
     left, bottom = (min(xs) + 31 * unit) // whole, (max(ys) + half) // whole - 1
-    right, top = max(left, (max(xs) + half) // whole - 1), min(bottom, (min(ys) + 31 * unit) // whole)
+    right, top = (max(xs) + half) // whole - 1, (min(ys) + 31 * unit) // whole
+    stubs = stubs or right < left or bottom < top
+    right, top = max(left, right), min(bottom, top)
     if postscript:
         smart = True
         left, top = min(xs) // whole, min(ys) // whole
@@ -701,17 +764,22 @@ def scan_outline(
 
     @cache
     def curved(axis):
-        """Where arcs cross centre lines of ``axis``."""
-        found = _crossings_by_line([segment for segment in segments if len(segment) == 3], axis, unit)
-        return {position for crossings in found.values() for position, _ in crossings}
+        """Where arcs cross centre lines of ``axis``, with the whole 64ths that smart dropout control has for each."""
+        found = {}
+        for segment in segments:
+            if len(segment) == 3:
+                for line, crossings in _crossings_by_line([segment], axis, unit).items():
+                    for position, _ in crossings:
+                        found[position] = _halved_crossing(segment, axis, unit, line) if halved else position // unit
+        return found
 
     def beyond(axis, start, end, pixel):
         """Twice how far the middle of a stretch is beyond the border of a pixel and the one before it, in 64ths. The
-        ends are whole ones: the nearest to a line's, and the next to the left or above an arc's."""
+        ends are whole ones: the nearest to a line's, and an arc's as ``curved`` has them."""
         if postscript:
             return start + end - 2 * whole * pixel
-        ends = (position + (0 if position in curved(axis) else unit // 2) for position in (start, end))
-        return sum(end // unit for end in ends) - 128 * pixel
+        arcs = curved(axis)
+        return sum(arcs.get(end, (end + unit // 2) // unit) for end in (start, end)) - 128 * pixel
 
     for row in rows if across else ():
         for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
@@ -822,6 +890,7 @@ def covered_runs(contours, *, closed, oriented=False, dropout=True, touched=Fals
     if touched:
         return touched_runs(contours, scale)
     if oriented:
+        control = {"points": getattr(contours, "points", ())} | control
         parts = _by_orientation(contours, closed)
         if len(parts) > 1:
             pieces = defaultdict(list)
@@ -908,21 +977,21 @@ def offset_contours(contours, scale, offsets):
     ]
 
 
-def scaled_contours(raw, scale, offsets=None, *, rows=None):
+def scaled_contours(raw, scale, offsets=None, *, rows=None, gray=False):
     """Contours in font units, y up, through the driver's ``scale`` as 26.6 contours, y down: see ``offset_contours``
     and ``scan_contours``."""
     stage = offset_contours(raw, scale, offsets)
     raw = ([(scale.place(x, y), on) for x, y, on in contour] for contour in stage)
-    return scan_contours(raw, rows)
+    return scan_contours(raw, rows, gray=gray)
 
 
-def device_contours(outline, slant=0, *, rows=None):
+def device_contours(outline, slant=0, *, rows=None, gray=False):
     """A FreeType outline of 26.6 points, y up, as contours, y down: see ``scan_contours``.
 
     ``slant`` is the 16.16 slope of simulated italic, where the outline is still upright.
     """
     raw = ([((x + fix_mul(y, slant), -y), on) for (x, y), on in contour] for contour in raw_contours(outline))
-    return scan_contours(raw, rows)
+    return scan_contours(raw, rows, gray=gray)
 
 
 def _dropout_spans(value, axis, crossings, crossings_below, vertices, line, *, closed):
