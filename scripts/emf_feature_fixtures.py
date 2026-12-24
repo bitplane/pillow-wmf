@@ -3197,6 +3197,21 @@ SPACED, FROM_THE_RIGHT = {"spaced": True}, {"options": 0x80, "spaced": True}
 SPREAD, ON_A_SLOPE = {"spread": 9}, {"turn": 60}
 
 
+def loose_accents(d):
+    """Accents written as characters of their own in Latin, Greek and Cyrillic, without and with explicit advances.
+
+    The font calls them marks and gives them a width. Its kerning and its ligature pass over them, but not beyond the
+    item, which ends at the last accent. Each script has text that ends in letters without one, and text that begins
+    with one.
+    """
+    acute, face = "\u0301", "Pillow WMF Loose Accents"
+    rows = []
+    for a, v in ("AV", "\u0391\u03a5", "\u0410\u0423"):
+        rows += [f"{a}{acute}{v}{acute * 2}{a}{v}", f"{acute}{a}{v} {a}{acute}"]
+    rows += [f"f{acute}i{acute}fi", f"A{acute}\u0391{acute}\u0410{acute}\u0423"]
+    script_cells(d, [((face, row), (face, row, SPACED)) for row in rows])
+
+
 def hebrew_bitmaps(d):
     """Hebrew with points in a bitmap font and in one of strokes, of the Hebrew code page.
 
@@ -4291,6 +4306,7 @@ FEATURES = (
     ("letter-forms", letter_forms, (128,)),
     ("indic-deletions", indic_deletions, (128,)),
     ("hebrew", hebrew, (128, 51)),
+    ("loose-accents", loose_accents, (128,)),
     ("hebrew-bitmaps", hebrew_bitmaps, (128,)),
     ("beside-scripts", beside_scripts, (128, 51)),
     ("fitted-hebrew", fitted_hebrew, (128,)),

@@ -1,8 +1,8 @@
 """What Uniscribe's engines for Khmer, Myanmar and Hangul make of the items that GDI text has of them.
 
-That for Hangul is GDI+'s (``hangul``). GDI+'s engines for the other two
-(``shaped_glyphs``) share the features, but not where clusters end, what gets a
-dotted circle nor the order of all glyphs. A character joins the cluster before
+Those for Khmer and Hangul are GDI+'s (``khmer``, ``hangul``). GDI+'s engine for
+Myanmar (``shaped_glyphs``) shares the features, but not where clusters end, what
+gets a dotted circle nor the order of all glyphs. A character joins the cluster before
 it as long as the tables of states below allow it. Text without a letter to
 stand on has a circle.
 """
@@ -12,60 +12,21 @@ from itertools import accumulate
 from .characters import (
     CIRCLE,
     FORMATTING,
-    GRAPHEME_JOINER,
     JOINERS,
     VARIATION_SELECTORS,
     ZERO_WIDTH_SPACE,
     ZWJ,
     ZWNJ,
 )
-from .gdi_indic import IGNORED, placed_glyphs, walked
+from .gdi_indic import IGNORED, placed_glyphs
 from .hangul import clusters as hangul_clusters
-from .indic import kinds_of
+from .indic import kinds_of, walked
+from .khmer import clusters as khmer_clusters
 from .opentype import Entry
 from .scripts import KHMER
 from .shaped_glyphs import ENGINES, EVERY, Shown
+from .shaping import divide_ligatures
 from .uniscribe import CHARACTER
-
-# Consonants C, other letters V, vowel signs before the consonant l, above t, below b and after it r, signs above m, x and k,
-# after v and any others o, and the coeng H, which puts the next letter below the one before.
-_KHMER_KINDS = {
-    0x1700 + place: kind
-    for place, kind in kinds_of(
-        "C80-a2 Va3-b5 rb6 tb7-ba bbb-bd tbe rbf-c0 lc1-c3 rc4-c5 mc6 vc7-c8 xc9-ca ocb kcc ocd-d1 Hd2 odd"
-    ).items()
-}
-# The grapheme joiner joins nothing here.
-_KHMER_KINDS[ord(GRAPHEME_JOINER)] = "."
-_KHMER_SIGNS = frozenset("Hltbrkxomv")
-# The states of a cluster: which kinds of characters may follow, and the state that each leads to, None for the same.
-# J is the joiner, j the non-joiner and * anything else, as ``walked`` takes them.
-_KEPT = {"J": None, "j": None}
-_BROKEN = {"J": "end", "j": "end"}
-_KHMER_MARKS = {"H": "last coeng", "m": "mark", "o": "mark", "v": "end", **_KEPT}
-_KHMER_AFTER = {"t": "above", "b": "vowel", "l": "vowel", "r": "vowel", **_KHMER_MARKS}
-_KHMER_STATES = {
-    "consonant": {**_KHMER_AFTER, "x": "shifted", "k": "robat", "H": "coeng"},
-    "letter": {**_KHMER_AFTER, "x": "shifted", "H": "coeng"},
-    "robat": {**_KHMER_AFTER, "H": "coeng"},
-    # A cluster has no more than two letters below its own, and one more after the signs.
-    "coeng": {"C": "stacked", "V": "stacked", **_BROKEN},
-    "stacked": {**_KHMER_AFTER, "x": "shifted", "H": "second coeng"},
-    "second coeng": {"C": "twice stacked", "V": "twice stacked", **_BROKEN},
-    "twice stacked": {**{kind: state for kind, state in _KHMER_AFTER.items() if kind != "H"}, "x": "shifted"},
-    "shifted": {**_KHMER_AFTER, "H": "second coeng"},
-    "above": {**_KHMER_MARKS, "r": "end"},
-    "vowel": _KHMER_MARKS,
-    "mark": {**_KHMER_MARKS, "r": "vowel"},
-    "last coeng": {"C": "last", "V": "last", **_BROKEN},
-    "last": {"v": "end", **_KEPT},
-    "stray": {"*": "end"},
-    "end": _KEPT,
-}
-_KHMER_STARTS = {"C": "consonant", "V": "letter", "H": "stray"}
-_KHMER_ENGINE = ENGINES[KHMER]
-_KHMER_SPLIT = frozenset(_KHMER_ENGINE.split)
-_E, _RO, _COENG = "\u17c1", "\u179a", "\u17d2"
 
 # Letters C, those that can become a kinzi N, digits and the like D, the virama H and the asat A, the medials y, r, w and h,
 # others of Mon and Shan k and s, vowel signs before the letter l, above t, below b and after it a and g, the anusvara and
@@ -86,8 +47,10 @@ _MYANMAR_KINDS = {
 }
 _MYANMAR_KINDS |= dict.fromkeys(map(ord, f"-\xa0\xd7{CIRCLE}"), "D")
 _MYANMAR_SIGNS = frozenset("HAyrwshklagqtbmdv")
-# The states as for Khmer. The signs stand in this order, but anything after a vowel sign after the letter may begin anew.
+# The states as for Khmer in ``khmer``. The signs stand in this order, but anything after a vowel sign after the letter
+# may begin anew.
 _AA = {"a": "aa", "g": "aa"}
+_BROKEN = {"J": "end", "j": "end"}
 _LAST = {"d": "dot", "v": "tone", **_BROKEN}
 _SIGNS = {**_AA, "q": "karen", "t": "above", "b": "below", "m": "anusvara", **_LAST}
 _VOWELS = {"l": "before", **_SIGNS}
@@ -146,30 +109,26 @@ def _kinds(text, table):
 
 def khmer(strike, shaper, text):
     """The glyphs of an item of Khmer, and the one that each character's cluster starts at."""
-    found, numbers = [], []
-    kinds = _kinds(text, _KHMER_KINDS)
-    for at, (before, _) in enumerate(walked(kinds, _KHMER_STATES, _KHMER_STARTS)):
-        character, kind = text[at], kinds[at]
-        if before is None:
-            # A vowel sign that goes to the front of the cluster in the end, and the rest of it.
-            first, rest = [], [Shown(CIRCLE, at)] if kind in _KHMER_SIGNS else []
-            found.append((first, rest))
-            split = below = False
-        numbers.append(len(found) - 1)
-        if kind == "~" and at:
-            continue
-        if character in _KHMER_SPLIT and not split and before not in ("stray", "above"):
-            rest.insert(0, Shown(_E, at))
-        split = split or kind == "l" or character in _KHMER_SPLIT
-        item = Shown(character, at, feature="cfar" if below else None)
-        (first if kind == "l" and before != "stray" else rest).append(item)
-        if character == _RO and not below and len(rest) > 1 and rest[-2].character == _COENG:
-            # The form of ro below stands before the letter.
-            rest[:] = [*rest[-2:], *rest[:-2]]
-            below = True
-    shown = [first + rest for first, rest in found]
-    glyphs, starts = shaped(strike, shaper, shown, numbers, across=_KHMER_ENGINE.across, hides=JOINERS)
-    return _wide_ends(glyphs, shown), starts
+    found, numbers = _found(khmer_clusters, text)
+    glyphs, starts = shaped(strike, shaper, found, numbers, across=ENGINES[KHMER].across, hides=JOINERS)
+    return _wide_ends(glyphs, found), starts
+
+
+def _found(clusters, text):
+    """What an engine that is GDI+'s as well makes of a text, by its clusters, and the number of each character's.
+
+    A variation selector goes with the character before it, and nothing else notices it.
+    """
+    kept = [at for at, character in enumerate(text) if not at or character not in VARIATION_SELECTORS]
+    found, cluster_of = [], {}
+    for character, source, begins, feature in clusters("".join(text[at] for at in kept)):
+        if begins:
+            found.append([])
+        cluster_of[kept[source]] = len(found) - 1
+        found[-1].append(Shown(character, kept[source], feature=feature))
+    return found, [
+        cluster_of[at] for at in accumulate(range(len(text)), lambda last, at: at if at in cluster_of else last)
+    ]
 
 
 def myanmar(strike, shaper, text):
@@ -200,15 +159,7 @@ def hangul(strike, shaper, text):
 
     It does so with the glyphs of a font without layout too, for which there is no ``shaper``.
     """
-    # A variation selector goes with the character before it, and nothing else notices it.
-    kept = [at for at, character in enumerate(text) if not at or character not in VARIATION_SELECTORS]
-    found, cluster_of = [], {}
-    for character, source, begins, feature in hangul_clusters("".join(text[at] for at in kept)):
-        if begins:
-            found.append([])
-        cluster_of[kept[source]] = len(found) - 1
-        found[-1].append(Shown(character, kept[source], feature=feature))
-    numbers = [cluster_of[at] for at in accumulate(range(len(text)), lambda last, at: at if at in cluster_of else last)]
+    found, numbers = _found(hangul_clusters, text)
     across = (shaper.substitutions.FEATURES,) if shaper else ()
     glyphs, starts = shaped(strike, shaper, found, numbers, across=across, wide=False)
     return _wide_ends(glyphs, found), starts
@@ -266,6 +217,7 @@ def shaped(strike, shaper, found, numbers, within=(), across=(), hides=(), wide=
         entries += cluster
     for stage in across:
         shaper.substitute(entries, stage)
+    divide_ligatures(entries)
     first, starts, start = {}, [], 0
     for at, entry in enumerate(entries):
         for member in entry.members:
