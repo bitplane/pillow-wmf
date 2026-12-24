@@ -20,8 +20,10 @@ from ..bitmap_font import SYMBOL_CHARSET, font_codepage
 from ..budget import GeometryBudget
 from ..clip import ClipRegion, PolygonRegion, RegionMask
 from ..constants import (
+    BS_DIBPATTERN,
     BS_HATCHED,
     BS_NULL,
+    BS_PATTERN,
     BS_SOLID,
     ETO_CLIPPED,
     ETO_IGNORELANGUAGE,
@@ -33,12 +35,15 @@ from ..constants import (
     MM_TEXT,
     PS_ALTERNATE,
     PS_DOT,
+    PS_GEOMETRIC,
+    PS_INSIDEFRAME,
     PS_NULL,
     PS_SOLID,
     PS_USERSTYLE,
     RGN_AND,
     SRCCOPY,
     TA_UPDATECP,
+    WINDING,
 )
 from ..dib_header import Compression, DIBHeader, dib_header, row_bytes
 from ..ellipse import BoxFigures
@@ -58,7 +63,7 @@ from ..paint import uses_source
 from ..raster import RasterContext
 from ..raster_state import pen_style
 from ..surface import Surface
-from ..transfer import TRANSFER_CALLS
+from ..transfer import TRANSFER_CALLS, TransferMask
 from ..turned_bits import parallelogram
 from . import bitmaps, fixed, variable
 from .adapters import font_record, region_record
@@ -119,13 +124,12 @@ def from_emf(
     target = _Target(mode, device, as_windows=as_windows, fonts=fonts)
     target.extend_limits(metafile.byte_count)
     target.source_device = metafile.header.device, metafile.header.millimetres
-    player = _Converter(metafile, target)
-    found = player.run()
-    if not as_windows:
-        if omissions is not None:
-            omissions.extend(found)
-        elif lost := next((omission for omission in found if not omission.note), None):
-            raise UnsupportedOperation(f"Record {lost.record_index}: {lost.reason}")
+    found = _Converter(metafile, target, strict=omissions is None and not as_windows).run()
+    if target.lost and omissions is None and not as_windows:
+        index, _, reason = target.lost
+        raise UnsupportedOperation(f"Record {index}: {reason}")
+    if omissions is not None:
+        omissions.extend(found)
     records = [*target.frame(metafile.header), *target.records]
     if embed:
         return comments(metafile.to_bytes(), records)
@@ -133,6 +137,22 @@ def from_emf(
 
 
 MASK = 0x00FF0000  # MaskBlt's operation that draws the mask: white where it is set, black elsewhere.
+
+
+# The one selected for a pen that no pen of a WMF can stand for. Its outlines are filled then.
+NO_PEN = fixed.CreatePenIndirect(PS_NULL, 0, 0, 0)
+PEN_RECORDS = (
+    fixed.LineTo,
+    variable.Polyline,
+    variable.Polygon,
+    variable.PolyPolygon,
+    fixed.Rectangle,
+    fixed.RoundRect,
+    fixed.Ellipse,
+    fixed.Arc,
+    fixed.Chord,
+    fixed.Pie,
+)
 
 
 def _halves(rop):
@@ -150,7 +170,8 @@ class _Records:
         self.failed = {}  # The slots in the WMF of objects that couldn't be made.
 
     def omit(self, reason):
-        self.omissions.omit(*self.playing, reason)
+        self.omissions.note(*self.playing, reason)
+        self.backend.lost = self.backend.lost or (*self.playing, reason)  # An error here would fail the drawing call.
 
     def nested(self, metafile, backend, **options):
         return _EmbeddedConverter(metafile, backend, **options)
@@ -168,13 +189,15 @@ class _Records:
         return super().play_record(index, record)
 
     def create_object(self, index, kind, record):
-        # The new object finds no place, so nothing is written for it.
-        if record.object_index < len(self.slots) and self.slots[record.object_index] is None:
+        if not self.backend.as_windows:
+            super().create_object(index, kind, record)
+        # Windows finds no place for an object where there is one already, and writes nothing for it.
+        elif record.object_index < len(self.slots) and self.slots[record.object_index] is None:
             backend = self.backend
             backend.made = None
             super().create_object(index, kind, record)
             handle = self.slots[record.object_index]
-            if not backend.as_windows or handle is not None and not backend.is_null_object(handle):
+            if handle is not None and not backend.is_null_object(handle):
                 return
             # Windows writes an object that it can't make itself too, and uses it.
             if backend.made is None and isinstance(record, emf_bitmaps.ExtCreatePen):
@@ -207,11 +230,11 @@ class _Records:
 class _Converter(_Records, Playback):
     """The EMF's player, which writes objects when the file makes them and never leaves records out for their bounds."""
 
-    def __init__(self, metafile, target):
+    def __init__(self, metafile, target, *, strict):
         header = metafile.header
         left, top, right, bottom = header.frame
         upright = min(left, right), min(top, bottom), max(left, right), max(top, bottom)
-        super().__init__(replace(metafile, header=replace(header, frame=upright)), target)
+        super().__init__(replace(metafile, header=replace(header, frame=upright)), target, strict=strict)
         scales = [
             float32(Fraction(size * pixels, count * millimetres))
             for size, count, pixels, millimetres in zip(
@@ -270,6 +293,7 @@ class _Target(RasterContext):
         self.unwritten = ()  # Kinds of records that Windows leaves out here.
         self.device_bits = False  # The bitmap comes from SetDIBitsToDevice.
         self.lose = None  # Set by the player.
+        self.lost = None  # The first thing that it was told.
         self.mode = mode
         self.page = None
         if MM_TEXT < mode < MM_ISOTROPIC:
@@ -279,14 +303,51 @@ class _Target(RasterContext):
         self.records = []
         self._slots = {}  # Those of the objects by their handles, and of stock objects by their indexes.
         self._stock = {}
+        self._saves = 0
         self._free = []
         self._capacity = 0
         self._pen = None  # The handle of the pen that is selected.
+        self._font = None
+        self._makers = {}  # What gives the record for the pen or font of a handle under the transform of the moment.
+        self._pens = {}  # The arguments that they were made of.
+        self._first = {}  # The records that they were made with.
+        self._shown = {}  # The records of the pen and the font that the WMF has selected.
+        self._outlined = False  # The WMF can't have the pen that the last record needs, so it takes its outlines.
         self._position = None  # The current position that the records so far give the WMF.
 
     @property
     def _bounds(self):
         return LARGEST_CLIP
+
+    def invoke(self, call):
+        self._outlined = False
+        before = None if self.as_windows or self._pen not in self._makers else self._state.snapshot()
+        result = super().invoke(call)
+        if self._outlined:
+            self._outlined = False
+            self._outline(call, before)
+        return result
+
+    def _outline(self, call, state):
+        """Fill the outlines of what a pen draws that no pen of a WMF does."""
+        if call.name in ("stroke_path", "stroke_and_fill_path"):
+            calls = ()
+        else:
+            calls = Call("begin_path", ()), call, Call("end_path", ())
+        context = RasterContext.measuring(state, fonts=self.fonts)
+        for each in (*calls, Call("widen_path", ())):
+            context.invoke(each)
+        figures = [self._figure(figure, close=True) for figure in state.path_figures(close=True)]
+        figures = [figure for figure in figures if len(figure) > 2]
+        if not figures:
+            return
+        self._write(fixed.SaveDC())
+        self._write(fixed.SetPolyFillMode(WINDING))
+        self._show(self._pen, self._pen_brush(self._pen))
+        pen, self._pen = self._pen, None
+        self._polygons(figures)
+        self._pen = pen
+        self._write(fixed.RestoreDC(-1))
 
     # Units
 
@@ -362,6 +423,11 @@ class _Target(RasterContext):
             if isinstance(record, self.unwritten):
                 return False
             record.to_bytes()
+            if not self.as_windows:
+                if isinstance(record, PEN_RECORDS):
+                    self._fit("pen", self._pen)
+                elif isinstance(record, variable.ExtTextOut):
+                    self._fit("font", self._font)
         except FieldError:
             if not self.as_windows:
                 self.lose(f"A WMF has only 16 bits for a number, and one of this {type(record).__name__} needs more")
@@ -399,8 +465,31 @@ class _Target(RasterContext):
         self._objects[result] = prepared
         self._slot(result, record)
 
+    def _fit(self, kind, handle):
+        """Select a pen or font of the size that it has now.
+
+        Windows writes it once, in the size that it has where it is made. A WMF has no transforms, so it takes another
+        object after each that changes the size.
+        """
+        maker = self._makers.get(handle)
+        if maker is None:
+            return
+        record = maker()
+        self._outlined = record is NO_PEN
+        if record == self._shown.get(kind):
+            return
+        self._show(handle, record)
+        self._shown = self._shown | {kind: record}
+
+    def _show(self, handle, record):
+        slot = self._slots.get((handle, record))
+        self._write(fixed.SelectObject(self._slot((handle, record), record) if slot is None else slot))
+
     def _pen_width(self, width):
         return round_half_away(abs(width) * self._scales()[0])
+
+    def _widest(self, width):
+        return round_half_away(abs(width) * max(self._scales()))
 
     def _scales(self):
         """How much longer the transform makes something across and something upright."""
@@ -421,19 +510,68 @@ class _Target(RasterContext):
     def _apply_create_pen(self, call, prepared, result):
         a = call.kwargs
         style = PEN_STYLES.get(a["style"], pen_style(a["style"]))
-        self._made(result, prepared, fixed.CreatePenIndirect(style, self._pen_width(a["width"]), 0, a["color"]))
+
+        def maker():
+            width = self._pen_width(a["width"])
+            if (
+                not self.as_windows
+                and self._widest(a["width"]) > 1
+                and style not in (PS_NULL, PS_INSIDEFRAME)
+                and self._warped
+            ):
+                return NO_PEN
+            return fixed.CreatePenIndirect(style, width, 0, a["color"])
+
+        self._make(result, prepared, maker, call.kwargs)
+
+    def _make(self, result, prepared, maker, arguments):
+        if not self.as_windows:
+            self._makers[result] = maker
+            self._pens[result] = arguments
+            self._first[result] = maker()
+        self._made(result, prepared, maker())
+
+    @property
+    def _warped(self):
+        """Whether the transform makes a circle an ellipse, which no pen of a WMF is."""
+        m11, m12, m21, m22 = map(float, self.mapping.device_world[:4])
+        across, down = hypot(m11, m12), hypot(m21, m22)
+        return not (0.98 < across / (down or 1) < 1.02 and abs(m11 * m21 + m12 * m22) < 0.02 * across * down)
+
+    def _pen_brush(self, handle):
+        """The brush that draws as a pen does."""
+        a = self._pens[handle]
+        style = a.get("brush_style", BS_SOLID)
+        if a.get("bitmap") is not None:
+            return self._dib_brush(BS_PATTERN if style == BS_PATTERN else BS_DIBPATTERN, a["bitmap"], a["color"])
+        return fixed.CreateBrushIndirect(style, a["color"], a.get("hatch", 0) & 0xFFFF)
 
     def _apply_ext_create_pen(self, call, prepared, result):
         a = call.kwargs
-        geometric = a["style"] & 0xF0000
+        geometric = a["style"] & PS_GEOMETRIC
         style = PEN_STYLES.get(a["style"] & 0xF, a["style"] & 0xF)
         color = a["color"]
         if a["brush_style"] == BS_NULL:
             style, color = PS_NULL, 0
         elif a["brush_style"] not in (BS_SOLID, BS_HATCHED):
             color = 0
-        width = self._pen_width(a["width"]) if geometric else 0
-        self._made(result, prepared, fixed.CreatePenIndirect(style, width, 0, color))
+        if style != a["style"] & 0xF and not geometric and not self.as_windows:
+            self.lose("No pen of a WMF has these dashes")
+        solid = style in (PS_SOLID, PS_INSIDEFRAME) and a["brush_style"] == BS_SOLID
+        round_ends = not a["style"] & 0xFF00
+
+        def maker():
+            width = self._pen_width(a["width"]) if geometric else 0
+            if (
+                not self.as_windows
+                and geometric
+                and style != PS_NULL
+                and not (solid and (self._widest(a["width"]) < 2 or round_ends and not self._warped))
+            ):
+                return NO_PEN
+            return fixed.CreatePenIndirect(style, width, 0, color)
+
+        self._make(result, prepared, maker, call.kwargs)
 
     def _apply_create_brush(self, call, prepared, result):
         a = call.kwargs
@@ -450,11 +588,13 @@ class _Target(RasterContext):
         if self.as_windows and DIBHeader.read(self.record.bitmap_info).size < 40:
             self._objects[result] = prepared
             return
-        layout = read_pattern_dib(a["bitmap"], color_usage=a["color_usage"])
-        bitmap, usage = a["bitmap"], a["color_usage"]
+        self._made(result, prepared, self._dib_brush(a["style"], a["bitmap"], a["color_usage"]))
+
+    def _dib_brush(self, style, bitmap, usage):
+        layout = read_pattern_dib(bitmap, color_usage=usage)
         if layout.depth in (16, 32):
             bitmap, usage = encode_dib24(layout.decode()), 0
-        self._made(result, prepared, variable.DibCreatePatternBrush(a["style"], usage, bitmap))
+        return variable.DibCreatePatternBrush(style, usage, bitmap)
 
     def _apply_create_pattern_brush(self, call, prepared, result):
         if self.as_windows:
@@ -469,9 +609,13 @@ class _Target(RasterContext):
 
     def _apply_create_font(self, call, prepared, result):
         font = font_record(call.kwargs["font"])
-        across, down = self._scales()
-        height, width = round_half_away(font.height * down), round_half_away(font.width * across)
-        self._made(result, prepared, variable.CreateFontIndirect(replace(font, height=height, width=width)))
+
+        def maker():
+            across, down = self._scales()
+            height, width = round_half_away(font.height * down), round_half_away(font.width * across)
+            return variable.CreateFontIndirect(replace(font, height=height, width=width))
+
+        self._make(result, prepared, maker, call.kwargs)
 
     def _apply_create_palette(self, call, prepared, result):
         palette = call.kwargs["palette"]
@@ -504,6 +648,10 @@ class _Target(RasterContext):
             record = variable.CreateFontIndirect(
                 Font(height, width, 0, 0, weight, 0, 0, 0, charset, precision, 2, 2, family, face)
             )
+        elif index == 18 and not self.as_windows:
+            record = fixed.CreateBrushIndirect(BS_SOLID, 0xFFFFFF, 0)
+        elif index == 19 and not self.as_windows:
+            record = fixed.CreatePenIndirect(PS_SOLID, 0, 0, 0)
         elif index == 15 and fixed.SelectPalette not in self.unwritten:
             record = variable.CreatePalette(Palette(entries=self._default_palette.entries))
         else:
@@ -519,8 +667,12 @@ class _Target(RasterContext):
         slot = self._slot_of(handle)
         if slot is not None:
             self._write(fixed.SelectObject(slot))
-            if handle.kind == "pen":
-                self._pen = handle
+        if handle.kind == "pen":
+            self._pen = handle
+            self._shown = self._shown | {"pen": self._first.get(handle)}
+        elif handle.kind == "font":
+            self._font = handle
+            self._shown = self._shown | {"font": self._first.get(handle)}
 
     def _apply_select_palette(self, call, prepared, result):
         super()._apply_select_palette(call, prepared, result)
@@ -545,9 +697,12 @@ class _Target(RasterContext):
         super()._apply_delete_object(call, prepared, result)
 
     def _delete(self, handle):
-        slot = self._slots.pop(handle, None)
-        if slot is not None:
-            self._free_slot(slot)
+        self._makers.pop(handle, None)
+        self._first.pop(handle, None)
+        self._pens.pop(handle, None)
+        # Those of other sizes come after the one of the handle itself.
+        for key in [key for key in self._slots if key == handle or isinstance(key, tuple) and key[0] == handle]:
+            self._free_slot(self._slots.pop(key))
 
     def _free_slot(self, slot):
         self._write(fixed.DeleteObject(slot))
@@ -556,10 +711,10 @@ class _Target(RasterContext):
     # Saved DCs
 
     def _capture_saved_state(self):
-        return super()._capture_saved_state(), self._pen, self._position
+        return super()._capture_saved_state(), self._pen, self._font, self._shown, self._position
 
     def _restore_saved_state(self, state):
-        state, self._pen, self._position = state
+        state, self._pen, self._font, self._shown, self._position = state
         super()._restore_saved_state(state)
 
     @property
@@ -591,9 +746,14 @@ class _Target(RasterContext):
 
     def _apply_save_dc(self, call, prepared, result):
         self._write(fixed.SaveDC())
+        self._saves = result
 
     def _apply_restore_dc(self, call, prepared, result):
-        level = -1 if self._ended else call.kwargs["saved_dc"]
+        level = call.kwargs["saved_dc"]
+        # From the last one, as the DC of whoever plays the WMF can have saved states already.
+        level, self._saves = (level - self._saves - 1, level - 1) if level > 0 else (level, self._saves + level)
+        if self._ended:
+            level = -1
         self._ended = False
         self._write(fixed.RestoreDC(level))
 
@@ -831,11 +991,13 @@ class _Target(RasterContext):
         if not self._state.path:
             self._state.path = None
             return
-        selected = self._pen
+        selected, self._pen = self._pen, None
         self._write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
         self._apply_stroke_and_fill_path(call, prepared, result)
         slot = self._slot_of(selected) if selected is not None else None
         self._write(fixed.SelectObject(self._stock_slot(BLACK_PEN) if slot is None else slot))
+        self._pen = selected
+        self._shown = self._shown | {"pen": self._first.get(selected)}
 
     # The clip
 
@@ -899,6 +1061,9 @@ class _Target(RasterContext):
 
     def _apply_offset_clip_region(self, call, prepared, result):
         super()._apply_offset_clip_region(call, prepared, result)
+        if not self.as_windows:
+            self._write_clip()  # A part of it can stay where it is, or lie beyond the numbers of a WMF till now.
+            return
         x, y = self.mapping.clip_displacement(**call.kwargs)
         self._write(fixed.OffsetClipRgn(y=y, x=x))
 
@@ -950,7 +1115,7 @@ class _Target(RasterContext):
     def _turned(self, call):
         """A turned picture is written as one of the box around it, clipped to its outline."""
         a = call.kwargs
-        if call.name == "pat_blt" and uses_source(a["rop"]):
+        if call.name == "pat_blt" and uses_source(a["rop"]) or call.name == "mask_blt" and not self._masks(a):
             return
         if call.name == "plg_blt":
             upper_left, upper_right, lower_left = a["points"]
@@ -1038,13 +1203,26 @@ class _Target(RasterContext):
         context.invoke(Call(call.name, tuple(arguments.items())))
         return encode_dib24(RGBBitmap(width, height, context.image.convert("RGB").tobytes()))
 
+    def _masks(self, a):
+        """Whether a mask is one that the EMF draws with: it has a bit for all of the picture."""
+        if a["mask"] is None or self.as_windows:
+            return True
+        mask = read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.max_bitmap_pixels)
+        chosen = a["rop"] >> 16 & 0xFF != a["rop"] >> 24
+        size = a["src_size"] or (a["width"], a["height"])
+        place = TransferMask(mask, a["mask_x"], a["mask_y"])
+        return mask.depth == 1 and mask.complete and not (chosen and not place.holds(*size))
+
     def _transfer_mask_blt(self, a):
+        if not self._masks(a):
+            return
         passes = self._passes("mask_blt", a)
         place = self._size(a["x"], a["y"], a["width"], a["height"])
         across, down = a["src_size"] or (a["width"], a["height"])
         source, x, y = a["source"], a["src_x"], a["src_y"]
         if source is None and a["mask"] is not None:
-            source, x, y = self._bitmap(a["mask"], a["mask_usage"])[0], a["mask_x"], a["mask_y"]
+            colors = None if self.as_windows else ((0, 0, 0), (255, 255, 255))  # A mask's own mean nothing.
+            source, x, y = self._bitmap(a["mask"], a["mask_usage"], colors)[0], a["mask_x"], a["mask_y"]
         elif source is not None and a["mask"] is None:
             source = self._bitmap(source, 0)[0]
         for rop, drawing in passes:
@@ -1105,8 +1283,8 @@ class _Target(RasterContext):
     def _transfer_stretch_dib(self, a):
         self._transfer_dib_stretch_blt(a, a["color_usage"], bottom_up=True)
 
-    def _bitmap(self, bitmap, usage):
-        """A bitmap in a form that a WMF always draws, and its height."""
+    def _bitmap(self, bitmap, usage, colors=None):
+        """A bitmap in a form that a WMF always draws, and its height. It can be given other ``colors``."""
         layout = read_dib(BitmapData("dib", bitmap.data), color_usage=usage, max_pixels=self.max_bitmap_pixels)
         if not layout.complete:
             raise RejectedBitmap("The bitmap ends early")
@@ -1114,8 +1292,9 @@ class _Target(RasterContext):
         layout = layout.with_palette(self._state.palette.colors())
         if layout.depth in (16, 32) or header.compression != Compression.RGB:
             return encode_dib24(layout.decode()), layout.height
-        colors = b"".join(bytes((blue, green, red, 0)) for red, green, blue in layout.colors)
-        if usage or header.size < 40:
+        given = colors is not None
+        colors = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colors or layout.colors)
+        if usage or header.size < 40 or given:
             info = dib_header(layout.width, layout.height, layout.depth)
             if self.as_windows and usage == DIB_PAL_INDICES:
                 colors = b""
