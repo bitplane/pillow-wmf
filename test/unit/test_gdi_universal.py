@@ -12,6 +12,7 @@ from pillow_wmf import FontCollection, FontFace
 from pillow_wmf.complex_text import ComplexRun, has_complex
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
+from pillow_wmf.text_layout import TextRun
 
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
 FILES = {
@@ -34,7 +35,7 @@ def context_of(face):
 def run(face, text, advances=(), measuring=False):
     """The laid out text, in units of the font."""
     preparation, request = context_of(face)
-    return ComplexRun(replace(preparation, measuring=measuring), *request, text, False, (0, 0), 24, 0, advances)
+    return ComplexRun(replace(preparation, measuring=measuring), TextRun(*request, text, advances=advances), False)
 
 
 def shown(text, face="Universal Syllables"):
