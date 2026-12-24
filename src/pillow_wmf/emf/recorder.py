@@ -548,6 +548,18 @@ class Recorder(TraceContext):
             records.append(record)
         return entry.slot, entry
 
+    def follow_table(self, slots: dict[int, int], capacity: int) -> None:
+        """Take over the handle table of records that stand in the file in place of this recorder's own.
+
+        ``slots`` has the slot of each handle that is still in it, by serial number.
+        """
+        state = self._state = self._state.snapshot()
+        objects = {serial: replace(entry, slot=slots.get(serial)) for serial, entry in state.file.objects.items()}
+        for serial, entry in state.file.objects.items():
+            if entry is state.palette_object:
+                state.palette_object = objects[serial]
+        state.file = replace(state.file, objects=objects, free=(), capacity=max(capacity, state.file.capacity))
+
     # Geometry ----------------------------------------------------------------
 
     def _device(self, state: _State, x: int, y: int) -> tuple[int, int]:

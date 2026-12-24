@@ -103,6 +103,13 @@ REFUSALS = {
         "Recorder.set_smoothing_mode",
         "set_smoothing_mode: version 1.0 has only one kind of anti-aliasing",
     ): NO_RECORD,
+    ("emfplus/replay.py", "Replay.draw_image", "version 1.0 has no effects"): NO_RECORD,
+    ("emfplus/replay.py", "Replay.smoothing_record", "version 1.0 has only one kind of anti-aliasing"): NO_RECORD,
+    (
+        "emfplus/replay.py",
+        "play",
+        "An EMF+ file plays into a new emfplus.Recorder alone so far, and without a rect",
+    ): "#699",
     (
         "emfplus/object_table.py",
         "_Form._of_windows",
