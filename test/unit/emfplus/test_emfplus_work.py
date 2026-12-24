@@ -16,7 +16,17 @@ from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emf import Metafile, bitmaps
 from pillow_wmf.emf import fixed as gdi
-from pillow_wmf.emfplus import Graphics, Points, Writer, dib_scaling, fixed, gdi_records, image_records, tiff_files
+from pillow_wmf.emfplus import (
+    Graphics,
+    Points,
+    Writer,
+    dib_scaling,
+    fixed,
+    gdi_records,
+    image_records,
+    sampling,
+    tiff_files,
+)
 from pillow_wmf.emfplus.brushes import PathGradientBrush, SolidBrush
 from pillow_wmf.emfplus.constants import InterpolationMode, MetafileType, PixelFormat, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints, DrawLines, DrawString, FillRects
@@ -248,6 +258,7 @@ TRANSFORMS = (
 @pytest.mark.parametrize("transform", TRANSFORMS)
 def test_only_what_shows_of_a_scaled_bitmap_is_calculated(transform, mode, destination, monkeypatch):
     metafile = scaled_bitmap(transform, destination)
+    monkeypatch.setattr(sampling, "LONG_ROW", 1 << 30)  # Whole rows would take little work for each pixel.
 
     def played():
         graphics = Graphics(SIZE, SIZE)
