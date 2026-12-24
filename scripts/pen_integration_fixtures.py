@@ -1,6 +1,7 @@
 """Original geometry for fractional ellipse and collapsed-pen integration tests."""
 
-from pillow_wmf import Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
 from pillow_wmf.constants import BS_NULL, BS_SOLID, MM_ANISOTROPIC, PS_INSIDEFRAME
 
 

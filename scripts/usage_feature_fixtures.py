@@ -12,12 +12,13 @@ has no picture of its own, so that playback is seen to continue.
 import struct
 from dataclasses import replace
 
+from verbatim_recorder import EagerRecorder as Recorder
+
 from pillow_wmf import Metafile
 from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.emf import Metafile as EnhancedMetafile
 from pillow_wmf.emf import bitmaps, fixed, variable
 from pillow_wmf.mapping import REFERENCE_DEVICE
-from pillow_wmf.wmf import Recorder
 from pillow_wmf.wmf import fixed as wmf_fixed
 from pillow_wmf.wmf.objects import Palette
 
@@ -225,13 +226,13 @@ def blit_sheet():
 
 
 def background_sheet():
-    """Background modes 1, 2 and 65535 with forward and backward diagonal hatches, dashes and dots."""
+    """Background modes 1, 2 and -1 with forward and backward diagonal hatches, dashes and dots."""
     r = Recorder()
     r.select_object(r.create_pen(PS_NULL, 0, 0))
     r.select_object(r.create_brush(BS_SOLID, RED, 0))
     r.rectangle(0, 0, 129, 129)
     r.set_background_color(GREEN)
-    for row, mode in enumerate((TRANSPARENT, OPAQUE, 65535)):
+    for row, mode in enumerate((TRANSPARENT, OPAQUE, -1)):
         y = 4 + row * 42
         r.set_background_mode(mode)
         r.select_object(r.create_pen(PS_NULL, 0, 0))

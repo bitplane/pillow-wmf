@@ -31,8 +31,8 @@ class EncodedText:
         if not isinstance(self.data, bytes):
             raise TypeError("Encoded text must contain bytes")
 
-    def __bool__(self):
-        return bool(self.data)
+    def __len__(self):
+        return len(self.data)
 
 
 @dataclass(frozen=True)
@@ -46,8 +46,8 @@ class GlyphIndices:
         if any(not 0 <= index <= 65535 for index in self.indices):
             raise ValueError("Glyph indices must fit unsigned words")
 
-    def __bool__(self):
-        return bool(self.indices)
+    def __len__(self):
+        return len(self.indices)
 
 
 @dataclass(frozen=True)
@@ -75,8 +75,8 @@ class UnicodeText:
     def utf16(self) -> bytes:
         return b"".join(ord(unit).to_bytes(2, "little") for unit in self.text)
 
-    def __bool__(self):
-        return bool(self.text)
+    def __len__(self):
+        return len(self.text)
 
 
 @dataclass(frozen=True)
@@ -224,3 +224,27 @@ class BitmapData:
             table = b"".join(bytes((grey, grey, grey, 0)) for grey in greys)
         header = pack("IiiHHIIiiII", 40, width, height, 1, depth, 0, stride * height, 0, 0, 0, 0)
         return cls("dib", header + table + image.tobytes("raw", layout, stride, -1))
+
+
+@dataclass(frozen=True, eq=False)
+class PlayedSource(BitmapData):
+    """The source of a transfer that is played, with the record that it is from.
+
+    Windows plays some records with other calls than ours, which shows when those are recorded.
+    ``bitmap`` is what the record holds, even if the call draws something else.
+    """
+
+    bitmap: BitmapData
+    record: object
+
+    @classmethod
+    def of(cls, record, bitmap: BitmapData, drawn: BitmapData | None = None) -> "PlayedSource":
+        """``drawn`` is what the call transfers, if it isn't the bitmap."""
+        drawn = drawn or bitmap
+        return cls(drawn.format, drawn.data, bitmap, record)
+
+    def __eq__(self, other):
+        """It stands for the bitmap that is transferred."""
+        return isinstance(other, BitmapData) and (self.format, self.data) == (other.format, other.data)
+
+    __hash__ = BitmapData.__hash__

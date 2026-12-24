@@ -137,6 +137,7 @@ on:
           - missing-styles
           - damaged-recording
           - opengl
+          - face-metrics
   push:
     branches: [master]
     paths:

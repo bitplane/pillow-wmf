@@ -1,5 +1,5 @@
 """Calls that record nothing, or less than they are given: damaged bitmaps, colour usages that there are not, objects
-that could not be made, and coordinates at the ends of their range.
+that could not be made, parts of a source, and coordinates at the ends of their range.
 
 * ``played``: files of a few records, for a player to play into a DC that records.
 * ``CALLED``: the same bitmaps given to the functions themselves, and other objects that may not be made.
@@ -27,6 +27,12 @@ BOUNDS = (0, 0, 127, 127)
 USAGES = (1, 2, 3, 4, 255, 0x10000)
 # The transforms a blit's source may have, by the width and height of the blit.
 SIZES = ((18, 12), (0, 12), (18, 0), (0, 0), (-18, 12))
+# Parts of a source: x, y, width and height, some of them outside its 16x12 pixels.
+PARTS = (
+    *((5, 4, 6, 3), (15, 11, 1, 1), (-3, -2, 8, 7), (12, 9, 9, 8), (-4, -4, 24, 20), (5, 4, 0, 0)),
+    *((16, 4, 3, 3), (20, 4, 3, 3), (-9, 4, 3, 3), (5, 40, 3, 3), (5, -40, 3, 3), (11, 7, -6, -3), (30, 30, -40, 3)),
+)
+PART_SCALES = ((1.0, 1.0), (0.3, 0.7), (1.7, 1.3), (-0.6, 1.0))
 SCALES = ((2.0, 2.0), (0.5, 0.5), (-1.0, 1.0), (1.0, 3.0), (0.0, 1.0))
 
 
@@ -41,6 +47,11 @@ def bitmaps_given():
     _, head, bits = next(_DIBS["sources"]())
     for usage in USAGES:
         yield f"usage-{usage}", head, bits, usage
+    for depth in (8, 16, 24, 32):  # The other way up.
+        pixels = bytes(range(1, 1 + (WIDTH * depth + 31) // 32 * 4 * HEIGHT)) if depth > 8 else bits
+        colors = head[40:] if depth == 8 else b""
+        top = _DIBS["info"](width=WIDTH, height=-HEIGHT, depth=depth, used=len(colors) // 4)
+        yield f"top-depth{depth}", top + colors, pixels, 0
 
 
 # Enhanced metafiles
@@ -92,6 +103,30 @@ def _emf_blits(head, bits, usage, scale=(1.0, 1.0), size=(18, 12)):
     for name, (cls, values, *blocks) in records.items():
         fields = {key: value for key, value in (place | values).items() if key in cls.fields}
         yield name, [_emf_record(cls, fields, *blocks)]
+
+
+def _emf_parts():
+    """(name, records) of blits of a part of a bitmap that has a colour of its own for each pixel."""
+    pixels = b"".join(bytes((16 * x, 16 * y, 8 * (x + y))) for y in range(12) for x in range(16))
+    source = _DIBS["info"](width=16, height=12, depth=24, used=0), pixels
+    for scale in PART_SCALES:
+        for part in PARTS:
+            place = dict(zip(bitmaps.BOUNDS, BOUNDS, strict=True)) | {"x": 10, "y": 20, "width": 18, "height": 12}
+            place |= dict(zip(("src_x", "src_y", "src_width", "src_height"), part, strict=True))
+            place |= {"src_m11": scale[0], "src_m22": scale[1], "background": 0xFFFFFF}
+            stretch = place | {"rop": SRCCOPY}
+            whole = stretch | {"width": part[2], "height": part[3]}
+            blend = place | {"blend": 0xFF0000}
+            for name, cls, values in (
+                (
+                    "bit_blt",
+                    bitmaps.BitBlt,
+                    {key: whole[key] for key in whole if key[:7] not in ("src_wid", "src_hei")},
+                ),
+                ("stretch_blt", bitmaps.StretchBlt, stretch),
+                ("alpha_blend", bitmaps.AlphaBlend, blend),
+            ):
+                yield f"{name} part {scale} {part}", [_emf_record(cls, values, source)]
 
 
 def _emf_transfers(head, bits, usage):
@@ -204,11 +239,21 @@ SHEETS = (
     *("emf-far-frames", "emf-transfer-refused-blends", "emf-transfer-refused-sources", "emf-turned-refused"),
 )
 
+# Files of the tests in which all is sound.
+SOUND = (
+    *("usage-rop2", "usage-background-modes", "usage-records", "usage-extents", "usage-blits", "rare-forms"),
+    *("state-review-unknown-modes", "state-review-lines-after-text", "state-review-null-frame_region-core-dib"),
+    *("palette-state-1-device", "palette-state-1-brush", "palette-entry-flags-1", "palette-colorref-mutation"),
+    *("cp932-pdy", "dbcs-pdy", "text-layout-and-clip", "text-scaled-spacing", "region-clip-restore", "layout-clip-1"),
+    *("mirrored-shapes", "poly-polygon-nested-winding-same", "flood-topology-0-diagonal"),
+    *("dib-brush-state-restore", "escape-rgb-device", "saved-image-rgb"),
+)
+
 
 def sheets():
     """(name, file) of the test files, with the damaged WMFs."""
     folder = _SCRIPTS.parent / "test/compatibility"
-    for name in SHEETS:
+    for name in (*SHEETS, *SOUND):
         kind = "emf" if name.startswith("emf-") else "wmf"
         yield f"{kind} sheet {name}", (folder / kind / f"{name}.{kind}").read_bytes()
     for path in sorted((folder / "wmf/malformed-records").glob("*.wmf")):
@@ -233,6 +278,8 @@ def played():
             for operation, records in _emf_blits(head, bits, 0, scale, size):
                 if not operation.endswith("-patcopy"):
                     yield f"emf {operation} scale {scale} {size}", _emf(records)
+    for name, records in _emf_parts():
+        yield f"emf {name}", _emf(records)
     for style in range(12):
         for hatch in (0, 6, 12):
             yield (

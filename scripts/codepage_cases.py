@@ -4,8 +4,9 @@ from io import BytesIO
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Font, Recorder
+from pillow_wmf import Font
 
 SINGLE_BYTE = {
     1255: (177, 5, bytes.fromhex("E0 FA A4")),

@@ -1,6 +1,7 @@
 """Asymmetric layout probes: points, edges, state and bitmap orientation."""
 
-from pillow_wmf import Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.wmf.objects import Region, Scan
 

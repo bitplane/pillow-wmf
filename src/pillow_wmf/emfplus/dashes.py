@@ -1,10 +1,15 @@
 """Dash patterns, cut from flattened outlines in GDI+'s way."""
 
-from collections.abc import Callable, Iterator
+from array import array
+from collections.abc import Callable, Iterator, Sequence
+from itertools import chain, islice
 from math import ceil, isfinite, sqrt
 
-from ..budget import charge_geometry_points
+from ..budget import charge_geometry_points, hold_memory
+from ..geometry import kept, stretch
+from ..limits import DASH_POINT_BYTES
 from ..numeric import float32
+from ..points import PointArray
 from .constants import DashCap
 from .outline import DASH, LINE, Outline
 from .penstyle import PenStyle
@@ -21,11 +26,11 @@ def _remainder(value: float, period: float) -> float:
     return sub(period, rest) if value < 0 and rest > 0 else rest
 
 
-def _lengths(points: tuple[PointF, ...]) -> list[float] | None:
+def _lengths(points: Sequence[PointF]) -> Sequence[float] | None:
     """The length of the line to each point, the first one from the last, or None without any."""
     if len(points) < 2 or all(point == points[0] for point in points):
         return None
-    result = []
+    result = array("f")
     before = next(point for point in reversed(points) if point != points[0])
     for x, y in points:
         across, down = sub(x, before[0]), sub(y, before[1])
@@ -79,7 +84,7 @@ class _Pattern:
         self._look_ahead()
 
 
-def _cut(points, closed: bool, lengths: list[float], pattern: _Pattern) -> Iterator[list[PointF]]:
+def _cut(points: Sequence[PointF], closed: bool, lengths: Sequence[float], pattern: _Pattern) -> Iterator[list[PointF]]:
     count = len(points)
     if closed and points[0] == points[-1]:
         count -= 1
@@ -172,16 +177,16 @@ def dashed(
     placed = outline.transformed(matrix)
     if pen.world:
         placed = placed.transformed(inverse)
-    points: list[PointF] = []
+    points = array("f")
     types = bytearray()
     drawn = False
     for part in placed.figures():
-        figure = placed.points[part.first : part.last + 1]
+        figure = stretch(placed.points, part.first, part.last + 1)
         sides = _lengths(figure)
         if sides is None:
             continue
         total = 0.0
-        for side in sides[1:]:
+        for side in islice(sides, 1, None):
             total = add(total, side)
         offset = f32(width * pen.dash_offset)
         if part.closed:
@@ -198,13 +203,14 @@ def dashed(
             reserved -= len(dash)
             if reserved < 0:
                 return None
-            kept = keep(dash)
+            shown = keep(dash)
             if first is None:
-                first = dash[0], len(types) if kept else None
-            last = dash[-1], len(types) + len(dash) - 1 if kept else None
-            if kept:
-                points += dash
+                first = dash[0], len(types) if shown else None
+            last = dash[-1], len(types) + len(dash) - 1 if shown else None
+            if shown:
+                points.extend(chain.from_iterable(dash))
                 types += bytes((DASH, *(LINE | DASH,) * (len(dash) - 1)))
+        hold_memory(DASH_POINT_BYTES * len(types))
         if first is None:
             continue
         drawn = True
@@ -215,5 +221,5 @@ def dashed(
                     types[position] &= ~DASH
     if not drawn:
         return None
-    result = Outline(tuple(points), bytes(types), outline.winding)
+    result = Outline(kept(PointArray.of(points), "f"), bytes(types), outline.winding)
     return result if pen.world else result.transformed(inverse)

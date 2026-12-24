@@ -10,6 +10,7 @@ from pillow_wmf import FontCollection, FontFace
 from pillow_wmf.complex_text import ComplexRun, has_complex, itemize_letters
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
+from pillow_wmf.text_layout import TextRun
 
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
 FILES = {
@@ -47,7 +48,7 @@ def context_of(face):
 def run(face, text, advances=()):
     """The laid out text, in units of the font."""
     preparation, request = context_of(face)
-    return ComplexRun(preparation, *request, text, False, (0, 0), 24, 0, advances)
+    return ComplexRun(preparation, TextRun(*request, text, advances=advances), False)
 
 
 def shown(face, text, advances=()):
@@ -431,9 +432,7 @@ def test_rules_of_the_font_for_letters_alone_count():
 
 def test_a_recording_dc_measures_these_letters_as_they_are_beside_arabic_too():
     preparation, request = context_of("Devanagari")
-    measured = ComplexRun(
-        replace(preparation, measuring=True), *request, "\u0628" + KA + SIGN_I, False, (0, 0), 24, 0, ()
-    )
+    measured = ComplexRun(replace(preparation, measuring=True), TextRun(*request, "\u0628" + KA + SIGN_I), False)
     drawn = [glyph for item in measured.items if 0 not in item.characters for glyph in item.glyphs]
     cmap = measured.strike.cmap
     assert drawn == [cmap[ord(KA)], cmap[ord(SIGN_I)]]

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, make_dataclass
 from typing import ClassVar, NamedTuple
 
 from .._values import freeze_fields
-from ..binary import FormatError, Limits, Reader, ResourceLimitError, pack
+from ..binary import FormatError, Reader, ResourceLimitError, pack
 from .constants import RecordType
 
 RECORD_CLASSES: dict[RecordType, type["Record"]] = {}
@@ -100,7 +100,7 @@ class Record:
         return envelope(int(self.kind), self.flags, self.body())
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         raise NotImplementedError
 
 
@@ -151,7 +151,7 @@ class FixedRecord(Record):
         return pack_fields(self, self.fields)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         return cls(**read_fields(reader, cls.fields), **cls.split_flags(flags), trailing=reader.rest())
 
 
@@ -194,21 +194,21 @@ class UnknownRecord:
         return envelope(self.type, self.flags, self.data)
 
 
-def interpret_record(kind: int, flags: int, data: bytes, limits: Limits) -> Record | None:
+def interpret_record(kind: int, flags: int, data: bytes) -> Record | None:
     """The typed fields playback reads, even if they cannot reproduce the bytes; None without any."""
     cls = RECORD_CLASSES.get(kind)
     if cls is None:
         return None
     try:
-        return cls.read(flags, Reader(data), limits)
-    except ResourceLimitError as error:
-        raise ResourceLimitError(f"{cls.kind.name}: {error}") from error
+        return cls.read(flags, Reader(data))
+    except ResourceLimitError:
+        raise
     except FormatError:
         return None
 
 
-def decode_record(kind: int, flags: int, data: bytes, limits: Limits) -> Record | UnknownRecord:
-    record = interpret_record(kind, flags, data, limits)
+def decode_record(kind: int, flags: int, data: bytes) -> Record | UnknownRecord:
+    record = interpret_record(kind, flags, data)
     if record is None:
         return UnknownRecord(kind, flags, data)
     # Fields that do not encode identically, such as a signalling NaN that some

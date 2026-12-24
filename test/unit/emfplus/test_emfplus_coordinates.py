@@ -1,7 +1,9 @@
 """Pages, world transforms, containers and saved states, up to the pixels they lead to."""
 
 import random
-from math import inf, isfinite, nan
+from fractions import Fraction
+from math import copysign, inf, isfinite, isnan, nan, nextafter
+from struct import pack, unpack
 
 import pytest
 
@@ -15,7 +17,7 @@ from pillow_wmf.emfplus.drawing import DrawEllipse, DrawLines, DrawRects, FillEl
 from pillow_wmf.emfplus.inks import SolidInk
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.saves import SavedStates
-from pillow_wmf.emfplus.single import GENERAL, IDENTITY, SCALES, TRANSLATES, Matrix, divide, f32
+from pillow_wmf.emfplus.single import GENERAL, IDENTITY, SCALES, TRANSLATES, Matrix, add, divide, f32
 from pillow_wmf.mapping import ReferenceDevice
 
 DEVICE = ReferenceDevice((1280, 1024), (320, 256))
@@ -55,6 +57,31 @@ def square(left=0.0, top=0.0, size=2.0):
 def sixteenths(value):
     """GDI+ rounds to a 256th of a pixel, and then up."""
     return (int((value * 256 + 0.5) // 1) + 15) >> 4
+
+
+def floor_single(value):
+    """The largest single that is not above an exact number, by trying those next to it."""
+    nearest = unpack("<i", pack("<f", value))[0]
+    order = (0x80000000 - (nearest & 0xFFFFFFFF)) if nearest < 0 else nearest
+    for each in (order + 1, order, order - 1):
+        single = unpack("<f", pack("<I", each if each >= 0 else 0x80000000 - each))[0]
+        if single <= value:
+            return single
+
+
+def test_singles_are_rounded_towards_minus_infinity():
+    chance = random.Random(625)
+    steps = 0.0, 2.0**-24, -(2.0**-24), 2.0**-25, 3 * 2.0**-25, 2.0**-52, -(2.0**-53), chance.random()
+    powers = *range(-150, -120), *range(-3, 25), 100, 126
+    for value in (sign * (1 + step) * 2.0**power for sign in (1, -1) for step in steps for power in powers):
+        assert f32(value) == floor_single(value), value.hex()
+        first, second = f32(value), f32(chance.choice((-value, 1.0, 2.0**-140)) * chance.random())
+        assert add(first, second) == floor_single(Fraction(first) + Fraction(second)), (first, second)
+    largest = (2 - 2.0**-23) * 2.0**127
+    assert f32(largest) == f32(nextafter(largest, inf)) == f32(1e300) == largest
+    assert f32(-largest) == -largest and f32(nextafter(-largest, -inf)) == f32(-1e300) == -inf
+    assert f32(-inf) == -inf and f32(inf) == inf and isnan(f32(nan))
+    assert copysign(1.0, f32(0.0)) == 1 and copysign(1.0, f32(-0.0)) == -1
 
 
 # What GDI+ itself wrote into the GDI half of a dual file, for the rectangle

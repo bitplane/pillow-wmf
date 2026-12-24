@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from .._values import freeze_fields
-from ..binary import FormatError, Limits, Reader, ResourceLimitError, pack
+from ..binary import FormatError, Reader, ResourceLimitError, pack
+from ..budget import hold_memory
+from ..limits import PEN_NUMBER_BYTES
 from ..numeric import float32
 from .constants import VERSION_1_1, ObjectType
 from .encodings import check_count, pack_padding, pack_text, read_padding, read_text
@@ -49,7 +51,7 @@ class GraphicsObject:
         return prefix + self.payload() + self.trailing
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         """Constructor arguments from the data after the version and type."""
         raise NotImplementedError
 
@@ -66,7 +68,7 @@ class UnknownObject:
         return self.data
 
 
-def read_object(object_type: int, data: bytes, limits: Limits) -> GraphicsObject:
+def read_object(object_type: int, data: bytes) -> GraphicsObject:
     """The typed object, which takes all of ``data``, or FormatError."""
     reader = Reader(data)
     version = reader.unpack("I")[0]
@@ -74,22 +76,22 @@ def read_object(object_type: int, data: bytes, limits: Limits) -> GraphicsObject
     cls = OBJECT_CLASSES.get((object_type, variant))
     if cls is None:
         raise FormatError(f"Unknown object type {object_type} ({variant})")
-    values = cls.read_payload(reader, limits)
+    values = cls.read_payload(reader)
     return cls(**values, version=version, trailing=reader.rest())
 
 
-def interpret_object(object_type: int, data: bytes, limits: Limits) -> GraphicsObject | None:
+def interpret_object(object_type: int, data: bytes) -> GraphicsObject | None:
     """The typed fields playback reads, even if they cannot reproduce the bytes; None without any."""
     try:
-        return read_object(object_type, data, limits)
+        return read_object(object_type, data)
     except ResourceLimitError:
         raise
     except FormatError:
         return None
 
 
-def decode_object(object_type: int, data: bytes, limits: Limits) -> GraphicsObject | UnknownObject:
-    value = interpret_object(object_type, data, limits)
+def decode_object(object_type: int, data: bytes) -> GraphicsObject | UnknownObject:
+    value = interpret_object(object_type, data)
     try:
         exact = value is not None and value.to_bytes() == data
     except ValueError:
@@ -97,10 +99,10 @@ def decode_object(object_type: int, data: bytes, limits: Limits) -> GraphicsObje
     return value if exact else UnknownObject(object_type, data)
 
 
-def read_sized_object(object_type: int, reader: Reader, limits: Limits) -> GraphicsObject:
+def read_sized_object(object_type: int, reader: Reader) -> GraphicsObject:
     """An object within another, preceded by its size in bytes."""
     size = reader.unpack("I")[0]
-    return read_object(object_type, reader.take(size), limits)
+    return read_object(object_type, reader.take(size))
 
 
 def pack_sized_object(value: GraphicsObject) -> bytes:
@@ -108,8 +110,9 @@ def pack_sized_object(value: GraphicsObject) -> bytes:
     return pack("I", len(data)) + data
 
 
-def read_floats(reader: Reader, limits: Limits, what: str) -> tuple[float, ...]:
+def read_floats(reader: Reader, what: str) -> tuple[float, ...]:
     count = check_count(reader.unpack("I")[0], reader, 4, what)
+    hold_memory(PEN_NUMBER_BYTES * count)
     return reader.unpack(f"{count}f")
 
 
@@ -136,7 +139,7 @@ class Font(GraphicsObject):
         return fields + family + pack_padding(len(family), self.padding)
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         em_size, unit, style, reserved, length = reader.unpack("fIiII")
         family = read_text(reader, length)
         return {
@@ -198,7 +201,7 @@ class StringFormat(GraphicsObject):
         )
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         names = (
             "flags",
             "language",
@@ -238,7 +241,7 @@ class ImageAttributes(GraphicsObject):
         return pack("IIIiI", before, self.wrap_mode, self.clamp_color, self.object_clamp, after)
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         before, wrap_mode, clamp_color, object_clamp, after = reader.unpack("IIIiI")
         return {
             "wrap_mode": wrap_mode,

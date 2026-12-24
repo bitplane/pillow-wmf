@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
-from .binary import FormatError, Limits, Reader, pack
+from .binary import FormatError, Reader, pack
 from .constants import RecordType
 from .objects import BitmapData
 from .records import Record, dispatched_kind, register
@@ -63,7 +63,7 @@ class Blit(Record):
         return function
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         without_source = reader.remaining // 2 == function >> 8
         rop = reader.unpack("I")[0]
         dimensions = {}
@@ -159,7 +159,7 @@ class SetDibToDev(Record):
         )
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         usage, scans, start, src_y, src_x, height, width, y, x = reader.unpack("9H")
         return cls(
             x,
@@ -210,7 +210,7 @@ class StretchDib(Record):
         ) + (b"" if self.source is None else self.source.data)
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         if reader.remaining < 30:  # Playback's minimum, beyond the 22 fixed bytes.
             raise FormatError("Truncated StretchDIB record")
         rop, usage, src_height, src_width, src_y, src_x, height, width, y, x = reader.unpack("IH8h")

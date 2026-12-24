@@ -4,8 +4,7 @@ from io import BytesIO
 from struct import pack
 
 from PIL import Image
-
-from pillow_wmf import Recorder
+from verbatim_recorder import EagerRecorder as Recorder
 
 
 def escapes():

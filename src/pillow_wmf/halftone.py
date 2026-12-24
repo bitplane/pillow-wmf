@@ -101,11 +101,10 @@ def classify_content(bitmap, x, y, width, height, *, depth=24):
     limit = 20 if stride == 6 else remaining >> 3
     colours = set()
     replicate = False
-    row_bytes = _rgb_row_reader(bitmap, x, width)
     previous = None
     for sy in range(y, y + height, stride):
         before = len(colours)
-        row = row_bytes(sy) if row_bytes else None
+        row = bitmap.run(sy, x, x + width) if bitmap.direct else None
         if row is None:
             samples = (bitmap.pixel(sx, sy) for sx in range(x, x + width))
         elif row == previous:
@@ -138,14 +137,6 @@ def _row_colours(row):
     if len(row) > 192:
         charge_bitmap_work(len(row) // 3 * FILTERED_PIXEL_WORK)
         yield from dict.fromkeys(zip(row[192::3], row[193::3], row[194::3], strict=True))
-
-
-def _rgb_row_reader(bitmap, x, width):
-    """A reader of rows of a plain RGB bitmap as bytes, from column ``x``; None for other sources."""
-    if type(bitmap) is not RGBBitmap:
-        return None
-    pixels, stride = bitmap.pixels, 3 * bitmap.width
-    return lambda y: pixels[y * stride + 3 * x : y * stride + 3 * (x + width)]
 
 
 def halftone_bitmap(bitmap, x, y, sw, sh, width, height, *, content=None):
@@ -286,9 +277,9 @@ class HalftoneExpansion(Source):
             and isinstance(bitmap, HalftoneReduction)
             and not bitmap.shrink_x
             and not bitmap.shrink_y
-            and type(bitmap.bitmap) is RGBBitmap
+            and bitmap.bitmap.direct
         ):
-            sharpen = type(self)._sharp_rgb
+            sharpen = type(self)._sharp_rgb if type(bitmap.bitmap) is RGBBitmap else type(self)._sharp_runs
         self.sharp = _instance_cache(self, sharpen, bitmap.width)
         self.horizontal = _instance_cache(self, type(self)._horizontal, width)
         self.vertical = _instance_cache(self, type(self)._vertical, bitmap.width)
@@ -309,6 +300,16 @@ class HalftoneExpansion(Source):
                 ),
             )
             for i in range(offset, offset + 3)
+        )
+
+    def _sharp_runs(self, x, y):
+        """``_sharp_rgb`` for other bitmaps that hold their pixels."""
+        if not (self.source_left < x < self.source_right - 1 and self.source_top < y < self.source_bottom - 1):
+            return self._sharp(x, y)
+        run, x, y = self.bitmap.bitmap.run, self.bitmap.x + x, self.bitmap.y + y
+        above, row, below = run(y - 1, x, x + 1), run(y, x - 1, x + 2), run(y + 1, x, x + 1)
+        return tuple(
+            max(0, min(255, (12 * row[c + 3] - row[c] - row[c + 6] - above[c] - below[c]) >> 3)) for c in range(3)
         )
 
     def _sharp(self, x, y):
@@ -426,9 +427,9 @@ def cell_weights(source_length, destination_length, index, first, stop):
     return (_small_cell_weights if few else _cell_weights)(source_length, destination_length, index, first, stop)
 
 
-def _weighted_slice(pixels, start, stop, step, weights):
-    """``weighted`` over RGB pixels ``start`` to ``stop``, ``step`` apart."""
-    return tuple(sum(map(mul, pixels[3 * start + channel : 3 * stop : 3 * step], weights)) for channel in range(3))
+def _weighted_planes(planes, weights):
+    """``weighted`` over the reds, the greens and the blues of some pixels."""
+    return tuple(sum(map(mul, plane, weights)) for plane in planes)
 
 
 def _add(value, color, weight):
@@ -474,7 +475,7 @@ class HalftoneReduction(Source):
         self.shrink_x, self.shrink_y = width < source_width, height < source_height
         self.both = self.shrink_x and self.shrink_y
         self.reader = ReductionScanReader(bitmap, x, y, source_height, height, fixup=fixup)
-        self.plain = bitmap.pixels if type(bitmap) is RGBBitmap else None
+        self.plain = bitmap if bitmap.direct else None
         self.horizontal = _instance_cache(self, type(self)._horizontal, width)
         self.area = _instance_cache(self, type(self)._area, width)
 
@@ -496,8 +497,9 @@ class HalftoneReduction(Source):
         scans, weights, before, _ = self.column_cells(x)
         if self.plain and y is not None and len(scans) > 4:
             charge_bitmap_work(len(scans) * FILTERED_PIXEL_WORK)
-            row = max(0, min(self.bitmap.height - 1, self.y + y)) * self.bitmap.width + self.x
-            value = _weighted_slice(self.plain, row + scans.start, row + scans.stop, 1, weights)
+            row = max(0, min(self.bitmap.height - 1, self.y + y))
+            run = self.plain.run(row, self.x + scans.start, self.x + scans.stop)
+            value = _weighted_planes((run[::3], run[1::3], run[2::3]), weights)
         else:
             charge_bitmap_work(len(scans) * SAMPLED_PIXEL_WORK)
             value = weighted((self.reader.pixel(sx, y), weight) for sx, weight in zip(scans, weights, strict=True))
@@ -509,7 +511,6 @@ class HalftoneReduction(Source):
     def _area(self, x, y):
         if not self.shrink_y:
             return self.horizontal(x, y)
-        width = self.bitmap.width
         scans, weights, before, after = self.row_cells(y)
 
         def sample(scan):
@@ -519,9 +520,9 @@ class HalftoneReduction(Source):
         replayed = self.reader.replay and self.reader.first in scans
         if self.plain and not self.both and len(scans) > 4 and not replayed:
             charge_bitmap_work(len(scans) * FILTERED_PIXEL_WORK)
-            column = max(0, min(width - 1, self.x + x))
-            first, stop = (column + (self.y + scan) * width for scan in (scans.start, scans.stop))
-            value = _weighted_slice(self.plain, first, stop, width, weights)
+            column = max(0, min(self.bitmap.width - 1, self.x + x))
+            planes = self.plain.column(column, self.y + scans.start, self.y + scans.stop)
+            value = _weighted_planes(planes, weights)
         else:
             charge_bitmap_work(len(scans) * SAMPLED_PIXEL_WORK)
             value = weighted((sample(sy), weight) for sy, weight in zip(scans, weights, strict=True))

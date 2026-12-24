@@ -10,8 +10,6 @@ from .bitmap_font import is_control
 from .constants import (
     ASPECT_FILTERING,
     GM_ADVANCED,
-    MM_LOMETRIC,
-    MM_TWIPS,
 )
 from .face_metrics import character_glyph
 from .font_scaler import default_em_height, fix
@@ -98,7 +96,7 @@ class TextRealization:
         return m11, m12, m21, m22
 
     def _upward_page(self):
-        return not self._compatible_text() and MM_LOMETRIC <= self.mapping.mode <= MM_TWIPS
+        return not self._compatible_text() and self.mapping.upward
 
     def _world_identity(self):
         return tuple(self.mapping.world[:4]) == (1, 0, 0, 1)

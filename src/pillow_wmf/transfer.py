@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from PIL import Image, ImageChops
 
-from .bitmap import DIBLayout, RGBBitmap, encode_dib24, read_dib, valid_masks
+from .bitmap import DIBLayout, IndexedBitmap, RGBBitmap, encode_dib24, read_dib, valid_masks
 from .bitmap16 import read_bitmap16
 from .blit import BlitAxis, EdgeStretchAxis, StretchAxis
 from .budget import charge_painting
@@ -242,6 +242,11 @@ def accepts_pattern(layout):
     )
 
 
+def is_monochrome(layout) -> bool:
+    """Whether DIB[STRETCH]BITBLT makes a monochrome bitmap of a DIB, which it does for a canonical black/white table."""
+    return layout.depth == 1 and layout.colors == ((0, 0, 0), (255, 255, 255))
+
+
 def monochrome_pattern(layout):
     """The pixels of the monochrome brush that a WMF makes of a DIB, or None: GDI makes no such bitmap top-down."""
     if not accepts_dib(layout) or layout.top_down:
@@ -258,8 +263,22 @@ def _others(value, bits):
     return [255 * (other >> unread != value >> unread) for other in range(256)]
 
 
+@dataclass(frozen=True)
+class Marks:
+    """A byte for each pixel of a large picture in shades of grey, which is read when it is asked for."""
+
+    bitmap: IndexedBitmap
+
+    def __getitem__(self, part: slice) -> bytes:
+        """Part of one row."""
+        y, left = divmod(part.start, self.bitmap.width)
+        return self.bitmap.run(y, left, left + part.stop - part.start)[::3]
+
+
 def _opacity(shown, width):
     """For a ``TurnedPicture`` of this width: what shows of its samples, given a byte for each pixel."""
+    if isinstance(shown, Marks):
+        return lambda places, colors: shown.bitmap.gather(places, bytes(3))[::3]
     return lambda places, colors: bytes([shown[v * width + u] for u, v in places])
 
 
@@ -337,7 +356,7 @@ class TransferPreparation:
         if layout.compression in (1, 2):
             bitmap = self._decode_device_rle(layout, horizontal, vertical)
         else:
-            bitmap = layout.decode(min(count, layout.height), preserve_gaps=True, palette=self.palette.colors())
+            bitmap = layout.source(min(count, layout.height), preserve_gaps=True, palette=self.palette.colors())
         return SourceTransfer(bitmap, horizontal, vertical, SRCCOPY)
 
     def _legacy(self, name, a) -> Transfer:
@@ -410,10 +429,9 @@ class TransferPreparation:
         stretch_dibits = name == "stretch_dib" or (name == "dib_stretch_blt" and copy)
         if layout.compression in (1, 2) and (layout.top_down or not layout.image_size) and not stretch_dibits:
             return NOTHING
-        # DIB[STRETCH]BITBLT realizes a canonical black/white table as a
-        # monochrome bitmap. Its bits use the destination DC's text/background
+        # A monochrome bitmap's bits use the destination DC's text/background
         # colours; STRETCHDIB keeps an explicit RGB table instead.
-        monochrome = name != "stretch_dib" and layout.depth == 1 and layout.colors == ((0, 0, 0), (255, 255, 255))
+        monochrome = name != "stretch_dib" and is_monochrome(layout)
         if monochrome:
             layout = replace(
                 layout, colors=tuple(self.palette.colorref(c) for c in (self.text_color, self.background_color))
@@ -446,7 +464,7 @@ class TransferPreparation:
             return SourceTransfer(bitmap, horizontal, vertical, a["rop"])
         if self.stretch_mode == HALFTONE and copy and layout.compression == 3 and not valid_masks(layout.masks):
             return NOTHING  # HALFTONE validates bit fields the colour conversion accepts.
-        bitmap = layout.decode(
+        bitmap = layout.source(
             replicate_channels=not (self.stretch_mode == HALFTONE and copy),
             palette=self.palette.colors(),
             # Ternary RLE blits realize a cleared RGB bitmap, not a cleared
@@ -495,7 +513,7 @@ class TransferPreparation:
             return replace(transfer, bitmap=replace(transfer.bitmap, coverage=shown))
         return replace(transfer, source=replace(transfer.source, opacity=_opacity(shown, layout.width)))
 
-    def _shown(self, layout, key) -> bytes:
+    def _shown(self, layout, key) -> bytes | Marks:
         """A byte for each pixel of a source, which is 0 for those of the colour to leave out: that in its format."""
         if layout.depth > 8:
             image = Image.frombytes("RGB", (layout.width, layout.height), layout.decode().pixels)
@@ -506,7 +524,8 @@ class TransferPreparation:
         nearest = min(range(len(colors)), key=lambda i: sum((a - b) ** 2 for a, b in zip(colors[i], key, strict=True)))
         marks = [(255, 255, 255)] * (1 << layout.depth)
         marks[nearest] = (0, 0, 0)
-        return replace(layout, colors=tuple(marks), color_usage=0).decode().pixels[::3]
+        marks = replace(layout, colors=tuple(marks), color_usage=0).source()
+        return marks.pixels[::3] if isinstance(marks, RGBBitmap) else Marks(marks)
 
     def alpha_blend(self, a) -> Transfer:
         operation, flags, constant, alpha_format = (a["blend"] >> shift & 255 for shift in (0, 8, 16, 24))
@@ -723,8 +742,8 @@ class TransferPreparation:
         """The source's samples; palette indices resolve through the DC palette and
         unwritten (RLE or truncated) pixels are black."""
         if layout.complete and not layout.color_usage:
-            return TurnedPicture(layout.decode(), gaps=gaps)
-        return TurnedPicture(layout.decode(palette=self.palette.colors(), gap_color=(0, 0, 0)), gaps=gaps)
+            return TurnedPicture(layout.source(), gaps=gaps)
+        return TurnedPicture(layout.source(palette=self.palette.colors(), gap_color=(0, 0, 0)), gaps=gaps)
 
     def _turned_mask_blt(self, a, arguments, size, foreground, background, mask) -> Transfer:
         """A MaskBlt of a source of this size. Without a mask both operations are the same."""
@@ -765,7 +784,7 @@ class TransferPreparation:
             clip = self.clip.within((left, top, right, bottom)).offset(
                 horizontal.source - horizontal.destination, vertical.source - vertical.destination
             )
-        return layout.decode(preserve_gaps=True, palette=self.palette.colors(), clip_spans=clip.spans)
+        return layout.source(preserve_gaps=True, palette=self.palette.colors(), clip_spans=clip.spans)
 
     def _engine_source(self, bitmap, hx, hy, sw, sh, dw, dh, content):
         """The source, and a wrapper for the filtered view, for the colour engine.
@@ -823,7 +842,7 @@ class TransferPreparation:
             mapped = MappedBitmap(bitmap, lookup, column, y1 - 1 - lead + source_y, -1)
         else:
             mapped = MappedBitmap(bitmap, lookup, column, y0 + lead - source_y)
-        return (mapped.materialize() if replicate else mapped), None
+        return (mapped.materialize() if replicate and isinstance(bitmap, RGBBitmap) else mapped), None
 
     def _prepare_bitmap_transfer(self, a, bitmap, sy, *, depth, halftone, monochrome_bitblt=False, source_dc=False):
         x, y = self.mapping.device_point(a["x"], a["y"])

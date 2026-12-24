@@ -1,9 +1,14 @@
 """GradientFill. Expected pixels were read back from native fills on a 32-bit DIB."""
 
-from pillow_wmf.binary import Limits
+import random
+
+import pytest
+
+from pillow_wmf import raster_paint
 from pillow_wmf.emf import variable
 from pillow_wmf.emf.file import Metafile
 from pillow_wmf.emf.records import decode_record
+from pillow_wmf.objects import RegionGeometry
 from pillow_wmf.raster import RasterContext
 
 COLOURS = ((0xF000, 0x1000, 0x2000), (0x0800, 0xE000, 0x4000), (0x3000, 0x2400, 0xF0F0))
@@ -49,6 +54,49 @@ def test_triangle_rows_span_ceiling_edges_and_colours_round_to_16_bits():
     assert image.getpixel((26, 30)) == (43, 134, 128)
 
 
+@pytest.mark.parametrize("clipped", [False, True])
+def test_whole_rows_get_the_colours_of_their_pixels(clipped, monkeypatch):
+    rng = random.Random(625)
+
+    def drawn(shapes, single):
+        monkeypatch.setattr(raster_paint, "SINGLE_PIXELS", single)
+        context = RasterContext(60, 400, trace_calls=False)
+        if clipped:
+            stripes = tuple((x, y, x + 9, y + 23) for x in range(0, 60, 13) for y in range(x % 7, 400, 31))
+            context.select_clip_region(context.create_region(RegionGeometry(stripes)))
+        for vertices in shapes:
+            context.gradient_fill(2, vertices, ((0, 1, 2), (1, 2, 3)))
+        return context.image.tobytes()
+
+    def vertices(extent, flat):
+        points = [[rng.randrange(-extent, extent) + 40 for _ in range(2)] for _ in range(4)]
+        points[1][1] = points[0][1] if flat else points[1][1]
+        return tuple(
+            (*point, *(rng.choice((0, 0xFFFF, rng.randrange(1 << 16))) for _ in range(3)), 0) for point in points
+        )
+
+    for _ in range(12):
+        shapes = [vertices(extent, rng.random() < 0.4) for extent in (4, 30, 100, 1500, 40000)]
+        assert drawn(shapes, 0) == drawn(shapes, 1 << 30)
+
+
+@pytest.mark.parametrize("clip", [None, ((1, 6, 3, 7),)])
+def test_each_pixel_on_the_page_is_charged_once_even_if_the_clip_hides_it(clip):
+    def charge(mode, points):
+        context = RasterContext(64, 64, trace_calls=False)
+        if clip:
+            context.select_clip_region(context.create_region(RegionGeometry(clip)))
+        before = context.geometry.painting
+        vertices = [(x, y, *COLOURS[i], 0) for i, (x, y) in enumerate(points)]
+        context.gradient_fill(mode, vertices, (tuple(range(len(points))),))
+        return before - context.geometry.painting
+
+    # The clip is made ready by the first record that draws, even beside the page.
+    ready = charge(2, ((-100, 0), (-80, 0), (-100, 20)))
+    assert charge(2, ((0, 0), (20, 0), (0, 20))) - ready == sum(range(1, 21))
+    assert charge(0, ((-10, 5), (20, 15))) == 20 * 10
+
+
 NATIVE_TWO_RECTANGLES = bytes.fromhex(
     "0100000002000000270000001d000000040000000200000000000000"
     "010000000200000000ff0000000000001e00000014000000000000ff0000000005000000"
@@ -58,7 +106,7 @@ NATIVE_TWO_RECTANGLES = bytes.fromhex(
 
 
 def test_rectangle_records_reserve_a_triangle_sized_mesh():
-    record = decode_record(118, NATIVE_TWO_RECTANGLES, Limits())
+    record = decode_record(118, NATIVE_TWO_RECTANGLES)
     assert isinstance(record, variable.GradientFill)
     assert record.shapes == ((0, 1), (2, 3)) and record.padding is None
     assert variable.GradientFill(record.bounds, 0, record.vertices, record.shapes).body() == NATIVE_TWO_RECTANGLES

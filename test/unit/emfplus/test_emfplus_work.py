@@ -1,10 +1,12 @@
 """What a small file may cost: every kind of work counts, and what does not show is not done."""
 
+import gc
 import math
 import random
 import struct
 from io import BytesIO
 from pathlib import Path
+from weakref import ref
 
 import pytest
 from PIL import Image
@@ -199,19 +201,25 @@ def test_bitmaps_of_metafiles_are_freed():
         Points.floats([(60.0, 0.0), (0.0, 0.0), (60.0, 60.0)]),
         image=0,
     )
-    contexts = []
+    contexts, bitmaps = [], []
 
     class Watched(Graphics):
         def gdi_context(self, *args):
             contexts.append(super().gdi_context(*args))
             return contexts[-1]
 
+        def release(self, context):
+            bitmaps.append(ref(context.image))
+            super().release(context)
+
     graphics = Watched(SIZE, SIZE)
-    assert not play(picture((0, MetafileImage(MetafileType.EMF, inner.to_bytes())), mirrored), graphics)
-    assert len(contexts) == 2 and len(set(graphics.image.get_flattened_data())) > 1
-    for context in contexts:
-        with pytest.raises(ValueError, match="closed"):
-            context.image.tobytes()
+    gc.disable()
+    try:
+        assert not play(picture((0, MetafileImage(MetafileType.EMF, inner.to_bytes())), mirrored), graphics)
+        assert len(contexts) == 2 and len(set(graphics.image.get_flattened_data())) > 1
+        assert len(bitmaps) == 3 and not any(bitmap() for bitmap in bitmaps)  # Twice for the outer one.
+    finally:
+        gc.enable()
 
 
 # Bitmaps of GDI records

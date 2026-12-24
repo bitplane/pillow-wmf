@@ -18,6 +18,7 @@ from pillow_wmf import (
     PaletteUpdate,
     RasterContext,
     Recorder,
+    RecordingContext,
     RegionGeometry,
     TraceContext,
     binary,
@@ -91,7 +92,7 @@ def test_font_resolution_accepts_unicode_names_without_an_ansi_round_trip(face):
     fonts = FontCollection([face], aliases={"字体": face.family})
     assert fonts.resolve(FontRequest(face_name="字体")) is face
     recorder = Recorder()
-    recorder.create_font(FontRequest(face_name="字体"))
+    recorder.select_object(recorder.create_font(FontRequest(face_name="字体")))
     # WMF face names are ANSI: characters the code page lacks become "?".
     assert recorder.records[0].font.face_name.rstrip(b"\0") == b"??"
 
@@ -110,7 +111,7 @@ def test_wmf_region_conversion_owns_signed_words_and_null_creation():
 def test_region_export_uses_sorted_disjoint_bands():
     geometry = RegionGeometry(((4, 4, -2, -2), (1, 1, 8, 6), (0, 0, 0, 0)))
     recorder = Recorder()
-    recorder.create_region(geometry)
+    recorder.select_object(recorder.create_region(geometry))
     wire = recorder.records[0].region
     replayed = wire.to_gdi("create_region")
     assert RegionMask.from_rectangles(replayed.rectangles) == RegionMask.from_rectangles(geometry.rectangles)
@@ -123,16 +124,18 @@ def test_palette_creation_and_updates_have_distinct_logical_values():
     assert Palette(7, entries).to_gdi("set_palette_entries") == PaletteUpdate(7, entries)
     assert Palette(entries=entries, declared_count=2).to_gdi("create_palette") is None
     recorder = Recorder()
-    recorder.create_palette(PaletteEntries(entries))
-    recorder.set_palette_entries(PaletteUpdate(7, entries))
+    recording = RecordingContext(RasterContext(4, 4), recorder)
+    recording.select_palette(recording.create_palette(PaletteEntries(entries)))
+    recording.set_palette_entries(PaletteUpdate(7, entries))
     assert recorder.records[0].palette.start == 0x300
-    assert recorder.records[1].palette.start == 7
+    assert recorder.records[2].palette.start == 7
 
 
 @pytest.mark.parametrize("options,advances", [(0, (5, 7)), (ETO_PDY, (5, 1, 7, -1))])
 def test_glyph_advances_are_glyph_indexed_and_wmf_padding_stays_in_the_adapter(options, advances):
     recorder = Recorder(trace_calls=True)
-    recorder.ext_text_out(2, 3, GlyphIndices((1, 2)), options, advances=advances)
+    recording = RecordingContext(RasterContext(4, 4), recorder)
+    recording.ext_text_out(2, 3, GlyphIndices((1, 2)), options, advances=advances)
     wire = recorder.records[0]
     assert wire.text == b"\x01\0\x02\0"
     assert wire.advances == advances + (0,) * len(advances)
@@ -173,7 +176,7 @@ def test_explicit_text_payload_rejects_conflicting_encoding_flags():
 def test_recorder_pads_encoded_face_names_without_reencoding(name, explicit):
     request = FontRequest(face_name=EncodedFaceName(name) if explicit else name)
     recorder = Recorder()
-    recorder.create_font(request)
+    recorder.select_object(recorder.create_font(request))
     metafile = Metafile.from_bytes(recorder.to_bytes())
     assert metafile.records[0].font.face_name == name.ljust(32, b"\0")
     trace = TraceContext()

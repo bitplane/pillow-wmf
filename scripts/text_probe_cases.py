@@ -3,7 +3,8 @@
 import runpy
 from pathlib import Path
 
-from pillow_wmf import Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
 from pillow_wmf.wmf.objects import Font
 
 FAMILY = runpy.run_path(str(Path(__file__).with_name("test_font.py")))["FAMILY"]

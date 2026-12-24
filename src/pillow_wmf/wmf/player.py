@@ -8,6 +8,7 @@ from ..bitmap import RejectedBitmap, read_dib
 from ..constants import BS_PATTERN, ETO_PDY
 from ..execution import REFERENCES
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
+from ..objects import BitmapData, PlayedSource
 from ..paint import uses_source
 from ..playback import Omission as Omission
 from ..playback import Omissions, PlaybackError, Player, SaveLevels
@@ -191,6 +192,8 @@ class Playback(Player):
         """Without a usable bitmap nothing is drawn, whatever the operation, except by STRETCHDIB."""
         arguments = self.arguments(index, record)
         bitmap = arguments["source"]
+        if isinstance(bitmap, BitmapData) and bitmap.format == "dib":
+            arguments["source"] = PlayedSource.of(record, bitmap)
         fails = (
             bitmap is not None
             and (record.kind != RecordType.STRETCHDIB or uses_source(arguments["rop"]))
@@ -232,8 +235,9 @@ class Playback(Player):
     def restore_level(self, index, record):
         level = record.saved_dc
         saved = self.levels.restore(level)
-        if saved is None:
-            return  # Native WMF ignores failed RestoreDC without popping.
+        if saved is None:  # Native WMF ignores failed RestoreDC without popping.
+            self.backend.fail(Call.unchecked("restore_dc", saved_dc=level))
+            return
         native_saved, _ = saved
         if native_saved is None:
             self.omissions.omit(index, record.function(), "Saved DC was unsupported")

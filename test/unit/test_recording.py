@@ -413,3 +413,7 @@ def test_a_pair_draws_what_a_drawing_draws_and_records_what_a_recorder_records(p
         assert recording.to_bytes() == recorder.to_bytes()
     if path.stem not in CULLED:
         assert live.image.tobytes() == alone.image.tobytes()
+    if not emf:
+        replay = RasterContext(128, 128, fonts=sheet_fonts())
+        play(Metafile.from_bytes(recorder.to_bytes()), replay)
+        assert replay.image.tobytes() == alone.image.tobytes()

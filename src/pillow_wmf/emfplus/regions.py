@@ -5,7 +5,9 @@ from dataclasses import dataclass
 from typing import ClassVar, TypeVar
 
 from .._values import freeze_fields
-from ..binary import FormatError, Limits, Reader, pack
+from ..binary import FormatError, Reader, pack
+from ..budget import hold_memory
+from ..limits import REGION_NODE_BYTES
 from .constants import REGION_LEAF, CombineMode, ObjectType, RegionNodeType
 from .objects import GraphicsObject, pack_sized_object, read_sized_object, register
 from .paths import Path
@@ -42,12 +44,12 @@ class RegionNode:
         return prefix
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits) -> "RegionNode":
+    def read(cls, reader: Reader) -> "RegionNode":
         kind = reader.unpack("I")[0]
         if kind == RegionNodeType.RECT:
             return cls(kind, reader.unpack("4f"))
         if kind == RegionNodeType.PATH:
-            return cls(kind, read_sized_object(ObjectType.PATH, reader, limits))
+            return cls(kind, read_sized_object(ObjectType.PATH, reader))
         return cls(kind)
 
 
@@ -110,16 +112,17 @@ class Region(GraphicsObject):
         raise ValueError("Region nodes do not form one tree")
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         children = reader.unpack("I")[0]
         if children >= reader.remaining // 4:
             raise FormatError("Invalid region node count")
+        hold_memory(REGION_NODE_BYTES * children)
         nodes = []
         missing = 1
         while missing:
             if len(nodes) > children:
                 raise FormatError("Region tree exceeds its node count")
-            node = RegionNode.read(reader, limits)
+            node = RegionNode.read(reader)
             nodes.append(node)
             missing += -1 if node.leaf else 1
         if len(nodes) != children + 1:

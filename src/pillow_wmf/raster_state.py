@@ -3,8 +3,9 @@
 from dataclasses import dataclass, field, replace
 from itertools import islice
 
-from .bitmap import DIBLayout, RGBBitmap, read_pattern_dib
+from .bitmap import DIBLayout, IndexedBitmap, RGBBitmap, read_pattern_dib
 from .bitmap16 import read_bitmap16
+from .budget import hold_memory
 from .clip import ClipRegion, PolygonRegion, Region, RegionMask, too_far, too_tall
 from .color_adjustment import NEUTRAL, ColorAdjustment
 from .constants import (
@@ -41,6 +42,7 @@ from .constants import (
     WINDING,
 )
 from .geometry import DevicePath
+from .limits import PATH_POINT_BYTES
 from .mapping import IDENTITY_TRANSFORM, Mapping
 from .numeric import float32, int32
 from .objects import FontRequest
@@ -89,7 +91,7 @@ class Brush:
     color: tuple[int, int, int] | PaletteIndex
     style: int = BS_SOLID
     hatch: int = 0
-    pattern: RGBBitmap | DIBLayout | None = None
+    pattern: RGBBitmap | IndexedBitmap | DIBLayout | None = None
     monochrome: bool = False
     realizable: bool = True
 
@@ -142,13 +144,15 @@ def brush_created(a) -> bool:
     return a["style"] in (BS_SOLID, BS_NULL) or a["style"] == BS_HATCHED and a["hatch"] in range(12)
 
 
+def pen_style(style: int) -> int:
+    """The style that CreatePen gives a pen: a solid one for those that it doesn't know, as with join or cap bits."""
+    return style if style in range(PS_SOLID, PS_INSIDEFRAME + 1) else PS_SOLID
+
+
 def make_pen(a) -> Pen:
     """The pen CreatePenIndirect makes of these arguments."""
-    # CreatePenIndirect uses CreatePen, not ExtCreatePen: unrecognized
-    # styles become PS_SOLID, including styles with join/cap bits.
     # Normalize the realized object only; preserve the requested call.
-    style = a["style"] if a["style"] in range(PS_SOLID, PS_INSIDEFRAME + 1) else PS_SOLID
-    return Pen(logical_color(a["color"]), abs(a["width"]), style)
+    return Pen(logical_color(a["color"]), abs(a["width"]), pen_style(a["style"]))
 
 
 def make_ext_pen(a, palette, max_pixels) -> Pen | None:
@@ -223,7 +227,7 @@ def make_dib_pattern_brush(a, palette, max_pixels) -> Brush | None:
     if legacy:
         pattern = monochrome_pattern(layout)
         return Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern, monochrome=True) if pattern is not None else None
-    pattern = layout.decode(palette=palette.colors()) if accepts_pattern(layout) else None
+    pattern = layout.source(palette=palette.colors()) if accepts_pattern(layout) else None
     if pattern is not None and layout.color_usage == 1 and layout.depth <= 8:
         # Validate the packed samples now, but retain their palette
         # references. Pattern colours are realized against the drawing
@@ -259,6 +263,7 @@ class RecordedPath:
         # The last item of a piece is whether it continues the figure of the piece before.
         self._pieces = [(tuple(commands), closed, False) for commands, closed in figures]
         self._length = len(self._pieces)
+        self._bytes = sum(_path_bytes(commands) for commands, _, _ in self._pieces)
 
     def __bool__(self):
         return self._length > 0
@@ -301,7 +306,14 @@ class RecordedPath:
         path._pieces = self._pieces if len(self._pieces) == self._length else self._pieces[: self._length]
         path._pieces.append(piece)
         path._length = self._length + 1
+        path._bytes = self._bytes + _path_bytes(piece[0])
+        hold_memory(path._bytes)
         return path
+
+
+def _path_bytes(commands) -> int:
+    """About how much memory lines or curves take in a path."""
+    return PATH_POINT_BYTES * (1 + (len(commands) * len(commands[0]) if commands else 0))
 
 
 # The calls that only change the DC's state. ``DrawingState`` has a method for
@@ -444,6 +456,11 @@ class DrawingState:
     palette: LogicalPalette = field(default_factory=LogicalPalette.default)
     text_state: TextState = field(default_factory=TextState)
 
+    @property
+    def opaque_background(self):
+        """Whether text, hatches and the gaps of a pen's style get the background colour."""
+        return self.background_mode == OPAQUE
+
     def path_figures(self, *, close):
         """The recorded figures as device paths, explicitly closed when ``close``."""
         result = []
@@ -466,8 +483,7 @@ class DrawingState:
         if mapping.rotated:
             pen = realize_transformed_pen(self.pen.width, mapping, geometric=self.pen.geometric)
         else:
-            # A geometric pen is never a hairline, however thin it is across.
-            pen = realize_pen(self.pen.width, *mapping.linear_scale, hairline=not self.pen.geometric)
+            pen = realize_pen(self.pen.width, *mapping.linear_scale, hairline=self._hairline)
         # Geometric pens are widened even below the cosmetic hairline width.
         return replace(pen, cosmetic=False) if self.pen.geometric else pen
 
@@ -585,11 +601,14 @@ class DrawingState:
         return name in PATH_SHAPES
 
     @property
+    def _hairline(self) -> bool:
+        """Whether the pen draws one-pixel lines, which a geometric one never does, however thin it is across."""
+        return not self.pen.geometric and is_hairline(self.pen.width, self.mapping)
+
+    @property
     def wide_pen(self) -> bool:
         """Whether lines reach past their figure."""
-        if self.pen.style == PS_NULL:
-            return False
-        return self.pen.geometric or not is_hairline(self.pen.width, self.mapping.linear_scale[0])
+        return self.pen.style != PS_NULL and not self._hairline
 
     @property
     def plain_line(self) -> bool:
