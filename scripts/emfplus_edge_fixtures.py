@@ -39,8 +39,9 @@ def row(sheet, hint, at, letters, size, step, **options):
     sheet.text(letters, at, size, options=CHARACTERS, step=step, **options)
 
 
-def upright(sheet, hints):
-    """Curves at small sizes, bars, and large curves. Both ``hints`` fit letters to the grid, or the first doesn't."""
+def upright(sheet, hints, large):
+    """Curves at small sizes, bars, and large curves, the last with two rows of ``large`` letters. Both ``hints`` fit
+    letters to the grid, or the first doesn't."""
     first, second = hints
     for y, hint, family, size, letters in (
         (7, first, PLAIN, 14.0, CURVES),
@@ -64,8 +65,8 @@ def upright(sheet, hints):
         row(sheet, hint, (57, y - 5), "ABCDE", size, 15 / 16, family=family)
         row(sheet, hint, (57, y), "FGHIJ", size, 15 / 16, family=family)
     row(sheet, first, (1, 104), "cgn", 32.0, 9 / 16, family=PLAIN)
-    row(sheet, second, (1, 126), "bhk", 28.0, 9 / 16, family=ROW)
-    row(sheet, first, (62, 104), "dem", 30.0, 9 / 16, family=PLAIN)
+    row(sheet, second, (1, 126), large[0], 28.0, 9 / 16, family=ROW)
+    row(sheet, first, (62, 104), large[1], 30.0, 9 / 16, family=PLAIN)
     # PostScript outlines, of which "F" has a stroke between two rows of samples.
     row(sheet, second, (60, 115), "AEF", 13.0, (10, 0), family=POSTSCRIPT)
     row(sheet, second, (94, 115), "AF", 10.4, (8, 0), family=POSTSCRIPT)
@@ -74,11 +75,11 @@ def upright(sheet, hints):
 
 
 def gray(sheet):
-    upright(sheet, (SMOOTH, SMOOTH_FITTED))
+    upright(sheet, (SMOOTH, SMOOTH_FITTED), ("bhk", "dem"))
 
 
 def cleartype(sheet):
-    upright(sheet, (CLEAR, CLEAR))
+    upright(sheet, (CLEAR, CLEAR), ("h", "d"))
 
 
 SLANTED = turn(33), turn(45), turn(-70), turn(155), (1.0, 0.0, 0.6, 1.0, 0.0, 0.0), (0.9, 0.5, 0.4, -0.8, 0.0, 0.0)

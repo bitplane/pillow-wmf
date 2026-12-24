@@ -867,23 +867,16 @@ def upright_lean(sheet):
 
 
 def upright_smooth(sheet):
-    """Upright characters in a simulated italic and in a bold one, with each hint that smooths, and in italic with
-    PostScript outlines below."""
-    text = "A\u4e00\u3042\uac00B"
+    """Upright characters in a simulated italic and in a bold one, with each hint that smooths, at two sizes. Below, in
+    italic, those with PostScript outlines that Windows doesn't draw by its own rules."""
+    text, flags = "A\u4e00\u3042\uac00B", VERTICAL | Flag.NO_FONT_FALLBACK
     for column, (hint, style) in enumerate((hint, style) for style in (ITALIC, BOLD | ITALIC) for hint in SMOOTHED):
-        for row, (family, size) in enumerate(((UPRIGHT, 9.1), (UPRIGHT, 12.4), (UPRIGHT_CFF, 9.6))):
-            if family == UPRIGHT_CFF and style & BOLD:
-                continue
-            sheet.hint(hint)
-            rect = (2 + 21 * column, (1, 45, 92)[row], 19, 80)
-            sheet.string(
-                text[:3] if row == 2 else text[row and 1 :],
-                rect,
-                size,
-                family=family,
-                style=style,
-                flags=VERTICAL | Flag.NO_FONT_FALLBACK,
-            )
+        sheet.hint(hint)
+        for y, string, size in (1, text, 9.1), (45, text[1:], 12.4):
+            sheet.string(string, (2 + 21 * column, y, 19, 80), size, family=UPRIGHT, style=style, flags=flags)
+    for x, hint, string in (23, SMOOTH_FITTED, text[:3]), (44, CLEAR, text[1:3]):
+        sheet.hint(hint)
+        sheet.string(string, (x, 92, 19, 80), 9.6, family=UPRIGHT_CFF, style=ITALIC, flags=flags)
 
 
 def slanted_paths(sheet, cells):

@@ -244,7 +244,7 @@ class GlyphSource(OutlineFont):
         """What DirectWrite takes for the bounds of a glyph: left, right, bottom and top, in sixths of pixels across.
 
         Upright and vertical text has one box for all of an outline, other text one for each row of
-        its samples. GDI+ counts these only to the begin of the last one.
+        its samples, from the top. GDI+ counts these only to the begin of the last one.
         """
         xx, xy, yx, yy = self.em
         smeared = self._smeared() and xx > 0 and yy > 0 and not xy and not yx
@@ -259,7 +259,7 @@ class GlyphSource(OutlineFont):
             rows = defaultdict(list)
             for column, row in self._covered(index, contours):
                 rows[row].append(column)
-            return [(min(columns), max(columns), -row - 1, -row) for row, columns in rows.items()]
+            return [(min(columns), max(columns), -row - 1, -row) for row, columns in sorted(rows.items())]
         return [(left, max(right, left + 1) + SIXTHS * smeared, bottom, max(top, bottom + 1))]
 
     def mask(self, index: int, across: int, down: int, max_pixels: int) -> Glyph:
