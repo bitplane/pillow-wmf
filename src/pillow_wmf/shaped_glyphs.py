@@ -664,6 +664,7 @@ class Shown(NamedTuple):
     source: int  # The character of the text that it comes from.
     joined: bool = False  # Whether it belongs to the one before.
     feature: str | None = None  # One that it has besides those for all.
+    blank: bool = False  # Whether a blank stands for it, which is still a mark to those after it.
 
 
 def _from_shown(
@@ -698,7 +699,11 @@ def _from_shown(
         blanks = [at for at, entry in enumerate(buffer) if shown[entry.cluster].character in ZERO_WIDTH]
     else:
         blanks = [at for at, entry in enumerate(buffer) if entry.glyph in hidden]
-    run = _finished(buffer, [item.joined for item in shown], blanks, cmap, shaper, known.kind, backward=backward)
+    unadvanced = frozenset(at for at, entry in enumerate(buffer) if shown[entry.cluster].blank)
+    for at in unadvanced:
+        buffer[at].glyph = cmap(" ")[0]
+    joined = [item.joined for item in shown]
+    run = _finished(buffer, joined, blanks, cmap, shaper, known.kind, backward=backward, unadvanced=unadvanced)
     last = {item.source: at for at, item in enumerate(shown)}
     run.clusters = [run.clusters[last[at]] for at in range(len(last))]
     if not substituted and run.shaper is None and len(shown) == len(last):
@@ -868,10 +873,17 @@ def thai(text: str) -> list[Shown]:
 
 def _lao(text: str) -> list[Shown]:
     """Clusters of a letter, the marks below it, a virama and the marks above, in which a sara am comes apart as in
-    Thai. A mark that has no letter, or comes after one of a later kind, stands on a dotted circle."""
+    Thai. A mark that has no letter, or comes after one of a later kind, stands on a dotted circle.
+
+    A text that starts with a character of no script, such as a digit, has blanks for the nikhahits of its sara ams.
+    """
+    blank = not "\u0e80" <= text[:1] <= "\u0eff"
     shown: list[Shown] = []
     last = None  # The kind of the last mark in a cluster, 0 after its letter, or None where no mark can follow.
     for at, character in enumerate(text):
+        if character in JOINERS and shown:
+            shown.append(Shown(character, at, True))
+            continue
         if not is_mark(character) and character != _LAO_AM:
             shown.append(Shown(character, at))
             last = 0 if character in _LAO_LETTERS else None
@@ -885,9 +897,9 @@ def _lao(text: str) -> list[Shown]:
             last = 0
         place = len(shown)
         if character == _LAO_AM:
-            while is_mark(mark := shown[place - 1].character) and _lao_kind(mark) == 3:
+            while (mark := shown[place - 1].character) in JOINERS or is_mark(mark) and _lao_kind(mark) == 3:
                 place -= 1
-            shown.insert(place, Shown(_LAO_NIKHAHIT, at, True))
+            shown.insert(place, Shown(_LAO_NIKHAHIT, at, True, blank=blank))
             shown.append(Shown(_LAO_AA, at, True))
             last = None
         else:

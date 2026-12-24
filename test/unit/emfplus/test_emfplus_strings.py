@@ -698,6 +698,10 @@ def test_thai_and_lao(family, text, names):
         ("\u0ec0\u0eba", ["saraE", "virama"]),
         ("A\u0eba", ["A", "dottedcircle", "virama"]),
         ("\u0e82\u0eb8\u0ec8", ["kho.short", "saraU", "maiEk"]),
+        # A joiner changes nothing, but after a character of no script a sara am has a blank for its nikhahit.
+        ("\u0e81\u200c\u0eb3", ["ko", "niggahita", "space", "saraAa"]),
+        (" \u0e81\u0eb3", ["space", "ko", "space", "saraAa"]),
+        (" \u0e81\u0ec8\u0eb3", ["space", "ko", "space", "maiEk", "saraAa"]),
     ],
 )
 def test_lao_in_a_font_with_substitutions_for_it(text, names):
