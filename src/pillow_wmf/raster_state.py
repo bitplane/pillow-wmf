@@ -561,16 +561,16 @@ class DrawingState:
             self.invert_transform()
 
     def realize_font(self, font_xform=None) -> None:
-        """Note that text is drawn. If it moves the position, a font that is new at this size inverts the transform.
+        """Note that text is drawn. A font that is new at this size inverts the transform.
 
         GDI keeps the fonts it has realized for as long as the process lives. A context stands for a new process.
         """
         mapping, text_state = self.mapping, self.text_state
-        font = text_state.font, mapping.device_world[:4], mapping.identity, mapping.graphics_mode, font_xform
+        moved = mapping.graphics_mode == GM_COMPATIBLE and not mapping.identity  # There an origin makes it new too.
+        font = text_state.font, mapping.device_world[:4], moved, mapping.graphics_mode, font_xform
         if font not in self.realized_fonts:
             self.realized_fonts.add(font)
-            if text_state.alignment & TA_UPDATECP:
-                self.invert_transform()
+            self.invert_transform()
 
     def invert_transform(self) -> None:
         """Note that GDI maps device points back with the present transform."""

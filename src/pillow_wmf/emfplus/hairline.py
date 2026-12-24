@@ -19,17 +19,17 @@ BATCH = 32
 CONTINUES, OPEN, CLOSED = range(3)
 
 
-def batches(outline: Outline, matrix: Matrix, clip: Clip) -> Iterator[tuple[Polygon, int]]:
+def batches(figures: Iterable[tuple[Polygon, bool]]) -> Iterator[tuple[Polygon, int]]:
     """Runs of at most 32 vertices, each starting with the last of the one before.
 
     The runs show: an outline has ends at each of them.
     """
-    for vertices, closed in polygons(outline, matrix, clip):
+    for vertices, closed in figures:
         start = 0
         while len(vertices) - start >= BATCH:
             yield vertices[start : start + BATCH], CONTINUES
             start += BATCH - 1
-        rest = vertices[start:]
+        rest = list(vertices[start:])
         if closed:
             rest.append(vertices[0])  # Even if that makes a run of two.
         if len(rest) > 1:
@@ -50,14 +50,14 @@ def lines(
     ``area``. That matters, because only a cut line stops at the row of its
     last point.
     """
-    runs = list(batches(outline, matrix, area.box))
+    figures = list(polygons(outline, matrix, area.box))
     if not cut:
         # The bounds of a path leave out coordinates that are not numbers, and those end up far away.
         left, top, right, bottom = (16 * edge for edge in area.box)
-        cut = not all(left <= x <= right and top <= y <= bottom for vertices, _ in runs for x, y in vertices)
+        cut = not all(left <= x <= right and top <= y <= bottom for vertices, _ in figures for x, y in vertices)
     return (
         span
-        for vertices, end in runs
+        for vertices, end in batches(figures)
         for start, stop in pairwise(vertices)
         for span in _line(start, stop, area, cut=cut, last=joined or end == CLOSED)
     )
@@ -402,4 +402,4 @@ def _thin(vertices: Iterable[Point]) -> Polygon:
 
 def outlines(outline: Outline, matrix: Matrix, clip: Clip) -> list[Polygon]:
     """Outlines to fill with the winding rule, for a stroke that is one pixel wide."""
-    return [_thin(vertices) for vertices, _ in batches(outline, matrix, clip)]
+    return [_thin(vertices) for vertices, _ in batches(polygons(outline, matrix, clip))]

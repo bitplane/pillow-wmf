@@ -16,8 +16,17 @@ import freetype as ft
 from .binary import FormatError
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
 from .font_queries import answering
-from .font_scaler import bold_reach, default_em_height, driver_matrix, strike_em, whole_em
-from .font_tables import Extents, LaterTables, NumberedFont, OutlineBoxes, TrueTypeBoxes, post_header, reading_font
+from .font_scaler import OBLIQUE, bold_reach, default_em_height, driver_matrix, postscript_slant, strike_em, whole_em
+from .font_tables import (
+    Extents,
+    LaterTables,
+    NumberedFont,
+    OutlineBoxes,
+    TrueTypeBoxes,
+    italic_angle,
+    post_header,
+    reading_font,
+)
 from .font_weight import simulates_bold
 from .freetype_face import FREETYPE, MOST_PIXELS_PER_EM, Face, UnrealizedFont
 from .gdi import UnsupportedOperation
@@ -31,8 +40,10 @@ from .strikes import lent_sizes, strike_ems, strike_sizes
 from .symbol import WINDOWS_SYMBOL_BYTES
 from .text_math import glyph_rotation
 from .transformed_font import TransformedFont, device_box, fills_outlines, pixels_per_em
-from .vertical_face import VERTICAL_CODEPAGES, TurnedExtents, TurnedGlyphs
+from .vertical_face import VERTICAL_CODEPAGES, TurnedExtents, TurnedGlyphs, vertical_feature
 
+# How much wider simulated bold makes the advances of PostScript outlines, in font units.
+POSTSCRIPT_BOLD = 27
 # The gasp flag that asks ClearType to smooth vertically too.
 GASP_SYMMETRIC_SMOOTHING = 8
 # The characters a face's cmap must map for GDI to place runs without
@@ -129,6 +140,7 @@ class FontFace:
                 raise FormatError("Windows loads no font without a cell")
             self.average_width = font["OS/2"].xAvgCharWidth or (self.bounds[2] - self.bounds[0]) // 2
             self.underline_metrics, _ = post_header(font)
+            self.simulated_slant = OBLIQUE if self.truetype else postscript_slant(italic_angle(font))
             self.strikeout_metrics = font["OS/2"].yStrikeoutPosition, font["OS/2"].yStrikeoutSize
             first = font["OS/2"].usFirstCharIndex
             self.break_character = first + 2 if first <= 1 else 32
@@ -326,13 +338,22 @@ class FontFace:
         with self.tables() as font:
             return DesignMetrics.read(font)
 
+    def advances(self, *, bold=False) -> dict[int, int]:
+        """The notional advances, which simulated bold of PostScript outlines makes wider, whatever the em has."""
+        return self._bold_advances if bold and not self.truetype else self.design_advances
+
+    @cached_property
+    def _bold_advances(self):
+        return {index: advance and advance + POSTSCRIPT_BOLD for index, advance in self.design_advances.items()}
+
     @property
     def vertical_face(self) -> "FontFace | None":
         """The face that Windows offers under the family's name with an @ before it, made on first use; None where
-        the font lists none of the code pages of East Asia, or is too old to list any."""
+        the font lists none of the code pages of East Asia or is too old to list any, or where its outlines are
+        PostScript and it has no ``vrt2``."""
         if self.turned is not None:
             return self
-        if not self.lists_codepages or not self.codepages & VERTICAL_CODEPAGES:
+        if not self._has_vertical_face:
             return None
         with self._lock:
             if self._vertical is None:
@@ -341,11 +362,21 @@ class FontFace:
                 face.turned = TurnedGlyphs(self)
                 face.cmap = face.turned.cmap
                 if not self.truetype:
-                    face.ascent, face.descent = face.turned.typographic
+                    face.ascent, face.descent = face.turned.em
                 face.design_advances = face.turned.advances()
+                vars(face).pop("_bold_advances", None)  # Those of the level face.
                 face.ink_spans, face.ink_heights = (TurnedExtents(face.turned, axis) for axis in (0, 1))
                 self._vertical = face
             return self._vertical
+
+    @cached_property
+    def _has_vertical_face(self):
+        if not self.lists_codepages or not self.codepages & VERTICAL_CODEPAGES:
+            return False
+        if self.truetype:
+            return True
+        with self.tables() as font:
+            return vertical_feature(font, postscript=True) is not None
 
     @cached_property
     def upright_metrics(self) -> UprightMetrics:
@@ -444,12 +475,13 @@ class FontFace:
             self.units_per_em,
             self.ascent,
             self.descent,
-            self.design_advances,
+            self.advances(bold=size.bold),
             oblique=size.italic,
             embolden=size.bold,
             blank=size.blank,
             composites=self.composites,
             postscript=not self.truetype,
+            simulated_slant=self.simulated_slant,
             turned=self.turned,
             whole_pixels=self.scaled_widths.whole_pixels,
             **options,
@@ -637,8 +669,8 @@ class FontFace:
                 self.units_per_em,
                 # Vertical alignment takes the Windows cell along the device axes,
                 # and the font-wide outline bounds off them.
-                *((self.ascent, self.descent) if upright or quarter else self.outline_cell),
-                self.design_advances,
+                *((self.ascent, self.descent) if upright or quarter or not self.truetype else self.outline_cell),
+                self.advances(bold=synthetic_bold),
                 quality=quality,
                 ink_spans=self.ink_spans,
                 ink_heights=self.ink_heights,
@@ -655,6 +687,7 @@ class FontFace:
                 average_width=self.average_width,
                 composites=self.composites,
                 postscript=not self.truetype,
+                simulated_slant=self.simulated_slant,
                 turned=self.turned,
                 strike=self.strike(matrix, quality=quality, italic=synthetic_italic, bold=synthetic_bold),
                 cleartype_rows=self.cleartype_rows(down, square=across == down),
@@ -716,7 +749,7 @@ class FontFace:
             ascent,
             descent,
             self.hinted,
-            self.design_advances,
+            self.advances(bold=size.bold),
             float32(size.width / units),
             size.quality,
             self.break_character,
@@ -735,6 +768,8 @@ class FontFace:
             alignment_cell=self._alignment_cell(size),
             synthetic_bold=size.bold,
             synthetic_italic=size.italic,
+            slant=self.simulated_slant,
+            postscript=not self.truetype,
             scan_masks=scan_masks,
             plain_masks=plain_masks,
             plain_scale=tuple(64 * float(pixels) / units for pixels in (plain_width, whole)),
@@ -752,21 +787,26 @@ class FontFace:
 
     @property
     def _typographic(self) -> bool:
-        """Whether the cell is the typographic one, cut down to whole pixels: a vertical face's of PostScript outlines."""
+        """Whether the cell is an em high, in whole pixels: a vertical face's of PostScript outlines."""
         return self.turned is not None and not self.truetype
 
     def _cell(self, size):
         """The font's ascent and descent in pixels."""
         vertical = self._per_unit(size.height)
-        if self._typographic:
-            return int(self.ascent * vertical), int(self.descent * vertical)
         cell = rounded(self.ascent * vertical), -rounded(self.descent * vertical)
+        if not self.truetype:
+            # The height is rounded as a whole. One part is rounded on its own and leaves the other the rest.
+            scale = Fraction(size.height) / self.units_per_em
+            ascent, descent, height = (
+                rounded(units * scale) for units in (self.ascent, self.descent, self.ascent + self.descent)
+            )
+            return (ascent, height - ascent) if self.turned else (height - descent, descent)
         ascent, bottom = self.device_metrics.get(size.whole, cell)
         return ascent, -bottom
 
     def _background_cell(self, size, cell):
         """The reach of an opaque run above and below its baseline."""
-        if size.escapement % 1800 != 900 or self._typographic:
+        if size.escapement % 1800 != 900 or not self.truetype:
             return cell
         # A quarter turn is a general transform, which bounds the Windows cell with an em/64 safety margin.
         margin, scale = self.units_per_em // 64, float32(size.height / self.units_per_em)
@@ -780,7 +820,7 @@ class FontFace:
         A quarter turn is a general transform to the driver: it widens the
         cell by 1/64 em each way, rounded out to pixels.
         """
-        if size.escapement % 1800 != 900 or self._typographic:
+        if size.escapement % 1800 != 900 or not self.truetype:
             return None
         scale, margin = float32(float32(float(size.height) / self.units_per_em) * 16), self.units_per_em >> 6
         return tuple(

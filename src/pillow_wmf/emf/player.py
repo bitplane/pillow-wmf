@@ -161,24 +161,20 @@ def _create_font(record):
 
 
 def _source_blit(record):
-    if not record.bitmap_size:
-        # A recorded PatBlt is a BitBlt without a source bitmap.
-        # As a BitBlt, a source-less StretchBlt fills with the brush.
-        yield from _pat_blt(record)
-        return
     stretch = isinstance(record, bitmaps.StretchBlt)
     width, height = (record.src_width, record.src_height) if stretch else (record.width, record.height)
     source = _source_rectangle(record, record.src_x, record.src_y, width, height)
-    if source is None:
-        return
-    if not uses_source(record.rop):
-        # Whatever its bitmap holds, which may be nothing that GDI can realize.
-        if stretch:
+    if not record.bitmap_size or not uses_source(record.rop):
+        # A recorded PatBlt is a BitBlt without a source bitmap. As a BitBlt, a source-less StretchBlt fills with the
+        # brush. A bitmap that the operation does not read may hold anything, and have any transform.
+        if stretch and record.bitmap_size and source:
             names = ("x", "y", "width", "height", "rop")
             sizes = zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)
             yield "dib_stretch_blt", {**{name: getattr(record, name) for name in names}, **dict(sizes), "source": None}
         else:
             yield from _pat_blt(record)
+        return
+    if source is None:
         return
     arguments = {
         "x": record.x,
@@ -258,9 +254,13 @@ def _alpha_blend(record):
 def _mask_blt(record, limit):
     source = (record.src_x, record.src_y, record.width, record.height)
     if record.bitmap_size:
-        source = _source_rectangle(record, *source)
-        if source is None:
-            return
+        mapped = _source_rectangle(record, *source)
+        if mapped is None:
+            # A source that is turned fails only where it is read, unlike one without a width or height.
+            flat = record.src_m11 * record.src_m22 == record.src_m12 * record.src_m21
+            if flat or record.mask_size or uses_source(record.rop & 0xFFFFFF):
+                return
+        source = mapped or source
     if not record.bitmap_size:
         bitmap = None
     elif uses_source(record.rop & 0xFFFFFF) or (record.mask_size and uses_source(record.rop >> 8 & 0xFF0000)):

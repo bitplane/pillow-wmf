@@ -22,7 +22,8 @@ class Limits:
     ``max_bytes`` is how large the file may be, once it is unpacked if it is
     compressed. Give a larger number to read a larger file. Its records are read
     as they are drawn, so the largest of them says how much memory it takes: a
-    line of a million points takes about 600 MB. Of a spool file it is how large
+    plain line of a million points takes about 40 MB, but a smooth line or a
+    curve of GDI+ with as many takes over 2 GB. Of a spool file it is how large
     each page may be, and how much memory its fonts may take together.
 
     The others are what a small file may use on a small picture, and grow with
@@ -116,6 +117,8 @@ BOX_EDGE_WORK = 160
 FILTERED_PAINT = 8
 # Geometry points that each kashida filling a justified Arabic run counts as.
 KASHIDA_WORK = 16
+# The same for each glyph that a font adds to those of the characters.
+ADDED_GLYPH_WORK = 4
 # Samples of a row up to which a scaled transfer keeps their places, to read
 # whole rows at once.
 MAX_GATHERED_SAMPLES = 1 << 18

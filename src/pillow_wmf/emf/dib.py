@@ -280,8 +280,6 @@ def _monochrome(info: bytes, bits: bytes, usage: int, limit: int) -> RGBBitmap:
         raise ResourceLimitError(f"A monochrome bitmap of {width}x{height} pixels exceeds the limit of {limit}")
     if usage > DIB_PAL_INDICES or faults:
         return RGBBitmap(width, height, bytes(3 * width * height))  # The bitmap is there, but nothing is copied.
-    if usage and layout.compression in (1, 2):
-        raise UnsupportedOperation("A monochrome copy of a compressed bitmap of palette indexes")
     return layout.monochrome()
 
 

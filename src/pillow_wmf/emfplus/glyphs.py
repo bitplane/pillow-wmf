@@ -27,7 +27,6 @@ from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
 from ..outline_scan import bold_strength, device_contours, from_on_curve, offset_contours, scan_outline, sign
-from ..transformed_font import SLANT
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
 
@@ -555,7 +554,8 @@ def font_box(face: FontFace, linear: Linear, *, oblique: bool) -> tuple[int, int
     if below <= -above:
         return None
     if oblique:
-        left, right = left - float(SLANT) * below, right + float(SLANT) * above
+        slant = OBLIQUE / 0x10000
+        left, right = left - slant * below, right + slant * above
     if right <= left:
         return None
     m11, m12, m21, m22 = linear

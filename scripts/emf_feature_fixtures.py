@@ -1535,6 +1535,67 @@ def lines_after_arcs(d):
         d.add(fixed.LineTo(*end), fixed.RestoreDC(-1))
 
 
+def turned_figures(d):
+    """Arcs both ways in turned worlds, dashes both ways on a page its layout mirrors, and lines that text decides.
+
+    Each line goes from an arc that isn't seen, once the page has moved. Where it starts depends on the page that GDI
+    last mapped device points back with, and with some texts that is the one that the text is on.
+    """
+    page = fixed.SetMapMode(8), fixed.SetWindowExtEx(1, 1), fixed.SetViewportExtEx(1, 1), fixed.SetBkMode(TRANSPARENT)
+    box, radials = (-6, -5, 7, 6), (10, 2, -3, -9)
+    worlds = (0.866, 0.5, -0.5, 0.866), (-0.34, -0.94, 0.94, -0.34), (1.0, 0.3, 0.5, 0.8), (-0.866, 0.5, 0.5, 0.866)
+    d.add(fixed.SaveDC(), *page)
+    d.brush(BS_SOLID, 0x80E0FF)
+    for column, (world, direction) in enumerate((world, way) for world in worlds for way in (1, AD_CLOCKWISE)):
+        d.add(fixed.SetArcDirection(direction))
+        shapes = fixed.Arc(*box, *radials), fixed.Chord(*box, *radials), fixed.Pie(*box, *radials), fixed.Ellipse(*box)
+        for row, (shape, (style, width)) in enumerate(
+            zip(shapes, ((PS_SOLID, 1), (PS_SOLID, 3), (PS_SOLID, 1), (PS_DASH, 1)), strict=True)
+        ):
+            d.pen(style, width, 0x800000)
+            d.add(fixed.SetWorldTransform(*world, 16.0 * column + 8, 16.0 * row + 8), shape)
+    # The reference device, whose right edge the layout measures from, is 1024 pixels wide.
+    d.add(fixed.RestoreDC(-1), fixed.SaveDC(), *page, fixed.SetLayout(1), fixed.SetViewportOrgEx(896 + 64, 64))
+    for column, (turn, direction) in enumerate((turn, way) for turn in (0.0, 0.26) for way in (1, AD_CLOCKWISE)):
+        d.add(fixed.SetArcDirection(direction))
+        world = (0.966, turn, -turn, 0.966) if turn else (1.0, 0.0, 0.0, 1.0)
+        for row, (width, shape) in enumerate(
+            ((1, fixed.Ellipse), (1, fixed.RoundRect), (3, fixed.RoundRect), (3, fixed.Ellipse))
+        ):
+            d.add(fixed.SetWorldTransform(*world, 16.0 * column + 1, 16.0 * row + 1 - 2 * (turn > 0)))
+            style = PS_GEOMETRIC | PS_DASH | PS_ENDCAP_FLAT if width > 1 else PS_DASH
+            d.select(
+                lambda slot, style=style, width=width: bitmaps.ExtCreatePen(
+                    slot, 0, 0, 0, 0, style, width, BS_SOLID, 0x008000, 0
+                )
+            )
+            edges = (1, 1, 14, 13) if width == 1 else (2, 2, 13, 12)
+            d.add(shape(*edges, *((8, 7) if shape is fixed.RoundRect else ())))
+    d.add(fixed.RestoreDC(-1), *page)
+    # Whether the text moves the position, its advances, and whether its font is new.
+    texts = [(moves, advances, new) for moves in (1, 0) for advances in ((1, 2), ()) for new in (True, False)]
+    d.pen(PS_SOLID, 1, 0)
+    fonts = []
+    for index, (moves, advances, new) in enumerate(texts * 2):
+        # The second half has the fonts of the first in worlds of other sizes, where they are new again.
+        scale = 1.0 if index < 8 else 1.25 + index // 2 / 16
+        if new and index < 8:
+            fonts.append(text_font(d, 12 + index))
+        origin = 2 * index - 9, 13 - 3 * index
+        d.add(fixed.SaveDC(), fixed.SelectObject(fonts[index % 8 // 2]), fixed.SelectObject(STOCK | 8))
+        d.add(fixed.SetWorldTransform(scale, 0.0, 0.0, scale, 0.0, 0.0), fixed.SetWindowOrgEx(*origin))
+        d.add(fixed.SetTextAlign(moves), ext_text_w(d, -90, -90, "  ", advances=advances, mode=2))
+        d.add(fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
+        # An arc that ends at (3.25, 1) on the page, whose sixteenths of a pixel GDI takes for whole ones.
+        x, y = origin[0] + 3, origin[1] + 1
+        d.add(fixed.ArcTo(x - 6, y - 4, x, y + 4, x - 3, y - 9, x + 9, y))
+        start = [round((end + move) / scale) for end, move in zip((52, 16), origin, strict=True)]
+        x, y = start if moves and new else (52, 16)
+        d.add(fixed.SetWindowOrgEx(x - 66 - 16 * (index % 4), y - 66 - 16 * (index // 4)))
+        d.pen(PS_SOLID, 1, (0x000080, 0x800000, 0x008000, 0x800080)[index % 4])
+        d.add(fixed.LineTo(x + 10, y + 8), fixed.RestoreDC(-1))
+
+
 def comments(d):
     embedded = Metafile.build([fixed.Rectangle(0, 0, 100, 100)], frame=(0, 0, 2000, 2000)).to_bytes()
     multiformats = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 100, 100, 1)
@@ -4096,6 +4157,7 @@ FEATURES = (
     ("dashes-start-again", dashes_start_again, (128,)),
     ("lines-from-the-start", lines_from_the_start, (128,)),
     ("lines-after-arcs", lines_after_arcs, (128, 171)),
+    ("turned-figures", turned_figures, (128,)),
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )
