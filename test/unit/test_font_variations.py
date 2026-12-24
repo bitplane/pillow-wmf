@@ -16,6 +16,8 @@ from fontTools.varLib.featureVars import addFeatureVariations
 
 from pillow_wmf import FontCollection, FontFace, Limits
 from pillow_wmf.embedded_fonts import CarriedFont, FontReader
+from pillow_wmf.emfplus.objects import Font
+from pillow_wmf.emfplus.text_engine import Text, resolve
 from pillow_wmf.font_variations import COMPARED, compared, named_styles
 from pillow_wmf.objects import FontRequest
 from pillow_wmf.positioning import Positions
@@ -115,6 +117,13 @@ def test_the_weight_chooses_a_style_and_the_rest_is_thickened(build):
     assert chosen(fonts, "Styles Curves SemiBold", 900) == (600, False, True)
 
 
+def test_of_two_styles_as_near_the_weight_the_first_is_chosen(build, tmp_path):
+    path = tmp_path / "italic.ttf"
+    path.write_bytes(build("italic"))
+    for fonts in FontCollection([FontFace.from_path(path)]), SystemFontCollection(paths=[path]):
+        assert [chosen(fonts, "Styles Italic", 550, italic)[:2] for italic in (0, 1)] == [(400, False), (400, True)]
+
+
 @pytest.mark.parametrize("kind", ["truetype", "postscript"])
 def test_a_font_of_one_weight_is_thickened_unless_it_says_it_is_bold(build, kind):
     """Whatever its weight, for a request of more than 150 above it."""
@@ -146,14 +155,81 @@ def test_the_ascent_of_gdi_plus_and_the_lines_are_those_of_the_style():
     assert all(one != other for one, other in zip(moved, usual, strict=True))
 
 
-@pytest.mark.parametrize("name", ["weights.ttf", "weights.otf"])
-def test_gdi_plus_thickens_the_default_design_in_place_of_a_style(name):
-    """The A of 400 is as wide as 400, that of Light as 350. A TrueType style of that design is thickened itself."""
-    faces = {entry.weight: entry.face for entry in FontFace.from_path(FONTS / name).listed()}
-    assert (faces[300].design_advances[2], faces[300].thickened.design_advances[2]) == (350, 400)
-    assert (faces[400].thickened is faces[400]) == name.endswith("ttf")
-    static = FontFace.from_path(FONTS / "weight-500.ttf")
-    assert static.thickened is static
+def designs(fonts, family):
+    """What GDI+ draws in regular, bold, italic and bold italic: the weight of the A's design, with + where GDI+
+    thickens it and ++ where that makes it wider, and / where it slants it; then the weight that its lines have. After
+    it is a * where the B is not that of the default design, but of another width or slope."""
+    result = []
+    for style in range(4):
+        font = Font(20.0, 0, style, family)
+        text = Text(font, resolve(fonts, font)[1], (), None, 1.0)
+        face, usual = text.drawn_face, text.drawn_face.default_design or text.drawn_face
+        weight, line = 2 * face.design_advances[2] - 400, (text.face.design_metrics.ascent - 760) * 10
+        drawn = f"{weight}{'*' * (face.design_advances[3] != usual.design_advances[3])}"
+        result.append(f"{drawn}{'+' * (text.bold + text.wider)}{'/' * text.italic} {line}")
+    return result
+
+
+@pytest.mark.parametrize(
+    "name, style, expected",
+    [
+        # No style is bold. The heaviest is thickened as any font is, the default design in place of the others.
+        ("weights.ttf", "", ["400 400", "400++ 400", "400/ 400", "400++/ 400"]),
+        ("weights.ttf", " Light", ["300 300", "400+ 300", "300/ 300", "400+ 300"]),
+        # Here one is, so the default design is in place of all.
+        ("weights.otf", "", ["400 400", "400+ 400", "400/ 400", "400+ 400"]),
+        ("weights.otf", " Medium", ["500 500", "400+ 500", "500/ 500", "400+ 500"]),
+        # The default design stands in for the italic one of a style that is bold.
+        ("weights.otf", " SemiBold", ["600 600", "600 600", "400/ 600", "600/ 600"]),
+        ("styles.ttf", " SemiBold", ["600 600", "600 600", "400/ 600", "600/ 600"]),
+        ("styles.ttf", "", ["400 400", "700 700", "400/ 400", "700/ 700"]),
+        # The default design is Light, and some styles have an italic one.
+        ("italics.ttf", "", ["400 400", "300+ 400", "400* 400", "300+ 400"]),
+        ("italics.ttf", " Medium", ["500 500", "300+ 500", "500/ 500", "300+ 500"]),
+        ("italics.ttf", " SemiBold", ["600 600", "600 600", "300/ 600", "600* 600"]),
+    ],
+)
+def test_the_designs_of_gdi_plus(name, style, expected):
+    font = FontFace.from_path(FONTS / name)
+    family = min((face.family for face in font.listed()), key=len)
+    assert designs(FontCollection([font]), family + style) == expected
+
+
+@pytest.mark.parametrize(
+    "key, style, expected",
+    [
+        # The bold style is of another width.
+        ("narrow", " Condensed", ["400* 400", "400*++ 400", "400*/ 400", "400*++/ 400"]),
+        ("narrow", " Condensed Light", ["300* 300", "400+ 300", "300*/ 300", "400+ 300"]),
+        # The medium one is heavier than the regular one, but not than the italic one.
+        ("upright-medium", "", ["400 400", "400+ 400", "400* 400", "400*++ 400"]),
+        ("upright-medium", " Medium", ["500 500", "500++ 500", "500/ 500", "500++/ 500"]),
+        ("no-bold-italic", "", ["400 400", "700 700", "400* 400", "400*++ 400"]),
+        ("no-italic", "", ["400 400", "700 700", "400/ 400", "700* 700"]),
+        # Oblique styles are upright to GDI+, and slanted again.
+        ("oblique", "", ["400 400", "400++ 400", "400/ 400", "400++/ 400"]),
+        ("oblique", " Oblique", ["400* 400", "400*++ 400", "400*/ 400", "400*++/ 400"]),
+        ("oblique", " Light", ["300 300", "400+ 300", "300/ 300", "400+ 300"]),
+        # Bold begins above 500.
+        ("step", "", ["400 400", "400+ 400", "400/ 400", "400+ 400"]),
+        ("step", " Step", ["510 510", "510 510", "400/ 510", "510/ 510"]),
+    ],
+)
+def test_the_styles_that_gdi_plus_takes_for_each_others_bold_and_italic(build, key, style, expected):
+    font = FontFace(build(key))
+    assert designs(FontCollection([font]), font.family + style) == expected
+
+
+def test_the_host_has_the_same_designs_for_gdi_plus():
+    fonts = SystemFontCollection(paths=[FONTS / "weights.otf"])
+    family = "Pillow WMF Curved SemiBold"
+    assert designs(fonts, family) == ["600 600", "600 600", "400/ 600", "600/ 600"]
+
+
+def test_a_font_of_one_design_is_thickened_and_slanted_as_it_is(build):
+    fonts = FontCollection([FontFace(build("fvar")), FontFace.from_path(FONTS / "weight-500.ttf")])
+    assert designs(fonts, "Styles Fvar") == ["400 400", "400++ 400", "400/ 400", "400++/ 400"]
+    assert designs(fonts, "Pillow WMF Weight 500") == ["500 500", "500++ 500", "500/ 500", "500++/ 500"]
 
 
 def test_a_static_font_comes_before_a_style_of_the_same_name(build):

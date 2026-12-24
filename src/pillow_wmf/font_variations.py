@@ -42,6 +42,7 @@ class NamedStyle:
     suffix: str
     weight: int
     italic: bool
+    width: float
     # The ascent and descent of the default design. With TrueType outlines GDI has them for all styles.
     cell: tuple[int, int]
 
@@ -102,7 +103,7 @@ def _style(font: NumberedFont, number: int, location: dict[str, float]) -> Named
     axes, places = font["STAT"].table.DesignAxisRecord.Axis, font["STAT"].table.AxisValueArray.AxisValue
     names, slanted = font["name"], bool(font["OS/2"].fsSelection & 1)
     weight, italic = location.get("wght", font["OS/2"].usWeightClass), slanted or location.get("ital", 0) > 0
-    found, parts = {}, []
+    width, found, parts = location.get("wdth", 0), {}, []
     for value in places:
         if value.Format == 4 and all(
             location.get(axes[record.AxisIndex].AxisTag) == record.Value for record in value.AxisValueRecord
@@ -128,7 +129,8 @@ def _style(font: NumberedFont, number: int, location: dict[str, float]) -> Named
             continue
         parts.append(value)
     suffix = " ".join(filter(None, (names.getDebugName(value.ValueNameID) for value in parts)))
-    return NamedStyle(number, suffix, round(weight), italic, (font["OS/2"].usWinAscent, font["OS/2"].usWinDescent))
+    cell = font["OS/2"].usWinAscent, font["OS/2"].usWinDescent
+    return NamedStyle(number, suffix, round(weight), italic, width, cell)
 
 
 def _nominal(value) -> float:
