@@ -8,11 +8,10 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from ..binary import FormatError, Reader, pack
+from ..raster_state import LOGCOLORSPACEA_SIZE, LOGCOLORSPACEW_SIZE
 from .constants import RecordType
 from .records import Record, register
 
-LOGCOLORSPACEA_SIZE = 328
-LOGCOLORSPACEW_SIZE = 588
 PIXELFORMATDESCRIPTOR_SIZE = 40
 
 

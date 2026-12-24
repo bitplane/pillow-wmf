@@ -38,6 +38,7 @@ from .constants import (
     RGN_AND,
     RGN_COPY,
     RGN_DIFF,
+    STOCK_COLOR_SPACE,
     TA_UPDATECP,
     WINDING,
 )
@@ -72,6 +73,7 @@ from .raster_state import (
     TEXT_CALLS,
     DrawingState,
     RecordedPath,
+    color_space_created,
     make_brush,
     make_dib_pattern_brush,
     make_ext_pen,
@@ -84,7 +86,7 @@ from .raster_state import TextState as TextState
 from .stroke import frame_footprint, frame_pen
 from .surface import Surface
 from .text import STOCK_FONTS, FontCollection
-from .text_preparation import TextPreparation, TurnedRectangle, text_path_figures
+from .text_preparation import TextPreparation, TurnedRectangle, accepted_texts, text_path_figures
 from .transfer import (
     TRANSFER_CALLS,
     FailedTransfer,
@@ -312,6 +314,14 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     _apply_realize_palette = _apply_escape
     _apply_gdi_comment = _apply_escape
+    _apply_named_escape = _apply_escape
+    # Colours stay as they are, and nothing plays OpenGL.
+    _apply_set_icm_mode = _apply_escape
+    _apply_set_icm_profile = _apply_escape
+    _apply_set_color_space = _apply_escape
+    _apply_color_correct_palette = _apply_escape
+    _apply_set_pixel_format = _apply_escape
+    _apply_add_gls_record = _apply_escape
 
     def _prepare_text_out(self, a):
         try:
@@ -343,6 +353,26 @@ class RasterContext(ExecutionContext[DrawingState]):
             raise UnsupportedOperation(f"ext_text_out: {error}") from error
 
     _apply_ext_text_out = _apply_text_out
+
+    def _prepare_poly_text_out(self, a):
+        """Lay out the texts in turn on a copy of the DC, as each can start where the last one ended."""
+        context = type(self).measuring(self._state.snapshot(), fonts=self.fonts)
+        context._font_xform = self._font_xform
+        context._state.realized_fonts = set(self._state.realized_fonts)
+        calls = []
+        for text in accepted_texts(a["texts"]):
+            layout, _ = prepared = context._prepare_ext_text_out(vars(text))
+            context._state.use_transform("ext_text_out")
+            context._state.realize_font(self._font_xform)
+            context._state.text_ended(layout.position, layout.fixed_position)
+            calls.append((Call("ext_text_out", tuple(vars(text).items())), prepared))
+        return calls
+
+    def _apply_poly_text_out(self, call, prepared, result):
+        for text, layout in prepared:
+            self._state.use_transform(text.name)
+            self._state.realize_font(self._font_xform)
+            self._apply_ext_text_out(text, layout, None)
 
     def _store_object(self, call, prepared, result):
         # Store native null creations too; execution normalizes their handles.
@@ -429,6 +459,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             if self._default_palette is None:
                 self._default_palette = LogicalPalette.default()
             return self._default_palette
+        if index == STOCK_COLOR_SPACE:
+            return b""  # Selecting it changes nothing.
         if index == DEVICE_DEFAULT_FONT:
             return self.fonts.device_default_font
         font = STOCK_FONTS.get(index)
@@ -442,6 +474,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         return make_brush(a)
 
     _apply_create_brush = _store_object
+
+    def _prepare_create_color_space(self, a):
+        return a["color_space"] if color_space_created(a["color_space"]) else None
+
+    _apply_create_color_space = _store_object
 
     def _prepare_create_font(self, a):
         return a["font"]
@@ -522,8 +559,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             self._state.text_state = replace(self._state.text_state, font=obj)
         elif isinstance(obj, RegionMask | PolygonRegion):
             self._select_region(obj)
-        elif obj is None:
-            pass  # Selecting a null object fails without changing state.
+        elif obj is None or isinstance(obj, bytes):
+            pass  # Selecting a null object fails without changing state, and a colour space does not show.
         else:
             self._state.brush = obj
 

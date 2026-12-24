@@ -22,6 +22,7 @@ from pillow_wmf import (
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.emf import Metafile as EmfMetafile
 from pillow_wmf.emf import Recorder as EmfRecorder
+from pillow_wmf.emf.player import LOST
 from pillow_wmf.wmf import Recorder
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -407,8 +408,10 @@ def test_a_pair_draws_what_a_drawing_draws_and_records_what_a_recorder_records(p
     alone, live = (NotedFailures(128, 128, fonts=sheet_fonts()) for _ in range(2))
     recorder, recording = (EmfRecorder(fonts=sheet_fonts()) if emf else Recorder() for _ in range(2))
     left_out = play(metafile, alone, **options)
-    assert play(metafile, recorder, **options) == left_out
-    assert play(metafile, RecordingContext(live, recording), **options) == left_out
+    reported = play(metafile, recorder, **options)
+    # A recording also lacks what never draws.
+    assert tuple(omission for omission in reported if LOST not in omission.reason) == left_out
+    assert play(metafile, RecordingContext(live, recording), **options) == reported
     if not alone.failed:
         assert recording.to_bytes() == recorder.to_bytes()
     if path.stem not in CULLED:
