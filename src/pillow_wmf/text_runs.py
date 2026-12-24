@@ -645,4 +645,6 @@ class TextRuns(TextRealization):
             synthetic_bold=face.emboldened(request.weight),
             synthetic_italic=bool(request.italic) and not face.italic,
             blank=blank,
+            # The table is not asked about a cell that hangs upside down, nor about its em; see ``_logical_em``.
+            proportional=request.height > 0 and matrix[3] > 0,
         )

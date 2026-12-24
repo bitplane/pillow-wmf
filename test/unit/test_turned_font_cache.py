@@ -19,6 +19,7 @@ ARGUMENTS = {
     "synthetic_bold": (False, True),
     "synthetic_italic": (False, True),
     "blank": (False, True),
+    "proportional": (False, True),
 }
 
 
