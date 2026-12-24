@@ -76,6 +76,19 @@ FORMS = {
     "mlm2": {"pref": [RA], "blwf": [LA], "pstf": [YA, VA]},
 }
 EVERY = {tag: {"rphf": [RA], "pref": [RA], "blwf": [LA], "half": [KA, YA], "pstf": [YA, VA]} for tag in SCRIPTS}
+# Fonts with a single feature for consonants after the base, or with two, as one may count only beside another.
+SINGLE = {
+    " ".join(features): {tag: {feature: [YA if feature == "pstf" else RA] for feature in features} for tag in SCRIPTS}
+    for features in (
+        ("pref",),
+        ("blwf",),
+        ("pstf",),
+        ("pref", "blwf"),
+        ("pref", "pstf"),
+        ("pref", "rphf"),
+        ("pref", "half"),
+    )
+}
 # For each font its forms, whether these have the virama after the consonant, whether its scripts have their older
 # names, whether the signs and forms are marks for it, and the table it lacks.
 FONTS = {
@@ -87,6 +100,8 @@ FONTS = {
     "no-gdef": (FORMS, False, False, False, "GDEF"),
     "no-gpos": (FORMS, False, False, True, "GPOS"),
 }
+DRAWN_FONTS = tuple(FONTS)
+FONTS |= {name: (forms, False, False, False, None) for name, forms in SINGLE.items()}
 FULL = "real", "every"
 NOTO = "https://raw.githubusercontent.com/notofonts/noto-fonts/v20201206-phase3/hinted/ttf/{0}/{0}-Regular.ttf"
 WORDS = {
@@ -254,11 +269,18 @@ def texts(tag, *, full=True):
     if full:
         for length in (2, 3):
             found.update(dict.fromkeys(map("".join, product(alphabet, repeat=length))))
+        # A vowel sign may make another vowel of the one before it, and one of two parts follow a conjunct.
+        signs = [character for character in letters if unicodedata.category(character)[0] == "M"]
+        vowels = [*letters[4:0x12], *(character for character in letters if ord(character) - start in (0x60, 0x61))]
+        vowels += [character for character in letters if ord(character) - start in range(0x72, 0x78)]
+        between = "", nukta, virama + ra, "\u200d"
+        found.update(dict.fromkeys(map("".join, product(vowels, between, signs))))
+        found.update(dict.fromkeys(ka + virama + ssa + sign + end for sign in signs for end in ("", signs[0])))
     chance = random.Random(533)
     weights = [5, 9, *(3 for _ in alphabet[2:])]
     for _ in range(4000 if full else 1500):
         found["".join(chance.choices(alphabet, weights, k=chance.randint(3, 8)))] = None
-    missing = {name for name in names.values() if ord(name) >= 0x900} - set(letters)
+    missing = {name for name in names.values() if start <= ord(name) < start + 0x80} - set(letters)
     return [text for text in found if not missing.intersection(text)]
 
 
@@ -272,6 +294,24 @@ def noto_texts(script):
     found = dict.fromkeys(
         word[at:end] for word in words for at in range(len(word)) for end in range(at + 1, len(word) + 1)
     )
+    # All pairs of consonants, and vowel signs at the start of a word after other characters.
+    consonants = [character for character in letters if (ord(character) - start) in range(0x15, 0x3A)]
+    if script != "Sinhala":
+        sign = BEFORE[next(tag for tag, block in SCRIPTS.items() if block == start)]
+        for one, other in product(consonants, repeat=2):
+            found |= dict.fromkeys((one + virama + other, one + virama + other + sign))
+        for before in (
+            " ",
+            "-",
+            "3",
+            "\u00a0",
+            "(",
+            "A ",
+            consonants[0],
+            consonants[0] + " ",
+            consonants[0] + "\u200c",
+        ):
+            found |= dict.fromkeys((before + consonants[0] + sign, before + consonants[0] + virama + other + sign))
     for _ in range(3000):
         parts = [chance.choice(chance.choice((common, letters, virama))) for _ in range(chance.randint(2, 7))]
         found["".join(parts)] = None
@@ -396,7 +436,7 @@ def drawn_by_gdiplus(output):
     failures = {}
     with native.gdiplus_session(api=API) as gdiplus:
         setup = working_setup(gdiplus)
-        for font_name, tag in product(FONTS, SCRIPTS):
+        for font_name, tag in product(DRAWN_FONTS, SCRIPTS):
             native.check_gdiplus_family(gdiplus, family(font_name))
             found, ka = texts(tag, full=font_name in FULL), chr(SCRIPTS[tag] + KA)
             singles = [text for text in found if len(text) == 1 or (len(text) == 2 and text[0] == ka)]
@@ -416,7 +456,7 @@ def drawn_by_gdi(output):
     ptr, integer, text_type = ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p
     with native.reference_surface(*PAGE) as (gdi, dc, bits):
         out = native.bind(gdi, "ExtTextOutW", integer, ptr, integer, integer, integer, ptr, text_type, integer, ptr)
-        for font_name in FONTS:
+        for font_name in DRAWN_FONTS:
             with selected(gdi, dc, family(font_name), -EM):
                 for tag in SCRIPTS:
                     found = texts(tag, full=font_name in FULL)

@@ -41,6 +41,7 @@ from indic_font import (
     INDIC_MORE,
     INDIC_POSITIONS,
     INDIC_SIGNS,
+    INDIC_WIDTHS,
     OLD_DEVANAGARI,
     PLAIN_SCRIPTS,
     SIGNS,
@@ -2538,6 +2539,20 @@ def indic_gsub_only(sheet):
         sheet.string(text, (2, 1 + 14 * row, 0, 0), 10.0, **options)
 
 
+def indic_widths(sheet):
+    """The nine scripts of India in a font whose vowel signs, rephs and forms of consonants are marks with widths.
+
+    A row for each script: vowel signs after and before the consonant, a form below it (in Malayalam before it) and
+    one after it with a vowel sign, a reph, an avagraha (or a hyphen) with a vowel sign, and joiner and non-joiner
+    after the letter and before a vowel sign. Oriya's row starts with its wa.
+    """
+    for row, tag in enumerate(SIGNS):
+        text = sign_texts("wak kik kvrak kvyik rvkak kgak kJk kjak", tag)
+        sheet.hint(HINTS[row % 2])
+        options = {"alignment": (NEAR, CENTER, FAR)[row % 3], "flags": Flag.NO_WRAP}
+        sheet.string(text, (1, 1 + 14 * row, 126, 13), 9.0, family=INDIC_WIDTHS, corners=False, **options)
+
+
 SHEETS = {
     "soft-hyphens": soft_hyphens,
     "soft-hyphens-4": soft_hyphens_4,
@@ -2632,6 +2647,7 @@ SHEETS = {
     "indic": indic,
     "indic-more": indic_more,
     "indic-gsub-only": indic_gsub_only,
+    "indic-widths": indic_widths,
     "indic-positions": indic_positions,
     "specials": specials,
     "scripts-without-layout": scripts_without_layout,
