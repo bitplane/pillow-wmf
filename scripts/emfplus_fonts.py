@@ -117,6 +117,12 @@ STRING_FONTS = [
         "upright-cff.otf",
         "styles.ttf",
         "styles.otf",
+        "weight-500.ttf",
+        "weight-600.otf",
+        "weight-700.ttf",
+        "weight-flag-os2.ttf",
+        "weight-flag-head.ttf",
+        "weights.otf",
     )
 ]
 LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"

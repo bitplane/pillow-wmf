@@ -39,7 +39,7 @@ from .font_tables import (
     reading_font,
 )
 from .font_variations import NamedStyle, named_styles, styled
-from .font_weight import simulates_bold
+from .font_weight import font_bold_from, simulates_bold
 from .freetype_face import FREETYPE, MOST_PIXELS_PER_EM, Face, UnrealizedFont
 from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
@@ -133,7 +133,7 @@ class FontFace:
     # The glyphs that lie on their side, for a vertical face; see ``vertical_face``.
     turned: TurnedGlyphs | None = None
     # The weight from which GDI does not embolden the face.
-    bold_from: float = 700
+    bold_from: float = inf
 
     def __init__(self, data: bytes, *, index: int = 0):
         self._varied = bytes(data), index
@@ -155,9 +155,10 @@ class FontFace:
             self.units_per_em = font["head"].unitsPerEm
             self.truetype = outlines == "glyf"
             self.variable = style is not None or "fvar" in font
+            self.bold_from = font_bold_from(font)
             if style is not None:
                 self.family, self.weight, self.italic = style.family(self.family), style.weight, style.italic
-                self.bold_from = 500 if self.truetype else inf
+                self.bold_from = style.bold_from(self.truetype)
             self.outline_cell = font["head"].yMax, -font["head"].yMin
             self.bounds = tuple(getattr(font["head"], name) for name in ("xMin", "yMin", "xMax", "yMax"))
             self.ascent = font["OS/2"].usWinAscent
@@ -244,9 +245,17 @@ class FontFace:
 
     @cached_property
     def thickened(self) -> "FontFace":
-        """The design that GDI+ thickens for bold text: Windows thickened Light as Medium, with TrueType outlines."""
-        named = self._varied[1] >> 16
-        if not (named and self.variable and self.truetype and self.weight < THICKENED_WEIGHT):
+        """The design that GDI+ thickens for bold text.
+
+        Windows thickened Light as Medium with TrueType outlines, and with CFF2 ones the default design in its place
+        and in that of Medium.
+        """
+        data, index = self._varied
+        if not (index >> 16 and self.variable and self.weight <= THICKENED_WEIGHT):
+            return self
+        if not self.truetype:
+            return FontFace(data, index=index & 0xFFFF)
+        if self.weight == THICKENED_WEIGHT:
             return self
         face = FontFace.__new__(FontFace)
         face._varied = self._varied
@@ -258,7 +267,7 @@ class FontFace:
 
     def emboldened(self, weight) -> bool:
         """Whether GDI emboldens the face for a request of a weight."""
-        return simulates_bold(self.weight, weight, bold=self.bold_from)
+        return simulates_bold(self.weight, weight, bold_from=self.bold_from)
 
     @property
     def draws_text(self):
@@ -959,6 +968,7 @@ class StyledFace:
     def __init__(self, font: FontFace, style: NamedStyle):
         self.family, self.weight, self.italic = style.family(font.family), style.weight, style.italic
         self.truetype = font.truetype
+        self.bold_from = style.bold_from(font.truetype)
         self._font, self._number = font, style.number
         self._lock = Lock()
 
@@ -970,6 +980,7 @@ class StyledFace:
             # The design cannot be used, though the default one can.
             face = copy(self._font)
         face.family, face.weight, face.italic = self.family, self.weight, self.italic
+        face.bold_from = self.bold_from
         return face
 
     @property

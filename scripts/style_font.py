@@ -4,11 +4,11 @@ The letters measure the axes as those of ``axis_font.py`` do: A the weight, B wh
 were a width of 50, 100 and 200 at its least, default and greatest value. The geometry is original and dedicated to
 the public domain under CC0 1.0.
 
-``test/fonts/styles.ttf`` and ``styles.otf`` are the ones that sheets draw. Their lines for underlined and struck out
+``SHEETS`` are the ones in ``test/fonts`` that sheets draw. Their lines for underlined and struck out
 text move and grow with the weight. Alef and dal are the A and the B again, nearer to each other the heavier they are.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from pathlib import Path
 
@@ -64,6 +64,8 @@ class Styled:
     # Other entries for the ``name`` table, and changes to ``OS/2``.
     names: dict = field(default_factory=dict)
     selection: int = 0x40
+    # Whether ``head`` calls it bold, as ``OS/2`` does unless told.
+    bold: bool | None = None
     weight: int = 400
     postscript: bool = False
     # Places to give the instances after the font is built, outside of their axes.
@@ -197,8 +199,19 @@ STATIC = {
         *((weight, True) for weight in (400, 550)),
     )
 }
+# Those of the sheets that show which weights are thickened. The last two are bold by one of the two flags.
+WEIGHTS = {
+    "weight-500.ttf": Styled("Pillow WMF Weight 500", {}, axes=(), weight=500),
+    "weight-600.otf": Styled("Pillow WMF Weight 600", {}, axes=(), weight=600, postscript=True),
+    "weight-700.ttf": Styled("Pillow WMF Weight 700", {}, axes=(), weight=700),
+    "weight-flag-os2.ttf": Styled("Pillow WMF Flag OS2", {}, axes=(), selection=BOLD_FLAG, bold=False),
+    "weight-flag-head.ttf": Styled("Pillow WMF Flag Head", {}, axes=(), bold=True),
+    "weights.otf": replace(FONTS["curved-weights"], family="Pillow WMF Curved"),
+}
+FONTS |= WEIGHTS
+SHEETS = "styles.ttf", "styles.otf", *WEIGHTS
 FOLDER = Path(__file__).resolve().parents[1] / "test/fonts"
-DRAWN, CURVED = (FONTS[name].family for name in ("styles.ttf", "styles.otf"))
+DRAWN, CURVED = (FONTS[name].family for name in SHEETS[:2])
 KERNING = """
 languagesystem DFLT dflt;
 languagesystem arab dflt;
@@ -219,7 +232,8 @@ def _master(styled, place):
     for number, text in styled.names.items():
         font["name"].setName(text, number, 3, 1, 0x409)
     font["OS/2"].usWeightClass, font["OS/2"].fsSelection = styled.weight, styled.selection
-    font["head"].macStyle = 2 * bool(styled.selection & 1) | bool(styled.selection & BOLD_FLAG)
+    bold = styled.selection & BOLD_FLAG if styled.bold is None else styled.bold
+    font["head"].macStyle = 2 * bool(styled.selection & 1) | bool(bold)
     if styled.drawn:
         heavier = (measures["wght"] - 400) // 10
         font["post"].underlinePosition, font["post"].underlineThickness = -100 - heavier, 50 + heavier
@@ -277,7 +291,7 @@ def style_font(key):
 
 
 def main():
-    for name in ("styles.ttf", "styles.otf"):
+    for name in SHEETS:
         (FOLDER / name).write_bytes(style_font(name))
 
 

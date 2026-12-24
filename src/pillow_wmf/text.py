@@ -890,8 +890,12 @@ class FontCollection:
         faces = self._family_faces(family)
         if not faces or not self.synthesize_styles:
             return None
-        best = min(faces, key=lambda k: (k[1] != italic, mapper_weight_cost(k[0], weight), (k[0] < weight) == k[1]))
-        return _made(faces[best])
+
+        def cost(key):
+            penalty = mapper_weight_cost(key[0], weight, bold_from=faces[key].bold_from)
+            return key[1] != italic, penalty, (key[0] < weight) == key[1]
+
+        return _made(faces[min(faces, key=cost)])
 
     def _charset(self, request):
         # GDI realizes SYMBOL_CHARSET for the legacy family named Symbol, not

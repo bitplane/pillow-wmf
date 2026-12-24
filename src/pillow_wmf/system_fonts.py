@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
 from io import BytesIO
 from itertools import takewhile
+from math import inf
 from pathlib import Path
 
 from fontTools.ttLib.sfnt import readTTCHeader
@@ -21,7 +22,7 @@ from .bitmap_font import BitmapFontFace, font_characters, font_codepage
 from .font import FontFace, StyledFace
 from .font_tables import NumberedFont, character_ranges, font_number, has_symbol_map, post_header, reading_font
 from .font_variations import named_styles
-from .font_weight import simulates_bold, weight_cost
+from .font_weight import font_bold_from, simulates_bold, weight_cost
 from .gdi import UnsupportedOperation
 from .objects import FontRequest, FormatFont
 from .text import (
@@ -147,6 +148,8 @@ class InstalledFace:
     raster: bool = False
     # Whether the outlines are PostScript (CFF) ones.
     postscript: bool = False
+    # See ``FontFace``.
+    bold_from: float = inf
     # What a face maps that has been read already, as raster faces are with their whole module.
     characters: Coverage | None = field(default=None, repr=False, compare=False)
     # The entry of the variable font that a named style belongs to. They all map the same.
@@ -227,6 +230,7 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
             has_symbol_map(font),
             category,
             postscript="glyf" not in font,
+            bold_from=font_bold_from(font),
         )
         styles = {}
         for style in named_styles(font):
@@ -236,6 +240,7 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
                 family=style.family(family),
                 weight=style.weight,
                 italic=style.italic,
+                bold_from=style.bold_from(not face.postscript),
                 font=face,
             )
             styles.setdefault((entry.family, entry.weight, entry.italic), entry)
@@ -469,7 +474,7 @@ class SystemFontCollection(FontCollection):
                 preference,
                 face.category != category,
                 face.italic != italic,
-                weight_cost(face.weight, weight),
+                weight_cost(face.weight, weight, bold_from=face.bold_from),
                 name,
                 str(face.path),
                 face.index,
@@ -595,7 +600,8 @@ class SystemFontCollection(FontCollection):
         if letter := UNBUNDLED_LETTERS.get(self._encoding_for(self._charset(request))[0]):
             return letter in entry.coverage
         # A real bold comes nearer to Arial's widths than the bundled face, a regular one, does with a simulated one.
-        return name == "nimbus sans" and simulates_bold(400, weight) and not simulates_bold(entry.weight, weight)
+        thickened = simulates_bold(entry.weight, weight, bold_from=entry.bold_from)
+        return name == "nimbus sans" and simulates_bold(400, weight) and not thickened
 
     def _choose_installed(self, request, raster):
         name = self._name(request).casefold()

@@ -178,7 +178,7 @@ class VectorFontFace(BitmapFontFace):
             # page's scale then divides out of and multiplies back into.
             stroke_scale = float32(float32(single * font.vertical_resolution) / font.horizontal_resolution)
             stroke_scale = float32(float32(stroke_scale / page) * page)
-        bold = simulates_bold(self.weight, request.weight, outline=False)
+        bold = simulates_bold(self.weight, request.weight)
         italic = bool(request.italic) and not self.italic
         decorated = bool(request.underline), bool(request.strikeout)
         escapement = request.escapement % 3600

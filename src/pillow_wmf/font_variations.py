@@ -5,6 +5,7 @@ What reads a font finds the style's outlines, widths and metrics where those of 
 
 from dataclasses import dataclass, replace
 from io import BytesIO
+from math import inf
 
 from fontTools.misc.roundTools import otRound
 from fontTools.ttLib import newTable
@@ -39,6 +40,10 @@ class NamedStyle:
     def family(self, name: str) -> str:
         """The family of the style in a font whose family has a name."""
         return f"{name} {self.suffix}" if self.suffix else name
+
+    def bold_from(self, truetype: bool) -> float:
+        """The weight from which GDI does not embolden the style."""
+        return 500 if truetype else inf
 
 
 def named_styles(font: NumberedFont) -> tuple[NamedStyle, ...]:

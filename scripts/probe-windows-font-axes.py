@@ -17,8 +17,7 @@ what each family gives for some weights, upright and italic:
     gdiplus FAMILY STYLE available=N em=N ascent=N descent=N line=N ink=[columns with ink at 200 pixels per em]
     lines FAMILY SIZE TEXT letters=[columns with ink] line=(columns of the underline)
 
-A font that is loaded from memory, as one that a print spool file carries, is asked the same, and drawn with by a print
-job made of such a file, where there is a printer that writes PDF.
+A font that is loaded from memory, as those that a print spool file carries are, is asked the same.
 """
 
 import argparse
@@ -26,9 +25,7 @@ import ctypes
 import hashlib
 import importlib.util
 import struct
-import subprocess
 import sys
-import time
 from ctypes import wintypes
 from pathlib import Path
 
@@ -389,60 +386,9 @@ def carried_requests():
     return [{"face": name, "weight": weight} for name in names for weight in (300, 400, 600, 700, 900)]
 
 
-def aligned(data):
-    return data + bytes(-len(data) % 4)
-
-
-def spool_file(data):
-    """A page with text for each request, and the font that it is in."""
-    page = metafile([(fields, extension()) for fields in carried_requests()], 40, (900, 1500))
-    name = "Carried\0".encode("utf-16-le")
-    header = struct.pack("<4I", 0x10000, 16 + len(name), 16, 0) + name
-    font = struct.pack("<3I", 0, 1, len(data))
-    # The font starts at a multiple of 8 from the start of the file.
-    font += bytes(-(len(header) + 8 + len(font)) % 8) + aligned(data)
-    font, drawing = (struct.pack("<2I", kind, len(body)) + aligned(body) for kind, body in ((2, font), (12, page)))
-    return header + font + drawing + struct.pack("<IIQ", 13, 8, len(drawing))
-
-
-class DocInfo(ctypes.Structure):
-    _fields_ = [(name, ctypes.c_wchar_p) for name in ("name", "output", "datatype")]
-
-
-def print_job(output, data):
-    """Print a spool file to PDF, whose letters tell which design was drawn."""
-    listing = "Get-Printer | Format-List Name,DriverName,PortName,PrintProcessor,Datatype,PrinterStatus"
-    print(subprocess.run(["powershell", "-Command", listing], capture_output=True, text=True).stdout, flush=True)
-    source, target = spool_file(data), (output / "carried.pdf").resolve()
-    (output / "carried.spl").write_bytes(source)
-    spooler = ctypes.WinDLL("winspool.drv", use_last_error=True)
-    printer, written = PTR(), DWORD()
-    opened = bind(spooler, "OpenPrinterW", BOOL, ctypes.c_wchar_p, ctypes.POINTER(PTR), PTR)
-    start = bind(spooler, "StartDocPrinterW", DWORD, PTR, DWORD, ctypes.POINTER(DocInfo))
-    write = bind(spooler, "WritePrinter", BOOL, PTR, PTR, DWORD, ctypes.POINTER(DWORD))
-    end, close = (bind(spooler, name, BOOL, PTR) for name in ("EndDocPrinter", "ClosePrinter"))
-    if not opened("Microsoft Print to PDF", ctypes.byref(printer), None):
-        print(f"no printer: {ctypes.WinError(ctypes.get_last_error())}", flush=True)
-        return
-    job = start(printer, 1, ctypes.byref(DocInfo("Carried", str(target), "NT EMF 1.008")))
-    error = ctypes.get_last_error()
-    done = write(printer, ctypes.create_string_buffer(source, len(source)), len(source), ctypes.byref(written))
-    ended = end(printer)
-    time.sleep(20)
-    listing = "Get-PrintJob -PrinterName 'Microsoft Print to PDF' | Format-List *"
-    print(subprocess.run(["powershell", "-Command", listing], capture_output=True, text=True).stdout, flush=True)
-    size = target.stat().st_size if target.exists() else None
-    print(f"job={job} error={error} written={done},{written.value} ended={ended} pdf={size}", flush=True)
-    close(printer)
-
-
-def carried(output, gdi):
-    """What GDI gives of a font from memory, and what a print spool file draws with one that it carries."""
+def carried(gdi):
+    """What GDI gives of a font from memory."""
     data, count = style_font("carried"), DWORD()
-    try:
-        print_job(output, data)
-    except OSError as error:
-        print(f"print job: {error}", flush=True)
     add = bind(gdi, "AddFontMemResourceEx", PTR, PTR, DWORD, PTR, ctypes.POINTER(DWORD))
     font = add(ctypes.create_string_buffer(data, len(data)), len(data), None, ctypes.byref(count))
     print(f"font from memory: loaded={bool(font)} count={count.value}", flush=True)
@@ -454,7 +400,7 @@ def carried(output, gdi):
 
 
 def styles(output, add, gdi):
-    carried(output, gdi)
+    carried(gdi)
     paths = {}
     for key, font in (FONTS | STATIC).items():
         if key != "carried":
