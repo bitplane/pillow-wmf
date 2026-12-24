@@ -72,6 +72,7 @@ import rare_form_fixtures
 import saved_image_fixtures
 import scaled_em_fixtures
 import stock_font_cases
+import stroke_tip_fixtures
 import text_path_fixtures
 import text_width_fixtures
 import transfer_edge_fixtures
@@ -479,6 +480,7 @@ def drawings():
     yield from cleartype_reach_fixtures.cases()
     yield from aligned_extent_fixtures.cases()
     yield from accent_fixtures.cases()
+    yield from stroke_tip_fixtures.emf_cases()
     yield from vertical_face_cases.emf_cases()
     yield from vertical_text_cases.emf_cases()
     yield from composite_fixtures.cases()

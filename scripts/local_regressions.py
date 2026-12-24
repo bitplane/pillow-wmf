@@ -20,6 +20,7 @@ text-device-widths
 text-negative-justification
 text-aligned-extents
 text-stubs
+text-smart-strokes
 escape-rgb-device
 embedded-emf-multiple-chunks
 embedded-emf-drawing-then-comments

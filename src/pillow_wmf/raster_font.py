@@ -344,7 +344,9 @@ class RasterFont(RealizedFont):
             # The scan holds every pixel the glyph covers.
             raise ResourceLimitError("Glyph pixel limit exceeded")
         source = self.path_outlines
-        control = dropout_control(source.data, source.index, index, self.font.size.x_ppem, ppem)
+        across, italic = self.font.size.x_ppem, self.synthetic_italic
+        stretched = italic or not self.square_em
+        control = dropout_control(source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched)
         if not self.smoothing:
             contours = device_contours(slot.outline, cleartype=False)
             mask = pixel_mask(scan_outline(contours, closed=True, **control), index, max_pixels)

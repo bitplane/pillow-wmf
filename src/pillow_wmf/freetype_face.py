@@ -1,6 +1,6 @@
 """Faces and glyphs as FreeType loads them, which one lock shares among threads."""
 
-from ctypes import byref, c_uint, cast, create_string_buffer, string_at
+from ctypes import Structure, byref, c_int, c_long, c_uint, cast, create_string_buffer, string_at
 from functools import lru_cache
 from io import BytesIO
 from threading import RLock
@@ -10,7 +10,7 @@ from fontTools.ttLib import TTFont
 from PIL import Image
 
 from .components import UNROUNDED, WHOLE, shift_outline, sized_offsets
-from .font_queries import controls_scan
+from .font_queries import controls_scan, deciding
 from .font_scaler import fix_div, fix_mul
 from .font_tables import FONT_ERRORS
 from .gdi import UnsupportedOperation
@@ -30,10 +30,26 @@ class UnrealizedFont(UnsupportedOperation):
     """A font GDI selects but cannot realize, or a glyph whose outline it cannot read; text in it draws nothing."""
 
 
+class _SizeRequest(Structure):
+    """FreeType's ``FT_Size_RequestRec``, which freetype-py leaves out."""
+
+    _fields_ = (("type", c_int), ("width", c_long), ("height", c_long), ("across", c_uint), ("down", c_uint))
+
+
+# FT_SIZE_REQUEST_TYPE_SCALES: the size is given as its two scales.
+_SCALES = 4
+
+
 class Face(ft.Face):
     def __del__(self):
         with FREETYPE:
             super().__del__()
+
+    def scale_across(self, scale) -> None:
+        """Set the 16.16 scale of design units to 26.6 pixels across, which a size in 26.6 pixels per em rounds."""
+        error = ft.FT_Request_Size(self._FT_Face, byref(_SizeRequest(_SCALES, scale, self.size.y_scale, 0, 0)))
+        if error:
+            raise ft.FT_Exception(error)
 
     @classmethod
     def from_bytes(cls, data, index=0):
@@ -142,17 +158,20 @@ def _rounded_across(face, index, flags, composites, scales, plain) -> bool:
 
 
 @lru_cache(maxsize=4096)
-def dropout_control(data, index, glyph, across, down) -> dict[str, bool]:
-    """Whether a glyph has dropout control, and whether that fills the tips of its strokes: the arguments of
-    ``scan_outline`` and ``smoothed_mask``.
+def dropout_control(data, index, glyph, across, down, *, rotated=False, stretched=False, sized=True) -> dict[str, bool]:
+    """Whether a glyph has dropout control, whether that fills the tips of its strokes, and whether it is "smart":
+    the arguments of ``scan_outline`` and ``smoothed_mask``.
 
-    The face's programs and the glyph's own decide, by the pixels per em ``across`` and ``down``. Where they leave it
-    to the rasterizer, glyphs have it up to 32 pixels per em, tips included.
+    The face's programs and the glyph's own decide, by the pixels per em ``across`` and ``down``, and for glyphs whose
+    axes are not the device's (``rotated``), or that are not upright with equal scales (``stretched``). Where they leave
+    it to the rasterizer, glyphs have it up to 32 pixels per em, tips included.
     """
-    unasked = {"dropout": down <= 32, "stubs": True}
+    unasked = {"dropout": down <= 32, "stubs": True, "smart": False}
     try:
         with FREETYPE:
-            face = _unsized(data, index)
+            face = _deciding(data, index, rotated, stretched, sized)
+            if face is None:
+                return unasked
             # Sized for each glyph, so that the face's programs run again: FreeType 2.14 leaves a glyph that has no
             # program with what the one of the glyph before asked for.
             face.set_char_size(max(1, across) * 64, max(1, down) * 64, 72, 72)
@@ -160,19 +179,21 @@ def dropout_control(data, index, glyph, across, down) -> dict[str, bool]:
             flags = face.glyph.outline.flags
     except ft.FT_Exception:
         return unasked
-    if flags & ft.FT_OUTLINE_REVERSE_FILL:
-        # CFF outlines, which have no programs.
-        return unasked
     if flags & ft.FT_OUTLINE_IGNORE_DROPOUTS:
         # FreeType's default, too, where no program asks.
-        return {"dropout": False, "stubs": True} if _controls_scan(data, index) else unasked
-    return {"dropout": True, "stubs": bool(flags & ft.FT_OUTLINE_INCLUDE_STUBS)}
+        return {**unasked, "dropout": False} if _controls_scan(data, index) else unasked
+    stubs, smart = (bool(flags & flag) for flag in (ft.FT_OUTLINE_INCLUDE_STUBS, ft.FT_OUTLINE_SMART_DROPOUTS))
+    return {"dropout": True, "stubs": stubs, "smart": smart}
 
 
 @lru_cache(maxsize=8)
-def _unsized(data, index):
-    """A face for ``dropout_control`` alone, whose lock guards it."""
-    return Face.outlines(data, index)
+def _deciding(data, index, rotated, stretched, sized):
+    """A face for ``dropout_control`` alone, whose lock guards it, or None if no program asks for dropout control."""
+    try:
+        copy = deciding(data, index, rotated=rotated, stretched=stretched, sized=sized)
+    except FONT_ERRORS:
+        return Face.outlines(data, index)
+    return None if copy is None else Face.outlines(copy)
 
 
 @lru_cache(maxsize=32)
