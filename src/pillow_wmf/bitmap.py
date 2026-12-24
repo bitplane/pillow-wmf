@@ -214,6 +214,16 @@ class DIBLayout:
         """Whether the packed object contains the entire declared image."""
         return len(self.data) >= self.offset + self.bits_size
 
+    def with_palette(self, palette) -> "DIBLayout":
+        """The layout with RGB colours for its indexes into a logical palette, if it has those."""
+        if not self.color_usage or self.depth > 8:
+            return self
+        if not palette:
+            # Every DC holds a logical palette with entries, so this is a caller's error.
+            raise ValueError("DIB palette resolution requires a logical palette with entries")
+        indexes = self.colors if self.color_usage == 1 else range(1 << self.depth)
+        return replace(self, colors=tuple(palette[i % len(palette)] for i in indexes), color_usage=0)
+
     def decode(
         self,
         rows: int | None = None,
@@ -235,12 +245,7 @@ class DIBLayout:
         if self.compression not in (0, 1, 2, 3):
             raise RejectedBitmap(f"DIB compression {self.compression} has no RGB decoder")
         if self.color_usage and self.depth <= 8:
-            if not palette:
-                # Every DC holds a logical palette with entries, so this is a caller's error.
-                raise ValueError("DIB palette resolution requires a logical palette with entries")
-            indexes = self.colors if self.color_usage == 1 else range(1 << self.depth)
-            colors = tuple(palette[i % len(palette)] for i in indexes)
-            return replace(self, colors=colors, color_usage=0).decode(
+            return self.with_palette(palette).decode(
                 rows,
                 replicate_channels=replicate_channels,
                 preserve_gaps=preserve_gaps,

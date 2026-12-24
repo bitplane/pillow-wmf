@@ -53,7 +53,7 @@ def test_palette_dibs_always_resolve_through_a_logical_palette_with_entries(usag
     """A DC holds the default palette until another is selected, and no file empties it.
 
     Creating a palette of no entries creates none, and resizing one to none
-    fails, so the guard of ``DIBLayout.decode`` is no refusal: no transfer,
+    fails, so the guard of ``DIBLayout.with_palette`` is no refusal: no transfer,
     stretch, rotated copy or pattern brush reaches it, whatever the depth.
     """
     from pillow_wmf.palette import DEFAULT_COLORS
@@ -67,7 +67,7 @@ def test_palette_dibs_always_resolve_through_a_logical_palette_with_entries(usag
         dc.set_world_transform(*transform)
     for depth, rle in ((1, False), (4, False), (4, True), (8, False), (8, True)):
         source = encode_dib(1, 1, (0,), depth=depth, color_usage=usage, colors=(2,) * (usage == 1), rle=rle)
-        for mode in (3, 4):
+        for mode in (1, 2, 3, 4):
             dc.set_stretch_mode(mode)
             dc.set_dib_to_device(0, 0, 1, 1, 0, 0, 0, 1, usage, source)
             dc.stretch_dib(0, 0, 3, 3, 0, 0, 1, 1, 0xCC0020, usage, source)
@@ -79,6 +79,25 @@ def test_palette_dibs_always_resolve_through_a_logical_palette_with_entries(usag
     indexed = encode_dib(1, 1, (0,), depth=4, colors=(2,), color_usage=1)
     dc.stretch_dib(5, 5, 1, 1, 0, 0, 1, 1, 0xCC0020, 1, indexed)
     assert dc.image.getpixel((5, 5)) == DEFAULT_COLORS[2]
+
+
+@pytest.mark.parametrize("mode", (1, 2, 3, 4))
+@pytest.mark.parametrize("rop", (0xCC0020, 0x660046))
+@pytest.mark.parametrize("depth", (1, 4))
+def test_a_turned_picture_has_the_colours_of_its_palette_entries(mode, rop, depth):
+    """It is the picture of these colours, also for an index past the palette's end, which starts again at the first."""
+    drawn = []
+    for usage, colors in ((1, (2, 4)), (0, (COLORS[2], COLORS[1]))):
+        dc = RasterContext(32, 32)
+        dc.select_palette(dc.create_palette(Palette(entries=tuple((*color, 0) for color in COLORS))))
+        dc.set_graphics_mode(2)
+        dc.set_world_transform(0.96, 0.28, -0.28, 0.96, 6, 2)
+        dc.set_stretch_mode(mode)
+        pixels = [(73 * x + 41 * y * y + 29 * x * y ^ x * x) % 7 < 3 for y in range(12) for x in range(16)]
+        source = encode_dib(16, 12, pixels, depth=depth, color_usage=usage, colors=colors)
+        dc.stretch_dib(0, 0, 14, 10, 0, 0, 16, 12, rop, usage, source)
+        drawn.append(dc.image.tobytes())
+    assert drawn[0] == drawn[1] != bytes((255,)) * len(drawn[0])
 
 
 @pytest.mark.parametrize("header", (12, 40, 108, 124))

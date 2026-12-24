@@ -705,11 +705,11 @@ class TransferPreparation:
         transfer = ParallelogramTransfer(_PaddedSource(source), *normalized, rop=a["rop"])
         # Other calls get the picture from a device context, which has made its colours the display's.
         depth = layout.depth if name == "stretch_dib" else 32
+        colors = tuple(map(layout.with_palette(self.palette.colors()).color, (0, 1)))
         if self.stretch_mode == HALFTONE and a["rop"] >> 16 & 255 == 0xCC:
-            indexed = depth <= 8 and layout.compression == 0 and layout.color_usage == 0
-            return replace(transfer, halftone_depth=depth, colors=(layout.color(0) if indexed else (0, 0, 0),))
+            indexed = depth <= 8 and layout.compression == 0
+            return replace(transfer, halftone_depth=depth, colors=(colors[0] if indexed else (0, 0, 0),))
         if self.stretch_mode in (BLACKONWHITE, WHITEONBLACK) and depth == 1 and layout.complete:
-            colors = tuple(layout.color(index) for index in (0, 1))
             return replace(transfer, turned_source=self._turned_bits(layout, *normalized), colors=colors)
         return transfer
 
