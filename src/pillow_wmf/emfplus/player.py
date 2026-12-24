@@ -45,7 +45,6 @@ from .saves import SavedStates
 from .single import IDENTITY, Matrix, RectF
 from .state import State
 from .stream import IDENTIFIER, Payload
-from .strings import string_layers
 from .table import ObjectTable
 from .text_engine import TextMode
 from .validation import accepted, file_header
@@ -255,6 +254,8 @@ class Player:
             try:
                 stage.ink.begin(None)  # Here a texture is refused, before anything is painted.
                 if isinstance(record, drawing.DrawString):
+                    from .strings import string_layers  # Most files have none to lay out.
+
                     format = self.objects.get(record.format, StringFormat)
                     how["clipped"] = self.area_within
                     layers = string_layers(engine, record, format, font, stage, mode, **how)
