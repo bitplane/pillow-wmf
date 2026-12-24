@@ -2,7 +2,7 @@
 
 import struct
 from array import array
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
 from ..binary import FormatError, Limits, Reader, check_size, pack
@@ -238,6 +238,12 @@ class Metafile:
     trailing: bytes = b""
     stopped_at: int | None = None
     byte_count: int = field(default=0, compare=False, repr=False)
+
+    def records_unless(self, skipped: Callable[[int], bool]) -> Iterator[Record | UnknownRecord | None]:
+        """The records in turn, with None for one of a type that is ``skipped`` by then: those of a file are not read."""
+        if isinstance(self.records, StoredRecords):
+            return self.records.unless(lambda data, offset: skipped(ENVELOPE.unpack_from(data, offset)[0]))
+        return (None if skipped(record_type(record)) else record for record in self.records)
 
     @classmethod
     def build(

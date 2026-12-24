@@ -597,9 +597,14 @@ def _scanned(polygons, top, bottom, counts):
             edges.append((low, high, x1 * rise - y1 * run, run, 16 * rise, direction * count))
     edges.sort(key=lambda edge: edge[0])
     active = []
-    pending = 0
+    pending, cutoffs = 0, []
+    steady = first_sample  # Up to here the same edges cross each row in the same places.
     for y in range(top, bottom):
         py = y * 16
+        if py < steady:
+            charge_painting(EDGE_WORK * (len(active) + 2))
+            yield y, cutoffs
+            continue
         while pending < len(edges) and edges[pending][0] <= py:
             active.append(edges[pending])
             pending += 1
@@ -609,29 +614,42 @@ def _scanned(polygons, top, bottom, counts):
                 return
             continue
         charge_painting(EDGE_WORK * (len(active) + 2))
-        yield y, sorted((-((-(base + py * run)) // scale), direction) for _, _, base, run, scale, direction in active)
+        cutoffs = sorted((-((-(base + py * run)) // scale), direction) for _, _, base, run, scale, direction in active)
+        if not any(edge[3] for edge in active):
+            steady = min(edge[1] for edge in active)
+            if pending < len(edges):
+                steady = min(steady, edges[pending][0])
+        yield y, cutoffs
 
 
 def _runs(rows, left, right, fill_mode):
+    last, runs = None, []
     for y, cutoffs in rows:
-        winding = sum(direction for _, direction in cutoffs)
-        start = None
-        position = left
-        # The sentinel closes the final interval at the right bound.
-        for cutoff, direction in (*cutoffs, (right, 0)):
-            if cutoff > position:
-                inside = winding != 0 if fill_mode == 2 else winding % 2 != 0
-                if inside and start is None:
-                    start = position
-                elif not inside and start is not None:
-                    yield y, start, position
-                    start = None
-                position = min(cutoff, right)
-                if position == right:
-                    break
-            winding -= direction
-        if start is not None:
-            yield y, start, position
+        if cutoffs is not last:
+            last, runs = cutoffs, list(_row_runs(cutoffs, left, right, fill_mode))
+        for start, end in runs:
+            yield y, start, end
+
+
+def _row_runs(cutoffs, left, right, fill_mode):
+    winding = sum(direction for _, direction in cutoffs)
+    start = None
+    position = left
+    # The sentinel closes the final interval at the right bound.
+    for cutoff, direction in (*cutoffs, (right, 0)):
+        if cutoff > position:
+            inside = winding != 0 if fill_mode == 2 else winding % 2 != 0
+            if inside and start is None:
+                start = position
+            elif not inside and start is not None:
+                yield start, position
+                start = None
+            position = min(cutoff, right)
+            if position == right:
+                break
+        winding -= direction
+    if start is not None:
+        yield start, position
 
 
 # So few rows are looked at one by one, which takes less than comparing the order of the edges.
