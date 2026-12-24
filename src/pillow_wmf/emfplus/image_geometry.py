@@ -3,14 +3,29 @@
 Everything is calculated as ``single`` describes, in GDI+'s order.
 """
 
-from dataclasses import replace
 from math import isfinite
 from typing import NamedTuple
 
 from .areas import Box
 from .constants import PER_INCH, UnitType
+from .coordinates import rectangle_transform
+from .outline import transformed_box
 from .pixels import REFERENCE_DPI
-from .single import EPSILON, TOLERANCE, TRANSLATES, Matrix, PointF, add, divide, f32, floor_int, root, rounded, sub
+from .single import (
+    EPSILON,
+    IDENTITY,
+    TRANSLATES,
+    Matrix,
+    PointF,
+    add,
+    divide,
+    f32,
+    floor_int,
+    pixels_around,
+    root,
+    rounded,
+    sub,
+)
 
 WHOLE = 2.0**-6  # How far a whole translation may be from an integer.
 
@@ -50,14 +65,8 @@ def ceiling(value: float) -> int:
 
 
 def between(source: Extent, destination: Extent) -> Matrix:
-    """The scale and translation from one rectangle to another; the identity if the source is empty."""
-    right, bottom = source.right, source.bottom
-    if source.x == right or source.y == bottom:
-        return Matrix()
-    end_x, end_y = destination.right, destination.bottom
-    m11 = divide(sub(end_x, destination.x), sub(right, source.x))
-    m22 = divide(sub(end_y, destination.y), sub(bottom, source.y))
-    return Matrix(m11=m11, m22=m22, dx=sub(end_x, f32(m11 * right)), dy=sub(end_y, f32(m22 * bottom)))
+    """The scale and translation of an image. That of an empty source is the identity, where a container is not begun."""
+    return rectangle_transform(source, destination) or IDENTITY
 
 
 def onto(source: Extent, points: Corners) -> Matrix:
@@ -87,36 +96,15 @@ def turned(matrix: Matrix) -> bool:
     return not matrix.simple
 
 
-def determinant(matrix: Matrix) -> float:
-    return sub(f32(matrix.m22 * matrix.m11), f32(matrix.m21 * matrix.m12))
-
-
 def whole_translation(matrix: Matrix) -> bool:
     return not matrix.kind & ~TRANSLATES and all(
         abs(sub(f32(rounded(offset)), offset)) <= WHOLE for offset in (matrix.dx, matrix.dy)
     )
 
 
-def translated_first(matrix: Matrix, x: float, y: float) -> Matrix:
-    """A translation followed by a transform."""
-    dx = add(matrix.dx, add(f32(x * matrix.m11), f32(y * matrix.m21)))
-    dy = add(matrix.dy, add(f32(x * matrix.m12), f32(y * matrix.m22)))
-    return replace(matrix, dx=dx, dy=dy)
-
-
-def scaled_first(matrix: Matrix, x: float, y: float) -> Matrix:
-    """A scale followed by a transform."""
-    return replace(
-        matrix, m11=f32(matrix.m11 * x), m12=f32(matrix.m12 * x), m21=f32(matrix.m21 * y), m22=f32(matrix.m22 * y)
-    )
-
-
 def bounding_box(matrix: Matrix, rect: Extent) -> Extent:
-    """Of a transformed rectangle. Sizes below ``TOLERANCE`` become zero."""
-    xs, ys = zip(*matrix.transform(rect.corners), strict=True)
-    left, top = min(xs), min(ys)
-    sizes = sub(max(xs), left), sub(max(ys), top)
-    return Extent(left, top, *(size if size > TOLERANCE else 0.0 for size in sizes))
+    """Of a transformed rectangle."""
+    return Extent(*transformed_box(rect.x, rect.y, rect.right, rect.bottom, matrix))
 
 
 def without_last_pixel(source: Extent, matrix: Matrix) -> Matrix:
@@ -136,7 +124,7 @@ def without_last_pixel(source: Extent, matrix: Matrix) -> Matrix:
 
 
 def _units_to_pixels(unit: int, dpi: tuple[float, float]) -> tuple[float, float]:
-    per_inch = PER_INCH.get(unit, 1.0)
+    per_inch = PER_INCH.get(unit, 1.0)  # A number that is no unit counts as inches here, unlike for a page.
     return divide(f32(dpi[0]), per_inch), divide(f32(dpi[1]), per_inch)
 
 
@@ -167,12 +155,12 @@ def source_to_world(
         across, down = _units_to_pixels(unit, dpi)
         x, y, width, height = area
         area = Extent(f32(x * across), f32(y * down), f32(width * across), f32(height * down))
-        matrix = scaled_first(matrix, divide(1.0, across), divide(1.0, down))
+        matrix = matrix.scaled(divide(1.0, across), divide(1.0, down), append=False)
     if area.width < 0:
-        matrix = scaled_first(translated_first(matrix, -area.width, 0.0), -1.0, 1.0)
+        matrix = matrix.translated(-area.width, 0.0, append=False).scaled(-1.0, 1.0, append=False)
         area = Extent(area.right, area.y, -area.width, area.height)
     if area.height < 0:
-        matrix = scaled_first(translated_first(matrix, 0.0, -area.height), 1.0, -1.0)
+        matrix = matrix.translated(0.0, -area.height, append=False).scaled(1.0, -1.0, append=False)
         area = Extent(area.x, area.bottom, area.width, -area.height)
     return area, matrix
 
@@ -181,6 +169,5 @@ def reaches(bounds: Extent, clip: Box) -> bool:
     """Whether an image with these bounds can show. GDI+ draws none that lies too far away."""
     if not all(isfinite(value) and abs(value) <= FARTHEST for value in bounds):
         return False
-    left, top = floor_int(bounds.x), floor_int(bounds.y)
-    right, bottom = ceiling(bounds.right) + 1, ceiling(bounds.bottom) + 1
+    left, top, right, bottom = pixels_around(bounds)
     return left < clip[2] and clip[0] < right and top < clip[3] and clip[1] < bottom
