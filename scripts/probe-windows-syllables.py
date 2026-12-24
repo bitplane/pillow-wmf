@@ -231,7 +231,8 @@ def main():
             widths["other-scripts"] = found
         save(output / "shapes.json.gz", shapes)
         save(output / "extents.json.gz", widths)
-        for name, family, _, alphabets in rows:
+        unruled = "other-scripts", syllable_font.OTHER_SCRIPTS, None, ("\u1100\u1161\u1113\u1176\uac00\u302e",)
+        for name, family, _, alphabets in (*rows, unruled):
             with selected(native, family, -50) as (surface, uniscribe):
                 drawn[name] = inks(surface, uniscribe, alphabets)
                 print(f"{name}: {len(drawn[name])} texts drawn", flush=True)
