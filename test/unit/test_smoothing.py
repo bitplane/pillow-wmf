@@ -161,12 +161,12 @@ def test_a_gasp_table_of_version_0_counts_as_none():
     # The gray reach face's gasp table, of version 0, asks for gray smoothing without symmetric smoothing.
     face = FontFace.from_path(FONTS / "gray-reach.ttf")
     assert face.gasp_version == 0
-    assert [face.cleartype_rows(pixels, square=True) for pixels in (13, 21, 27)] == [5, 5, 5]
+    assert [face.cleartype_rows(pixels) for pixels in (13, 21, 27)] == [5, 5, 5]
     # Of version 1, it is read: without SYMMETRIC_SMOOTHING it keeps ClearType ink to whole rows.
     face = _with_gasp_flags(0x7)
     assert face.gasp_version == 1
-    assert face.cleartype_rows(21, square=True) == 1
-    assert _with_gasp_flags(0xF).cleartype_rows(21, square=True) == 5
+    assert face.cleartype_rows(21) == 1
+    assert _with_gasp_flags(0xF).cleartype_rows(21) == 5
 
 
 def test_the_cell_cuts_rows_of_a_glyph_beyond_it():

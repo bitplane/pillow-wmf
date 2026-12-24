@@ -318,7 +318,7 @@ class RasterFont(RealizedFont):
         if self.smoothing and not (bold and italic) and self.pixels_per_em and not self.hinted:
             samples = self._driver_samples(index)
         plain = PlainOutline.load(self.font, index) if self.postscript else None
-        design = self._design_points(index) if cleartype and self.hinted else ()
+        design = self._design_points(index) if self.smoothing and self.hinted else ()
         slot, slant, scale = self.font.glyph, self.slant, None
         if bold and self.hinted and not self.postscript and self.pixels_per_em:
             scale = self._driver_scaler(whole=self.scaled_widths is not None and self.scaled_widths.whole_pixels)
