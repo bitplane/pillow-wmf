@@ -32,6 +32,9 @@ STEPS = 128
 WIDER, NARROWER = Fraction(27, 40), Fraction(9, 25)
 # Between two usual widths that are both near enough, it is the narrower up to this share of the way to the other.
 NARROW_SHARE = Fraction(2, 3)
+# A standard stem thinner than a pixel is drawn as wide as one, and tops that go to a zone of the font's family rise by
+# half of the difference, but by no more than this.
+MOST_RAISED = Fraction(3, 8)
 LEAST = Fraction(1, 1 << 20)
 # Without smoothing, what lies outside of all stems is whole parts of a pixel away from the nearest: so many to a pixel.
 # It gives up this share of what that stem was made wider by. Any from 3/16 to 19/96 does.
@@ -122,6 +125,11 @@ class Zones:
         near = Fraction(1, GRAY_SAMPLES if smoothed else 1)
         return family if abs(family[line] - zone[line]) * scale < near else zone
 
+    def _raised(self, scale):
+        """The part of a pixel that thin letters are higher by."""
+        standard = self.level_widths[0] if self.level_widths else 0
+        return min(max(0, (1 - standard * scale) / 2), MOST_RAISED)
+
     def aligned(self, edge, scale, *, top, smoothed):
         """The whole pixel that an edge goes to at ``scale`` pixels a unit; None for one outside of the zones."""
         for low, high in self.tops if top else self.bottoms:
@@ -130,7 +138,7 @@ class Zones:
             level = self._level
             shared = self._shared((low, high), scale, top=top, smoothed=smoothed)
             if scale <= level + LATER if smoothed else scale < level:
-                return _nearest(shared[1] * scale)
+                return _nearest(shared[1] * scale + (self._raised(scale) if top and shared in self.family_tops else 0))
             flat, beyond = (shared[0], edge - low) if top else (shared[1], high - edge)
             base, further = _nearest(flat * scale), _nearest(beyond * scale)
             if beyond >= self.shift:

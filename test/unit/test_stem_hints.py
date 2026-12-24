@@ -250,8 +250,35 @@ def test_edges_in_zones_go_to_the_line_of_the_zone_in_small_letters(stem, em, ex
     ],
 )
 def test_styles_of_a_family_are_as_high(em, smoothed, place):
-    zones = Zones(tops=((496, 508),), scale=0.0625, family_tops=((486, 498), (712, 724)))
+    zones = Zones(tops=((496, 508),), scale=0.0625, family_tops=((486, 498), (712, 724)), level_widths=(125,))
     assert grid([(372, 496)], em, zones=zones, smoothed=smoothed)(496) == pytest.approx([place], abs=0.02)
+
+
+@pytest.mark.parametrize("smoothed", [False, True])
+@pytest.mark.parametrize(
+    ("widths", "em", "expected"),
+    [
+        ((73,), 8, [4, 5, 6]),
+        ((73,), 9, [5, 6, 6]),
+        ((73,), 10, [5, 7, 7]),
+        ((73,), 14, [7, 9, 9]),
+        ((45,), 11, [6, 7, 8]),
+        ((20,), 14, [7, 9, 10]),
+        ((), 14, [7, 9, 10]),
+        ((125,), 9, [4, 6, 6]),
+    ],
+)
+def test_thin_letters_are_higher_in_fonts_with_zones_of_a_family(widths, em, expected, smoothed):
+    """As the tops of bars are in Windows' pictures."""
+    tops, tall = ((486, 498), (638, 650), (656, 668)), (498, 650, 668)
+    zones = Zones(((-12, 0),), tops, widths, scale=0.0625, family_bottoms=((-12, 0),), family_tops=tops)
+    assert [round(grid([(0, 73), (top - 73, top)], em, zones=zones, smoothed=smoothed)(top)[0]) for top in tall] == (
+        expected
+    )
+    alone = Zones(zones.bottoms, tops, widths, scale=0.0625)
+    assert [alone.aligned(top, em / 1000, top=True, smoothed=smoothed) for top in tall] == [
+        int(top * em / 1000 + 0.5) for top in tall
+    ]
 
 
 @pytest.mark.parametrize(("ghost", "place"), [((21, 0), 0), ((700, 680), 14), ((715, 695), 14)])
