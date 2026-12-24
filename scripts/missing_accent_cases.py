@@ -121,6 +121,11 @@ KANA = {"kana": ("\u304b\u3099B", ()), "kana given": ("\u304b\u3099B", (47, 9, 3
 ALIGNMENTS = 24, 30
 
 
+def height(family):
+    """The height to ask for: that of the bitmaps' cells, or an em."""
+    return 14 if family == BITMAP else -40
+
+
 def cases():
     """Each font, whether it is asked for with an @ for vertical text, turn, text and alignment."""
     result = []

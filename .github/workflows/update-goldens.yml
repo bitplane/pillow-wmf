@@ -45,6 +45,7 @@ on:
           - default-fallback
           - letter-fallback
           - missing-accents
+          - missing-kana
           - letter-sizes
           - vector-fonts
           - text-quality
