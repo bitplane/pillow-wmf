@@ -87,7 +87,7 @@ from kerning_font import (
 )
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
-from style_font import CURVED, DRAWN
+from style_font import CURVED, DRAWN, WEIGHTS
 from test_font import FAMILY
 from thai_font import PLAIN_THAI, THAI
 
@@ -2291,6 +2291,29 @@ def named_styles(sheet):
         sheet.string(text, rect, 19.0, style=style, family=family, **TIGHT)
 
 
+def static_weights(sheet):
+    """Which fonts of one weight are thickened for bold text, and the styles of variable ones without a bold style."""
+    varied, curved = (WEIGHTS[name].family for name in ("weights.ttf", "weights.otf"))
+    cells = (
+        *((font.family, style) for font in WEIGHTS.values() if not font.axes for style in (0, BOLD)),
+        *((f"{curved}{name}", style) for name in (" Light", " Medium", " SemiBold", "") for style in (0, BOLD)),
+        (varied, BOLD),
+        (f"{curved} Light", BOLD | UNDERLINE | STRIKEOUT),
+    )
+    for index, (family, style) in enumerate(cells):
+        rect = (1 + 32 * (index % 4), 1 + 25 * (index // 4), 0, 0)
+        sheet.string("AB", rect, 19.0, style=style, family=family, **TIGHT)
+
+
+def light_styles(sheet):
+    """Bold text in Light and in the default style, fitted to the grid and not, whose advances differ."""
+    families = (WEIGHTS[name].family for name in ("weights.ttf", "weights.otf"))
+    for row, family in enumerate(f"{family}{style}" for family in families for style in (" Light", "")):
+        for column, hint in enumerate((1, 4, 5)):
+            sheet.hint(hint)
+            sheet.string("AB", (1 + 42 * column, 1 + 32 * row, 0, 0), 28.0, style=BOLD, family=family, **TIGHT)
+
+
 def gaps(sheet):
     """Code points unassigned after Thaana's letters, U+0000 and U+FFFF, between letters, from either side."""
     haa, naa, abafili = "\u0780\u07b1\u07a6"
@@ -2500,6 +2523,8 @@ SHEETS = {
     "scripts-without-layout": scripts_without_layout,
     "gaps": gaps,
     "named-styles": named_styles,
+    "static-weights": static_weights,
+    "light-styles": light_styles,
 }
 
 

@@ -68,7 +68,7 @@ def test_gdi_draws_a_missing_family_in_the_style_windows_does(cases, fonts, name
     assert face.family == face_name
     raster = style is None
     assert isinstance(face, BitmapFontFace) == raster
-    bold = simulates_bold(face.weight, request.weight, outline=not raster)
+    bold = face.emboldened(request.weight) if not raster else simulates_bold(face.weight, request.weight)
     if raster:
         # A raster face has no other style: Windows simulates bold and italic,
         # and the request draws as an explicit one at 400 or 700.

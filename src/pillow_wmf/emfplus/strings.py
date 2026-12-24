@@ -386,7 +386,7 @@ class _Block(ShapedLines):
         """
         if as_path:
             unit, factor = divide(font.em, float(font.units)), font.tracking
-            width = lambda index: design_advance(font.face, index, embolden=font.text.bold)  # noqa: E731
+            width = lambda index: design_advance(font.face, index, embolden=font.text.wider)  # noqa: E731
         else:
             matrix = font.text.turned
             unit, factor = self.per_pixel, matrix.x_scale
@@ -445,7 +445,7 @@ class _Block(ShapedLines):
         """Make advances sum up to the unrounded ones, or nearly, for the glyphs from ``start`` to ``end``."""
         blank, glyphs, widths = font.blank, span.glyphs, span.advances
         is_blank = lambda at: glyphs[at] == blank and widths[at] != 0  # noqa: E731
-        width = f32(f32(design_advance(font.face, blank, embolden=font.text.bold) * font.size) * self.scale)
+        width = f32(f32(design_advance(font.face, blank, embolden=font.text.wider) * font.size) * self.scale)
         width = rounded(divide(width, float(font.units)))
         begin, stop = start, end
         while begin < stop and is_blank(begin):

@@ -73,10 +73,10 @@ def outlines(builder, names, weight, width):
     builder.setupGlyf({name: pen.glyph() for name, pen in pens.items()})
 
 
-def postscript_outlines(builder, names, weight, width):
+def postscript_outlines(builder, names, widths, weight, width):
     from fontTools.pens.t2CharStringPen import T2CharStringPen
 
-    pens = {name: T2CharStringPen(None, None) for name in names}
+    pens = {name: T2CharStringPen(widths[name], None) for name in names}
     bar(50, 0, 350, 700, pens[".notdef"])
     bar(50, 0, 50 + thickness(weight), 700, pens["A"])
     bar(50, 300, 50 + length(width), 400, pens["B"])
@@ -95,8 +95,11 @@ def master(family, weight, width, postscript=False):
     names = [".notdef", "space", "A", "B", "C"]
     builder.setupGlyphOrder(names)
     builder.setupCharacterMap({32: "space", **{ord(name): name for name in "ABC"}})
-    (postscript_outlines if postscript else outlines)(builder, names, weight, width)
     widths = {".notdef": 400, "space": 300} | advances(weight, width)
+    if postscript:
+        postscript_outlines(builder, names, widths, weight, width)
+    else:
+        outlines(builder, names, weight, width)
     builder.setupHorizontalMetrics({name: (widths[name], 0 if name == "space" else 50) for name in names})
     builder.setupHorizontalHeader(ascent=ascent(weight), descent=-DESCENT)
     compact = family.replace(" ", "")

@@ -143,7 +143,7 @@ class Line(Layout):
             return False
         if self.fallback and 0 in glyphs:
             return False
-        self.advances = [design_advance(self.font.face, index, embolden=self.font.text.bold) for index in glyphs]
+        self.advances = [design_advance(self.font.face, index, embolden=self.font.text.wider) for index in glyphs]
         if format.tracking != 1:
             self.advances = [rounded(f32(width * format.tracking)) for width in self.advances]
         in_world = lambda width: divide(f32(width * self.size), float(self.font.units))  # noqa: E731
@@ -279,7 +279,7 @@ class Line(Layout):
     def _fitted(self, format: StringFormat) -> list[Drawn]:
         """Glyphs at whole pixels."""
         matrix = self.font.text.turned
-        advance = self.font.compatible_advance(self.font.text.em_linear(matrix))
+        advance = self.font.text.drawn_advance(self.font.text.em_linear(matrix), natural=self.font.natural)
         scale = matrix.x_scale
         pixels = {index: rounded(f32(advance(index) * scale)) for index in set(self.glyphs)}
         first, offset, widths = self._adjusted([pixels[index] for index in self.glyphs])

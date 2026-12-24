@@ -201,7 +201,7 @@ def installed(tmp_path):
                 if record.nameID in (1, 16):
                     record.string = family.encode(record.getEncoding())
             font["OS/2"].usWeightClass = weight
-            font["OS/2"].fsSelection = 1 if italic else 0
+            font["OS/2"].fsSelection = 0x20 * (weight >= 700) | (1 if italic else 0)
             if keep is not None:
                 for table in font["cmap"].tables:
                     table.cmap = {c: g for c, g in table.cmap.items() if c in keep}

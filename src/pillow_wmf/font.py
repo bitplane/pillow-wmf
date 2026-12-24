@@ -39,7 +39,7 @@ from .font_tables import (
     reading_font,
 )
 from .font_variations import NamedStyle, named_styles, styled
-from .font_weight import simulates_bold
+from .font_weight import font_bold_from, simulates_bold
 from .freetype_face import FREETYPE, MOST_PIXELS_PER_EM, Face, UnrealizedFont
 from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
@@ -56,8 +56,6 @@ from .vertical_face import VERTICAL_CODEPAGES, TurnedExtents, TurnedGlyphs, vert
 
 # How much wider simulated bold makes the advances of PostScript outlines, in font units.
 POSTSCRIPT_BOLD = 27
-# The lightest design of a variable font that GDI+ thickens.
-THICKENED_WEIGHT = 500
 # The gasp flag that asks ClearType to smooth vertically too.
 GASP_SYMMETRIC_SMOOTHING = 8
 # The characters a face's cmap must map for GDI to place runs without
@@ -133,7 +131,7 @@ class FontFace:
     # The glyphs that lie on their side, for a vertical face; see ``vertical_face``.
     turned: TurnedGlyphs | None = None
     # The weight from which GDI does not embolden the face.
-    bold_from: float = 700
+    bold_from: float = inf
 
     def __init__(self, data: bytes, *, index: int = 0):
         self._varied = bytes(data), index
@@ -155,9 +153,10 @@ class FontFace:
             self.units_per_em = font["head"].unitsPerEm
             self.truetype = outlines == "glyf"
             self.variable = style is not None or "fvar" in font
+            self.bold_from = font_bold_from(font)
             if style is not None:
                 self.family, self.weight, self.italic = style.family(self.family), style.weight, style.italic
-                self.bold_from = 500 if self.truetype else inf
+                self.bold_from = style.bold_from(self.truetype)
             self.outline_cell = font["head"].yMax, -font["head"].yMin
             self.bounds = tuple(getattr(font["head"], name) for name in ("xMin", "yMin", "xMax", "yMax"))
             self.ascent = font["OS/2"].usWinAscent
@@ -226,6 +225,8 @@ class FontFace:
                         self.device_metrics = dict(sorted(table.groups[ratio["groupIndex"]].items()))
                         break
         self._shapers = {}
+        # The named styles that have been made, by their numbers. Copies share them.
+        self._designs = {}
         self._sizes = {}
         self._vertical = None
         self._lock = Lock()
@@ -242,23 +243,30 @@ class FontFace:
         whole = any(not suffix for suffix, _, _ in styles)
         return tuple(styles.values()) if whole else (self, *styles.values())
 
+    def design(self, number: int) -> "FontFace":
+        """The font at the design of a named style, or its default one if that one cannot be used."""
+        if number not in self._designs:
+            try:
+                face = FontFace(self.data, index=self.index | number << 16)
+                with FREETYPE:
+                    Face.outlines(face.data, face.index)  # It may not take a design whose default one it does.
+            except (FormatError, UnsupportedOperation):
+                face = self
+            self._designs[number] = face
+        return self._designs[number]
+
     @cached_property
     def thickened(self) -> "FontFace":
-        """The design that GDI+ thickens for bold text: Windows thickened Light as Medium, with TrueType outlines."""
-        named = self._varied[1] >> 16
-        if not (named and self.variable and self.truetype and self.weight < THICKENED_WEIGHT):
+        """The design that GDI+ thickens for bold text: the default one in place of any style of a variable font."""
+        data, index = self._varied
+        # A TrueType style that has that design is a font like others.
+        if not (index >> 16 and self.variable) or self.truetype and self.data is data:
             return self
-        face = FontFace.__new__(FontFace)
-        face._varied = self._varied
-        try:
-            face._read(*styled(*self._varied, THICKENED_WEIGHT))
-        except FormatError:
-            return self
-        return face
+        return FontFace(data, index=font_number(index))
 
     def emboldened(self, weight) -> bool:
         """Whether GDI emboldens the face for a request of a weight."""
-        return simulates_bold(self.weight, weight, bold=self.bold_from)
+        return simulates_bold(self.weight, weight, bold_from=self.bold_from)
 
     @property
     def draws_text(self):
@@ -978,17 +986,15 @@ class StyledFace:
     def __init__(self, font: FontFace, style: NamedStyle):
         self.family, self.weight, self.italic = style.family(font.family), style.weight, style.italic
         self.truetype = font.truetype
+        self.bold_from = style.bold_from(font.truetype)
         self._font, self._number = font, style.number
         self._lock = Lock()
 
     @cached_property
     def _made(self) -> FontFace:
-        try:
-            face = FontFace(self._font.data, index=self._font.index | self._number << 16)
-        except FormatError:
-            # The design cannot be used, though the default one can.
-            face = copy(self._font)
+        face = copy(self._font.design(self._number))
         face.family, face.weight, face.italic = self.family, self.weight, self.italic
+        face.bold_from = self.bold_from
         return face
 
     @property

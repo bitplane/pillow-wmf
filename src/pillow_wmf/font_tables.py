@@ -45,7 +45,7 @@ def reading_font():
         yield
     except FormatError:
         raise
-    except (*FONT_ERRORS, AttributeError, TypeError, OverflowError, EOFError, zlib.error) as error:
+    except (*FONT_ERRORS, AttributeError, TypeError, OverflowError, EOFError, RecursionError, zlib.error) as error:
         raise FormatError(f"The font cannot be read: {error!r}") from error
 
 
