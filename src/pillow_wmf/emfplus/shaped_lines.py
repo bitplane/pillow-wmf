@@ -29,6 +29,8 @@ from .taken_glyphs import before_missing, lacks, taken
 
 ENDLESS = 0x1000000  # The width of a line without a limit.
 ELLIPSIS, DOTS = "\u2026", "..."
+# The characters whose widths others have where Line Services places them by themselves.
+PLAINER = {NO_BREAK_SPACE: " ", "\u2011": "-"}
 EAST_ASIA = 0x1F << 17  # The code pages of a font that give characters other classes for line breaking.
 RESHAPED_WORK = 500  # Of each character whenever it is shaped again, after what the font lacks.
 KERNED_WORK = 300  # Of each glyph whenever the font positions it. A line can be measured many times over.
@@ -366,13 +368,14 @@ class ShapedLines(Layout):
 
     def _by_itself(self, run: _Run, special: str) -> bool:
         """Whether special characters have another width than their glyphs."""
-        return run.script == ARABIC or self.vertical or special[0] == NO_BREAK_SPACE
+        return run.script == ARABIC or self.vertical or special[0] in PLAINER
 
     def _special_width(self, run: _Run, character: str, glyph: int) -> int:
         """The width of a special character. Line Services places it by itself, with the width that GDI+ gives it as a
         character: in vertical text the height of an upright one, and for a no-break space, even one that the engine for
-        Hebrew hides, that of a space."""
-        glyph = run.font.blank if character == NO_BREAK_SPACE else glyph
+        Hebrew hides, or a no-break hyphen that of a space or a hyphen."""
+        if character in PLAINER:
+            glyph = run.font.cmap(PLAINER[character])[0]
         return run.font.nominal_width(glyph, run.script, upright=self.vertical)
 
     def _control_widths(self, places: range) -> list[int]:

@@ -1,9 +1,16 @@
-"""No-break and wide spaces in EMF+ strings, whose widths Windows draws in ``emfplus-string-no-break-spaces``."""
+"""No-break and wide spaces in EMF+ strings.
+
+Windows drew ``no-break-spaces.emf`` as in the PNG beside it. The font of its middle rows has no such space, so there it
+took the one of Microsoft Sans Serif, which is not ours to give to the tests. An empty glyph of the same width does.
+"""
+
+from pathlib import Path
 
 import pytest
+from PIL import Image
 from test_emfplus_strings import PLAIN, drawn, spans
 
-from pillow_wmf import FontCollection, FontFace
+from pillow_wmf import FontCollection, FontFace, render
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.fallback import Fallback
 from pillow_wmf.objects import FontRequest
@@ -11,6 +18,7 @@ from pillow_wmf.scripts import LAO, LATIN
 from pillow_wmf.shaped_glyphs import Shaping
 
 BET, HAN_ONE, KO, SIGN = "\u05d1", "\u4e00", "\u0e81", "\u0eb4"
+HERE = Path(__file__).resolve().parent
 BOX = 100, 0, 500, 500
 
 
@@ -18,9 +26,10 @@ BOX = 100, 0, 500, 500
 def font(load_script):
     build = load_script("kerning_font.py")["font_bytes"]
 
-    def make(family="Spaces", *, without="", space=300, script=None):
+    def make(family="Spaces", *, without="", space=300, script=None, hyphens=False):
         glyphs = {".notdef": (None, 900, BOX), "space": (0x20, space, None)}
         widths = {"\u00a0": 500, "\u2003": 900}
+        glyphs |= {"hyphen": (0x2D, 400, None), "uni2011": (0x2011, 700, None)} if hyphens else {}
         for character in "\u00a0\u2003A" + BET + HAN_ONE + KO:
             if character not in without:
                 box = BOX if character not in widths else None
@@ -30,6 +39,17 @@ def font(load_script):
         return FontFace(build(family, glyphs, feature, unicode=1 | 1 << 5 | 1 << 25, pages=1 | 1 << 5))
 
     return make
+
+
+def test_no_break_spaces_as_windows_draws_them(load_script):
+    build = load_script("kerning_font.py")["font_bytes"]
+    glyphs = {".notdef": (None, 1000, BOX), "space": (0x20, 544, None), "uni00A0": (0xA0, 544, None)}
+    generic = build("Microsoft Sans Serif", glyphs, "", units=2048, typographic=(1491, -431), windows=(1888, 430))
+    faces = [FontFace.from_path(path) for path in sorted((HERE.parents[1] / "fonts").glob("spaced-*.ttf"))]
+    fonts = FontCollection([*faces, FontFace(generic)], aliases={"MS Shell Dlg": "Microsoft Sans Serif"})
+    image = render((HERE / "no-break-spaces.emf").read_bytes(), (128, 128), fonts=fonts, playback="gdi+")
+    with Image.open(HERE / "no-break-spaces.png") as expected:
+        assert image.convert("RGB").tobytes() == expected.convert("RGB").tobytes()
 
 
 def columns(faces, text, **options):
@@ -43,6 +63,14 @@ def test_a_no_break_space_has_the_width_of_a_space_in_a_block(font, letter):
     assert columns(face, "A\u00a0A", family="Spaces") == [2, 24]  # A simple line has the width of its glyph.
     assert columns(face, f"{letter}\u00a0{letter}", family="Spaces") == [2, 20]
     assert columns(face, f"{letter}\u2003{letter}", family="Spaces") == [2, 32]
+
+
+@pytest.mark.parametrize("letter", (HAN_ONE, KO, BET))
+def test_a_no_break_hyphen_has_the_width_of_a_hyphen_in_a_block(font, letter):
+    """Windows draws ``emfplus-string-wide-spaces`` so, whose font has no hyphen: there it is that of glyph 0."""
+    face = font(hyphens=True)
+    assert columns(face, "A\u2011A", family="Spaces") == [2, 28]
+    assert columns(face, f"{letter}\u2011{letter}", family="Spaces") == [2, 22]
 
 
 @pytest.mark.parametrize("space", "\u00a0\u2003")

@@ -76,9 +76,7 @@ from kerning_font import (
     PLAIN_MARKS,
     PLAIN_THAANA,
     RETURNS,
-    SPACED,
     SPACED_INKED,
-    SPACED_LAO,
     SPECIALS,
     SYLLABICS,
     THAANA,
@@ -2672,34 +2670,7 @@ def varied_driver_text(sheet):
                 sheet.text("ABA", (2 + 42 * column, 13 + 32 * row + 16 * line), size, style=style, family=family)
 
 
-KO, KO_VOWEL = "\u0e81", "\u0eb4"
-
-
-def no_break_spaces(sheet):
-    """No-break spaces between letters of several scripts, in fonts with and without them, along lines and down them."""
-    look = {"trimming": 0, "corners": False}
-    texts = (
-        "A\u00a0B",
-        "\u05d0\u00a0\u05d1",
-        "\u0627\u00a0\u062f",
-        f"{KO}\u00a0{KO}",
-        f"\u00a0{KO_VOWEL}{KO}",
-        f"{KO}\u00a0{KO_VOWEL}{KO}",
-        "\u0e01\u00a0\u0e01",
-        "\u4e00\u00a0\u4e00",
-        "A\u2007B",
-        "A\u3000B",
-    )
-    for row, family in enumerate(SPACED):
-        for index, text in enumerate(texts):
-            sheet.hint(HINTS[index // 5])
-            sheet.string(text, (25 * (index % 5), 24 * row + 12 * (index // 5), 25, 12), 9.6, family=family, **look)
-    sheet.hint(FITTED)
-    for index, text in enumerate(texts):
-        rect = (12.5 * index, 74, 12, 32)
-        sheet.string(text, rect, 9.6, family=SPACED_INKED, flags=VERTICAL, **look)
-    for index, text in enumerate(texts[2:7]):
-        sheet.text(text, (25 * index + 2, 122), 9.6, family=SPACED_LAO)
+KO = "\u0e81"
 
 
 def wide_spaces(sheet):
@@ -2977,7 +2948,6 @@ SHEETS = {
     "contrary-ways": contrary_ways,
     "turned-bold": turned_bold,
     "varied-driver-text": varied_driver_text,
-    "no-break-spaces": no_break_spaces,
     "wide-spaces": wide_spaces,
 }
 
