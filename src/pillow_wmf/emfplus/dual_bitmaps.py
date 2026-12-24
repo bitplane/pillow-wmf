@@ -25,7 +25,7 @@ COLOR_DITHER = (6, 2, 7, 3), (1, 5, 0, 4), (7, 3, 6, 2), (0, 4, 1, 5)
 WHITE, BLACK = 0xFFFFFF, 0
 MASK_COLORS = pack("<2I", BLACK, WHITE)
 
-type Rows = list[tuple[int, ...]]  # Premultiplied 0xAARRGGBB pixels from the top.
+type Rows = list[tuple[int, ...]]  # 0xAARRGGBB pixels from the top, premultiplied except for those of an image.
 
 
 def opaque(rows: Rows) -> bool:
@@ -38,38 +38,45 @@ def _straight(pixel: int) -> int:
     return red << 16 | green << 8 | blue
 
 
-def color_bitmap(rows: Rows) -> BitmapData:
+def _color(pixel: int) -> int:
+    return pixel & WHITE
+
+
+def color_bitmap(rows: Rows, *, image: bool = False) -> BitmapData:
     """The colours of pixels, with a palette if there are few of them."""
-    return _bitmap([[_straight(pixel) for pixel in row] for row in rows])
+    color = _color if image else _straight
+    return _bitmap([[color(pixel) for pixel in row] for row in rows], image)
 
 
-def masked_bitmaps(rows: Rows) -> tuple[BitmapData, BitmapData]:
+def masked_bitmaps(rows: Rows, *, image: bool = False) -> tuple[BitmapData, BitmapData]:
     """Where to paint pixels that are not opaque, in white, and their colours, with white where not to."""
     painted = [
         [pixel >> 24 > limits[x % 16] or pixel >= 0xFF000000 for x, pixel in enumerate(row)]
         for limits, row in ((FINE_DITHER[y % 16], row) for y, row in enumerate(rows))
     ]
+    color = _color if image else _straight
     colors = [
-        [_straight(pixel) if kept else WHITE for pixel, kept in zip(row, places, strict=True)]
+        [color(pixel) if kept else WHITE for pixel, kept in zip(row, places, strict=True)]
         for row, places in zip(rows, painted, strict=True)
     ]
-    return _dib(painted, 1, MASK_COLORS, 0), _bitmap(colors)
+    return _dib(painted, 1, MASK_COLORS, 0), _bitmap(colors, image)
 
 
-def _bitmap(rows: list[list[int]]) -> BitmapData:
+def _bitmap(rows: list[list[int]], image: bool) -> BitmapData:
     palette = dict.fromkeys((BLACK, WHITE)) | dict.fromkeys(color for row in rows for color in row)
     if len(palette) > 256:
+        first = 3 if image else 0  # The row of the dither that an image starts with.
         return _dib(
             [
                 [_color16(color, limits[x % 4]) for x, color in enumerate(row)]
-                for limits, row in ((COLOR_DITHER[y % 4], row) for y, row in enumerate(rows))
+                for limits, row in ((COLOR_DITHER[(y + first) % 4], row) for y, row in enumerate(rows))
             ],
             16,
             b"",
             0,
         )
     places = {color: index for index, color in enumerate(palette)}
-    depth = 4 if len(palette) <= 16 else 8
+    depth = next(bits for bits in (1, 4, 8) if len(palette) <= 1 << bits)
     indices = [[places[color] for color in row] for row in rows]
     return _dib(indices, depth, pack(f"<{len(palette)}I", *palette), len(palette))
 

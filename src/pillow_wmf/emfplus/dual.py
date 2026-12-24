@@ -43,19 +43,31 @@ from ..text import OUT_TT_ONLY_PRECIS, FontCollection
 from ..world import MWT_LEFTMULTIPLY
 from . import aliased, drawing, fixed, system
 from .areas import UNLIMITED, Area, Box
-from .brushes import Bitmap, Brush, HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
+from .brushes import Brush, HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
 from .clipping import Clipping, Figures, region_area
-from .constants import DriverStringOption, FontStyle, LineCap, LineJoin, RecordType, TextRenderingHint, UnitType
+from .constants import (
+    DriverStringOption,
+    FontStyle,
+    LineCap,
+    LineJoin,
+    RecordType,
+    TextRenderingHint,
+    UnitType,
+    WrapMode,
+)
 from .coordinates import Coordinates, Device
 from .driver_strings import placed_driver_string
 from .dual_bitmaps import DITHER, Rows, color_bitmap, masked_bitmaps, opaque
 from .gradients import LinearGradient
 from .graphics import Graphics
-from .hatches import PATTERNS, SOFTENED
+from .hatches import PATTERNS
 from .image_files import load_image
+from .image_geometry import source_to_world
+from .image_records import destination
+from .images import Bitmap, Image
 from .inks import NOTHING as NO_PIXELS
 from .inks import PatternInk, SolidInk
-from .objects import Font, StringFormat
+from .objects import Font, ImageAttributes, StringFormat
 from .outline import BEZIER, KIND, Outline, bounds, polyline
 from .pens import Pen
 from .penstyle import PenStyle
@@ -532,16 +544,20 @@ class Fallback:
             self._paint_pixels(rows, left, top)
 
     def _paint_pixels(self, rows: Rows, left: int, top: int) -> None:
+        self._stretch_pixels(rows, (left, top, len(rows[0]), len(rows)))
+
+    def _stretch_pixels(self, rows: Rows, place: Box, *, image: bool = False) -> None:
+        """Give GDI pixels for a place, x, y, width and height, that may be mirrored."""
         self.gdi.set_stretch_mode(HALFTONE_MODE)
         self.gdi.set_stretch_mode(HALFTONE_MODE)
         size = len(rows[0]), len(rows)
         if opaque(rows):
-            self.gdi.stretch_dib(left, top, *size, 0, 0, *size, SRCCOPY, 0, color_bitmap(rows))
+            self.gdi.stretch_dib(*place, 0, 0, *size, SRCCOPY, 0, color_bitmap(rows, image=image))
             return
-        mask, colors = masked_bitmaps(rows)
+        mask, colors = masked_bitmaps(rows, image=image)
         self.gdi.gdi_comment(MASK_BEGINS)
-        self.gdi.stretch_dib(left, top, *size, 0, 0, *size, SRCPAINT, 0, mask)
-        self.gdi.stretch_dib(left, top, *size, 0, 0, *size, SRCAND, 0, colors)
+        self.gdi.stretch_dib(*place, 0, 0, *size, SRCPAINT, 0, mask)
+        self.gdi.stretch_dib(*place, 0, 0, *size, SRCAND, 0, colors)
         self.gdi.gdi_comment(MASK_ENDS)
 
     def _paint_strips(self, source: LinearGradient, state: State, box: Box) -> None:
@@ -570,7 +586,6 @@ class Fallback:
         if (
             isinstance(brush, HatchBrush)
             and _level(brush.foreground) == _level(brush.background) == OPAQUE
-            and brush.style not in SOFTENED
             and 8 * brush.style < len(PATTERNS)
         ):
             return brush
@@ -929,11 +944,55 @@ class Fallback:
                 gdi.ext_text_out(*whole[start], run, options, None, tuple(steps[start:end]))
         gdi.select_object(self.stock(SYSTEM_FONT))
 
+    def _image(self, record: Record, state: State, objects: ObjectTable) -> None:
+        image = objects.get(record.image, Image)
+        if image is None:
+            return
+        if not isinstance(image, Bitmap):
+            raise UnsupportedOperation(UNFINISHED.format("a metafile drawn as an image"))
+        if getattr(record, "effect", False):
+            raise UnsupportedOperation(UNFINISHED.format("an image with an effect"))
+        source = self._load(image)
+        if source is None:
+            return
+        area, matrix = source_to_world(record.source, destination(record), record.unit, source.dpi)
+        matrix = matrix @ state.coordinates.matrix
+        if matrix.m12 or matrix.m21:
+            raise UnsupportedOperation(UNFINISHED.format("a turned image"))
+        if area == (-0.5, -0.5, source.width, source.height):
+            # Programs shift the whole image so for the middle of its pixels.
+            area, matrix = area._replace(x=0.0, y=0.0), matrix.translated(-0.5, -0.5, append=False)
+        if any(edge % 1 for edge in area):
+            raise UnsupportedOperation(UNFINISHED.format("an image from parts of pixels"))
+        left, top, right, bottom = map(int, (area.x, area.y, area.x + area.width, area.y + area.height))
+        inside = max(left, 0), max(top, 0), min(right, source.width), min(bottom, source.height)
+        if inside != (left, top, right, bottom):
+            attributes = objects.get(record.attributes, ImageAttributes)
+            if attributes is not None and attributes.wrap_mode != WrapMode.CLAMP:
+                raise UnsupportedOperation(UNFINISHED.format("an image that repeats"))
+        left, top, right, bottom = inside
+        if left >= right or top >= bottom:
+            return
+        x, y = pixel_edge(left * matrix.m11 + matrix.dx), pixel_edge(top * matrix.m22 + matrix.dy)
+        width = pixel_edge(right * matrix.m11 + matrix.dx) - x
+        height = pixel_edge(bottom * matrix.m22 + matrix.dy) - y
+        box = min(x, x + width), min(y, y + height), max(x, x + width), max(y, y + height)
+        if not width or not height or not state.clip.area.overlaps(box):
+            return
+        charge_bitmap_work((right - left) * (bottom - top))
+        cells = slice(4 * left, 4 * right)
+        rows = [unpack(f"<{right - left}I", source.straight_row(line)[cells]) for line in range(top, bottom)]
+        if any(map(any, rows)):
+            with self._clip(state, box):
+                self._stretch_pixels(rows, (x, y, width, height), image=True)
+
     _DRAW = {
         fixed.Clear: _clear,
         **dict.fromkeys(aliased.SHAPES, _shape),
         drawing.DrawString: _text,
         drawing.DrawDriverString: _text,
+        drawing.DrawImage: _image,
+        drawing.DrawImagePoints: _image,
     }
 
 
