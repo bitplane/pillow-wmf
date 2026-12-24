@@ -215,3 +215,103 @@ def tall_thin_pens(d):
     """Lines with pens that a transform makes thinner than a quarter of a pixel, but not low."""
     for index, seed in enumerate(PEN_SEEDS):
         d.add(*pen_cell(index, seed))
+
+
+# Pens that measure lines in world units, where a transform has no inverse or a line is too long in them
+
+PS_ENDCAP_SQUARE, PS_ENDCAP_FLAT, PS_JOIN_MITER, PS_USERSTYLE = 0x100, 0x200, 0x2000, 7
+MOST = 1 << 30
+# The transform when the path is stroked, not when it is drawn: with an inverse only without the translation, or not.
+MEASURES = (
+    (1, 1e30, 0, 1, 3, 0),
+    (1, 0, 1e30, 1, 0, 3),
+    (1, 0, 0, 1e-10, 0, 9),
+    (1, 0, 1e12, 1, 0, 0),
+    (1, 1e12, 0, 1, 0, 0),
+    (1, 0, 4e8, 1, 0, 0),
+    (1, 4.5e8, 0, 1, 0, 0),
+    (1, 0, 0, 1e-10, 0, 0),
+)
+MEASURING_PENS = (
+    (PS_ENDCAP_FLAT, ()),
+    (PS_ENDCAP_SQUARE, ()),
+    (PS_ENDCAP_FLAT | PS_JOIN_MITER, ()),
+    (PS_ENDCAP_FLAT | PS_DASH, ()),
+    (PS_ENDCAP_FLAT | PS_USERSTYLE, (40, 25)),
+    (PS_ENDCAP_FLAT | PS_USERSTYLE, (MOST, MOST // 2)),
+    (PS_ENDCAP_FLAT | PS_JOIN_MITER, ()),
+    (PS_ENDCAP_SQUARE, ()),
+)
+
+
+PS_DOT = 2
+CROSSING = "PolyPolyline", "PolyPolyline16", "PolyPolygon", "PolyDraw", "StrokePath", "StrokeAndFillPath", "Polyline"
+CROSSING_SEEDS = 188, 54, 12, 93, 188, 3, 0
+
+
+def crossing_cell(row, seed):
+    """Two dotted figures that cross, whose gaps have a colour: are those of the second one above the first one?"""
+    kind, random = CROSSING[row], Random(seed * 64 + row)
+    first, second = (tuple((random.randint(1, 14), random.randint(1, 14)) for _ in range(4)) for _ in range(2))
+    records = [
+        fixed.SetBkMode(OPAQUE),
+        fixed.SetBkColor(0x40A040),
+        fixed.CreatePen(1, PS_DOT, 0, 0, COLORS[row % 2]),
+        fixed.CreateBrushIndirect(2, BS_SOLID, 0xC0E0E0, 0),
+        fixed.SelectObject(1),
+        fixed.SelectObject(2),
+    ]
+    if kind == "PolyDraw":
+        records.append(variable.PolyDraw(BOUNDS, first + second, bytes((6, 2, 2, 2) * 2)))
+    elif kind.endswith("Path"):
+        figures = [variable.Polyline(BOUNDS, figure) for figure in (first, second)]
+        records += [fixed.BeginPath(), *figures, fixed.EndPath(), getattr(fixed, kind)(*BOUNDS)]
+    elif kind == "Polyline":  # Each in a call of its own.
+        records += [variable.Polyline(BOUNDS, figure) for figure in (first, second)]
+    else:
+        records.append(getattr(variable, kind)(BOUNDS, (first, second)))
+    # Half a pixel to the right is no matter of whole pixels, for which GDI draws several polylines in its own way.
+    return _cell(8 * row + 8, 16, (1, 0, 0, 1, 0.5 if row == 1 else 0, 0), records)
+
+
+def measuring_cell(index):
+    """The last two columns fill the figure too, and widen it to fill that."""
+    row, column = divmod(index, 8)
+    style, entries = MEASURING_PENS[column]
+    if row in (5, 6) and column in (3, 4):  # Lines a billion units long would have millions of short dashes.
+        style, entries = MEASURING_PENS[4][0], ((MOST // 4, MOST // 8), (MOST // 3, MOST // 9))[column - 3]
+    *linear, dx, dy = MEASURES[row]
+    x, y = 16 * column, 16 * row
+    transform = *map(float, linear), float(x + dx if dx else 0), float(y + dy if dy else 0)
+    color = COLORS[(row + column) % 2]
+    pen = bitmaps.ExtCreatePen(1, 0, 0, 0, 0, PS_GEOMETRIC | style, 3, BS_SOLID, color, 0, entries)
+    figure = variable.Polyline(BOUNDS, ((3, 3), (12, 5), (5, 12)))
+    end = [fixed.StrokePath(*BOUNDS)]
+    if column == 6:
+        end = [fixed.StrokeAndFillPath(*BOUNDS)]
+    elif column == 7:
+        end = [fixed.WidenPath(), fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0), fixed.FillPath(*BOUNDS)]
+    records = [
+        pen,
+        fixed.CreateBrushIndirect(2, BS_SOLID, 0x40A040, 0),
+        fixed.SelectObject(1),
+        fixed.SelectObject(2),
+        fixed.BeginPath(),
+        figure,
+        fixed.EndPath(),
+        fixed.SetWorldTransform(*transform),
+        *end,
+    ]
+    return _cell(index, 16, (1, 0, 0, 1, 0, 0), records)
+
+
+def dash_lengths_and_gaps(d):
+    """Pens with styles, square caps and mitres under transforms in which a line's length can't be told.
+
+    The first column, but for its first cell, has gaps of several figures instead.
+    """
+    for index in range(64):
+        if index % 8 or not index:
+            d.add(*measuring_cell(index))
+        else:
+            d.add(*crossing_cell(index // 8 - 1, CROSSING_SEEDS[index // 8 - 1]))

@@ -4334,6 +4334,7 @@ FEATURES = (
     ("one-axis-too-large", figure_edge_fixtures.one_axis_too_large, (128,)),
     ("half-moves", figure_edge_fixtures.half_moves(region_data), (128,)),
     ("tall-thin-pens", figure_edge_fixtures.tall_thin_pens, (128,)),
+    ("dash-lengths-and-gaps", figure_edge_fixtures.dash_lengths_and_gaps, (128,)),
     ("low-gammas", low_gammas, (128,)),
     ("color-adjustment-combos", color_adjustment_combos, (128,)),
     ("background-mode-values", background_mode_values, (128,)),
