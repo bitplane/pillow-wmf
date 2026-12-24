@@ -237,6 +237,16 @@ def test_an_emf_recorder_gives_no_bounds_to_a_transfer_of_palette_indices_only_a
     assert boxes == [(2, 3, 10, 9), (0, 0, -1, -1)]
 
 
+@pytest.mark.parametrize("depth", (1, 4, 8))
+def test_a_transfer_with_an_old_header_and_palette_indices_is_recorded(depth):
+    """The bitmap has no colour table then, and its header keeps its 12 bytes."""
+    data = struct.pack("<IHHHH", 12, 9, 7, 1, depth) + b"\x5a" * ((9 * depth + 31) // 32 * 4 * 7)
+    recorder, drawing = EmfRecorder(), _page()
+    for target in (recorder, drawing):
+        target.stretch_dib(2, 3, 18, 14, 0, 0, 9, 7, 0xCC0020, 2, BitmapData("dib", data))
+    assert _play(recorder, _page()).image.tobytes() == drawing.image.tobytes()
+
+
 def test_a_palette_without_entries_takes_no_slot():
     """As in Windows, which makes none: the pen after it is then the first object."""
     recorder = EmfRecorder()
