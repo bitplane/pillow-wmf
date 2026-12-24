@@ -41,6 +41,7 @@ on:
           - raster-default
           - raster-recorded
           - stock-fonts
+          - fixed-pitch
           - default-fallback
           - vector-fonts
           - text-quality

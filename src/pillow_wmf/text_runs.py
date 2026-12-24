@@ -210,6 +210,7 @@ class TextRuns(TextRealization):
                 and abs(sx) != abs(sy)
             ),
             measured=self.measuring,
+            grows=not self.mapping.rotated and min(self.mapping.linear_scale) > 0,
             part=part,
             whole_advances=face.whole_advances,
             # GDI rounds the logical extent of a run of glyph indices, or of characters
