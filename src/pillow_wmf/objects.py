@@ -224,3 +224,27 @@ class BitmapData:
             table = b"".join(bytes((grey, grey, grey, 0)) for grey in greys)
         header = pack("IiiHHIIiiII", 40, width, height, 1, depth, 0, stride * height, 0, 0, 0, 0)
         return cls("dib", header + table + image.tobytes("raw", layout, stride, -1))
+
+
+@dataclass(frozen=True, eq=False)
+class PlayedSource(BitmapData):
+    """The source of a transfer that is played, with the record that it is from.
+
+    Windows plays some records with other calls than ours, which shows when those are recorded.
+    ``bitmap`` is what the record holds, even if the call draws something else.
+    """
+
+    bitmap: BitmapData
+    record: object
+
+    @classmethod
+    def of(cls, record, bitmap: BitmapData, drawn: BitmapData | None = None) -> "PlayedSource":
+        """``drawn`` is what the call transfers, if it isn't the bitmap."""
+        drawn = drawn or bitmap
+        return cls(drawn.format, drawn.data, bitmap, record)
+
+    def __eq__(self, other):
+        """It stands for the bitmap that is transferred."""
+        return isinstance(other, BitmapData) and (self.format, self.data) == (other.format, other.data)
+
+    __hash__ = BitmapData.__hash__

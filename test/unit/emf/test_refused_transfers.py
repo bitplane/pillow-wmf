@@ -94,7 +94,7 @@ def test_a_picture_of_two_bits_per_pixel_is_neither_drawn_nor_recorded():
 def test_far_regions_in_a_wmf_keep_the_low_words_of_their_edges():
     recorder = WmfRecorder()
     for box in ((300, 1, FAR - 1, 4), (-FAR, 1, 20, 4), (300, 1, FAR, 4)):
-        recorder.create_region(RegionGeometry((box,)))
+        recorder.select_object(recorder.create_region(RegionGeometry((box,))))
     records = WmfMetafile.from_bytes(recorder.to_bytes()).records
     regions = [record.region for record in records if type(record).__name__ == "CreateRegion"]
     assert [region.bounds for region in regions] == [(300, 1, -1, 4), (0, 1, 20, 4)]  # GDI makes no third.

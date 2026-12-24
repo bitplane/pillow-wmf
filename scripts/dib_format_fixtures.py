@@ -3,9 +3,9 @@
 from itertools import product
 from struct import pack_into
 
+from verbatim_recorder import EagerRecorder as Recorder
 from verbatim_recorder import VerbatimRecorder
 
-from pillow_wmf import Recorder
 from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.wmf.objects import BitmapData
 

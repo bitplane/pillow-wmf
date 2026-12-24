@@ -12,6 +12,7 @@ from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.complex_text import ComplexRun, has_complex
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
+from pillow_wmf.text_layout import TextRun
 
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
 FILES = {
@@ -46,7 +47,7 @@ def context_of(face):
 def run(face, text, advances=()):
     """The laid out text, in units of the font."""
     preparation, request = context_of(face)
-    return ComplexRun(preparation, *request, text, False, (0, 0), 24, 0, advances)
+    return ComplexRun(preparation, TextRun(*request, text, advances=advances), False)
 
 
 def drawn(laid):
@@ -225,7 +226,7 @@ def test_only_text_that_the_font_changes_is_shaped(name, text, expected):
 )
 def test_a_recording_dc_measures_these_letters_as_they_are_beside_arabic_too(face, text, widths):
     preparation, request = context_of(face)
-    measured = ComplexRun(replace(preparation, measuring=True), *request, "\u0628" + text, False, (0, 0), 24, 0, ())
+    measured = ComplexRun(replace(preparation, measuring=True), TextRun(*request, "\u0628" + text), False)
     (item,) = [item for item in measured.items if 0 not in item.characters]
     cmap = item.strike.cmap
     assert sorted(item.glyphs) == sorted(cmap[ord(character)] for character in text)

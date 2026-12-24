@@ -2,9 +2,9 @@
 
 from itertools import product
 
+from verbatim_recorder import EagerRecorder as Recorder
 from verbatim_recorder import VerbatimRecorder
 
-from pillow_wmf import Recorder
 from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.bitmap16 import encode_bitmap16
 from pillow_wmf.wmf.fixed import RestoreDC

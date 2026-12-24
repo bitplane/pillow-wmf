@@ -19,8 +19,8 @@ if str(Path(__file__).parent) not in sys.path:
 from emfplus_fixtures import picture
 from emfplus_text_fixtures import CHARACTERS, FITTED, UNFITTED, Sheet
 from stub_font import FAMILIES, FONT_PATH, KINDS, LETTERS, SIZED_PATH, SMART_PATH, TURNS_OFF, TURNS_ON
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Recorder
 from pillow_wmf.wmf.objects import Font
 
 PLAIN, SIZED, SMART = (FAMILIES[path] for path in (FONT_PATH, SIZED_PATH, SMART_PATH))

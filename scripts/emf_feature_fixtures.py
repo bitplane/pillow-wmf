@@ -12,8 +12,8 @@ import struct
 from pathlib import Path
 
 import universal_font
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Recorder
 from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, system, text, variable
 from pillow_wmf.emf.objects import LogFont
 from pillow_wmf.mapping import ReferenceDevice

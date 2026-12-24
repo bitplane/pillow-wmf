@@ -2,7 +2,7 @@ import random
 
 import pytest
 
-from pillow_wmf import Metafile, RasterContext, Recorder, play
+from pillow_wmf import Metafile, RasterContext, Recorder, RecordingContext, play
 from pillow_wmf.clip import ClipRegion, RegionMask
 from pillow_wmf.constants import RGN_AND, RGN_DIFF
 from pillow_wmf.wmf import fixed, variable
@@ -74,7 +74,7 @@ def test_empty_clip_and_no_clip_are_distinct():
 
 def test_clip_reset_round_trip_without_objects():
     recorder = Recorder()
-    recorder.select_clip_region(None)
+    RecordingContext(RasterContext(8, 8), recorder).select_clip_region(None)
     context = RasterContext(8, 8)
     context.exclude_clip_rect(0, 0, 8, 8)
     assert play(Metafile.from_bytes(recorder.to_bytes()), context, strict=True) == ()
@@ -82,12 +82,13 @@ def test_clip_reset_round_trip_without_objects():
     assert context.image.getpixel((1, 1)) == (0, 0, 0)
 
 
-def test_recorder_does_not_silently_encode_slot_zero_as_clip_reset():
-    recorder = Recorder()
-    handle = recorder.create_region(Region((0, 0, 8, 8), (Scan(0, 8, (0, 8)),)))
-    with pytest.raises(ValueError, match="slot zero"):
-        recorder.select_clip_region(handle)
-    recorder.select_object(handle)
+def test_a_clip_region_in_slot_zero_is_not_recorded_as_a_reset():
+    recorder, context = Recorder(), RasterContext(8, 8)
+    recorder.select_clip_region(recorder.create_region(Region((0, 0, 4, 8), (Scan(0, 8, (0, 4)),))))
+    assert [type(record).__name__ for record in recorder.records] == ["CreateRegion", "SelectObject", "DeleteObject"]
+    assert play(recorder.metafile(), context, strict=True) == ()
+    context.pat_blt(0, 0, 8, 8, 0x42)
+    assert [context.image.getpixel((x, 1)) for x in (3, 4)] == [(0, 0, 0), (255, 255, 255)]
 
 
 def test_zero_scan_wmf_region_is_a_null_object_not_an_empty_region():

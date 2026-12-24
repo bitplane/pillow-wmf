@@ -66,6 +66,7 @@ from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import EncodedText, GlyphIndices, UnicodeText
 from pillow_wmf.render import render
+from pillow_wmf.text_layout import TextAlignment
 from pillow_wmf.vector_font import VectorFontFace
 from pillow_wmf.wmf.objects import Font
 
@@ -73,6 +74,7 @@ ROOT = Path(__file__).resolve().parents[2]
 NATIVE = json.loads(Path(__file__).with_name("vector_font_layout.json").read_text())
 SIZE = 640, 240
 ORIGIN, CENTRE = (16, 24), (320, 120)
+aligned = TextAlignment.read
 TEXT = b"AB|C \xc0Z"
 WHITE, GREY = (255, 255, 255), (192, 192, 192)
 
@@ -362,7 +364,7 @@ def test_slanted_rules_are_one_parallelogram(fonts):
         request = Font(height=height, escapement=escapement, orientation=escapement, underline=1, face_name=b"")
         strike = face.realize(request, (Fraction(1, 16),) * 2)
         widths = strike.design_widths(TEXT.decode("cp1252"))
-        first = [(value + 8) // 16 * 16 for value in strike.slanted_layout(widths, escapement, 0)[0][0]]
+        first = [(value + 8) // 16 * 16 for value in strike.slanted_layout(widths, escapement, aligned(0))[0][0]]
         (((start_x, start_y), along, across),) = strike.slanted_rules(widths, escapement)
         assert ((first[0] + start_x, first[1] + start_y), along, across) == rule
 
@@ -376,22 +378,22 @@ def test_slanted_layout_matches_native_28_4(fonts):
     strike = face.realize(Font(height=2560, escapement=450, orientation=450, face_name=b""), (Fraction(1, 16),) * 2)
     assert strike.slanted_metrics(450) == (2047, 511)
     widths = strike.design_widths(TEXT.decode("cp1252"))
-    origins, box, _ = strike.slanted_layout(widths, 450, 0)
+    origins, box, _ = strike.slanted_layout(widths, 450, aligned(0))
     windows = [(1447, 1447), (2231, 663), (2955, -61), (3257, -363), None, (4343, -1449), (5188, -2294)]
     for origin, window in zip(origins, windows, strict=True):
         assert window is None or origin == window
     # TA_BASELINE leaves the lift out.
     strike = face.realize(Font(height=2560, escapement=300, orientation=300, face_name=b""), (Fraction(1, 16),) * 2)
-    origins = strike.slanted_layout(widths, 300, 24)[0]
+    origins = strike.slanted_layout(widths, 300, aligned(24))[0]
     windows = [(0, 0), (960, -555), (1847, -1066), (2216, -1280), None, (3546, -2047), (4581, -2645)]
     for origin, window in zip(origins, windows, strict=True):
         assert window is None or origin == window
     face = fonts.resolve(Font(height=1600, face_name=b"Pillow WMF Vector Padded"))
     strike = face.realize(Font(height=1600, escapement=300, orientation=300, face_name=b""), (Fraction(1, 16),) * 2)
     widths = strike.design_widths(TEXT.decode("cp1252"))
-    assert strike.slanted_layout(widths, 300, 0)[1] == ((0, 0), (3325, -1920), (4125, -536), (800, 1384))
-    assert strike.slanted_layout(widths, 300, 24)[1][0] == (-640, -1108)
-    assert strike.slanted_layout(widths, 300, 8)[1][3] == (0, 0)
+    assert strike.slanted_layout(widths, 300, aligned(0))[1] == ((0, 0), (3325, -1920), (4125, -536), (800, 1384))
+    assert strike.slanted_layout(widths, 300, aligned(24))[1][0] == (-640, -1108)
+    assert strike.slanted_layout(widths, 300, aligned(8))[1][3] == (0, 0)
 
 
 def test_realized_metrics(fonts):

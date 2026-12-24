@@ -39,6 +39,7 @@ from .bitmap_font import (
     font_codepage,
     pitch_family_cost,
 )
+from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT
 from .font_weight import simulates_bold
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
@@ -607,7 +608,7 @@ class VectorStrike(CodedGlyphs):
         GDI turns it by that image's unit vector, rounding half away from
         zero.
         """
-        if vertical == 24:
+        if vertical == TA_BASELINE:
             return 0, 0
         unit = float(self.vertical * 16)
         sx, sy = float32(-unit * float(self.matrix[2])), float32(-unit * float(self.matrix[3]))
@@ -761,8 +762,8 @@ class VectorStrike(CodedGlyphs):
             return round_away(pen * table_cosine * kx), round_away(-pen * table_sine * ky)
 
         up, down = across(ascent), across(descent)
-        vertical = alignment & 24
-        lift = {0: up, 8: (-down[0], -down[1]), 24: (0, 0)}[vertical]
+        vertical = alignment.vertical
+        lift = {0: up, TA_BOTTOM: (-down[0], -down[1]), TA_BASELINE: (0, 0)}[vertical]
         if placed is not None:
             return self.placed_layout(widths, placed, alignment, escapement, lift)
         scale = float(self.horizontal * device) * 16
@@ -774,15 +775,14 @@ class VectorStrike(CodedGlyphs):
             pen += steps[index] if steps is not None else width * scale
             if spacing is not None:
                 pen += spacing[index]
-        horizontal = alignment & 6
         # A spaced run moves back by the sum of its steps, others by their length along the baseline.
         end = turn(pen) if spacing is not None else along(round_away(hypot(*turn(pen))))
-        back_x, back_y = {0: (0, 0), 2: (-end[0], -end[1]), 6: (-int(end[0] / 2), -int(end[1] / 2))}[horizontal]
+        back = {0: (0, 0), TA_RIGHT: end, TA_CENTER: (int(end[0] / 2), int(end[1] / 2))}[alignment.horizontal]
         extent = round_away(hypot(*turn(max(pen, reach))))
-        origins = tuple((back_x + lift[0] + dx, back_y + lift[1] + dy) for dx, dy in pens)
+        origins = tuple((lift[0] - back[0] + dx, lift[1] - back[1] + dy) for dx, dy in pens)
         run = along(extent + sum(self._driver_overhang()))
-        top = {0: (0, 0), 8: (-up[0] - down[0], -up[1] - down[1]), 24: (-up[0], -up[1])}[vertical]
-        top = top[0] + back_x, top[1] + back_y
+        top = {0: (0, 0), TA_BOTTOM: (-up[0] - down[0], -up[1] - down[1]), TA_BASELINE: (-up[0], -up[1])}[vertical]
+        top = top[0] - back[0], top[1] - back[1]
         height = up[0] + down[0], up[1] + down[1]
         box = (
             top,
@@ -827,8 +827,7 @@ class VectorStrike(CodedGlyphs):
             total += advance
             pens.append(round_away(float32(float32(total) * unit)))
         end = _turned(pens[-1], base)
-        horizontal = alignment & 6
-        shift = {0: (0, 0), 2: end, 6: (int(end[0] / 2), int(end[1] / 2))}[horizontal]
+        shift = {0: (0, 0), TA_RIGHT: end, TA_CENTER: (int(end[0] / 2), int(end[1] / 2))}[alignment.horizontal]
         start = lift[0] - shift[0], lift[1] - shift[1]
         origins = []
         for pen in pens[:-1]:
@@ -939,7 +938,7 @@ class VectorStrike(CodedGlyphs):
             placed.append(tuple((offset, along, thickness) for offset, thickness in rules))
         return placed
 
-    def oriented_origins(self, widths, alignment=0, *, spacing=None, steps=None, rises=None, frame=None):
+    def oriented_origins(self, widths, alignment, *, spacing=None, steps=None, rises=None, frame=None):
         """Lay out a run whose glyphs turn apart from the direction it advances in.
 
         ``spacing`` adds logical 28.4 lengths along the escapement after each
@@ -1069,9 +1068,9 @@ class VectorStrike(CodedGlyphs):
         def project(length):
             return round_away(float32(length * escape[0])), round_away(float32(length * escape[1]))
 
-        vertical = alignment & 24
+        vertical = alignment.vertical
         start = (0, 0)
-        if vertical != 24:
+        if vertical != TA_BASELINE:
             drop = ascent if vertical == 0 else descent
             start = -round_away(float32(drop * side[0])), -round_away(float32(drop * side[1]))
 
@@ -1097,12 +1096,12 @@ class VectorStrike(CodedGlyphs):
         end = project(pen)
         end = end[0] + lifted(rise)[0], end[1] + lifted(rise)[1]
         advance = end
-        horizontal = alignment & 6
+        horizontal = alignment.horizontal
         if horizontal:
-            back = end if horizontal == 2 else (int(end[0] / 2), int(end[1] / 2))
+            back = end if horizontal == TA_RIGHT else (int(end[0] / 2), int(end[1] / 2))
             origins = [(x - back[0], y - back[1]) for x, y in origins]
             start = start[0] - back[0], start[1] - back[1]
-            advance = (-back[0], -back[1]) if horizontal == 2 else (0, 0)
+            advance = (-back[0], -back[1]) if horizontal == TA_RIGHT else (0, 0)
         if frame is not None:
             frame.extend((start, tuple(centres), tuple(pens), unit))
         return tuple(origins), advance
