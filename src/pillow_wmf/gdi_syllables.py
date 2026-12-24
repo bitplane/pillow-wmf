@@ -9,15 +9,23 @@ stand on has a circle.
 
 from itertools import accumulate
 
-from .gdi_indic import IGNORED, VARIATIONS, placed_glyphs, walked
+from .characters import (
+    CIRCLE,
+    FORMATTING,
+    GRAPHEME_JOINER,
+    JOINERS,
+    VARIATION_SELECTORS,
+    ZERO_WIDTH_SPACE,
+    ZWJ,
+    ZWNJ,
+)
+from .gdi_indic import IGNORED, placed_glyphs, walked
 from .hangul import clusters as hangul_clusters
-from .indic import CIRCLE, JOINERS, ZWJ, ZWNJ, kinds_of
+from .indic import kinds_of
 from .opentype import Entry
 from .scripts import KHMER
-from .shaped_glyphs import ENGINES, EVERY, FORMATTING, Shown
+from .shaped_glyphs import ENGINES, EVERY, Shown
 from .uniscribe import CHARACTER
-
-_ZERO_WIDTH_SPACE = "\u200b"
 
 # Consonants C, other letters V, vowel signs before the consonant l, above t, below b and after it r, signs above m, x and k,
 # after v and any others o, and the coeng H, which puts the next letter below the one before.
@@ -28,7 +36,7 @@ _KHMER_KINDS = {
     ).items()
 }
 # The grapheme joiner joins nothing here.
-_KHMER_KINDS[0x34F] = "."
+_KHMER_KINDS[ord(GRAPHEME_JOINER)] = "."
 _KHMER_SIGNS = frozenset("Hltbrkxomv")
 # The states of a cluster: which kinds of characters may follow, and the state that each leads to, None for the same.
 # J is the joiner, j the non-joiner and * anything else, as ``walked`` takes them.
@@ -193,7 +201,7 @@ def hangul(strike, shaper, text):
     It does so with the glyphs of a font without layout too, for which there is no ``shaper``.
     """
     # A variation selector goes with the character before it, and nothing else notices it.
-    kept = [at for at, character in enumerate(text) if not at or character not in VARIATIONS]
+    kept = [at for at, character in enumerate(text) if not at or character not in VARIATION_SELECTORS]
     found, cluster_of = [], {}
     for character, source, begins, feature in hangul_clusters("".join(text[at] for at in kept)):
         if begins:
@@ -270,7 +278,7 @@ def shaped(strike, shaper, found, numbers, within=(), across=(), hides=(), wide=
     glyphs = placed_glyphs(entries, "".join(item.character for item in shown), spaces=0, hidden=hidden)
     for entry, glyph in zip(entries, glyphs, strict=True):
         character = shown[entry.cluster].character
-        if character == _ZERO_WIDTH_SPACE:
+        if character == ZERO_WIDTH_SPACE:
             glyph.glyph, glyph.advances = blank, wide
         elif glyph.glyph in hidden or character in JOINERS:
             glyph.glyph = blank

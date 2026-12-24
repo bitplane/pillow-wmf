@@ -252,6 +252,15 @@ def _notional(value):
     return (value * 128 + 1) // 2
 
 
+def equal_scales(across, down, whole, average_width, nearest) -> bool:
+    """Whether both axes take the scale ``whole`` of a whole pixel em: where the average character is as wide with it.
+
+    ``nearest`` rounds the difference in width. Half a pixel less is none to an upright font, but one to a
+    transformed font; no picture tells whether Windows makes that difference.
+    """
+    return across == down or not nearest((across - whole) * average_width)
+
+
 def whole_em(size, units_per_em) -> int:
     """The scaler's whole-pixel em: the pixels per notional unit held in
     16.16, times the em square, rounded."""

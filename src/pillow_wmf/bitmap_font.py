@@ -599,10 +599,6 @@ class BitmapRaster(CodedGlyphs):
             scripted,
         )
 
-    @property
-    def background_cell(self):
-        return self.ascent, self.descent
-
     @cached_property
     def cell_width(self):
         """A fixed-pitch font's width, at least its widest glyph's; None for a proportional one."""

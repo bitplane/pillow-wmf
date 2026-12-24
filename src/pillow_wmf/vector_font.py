@@ -28,6 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cached_property
+from itertools import pairwise
 from math import ceil, copysign, cos, floor, hypot, radians, sin
 
 from .binary import ResourceLimitError
@@ -53,6 +54,8 @@ from .text_math import glyph_spaces
 
 # The underline's top, in design units below the baseline.
 UNDERLINE_DEPTH = 2
+# The sine and cosine of each quarter turn.
+_QUARTERS = ((0, 1), (1, 0), (0, -1), (-1, 0))
 
 
 def _turned(length, vector):
@@ -75,10 +78,20 @@ def _layout_length(mapping, vector):
     m11, m12, m21, m22 = mapping
     if not m12 and not m21 and abs(m11) == abs(m22):
         return float32(abs(m11))
+    return _scale_along(mapping, vector) / 16
+
+
+def _scale_along(mapping, vector, product=float32):
+    """The 28.4 device length of a logical unit along a device unit vector, through the inverse of ``mapping``.
+
+    ``product`` rounds each product before the sum: GDI does so for all but the extra between characters.
+    """
+    m11, m12, m21, m22 = mapping
     determinant = m11 * m22 - m12 * m21
-    x = float32(float32(float32(m22 / determinant) * vector[0]) + float32(float32(-m21 / determinant) * vector[1]))
-    y = float32(float32(float32(-m12 / determinant) * vector[0]) + float32(float32(m11 / determinant) * vector[1]))
-    return float32(1 / float32(_length(x, y) * 0.0625)) / 16
+    m11, m12, m21, m22 = (float32(value / determinant) for value in (m22, -m12, -m21, m11))
+    x = float32(product(m11 * vector[0]) + product(m21 * vector[1]))
+    y = float32(product(m12 * vector[0]) + product(m22 * vector[1]))
+    return float32(1 / float32(_length(x, y) * 0.0625))
 
 
 class VectorFontFace(BitmapFontFace):
@@ -454,10 +467,6 @@ class VectorStrike(CodedGlyphs):
         )
 
     @property
-    def background_cell(self):
-        return self.opaque_cell
-
-    @property
     def alignment_cell(self):
         """The ascent and descent that place the baseline, if to a sixteenth of a pixel: those of a GM_ADVANCED run
         laid out in device pixels."""
@@ -562,12 +571,7 @@ class VectorStrike(CodedGlyphs):
         if not extra and not (break_extra and break_count):
             return [(0, (0.0, 0.0))] * len(widths)
         unit = self._axes.base
-        m11, m12, m21, m22 = (float(value) for value in transform)
-        determinant = m11 * m22 - m12 * m21
-        lx = float32(float32(m22 / determinant) * unit[0] + float32(-m21 / determinant) * unit[1])
-        ly = float32(float32(-m12 / determinant) * unit[0] + float32(m11 / determinant) * unit[1])
-        length = float32(_length(lx, ly) * 0.0625)
-        scale = float32(1 / length)
+        scale = _scale_along(tuple(map(float, transform)), unit, product=float)
         quad = tuple(int(axis * 2**32) / 2**32 for axis in unit)
         advances = [int(float32(width * self._axes.along_length)) for width in widths]
         each, shared = (round_away(float32(value * scale)) for value in (extra, break_extra))
@@ -1236,14 +1240,19 @@ class VectorStrike(CodedGlyphs):
 
         return tuple(tuple(place(x, y) for x, y in stroke) for stroke in source.strokes)
 
-    def _stroked(self, strokes, advance, offset):
-        """A glyph kept as its strokes, to rasterize only where they show; ``offset`` is bold's overhang or None."""
-        across, down = self.bold_step if self.bold_shift else (0, 0)
-        second = [[(x + across, y + down) for x, y in stroke] for stroke in strokes] if self.bold_shift else []
+    def _second_strokes(self, strokes):
+        """What simulated bold draws beside a glyph's strokes."""
+        if not self.bold_shift:
+            return []
+        across, down = self.bold_step
+        return [[(x + across, y + down) for x, y in stroke] for stroke in strokes]
+
+    def _stroked(self, strokes, second, advance, overflow):
+        """A glyph kept as its strokes, to rasterize only where they show; see ``_render`` for ``overflow``."""
         xs, ys = zip(*(point for stroke in (*strokes, *second) for point in stroke), strict=True)
         left, top = min(xs) >> 4, min(ys) >> 4
-        if offset is None and self.bold_shift:
-            offset = (max(x for stroke in strokes for x, _ in stroke) >> 4) + 2 - advance
+        if overflow is None and second:
+            overflow = (max(x for stroke in strokes for x, _ in stroke) >> 4) + 2 - advance
         return Glyph(
             ((max(xs) >> 4) + 1 - left, (max(ys) >> 4) + 1 - top),
             (left, top),
@@ -1251,7 +1260,7 @@ class VectorStrike(CodedGlyphs):
             advance,
             ink_span=(0, advance),
             background_ink_span=(0, advance),
-            overflow=offset,
+            overflow=overflow,
             outline=(*strokes, *second),
             stroked=True,
             path_source=StrokedPath((*strokes, *second)),
@@ -1260,32 +1269,21 @@ class VectorStrike(CodedGlyphs):
     def _render(self, source, max_pixels):
         advance = self.advance(source.width)
         strokes = self.strokes(source)
-        length = sum(
-            max(abs(end[0] - start[0]), abs(end[1] - start[1]))
-            for stroke in strokes
-            for start, end in zip(stroke, stroke[1:], strict=False)
-        )
-        if length > 16 * MAX_STROKE_PIXELS:
-            offset = None
-            if self._device_x() != 1 and self.bold_shift:
-                offset = floor(self.bold_offset / self._device_x() + Fraction(1, 2))
-            return self._stroked(strokes, advance, offset)
-        pixels = set()
-        shift = self.bold_shift
-        across, down = self.bold_step if shift else (0, 0)
-        second = [[(x + across, y + down) for x, y in stroke] for stroke in strokes] if shift else []
-        for stroke in strokes:
-            for start, end in zip(stroke, stroke[1:], strict=False):
-                pixels.update(_line_pixels(start, end))
+        second = self._second_strokes(strokes)
         # Bold's background reaches one pixel past its first strike's ink;
         # under a GM_ADVANCED transform, its offset past the advance.
-        if self._device_x() != 1 and shift:
+        overflow = None
+        if self.bold_shift and self._device_x() != 1:
             overflow = floor(self.bold_offset / self._device_x() + Fraction(1, 2))
-        else:
-            overflow = max(x for x, _ in pixels) + 2 - advance if shift and pixels else None
-        for stroke in second:
-            for start, end in zip(stroke, stroke[1:], strict=False):
-                pixels.update(_line_pixels(start, end))
+        length = sum(
+            max(abs(end[0] - start[0]), abs(end[1] - start[1])) for stroke in strokes for start, end in pairwise(stroke)
+        )
+        if length > 16 * MAX_STROKE_PIXELS:
+            return self._stroked(strokes, second, advance, overflow)
+        pixels = _stroke_pixels(strokes)
+        if second and pixels and overflow is None:
+            overflow = max(x for x, _ in pixels) + 2 - advance
+        pixels |= _stroke_pixels(second)
         if not pixels:
             return Glyph((0, 0), (0, 0), b"", advance, ink_span=(0, advance), background_ink_span=(0, advance))
         left = min(x for x, _ in pixels)
@@ -1323,7 +1321,7 @@ def _placement(escapement, transform):
     if remainder:
         sine, cosine = sincos_degrees(((escapement + 1800) % 3600 - 1800) / 10, accurate=True)
     else:
-        sine, cosine = ((0, 1), (1, 0), (0, -1), (-1, 0))[quarter]
+        sine, cosine = _QUARTERS[quarter]
     if not transform:
         return None if not escapement else (cosine, -sine, sine, cosine)
     m11, m12, m21, m22 = (float(value) for value in transform)
@@ -1419,7 +1417,7 @@ def _single_sincos(turn):
     """Sine and cosine of tenths of a degree, rounded to single precision; exact at right angles."""
     turn %= 3600
     if not turn % 900:
-        return ((0, 1), (1, 0), (0, -1), (-1, 0))[turn // 900]
+        return _QUARTERS[turn // 900]
     angle = radians(turn / 10)
     return float32(sin(angle)), float32(cos(angle))
 
@@ -1435,7 +1433,8 @@ def _escapement_direction(turn):
     """
     turn = -turn % 3600
     if not turn % 900:
-        return ((1, 0), (0, 1), (-1, 0), (0, -1))[turn // 900]
+        sine, cosine = _QUARTERS[turn // 900]
+        return cosine, sine
     angle = float32(float32(turn) / 10)
     return sincos_degrees(float32(angle + 90))[0], sincos_degrees(angle)[0]
 
@@ -1444,7 +1443,7 @@ def _table_sincos(turn):
     """GDI's table sine and cosine of tenths of a degree; exact at right angles."""
     turn %= 3600
     if not turn % 900:
-        return ((0, 1), (1, 0), (0, -1), (-1, 0))[turn // 900]
+        return _QUARTERS[turn // 900]
     return sincos_degrees(((turn + 1800) % 3600 - 1800) / 10)
 
 
@@ -1452,6 +1451,10 @@ def _orientation_matrix(orientation):
     """Glyph offsets (x right, y down) to device offsets, turned by the orientation's table sine and cosine."""
     sine, cosine = _table_sincos(orientation)
     return cosine, -sine, sine, cosine
+
+
+def _stroke_pixels(strokes):
+    return {pixel for stroke in strokes for start, end in pairwise(stroke) for pixel in _line_pixels(start, end)}
 
 
 def _line_pixels(start, end):

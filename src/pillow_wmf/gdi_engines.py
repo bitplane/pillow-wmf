@@ -11,9 +11,10 @@ cluster starts at, both in logical order.
 import unicodedata
 
 from .bidi import VARIATIONS, combining, zero_width
+from .characters import CIRCLE, ZWJ
 from .marks import is_point, ordered_points
 from .opentype import Entry
-from .shaped_glyphs import CIRCLE, EVERY, NIKHAHIT, SARA_AA, SARA_AM, Shown
+from .shaped_glyphs import EVERY, NIKHAHIT, SARA_AA, SARA_AM, Shown
 from .shaped_glyphs import thai as thai_parts
 from .shaping import ShapedGlyph, clusters
 from .uniscribe import CHARACTER
@@ -266,10 +267,10 @@ def latin(strike, shaper, units):
     that the face does not have leaves no trace.
     """
     text = units.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
-    joiner = text[0] == "\u200d" and len(text) > 1
+    joiner = text[0] == ZWJ and len(text) > 1
     shown = [
         Shown(
-            "\u200d" if character in VARIATIONS and not strike.cmap.get(ord(character)) else character,
+            ZWJ if character in VARIATIONS and not strike.cmap.get(ord(character)) else character,
             at,
             bool(at) and (_added(character) or (joiner and at == 1)),
         )

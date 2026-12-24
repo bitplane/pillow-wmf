@@ -23,11 +23,9 @@ from itertools import accumulate
 
 from . import east_asia
 from .dictionary_breaks import word_breaks
-from .scripts import BLANKS, DASHES, HIDDEN, LOW_SURROGATES, OWN_MARKS, UNBROKEN
+from .scripts import BLANKS, DASHES, HIDDEN, LOW_SURROGATES, OWN_MARKS, UNBROKEN, UNIVERSAL_MARKS
 
 ANY, OPENING, ORDINARY, BLANK = 0, 1, 11, 21  # ``ANY`` is the class of everything where lines can end at any character.
-# The marks and signs of Sinhala, Tibetan, Mongolian, Khmer and Myanmar, whose engines shape clusters.
-_UNIVERSAL_MARKS = "\u102c-\u103f\u1056-\u1059\u17b4-\u17d3\u0dca\u0dcf-\u0ddf\u0df2\u0df3\u0f0c\u0f18\u0f19\u0f35\u0f37\u0f39\u0f3e\u0f3f\u0f71-\u0fbd\u0fc0-\u0fc3\u0fc6\u18a9"
 CLASSES = {
     number: re.compile(f"[{characters}{east_asia.CLASSES.get(number, '')}]")
     for number, characters in {
@@ -45,7 +43,7 @@ CLASSES = {
         13: "/",
         14: "\"'\u00ab\u00bb\u2018-\u201f\u2039\u203a",
         15: ",.:;\u0589\u2022",
-        20: LOW_SURROGATES + "\u0300-\u035f\u0363-\u036f\u20d0-\u20ff\ufe20-\ufe2f" + OWN_MARKS + _UNIVERSAL_MARKS,
+        20: LOW_SURROGATES + "\u0300-\u035f\u0363-\u036f\u20d0-\u20ff\ufe20-\ufe2f" + OWN_MARKS + UNIVERSAL_MARKS,
         11: "",
         16: "",
         BLANK: " ",

@@ -10,11 +10,12 @@ import unicodedata
 from bisect import bisect_right
 from functools import cache
 
+from .characters import CIRCLE, FORMATTING, ZWJ, ZWNJ
 from .gdi_indic import IGNORED
 from .gdi_syllables import shaped
-from .indic import CIRCLE, ZWJ, ZWNJ, kinds_of
+from .indic import kinds_of
 from .joining import joining_type
-from .shaped_glyphs import FORMATTING, POSITIONAL, Shown
+from .shaped_glyphs import POSITIONAL, Shown
 
 # Letters B, digits and the like D, which no virama joins, the virama and other joiners H, what a virama that kills the
 # vowel for good is K, letters below others U, and symbols S. Then signs, each kind above, below, before or after the

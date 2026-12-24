@@ -9,18 +9,26 @@ before it as long as ``_SINHALA`` allows it.
 import unicodedata
 from dataclasses import replace
 
+from .characters import (
+    CIRCLE,
+    FORMATTING,
+    GRAPHEME_JOINER,
+    JOINERS,
+    VARIATION_SELECTORS,
+    ZERO_WIDTH_SPACE,
+    is_mark,
+)
 from .gdi_engines import moves
-from .indic import JOINERS, OTHERS, SCRIPTS, in_order, kinds_of
+from .indic import OTHERS, SCRIPTS, in_order, kinds_of
 from .indic import shaped as indic_shaped
 from .opentype import Entry
 from .scripts import SINHALA
-from .shaped_glyphs import ENGINES, EVERY, FORMATTING, Shown, in_clusters
-from .shaping import CIRCLE, ShapedGlyph, clusters
+from .shaped_glyphs import ENGINES, EVERY, Shown, in_clusters
+from .shaping import ShapedGlyph, clusters
 from .uniscribe import BLANK
 
-VARIATIONS = frozenset(map(chr, range(0xFE00, 0xFE10)))
 # The variation selectors and the grapheme joiner.
-IGNORED = {**dict.fromkeys(VARIATIONS, "~"), "\u034f": "="}
+IGNORED = {**dict.fromkeys(VARIATION_SELECTORS, "~"), GRAPHEME_JOINER: "="}
 
 
 def glyphs(strike, shaper, text, tag, backward=False):
@@ -135,7 +143,7 @@ def _sinhala_kind(character):
         return "C"
     if 0xD85 <= code <= 0xD96:
         return "V"
-    if unicodedata.category(character)[0] == "M":
+    if is_mark(character):
         return _SINHALA_KINDS.get(code & 0xFF, "r")
     return "-" if unicodedata.category(character) == "Nd" else ""
 
@@ -188,7 +196,7 @@ def sinhala(strike, shaper, text):
     hidden = {strike.cmap.get(ord(character), 0) for character in FORMATTING}
     glyphs = placed_glyphs(entries, "".join(item.character for item in shown), spaces=0, hidden=hidden)
     for glyph in glyphs:
-        if shown[glyph.cluster].character == "\u200b":
+        if shown[glyph.cluster].character == ZERO_WIDTH_SPACE:
             glyph.glyph, glyph.advances = strike.cmap.get(32, 0), True
         elif glyph.glyph in hidden:
             glyph.glyph = strike.cmap.get(32, 0)
