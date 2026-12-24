@@ -458,6 +458,10 @@ class RasterPainter:
         operation = pattern_rop2(rop)
         if operation is None:
             return  # Native PatBlt rejects operations requiring a source.
+        if self.state.mapping.rotated:
+            corners = self.state.mapping.fixed_points(((x, y), (x + width, y), (x, y + height)))
+            self._pattern_runs(self._parallelogram_spans(corners), operation)
+            return
         left, top = self.state.mapping.edge_point(x, y)
         # The far edges are 32-bit sums, which wrap.
         right, bottom = self.state.mapping.edge_point(int32(x + width), int32(y + height))
@@ -887,13 +891,6 @@ class RasterPainter:
             return picture.pixel(x, y) if known[y * columns + x] else None
 
         return color
-
-    def transform_pat_blt(self, corners, rop) -> None:
-        """PatBlt under a rotating transform: the brush fills the parallelogram."""
-        operation = pattern_rop2(rop)
-        if operation is None:
-            return
-        self._pattern_runs(self._parallelogram_spans(corners), operation)
 
     def gradient_rectangle(self, corners, *, vertical: bool) -> None:
         """Shade a device rectangle between two corner colours along one axis.
