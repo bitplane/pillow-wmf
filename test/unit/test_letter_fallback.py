@@ -170,10 +170,11 @@ def test_the_letters_of_a_font_tell_which_of_its_signs_windows_takes_from_anothe
         one for one in ALL if advances(context(ours, *others), UnicodeText(beside + one + beside))[len(beside)] > 48
     ]
     assert "".join(found) == taken
-    # Without Windows' font nothing stands in for it.
+    # Without Windows' font nothing stands in for it, which is reported.
     with substitutions_drawn() as substitutions:
         assert advances(context(ours), UnicodeText(ALL))[-1] == advances(context(ours), UnicodeText("B" * len(ALL)))[-1]
-    assert not substitutions
+    reason = "signs without western letters; Windows draws another font"
+    assert substitutions == ([FontSubstitution("Ours", "Ours", reason)] if taken else [])
 
 
 @pytest.mark.parametrize(("text", "taken"), [("B!B", False), ("B\u2010B", False), ("B\u2190B", True)])

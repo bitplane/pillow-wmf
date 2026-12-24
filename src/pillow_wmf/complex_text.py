@@ -438,10 +438,13 @@ def takes_signs(characters, request, face, fonts):
     if not face.outline:
         return False
     families = {ord(one): _BEYOND[:3] for one in filter(_is_sign, characters) if ord(one) not in face.cmap}
-    families |= {ord(one): taken for one in _whole(characters) if (taken := _sign_faces(one, face))}
+    kept = {ord(one): taken for one in _whole(characters) if (taken := _sign_faces(one, face))}
+    families |= kept
     found = {}
     for family in {family for some in families.values() for family in some}:
         found[family] = fonts.installed_face(family, replace(request, charset=1))
+    if any(not any(found[family] for family in some) for some in kept.values()):
+        fonts.report_unshaped(request, face, "signs without western letters")
     return any(found[family] and sign in found[family].cmap for sign, some in families.items() for family in some)
 
 
@@ -1276,11 +1279,15 @@ class ComplexRun:
         fonts, own, code = self.context.fonts, self.strike, ord(character)
         has = own.cmap.get(code)
         request = replace(own.request, charset=1, underline=False, strikeout=False)
+        installed = False
         for family in _sign_faces(character, own.face) if has else _BEYOND:
             face = fonts.installed_face(family, request)
+            installed = installed or bool(face)
             if face and face.cmap.get(code):
                 return self._scaled(replace(request, face_name=family), face)
         if has:
+            if not installed:
+                fonts.report_unshaped(own.request, own.face, "signs without western letters")
             return None
         face = fonts.covering_face(request, code)
         if face is None:
