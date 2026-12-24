@@ -130,9 +130,11 @@ def answering(
             changed["prep"] = changed.get("prep", b"") + bytes((PUSHB + 1, 4, 3, INSTCTRL))
             font["maxp"].maxStackElements += 2
         if smoothing == "cleartype" and "glyf" in font:
-            # Fonts say whether their instructions change advances. Text with the widths that come of it has its letters
-            # fitted to those, but not if it is made bold, which widens them.
-            corrected = compatible and not bold and bool(font["head"].flags & 0x14)
+            # Liberation Sans has its letters fitted to the widths of text without smoothing, unless they are made bold.
+            # It says that its instructions change advances, as fonts do in which Windows keeps to the general rule.
+            # Unlike them it asks for a whole em, too. That tells them apart here, though the reason may be another.
+            flags = font["head"].flags
+            corrected = compatible and not bold and bool(flags & 0x14 and flags & 8)
             changed = _across(font, changed, vertical=vertical, corrected=corrected)
         if changed == codes:
             return None

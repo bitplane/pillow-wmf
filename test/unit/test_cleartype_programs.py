@@ -66,9 +66,10 @@ def test_corrections_are_for_fonts_that_ask(name, moved):
 
 
 @pytest.mark.parametrize(
-    ("flags", "count", "moved"), [(0b11, 1, 0), *((0b10011, count, 8) for count in (1, 7, 8, 9, 100))]
+    ("flags", "count", "moved"),
+    [*((flags, 1, 0) for flags in (0b11, 0b111, 0b1011, 0b10011)), *((0b11011, n, 8) for n in (1, 7, 8, 9, 100))],
 )
-def test_corrections_of_the_advance_are_for_fonts_that_say_so(flags, count, moved):
+def test_corrections_of_the_advance_are_for_fonts_as_liberation(flags, count, moved):
     """The box follows the advance, which is the second point after its own."""
     pairs = f"{DELTA} 5 " + f"{DELTA} 1 " * (count - 1)
     font = font_with(f"SVTCA[1] PUSH[] {pairs} {count} DELTAP1[] PUSH[] 5 SRP0[] PUSH[] 0 MDRP[00000]")
