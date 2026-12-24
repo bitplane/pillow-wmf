@@ -17,7 +17,10 @@ DEFAULT_MAX_PAINTED_PIXELS = 1 << 28
 
 @dataclass(frozen=True)
 class Limits:
-    """What a file may cost to read and to draw, so that a caller who takes files from anyone need not think of it.
+    """What a file may cost to read and to draw.
+
+    They don't bound the time. Whoever takes files from anyone should lower them, and draw in a process of its own with
+    a time-out and a memory limit.
 
     ``max_bytes`` is how large the file may be, once it is unpacked if it is
     compressed. Give a larger number to read a larger file. Its records are read

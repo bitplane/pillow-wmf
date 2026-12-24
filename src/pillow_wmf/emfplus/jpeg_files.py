@@ -96,11 +96,10 @@ def _exif_dots(exif: bytes) -> tuple:
 
 
 def _closed(data: bytes) -> bytes:
-    """The file with as many ends of the image after it as are read, as Windows' decoder reads at its end.
-
-    Where the data ends early, the rest of the picture is grey.
-    """
-    return data + JPEG_END * (max(_after_headers(data) - len(data), 0) // 2 + 2)
+    """The file with ends of the image after it, which Windows' decoder reads on and on where the data ends early. The
+    rest of the picture is grey, or has the scans before."""
+    # As many as complete the longest of segments.
+    return data + JPEG_END * 0x8001
 
 
 def header_segments(data: bytes) -> Iterator[tuple[int, int, int]]:
@@ -200,6 +199,21 @@ def parts_of(data: bytes) -> list[tuple[int, int, int]]:
         at = found.end() + int.from_bytes(data[found.end() : found.end() + 2])
     end = found.start() if found else len(data)
     return [(data[start + 1], start, stop) for start, stop in pairwise([*starts, end])]
+
+
+def up_to_end(data: bytes) -> tuple[bytes, bool]:
+    """The file without what follows its picture, and whether that is the marker of its end. In a damaged one it may be
+    another scan after that of all components."""
+    parts, count, whole = parts_of(data), b"", False
+    for marker, start, _ in parts:
+        if marker in JPEG_FRAMES and marker != JPEG_PROGRESSIVE:
+            count = data[start + 9 : start + 10]
+        elif marker == JPEG_SCAN:
+            if whole:
+                return data[:start], False
+            whole = data[start + 4 : start + 5] == count
+    end = parts[-1][2] if parts else len(data)
+    return data[:end], data[end : end + 2] == JPEG_END
 
 
 def components_of(part: bytes) -> list[bytes]:

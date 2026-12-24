@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from itertools import cycle, product
 from math import cos, prod, radians, sin, sqrt
 
-from emf_feature_fixtures import TEXT_SCALES, ext_text_w
+from emf_feature_fixtures import TEXT_SCALES, ext_text_a, ext_text_w
 from verbatim_recorder import EagerRecorder as Recorder
 
 from pillow_wmf import Font
@@ -56,6 +56,8 @@ class Run:
     options: int = 0
     # Whether TextOut draws it.
     plain: bool = False
+    # Whether an EMF has it in bytes of a code page.
+    coded: bool = False
     extra: int = 0
     justification: tuple = (0, 0)
     opaque: bool = False
@@ -182,7 +184,8 @@ def emf(runs, rows=4):
         options = run.options | ETO_PDY * bool(run.rises)
         if not run.follows:
             records.append(fixed.MoveToEx(x, y))
-        records.append(ext_text_w(None, x, y, run.text, advances=run.steps, options=options, **recorded))
+        draw, text = (ext_text_a, run.text.encode("cp1252")) if run.coded else (ext_text_w, run.text)
+        records.append(draw(None, x, y, text, advances=run.steps, options=options, **recorded))
         if run.alignment & UPDATE:
             # Another letter shows the current position that the run leaves.
             records += [fixed.SetTextColor(MARK), ext_text_w(None, 0, 0, "A", **recorded)]

@@ -11,7 +11,8 @@ import struct
 from pathlib import Path
 
 import pytest
-from test_emf_recorder import FONTS, defined_bytes, text_font
+from PIL import ImageChops
+from test_emf_recorder import FONTS, defined_bytes, text_font, without_frame
 from test_state_calls import pairs, parse
 
 from pillow_wmf import RasterContext, RecordingContext, play
@@ -122,9 +123,36 @@ def test_calls_far_out_are_recorded_as_windows_records_them():
     different = [
         name
         for name, records in NATIVE["far"].items()
-        if defined("emf", perform(Recorder(fonts=FONTS), name).to_bytes()) != bytes.fromhex(records)
+        if defined("emf", perform(RECORDERS["emf"](), name).to_bytes()) != bytes.fromhex(records)
     ]
     assert not different
+
+
+def test_by_default_a_recording_far_out_has_a_frame_that_plays():
+    """Windows' wraps from 21,474,837 pixels on, which can turn it over. Nothing else differs."""
+    reversed_on_windows = 0
+    for name, records in NATIVE["far"].items():
+        ours, native = perform(Recorder(fonts=FONTS), name).to_bytes(), bytes.fromhex(records)
+        assert without_frame(defined("emf", ours)) == without_frame(native), name
+        if struct.unpack_from("<4i", native, 8) == (0, 0, -1, -1):
+            continue  # Nothing is drawn, for which a frame is turned over on purpose.
+        (left, top, right, bottom), theirs = (struct.unpack_from("<4i", data, 24) for data in (ours, native))
+        assert left <= right and top <= bottom, name
+        reversed_on_windows += theirs[0] > theirs[2] or theirs[1] > theirs[3]
+    assert reversed_on_windows
+
+
+def test_round_shapes_far_out_are_drawn_within_the_bounds_that_windows_records():
+    outside = []
+    for name, records in NATIVE["far"].items():
+        if name.split("; ")[-1].split()[0] not in ("ellipse", "round_rect", "pie", "chord", "arc"):
+            continue
+        left, top, right, bottom = struct.unpack_from("<4i", bytes.fromhex(records), 8)
+        image = perform(RasterContext(128, 128, fonts=FONTS), name).image.convert("RGB")
+        drawn = ImageChops.invert(image).getbbox()
+        if drawn and not (left <= drawn[0] and top <= drawn[1] and drawn[2] <= right + 1 and drawn[3] <= bottom + 1):
+            outside.append(name)
+    assert not outside
 
 
 def test_a_recording_can_be_saved_whatever_was_recorded():

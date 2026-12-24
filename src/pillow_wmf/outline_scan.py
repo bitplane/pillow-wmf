@@ -495,6 +495,7 @@ def scan_outline(
     *,
     closed,
     dropout=True,
+    across=True,
     stubs=True,
     smart=False,
     postscript=False,
@@ -514,7 +515,8 @@ def scan_outline(
     the left or below, or the other neighbour when that one lies outside the
     glyph bitmap. A stretch beside a pixel
     already covered is left alone; rows go first, then each column from the
-    top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
+    top. ``dropout`` false skips that step, ``across`` false that of the rows,
+    and ``stubs`` false leaves out the
     stretches at a tip of the glyph (see ``dropout_control``). With ``smart`` the
     pixel is the one whose centre is nearer to the middle of the stretch; "rows"
     leaves the columns' stretches as they are without it. ``postscript``
@@ -648,7 +650,7 @@ def scan_outline(
         arcs = curved(axis)
         return sum(arcs.get(end, (end + unit // 2) // unit) for end in (start, end)) - 128 * pixel
 
-    for row in rows:
+    for row in rows if across else ():
         for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
             first = after(start, end)
             if first is None or not stubs and stub(1, row, first):

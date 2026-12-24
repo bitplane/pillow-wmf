@@ -143,6 +143,7 @@ vector-vertical-apart-bidi
 text-slanted-spaced
 text-spacing
 text-centred
+text-turned-smoothed
 text-turned-spacing
 vector-slanted-spaced
 bidi-vector-turned-dx
@@ -234,6 +235,7 @@ ellipse-fractional-rims-y-wider
 ellipse-fractional-rims-uniform
 mirrored-shapes
 swapped-boxes
+far-boxes
 ellipse-anisotropic-unfilled-wide
 ellipse-anisotropic-unfilled-narrow
 pen-subpixel-minor-axis-paths

@@ -19,6 +19,7 @@ import embedded_emf_cases
 import emfplus_version2_fixtures
 import emfplus_wmf_fixtures
 import escape_cases
+import far_box_fixtures
 import layout_fixtures
 import palette_fixtures
 import path_boundary_fixtures
@@ -184,6 +185,7 @@ def all_cases():
     yield from inside_frame_cases()
     yield from mirrored_shape_cases()
     yield from swapped_box_fixtures.wmf_cases(Recorder())
+    yield from far_box_fixtures.wmf_cases(Recorder())
     yield from edge_cases()
     yield from region_clip_cases()
 

@@ -12,7 +12,7 @@ from dataclasses import fields, replace
 from pathlib import Path
 
 import pytest
-from test_emf_recorder import defined_bytes, text_font
+from test_emf_recorder import defined_bytes, text_font, without_frame
 
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.constants import GM_COMPATIBLE, MM_ANISOTROPIC, MM_TEXT, PS_GEOMETRIC, R2_WHITE, WHITEONBLACK
@@ -139,8 +139,8 @@ def test_each_call_changes_what_it_changes_on_windows(side, context):
                 assert repr(settings(dc._state)) == repr(expected), (name, case)  # repr, for a limit that is NaN
 
 
-def recorded(case):
-    dc = Recorder(fonts=FONTS)
+def recorded(case, **options):
+    dc = Recorder(fonts=FONTS, **options)
     for _ in perform(dc, case):
         pass
     return dc.to_bytes()
@@ -177,7 +177,11 @@ def test_the_cases_are_those_windows_ran():
 def test_records_are_those_windows_writes():
     different = set()
     for number, case in enumerate(CASES):
-        if case in NATIVE and recorded(case) != defined_bytes(bytes.fromhex(NATIVE[case]["records"])):
+        if case not in NATIVE:
+            continue
+        native = defined_bytes(bytes.fromhex(NATIVE[case]["records"]))
+        # By default the frame of a huge picture doesn't wrap.
+        if recorded(case, as_windows=True) != native or without_frame(recorded(case)) != without_frame(native):
             different.add(number)
     assert not different
 
