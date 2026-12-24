@@ -1,0 +1,1825 @@
+"""An EMF converted to a WMF, as GetWinMetaFileBits does it.
+
+The EMF plays into a DC whose drawing calls write WMF records, with every point
+in the pixels of the reference device. So the WMF has no transforms, paths or
+curves: they are worked out here as they are for drawing.
+"""
+
+import heapq
+from dataclasses import replace
+from fractions import Fraction
+from itertools import accumulate, pairwise
+from math import atan2, ceil, cos, degrees, floor, hypot, isfinite, radians, sin
+from operator import xor
+from struct import pack, unpack
+from unicodedata import normalize
+
+from ..binary import FieldError
+from ..bitmap import RejectedBitmap, RGBBitmap, encode_dib24, read_dib, read_pattern_dib
+from ..bitmap16 import read_bitmap16
+from ..bitmap_font import SYMBOL_CHARSET, font_codepage
+from ..budget import GeometryBudget
+from ..clip import ClipRegion, PolygonRegion, RegionMask
+from ..color_adjustment import NEUTRAL
+from ..constants import (
+    BS_DIBPATTERN,
+    BS_HATCHED,
+    BS_NULL,
+    BS_PATTERN,
+    BS_SOLID,
+    ETO_CLIPPED,
+    ETO_IGNORELANGUAGE,
+    ETO_OPAQUE,
+    ETO_PDY,
+    GM_ADVANCED,
+    HALFTONE,
+    MM_ANISOTROPIC,
+    MM_ISOTROPIC,
+    MM_TEXT,
+    PS_ALTERNATE,
+    PS_DOT,
+    PS_GEOMETRIC,
+    PS_INSIDEFRAME,
+    PS_NULL,
+    PS_SOLID,
+    PS_USERSTYLE,
+    RGN_AND,
+    SRCCOPY,
+    TA_UPDATECP,
+    WINDING,
+)
+from ..dib_header import Compression, DIBHeader, dib_header, row_bytes
+from ..ellipse import BoxFigures
+from ..emf import bitmaps as emf_bitmaps
+from ..emf import fixed as emf_fixed
+from ..emf.dib import DIB_PAL_INDICES
+from ..emf.file import Metafile as EnhancedMetafile
+from ..emf.player import HANDLERS, EmbeddedPlayback, Playback, culling_box, embedded_metafile, record_type
+from ..emf.text import SmallTextOut
+from ..gdi import Call, UnsupportedOperation
+from ..geometry import Curves, DevicePath
+from ..limits import DEFAULT_LIMITS
+from ..mapping import REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
+from ..numeric import float32
+from ..objects import BitmapData, GlyphIndices, UnicodeText
+from ..paint import uses_source
+from ..palette import PaletteIndex
+from ..raster import RasterContext
+from ..raster_state import RecordedPath, pen_style
+from ..surface import Surface
+from ..text_layout import TextLayout
+from ..text_preparation import TurnedRectangle
+from ..transfer import TRANSFER_CALLS, TransferMask
+from ..turned_bits import parallelogram
+from . import bitmaps, fixed, variable
+from .adapters import font_record, region_record
+from .bindings import RECORDS
+from .embedded import comments
+from .file import Metafile
+from .objects import Font, Palette
+from .recorder import _device_pattern, _region
+
+LARGEST_CLIP = -30000, -30000, 30000, 30000  # What a change of the clip starts from where there is none.
+LARGEST_UNIT = 32000
+NO_CLIP = ClipRegion()
+DEVICE_DEFAULT_FONT = 14
+SLANTED = "No font of a WMF is mirrored or slanted by a transform"
+KEPT_STATE = frozenset(
+    (
+        "set_background_mode",
+        "set_polygon_fill_mode",
+        "set_rop2",
+        "set_stretch_mode",
+        "set_text_alignment",
+        "set_text_color",
+        "set_background_color",
+        "set_mapper_flags",
+        "set_text_character_extra",
+    )
+)
+STOCK_PEN_COLORS = {6: 0xFFFFFF, 7: 0, 8: 0xFFFFFF}
+STOCK_BRUSH_COLORS = {0: 0xFFFFFF, 1: 0xC0C0C0, 2: 0x808080, 3: 0x404040, 4: 0, 5: 0}
+STOCK_FONTS = {
+    10: (12, 8, 400, 255, 1, 49, b"Terminal"),
+    11: (12, 9, 400, 0, 0, 1, b"Courier"),
+    12: (12, 9, 400, 0, 0, 2, b"MS Sans Serif"),
+    13: (16, 7, 700, 0, 1, 34, b"System"),
+    14: (16, 7, 700, 0, 1, 34, b"System"),
+    16: (15, 8, 400, 0, 1, 49, b"Fixedsys"),
+}
+BLACK_PEN, NULL_PEN = 7, 8
+PEN_STYLES = {PS_USERSTYLE: PS_SOLID, PS_ALTERNATE: PS_DOT}  # For those that a WMF doesn't have.
+
+
+def from_emf(
+    metafile: EnhancedMetafile,
+    *,
+    mode: int = MM_ANISOTROPIC,
+    device: ReferenceDevice = REFERENCE_DEVICE,
+    embed: bool = True,
+    fonts=None,
+    as_windows: bool = False,
+    omissions: list | None = None,
+) -> Metafile:
+    """Convert an EMF to a WMF, as GetWinMetaFileBits does.
+
+    The WMF is in the units of the mapping ``mode`` on the reference ``device``. With ``embed`` its first comments hold
+    the EMF itself, which Windows and this library then read instead of the converted records. Give the ``fonts`` that
+    the picture is to be drawn with, as some text is recorded with the places of its letters.
+
+    What a WMF cannot hold raises ``UnsupportedOperation``, or, if there is a list of ``omissions``, goes into that and
+    is left out. With ``as_windows`` the file is the one that Windows writes, without a word about what it loses.
+    """
+    if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
+        raise ValueError(f"Unknown mapping mode: {mode}")
+    target = _Target(mode, device, as_windows=as_windows, fonts=fonts)
+    target.extend_limits(metafile.byte_count)
+    target.source_device = metafile.header.device, metafile.header.millimetres
+    found = _Converter(metafile, target, strict=omissions is None and not as_windows).run()
+    if target.lost and omissions is None and not as_windows:
+        index, _, reason = target.lost
+        raise UnsupportedOperation(f"Record {index}: {reason}")
+    if omissions is not None:
+        omissions.extend(found)
+    records = [*target.frame(metafile.header), *target.records]
+    if embed:
+        return comments(metafile.to_bytes(), records)
+    return Metafile.build(records)
+
+
+DITHER_SIZE = 65, 65  # Of the table that Windows dithers colours by as it adjusts them.
+SRCAND = 0x008800C6
+SRCINVERT = 0x00660046
+MASK = 0x00FF0000  # MaskBlt's operation that draws the mask: white where it is set, black elsewhere.
+
+
+# The one selected for a pen that no pen of a WMF can stand for. Its outlines are filled then.
+FLAT_CAP = 2  # PS_ENDCAP_FLAT, as a pen of the state numbers it.
+DASHED = range(PS_SOLID + 1, PS_NULL)  # The pen styles that have dashes.
+DRIFT = 1  # How many pixels too far a line may end before its letters are placed one by one.
+NO_PEN = fixed.CreatePenIndirect(PS_NULL, 0, 0, 0)
+PEN_RECORDS = (
+    fixed.LineTo,
+    variable.Polyline,
+    variable.Polygon,
+    variable.PolyPolygon,
+    fixed.Rectangle,
+    fixed.RoundRect,
+    fixed.Ellipse,
+    fixed.Arc,
+    fixed.Chord,
+    fixed.Pie,
+)
+FILL_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo, variable.Polyline, fixed.Arc}) + (
+    fixed.PaintRegion,
+    fixed.FillRegion,
+)
+
+
+def _halves(rop):
+    """Two operations that together do another: what it does where the source is white, and where it is black."""
+    return (rop & 0xCC | 0x22) << 16, (rop & 0x33 | 0x88) << 16
+
+
+def _around(corners):
+    """The box in pixels around points of 1/16 of one."""
+    places = [tuple(value + 8 >> 4 for value in corner) for corner in corners]
+    return [edge(axis) for edge in (min, max) for axis in zip(*places, strict=True)]
+
+
+class _Records:
+    """Plays the records that a WMF needs in another way than a picture does."""
+
+    playing = None
+
+    def __init__(self, *args, **options):
+        super().__init__(*args, **options)
+        self.failed = {}  # The slots in the WMF of objects that couldn't be made.
+
+    def omit(self, reason):
+        self.omissions.note(*self.playing, reason)
+        self.backend.lost = self.backend.lost or (*self.playing, reason)  # An error here would fail the drawing call.
+
+    def nested(self, metafile, backend, **options):
+        return _EmbeddedConverter(metafile, backend, **options)
+
+    def play_record(self, index, record):
+        self.playing = index, record_type(record)
+        self.backend.record = record
+        self.backend.device_bits = isinstance(record, emf_bitmaps.SetDIBitsToDevice)
+        if self.backend.as_windows and isinstance(record, (emf_fixed.SetLayout, SmallTextOut)):
+            return True
+        handler = OWN_HANDLERS.get(type(record))
+        if handler is not None:
+            handler(self, index, record.kind, record)
+            return True
+        return super().play_record(index, record)
+
+    def create_object(self, index, kind, record):
+        if not self.backend.as_windows:
+            super().create_object(index, kind, record)
+        # Windows finds no place for an object where there is one already, and writes nothing for it.
+        elif record.object_index < len(self.slots) and self.slots[record.object_index] is None:
+            backend = self.backend
+            backend.made = None
+            super().create_object(index, kind, record)
+            handle = self.slots[record.object_index]
+            if handle is not None and not backend.is_null_object(handle):
+                return
+            # Windows writes an object that it can't make itself too, and uses it.
+            if backend.made is None and isinstance(record, emf_bitmaps.ExtCreatePen):
+                width = backend._pen_width(record.width) if record.style & 0xF0000 else 0
+                style = record.style & 0xF
+                backend._slot(None, fixed.CreatePenIndirect(PEN_STYLES.get(style, style), width, 0, 0))
+            if backend.made is not None:
+                self.failed[record.object_index] = backend.made
+
+    def use_object(self, index, kind, record):
+        super().use_object(index, kind, record)
+        if record.object_index in self.failed:
+            self.backend._write(fixed.SelectObject(self.failed[record.object_index]))
+
+    def free_object(self, index, kind, record):
+        super().free_object(index, kind, record)
+        slot = self.failed.pop(record.object_index, None)
+        if slot is not None:
+            self.backend._free_slot(slot)
+
+    def flood_fill(self, index, kind, record):
+        if not self.backend.as_windows:
+            super().flood_fill(index, kind, record)
+            return
+        # Windows doesn't keep it within the frame.
+        fields = ("x", "y", "color", "mode")
+        self.invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
+
+    def comment(self, index, kind, record):
+        if not self.backend.as_windows or embedded_metafile(record) is not None:
+            super().comment(index, kind, record)
+
+
+class _Converter(_Records, Playback):
+    """The EMF's player, which writes objects when the file makes them.
+
+    Windows also writes records that it leaves out of a picture for their bounds.
+    """
+
+    def __init__(self, metafile, target, *, strict):
+        header = metafile.header
+        left, top, right, bottom = header.frame
+        upright = min(left, right), min(top, bottom), max(left, right), max(top, bottom)
+        super().__init__(replace(metafile, header=replace(header, frame=upright)), target, strict=strict)
+        scales = [
+            float32(Fraction(size * pixels, count * millimetres))
+            for size, count, pixels, millimetres in zip(
+                header.millimetres, header.device, target.device.pixels, target.device.millimetres, strict=True
+            )
+        ]
+        # The frame keeps its place on the device, in the size it has in millimetres.
+        self.transform.fit = self.transform.device = (scales[0], 0.0, 0.0, scales[1], 0.0, 0.0)
+        target.lose = self.omit
+
+    def begin(self):
+        self.playing = -1, 1
+        self.set_transform(-1, 1)
+        target = self.backend
+        if not target.as_windows and (box := target.show_page(self.metafile.header)) is not None:
+            self.cull = culling_box(box, self.metafile.header)
+        return True
+
+
+class _EmbeddedConverter(_Records, EmbeddedPlayback):
+    """A metafile in a comment of the EMF."""
+
+    def begin(self):
+        self.backend.start_nested()
+        super().begin()
+        self.backend.unwritten = ()
+        self.cull = None
+        return True
+
+    def steps(self):
+        yield from super().steps()
+        self.backend.end_nested(self.slots)
+
+
+OWN_HANDLERS = {
+    **{record: _Converter.use_object for record, handler in HANDLERS.items() if handler is Playback.use_object},
+    emf_fixed.DeleteObject: _Converter.free_object,
+    **{record: _Converter.create_object for record, handler in HANDLERS.items() if handler is Playback.create_object},
+    emf_fixed.ExtFloodFill: _Converter.flood_fill,
+    **{record: _Converter.comment for record, handler in HANDLERS.items() if handler is Playback.comment},
+}
+
+
+class _Target(RasterContext):
+    """The DC that the EMF plays into. It follows the DC's state, and drawing writes records."""
+
+    def __init__(self, mode, device, *, as_windows, fonts):
+        self._start(
+            Surface(1, 1, (255, 255, 255)),
+            DEFAULT_LIMITS,
+            GeometryBudget.within(DEFAULT_LIMITS, *device.pixels),
+            fonts,
+            False,
+        )
+        self.device = device
+        self.source_device = device.pixels, device.millimetres  # The device that the EMF was made for.
+        self.as_windows = as_windows
+        self._ended = False  # What a comment held has just been played.
+        self.unwritten = ()  # Kinds of records that Windows leaves out here.
+        self.device_bits = False  # The bitmap comes from SetDIBitsToDevice.
+        self.lose = None  # Set by the player.
+        self.lost = None  # The first thing that it was told.
+        self.mode = mode
+        self.page = None
+        self._page_box = None  # The pixels of the picture.
+        if MM_TEXT < mode < MM_ISOTROPIC:
+            window, viewport = replace(device, dpi=None).extents(mode)  # Windows takes the size, not the resolution.
+            self.page = Mapping(mode=mode, window_extent=window, viewport_extent=viewport, device=device)
+        self._state.mapping = Mapping.pixels(device=device, graphics_mode=GM_ADVANCED, surface_width=device.pixels[0])
+        self.records = []
+        self._slots = {}  # Those of the objects by their handles, and of stock objects by their indexes.
+        self._stock = {}
+        self._free = []
+        self._capacity = 0
+        self._pen = None  # The handle of the pen that is selected.
+        self._font = None
+        self._makers = {}  # What gives the record for the pen of a handle under the transform of the moment.
+        self._pens = {}  # The arguments that they were made of.
+        self._fonts = {}  # The fonts of handles in logical units.
+        self._first = {}  # The records that they were made with.
+        self._shown = {}  # The records of the pen and the font that the WMF has selected.
+        self._drawing = None  # The name of the call.
+        self._flat = False  # The figure is a line.
+        self._outlined = False  # The WMF can't have the pen that the last record needs, so it takes its outlines.
+        self._position = None  # The current position that the records so far give the WMF.
+
+    @property
+    def _bounds(self):
+        return self._page_box or LARGEST_CLIP
+
+    def invoke(self, call):
+        self._outlined = self._flat = False
+        self._drawing = call.name
+        before = None if self.as_windows or self._pen not in self._makers else self._state.snapshot()
+        first = len(self.records)
+        result = super().invoke(call)
+        patterned = any(self._state.brush_origin) and self._state.brush.style not in (BS_SOLID, BS_NULL)
+        filled = patterned and any(isinstance(record, FILL_RECORDS) for record in self.records[first:])
+        if filled and not self.as_windows:
+            self.lose("A WMF has no origin for the pattern of a brush")
+        if self._outlined:
+            self._outlined = False
+            self._outline(call, before)
+        return result
+
+    def _outline(self, call, state):
+        """Fill the outlines of what a pen draws that no pen of a WMF does."""
+        if call.name in ("stroke_path", "stroke_and_fill_path"):
+            calls = ()
+            if call.name == "stroke_and_fill_path" and state.path:
+                state.path = RecordedPath((commands, True) for commands, _ in state.path)
+        else:
+            calls = Call("begin_path", ()), call, Call("end_path", ())
+        if self._flat:
+            state.pen = replace(state.pen, geometric=True, cap=FLAT_CAP)
+        context = RasterContext.measuring(state, fonts=self.fonts)
+        for each in (*calls, Call("widen_path", ())):
+            context.invoke(each)
+        figures = [self._figure(figure, close=True) for figure in state.path_figures(close=True)]
+        figures = [figure for figure in figures if len(figure) > 2]
+        if not figures:
+            return
+        self._write(fixed.SaveDC())
+        self._write(fixed.SetPolyFillMode(WINDING))
+        self._show(self._pen, self._pen_brush(self._pen))
+        if self._flat:
+            self._write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
+        pen, self._pen = self._pen, None
+        self._polygons(figures)
+        self._pen = pen
+        self._write(fixed.RestoreDC(-1))
+
+    # Units
+
+    def _unit(self, x, y):
+        """A pixel of the device in the units of the WMF."""
+        return (x, y) if self.page is None else self.page.device_logical_point(x, y)
+
+    def _unit_box(self, left, top, right, bottom):
+        (left, top), (right, bottom) = self._unit(left, top), self._unit(right, bottom)
+        return min(left, right), min(top, bottom), max(left, right), max(top, bottom)
+
+    def _pixel(self, x, y, half=0.5):
+        """The nearest pixel. Drawing finds the nearest sixteenth of one first."""
+        m11, m12, m21, m22, dx, dy = self.mapping.device_world
+        point = x * m11 + y * m21 + dx, x * m12 + y * m22 + dy
+        return tuple(floor(value + half) if isfinite(value) else 1 << 31 for value in point)
+
+    def _place(self, x, y):
+        if self.page is None or self._unscaled:
+            return self._unit(*self._pixel(x, y))
+        return self.page.fixed_logical_point(*self.mapping.fixed_point(x, y))
+
+    def _size(self, x, y, width, height):
+        """The place and the size of a box, which a mirroring transform makes negative."""
+        left, top = self._place(x, y)
+        right, bottom = self._place(x + width, y + height)
+        return {"x": left, "y": top, "width": right - left, "height": bottom - top}
+
+    def _whole(self, point):
+        """A 28.4 point in the units of the WMF. A transform takes it back to a logical point first."""
+        if self._unscaled:
+            return self._unit(*(value + 8 >> 4 for value in point))
+        return self._place(*self.mapping.fixed_logical_point(*point))
+
+    def _end(self, point):
+        """The place of a current position, as GetCurrentPositionEx gives it."""
+        return self._place(*self.mapping.text_end(point))
+
+    @property
+    def _unscaled(self):
+        return self.mapping.device_world[:4] == (1, 0, 0, 1)
+
+    def _figure(self, path, *, close=False):
+        points = [self._whole(point) for point in path.flattened().vertices]
+        if (close or path.closed) and (points[0] != points[-1] or path.commands and len(path.commands[-1]) == 4):
+            points.append(points[0])  # GDI closes a figure whose last curve ends at its start once more.
+        return tuple(points)
+
+    def _frame_edges(self, header):
+        """The edges of the frame in pixels."""
+        return tuple(
+            Fraction(edge * pixels, millimetres * 100)
+            for edge, pixels, millimetres in zip(
+                header.frame, self.device.pixels * 2, self.device.millimetres * 2, strict=True
+            )
+        )
+
+    def show_page(self, header):
+        """The clip box that a picture of the frame has as it starts. It is None for an empty one."""
+        left, top, right, bottom = self._frame_edges(header)
+        width, height = (int(abs(size) + Fraction(1, 2)) for size in (right - left, bottom - top))
+        left, top = (int(edge + Fraction(1, 2)) for edge in (min(left, right), min(top, bottom)))
+        self._page_box = left, top, left + width, top + height
+        return self.get_clip_box()
+
+    def frame(self, header):
+        """The records that all others stand on."""
+        left, top, right, bottom = self._frame_edges(header)
+        width, height = (int(size + Fraction(1, 2)) for size in (right - left, bottom - top))
+        if self.page is None:
+            x, y = (int(edge + Fraction(1, 2)) for edge in (left, top))
+        else:
+            x, y = self.page.fixed_logical_point(*(floor(edge * 16) for edge in (left, top)))
+        if max(abs(x), abs(y), width, height) > 0x7FFF:
+            raise UnsupportedOperation(f"A WMF has no window as large as the frame of this EMF: {width} x {height}")
+        return (
+            fixed.SetMapMode(self.mode),
+            fixed.SetWindowOrg(y=y, x=x),
+            fixed.SetWindowExt(y=height, x=width),
+        )
+
+    # Writing
+
+    def _write(self, record):
+        """Add a record. Windows leaves out what is too far away for one."""
+        try:
+            if isinstance(record, self.unwritten):
+                return False
+            record.to_bytes()
+            if isinstance(record, PEN_RECORDS) and not self.as_windows:
+                self._fit_pen(self._pen)
+        except FieldError:
+            if not self.as_windows:
+                self.lose(f"A WMF has only 16 bits for a number, and one of this {type(record).__name__} needs more")
+            return False
+        self.records.append(record)
+        return True
+
+    def _prepare_effect(self, call):
+        if call.name in TRANSFER_CALLS:
+            return None
+        return super()._prepare_effect(call)
+
+    def _apply_state_call(self, call, prepared, result):
+        super()._apply_state_call(call, prepared, result)
+        if call.name in KEPT_STATE:
+            record = RECORDS[call.name]
+            value, *_ = call.kwargs.values()
+            size = 0xFFFFFFFF if call.name in ("set_text_color", "set_background_color", "set_mapper_flags") else 0xFFFF
+            self._write(record(value & size))
+
+    # Objects
+
+    def _slot(self, key, record):
+        """Write what makes an object, in the lowest free slot."""
+        if self._free:
+            slot = heapq.heappop(self._free)
+        else:
+            slot = self._capacity
+            self._capacity += 1
+        self._slots[key] = self.made = slot
+        self._write(record)
+        return slot
+
+    def _made(self, result, prepared, record):
+        self._objects[result] = prepared
+        self._slot(result, record)
+
+    def _fit_pen(self, handle):
+        """Select a pen of the size that it has now.
+
+        Windows writes it once, in the size that it has where it is made. A WMF has no transforms, so it takes another
+        object after each that changes the size.
+        """
+        maker = self._makers.get(handle)
+        if maker is None:
+            return
+        record = maker()
+        self._outlined = record is NO_PEN
+        if record == self._shown.get("pen"):
+            return
+        self._show(handle, record)
+        self._shown = self._shown | {"pen": record}
+
+    def _show(self, handle, record):
+        slot = self._slots.get((handle, record))
+        self._write(fixed.SelectObject(self._slot((handle, record), record) if slot is None else slot))
+
+    def _pen_width(self, width):
+        return round_half_away(abs(width) * self._scales()[0])
+
+    def _widest(self, width):
+        return round_half_away(abs(width) * max(self._scales()))
+
+    def _scales(self):
+        """How much longer the transform makes something across and something upright."""
+        m11, m12, m21, m22 = self.mapping.device_world[:4]
+        scales = hypot(m11, m12), hypot(m21, m22)
+        return tuple(
+            Fraction(scale if isfinite(scale) else 0) * unit for scale, unit in zip(scales, self._units, strict=True)
+        )
+
+    @property
+    def _units(self):
+        """How many units of the WMF a pixel is across and upright."""
+        if self.page is None:
+            return Fraction(1), Fraction(1)
+        extents = zip(self.page.window_extent, self.page.viewport_extent, strict=True)
+        return tuple(abs(Fraction(window, viewport)) for window, viewport in extents)
+
+    def _apply_create_pen(self, call, prepared, result):
+        a = call.kwargs
+        style = PEN_STYLES.get(a["style"], pen_style(a["style"]))
+
+        def maker():
+            width = self._pen_width(a["width"])
+            if (
+                not self.as_windows
+                and self._widest(a["width"]) > 1
+                and style not in (PS_NULL, PS_INSIDEFRAME)
+                and self._warped
+            ):
+                return NO_PEN
+            return fixed.CreatePenIndirect(style, width, 0, a["color"])
+
+        self._make(result, prepared, maker, call.kwargs)
+
+    def _make(self, result, prepared, maker, arguments):
+        if not self.as_windows:
+            self._makers[result] = maker
+            self._pens[result] = arguments
+            self._first[result] = maker()
+        self._made(result, prepared, maker())
+
+    @property
+    def _warped(self):
+        """Whether the transform makes a circle an ellipse, which no pen of a WMF is."""
+        m11, m12, m21, m22 = map(float, self.mapping.device_world[:4])
+        across, down = hypot(m11, m12), hypot(m21, m22)
+        return not (0.98 < across / (down or 1) < 1.02 and abs(m11 * m21 + m12 * m22) < 0.02 * across * down)
+
+    def _pen_brush(self, handle):
+        """The brush that draws as a pen does."""
+        a = self._pens[handle]
+        style = a.get("brush_style", BS_SOLID)
+        if a.get("bitmap") is not None:
+            return self._dib_brush(BS_PATTERN if style == BS_PATTERN else BS_DIBPATTERN, a["bitmap"], a["color"])
+        return fixed.CreateBrushIndirect(style, a["color"], a.get("hatch", 0) & 0xFFFF)
+
+    def _apply_ext_create_pen(self, call, prepared, result):
+        a = call.kwargs
+        geometric = a["style"] & PS_GEOMETRIC
+        style = PEN_STYLES.get(a["style"] & 0xF, a["style"] & 0xF)
+        color = a["color"]
+        if a["brush_style"] == BS_NULL:
+            style, color = PS_NULL, 0
+        elif a["brush_style"] not in (BS_SOLID, BS_HATCHED):
+            color = 0
+        if style != a["style"] & 0xF and not geometric and not self.as_windows:
+            self.lose("No pen of a WMF has these dashes")
+        solid = style in (PS_SOLID, PS_INSIDEFRAME) and a["brush_style"] == BS_SOLID
+        round_ends = not a["style"] & 0xFF00
+
+        def maker():
+            width = self._pen_width(a["width"]) if geometric else 0
+            if (
+                not self.as_windows
+                and geometric
+                and style != PS_NULL
+                and not (
+                    solid
+                    and (
+                        self._widest(a["width"]) < 2 or (round_ends or self._drawing == "ellipse") and not self._warped
+                    )
+                )
+            ):
+                return NO_PEN
+            return fixed.CreatePenIndirect(style, width, 0, color)
+
+        self._make(result, prepared, maker, call.kwargs)
+
+    def _apply_create_brush(self, call, prepared, result):
+        a = call.kwargs
+        style, hatch = a["style"], a["hatch"]
+        # Those from 8 on take the colour of the text or of the background when they are used.
+        if style == BS_HATCHED and (hatch in (6, 7) or self.as_windows and hatch > 7):
+            style = BS_SOLID
+        self._made(result, prepared, fixed.CreateBrushIndirect(style, a["color"], hatch & 0xFFFF))
+
+    def _apply_create_dib_pattern_brush(self, call, prepared, result):
+        a = call.kwargs
+        if prepared is None:
+            self._objects[result] = None
+            return
+        if self.as_windows and DIBHeader.read(self.record.bitmap_info).size < 40:
+            self._objects[result] = prepared
+            return
+        if not (prepared.realizable or self.as_windows):
+            self._made(result, prepared, fixed.CreateBrushIndirect(BS_NULL, 0, 0))  # It paints nothing.
+            return
+        self._made(result, prepared, self._dib_brush(a["style"], a["bitmap"], a["color_usage"]))
+
+    def _dib_brush(self, style, bitmap, usage):
+        layout = read_pattern_dib(bitmap, color_usage=usage)
+        if layout.depth in (16, 32):
+            bitmap, usage = encode_dib24(layout.decode()), 0
+        return variable.DibCreatePatternBrush(style, usage, bitmap)
+
+    def _apply_create_pattern_brush(self, call, prepared, result):
+        if self.as_windows:
+            # It keeps the bits as they are, whatever their depth is, and gives them two colours.
+            info, bits = self.record.bitmap_info, self.record.bits
+            sizes = pack("<I", 40) + info[4:20] + pack("<I", len(bits)) + info[24:40]
+            data = b"".join((sizes, bytes(4), b"\xff\xff\xff\0", bits))
+            self._made(result, prepared, variable.DibCreatePatternBrush(3, 0, BitmapData("dib", data)))
+            return
+        layout = read_bitmap16(call.kwargs["bitmap"], native_pattern=True, max_pixels=self.max_bitmap_pixels)
+        self._made(result, prepared, _device_pattern(layout.device_bitmap()))
+
+    def _apply_create_font(self, call, prepared, result):
+        font = font_record(call.kwargs["font"])
+        record = variable.CreateFontIndirect(self._sized(font))
+        if not self.as_windows:
+            self._fonts[result] = font
+            self._first[result] = record
+        self._made(result, prepared, record)
+
+    def _sized(self, font):
+        across, down = self._scales()
+        height, width = round_half_away(font.height * down), round_half_away(font.width * across)
+        if font.height and not height and not self.as_windows:
+            height = 1 if font.height > 0 else -1  # Zero is the default height.
+        return replace(font, height=height, width=width)
+
+    def _fit_font(self):
+        """Select a font that has the size and the turn of the selected one under the transform of the moment.
+
+        It gives what a logical unit along the line of the text is in pixels, or None for text as it is upright.
+        """
+        self._growth = 0  # How much wider a letter of the WMF is, as its size is a whole number.
+        font = self._fonts.get(self._font) or self._stock_font(self._stock.get(self._font))
+        first = self._first.get(self._font) or variable.CreateFontIndirect(self._stock_font())
+        form, along = self._font_form(font)
+        record = variable.CreateFontIndirect(form)
+        if record != self._shown.get("font", first):
+            self._show(self._font, record)
+            self._shown = self._shown | {"font": record}
+        return along
+
+    def _font_form(self, font):
+        try:
+            request, face, em = self._text_preparation().device_em()
+        except UnsupportedOperation:
+            em = None
+        simple = font if self._font in self._stock or self._font is None else self._sized(font)
+        if em is None:  # Only the height of a raster or vector font is sure.
+            turn, whole = self._text_turn()
+            if not whole:
+                self.lose(SLANTED)
+            turned = {"escapement": simple.escapement + turn, "orientation": simple.orientation + turn}
+            return replace(simple, **turned), self._along(font.escapement)
+        across, up, along = em
+        wide, high = hypot(*across), hypot(*up)
+        upright = self._along(0)[1] == 0 and self._along(0)[0] > 0
+        if across[0] * up[1] > across[1] * up[0] or abs(across[0] * up[0] + across[1] * up[1]) > 0.02 * wide * high:
+            self.lose(SLANTED)
+            if not self.mapping.rotated:  # They stay upright, at the places that the EMF gives them.
+                across, along = self._along(font.escapement), (abs(self.mapping.device_world[0]), 0.0)
+                upright = True
+        angle = _angle(across)
+        if abs((angle - _angle(along) + 1800) % 3600 - 1800) > 5:
+            self.lose("The letters of a WMF's font are turned as its line is")
+        wide, high = (float(size * unit) for size, unit in zip((wide, high), self._units, strict=True))
+        height, exact = simple.height, high
+        if not self._unscaled or not height:
+            cell = (face.ascent + face.descent) / face.units_per_em if request.height > 0 else 1
+            size = max(1, round_half_away(high * cell))
+            height = size if request.height > 0 else -size
+            if not request.height and abs(size - 16) < 2:
+                height = 0  # The default is as high.
+            high = size / cell
+        average = face.average_width / face.units_per_em
+        width = simple.width
+        if not width and average > 0 and abs(wide - exact) > 0.02 * exact:
+            wanted = wide * average
+            nearest = max(1, round_half_away(wanted))
+            if abs(nearest - wanted) < abs(high * average - wanted) - 0.05:
+                width = nearest
+        elif width and average > 0:
+            width = max(1, round_half_away(wide * average))
+        self._growth = (width / average if width else high) / wide - 1 if average > 0 and wide else 0
+        turn = angle if angle or font.escapement else 0
+        form = replace(simple, height=height, width=width, escapement=turn, orientation=turn)
+        return form, None if not angle and upright else along
+
+    def _along(self, escapement):
+        """What a logical unit along a line of this angle is in pixels."""
+        m11, m12, m21, m22 = map(float, self.mapping.device_world[:4])
+        if not self.mapping.upward:
+            m21, m22 = -m21, -m22
+        angle = radians(escapement / 10)
+        return m11 * cos(angle) + m21 * sin(angle), m12 * cos(angle) + m22 * sin(angle)
+
+    def _text_turn(self):
+        """The angle that the transform turns text by, in 1/10 degrees, and whether that is all it does but for sizes."""
+        if self.mapping.graphics_mode != GM_ADVANCED:
+            return 0, True
+        across, along, slant, down = map(float, self.mapping.device_world[:4])
+        if not self.mapping.upward:
+            slant, down = -slant, -down
+        upright = along * slant - across * down > 0
+        if not isfinite(across * along) or not upright and not self.mapping.rotated:
+            return 0, False
+        return -round(degrees(atan2(along, across)) * 10), upright and not (self.mapping.rotated and self._warped)
+
+    def _apply_create_palette(self, call, prepared, result):
+        palette = call.kwargs["palette"]
+        entries = palette.entries if palette is not None else ()
+        if self.as_windows:
+            entries += (255, 255, 255, 0), (0, 0, 0, 0)  # For some reason.
+        self._made(result, prepared, variable.CreatePalette(Palette(entries=entries)))
+
+    def _apply_get_stock_object(self, call, prepared, result):
+        self._objects[result] = prepared
+        self._stock[result] = index = call.kwargs["index"]
+        if index in STOCK_FONTS and not self.as_windows:
+            self._first[result] = variable.CreateFontIndirect(self._stock_font(index))
+
+    def _stock_slot(self, index):
+        """The slot of a stock object, which the file has to make as any other."""
+        if index in self._slots:
+            return self._slots[index]
+        if index in STOCK_PEN_COLORS:
+            record = fixed.CreatePenIndirect(PS_NULL if index == NULL_PEN else 0, 0, 0, STOCK_PEN_COLORS[index])
+        elif index in STOCK_BRUSH_COLORS:
+            record = fixed.CreateBrushIndirect(BS_NULL if index == 5 else 0, STOCK_BRUSH_COLORS[index], 0)
+        elif index in STOCK_FONTS:
+            record = variable.CreateFontIndirect(self._stock_font(index))
+        elif index == 18 and not self.as_windows:
+            record = fixed.CreateBrushIndirect(BS_SOLID, 0xFFFFFF, 0)
+        elif index == 19 and not self.as_windows:
+            record = fixed.CreatePenIndirect(PS_SOLID, 0, 0, 0)
+        elif index == 15 and fixed.SelectPalette not in self.unwritten:
+            record = variable.CreatePalette(Palette(entries=self._default_palette.entries))
+        else:
+            return None
+        return self._slot(index, record)
+
+    def _stock_font(self, index=None):
+        # Of those that are not in the list, 17 is the default font of dialogs.
+        if index not in STOCK_FONTS:
+            index = DEVICE_DEFAULT_FONT
+        height, width, weight, charset, precision, family, name = STOCK_FONTS[index]
+        face = name.ljust(32, b"\0")
+        mine, theirs = (self.device.pixels, self.device.millimetres), self.source_device
+        across, down = (
+            unit * pixels * their_size / (size * their_pixels or 1)
+            for unit, pixels, size, their_pixels, their_size in zip(self._units, *mine, *theirs, strict=True)
+        )
+        width, height = round_half_away(width * across), round_half_away(height * down)
+        return Font(height, width, 0, 0, weight, 0, 0, 0, charset, precision, 2, 2, family, face)
+
+    def _slot_of(self, handle):
+        return self._stock_slot(self._stock[handle]) if handle in self._stock else self._slots.get(handle)
+
+    def _apply_select_object(self, call, prepared, result):
+        super()._apply_select_object(call, prepared, result)
+        handle = call.kwargs["handle"]
+        slot = self._slot_of(handle)
+        if slot is not None:
+            self._write(fixed.SelectObject(slot))
+        if handle.kind == "pen":
+            self._pen = handle
+            self._shown = self._shown | {"pen": self._first.get(handle)}
+        elif handle.kind == "font":
+            self._font = handle
+            self._shown = self._shown | {"font": self._first.get(handle)}
+
+    def _apply_select_palette(self, call, prepared, result):
+        super()._apply_select_palette(call, prepared, result)
+        slot = self._slot_of(call.kwargs["handle"])
+        if slot is not None:
+            self._write(fixed.SelectPalette(slot))
+
+    def _apply_realize_palette(self, call, prepared, result):
+        self._write(fixed.RealizePalette())
+
+    def _apply_set_palette_entries(self, call, prepared, result):
+        super()._apply_set_palette_entries(call, prepared, result)
+        update = call.kwargs["palette"]
+        self._write(variable.SetPalEntries(Palette(update.start, update.entries)))
+
+    def _apply_resize_palette(self, call, prepared, result):
+        super()._apply_resize_palette(call, prepared, result)
+        self._write(fixed.ResizePalette(call.kwargs["count"]))
+
+    def _apply_delete_object(self, call, prepared, result):
+        self._delete(call.kwargs["handle"])
+        super()._apply_delete_object(call, prepared, result)
+
+    def _delete(self, handle):
+        self._makers.pop(handle, None)
+        self._first.pop(handle, None)
+        self._pens.pop(handle, None)
+        self._fonts.pop(handle, None)
+        # Those of other sizes come after the one of the handle itself.
+        for key in [key for key in self._slots if key == handle or isinstance(key, tuple) and key[0] == handle]:
+            self._free_slot(self._slots.pop(key))
+
+    def _free_slot(self, slot):
+        self._write(fixed.DeleteObject(slot))
+        heapq.heappush(self._free, slot)
+
+    # Saved DCs
+
+    def _capture_saved_state(self):
+        return super()._capture_saved_state(), self._pen, self._font, self._shown, self._position
+
+    def _restore_saved_state(self, state):
+        state, self._pen, self._font, self._shown, self._position = state
+        super()._restore_saved_state(state)
+
+    @property
+    def clip_bytes(self):
+        return 0
+
+    def start_nested(self):
+        """A metafile within the EMF starts from a state of its own. Windows doesn't write all of it."""
+        if self.as_windows:
+            self._write(fixed.SetMapMode(self.mode))
+            self._write(fixed.SaveDC())
+            # It makes stock objects again, and leaves those it has.
+            self._slots = {key: slot for key, slot in self._slots.items() if not isinstance(key, int)}
+            self.unwritten = (
+                fixed.SelectClipRegion,
+                fixed.IntersectClipRect,
+                variable.CreatePalette,
+                fixed.SelectPalette,
+                fixed.SetTextCharExtra,
+                fixed.SetMapperFlags,
+            )
+
+    def end_nested(self, handles):
+        self._ended = self.as_windows
+        if self.as_windows:
+            self._write(fixed.RestoreDC(-1))
+        for handle in handles:
+            self._delete(handle)
+
+    def _apply_save_dc(self, call, prepared, result):
+        self._write(fixed.SaveDC())
+
+    def _apply_restore_dc(self, call, prepared, result):
+        level = call.kwargs["saved_dc"]
+        # From the last one, as the DC of whoever plays the WMF can have saved states already.
+        level -= len(self._saved) + 1 if level > 0 else 0
+        if self._ended:
+            level = -1
+        self._ended = False
+        self._write(fixed.RestoreDC(level))
+
+    # Lines and figures
+
+    def _polyline(self, points):
+        self._write(variable.Polyline(tuple(points)))
+
+    def _recorded(self, call, prepared, result):
+        """Whether an open path takes the figure."""
+        if not self._state.recording_path:
+            return False
+        getattr(RasterContext, f"_apply_{call.name}")(self, call, prepared, result)
+        return True
+
+    def _move(self, x, y):
+        if self._write(fixed.MoveTo(y=y, x=x)):
+            self._position = x, y
+
+    def _apply_move_to(self, call, prepared, result):
+        super()._apply_move_to(call, prepared, result)
+        if not self._state.recording_path and (place := self._place(**call.kwargs)) != self._position:
+            self._move(*place)
+
+    def _started(self):
+        """Move the WMF's position to where the EMF's is, unless it is there."""
+        logical = self._state.current.logical
+        start = self._end(self._start_point()) if logical is None else self._place(*logical)
+        if start != self._position:
+            self._move(*start)
+        return start
+
+    def _apply_line_to(self, call, prepared, result):
+        if self._recorded(call, prepared, result):
+            return
+        a = call.kwargs
+        self._started()
+        x, y = self._place(a["x"], a["y"])
+        if self._write(fixed.LineTo(y=y, x=x)):
+            self._position = x, y
+        self._state.drawn_to(a["x"], a["y"])
+
+    def _places(self, points):
+        return tuple(self._place(*point) for point in points)
+
+    def _apply_polyline(self, call, prepared, result):
+        if not self._recorded(call, prepared, result):
+            self._polyline(self._places(call.kwargs["points"]))
+
+    def _apply_poly_polyline(self, call, prepared, result):
+        if not self._recorded(call, prepared, result):
+            for points in call.kwargs["polylines"]:
+                self._polyline(self._places(points))
+
+    def _apply_polygon(self, call, prepared, result):
+        if not self._recorded(call, prepared, result):
+            self._write(variable.Polygon(self._places(call.kwargs["points"])))
+
+    def _apply_poly_polygon(self, call, prepared, result):
+        if not self._recorded(call, prepared, result):
+            self._polygons(self._places(points) for points in call.kwargs["polygons"])
+
+    def _polygons(self, figures):
+        figures = tuple(
+            figure if figure[:1] == figure[-1:] and len(figure) > 1 else figure + figure[:1]
+            for figure in figures
+            if figure
+        )
+        if figures:
+            self._write(variable.PolyPolygon(figures))
+
+    def _apply_poly_bezier(self, call, prepared, result):
+        if not self._recorded(call, prepared, result):
+            self._polyline(self._figure(DevicePath(Curves(self._mapped_path(call.kwargs["points"])))))
+
+    def _apply_polyline_to(self, call, prepared, result):
+        points = call.kwargs["points"]
+        if self._recorded(call, prepared, result) or not points:
+            return
+        self._started()
+        places = self._places(points)
+        self._write(fixed.LineTo(y=places[0][1], x=places[0][0]))
+        self._polyline(places)
+        self._move(*places[-1])
+        self._state.drawn_to(*points[-1])
+
+    def _apply_poly_bezier_to(self, call, prepared, result):
+        points = call.kwargs["points"]
+        if self._recorded(call, prepared, result) or not points:
+            return
+        curve = DevicePath(Curves((self._start_point(), *self._mapped_path(points))))
+        places = self._figure(curve)
+        self._polyline(places)
+        self._state.drawn_to(*points[-1])
+
+    def _apply_poly_draw(self, call, prepared, result):
+        """``_stroke_paths`` gets the figures."""
+        super()._apply_poly_draw(call, prepared, result)
+        points = call.kwargs["points"]
+        if self.as_windows and not self._state.recording_path and points:
+            self._state.drawn_to(*points[-1])  # Also where GDI is back at the start of a closed figure.
+
+    def _stroke_paths(self, paths, *, miter=False, extend=False):
+        if self._state.recording_path:
+            super()._stroke_paths(paths, miter=miter, extend=extend)
+            return
+        for path in paths:
+            self._polyline(self._figure(path))
+
+    def _apply_set_pixel(self, call, prepared, result):
+        a = call.kwargs
+        x, y = self._place(a["x"], a["y"])
+        self._write(fixed.SetPixel(a["color"], y=y, x=x))
+
+    def _apply_ext_flood_fill(self, call, prepared, result):
+        a = call.kwargs
+        x, y = self._place(a["x"], a["y"])
+        self._write(fixed.ExtFloodFill(a["mode"], a["color"], y=y, x=x))
+
+    # Boxes
+
+    def _box(self, a):
+        """The box of a figure, whose far edges a WMF's leave out."""
+        corners = self._pixel(a["left"], a["top"]), self._pixel(a["right"], a["bottom"])
+        (left, right), (top, bottom) = map(sorted, zip(*corners, strict=True))
+        left, top = self._unit(left, top)
+        right, bottom = self._unit(right + 1, bottom + 1)
+        return {"left": left, "top": top, "right": right, "bottom": bottom}
+
+    def _thin_box(self, name, a):
+        """The box of a figure whose edges are not simply the nearest pixels, or None.
+
+        They are rounded up with a pen of one pixel around a rectangle and without a pen. A pen that stays inside
+        the box draws the pixels whose middle its line reaches.
+        """
+        pen = self._painter().realized_pen
+        inside = self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic
+        thin = pen.cosmetic and (name == "rectangle" or self._state.pen.style == PS_NULL)
+        figure = BoxFigures(self._state).figure(name, a, pen) if (thin or inside) and not self.as_windows else None
+        if figure is None:
+            return None
+        edges = figure.box.pixels
+        if inside:
+            if figure.covered or not figure.box.advanced:
+                return None
+            left, top, right, bottom = figure.box.advanced
+            across, down = (max(axis) for axis in zip(*pen.vertices, strict=True))
+            edges = -(across - left >> 4), -(down - top >> 4), (right + across >> 4) + 1, (bottom + down >> 4) + 1
+        return dict(zip(("left", "top", "right", "bottom"), self._unit_box(*edges), strict=True))
+
+    @property
+    def _clockwise(self):
+        m11, m12, m21, m22 = self.mapping.device_world[:4]
+        return (self._state.arc_direction == 2) != (m11 * m22 - m12 * m21 < 0)
+
+    def _lose_dashes(self):
+        if not self.as_windows and not self._outlined and self._state.pen.style in DASHED:
+            self.lose("A WMF's figures run counterclockwise, so the dashes around this one start elsewhere")
+
+    def _radials(self, a):
+        """The ends of an arc, which a WMF always draws counterclockwise."""
+        ends = [self._place(a[f"{end}_x"], a[f"{end}_y"]) for end in ("start", "end")]
+        if self._clockwise:
+            self._lose_dashes()
+            ends.reverse()
+        (start_x, start_y), (end_x, end_y) = ends
+        return {"start_x": start_x, "start_y": start_y, "end_x": end_x, "end_y": end_y}
+
+    def _apply_rectangle(self, call, prepared, result):
+        if self._recorded(call, prepared, result):
+            return
+        name, a = call.name, call.kwargs
+        pen, wide = self._state.pen, not self._painter().realized_pen.cosmetic
+        flat = name == "rectangle" and (a["left"] == a["right"]) != (a["top"] == a["bottom"])
+        if flat and wide and pen.style != PS_NULL and not self.as_windows and (self.mapping.rotated or self._outlined):
+            self._outlined = self._flat = True  # A line without the round ends that a pen of a WMF has.
+            return
+        if self.mapping.rotated:
+            self._state.recording_path = True  # A figure of a path is not cut to a pen's width.
+            figure = BoxFigures(self._state).figure(name, a, self._painter().realized_pen)
+            self._state.recording_path = False
+            if figure is None:
+                return
+            if name == "arc":
+                self._polyline(self._figure(figure.path))
+            else:
+                self._polygons((self._figure(figure.path, close=True),))
+            return
+        fields = self._thin_box(name, a) or self._box(a)
+        if self._clockwise and name in ("rectangle", "round_rect", "ellipse"):
+            self._lose_dashes()
+        if name == "round_rect":
+            world = self.mapping.device_world
+            scales = (Fraction(world[index]) * unit for index, unit in zip((0, 3), self._units, strict=True))
+            for field, scale in zip(("ellipse_width", "ellipse_height"), scales, strict=True):
+                fields[field] = round_half_away(abs(a[field] * Fraction(scale)))
+        elif name in ("arc", "chord", "pie"):
+            fields |= self._radials(a)
+        self._write(RECORDS[name](**fields))
+
+    _apply_ellipse = _apply_rectangle
+    _apply_round_rect = _apply_rectangle
+    _apply_arc = _apply_rectangle
+    _apply_chord = _apply_rectangle
+    _apply_pie = _apply_rectangle
+
+    def _apply_arc_to(self, call, prepared, result):
+        if self._recorded(call, prepared, result):
+            return
+        path = BoxFigures(self._state).arc_to_path(call.kwargs)
+        if path is not None:
+            self._arc_from_position(path, call.kwargs)
+
+    def _arc_from_position(self, path, a, swept=None):
+        """A line to an arc and the arc, which a WMF has no single record for."""
+        if self.mapping.rotated:
+            start = self._started()
+            figure = self._figure(path)
+            if self.as_windows and swept is None:
+                self._write(fixed.LineTo(y=figure[0][1], x=figure[0][0]))
+                self._polyline(figure)
+            else:
+                self._polyline((start, *figure))
+        else:
+            self._started()
+            # Windows leads the line to the point that the angle gives, though the arc starts beside it.
+            if swept and self.as_windows:
+                x, y = self._unit(*self._pixel(*swept, half=0))
+            else:
+                x, y = self._end(path.commands[0][0])
+            self._write(fixed.LineTo(y=y, x=x))
+            self._write(fixed.Arc(**self._box(a), **self._radials(a)))
+        self._state.ended_at(path.commands[-1][-1])
+
+    def _apply_angle_arc(self, call, prepared, result):
+        if not self._recorded(call, prepared, result):
+            self._angle = call.kwargs
+            super()._apply_angle_arc(call, prepared, result)
+
+    def stroke_from_position(self, path):
+        if self._state.recording_path:
+            super().stroke_from_position(path)
+            return
+        a = self._angle
+        x, y, radius = a["x"], a["y"], a["radius"]
+        ends, places = {}, []
+        for name, angle in (("start", a["start"]), ("end", a["start"] + a["sweep"])):
+            angle = radians(angle) if isfinite(angle) else 0.0
+            across, up = radius * cos(angle), radius * sin(angle)
+            places.append((x + across, y - up))
+            ends[f"{name}_x"], ends[f"{name}_y"] = x + ceil(across), y - ceil(up)
+        box = {"left": x - radius, "top": y - radius, "right": x + radius, "bottom": y + radius}
+        direction, self._state.arc_direction = self._state.arc_direction, 1 if a["sweep"] >= 0 else 2
+        self._arc_from_position(path, box | ends, places[0])
+        self._state.arc_direction = direction
+
+    # Paths
+
+    def _apply_stroke_path(self, call, prepared, result):
+        if self._completed_path():
+            figures, self._state.path = self._state.path_figures(close=False), None
+            self._stroke_paths(figures)
+
+    def _apply_stroke_and_fill_path(self, call, prepared, result):
+        if self._completed_path():
+            figures, self._state.path = self._state.path_figures(close=True), None
+            self._polygons(self._figure(figure, close=True) for figure in figures)
+
+    def _apply_fill_path(self, call, prepared, result):
+        if not self._completed_path():
+            return
+        if not self._state.path:
+            self._state.path = None
+            return
+        selected, self._pen = self._pen, None
+        self._write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
+        self._apply_stroke_and_fill_path(call, prepared, result)
+        slot = self._slot_of(selected) if selected is not None else None
+        self._write(fixed.SelectObject(self._stock_slot(BLACK_PEN) if slot is None else slot))
+        self._pen = selected
+        self._shown = self._shown | {"pen": self._first.get(selected)}
+
+    # The clip
+
+    def _write_clip(self):
+        """Write the whole clip as rectangles: a WMF has no other region that it could combine."""
+        region = self._state.clip.within(LARGEST_CLIP)
+        self._write(fixed.SelectClipRegion(0))
+        for record in self._clip_records(region):
+            self._write(record)
+
+    def _clip_records(self, region: RegionMask):
+        if not region.bands:
+            return [self._clip_record(fixed.IntersectClipRect, (0, 0, 0, 0))]
+        left, _, right, _ = region.bounds
+        records = [self._clip_record(fixed.IntersectClipRect, region.bounds)]
+        bands = [
+            (band_top, band_bottom, (left, *endpoints, right)) for band_top, band_bottom, endpoints in region.bands
+        ]
+        gaps = [(end, start, (left, right)) for (_, end, _), (start, _, _) in pairwise(region.bands) if start > end]
+        for band_top, band_bottom, edges in sorted((*bands, *gaps), reverse=self.page is not None):
+            records += [
+                self._clip_record(fixed.ExcludeClipRect, (start, band_top, end, band_bottom))
+                for start, end in zip(edges[::2], edges[1::2], strict=True)
+                if start < end
+            ]
+        return records
+
+    def _clip_record(self, record, box):
+        left, top, right, bottom = box
+        if self.page is not None:  # A unit is less than a pixel, so the farthest edges have no numbers.
+            left, top, right, bottom = (max(-30000, min(30000, edge)) for edge in self._unit_box(*box))
+        return record(left=left, top=top, right=right, bottom=bottom)
+
+    def _apply_intersect_clip_rect(self, call, prepared, result):
+        clip = self._state.clip
+        RasterContext._apply_intersect_clip_rect(self, call, prepared, result)
+        if self._state.clip is not clip:
+            self._write_clip()
+
+    _apply_exclude_clip_rect = _apply_intersect_clip_rect
+
+    def _apply_ext_select_clip_region(self, call, prepared, result):
+        super()._apply_ext_select_clip_region(call, prepared, result)
+        if call.kwargs["region"] is not None:
+            self._write_clip()
+        elif not self.as_windows:
+            if self._state.clip.meta is None:
+                self._write(fixed.SelectClipRegion(0))
+            else:
+                self._write_clip()
+
+    def _apply_select_clip_path(self, call, prepared, result):
+        clip = self._state.clip
+        super()._apply_select_clip_path(call, prepared, result)
+        if self._state.clip is not clip:
+            self._write_clip()
+
+    def _apply_set_meta_region(self, call, prepared, result):
+        super()._apply_set_meta_region(call, prepared, result)
+        self._write_clip()
+
+    def _apply_offset_clip_region(self, call, prepared, result):
+        super()._apply_offset_clip_region(call, prepared, result)
+        if not self.as_windows:
+            self._write_clip()  # A part of it can stay where it is, or lie beyond the numbers of a WMF till now.
+            return
+        x, y = self.mapping.clip_displacement(**call.kwargs)
+        self._write(fixed.OffsetClipRgn(y=y, x=x))
+
+    # Regions
+
+    def _apply_fill_region(self, call, prepared, result):
+        a = call.kwargs
+        region = self._objects[a["region"]]
+        if region is None:
+            return
+        region = region.whole()
+        if not self.as_windows:
+            frame = (a["width"], a["height"]) if "width" in a else None
+            brush = self._slot_of(a["brush"]) if "brush" in a else None
+            self._draw_region(call.name, self._drawn_region(region, frame), brush)
+            return
+        drawn = self._drawn_region(region, None) if self.mapping.rotated else region.transformed(self._pixel)
+        rectangles = tuple(self._unit_box(*box) for box in drawn.rectangles())
+        geometry = region_record(_Rectangles(rectangles if self.page is None else tuple(sorted(rectangles, key=_row))))
+        slot = self._slot("region", variable.CreateRegion(_region(geometry, True)))
+        fields = {"region": slot}
+        if "brush" in a:
+            fields["brush"] = self._slot_of(a["brush"])
+        if "width" in a:
+            world = self.mapping.device_world
+            fields["width"] = round_half_away(abs(a["width"] * Fraction(world[0])))
+            fields["height"] = round_half_away(abs(a["height"] * Fraction(world[3])))
+        self._write(RECORDS[call.name](**fields))
+        self._write(fixed.DeleteObject(slot))
+        heapq.heappush(self._free, self._slots.pop("region"))
+
+    def _draw_region(self, name, drawn, brush=None):
+        """Draw pixels with the brush of a slot, with the one that is selected or by inverting them."""
+        rectangles = (
+            tuple(max(-LARGEST_UNIT, min(LARGEST_UNIT, edge)) for edge in self._unit_box(*box))
+            for box in drawn.rectangles()
+        )
+        rectangles = sorted((box for box in rectangles if box[0] < box[2] and box[1] < box[3]), key=_row)
+        if not rectangles:
+            return
+        slot = self._slot("region", variable.CreateRegion(_region(region_record(_Rectangles(tuple(rectangles))), True)))
+        if name == "invert_region":
+            self._write(fixed.InvertRegion(slot))
+        elif brush is None:
+            self._write(fixed.PaintRegion(slot))
+        else:
+            self._write(fixed.FillRegion(region=slot, brush=brush))
+        self._free_slot(self._slots.pop("region"))
+
+    _apply_paint_region = _apply_fill_region
+    _apply_invert_region = _apply_fill_region
+    _apply_frame_region = _apply_fill_region
+
+    # Bitmaps
+
+    def _apply_transfer(self, call, prepared, result):
+        a = call.kwargs
+        name = call.name
+        handler = getattr(self, f"_transfer_{name}", None)
+        if handler is None and name != "plg_blt":
+            if not self.as_windows:
+                self._stamp(call, self._transfer_corners(a))
+            return
+        if not self.as_windows and self._needs_picture(call):
+            self._stamp(call, self._transfer_corners(a))
+            return
+        try:
+            if self.mapping.rotated or call.name == "plg_blt":
+                self._turned(call)
+            else:
+                handler(a)
+        except RejectedBitmap:
+            pass
+
+    def _needs_picture(self, call):
+        """Whether only a picture of what a transfer draws is the same: in its final colours, or turned."""
+        a, name = call.kwargs, call.name
+        source = a.get("source")
+        if name == "plg_blt" or name == "mask_blt" and (a["mask"] or self.mapping.rotated):
+            if self.mapping.rotated or name == "plg_blt" or not self._unscaled:
+                return True
+            left, top, right, bottom = _around(self._transfer_corners(a))
+            page = self._bounds
+            # A mask without a picture starts elsewhere where the page cuts it off.
+            return a["source"] is None and (left < page[0] or top < page[1] or right > page[2] or bottom > page[3])
+        if source is None or not uses_source(a.get("rop", SRCCOPY)):
+            return False
+        adjusted = self._state.color_adjustment != NEUTRAL and self._state.stretch_mode == HALFTONE
+        return adjusted or self.mapping.rotated or _is_run_length(source)
+
+    def _transfer_corners(self, a):
+        if "points" in a:
+            upper_left, upper_right, lower_left = a["points"]
+            lower_right = tuple(b + c - o for o, b, c in zip(*a["points"], strict=True))
+            return self._mapped_path((upper_left, upper_right, lower_right, lower_left))
+        x, y, width, height = a["x"], a["y"], a["width"], a["height"]
+        return self._mapped_path(((x, y), (x + width, y), (x + width, y + height), (x, y + height)))
+
+    def _apply_gradient_fill(self, call, prepared, result):
+        if not self.as_windows and call.kwargs["meshes"]:
+            self._stamp(call, self._mapped_path(tuple(vertex[:2] for vertex in call.kwargs["vertices"])))
+
+    def _stamp(self, call, corners):
+        """Write what a call without a record of a WMF draws as a picture, if that doesn't depend on what is below."""
+        clip = self._state.clip.within(self._bounds).bounds
+        if clip is None:
+            return
+        left, top, right, bottom = _around(corners)
+        # A turned one can reach a pixel further.
+        left, top = max(left - 1, clip[0]), max(top - 1, clip[1])
+        width, height = min(right + 1, clip[2]) - left, min(bottom + 1, clip[3]) - top
+        if width <= 0 or height <= 0:
+            return
+        if width * height > self.max_bitmap_pixels:
+            self.lose(f"A WMF has no record for {call.name}, and it is too large for a picture")
+            return
+        dark, light = (self._stamped(call, left, top, width, height, paper) for paper in (0, 255))
+        if dark == light:
+            passes = [(SRCCOPY, dark)]
+        else:
+            # Every operation gives a bit of the paper, its opposite, 0 or 1.
+            kept = bytes(map(xor, dark, light))
+            if call.name == "alpha_blend" and set(kept) - {0, 255}:
+                self.lose("A WMF has no record for alpha_blend, which mixes colours with those below")
+                return
+            if all(byte == 255 for byte in kept) and not any(dark):
+                return
+            passes = [(SRCAND, kept), (SRCINVERT, dark)]
+        x, y = self._unit(left, top)
+        far = self._unit(left + width, top + height)
+        place = {"x": x, "y": y, "width": far[0] - x, "height": far[1] - y}
+        for rop, pixels in passes:
+            picture = encode_dib24(RGBBitmap(width, height, pixels))
+            self._pass(place, rop, picture, src_width=width, src_height=height)
+
+    def _stamped(self, call, left, top, width, height, paper):
+        """What a call draws there. Where the dither of its colours starts depends on the place in the picture."""
+        near, far = (left, top), (left + width, top + height)
+        clip = self._state.clip.within(self._bounds)
+        if clip.bounds and clip.rectangle is None:  # It matters how many rectangles it has, also elsewhere.
+            whole = tuple(map(min, near, clip.bounds[:2])), tuple(map(max, far, clip.bounds[2:]))
+            if (whole[1][0] - whole[0][0]) * (whole[1][1] - whole[0][1]) <= self.max_bitmap_pixels:
+                near, far = whole
+        x, y = (
+            edge - first + (first - start) % size
+            for edge, first, start, size in zip((left, top), near, self._bounds, DITHER_SIZE, strict=False)
+        )
+        across, down = far[0] - left + x, far[1] - top + y
+        pixels = self._drawn(call, (left - x, top - y), across, down, rop=None, paper=paper, clip=self._state.clip)
+        rows = range(3 * (across * y + x), 3 * across * (y + height), 3 * across)
+        return b"".join(pixels[at : at + 3 * width] for at in rows)
+
+    def _turned(self, call):
+        """A turned picture is written as one of the box around it, clipped to its outline."""
+        a = call.kwargs
+        if call.name == "pat_blt" and uses_source(a["rop"]) or call.name == "mask_blt" and not self._masks(a):
+            return
+        corners = self._transfer_corners(a)
+        left, top, right, bottom = _around(corners)
+        if max(-left, -top, right, bottom) > 0x7FFF:
+            self.lose(f"The place of this {call.name} is too far away for a WMF")
+            return
+        more = self.as_windows and call.name == "plg_blt"  # The box has a row and a column too many.
+        place = {"width": right - left + more, "height": bottom - top + more}
+        if not all(place.values()):
+            return
+        passes = [
+            (rop, self._picture(call, (left, top), **place, **drawing) if uses_source(rop) else None)
+            for rop, drawing in self._passes(call.name, a)
+        ]
+        self._write(fixed.SaveDC())
+        if call.name != "plg_blt":
+            outline = PolygonRegion((parallelogram((corners[0], corners[1], corners[3])),)).clipped(LARGEST_CLIP)
+            clip = self._state.clip
+            self._state.clip = clip.combine(outline, RGN_AND, LARGEST_CLIP)
+            self._write_clip()
+            self._state.clip = clip
+        whole = {"src_width": place["width"], "src_height": place["height"]}
+        place["x"], place["y"] = self._unit(left, top)
+        far = self._unit(left + place["width"], top + place["height"])
+        place["width"], place["height"] = far[0] - place["x"], far[1] - place["y"]
+        for rop, source in passes:
+            self._pass(place, rop, source, **whole)
+        self._write(fixed.RestoreDC(-1))
+
+    def _pass(self, place, rop, source, src_x=0, src_y=0, *, src_width, src_height):
+        if source is None:
+            self._write(bitmaps.DibBitBlt(**place, src_x=0, src_y=0, rop=rop))
+            return
+        self._blit(place, {"src_x": src_x, "src_width": src_width, "src_height": src_height, "rop": rop}, src_y, source)
+
+    def _passes(self, name, a):
+        """The operations that make up a transfer, each with how its picture is drawn.
+
+        A WMF has no masks. A first operation does what the one wanted does where the picture is white, and a second
+        what it does where it is black, so a picture that is black for the first and white for the second leaves the
+        rest as it is.
+        """
+        if name not in ("mask_blt", "plg_blt"):
+            return [(a.get("rop", SRCCOPY), {})]
+        if name == "plg_blt":
+            passes = [
+                *((rop, {"paper": paper}) for rop, paper in zip(_halves(0xCC), (0, 255), strict=True)),
+                *((rop, {}) for rop in _halves(0xAA)),
+            ]
+        else:
+            fore, back = a["rop"] >> 16 & 0xFF, a["rop"] >> 24
+            if a["mask"] is None or fore == back and not self.as_windows:  # The same on both sides needs no mask.
+                return [(fore << 16, {"rop": SRCCOPY})]
+            if a["source"] is None:  # The mask is the picture.
+                return [(_halves(fore)[0], {"rop": MASK}), (_halves(back)[1], {"rop": MASK})]
+            passes = [
+                (
+                    rop,
+                    {
+                        "rop": SRCCOPY & 0xFF0000 | other << 24
+                        if rop_is_fore
+                        else SRCCOPY << 8 & 0xFF000000 | other << 16
+                    },
+                )
+                for wanted, rop_is_fore in ((fore, True), (back, False))
+                for rop, other in zip(_halves(wanted), (0x00, 0xFF), strict=True)
+            ]
+        return passes if self.as_windows else [each for each in passes if each[0] != 0xAA0000]
+
+    def _picture(self, call, origin, width, height, **drawing):
+        return encode_dib24(RGBBitmap(width, height, self._drawn(call, origin, width, height, **drawing)))
+
+    def _drawn(self, call, origin, width, height, *, rop=SRCCOPY, paper=0, clip=NO_CLIP):
+        """The pixels of a box when only this call draws there, with another ``rop`` unless that is None."""
+        surface = Surface(width, height, (paper, paper, paper))
+        context = RasterContext.lent(surface, limits=self.limits, geometry=self._geometry_budget)
+        x, y = self.mapping.viewport_origin
+        mapping = replace(self.mapping, viewport_origin=(x - origin[0], y - origin[1]))
+        context._state = replace(self._state, mapping=mapping, clip=_moved_clip(clip, origin))
+        arguments = call.kwargs | ({"rop": rop} if "rop" in call.kwargs and rop is not None else {})
+        context.invoke(Call(call.name, tuple(arguments.items())))
+        return context.image.convert("RGB").tobytes()
+
+    def _masks(self, a):
+        """Whether a mask is one that the EMF draws with: it has a bit for all of the picture."""
+        if a["mask"] is None or self.as_windows:
+            return True
+        mask = read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.max_bitmap_pixels)
+        chosen = a["rop"] >> 16 & 0xFF != a["rop"] >> 24
+        size = a["src_size"] or (a["width"], a["height"])
+        place = TransferMask(mask, a["mask_x"], a["mask_y"])
+        return mask.depth == 1 and mask.complete and not (chosen and not place.holds(*size))
+
+    def _transfer_mask_blt(self, a):
+        if not self._masks(a):
+            return
+        passes = self._passes("mask_blt", a)
+        place = self._size(a["x"], a["y"], a["width"], a["height"])
+        across, down = a["src_size"] or (a["width"], a["height"])
+        source, x, y = a["source"], a["src_x"], a["src_y"]
+        if source is None and a["mask"] is not None:
+            colors = None if self.as_windows else ((0, 0, 0), (255, 255, 255))  # A mask's own mean nothing.
+            source, x, y = self._bitmap(a["mask"], a["mask_usage"], colors)[0], a["mask_x"], a["mask_y"]
+        elif source is not None and a["mask"] is None:
+            source = self._bitmap(source, 0)[0]
+        for rop, drawing in passes:
+            picture = None
+            if uses_source(rop):
+                if source is None:
+                    return
+                picture = source
+                if a["source"] is not None and a["mask"] is not None:
+                    picture = self._masked(a, drawing["rop"], across, down)
+            self._pass(place, rop, picture, x, y, src_width=across, src_height=down)
+
+    def _masked(self, a, rop, across, down):
+        """The source, with the part that is not wanted in black or white."""
+        layout = read_dib(BitmapData("dib", a["source"].data), max_pixels=self.max_bitmap_pixels)
+        size = layout.width, layout.height
+        surface = Surface(*size, (0, 0, 0))
+        context = RasterContext.lent(surface, limits=self.limits, geometry=self._geometry_budget)
+        box = {"x": 0, "y": 0, "width": size[0], "height": size[1], "src_x": 0, "src_y": 0}
+        context.dib_bit_blt(**box, rop=SRCCOPY, source=a["source"])
+        place = {"x": a["src_x"], "y": a["src_y"], "width": across, "height": down, "src_size": None}
+        context.mask_blt(**(a | place | {"rop": rop}))
+        return encode_dib24(RGBBitmap(*size, context.image.convert("RGB").tobytes()))
+
+    def _transfer_pat_blt(self, a):
+        if uses_source(a["rop"]):
+            return  # There is no bitmap.
+        place = self._size(a["x"], a["y"], a["width"], a["height"])
+        self._write(bitmaps.DibBitBlt(**place, src_x=0, src_y=0, rop=a["rop"]))
+
+    def _transfer_dib_bit_blt(self, a):
+        # Windows forgets the colours of a bitmap that doesn't say how many it has, but not when it is stretched.
+        self._transfer_dib_stretch_blt(a | {"src_width": a["width"], "src_height": a["height"]})
+
+    def _transfer_dib_stretch_blt(self, a, usage=0, *, bottom_up=False):
+        if not uses_source(a["rop"]):
+            self._transfer_pat_blt(a)
+            return
+        if a["source"] is None or usage > 1:
+            return
+        source, height = self._bitmap(a["source"], usage)
+        src_y = height - a["src_y"] - a["src_height"] if bottom_up else a["src_y"]
+        self._blit(self._size(a["x"], a["y"], a["width"], a["height"]), a, src_y, source)
+
+    def _blit(self, place, a, src_y, source):
+        self._write(
+            bitmaps.DibStretchBlt(
+                **place,
+                src_x=a["src_x"],
+                src_y=src_y,
+                rop=a["rop"],
+                source=source,
+                src_width=a["src_width"],
+                src_height=a["src_height"],
+            )
+        )
+
+    def _transfer_stretch_dib(self, a):
+        self._transfer_dib_stretch_blt(a, a["color_usage"], bottom_up=True)
+
+    def _bitmap(self, bitmap, usage, colors=None):
+        """A bitmap in a form that a WMF always draws, and its height. It can be given other ``colors``."""
+        layout = read_dib(BitmapData("dib", bitmap.data), color_usage=usage, max_pixels=self.max_bitmap_pixels)
+        if not layout.complete:
+            raise RejectedBitmap("The bitmap ends early")
+        header = DIBHeader.read(bitmap.data)
+        layout = layout.with_palette(self._state.palette.colors())
+        if layout.depth in (16, 32) or header.compression != Compression.RGB:
+            return encode_dib24(layout.decode()), layout.height
+        given = colors is not None
+        colors = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colors or layout.colors)
+        if usage or header.size < 40 or given:
+            info = dib_header(layout.width, layout.height, layout.depth)
+            if self.as_windows and usage == DIB_PAL_INDICES:
+                colors = b""
+            colors = colors.ljust(4 << layout.depth, b"\0") if colors else colors
+        else:
+            info = bitmap.data[: header.size]
+            if self.as_windows:
+                # Windows takes no colours where the header doesn't say how many there are.
+                colors = colors[: 4 * header.colors]
+        stride, height = row_bytes(layout.width, layout.depth), layout.height
+        bits = bytes(layout.data[layout.offset : layout.offset + stride * height])
+        signed = -height if layout.top_down else height
+        size = header.image_size if self.as_windows and not (usage or self.device_bits) else stride * height
+        info = b"".join((info[:8], pack("<i", signed), info[12:20], pack("<I", size), info[24:]))
+        if header.size == 124 and not usage and info[56:60] in (b"DEBM", b"KNIL"):
+            offset, count = unpack("<II", info[112:120])
+            bits += bitmap.data[offset : offset + count]  # The colour profile, or the name of one.
+        data = info + colors + bits
+        return BitmapData("dib", data + b"\0" * (len(data) & 1)), height
+
+    # Text
+
+    def _prepare_ext_text_out(self, a):
+        return super()._prepare_ext_text_out(a) if self._state.recording_path else None
+
+    def _apply_ext_text_out(self, call, prepared, result):
+        a = call.kwargs
+        if self._state.recording_path and a["text"]:
+            self._text_to_path(*prepared, a["options"])
+            return
+        if not self.as_windows:
+            self._write_text(a)
+            return
+        text, options = a["text"], a["options"] & ~ETO_IGNORELANGUAGE
+        steps = [(advance, 0) for advance in a["advances"]]
+        if options & ETO_PDY:
+            steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
+        data, steps = self._encoded(text, steps, options)
+        x, y = a["x"], a["y"]
+        if not steps and self.mapping.rotated:
+            steps = [(advance, 0) for advance in self.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
+        moved = self._state.text_state.alignment & TA_UPDATECP
+        if moved:
+            layout, _ = self.prepare_text(a)
+            self._started()
+            x, y = self.mapping.text_end(self._start_point())
+        rectangle = None
+        if a["rectangle"] is not None and options & (ETO_OPAQUE | ETO_CLIPPED):
+            left, top, right, bottom = a["rectangle"]
+            rectangle = *self._place(left, top), *self._place(right, bottom)
+        if self.mapping.rotated and steps:
+            for index, step in enumerate(steps):
+                left, top = self._place(x, y)
+                self._write(variable.ExtTextOut(left, top, data[index : index + 1], options, rectangle))
+                x, y = x + step[0], y - step[1]
+        else:
+            left, top = self._place(x, y)
+            advances = self._advances(x, y, steps, options)
+            self._write(variable.ExtTextOut(left, top, data, options, rectangle, advances))
+        if moved:
+            self._state.text_ended(layout.position, layout.fixed_position)
+
+    _apply_text_out = _apply_ext_text_out
+
+    def _write_text(self, a):
+        """Write a text whose letters are where the EMF has them, on a line that turns as its does."""
+        text, options = a["text"], a["options"] & ~ETO_IGNORELANGUAGE
+        state = self._state.text_state
+        layout = None
+        try:
+            layout, rectangle = self.prepare_text(a)
+        except UnsupportedOperation:
+            rectangle = a["rectangle"]
+        if layout == TextLayout() and rectangle is None:
+            return  # GDI can't make the font or fails otherwise.
+        steps = [(advance, 0) for advance in a["advances"]]
+        if options & ETO_PDY:
+            steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
+        data, steps = self._encoded(text, steps, options)
+        along = self._fit_font()
+        if not steps:
+            measured = [(advance, 0) for advance in self.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
+            spaced = any(state.justification) or state.character_extra
+            drift = sum(self._lengths(measured, along or (self.mapping.device_world[0], 0), 0)) * self._growth
+            if spaced or self.mapping.rotated or self._warped or abs(drift) > DRIFT:
+                steps = measured
+        x, y = a["x"], a["y"]
+        moved = state.alignment & TA_UPDATECP
+        if moved:
+            self._started()
+            x, y = self.mapping.text_end(self._start_point())
+        box, clipped = None, False
+        if a["rectangle"] is not None and options & (ETO_OPAQUE | ETO_CLIPPED):
+            if isinstance(rectangle, TurnedRectangle) and not _square(rectangle.corners):
+                outline = PolygonRegion((rectangle.corners,), WINDING).clipped(LARGEST_CLIP)
+                if options & ETO_OPAQUE:
+                    self._fill_region(outline, self._state.background_color)
+                if options & ETO_CLIPPED:
+                    clipped = True
+                    clip = self._state.clip
+                    self._write(fixed.SaveDC())
+                    self._state.clip = clip.combine(outline, RGN_AND, LARGEST_CLIP)
+                    self._write_clip()
+                    self._state.clip = clip
+                options &= ~(ETO_OPAQUE | ETO_CLIPPED)
+            else:
+                left, top, right, bottom = a["rectangle"]
+                box = *self._place(left, top), *self._place(right, bottom)
+        left, top = self._place(x, y)
+        if along is None:
+            advances = self._advances(x, y, steps, options)
+        else:
+            advances = self._lengths(steps, along, options)
+        self._write(variable.ExtTextOut(left, top, data, options, box, advances))
+        if clipped:
+            self._write(fixed.RestoreDC(-1))
+        if moved:
+            self._position = None  # The letters of a WMF end somewhere near.
+            if layout is None:
+                self.lose("Where the text ends is not known")
+            else:
+                self._state.text_ended(layout.position, layout.fixed_position)
+
+    def _fill_region(self, drawn, color):
+        color = 0x01000000 | color.index if isinstance(color, PaletteIndex) else int.from_bytes(bytes(color), "little")
+        slot = self._slot("filling", fixed.CreateBrushIndirect(BS_SOLID, color, 0))
+        self._draw_region("fill_region", drawn, slot)
+        self._free_slot(self._slots.pop("filling"))
+
+    def _lengths(self, steps, along, options):
+        """The advances along a line that is turned, and away from it."""
+        length = hypot(*along) * float(self._units[0])
+        ends = [(0, 0), *accumulate(steps, lambda sums, step: (sums[0] + step[0], sums[1] + step[1]))]
+        ends = [tuple(round_half_away(Fraction(value * length)) for value in end) for end in ends]
+        rounded = [value for start, end in pairwise(ends) for value in (end[0] - start[0], end[1] - start[1])]
+        return tuple(rounded if options & ETO_PDY else rounded[::2])
+
+    def _encoded(self, text, steps, options):
+        """The bytes of the text in the code page of its font, and an advance for each."""
+        if isinstance(text, GlyphIndices):
+            if self.as_windows:
+                return bytes(index & 0xFF for index in text.indices), steps
+            return b"".join(index.to_bytes(2, "little") for index in text.indices), steps + [(0, 0)] * len(steps)
+        if not isinstance(text, UnicodeText):
+            return text.data, steps
+        font = self._state.text_state.font
+        charset = font.charset if font else 0
+        page = None if charset == SYMBOL_CHARSET else font_codepage(charset)
+        data, spread, lost = bytearray(), [], []
+        for index, character in enumerate(text.text):
+            code = _character(character, page)
+            if self.as_windows and page is None and ord(character) < 0xF000:
+                code = b"\0"
+            if code is None:
+                lost.append(character)
+                code = b"??" if ord(character) > 0xFFFF else b"?"
+            data += code
+            if index < len(steps):
+                # A character of two bytes has all of its advance on the first.
+                spread += [steps[index], *[(0, 0)] * (len(code) - 1)]
+        if lost and not self.as_windows:
+            self.lose(f"The code page of the font has no {ascii(''.join(lost))}")
+        return bytes(data), spread
+
+    def _advances(self, x, y, steps, options):
+        """The advances in the units of the WMF, so that each character starts where it would."""
+        single = not options & ETO_PDY
+        if self.as_windows and not single:
+            # Windows takes the numbers one by one from the pairs.
+            single, steps = True, [(value, 0) for step in steps for value in step][: len(steps)]
+        places = [self._place(x, y)]
+        for across, up in steps:
+            x, y = x + across, y - up
+            places.append(self._place(x, y))
+        rounded = [value for start, end in pairwise(places) for value in (end[0] - start[0], start[1] - end[1])]
+        return tuple(rounded[::2] if single else rounded)
+
+
+def _is_run_length(bitmap):
+    try:
+        return "RLE" in Compression(DIBHeader.read(bitmap.data).compression).name
+    except ValueError:  # A number that names none.
+        return False
+
+
+def _moved_clip(clip, origin):
+    """A clip in the pixels of a picture that starts at a place."""
+    if clip == NO_CLIP:
+        return clip
+    region = clip.within(LARGEST_CLIP)
+    moved = [
+        (left - origin[0], top - origin[1], right - origin[0], bottom - origin[1])
+        for left, top, right, bottom in region.rectangles()
+    ]
+    return NO_CLIP.combine(RegionMask.from_rectangles(tuple(moved)), RGN_AND, LARGEST_CLIP)
+
+
+def _square(corners):
+    (x0, y0), (x1, y1), (x2, y2), _ = corners
+    return x0 == x1 and y1 == y2 or y0 == y1 and x1 == x2
+
+
+def _angle(vector):
+    """The angle of a direction on the page in 1/10 degrees."""
+    return round(degrees(atan2(-vector[1], vector[0])) * 10) % 3600
+
+
+def _row(box):
+    return box[1], box[0]
+
+
+class _Rectangles:
+    def __init__(self, rectangles):
+        self.rectangles = rectangles
+
+
+def _character(character, page):
+    """A character in a code page, or one that stands for the same, or None."""
+    code = ord(character)
+    if page is None:
+        return bytes((code & 0xFF if code >> 8 in (0, 0xF0) else 0,))
+    for form in (character, normalize("NFKD", character)[:1]):
+        try:
+            return form.encode(f"cp{page}")
+        except UnicodeEncodeError:
+            pass
+    return None

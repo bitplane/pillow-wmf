@@ -18,11 +18,13 @@ PlayMetaFile always plays the records and ignores the comments.
 """
 
 import struct
+from dataclasses import replace
 from itertools import islice
 
 from ..constants import MFCOMMENT
 from .constants import RecordType
 from .file import Metafile
+from .variable import Escape
 
 IDENTIFIER = b"WMFC"
 ENHANCED_METAFILE = 1
@@ -58,6 +60,24 @@ def enhanced_metafile(source: bytes | memoryview, metafile: Metafile) -> bytes |
     if remaining or word_sum(source):
         return None
     return b"".join(pieces)
+
+
+def comments(source: bytes, records) -> Metafile:
+    """A WMF of these records after comments that hold an EMF, as GetWinMetaFileBits writes them."""
+    pieces = [source[start : start + MAX_CHUNK] for start in range(0, len(source), MAX_CHUNK)]
+
+    def chunks(checksum):
+        left = len(source)
+        for index, piece in enumerate(pieces):
+            left -= len(piece)
+            check = 0 if index else checksum
+            fields = ENHANCED_METAFILE, 0x10000, check, 0, len(pieces), len(piece), left, len(source)
+            yield Escape(MFCOMMENT, HEADER.pack(IDENTIFIER, *fields) + piece)
+
+    metafile = Metafile.build((*chunks(0), *records))
+    return replace(
+        metafile, records=(*chunks(-word_sum(metafile.to_bytes()) & 0xFFFF), *metafile.records[len(pieces) :])
+    )
 
 
 def word_sum(source: bytes | memoryview) -> int:

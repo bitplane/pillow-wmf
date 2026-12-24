@@ -4,6 +4,7 @@ import heapq
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
+from ..binary import FieldError
 from ..bitmap import RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import Bitmap16Layout, monochrome_layout, read_bitmap16
 from ..clip import too_far
@@ -187,7 +188,7 @@ def _record(call: Call, slots: Mapping[Handle, int] | None = None) -> Record:
     for parameter in binding.signed_words:
         value = arguments[parameter]
         if not -32768 <= value <= (0xFFFF if parameter == "mode" else 32767):
-            raise ValueError(f"{parameter} must fit a signed WMF word")
+            raise _too_large(call)
         arguments[parameter] = value & 0xFFFF
     for parameter, field_name in binding.references:
         arguments[field_name] = (slots or {}).get(arguments.pop(parameter), 0)
@@ -195,12 +196,18 @@ def _record(call: Call, slots: Mapping[Handle, int] | None = None) -> Record:
         arguments["unused_y"] = 0
     if call.name == "set_layout":
         arguments["reserved"] = 0
-    record = binding.record(**arguments)
+    try:
+        record = binding.record(**arguments)
+        encoded = record.to_bytes()  # Validate before changing bookkeeping or appending.
+    except FieldError as error:
+        raise _too_large(call) from error
     if record.kind in MODES:
-        sign = record.to_bytes()[7] >> 7
-        record = replace(record, trailing=bytes([0xFF * sign] * 2))
-    record.to_bytes()  # Validate before changing bookkeeping or appending.
+        record = replace(record, trailing=bytes([0xFF * (encoded[7] >> 7)] * 2))
     return record
+
+
+def _too_large(call: Call) -> UnsupportedOperation:
+    return UnsupportedOperation(f"A WMF has only 16 bits for a number, and one of this {call.name} needs more")
 
 
 def _check_binding(call: Call) -> None:
