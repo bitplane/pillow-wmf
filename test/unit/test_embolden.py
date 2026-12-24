@@ -62,14 +62,14 @@ def test_simulated_bold_loses_ink_thinner_than_a_pixel_when_mirrored():
     assert ink(25, True)  # Wide enough to span a pixel's centre.
 
 
-def test_simulated_bold_loses_only_the_rows_that_are_thinner_than_a_pixel():
+def test_simulated_bold_loses_only_the_thin_strokes_beyond_the_plain_letter_when_mirrored():
     data = (ROOT / "test/fonts/curves.ttf").read_bytes()
     scale = Fraction(6, 1000)
     face = TransformedFont(data, 0, (-scale, 0, 0, -scale), 1000, 800, 200, {}, embolden=True)
     glyph = face.glyph(FontFace(data).cmap[ord("O")], 1000)
     assert glyph.size == (3, 3)
-    rows = [glyph.pixels[at : at + 3] for at in range(0, 9, 3)]
-    assert [any(row) for row in rows] == [True, False, True]
+    rows = ["".join(".#"[value > 0] for value in glyph.pixels[at : at + 3]) for at in range(0, 9, 3)]
+    assert rows == ["###", ".##", "##."]
 
 
 def test_device_lengths_convert_by_the_inverse_of_the_scale():
