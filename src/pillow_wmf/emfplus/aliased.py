@@ -286,8 +286,11 @@ def _inner_pixels(figures: Outline, area: Iterable[Outline], stage: Stage) -> li
     return [[(16 * x, 16 * y) for x, y in outline] for outline in outlines]
 
 
-def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
-    """An inset pen draws the inner half of twice its width, but only along closed figures."""
+def inset_area(figures: Outline, pen: PenStyle, stage: Stage) -> list[Polygon] | None:
+    """What an inset pen covers, as polygons in sixteenths to fill together. None where GDI+ fails.
+
+    It draws the inner half of twice its width, but only along closed figures.
+    """
     centered = replace(pen, inset=False, centered=True)
     doubled = replace(centered, width=f32(pen.width * 2))
     # All parts are one path for the winding rule, so that those which turn in opposite ways can cancel out.
@@ -295,11 +298,18 @@ def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
     for part in figures.figures():
         area = stroke_area(figures.figure(part), doubled if part.closed else centered, stage, inset=part.closed)
         if area is None:
-            return ()
+            return None
         if part.closed:
             parts += _inner_pixels(figures, area, stage)
         else:
             parts += _filled(area, stage.clip)
+    return parts
+
+
+def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
+    parts = inset_area(figures, pen, stage)
+    if parts is None:
+        return ()
     stage.ink.begin(bounds([(f32(x) / 16, f32(y) / 16) for part in parts for x, y in part], IDENTITY))
     return _fill_figures(parts, True, stage)
 

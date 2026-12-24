@@ -393,7 +393,7 @@ class _State(DrawingState):
         geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
         geometric = geometric and bool(pen.realize[1]["style"] & 0x00010000)
         if geometric:
-            thin = abs(pen.width) == 1 and 0 < abs(self.mapping.linear_scale[0]) <= 1
+            thin = abs(pen.width * self.mapping.linear_scale[0]) == 1 == abs(pen.width)
         else:
             thin = is_hairline(pen.width, self.mapping)
         if pen.style == PS_NULL or thin:
