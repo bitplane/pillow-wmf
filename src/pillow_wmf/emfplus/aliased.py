@@ -129,14 +129,14 @@ def _enclosed(box: RectF, stage: Stage) -> bool:
     return stage.area.encloses(pixels_around(box))
 
 
-def _fill_figures(figures: list[Polygon], winding: bool, stage: Stage) -> Iterator[Drawn]:
+def _fill_figures(figures: Iterable[Polygon], winding: bool, stage: Stage) -> Iterator[Drawn]:
     if stage.grid is None:
         return stage.visible(whole_pixels(figures, winding, stage.clip))
     return stage.visible(coverage(figures, winding, stage.clip, stage.grid, numbered=stage.ink.numbered))
 
 
 def _fill_outline(outline: Outline, matrix: Matrix, stage: Stage) -> Iterator[Drawn]:
-    figures = [vertices for vertices, _ in polygons(outline, matrix, stage.clip)]
+    figures = (vertices for vertices, _ in polygons(outline, matrix, stage.clip))
     return _fill_figures(figures, outline.winding, stage)
 
 

@@ -4,7 +4,7 @@ import struct
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ..binary import FormatError, Limits, Reader, pack
+from ..binary import FormatError, Reader, pack
 from ..points import PointArray, pack_points
 from .constants import CommentIdentifier, RecordType
 from .objects import LogFont, pack_palette_entries, read_palette_entries
@@ -46,7 +46,7 @@ class PointsRecord(Record):
         return pack("4iI", *self.bounds, len(self.points)) + pack_points(self.points, self.point_format)
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         *bounds, count = reader.unpack("4iI")
         points = read_points(reader, count, cls.point_format)
         return cls(tuple(bounds), points, trailing=reader.rest())
@@ -69,7 +69,7 @@ class PolyPointsRecord(Record):
         )
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         *bounds, count, total = reader.unpack("4iII")
         if count > reader.remaining // 4:
             raise FormatError("Invalid figure count")
@@ -104,7 +104,7 @@ class PolyDrawRecord(Record):
         )
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         *bounds, count = reader.unpack("4iI")
         size = struct.calcsize(cls.point_format)
         if count > reader.remaining // (size + 1):
@@ -159,7 +159,7 @@ class Comment(Record):
         return pack("I", len(self.data)) + self.data + alignment_padding(len(self.data), self.padding)
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         size = reader.unpack("I")[0]
         data = reader.take(size)
         padding = default_padding(reader.take(min(-size % 4, reader.remaining)))
@@ -179,7 +179,7 @@ class ExtSelectClipRgn(Record):
         return pack("II", len(self.region), self.mode) + self.region
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         size, mode = reader.unpack("II")
         return cls(mode, reader.take(size), trailing=reader.rest())
 
@@ -196,7 +196,7 @@ class CreatePalette(Record):
         return pack("IHH", self.object_index, self.version, len(self.entries)) + pack_palette_entries(self.entries)
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         object_index, version, count = reader.unpack("IHH")
         return cls(object_index, read_palette_entries(reader, count), version, trailing=reader.rest())
 
@@ -213,7 +213,7 @@ class SetPaletteEntries(Record):
         return pack("III", self.object_index, self.start, len(self.entries)) + pack_palette_entries(self.entries)
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         object_index, start, count = reader.unpack("III")
         return cls(object_index, start, read_palette_entries(reader, count), trailing=reader.rest())
 
@@ -236,7 +236,7 @@ class ExtCreateFontIndirectW(Record):
         return pack("I", self.object_index) + self.font.to_bytes() + self.extension
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         object_index = reader.unpack("I")[0]
         font = LogFont.read(reader)
         return cls(object_index, font, reader.rest())
@@ -270,7 +270,7 @@ class Eof(Record):
         return body + pack("I", size_last)
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         count, offset = reader.unpack("II")
         rest = reader.rest()
         if len(rest) < 4:
@@ -300,7 +300,7 @@ class RegionRecord(Record):
         return prefix + pack(self.region_layout, *values) + self.region
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         *bounds, size = reader.unpack("4iI")
         values = dict(zip(cls.region_fields, reader.unpack(cls.region_layout), strict=True))
         return cls(bounds=tuple(bounds), region=reader.take(size), **values, trailing=reader.rest())
@@ -385,7 +385,7 @@ class GradientFill(Record):
         )
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         *bounds, vertex_count, shape_count, mode = reader.unpack("4iIII")
         if vertex_count > reader.remaining // 16:
             raise FormatError("Invalid vertex count")

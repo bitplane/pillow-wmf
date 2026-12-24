@@ -4,6 +4,7 @@ import copy
 import pickle
 import random
 import tracemalloc
+from collections import deque
 from functools import partial
 
 import pytest
@@ -11,10 +12,10 @@ import pytest
 from pillow_wmf import geometry, render, widener
 from pillow_wmf.constants import ALTERNATE, PS_DOT, PS_GEOMETRIC, PS_NULL, PS_SOLID, WINDING
 from pillow_wmf.emf import Recorder
-from pillow_wmf.emfplus import Points, aliased, drawing, outline, scan
+from pillow_wmf.emfplus import Points, aliased, antialias, drawing
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import SolidBrush
-from pillow_wmf.emfplus.constants import LineJoin
+from pillow_wmf.emfplus.constants import LineJoin, LineStyle
 from pillow_wmf.emfplus.inks import SolidInk
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.single import Matrix
@@ -40,8 +41,7 @@ PENS = {
 SIZES = {
     geometry: ("SHORT_PATH", "FEW_POINTS", "MANY_FIGURES"),
     widener: ("PIECE_POINTS",),
-    outline: ("SHORT_PATH",),
-    scan: ("SHORT_PATH",),
+    antialias: ("FEW_EDGES",),
 }
 
 
@@ -51,11 +51,11 @@ def sizes(monkeypatch, value):
             monkeypatch.setattr(module, name, value)
 
 
-def bytes_a_point(draw):
+def bytes_a_point(draw, count=COUNT):
     tracemalloc.start()
     try:
         draw()
-        return tracemalloc.get_traced_memory()[1] / COUNT
+        return tracemalloc.get_traced_memory()[1] / count
     finally:
         tracemalloc.stop()
 
@@ -83,16 +83,72 @@ def test_a_point_takes_little_memory(shape, pen, monkeypatch):
     assert bytes_a_point(lambda: render(data, SIZE)) < 220
 
 
-def stroke(points, width=1.0, **fields):
-    stage = aliased.Stage(Matrix(), Area((0, 0, *SIZE)), SolidInk(0xFF000000))
-    record = drawing.DrawLines(Points.integers(points), pen=0, closed=fields.pop("closed", False))
-    return aliased.stroke(record, Pen(width, SolidBrush(0xFF000000), **fields), stage)
+GDIPLUS = {
+    "lines": partial(drawing.DrawLines, pen=0),
+    "polygon": partial(drawing.DrawLines, pen=0, closed=True),
+    "beziers": partial(drawing.DrawBeziers, pen=0),
+    "spline": partial(drawing.DrawClosedCurve, pen=0, tension=0.5),
+}
+FILLS = {
+    "polygon": partial(drawing.FillPolygon, brush=0),
+    "spline": partial(drawing.FillClosedCurve, brush=0, tension=0.5),
+}
 
 
-@pytest.mark.parametrize("width", [1.0, 3.0])
-def test_a_point_of_gdiplus_takes_little_memory(width, monkeypatch):
-    sizes(monkeypatch, 500)
-    assert bytes_a_point(lambda: list(stroke(POINTS, width))) < 400
+def spans(record, width=1.0, *, box=(0, 0, *SIZE), smooth=False, walks=True, **fields):
+    """How GDI+ draws a record, filled if it has a brush."""
+    ink = SolidInk(0xFF000000 if walks else 0x80000000)
+    stage = aliased.Stage(Matrix(), Area(box), ink, grid=antialias.EIGHT_BY_FOUR if smooth else None)
+    if hasattr(record, "brush"):
+        return aliased.fill(record, stage)
+    return aliased.stroke(record, Pen(width, SolidBrush(ink.color), **fields), stage)
+
+
+@pytest.mark.parametrize("smooth", [False, True])
+@pytest.mark.parametrize(
+    "shape,width,dashes",
+    [
+        *((shape, width, LineStyle.SOLID) for shape in GDIPLUS for width in (1.0, 3.0)),
+        ("lines", 1.0, LineStyle.DASH),
+        ("lines", 3.0, LineStyle.DASH),
+    ],
+)
+def test_a_point_of_gdiplus_takes_little_memory(shape, width, dashes, smooth, monkeypatch):
+    sizes(monkeypatch, 200)
+    count = 3_001
+    record = GDIPLUS[shape](points=Points.integers(POINTS[:count]))
+    draw = partial(spans, record, width, smooth=smooth, line_style=dashes)
+    assert bytes_a_point(lambda: deque(draw(), 0), count) < 500
+
+
+@pytest.mark.parametrize("smooth", [False, True])
+@pytest.mark.parametrize("shape", FILLS)
+def test_a_point_of_an_area_of_gdiplus_takes_little_memory(shape, smooth, monkeypatch):
+    sizes(monkeypatch, 200)
+    count = 3_001
+    record = FILLS[shape](points=Points.integers(POINTS[:count]))
+    assert bytes_a_point(lambda: deque(spans(record, smooth=smooth), 0), count) < 300
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_large_shapes_of_gdiplus_are_drawn_as_small_ones(seed, monkeypatch):
+    chance = random.Random(seed)
+    points = Points.integers([(chance.randint(-20, 50), chance.randint(-20, 40)) for _ in range(3 * 7 + 1)])
+    record = chance.choice((*GDIPLUS.values(), *FILLS.values()))(points=points)
+    draw = partial(
+        spans,
+        record,
+        chance.choice((1.0, 4.0)),
+        box=chance.choice(((0, 0, *SIZE), (5, 3, 20, 11))),
+        smooth=chance.random() < 0.6,
+        walks=chance.random() < 0.5,
+        join=chance.choice(list(LineJoin)),
+        line_style=chance.choice((LineStyle.SOLID, LineStyle.DASH, LineStyle.DOT)),
+    )
+    small = list(draw())
+    sizes(monkeypatch, 4)
+    monkeypatch.setattr(geometry, "_EDGE_BYTES", 1 << 20)
+    assert list(draw()) == small and small
 
 
 @pytest.mark.parametrize("seed", range(30))
@@ -125,13 +181,10 @@ def test_large_shapes_are_drawn_as_small_ones(seed, monkeypatch):
             case 4:
                 source.poly_polyline(tuple(points(chance.randint(2, 9)) for _ in range(5)))
     data = source.to_bytes()
-    lines = points(20)
-    fields = {"join": chance.choice(list(LineJoin)), "closed": chance.random() < 0.5}
-    draw = partial(stroke, lines, chance.choice((1.0, 4.0)), **fields)
-    small = render(data, SIZE).tobytes(), list(draw())
+    small = render(data, SIZE).tobytes()
     sizes(monkeypatch, 4)
     monkeypatch.setattr(geometry, "_EDGE_BYTES", 1 << 20)
-    assert (render(data, SIZE).tobytes(), list(draw())) == small
+    assert render(data, SIZE).tobytes() == small
 
 
 @pytest.mark.parametrize("seed", range(20))

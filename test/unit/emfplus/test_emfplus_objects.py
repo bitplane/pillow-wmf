@@ -9,7 +9,6 @@ import pytest
 from pillow_wmf import emf, wmf
 from pillow_wmf.emfplus import (
     OBJECT_CLASSES,
-    Limits,
     ObjectType,
     PathTypes,
     PointEncoding,
@@ -49,7 +48,6 @@ from pillow_wmf.emfplus.paths import AdjustableArrowCap, CustomLineCap, Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.regions import Region, RegionNode
 
-LIMITS = Limits()
 VERSION = "0210c0db"
 MATRIX = (1.0, 0.0, 0.0, 1.0, 2.0, 3.0)
 MATRIX_BYTES = "0000803f 00000000 00000000 0000803f 00000040 00004040"
@@ -243,8 +241,8 @@ EXAMPLES = [
 NAMES = [type(value).__name__ for value, _ in EXAMPLES]
 
 
-def decode(value, data: bytes, limits: Limits = LIMITS):
-    return decode_object(value.object_type, data, limits)
+def decode(value, data: bytes):
+    return decode_object(value.object_type, data)
 
 
 @pytest.mark.parametrize(("value", "data"), EXAMPLES, ids=NAMES)
@@ -286,7 +284,7 @@ def test_truncated_extended_and_damaged_objects_are_lossless(value, data):
             damaged[source.randrange(len(data))] = source.choice((0, 1, 0x40, 0x7F, 0x80, 0xFF))
         damaged = bytes(damaged)
         assert decode(value, damaged).to_bytes() == damaged
-        interpreted = interpret_object(value.object_type, damaged, LIMITS)
+        interpreted = interpret_object(value.object_type, damaged)
         assert isinstance(validation.object_accepted(interpreted), bool)
 
 
@@ -300,15 +298,15 @@ def test_unknown_types_stay_opaque():
         (ObjectType.CUSTOM_LINE_CAP, VERSION + "02000000"),
     ):
         data = bytes.fromhex(data)
-        assert decode_object(kind, data, LIMITS) == UnknownObject(kind, data)
-        assert interpret_object(kind, data, LIMITS) is None
+        assert decode_object(kind, data) == UnknownObject(kind, data)
+        assert interpret_object(kind, data) is None
         record = system.Object.create(1, UnknownObject(kind, data))
         assert (record.object_type, record.data) == (kind, data)
 
 
 def test_any_version_is_kept():
     data = SolidBrush(1, version=0x12345678).to_bytes()
-    assert decode_object(ObjectType.BRUSH, data, LIMITS).version == 0x12345678
+    assert decode_object(ObjectType.BRUSH, data).version == 0x12345678
     assert SolidBrush(1, version=VERSION_1).to_bytes()[:4] == bytes.fromhex("0110c0db")
 
 
@@ -318,7 +316,7 @@ def test_run_length_types_are_independent_of_relative_points():
     for stored in Points.floats(points), Points.integers(points), Points.relative(points):
         for types in PathTypes.plain(b"\0\1\1"), PathTypes.runs(b"\0\1\1"):
             path = Path(stored, types)
-            decoded = decode_object(ObjectType.PATH, path.to_bytes(), LIMITS)
+            decoded = decode_object(ObjectType.PATH, path.to_bytes())
             assert decoded == path
             assert decoded.points.coordinates == tuple(points)
             assert decoded.types.values == b"\0\1\1"
@@ -329,7 +327,7 @@ def test_path_keeps_both_paddings_and_reserved_flags():
     data[12 - 4 : 12] = struct.pack("<I", 0x00015880)
     data[21:24] = b"abc"
     data[-2:] = b"de"
-    path = decode_object(ObjectType.PATH, bytes(data), LIMITS)
+    path = decode_object(ObjectType.PATH, bytes(data))
     assert path.to_bytes() == data
     assert (path.points_padding, path.padding, path.reserved_flags) == (b"abc", b"de", 0x14080)
     assert path.points.encoding is PointEncoding.RELATIVE
@@ -344,28 +342,28 @@ def test_nested_object_sizes_are_checked():
     cap = bytes.fromhex(VERSION + "00000000 01000000" + "00000000" * 11)
     for size in 0, 26, 29, 0xFFFFFFFF:
         data = cap + struct.pack("<I", size) + bytes.fromhex(TRIANGLE_BYTES)
-        decoded = decode_object(ObjectType.CUSTOM_LINE_CAP, data, LIMITS)
+        decoded = decode_object(ObjectType.CUSTOM_LINE_CAP, data)
         assert decoded == UnknownObject(ObjectType.CUSTOM_LINE_CAP, data), size
     # Bytes after the path but within its size belong to it.
     data = cap + struct.pack("<I", 30) + bytes.fromhex(TRIANGLE_BYTES) + b"xy"
-    assert decode_object(ObjectType.CUSTOM_LINE_CAP, data, LIMITS).fill_path.trailing == b"xy"
+    assert decode_object(ObjectType.CUSTOM_LINE_CAP, data).fill_path.trailing == b"xy"
 
 
 def test_pen_without_a_brush_is_malformed():
     data = bytes.fromhex(VERSION + "00000000 00000000 02000000 00000040")
-    assert decode_object(ObjectType.PEN, data, LIMITS) == UnknownObject(ObjectType.PEN, data)
+    assert decode_object(ObjectType.PEN, data) == UnknownObject(ObjectType.PEN, data)
 
 
 def test_pen_flags_outside_the_published_ones_survive():
     pen = Pen(1.0, SOLID, join=0, pen_type=3, reserved_flags=0xFFFFE000)
-    assert decode_object(ObjectType.PEN, pen.to_bytes(), LIMITS) == pen
+    assert decode_object(ObjectType.PEN, pen.to_bytes()) == pen
     with pytest.raises(ValueError, match="overlap"):
         replace(pen, reserved_flags=1).to_bytes()
 
 
 def test_texture_without_an_image_is_kept_though_gdiplus_refuses_it():
     data = bytes.fromhex(VERSION + "02000000 00000000 00000000")
-    brush = decode_object(ObjectType.BRUSH, data, LIMITS)
+    brush = decode_object(ObjectType.BRUSH, data)
     assert brush == TextureBrush(0, None)
     assert brush.to_bytes() == data
     assert not validation.object_accepted(brush)
@@ -378,7 +376,7 @@ def test_deep_region_is_decoded_compared_and_evaluated_without_recursion():
         + tuple(RegionNode(RegionNodeType.RECT, (float(i), 0.0, 1.0, 1.0)) for i in range(depth + 1))
     )
     data = region.to_bytes()
-    decoded = decode_object(ObjectType.REGION, data, LIMITS)
+    decoded = decode_object(ObjectType.REGION, data)
     assert decoded == region
     assert decoded.evaluate(lambda node: 1, lambda mode, left, right: left + right) == depth + 1
 
@@ -406,12 +404,12 @@ def test_region_node_count_must_match_the_tree():
         (0, ""),
     ):
         data = bytes.fromhex(VERSION + struct.pack("<I", count).hex() + nodes)
-        assert decode_object(ObjectType.REGION, data, LIMITS) == UnknownObject(ObjectType.REGION, data), count
+        assert decode_object(ObjectType.REGION, data) == UnknownObject(ObjectType.REGION, data), count
 
 
 def test_region_with_an_unpublished_leaf():
     data = bytes.fromhex(VERSION + "00000000 07000010")
-    region = decode_object(ObjectType.REGION, data, LIMITS)
+    region = decode_object(ObjectType.REGION, data)
     assert region.nodes == (RegionNode(0x10000007),)
     assert region.to_bytes() == data
 
@@ -437,9 +435,9 @@ def test_object_counts_must_fit_the_data():
     for kind, head, tail, items, size in cases:
         for count in 200 // size, 0x80000000, 0xFFFFFFFF:
             data = head + struct.pack("<I", count) + tail + items
-            assert isinstance(decode_object(kind, data, LIMITS), UnknownObject)
+            assert isinstance(decode_object(kind, data), UnknownObject)
         data = head + struct.pack("<I", 4) + tail + items
-        assert not isinstance(decode_object(kind, data, LIMITS), UnknownObject)
+        assert not isinstance(decode_object(kind, data), UnknownObject)
 
 
 def test_bitmap_palette_belongs_to_uncompressed_indexed_formats():
@@ -450,7 +448,7 @@ def test_bitmap_palette_belongs_to_uncompressed_indexed_formats():
     # A compressed image ignores its format, and GDI+ tests one bit of the type.
     bitmap = Bitmap(0, 0, 0, PixelFormat.INDEXED_8BPP, b"\xff\xd8\xff", bitmap_type=3)
     assert bitmap.compressed
-    assert decode_object(ObjectType.IMAGE, bitmap.to_bytes(), LIMITS) == bitmap
+    assert decode_object(ObjectType.IMAGE, bitmap.to_bytes()) == bitmap
     assert replace(BITMAP, bitmap_type=2).compressed is False
 
 
@@ -474,12 +472,12 @@ def test_bitmap_row_size(width, pixel_format, expected):
 def test_embedded_metafiles():
     picture = emf.Metafile.build([emf.fixed.MoveToEx(2, -3)])
     image = MetafileImage(MetafileType.EMF_PLUS_ONLY, picture.to_bytes())
-    decoded = decode_object(ObjectType.IMAGE, image.to_bytes(), LIMITS)
+    decoded = decode_object(ObjectType.IMAGE, image.to_bytes())
     assert decoded.metafile() == picture
 
     drawing = wmf.Metafile.build([], placeable=wmf.PlaceableHeader(0, 0, 100, 200))
     image = MetafileImage.from_placeable(drawing.to_bytes())
-    decoded = decode_object(ObjectType.IMAGE, image.to_bytes(), LIMITS)
+    decoded = decode_object(ObjectType.IMAGE, image.to_bytes())
     assert decoded.metafile().to_bytes() == drawing.to_bytes()
     assert len(decoded.data) == len(drawing.to_bytes()) - 22
     with pytest.raises(ValueError, match="24 bytes"):
@@ -490,14 +488,14 @@ def test_metafile_size_must_fit():
     data = MetafileImage(MetafileType.EMF, b"1234").to_bytes()
     for size in 5, 0xFFFFFFFF:
         damaged = data[:12] + struct.pack("<I", size) + data[16:]
-        assert decode_object(ObjectType.IMAGE, damaged, LIMITS) == UnknownObject(ObjectType.IMAGE, damaged)
+        assert decode_object(ObjectType.IMAGE, damaged) == UnknownObject(ObjectType.IMAGE, damaged)
 
 
 def test_signalling_nan_in_an_object():
     """Some Python versions cannot keep it, and then the object must stay opaque."""
     data = Pen(1.0, SOLID).to_bytes().replace(struct.pack("<f", 1.0), bytes.fromhex("0100807f"))
-    assert decode_object(ObjectType.PEN, data, LIMITS).to_bytes() == data
-    assert interpret_object(ObjectType.PEN, data, LIMITS).brush == SOLID
+    assert decode_object(ObjectType.PEN, data).to_bytes() == data
+    assert interpret_object(ObjectType.PEN, data).brush == SOLID
 
 
 def test_parts_are_not_decoded():

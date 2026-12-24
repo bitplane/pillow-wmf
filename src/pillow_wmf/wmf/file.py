@@ -5,7 +5,7 @@ import struct
 from array import array
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
-from functools import partial, reduce
+from functools import reduce
 from operator import xor
 
 from ..binary import FormatError, Limits, Reader, check_size, pack
@@ -39,7 +39,7 @@ class Header:
     members: int = 0
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits) -> "Header":
+    def read(cls, reader: Reader) -> "Header":
         """Read and validate the 18-byte header that precedes the records."""
         header = cls(*reader.unpack("HHHIHIH"))
         if header.type not in (0, 1, 2) or header.version not in (0x0100, 0x0300) or header.header_size != 9:
@@ -130,9 +130,9 @@ def object_capacity(records: Iterable[Record | UnknownRecord]) -> int:
     return capacity
 
 
-def record_at(data: bytes, offset: int, limits: Limits) -> Record | UnknownRecord:
+def record_at(data: bytes, offset: int) -> Record | UnknownRecord:
     size, function = ENVELOPE.unpack_from(data, offset)
-    return decode_record(function, data[offset + ENVELOPE.size : offset + 2 * size], limits)
+    return decode_record(function, data[offset + ENVELOPE.size : offset + 2 * size])
 
 
 @dataclass(frozen=True)
@@ -209,13 +209,13 @@ class Metafile:
         check_size(data, limits)
         reader = Reader(data)
         placeable = PlaceableHeader.read(reader, validate_checksum) if data[:4] == b"\xd7\xcd\xc6\x9a" else None
-        header = Header.read(reader, limits)
+        header = Header.read(reader)
         # Native playback walks records to EOF using the supplied buffer, not
         # mtSize. Preserve that advisory value for round trips, but never use
         # it for allocation or to override actual record and buffer bounds.
         offset, end = reader.position, len(data)
         offsets = array("Q")
-        records = StoredRecords(data, offsets, partial(record_at, limits=limits))
+        records = StoredRecords(data, offsets, record_at)
         while offset < end:
             if end - offset < ENVELOPE.size:
                 raise FormatError(f"Truncated record header at byte {offset}")
