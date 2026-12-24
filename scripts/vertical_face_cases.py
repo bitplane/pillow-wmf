@@ -4,9 +4,10 @@ import math
 import struct
 
 from emf_feature_fixtures import ext_text_w
-from vertical_font import BARE, VERTICAL
+from vertical_font import BARE, CHARACTERS, JAPANESE_ONLY, LATIN_FIRST, OUTLINES, SYMBOLS, VERTICAL
 
 from pillow_wmf import Font, Recorder
+from pillow_wmf.constants import ETO_IGNORELANGUAGE
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf.objects import LogFont
 
@@ -135,9 +136,64 @@ def _oblique():
     return records
 
 
+def _characters(characters, options=0):
+    """The same characters in both fonts, a line of them after the other."""
+    records = [fixed.SetBkMode(1), fixed.SetTextAlign(0)]
+    for half, family in enumerate((LATIN_FIRST, JAPANESE_ONLY)):
+        records += _font(1, family, -8)
+        for place, character in enumerate(characters):
+            row, column = divmod(place, 16)
+            records.append(ext_text_w(None, 8 * column, 64 * half + 8 * row, character, options=options))
+        records += [fixed.SelectObject(0x8000000D), fixed.DeleteObject(1)]
+    return records
+
+
+# The height, angle, style and text of PostScript outlines, and where in its cell each begins.
+LETTER, COMMA = "\u3042", "\uff0c"
+OUTLINED = (
+    (14, 0, {}, TEXT, (2, 2)),
+    (20, 0, {"italic": 1}, "A", (2, 2)),
+    (20, 0, {"italic": 1}, COMMA, (2, 2)),
+    (14, 0, {"weight": 700}, IDEOGRAPH, (2, 2)),
+    (14, 0, {"weight": 700, "italic": 1}, IDEOGRAPH, (2, 2)),
+    (20, 0, {}, COMMA, (2, 2)),
+    (14, 0, {}, "A" + COMMA, (2, 2)),
+    (17, 0, {}, "C", (2, 2)),
+    (17, 0, {"italic": 1}, LETTER, (2, 2)),
+    (20, 0, {"underline": 1, "strikeout": 1}, IDEOGRAPH, (2, 2)),
+    (30, 900, {}, IDEOGRAPH, (1, 30)),
+    (30, 900, {}, COMMA, (1, 28)),
+    (30, 1800, {}, IDEOGRAPH, (30, 31)),
+    (30, 2700, {}, IDEOGRAPH, (31, 1)),
+    (30, 2700, {}, COMMA, (31, 2)),
+    (30, 1800, {}, COMMA, (28, 31)),
+)
+
+
+def _outlines():
+    records = [fixed.SetBkMode(2), fixed.SetTextAlign(0)]
+    for cell, (height, angle, style, text, (x, y)) in enumerate(OUTLINED):
+        row, column = divmod(cell, 4)
+        records += [
+            *_font(1, OUTLINES, -height, escapement=angle, orientation=angle, **style),
+            fixed.SetBkColor(PAPER[(row + column) % 2]),
+            ext_text_w(None, 32 * column + x, 32 * row + y, text),
+            fixed.SelectObject(0x8000000D),
+            fixed.DeleteObject(1),
+        ]
+    return records
+
+
 def emf_cases():
-    for name, records in {"styles": _styles, "oblique": _oblique}.items():
-        yield f"emf-vertical-{name}", Metafile.build(records(), frame=FRAME)
+    sheets = {
+        "styles": _styles(),
+        "oblique": _oblique(),
+        "characters": _characters(CHARACTERS),
+        "symbols": _characters(SYMBOLS, ETO_IGNORELANGUAGE),
+        "outlines": _outlines(),
+    }
+    for name, records in sheets.items():
+        yield f"emf-vertical-{name}", Metafile.build(records, frame=FRAME)
 
 
 # Two characters of two bytes and one of one, and a kana of one byte before a letter.

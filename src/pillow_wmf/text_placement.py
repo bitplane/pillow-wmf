@@ -141,6 +141,8 @@ class _Run:
     upended: bool = False
     # Whether the run is of glyph indices, or the ANSI code page holds all of its characters.
     ansi_run: bool = False
+    # Whether the paper of the run begins where its ink does if that is before the run.
+    covers_ink: bool = False
     # Whether the run is a part of one that holds Arabic, see ``TextPreparation.plain_text``.
     part: bool = False
     # Whether the face's advances are whole pixels (``FontFace.whole_advances``).
@@ -730,7 +732,8 @@ class _Run:
         whose extent is floored is not.
         """
         start = self.start_x
-        if self.raster or not (self.advances or not self.measured and (self.device_run or self.ansi_run)):
+        widened = self.advances or not self.measured and (self.device_run or self.ansi_run or self.covers_ink)
+        if self.raster or not widened:
             return start
         inks = [
             start + rounded(pen) + (self._ink(glyph)[0] if self.quarters else glyph.first_column)

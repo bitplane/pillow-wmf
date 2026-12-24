@@ -111,6 +111,12 @@ def post_header(font: TTFont) -> tuple[tuple[int, int], int]:
     return (position, thickness), fixed
 
 
+def italic_angle(font: TTFont) -> float:
+    """The angle that the font gives itself in degrees, negative if it leans to the right."""
+    data = font.reader["post"]
+    return struct.unpack_from(">i", data, 4)[0] / 0x10000 if len(data) >= 8 else font["post"].italicAngle
+
+
 def has_symbol_map(font: TTFont) -> bool:
     """Whether a character map has Windows' symbol encoding. Only the directory of the maps is read."""
     entry, file = font.reader.tables["cmap"], font.reader.file
