@@ -25,8 +25,9 @@ FILES = {
     "Thaana": "thaana.ttf",
     "Plain Thaana": "plain-thaana.ttf",
 }
-ALEF, BET, GIMEL, LAMED, SHIN = "\u05d0\u05d1\u05d2\u05dc\u05e9"
+ALEF, BET, GIMEL, LAMED, SHIN, YOD = "\u05d0\u05d1\u05d2\u05dc\u05e9\u05d9"
 SHEVA, PATAH, QAMATS, HOLAM, DAGESH, SHIN_DOT = "\u05b0\u05b7\u05b8\u05b9\u05bc\u05c1"
+RAFE, SIN_DOT = "\u05bf\u05c2"
 KO, YO, SARA_AM, NIKHAHIT, SARA_AA, MAI_EK = "\u0e01\u0e0d\u0e33\u0e4d\u0e32\u0e48"
 LAO_KO, LAO_MAI_EK = "\u0e81\u0ec8"
 HAA, RAA, ABAFILI = "\u0780\u0783\u07a6"
@@ -102,6 +103,47 @@ def test_without_layout_the_first_point_is_in_the_middle_of_its_letter(text, gly
 def test_a_point_after_a_typed_presentation_form_stays_where_it_is():
     laid = run("Legacy Arabic", f"\ufb2a{QAMATS}")
     assert not any(any(offset) for item in laid.items for offset in item.offsets or ())
+
+
+@pytest.mark.parametrize(
+    ("text", "codes", "raster", "vector"),
+    [
+        # A dagesh and the dots of shin stand beside a letter, and a point after one is in its middle.
+        (ALEF + DAGESH, b"\xcc\xe0", ([4, 5], [0, 0]), ([15, 6], [0, 0])),
+        (ALEF + DAGESH + PATAH, b"\xc7\xcc\xe0", ([0, 4, 5], [0, 0, 0]), ([0, 15, 6], [1, 0, 0])),
+        ("A" + DAGESH, b"A\xcc", ([9, 4], [0, 0]), ([11, 15], [0, 0])),
+        (BET + SHIN_DOT, b"\xd1\xe1", ([1, 10], [0, 0]), ([10, 12], [0, 0])),
+        # But not after a rafe, and the dots turn into a dagesh before one.
+        (ALEF + RAFE + DAGESH, b"\xcc\xcf\xe0", ([4, 0, 5], [0, 0, 0]), ([15, 0, 6], [0, 1, 0])),
+        (YOD + SHIN_DOT + DAGESH, b"\xcc\xcc\xe9", ([4, 4, 5], [0, 0, 0]), ([15, 15, 6], [0, 0, 0])),
+        # Letters with points have codes, which few fonts have characters for. Those of alef have none.
+        (BET + DAGESH, b"\x0a", ([6], [0]), ([8], [0])),
+        (SHIN + SHIN_DOT, b"\x06", ([6], [0]), ([8], [0])),
+        (SHIN + SIN_DOT, b"\x07", ([6], [0]), ([8], [0])),
+        (SHIN + SHIN_DOT + DAGESH, b"\x08", ([6], [0]), ([8], [0])),
+        (SHIN + DAGESH, b"\x1d", ([6], [0]), ([8], [0])),
+        # Other points lie on the letter. Holam has the code after its own.
+        (ALEF + PATAH, b"\xc7\xe0", ([0, 5], [0, 0]), ([0, 6], [-3, 0])),
+        (BET + RAFE, b"\xcf\xe1", ([0, 10], [3, 0]), ([0, 12], [4, 0])),
+        (YOD + HOLAM, b"\xca\xe9", ([0, 5], [0, 0]), ([0, 6], [0, 0])),
+    ],
+)
+def test_hebrew_points_in_bitmap_and_vector_fonts(text, codes, raster, vector):
+    """Windows' own codes, widths and places."""
+    for kind, height, expected in (("raster", 24, raster), ("vector", -20, vector)):
+        fonts = FontCollection(BitmapFontFace.from_bytes((FONTS / f"hebrew-{kind}.fon").read_bytes()))
+        request = replace(request_of(f"Hebrew {kind.title()}"), height=height, charset=177)
+        preparation = RasterContext(1, 1, fonts=fonts)._text_preparation()
+        items = ComplexRun(preparation, TextRun(request, fonts.resolve(request), text), False).items
+        glyphs = [glyph for item in items for glyph in item.glyphs]
+        widths = [width for item in items for width in item.advances]
+        places = [right for item in items for right, _ in item.offsets or [(0, 0)] * len(item.glyphs)]
+        assert (bytes(glyphs), widths, places) == (codes, *expected)
+
+
+@pytest.mark.parametrize("name", ["hebrew-raster.fon", "hebrew-vector.fon"])
+def test_the_hebrew_bitmap_fonts_are_reproducible(load_script, name):
+    assert load_script("hebrew_bitmap_font.py")["FILES"][name]() == (FONTS / name).read_bytes()
 
 
 def test_a_letter_goes_to_another_font_with_the_point_that_its_own_lacks():
