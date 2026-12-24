@@ -4,7 +4,7 @@ from pathlib import Path
 
 from pillow_wmf import FontCollection, FontFace
 from pillow_wmf.emfplus.fallback import Fallback
-from pillow_wmf.emfplus.strings import _fallback_factor
+from pillow_wmf.emfplus.sized_face import _fallback_factor
 from pillow_wmf.numeric import float32
 from pillow_wmf.objects import FontRequest
 

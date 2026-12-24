@@ -72,6 +72,7 @@ assert "emfplus" in dir(pillow_wmf)
 assert not hasattr(pillow_wmf, "emfplu")
 assert pillow_wmf.render(data, (8, 8), playback="gdi+").info["wmf_playback"] == "gdi+"
 assert pillow_wmf.emfplus.Graphics is sys.modules["pillow_wmf.emfplus"].Graphics
+assert "pillow_wmf.emfplus.strings" not in sys.modules
 """)
 
 
