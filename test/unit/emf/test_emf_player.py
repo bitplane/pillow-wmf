@@ -33,7 +33,7 @@ from pillow_wmf.emf import (
     text,
     variable,
 )
-from pillow_wmf.emf.player import HANDLERS, embedded_metafile, fitted_rectangles, play, turned_region
+from pillow_wmf.emf.player import HANDLERS, embedded_metafile, fitted_outlines, fitted_rectangles, play
 from pillow_wmf.numeric import float32
 from pillow_wmf.objects import (
     BitmapData,
@@ -1219,8 +1219,8 @@ def test_regions_lose_the_fraction_of_the_fit():
     assert fitted_rectangles([(1, 1, 4, 4)], (0.5, 0.0, 0.0, 0.5, 0.4, -0.5)) == ((1, 0, 2, 1),)
     quarter = (0.0, 0.7, -0.7, 0.0, 20.4, 0.0)
     # From 13.7 to 17.9 across and from 1.4 to 7 down.
-    assert turned_region([(2, 3, 10, 9)], quarter).rectangles == ((14, 1, 18, 7),)
-    assert turned_region([], quarter).rectangles == ()
+    assert fitted_outlines([(2, 3, 10, 9)], quarter).rectangles == ((14, 1, 18, 7),)
+    assert fitted_outlines([], quarter).rectangles == ()
 
 
 def one_bit(width, height, rows):
@@ -1384,8 +1384,10 @@ def test_a_compressed_mask_of_a_number_of_bytes_that_is_no_multiple_of_four_draw
 @pytest.mark.parametrize(
     "usage, colors, expected",
     [
-        # The first entry whatever its colour, and the lowest bit of any other.
+        # The first entry if it is light, and the lowest bit of any other.
         (1, (19, 0, 0, 18), [1, 1, 0, 1]),
+        (1, (0, 19, 19, 1), [0, 1, 0, 1]),
+        (1, (4, 0, 0, 0), [0, 1, 0, 1]),
         (1, (8, 0, 19, 10), [1, 1, 0, 1]),
         (1, (8, 0), [1, 1, 0, 1]),
         (2, (), [0, 0, 0, 0]),

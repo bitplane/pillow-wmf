@@ -460,7 +460,7 @@ class DIBLayout:
         white = self.white_entries()
         if self.compression in RUNS and self.color_usage != 2:
             if self.color_usage == 1:
-                white = [index == 0 for index in range(1 << self.depth)]  # Whatever the palette has for them.
+                white[1:] = [False] * (len(white) - 1)  # Whatever the palette has for the later ones.
             # GDI writes the lowest bit of the other indexes as it is.
             white = [chosen or index & 1 for index, chosen in enumerate(white)]
         colors = tuple((255 * w,) * 3 for w in white)

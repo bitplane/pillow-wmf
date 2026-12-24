@@ -17,6 +17,7 @@ from .budget import charge_painting
 from .constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR
 from .geometry import Polygon, coverage_box, coverage_spans
 from .limits import MAX_OUTLINE_CELLS, MAX_REGION_ROWS, MOVED_OUTLINE_ROWS
+from .numeric import int32
 
 # What making a band of a region, making an end of a span in one, moving one through a
 # mapping, painting up to one, only visiting a band, scanning a row of polygons and
@@ -455,6 +456,40 @@ class PolygonRegion:
 
 
 type Region = RegionMask | PolygonRegion
+
+
+def outline_region(contours, fill_mode: int = ALTERNATE, *, loose: bool = True) -> PolygonRegion | None:
+    """The region that GDI makes of outlines in 28.4 coordinates, or None if it fails to."""
+    contours = tuple(contours)
+    if too_tall(contours):
+        return None
+    xs = [x for contour in contours for x, _ in contour]
+    if not xs or max(xs) - min(xs) < 2**31 or len(contours) > 1 or not _two_sided(contours[0]):
+        # On Windows the sides of several outlines, or of one that turns back, do not wrap however wide they are.
+        return PolygonRegion(contours, fill_mode, loose=loose)
+    region = PolygonRegion((_walked(contours[0]),), fill_mode, loose=loose)
+    return None if too_far(coverage_box(region.contours, fill_mode=fill_mode)[0]) else region
+
+
+def _walked(contour) -> list[tuple[int, int]]:
+    """An outline with sides where GDI has them if their width does not fit 32 bits.
+
+    It walks each side from the top, so such a one runs the other way and ends elsewhere.
+    """
+    result = []
+    for start, end in zip(contour, [*contour[1:], contour[0]], strict=True):
+        result.append(start)
+        (x, top), (last, bottom) = sorted((start, end), key=lambda point: point[1])
+        width = int32(last - x)
+        if width == last - x or top == bottom:
+            continue
+        if width == -(2**31):
+            # This has no magnitude in 32 bits. The error of the walk overflows in every other row, a pixel each time.
+            x, width = x - 8, (top - bottom) // 2
+        walked = (x, top), (x + width, bottom)
+        result += walked if start[1] < end[1] else walked[::-1]
+    return result
+
 
 _COMBINED = {
     RGN_AND: RegionMask.intersection,
