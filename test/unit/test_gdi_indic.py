@@ -291,7 +291,6 @@ def test_variation_selectors_go_with_the_letter(letter):
     ("text", "expected"),
     [
         ("A" + ZWJ + "A", [("A space A", [620, 0, 620])]),
-        ("A\u0301A", [("A .notdef A", [620, 500, 620])]),
         ("A" + ZWJ + KHMER_KA, [("A space", [620, 0]), ("ka", [600])]),
     ],
 )

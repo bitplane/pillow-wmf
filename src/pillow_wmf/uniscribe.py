@@ -94,7 +94,8 @@ class Item:
     realized face it draws in. ``trailing`` glyphs lie at the far ends of
     their cells, as those read right to left do. An item ``alone`` is drawn
     in a call of its own whatever lies beside it. One is ``ruled`` whose
-    letters need no layout but have rules in the face.
+    letters need no layout but have rules in the face. Those of ``openings``
+    are glyphs that open a cluster again, as a rule made them of its first.
     """
 
     backward: bool
@@ -114,6 +115,7 @@ class Item:
     trailing: bool | None = None
     alone: bool = False
     ruled: bool = False
+    openings: list = ()
 
     def __post_init__(self):
         if self.trailing is None:

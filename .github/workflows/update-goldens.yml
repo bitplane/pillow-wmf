@@ -44,6 +44,7 @@ on:
           - fixed-pitch
           - default-fallback
           - letter-fallback
+          - missing-accents
           - letter-sizes
           - vector-fonts
           - text-quality
@@ -139,6 +140,8 @@ on:
           - script-layouts
           - script-rules
           - script-nested
+          - script-called
+          - script-clusters
           - vertical-faces
           - vertical-places
           - vertical-boxes
@@ -146,6 +149,7 @@ on:
           - postscript-stems
           - postscript-faces
           - emfplus-recording
+          - emfplus-dual
           - emfplus-text
           - emfplus-codecs
           - emfplus-dc-target

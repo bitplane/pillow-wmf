@@ -6,7 +6,7 @@ the letters of one script (``fonts``) from another, the ``widths`` that it recor
 kept, the glyphs of Thai (``forms``), the ink of ``syllables`` without and with explicit advances, which ``ordinary``
 digits it took from another font, the widths and both inks of Thai, Lao and Hangul in whole fonts (``laid out``), where
 each item of a text with Hangul starts (``items``), the ink of wide Hangul in narrow widths (``squeezed``) and
-where an alef after it ends (``squeezed before alef``), Thai and Lao with ``joiners`` as in ``laid out``, what rules
+where an alef after it ends (``squeezed before alef``), texts of ``clusters`` of several characters or glyphs, Thai and Lao with ``joiners`` as in ``laid out``, what rules
 do that others call (``called rules``) in GDI and DirectWrite, the ink of ``turned hebrew``, also in a
 font without rules, and the rules by which it kept a font for a script (``forms of india``). Left out are widths of Thai
 with a box for a form that the font lacks, where ours has the ordinary letter or mark, and of sara am after thanthakhat,
@@ -29,6 +29,7 @@ from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.complex_text import ComplexRun, itemize_letters, lacking
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import FontRequest, UnicodeText
+from pillow_wmf.scripts import KHMER
 from pillow_wmf.shaped_glyphs import Shaping
 
 SCRIPT = runpy.run_path(str(Path(__file__).parents[2] / "scripts/probe-windows-shaped-text.py"))
@@ -49,8 +50,15 @@ def made(glyphs, features, options=()):
     return FontFace(SCRIPT["without_features"](data) if hollow else data)
 
 
+# Those for Devanagari are in the second.
+CALLED = [font for font in SCRIPT["nested_fonts"]() if font[0][:4] != "dev2"] + [*SCRIPT["called_fonts"]()]
+FIRST = {name: font for name, *font in SCRIPT["first_fonts"]()}
+CLUSTERS = {
+    f"{part}: {name}": font for part in ("marked", "several", "pointed") for name, *font in SCRIPT[f"{part}_fonts"]()
+}
 OF_SCRIPTS = {name: font for part in ("layout_fonts", "beside_fonts", "needs_fonts") for name, *font in SCRIPT[part]()}
 WHOLE = {name: font for part in ("whole_scripts", "hangul_fonts") for name, *font in SCRIPT[part]()}
+WHOLE["thai without rules"] = [{key: glyph for key, glyph in WHOLE["thai"][0].items() if glyph[0] != ord(".")}, ""]
 THUMB, SKIN, FACE = "\U0001f44d", "\U0001f3fd", "\U0001f600"
 KO, MAI_EK = "\u0e01\u0e48"
 
@@ -277,6 +285,20 @@ def test_a_font_with_the_letter_b_keeps_its_own_symbols(letters, taken, beside):
     assert (ink(picture) != drawn(face, beside + "\u2764")) == taken
 
 
+@pytest.mark.parametrize(
+    ("text", "advances", "native"),
+    [
+        ("A\u0301\u0301A", (), "60-60:64-69 61-61:58-69 62-62:61-69 63-71:64-69"),
+        ("A\u0301\u0301A", (6, 8, 7, 6), "60-65:64-69 76-76:58-60 77-77:61-63 81-86:64-69"),
+        ("\u0301A", (), "60-60:64-69 61-61:62-69 62-65:64-69"),
+    ],
+)
+def test_an_accent_that_a_font_calls_a_mark_has_no_width(text, advances, native):
+    """Whatever width the font gives it, which doesn't count in the places of those after it either."""
+    face = FontFace.from_path(Path(__file__).parents[1] / "fonts/marks.ttf")
+    assert drawn(face, text, height=-10, advances=advances) == native
+
+
 def test_a_bitmap_font_draws_its_missing_character_for_an_emoji():
     (face,) = BitmapFontFace.from_path(Path(__file__).parents[1] / "fonts/raster.fon")
     context = RasterContext(480, 96, fonts=FontCollection([face]), background="white")
@@ -304,6 +326,35 @@ def test_joiners_have_the_place_and_the_width_that_windows_gives_them(name):
     assert ours == native
 
 
+@pytest.mark.parametrize("name", NATIVE["clusters"])
+def test_characters_or_glyphs_of_one_cluster_share_its_width_as_windows_has_them(name):
+    """The widths of a record, and the ink without widths and with two sets of them."""
+    face, native, ours = made(*CLUSTERS[name]), NATIVE["clusters"][name], {}
+    for text in native:
+        _, widths = recorded([face], text, -1000, as_windows=True)
+        sets = (), range(30, 30 + len(text)), range(60, 60 + 3 * len(text), 3)
+        ours[text] = [widths, *(drawn(face, text, advances=tuple(advances)) for advances in sets)]
+    assert ours == native
+
+
+@pytest.mark.parametrize("name", NATIVE["first letters"])
+def test_windows_takes_hebrew_and_thai_from_another_font_without_the_first_letters(name):
+    """The widths of a record for each text of letters that the font has, or None for text of another font."""
+    face, native, ours = made(*FIRST[name]), NATIVE["first letters"][name], {}
+    for text in native:
+        ours[text] = None if lacking(text, face) else recorded([face], text, -1000, as_windows=True)[1]
+    assert ours == native
+
+
+def test_khmer_has_the_clusters_of_directwrite():
+    """The glyphs of an EMF+ run, and the one that each character's cluster starts at."""
+    face, ours = made(*SCRIPT["stacked_font"]()), {}
+    for text in NATIVE["stacked"]:
+        run = Shaping().shape(face, text, KHMER, lambda characters: [face.cmap.get(ord(one), 0) for one in characters])
+        ours[text] = [run.glyphs, run.clusters]
+    assert ours == NATIVE["stacked"]
+
+
 def test_squeezed_hangul_moves_a_letter_read_from_the_right_that_follows_it():
     """The alef is of another font on Windows, where it ends 8 pixels further to the right."""
     face, native, ours = made(*WHOLE["hangul"]), NATIVE["squeezed before alef"], {}
@@ -315,14 +366,19 @@ def test_squeezed_hangul_moves_a_letter_read_from_the_right_that_follows_it():
 
 @pytest.mark.parametrize("name", NATIVE["called rules"])
 def test_a_rule_that_another_calls_takes_no_glyphs_behind_those_of_the_other(name):
-    """What GDI draws, and the glyphs, advances and offsets of DirectWrite, which had even these texts left to right."""
-    ((glyphs, features),) = (font for of, *font in SCRIPT["nested_fonts"]() if of == name)
-    face, shaping, native, ours = made(glyphs, features), Shaping(), NATIVE["called rules"][name], {}
-    widths, script = [width for _, width, *_ in glyphs.values()], {"latn": 1, "arab": 7, "thai": 20}[name[:4]]
-    for text in native:
+    """What GDI draws, None if in another font, and the glyphs, clusters, advances and offsets of DirectWrite, which had
+    even these texts left to right."""
+    ((glyphs, features, *more),) = (font for of, *font in CALLED if of == name)
+    face, shaping, native, ours = made(glyphs, features, *more), Shaping(), NATIVE["called rules"][name], {}
+    widths, script = (
+        [width for _, width, *_ in glyphs.values()],
+        {"latn": 1, "arab": 7, "dev2": 10, "thai": 20}[name[:4]],
+    )
+    for text, (ink, *_) in native.items():
         run = shaping.shape(face, text, script, lambda characters: [face.cmap.get(ord(one), 0) for one in characters])
         advances, offsets = run.positioned(0, len(run.glyphs), [widths[glyph] for glyph in run.glyphs], 1000)
-        ours[text] = [drawn(face, text), run.glyphs, [*advances], [[*offset] for offset in offsets]]
+        placed = [run.glyphs, run.clusters, [*advances], [[*offset] for offset in offsets]]
+        ours[text] = [ink and drawn(face, text), *placed]
     assert ours == native
 
 

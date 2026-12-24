@@ -26,6 +26,7 @@ from . import (
     validation,
 )
 from .constants import ObjectType, RecordType
+from .dual import dual
 from .encodings import ClipRects, PathTypes, PointEncoding, Points
 from .graphics import Graphics, WindowGraphics
 from .objects import OBJECT_CLASSES, GraphicsObject, UnknownObject, decode_object, interpret_object
@@ -51,6 +52,7 @@ __all__ = [
     "Record",
     "RecordType",
     "Recorder",
+    "dual",
     "ResourceLimitError",
     "UnknownObject",
     "UnknownRecord",

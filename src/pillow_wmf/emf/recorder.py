@@ -5,7 +5,7 @@ DC is emulated: Windows rewrites some calls as it records them, and the
 header summarizes the drawing.
 
 - Objects are written lazily. A created pen, brush, font or palette gets its
-  creation record and the lowest free 1-based slot when it is first
+  creation record and the 1-based slot freed last, or a new one, when it is first
   selected; an object that is never selected never appears, nor does its
   deletion. Stock objects are selected as ``0x80000000 | index``.
 - In GM_COMPATIBLE, box shapes become lower-right inclusive: the right and
@@ -22,7 +22,6 @@ records as EMR_EXTTEXTOUTW, measured with the recorder's fonts.
 from __future__ import annotations
 
 import contextlib
-import heapq
 import struct
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -46,6 +45,7 @@ from ..constants import (
     ETO_IGNORELANGUAGE,
     ETO_OPAQUE,
     ETO_PDY,
+    ETO_RTLREADING,
     FLOODFILLBORDER,
     GM_ADVANCED,
     GM_COMPATIBLE,
@@ -60,6 +60,9 @@ from ..constants import (
     RGN_DIFF,
     SRCCOPY,
     STOCK_OBJECT,
+    SYSTEM_FONT,
+    TA_CENTER,
+    TA_RTLREADING,
 )
 from ..dib_header import DIBHeader
 from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure, circle_box
@@ -94,6 +97,7 @@ from ..raster_state import (
 )
 from ..stroke import frame_pen, is_hairline, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
+from ..text_layout import TextAlignment
 from ..text_preparation import accepted_texts, text_path_figures
 from ..trace import TraceContext
 from ..transfer import is_monochrome, monochrome_pattern
@@ -338,7 +342,7 @@ class _File:
     """What a recording has come to, which RestoreDC does not take back. Its containers are replaced, never changed."""
 
     objects: dict[int, _Object] = field(default_factory=dict)
-    # Free slots of the handle table below its capacity, as a heap.
+    # Free slots of the handle table below its capacity. Windows takes the last one freed.
     free: tuple[int, ...] = ()
     capacity: int = 1
     bounds: Rect | None = None
@@ -356,6 +360,8 @@ class _State(DrawingState):
 
     file: _File = field(default_factory=_File)
     pen_object: _Object = field(default_factory=lambda: _Object("pen"))
+    # The selected font as the file names it.
+    font_index: int = STOCK_OBJECT | SYSTEM_FONT
     palette_object: _Object | None = None
     brush_null: bool = False
     # The background colour as given, which transfers record.
@@ -368,6 +374,11 @@ class _State(DrawingState):
     # GM_COMPATIBLE curved shapes keep their far edges in their bounds,
     # whatever transform follows, until RestoreDC.
     world_transformed: bool = False
+
+    # With ``Recorder``'s ``page_width``: what the window's origin is written with beside its own, and the alignment
+    # as it is written.
+    mirror_shift: int = 0
+    written_alignment: int = 0
 
     transform_changed: bool = False
     recording = True
@@ -395,7 +406,7 @@ class _State(DrawingState):
         geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
         geometric = geometric and bool(pen.realize[1]["style"] & 0x00010000)
         if geometric:
-            thin = 0 < abs(pen.width * self.mapping.linear_scale[0]) <= 1
+            thin = abs(pen.width * self.mapping.linear_scale[0]) == 1 == abs(pen.width)
         else:
             thin = is_hairline(pen.width, self.mapping)
         if pen.style == PS_NULL or thin:
@@ -417,6 +428,11 @@ class Recorder(TraceContext):
     ExtTextOut. With ``as_windows`` they are all written as they were given,
     also those that weren't drawn, and Hebrew and Arabic draw in another order.
     Without it they draw as the call did.
+
+    A right-to-left layout mirrors the page at ``page_width`` pixels. That is
+    the width of the device, where playback mirrors it, unless given: then the
+    page is written so that it plays as the calls draw it, which takes another
+    origin, arc direction, text alignment and reading order than Windows writes.
     """
 
     scale_rounding = staticmethod(float32)
@@ -429,16 +445,18 @@ class Recorder(TraceContext):
         trace_calls: bool = False,
         fonts: FontCollection | None = None,
         as_windows: bool = False,
+        page_width: int | None = None,
     ):
         super().__init__(trace_calls=trace_calls)
         self._as_windows = as_windows
+        self._page_width = page_width
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts
         self.device = device
         self.micrometres = device.micrometres
         self.records: list = []
         mapping = Mapping.pixels(device=device)
-        mapping.surface_width = device.pixels[0]
+        mapping.surface_width = device.pixels[0] if page_width is None else page_width
         self._state = _State(mapping)
         # What changing the clip region may cost.
         self._budget = GeometryBudget.for_picture(
@@ -518,7 +536,7 @@ class Recorder(TraceContext):
         if entry.slot is None:
             free, capacity = list(state.file.free), state.file.capacity
             if free:
-                slot = heapq.heappop(free)
+                slot = free.pop()
             else:
                 slot, capacity = capacity, capacity + 1
             entry = replace(entry, slot=slot)
@@ -723,7 +741,8 @@ class Recorder(TraceContext):
             self._budget.keep(state.saved_clips)
             return [fixed.SaveDC()]
         if name in STATE_CALLS:
-            return self._change_state(name, a, state)
+            records = self._change_state(name, a, state)
+            return records if self._page_width is None else [_placed(record, state) for record in records]
         handler = getattr(self, f"_record_{name}", None)
         if handler is None:
             # Every GDI operation has a recording; preparation rejects other names.
@@ -743,7 +762,26 @@ class Recorder(TraceContext):
         handler(a, state, records)
         if name == "arc_to":
             state.transform_changed = False  # Used once the line to the arc has its start.
+        if records and self._page_width is not None:
+            records = self._follow_layout(state, records)
         return records
+
+    def _follow_layout(self, state: _State, records: list) -> list:
+        """The records of a drawing call, after what they need written as the layout has changed since it was."""
+        mapping, result = state.mapping, []
+        shift = mapping.last_unit(self._page_width) - mapping.last_unit(self.device.pixels[0]) if mapping.rtl else 0
+        if shift != state.mirror_shift:
+            state.mirror_shift = shift
+            result.append(_shifted(state))
+        for record in records:
+            if isinstance(record, text.ExtTextOutW):
+                alignment, options = _reading(state, record.options)
+                if alignment != state.written_alignment:
+                    state.written_alignment = alignment
+                    result.append(fixed.SetTextAlign(alignment))
+                record = replace(record, options=options)
+            result.append(record)
+        return result
 
     @staticmethod
     def _change_state(name: str, a: dict, state: _State) -> list:
@@ -953,6 +991,7 @@ class Recorder(TraceContext):
             state.brush_null = entry.style == BS_NULL
         elif entry.kind == "font":
             state.text_state = replace(state.text_state, font=entry.request)
+            state.font_index = index
 
     def _record_create_color_space(self, a, state, records):
         data = a["color_space"]
@@ -1050,7 +1089,9 @@ class Recorder(TraceContext):
                 self._follow_text(Call("ext_text_out", tuple(measured.items())), state)
             if not self._as_windows and context.language_pack_draws(measured | {"options": options}):
                 options |= ETO_IGNORELANGUAGE
-            units, advances, box, position, fixed_position = context.measure_text(measured, as_windows=self._as_windows)
+            units, advances, box, position, fixed_position, _ = context.measure_text(
+                measured, as_windows=self._as_windows
+            )
             if self._as_windows and isinstance(given.text, GlyphIndices) and not given.advances:
                 # Windows takes the indices for characters here, and keeps their widths, not those that it draws.
                 characters = measured | {"text": UnicodeText(units), "options": 0}
@@ -1073,6 +1114,9 @@ class Recorder(TraceContext):
         content, options = a["text"], a.get("options", 0)
         rectangle, advances = a.get("rectangle"), tuple(a.get("advances", ()))
         opaque = self._text_rectangle(state, rectangle) if rectangle is not None and options & ETO_OPAQUE else None
+        # Windows writes no record of glyphs that a string of bytes names, though its header has their bounds.
+        unwritten = self._as_windows and isinstance(content, GlyphIndices) and content.encoded
+        records = [] if unwritten else records
         if not content:
             if opaque is not None:
                 bounds = self._clipped(state, opaque)
@@ -1085,14 +1129,34 @@ class Recorder(TraceContext):
             return
         if options & ETO_PDY and not advances:
             return  # The call fails.
-        units, advances, box, position, fixed_position = self._text_context(state).measure_text(
+        units, advances, box, position, fixed_position, borrowed = self._text_context(state).measure_text(
             a, as_windows=self._as_windows
         )
         # Text in a path paints nothing and records no bounds.
-        bounds = None if state.recording_path else self._clipped(state, self._text_box(state, a, box))
+        bounds = None if state.recording_path or borrowed else self._clipped(state, self._text_box(state, a, box))
         records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, advances, bounds))
         self._settle(state, bounds)
+        self._record_borrowed_fonts(state, borrowed, records)
         state.text_ended(position, fixed_position)
+
+    def _record_borrowed_fonts(self, state, steps, records):
+        """Fonts that the language pack makes and deletes itself, in the slots that the file has free."""
+        slots, free, capacity = {0: state.font_index}, list(state.file.free), state.file.capacity
+        for step in steps:
+            if step.request is not None:
+                if free:
+                    slots[step.number] = free.pop()
+                else:
+                    slots[step.number], capacity = capacity, capacity + 1
+                records.append(
+                    variable.ExtCreateFontIndirectW(slots[step.number], _log_font(step.request), FONT_EXTENSION)
+                )
+            elif step.deleted:
+                records.append(fixed.DeleteObject(slots[step.number]))
+                free.append(slots[step.number])
+            else:
+                records.append(fixed.SelectObject(slots[step.number]))
+        state.file = replace(state.file, free=tuple(free), capacity=capacity)
 
     def _record_select_palette(self, a, state, records):
         handle = a["handle"]
@@ -1137,7 +1201,7 @@ class Recorder(TraceContext):
         entry = objects.pop(a["handle"].serial)
         if entry.slot is not None and entry.kind != "color_space":  # Windows leaves those in the file for good.
             records.append(fixed.DeleteObject(entry.slot))
-            heapq.heappush(free, entry.slot)
+            free.append(entry.slot)
         state.file = replace(state.file, objects=objects, free=tuple(free))
 
     def _record_restore_dc(self, a, state, records):
@@ -1151,10 +1215,14 @@ class Recorder(TraceContext):
         axis reverses it. Where the mode fixes the scale, GDI goes by the mode
         alone: the units of all but MM_TEXT run upward.
         """
-        mode = state.mapping.mode
-        if state.mapping.graphics_mode != GM_COMPATIBLE or mode == MM_TEXT:
+        mapping, mode = state.mapping, state.mapping.mode
+        if mapping.graphics_mode != GM_COMPATIBLE:
             return state.arc_direction
-        across, down = self._mirrored(state) if mode in (MM_ISOTROPIC, MM_ANISOTROPIC) else (False, True)
+        across, down = self._mirrored(state)
+        if self._page_width is not None:
+            across ^= mapping.rtl  # The layout mirrors the page too, which Windows doesn't count.
+        elif mode not in (MM_ISOTROPIC, MM_ANISOTROPIC):
+            across, down = False, mode != MM_TEXT
         return state.arc_direction if across == down else 3 - state.arc_direction
 
     def _arc_direction(self, state, records):
@@ -2127,6 +2195,39 @@ def _matrix(a) -> tuple[float, ...]:
 def _record_world(a, state) -> list:
     """SetWorldTransform, and MWT_SET as well, are written both ways, one after the other."""
     return [fixed.SetWorldTransform(*_matrix(a)), fixed.ModifyWorldTransform(*_matrix(a), MWT_SET)]
+
+
+def _shifted(state) -> fixed.SetWindowOrgEx:
+    """The window's origin, as it is written."""
+    x, y = state.mapping.window_origin
+    return fixed.SetWindowOrgEx(x + state.mirror_shift, y)
+
+
+def _reading(state, options: int = 0) -> tuple[int, int]:
+    """The alignment and options of a text as they are written.
+
+    A right-to-left layout exchanges the edges to align with and the two
+    reading orders, but playback does neither.
+    """
+    flags = _dword(state.text_state.alignment)
+    if not state.mapping.rtl:
+        return flags, options
+    alignment = TextAlignment.read(flags, rtl=True).mirrored(True)
+    leftward = alignment.reading or options & ETO_RTLREADING
+    flags = flags & ~(TA_CENTER | TA_RTLREADING) | alignment.horizontal | (0 if leftward else TA_RTLREADING)
+    return flags, options & ~ETO_RTLREADING
+
+
+def _placed(record, state):
+    """A record of the page as it is written for a ``page_width``."""
+    if isinstance(record, fixed.SetWindowOrgEx):
+        return _shifted(state)
+    if isinstance(record, fixed.SetTextAlign):
+        state.written_alignment, _ = _reading(state)
+        return fixed.SetTextAlign(state.written_alignment)
+    if isinstance(record, fixed.SetMapMode) and not MM_TEXT <= record.mode <= MM_ANISOTROPIC:
+        return fixed.SetLayout(state.mapping.layout)  # The call takes a layout off, but not its record.
+    return record
 
 
 def _record_modified_world(a, state) -> list:

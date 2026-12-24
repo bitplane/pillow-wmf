@@ -7,6 +7,7 @@ from dataclasses import replace
 from itertools import accumulate, chain, compress
 
 from .bidi import zero_width
+from .borrowed_fonts import borrowed_fonts
 from .budget import charge_bitmap_work, hold_memory
 from .complex_text import ComplexRun, has_complex, lacking, takes_letters, takes_signs
 from .constants import (
@@ -211,11 +212,16 @@ class TextPreparation(LanguagePackText):
             turns,
         )
         analysed = language_pack and self._analysed(face)
-        if analysed and (
+        shaped = analysed and (
             has_complex(characters, face, explicit)
             or takes_signs(characters, request, face, self.fonts)
             or takes_letters(characters, request, face, self.fonts)
-        ):
+        )
+        if self.borrowing and language_pack:
+            borrowed = borrowed_fonts(self, run, reversed_reading, analysed, shaped)
+            layout = replace(self, borrowing=False)._layout(args, alignment)
+            return replace(layout, borrowed=borrowed, background=None if borrowed else layout.background)
+        if shaped:
             return self._complex_text(args, run, reversed_reading)
         if oriented and language_pack and self.measuring:
             return self._recorded_language_pack_text(run, reversed_reading)
@@ -367,12 +373,13 @@ class TextPreparation(LanguagePackText):
         Returns the UTF-16 text, the logical advance of each character (the
         explicit advances when given, with ETO_PDY each followed by its rise),
         the exclusive device box the run covers, and the logical and 28.4
-        current position it leaves. ``as_windows`` leaves out the box of text
-        that another font draws.
+        current position it leaves. With ``as_windows`` come the fonts that the
+        language pack makes for what the text's own lacks (``borrowed_fonts``),
+        and such a text has no box.
         """
         # The covered box is the opaque cell.
         state = replace(self.state, background_mode=OPAQUE)
-        layout, _ = replace(self, measuring=True, unbounded_fallback=as_windows, state=state).prepare(args)
+        layout, _ = replace(self, measuring=True, borrowing=as_windows, state=state).prepare(args)
         text, advances = args["text"], tuple(args.get("advances", ()))
         if isinstance(text, EncodedText):
             request = self._current_font()
@@ -409,4 +416,4 @@ class TextPreparation(LanguagePackText):
                 )
             else:
                 box = (math.floor(min(xs)), math.floor(min(ys)), math.ceil(max(xs)), math.ceil(max(ys)))
-        return characters, advances, box, layout.position, layout.fixed_position
+        return characters, advances, box, layout.position, layout.fixed_position, layout.borrowed

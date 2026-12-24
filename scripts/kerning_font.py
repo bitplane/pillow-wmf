@@ -78,6 +78,7 @@ FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
 FAMILY_WHOLE = "Pillow WMF Kerning Whole"
 ANY_MARKS = "Pillow WMF Any Marks"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
+LOOSE_ACCENTS = "Pillow WMF Loose Accents"
 UPRIGHT = "Pillow WMF Upright"
 UPRIGHT_CFF, UPRIGHT_POSITIONS = "Pillow WMF Upright CFF", "Pillow WMF Upright Positions"
 UPRIGHT_ANCHORS = "Pillow WMF Upright Anchors"
@@ -648,6 +649,7 @@ def font_bytes(
     without=(),
     horizontal=None,
     origins=None,
+    plain_contexts=False,
 ):
     """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages,
     ``more_unicode`` those of the second word of blocks.
@@ -656,7 +658,8 @@ def font_bytes(
     heights and free tops of some glyphs in vertical text. A ``cff`` font has PostScript outlines. ``underline`` and
     ``strikeout`` are the positions and thicknesses of these lines. A ``stock`` font is described by a ``Stock``.
     The tables named ``without`` are left out. ``horizontal`` has the ascender and descender of hhea, and ``origins``
-    the tops of glyphs in vertical text in a CFF font, that of the others under None.
+    the tops of glyphs in vertical text in a CFF font, that of the others under None. With ``plain_contexts`` rules of
+    GPOS that call others are in contextual lookups where they can be, not all in chained ones.
     """
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
@@ -727,6 +730,7 @@ def font_bytes(
         builder.setupVerticalHeader(ascent=500, descent=-500, lineGap=0)
     if origins is not None:
         builder.setupVerticalOrigins({name: top for name, top in origins.items() if name}, origins[None])
+    builder.font.cfg["fontTools.otlLib.builder:WRITE_GPOS7"] = plain_contexts
     addOpenTypeFeaturesFromString(builder.font, features)
     for tag in without:
         del builder.font[tag]
@@ -1035,6 +1039,44 @@ def plain_marks_font_bytes():
     """Without the points, which the shaping library composes by itself in such a font."""
     glyphs = {name: shape for name, shape in MARKS_GLYPHS.items() if not 0x591 <= (shape[0] or 0) <= 0x5C7}
     return font_bytes(PLAIN_MARKS, glyphs, "", **HEBREW_BITS)
+
+
+# Two letters and a ligature of them in each of three scripts, all with rules that pass over accents.
+LOOSE_ACCENTS_GLYPHS = {name: MARKS_GLYPHS[name] for name in (".notdef", "space", "acute", "dottedcircle")} | {
+    "A": (0x41, 620, (20, 0, 560, 600)),
+    "V": (0x56, 600, (20, 100, 540, 600)),
+    "Alpha": (0x391, 640, (20, 0, 560, 300)),
+    "Upsilon": (0x3A5, 600, (20, 300, 540, 600)),
+    "Acyrillic": (0x410, 660, (20, 0, 260, 600)),
+    "Ucyrillic": (0x423, 600, (280, 0, 540, 600)),
+    "f": (0x66, 520, (40, 0, 440, 100)),
+    "i": (0x69, 260, (60, 0, 180, 400)),
+    "fi": (None, 700, (40, 0, 640, 200)),
+}
+LOOSE_ACCENTS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem grek dflt;
+languagesystem cyrl dflt;
+markClass acute <anchor 160 480> @ABOVE;
+feature liga { lookupflag IgnoreMarks; sub f i by fi; } liga;
+feature kern {
+    lookupflag IgnoreMarks;
+    pos A V -300;
+    pos Alpha Upsilon -300;
+    pos Acyrillic Ucyrillic -300;
+} kern;
+feature mark {
+    pos base [A V Alpha Upsilon Acyrillic Ucyrillic f i] <anchor 300 620> mark @ABOVE;
+    pos ligature fi <anchor 200 220> mark @ABOVE ligComponent <anchor 500 220> mark @ABOVE;
+} mark;
+feature mkmk { pos mark acute <anchor 130 760> mark @ABOVE; } mkmk;
+"""
+
+
+def loose_accents_font_bytes():
+    unicode = 0b11 | 1 << 6 | 1 << 7 | 1 << 9 | 1 << 31
+    return font_bytes(LOOSE_ACCENTS, LOOSE_ACCENTS_GLYPHS, LOOSE_ACCENTS_FEATURES, unicode=unicode, pages=0b1101)
 
 
 def upright_font_bytes():
@@ -1698,6 +1740,7 @@ FILES = {
     "hebrew-instructed.ttf": lambda: fitted_font_bytes("Pillow WMF Hebrew Instructed", instructed=True),
     "marks.ttf": marks_font_bytes,
     "plain-marks.ttf": plain_marks_font_bytes,
+    "loose-accents.ttf": loose_accents_font_bytes,
     "any-marks.ttf": any_marks_font_bytes,
     "upright.ttf": upright_font_bytes,
     "upright-cff.otf": upright_cff_font_bytes,
