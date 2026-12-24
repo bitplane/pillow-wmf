@@ -53,7 +53,7 @@ from pillow_wmf.scripts import (
     THAI,
     TIBETAN,
 )
-from pillow_wmf.shaped_glyphs import Shaping
+from pillow_wmf.shaped_glyphs import INDIC, Shaping
 
 FAMILY = "Pillow WMF Test"
 FONTS = Path(__file__).resolve().parents[2] / "fonts"
@@ -1262,6 +1262,20 @@ def test_features_and_signs_in_clusters(font, script, text, names, clusters):
     run = Shaping().shape(face, text, script, characters_of(face))
     assert " ".join(order[glyph] for glyph in run.glyphs) == names
     assert run.clusters == clusters
+
+
+@pytest.mark.parametrize("script", INDIC)
+def test_the_scripts_of_india_need_a_table_beside_gsub(load_script, script):
+    """In a font with substitutions alone each character keeps its glyph and place, and joiners are blank."""
+    face, signs = FontFace.from_path(FONTS / "indic-signs.ttf"), load_script("indic_font.py")
+    characters, shape = characters_of(face), Shaping().shape
+    tag = INDIC[script][0]
+    before = chr(signs["SIGNS"][tag][1])
+    texts = signs["sign_texts"]("k kvk rvk kvr kvrva", tag).split()
+    for text in (*texts, before, texts[0] + before):
+        assert shape(face, text, script, characters).glyphs == characters(text)
+    joined = signs["sign_texts"]("kvJk", tag)
+    assert shape(face, joined, script, characters).glyphs == characters(joined.replace("\u200d", " "))
 
 
 @pytest.mark.parametrize("missing", ["GDEF", "GPOS"])
