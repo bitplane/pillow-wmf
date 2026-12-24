@@ -4,8 +4,10 @@ Their glyphs are boxes, and more than 256, since a glyph's number may count as w
 has two sizes of glyph: boxes of an em for pictures, and glyphs without ink whose widths, of three ems and more, tell
 by where the current position ends which glyph was taken and which way it is laid. The bare one has neither metrics nor
 other glyphs for vertical text, and another has PostScript outlines. In a pair, one of either kind of outlines, the
-glyphs begin before their cells. In two that differ only in the code pages they
-list, every glyph is an upright bar, for the characters that lie on their side and those next to them. The geometry is original and dedicated to the public domain under CC0 1.0.
+glyphs begin before their cells. Two with PostScript outlines name a box in ``head`` that is not that of their glyphs:
+one of four ems by three, as fonts for Chinese, Japanese and Korean have, and one that begins to the right of the
+origin. In two that differ only in the code pages they list, every glyph is an upright bar, for the characters that lie
+on their side and those next to them. The geometry is original and dedicated to the public domain under CC0 1.0.
 """
 
 from functools import partial
@@ -19,6 +21,7 @@ VERTICAL = "Pillow WMF Vertical"
 BARE = f"{VERTICAL} Bare"
 OUTLINES = f"{VERTICAL} Outlines"
 OVER, OVER_CURVED = "Pillow WMF Over", "Pillow WMF Curved Over"
+LARGE, INSIDE = "Pillow WMF Large Box", "Pillow WMF Inside Box"
 LATIN_FIRST, JAPANESE_ONLY = f"{VERTICAL} Latin", f"{VERTICAL} Japanese"
 LATIN, JAPANESE, KOREAN = (1 << bit for bit in (0, 17, 19))
 # The numbers of glyphs of one byte.
@@ -185,6 +188,44 @@ def overhanging_font_bytes(family, *, curved, tags=("vert", "vrt2"), heights=Tru
     )
 
 
+# The box of the glyphs below, that of a font for Chinese, Japanese and Korean, and one that begins inside the em.
+GLYPHS_BOX, LARGE_BOX, INSIDE_BOX = (0, -100, 900, 800), (-1002, -1048, 2928, 1808), (120, -100, 620, 800)
+# The heights that such a font names, and others.
+TYPICAL = {"windows": (1160, 288), "typographic": (880, -120), "horizontal": (1160, -288), "origins": {None: 880}}
+USUAL = {"windows": (900, 200), "typographic": (760, -260)}
+
+
+def boxed_font_bytes(family, box, *, curved=True, change=None, **heights):
+    """A font that names a ``box`` in ``head`` which is not that of its glyphs; ``change`` works on it at the end."""
+    from fontTools.ttLib import TTFont
+
+    glyphs = {
+        ".notdef": (None, 500, (50, 0, 400, 500)),
+        "space": (0x20, 300, None),
+        "A": (0x41, 600, (60, 0, 500, 700)),
+        "ideograph": (0x4E00, 900, (120, 40, 620, 700)),
+        "comma": (0xFF0C, 1000, (60, -60, 260, 160)),
+        "comma.vert": (None, 1000, (660, 560, 860, 780)),
+    }
+    data = font_bytes(
+        family,
+        glyphs,
+        "".join(f"feature {tag} {{ sub comma by comma.vert; }} {tag};" for tag in ("vert", "vrt2")),
+        pages=LATIN | JAPANESE,
+        cells={"ideograph": (940, 220), "comma.vert": (700, 40)},
+        cff=curved,
+        **heights,
+    )
+    font = TTFont(BytesIO(data), recalcBBoxes=False, recalcTimestamp=False)
+    head = font["head"]
+    head.xMin, head.yMin, head.xMax, head.yMax = box
+    if change is not None:
+        change(font)
+    stream = BytesIO()
+    font.save(stream)
+    return stream.getvalue()
+
+
 def _glyphs():
     pads = {f"pad{number}": (None, 0, None) for number in range(PADDED - len(LOW) - 2)}
     edges = {"last": (0x5000, WIDE, None)}, {"first": (0x5001, WIDE, None)}
@@ -240,6 +281,8 @@ FILES = {
     "vertical-outlines.otf": outlines_font_bytes,
     "vertical-over.ttf": partial(overhanging_font_bytes, OVER, curved=False),
     "vertical-over.otf": partial(overhanging_font_bytes, OVER_CURVED, curved=True),
+    "vertical-large-box.otf": partial(boxed_font_bytes, LARGE, LARGE_BOX, **TYPICAL),
+    "vertical-inside-box.otf": partial(boxed_font_bytes, INSIDE, INSIDE_BOX, **USUAL),
     "vertical-latin.ttf": partial(characters_font_bytes, LATIN_FIRST, LATIN | JAPANESE),
     "vertical-japanese.ttf": partial(characters_font_bytes, JAPANESE_ONLY, JAPANESE),
 }

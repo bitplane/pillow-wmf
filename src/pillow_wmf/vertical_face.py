@@ -99,9 +99,9 @@ class TurnedGlyphs:
         if self._all:
             # The em is centred on the typographic cell.
             self.descent = Fraction(level.units_per_em - self.ascent + self.descent, 2)
-        # The font's box as it lies: a cell takes in what is below the em, and is as high as the box at least.
+        # The font's box as it lies: a cell begins where it does, and is as high as the box and the em at least.
         left, _, right, _ = level.bounds
-        below = self.descent - min(0, left)
+        below = self.descent - left
         self.em = max(level.units_per_em, right - left) - below, below
         with level.tables() as font:
             forms = other_forms(font, postscript=self._all)
@@ -116,16 +116,14 @@ class TurnedGlyphs:
 
     def cell(self, index: int) -> tuple[int, int]:
         """The height of a glyph's cell, and how far its top is above the glyph's baseline, in font units."""
+        if self._all:  # Without a look at the outline, which would have to be drawn.
+            return self.level.upright_metrics.cell(index, 0)[0], self.ascent
         _, top = self.level.ink_heights.get(index, (0, 0))
-        height, top = self.level.upright_metrics.cell(index, top)
-        return height, self.ascent if self._all else top
+        return self.level.upright_metrics.cell(index, top)
 
-    def advances(self) -> dict[int, int]:
-        """The advances of all glyphs of the vertical face."""
-        return {
-            index: self.cell(index)[0] if index in self else advance
-            for index, advance in self.level.design_advances.items()
-        }
+    def advance(self, index: int, level: int) -> int:
+        """The advance of a glyph of the vertical face, whose advance in the level one is ``level``."""
+        return self.cell(index)[0] if index in self else level
 
     def matrix(self, matrix) -> tuple:
         """A notional-to-device matrix for glyphs on their side."""

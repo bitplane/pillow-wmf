@@ -781,6 +781,13 @@ class _Run:
             for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True)
             if glyph.size[0] and glyph.covered
         ]
+        # A blank glyph is one pixel after the start; where the text goes back over the page, some have it before.
+        if self.quarters in (1, 2):
+            inks += [
+                start + rounded(pen) - 1
+                for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True)
+                if not glyph.size[0] and glyph.source is not None and glyph.source.blank_begins_before()
+            ]
         return min([start, *inks])
 
     # Underline and strikeout.

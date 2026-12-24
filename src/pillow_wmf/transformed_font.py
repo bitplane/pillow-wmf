@@ -398,8 +398,8 @@ class TransformedFont(OutlineFont):
         return replace(empty, size=(width, height), bearing=(left, top), pixels=pixels)
 
     def _gray_box(self, index):
-        """The pixels that smoothed glyphs of PostScript outlines keep, as ``bitmap_box`` gives them: across the text
-        the whole ones nearest to the font's box, along its height all."""
+        """The pixels that PostScript outlines along the device axes keep, smoothed ones and those on their side, as
+        ``bitmap_box`` gives them: across the text the whole ones nearest to the font's box, along its height all."""
         left, bottom, right, top = self.bounds
         lean = Fraction(self.slant, 0x10000)
         corners = [(x + lean * y, y) for x in (left, right) for y in (bottom, top)]
@@ -591,7 +591,7 @@ class TransformedFont(OutlineFont):
         """
         if not pixels or self.bounds is None:
             return pixels
-        if not (self.matrix[1] or self.matrix[2] or self._placed_sideways(index)):
+        if not (self.matrix[1] or self.matrix[2] or self._sideways(index)):
             return pixels
         limits, moves = [], []
         for axis, (low, high, most) in enumerate(self.bitmap_box(index)):
@@ -645,6 +645,9 @@ class TransformedFont(OutlineFont):
             # The font's box stands upright, around the glyph as it lies at the font's ascent.
             extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em)
         elif self._sideways(index):
+            a, b, c, d = self.matrix
+            if not (b or c) or not (a or d):
+                return self._gray_box(index)
             extent = bitmap_extent(self.bounds, self._glyph_matrix(index), self.units_per_em)
             shifts = self._shift(index)
             extent = [(floor(low + by), ceil(high + by)) for (low, high), by in zip(extent, shifts, strict=True)]
@@ -887,11 +890,13 @@ class TransformedFont(OutlineFont):
         ascent, descent = ((15 - top) >> 4) * 16, ((bottom + 15) >> 4) * 16
         if self.postscript:
             # These keep their upright cell.
-            ascent, descent, height = (
-                rounded(Fraction(half_away(float32(float(units) * side_length)), 16)) * 16
-                for units in (self.ascent, self.descent, self.ascent + self.descent)
+            height, descent = (
+                Fraction(half_away(float32(float(units) * side_length)), 16)
+                for units in (self.ascent + self.descent, self.descent)
             )
-            ascent, descent = (ascent, height - ascent) if self.turned else (height - descent, descent)
+            # On their side half a pixel below the baseline is dropped.
+            descent = (-rounded(-descent) if self.turned else rounded(descent)) * 16
+            ascent = rounded(height) * 16 - descent
         return Frame(
             base,
             side,
@@ -919,6 +924,13 @@ class TransformedFont(OutlineFont):
         if not a and not d:
             return (self.offset(-units)[0] or (1 if b < 0 else -1), 0)
         return self.offset(-units)
+
+    def blank_begins_before(self) -> bool:
+        """Whether the pixel that a blank glyph has lies before its start in a run that goes back over the page.
+
+        PostScript outlines on their side have it at the top of their cell, if the font's box reaches that far.
+        """
+        return self._sideways(0) and self.postscript and self.bounds is not None and self.bounds[3] > self.turned.ascent
 
     def turned_samples(self) -> bool:
         """Whether ClearType samples the glyphs along the run as it would upright.

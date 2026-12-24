@@ -15,7 +15,7 @@ import zipfile
 from io import BytesIO
 from pathlib import Path
 
-import kerning_font
+import vertical_font
 from PIL import Image
 from windows_wmf_render import private_fonts, reference_surface
 
@@ -25,20 +25,8 @@ spec.loader.exec_module(faces)
 
 NAME = "Pillow WMF Boxes"
 SIDE, CENTER = 900, 450
-GLYPHS = {
-    ".notdef": (None, 500, (50, 0, 400, 500)),
-    "space": (0x20, 300, None),
-    "A": (0x41, 600, (60, 0, 500, 700)),
-    "ideograph": (0x4E00, 900, (120, 40, 620, 700)),
-    "comma": (0xFF0C, 1000, (60, -60, 260, 160)),
-    "comma.vert": (None, 1000, (660, 560, 860, 780)),
-}
-HEIGHTS = {"ideograph": (940, 220), "comma.vert": (700, 40)}
-SMALL = 0, -100, 900, 800
-# Those of a font for Chinese, Japanese and Korean, and what else it says of its heights.
-LARGE = -1002, -1048, 2928, 1808
-TYPICAL = {"windows": (1160, 288), "typographic": (880, -120), "horizontal": (1160, -288), "origins": {None: 880}}
-USUAL = {"windows": (900, 200), "typographic": (760, -260)}
+SMALL, LARGE = vertical_font.GLYPHS_BOX, vertical_font.LARGE_BOX
+TYPICAL, USUAL = vertical_font.TYPICAL, vertical_font.USUAL
 BOXES = {
     "Left": (-1000, *SMALL[1:]),
     "Left Less": (-300, *SMALL[1:]),
@@ -46,7 +34,7 @@ BOXES = {
     "Right Less": (0, -100, 1500, 800),
     "Bottom": (0, -1048, 900, 800),
     "Top": (0, -100, 900, 1808),
-    "Inside": (120, -100, 620, 800),
+    "Inside": vertical_font.INSIDE_BOX,
 }
 
 
@@ -69,28 +57,14 @@ def fonts():
 
 
 def font_bytes(name, curved, head, outlines, keyed, heights):
-    from fontTools.ttLib import TTFont
+    def change(font):
+        if keyed:
+            faces._as_cid(font)
+        if curved:
+            font["CFF "].cff.topDictIndex[0].FontBBox = list(outlines)
 
-    feature = "feature {0} {{ sub comma by comma.vert; }} {0};"
-    data = kerning_font.font_bytes(
-        f"{NAME} {name}",
-        GLYPHS,
-        feature.format("vert") + feature.format("vrt2"),
-        pages=faces.LATIN | faces.JAPANESE,
-        cells=HEIGHTS,
-        cff=curved,
-        **(heights if curved else USUAL),
-    )
-    font = TTFont(BytesIO(data), recalcBBoxes=False, recalcTimestamp=False)
-    if keyed:
-        faces._as_cid(font)
-    for edge, value in zip(("xMin", "yMin", "xMax", "yMax"), head, strict=True):
-        setattr(font["head"], edge, value)
-    if curved:
-        font["CFF "].cff.topDictIndex[0].FontBBox = list(outlines)
-    stream = BytesIO()
-    font.save(stream)
-    return stream.getvalue()
+    heights = heights if curved else USUAL
+    return vertical_font.boxed_font_bytes(f"{NAME} {name}", head, curved=curved, change=change, **heights)
 
 
 def cells():
