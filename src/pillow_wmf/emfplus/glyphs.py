@@ -7,11 +7,11 @@ text, and the others count samples that are scanned like them.
 
 from collections import defaultdict
 from ctypes import byref
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from fractions import Fraction
 from itertools import chain, pairwise
-from math import floor, isfinite, isqrt
+from math import ceil, floor, isfinite, isqrt
 
 import freetype as ft
 from PIL import Image
@@ -22,13 +22,14 @@ from ..components import offset_grids
 from ..embolden import repeated
 from ..font import FontFace
 from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
+from ..font_tables import StandardStems
 from ..freetype_face import UnrealizedFont, load_placed
 from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
 from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, whole_arcs
-from ..postscript_outline import PlainOutline, reaches_a_row
+from ..postscript_outline import PlainOutline, reaches_a_row, stem_darkening
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
 
@@ -105,6 +106,22 @@ def raster_em(size: float, linear: Linear, *, whole: bool) -> tuple[Em, int]:
     return tuple(floor(value * 65536 + 0.5) for value in (xx, -xy, -yx, yy)), pixels
 
 
+def _widened(mask: Glyph, down: int, parts: int) -> Glyph:
+    """Samples with ``parts`` more at the right edges in each ``down`` rows, which are a pixel's.
+
+    The upper rows of a pixel get one more than the others where the number does not divide.
+    """
+    samples = Image.frombytes("L", mask.size, mask.pixels)
+    each, more = divmod(parts, down)
+    upper = repeated(samples, each + 1)
+    lower = Image.new("L", upper.size)
+    lower.paste(repeated(samples, each))
+    rows = Image.new("L", (1, upper.height))
+    rows.putdata([255 * ((mask.bearing[1] + row) % down < more) for row in range(upper.height)])
+    widened = Image.composite(upper, lower, rows.resize(upper.size))
+    return replace(mask, size=widened.size, pixels=widened.tobytes())
+
+
 def _reduced(samples: Image.Image, left: int, top: int, smoothing: Smoothing, index: int) -> Glyph:
     """How much of each pixel is covered, from 0 to 255, from samples that begin at ``left`` and ``top``.
 
@@ -169,6 +186,8 @@ class GlyphSource(OutlineFont):
     whole: bool = False
     # Whether the glyphs stand upright in vertical text. A simulated italic slants them along it then.
     upright: bool = False
+    # The widths of a PostScript font's upright stems, by glyph.
+    standard_stems: StandardStems | None = None
     _masks: GlyphCache = field(default_factory=GlyphCache, repr=False)
     _samples: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
@@ -189,6 +208,7 @@ class GlyphSource(OutlineFont):
             whole=face.scaled_widths.whole_pixels,
             composites=face.composites,
             postscript=not face.truetype,
+            standard_stems=face.standard_stems,
             **options,
         )
 
@@ -216,8 +236,26 @@ class GlyphSource(OutlineFont):
 
     def _smeared(self) -> bool:
         """Up to 50 pixels per em, bold repeats the bitmap, but not in the gray text of TrueType outlines."""
-        gray = self.smoothing is Smoothing.GRAY and not self.postscript
-        return self.embolden and 0 < self.pixels <= 50 and not gray
+        if self._widens():
+            return self.embolden and 0 < self._pixels_up() <= 50
+        return self.embolden and 0 < self.pixels <= 50 and self.smoothing is not Smoothing.GRAY
+
+    def _widens(self) -> bool:
+        """Whether letters are made bolder to their right on the device, by parts of a pixel, however they are turned."""
+        return self.postscript and self.smoothing is not Smoothing.NONE
+
+    def _widening(self, index: int) -> int:
+        """How many samples in all the rows of a pixel are added to the right edges of a glyph."""
+        if not self._widens():
+            return 0
+        smoothing, pixels = self.smoothing, self._pixels_up()
+        samples = smoothing.across * smoothing.down
+        if self._smeared():
+            return ceil(Fraction(min(max(pixels, 8) + 4, 24), 24) * samples - Fraction(1, 2))
+        if smoothing is Smoothing.GRAY and not self.embolden:
+            darkening = stem_darkening(self.standard_stems[index], self.units_per_em, pixels)
+            return floor(darkening * samples + Fraction(1, 2))
+        return 0
 
     def _cleartype(self) -> bool:
         """Whether offsets keep ClearType's fractions of pixels, as they do in gray text too, unlike GDI's."""
@@ -233,6 +271,10 @@ class GlyphSource(OutlineFont):
 
     def _pixels_down(self) -> int:
         return max(abs(self.em[2]), abs(self.em[3])) + 0x8000 >> 16
+
+    def _pixels_up(self) -> int:
+        """The height of the em along itself."""
+        return hypotenuse(*self.em[2:]) + 0x8000 >> 16
 
     @property
     def pieces(self) -> int:
@@ -372,6 +414,8 @@ class GlyphSource(OutlineFont):
                     raise ResourceLimitError("Glyph pixel limit exceeded")
                 covered = self._covered(index, contours)
             mask = pixel_mask(covered, index, max_pixels)
+            if mask.pixels and (widening := self._widening(index)):
+                mask = _widened(mask, self.smoothing.down, widening)
             self._samples.store(index, mask)
         return mask
 
@@ -382,7 +426,7 @@ class GlyphSource(OutlineFont):
             return Glyph((0, 0), (0, 0), b"", 0, index, 1)
         (left, top), samples = mask.bearing, Image.frombytes("L", mask.size, mask.pixels)
         left, top = left + across, top + down
-        if self._smeared():
+        if self._smeared() and not self._widens():
             # It does so for a pixel along the baseline.
             xx, xy, _, _ = self.em
             reach = sign(xx) * smoothing.across, -sign(xy) * smoothing.down

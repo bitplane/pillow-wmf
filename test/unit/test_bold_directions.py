@@ -175,12 +175,28 @@ def test_emfplus_letters_get_as_bold_either_way_round(face, pair, em, smoothing)
     assert sum(map(ne, usual.pixels, other.pixels)) <= 3
 
 
+@pytest.mark.parametrize("turn", [(1, 0, 0, 1), (0, 1, -1, 0), (-1, 0, 0, -1)])
+@pytest.mark.parametrize(("em", "wider"), [(10, 1 / 16), (20, 11 / 16), (44, 1)])
+def test_emfplus_small_gray_postscript_letters_get_wider_to_their_right(postscript, em, wider, turn):
+    """Plain letters get wider too, by up to half a pixel, so the smallest bold ones are hardly bolder."""
+    size, index = tuple(em * 65536 * part for part in turn), postscript.cmap[ord("a")]
+    plain, bold = (
+        GlyphSource.create(postscript, size, em, smoothing=Smoothing.GRAY, embolden=embolden).mask(index, 0, 0, 1 << 20)
+        for embolden in (False, True)
+    )
+    assert (plain.bearing, plain.size[1]) == (bold.bearing, bold.size[1])
+    full = [(old, new) for old, new in zip(covered(plain), covered(bold), strict=True)][1:-1]
+    assert [new - old for old, new in full] == pytest.approx([wider] * len(full), abs=0.01)
+
+
 @pytest.mark.parametrize("italic", [False, True])
 @pytest.mark.parametrize("smoothing", Smoothing)
 @pytest.mark.parametrize("letter", "ef")
 def test_small_letters_of_disagreeing_contours_get_bold(face, letter, smoothing, italic):
-    """Each of the two parts gets a pixel wider, which in PostScript outlines only repeating the bitmap does."""
-    plain, bold = (emfplus(face, letter, 40, smoothing, bold=bold, italic=italic) for bold in (False, True))
+    """Each of the two parts gets a pixel wider, which in PostScript outlines only repeating the bitmap does.
+
+    Smaller plain letters of theirs get wider in gray text too."""
+    plain, bold = (emfplus(face, letter, 46, smoothing, bold=bold, italic=italic) for bold in (False, True))
     assert plain.size[1] == bold.size[1]
     assert covered(bold)[-3:] == pytest.approx([row + 2 for row in covered(plain)[-3:]], abs=0.1)
 

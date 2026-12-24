@@ -16,7 +16,7 @@ from pillow_wmf.constants import TA_BASELINE
 from pillow_wmf.font_tables import STANDARD_STEM, StandardStems, _standard_stem
 from pillow_wmf.freetype_face import Face
 from pillow_wmf.outline_scan import covered_runs, scan_outline, touched_runs
-from pillow_wmf.postscript_outline import PlainOutline, covering_samples, postscript_contours
+from pillow_wmf.postscript_outline import PlainOutline, covering_samples, postscript_contours, stem_darkening
 from pillow_wmf.smoothing import gray_levels, smeared_samples
 from pillow_wmf.wmf.objects import Font
 
@@ -174,6 +174,17 @@ def test_large_letters_cover_all_that_they_touch(quality, em, expected):
 @pytest.mark.parametrize(("stem", "em", "samples"), [(50, 40, 16), (50, 20, 16), (50, 10, 7), (50, 4, 3), (1, 10, 1)])
 def test_a_pixel_is_covered_by_as_many_samples_as_the_standard_stem(stem, em, samples):
     assert covering_samples(stem, em / 1000) == samples
+
+
+# As much of a pixel up to half a pixel's stem and between one and 1.75 pixels, and less in between and beyond.
+@pytest.mark.parametrize(
+    ("stem", "pixels", "part"),
+    [(50, 0, 1 / 2), (50, 10, 1 / 2), (50, 15, 13 / 32), (50, 20, 5 / 16), (50, 35, 5 / 16), (50, 40, 5 / 32)]
+    + [(50, 45, 0), (200, 40, 0)],
+)
+def test_gray_text_of_gdiplus_widens_thin_stems(stem, pixels, part):
+    assert stem_darkening(stem, 1000, pixels) == part
+    assert stem_darkening(2 * stem, 2000, pixels) == part
 
 
 def test_gray_levels_of_thin_stems_are_raised():
