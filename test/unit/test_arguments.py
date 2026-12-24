@@ -228,11 +228,13 @@ def test_font_scales_are_given_together(context, scales):
 
 
 def test_a_wmf_has_a_transfer_without_a_bitmap_only_if_the_operation_needs_none():
-    recorder = Recorder("wmf")
-    recorder.stretch_dib(0, 0, 8, 8, 0, 0, 8, 8, 0xCC0020, 0, None)
-    assert not recorder.records
-    recorder.stretch_dib(0, 0, 8, 8, 0, 0, 8, 8, 0xF00021, 0, None)
-    assert [record.source for record in recorder.records] == [None]
+    # Playback takes the one that Windows writes for a truncated record, so that by default there is another.
+    for as_windows, name in ((True, "StretchDib"), (False, "PatBlt")):
+        recorder = Recorder("wmf", as_windows=as_windows)
+        recorder.stretch_dib(0, 0, 8, 8, 0, 0, 8, 8, 0xCC0020, 0, None)
+        assert not recorder.records
+        recorder.stretch_dib(0, 0, 8, 8, 0, 0, 8, 8, 0xF00021, 0, None)
+        assert [type(record).__name__ for record in recorder.records] == [name]
 
 
 @pytest.mark.parametrize("reader, kind", [(wmf, "wmf"), (emf, "emf")])
