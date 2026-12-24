@@ -293,7 +293,8 @@ def has_complex(characters, face, spaced=False):
     So is one with a character beyond U+FFFF, which is one glyph and may come from another font.
 
     Letters of the other scripts in ``ENGINES`` are drawn like any others without these. But explicit advances
-    (``spaced``) don't part the letters of India in a face that has layout for them, nor the jamo of Hangul in any.
+    (``spaced``) don't part the letters of India in a face that has layout for them, nor the jamo of Hangul in any, and
+    in the first those of Thai fit them in a way of their own.
     """
     others, along = set(), _scripts_along(characters)
     for character, script in zip(_whole(characters), along, strict=True):
@@ -304,8 +305,8 @@ def has_complex(characters, face, spaced=False):
             if _is_mark(character) or character in SARA_AM:
                 return True
             others.add(script)
-    if "THAI" in others and ZERO_WIDTH_SPACE in characters:
-        # It is as wide as a blank there.
+    if "THAI" in others and (ZERO_WIDTH_SPACE in characters or spaced and ENGINES["THAI"].shaper(face)):
+        # That space is as wide as a blank, and the last letter keeps its width in a narrower advance.
         return True
     syllables = [ENGINES[script] for script in others if ENGINES[script].syllables]
     if syllables and any(joiner in characters for joiner in JOINERS):
