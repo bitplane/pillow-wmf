@@ -54,6 +54,7 @@ from ..objects import (
     GlyphIndices,
     PaletteEntries,
     PaletteUpdate,
+    PlayedSource,
     RegionGeometry,
     RegionOutline,
     UnicodeText,
@@ -69,6 +70,7 @@ from .dib import (
     DIB_RGB_COLORS,
     UNREAD_BITMAP,
     Fails,
+    UnsizedLines,
     complete_dib,
     compression_of,
     dib_header,
@@ -83,6 +85,7 @@ from .dib import (
     record_dib,
     scan_band,
     source_dib,
+    source_rectangle,
 )
 from .file import VERSION, Metafile
 from .objects import region_rectangles
@@ -158,14 +161,19 @@ def _create_font(record):
 
 
 def _source_blit(record):
-    if not record.bitmap_size or not uses_source(record.rop):
-        # A recorded PatBlt is a BitBlt without a source bitmap. As a BitBlt, a source-less StretchBlt fills with the
-        # brush. A bitmap that the operation does not read may hold anything, and have any transform.
-        yield from _pat_blt(record)
-        return
     stretch = isinstance(record, bitmaps.StretchBlt)
     width, height = (record.src_width, record.src_height) if stretch else (record.width, record.height)
     source = _source_rectangle(record, record.src_x, record.src_y, width, height)
+    if not record.bitmap_size or not uses_source(record.rop):
+        # A recorded PatBlt is a BitBlt without a source bitmap. As a BitBlt, a source-less StretchBlt fills with the
+        # brush. A bitmap that the operation does not read may hold anything, and have any transform.
+        if stretch and record.bitmap_size and source:
+            names = ("x", "y", "width", "height", "rop")
+            sizes = zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)
+            yield "dib_stretch_blt", {**{name: getattr(record, name) for name in names}, **dict(sizes), "source": None}
+        else:
+            yield from _pat_blt(record)
+        return
     if source is None:
         return
     arguments = {
@@ -176,7 +184,7 @@ def _source_blit(record):
         "src_x": source[0],
         "src_y": source[1],
         "rop": record.rop,
-        "source": source_dib(record),
+        "source": PlayedSource.of(record, source_dib(record)),
     }
     if stretch or source[2:] != (record.width, record.height):
         yield "dib_stretch_blt", arguments | {"src_width": source[2], "src_height": source[3]}
@@ -185,27 +193,7 @@ def _source_blit(record):
 
 
 def _source_rectangle(record, x, y, width, height):
-    """A logical source rectangle mapped through the recorded source transform.
-
-    Playback selects the bitmap into a DC with that world transform. Scales
-    and mirrors give a bitmap-pixel rectangle with each edge rounded half up,
-    stretching the transfer; GDI refuses a rotated or sheared source DC and a
-    scale of 0, so the record draws nothing and this returns None.
-    """
-    m11, m12, m21, m22, dx, dy = (getattr(record, name) for name in bitmaps.SOURCE_XFORM)
-    if (m11, m12, m21, m22, dx, dy) == IDENTITY:
-        return x, y, width, height
-    if m12 or m21 or not (m11 and m22):
-        return None
-    left, top = _source_edge(m11, x, dx), _source_edge(m22, y, dy)
-    right, bottom = _source_edge(m11, x + width, dx), _source_edge(m22, y + height, dy)
-    return left, top, right - left, bottom - top
-
-
-def _source_edge(scale, value, offset):
-    """An edge mapped and rounded half up; a term GDI cannot convert to 28.4 counts as zero."""
-    product, offset = (term if abs(term) * 16 < CONVERSION_LIMIT else 0.0 for term in (scale * value, offset))
-    return math.floor(product + offset + 0.5)
+    return source_rectangle(tuple(getattr(record, name) for name in bitmaps.SOURCE_XFORM), x, y, width, height)
 
 
 def _blend_source(record):
@@ -226,7 +214,7 @@ def _transparent_blt(record):
         "height": record.height,
         **dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)),
         "transparent": record.transparent,
-        "source": source_dib(record),
+        "source": PlayedSource.of(record, source_dib(record)),
     }
     yield "transparent_blt", arguments
 
@@ -239,7 +227,7 @@ def _alpha_blend(record):
     source = _blend_source(record)
     if source is None:
         return
-    bitmap = source_dib(record)
+    bitmap, drawn = source_dib(record), None
     height = dib_height(record.bitmap_info)
     if not (source[2] and source[3]) and record.src_width and record.src_height and height is not None:
         # The stretch of a source the transform leaves no pixels of paints
@@ -250,7 +238,7 @@ def _alpha_blend(record):
         if record.blend & 0x100 or not inside or (constant == 255 and not alpha):
             return
         source = 0, 0, 1, 1
-        bitmap = BitmapData("dib", dib_header(1, 1, 32) + bytes(4))
+        drawn = BitmapData("dib", dib_header(1, 1, 32) + bytes(4))
     arguments = {
         "x": record.x,
         "y": record.y,
@@ -258,7 +246,7 @@ def _alpha_blend(record):
         "height": record.height,
         **dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)),
         "blend": record.blend,
-        "source": bitmap,
+        "source": PlayedSource.of(record, bitmap, drawn),
     }
     yield "alpha_blend", arguments
 
@@ -276,7 +264,7 @@ def _mask_blt(record, limit):
     if not record.bitmap_size:
         bitmap = None
     elif uses_source(record.rop & 0xFFFFFF) or (record.mask_size and uses_source(record.rop >> 8 & 0xFF0000)):
-        bitmap = source_dib(record)
+        bitmap = PlayedSource.of(record, source_dib(record))
     else:
         bitmap = UNREAD_BITMAP  # The record's own may be damaged.
     # The mask covers the mapped source rectangle and stretches with it.
@@ -327,12 +315,16 @@ def _plg_blt(record, limit):
     arguments = {
         "points": ((record.x0, record.y0), (record.x1, record.y1), (record.x2, record.y2)),
         **dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)),
-        "source": source_dib(record),
+        "source": PlayedSource.of(record, source_dib(record)),
         **mask_dib(record, limit),
         "mask_x": record.mask_x,
         "mask_y": record.mask_y,
     }
     yield "plg_blt", arguments
+
+
+def _played(record, source: BitmapData) -> BitmapData:
+    return source if isinstance(source, UnsizedLines) else PlayedSource.of(record, source)
 
 
 def _stretch_dib(record, limit):
@@ -343,6 +335,7 @@ def _stretch_dib(record, limit):
         return
     if uses_source(record.rop) and has_two_bits(record.bitmap_info):
         raise Fails
+    source = complete_dib(record_dib(record, info_header(record.bitmap_info, record.usage)), record.usage, limit)
     arguments = {
         "x": record.x,
         "y": record.y,
@@ -354,7 +347,7 @@ def _stretch_dib(record, limit):
         "src_height": record.src_height,
         "rop": record.rop,
         "color_usage": record.usage,
-        "source": complete_dib(record_dib(record, info_header(record.bitmap_info, record.usage)), record.usage, limit),
+        "source": _played(record, source),
     }
     yield "stretch_dib", arguments
 
@@ -404,7 +397,7 @@ def _set_dib_to_device(record):
         "src_height": record.src_height,
         "rop": SRCCOPY,
         "color_usage": record.usage,
-        "source": source,
+        "source": _played(record, source),
     }
     yield "stretch_dib", arguments
 
@@ -962,7 +955,8 @@ class Playback(Player):
     def make_calls(self, index, kind, record):
         for name, arguments in self.translate(record):
             # Windows records a transfer from the bitmap that a DC has at first, but draws nothing.
-            fails = arguments.get("source") is DEFAULT_MEMORY_BITMAP
+            source = arguments.get("source")
+            fails = isinstance(source, PlayedSource) and source.bitmap is DEFAULT_MEMORY_BITMAP
             self.invoke(index, kind, name, arguments, fails=fails)
 
     def translate(self, record) -> list[tuple[str, dict[str, object]]]:

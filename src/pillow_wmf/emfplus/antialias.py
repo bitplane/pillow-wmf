@@ -12,10 +12,10 @@ them into pixels.
 from array import array
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from itertools import chain
+from itertools import chain, islice
 from operator import itemgetter
 
-from ..budget import charge_bitmap_work
+from ..budget import charge_bitmap_work, hold_memory
 from ..geometry import Polygon, gathered
 from .constants import SmoothingMode
 from .scan import Clip, fill
@@ -44,6 +44,9 @@ WHOLE_PIXELS = Grid(1, 1)
 NO_CUTS: set[int] = set()
 EDGE_WORK = 25  # Of an edge in a row of samples.
 FEW_EDGES = 1 << 14  # So few take no more than some megabytes.
+EDGE_BYTES = 32  # Of each of many.
+MOST_EDGES = 1 << 24
+SAMPLE_BYTES = 4
 
 
 def grid_of(mode: int) -> Grid | None:
@@ -150,6 +153,13 @@ class _ManyEdges(_Edges):
         self._starts = sorted(self._starting, reverse=True)
         self._end = max(self._ends, default=0)
 
+    def edges(self, end: int) -> Iterator[tuple[int, ...]]:
+        """The edges as they were given, which are forgotten meanwhile. ``end`` is that of the rows."""
+        while self._starts:
+            start = self._starts.pop()
+            for x, y, fall, run in _fours(self._starting.pop(start)):
+                yield start, min(y + abs(fall) + 15 >> 4, end), x, y, abs(fall), run, 1 if fall > 0 else -1
+
     def _leave(self, row: int) -> None:
         """Forget the edges that end above a row."""
         if row in self._ends:
@@ -182,18 +192,62 @@ class _ManyEdges(_Edges):
             elif at > last:
                 at = last
             turns[at] = turns.get(at, 0) + direction
-        counted = -1 if self._winding else 1  # The bits of a winding number that count.
-        parts = []
-        winding = start = 0
-        for at in sorted(turns):
-            inside = winding & counted
-            winding += turns[at]
-            if not inside:
-                start = at
-            elif not winding & counted:
-                parts.append((start, at))
         upright = active and not any(active[3::4])
-        return parts, min(chain(self._ends, self._starts[-1:])) if upright else row + 1
+        below = min(chain(self._ends, self._starts[-1:])) if upright else row + 1
+        return _turned(sorted(turns.items()), self._winding), below
+
+
+class _Turns(_Edges):
+    """The same for a shape with so many edges that what the winding changes by at each sample takes less than they do."""
+
+    def __init__(self, edges: Iterable[tuple[int, ...]], winding: bool, first: int, last: int):
+        self._winding, self._first = winding, first
+        self._rows: dict[int, array] = {}
+        for start, stop, x, y, fall, run, direction in edges:
+            charge_bitmap_work(EDGE_WORK * (stop - start))
+            place, step, scale = -x * fall - (16 * start - y) * run, 16 * run, 16 * fall
+            for row in range(start, stop):
+                if row not in self._rows:
+                    self._rows[row] = array("i", bytes(SAMPLE_BYTES * (last - first + 1)))
+                at = -(place // scale)
+                self._rows[row][min(max(at, first), last) - first] += direction
+                place -= step
+        self._starts = sorted(self._rows, reverse=True)
+
+    def following(self, row: int) -> int | None:
+        return self._starts[-1] if self._starts else None
+
+    def cross(self, row: int) -> tuple[list[tuple[int, int]], int]:
+        if not self._starts or self._starts[-1] != row:
+            return [], row + 1
+        turns = self._rows.pop(self._starts.pop())
+        return _turned(((at, turn) for at, turn in enumerate(turns, self._first) if turn), self._winding), row + 1
+
+
+def _turned(turns: Iterable[tuple[int, int]], winding: bool) -> list[tuple[int, int]]:
+    """The parts of a row that are inside, by what the winding number changes by at each place, in order."""
+    counted = -1 if winding else 1  # The bits of the number that count.
+    parts = []
+    number = start = 0
+    for at, turn in turns:
+        inside = number & counted
+        number += turn
+        if not inside:
+            start = at
+        elif not number & counted:
+            parts.append((start, at))
+    return parts
+
+
+def _many(edges: Iterator[tuple[int, ...]], winding: bool, across: tuple[int, int], down: tuple[int, int]) -> _Edges:
+    """Any number of edges, in rows of samples ``down`` from one to another, in whichever way takes less memory."""
+    samples = (across[1] - across[0] + 1) * (down[1] - down[0])
+    most = min(max(FEW_EDGES, samples * SAMPLE_BYTES // EDGE_BYTES), MOST_EDGES)
+    few = _ManyEdges(islice(edges, most), winding, *across)
+    if (further := next(edges, None)) is None:
+        return few
+    hold_memory(SAMPLE_BYTES * samples)
+    return _Turns(chain(few.edges(down[1]), (further,), edges), winding, *across)
 
 
 def _fours(numbers: array) -> Iterator[tuple[int, int, int, int]]:
@@ -241,9 +295,10 @@ def coverage(
     else:
         left, top, right, bottom = clip
         figures, many = gathered(figures, FEW_EDGES)
-        edges = _edges(figures, top * grid.rows, bottom * grid.rows, grid)
+        down = top * grid.rows, bottom * grid.rows
+        edges = _edges(figures, *down, grid)
         across = left * grid.columns, right * grid.columns
-        edges = _ManyEdges(edges, winding, *across) if many else _Edges(edges, winding, *across)
+        edges = _many(edges, winding, across, down) if many else _Edges(edges, winding, *across)
         rows = _rows(edges, top * grid.rows, grid.rows, cuts=numbered)
     return _numbered(rows) if numbered else (item[:4] for item in rows)
 

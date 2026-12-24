@@ -9,7 +9,14 @@ from itertools import chain, pairwise, starmap
 from PIL import Image
 
 from .bitmap import RejectedBitmap
-from .budget import GeometryBudget, charge_bitmap_work, charge_geometry_points, charge_painting, recall
+from .budget import (
+    GeometryBudget,
+    charge_bitmap_work,
+    charge_geometry_points,
+    charge_painting,
+    hold_memory,
+    recall,
+)
 from .clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines, too_far, too_tall
 from .constants import (
     BS_HATCHED,
@@ -42,7 +49,15 @@ from .execution import CREATED_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from .geometry import Curves, DevicePath, extent, made, union
 from .gradient import mesh_triangles
-from .limits import DEFAULT_LIMITS, Limits
+from .limits import (
+    DEFAULT_LIMITS,
+    POLY_DRAW_BYTES,
+    POLYGON_BYTES,
+    RECTANGLE_BYTES,
+    VERTEX_BYTES,
+    WIDENED_POINT_BYTES,
+    Limits,
+)
 from .mapping import Mapping
 from .numeric import float32, int32
 from .objects import FontRequest, RegionOutline
@@ -446,6 +461,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             return region.polygons
         if region is None or any(map(too_far, region.rectangles)):
             return None
+        hold_memory(RECTANGLE_BYTES * len(region.rectangles))
         return RegionMask.from_rectangles(region.rectangles)
 
     _apply_create_region = _store_object
@@ -620,6 +636,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         points, types = a["points"], a["types"]
         if len(types) != len(points):
             raise InvalidOperation("PolyDraw needs one type per point")
+        hold_memory(POLY_DRAW_BYTES * len(points))
         figures, figure = [], []
         position = start = None  # The current position, which the transform may still move.
         index = 0
@@ -682,6 +699,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         # Dropping short contours would incorrectly draw the valid ones.
         if any(len(points) < 2 for points in polygons):
             return
+        hold_memory(POLYGON_BYTES * len(polygons))
         paths = tuple(self._mapped_path(points) for points in polygons)
         self._paint_polygons(made(partial(DevicePath.polyline, closed=True), paths))
 
@@ -698,6 +716,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         size = {0: 2, 1: 2, 2: 3}.get(a["mode"])
         if size is None:
             raise InvalidOperation(f"Gradient mode {a['mode']}")
+        hold_memory(VERTEX_BYTES * len(a["vertices"]))
         for mesh in a["meshes"]:
             if len(mesh) != size or not all(0 <= index < len(a["vertices"]) for index in mesh):
                 raise InvalidOperation("Gradient mesh index out of range")
@@ -746,7 +765,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._state.use_pen()
         saved = self._state.snapshot()
         self._state.saved_clips = self.clip_bytes
-        self._geometry_budget.keep(self._state.saved_clips)
+        self._geometry_budget.keep(self._state.saved_clips, len(self._saved))
         return saved
 
     def _restore_saved_state(self, state):
@@ -1087,8 +1106,15 @@ class RasterContext(ExecutionContext[DrawingState]):
         if not self._completed_path() or self._state.pen.cosmetic:
             return
         # Each figure, flattened, becomes the closed outlines its pen strokes.
-        outlines = self._painter().widened_outlines(self._state.path_figures(close=False))
-        charge_geometry_points(sum(map(len, outlines)))
+        figures = self._state.path_figures(close=False)
+        # Each line has at least the corners of a rectangle.
+        hold_memory(4 * WIDENED_POINT_BYTES * sum(len(figure.commands) for figure in figures))
+        outlines, points = [], 0
+        for outline in self._painter().widened_outlines(figures):
+            points += len(outline)
+            hold_memory(WIDENED_POINT_BYTES * points)
+            outlines.append(outline)
+        charge_geometry_points(points)
         self._state.path = RecordedPath(
             (DevicePath.polyline(outline, closed=True).commands, True) for outline in outlines if outline
         )

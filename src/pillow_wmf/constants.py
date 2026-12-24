@@ -14,6 +14,7 @@ PS_GEOMETRIC = 0x10000
 BS_SOLID = 0
 BS_NULL = 1
 BS_HATCHED = 2
+HS_API_MAX = 6  # Hatches from here on are GDI's internal solid ones.
 BS_PATTERN = 3
 BS_DIBPATTERN = 5
 BS_DIBPATTERNPT = 6

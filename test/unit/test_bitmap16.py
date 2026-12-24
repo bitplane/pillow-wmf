@@ -3,6 +3,7 @@ from struct import pack, pack_into
 from time import process_time
 
 import pytest
+from verbatim_recorder import EagerRecorder
 
 from pillow_wmf import FormatError, Limits, Metafile, PlaceableHeader, RasterContext, Recorder, play
 from pillow_wmf.bitmap import RejectedBitmap, RGBBitmap
@@ -263,7 +264,7 @@ DEVICE_FORMATS = ((1, 1), (1, 2), (2, 2), (1, 4), (1, 7), (1, 8), (2, 4), (1, 12
 
 def _legacy_bitmaps():
     """A WMF with each format as a transfer's bitmap and as a pattern brush."""
-    dc = Recorder()
+    dc = EagerRecorder()
     width, height = 3, 2
     for planes, bits in DEVICE_FORMATS:
         stride = ((width * planes * bits + 15) // 16) * 2

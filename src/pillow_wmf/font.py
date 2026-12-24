@@ -37,7 +37,7 @@ from .raster_font import RasterFont, Strike
 from .shaping import ArabicShaper
 from .smoothing import CLEARTYPE_ROWS
 from .strikes import lent_sizes, strike_ems, strike_sizes
-from .symbol import WINDOWS_SYMBOL_BYTES
+from .symbol import WINDOWS_SYMBOL_BYTES, fitted_symbol
 from .text_math import glyph_rotation
 from .transformed_font import TransformedFont, device_box, fills_outlines, pixels_per_em
 from .vertical_face import VERTICAL_CODEPAGES, TurnedExtents, TurnedGlyphs, vertical_feature
@@ -404,8 +404,8 @@ class FontFace:
 
     @classmethod
     def bundled_symbol(cls) -> "FontFace":
-        """Wine's unmodified Symbol face, retaining its legacy symbol cmap."""
-        face = cls(files("pillow_wmf").joinpath("fonts", "symbol", "symbol.ttf").read_bytes())
+        """Wine's Symbol face with the measures of Windows' one, retaining its legacy symbol cmap."""
+        face = cls(fitted_symbol())
         face.cmap = {0xF000 | byte: face.cmap[0xF000 | byte] for byte in WINDOWS_SYMBOL_BYTES}
         return face
 
@@ -586,22 +586,26 @@ class FontFace:
         """The whole-pixel em of an upright cell in a font with a VDMX table, and whether the table lists it.
 
         It is the first em whose cell is as high, or else the last before a
-        higher cell. Where the table skips the em between those two, and past
-        its ends, the cells follow from the font's proportions, rounded.
+        higher cell. Where the table skips the em that the font's proportions
+        give, rounded, it is that one, and the cell follows from them as well.
+        So it is below the table, down from an em whose listed cell is too high.
         Turned text never looks there.
         """
+        whole = ceil(Fraction((2 * pixels + 1) * self.units_per_em, 2 * (self.ascent + self.descent))) - 1
+        cells = {em: ascent - bottom for em, (ascent, bottom) in self.device_metrics.items()}
         previous = None
-        for em, (ascent, bottom) in self.device_metrics.items():
-            if ascent - bottom == pixels:
+        for em, cell in cells.items():
+            if cell == pixels:
                 return em, True
-            if ascent - bottom > pixels:
-                if previous == em - 1:
+            if cell > pixels:
+                if previous == em - 1 and whole in cells:
                     return previous, True
                 break
             previous = em
-        higher = Fraction((2 * pixels + 1) * self.units_per_em, 2 * (self.ascent + self.descent))
+        while cells.get(whole, 0) > pixels:
+            whole -= 1
         # The driver realizes no em shorter than 2 pixels.
-        return max(2, ceil(higher) - 1), False
+        return max(2, whole), False
 
     def at_size(
         self,

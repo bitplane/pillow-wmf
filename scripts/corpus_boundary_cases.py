@@ -1,6 +1,6 @@
 """Synthetic colour and state boundaries observed in external WMF corpora."""
 
-from pillow_wmf import Recorder
+from verbatim_recorder import EagerRecorder as Recorder
 
 
 def color_cases():

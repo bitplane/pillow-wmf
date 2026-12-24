@@ -4,8 +4,9 @@ from io import BytesIO
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Font, Recorder
+from pillow_wmf import Font
 
 FAMILY = "Pillow WMF Environment"
 OEM_PAGES = (437, 708, 720, 737, 775, 850, 852, 855, 857, 858, 860, 861, 862, 863, 864, 865, 866, 869)

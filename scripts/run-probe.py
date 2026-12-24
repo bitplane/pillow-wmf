@@ -195,6 +195,7 @@ PROBES = {
         "probe-windows-damaged-recording.py", ("--output", "damaged-recording"), "damaged-recording"
     ),
     "opengl": Probe("probe-windows-opengl.py", ("--output", "opengl"), "opengl"),
+    "face-metrics": Probe("probe-windows-face-metrics.py", output="face-metrics"),
     "missing-styles": Probe("probe-windows-missing-styles.py", ("--output", "missing-styles"), "missing-styles"),
 }
 

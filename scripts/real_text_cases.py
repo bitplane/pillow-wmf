@@ -4,7 +4,8 @@ import hashlib
 from pathlib import Path
 from urllib.request import urlopen
 
-from pillow_wmf import Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
 from pillow_wmf.wmf.objects import Font
 
 BASE = "https://raw.githubusercontent.com/notofonts/noto-fonts/ffebf8c1ee449e544955a7e813c54f9b73848eac/"

@@ -5,8 +5,8 @@ from pathlib import Path
 from struct import pack
 
 from fontTools.ttLib import TTFont
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Recorder
 from pillow_wmf.wmf.objects import Font
 from pillow_wmf.wmf.variable import ExtTextOut
 

@@ -27,11 +27,15 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
 
     Replaying the recording draws the live image except where Windows parts
     the two as well. A WMF plays a charset 254 (UTF-8) font as
-    DEFAULT_CHARSET, so its text may replay differently. A brush of GDI's
-    internal hatches 8 to 11, which paints in the text or background colour,
-    is recorded as a solid brush of its own colour. A DIB_PAL_INDICES pattern
-    pen is created live, but EMF playback creates none, so its lines replay
-    in the pen selected before it.
+    DEFAULT_CHARSET, so its text may replay differently. An EMF holds a brush
+    of GDI's internal hatches 8 to 11, which paints in the text or background
+    colour, as a solid brush of its own colour. A DIB_PAL_INDICES pattern pen
+    is created live, but EMF playback creates none, so its lines replay in the
+    pen selected before it.
+
+    A WMF holds bitmaps of 16 and 32 bits in 24, as Windows records them, which
+    HALFTONE can draw a little differently. A recorder made with ``as_windows``
+    also leaves out what Windows does, which a replay then lacks.
 
     An EMF played into the pair is drawn whole, so that the recording holds it
     whole. Played into a drawing alone, it leaves out the records whose bounds

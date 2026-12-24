@@ -85,8 +85,8 @@ with Image.open("survey.emf") as image:
 ```
 
 Its records are read as they are drawn, so the largest of them says how much
-memory it takes: a plain line of a million points takes about 40 MB, a smooth line
-or a thin curve of GDI+ with as many up to 270 MB, and a wide curve about 650 MB.
+memory it takes: a plain line of a million points takes about 40 MB, and a smooth,
+wide or curved one of GDI+ up to about 400 MB.
 
 Images in mode 1, L, P or RGB can be saved in either format, as one bitmap:
 

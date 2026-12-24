@@ -599,7 +599,7 @@ def emf_text_bytes(font=None, *, scales=RECORDED_SCALES, mode=1, stock=None, zoo
 
 def wmf_text_bytes():
     """A WMF drawing the probe text at (16, 24) with the playback DC's font."""
-    from pillow_wmf import Recorder
+    from verbatim_recorder import EagerRecorder as Recorder
 
     recorder = Recorder()
     recorder.set_background_color(0xC0C0C0)

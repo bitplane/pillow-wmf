@@ -20,6 +20,9 @@ class SavedStates[T]:
         self._room = TABLE
         self._made = 0
 
+    def __len__(self) -> int:
+        return len(self._stack)
+
     @property
     def last(self) -> T | None:
         return self._stack[-1][2] if self._stack else None

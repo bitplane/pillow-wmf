@@ -69,6 +69,35 @@ def test_only_a_mirrored_page_turns_the_box_that_a_figure_is_built_on(state, exp
         assert mapping.shape_box(*box, clockwise=True) == (left, bottom, right, top)
 
 
+@pytest.mark.parametrize("path", [False, True])
+@pytest.mark.parametrize("pen", [(5, 0, 0), (0, 0, 0xFF)])
+@pytest.mark.parametrize(
+    "state", [{}, {"layout": 1}, {"graphics_mode": 2}, {"viewport_extent": (-64, 64), "viewport_origin": (64, 0)}]
+)
+@pytest.mark.parametrize("shape", ["rectangle", "ellipse", "round_rect", "arc", "chord", "pie"])
+def test_a_shape_is_the_same_whichever_edges_of_its_box_come_first(shape, state, pen, path):
+    def draw(left, top, right, bottom):
+        dc = RasterContext(64, 64)
+        dc.set_map_mode(8)
+        dc.set_window_extent(64, 64)
+        dc.set_viewport_extent(64, 64)
+        for name, value in state.items():
+            getattr(dc, f"set_{name}")(*(value if isinstance(value, tuple) else (value,)))
+        dc.select_object(dc.create_pen(*pen))
+        dc.select_object(dc.create_brush(0, 0xFF00, 0))
+        if path:
+            dc.begin_path()
+        extra = {"rectangle": (), "ellipse": (), "round_rect": (9, 7)}.get(shape, (60, 5, 2, 50))
+        getattr(dc, shape)(left, top, right, bottom, *extra)
+        if path:
+            dc.end_path()
+            dc.stroke_and_fill_path()
+        return dc.image.tobytes()
+
+    expected = draw(5, 9, 56, 40)
+    assert draw(56, 9, 5, 40) == draw(5, 40, 56, 9) == draw(56, 40, 5, 9) == expected
+
+
 @pytest.mark.parametrize("width", (3, 4))
 def test_an_inside_frame_pen_insets_each_corner_by_itself(width):
     mapping = Mapping(window_extent=(128, 128), viewport_extent=(142, 128))

@@ -6,6 +6,8 @@ from typing import ClassVar, TypeVar
 
 from .._values import freeze_fields
 from ..binary import FormatError, Reader, pack
+from ..budget import hold_memory
+from ..limits import REGION_NODE_BYTES
 from .constants import REGION_LEAF, CombineMode, ObjectType, RegionNodeType
 from .objects import GraphicsObject, pack_sized_object, read_sized_object, register
 from .paths import Path
@@ -114,6 +116,7 @@ class Region(GraphicsObject):
         children = reader.unpack("I")[0]
         if children >= reader.remaining // 4:
             raise FormatError("Invalid region node count")
+        hold_memory(REGION_NODE_BYTES * children)
         nodes = []
         missing = 1
         while missing:

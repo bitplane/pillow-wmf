@@ -1,6 +1,7 @@
 """Pixel painting against a surface and explicitly supplied drawing state."""
 
 from bisect import bisect_right
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache, partial, reduce
 from itertools import chain, islice, pairwise
@@ -980,12 +981,12 @@ class RasterPainter:
             pen.width,
         )
 
-    def widened_outlines(self, paths: tuple[DevicePath, ...]) -> list[Polygon]:
+    def widened_outlines(self, paths: tuple[DevicePath, ...]) -> Iterator[Polygon]:
         """WidenPath's closed outlines, as the native widener builds them."""
         if self.state.pen.geometric and self.state.pen.pattern:
-            dashes = [dash for path in paths for dash in self._dashes(widener_segments(path), path.closed)]
-            return [points for points, _, _ in widen_dashes(self.widen_shape, dashes)]
-        return [points for points, _ in widen(self.widen_shape, paths)]
+            dashes = (dash for path in paths for dash in self._dashes(widener_segments(path), path.closed))
+            return (points for points, _, _ in widen_dashes(self.widen_shape, dashes))
+        return (points for points, _ in widen(self.widen_shape, paths))
 
     def _widen_visible(self, paths: tuple[DevicePath, ...], outlines: Outlines, *, miter=False) -> None:
         """Add outlines that wind as WidenPath's do on the surface.

@@ -7,7 +7,7 @@ anti-aliased rasteriser starts from the same ``polygons``.
 from collections.abc import Iterable, Iterator
 from itertools import starmap
 
-from ..budget import charge_geometry_points
+from ..budget import charge_geometry_points, hold_memory
 from ..constants import ALTERNATE, WINDING
 from ..geometry import CurveRules, Point, Polygon, coverage_spans, flatten_cubic, kept, stretch
 from .outline import BEZIER, CLOSE, KIND, LINE, START, Figure, Outline
@@ -18,6 +18,7 @@ type Span = tuple[int, int, int]  # Row, first pixel, end.
 
 # GDI+ flattens finer than GDI, and leaves a margin before it changes to 64-bit arithmetic.
 CURVES = CurveRules(initial_error=0x6000, small_span=0x4000 - 16)
+FLAT_POINT_BYTES = 32  # Of each that curves are flattened to.
 
 
 def fixed_points(outline: Outline, matrix: Matrix) -> Polygon:
@@ -84,7 +85,10 @@ def flattened(outline: Outline, matrix: Matrix, clip: Clip | None = None) -> Out
     types = bytearray()
 
     def points():
+        held = 0
         for vertices, closed in polygons(outline, matrix, clip):
+            held += len(vertices)
+            hold_memory(FLAT_POINT_BYTES * held)
             types.append(START)
             types.extend(bytes((LINE,)) * (len(vertices) - 1))
             if closed:

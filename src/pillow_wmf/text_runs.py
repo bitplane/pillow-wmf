@@ -571,8 +571,8 @@ class TextRuns(TextRealization):
             extents = [math.floor(Fraction(reach) / Fraction(scale) + Fraction(1, 2)) for reach in reaches]
         else:
             # A scale-only run in GM_ADVANCED takes its extents from the em it asks for, others, and those on
-            # the pages in metric units, from the font driver.
-            em = None if rotating or compatible or self._upward_page() else extent_em
+            # the pages in metric units or under a right-to-left layout, from the font driver.
+            em = None if rotating or compatible or self._upward_page() or self.mapping.rtl else extent_em
             extents = logical_extents(letters, spaces, scale, em=em, rotating=rotating)
         glyph_scale = scale
         if advance_matrix is not None:

@@ -359,10 +359,14 @@ class _Run:
             # device advances and the extra between them if it has a glyph index, with character
             # extra, or in a face that GDI finds maps a few test characters
             # (``FontFace.whole_advances``), otherwise by the logical units they round to.
+            # On a reflected page the alignment moves that point before anything is rounded.
             if (self.extra or self.whole_advances or self.glyph_indices is not None) and self.pens.spaced is not None:
                 exact = self.pens.spaced
-            start = precise[0]
-            return self.aligned_x, [rounded(start + offset) - rounded(start) for offset in exact], rises
+            start, x = precise[0], self.aligned_x
+            if self.reflected:
+                start -= Fraction(self._moved_back(_fixed_steps(exact)[-1]), 16)
+                x = rounded(start)
+            return x, [rounded(start + offset) - rounded(start) for offset in exact], rises
         if not self.advances:
             exact = self.pens.spaced if level else self.turned_pens
             offsets = [rounded(pen) for pen in exact]

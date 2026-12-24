@@ -11,9 +11,13 @@ from pillow_wmf import FontCollection, FontFace
 from pillow_wmf.wmf.objects import Font
 
 
+@pytest.fixture(scope="module")
+def builder():
+    return runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/test_font.py"))
+
+
 @pytest.fixture
-def face():
-    builder = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/test_font.py"))
+def face(builder):
     return FontFace(builder["device_font_bytes"]())
 
 
@@ -36,6 +40,33 @@ def test_device_cells_choose_outline_size_and_line_metrics(face, height, em, met
     raster = face.realize(Font(height=height, quality=3), (1, 1))
     assert raster.font.size.y_ppem == em
     assert (raster.ascent, raster.descent) == metrics
+
+
+# The em, ascent and descent that Windows' GetTextMetrics gave (the
+# ``face-metrics`` probe) for heights that these tables don't have.
+UNLISTED_CELLS = {
+    "Pillow WMF High Start": {
+        **{9: (7, 7, 2), 10: (7, 7, 2), 11: (7, 8, 3), 14: (11, 11, 4), 15: (11, 11, 4)},
+        **{16: (13, 12, 4), 18: (15, 13, 4)},
+    },
+    "Pillow WMF High Gap": {
+        **{9: (7, 7, 2), 11: (9, 8, 3), 16: (13, 12, 4), 17: (13, 13, 4), 18: (13, 13, 4)},
+        **{19: (13, 14, 5), 20: (17, 15, 5), 23: (19, 17, 6), 25: (21, 19, 6)},
+    },
+    "Pillow WMF Low Gap": {
+        **{10: (8, 7, 2), 12: (10, 9, 3), 13: (11, 10, 3), 14: (12, 9, 2), 15: (12, 9, 2)},
+        **{16: (13, 12, 4), 17: (13, 13, 4), 18: (15, 13, 4), 20: (17, 15, 5)},
+    },
+}
+
+
+@pytest.mark.parametrize("family", UNLISTED_CELLS)
+def test_a_cell_that_the_table_lacks_takes_no_em_with_a_higher_one(builder, family):
+    face = FontFace(builder["device_font_bytes"](family, builder["UNEVEN_DEVICE_CELLS"][family]))
+    for height, expected in UNLISTED_CELLS[family].items():
+        font = face.realize(Font(height=height, quality=3), (1, 1))
+        assert (font.pixels_per_em, font.ascent, font.descent) == expected, height
+        assert font.font.size.y_ppem == expected[0], height
 
 
 @pytest.mark.parametrize("height,em", [(2, 2), (3, 2), (5, 4), (8, 7), (9, 7), (15, 12), (16, 13)])

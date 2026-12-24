@@ -5,8 +5,8 @@ both renderers draw outlines, which follow the page like any font's.
 """
 
 from emf_feature_fixtures import ext_text_w
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Recorder
 from pillow_wmf.emf import Metafile, fixed
 
 STOCK_OBJECT = 0x80000000

@@ -44,9 +44,11 @@ from ..constants import (
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
     ETO_OPAQUE,
+    ETO_PDY,
     FLOODFILLBORDER,
     GM_ADVANCED,
     GM_COMPATIBLE,
+    HS_API_MAX,
     MM_ANISOTROPIC,
     MM_ISOTROPIC,
     MM_TEXT,
@@ -55,6 +57,7 @@ from ..constants import (
     RGN_AND,
     RGN_COPY,
     RGN_DIFF,
+    SRCCOPY,
     STOCK_OBJECT,
 )
 from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure
@@ -65,11 +68,11 @@ from ..limits import (
     DEFAULT_MAX_GEOMETRY_POINTS,
     DEFAULT_MAX_PAINTED_PIXELS,
 )
-from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
-from ..mapping import fixed as to_fixed
+from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
 from ..numeric import float32, int32
-from ..objects import BitmapData, FontRequest, RegionGeometry
+from ..objects import BitmapData, FontRequest, PlayedSource, RegionGeometry
 from ..paint import uses_source
+from ..palette import PC_EXPLICIT, PaletteIndex
 from ..raster import RasterContext
 from ..raster_state import (
     BOX_SHAPES,
@@ -83,12 +86,13 @@ from ..raster_state import (
     ext_pen_created,
     make_ext_pen,
     make_pen,
+    pen_style,
 )
-from ..stroke import frame_pen, realize_pen, stroke_reach, widened_box
+from ..stroke import frame_pen, is_hairline, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
 from ..text_preparation import text_path_figures
 from ..trace import TraceContext
-from ..transfer import monochrome_pattern
+from ..transfer import is_monochrome, monochrome_pattern
 from ..world import MWT_IDENTITY, MWT_SET
 from . import bitmaps, fixed, text, variable
 from .dib import (
@@ -102,6 +106,9 @@ from .dib import (
     packed_bitmap,
     pattern_marker,
     recorded_dib,
+    source_rectangle,
+    transferred_part,
+    with_every_colour,
 )
 from .file import Metafile
 from .objects import FACE_NAME_BYTES, LogFont
@@ -114,8 +121,6 @@ BLACK_PEN = 7
 # then a design vector with no axes.
 FONT_EXTENSION = bytes(256) + struct.pack("<II", 0x08007664, 0)
 NULL_BRUSH = 5
-# Hatches from here on are GDI's internal solid ones.
-HS_API_MAX = 6
 PT_MOVETO = 6
 # Native recordings on the reference display carry its size at 96 DPI in the
 # header's micrometre extension rather than the rounded millimetres.
@@ -205,11 +210,6 @@ def _spanned(points) -> Rect | None:
     """The pixels whose corners lie between 28.4 points, the far edges left out."""
     left, top, right, bottom = ((edge + 15) >> 4 for edge in _box(points))
     return (left, top, right - 1, bottom - 1) if left < right and top < bottom else None
-
-
-def _mirrored(a) -> bool:
-    """Whether a blend has a negative size, with which it draws nothing."""
-    return min(a["width"], a["height"], a["src_width"], a["src_height"]) < 0
 
 
 def _box(points) -> Rect | None:
@@ -324,14 +324,12 @@ class _File:
     free: tuple[int, ...] = ()
     capacity: int = 1
     bounds: Rect | None = None
+    # What was drawn since by calls whose records have no bounds of their own.
+    pending: Rect | None = None
     # Every colour written to a palette record, for the EOF palette, in order.
     colours: dict = field(default_factory=dict)
     # The arc direction the file last recorded.
     arc_direction: int = 1
-    # Whether the DC has ever held a non-identity world transform. From then
-    # on GM_COMPATIBLE curved shapes keep their far edges in their bounds,
-    # whatever transform follows.
-    world_transformed: bool = False
 
 
 @dataclass
@@ -348,6 +346,10 @@ class _State(DrawingState):
     clip_box: Rect | None = None
     # The meta region's, which clips as well and which nothing but RestoreDC widens.
     meta_box: Rect | None = None
+    # Whether the DC has held a non-identity world transform. From then on
+    # GM_COMPATIBLE curved shapes keep their far edges in their bounds,
+    # whatever transform follows, until RestoreDC.
+    world_transformed: bool = False
 
     transform_changed: bool = False
     recording = True
@@ -374,9 +376,10 @@ class _State(DrawingState):
         pen = self.pen_object
         geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
         geometric = geometric and bool(pen.realize[1]["style"] & 0x00010000)
-        width = abs(pen.width * self.mapping.linear_scale[0])
-        # A plain pen narrower than a pixel and a half draws a one-pixel line.
-        thin = 0 < width <= 1 if geometric else to_fixed(width) < 24
+        if geometric:
+            thin = 0 < abs(pen.width * self.mapping.linear_scale[0]) <= 1
+        else:
+            thin = is_hairline(pen.width, self.mapping)
         if pen.style == PS_NULL or thin:
             return (0, 0)
         miter_limit = self.miter_limit if pen.miter or (frame and not geometric) else None
@@ -384,7 +387,12 @@ class _State(DrawingState):
 
 
 class Recorder(TraceContext):
-    """A recording DC emulator producing native-shaped EMF records."""
+    """A recording DC emulator producing native-shaped EMF records.
+
+    Explicit palette entries, which draw black, stay explicit. With
+    ``as_windows`` they don't, as when Windows records, and a replay draws them
+    in their colours.
+    """
 
     scale_rounding = staticmethod(float32)
 
@@ -394,8 +402,10 @@ class Recorder(TraceContext):
         device: ReferenceDevice = RECORDING_DEVICE,
         trace_calls: bool = False,
         fonts: FontCollection | None = None,
+        as_windows: bool = False,
     ):
         super().__init__(trace_calls=trace_calls)
+        self._as_windows = as_windows
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts
         self.device = device
@@ -445,14 +455,14 @@ class Recorder(TraceContext):
 
     def fail(self, call: Call) -> None:
         a = call.kwargs
-        if call.name in ("stretch_dib", "set_dib_to_device"):
+        if call.name in ("stretch_dib", "set_dib_to_device") or _from_wmf(a):
             try:
-                *_, faults = recorded_dib(a["source"], a["color_usage"])
+                *_, faults = recorded_dib(a["source"], a.get("color_usage", 0))
             except RejectedBitmap:
                 return
             if faults:  # Otherwise it is only the player that makes nothing of the bitmap.
                 self.invoke(call)
-        elif a.get("source") is DEFAULT_MEMORY_BITMAP:
+        elif isinstance(a.get("source"), PlayedSource):
             self.invoke(call)
 
     def is_null_object(self, handle: Handle) -> bool:
@@ -512,19 +522,21 @@ class Recorder(TraceContext):
         one pixel; in GM_ADVANCED the mapped edges are used as they are. Once
         the DC has held a non-identity world transform, a ``curved`` shape's
         box keeps its GM_COMPATIBLE edges. Under rotation or shear the box
-        spans the pixels its four corners' exact positions lie across; the far
-        edges are exclusive except for a ``closed`` box (a GM_ADVANCED
-        rectangle includes its lower-right edges).
+        spans the pixels its four corners' exact positions lie across, the
+        last corner completed from the other three; the far edges are exclusive
+        except for a ``closed`` box (a GM_ADVANCED rectangle includes its
+        lower-right edges).
         """
         if state.mapping.rotated:
-            corners = ((left, top), (right, top), (right, bottom), (left, bottom))
-            exact = [_wrapped(state.mapping.figure_point(x, y)) for x, y in corners]
+            corners = ((left, top), (right, top), (left, bottom))
+            exact = first, across, down = [_wrapped(state.mapping.figure_point(x, y)) for x, y in corners]
+            exact.append(tuple(a + b - c for a, b, c in zip(across, down, first, strict=True)))
             xs, ys = [x for x, _ in exact], [y for _, y in exact]
             inset = 0 if closed else 1
             return min(xs) >> 4, min(ys) >> 4, ((max(xs) + 15) >> 4) - inset, ((max(ys) + 15) >> 4) - inset
         place = state.mapping.region_point if closed else state.mapping.device_point
         x0, y0, x1, y1 = _box((_pixel(place(left, top)), _pixel(place(right, bottom))))
-        if state.mapping.graphics_mode == GM_COMPATIBLE and not (curved and state.file.world_transformed):
+        if state.mapping.graphics_mode == GM_COMPATIBLE and not (curved and state.world_transformed):
             x1, y1 = x1 - 1, y1 - 1
             if x1 < x0 or y1 < y0:
                 return None
@@ -544,17 +556,18 @@ class Recorder(TraceContext):
     def _shape_box(self, state: _State, a) -> tuple[Rect, Rect | None]:
         """A shape's logical box, and the box its record holds.
 
-        In GM_COMPATIBLE both have their edges in device order. The record's
-        go to 28.4 device units and back, the far ones moved in by a pixel. A
-        shape less than a pixel wide or high has no record. It still counts
-        in the bounds if it is drawn.
+        In GM_COMPATIBLE both have their edges in device order, but under
+        rotation or shear only the record's. Those go to 28.4 device units and
+        back, the far ones moved in by a pixel. A shape less than a pixel wide
+        or high has no record. It still counts in the bounds if it is drawn.
         """
         left, top, right, bottom = (a[key] for key in ("left", "top", "right", "bottom"))
         if state.mapping.graphics_mode != GM_COMPATIBLE:
             return (left, top, right, bottom), (left, top, right, bottom)
-        across, down = self._reversed(state)
-        left, right = sorted((left, right), reverse=across)
-        top, bottom = sorted((top, bottom), reverse=down)
+        if not state.mapping.rotated:
+            across, down = self._reversed(state)
+            left, right = sorted((left, right), reverse=across)
+            top, bottom = sorted((top, bottom), reverse=down)
         near, far = (_wrapped(point) for point in state.mapping.fixed_points(((left, top), (right, bottom))))
         x0, y0, x1, y1 = _box((near, far))  # They are out of order if they wrapped.
         near, far = (x0, y0), (x1 - 16, y1 - 16)
@@ -631,10 +644,20 @@ class Recorder(TraceContext):
         return box and tuple(map(int32, box))
 
     def _draw(self, state: _State, box: Rect | None) -> None:
-        """Account a drawn device box in the header bounds, which only count what the clip region lets through."""
-        box = self._clipped(state, box)
-        if box is not None:
-            state.file = replace(state.file, bounds=_union(state.file.bounds, box))
+        """Account the device box of a figure whose record has no bounds."""
+        state.file = replace(state.file, pending=_union(state.file.pending, box))
+
+    def _bounds(self, state: _State) -> Rect | None:
+        """The header's bounds, which only count what the clip region lets through.
+
+        GDI clips the box around all pending figures, not each of them. One
+        that lies outside the clip region can so widen that box within it.
+        """
+        return _union(state.file.bounds, self._clipped(state, state.file.pending))
+
+    def _settle(self, state: _State, bounds: Rect | None = None) -> None:
+        """Account a record's own ``bounds``, already clipped, after what is pending."""
+        state.file = replace(state.file, bounds=_union(self._bounds(state), bounds), pending=None)
 
     # Translation -------------------------------------------------------------
 
@@ -656,6 +679,8 @@ class Recorder(TraceContext):
         clip_region = name in ("select_clip_region", "ext_select_clip_region") and a["region"] is not None
         if clip_region and self._object(state, a["region"]).null:
             a = a | {"region": None}  # As NULL: RGN_COPY resets the clip.
+        if name in _CLIP_CALLS:
+            self._settle(state)
         state.use_transform(name)
         if name in TEXT_CALLS:
             state.realize_font()
@@ -672,8 +697,7 @@ class Recorder(TraceContext):
         if name == "set_map_mode" and a["mode"] == state.mapping.mode != MM_ISOTROPIC:
             return []  # Nothing changes, and only MM_ISOTROPIC is written again.
         getattr(state, name)(**a)
-        if state.mapping.world != IDENTITY_TRANSFORM and not state.file.world_transformed:
-            state.file = replace(state.file, world_transformed=True)
+        state.world_transformed |= state.mapping.world != IDENTITY_TRANSFORM
         record = _STATE_RECORDS.get(name)
         return record(a, state) if record is not None else []
 
@@ -702,7 +726,7 @@ class Recorder(TraceContext):
             state,
             _Object(
                 "pen",
-                lambda slot: fixed.CreatePen(slot, style, width, 0, color),
+                lambda slot: fixed.CreatePen(slot, pen_style(style), width, 0, color),
                 width=width,
                 style=style & 15,
                 realize=("create_pen", dict(a)),
@@ -823,10 +847,17 @@ class Recorder(TraceContext):
 
         self._created(state, _Object("brush", create))
 
+    def _entries(self, palette) -> tuple:
+        """The entries as GDI writes them, without flags; but an explicit one, which draws black, has to stay one."""
+        kept = 0 if self._as_windows else PC_EXPLICIT
+        return tuple((r, g, b, flags & kept) for r, g, b, flags in palette.entries)
+
     def _record_create_palette(self, a, state, records):
-        # Native recording clears the palette entry flags.
         palette = a["palette"]
-        entries = tuple((r, g, b, 0) for r, g, b, _ in palette.entries) if palette is not None else ()
+        if palette is None or not palette.entries:
+            self._created(state, _Object("palette", null=True))  # A failed creation.
+            return
+        entries = self._entries(palette)
         self._created(state, _Object("palette", lambda slot: variable.CreatePalette(slot, entries, 0x300)))
 
     def _record_create_region(self, a, state, records):
@@ -834,7 +865,12 @@ class Recorder(TraceContext):
         if region is None or isinstance(region, RegionGeometry) and any(map(too_far, region.rectangles)):
             self._created(state, _Object("region", null=True))  # A failed creation.
             return
-        self._created(state, _Object("region", region=region))
+        mask = None
+        if isinstance(region, RegionGeometry):
+            with self._budget.activate():
+                mask = RegionMask.from_rectangles(region.rectangles)
+            region = RegionGeometry(tuple(mask.rectangles()))  # As GDI keeps it, whatever it is given.
+        self._created(state, _Object("region", region=region, mask=mask))
 
     def _record_select_object(self, a, state, records):
         handle = a["handle"]
@@ -915,10 +951,11 @@ class Recorder(TraceContext):
                 records.append(
                     self._text_record(state, a["x"], a["y"], "", options | ETO_GLYPH_INDEX, rectangle, (), bounds)
                 )
-                self._draw(state, bounds)  # The rectangle is painted, even inside a path bracket.
+                self._settle(state, bounds)  # The rectangle is painted, even inside a path bracket.
             return
-        units, measured, box, position, fixed_position = self._text_context(state).measure_text(a)
-        recorded = advances or measured
+        if options & ETO_PDY and not advances:
+            return  # The call fails.
+        units, advances, box, position, fixed_position = self._text_context(state).measure_text(a)
         bounds = None
         if box is not None:
             left, top = _pixel(box[:2])
@@ -930,8 +967,8 @@ class Recorder(TraceContext):
             bounds = _union(bounds, opaque)
         # Text in a path paints nothing and records no bounds.
         bounds = None if state.recording_path else self._clipped(state, bounds)
-        records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, recorded, bounds))
-        self._draw(state, bounds)
+        records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, advances, bounds))
+        self._settle(state, bounds)
         state.text_ended(position, fixed_position)
 
     def _record_select_palette(self, a, state, records):
@@ -953,7 +990,7 @@ class Recorder(TraceContext):
         slot = self._selected_palette_slot(state)
         if slot is not None:
             update = a["palette"]
-            records.append(variable.SetPaletteEntries(slot, update.start, tuple(update.entries)))
+            records.append(variable.SetPaletteEntries(slot, update.start, self._entries(update)))
             self._collect(state, update.entries)
 
     def _record_resize_palette(self, a, state, records):
@@ -1001,8 +1038,8 @@ class Recorder(TraceContext):
     def _box_figures(state: _State) -> BoxFigures:
         """The figures of the recording DC as they are drawn, by its transform and arc direction."""
         drawn = DrawingState(replace(state.mapping), arc_direction=state.arc_direction, recording_path=True)
-        if state.pen_object.style == PS_NULL and _world_left(state.mapping):
-            drawn.pen = replace(drawn.pen, style=PS_NULL)  # The shape is then a little larger.
+        if state.pen_object.style == PS_NULL and state.mapping.graphics_mode != GM_ADVANCED:
+            drawn.pen = replace(drawn.pen, style=PS_NULL)  # It makes the shape a little larger.
         elif state.pen_object.style == PS_INSIDEFRAME:
             drawn.pen = _raster_pen(state.pen_object)
         return BoxFigures(drawn)
@@ -1025,7 +1062,7 @@ class Recorder(TraceContext):
         style = state.pen_object.style
         wide = state.extent() != (0, 0)
         if (style == PS_INSIDEFRAME and wide) or (
-            not rectangle and (_world_left(state.mapping) and not state.brush_null if style == PS_NULL else advanced)
+            not rectangle and (not advanced and not state.brush_null if style == PS_NULL else advanced)
         ):
             curved = "ellipse" if record_type is fixed.Ellipse else "round_rect"
             self._draw_figure(state, "rectangle" if rectangle else curved, a)
@@ -1088,10 +1125,10 @@ class Recorder(TraceContext):
         width, pen = 0, state.pen_object
         if pen.style == PS_INSIDEFRAME:
             geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
-            if not realize_pen(pen.width, *state.mapping.linear_scale, geometric=geometric).cosmetic:
+            if geometric or not is_hairline(pen.width, state.mapping):
                 width, inner = pen.width, box
         if state.mapping.graphics_mode == GM_COMPATIBLE and not width:
-            if not state.file.world_transformed:
+            if not state.world_transformed:
                 return self._box_figures(state).compatible_arc(a)
             inner = box
         box, inner = (
@@ -1156,7 +1193,7 @@ class Recorder(TraceContext):
         record_type = narrow if _fits16(points) else wide
         extra = (a["types"],) if "types" in a else ()
         records.append(record_type(bounds or EMPTY_BOX, points, *extra))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
         if to and points:
             if "types" not in a:
                 state.drawn_to(*points[-1])
@@ -1191,9 +1228,12 @@ class Recorder(TraceContext):
         bounds = self._clipped(state, self._line_box(state, flat)) if drawn else None
         record_type = narrow if _fits16(flat) else wide
         records.append(record_type(bounds or EMPTY_BOX, figures))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     def _record_poly_polygon(self, a, state, records):
+        if not a["polygons"]:
+            records.append(variable.PolyPolygon16(EMPTY_BOX, ()))  # The call fails.
+            return
         self._figures(a["polygons"], state, records, variable.PolyPolygon, variable.PolyPolygon16)
 
     def _record_poly_polyline(self, a, state, records):
@@ -1210,8 +1250,9 @@ class Recorder(TraceContext):
 
     def _record_set_pixel(self, a, state, records):
         records.append(fixed.SetPixelV(a["x"], a["y"], a["color"]))
-        x, y = self._device(state, a["x"], a["y"])
-        self._draw(state, (x, y, x, y))
+        place = _wrapped if state.mapping.translation_only else _pixel
+        x, y = place(state.mapping.device_point(a["x"], a["y"]))
+        self._draw(state, (x, y, x, y) if x < 0x7FFFFFFF and y < 0x7FFFFFFF else None)
 
     def _record_flood_fill(self, a, state, records):
         self._record_ext_flood_fill(a | {"mode": FLOODFILLBORDER}, state, records)
@@ -1314,7 +1355,7 @@ class Recorder(TraceContext):
             bounds = self._clipped(state, box and _across((box[:2], box[2:])))
             state.path = None
         records.append(record_type(*(bounds or EMPTY_BOX)))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     def _record_fill_path(self, a, state, records):
         self._consume_path(state, records, fixed.FillPath, stroke=False)
@@ -1446,7 +1487,7 @@ class Recorder(TraceContext):
         brush = self._written(state, a["brush"], records)[0]
         bounds = self._clipped(state, self._drawn_region(state, geometry))
         records.append(variable.FillRgn(bounds=bounds or EMPTY_BOX, brush=brush, region=geometry.data))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     def _record_frame_region(self, a, state, records):
         geometry = self._region(state, a["region"])
@@ -1462,19 +1503,19 @@ class Recorder(TraceContext):
                 region=geometry.data,
             )
         )
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     def _record_paint_region(self, a, state, records):
         geometry = self._region(state, a["region"])
         bounds = self._clipped(state, self._drawn_region(state, geometry))
         records.append(variable.PaintRgn(bounds=bounds or EMPTY_BOX, region=geometry.data))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     def _record_invert_region(self, a, state, records):
         geometry = self._region(state, a["region"])
         bounds = self._clipped(state, self._drawn_region(state, geometry))
         records.append(variable.InvertRgn(bounds=bounds or EMPTY_BOX, region=geometry.data))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     # Transfers
 
@@ -1496,30 +1537,69 @@ class Recorder(TraceContext):
         if state.mapping.rotated:
             corners = ((x, y), (x + width, y), (x + width, y + height), (x, y + height))
             return _spanned(state.mapping.fixed_point(*corner) for corner in corners)
-        return self._transfer_bounds(state, x, y, width, height, mirrored=True)
+        bounds = self._transfer_bounds(state, x, y, width, height)
+        ends = state.mapping.device_point(x, y), state.mapping.device_point(x + width, y + height)
+        dx, dy = (int(a > b) for a, b in zip(*ends, strict=True))
+        return bounds and (bounds[0] + dx, bounds[1] + dy, bounds[2] + dx, bounds[3] + dy)
 
     def _transfer(self, cls, bounds, values, state, records, *blocks):
         """Record a transfer into the device ``bounds``, as far as the clipping lets it draw."""
         bounds = self._clipped(state, bounds)
         values |= zip(bitmaps.BOUNDS, bounds or EMPTY_BOX, strict=True)
         records.append(_offset_record(cls, values, *blocks))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
-    def _blit(self, cls, a, state, records, *, extra=None, mask=None, place=None, draws=True):
+    @staticmethod
+    def _source(a, sizes, transform, state) -> tuple[dict, tuple[bytes, bytes] | None]:
+        """The fields of a source that isn't a DIB, and the part of its bitmap that is written, if it reads any.
+
+        ``sizes`` names the arguments with the width and the height of what is read.
+        """
+        source, place = a["source"], ("src_x", "src_y", *sizes)
+        x, y, width, height = (a[name] for name in place)
+        played = isinstance(source, PlayedSource)
+        if played:
+            record, source = source.record, source.bitmap
+            x, y, width, height = (getattr(record, name) for name in place)
+            transform = tuple(getattr(record, name) for name in bitmaps.SOURCE_XFORM)
+        part, read = None, source_rectangle(transform, x, y, width, height)  # None for a source without a size.
+        if read and (played or all(abs(edge) * 16 < CONVERSION_LIMIT for edge in (x, y, x + width, y + height))):
+            part = transferred_part(source, *read)
+        # Beside its bitmap a source is black, which some operations draw with. Those keep all of it.
+        code = a.get("rop", SRCCOPY) >> 16 & 255
+        draws = code & 0x33 != 0x22 and code != SRCCOPY >> 16
+        block = device_bitmap(source, part, played=played) if part or draws else None
+        part = part or (0, 0)
+        *scales, dx, dy = transform
+        values = dict(zip(bitmaps.SOURCE_XFORM, (*scales, dx - part[0], dy - part[1]), strict=True))
+        values |= dict(zip(place, (x, y, width, height), strict=True))
+        values["background"] = a.get("source_background") or _source_background(source, state)
+        return values, block
+
+    def _blit(
+        self, cls, a, state, records, *, extra, sizes=("width", "height"), transform=IDENTITY_TRANSFORM, mask=None
+    ):
         source = "rop" not in a or uses_source(a["rop"])
         if source and a.get("source") is None:
             return  # The call fails.
         values = {key: a[key] for key in ("x", "y", "width", "height")}
-        values |= {"src_m11": 1.0, "src_m22": 1.0}
-        values |= extra or {}
-        blocks = ()
+        values |= {"src_m11": 1.0, "src_m22": 1.0} | extra
+        blocks, draws, place = (), True, self._transfer_bounds
         if source:
-            values |= {"src_x": a["src_x"], "src_y": a["src_y"], "background": _source_background(a["source"], state)}
-            blocks = (device_bitmap(a["source"]), mask)
+            fields, block = self._source(a, sizes, transform, state)
+            values |= fields
+            if block is None:
+                records = []  # It counts as drawn, but isn't recorded.
+            blocks = (block, mask)
         elif mask is not None:  # MaskBlt keeps it, and the place of the source that it doesn't read.
             values |= {"src_x": a["src_x"], "src_y": a["src_y"]}
+            values |= dict(zip(bitmaps.SOURCE_XFORM, transform, strict=True))
             blocks = (None, mask)
-        bounds = (place or self._transfer_bounds)(state, a["x"], a["y"], a["width"], a["height"])
+        if cls in (bitmaps.AlphaBlend, bitmaps.TransparentBlt):
+            place = self._blend_bounds
+            draws = min(values[name] for name in ("width", "height", *sizes, "src_m11", "src_m22")) >= 0
+            draws &= cls is not bitmaps.AlphaBlend or all(values[name] for name in sizes)
+        bounds = place(state, a["x"], a["y"], a["width"], a["height"])
         self._transfer(cls, bounds if draws else None, values, state, records, *blocks)
 
     def _record_pat_blt(self, a, state, records):
@@ -1556,24 +1636,38 @@ class Recorder(TraceContext):
         pass  # Playback's per-record font scales; a recording DC derives its own.
 
     def _record_dib_bit_blt(self, a, state, records):
+        a = _monochrome_blit(a, state)
+        if _from_wmf(a):
+            self._record_dib_stretch_blt({**a, "src_width": a["width"], "src_height": a["height"]}, state, records)
+            return
         self._blit(bitmaps.BitBlt, a, state, records, extra={"rop": a["rop"]})
 
     def _record_dib_stretch_blt(self, a, state, records):
+        a = _monochrome_blit(a, state)
+        if _from_wmf(a):
+            # Windows plays it with StretchDIBits, which counts the rows from the bottom.
+            src_y = abs(dib_height(a["source"].data) or 0) - a["src_y"] - a["src_height"]
+            self._record_stretch_dib({**a, "src_y": src_y, "color_usage": 0}, state, records)
+            return
         if a["source"] is None or not uses_source(a["rop"]):
             self._record_pat_blt(a, state, records)
             return
-        sizes = {"src_width": a["src_width"], "src_height": a["src_height"], "rop": a["rop"]}
-        self._blit(bitmaps.StretchBlt, a, state, records, extra=sizes)
+        if isinstance(a["source"], PlayedSource) and isinstance(a["source"].record, bitmaps.BitBlt):
+            self._record_dib_bit_blt(a, state, records)  # Its source is scaled.
+            return
+        self._blit(bitmaps.StretchBlt, a, state, records, extra={"rop": a["rop"]}, sizes=("src_width", "src_height"))
 
     def _record_alpha_blend(self, a, state, records):
-        sizes = {"src_width": a["src_width"], "src_height": a["src_height"], "blend": a["blend"]}
-        self._blit(bitmaps.AlphaBlend, a, state, records, extra=sizes, place=self._blend_bounds, draws=not _mirrored(a))
+        extra = {"blend": a["blend"]}
+        self._blit(bitmaps.AlphaBlend, a, state, records, extra=extra, sizes=("src_width", "src_height"))
 
     def _record_transparent_blt(self, a, state, records):
-        if _mirrored(a):
+        source = a["source"].record if isinstance(a["source"], PlayedSource) else None
+        sizes = (source.src_width, source.src_height) if source else (a["src_width"], a["src_height"])
+        if min(a["width"], a["height"], *sizes) <= 0:
             return  # The call fails.
-        sizes = {"src_width": a["src_width"], "src_height": a["src_height"], "transparent": a["transparent"]}
-        self._blit(bitmaps.TransparentBlt, a, state, records, extra=sizes, place=self._blend_bounds)
+        extra = {"transparent": a["transparent"]}
+        self._blit(bitmaps.TransparentBlt, a, state, records, extra=extra, sizes=("src_width", "src_height"))
 
     def _record_mask_blt(self, a, state, records):
         if a["source"] is None:
@@ -1582,44 +1676,51 @@ class Recorder(TraceContext):
         if mask is None and a["mask"] is not None:
             return  # GDI fails a MaskBlt whose mask is not a 1-bpp bitmap.
         extra = {"rop": a["rop"], "mask_x": a["mask_x"], "mask_y": a["mask_y"], "mask_usage": 2}
+        transform = IDENTITY_TRANSFORM
         if a.get("src_size") is not None:
             # A stretched source is a scaling source transform, which an empty destination does not give.
-            across, down = a["src_size"]
-            extra |= {"src_m11": across / (a["width"] or across or 1), "src_m22": down / (a["height"] or down or 1)}
-        self._blit(bitmaps.MaskBlt, a, state, records, extra=extra, mask=mask)
+            across, down = (
+                size / (a[name] or size or 1) for name, size in zip(("width", "height"), a["src_size"], strict=True)
+            )
+            transform = (across, 0.0, 0.0, down, a["src_x"] * (1 - across), a["src_y"] * (1 - down))
+        self._blit(bitmaps.MaskBlt, a, state, records, extra=extra, transform=transform, mask=mask)
 
     def _record_plg_blt(self, a, state, records):
         (x0, y0), (x1, y1), (x2, y2) = a["points"]
         corners = [state.mapping.fixed_point(x, y) for x, y in a["points"]]
         corners.append(tuple(b + c - a for a, b, c in zip(*corners, strict=True)))
         values = {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
-        values |= {key: a[key] for key in ("src_x", "src_y", "src_width", "src_height", "mask_x", "mask_y")}
-        values |= {"src_m11": 1.0, "src_m22": 1.0, "mask_usage": 2}
-        values["background"] = _source_background(a["source"], state)
+        values |= {"mask_x": a["mask_x"], "mask_y": a["mask_y"], "mask_usage": 2}
+        fields, block = self._source(a, ("src_width", "src_height"), IDENTITY_TRANSFORM, state)
+        if block is None:
+            records = []
         mask = None if a["mask"] is None else mask_bitmap(a["mask"], a["mask_usage"])
         if mask is None and a["mask"] is not None:
             return  # GDI fails a PlgBlt whose mask is not a 1-bpp bitmap.
-        self._transfer(bitmaps.PlgBlt, _spanned(corners), values, state, records, device_bitmap(a["source"]), mask)
+        self._transfer(bitmaps.PlgBlt, _spanned(map(_wrapped, corners)), values | fields, state, records, block, mask)
 
     def _record_set_dib_to_device(self, a, state, records):
         usage, first, count = a["color_usage"], a["start_scan"], a["scan_count"]
         height = dib_height(a["source"].data) or 0
         # GDI subtracts without a sign, so a first line past the last one leaves the count as it is.
         lines = min(count, (abs(height) - first) & 0xFFFFFFFF)
-        *block, faults = recorded_dib(a["source"], usage, lines)
+        info, bits, faults = recorded_dib(a["source"], usage, lines)
         if not lines:
             return
+        if not isinstance(a["source"], PlayedSource):
+            info, bits = with_every_colour(a["source"], usage, info, bits)
         values = {key: a[key] for key in ("x", "y", "src_x", "src_y", "start_scan", "scan_count")}
         values |= {"src_width": a["width"], "src_height": a["height"], "usage": usage}
-        x, y = _wrapped(state.mapping.device_point(a["x"], a["y"]))  # Its size is in pixels.
-        bounds = (x, y, x + a["width"] - 1, y + a["height"] - 1)
+        x, y = state.mapping.device_point(a["x"], a["y"])  # Its size is in pixels.
+        left, top, right, bottom = _box(map(_wrapped, ((x, y), (x + a["width"], y + a["height"]))))
+        bounds = (left, top, right - 1, bottom - 1)
         self._transfer(
             bitmaps.SetDIBitsToDevice,
             None if faults & {"size", "planes", "order"} else bounds,
             values,
             state,
             records,
-            block,
+            (info, bits),
         )
 
     def _record_stretch_dib(self, a, state, records):
@@ -1630,6 +1731,8 @@ class Recorder(TraceContext):
             if a["source"] is None or isinstance(a["source"], UnsizedLines):
                 return  # The call fails.
             *block, faults = recorded_dib(a["source"], a["color_usage"])
+            if not isinstance(a["source"], PlayedSource):
+                block = with_every_colour(a["source"], a["color_usage"], *block)
         mirrored = not state.mapping.rotated
         bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"], mirrored=mirrored)
         self._transfer(
@@ -1653,14 +1756,14 @@ class Recorder(TraceContext):
         bounds = self._clipped(state, (box[0], box[1], box[2] - 1, box[3] - 1) if box else None)
         meshes = tuple(tuple(mesh) for mesh in a["meshes"])
         records.append(variable.GradientFill(bounds or EMPTY_BOX, a["mode"], vertices, meshes))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     # Output ------------------------------------------------------------------
 
     @property
     def bounds(self) -> Rect:
         """The inclusive device bounds of everything recorded, or (0, 0, -1, -1)."""
-        return self._state.file.bounds or EMPTY_BOX
+        return self._bounds(self._state) or EMPTY_BOX
 
     def frame(self, box: Rect | None = None) -> Rect:
         """The picture frame of an inclusive box of pixels, in 0.01 mm. Native recording derives it from the bounds.
@@ -1704,6 +1807,19 @@ _NULL_FAILS = {
     "paint_region": ("region",),
     "invert_region": ("region",),
 }
+# Calls that can change the clip region.
+_CLIP_CALLS = frozenset(
+    (
+        "intersect_clip_rect",
+        "exclude_clip_rect",
+        "offset_clip_region",
+        "select_clip_region",
+        "ext_select_clip_region",
+        "select_clip_path",
+        "set_meta_region",
+        "restore_dc",
+    )
+)
 # Calls that build the open path.
 _PATH_CALLS = frozenset(
     (
@@ -1733,6 +1849,37 @@ _PATH_CALLS = frozenset(
 
 # The reference display's colour depth.
 REFERENCE_BITS = 32
+
+
+def _from_wmf(a) -> bool:
+    """Whether these are the arguments of a transfer that a WMF record with a DIB asks for."""
+    source = a.get("source")
+    return isinstance(source, PlayedSource) and not isinstance(source.record, bitmaps.BitmapRecord)
+
+
+def _monochrome_blit(a, state) -> dict:
+    """The arguments of a transfer, with the bitmap that playback makes of a DIB with a black and white table.
+
+    It takes the colours of the text and the background. Those of a palette aren't
+    known here, but black and white stand for both of them when it is played again.
+    """
+    if not _from_wmf(a):
+        return a
+    try:
+        layout = read_dib(a["source"])
+    except RejectedBitmap:
+        return a
+    if not is_monochrome(layout):
+        return a
+    data = a["source"].bitmap.data
+    colours = state.text_color, state.background_color
+    if not any(isinstance(colour, PaletteIndex) for colour in colours):
+        entry = "3B" if layout.header_size == 12 else "3Bx"
+        table = b"".join(struct.pack(entry, *reversed(colour)) for colour in colours)
+        data = data[: layout.header_size] + table + data[layout.header_size + len(table) :]
+    if layout.top_down and a["rop"] >> 16 & 255 != SRCCOPY >> 16:  # Playback counts its rows from the bottom.
+        a = {**a, "src_y": layout.height - a["src_y"] - a.get("src_height", a["height"])}
+    return {**a, "source": BitmapData("dib", data), "source_background": 0xFFFFFF}
 
 
 def _legacy_source(bitmap: BitmapData) -> BitmapData | None:

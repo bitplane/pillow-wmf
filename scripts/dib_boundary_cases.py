@@ -4,8 +4,8 @@ from io import BytesIO
 from struct import pack, pack_into
 
 from PIL import Image, ImageCms
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Recorder
 from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.wmf.objects import BitmapData
 

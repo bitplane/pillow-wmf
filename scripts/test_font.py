@@ -86,19 +86,29 @@ def font_bytes():
     return stream.getvalue()
 
 
-def device_font_bytes():
+DEVICE_CELLS = {16: (15, -4), 17: (16, -5), 18: (16, -5), 20: (17, -6), 24: (23, -6)}
+# Tables whose cells are higher or lower than the proportions make those of the
+# ems they leave out: at the start, on both sides of a gap, and before one.
+UNEVEN_DEVICE_CELLS = {
+    "Pillow WMF High Start": {8: (9, -3), 9: (10, -3), 12: (13, -4)},
+    "Pillow WMF High Gap": {8: (8, -2), 14: (16, -5), 15: (17, -5), 16: (18, -6)},
+    "Pillow WMF Low Gap": {12: (9, -2), 14: (15, -4)},
+}
+
+
+def device_font_bytes(family="Pillow WMF Device Metrics", cells=None):
     """Original outlines with conspicuous, sparse device-height overrides."""
     from fontTools.ttLib import TTFont, newTable
 
     with TTFont(BytesIO(font_bytes()), recalcTimestamp=False) as font:
         for record in font["name"].names:
             if record.nameID in (1, 3, 4, 6):
-                record.string = "Pillow WMF Device Metrics"
+                record.string = family
         table = newTable("VDMX")
         table.version = 0
         table.numRecs = table.numRatios = 1
         table.ratRanges = [dict(bCharSet=1, xRatio=1, yStartRatio=1, yEndRatio=1, groupIndex=0)]
-        table.groups = [{16: (15, -4), 17: (16, -5), 18: (16, -5), 20: (17, -6), 24: (23, -6)}]
+        table.groups = [DEVICE_CELLS if cells is None else cells]
         font["VDMX"] = table
         data = BytesIO()
         font.save(data)

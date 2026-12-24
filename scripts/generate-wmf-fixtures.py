@@ -28,6 +28,7 @@ import real_text_cases
 import saved_image_fixtures
 import state_review_fixtures
 import stock_font_cases
+import swapped_box_fixtures
 import text_encoding_cases
 import text_fixtures
 import text_layout_cases
@@ -41,9 +42,10 @@ import vertical_face_cases
 import vertical_text_cases
 from emfplus_fixtures import with_windows
 from local_regressions import LOCAL_CASES
+from verbatim_recorder import EagerRecorder as Recorder
 from verbatim_recorder import VerbatimRecorder
 
-from pillow_wmf import Call, Metafile, Recorder, TraceContext, play, wmf
+from pillow_wmf import Call, Metafile, TraceContext, play, wmf
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.paint import uses_source
 from pillow_wmf.wmf.bindings import BY_KIND
@@ -175,6 +177,7 @@ def all_cases():
     yield from round_rect_cases()
     yield from inside_frame_cases()
     yield from mirrored_shape_cases()
+    yield from swapped_box_fixtures.wmf_cases(Recorder())
     yield from edge_cases()
     yield from region_clip_cases()
 

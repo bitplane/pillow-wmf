@@ -16,10 +16,13 @@ from .limits import (
     KEPT_BYTES,
     KEPT_ENTRY,
     KEPT_POINTS,
+    MAX_MEMORY,
+    MEMORY_SHARE,
     PAINTED_PIXEL_WORK,
     PICTURE_SHARE,
     POINT_WORK,
     RECORD_SHARE,
+    SAVED_STATE_BYTES,
     Limits,
 )
 
@@ -76,7 +79,8 @@ class Recent:
 class GeometryBudget:
     """Cumulative allowances owned by one raster context: generated points, source pixels read and pixels painted.
 
-    ``at_once`` is how many points one operation may generate, or None for as many as there are.
+    ``at_once`` is how many points one operation may generate, or None for as many as there are, and
+    ``memory`` how many bytes it may keep meanwhile.
     """
 
     remaining: int
@@ -84,6 +88,7 @@ class GeometryBudget:
     painting: int = DEFAULT_MAX_PAINTED_PIXELS
     clock: WorkClock | None = None
     at_once: int | None = None
+    memory: int | None = None
     recent: Recent = field(default_factory=Recent, repr=False, compare=False)
 
     def __post_init__(self):
@@ -97,9 +102,11 @@ class GeometryBudget:
     @classmethod
     def within(cls, limits: Limits, width: int, height: int) -> "GeometryBudget":
         """What drawing a picture of this size may cost."""
-        return cls.for_picture(
+        budget = cls.for_picture(
             width, height, limits.max_geometry_points, limits.max_bitmap_pixels, limits.max_painted_pixels
         )
+        budget.memory = max(MAX_MEMORY, MEMORY_SHARE * limits.max_bytes)
+        return budget
 
     @classmethod
     def for_picture(cls, width: int, height: int, points: int, bitmap_pixels: int, painted: int) -> "GeometryBudget":
@@ -134,13 +141,19 @@ class GeometryBudget:
         finally:
             _active_budget.reset(token)
 
-    def keep(self, size: int) -> None:
-        """Check how many bytes the clips in saved states take.
+    def keep(self, clips: int, states: int = 0) -> None:
+        """Check how many bytes so many saved states take, and the clips in them.
 
         A few bytes of a file could otherwise keep another copy of a large region for each level.
         """
-        if self.at_once is not None and size > KEPT_BYTES * self.at_once:
+        if self.at_once is not None and clips > KEPT_BYTES * self.at_once:
             raise ResourceLimitError("Saved clip limit exceeded")
+        self.hold(clips + SAVED_STATE_BYTES * states)
+
+    def hold(self, size: int) -> None:
+        """Check about how many bytes something takes that is in memory all at once."""
+        if self.memory is not None and size > self.memory:
+            raise ResourceLimitError("Memory limit exceeded, which a larger max_bytes raises")
 
     def generate(self, points: int) -> None:
         self._generated += points
@@ -170,6 +183,17 @@ def charge_geometry_points(count=1):
         budget.generate(count)
         if budget.clock is not None:
             budget.clock.spend(count * POINT_WORK)
+
+
+def hold_memory(size: int) -> None:
+    """Check about how many bytes something takes before it is made, or while it grows.
+
+    Most records are drawn in memory of a few times their size, but the points
+    and characters of some take hundreds of times as much.
+    """
+    budget = _active_budget.get()
+    if budget is not None:
+        budget.hold(size)
 
 
 def charge_bitmap_work(units: int):

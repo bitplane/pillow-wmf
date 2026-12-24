@@ -4,8 +4,9 @@ from io import BytesIO
 from pathlib import Path
 
 from fontTools.ttLib import TTFont
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Font, Recorder
+from pillow_wmf import Font
 
 FAMILY = "Pillow WMF CP932"
 EXTENDED_FAMILY = "Pillow WMF DBCS"

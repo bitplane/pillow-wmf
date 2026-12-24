@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, make_dataclass
 from typing import ClassVar, NamedTuple
 
 from .._values import freeze_fields
-from ..binary import FormatError, Reader, pack
+from ..binary import FormatError, Reader, ResourceLimitError, pack
 from .constants import RecordType
 
 RECORD_CLASSES: dict[RecordType, type["Record"]] = {}
@@ -201,6 +201,8 @@ def interpret_record(kind: int, flags: int, data: bytes) -> Record | None:
         return None
     try:
         return cls.read(flags, Reader(data))
+    except ResourceLimitError:
+        raise
     except FormatError:
         return None
 
