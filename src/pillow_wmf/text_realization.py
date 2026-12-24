@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass, replace
 from fractions import Fraction
 
-from .bitmap_font import BitmapFontFace, is_control
+from .bitmap_font import is_control
 from .constants import (
     ASPECT_FILTERING,
     GM_ADVANCED,
@@ -59,7 +59,7 @@ class TextRealization:
         below its normal range, as of writers that store whole numbers here, lose digits by it, down to a
         width of 0. One past the range is 0 here too: neither draws text.
         """
-        if self.font_xform is None or isinstance(face, BitmapFontFace):
+        if self.font_xform is None or not face.outline:
             return 1
         x_scale, y_scale = map(abs, self.font_xform)
         if not x_scale or not y_scale:
@@ -157,18 +157,17 @@ class TextRealization:
         if not isinstance(request, StockFont):
             return request
         family = self.fonts.face_name(request).casefold()
-        raster = isinstance(face, BitmapFontFace) and not face.vector
-        if not raster and self._named(request, face):
+        if not face.raster and self._named(request, face):
             return request.ordinary()
         scale = across, down = tuple(abs(Fraction(scale)) for scale in self.mapping.linear_scale)
         advanced = self.mapping.graphics_mode == GM_ADVANCED
         if advanced and quarter_turns(*self._linear_transform()) is None:
             return request.ordinary()
         # The mapper chooses among an installed face's own strikes, but keeps System at any scale.
-        if raster and (not advanced or family == "system"):
+        if face.raster and (not advanced or family == "system"):
             size = request.height, request.width
         else:
-            size = None if raster else request.strike(scale if advanced else (1, 1))
+            size = None if face.raster else request.strike(scale if advanced else (1, 1))
         return request.ordinary(size[0] / down, size[1] / across) if size else request.ordinary()
 
     def _resolve_font(self, request):
@@ -198,9 +197,9 @@ class TextRealization:
             request, turns = self._reflected_request(request)
             return request, face, turns
         turns = None
-        if isinstance(face, BitmapFontFace):
+        if face.raster:
             face, turns = self._raster_face(request, face)
-            if isinstance(face, BitmapFontFace) and not face.vector and not turns:
+            if face.raster and not turns:
                 # Upright raster text has no escapement or orientation.
                 request = replace(request, escapement=0, orientation=0)
             elif not self._font_realizes(request, face):
@@ -258,7 +257,7 @@ class TextRealization:
             if turned is None or rest:
                 # GDI realizes an outline face where a raster one cannot follow.
                 face = self.fonts.resolve(request, outline=True)
-                if not isinstance(face, BitmapFontFace) or face.vector:
+                if not face.raster:
                     return face, None
             else:
                 # Four are a run that its escapement turns back upright.
@@ -279,7 +278,7 @@ class TextRealization:
 
     def _ignores_width(self, request, face) -> bool:
         """Whether text in an outline font drops its requested width; see ``FontFace.ignores_width``."""
-        if not request.width or isinstance(face, BitmapFontFace):
+        if not request.width or not face.outline:
             return False
         if face.average_width < 0:
             return True  # In either graphics mode; see ``FontFace``.
@@ -298,9 +297,9 @@ class TextRealization:
         if not all(map(math.isfinite, scales)):
             return False
         m11, m12, m21, m22 = scales[:4]
-        if isinstance(face, BitmapFontFace):
-            if not face.vector:
-                return True
+        if face.raster:
+            return True
+        if face.vector:
             font = face.font_for(request.pitch_and_family)
             height = abs(request.height) / font.pixel_height
             width = abs(request.width) / max(1, font.average_width) or height
@@ -444,7 +443,7 @@ class TextRealization:
             missing = {c for c in missing if not private_use(ord(c))}
         for fallback in fallbacks:
             asked = request
-            if isinstance(fallback, BitmapFontFace):
+            if not fallback.outline:
                 continue
             if fallback.symbol:
                 # A linked symbol face's cell is as high as the run's em.

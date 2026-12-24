@@ -9,9 +9,6 @@ from fractions import Fraction
 from itertools import accumulate, compress, groupby, pairwise
 
 from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
-from .bitmap_font import (
-    BitmapFontFace,
-)
 from .complex_text import HANGUL, itemize_letters
 from .constants import (
     GM_ADVANCED,
@@ -63,7 +60,7 @@ def _drawn_apart(face):
     def apart(text, backward, control):
         nonlocal latin
         if control:
-            return isinstance(face, BitmapFontFace) or any(
+            return not face.outline or any(
                 character in SEPARATORS or not face.cmap.get(ord(character)) for character in text
             )
         kinds = {unicodedata.bidirectional(character) for character in text}
@@ -80,7 +77,7 @@ def _drawn_apart(face):
 
 def blank_positions(face, characters):
     """The positions of the characters that draw a face's blank glyph, without an advance of their own."""
-    controls = {} if isinstance(face, BitmapFontFace) else face.cmap
+    controls = face.cmap if face.outline else {}
     return frozenset(
         index
         for index, character in enumerate(characters)
@@ -143,7 +140,7 @@ class LanguagePackText(TextRuns):
         """Whether Uniscribe analyses a face's text: symbol, OEM and double-byte raster faces read left to right."""
         if self.fonts.symbolic(face):
             return False
-        return not (isinstance(face, BitmapFontFace) and face.charset in _UNANALYSED_CHARSETS)
+        return face.outline or face.charset not in _UNANALYSED_CHARSETS
 
     def _read(self, request, face, characters, reversed_reading, advances, fitted):
         """A run as the language pack reorders it. ``fitted`` is false for advances that it measured itself.
@@ -274,7 +271,7 @@ class LanguagePackText(TextRuns):
             0 if index in blanks else glyph.advance
             for index, glyph in enumerate(font.shape(characters, self.max_bitmap_pixels))
         ]
-        if isinstance(face, BitmapFontFace):
+        if face.raster:
             overhang = sum(font.background_overhang)
             cached = [
                 0 if index in blanks else logical(advance + overhang) - logical(overhang)

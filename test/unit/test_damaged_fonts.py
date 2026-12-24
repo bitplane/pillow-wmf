@@ -66,6 +66,7 @@ DAMAGED = {
     "short name": shortened(KERNING, b"name", 9),
     "short hmtx": shortened(KERNING, b"hmtx", 2),
     "no OS/2": KERNING.replace(b"OS/2", b"OS/3", 1),
+    "no hhea": KERNING.replace(b"hhea", b"hhex", 1),
     "unordered loca": patched(KERNING, b"loca", 0, b"\xff\xff"),
     "wrong cmap": patched(KERNING, b"cmap", 2, b"\xff\xff"),
     "no family": nameless(KERNING),
