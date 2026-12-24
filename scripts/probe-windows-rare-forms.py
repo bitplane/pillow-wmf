@@ -11,6 +11,9 @@ belongs to an inner or only picture, red to what the outer file draws after it.
 * ``inner``: the same in a multi-format comment, before a red square.
 * ``depth``: EMFs in the comments of EMFs, by both players.
 * ``plus-depth``: EMF+ files that draw an EMF+ file as an image.
+* ``blank``: WMFs without a placeable header that leave no mark, as versions 1
+  and 2 of GDI+ load and draw them on a yellow page, and the EMFs it makes of
+  them. Only with ``--blank``, which runs nothing else.
 """
 
 import argparse
@@ -36,11 +39,13 @@ from windows_wmf_render import (
     gdiplus_render,
     gdiplus_render_window,
     gdiplus_session,
+    gdiplus_wmf,
     module_versions,
     reference_surface,
 )
 
 from pillow_wmf import Recorder
+from pillow_wmf.constants import MFCOMMENT
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emfplus import Writer
 from pillow_wmf.emfplus.constants import MetafileType, UnitType
@@ -62,6 +67,9 @@ GDIPLUS = {
     "GdipGetImageHeight": (HANDLE, ctypes.POINTER(UINT)),
     "GdipGetImageHorizontalResolution": (HANDLE, ctypes.POINTER(REAL)),
     "GdipGetImageBounds": (HANDLE, ctypes.POINTER(REAL * 4), ctypes.POINTER(INT)),
+    "GdipGetImageVerticalResolution": (HANDLE, ctypes.POINTER(REAL)),
+    "GdipGetMetafileHeaderFromMetafile": (HANDLE, HANDLE),
+    "GdipGetHemfFromMetafile": (HANDLE, HANDLE_OUT),
 }
 
 
@@ -173,6 +181,82 @@ def plus_nested(depth):
     return metafile.to_bytes()
 
 
+def blank_wmf(draw=lambda recorder: None, *, window=True, brush=True):
+    """A WMF for ``draw``, with a blue brush selected unless the case has its own."""
+    recorder = Recorder()
+    if window:
+        recorder.set_window_origin(0, 0)
+        recorder.set_window_extent(SIZE, SIZE)
+    if brush:
+        recorder.select_object(recorder.create_brush(0, BLUE, 0))
+    draw(recorder)
+    return recorder.to_bytes()
+
+
+def without_marks(recorder):
+    recorder.select_object(recorder.create_brush(1, 0, 0))
+    recorder.select_object(recorder.create_pen(5, 0, 0))
+    recorder.rectangle(20, 20, 80, 80)
+
+
+def clipped(recorder):
+    recorder.intersect_clip_rect(5, 5, 10, 10)
+    recorder.rectangle(20, 20, 80, 80)
+
+
+def without_effect(recorder):
+    recorder.set_rop2(11)  # R2_NOP
+    recorder.rectangle(20, 20, 80, 80)
+
+
+def converted(metafile):
+    """The WMF that GetWinMetaFileBits makes of an EMF, which has the EMF in its comments."""
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    handle = bind(gdi, "SetEnhMetaFileBits", HANDLE, UINT, HANDLE)(len(metafile), ctypes.create_string_buffer(metafile))
+    convert = bind(gdi, "GetWinMetaFileBits", UINT, HANDLE, UINT, HANDLE, INT, HANDLE)
+    dc = bind(gdi, "CreateCompatibleDC", HANDLE, HANDLE)(None)
+    buffer = ctypes.create_string_buffer(convert(handle, 0, None, 8, dc))
+    convert(handle, len(buffer), buffer, 8, dc)
+    return buffer.raw
+
+
+def embedding(metafile):
+    """A WMF that has a small EMF in a comment as GetWinMetaFileBits writes it, and records that draw a square."""
+
+    def file(checksum):
+        def draw(recorder):
+            fields = (b"WMFC", 1, 0x10000, checksum, 0, 1, len(metafile), 0, len(metafile))
+            recorder.escape(MFCOMMENT, struct.pack("<4sIIHIIIII", *fields) + metafile)
+            recorder.select_object(recorder.create_brush(0, BLUE, 0))
+            recorder.rectangle(10, 10, 40, 40)
+
+        return blank_wmf(draw, window=False, brush=False)
+
+    data = file(0)
+    return file(-sum(struct.unpack(f"<{len(data) // 2}H", data)) & 0xFFFF)
+
+
+BLANKS = {
+    "control-pixel": lambda: blank_wmf(lambda recorder: recorder.set_pixel(30, 30, BLUE)),
+    "control-pixel-no-window": lambda: blank_wmf(lambda recorder: recorder.set_pixel(30, 30, BLUE), window=False),
+    "no-records": lambda: blank_wmf(window=False, brush=False),
+    "window-only": lambda: blank_wmf(brush=False),
+    "small-window-only": lambda: wmf()[:18] + struct.pack("<IHhhIHhhIH", 5, 0x20C, 1, 1, 5, 0x20B, 7, 7, 3, 0),
+    "clipped-away": lambda: blank_wmf(clipped),
+    "clipped-away-no-window": lambda: blank_wmf(clipped, window=False),
+    "outside-window": lambda: blank_wmf(lambda recorder: recorder.rectangle(220, 220, 380, 380)),
+    "outside-display": lambda: blank_wmf(lambda recorder: recorder.rectangle(20000, 20000, 20100, 20100)),
+    "null-pen-and-brush": lambda: blank_wmf(without_marks, brush=False),
+    "null-no-window": lambda: blank_wmf(without_marks, window=False, brush=False),
+    "rop2-nop": lambda: blank_wmf(without_effect),
+    "patblt-nop": lambda: blank_wmf(lambda recorder: recorder.pat_blt(20, 20, 60, 60, 0x00AA0029)),
+    "converted-empty": lambda: converted(native_empty()),
+    "converted-whole": lambda: converted(emf(*INNER)),
+    "embedded-empty": lambda: embedding(native_empty()),
+    "embedded-whole": lambda: embedding(emf(*INNER)),
+}
+
+
 def seen(image):
     """How many pixels are blue, red, and neither these nor white; and the box of the blue ones."""
     image = image.convert("RGB")
@@ -253,7 +337,7 @@ def describe(gdiplus, image):
     gdiplus("GdipGetImageDimension", image, ctypes.byref(across), ctypes.byref(down))
     gdiplus("GdipGetImageBounds", image, ctypes.byref(bounds), ctypes.byref(unit))
     size = value("GdipGetImageWidth", UINT), value("GdipGetImageHeight", UINT)
-    resolution = value("GdipGetImageHorizontalResolution", REAL)
+    resolution = tuple(value(f"GdipGetImage{axis}Resolution", REAL) for axis in ("Horizontal", "Vertical"))
     return f"size={size} dimension={across.value, down.value} bounds={tuple(bounds)} unit={unit.value} dpi={resolution}"
 
 
@@ -293,9 +377,102 @@ def gdiplus_emf(name, data):
     gdiplus_draw(f"{name} GdipCreateMetafileFromEmf", lambda gdiplus: gdiplus_metafile(gdiplus, data))
 
 
+class MetafileHeader(ctypes.Structure):
+    _fields_ = [
+        ("type", INT),
+        ("size", UINT),
+        ("version", UINT),
+        ("flags", UINT),
+        ("dpi_x", REAL),
+        ("dpi_y", REAL),
+        ("x", INT),
+        ("y", INT),
+        ("width", INT),
+        ("height", INT),
+        ("native", ctypes.c_byte * 88),  # A METAHEADER or an ENHMETAHEADER3.
+        ("emf_plus_size", INT),
+        ("logical_dpi_x", INT),
+        ("logical_dpi_y", INT),
+    ]
+
+
+def colours(image):
+    """The colours of a picture with their counts, and the box of what is not the yellow page."""
+    from PIL import Image, ImageChops
+
+    image = image.convert("RGB")
+    box = ImageChops.difference(image, Image.new("RGB", image.size, (255, 255, 0))).getbbox()
+    return f"{sorted(image.getcolors(1 << 16), reverse=True)[:4]} box={box}"
+
+
+def blank(name, data, version):
+    """How GDI+ loads and draws a WMF, and the EMF that it holds then."""
+    label = f"blank {name} v{version}"
+    loaders = {
+        "GdipCreateMetafileFromFile": lambda gdiplus, path: gdiplus_wmf(gdiplus, data),
+        "GdipLoadImageFromFile": lambda gdiplus, path: gdiplus.created(
+            "GdipLoadImageFromFile", path, delete="GdipDisposeImage"
+        ),
+    }
+    with tempfile.TemporaryDirectory() as directory, gdiplus_session(version, GDIPLUS) as gdiplus:
+        path = Path(directory) / "drawing.wmf"
+        path.write_bytes(data)
+        for how, load in loaders.items():
+            try:
+                with load(gdiplus, str(path)) as image:
+                    try:
+                        print(f"{label} {how}:", describe(gdiplus, image), flush=True)
+                    except GdiplusError as error:
+                        print(f"{label} {how}: loaded, but {error}", flush=True)
+                    blank_drawn(label, gdiplus, image)
+            except (GdiplusError, OSError) as error:
+                print(f"{label} {how}: {error}", flush=True)
+
+
+def blank_drawn(label, gdiplus, image):
+    header = MetafileHeader()
+    try:
+        gdiplus("GdipGetMetafileHeaderFromMetafile", image, ctypes.byref(header))
+        fields = {key: getattr(header, key) for key, _ in header._fields_ if key != "native"}
+        print(f"{label} header:", fields, bytes(header.native).hex(), flush=True)
+    except GdiplusError as error:
+        print(f"{label} header: {error}", flush=True)
+    status = []
+
+    def draw(graphics):
+        gdiplus("GdipGraphicsClear", graphics, 0xFFFFFF00)
+        try:
+            gdiplus("GdipDrawImageRectI", graphics, image, 0, 0, SIZE, SIZE)
+            status.append(0)
+        except GdiplusError as error:
+            status.append(error.status)
+
+    for where, render in (("bitmap", gdiplus_render), ("window", gdiplus_render_window)):
+        picture = render(gdiplus, SIZE, SIZE, draw)
+        print(f"{label} {where}: status={status.pop()}", colours(picture), flush=True)
+    # Last, as the image is of no use after it.
+    handle = ctypes.c_void_p()
+    try:
+        gdiplus("GdipGetHemfFromMetafile", image, ctypes.byref(handle))
+    except GdiplusError as error:
+        print(f"{label} emf: {error}", flush=True)
+        return
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    bits = bind(gdi, "GetEnhMetaFileBits", UINT, HANDLE, UINT, HANDLE)
+    buffer = ctypes.create_string_buffer(bits(handle, 0, None))
+    bits(handle, len(buffer), buffer)
+    bind(gdi, "DeleteEnhMetaFile", INT, HANDLE)(handle)
+    print(f"{label} emf:", buffer.raw.hex(), flush=True)
+
+
 def case(group, name):
     label = f"{group} {name}"
-    if group == "type":
+    if group.startswith("blank"):
+        data = BLANKS[name]()
+        if group == "blank-1":
+            print(f"blank {name} bytes:", data.hex(), flush=True)
+        blank(name, data, int(group[-1]))
+    elif group == "type":
         data = wmf(*TYPES[name])
         play_wmf(label, data)
         gdiplus_file(label, data, ".wmf")
@@ -327,18 +504,22 @@ GROUPS = {
     "depth-gdiplus": DEPTHS,
     "plus-depth": PLUS_DEPTHS,
 }
+# A group for each version of GDI+, as a process may only use one.
+BLANK_GROUPS = {"blank-1": BLANKS, "blank-2": BLANKS}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--case", nargs=2)
-    selected = parser.parse_args().case
+    parser.add_argument("--blank", action="store_true")
+    arguments = parser.parse_args()
+    selected = arguments.case
     if selected:
         case(*selected)
         return
     print(f"Windows rare forms probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}", flush=True)
-    for group, names in GROUPS.items():
+    for group, names in (BLANK_GROUPS if arguments.blank else GROUPS).items():
         for name in names:
             command = (sys.executable, __file__, "--case", group, str(name))
             try:

@@ -199,9 +199,10 @@ def play_wmf(
     ``data`` is the file, or a ``wmf.Metafile`` with its placeable header if
     it has one. ``rect``, in pixels of ``graphics``, defaults to all of it. If
     the file becomes an EMF first, omissions of drawing that name a record of
-    the EMF. ``map_mode`` is that of METAFILEPICT, if the clipboard gave one
-    with the file: GDI+ has no way to get it, so the records start in it as GDI
-    plays them.
+    the EMF. One in which nothing was drawn plays nothing (``Header.empty``).
+    ``map_mode`` is that of METAFILEPICT, if the clipboard gave one with the
+    file: GDI+ has no way to get it, so the records start in it as GDI plays
+    them.
     """
     limits = limits if limits is not None else Limits()
     if isinstance(data, Metafile):
@@ -223,4 +224,8 @@ def play_wmf(
     picture = _embedded(source, metafile, limits)
     if picture is None:
         picture, omissions = converted(metafile, graphics, limits, strict, map_mode or MM_ANISOTROPIC)
+        # DrawImage fails then, but not for an embedded picture that is empty.
+        graphics.refused |= picture.header.empty and not omissions
+    if picture.header.empty:
+        return omissions
     return omissions + Player(picture, graphics, strict=strict, limits=limits, rect=rect).run()
