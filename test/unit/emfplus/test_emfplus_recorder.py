@@ -32,7 +32,6 @@ from pillow_wmf.emfplus.metafile_images import whole_pixels
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
-from pillow_wmf.emfplus.recorder import gdi_fallback
 from pillow_wmf.emfplus.regions import Region
 from pillow_wmf.emfplus.system import Object
 from pillow_wmf.gdi import InvalidOperation, UnsupportedOperation
@@ -743,13 +742,6 @@ def test_version_1():
 
 
 # What is refused
-
-
-def test_dual_files_are_refused():
-    with pytest.raises(UnsupportedOperation, match="Dual files"):
-        Recorder(dual=True)
-    with pytest.raises(UnsupportedOperation, match="Dual files"):
-        gdi_fallback(None, None, {})
 
 
 @pytest.mark.parametrize(

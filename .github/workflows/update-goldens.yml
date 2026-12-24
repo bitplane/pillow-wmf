@@ -149,6 +149,7 @@ on:
           - postscript-stems
           - postscript-faces
           - emfplus-recording
+          - emfplus-dual
           - emfplus-text
           - emfplus-codecs
           - emfplus-dc-target

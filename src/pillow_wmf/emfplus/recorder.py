@@ -6,13 +6,14 @@ objects are those of this package, which hold what goes into the file.
 finds the bounds in its header.
 """
 
-import struct
+from bisect import bisect_left
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 from functools import wraps
 from inspect import signature
 from math import ceil, floor, isfinite
+from operator import attrgetter
 
 from ..arguments import Check, group, instance, integer, located, number, octets, optional, several
 from ..binary import FormatError
@@ -29,6 +30,7 @@ from ..playback import PlaybackError
 from ..text import FontCollection
 from . import drawing, fixed
 from .brushes import Brush, SolidBrush
+from .clipping import UnknownNode
 from .constants import (
     PER_INCH,
     VERSION_1,
@@ -47,6 +49,7 @@ from .constants import (
 )
 from .coordinates import Coordinates, Device
 from .drawn_bounds import advanced_positions, image_bounds, region_bounds, shape_bounds, text_bounds, whole
+from .dual import dual as with_fallback
 from .effects import Effect
 from .encodings import Points
 from .image_files import image_size
@@ -226,8 +229,7 @@ def _call(**checks: Check) -> Callable:
                         bound.arguments[name] = check(bound.arguments[name])
                     except (TypeError, ValueError) as error:
                         raise located(error, f"{method.__name__}: {name}") from None
-            if self._lent:
-                raise InvalidOperation(f"{method.__name__}: the GDI recorder of get_dc is still in use")
+            self._ready(method.__name__)
             return method(*bound.args, **bound.kwargs)
 
         return checked
@@ -265,17 +267,6 @@ def _corners(rect: Rect) -> tuple[Point, Point, Point]:
 # Recording
 
 
-def gdi_fallback(state: State, record: Record, objects: dict[str, object]) -> tuple:
-    """The GDI records with the drawing of ``record``, which follow it in a dual file.
-
-    ``state`` is that of the drawing, without the clip, which nothing needs to
-    follow so far. ``objects`` has what the slots in the record stand for by the
-    names of its fields, so also an image and its attributes, and an effect.
-    A brush can be a colour.
-    """
-    raise UnsupportedOperation("Dual files, with GDI records beside those of EMF+, are not written yet")
-
-
 @dataclass(frozen=True)
 class _Saved:
     token: int
@@ -300,6 +291,9 @@ class Recorder:
     objects share a slot, points and bitmaps keep the form they are given in,
     and what only makes GDI find the bounds is left out.
 
+    A ``dual`` file also has GDI records of the drawing, for programs that don't
+    know EMF+. ``metafile`` makes them, and refuses a drawing for which it can't.
+
     What GDI+ takes but does not draw, like an empty path or the restoring of
     what is restored already, has no record and is no error.
     """
@@ -321,8 +315,6 @@ class Recorder:
             raise InvalidOperation("version must be VERSION_1 or VERSION_1_1")
         if as_windows and version != VERSION_1_1:
             raise UnsupportedOperation("Windows writes version 1.1 alone, also for a program that asks for 1.0")
-        if dual:
-            gdi_fallback(State(), fixed.Clear(0), {})
         try:
             self._frame = _frame(frame)
             across, down = group(*[integer(31)] * 2)(dpi)
@@ -331,7 +323,8 @@ class Recorder:
         if not (across and down):
             raise InvalidOperation("Recorder: dpi must be above zero")
         self.version, self.device, self._as_windows = version, device, as_windows
-        self._writer = Writer(dual=dual, dpi=(across, down), display=display, version=version)
+        self._dual = dual
+        self._writer = Writer(dual=False, dpi=(across, down), display=display, version=version)
         self._table = ObjectTable(by_value=not as_windows)
         self._state = State(Coordinates(Device(across, down, bool(display))))
         self._saved: list[_Saved] = []
@@ -373,9 +366,7 @@ class Recorder:
         if self._as_windows:
             description = None  # GDI+ takes one and forgets it.
         result = Metafile.build(records, bounds=self.bounds, frame=frame, device=self.device, description=description)
-        extra = bytearray(result.header.extra)
-        extra[12:20] = struct.pack("<2i", *self.device.micrometres)
-        return replace(result, header=replace(result.header, extra=bytes(extra)))
+        return with_fallback(result, fonts=self.fonts) if self._dual else result
 
     def to_bytes(self, *, description: str | None = None) -> bytes:
         return self.metafile(description=description).to_bytes()
@@ -400,6 +391,10 @@ class Recorder:
         }
         transfer = gdi_bitmaps.BitBlt(**values, data=b"")
         return gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(1), transfer, gdi_fixed.RestoreDC(-1)
+
+    def _ready(self, call: str = "play") -> None:
+        if self._lent:
+            raise InvalidOperation(f"{call}: the GDI recorder of get_dc is still in use")
 
     # Records and objects
 
@@ -445,8 +440,6 @@ class Recorder:
         record = self._add(record, objects)
         if box is not None:
             self._drawn = box
-        if self._writer.dual:
-            self._writer.gdi(*gdi_fallback(self._state, record, objects))
 
     def _joined(self, record: Record, box: Rect | Box) -> Box | None:
         if any(isinstance(value, float) for value in box):
@@ -594,10 +587,16 @@ class Recorder:
 
     @_call(brush=_brush, region=_region)
     def fill_region(self, brush: int | Brush, region: Region) -> None:
-        box = region_bounds(region, self._state.coordinates, self._area)
-        if self._as_windows and not (box[0] < box[2] and box[1] < box[3]):
+        self._fill_region(fixed.FillRegion(0, region=0), brush, region)
+
+    def _fill_region(self, record: fixed.FillRegion, brush: int | Brush, region: Region) -> None:
+        try:
+            box = region_bounds(region, self._state.coordinates, self._area)
+        except UnknownNode:
+            box = None  # GDI+ fills nothing.
+        if self._as_windows and box is not None and not (box[0] < box[2] and box[1] < box[3]):
             return
-        self._draw(fixed.FillRegion(0, region=0), box, brush=brush, region=region)
+        self._draw(record, box, brush=brush, region=region)
 
     @property
     def _area(self) -> Box:
@@ -874,7 +873,8 @@ class Recorder:
 
     def _restore(self, token: int, kind: type[Record]) -> None:
         """Nothing happens for what is restored already, by itself or with something saved before it."""
-        found = next((index for index, saved in enumerate(self._saved) if saved.token == token), None)
+        found = bisect_left(self._saved, token, key=attrgetter("token"))
+        found = found if found < len(self._saved) and self._saved[found].token == token else None
         if found is None and token <= self._token:
             return
         if found is None or self._saved[found].container != (kind is fixed.EndContainer):
@@ -938,8 +938,7 @@ class Recorder:
         try:
             yield self._gdi
         finally:
-            self._lent = False
-            self._writer.get_dc(*self._gdi.records[begin:])
+            self._end_gdi(self._gdi.records[begin:])
 
     @_call()
     def _begin_gdi(self) -> None:
@@ -947,3 +946,7 @@ class Recorder:
             self._gdi = GdiRecorder(device=self.device, as_windows=self._as_windows)
         self._gdi.fonts = self.fonts
         self._lent = True
+
+    def _end_gdi(self, records: list) -> None:
+        self._lent = False
+        self._writer.get_dc(*records)

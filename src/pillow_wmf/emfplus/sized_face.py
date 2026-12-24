@@ -79,6 +79,7 @@ class PlacedText(Text):
 
     points: Sequence[PointF] = ()
     realization: Realization | None = None
+    backward = False  # Whether the text of the glyphs runs from right to left.
 
     def __init__(self, *args, vertical: bool = False):
         super().__init__(*args)

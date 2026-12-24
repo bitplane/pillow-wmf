@@ -147,6 +147,25 @@ def _embedded(source: bytes, metafile: Metafile, limits: Limits) -> EnhancedMeta
         return None
 
 
+def as_enhanced(
+    data: bytes,
+    metafile: Metafile,
+    graphics: Graphics,
+    limits: Limits,
+    strict: bool,
+    map_mode: int | None = None,
+) -> tuple[EnhancedMetafile, tuple[Omission, ...]]:
+    """The EMF that GDI+ makes of a WMF without a placeable header to draw it, and the omissions of that."""
+    source = memoryview(data)[wmf_loader.PLACEABLE_SIZE if data.startswith(wmf_loader.PLACEABLE_KEY) else 0 :]
+    picture = _embedded(source, metafile, limits)
+    if picture is not None:
+        return picture, ()
+    picture, omissions = converted(metafile, graphics, limits, strict, map_mode or MM_ANISOTROPIC)
+    # DrawImage fails then, but not for an embedded picture that is empty.
+    graphics.refused |= picture.header.empty and not omissions
+    return picture, omissions
+
+
 def play_placeable(
     metafile: Metafile,
     graphics: Graphics,
@@ -219,13 +238,7 @@ def play_wmf(
         return play_placeable(
             metafile, graphics, bounds=bounds, placement=Placement.whole(graphics, rect), strict=strict, limits=limits
         )
-    source = memoryview(data)[wmf_loader.PLACEABLE_SIZE if data.startswith(wmf_loader.PLACEABLE_KEY) else 0 :]
-    omissions = ()
-    picture = _embedded(source, metafile, limits)
-    if picture is None:
-        picture, omissions = converted(metafile, graphics, limits, strict, map_mode or MM_ANISOTROPIC)
-        # DrawImage fails then, but not for an embedded picture that is empty.
-        graphics.refused |= picture.header.empty and not omissions
+    picture, omissions = as_enhanced(data, metafile, graphics, limits, strict, map_mode)
     if picture.header.empty:
         return omissions
     return omissions + Player(picture, graphics, strict=strict, limits=limits, rect=rect).run()
