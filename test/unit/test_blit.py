@@ -53,7 +53,7 @@ def test_reflected_ternary_transfer_composes_black_outside_realized_source(top_d
 
 @pytest.mark.parametrize("top_down", (False, True))
 def test_dib_blt_source_coordinates_are_top_left(top_down):
-    source = RGBBitmap(2, 3, bytes(range(18)))
+    source = RGBBitmap(2, 4, bytes(range(24)))  # A row more than the copy reaches, which has another rule at the end.
     context = RasterContext(8, 8)
     context.dib_bit_blt(2, 3, 2, 2, 0, 1, 0xCC0020, encode_dib24(source, top_down=top_down))
     assert context.image.getpixel((2, 3)) == (6, 7, 8)

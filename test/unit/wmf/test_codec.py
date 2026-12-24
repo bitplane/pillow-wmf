@@ -112,12 +112,12 @@ def test_placeable_checksum_and_stream_size():
     assert PlaceableHeader(-10, -20, 100, 200).checksum_valid  # One that is worked out when written.
 
 
-def test_a_placeable_header_without_a_unit_is_refused():
-    """It gives the picture no size, whatever its checksum."""
-    data = bytearray(Metafile.build([], placeable=PlaceableHeader(0, 0, 100, 200)).to_bytes())
-    data[14:16] = bytes(2)
-    with pytest.raises(FormatError, match="header"):
-        Metafile.from_bytes(bytes(data))
+def test_a_placeable_header_without_a_unit_is_kept():
+    """It gives the picture no size, but GDI+ loads and draws the file."""
+    data = Metafile.build([], placeable=PlaceableHeader(0, 0, 100, 200, 0)).to_bytes()
+    read = Metafile.from_bytes(data, validate_checksum=True)
+    assert read.placeable.inch == 0
+    assert read.to_bytes() == read.to_bytes(canonical=True) == data
 
 
 @pytest.mark.parametrize("placeable", [None, PlaceableHeader(-10, -20, 100, 200)])

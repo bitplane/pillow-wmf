@@ -30,6 +30,7 @@ from .halftone import (
 from .halftone_alpha import alpha_blend, constant_blend, unpremultiplied
 from .halftone_fixup import fixup_bitmap
 from .mapping import Mapping
+from .objects import PlayedSource
 from .paint import pattern_rop2
 from .palette import LogicalPalette, PaletteIndex, logical_color
 from .sources import Source
@@ -275,6 +276,11 @@ def monochrome_pattern(layout):
     return layout.monochrome()
 
 
+def _plays_as_scans(source) -> bool:
+    """Whether Windows copies this source of a blit with StretchDIBits, as for a WMF, and not from a bitmap in a DC."""
+    return not isinstance(source, PlayedSource) or source.from_wmf
+
+
 def _others(value, bits):
     """A table that is 0 for the values of a channel that are this one in so many bits, and 255 for the others."""
     unread = max(8 - bits, 0)
@@ -326,13 +332,13 @@ class TransferPreparation:
         return self._legacy("stretch_blt", a)
 
     def dib_bit_blt(self, a) -> Transfer:
-        return self._dib("dib_bit_blt", a)
+        return self._dib("dib_bit_blt", a, scans=_plays_as_scans(a["source"]))
 
     def dib_stretch_blt(self, a) -> Transfer:
-        return self._dib("dib_stretch_blt", a)
+        return self._dib("dib_stretch_blt", a, scans=_plays_as_scans(a["source"]))
 
     def stretch_dib(self, a) -> Transfer:
-        return self._dib("stretch_dib", a)
+        return self._dib("stretch_dib", a, scans=True)
 
     def set_dib_to_device(self, args) -> Transfer:
         """Realize a scan band without stretching its device-pixel geometry."""
@@ -416,12 +422,15 @@ class TransferPreparation:
             a, bitmap, sy, depth=32, halftone=self.stretch_mode == HALFTONE, source_dc=True
         )
 
-    def _dib(self, name, a) -> Transfer:
+    def _dib(self, name, a, *, scans=False) -> Transfer:
+        """``scans`` says that Windows makes a copy with StretchDIBits."""
         if pattern_rop2(a["rop"]) is not None:
             return self._pattern(a, a["rop"])  # A source that the operation does not read may be damaged.
         layout = self._source(a)
         copy = (a["rop"] >> 16) & 255 == 0xCC
-        return (self._turned if self.mapping.rotated else self._upright)(name, a, layout, copy=copy)
+        if self.mapping.rotated:
+            return self._turned(name, a, layout, copy=copy)
+        return self._upright(name, a, layout, copy=copy, scans=scans and copy)
 
     def _source(self, a) -> DIBLayout:
         """The bitmap that a transfer reads, if it draws on the display."""
@@ -433,7 +442,7 @@ class TransferPreparation:
             raise FailedTransfer
         return layout
 
-    def _upright(self, name, a, layout, *, copy) -> Transfer:
+    def _upright(self, name, a, layout, *, copy, scans) -> Transfer:
         # StretchDIBits, which plays copies through DIBSTRETCHBLT too, decodes
         # a top-down or unsized stream bottom-up, from biSizeImage bytes; the
         # other transfers reject it.
@@ -447,27 +456,30 @@ class TransferPreparation:
             layout = replace(
                 layout, colors=tuple(self.palette.colorref(c) for c in (self.text_color, self.background_color))
             )
-        sy = a["src_y"]
+        sy, rows = a["src_y"], a.get("src_height", a["height"])
         # STRETCHDIB exposes DIB-origin coordinates; DIB[STRETCH]BITBLT
         # adapts the source to top-left. Anything but SRCCOPY counts the rows of
         # a top-down DIB from the other end.
         if (name == "stretch_dib") != (layout.top_down and not copy):
-            sy = layout.height - sy - a.get("src_height", a["height"])
+            sy = layout.height - sy - rows
         # A positive, unstretched SRCCOPY from the DIB origin can be sent
         # straight to device scans. Other blits first realize a source bitmap.
         # The distinction is observable for RLE run phase and unwritten gaps.
-        direct = (
+        unstretched = (
             copy
             and self.stretch_mode != HALFTONE
             and self.mapping.translation_only
             and a["src_x"] == 0
-            and a["src_y"] == 0
             and a["width"] == a.get("src_width", a["width"])
-            and a["height"] == a.get("src_height", a["height"])
+            and a["height"] == rows
             and a["width"] > 0
             and a["height"] > 0
         )
-        if layout.compression in RUNS and direct:
+        direct = scans and unstretched and sy + rows == layout.height and not monochrome
+        if direct and layout.top_down and layout.compression not in RUNS:
+            # The device gets as many scans as the copy has rows, which are the first ones: those at the top.
+            sy = min(rows, layout.height) - rows
+        if layout.compression in RUNS and unstretched and a["src_y"] == 0:
             x, y = self.mapping.device_point(a["x"], a["y"])
             horizontal = BlitAxis.unscaled(x, a["width"], 0, a["width"], layout.width)
             vertical = BlitAxis.unscaled(y, a["height"], sy, a["height"], layout.height)
@@ -503,7 +515,7 @@ class TransferPreparation:
         if min(a["width"], a["height"], width, height) < 0 or not inside:
             raise FailedTransfer
         colors = {"text_color": (0, 0, 0), "background_color": (255, 255, 255)}
-        transfer = replace(self, stretch_mode=COLORONCOLOR, **colors).dib_stretch_blt({**a, "rop": SRCCOPY})
+        transfer = replace(self, stretch_mode=COLORONCOLOR, **colors)._dib("dib_stretch_blt", {**a, "rop": SRCCOPY})
         if not isinstance(transfer, SourceTransfer):
             return transfer
         axes = transfer.horizontal, transfer.vertical
@@ -581,9 +593,8 @@ class TransferPreparation:
             bitmap = encode_dib24(unpremultiplied(layout.decode(), alpha))
         across, down = nearest.horizontal, nearest.vertical
         destination = (across.destination, down.destination, across.length, down.length)
-        transfer = replace(
-            self._on_device(), stretch_mode=HALFTONE, color_adjustment=ColorAdjustment()
-        ).dib_stretch_blt(
+        transfer = replace(self._on_device(), stretch_mode=HALFTONE, color_adjustment=ColorAdjustment())._dib(
+            "dib_stretch_blt",
             dict(zip(("x", "y", "width", "height"), destination, strict=True))
             | dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True))
             | {"source": bitmap, "rop": SRCCOPY},
