@@ -137,6 +137,12 @@ class Header:
         return None if data is None else data.decode("utf-16-le", "replace")
 
     @property
+    def names(self) -> tuple[str, str] | None:
+        """The application and the title in the description, either of which may be empty, or None without both."""
+        application, title, *_ = (self.description or "").split("\0") + [""]
+        return (application, title) if application or title else None
+
+    @property
     def pixel_format(self) -> bytes | None:
         """The raw PixelFormatDescriptor, or None when absent or outside the record."""
         if not self.pixel_format_size:
