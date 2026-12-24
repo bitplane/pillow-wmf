@@ -82,8 +82,11 @@ def checksum(dc):
     return zlib.crc32(rows(dc.image).encode())
 
 
-def points(path):
-    """A path as GetPath gives it: the type of each point, and where it is."""
+def points(path, *, text):
+    """A path as GetPath gives it: the type of each point, and where it is.
+
+    There the contours of ``text`` end in a line to their first point, and other closed figures don't.
+    """
     result = []
     for commands, closed in path or ():
         figure = [[6, *commands[0][0]]]
@@ -92,6 +95,8 @@ def points(path):
         if closed:
             if len(commands) > 1 and len(commands[-1]) == 2 and commands[-1][1] == commands[0][0]:
                 figure.pop()
+            elif text:
+                figure.append([2, *figure[0][1:]])
             figure[-1][0] |= 1
         result += figure
     return result
@@ -110,9 +115,10 @@ def results():
     result = {}
     for case, native in NATIVE.items():
         calls = list(parse(case))
+        text = calls[-1][0] == "text"
         drawing, recorder = perform(new(Drawing), calls), perform(new(Recorder), calls)
         ours = {"position": list(drawing._state.position), "drawn": checksum(drawing)}
-        ours["path"] = points(perform(new(Drawing), bracketed(calls))._state.path)
+        ours["path"] = points(perform(new(Drawing), bracketed(calls))._state.path, text=text)
         ours |= {"recording position": list(recorder._state.position), "records": recorder.to_bytes(frame=FRAME).hex()}
         played = new(Drawing)
         play(Metafile.from_bytes(bytes.fromhex(native["records"])), played, rect=(0, 0, 128, 128))
@@ -125,7 +131,7 @@ def results():
             playback.transform.page.set_layout(layout)
             playback.run()
             layout = playback.transform.page.layout
-            ours[f"played path {width}"] = points(dc.ended)
+            ours[f"played path {width}"] = points(dc.ended, text=text)
         result[case] = ours
     return result
 
