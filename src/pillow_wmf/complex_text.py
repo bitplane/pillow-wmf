@@ -538,6 +538,18 @@ class _Strike:
     def blank(self):
         return self.cmap.get(32, 0)
 
+    @cached_property
+    def _inverse(self):
+        """The logical units to a device pixel, in float32.
+
+        A quarter turned font's come from the inverse of the whole matrix
+        (see ``Mapping.fixed_logical_point``), which can lie just below.
+        """
+        across, down = (float32(float(abs(scale))) for scale in self.scale)
+        if self.request.orientation % 1800 == 900:
+            return float32(down / float32(across * down))
+        return float32(1 / across)
+
     def width(self, glyph):
         """A glyph's cached logical width."""
         if glyph not in self._widths:
@@ -551,7 +563,7 @@ class _Strike:
             else:
                 # The ABC widths convert from 28.4 pixels one by one.
                 mask = self.font.glyph_index(glyph, self.context.max_bitmap_pixels)
-                scale = float32(1 / float32(float(abs(self.scale[0])))) / 16
+                scale = self._inverse / 16
                 start = mask.bearing[0] if mask.size[0] else 0
                 end = start + mask.size[0]
                 a, b, c = (float32(float(span) * 16 * scale) for span in (start, end - start, mask.advance - end))

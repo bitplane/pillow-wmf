@@ -8,7 +8,7 @@ import pytest
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, SystemFontCollection
 from pillow_wmf.bitmap_font import BitmapFontFace
-from pillow_wmf.complex_text import FALLBACK_FACE
+from pillow_wmf.complex_text import FALLBACK_FACE, _Strike
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.text_preparation import TextPreparation
@@ -205,3 +205,15 @@ def test_alignment_and_current_position(alignment, escapement):
     dc.ext_text_out(100, 100, UnicodeText("A " + BEH * 2))
     length = {25: 35, 27: -35}.get(alignment, 0)
     assert dc._state.position == ((100 + length, 100) if not escapement else (100, 100 - length))
+
+
+@pytest.mark.parametrize(("turn", "width"), ((0, 5), (900, 4), (2700, 4)))
+def test_a_turned_letter_that_fills_its_units_can_measure_one_less(turn, width):
+    """A medial beh is 8 pixels, or 5 units, wide; the inverse of the page's whole matrix is just below 5/8."""
+    dc = context()
+    dc.set_map_mode(8)
+    dc.set_window_extent(80, 150)
+    dc.set_viewport_extent(128, 128)
+    request = FontRequest(height=-22, weight=400, quality=3, face_name=FACE, escapement=turn, orientation=turn)
+    strike = _Strike(dc._text_preparation(), request, FONTS.resolve(request))
+    assert strike.width(7) == width
