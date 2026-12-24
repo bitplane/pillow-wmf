@@ -327,7 +327,7 @@ def test_thin_letters_are_higher_in_fonts_with_zones_of_a_family(widths, em, exp
 )
 def test_thin_letters_of_cleartype_are_higher_by_the_least_usual_width(zone, widths, em, place):
     """As the tops of letters are in Windows' pictures of free fonts."""
-    zones = Zones(((-14, 0),), (zone,), widths, scale=0.0375, cleartype=True)
+    zones = Zones(((-14, 0),), (zone,), widths, scale=0.0375, emf_plus=True)
     assert zones.aligned(zone[1], em / 1000, top=True, smoothed=False) == place
 
 
