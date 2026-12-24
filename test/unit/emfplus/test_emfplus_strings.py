@@ -54,7 +54,7 @@ from pillow_wmf.scripts import (
     THAI,
     TIBETAN,
 )
-from pillow_wmf.shaped_glyphs import INDIC, Shaping
+from pillow_wmf.shaped_glyphs import INDIC, ScriptShaper, Shaping
 
 FAMILY = "Pillow WMF Test"
 FONTS = Path(__file__).resolve().parents[2] / "fonts"
@@ -658,7 +658,7 @@ def test_kerning_fonts_are_reproducible(load_script):
 
 def test_thai_fonts_are_reproducible(load_script):
     files = load_script("thai_font.py")["FILES"]
-    assert len(files) == 2
+    assert len(files) == 3
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -678,11 +678,49 @@ def test_thai_fonts_are_reproducible(load_script):
     ],
 )
 def test_thai_and_lao(family, text, names):
-    face = FontFace.from_path(FONTS / f"{family}.ttf")
+    assert shaped_names(f"{family}.ttf", text) == names
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        # Sara am comes apart, and its nikhahit goes before the marks above.
+        ("\u0e81\u0ec8\u0eb3", ["ko", "niggahita", "maiEk", "saraAa"]),
+        ("\u0e81\u0eb8\u0eb3", ["ko", "saraU", "niggahita", "saraAa"]),
+        # Marks without a letter stand on dotted circles, as do those below after one above.
+        ("\u0eb4", ["dottedcircle", "saraI"]),
+        ("\u0eb3\u0ec8", ["dottedcircle", "niggahita", "saraAa", "dottedcircle", "maiEk"]),
+        ("\u0ec0\u0eb4", ["saraE", "dottedcircle", "saraI"]),
+        ("\u0e81\u0eb4\u0eb8", ["ko", "saraI", "dottedcircle", "saraU"]),
+        ("\u0e81\u0ec8\u0eb4", ["ko", "maiEk", "saraI"]),
+        # A virama goes behind a mark below, and can follow a vowel.
+        ("\u0e81\u0eba\u0eb8", ["ko", "saraU", "virama"]),
+        ("\u0ec0\u0eba", ["saraE", "virama"]),
+        ("A\u0eba", ["A", "dottedcircle", "virama"]),
+        ("\u0e82\u0eb8\u0ec8", ["kho.short", "saraU", "maiEk"]),
+    ],
+)
+def test_lao_in_a_font_with_substitutions_for_it(text, names):
+    assert shaped_names("lao.ttf", text) == names
+
+
+@pytest.mark.parametrize(("tag", "placed"), [("lao", False), ("DFLT", True)])
+def test_positions_for_lao_need_substitutions_for_it(load_script, tag, placed):
+    """Without these, only positions for the default script count."""
+    script = load_script("thai_font.py")
+    features = f"languagesystem {tag} dflt;" + "".join(
+        line for line in script["LAO_FEATURES"].splitlines() if not line.startswith(("languagesystem", "feature ccmp"))
+    )
+    face = FontFace(script["font_bytes"]("Lao", script["LAO_GLYPHS"], features, unicode=1 | 1 << 25, pages=1))
+    assert (ScriptShaper.create(face, LAO) is not None) == placed
+
+
+def shaped_names(name, text):
+    face = FontFace.from_path(FONTS / name)
     order = face_order(face)
-    script = THAI if text[0] < "\u0e80" or text[0] > "\u0eff" else LAO
+    script = LAO if any("\u0e80" <= character <= "\u0eff" for character in text) else THAI
     run = Shaping().shape(face, text, script, characters_of(face))
-    assert [order[index] for index in run.glyphs] == names
+    return [order[index] for index in run.glyphs]
 
 
 @pytest.mark.parametrize(

@@ -96,7 +96,7 @@ from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
 from style_font import CURVED, DRAWN, GROUPED, PAIRED, WEIGHTS
 from test_font import FAMILY
-from thai_font import PLAIN_THAI, THAI
+from thai_font import LAO, PLAIN_THAI, THAI
 
 from pillow_wmf.emfplus.constants import (
     DriverStringOption,
@@ -1881,6 +1881,23 @@ def thai(sheet):
         sheet.string(text, (30 + 64 * column, 101, 32, 26), 7.5, family=family, alignment=CENTER)
 
 
+def lao(sheet):
+    """Lao in a font with substitutions for it: the order of its marks, and those that stand on a dotted circle."""
+    ko, kho, nyo, aa, am, e = "\u0e81\u0e82\u0e8d\u0eb2\u0eb3\u0ec0"
+    i, u, virama, lo, ek, tho, kan = "\u0eb4\u0eb8\u0eba\u0ebc\u0ec8\u0ec9\u0eb1"
+    texts = (
+        (ko + am, ko + ek + am, ko + i + tho + am, ko + u + am, am, am + ek),
+        (kho + u + ek, kho + lo + aa, kho + virama + ko, ko + i + ek, ko + ek + i, ko + kan + ek),
+        (i, ek, u + ek, "A" + i, "A" + u, virama),
+        (e + i, e + ko + i + tho, ko + aa + ek, ko + " " + i, ko + i + i, ko + ek + tho),
+        (ko + i + u, ko + ek + u, ko + virama + u, ko + i + virama, e + virama, aa + virama),
+        (nyo + tho + am + ko, kho + am + i, ko + lo + virama + ek, ko + am + am, i + ek + nyo, e + am),
+    )
+    for row, line in enumerate(texts):
+        for column, text in enumerate(line):
+            sheet.string(text, (2 + 21 * column, 1 + 21 * row, 0, 0), 10.0, family=LAO, **TIGHT)
+
+
 def devanagari(sheet):
     """Devanagari: the vowel sign i moved before its consonants, half forms, reph, ra below, conjuncts and marks.
 
@@ -2790,6 +2807,7 @@ SHEETS = {
     "syriac-nko": syriac_nko,
     "arabic-numbers": arabic_numbers,
     "thai": thai,
+    "lao": lao,
     "devanagari": devanagari,
     "indic": indic,
     "indic-more": indic_more,

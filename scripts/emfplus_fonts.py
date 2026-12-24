@@ -104,6 +104,7 @@ STRING_FONTS = [
         "astral.ttf",
         "thai.ttf",
         "plain-thai.ttf",
+        "lao.ttf",
         "devanagari.ttf",
         "indic.ttf",
         "indic-more.ttf",
