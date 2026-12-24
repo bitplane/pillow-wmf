@@ -5,8 +5,13 @@ import pytest
 
 from pillow_wmf import GDI, Call, Limits, Metafile, PlaybackError, Recorder, TraceContext, UnsupportedOperation, play
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
-from pillow_wmf.wmf import UnknownRecord, fixed, variable
+from pillow_wmf.wmf import RECORD_CLASSES, RecordType, UnknownRecord, fixed, variable
 from pillow_wmf.wmf.objects import BitmapData, Font, Palette, Region, Scan
+from pillow_wmf.wmf.player import HANDLERS
+
+
+def test_every_type_of_record_has_a_handler():
+    assert HANDLERS.keys() == RECORD_CLASSES.keys() - {RecordType.EOF}
 
 
 def test_utf8_extension_is_normalized_only_at_wmf_playback():

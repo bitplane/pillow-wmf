@@ -49,7 +49,7 @@ def true_type_stock_font(stock: int) -> FontRequest:
 
 
 class GdiPlusRecords:
-    """Goes before the player of either format, which gives it ``invoke`` and ``backend``.
+    """Goes before the player of either format, which gives it ``invoke``, ``levels`` and ``backend``.
 
     ``interpolation`` is the mode of the target when playback starts. GDI+
     scales bitmaps in it.
@@ -62,7 +62,6 @@ class GdiPlusRecords:
         # into the DC. Each slot's entries are shared, as palettes are.
         self.palettes: dict[int, list] = {}
         self.palette = list(DEFAULT_COLORS)
-        self.saved = 0
         self.background, self.foreground = 0xFFFFFF, 0  # As recorded, whatever RestoreDC does.
 
     def _device_points(self, *points) -> list[tuple[int, int]]:
@@ -117,16 +116,11 @@ class GdiPlusRecords:
 
     # State and objects
 
-    def save_dc(self, index, record):
-        self.saved += 1
-        return record
-
     def restore_dc(self, index, record):
         """An absolute level restores the last one, and a level never saved the first."""
-        if not self.saved:
+        if not self.levels:
             return None
-        level = -1 if record.saved_dc >= 0 else max(record.saved_dc, -self.saved)
-        self.saved += level
+        level = -1 if record.saved_dc >= 0 else max(record.saved_dc, -len(self.levels))
         return replace(record, saved_dc=level)
 
     def delete_object(self, index, record):
