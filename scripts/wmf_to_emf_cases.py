@@ -243,7 +243,7 @@ def sheets():
         data = path.read_bytes()
         if data[:4] == b"\xd7\xcd\xc6\x9a":
             data = data[22:]
-        name = str(path.relative_to(SHEETS).with_suffix("")).replace("/", "~")
+        name = path.relative_to(SHEETS).with_suffix("").as_posix().replace("/", "~")
         yield f"sheet/{name}", data, None, "none"
         yield f"sheet-text/{name}", data, (1, 0, 0), "none"
         yield f"sheet-sized/{name}", data, (8, 3387, 2540), "none"

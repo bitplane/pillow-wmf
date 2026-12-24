@@ -1,4 +1,4 @@
-"""What SetWinMetaFileBits makes of WMFs: the whole EMF of every case in ``wmf_conversion_cases.py``.
+"""What SetWinMetaFileBits makes of WMFs: the whole EMF of every case in ``wmf_to_emf_cases.py``.
 
 The output directory gets ``cases.json``, which has for each case the error
 code where Windows refuses it or the SHA-256 of the EMF, and ``emfs.zip`` with
@@ -17,7 +17,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from windows_wmf_render import bind, module_versions, private_fonts, reference_surface
-from wmf_conversion_cases import cases
+from wmf_to_emf_cases import cases
 
 ROOT = Path(__file__).resolve().parents[1]
 CAPABILITIES = {

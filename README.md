@@ -140,6 +140,10 @@ play(metafile, canvas, rect=(5, 5, 95, 65))  # or on all of it, without rect
 canvas.image.save("drawing.png")
 ```
 
+`pillow_wmf.emf.from_wmf(metafile)` makes an EMF of a WMF, with the same picture
+as far as an EMF can hold it. With `as_windows=True` it is the one that Windows'
+`SetWinMetaFileBits` makes.
+
 What isn't supported yet is tracked in the
 [issues](https://github.com/bitplane/pillow-wmf/issues).
 
