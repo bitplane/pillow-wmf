@@ -293,7 +293,8 @@ def has_complex(characters, face, spaced=False):
     So is one with a character beyond U+FFFF, which is one glyph and may come from another font.
 
     Letters of the other scripts in ``ENGINES`` are drawn like any others without these. But explicit advances
-    (``spaced``) don't part the letters of India in a face that has layout for them, nor the jamo of Hangul in any.
+    (``spaced``) don't part the letters of India in a face that has layout for them, nor the jamo of Hangul in any, and
+    in the first those of Thai fit them in a way of their own.
     """
     others, along = set(), _scripts_along(characters)
     for character, script in zip(_whole(characters), along, strict=True):
@@ -304,8 +305,8 @@ def has_complex(characters, face, spaced=False):
             if _is_mark(character) or character in SARA_AM:
                 return True
             others.add(script)
-    if "THAI" in others and ZERO_WIDTH_SPACE in characters:
-        # It is as wide as a blank there.
+    if "THAI" in others and (ZERO_WIDTH_SPACE in characters or spaced and ENGINES["THAI"].shaper(face)):
+        # That space is as wide as a blank, and the last letter keeps its width in a narrower advance.
         return True
     syllables = [ENGINES[script] for script in others if ENGINES[script].syllables]
     if syllables and any(joiner in characters for joiner in JOINERS):
@@ -537,6 +538,19 @@ class _Strike:
     def blank(self):
         return self.cmap.get(32, 0)
 
+    @cached_property
+    def _inverse(self):
+        """The logical units to a device pixel, in float32.
+
+        On a page stretched unevenly, a quarter turned font's come from the
+        inverse of the whole matrix (see ``Mapping.fixed_logical_point``),
+        which can lie just below.
+        """
+        across, down = (float32(float(abs(scale))) for scale in self.scale)
+        if self.request.orientation % 1800 == 900 and across != down:
+            return float32(down / float32(across * down))
+        return float32(1 / across)
+
     def width(self, glyph):
         """A glyph's cached logical width."""
         if glyph not in self._widths:
@@ -550,7 +564,7 @@ class _Strike:
             else:
                 # The ABC widths convert from 28.4 pixels one by one.
                 mask = self.font.glyph_index(glyph, self.context.max_bitmap_pixels)
-                scale = float32(1 / float32(float(abs(self.scale[0])))) / 16
+                scale = self._inverse / 16
                 start = mask.bearing[0] if mask.size[0] else 0
                 end = start + mask.size[0]
                 a, b, c = (float32(float(span) * 16 * scale) for span in (start, end - start, mask.advance - end))
