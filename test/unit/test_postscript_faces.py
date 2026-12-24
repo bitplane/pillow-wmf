@@ -54,6 +54,20 @@ def test_cff_face_metrics_follow_the_font():
     assert face.ink_spans[a] == (50, 550) and face.ink_heights[a] == (0, 700)
 
 
+def test_the_outline_leans_in_whole_units_outwards():
+    """Measured on Windows. The box of the A would lean to 788, but its outline is narrow at the top."""
+    face = FontFace.from_path(FONTS / "cff.otf")
+    assert [face.leaned_spans[face.cmap[ord(letter)]] for letter in "AB"] == [(50, 618), (-118, 470)]
+    with TTFont(FONTS / "cff.otf") as font:
+        advance, bearing = font["hmtx"]["A"]
+        font["hmtx"]["A"] = advance, bearing + 7
+        font.save(file := BytesIO())
+    # A bearing that the font's tables state moves both.
+    moved = FontFace(file.getvalue())
+    assert moved.ink_spans[moved.cmap[ord("A")]] == (57, 557)
+    assert moved.leaned_spans[moved.cmap[ord("A")]] == (57, 625)
+
+
 @pytest.mark.parametrize(
     "style",
     [
