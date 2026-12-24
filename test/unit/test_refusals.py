@@ -30,6 +30,13 @@ UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Window
 
 REFUSALS = {
     ("wmf/recorder.py", "_check_binding", "A WMF has no record for {}"): NO_RECORD,
+    ("wmf/recorder.py", "_too_large", "A WMF has only 16 bits for a number, and one of this {} needs more"): NO_RECORD,
+    (
+        "wmf/conversion.py",
+        "_Target.frame",
+        "A WMF has no window as large as the frame of this EMF: {} x {}",
+    ): NO_RECORD,
+    ("wmf/conversion.py", "from_emf", "Record {}: {}"): WRAPPED,
     ("text_realization.py", "TextRealization._selected", "GDI cannot realize the font"): UNREALIZED,
     (
         "text_realization.py",
@@ -60,9 +67,27 @@ REFUSALS = {
         "No GDI records for a dual file yet: glyphs that are not those of single characters",
     ): "#699",
     ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: a metafile drawn as an image"): "#699",
-    ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: a turned image"): "#699",
-    ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: an image from parts of pixels"): "#699",
     ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: an image with an effect"): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._upright_image",
+        "No GDI records for a dual file yet: an image that starts before its first pixel and ends on an edge",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._turned_image",
+        "No GDI records for a dual file yet: a turned image that touches its clip",
+    ): "#699",
+    (
+        "emfplus/dual_images.py",
+        "_enlarged",
+        "No GDI records for a dual file yet: an enlarged image turned by 45 to 90 degrees",
+    ): "#699",
+    (
+        "emfplus/dual_objects.py",
+        "ObjectPlaces.use",
+        "No GDI records for a dual file yet: an object that the file lacks",
+    ): "#699",
     ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: mirrored text"): "#699",
     ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: text from right to left"): "#699",
     ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: vertical text"): "#699",
@@ -84,7 +109,6 @@ REFUSALS = {
     ): "#699",
     ("emfplus/dual.py", "_text_color", "No GDI records for a dual file yet: text with a {}"): "#699",
     ("emfplus/dual.py", "Fallback._fill_region", "No GDI records for a dual file yet: an empty region"): "#699",
-    ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: an image that repeats"): "#699",
     ("emfplus/dual.py", "Fallback._paint", "No GDI records for a dual file yet: a brush that paints nothing"): "#699",
     (
         "emfplus/dual.py",
@@ -105,11 +129,6 @@ REFUSALS = {
     ): NO_RECORD,
     ("emfplus/replay.py", "Replay.draw_image", "version 1.0 has no effects"): NO_RECORD,
     ("emfplus/replay.py", "Replay.smoothing_record", "version 1.0 has only one kind of anti-aliasing"): NO_RECORD,
-    (
-        "emfplus/replay.py",
-        "play",
-        "An EMF+ file plays into a new emfplus.Recorder alone so far, and without a rect",
-    ): "#699",
     (
         "emfplus/object_table.py",
         "_Form._of_windows",

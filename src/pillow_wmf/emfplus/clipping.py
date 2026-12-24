@@ -296,7 +296,7 @@ class Clipping:
         if isinstance(whole := limited(rect), RegionNodeType):
             return self._combine(whole, mode)
         if not matrix.simple:
-            return self._combine(Figures(rectangle(rect), matrix), mode)
+            return self._combine(Figures(rectangle(rect, closed=False), matrix), mode)
         rect = mapped_rectangle(rect, matrix)
         clipping = self._combine(limited(rect), mode)
         if mode == CombineMode.REPLACE:

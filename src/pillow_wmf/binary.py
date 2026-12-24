@@ -44,8 +44,12 @@ class Reader:
         return self.take(self.remaining)
 
 
+class FieldError(ValueError):
+    """A number doesn't fit the field that a file has for it."""
+
+
 def pack(fmt: str, *values) -> bytes:
     try:
         return struct.pack("<" + fmt, *values)
     except (struct.error, OverflowError) as error:
-        raise ValueError(f"Invalid {fmt} field values: {values!r}") from error
+        raise FieldError(f"Invalid {fmt} field values: {values!r}") from error

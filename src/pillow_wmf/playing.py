@@ -39,9 +39,11 @@ def play(
       EMF+ records are ignored.
     * As GDI+ draws it on an ``emfplus.Graphics``.
     * Into an ``emfplus.Recorder``, so that its file draws the same. The records
-      of an EMF+ file go into it, so far only into a new one and without ``rect``.
-      A file without EMF+, or for another resolution, goes in whole as a metafile
-      image. The GDI records that a dual file has as well are lost, and returned.
+      of an EMF+ file go into it, and it is in the same state afterwards. A file
+      without EMF+, or for another resolution, goes in whole as a metafile image,
+      and so does one that draws with GDI after a GetDC, except into a new
+      recorder without ``rect``. The GDI records that a dual file has as well are
+      lost, and returned.
 
     ``page`` is which one of a spool file, from 0, as in ``render``. The fonts that
     the file has for it come before those of the target.
