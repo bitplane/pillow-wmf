@@ -403,7 +403,7 @@ GDI_CURVES = CurveRules()
 
 
 def flatten_cubic(control: Cubic, rules: CurveRules = GDI_CURVES, visible: Box | None = None) -> Polygon:
-    """Flatten using GDI's integer adaptive curve walk; see gdi-curves.md.
+    """Flatten using GDI's integer adaptive curve walk.
 
     Arithmetic shifts during step changes are observable. Exact recursive
     subdivision can choose identical sample parameters but different vertices.

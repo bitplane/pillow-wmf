@@ -304,9 +304,9 @@ class TransformedFont(OutlineFont):
         em = pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
         return paints_touched(em, GRAY_SAMPLES if self.smoothing else 1)
 
-    def _scan_contours(self, index, *, cleartype=False):
+    def _scan_contours(self, index, rows=None):
         if not self.postscript:
-            return super()._scan_contours(index, cleartype=cleartype)
+            return super()._scan_contours(index, rows)
         a, b, c, d = map(Fraction, self._device_matrix())
         lean = Fraction(self.slant, 0x10000)
         through, shift = (a, b + a * lean, c, d + c * lean), (0, 0)
@@ -322,7 +322,7 @@ class TransformedFont(OutlineFont):
         """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
         gray = self.smoothing == "gray"
         samples, rows = (GRAY_SAMPLES, GRAY_SAMPLES) if gray else (CLEARTYPE_SAMPLES, self.cleartype_rows)
-        index, contours, closed = self._scan_contours(index, cleartype=not gray)
+        index, contours, closed = self._scan_contours(index, None if gray else rows)
         empty = Glyph((0, 0), (0, 0), b"", 0, index, 1 if gray else 3, smoothing=self.smoothing)
         if not contours:
             return empty

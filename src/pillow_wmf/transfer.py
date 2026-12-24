@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from PIL import Image, ImageChops
 
-from .bitmap import DIBLayout, IndexedBitmap, RGBBitmap, encode_dib24, read_dib, valid_masks
+from .bitmap import DECODED, DIBLayout, IndexedBitmap, RGBBitmap, encode_dib24, read_dib, valid_masks
 from .bitmap16 import read_bitmap16
 from .blit import BlitAxis, EdgeStretchAxis, StretchAxis
 from .budget import charge_painting
@@ -17,6 +17,7 @@ from .clip import ClipRegion, PolygonRegion, RegionMask
 from .color_adjustment import AdjustedBitmap, ColorAdjustment
 from .color_engine import MappedBitmap, MappedView, colour_lookup
 from .constants import BLACKONWHITE, COLORONCOLOR, HALFTONE, SRCCOPY, WHITEONBLACK
+from .dib_header import CORE_SIZE, INFO_SIZE, RUNS, Compression
 from .gdi import InvalidOperation
 from .halftone import (
     HalftoneExpansion,
@@ -160,14 +161,11 @@ class TransferMask:
 
         return read
 
-    def selects(self, x, y) -> bool:
-        """Whether the mask is 1 for a pixel this far into the transfer; it is 0 all around."""
-        x, y = self.left + x * self.steps[0], self.top + y * self.steps[1]
-        return 0 <= x < self.bitmap.width and 0 <= y < self.bitmap.height and self.bitmap.index(x, y) == 1
-
-    def opacity(self, left, top):
-        """For a ``TurnedPicture``, whose mask is read where the source is: it starts at this source position."""
-        return lambda places, colors: bytes([255 * self.selects(u - left, v - top) for u, v in places])
+    def opacity(self, left, top, width, height) -> bytes:
+        """For a source of this size, whose mask starts at this position in it: a byte per pixel, 255 if that is 1."""
+        shown = Image.new("L", (width, height))
+        shown.paste(self.bitmap.bits(), (left - self.left, top - self.top))
+        return shown.tobytes()
 
     def holds(self, width, height) -> bool:
         """Whether a transfer of this logical size stays within the mask."""
@@ -245,10 +243,10 @@ def accepts_dib(layout):
     # JPEG, PNG, alpha bit fields, CMYK, 2- and 64-bit sources and OS/2
     # Huffman or RLE24 sources do not draw on it.
     return (
-        layout.header_size != 12
-        and layout.compression in (0, 1, 2, 3)
+        layout.header_size != CORE_SIZE
+        and layout.compression in DECODED
         and layout.depth in (1, 4, 8, 16, 24, 32)
-        and not (layout.header_size == 64 and layout.compression == 3)
+        and not (layout.header_size == 64 and layout.compression == Compression.BITFIELDS)
         and not device_indexes(layout)
     )
 
@@ -257,8 +255,8 @@ def accepts_pattern(layout):
     """Whether a pattern brush made of the DIB draws; compressed ones and masks within a longer header do not."""
     return (
         accepts_dib(layout)
-        and layout.compression not in (1, 2)
-        and not (layout.header_size > 40 and layout.compression == 3)
+        and layout.compression not in RUNS
+        and not (layout.header_size > INFO_SIZE and layout.compression == Compression.BITFIELDS)
     )
 
 
@@ -271,7 +269,7 @@ def monochrome_pattern(layout):
     """The pixels of the monochrome brush that a WMF makes of a DIB, or None: GDI makes no such bitmap top-down."""
     if not accepts_dib(layout) or layout.top_down:
         return None
-    if layout.depth in (16, 32) and layout.compression == 0:
+    if layout.depth in (16, 32) and layout.compression == Compression.RGB:
         # Playback leaves room for three channel masks before the bits, which only bit fields have.
         layout = replace(layout, offset=layout.offset + 12, data=layout.data + bytes(12))
     return layout.monochrome()
@@ -293,13 +291,6 @@ class Marks:
         """Part of one row."""
         y, left = divmod(part.start, self.bitmap.width)
         return self.bitmap.run(y, left, left + part.stop - part.start)[::3]
-
-
-def _opacity(shown, width):
-    """For a ``TurnedPicture`` of this width: what shows of its samples, given a byte for each pixel."""
-    if isinstance(shown, Marks):
-        return lambda places, colors: shown.bitmap.gather(places, bytes(3))[::3]
-    return lambda places, colors: bytes([shown[v * width + u] for u, v in places])
 
 
 @dataclass(frozen=True)
@@ -355,14 +346,14 @@ class TransferPreparation:
         if (
             not accepts_dib(layout)
             or not layout.complete
-            or (layout.compression in (1, 2) and (layout.top_down or not layout.image_size))
+            or (layout.compression in RUNS and (layout.top_down or not layout.image_size))
             or width <= 0
             or height <= 0
             or not count
             or start >= layout.height
         ):
             return NOTHING
-        if layout.compression in (1, 2):
+        if layout.compression in RUNS:
             start, count = 0, layout.height
         if not layout.top_down:
             count = min(count, layout.height - start)
@@ -373,7 +364,7 @@ class TransferPreparation:
             x -= width - 1
         horizontal = BlitAxis(x, source_x, width)
         vertical = BlitAxis(y, start + count - source_y - height, height)
-        if layout.compression in (1, 2):
+        if layout.compression in RUNS:
             bitmap = self._decode_device_rle(layout, horizontal, vertical)
         else:
             bitmap = layout.source(min(count, layout.height), preserve_gaps=True, palette=self.palette.colors())
@@ -447,7 +438,7 @@ class TransferPreparation:
         # a top-down or unsized stream bottom-up, from biSizeImage bytes; the
         # other transfers reject it.
         stretch_dibits = name == "stretch_dib" or (name == "dib_stretch_blt" and copy)
-        if layout.compression in (1, 2) and (layout.top_down or not layout.image_size) and not stretch_dibits:
+        if layout.compression in RUNS and (layout.top_down or not layout.image_size) and not stretch_dibits:
             return NOTHING
         # A monochrome bitmap's bits use the destination DC's text/background
         # colours; STRETCHDIB keeps an explicit RGB table instead.
@@ -458,8 +449,8 @@ class TransferPreparation:
             )
         sy = a["src_y"]
         # STRETCHDIB exposes DIB-origin coordinates; DIB[STRETCH]BITBLT
-        # adapts the source to top-left. The native ternary path also retains
-        # the top-down storage distinction documented in gdi-dib-transfers.md.
+        # adapts the source to top-left. Anything but SRCCOPY counts the rows of
+        # a top-down DIB from the other end.
         if (name == "stretch_dib") != (layout.top_down and not copy):
             sy = layout.height - sy - a.get("src_height", a["height"])
         # A positive, unstretched SRCCOPY from the DIB origin can be sent
@@ -476,13 +467,13 @@ class TransferPreparation:
             and a["width"] > 0
             and a["height"] > 0
         )
-        if layout.compression in (1, 2) and direct:
+        if layout.compression in RUNS and direct:
             x, y = self.mapping.device_point(a["x"], a["y"])
             horizontal = BlitAxis.unscaled(x, a["width"], 0, a["width"], layout.width)
             vertical = BlitAxis.unscaled(y, a["height"], sy, a["height"], layout.height)
             bitmap = self._decode_device_rle(layout, horizontal, vertical)
             return SourceTransfer(bitmap, horizontal, vertical, a["rop"])
-        if self.stretch_mode == HALFTONE and copy and layout.compression == 3 and not valid_masks(layout.masks):
+        if self.stretch_mode == HALFTONE and copy and not valid_masks(layout.masks):
             return NOTHING  # HALFTONE validates bit fields the colour conversion accepts.
         bitmap = layout.source(
             replicate_channels=not (self.stretch_mode == HALFTONE and copy),
@@ -531,7 +522,8 @@ class TransferPreparation:
         shown = self._shown(layout, bytes(key))
         if isinstance(transfer, SourceTransfer):
             return replace(transfer, bitmap=replace(transfer.bitmap, coverage=shown))
-        return replace(transfer, source=replace(transfer.source, opacity=_opacity(shown, layout.width)))
+        opacity = shown.bitmap if isinstance(shown, Marks) else shown
+        return replace(transfer, source=replace(transfer.source, opacity=opacity))
 
     def _shown(self, layout, key) -> bytes | Marks:
         """A byte for each pixel of a source, which is 0 for those of the colour to leave out: that in its format."""
@@ -555,8 +547,7 @@ class TransferPreparation:
         if alpha_format:
             # Per-pixel alpha needs a 32-bit source in BGRA order: BI_RGB, or
             # bit fields with the same masks. A header's alpha mask is ignored.
-            bgra = layout.compression == 0 or (layout.compression == 3 and layout.masks == (0xFF0000, 0xFF00, 0xFF))
-            if layout.depth != 32 or not bgra or not layout.complete:
+            if layout.depth != 32 or layout.masks != (0xFF0000, 0xFF00, 0xFF) or not layout.complete:
                 raise FailedTransfer
             # The fourth byte of each BGRA sample, in top-down order.
             rows = [
@@ -570,8 +561,7 @@ class TransferPreparation:
         if isinstance(transfer, TurnedTransfer):
             if alpha is None:
                 return replace(transfer, constant=constant)
-            source = replace(transfer.source, opacity=_opacity(alpha, layout.width))
-            return replace(transfer, source=source, constant=constant)
+            return replace(transfer, source=replace(transfer.source, opacity=alpha), constant=constant)
         # BlendFlags bit 0 sends a stretched source through the HALFTONE
         # engine; applications write 0x80, and the other bits are ignored.
         if flags & 1 and transfer.stretched and not isinstance(transfer.horizontal, EdgeStretchAxis):
@@ -628,7 +618,8 @@ class TransferPreparation:
         if mask is None:
             return TurnedTransfer(placement, self._turned_samples(layout, placement, gaps=True))
         picture = self._turned_picture(layout, gaps=True)
-        return TurnedTransfer(placement, replace(picture, opacity=mask.opacity(a["src_x"], a["src_y"])))
+        opacity = mask.opacity(a["src_x"], a["src_y"], layout.width, layout.height)
+        return TurnedTransfer(placement, replace(picture, opacity=opacity))
 
     def _rectangular_plg_blt(self, a, x, y, width, height) -> Transfer:
         """A parallelogram that is a whole-pixel device rectangle is a stretch.
@@ -735,7 +726,7 @@ class TransferPreparation:
         if self.stretch_mode == HALFTONE and copy:
             # Other calls get the picture from a device context, which has made its colours the display's.
             depth = layout.depth if name == "stretch_dib" else 32
-            indexed = depth <= 8 and layout.compression == 0
+            indexed = depth <= 8 and layout.compression == Compression.RGB
             around = layout.with_palette(self.palette.colors()).color(0) if indexed else (0, 0, 0)
             source = SmoothedPicture(source, depth, around)
         return TurnedTransfer(placement, source, a["rop"])

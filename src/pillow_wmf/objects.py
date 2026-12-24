@@ -8,6 +8,7 @@ from PIL import Image
 
 from ._values import freeze_fields
 from .binary import pack
+from .dib_header import dib_header, row_bytes
 
 if TYPE_CHECKING:
     from .clip import PolygonRegion
@@ -213,7 +214,7 @@ class BitmapData:
         width, height = image.size
         if not width or not height:
             raise ValueError("The image has no pixels")
-        stride = (width * depth + 31) // 32 * 4
+        stride = row_bytes(width, depth)
         if stride * height >= 1 << 32:
             raise ValueError(f"An image of {width}x{height} pixels is too large for a DIB")
         if image.mode == "P":
@@ -222,7 +223,7 @@ class BitmapData:
         else:
             greys = {1: (0, 255), 8: range(256)}.get(depth, ())
             table = b"".join(bytes((grey, grey, grey, 0)) for grey in greys)
-        header = pack("IiiHHIIiiII", 40, width, height, 1, depth, 0, stride * height, 0, 0, 0, 0)
+        header = dib_header(width, height, depth, image_size=stride * height)
         return cls("dib", header + table + image.tobytes("raw", layout, stride, -1))
 
 

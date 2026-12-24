@@ -1,4 +1,4 @@
-"""GDI command interface used by recorders, trace sinks and future raster devices.
+"""GDI command interface used by recorders, trace sinks and raster devices.
 
 The interface retains primitive identity and logical coordinates. It does not
 claim to implement rasterization or the complete Windows device-context state.

@@ -31,6 +31,7 @@ current_position_cases.py: see ``run_cases``.
 """
 
 import ctypes
+import functools
 import gzip
 import json
 import platform
@@ -175,6 +176,14 @@ def run_cases():
     calls, surface, fonts = recording["native_calls"](), recording["reference_surface"], recording["private_fonts"]
     lines = calls["polyline"]
     calls["polyline"] = lambda dc, *values: lines(dc, list(zip(values[::2], values[1::2], strict=True)))
+
+    def shaped(units, face, dc, height, x, y, options=0):
+        recording["text_font"](dc, height, face, charset=cases["CHARSETS"].get(face, 0))
+        recording["wide"](dc, x, y, units, options, glyphs=True)
+
+    for name, (characters, face) in cases["SHAPED"].items():
+        data = characters.encode("utf-16-le")
+        calls[name] = functools.partial(shaped, struct.unpack(f"<{len(data) // 2}H", data), face)
     gdi = ctypes.WinDLL("gdi32", use_last_error=True)
     ptr, integer, uint, boolean = ctypes.c_void_p, ctypes.c_int, wintypes.UINT, wintypes.BOOL
     rectangle = ctypes.POINTER(wintypes.RECT)
@@ -225,6 +234,11 @@ def run_cases():
         at = position(dc)
         return close(dc), at
 
+    def bits_of(metafile):
+        buffer = ctypes.create_string_buffer(read_bits(metafile, 0, None))
+        read_bits(metafile, len(buffer), buffer)
+        return buffer.raw.hex()
+
     def played_path(metafile, size):
         """The path that playing leaves, before the end of the file restores the DC."""
         paths = []
@@ -243,11 +257,17 @@ def run_cases():
     output = Path("current-position")
     output.mkdir(exist_ok=True)
     try:
-        with fonts(recording["FONTS"]):
+        with fonts([*recording["FONTS"], *sorted(recording["FONTS"][0].parent.glob("bidi-*.fon"))]):
             for case in cases["CASES"]:
                 steps = list(parse(case))
                 bracketed = cases["bracketed"](steps)
                 result = seen[case] = {}
+                if any(name in cases["SHAPED"] for name, _ in steps):
+                    # Its first record is of a font that no other DC has drawn with.
+                    with surface(128, 128) as (_, dc, _bits):
+                        metafile, _ = record(dc, steps)
+                        result["first records"] = bits_of(metafile)
+                        delete(metafile)
                 with surface(128, 128) as (_, dc, bits):
                     perform(dc, steps)
                     result["position"] = position(dc)
@@ -258,9 +278,7 @@ def run_cases():
                     result["path"] = exact_path(dc)
                 with surface(128, 128) as (_, dc, bits):
                     metafile, result["recording position"] = record(dc, steps)
-                    buffer = ctypes.create_string_buffer(read_bits(metafile, 0, None))
-                    read_bits(metafile, len(buffer), buffer)
-                    result["records"] = buffer.raw.hex()
+                    result["records"] = bits_of(metafile)
                     play(dc, metafile, ctypes.byref(wintypes.RECT(0, 0, 128, 128)))
                     gdi.GdiFlush()
                     result["played"] = recording["drawn_spans"](bits)

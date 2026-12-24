@@ -7,6 +7,7 @@ text, pixels, a gradient, and DIBs, of which two name a colour space themselves.
 
 import struct
 
+from emf_drawing import Drawing
 from emf_feature_fixtures import (
     BS_HATCHED,
     BS_SOLID,
@@ -162,7 +163,7 @@ def colour_spaces(d):
         d.add(fixed.RestoreDC(-1))
 
 
-def cases(drawing_class):
-    drawing = drawing_class(128)
+def cases():
+    drawing = Drawing(128)
     colour_spaces(drawing)
     yield "emf-colour-spaces", drawing.metafile()

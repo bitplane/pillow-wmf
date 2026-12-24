@@ -6,7 +6,9 @@ surrounding samples. Decisions use original scans, writes accumulate in scan
 order. Border lookahead reflects the adjacent row/pixel, not the edge itself.
 """
 
-from functools import lru_cache, partial
+import re
+from functools import lru_cache, partial, reduce
+from operator import or_
 from struct import iter_unpack
 
 from .bitmap import RGBBitmap
@@ -15,6 +17,8 @@ from .limits import SAMPLED_PIXEL_WORK
 from .sources import Source
 
 FIXED_ROWS = 16
+_NEIGHBOURS = re.compile(rb"[^\0]{2,}")
+SEARCHED_ROW = 64  # From how many pixels it takes less time to look for those that differ first.
 
 
 def fixup_bitmap(bitmap, left=0, top=0, right=None, bottom=None):
@@ -104,26 +108,48 @@ def _changes(bitmap, left, top, right, bottom, y) -> tuple[list, list]:
     # Reflect lookahead across the boundary sample, not across its edge.
     rows.insert(0, bitmap.run(y - 2, left, right) if y - 2 >= top else rows[1])
     rows.append(bitmap.run(y + 1, left, right) if y + 1 < bottom else rows[1])
-    pixels = [list(iter_unpack("3B", row)) for row in rows]
-    above, upper, lower, below = ([row[1], *row, row[-2]] for row in pixels)
-    for x in range(right - left - 1):
-        at = x + 1
-        a, b = upper[at], upper[at + 1]
-        if a == b or a != lower[at + 1] or b != lower[at]:
-            continue
-        if (upper[x] == b and lower[x] == a and upper[at + 2] == a and lower[at + 2] == b) or (
-            above[at] == b and above[at + 1] == a and below[at] == a and below[at + 1] == b
-        ):
-            average = tuple((u + v + 1 >> 1) * 16 for u, v in zip(a, b, strict=True))
-            for row in changed:
-                row += (x, 0, average), (x + 1, 0, average)
-        elif 4 * a[0] + 8 * a[1] + a[2] >= 4 * b[0] + 8 * b[1] + b[2]:
-            changed[0].append((x, 12, _sum(below[at], upper[at + 2], b, b)))
-            changed[1].append((x + 1, 12, _sum(above[at + 1], lower[x], b, b)))
-        else:
-            changed[0].append((x + 1, 12, _sum(below[at + 1], upper[x], a, a)))
-            changed[1].append((x, 12, _sum(above[at], lower[at + 2], a, a)))
+    parts = [(0, right - left)]
+    if right - left >= SEARCHED_ROW:
+        # Both columns of a cell differ between its rows.
+        parts = [run.span() for run in _NEIGHBOURS.finditer(_differing(*rows[1:3]))]
+    for first, last in parts:
+        above, upper, lower, below = (_pixels(row, first - 1, last + 1) for row in rows)
+        for x in range(last - first - 1):
+            at = x + 1
+            a, b = upper[at], upper[at + 1]
+            if a == b or a != lower[at + 1] or b != lower[at]:
+                continue
+            here = first + x
+            if (upper[x] == b and lower[x] == a and upper[at + 2] == a and lower[at + 2] == b) or (
+                above[at] == b and above[at + 1] == a and below[at] == a and below[at + 1] == b
+            ):
+                average = tuple((u + v + 1 >> 1) * 16 for u, v in zip(a, b, strict=True))
+                for row in changed:
+                    row += (here, 0, average), (here + 1, 0, average)
+            elif 4 * a[0] + 8 * a[1] + a[2] >= 4 * b[0] + 8 * b[1] + b[2]:
+                changed[0].append((here, 12, _sum(below[at], upper[at + 2], b, b)))
+                changed[1].append((here + 1, 12, _sum(above[at + 1], lower[x], b, b)))
+            else:
+                changed[0].append((here + 1, 12, _sum(below[at + 1], upper[x], a, a)))
+                changed[1].append((here, 12, _sum(above[at], lower[at + 2], a, a)))
     return changed
+
+
+def _differing(row: bytes, other: bytes) -> bytes:
+    """A byte for each pixel of two rows of RGB bytes, which is 0 if it is the same in both."""
+    changed = (int.from_bytes(row) ^ int.from_bytes(other)).to_bytes(len(row))
+    channels = (int.from_bytes(changed[channel::3]) for channel in range(3))
+    return reduce(or_, channels).to_bytes(len(row) // 3)
+
+
+def _pixels(row: bytes, first: int, stop: int) -> list[tuple[int, int, int]]:
+    """Some pixels of a row, where the one beyond either end is the one just within it."""
+    pixels = list(iter_unpack("3B", row[3 * max(0, first) : 3 * stop]))
+    if first < 0:
+        pixels.insert(0, pixels[1])
+    if 3 * stop > len(row):
+        pixels.append(pixels[-2])
+    return pixels
 
 
 def _sum(*colors):

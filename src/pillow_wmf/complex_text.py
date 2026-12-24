@@ -63,7 +63,7 @@ from enum import Enum
 from fractions import Fraction
 from functools import cached_property
 from itertools import pairwise
-from operator import add, sub
+from operator import add, itemgetter, sub
 from typing import NamedTuple
 
 from .bidi import combining, level_runs, mirrored, zero_width
@@ -258,16 +258,15 @@ def _scripts_along(characters):
 def has_complex(characters, face, spaced=False):
     """Whether a run is laid out here: one with letters that join, with marks, or that the layout of ``face`` changes.
 
-    Letters of the other scripts in ``ENGINES`` are drawn like any others without these, and always where ``face`` is
-    None. But explicit advances (``spaced``) don't part the letters of India in a face that has layout for them, nor
-    the jamo of Hangul in any.
+    Letters of the other scripts in ``ENGINES`` are drawn like any others without these. But explicit advances
+    (``spaced``) don't part the letters of India in a face that has layout for them, nor the jamo of Hangul in any.
     """
     others = set()
     for character, script in zip(_whole(characters), _scripts_along(characters), strict=True):
         engine = ENGINES.get(script)
         if script in _DIGITS or _presentation_form(character) or (engine and engine.joins):
             return True
-        if engine and face is not None:
+        if engine:
             if _is_mark(character) or character in SARA_AM or character > "\uffff":
                 return True
             others.add(script)
@@ -277,7 +276,7 @@ def has_complex(characters, face, spaced=False):
     syllables = [ENGINES[script] for script in others if ENGINES[script].syllables]
     if syllables and any(joiner in characters for joiner in JOINERS):
         return True
-    if spaced and face and (any(map(_is_jamo, characters)) or any(engine.shaper(face) for engine in syllables)):
+    if spaced and (any(map(_is_jamo, characters)) or any(engine.shaper(face) for engine in syllables)):
         return True
     return any(ENGINES[script].changes(face, characters) for script in others)
 
@@ -452,8 +451,11 @@ class _Strike:
 
     @cached_property
     def cmap(self):
-        # A raster or vector face maps characters once realized.
-        return self.face.cmap if self.face.outline else self.font.primary.cmap
+        if self.face.outline:
+            return self.face.cmap
+        # A raster or vector face maps characters once realized, and the index of a glyph is its byte code.
+        primary = self.font.primary
+        return {character: primary.character_code(chr(character)) for character, slot in primary.cmap.items() if slot}
 
     @cached_property
     def blank(self):
@@ -465,6 +467,10 @@ class _Strike:
             if self.context.general_text(self.request):
                 layout = self.context.plain_text((0, 0), GlyphIndices((glyph,)), self, BASELINE)
                 self._widths[glyph] = math.trunc(float32((layout.widths or layout.extents)[0]))
+            elif not self.face.outline:
+                # It has no ABC widths.
+                advance = self.font.glyph_index(glyph, self.context.max_bitmap_pixels).advance
+                self._widths[glyph] = rounded(advance / abs(self.scale[0]))
             else:
                 # The ABC widths convert from 28.4 pixels one by one.
                 mask = self.font.glyph_index(glyph, self.context.max_bitmap_pixels)
@@ -683,16 +689,13 @@ class ComplexRun:
         request, characters = run.request, run.characters
         self.context = context
         self.characters = characters
-        # A recording DC takes the two units of a character above U+FFFF for characters.
-        self.whole = characters if context.measuring else _whole(characters)
+        self.whole = _whole(characters)
         self.origin = run.origin
         self.alignment = run.alignment
         self.opaque = bool(run.options & ETO_OPAQUE)
         self.explicit = list(run.advances)
         self.strike = _Strike(context, request, run.face)
         self._fallback = None
-        # A recording DC measures letters that do not join as any others.
-        self.engines = {script: one for script, one in ENGINES.items() if one.joins or not context.measuring}
         runs = level_runs(characters, reversed_reading)
         self.items = [item for backward, clusters, control in runs for item in self._items(backward, clusters, control)]
         if self.explicit:
@@ -758,8 +761,8 @@ class ComplexRun:
     def _scripts(self, backward, clusters):
         """The items of one level; see ``itemize``. The letters of some scripts are of the same kind as western ones."""
         indices = [index for cluster in clusters for index in cluster.indices]
-        scripts = self.engines.keys() & _scripts_along(self.characters[index] for index in indices)
-        syllables = any(self.engines[script].syllables for script in scripts)
+        scripts = ENGINES.keys() & _scripts_along(self.characters[index] for index in indices)
+        syllables = any(ENGINES[script].syllables for script in scripts)
         if syllables or (not backward and scripts & {"THAI", "LAO"}):
             return itemize_letters(self.characters, indices)
         return itemize(self.characters, clusters)
@@ -773,13 +776,13 @@ class ComplexRun:
             return not all(self.strike.cmap.get(ord(digit)) for digit in _DIGITS[script])
         if joining_type(character) == "T" or zero_width(character):
             return None
-        if script in self.engines and self.engines[script].syllables and _is_mark(character):
+        if script in ENGINES and ENGINES[script].syllables and _is_mark(character):
             return None
         return not self.strike.cmap.get(ord(character))
 
     def _only_fallback_has(self, script, index):
         """Whether a mark of a script whose letters do not join is in the fallback face and not in the run's."""
-        engine, character = self.engines.get(script), self.whole[index]
+        engine, character = ENGINES.get(script), self.whole[index]
         if engine is None or engine.joins or not _is_mark(character) or self.strike.cmap.get(ord(character)):
             return False
         return self.fallback is not None and bool(self.fallback.cmap.get(ord(character)))
@@ -787,11 +790,11 @@ class ComplexRun:
     def _shape(self, backward, script, missing, indices):
         text = "".join(self.characters[index] for index in indices)
         strike = self.strike
-        engine = self.engines.get(script)
+        engine = ENGINES.get(script)
         shaper = engine and engine.shaper(strike.face)
         if engine and shaper is None and not missing:
             missing = engine.without == Without.FALLBACK
-        if not missing and (engine or not self.context.measuring) and (lack := _lack(script, strike.face)):
+        if not missing and (lack := _lack(script, strike.face)):
             self.context.fonts.report_unshaped(strike.request, strike.face, lack)
         if missing:
             fallback = self.fallback
@@ -1019,7 +1022,7 @@ class ComplexRun:
         if mirrored:
             # On a mirrored DC each item is right aligned from the run's end.
             start, end = (start[0] + end[0], start[1] + end[1]), (-end[0], -end[1])
-        offset, over = 0, context.transparent()
+        offset, over, drawn = 0, context.transparent(), []
         for item in items:
             x, y = start
             if self.total:
@@ -1034,8 +1037,10 @@ class ComplexRun:
                         drop = -drop
                     y += mul_div(drop, -end[0] if mirrored else end[0], self.total)
                     x += mul_div(drop, -end[1], self.total)
-            layouts.append(self._draw(over, item, (x, y), alignment))
+            drawn.append((item.characters[0], self._draw(over, item, (x, y), alignment)))
             offset += sum(item.drawn)
+        # Windows draws them in the order they are read, which a path shows.
+        layouts += [layout for _, layout in sorted(drawn, key=itemgetter(0))]
         return replace(_merged(layouts), position=position, fixed_position=None)
 
     def measure(self):

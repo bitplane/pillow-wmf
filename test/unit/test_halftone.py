@@ -19,6 +19,7 @@ from pillow_wmf.halftone import (
     replication_candidate,
     tent_power,
 )
+from pillow_wmf.halftone_fixup import fixup_bitmap
 from pillow_wmf.halftone_scan import ExpansionWindow, ReductionScanReader
 
 
@@ -387,3 +388,19 @@ def test_wide_filters_keep_neighbouring_rows():
         for x in range(1200):
             reduced.pixel(x, y)
     assert reduced.area.cache_info().misses == 1200 * 30
+
+
+def test_a_wide_picture_is_fixed_where_its_rows_differ(monkeypatch):
+    chosen = random.Random(625)
+    for width in (2, 3, 9, 40):
+        few = [bytes(chosen.randrange(256) for _ in range(3)) for _ in range(2)]
+        for likely in (0.1, 0.5, 0.95):
+            # A checkerboard, some of whose pixels have the other colour.
+            colors = [few[(x + y + (chosen.random() > likely)) % 2] for y in range(12) for x in range(width)]
+            bitmap = RGBBitmap(width, 12, b"".join(colors))
+            pages = []
+            for least in (0, 1 << 30):
+                monkeypatch.setattr("pillow_wmf.halftone_fixup.SEARCHED_ROW", least)
+                pages.append(fixup_bitmap(bitmap).pixels)
+            assert pages[0] == pages[1]
+            assert likely < 0.9 or pages[0] != bitmap.pixels

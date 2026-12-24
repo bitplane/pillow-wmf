@@ -122,23 +122,32 @@ class AdjustedBitmap(Source):
     def __init__(self, bitmap, adjustment: ColorAdjustment):
         self.bitmap, self.adjustment = bitmap, adjustment
         self.width, self.height, self.coverage = bitmap.width, bitmap.height, bitmap.coverage
+        self.direct = bitmap.direct
+        self._tables = tuple(map(bytes, adjustment.tables))
+
+    def _adjusted(self, pixels: bytes) -> bytes:
+        """RGB bytes, adjusted."""
+        pixels = bytearray(pixels)
+        for channel, table in enumerate(self._tables):
+            pixels[channel::3] = pixels[channel::3].translate(table)
+        return bytes(pixels)
 
     def pixel(self, x, y):
         return self.adjustment.apply(self.bitmap.pixel(x, y))
 
+    def rows(self, top, stop):
+        return self._adjusted(self.bitmap.rows(top, stop))
+
+    def run(self, y, left, stop):
+        return self._adjusted(self.bitmap.run(y, left, stop))
+
+    def column(self, x, top, stop):
+        channels = self.bitmap.column(x, top, stop)
+        return [bytes(channel).translate(table) for channel, table in zip(channels, self._tables, strict=True)]
+
     def reduced_rows(self, columns: range, rows: range):
         read = self.bitmap.reduced_rows(columns, rows)
-        if read is None:
-            return None
-        tables = tuple(map(bytes, self.adjustment.tables))
-
-        def row(y):
-            pixels = bytearray(read(y))
-            for channel, table in enumerate(tables):
-                pixels[channel::3] = pixels[channel::3].translate(table)
-            return bytes(pixels)
-
-        return row
+        return read and (lambda y: self._adjusted(read(y)))
 
     def row_pixels(self, columns: range, y: int):
         return map(self.adjustment.apply, self.bitmap.row_pixels(columns, y))
