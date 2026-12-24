@@ -9,12 +9,14 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 
+from .. import wmf
 from ..binary import Limits
 from ..constants import (
     ALTERNATE,
     BLACKONWHITE,
     COLORONCOLOR,
     GM_ADVANCED,
+    MM_ANISOTROPIC,
     OPAQUE,
     R2_COPYPEN,
     SRCCOPY,
@@ -23,6 +25,7 @@ from ..constants import (
 )
 from ..emf import Metafile, RecordType
 from ..emf.constants import CommentIdentifier, PublicComment
+from ..emf.conversion import play_all
 from ..emf.player import Playback
 from ..emf.recorder import Recorder
 from ..emf.records import record_type
@@ -45,7 +48,7 @@ from .metafile_images import own_extent, place
 from .placement import Rect, gdi_rectangle
 from .player import Player
 from .records import Record, UnknownRecord
-from .shared_records import true_type_stock_font
+from .shared_records import rounded, true_type_stock_font
 from .state import State
 from .system import MultiFormatStart, SerializableObject
 from .validation import file_header
@@ -54,6 +57,7 @@ from .writer import DRAWING
 # Those that GDI resets before it plays a file on another one's device context.
 RESET_OBJECTS = WHITE_BRUSH, BLACK_PEN, DEVICE_DEFAULT_FONT = 0, 7, 14
 CLIP_STROKE_PRECIS = 2
+FONT = replace(true_type_stock_font(SYSTEM_FONT), clip_precision=CLIP_STROKE_PRECIS)
 # Records that go into the new file as they are. How Windows changes others for it is not known.
 KEPT = {
     RecordType[name]
@@ -97,6 +101,7 @@ KEPT = {
         "STRETCHDIBITS",
     ]
 }
+KEPT_WMF = {wmf.RecordType[name] for name in ("ESCAPE", "CREATEBRUSHINDIRECT", "SELECTOBJECT", "RECTANGLE", "EOF")}
 # EMF+ records of which it isn't known what GDI+ makes in a metafile.
 UNKNOWN = {Clear, GetDC, DrawString, DrawDriverString, SerializableObject, MultiFormatStart}
 
@@ -143,7 +148,7 @@ class _Records(Playback):
         self.begin()
         gdi.set_layout(0)
         gdi.set_brush_origin(*self.origin)
-        font = gdi.create_font(replace(true_type_stock_font(SYSTEM_FONT), clip_precision=CLIP_STROKE_PRECIS))
+        font = gdi.create_font(FONT)
         gdi.select_object(font)
         box = frame_pixels(self.metafile.header)
         gdi.gdi_comment(struct.pack("<II4iI", CommentIdentifier.PUBLIC, PublicComment.BEGINGROUP, *box, 0))
@@ -173,6 +178,33 @@ class _Records(Playback):
                 break
         if self.levels:
             raise unknown("that saves more states than it restores")
+
+
+def _record_wmf(metafile: wmf.Metafile, recorder: Recorder, rect: Rect, bounds: tuple[int, int, int, int]) -> None:
+    """Record a placeable WMF, whose records GDI+ hands to GDI one by one."""
+    if any(record.kind not in KEPT_WMF for record in metafile.records):
+        raise unknown("with other WMF records than are known")
+    left, top, right, bottom = rect
+    recorder.set_map_mode(MM_ANISOTROPIC)
+    recorder.set_window_origin(*bounds[:2])
+    recorder.set_window_extent(*bounds[2:])
+    recorder.set_viewport_origin(left, top)
+    recorder.set_viewport_extent(right - left, bottom - top)
+    recorder.save_dc()
+    for stock in BLACK_PEN, WHITE_BRUSH:
+        recorder.select_object(recorder.get_stock_object(stock))
+    recorder.set_text_alignment(0)
+    recorder.set_text_color(0)
+    recorder.set_background_color(0xFFFFFF)
+    recorder.set_rop2(R2_COPYPEN)
+    font = recorder.create_font(FONT)
+    recorder.select_object(font)
+    play_all(wmf.player.Playback(metafile, recorder, strict=True), recorder)
+    for stock in WHITE_BRUSH, BLACK_PEN:
+        recorder.select_object(recorder.get_stock_object(stock))
+    recorder.restore_dc(-1)
+    recorder.select_object(recorder.get_stock_object(SYSTEM_FONT))
+    recorder.delete_object(font)
 
 
 class _Drawings(Player):
@@ -215,17 +247,15 @@ class DualMetafile:
     ):
         if getattr(record, "effect", False):
             raise unknown("with an effect")
-        if image.metafile_type == MetafileType.WMF_PLACEABLE:
-            raise unknown("with a placeable header")
-        self.metafile = image.metafile(limits)
-        if self.metafile.header.empty:
+        self.metafile, self.wmf = image.metafile(limits), image.metafile_type == MetafileType.WMF_PLACEABLE
+        if not self.wmf and self.metafile.header.empty:
             raise unknown("without anything in it")
         if state.coordinates.world.kind or state.coordinates.container.kind or state.coordinates.direct is not None:
             raise unknown("under a transform")
         bounds, dpi = own_extent(image, self.metafile)
         # GDI+ writes this transform down, as if the program had multiplied it.
         area, self.matrix = source_to_world(record.source, destination(record), record.unit, dpi)
-        where = place(area, self.matrix, bounds, state.coordinates, state.clip)
+        where = place(area, self.matrix, bounds, state.coordinates, state.clip, by_record=self.wmf)
         if where is None:
             raise unknown("of which nothing shows")
         if where.world is not None or where.bitmap is not None:
@@ -235,8 +265,10 @@ class DualMetafile:
             raise unknown("within such a clip")
         if self.clipped and self.clip.area.encloses(where.rect):
             raise unknown("within such a clip")
-        self.where, self.graphics, self.limits = where, graphics, limits
-        self.emf_plus = file_header(self.metafile) is not None
+        if self.wmf and self.clipped:
+            raise unknown("with a placeable header, within a clip,")
+        self.where, self.graphics, self.limits, self.area = where, graphics, limits, area
+        self.emf_plus = not self.wmf and file_header(self.metafile) is not None
 
     @property
     def clipped(self) -> bool:
@@ -251,6 +283,10 @@ class DualMetafile:
             recorder.save_dc()
             recorder.intersect_clip_rect(*self.clip.area.box)
             recorder.set_meta_region()
+        if self.wmf:
+            _record_wmf(self.metafile, recorder, self.where.rect, tuple(map(rounded, self.area)))
+            recorder.restore_dc(-1)
+            return
         records = _Records(self.metafile, recorder, gdi_rectangle(self.where.rect), self.limits)
         with records.around():
             if self.emf_plus:
