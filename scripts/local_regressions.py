@@ -126,6 +126,8 @@ text-vertical-cells
 text-vertical-mirrored
 text-vertical-reading
 text-vertical-arabic
+text-vertical-ruled
+text-vertical-charsets
 text-upside-down-spaced
 vector-vertical-spaced
 vector-vertical-cells

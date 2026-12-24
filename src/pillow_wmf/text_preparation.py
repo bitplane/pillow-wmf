@@ -134,7 +134,12 @@ class TextPreparation(LanguagePackText):
             alignment ^= 2
         characters, glyph_indices, advances, vertical_advances = self._text(args, request, face)
         explicit = bool(advances)
-        language_pack, reversed_reading = self._language_pack(options, characters, face)
+        coded = isinstance(args["text"], EncodedText)
+        language_pack, reversed_reading = self._language_pack(options, characters, face, coded)
+        if language_pack and not self.measuring and not isinstance(face, BitmapFontFace):
+            # It asks for the current position and starts there; GDI gives it whole logical units.
+            # A recording DC goes on from the exact one.
+            origin, fixed_origin = self.mapping.device_point(*logical_origin), self.mapping.fixed_point(*logical_origin)
         analysed = language_pack and self._analysed(face)
         # A recording DC measures letters that do not join as any others.
         if analysed and has_complex(characters, None if self.measuring else face, explicit):
@@ -161,7 +166,7 @@ class TextPreparation(LanguagePackText):
                 request, face, characters, runs, blanks, logical_origin, fixed_origin, alignment, advances, explicit
             )
         if parted:
-            general = not turns and not vector and (self.mapping.rotated or self.general_text(request))
+            general = turns is None and not vector and (self.mapping.rotated or self.general_text(request))
             return self._multi_part_text(
                 request, face, characters, runs, blanks, logical_origin, alignment, advances, options, turns, general
             )
@@ -203,9 +208,11 @@ class TextPreparation(LanguagePackText):
             moved = _moved(fixed_origin, pixels, layout.position)
             return replace(layout, position=self.mapping.text_end(moved), fixed_position=moved)
         # GDI places outline text off the axes in one way, in either graphics mode.
-        general = not vector and bool(self.general_text(request) or request.escapement % 900)
+        general = turns is None and not vector and bool(self.general_text(request) or request.escapement % 900)
         parted = general or request.escapement % 3600 or face.turned is not None
-        if not vector and parted and analysed and runs is None:
+        # Level text of a raster face goes by the same widths either way.
+        measured = parted or not (advances or isinstance(face, BitmapFontFace))
+        if not vector and measured and analysed and runs is None:
             # Left to right, the language pack draws each script's characters in a part of their own,
             # and those of a single script in one call.
             runs = script_runs(face, characters)
