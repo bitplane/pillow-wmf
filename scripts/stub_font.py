@@ -1,10 +1,12 @@
-"""Build ``test/fonts/stubs.ttf`` and ``stubs-sized.ttf``: thin letters whose strokes end between pixels.
+"""Build ``test/fonts/stubs.ttf`` and its kin: thin letters whose strokes end between pixels.
 
 The programs of ``stubs.ttf`` turn dropout control on without the tips of strokes (``SCANTYPE`` 1). Those of
 ``stubs-sized.ttf`` ask for the tips up to 10 pixels per em, leave them out up to 13, and turn dropout control off
-above; its letters F and G have programs of their own, which ask for it with and without the tips. No program moves
-a point, and both fonts ask for gray smoothing at every size. The geometry and programs are original and dedicated to
-the public domain under CC0 1.0.
+above; its letters F and G have programs of their own, which ask for it with and without the tips. ``stubs-smart.ttf``
+asks for smart dropout control, with the tips up to 10 pixels per em (``SCANTYPE`` 4 and 5). Its small letters are a
+thin stem on a foot, each with a program of its own that changes one thing about that (``ASKED``). No program moves a
+point, and all fonts ask for gray smoothing at every size. The geometry and programs are original and dedicated to the
+public domain under CC0 1.0.
 """
 
 from io import BytesIO
@@ -12,7 +14,12 @@ from pathlib import Path
 
 FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/stubs.ttf"
 SIZED_PATH = FONT_PATH.with_name("stubs-sized.ttf")
-FAMILIES = {FONT_PATH: "Pillow WMF Stubs", SIZED_PATH: "Pillow WMF Stubs Sized"}
+SMART_PATH = FONT_PATH.with_name("stubs-smart.ttf")
+FAMILIES = {
+    FONT_PATH: "Pillow WMF Stubs",
+    SIZED_PATH: "Pillow WMF Stubs Sized",
+    SMART_PATH: "Pillow WMF Stubs Smart",
+}
 GRIDFIT, DOGRAY = 1, 2
 # Widths asked of GDI are in fractions of the average width: those of 800 give ems of whole 64ths of a pixel.
 EM, ADVANCE, AVERAGE, ASCENT, DESCENT = 1000, 700, 800, 800, 200
@@ -137,9 +144,29 @@ LETTERS = {
 PROGRAMS = {
     FONT_PATH: "PUSHW[] 511 SCANCTRL[] PUSHB[] 1 SCANTYPE[]",
     SIZED_PATH: "PUSHW[] 269 SCANCTRL[] PUSHB[] 1 SCANTYPE[] MPPEM[] PUSHB[] 11 LT[] IF[] PUSHB[] 0 SCANTYPE[] EIF[]",
+    SMART_PATH: "PUSHW[] 511 SCANCTRL[] PUSHB[] 5 SCANTYPE[] MPPEM[] PUSHB[] 11 LT[] IF[] PUSHB[] 4 SCANTYPE[] EIF[]",
+}
+STEM = [(0, 0), (0, 90), (172, 90), (172, 520), (187, 520), (187, 90), (250, 90), (250, 0)]
+# What the small letters ask: a kind of dropout control, or when to turn it on or off, at up to 12 pixels per em.
+KINDS = dict(zip("abcdefgh", range(8), strict=True))
+TURNS_ON = dict(zip("ijklmnop", (0x010C, 0x020C, 0x040C, 0x00FF, 0x02FF, 0x0A0C, 0x0700, 0x060C), strict=True))
+TURNS_OFF = dict(
+    zip("qrstuvwxyz", (0x0000, 0x080C, 0x100C, 0x200C, 0x000C, 0x190C, 0x220C, 0x210C, 0x0C0C, 0x110C), strict=True)
+)
+ASKED = {
+    **{letter: f"PUSHB[] {kind} SCANTYPE[]" for letter, kind in KINDS.items()},
+    **{letter: f"PUSHW[] {flags} 0 SCANCTRL[] SCANCTRL[]" for letter, flags in TURNS_ON.items()},
+    **{letter: f"PUSHW[] {flags} SCANCTRL[]" for letter, flags in TURNS_OFF.items()},
 }
 # Programs of letters' own.
-OWN = {"F": "PUSHW[] 511 SCANCTRL[] PUSHB[] 0 SCANTYPE[]", "G": "PUSHW[] 511 SCANCTRL[] PUSHB[] 1 SCANTYPE[]"}
+OWN = {
+    FONT_PATH: {},
+    SIZED_PATH: {
+        "F": "PUSHW[] 511 SCANCTRL[] PUSHB[] 0 SCANTYPE[]",
+        "G": "PUSHW[] 511 SCANCTRL[] PUSHB[] 1 SCANTYPE[]",
+    },
+    SMART_PATH: ASKED,
+}
 
 
 def program(text):
@@ -171,14 +198,15 @@ def font_bytes(path=FONT_PATH):
     from fontTools.ttLib import newTable
 
     family = FAMILIES[path]
-    names = [".notdef", "space", *LETTERS]
+    letters = {**LETTERS, **{letter: [STEM] for letter in ASKED}} if path == SMART_PATH else LETTERS
+    names = [".notdef", "space", *letters]
     builder = FontBuilder(EM, isTTF=True)
     builder.setupGlyphOrder(names)
-    builder.setupCharacterMap({32: "space", **{ord(name): name for name in LETTERS}})
-    glyphs = {name: outline(LETTERS.get(name, ())) for name in names}
+    builder.setupCharacterMap({32: "space", **{ord(name): name for name in letters}})
+    glyphs = {name: outline(letters.get(name, ())) for name in names}
     glyphs[".notdef"] = outline(LETTERS["D"])
     builder.setupGlyf(glyphs)
-    lefts = {name: min((x for contour in LETTERS.get(name, ()) for x, *_ in contour), default=0) for name in names}
+    lefts = {name: min((x for contour in letters.get(name, ()) for x, *_ in contour), default=0) for name in names}
     builder.setupHorizontalMetrics({name: (ADVANCE, lefts[name]) for name in names})
     builder.setupHorizontalHeader(ascent=ASCENT, descent=-DESCENT)
     compact = family.replace(" ", "")
@@ -214,8 +242,8 @@ def font_bytes(path=FONT_PATH):
     gasp.version, gasp.gaspRange = 1, {0xFFFF: GRIDFIT | DOGRAY}
     maxp = font["maxp"]
     maxp.maxStackElements, maxp.maxZones = 8, 2
-    if path == SIZED_PATH:
-        for name, text in OWN.items():
+    if OWN[path]:
+        for name, text in OWN[path].items():
             font["glyf"][name].program = program(text)
         maxp.maxSizeOfInstructions = 32
     stream = BytesIO()

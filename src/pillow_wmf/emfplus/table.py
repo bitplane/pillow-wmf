@@ -16,7 +16,6 @@ class ObjectTable:
     """
 
     def __init__(self, limits: Limits):
-        self._limits = limits
         self._assembler = ObjectAssembler(limits)
         self._slots: dict[int, Object | GraphicsObject | None] = {}
         self._defaults: dict[int, Object | GraphicsObject | None] = {}
@@ -34,7 +33,7 @@ class ObjectTable:
     def _read(self, table: dict, key: int) -> GraphicsObject | None:
         value = table.get(key)
         if isinstance(value, Object):
-            value = value.interpret(self._limits)
+            value = value.interpret()
             table[key] = value = value if object_accepted(value) else None
         return value
 

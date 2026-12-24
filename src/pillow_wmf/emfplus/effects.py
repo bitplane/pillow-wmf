@@ -9,7 +9,7 @@ from typing import ClassVar
 from uuid import UUID
 
 from .._values import freeze_fields
-from ..binary import FormatError, Limits, Reader, pack
+from ..binary import FormatError, Reader, pack
 from . import constants
 from .encodings import check_count
 from .records import Field, annotation, pack_fields, parse_fields, read_fields
@@ -36,7 +36,7 @@ class Effect:
         return pack_fields(self, self.fields)
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         return cls(**read_fields(reader, cls.fields))
 
 
@@ -86,7 +86,7 @@ class ColorLookupTable(Effect):
         return b"".join(tables)
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         return cls(*(reader.take(256) for _ in range(4)))
 
 
@@ -103,17 +103,17 @@ class RedEyeCorrection(Effect):
         return pack("I", len(self.areas)) + b"".join(pack("4i", *area) for area in self.areas) + self.trailing
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         count = check_count(reader.unpack("I")[0], reader, 16, "area")
         return cls(tuple(reader.unpack("4i") for _ in range(count)), reader.rest())
 
 
-def read_effect(guid: UUID, data: bytes, limits: Limits) -> Effect:
+def read_effect(guid: UUID, data: bytes) -> Effect:
     cls = EFFECT_CLASSES.get(guid)
     if cls is None:
         raise FormatError(f"Unknown effect {guid}")
     reader = Reader(data)
-    effect = cls.read(reader, limits)
+    effect = cls.read(reader)
     if reader.remaining:
         raise FormatError(f"Invalid {cls.__name__} parameter size")
     return effect

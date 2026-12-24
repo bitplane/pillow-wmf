@@ -6,15 +6,25 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import FontFace
-from pillow_wmf.font_queries import controls_scan
+from pillow_wmf.font_queries import controls_scan, deciding
 from pillow_wmf.freetype_face import dropout_control
-from pillow_wmf.outline_scan import scan_outline
+from pillow_wmf.outline_scan import scan_outline, smoothed_mask
+from pillow_wmf.smoothing import GRAY_SAMPLES
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
-PLAIN, SIZED = ((FONTS / name).read_bytes() for name in ("stubs.ttf", "stubs-sized.ttf"))
-# Glyphs of both: .notdef and a space come first.
+PLAIN, SIZED, SMART = ((FONTS / name).read_bytes() for name in ("stubs.ttf", "stubs-sized.ttf", "stubs-smart.ttf"))
+# .notdef and a space come first.
 A, E, F, G, H = (2 + "ABCDEFGH".index(letter) for letter in "AEFGH")
-TIPS, NO_TIPS, OFF = ({"dropout": drop, "stubs": stubs} for drop, stubs in ((True, True), (True, False), (False, True)))
+# The letters of the third font that set the kind of dropout control, and those that say when to have it.
+KINDS, TURNS = (range(ord(first) - ord("a") + 10, ord(last) - ord("a") + 11) for first, last in ("ah", "iz"))
+TIPS, NO_TIPS, OFF = (
+    {"dropout": drop, "stubs": stubs, "smart": False} for drop, stubs in ((True, True), (True, False), (False, True))
+)
+SMART_TIPS, SMART_NO_TIPS = ({**control, "smart": True} for control in (TIPS, NO_TIPS))
+
+# Two squares that make a glyph wider and higher than its stroke.
+SQUARES = [[(at, at), (at + 64, at), (at + 64, at + 64), (at, at + 64)] for at in (0, 256)]
+SQUARE_PIXELS = {(0, 0), (4, 4)}
 
 
 def rows(glyph):
@@ -56,6 +66,105 @@ def test_a_glyphs_own_program_is_not_the_next_ones():
             assert dropout_control(SIZED, 0, H, *em) == control
 
 
+def test_a_font_can_ask_for_smart_dropout_control():
+    assert dropout_control(SMART, 0, A, 10, 10) == SMART_TIPS
+    assert dropout_control(SMART, 0, A, 11, 11) == SMART_NO_TIPS
+
+
+def test_each_kind_of_dropout_control():
+    kinds = [dropout_control(SMART, 0, glyph, 12, 12) for glyph in KINDS]
+    assert kinds == [TIPS, NO_TIPS, OFF, OFF, SMART_TIPS, SMART_NO_TIPS, OFF, OFF]
+
+
+@pytest.mark.parametrize(
+    ("em", "kind", "letters"),
+    [
+        ((12, 12), {}, "ivxz"),
+        ((13, 13), {}, ""),
+        ((13, 12), {"stretched": True}, "ikopvxyz"),
+        ((12, 13), {"stretched": True}, "kopy"),
+        ((12, 12), {"stretched": True, "rotated": True}, "ijkmnopvwxyz"),
+        ((13, 13), {"stretched": True, "rotated": True}, "jkmnopwy"),
+    ],
+)
+def test_a_glyph_says_for_which_sizes_and_turns_it_has_dropout_control(em, kind, letters):
+    """See ``TURNS_ON`` and ``TURNS_OFF`` in ``stub_font.py``."""
+    names = "ijklmnopqrstuvwxyz"
+    has = "".join(
+        name
+        for name, glyph in zip(names, TURNS, strict=True)
+        if dropout_control(SMART, 0, glyph, *em, **kind)["dropout"]
+    )
+    assert has == letters
+
+
+def test_simulated_italic_is_rotated_and_stretched():
+    """``j`` asks for dropout control in rotated glyphs alone, ``k`` in stretched ones and ``s`` in neither."""
+    for italic, filled in ((False, ""), (True, "jk")):
+        font = FontFace(SMART).at_size(12, synthetic_italic=italic)
+        glyphs = {letter: font.glyph(letter, 1000) for letter in "jks"}
+        # The foot is there without it.
+        assert "".join(letter for letter, glyph in glyphs.items() if glyph.size[1] > 1) == filled
+
+
+def test_programs_can_see_the_size_of_the_em_in_font_units():
+    """Dropout control still goes up to the size on the device that they name."""
+    for em, control in ((9, NO_TIPS), (13, NO_TIPS), (14, OFF)):
+        assert dropout_control(SIZED, 0, A, em, em, sized=False) == control
+    assert dropout_control(SIZED, 0, F, 14, 14, sized=False) == TIPS
+
+
+@pytest.fixture
+def changed(load_script):
+    """A function that gives the first font with other programs, and with glyph A made of the other letters named."""
+    from io import BytesIO
+
+    from fontTools.ttLib import TTFont
+    from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphComponent
+
+    factory = load_script("stub_font.py")
+
+    def change(prep, *components, own=None):
+        with TTFont(BytesIO(PLAIN)) as font:
+            font["prep"].program = factory["program"](prep)
+            if components:
+                font["glyf"]["A"] = glyph = Glyph()
+                glyph.numberOfContours, glyph.components = -1, []
+                for name in components:
+                    part = GlyphComponent()
+                    part.glyphName, part.x, part.y, part.flags = name, 300, 0, 0
+                    glyph.components.append(part)
+            if own is not None:
+                font["glyf"]["A"].program = factory["program"](own)
+                font["maxp"].maxSizeOfInstructions = 32
+            stream = BytesIO()
+            font.save(stream)
+        return stream.getvalue()
+
+    return change
+
+
+@pytest.mark.parametrize("components", [(), ("E",), ("E", "F")])
+def test_the_program_of_a_glyph_with_and_without_components(changed, components):
+    data = changed("PUSHW[] 511 SCANCTRL[] PUSHB[] 1 SCANTYPE[]", *components, own="PUSHW[] 524 SCANCTRL[]")
+    assert dropout_control(data, 0, A, 12, 12) == OFF
+    assert dropout_control(data, 0, A, 12, 12, rotated=True, stretched=True) == NO_TIPS
+    assert dropout_control(data, 0, E, 12, 12) == NO_TIPS
+
+
+def test_the_highest_bit_is_no_sign(changed):
+    # 0xC10C, whose two highest bits mean nothing.
+    data = changed("PUSHW[] -16116 SCANCTRL[] PUSHB[] 1 SCANTYPE[]")
+    assert dropout_control(data, 0, A, 12, 12) == NO_TIPS
+    assert dropout_control(data, 0, A, 13, 13) == OFF
+
+
+def test_a_font_without_programs_is_left_alone():
+    for name in ("layout.ttf", "cff.otf"):
+        data = (FONTS / name).read_bytes()
+        assert deciding(data, rotated=True, stretched=True, sized=True) is None
+
+
 @pytest.mark.parametrize("name", ["layout.ttf", "cff.otf"])
 def test_a_font_that_does_not_ask_has_it_up_to_32_pixels(name):
     data = (FONTS / name).read_bytes()
@@ -93,6 +202,62 @@ def test_smoothed_letters_have_the_dropout_control_of_their_font(quality):
     """The two fonts' letters are the same, but one has no dropout control at 15 pixels."""
     plain, sized = (FontFace(data).at_size(15, width=3, quality=quality).glyph("E", 1000) for data in (PLAIN, SIZED))
     assert plain.pixels != sized.pixels
+
+
+def test_a_narrow_font_keeps_the_scale_of_its_width():
+    """3.75 pixels to 1000 units are 246 parts in 65536 of a pixel to one, and that is a little more of them."""
+    font = FontFace(SIZED).at_size(15, width=Fraction(15, 4)).font
+    assert font.size.x_scale == 246 * 64
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "column"),
+    # Pixels 1 and 2 have their centres at 96 and 160.
+    [(110, 130, 1), (120, 136, 1), (120, 137, 2), (130, 150, 2), (Fraction(1204, 10), Fraction(1364, 10), 1)],
+)
+def test_smart_dropout_control_takes_the_pixel_nearer_the_middle(left, right, column):
+    stem = [(left, 84), (right, 84), (right, 236), (left, 236)]
+    assert scan_outline([stem, *SQUARES], closed=True) == {(1, row) for row in (1, 2, 3)} | SQUARE_PIXELS
+    nearer = scan_outline([stem, *SQUARES], closed=True, smart=True)
+    assert nearer == {(column, row) for row in (1, 2, 3)} | SQUARE_PIXELS
+    # Of two pixels above each other it is the lower one that has a tie.
+    bar = [(y, 320 - x) for x, y in stem]
+    nearer = scan_outline([bar, *SQUARES], closed=True, smart=True)
+    assert nearer == {(row, 4 - column) for row in (1, 2, 3)} | SQUARE_PIXELS
+
+
+@pytest.mark.parametrize(("smoothing", "moves"), [("gray", True), ("cleartype", False)])
+def test_cleartype_has_no_smart_dropout_control_down_the_columns(smoothing, moves):
+    """A bar between two rows of samples, nearer to the upper one, beside a stem that makes room for both."""
+    samples = 1 if smoothing == "cleartype" else GRAY_SAMPLES
+    boxes = (0, 229, 320, 278), (512, 0, 768, 512)
+
+    def corners(left, top, right, bottom):
+        return (left, top), (right, top), (right, bottom), (left, bottom)
+
+    shape = [[(x, Fraction(y, samples)) for x, y in corners(*box)] for box in boxes]
+    plain, smart = (smoothed_mask(shape, smoothing, closed=True, dropout=True, smart=smart) for smart in (False, True))
+    assert (plain != smart) == moves
+
+
+@pytest.mark.parametrize(
+    ("arcs", "column"),
+    # The strokes are 120.6 to 135.6: whole 64ths are 121 and 136 on lines, and 120 and 135 on arcs.
+    [(False, 2), (True, 1)],
+)
+def test_smart_dropout_control_takes_the_ends_on_arcs_down(arcs, column):
+    left, right = Fraction(1206, 10), Fraction(1356, 10)
+    # Arcs whose control points are on the straight line between their ends.
+    down, up = ([(left, 160, 0)], [(right, 160, 0)]) if arcs else ([], [])
+    stroke = [(left, 84), *down, (left, 236), (right, 236), *up, (right, 84)]
+    covered = scan_outline([stroke, *SQUARES], closed=True, smart=True)
+    assert covered == {(column, row) for row in (1, 2, 3)} | SQUARE_PIXELS
+
+
+def test_smart_dropout_control_stays_in_the_glyph():
+    """No centre is within the outline's extent across, and its bitmap is the one column that GDI gives it."""
+    stem = [(130, 20), (150, 20), (150, 300), (130, 300)]
+    assert scan_outline([stem], closed=True, smart=True) == {(2, row) for row in range(5)}
 
 
 def test_a_stroke_that_reaches_the_next_line_has_no_tip_there():

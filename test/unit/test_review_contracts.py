@@ -25,7 +25,7 @@ def test_fixed_record_layout_mismatch_is_not_silently_truncated():
         fields = ("one",)
 
     with pytest.raises(ValueError, match="zip"):
-        BrokenRecord.read(Reader(b"\0" * 4), 1, Limits())
+        BrokenRecord.read(Reader(b"\0" * 4), 1)
 
 
 def test_public_font_configuration_and_diagnostics():

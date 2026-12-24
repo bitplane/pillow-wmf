@@ -38,7 +38,7 @@ def test_halves_round_up():
 
 
 def test_damaged_components_are_none():
-    assert _components(b"\xff\xff" + bytes(8) + b"\x00\x23\x00") == ()
+    assert _components(b"\xff\xff" + bytes(8) + b"\x00\x23\x00") == ((), 0)
 
 
 def test_offsets_round_to_whole_pixels_only_where_the_component_asks(face):

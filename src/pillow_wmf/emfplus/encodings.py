@@ -13,7 +13,7 @@ from functools import cached_property
 from itertools import groupby
 
 from .._values import freeze_fields
-from ..binary import FormatError, Limits, Reader, pack
+from ..binary import FormatError, Reader, pack
 from ..points import PointArray
 from .constants import PathPointType, PointFlag
 
@@ -158,7 +158,7 @@ class Points:
         return relative if len(relative.data) < 4 * len(whole) else cls.integers(whole)
 
     @classmethod
-    def read(cls, reader: Reader, count: int, flags: int, limits: Limits) -> "Points":
+    def read(cls, reader: Reader, count: int, flags: int) -> "Points":
         encoding = PointEncoding.from_flags(flags)
         size = MINIMUM_POINT_SIZE[encoding]
         check_count(count, reader, size, "point")
@@ -292,7 +292,7 @@ class ClipRects:
         return cls(len(rects), bytes(data), True)
 
     @classmethod
-    def read(cls, reader: Reader, count: int, compressed: bool, limits: Limits) -> "ClipRects":
+    def read(cls, reader: Reader, count: int, compressed: bool) -> "ClipRects":
         check_count(count, reader, 4 if compressed else 16, "rectangle")
         if not compressed:
             return cls(count, reader.take(16 * count))

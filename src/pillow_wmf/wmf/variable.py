@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from ..points import PointArray, pack_points
-from .binary import FormatError, Limits, Reader, pack
+from .binary import FormatError, Reader, pack
 from .constants import RecordType
 from .objects import BitmapData, Font, Palette, Region
 from .records import Record, register
@@ -24,7 +24,7 @@ class PointsRecord(Record):
         return pack("H", len(self.points)) + pack_points(self.points, "hh")
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         count = reader.unpack("H")[0]
         points = read_points(reader, count)
         return cls(points, wire_function=function, trailing=reader.rest())
@@ -54,7 +54,7 @@ class PolyPolygon(Record):
         )
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         count = reader.unpack("H")[0]
         if count > reader.remaining // 2:
             raise FormatError("Invalid polygon count")
@@ -98,7 +98,7 @@ class TextOut(Record):
         )
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         data = reader.rest()
         if len(data) < 4:
             raise FormatError("Truncated text record")
@@ -137,7 +137,7 @@ class ExtTextOut(Record):
         )
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         y, x, count, options = reader.unpack("hhHH")
         rectangle = reader.unpack("4h") if options & 6 else None
         text = reader.take(count)
@@ -156,7 +156,7 @@ class CreateFontIndirect(Record):
         return self.font.to_bytes()
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         font = Font.read(reader)
         return cls(font, wire_function=function, trailing=reader.rest())
 
@@ -171,8 +171,8 @@ class PaletteRecord(Record):
         return self.palette.to_bytes()
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
-        palette = Palette.read(reader, limits, allow_incomplete=cls.kind == RecordType.CREATEPALETTE)
+    def read(cls, reader: Reader, function: int):
+        palette = Palette.read(reader, allow_incomplete=cls.kind == RecordType.CREATEPALETTE)
         if cls.kind == RecordType.CREATEPALETTE and palette.start != 0x0300:
             raise FormatError("New palettes require start/version 0x0300")
         return cls(palette, wire_function=function, trailing=reader.rest())
@@ -206,10 +206,10 @@ class CreateRegion(Record):
         return self.region.to_bytes() if self.encoded is None else self.encoded
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         data = reader.rest()
         reader = Reader(data)
-        region = Region.read(reader, limits)
+        region = Region.read(reader)
         trailing = reader.rest()
         if region.to_bytes() + trailing == data:
             return cls(region, wire_function=function, trailing=trailing)
@@ -228,7 +228,7 @@ class CreatePatternBrush(Record):
         return self.bitmap.data
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         if reader.remaining < 32:
             raise FormatError("Truncated legacy pattern brush")
         return cls(BitmapData("pattern16", reader.rest()), wire_function=function)
@@ -248,7 +248,7 @@ class DibCreatePatternBrush(Record):
         return pack("HH", self.style, self.color_usage) + self.bitmap.data
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         style, usage = reader.unpack("HH")
         return cls(style, usage, BitmapData("dib", reader.rest()), wire_function=function)
 
@@ -265,7 +265,7 @@ class Escape(Record):
         return pack("HH", self.escape_function, len(self.data)) + self.data + text_padding(self.data, self.padding)
 
     @classmethod
-    def read(cls, reader: Reader, function: int, limits: Limits):
+    def read(cls, reader: Reader, function: int):
         escape_function, count = reader.unpack("HH")
         data = reader.take(count)
         padding = reader.take(count % 2)

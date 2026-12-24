@@ -168,6 +168,12 @@ class RasterContext(ExecutionContext[DrawingState]):
         return self.surface.image
 
     @property
+    def clip_bytes(self) -> int:
+        """About how many bytes the clip takes, with those of the saved states."""
+        last = self._saved[-1].clip if self._saved else ClipRegion()
+        return self._state.saved_clips + self._state.clip.beyond(last)
+
+    @property
     def size(self) -> tuple[int, int]:
         """Of the canvas, in pixels."""
         return self.surface.width, self.surface.height
@@ -739,7 +745,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _capture_saved_state(self):
         self._state.use_pen()
         saved = self._state.snapshot()
-        self._state.saved_clips += saved.clip.beyond(self._saved[-1].clip if self._saved else ClipRegion())
+        self._state.saved_clips = self.clip_bytes
         self._geometry_budget.keep(self._state.saved_clips)
         return saved
 

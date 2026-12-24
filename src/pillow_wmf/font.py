@@ -726,6 +726,9 @@ class FontFace:
             # Glyph IDs come from the selected cmap; FreeType only rasterizes.
             if outlines is None:
                 font.set_char_size(max(1, int(mask_width * 64)), max(1, whole * 64), 72, 72)
+                # FreeType makes a narrower em a pixel wide.
+                if stretched and mask_width >= 1:
+                    font.scale_across(int(across * 0x400000))
         except (ft.FT_Exception, UnsupportedOperation) as error:
             raise UnsupportedOperation(
                 f"Cannot realize font {self.family!r} at {size.height} pixels: {error}"
