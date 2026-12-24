@@ -111,12 +111,14 @@ on:
           - emfplus-reference
           - embedded-emf
           - rare-forms
+          - blank-wmf
           - raster-reading
           - font-edges
           - font-axes
           - font-styles
           - font-links
           - font-links-large
+          - emf-fonts
           - clip-box
           - recorded-clips
           - tall-clips
