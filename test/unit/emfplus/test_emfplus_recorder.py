@@ -679,7 +679,7 @@ def test_dual_files_are_refused():
         ("fill_rectangle", (-1, (0, 0, 1, 1)), ValueError, "fill_rectangle: brush"),
         ("fill_rectangle", (RED, (0, 0, 1e30, 1)), InvalidOperation, "too far away"),
         ("fill_polygon", (RED, [(index, 0.5) for index in range(9000)]), InvalidOperation, "too long for a record"),
-        ("draw_image", (MetafileImage(4, b""), (0, 0)), UnsupportedOperation, "needs a source"),
+        ("draw_image", (MetafileImage(4, b""), (0, 0)), InvalidOperation, "no size of its own"),
         ("draw_string", (b"x", Font(9.0, 2, 0, "Arial"), (0, 0), RED), TypeError, "draw_string: text"),
         ("draw_driver_string", ("ab", Font(9.0, 2, 0, "Arial"), [(0, 0)], RED), InvalidOperation, "for each glyph"),
         ("draw_driver_string", ("a", Font(9.0, 2, 4, "Arial"), [(0, 0)], RED), InvalidOperation, "under or through"),

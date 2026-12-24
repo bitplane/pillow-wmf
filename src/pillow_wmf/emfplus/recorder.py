@@ -15,18 +15,22 @@ from inspect import signature
 from math import ceil, floor, isfinite
 
 from ..arguments import Check, group, instance, integer, located, number, octets, optional, several
+from ..binary import FormatError
 from ..emf import bitmaps as gdi_bitmaps
 from ..emf import fixed as gdi_fixed
 from ..emf.file import Metafile
 from ..emf.recorder import EMPTY_BOX, RECORDING_DEVICE
 from ..emf.recorder import Recorder as GdiRecorder
 from ..gdi import InvalidOperation, UnsupportedOperation
+from ..limits import DEFAULT_LIMITS, Limits
 from ..mapping import ReferenceDevice
 from ..numeric import float32
+from ..playback import PlaybackError
 from ..text import FontCollection
 from . import drawing, fixed
 from .brushes import Brush, SolidBrush
 from .constants import (
+    PER_INCH,
     VERSION_1,
     VERSION_1_1,
     CombineMode,
@@ -45,8 +49,9 @@ from .drawn_bounds import advanced_positions, image_bounds, region_bounds, shape
 from .effects import Effect
 from .encodings import Points
 from .image_files import image_size
-from .image_geometry import source_to_world
+from .image_geometry import Extent, source_to_world
 from .images import Bitmap, Image
+from .metafile_images import own_extent
 from .object_table import ObjectTable, short_or_float, written
 from .objects import Font, GraphicsObject, ImageAttributes, StringFormat
 from .paths import Path
@@ -287,7 +292,8 @@ class Recorder:
     ``dpi`` and ``display`` say of the device what ``Writer`` says of them.
     ``frame`` is the picture frame in 0.01 mm, and is found from the bounds if
     there is none. It is given first since a region without an end stops there.
-    ``fonts`` lay out texts, only for their bounds.
+    ``fonts`` lay out texts, only for their bounds. ``limits`` are for the
+    metafiles that it has to read.
 
     With ``as_windows`` the file is what Windows writes. Without it, equal
     objects share a slot, points and bitmaps keep the form they are given in,
@@ -308,6 +314,7 @@ class Recorder:
         dual: bool = False,
         as_windows: bool = False,
         fonts: FontCollection | None = None,
+        limits: Limits = DEFAULT_LIMITS,
     ):
         if version not in (VERSION_1, VERSION_1_1):
             raise InvalidOperation("version must be VERSION_1 or VERSION_1_1")
@@ -329,8 +336,9 @@ class Recorder:
         self._saved: list[_Saved] = []
         self._token = 0  # The last one given
         self._drawn: Box | None = None  # The right and bottom edges are not in it.
-        self._fonts = fonts
-        self._text = TextEngine(fonts if fonts is not None else FontCollection())
+        self.limits = limits
+        self.fonts = fonts
+        self.text = TextEngine(fonts if fonts is not None else FontCollection())
         self._gdi: GdiRecorder | None = None
         self._lent = False
         self._no_clip = Region.empty()
@@ -629,13 +637,12 @@ class Recorder:
         """
         if effect is not None and self.version == VERSION_1:
             raise UnsupportedOperation("draw_image: version 1.0 has no effects")
-        if source is None and not isinstance(image, Bitmap):
-            raise UnsupportedOperation("draw_image: a metafile needs a source, since its own size is not found yet")
-        size, dpi = image_size(image) if isinstance(image, Bitmap) else (None, None)
-        if source is None:
-            source, unit = (0.0, 0.0, *map(float, size)), int(UnitType.PIXEL)
-        if len(place) == 2:
-            place = (*place, *self._own_size(source, unit, dpi))
+        if source is None or len(place) == 2:
+            whole, dpi = self._extent_of(image)
+            if source is None:
+                source, unit = tuple(whole), int(UnitType.PIXEL)
+            if len(place) == 2:
+                place = (*place, *self._own_size(source, unit, dpi))
         if effect is not None:
             corners = place if len(place) == 3 else _corners(place)  # GDI+ takes a matrix here, not a place.
         else:
@@ -648,13 +655,22 @@ class Recorder:
         box = image_bounds(record, self._state.coordinates)
         self._draw(record, box, image=image, **attributes_index, effect=effect)
 
-    def _own_size(self, source: Rect, unit: int, dpi: tuple[float, float] | None) -> tuple[float, float]:
-        """The size on the page at the resolution of the image."""
-        if unit != UnitType.PIXEL or dpi is None:
-            raise UnsupportedOperation("draw_image: a point as place needs a bitmap, and its source in pixels")
+    def _extent_of(self, image: Image) -> tuple[Extent, tuple[float, float]]:
+        """All of an image in its pixels, and how many of those make an inch."""
+        if isinstance(image, Bitmap):
+            size, dpi = image_size(image)
+            return Extent(0.0, 0.0, *map(float, size)), dpi
+        try:
+            return own_extent(image, image.metafile(self.limits))
+        except (FormatError, PlaybackError) as error:
+            raise InvalidOperation(f"draw_image: this metafile has no size of its own: {error}") from None
+
+    def _own_size(self, source: Rect, unit: int, dpi: tuple[float, float]) -> tuple[float, float]:
+        """The size on the page of a part of an image."""
         where = self._state.coordinates
         device, page = (where.device.dpi_x, where.device.dpi_y), where.device.page(where.unit, where.scale)
-        scales = map(divide, map(divide, device, dpi), page)
+        per_inch = dpi if unit == UnitType.PIXEL else (PER_INCH[unit],) * 2
+        scales = map(divide, map(divide, device, per_inch), page)
         return tuple(f32(size * scale) for size, scale in zip(source[2:], scales, strict=True))
 
     # Text
@@ -667,7 +683,7 @@ class Recorder:
         if not text:
             return
         record = drawing.DrawString(0, NO_OBJECT, layout, text, font=0)
-        box = text_bounds(self._text, record, font, format, self._state)
+        box = text_bounds(self.text, record, font, format, self._state)
         self._draw(record, box, font=font, brush=brush, format=format)
 
     @_call(
@@ -702,12 +718,12 @@ class Recorder:
             positions = (*positions[:1], *[(0.0, 0.0)] * (len(glyphs) - 1))
         record = drawing.DrawDriverString(0, options, glyphs, Points.floats(positions), matrix, font=0)
         if realized:
-            if (positions := advanced_positions(self._text, record, font, self._state)) is None:
+            if (positions := advanced_positions(self.text, record, font, self._state)) is None:
                 raise InvalidOperation("draw_driver_string: the font has no size here, so no advances")
             # Windows writes these positions as if they had been given.
             options ^= DriverStringOption.REALIZED_ADVANCE if self._as_windows else 0
             record = replace(record, options=options, positions=Points.floats(positions))
-        box = text_bounds(self._text, record, font, None, self._state)
+        box = text_bounds(self.text, record, font, None, self._state)
         self._draw(record, box, font=font, brush=brush)
 
     # Transforms
@@ -921,5 +937,6 @@ class Recorder:
     @_call()
     def _begin_gdi(self) -> None:
         if self._gdi is None:
-            self._gdi = GdiRecorder(device=self.device, fonts=self._fonts, as_windows=self._as_windows)
+            self._gdi = GdiRecorder(device=self.device, as_windows=self._as_windows)
+        self._gdi.fonts = self.fonts
         self._lent = True
