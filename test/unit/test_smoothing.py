@@ -221,6 +221,13 @@ def test_arcs_are_cut_where_they_turn():
     assert contour[5:] == [(192, 148, 0), (144, 148), (96, 148, 0)]
 
 
+def test_the_points_between_two_arcs_are_whole_64ths_without_smoothing():
+    # The midpoint of the control points is 1.5 across and 2.5 down.
+    raw = [((0, 64), 1), ((1, 1), 0), ((2, 4), 0), ((64, 64), 1)]
+    assert (2, 2) in turning_arcs(raw)
+    assert (Fraction(3, 2), Fraction(5, 2)) in turning_arcs(raw, gray=True)
+
+
 def test_cleartype_rounds_the_points_it_adds_to_an_outline_to_64ths_of_a_sample():
     # The midpoint of 1 and 2 is 7.5 of the rows' units, y down, and that of 0 and 1 is 3 of the columns'.
     contour = sampled_arcs([((0, 64), 1), ((0, 1), 0), ((1, 2), 0), ((64, 64), 1)], 5)
@@ -285,10 +292,10 @@ def test_a_centre_that_an_arc_touches_as_it_turns_is_on_the_edge():
 
 
 def test_dropout_control_can_leave_out_the_tips_of_a_glyph():
-    # A bar a third of a pixel wide that crosses the centres of four rows and of no column.
-    bar = [[(40, 20), (60, 20), (60, 236), (40, 236)]]
-    assert scan_outline(bar, closed=True) == {(1, row) for row in range(4)}
-    assert scan_outline(bar, closed=True, stubs=False) == {(1, 1), (1, 2)}
+    # A bar a third of a pixel wide that crosses the centres of four rows and of no column, which another point does.
+    bar, room = [[(40, 20), (60, 20), (60, 236), (40, 236)]], [(100, 100)]
+    assert scan_outline(bar, closed=True, points=room) == {(1, row) for row in range(4)}
+    assert scan_outline(bar, closed=True, stubs=False, points=room) == {(1, 1), (1, 2)}
 
 
 def test_points_off_the_curves_make_room_for_dropout_pixels():

@@ -186,10 +186,10 @@ class OutlineFont:
         a, b, c, d = (Fraction(value) for value in self.matrix)
         return a * d - b * c < 0
 
-    def _scan_contours(self, index, rows=None):
+    def _scan_contours(self, index, rows=None, *, gray=False):
         """What ``_device_contours`` gives, with the contours as ``scan_contours`` has them."""
         index, contours, closed = self._device_contours(index)
-        return index, scan_contours(contours, rows), closed
+        return index, scan_contours(contours, rows, gray=gray), closed
 
     def _component_offsets(self, index, scale):
         """For each contour of a composite glyph, its component's offset in font units and as the scaler places it;
@@ -213,6 +213,6 @@ class OutlineFont:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         scale = self._glyph_scaler(index)
         if scale.diagonal and not self.postscript:
-            contours = [[(x + 1, *rest) for x, *rest in contour] for contour in contours]
+            contours = contours.moved(1)
         pixels = scan_outline(contours, closed=closed, across=across, **self._dropout_control(index))
         return pixel_mask(self._finished(pixels, index), index, max_pixels)
