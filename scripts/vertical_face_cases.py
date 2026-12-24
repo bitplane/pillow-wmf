@@ -5,7 +5,7 @@ import struct
 
 from emf_feature_fixtures import ext_text_w
 from verbatim_recorder import EagerRecorder as Recorder
-from vertical_font import BARE, CHARACTERS, JAPANESE_ONLY, LATIN_FIRST, OUTLINES, SYMBOLS, VERTICAL
+from vertical_font import BARE, CHARACTERS, JAPANESE_ONLY, LATIN_FIRST, OUTLINES, OVER, OVER_CURVED, SYMBOLS, VERTICAL
 
 from pillow_wmf import Font
 from pillow_wmf.constants import ETO_IGNORELANGUAGE
@@ -185,6 +185,44 @@ def _outlines():
     return records
 
 
+# The place, font, height, angle and text of glyphs that Windows moves off the axes, then of those that begin before
+# their cells, on paper.
+PLACES = (
+    (0, 12, VERTICAL, 40, 3300, IDEOGRAPH),
+    (36, 14, VERTICAL, 40, 3500, IDEOGRAPH),
+    (99, -10, VERTICAL, 40, 2100, LETTER),
+    (86, -4, VERTICAL, 40, 3500, COMMA),
+    (16, 83, VERTICAL, 40, 600, LETTER),
+    (81, 69, VERTICAL, 40, 1200, LETTER),
+    (63, 38, VERTICAL, 40, 3300, COMMA),
+    (88, 78, VERTICAL, 40, 600, COMMA),
+    (1, 87, OVER, 20, 0, TEXT),
+    (34, 87, OVER_CURVED, 20, 0, "A" + IDEOGRAPH),
+    (75, 87, OVER_CURVED, 20, 0, COMMA),
+    (1, 111, OVER, 14, 0, IDEOGRAPH),
+    (16, 111, OVER, 14, 0, COMMA),
+    (28, 111, OVER, 14, 0, "A" + IDEOGRAPH),
+    (51, 112, OVER_CURVED, 14, 0, TEXT),
+    (125, 118, OVER_CURVED, 30, 1800, COMMA),
+)
+
+
+def _places():
+    records = []
+    for number, (x, y, family, height, angle, text) in enumerate(PLACES):
+        records += [
+            *_font(1, family, -height, escapement=angle, orientation=angle),
+            # The paper behind glyphs off the axes is not known to the pixel.
+            fixed.SetBkMode(1 if angle % 900 else 2),
+            fixed.SetTextAlign(BASELINE if angle % 900 else 0),
+            fixed.SetBkColor(PAPER[number % 2]),
+            ext_text_w(None, x, y, text),
+            fixed.SelectObject(0x8000000D),
+            fixed.DeleteObject(1),
+        ]
+    return records
+
+
 def emf_cases():
     sheets = {
         "styles": _styles(),
@@ -192,6 +230,7 @@ def emf_cases():
         "characters": _characters(CHARACTERS),
         "symbols": _characters(SYMBOLS, ETO_IGNORELANGUAGE),
         "outlines": _outlines(),
+        "places": _places(),
     }
     for name, records in sheets.items():
         yield f"emf-vertical-{name}", Metafile.build(records, frame=FRAME)
