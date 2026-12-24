@@ -6,30 +6,32 @@ difference ever so small, and many fonts then turn their instructions off. Glyph
 rotated in text off the axes, but not in text turned by quarters. FreeType says neither,
 gives another version, and speaks of smoothed text as DirectWrite does.
 ``answering`` makes a copy of a font for it with the right answers: an instruction of its
-own takes the place of GETINFO. In ClearType instructions move nothing across unless the
-font asks for it, which the copy for gray text does: FreeType has one way for both.
+own takes the place of GETINFO. In gray text instructions move points across, for which the
+copy asks FreeType. In ClearType they do so by finer steps, which FreeType has not:
+the copy has the instructions of ``cleartype_programs``.
 
 SCANCTRL says up to which size glyphs have dropout control, and whether they have it
 where they are rotated or stretched, which FreeType never says of them either.
 ``deciding`` makes a copy where another instruction tells FreeType only yes or no.
 """
 
+from array import array
 from io import BytesIO
-from itertools import pairwise
+from itertools import accumulate, pairwise
 
 from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables.DefaultTable import DefaultTable
 from fontTools.ttLib.tables.ttProgram import Program
 
-from .components import glyph_program
+from .cleartype_programs import INSTCTRL, PUSHB, PUSHW, SLOTS, adapted, opcodes, replaced
+from .cleartype_programs import STACK as ADAPTED_STACK
+from .components import Composites, glyph_program
 
 GETINFO = 0x88
 SCANCTRL = 0x85
 MPPEM = 0x4B
-INSTCTRL = 0x8E
 VERSION = 42
 REPLACEMENT, DECISION, UNSIZED = 0xA0, 0xA1, 0xA2  # Opcodes without a meaning, which IDEF can give one.
-NPUSHB, NPUSHW, PUSHB, PUSHW = 0x40, 0x41, 0xB0, 0xB8
 
 STACK = 5  # What ``_definition`` needs at most.
 
@@ -83,34 +85,11 @@ def _definition(
     )
 
 
-def _opcodes(program: bytes):
-    """Each opcode of a program and where it is, but not the numbers that it pushes."""
-    at = 0
-    while at < len(program):
-        opcode = program[at]
-        yield at, opcode
-        at += 1
-        if opcode in (NPUSHB, NPUSHW) and at < len(program):
-            at += 1 + program[at] * (1 + (opcode == NPUSHW))
-        elif PUSHB <= opcode < PUSHW:
-            at += opcode - PUSHB + 1
-        elif PUSHW <= opcode < PUSHW + 8:
-            at += 2 * (opcode - PUSHW + 1)
-
-
-def _replaced(program: bytes, others: dict[int, int]) -> bytes:
-    """A program with the other opcode for each that has one."""
-    result = bytearray(program)
-    for at, opcode in _opcodes(program):
-        result[at] = others.get(opcode, opcode)
-    return bytes(result)
-
-
 def controls_scan(data: bytes, index: int = 0) -> bool:
     """Whether the programs that a face runs for all its glyphs turn dropout control on or off."""
     with TTFont(BytesIO(data), fontNumber=index, lazy=True) as font:
         programs = [font[tag].program.getBytecode() for tag in ("fpgm", "prep") if tag in font]
-    return any(opcode == SCANCTRL for program in programs for _, opcode in _opcodes(program))
+    return any(opcode == SCANCTRL for program in programs for _, opcode in opcodes(program))
 
 
 def answering(
@@ -123,16 +102,17 @@ def answering(
     compatible: bool = False,
     vertical: bool = False,
     symmetric: bool = False,
+    bold: bool = False,
 ) -> bytes | None:
     """A copy of one face for glyphs of a kind, or None if FreeType runs its programs as they are.
 
     ``smoothing`` is as for ``TransformedFont``. ClearType text says whether it has the widths of text without
     smoothing (``compatible``), has the parts of its pixels up the glyph (``vertical``) and is smoothed that way
-    too (``symmetric``).
+    too (``symmetric``). It may be made ``bold`` afterwards.
     """
     with TTFont(BytesIO(data), fontNumber=index, lazy=True, recalcBBoxes=False, recalcTimestamp=False) as font:
         codes = {tag: font[tag].program.getBytecode() for tag in ("fpgm", "prep") if tag in font}
-        changed = {tag: _replaced(code, {GETINFO: REPLACEMENT}) for tag, code in codes.items()}
+        changed = {tag: replaced(code, {GETINFO: REPLACEMENT}) for tag, code in codes.items()}
         if changed != codes:
             first = next(iter(changed))
             definition = _definition(
@@ -149,6 +129,10 @@ def answering(
         if smoothing == "gray":
             changed["prep"] = changed.get("prep", b"") + bytes((PUSHB + 1, 4, 3, INSTCTRL))
             font["maxp"].maxStackElements += 2
+        # Letters that are made bold and don't lie on their side stay as FreeType fits them. The end of one is all that
+        # Windows shows of them so far, and that is right this way only.
+        if smoothing == "cleartype" and "glyf" in font and (vertical or not bold):
+            changed = _across(font, changed, vertical=vertical, corrected=compatible)
         if changed == codes:
             return None
         for tag, code in changed.items():
@@ -159,6 +143,46 @@ def answering(
         output = BytesIO()
         font.save(output, reorderTables=False)
     return output.getvalue()
+
+
+def _across(font, programs, *, vertical, corrected) -> dict[str, bytes]:
+    """Give the font's glyphs programs that move points across ClearType's stripes as Windows does, and return its
+    other programs with what those need."""
+    data, maxp = font.reader["glyf"], font["maxp"]
+    glyphs = [data[start:end] for start, end in pairwise(font["loca"].locations)]
+    places = {i: place for i, glyph in enumerate(glyphs) if (place := glyph_program(glyph))[0] < place[1]}
+    if not programs and not places:
+        return programs
+    points = Composites(glyphs.__getitem__, len(glyphs))
+    result = adapted(
+        programs,
+        [(glyphs[i][first:last], points.size(i)[1]) for i, (first, last) in places.items()],
+        storage=maxp.maxStorage,
+        twilight=maxp.maxTwilightPoints,
+        vertical=vertical,
+        corrected=corrected,
+        variable="fvar" in font,
+    )
+    if result is None:
+        return programs
+    changed, codes, definitions = result
+    longest = max(map(len, codes), default=0)
+    if longest > 0xFFFF:
+        return programs
+    for (i, (first, last)), code in zip(places.items(), codes, strict=True):
+        glyph = glyphs[i]
+        size = int.from_bytes(glyph[first - 2 : first], "big") + len(code) - (last - first)
+        glyphs[i] = glyph[: first - 2] + size.to_bytes(2, "big") + code + glyph[last:]
+        glyphs[i] += bytes(-len(glyphs[i]) % 4)
+    font["glyf"] = DefaultTable("glyf")
+    font["glyf"].data = b"".join(glyphs)
+    font["loca"].locations = array("I", accumulate(map(len, glyphs), initial=0))
+    maxp.maxStorage += len(SLOTS)
+    maxp.maxTwilightPoints += 1
+    maxp.maxInstructionDefs += definitions
+    maxp.maxStackElements = min(maxp.maxStackElements + ADAPTED_STACK, 0xFFFF)
+    maxp.maxSizeOfInstructions = max(maxp.maxSizeOfInstructions, longest)
+    return changed
 
 
 def _decision(*, rotated: bool, stretched: bool) -> str:
@@ -194,13 +218,13 @@ def deciding(data: bytes, index: int = 0, *, rotated: bool, stretched: bool, siz
         if "glyf" not in font:
             return None
         programs = {tag: font[tag].program.getBytecode() for tag in ("fpgm", "prep") if tag in font}
-        asked = any(opcode == SCANCTRL for code in programs.values() for _, opcode in _opcodes(code))
+        asked = any(opcode == SCANCTRL for code in programs.values() for _, opcode in opcodes(code))
         glyphs = bytearray(font.reader["glyf"])
         for start, end in pairwise(font["loca"].locations):
             if SCANCTRL in glyphs[start:end] or not sized:
                 first, last = (start + at for at in glyph_program(glyphs[start:end]))
                 code = bytes(glyphs[first:last])
-                glyphs[first:last] = changed = _replaced(code, others)
+                glyphs[first:last] = changed = replaced(code, others)
                 asked |= DECISION in changed and changed != code
         if not asked:
             return None
@@ -212,7 +236,7 @@ def deciding(data: bytes, index: int = 0, *, rotated: bool, stretched: bool, siz
         for tag in programs or ("prep",):
             table = font[tag] = newTable(tag)
             table.program = Program()
-            table.program.fromBytecode(code + _replaced(programs.get(tag, b""), others))
+            table.program.fromBytecode(code + replaced(programs.get(tag, b""), others))
             code = b""
         font["glyf"] = table = DefaultTable("glyf")
         table.data = bytes(glyphs)
