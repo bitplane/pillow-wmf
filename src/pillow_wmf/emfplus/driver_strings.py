@@ -30,8 +30,8 @@ from .text_layers import Layer
 class _DriverText(Text):
     """The glyphs of one record, or some of them with one orientation."""
 
-    def __init__(self, record: DrawDriverString, font: Font, face: FontFace, glyphs, stage: aliased.Stage, scale):
-        super().__init__(font, face, glyphs, stage, scale)
+    def __init__(self, record: DrawDriverString, font: Font, face: FontFace, glyphs, stage, *of):
+        super().__init__(font, face, glyphs, stage, *of)
         self.options = record.options
         self.positions: Sequence[PointF] = record.positions.coordinates
         self.vertical = bool(self.options & DriverStringOption.VERTICAL)
@@ -159,7 +159,7 @@ def driver_string_layers(
     request, face = resolve(engine.fonts, font)
     glyphs = _glyphs(engine, record, request, face)
     make = lambda glyphs: _DriverText(  # noqa: E731
-        record, font, face, glyphs, stage, font_scale(font.unit, stage.dpi, page)
+        record, font, face, glyphs, stage, font_scale(font.unit, stage.dpi, page), engine.fonts
     )
     if not (text := make(glyphs)).drawn():
         return []

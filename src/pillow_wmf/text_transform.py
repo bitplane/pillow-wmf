@@ -124,8 +124,7 @@ def place_run(
             x = half_away(float32(ux * float32(along)))
             y = half_away(float32(uy * float32(along)))
             positions.append((x, y))
-            if start_rounding:
-                starts.append(start_rounding(along))
+            starts.append(start_rounding(along) if start_rounding else along)
         length = None if start_rounding else along
     else:
         sx = sy = 0
@@ -370,8 +369,8 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
             ends = [16 * max(1, own.sampled_end(i)) for own, i in letters]
             starts = [16 * own.sampled_start(i) for own, i in letters]
             left = min(0, *map(add, lengths, starts))
-        elif not by and bx < 0 or not bx and by < 0 and font.smoothing != "cleartype":
-            # Leftward and upward, the cell covers each glyph's bitmap where it lies.
+        elif not by and bx < 0 or not bx and font.smoothing != "cleartype":
+            # Leftward and along the y axis, the cell covers each glyph's bitmap where it lies.
             reaches = [own.mirrored_reach(i) if bx else own.ink_reach(i) for own, i in letters]
             ends = [end for _, end in reaches]
             left = min(0, *(at + start for at, (start, _) in zip(lengths, reaches, strict=True)))
@@ -387,8 +386,9 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
         # The cell covers the pixels of the glyphs' ClearType samples, which hold all their ink.
         right = length
     else:
-        # The cell also reaches as far past the run's end as the ink does past its advances.
-        left, right = min(left, position) if explicit else 0, length + max(0, right - position)
+        # A recorded cell also reaches as far past the run's end as the ink does past its advances. The bitmaps of a
+        # drawn one hold that ink already.
+        left, right = min(left, position) if explicit else 0, length + (0 if drawn else max(0, right - position))
         if drawn and all(frame.base):
             left &= ~15  # Along neither axis, protruding ink starts at a whole pixel.
     return left, right

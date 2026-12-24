@@ -92,7 +92,7 @@ class PlacedText(Text):
     def substitute(self, face: FontFace, original: FontFace) -> "PlacedText":
         """The font in a face that stands in for the original one, at a size that gives it a cell as high, or
         up to a tenth larger."""
-        result = PlacedText(self.font, face, (), self.stage, self.scale, vertical=self.vertical)
+        result = PlacedText(self.font, face, (), self.stage, self.scale, self.fonts, vertical=self.vertical)
         size = f32(self.size * _fallback_factor(original, face))
         result.size, result.unit = size, divide(size, float(face.units_per_em)) if size > 0 else 0.0
         return result
@@ -259,7 +259,7 @@ class SizedFace:
     @cached_property
     def realized_advance(self) -> Callable[[int], int]:
         """Advances in font units of the font as it is drawn."""
-        face, bold = self.text.drawn_face, self.text.bold and (self.text.wider or self.face.truetype)
+        face, bold = self.text.drawn_face, self.text.drawn_wider
         if self.text.realization.compatible:
             linear = self.text.em_linear(self.text.turned)
             return compatible_advances(face, self.size, linear, embolden=bold, natural=self.natural, drawn=True)

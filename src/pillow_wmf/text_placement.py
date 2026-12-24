@@ -22,6 +22,7 @@ from math import ceil, floor
 from .bitmap_font import BitmapRaster
 from .complex_text import itemize_letters
 from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT
+from .hangul import is_syllable
 from .mapping import fixed, rounded
 from .numeric import float32, unscaled
 from .text_layout import TextAlignment, TextLayout
@@ -152,6 +153,8 @@ class _Run:
     part: bool = False
     # Whether the face's advances are whole pixels (``FontFace.whole_advances``).
     whole_advances: bool = False
+    # Whether the text is of a WMF, in bytes of a code page. That of an EMF counts as Unicode text.
+    coded: bool = False
 
     def layout(self):
         glyphs = tuple(
@@ -190,6 +193,15 @@ class _Run:
     @cached_property
     def glyphs(self):
         return run_glyphs(self.font, self.characters, self.glyph_indices, self.max_pixels, raw=self.raw)
+
+    @property
+    def keeps_pixels(self):
+        """Whether a level run goes by its letters' whole pixels, not by the logical units they round to.
+
+        Whether a WMF's text does too isn't known.
+        """
+        level = not self.escapement % 3600 and self.strike is None and self.placement is None
+        return level and self.whole_advances and self.outline and not self.advances and not self.coded
 
     @property
     def raw(self):
@@ -263,11 +275,11 @@ class _Run:
     @property
     def box_pens(self):
         """Where the opaque cell takes each glyph to be: of characters, by logical units however they are drawn,
-        unless spaced."""
+        unless spaced or by whole pixels without ClearType."""
         if self.spaced:
             return self.pens.spaced
-        indexed = self.glyph_indices is not None and self.pens.device is not None and not self.quarters
-        return self.pens.device if indexed else self.pens.exact
+        whole = self.glyph_indices is not None or self.keeps_pixels and not self.filtered
+        return self.pens.device if whole and self.pens.device is not None and not self.quarters else self.pens.exact
 
     def _logical(self, pen, *, down=False):
         """A device length in whole logical units, through the float32 inverse scale; a half rounds up, or ``down``."""
@@ -304,6 +316,8 @@ class _Run:
             return Fraction(rounded(Fraction(total, 4096)), 16)
         if self.raster:
             return -(-total // 65536)
+        if self.keeps_pixels:
+            return Fraction(total // 65536)
         # The logical extent: the device advance through the float32 inverse scale, rounded.
         return self._logical(total // 65536) * scale
 
@@ -516,9 +530,9 @@ class _Run:
     def travel(self):
         """How far the run takes the current position, and the rules of a turned outline font.
 
-        An outline run placed by its own advances sums its words, each with the space after it and rounded to
-        logical units alone, or with character extra takes its exact length. Its opaque cell and its alignment go by
-        the whole run.
+        An outline run of a WMF's text placed by its own advances sums its words, each with the space after it and
+        rounded to logical units alone, or with character extra takes its exact length. Its opaque cell and its
+        alignment go by the whole run, as does all text in an EMF.
         """
         own = not self.advances and self.pens.device is not None and self.strike is None and self.placement is None
         if own and self.spaced:
@@ -526,7 +540,7 @@ class _Run:
         if not own or self.whole_advances:
             return self.turned_end if self.turned_outline else self.width
         pens = self.pens.device
-        words = {end for end, character in enumerate(self.characters or "", 1) if character == " "}
+        words = {end for end, character in enumerate(self.characters or "", 1) if character == " " and self.coded}
         steps = pairwise(sorted({0, *words, len(pens) - 1}))
         length = self.scale * sum(
             self._logical(pens[end] - pens[start], down=self.quarters == 2) for start, end in steps
@@ -586,7 +600,7 @@ class _Run:
         if self.vertical_advances and self.escapement % 3600:
             start, _, rises = self.rounded_pens
             return paired_background(
-                self.glyphs,
+                [self._reach(glyph) for glyph in self.glyphs],
                 self.pens.exact[:-1],
                 self.rises[:-1],
                 start,
@@ -595,6 +609,7 @@ class _Run:
                 self.x,
                 self.y,
                 self.escapement,
+                filtered=self.filtered,
             )
         return self._past_far_edge(self.box)
 
@@ -674,7 +689,7 @@ class _Run:
     def background_width(self):
         total, scale = self.pens.total, self.scale
         if self.advances:
-            return ceil(total * scale)
+            return ceil(Fraction(rounded(total * scale * 16), 16))
         if self.spaced:
             return ceil(self.pens.spaced[-1])
         if self.raster:
@@ -684,7 +699,7 @@ class _Run:
         if self.measured and not self.device_run:
             # A recording DC bounds the run by its rounded logical extent.
             return ceil(rounded(Fraction(total, 65536) / scale) * scale)
-        if self.whole_advances and (self.device_run or self.ansi_run):
+        if self.whole_advances:
             # A face that goes by whole pixels keeps the letters' own length.
             return -(-total // 65536)
         if self.device_run or self.ansi_run:
@@ -694,6 +709,20 @@ class _Run:
             return ceil(Fraction(rounded(rounded(unscaled(Fraction(total // 65536), scale)) * scale * 16), 16))
         # Other runs floor it.
         return ceil((Fraction(total, 65536) // scale) * scale)
+
+    def _reach(self, glyph):
+        """Where a glyph with paired advances starts and ends along the baseline, from its origin.
+
+        A turned run without them starts, and with ClearType ends, by the same places.
+        """
+        source = glyph.source
+        if not self.outline or not glyph.covered or source is None:
+            return glyph.background_ink_span
+        if source.turned_samples() and glyph.size[0]:
+            # Upside down, the filter's column past the end counts, though not the one before the start.
+            start, end = self._ink(glyph)
+            return (source.sampled_start(glyph.index) if self.quarters == 2 else start), end
+        return tuple(Fraction(edge, 16) for edge in glyph.source.ink_reach(glyph.index))
 
     def _ink(self, glyph):
         """Where a glyph's bitmap starts and ends along the baseline, from its origin."""
@@ -716,6 +745,8 @@ class _Run:
             elif not glyph.size[0]:
                 # A blank glyph's bitmap is a pixel wide.
                 reaches.append(ceil(start + pen) + 1)
+            elif self.filtered and self.quarters:
+                reaches.append(ceil(start + pen + self._reach(glyph)[1]))
             elif self.filtered:
                 # ClearType ink counts from the glyph's logical offset in 28.4.
                 reaches.append(ceil(start + Fraction(rounded(pen * 16), 16) + glyph.last_column))
@@ -746,7 +777,7 @@ class _Run:
         if self.raster or not widened:
             return start
         inks = [
-            start + rounded(pen) + (self._ink(glyph)[0] if self.quarters else glyph.first_column)
+            start + rounded(pen) + (self._reach(glyph)[0] if self.quarters else glyph.first_column)
             for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True)
             if glyph.size[0] and glyph.covered
         ]
@@ -782,11 +813,10 @@ class _Run:
             whole = self.raster and self.advances and self.reflected and self.precise_origin is not None
             return [(start, self.baseline, offsets[-1] if whole else rounded(self.width))]
         overhang = self.font.background_overhang[0] if self.raster else 0
+        inks = [self._reach(glyph) if self.quarters else glyph.ink_span for glyph in self.glyphs]
         return [
             (start + dx + left, self.baseline + rounded(dy), right - left + overhang)
-            for (left, right), dx, dy in zip(
-                (glyph.ink_span for glyph in self.glyphs), offsets[:-1], rises[:-1], strict=True
-            )
+            for (left, right), dx, dy in zip(inks, offsets[:-1], rises[:-1], strict=True)
         ]
 
     @property
@@ -1112,7 +1142,7 @@ def _horizontal_script_offsets(characters, glyphs, offsets):
     affects subsequent ink placement, not the caller's logical advance sum.
     PDY and direct glyph-index output bypass this horizontal shaping step.
     """
-    hangul = [0xAC00 <= ord(c) <= 0xD7A3 for c in characters]
+    hangul = [is_syllable(c) for c in characters]
     placed = []
     residual = 0
     for i, glyph in enumerate(glyphs):
@@ -1179,14 +1209,14 @@ def _vector_run_axis(escapement, placement):
     return None
 
 
-def paired_background(glyphs, offsets, vertical_offsets, origin_x, baseline, cell, x, y, escapement):
-    """Bound positioned glyph cells in font space, then realize their corners."""
-    left = min(
-        origin_x + dx + glyph.background_ink_span[0] - Fraction(1, 4) for glyph, dx in zip(glyphs, offsets, strict=True)
-    )
-    right = max(
-        origin_x + dx + glyph.background_ink_span[1] + Fraction(1, 4) for glyph, dx in zip(glyphs, offsets, strict=True)
-    )
+def paired_background(inks, offsets, vertical_offsets, origin_x, baseline, cell, x, y, escapement, *, filtered=False):
+    """Bound positioned glyph cells in font space, then realize their corners.
+
+    ``inks`` are where the glyphs start and end from their origins. A box of ``filtered`` ClearType text is a pixel
+    wider on both sides.
+    """
+    left = min(origin_x + dx + ink[0] - Fraction(1, 4) for ink, dx in zip(inks, offsets, strict=True))
+    right = max(origin_x + dx + ink[1] + Fraction(1, 4) for ink, dx in zip(inks, offsets, strict=True))
     top = baseline + min(vertical_offsets) - cell[0]
     bottom = baseline + max(vertical_offsets) + cell[1]
     sine, cosine = text_rotation(escapement)
@@ -1207,4 +1237,6 @@ def paired_background(glyphs, offsets, vertical_offsets, origin_x, baseline, cel
         bottom += 1
     else:
         right += 1
+    if filtered:
+        left, right = left - 1, right + 1
     return ((left, top), (right, top), (right, bottom), (left, bottom))

@@ -12,7 +12,7 @@ axes.
 import struct
 
 from emf_feature_fixtures import ext_text_w
-from style_font import CURVED, DRAWN, WEIGHTS
+from style_font import CURVED, DRAWN, SEPARATE, WEIGHTS
 
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf.objects import LogFont
@@ -131,6 +131,7 @@ def cases():
     yield "emf-text-named-styles", named_styles()
     yield "emf-text-slanted-styles", slanted_styles()
     yield "emf-text-static-weights", static_weights()
+    yield "emf-text-separate-files", separate_files()
 
 
 def named_styles():
@@ -163,6 +164,13 @@ def slanted_styles():
     )
     cells = ((family, {"weight": weight, "italic": 1}, "AB") for family in families for weight in (400, 700))
     return sheet(cells, 24, (32, 25), (128, 128))
+
+
+def separate_files():
+    """Families of one file for each weight, by the names GDI has for them, in three weights and in bold italic."""
+    families = dict.fromkeys(font.family for font in SEPARATE.values())
+    asked = {"weight": 300}, {"weight": 600}, {"weight": 700}, {"weight": 700, "italic": 1}
+    return sheet(((family, fields, "AB") for family in families for fields in asked), 24, (32, 25), (128, 128))
 
 
 def static_weights():

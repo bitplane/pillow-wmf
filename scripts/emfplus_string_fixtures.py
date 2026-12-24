@@ -88,7 +88,7 @@ from kerning_font import (
 )
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
-from style_font import CURVED, DRAWN, WEIGHTS
+from style_font import CURVED, DRAWN, GROUPED, PAIRED, WEIGHTS
 from test_font import FAMILY
 from thai_font import PLAIN_THAI, THAI
 
@@ -2482,6 +2482,24 @@ def slanted_styles(sheet):
             sheet.string("A", rect, 24.0, style=style, family=family, **TIGHT)
 
 
+def italic_styles(sheet):
+    """The styles of a variable font of which some have an italic one, a column for each, in the four styles."""
+    names = "", " Light", " Medium", " SemiBold"
+    _styles(sheet, [f"{WEIGHTS['italics.ttf'].family}{name}" for name in names], range(4))
+
+
+def separate_files(sheet):
+    """Families of one file for each weight, one with a bold file and one without, in the four styles."""
+    _styles(sheet, (f"{GROUPED} Light", GROUPED, f"{GROUPED} SemiBold", f"{PAIRED} Light", PAIRED), range(4))
+
+
+def _styles(sheet, families, styles):
+    """Families in columns, styles in rows."""
+    for column, family in enumerate(families):
+        for row, style in enumerate(styles):
+            sheet.string("AB", (1 + 25 * column, 2 + 32 * row, 0, 0), 15.0, style=style, family=family, **TIGHT)
+
+
 def gaps(sheet):
     """Code points unassigned after Thaana's letters, U+0000 and U+FFFF, between letters, from either side."""
     haa, naa, abafili = "\u0780\u07b1\u07a6"
@@ -2701,6 +2719,8 @@ SHEETS = {
     "curved-driver-text": curved_driver_text,
     "light-styles": light_styles,
     "slanted-styles": slanted_styles,
+    "italic-styles": italic_styles,
+    "separate-files": separate_files,
 }
 
 
