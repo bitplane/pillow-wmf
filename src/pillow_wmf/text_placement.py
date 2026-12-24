@@ -22,6 +22,7 @@ from math import ceil, floor
 from .bitmap_font import BitmapRaster
 from .complex_text import itemize_letters
 from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT
+from .hangul import is_syllable
 from .mapping import fixed, rounded
 from .numeric import float32, unscaled
 from .text_layout import TextAlignment, TextLayout
@@ -1141,7 +1142,7 @@ def _horizontal_script_offsets(characters, glyphs, offsets):
     affects subsequent ink placement, not the caller's logical advance sum.
     PDY and direct glyph-index output bypass this horizontal shaping step.
     """
-    hangul = [0xAC00 <= ord(c) <= 0xD7A3 for c in characters]
+    hangul = [is_syllable(c) for c in characters]
     placed = []
     residual = 0
     for i, glyph in enumerate(glyphs):

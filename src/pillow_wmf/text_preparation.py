@@ -23,6 +23,7 @@ from .dbcs import DecodedText, collapse_advances
 from .freetype_face import UnrealizedFont
 from .gdi import InvalidOperation
 from .geometry import DevicePath
+from .hangul import is_syllable
 from .language_pack_text import LanguagePackText, blank_positions, script_runs, with_blanks, without_blanks
 from .limits import CHARACTER_BYTES
 from .mapping import rounded
@@ -235,9 +236,10 @@ class TextPreparation(LanguagePackText):
             # The current position is the turned run's end on the page.
             return self._moved(run, layout, exact=bool(vertical_advances))
         parted = general or request.escapement % 3600 or face.turned is not None
-        # Level text of a raster face goes by the same widths either way.
-        measured = parted or face.outline
-        if not vector and measured and analysed and not run.runs:
+        # Level text of a raster face goes by the same widths either way. Squeezed Hangul moves what follows it,
+        # which parts, each with a start of its own, don't tell.
+        level = face.outline and not (analysed and run.advances and any(map(is_syllable, run.characters)))
+        if not vector and (parted or level) and analysed and not run.runs:
             # Left to right, the language pack draws each script's characters in a part of their own,
             # and those of a single script in one call.
             runs, blanks = script_runs(face, run.characters), blank_positions(face, run.characters)
