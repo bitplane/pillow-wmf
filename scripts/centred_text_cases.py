@@ -6,7 +6,7 @@ they lead to. The windows are those on which such rules disagree, from the refer
 
 from dataclasses import replace
 
-from vertical_text_cases import BASELINE, CENTER, DOWN, OUTLINE, OVER, RASTER, RIGHT, UP, VECTOR, Run, wmf
+from vertical_text_cases import BASELINE, CENTER, DOWN, OUTLINE, OVER, RASTER, RIGHT, UP, VECTOR, Run, emf, wmf
 
 # A face that is placed by whole pixels (``FontFace.whole_advances``), as text faces are, where ``OUTLINE`` is placed by
 # logical units. Each of its letters is five pixels wide.
@@ -37,8 +37,8 @@ SIZES = {WHOLE: 10, OUTLINE: 8, RASTER: 11, VECTOR: 9}
 def _run(family, text, window, **fields):
     options = ETO_GLYPH_INDEX if "\0" in text else 0
     alignment = fields.pop("alignment", CENTER) | BASELINE
-    size = SIZES[family]
-    return Run(text, family=family, window=(window, window), size=size, alignment=alignment, options=options, **fields)
+    size, window = SIZES[family], window if isinstance(window, tuple) else (window, window)
+    return Run(text, family=family, window=window, size=size, alignment=alignment, options=options, **fields)
 
 
 def _level():
@@ -64,12 +64,46 @@ def _turned():
             yield _run(RASTER, "AB", 300, turn=turn)
 
 
+def _placed(runs, height):
+    """The runs in rows of a ``height``, seven to a row."""
+    for number, run in enumerate(runs):
+        yield replace(run, at=(9 + 18 * (number % 7), 9 + height * (number // 7)))
+
+
 def runs():
-    for number, run in enumerate(_level()):
-        yield replace(run, at=(9 + 18 * (number % 7), 9 + 9 * (number // 7)))
+    yield from _placed(_level(), 9)
     for number, run in enumerate(_turned()):
         yield replace(run, at=(8 + 12 * (number % 10), 93 + 22 * (number // 10)))
 
 
+def _advanced():
+    """Level runs in GM_ADVANCED, which stretches the letters with the page or with a world transform."""
+    windows = 300, (300, 180), (100, 140), (60, 70)
+    for window in windows:
+        page = {"turn": 0, "mode": 2}
+        yield _run(WHOLE, "!", window, **page)
+        yield _run(WHOLE, "!!!", window, **page)
+        yield _run(OUTLINE, "AB", window, **page)
+        yield _run(OUTLINE, "AB", window, alignment=RIGHT, **page)
+        yield _run(OUTLINE, "AB", window, advances=(8, 7), **page)
+        yield _run(RASTER, "AB", window, **page)
+        yield _run(VECTOR, "A", window, **page)
+    pages = [{"window": window, "signs": UPWARD} for window in windows]
+    worlds = (1.4, 0, 0, 1), (1, 0, 0, 1.4), (1.4, 0, 0, 1.4), (1, 0, 0, -1)
+    for page in (*pages, *({"window": 300, "world": world} for world in worlds)):
+        yield _run(WHOLE, "!", turn=0, mode=2, **page)
+        yield _run(OUTLINE, "AB", turn=0, mode=2, **page)
+        yield _run(OUTLINE, "AB", turn=0, mode=2, advances=(8, 7), **page)
+    # GM_COMPATIBLE doesn't stretch them.
+    for window in windows[1:3]:
+        for signs in (DOWNWARD, UPWARD):
+            yield _run(WHOLE, "!", window, turn=0, signs=signs)
+            yield _run(OUTLINE, "AB", window, turn=0, signs=signs)
+
+
 def cases():
     yield "text-centred", wmf(runs())
+
+
+def emf_cases():
+    yield "emf-text-centred", emf(_placed(_advanced(), 13))

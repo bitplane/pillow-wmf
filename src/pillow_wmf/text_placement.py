@@ -353,30 +353,20 @@ class _Run:
             offsets = exact if self.font.fractional_advances else [rounded(offset) for offset in exact]
         if precise is None:
             return self.aligned_x, offsets, rises
-        turned, level = self.quarters, self.raster and self.pens.spaced is not None
-        if not self.advances and not turned and not level:
-            # Without advances, each glyph rounds from the precise reference point: by its
-            # device advances and the extra between them if it has a glyph index, with character
-            # extra, or in a face that GDI finds maps a few test characters
-            # (``FontFace.whole_advances``), otherwise by the logical units they round to.
-            # On a reflected page the alignment moves that point before anything is rounded.
-            if (self.extra or self.whole_advances or self.glyph_indices is not None) and self.pens.spaced is not None:
-                exact = self.pens.spaced
-            start = precise[0]
-            back, _ = self.alignment.back((_fixed_steps(exact)[-1], 0))
-            if self.reflected:
-                start -= Fraction(back, 16)
-                x = rounded(start)
-            else:
-                x = self.x - ((back + 8) >> 4)
-            return x, [rounded(start + offset) - rounded(start) for offset in exact], rises
+        turned = self.quarters
         if not self.advances:
-            exact = self.pens.spaced if level else self.turned_pens
+            # Without advances the glyphs go by their device advances and the extra between them if they have
+            # glyph indices or character extra, in a raster font, or in a face that GDI finds maps a few test
+            # characters (``FontFace.whole_advances``), otherwise by the logical units that they round to.
+            spaced = self.raster or self.extra or self.whole_advances or self.glyph_indices is not None
+            if turned:
+                exact = self.turned_pens
+            elif spaced and self.pens.spaced is not None:
+                exact = self.pens.spaced
             offsets = [rounded(pen) for pen in exact]
-        # Explicit advances, a turned run or a raster font: each glyph's pixel comes of the
-        # precise reference point and its 28.4 offset. Alignment moves the run back before the
-        # pixel is taken of a turned run or through a transform that reflects an axis, otherwise
-        # in whole pixels.
+        # Each glyph's pixel comes of the precise reference point and its 28.4 offset. Alignment moves the run back
+        # before the pixel is taken of a turned run or through a transform that reflects an axis, otherwise in whole
+        # pixels.
         steps, falls = _fixed_steps(exact), _fixed_steps(rises)
         back, up = self.alignment.back((steps[-1], falls[-1]))
         start, top = (floor(value * 16) + 8 for value in precise)
