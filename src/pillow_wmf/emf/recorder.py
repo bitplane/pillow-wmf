@@ -60,7 +60,7 @@ from ..constants import (
     SRCCOPY,
     STOCK_OBJECT,
 )
-from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure
+from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure, circle_box
 from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
 from ..gdi import Call, Handle, InvalidOperation
 from ..limits import (
@@ -396,7 +396,7 @@ class Recorder(TraceContext):
     ``as_windows`` they don't, as when Windows records, and a replay draws them
     in their colours. It then also leaves out brushes of 16 and 32 bits with
     DIB_PAL_INDICES, and the bounds of such a transfer of 32 bits and of text that
-    another font draws in part.
+    another font draws in part, and the frame of a huge picture wraps.
     """
 
     scale_rounding = staticmethod(float32)
@@ -528,33 +528,40 @@ class Recorder(TraceContext):
         return self._device_box(state, points)
 
     def _device_rect(
-        self, state: _State, left: int, top: int, right: int, bottom: int, *, closed=False, curved=False
+        self, state: _State, left: int, top: int, right: int, bottom: int, *, rectangle: bool, wide: bool
     ) -> Rect | None:
         """The inclusive device box of a logical box, as bounds count it, or None for one without a pixel.
 
-        In GM_COMPATIBLE the device right and bottom edges are moved in by
-        one pixel; in GM_ADVANCED the mapped edges are used as they are. Once
-        the DC has held a non-identity world transform, a ``curved`` shape's
-        box keeps its GM_COMPATIBLE edges. Under rotation or shear the box
-        spans the pixels its four corners' exact positions lie across, the
-        last corner completed from the other three; the far edges are exclusive
-        except for a ``closed`` box (a GM_ADVANCED rectangle includes its
-        lower-right edges).
+        Under rotation or shear it spans the pixels its four corners' exact
+        positions lie across, the last corner completed from the other three;
+        the far edges are exclusive except for a rectangle's. Only a rectangle
+        has one otherwise: in GM_COMPATIBLE the device right and bottom edges
+        are moved in by one pixel, but not a ``wide`` pen's while the DC has a
+        world transform; in GM_ADVANCED the mapped edges are used as they are.
         """
-        if state.mapping.rotated:
+        mapping = state.mapping
+        # Without a pen only the interior is drawn.
+        inset = int(not rectangle or state.pen_object.style == PS_NULL)
+        if mapping.rotated:
             corners = ((left, top), (right, top), (left, bottom))
-            exact = first, across, down = [_wrapped(state.mapping.figure_point(x, y)) for x, y in corners]
+            exact = first, across, down = [_wrapped(mapping.figure_point(x, y)) for x, y in corners]
             exact.append(tuple(a + b - c for a, b, c in zip(across, down, first, strict=True)))
-            xs, ys = [x for x, _ in exact], [y for _, y in exact]
-            inset = 0 if closed else 1
-            return min(xs) >> 4, min(ys) >> 4, ((max(xs) + 15) >> 4) - inset, ((max(ys) + 15) >> 4) - inset
-        place = state.mapping.region_point if closed else state.mapping.device_point
-        x0, y0, x1, y1 = _box((_pixel(place(left, top)), _pixel(place(right, bottom))))
-        if state.mapping.graphics_mode == GM_COMPATIBLE and not (curved and state.world_transformed):
+            x0, y0, x1, y1 = _across(exact)
+            return x0, y0, x1 - inset, y1 - inset
+        whole = mapping.translation_only and not wide  # Its pixels have 32 bits, others' their 28.4 positions.
+        ends = mapping.region_point(left, top), mapping.region_point(right, bottom)
+        x0, y0, x1, y1 = _box(map(_wrapped if whole else _pixel, ends))
+        if mapping.graphics_mode == GM_COMPATIBLE and not (wide and _world_left(mapping)):
             x1, y1 = x1 - 1, y1 - 1
             if x1 < x0 or y1 < y0:
                 return None
-        return x0, y0, x1, y1
+        if inset or not whole:
+            return x0, y0, x1 - inset, y1 - inset
+        # The outline goes through 28.4, which can wrap, but not the interior within it.
+        outline = *_pixel((x0, y0)), *_pixel((x1, y1))
+        if x1 - x0 < 2 or y1 - y0 < 2 or state.brush_null:
+            return outline if outline[0] <= outline[2] and outline[1] <= outline[3] else None
+        return _union(outline, (x0 + 1, y0 + 1, x1 - 1, y1 - 1))
 
     @staticmethod
     def _mirrored(state: _State) -> tuple[bool, bool]:
@@ -1081,35 +1088,39 @@ class Recorder(TraceContext):
         self._arc_direction(state, records)  # Drawn the same either way, but recorded.
         if inner is not None:
             records.append(record_type(*inner, *extra))
-        rectangle = record_type is fixed.Rectangle or 0 in extra  # Without round corners it is a rectangle.
-        advanced = state.mapping.graphics_mode == GM_ADVANCED
         style = state.pen_object.style
+        if style == PS_NULL and state.brush_null:
+            return  # Neither outline nor interior is drawn.
+        rectangle = record_type is fixed.Rectangle or 0 in extra  # Without round corners it is a rectangle.
         wide = state.extent() != (0, 0)
-        if (style == PS_INSIDEFRAME and wide) or (
-            not rectangle and (not advanced and not state.brush_null if style == PS_NULL else advanced)
+        advanced = state.mapping.graphics_mode == GM_ADVANCED
+        left, top, right, bottom = outer
+        left, right = state.mapping.shape_edges(left, right, twice=rectangle and wide)
+        curve = None
+        if not (rectangle or advanced or state.mapping.rotated):
+            place = {"left": left, "top": top, "right": right, "bottom": bottom}
+            curve = self._box_figures(state).compatible_box("ellipse", place)
+        if (
+            (style == PS_INSIDEFRAME and wide)
+            or not rectangle
+            and (advanced or style == PS_NULL or curve is not None and curve.corners)
         ):
             curved = "ellipse" if record_type is fixed.Ellipse else "round_rect"
             self._draw_figure(state, "rectangle" if rectangle else curved, a)
             return
-        left, top, right, bottom = outer
-        left, right = state.mapping.shape_edges(left, right, twice=rectangle and wide)
-        # A wide pen's rectangle takes a world transform that is left as the round shapes do.
-        curved = not rectangle or wide and _world_left(state.mapping)
-        box = self._device_rect(state, left, top, right, bottom, closed=rectangle, curved=curved)
-        if box is None:
-            return
-        if state.pen_object.style == PS_NULL:
-            if state.brush_null:
-                return  # Neither outline nor interior is drawn.
-            # Without a pen only the interior is drawn.
-            box = (box[0], box[1], box[2] - 1, box[3] - 1)
+        box, points = None, ()
+        if curve is not None:
+            # Its far edges stay in the bounds once the DC has held a world transform.
+            inset = int(not state.world_transformed)
+            if not (inset and curve.empty):
+                box = curve.left, curve.top, curve.right - inset, curve.bottom - inset
         elif rectangle and advanced and wide:
             # A wide pen reaches out from where the corners are exactly.
             corners = ((left, top), (right, top), (right, bottom), (left, bottom))
-            exact = tuple(state.mapping.fixed_point(x, y) for x, y in corners)
-            self._draw(state, self._stroked(state, None, frame=True, fixed_points=exact))
-            return
-        self._draw(state, self._stroked(state, box, frame=rectangle))
+            points = tuple(_wrapped(state.mapping.fixed_point(x, y)) for x, y in corners)
+        else:
+            box = self._device_rect(state, left, top, right, bottom, rectangle=rectangle, wide=wide)
+        self._draw(state, self._stroked(state, box, frame=rectangle, fixed_points=points))
 
     def _record_rectangle(self, a, state, records):
         self._record_box(a, state, records, fixed.Rectangle)
@@ -1266,9 +1277,9 @@ class Recorder(TraceContext):
     def _record_angle_arc(self, a, state, records):
         x, y, radius = a["x"], a["y"], a["radius"]
         records.append(fixed.AngleArc(x, y, radius & 0xFFFFFFFF, a["start"], a["sweep"]))
-        if not 0 <= radius < 1 << 31:
+        box = circle_box(x, y, radius)
+        if box is None:
             return  # The call fails.
-        box = (x - radius, y - radius, x + radius, y + radius)
         path = angle_arc_figure(state.mapping, box, a["start"], a["sweep"])
         self._stroke_from_position(state, path)
 
@@ -1608,7 +1619,7 @@ class Recorder(TraceContext):
             return  # The call fails.
         values = {key: a[key] for key in ("x", "y", "width", "height")}
         values |= {"src_m11": 1.0, "src_m22": 1.0} | extra
-        blocks, draws, place = (), True, self._transfer_bounds
+        blocks, draws, bounds_of = (), True, self._transfer_bounds
         if source:
             fields, block = self._source(a, sizes, transform, state)
             values |= fields
@@ -1616,14 +1627,17 @@ class Recorder(TraceContext):
                 records = []  # It counts as drawn, but isn't recorded.
             blocks = (block, mask)
         elif mask is not None:  # MaskBlt keeps it, and the place of the source that it doesn't read.
-            values |= {"src_x": a["src_x"], "src_y": a["src_y"]}
-            values |= dict(zip(bitmaps.SOURCE_XFORM, transform, strict=True))
+            place = "src_x", "src_y", *bitmaps.SOURCE_XFORM
+            if isinstance(a["source"], PlayedSource):
+                values |= {name: getattr(a["source"].record, name) for name in place}
+            else:
+                values |= zip(place, (a["src_x"], a["src_y"], *transform), strict=True)
             blocks = (None, mask)
         if cls in (bitmaps.AlphaBlend, bitmaps.TransparentBlt):
-            place = self._blend_bounds
+            bounds_of = self._blend_bounds
             draws = min(values[name] for name in ("width", "height", *sizes, "src_m11", "src_m22")) >= 0
             draws &= cls is not bitmaps.AlphaBlend or all(values[name] for name in sizes)
-        bounds = place(state, a["x"], a["y"], a["width"], a["height"])
+        bounds = bounds_of(state, a["x"], a["y"], a["width"], a["height"])
         self._transfer(cls, bounds if draws else None, values, state, records, *blocks)
 
     def _record_pat_blt(self, a, state, records):
@@ -1779,6 +1793,8 @@ class Recorder(TraceContext):
             box = self._device_box(state, ((x, y) for x, y, *_ in vertices))
         else:
             box = _box(corners)
+        if box is not None and (box[0] == box[2] or box[1] == box[3]):
+            box = None  # Nothing lies between its edges.
         bounds = self._clipped(state, (box[0], box[1], box[2] - 1, box[3] - 1) if box else None)
         meshes = tuple(tuple(mesh) for mesh in a["meshes"])
         records.append(variable.GradientFill(bounds or EMPTY_BOX, a["mode"], vertices, meshes))
@@ -1794,14 +1810,18 @@ class Recorder(TraceContext):
     def frame(self, box: Rect | None = None) -> Rect:
         """The picture frame of an inclusive box of pixels, in 0.01 mm. Native recording derives it from the bounds.
 
-        A hundred times a coordinate wraps to 32 bits.
+        A frame has 32 bits, and ends there for a box that goes further. With
+        ``as_windows`` a hundred times a pixel wraps instead, from 21,474,837 on.
+        That can reverse the frame, which then doesn't play.
         """
-        return tuple(
-            round_half_away(Fraction(int32(value * 100) * size, pixels))
-            for value, size, pixels in zip(
-                self.bounds if box is None else box, self.device.millimetres * 2, self.device.pixels * 2, strict=True
-            )
-        )
+        frame = []
+        for value, size, pixels in zip(
+            self.bounds if box is None else box, self.device.millimetres * 2, self.device.pixels * 2, strict=True
+        ):
+            hundred = int32(value * 100) if self._as_windows else value * 100
+            edge = round_half_away(Fraction(hundred * size, pixels))
+            frame.append(max(-1 << 31, min(edge, (1 << 31) - 1)))
+        return tuple(frame)
 
     def metafile(self, *, frame: Rect | None = None, description: str | None = None) -> Metafile:
         saves = len(self._saved)

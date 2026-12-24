@@ -382,8 +382,8 @@ class Mapping:
         A coordinate whose product is too large to convert keeps the last one
         converted on its axis, zero at first; only the translation is added.
         Under a rotating or shearing transform y converts before x, and x is
-        not converted where y cannot be; a sum that overflows float32 leaves
-        every point at the translation.
+        not converted where y cannot be, unless it is a quarter turn; a sum
+        that overflows float32 leaves every point at the translation.
         """
         world = self.device_world
         reach = max((abs(value) for point in points for value in point), default=0)
@@ -406,9 +406,9 @@ class Mapping:
             if not all(map(isfinite, sums)):
                 yield from repeat((fixed(dx), fixed(dy)), len(points))
                 return
-        last = [0, 0]
+        last, quarter = [0, 0], self.rotated and m11 == m22 == 0
         for x, y in points:
-            if self.rotated:
+            if self.rotated and not quarter:
                 down = float32(float32(x * m12) + float32(y * m22))
                 if abs(down) * 16 < CONVERSION_LIMIT:
                     last[1] = fixed(down)
@@ -417,7 +417,8 @@ class Mapping:
                         last[0] = fixed(across)
                 yield last[0] + fixed(dx), last[1] + fixed(dy)
                 continue
-            for axis, product in enumerate((float32(x * m11), float32(y * m22))):
+            for axis, product in enumerate((y * m21, x * m12) if quarter else (x * m11, y * m22)):
+                product = float32(product)
                 if abs(product) * 16 < CONVERSION_LIMIT:
                     last[axis] = fixed(product)
             yield last[0] + fixed(dx), last[1] + fixed(dy)
