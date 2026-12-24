@@ -3,6 +3,8 @@
 ``requests`` name a LOGFONT and the bytes after it in EMR_EXTCREATEFONTINDIRECTW (MS-EMF 2.2.3 and 2.2.15): the font's
 full name, style and script, then a signature, a count and that many values. ``probe-windows-font-axes.py`` asks GDI
 for each, and ``metafile`` draws one, or several in one picture.
+
+``cases`` is a sheet of them. GDI draws every cell as if the record had no values.
 """
 
 import struct
@@ -15,6 +17,7 @@ from pillow_wmf.mapping import REFERENCE_DEVICE
 
 NAMED, BARE, POSTSCRIPT = "Pillow WMF Axes", "Pillow WMF Bare Axes", "Pillow WMF PostScript Axes"
 SIGNATURE = 0x08007664
+VARIABLE_SIGNATURE = 0x08007674  # GDI's own for a TrueType font with named instances; its values are 16.16.
 NONANTIALIASED = 3
 
 
@@ -80,13 +83,45 @@ def logfont(fields, height):
     return LogFont(**fields, face_name=face)
 
 
+def picture(records, size):
+    (pixels_x, pixels_y), (mm_x, mm_y) = REFERENCE_DEVICE.pixels, REFERENCE_DEVICE.millimetres
+    frame = 0, 0, round(size[0] * mm_x * 100 / pixels_x), round(size[1] * mm_y * 100 / pixels_y)
+    return Metafile.build(records, frame=frame)
+
+
 def metafile(texts, height, size, string="AB"):
     """An EMF with ``string`` in each request (fields, extension) of ``texts``, one below the other."""
     records = [fixed.SetBkMode(1)]
     for row, (fields, data) in enumerate(texts):
         records += variable.ExtCreateFontIndirectW(row + 1, logfont(fields, height), data), fixed.SelectObject(row + 1)
         records.append(ext_text_w(None, 0, row * height * 6 // 5, string))
-    (pixels_x, pixels_y), (mm_x, mm_y) = REFERENCE_DEVICE.pixels, REFERENCE_DEVICE.millimetres
-    width, depth = size
-    frame = 0, 0, round(width * mm_x * 100 / pixels_x), round(depth * mm_y * 100 / pixels_y)
-    return Metafile.build(records, frame=frame).to_bytes()
+    return picture(records, size).to_bytes()
+
+
+def cases():
+    whole, small = (700, 150), 40
+    cells = (
+        (NAMED, {}, extension()),
+        (NAMED, {}, extension(*whole)),
+        (NAMED, {}, extension(*(value << 16 for value in whole))),
+        (NAMED, {}, extension(1000, 300)),
+        (NAMED, {}, extension(700)),
+        (NAMED, {}, extension(*whole, *(5,) * 14)),
+        (NAMED, {}, extension(*whole, signature=0)),
+        # What GDI enumerates for the bold instance, but in a request for a regular weight.
+        (
+            NAMED,
+            {},
+            extension(700 << 16, 100 << 16, signature=VARIABLE_SIGNATURE, full=f"{NAMED} Bold", style="Bold"),
+        ),
+        (BARE, {}, extension(150, 700)),
+        (BARE, {"weight": 700}, extension(50, 100)),
+        (BARE, {"width": small // 4}, extension(200, 900)),
+        (BARE, {"italic": 1}, extension(200, 900)),
+    )
+    records = [fixed.SetBkMode(1)]
+    for index, (face, fields, data) in enumerate(cells):
+        font = logfont({"face": face, "weight": 400} | fields, small)
+        records += variable.ExtCreateFontIndirectW(index + 1, font, data), fixed.SelectObject(index + 1)
+        records.append(ext_text_w(None, 1 + 42 * (index % 3), 32 * (index // 3) - 2, "AB"))
+    yield "emf-text-axis-values", picture(records, (128, 128))

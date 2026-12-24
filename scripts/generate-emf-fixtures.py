@@ -16,6 +16,7 @@ import accent_fixtures
 import aligned_extent_fixtures
 import alpha_bitfields_cases
 import alpha_flag_cases
+import axis_cases
 import broken_fonts
 import cleartype_reach_fixtures
 import colour_space_fixtures
@@ -477,6 +478,7 @@ def drawings():
     yield from composite_fixtures.cases()
     yield from direction_fixtures.cases()
     yield from text_path_fixtures.cases(Drawing)
+    yield from axis_cases.cases()
 
 
 def main(argv=None):
