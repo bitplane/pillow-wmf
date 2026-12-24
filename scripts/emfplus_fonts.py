@@ -124,6 +124,8 @@ STRING_FONTS = [
         "weight-flag-head.ttf",
         "weights.ttf",
         "weights.otf",
+        "layout-rounded.ttf",
+        "cff.otf",
     )
 ]
 LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"
