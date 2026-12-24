@@ -8,14 +8,23 @@ an ``emf.Recorder``, which writes what GDI does when it records them. A drawing
 that this cannot repeat is refused.
 """
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from itertools import groupby
-from math import ceil, floor
+from itertools import groupby, pairwise
+from math import atan2, ceil, degrees, floor, hypot
 
 from ..binary import Limits
-from ..constants import ALTERNATE, STOCK_OBJECT, WINDING
+from ..constants import (
+    ALTERNATE,
+    ETO_RTLREADING,
+    GM_ADVANCED,
+    GM_COMPATIBLE,
+    STOCK_OBJECT,
+    SYSTEM_FONT,
+    TA_BASELINE,
+    WINDING,
+)
 from ..emf import Metafile
 from ..emf import RecordType as EmfRecordType
 from ..emf.file import Header as EmfHeader
@@ -25,17 +34,20 @@ from ..emf.records import record_type as emf_record_type
 from ..emf.variable import Comment
 from ..gdi import Handle, UnsupportedOperation
 from ..mapping import ReferenceDevice
-from ..objects import BitmapData, RegionGeometry
-from ..text import FontCollection
-from . import aliased, fixed, system
+from ..objects import BitmapData, FontRequest, GlyphIndices, RegionGeometry, UnicodeText
+from ..text import OUT_TT_ONLY_PRECIS, FontCollection
+from ..world import MWT_LEFTMULTIPLY
+from . import aliased, drawing, fixed, system
 from .areas import UNLIMITED, Area, Box
-from .brushes import Brush, HatchBrush, SolidBrush
+from .brushes import Brush, HatchBrush, LinearGradientBrush, SolidBrush, TextureBrush
 from .clipping import Clipping, Figures, region_area
-from .constants import LineCap, LineJoin, RecordType
+from .constants import DriverStringOption, FontStyle, LineCap, LineJoin, RecordType, TextRenderingHint, UnitType
 from .coordinates import Coordinates, Device
+from .driver_strings import placed_driver_string
 from .graphics import Graphics
 from .hatches import PATTERNS, SOFTENED
 from .inks import SolidInk
+from .objects import Font, StringFormat
 from .outline import BEZIER, KIND, Outline, bounds, polyline
 from .pens import Pen
 from .penstyle import PenStyle
@@ -43,10 +55,12 @@ from .pixel_outlines import pixel_outlines
 from .player import Player, comment_data
 from .records import Record, UnknownRecord, interpret_record, record_type
 from .regions import Region
+from .scripts import code_units
 from .single import (
     EPSILON,
     IDENTITY,
     Matrix,
+    PointF,
     RectF,
     add,
     device_length,
@@ -58,13 +72,14 @@ from .single import (
 )
 from .state import State
 from .stream import Payload
+from .string_layout import Rule
 from .table import ObjectTable
+from .text_engine import Text, TextEngine
 from .validation import accepted, file_header
 from .writer import DRAWING, Writer
 
 WHITE_BRUSH = 0
 SCALE = 16  # GDI gets the shapes in sixteenths of a pixel, with a world transform that divides by it.
-LEFT = 2  # The world transform changes on the side of the logical coordinates.
 XOR_BRUSH = 0x5A0049
 MASKED_BRUSH = 0xA000C9  # The brush where the picture is set, nothing elsewhere.
 NOTHING = 0xAA0029
@@ -72,6 +87,14 @@ MASK_PEN, COPY_PEN = 9, 13
 GEOMETRIC_PEN = 0x10000
 PEN_CAPS = {LineCap.SQUARE: 0x100, LineCap.ROUND: 0}  # The others are flat.
 PEN_JOINS = {LineJoin.MITER: 0x2000, LineJoin.BEVEL: 0x1000, LineJoin.ROUND: 0, LineJoin.MITER_CLIPPED: 0x2000}
+TEXT_QUALITY = {
+    TextRenderingHint.SYSTEM_DEFAULT: 0,
+    TextRenderingHint.SINGLE_BIT_PER_PIXEL_GRID_FIT: 3,
+    TextRenderingHint.SINGLE_BIT_PER_PIXEL: 3,
+    TextRenderingHint.ANTIALIAS_GRID_FIT: 4,
+    TextRenderingHint.ANTIALIAS: 4,
+    TextRenderingHint.CLEAR_TYPE_GRID_FIT: 5,
+}
 THIN_PEN = 0x10200
 ROUND_PEN = 0x11200  # Of the outline around an area that stands for a stroke.
 DEFAULT_MITER_LIMIT = 10
@@ -139,6 +162,20 @@ def _level(color: Paint) -> int:
     return (color >> 24) + 2 >> 2
 
 
+def _text_color(brush: Brush) -> int:
+    """The one colour that text has in GDI."""
+    if isinstance(brush, SolidBrush):
+        return _colour(brush.color)
+    if isinstance(brush, HatchBrush):
+        pairs = zip(brush.foreground.to_bytes(4, "little"), brush.background.to_bytes(4, "little"), strict=True)
+        return _colour(int.from_bytes(bytes(one + other + 1 >> 1 for one, other in pairs), "little"))
+    if isinstance(brush, LinearGradientBrush):
+        return _colour(brush.colors[0])
+    if isinstance(brush, TextureBrush):
+        return 0x808080
+    raise UnsupportedOperation(UNFINISHED.format(f"text with a {type(brush).__name__}"))
+
+
 @dataclass(frozen=True)
 class _Lines:
     """The figures of an outline in whole numbers of ``scale`` to a pixel."""
@@ -170,15 +207,16 @@ class Fallback:
     ``surface`` is the picture in pixels, for what has no other limits.
     """
 
-    def __init__(self, recorder: Recorder, surface: Box):
+    def __init__(self, recorder: Recorder, surface: Box, engine: TextEngine):
         self.gdi = recorder
         self.surface = surface
-        recorder.set_graphics_mode(LEFT)
+        self.engine = engine
         self.started = False
         self._brush: tuple[int, Handle] | None = None
         self._pattern: Handle | None = None
         self._patterns = 0
         self._stock: dict[int, Handle] = {}
+        self._font: tuple[FontRequest, Handle] | None = None
         # What a drawing selects again when it is done. A program that has had the device context can change them.
         self.pen, self.brush = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH)
 
@@ -250,11 +288,14 @@ class Fallback:
 
     @contextmanager
     def _scaled(self, scale: int) -> Iterator[None]:
-        if scale != 1:
-            self.gdi.modify_world_transform(1 / scale, 0, 0, 1 / scale, 0, 0, LEFT)
+        if scale == 1:
+            yield
+            return
+        self.gdi.set_graphics_mode(GM_ADVANCED)
+        self.gdi.modify_world_transform(1 / scale, 0, 0, 1 / scale, 0, 0, MWT_LEFTMULTIPLY)
         yield
-        if scale != 1:
-            self.gdi.modify_world_transform(scale, 0, 0, scale, 0, 0, LEFT)
+        self.gdi.modify_world_transform(scale, 0, 0, scale, 0, 0, MWT_LEFTMULTIPLY)
+        self.gdi.set_graphics_mode(GM_COMPATIBLE)
 
     def stock(self, index: int) -> Handle:
         if index not in self._stock:
@@ -457,12 +498,13 @@ class Fallback:
 
                     self._fill(color, state, pixels_around(box), filled)
         if shape.stroke is not None and (pen := objects.get(record.pen, Pen)) is not None:
+            ink, style = self._ink(pen.brush, record), PenStyle.of(pen)
             if shape.stroke is aliased.stroke_rectangles:
                 for rect in figures:
                     if rect[2] > EPSILON and rect[3] > EPSILON:
-                        self._stroke(record, aliased.rectangle(rect), pen, state)
+                        self._stroke(ink, aliased.rectangle(rect), style, matrix, state)
             elif figures.points and aliased.drawable(bounds(figures.points, matrix)):
-                self._stroke(record, figures, pen, state)
+                self._stroke(ink, figures, style, matrix, state)
 
     def _fill_rectangles(self, rects: Iterable[RectF], color: Paint, state: State) -> None:
         matrix = state.coordinates.matrix
@@ -539,16 +581,15 @@ class Fallback:
         # On the device context of a metafile, everything is a single pixel.
         self._fill_upright([aliased.rectangle((0.0, 0.0, 1.0, 1.0))], IDENTITY, record.color, state, (0, 0, 1, 1), None)
 
-    def _stroke(self, record: Record, outline: Outline, pen: Pen, state: State) -> None:
-        style, coordinates = PenStyle.of(pen), state.coordinates
-        ink, matrix = self._ink(pen.brush, record), coordinates.matrix
+    def _stroke(self, ink: Paint, outline: Outline, style: PenStyle, matrix: Matrix, state: State) -> None:
+        coordinates = state.coordinates
         reach = style.reach(matrix, coordinates.device.dpi_x, len(outline.points))
         x, y, width, height = bounds(outline.points, matrix)
         box = pixels_around((x - reach, y - reach, width + 2 * reach, height + 2 * reach))
         if not _level(ink) or not state.clip.area.overlaps(box):
             return
         if isinstance(ink, HatchBrush) or _level(ink) != OPAQUE or not self._plain(style):
-            self._stroke_area(outline, style, ink, state, box)
+            self._stroke_area(outline, style, ink, matrix, state, box)
             return
         scale = _scale(box)
         lines = _Lines.of(outline, matrix, scale)
@@ -575,10 +616,12 @@ class Fallback:
         if mitered:
             self.gdi.set_miter_limit(DEFAULT_MITER_LIMIT)
 
-    def _stroke_area(self, outline: Outline, style: PenStyle, color: Paint, state: State, box: Box) -> None:
+    def _stroke_area(
+        self, outline: Outline, style: PenStyle, color: Paint, matrix: Matrix, state: State, box: Box
+    ) -> None:
         """Draw what a pen covers as an area, with an outline of a pixel if it is opaque."""
         device = state.coordinates.device
-        stage = aliased.Stage(state.coordinates.matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
+        stage = aliased.Stage(matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
         if style.inset and any(part.closed for part in outline.figures()):
             if style.dashed or style.compound:
                 raise UnsupportedOperation(UNFINISHED.format("an inset pen with dashes or several lines"))
@@ -635,7 +678,127 @@ class Fallback:
         else:
             self.gdi.polyline(points)
 
-    _DRAW = {fixed.Clear: _clear, **dict.fromkeys(aliased.SHAPES, _shape)}
+    # Text
+
+    def _text(self, record: drawing.DrawString | drawing.DrawDriverString, state: State, objects: ObjectTable) -> None:
+        brush = SolidBrush(record.brush) if record.color_brush else objects.get(record.brush, Brush)
+        if brush is None or (font := objects.get(record.font, Font)) is None:
+            return
+        coordinates, mode = state.coordinates, state.text
+        device = coordinates.device
+        page, _ = device.page(coordinates.unit, coordinates.scale)
+        stage = aliased.Stage(coordinates.matrix, state.clip.area, SolidInk(0), device.dpi_x, None, device.dpi_y)
+        if isinstance(record, drawing.DrawString):
+            from .strings import placed_string  # Most files have none to lay out.
+
+            format = objects.get(record.format, StringFormat)
+            characters = record.text
+            _, items, _ = placed_string(self.engine, record, format, font, stage, mode, page, simple=False)
+            parts = [(item, getattr(item, "realization", None)) for item in items]
+        else:
+            characters = "".join(map(chr, record.glyphs))
+            parts = placed_driver_string(self.engine, record, font, stage, mode, page)
+        color = _text_color(brush)
+        for item, realization in parts:
+            if isinstance(item, Rule):
+                style = PenStyle(item.width, UnitType.PIXEL, miter_limit=DEFAULT_MITER_LIMIT)
+                self._stroke(self._ink(brush, record), polyline((item.start, item.end)), style, IDENTITY, state)
+                continue
+            if realization.source is None:
+                points = [item.stage.matrix.mapper()(*point) for point in item.world_origins(realization)]
+            else:
+                points = item.origins(realization)
+            string, texts = isinstance(record, drawing.DrawString), None
+            if string:
+                texts = self._characters(item, characters)
+            elif record.options & DriverStringOption.CMAP_LOOKUP:
+                texts = characters
+            self._run(item, texts, points, string, color, mode, state)
+
+    def _characters(self, text: Text, characters: str) -> str:
+        """The characters that a run of glyphs is for."""
+        units = code_units(characters)
+        known = dict(zip(self.engine.character_glyphs(text.face, units), units, strict=True))
+        if any(index not in known for index in text.glyphs):
+            raise UnsupportedOperation(UNFINISHED.format("glyphs that are not those of single characters"))
+        return "".join(known[index] for index in text.glyphs)
+
+    @staticmethod
+    def _advance(text: Text, index: int) -> int:
+        """How far a glyph goes in whole pixels."""
+        matrix = text.baseline
+        return rounded(text.drawn_design_advance(index) * hypot(matrix.m11, matrix.m12)) + text.bold
+
+    @staticmethod
+    def _cells(text: Text, points: Sequence[PointF], characters: bool) -> Box:
+        """The pixels of the cells of glyphs, with the space beside them that a string has."""
+        matrix, metrics = text.baseline, text.face.design_metrics
+        beside = text.face.units_per_em / 6 if characters else 0
+        corners = [
+            (x + across * matrix.m11 + down * matrix.m21, y + across * matrix.m12 + down * matrix.m22)
+            for index, (x, y) in zip(text.glyphs, points, strict=True)
+            for across in (-beside, text.drawn_design_advance(index) + beside)
+            for down in (-metrics.ascent, metrics.descent)
+        ]
+        (left, right), (top, bottom) = ((min(edges), max(edges)) for edges in zip(*corners, strict=True))
+        return pixels_around((left, top, right - left, bottom - top))
+
+    def _run(self, text: Text, characters: str | None, points: Sequence[PointF], string: bool, color, mode, state):
+        """Glyphs of one font: together if they stand on a line across, or else one by one."""
+        matrix = text.baseline
+        determinant = matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21
+        if determinant <= 0:
+            raise UnsupportedOperation(UNFINISHED.format("mirrored text"))
+        if text.vertical:
+            raise UnsupportedOperation(UNFINISHED.format("vertical text"))
+        backward = getattr(text, "backward", False)
+        if backward and len(points) > 1:
+            raise UnsupportedOperation(UNFINISHED.format("text from right to left"))
+        height = rounded(hypot(matrix.m21, matrix.m22) * text.face.units_per_em)
+        angle = rounded(-degrees(atan2(matrix.m12, matrix.m11)) * 10) % 3600
+        request = FontRequest(
+            height=-height,
+            escapement=angle,
+            orientation=angle,
+            weight=700 if text.font.style & FontStyle.BOLD else 400,
+            italic=int(bool(text.font.style & FontStyle.ITALIC)),
+            out_precision=OUT_TT_ONLY_PRECIS,
+            quality=TEXT_QUALITY[mode.hint],
+            face_name=text.face.family,
+        )
+        gdi = self.gdi
+        self._start()
+        gdi.set_background_mode(1)
+        gdi.set_text_color(color)
+        gdi.set_text_alignment(TA_BASELINE)
+        if self._font is None or self._font[0] != request:
+            if self._font is not None:
+                gdi.delete_object(self._font[1])
+            self._font = request, gdi.create_font(request)
+        gdi.select_object(self._font[1])
+        world, last = state.coordinates.matrix, self._advance(text, text.glyphs[-1]) if string else 0
+        alone = world.m12 or world.m21
+        whole = [(rounded(x), rounded(y)) for x, y in points]
+        starts = [0, *(i for i in range(1, len(points)) if alone or whole[i][1] != whole[i - 1][1]), len(points)]
+        steps = [abs(rounded(x1 - x0)) for (x0, _), (x1, _) in pairwise(points)] + [last]
+        if alone and string:
+            steps = [self._advance(text, index) for index in text.glyphs]
+        with self._clip(state, self._cells(text, points, string)):
+            for start, end in pairwise(starts):
+                if characters is None:
+                    run = GlyphIndices(tuple(text.glyphs[start:end]))
+                else:
+                    run = UnicodeText(characters[start:end])
+                options = ETO_RTLREADING if backward else 0
+                gdi.ext_text_out(*whole[start], run, options, None, tuple(steps[start:end]))
+        gdi.select_object(self.stock(SYSTEM_FONT))
+
+    _DRAW = {
+        fixed.Clear: _clear,
+        **dict.fromkeys(aliased.SHAPES, _shape),
+        drawing.DrawString: _text,
+        drawing.DrawDriverString: _text,
+    }
 
 
 # Whole files
@@ -739,9 +902,9 @@ class _Conversion:
             fonts=fonts,
             as_windows=True,
         )
-        self.fallback = Fallback(self.recorder, _surface(source))
-        self.program = _Program(self.fallback)
         self.player = Player(metafile, Graphics(1, 1, fonts=fonts, limits=limits), strict=True, limits=limits)
+        self.fallback = Fallback(self.recorder, _surface(source), self.player.graphics.text)
+        self.program = _Program(self.fallback)
         self.player.state = State(Coordinates(device=Device.of(header)), clip=Clipping.within(UNLIMITED))
         self.writer = Writer(dual=True)
 
