@@ -79,7 +79,7 @@ from .numeric import float32, mul_div
 from .objects import GlyphIndices, UnicodeText
 from .opentype import MARK
 from .shaping import attaches, circled, clusters, joining_forms, marked_letters, syriac_forms, uncircled
-from .text import LANGUAGE_PACK_FACE
+from .text import LANGUAGE_PACK_FACE, SYMBOL_FACE, SYMBOLIC
 from .text_encoding import blank_control, private_use
 from .text_layout import TextAlignment, TextLayout, carried_space
 from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kashidas, space_item
@@ -100,6 +100,24 @@ _BEYOND = (
     "Nirmala UI",
     "SimSun-ExtB",
     "SimSun-ExtG",
+)
+# The signs that Windows draws in its own fonts for them even where a font has them, unless that has western letters.
+# Others beside them, such as the arrow up and down, stay with the font.
+_TAKEN_RANGES = (
+    "2015 2020-2021 203B 2044 207A-207B 208A-208B 2121 2139 2190-2193 21D2 21D4 2200 2207 2212 221E 2225 2227-222A "
+    "2234-2235 2261 22A5 2312 231A-231B 2328-232A 23CF 23E9-23F3 23F8-23FA 2460-2487 24EA-2503 250C 250F-2510 "
+    "2513-2514 2517-2518 251B-251D 2520 2523-2525 2528 252B-252C 252F-2530 2533-2534 2537-2538 253B-253C 253F 2542 "
+    "254B 25A0-25A1 25B2-25B3 25BC-25BD 25C6-25C7 25CB 25CE-25CF 25EF 25FD-25FE 2600-2615 2618-261B 261D 261F-263A "
+    "263D-2660 2663 2665-2666 2668 266A 266D 266F 267B 267E-267F 268A-268F 2692-2697 2699 269B-269C 26A0-26A1 26A7 "
+    "26AA-26AB 26B0-26B1 26BD-26BE 26C4-26C5 26C8-26CC 26CE-26CF 26D1-26D7 26DA-26DB 26DD-26DE 26E3 26E8-26FD "
+    "2701-275A 2761 2763-2767 2776-27BF 2B1B-2B1C 2B50 2B55-2B59 1F000-1F0BE 1F0C1-1F0DF 1F100-1F10A 1F110-1F12E "
+    "1F130-1F169 1F170-1F19A 1F1E6-1F64F 1F680-1F8B1 1F900-1FA7A 1FA80-1FA88 1FA90-1FABD 1FABF-1FAC5 1FACE-1FADB "
+    "1FAE0-1FAE8 1FAF0-1FAF8"
+)
+_TAKEN_SIGNS = frozenset(
+    chr(code)
+    for first, _, last in (part.partition("-") for part in _TAKEN_RANGES.split())
+    for code in range(int(first, 16), int(last or first, 16) + 1)
 )
 _WITH_EMOJI = frozenset(("segoe ui emoji", "segoe ui symbol"))
 # The categories of arrows and symbols. Those before the arrows go as letters do.
@@ -417,14 +435,14 @@ def _is_sign(character):
 
 def takes_signs(characters, request, face, fonts):
     """Whether one of the fonts that Windows has for symbols is there and draws one of a text, not ``face``."""
-    signs = set(filter(_is_sign, characters)) if face.outline else ()
-    lacked = {ord(sign) for sign in signs if ord(sign) not in face.cmap}
-    leaves = {ord(sign) for sign in signs if _leaves_to_emoji(sign, face, face.cmap)}
-    return any(
-        any(sign in found.cmap for sign in (lacked | leaves if family == _BEYOND[0] else lacked))
-        for family in (_BEYOND[:3] if lacked or leaves else ())
-        if (found := fonts.installed_face(family, replace(request, charset=1)))
-    )
+    if not face.outline:
+        return False
+    families = {ord(one): _BEYOND[:3] for one in filter(_is_sign, characters) if ord(one) not in face.cmap}
+    families |= {ord(one): taken for one in _whole(characters) if (taken := _sign_faces(one, face))}
+    found = {}
+    for family in {family for some in families.values() for family in some}:
+        found[family] = fonts.installed_face(family, replace(request, charset=1))
+    return any(found[family] and sign in found[family].cmap for sign, some in families.items() for family in some)
 
 
 def _lacks(character, face):
@@ -446,10 +464,13 @@ def _lacks(character, face):
 def lacks_letters(characters, face):
     """Whether the language pack looks through a text for what an outline ``face`` lacks, and there is something.
 
-    It leaves the text of a font whose advances are whole pixels to GDI, which draws the font's glyph 0. In a font
-    that substitutes Latin glyphs it also draws the wide spaces that the font lacks, as the ordinary one.
+    It leaves the text of a font whose advances are whole pixels to GDI, which draws the font's glyph 0, but not one
+    with a sign such as an arrow. In a font that substitutes Latin glyphs it also draws the wide spaces that the font
+    lacks, as the ordinary one.
     """
-    if not face.outline or face.symbol or face.whole_advances or face.turned is not None:
+    if not face.outline or face.symbol or face.turned is not None:
+        return False
+    if face.whole_advances and _TAKEN_SIGNS.isdisjoint(_whole(characters)):
         return False
     spaces = _WIDE_SPACES if WESTERN_ENGINE.tag in face.substituted_scripts else ()
     return any(_lacks(one, face) or (one in spaces and not face.cmap.get(ord(one))) for one in _whole(characters))
@@ -463,17 +484,25 @@ def takes_letters(characters, request, face, fonts):
     return not lacked or any(fonts.letter_fallback(request, face, ord(one)) for one in lacked)
 
 
-def _leaves_to_emoji(character, face, cmap):
-    """Whether Windows takes a symbol from its font of emoji, if that has it, even though ``face`` has it too.
+def _sign_faces(character, face):
+    """The fonts that Windows takes a sign from even though ``face`` has it, the first of them that has it too.
 
     It leaves its own two fonts for symbols alone, and those with western letters, which it tells by the letter b.
+    A font of whole pixel advances, which has four others, keeps its hyphens, dashes and letterlike signs as well.
     """
-    return (
-        _is_sign(character)
-        and unicodedata.category(character) == "So"
-        and face.family.casefold() not in _WITH_EMOJI
-        and not cmap.get(ord("b"))
-    )
+    code = ord(character)
+    if not face.outline or face.family.casefold() in _WITH_EMOJI:
+        return ()
+    if not face.cmap.get(code) or face.cmap.get(ord("b")):
+        return ()
+    if character in _TAKEN_SIGNS:
+        return _BEYOND[0], SYMBOL_FACE
+    return (SYMBOL_FACE,) if code in SYMBOLIC and not face.whole_advances and not zero_width(character) else ()
+
+
+def leaves_signs(characters, face):
+    """Whether the language pack looks through a text for the signs that Windows does not draw in an outline ``face``."""
+    return face.outline and any(_sign_faces(one, face) for one in _whole(characters))
 
 
 def _lacking_digits(character, face):
@@ -1037,7 +1066,8 @@ class ComplexRun:
             return None
         if script in ENGINES and ENGINES[script].syllables and _is_mark(character):
             return None
-        if (character > "\uffff" or _is_sign(character)) and (other := self._other(character)):
+        beyond = character > "\uffff" or _is_sign(character) or _sign_faces(character, self.strike.face)
+        if beyond and (other := self._other(character)):
             return other
         if letter:
             return (lacked and self._letter(character)) or False
@@ -1244,10 +1274,9 @@ class ComplexRun:
 
     def _found(self, character):
         fonts, own, code = self.context.fonts, self.strike, ord(character)
-        emoji = _leaves_to_emoji(character, own.face, own.cmap)
         has = own.cmap.get(code)
         request = replace(own.request, charset=1, underline=False, strikeout=False)
-        for family in _BEYOND[: 1 if emoji else 0] if has else _BEYOND:
+        for family in _sign_faces(character, own.face) if has else _BEYOND:
             face = fonts.installed_face(family, request)
             if face and face.cmap.get(code):
                 return self._scaled(replace(request, face_name=family), face)

@@ -69,7 +69,7 @@ DEFAULT_FACES = {"sans": "Arial", "serif": "Times New Roman", "mono": "Courier N
 LANGUAGE_PACK_FACE = "Microsoft Sans Serif"
 # The one it draws punctuation and letterlike signs in first, but not the hyphen and the space that do not break.
 SYMBOL_FACE = "Segoe UI Symbol"
-_SYMBOLIC = frozenset((*range(0x2010, 0x205F), *range(0x2100, 0x2150))) - {0x2011, 0x202F}
+SYMBOLIC = frozenset((*range(0x2010, 0x205F), *range(0x2100, 0x2150))) - {0x2011, 0x202F}
 # The raster faces the mapper's table names beside them, in its order of
 # preference, and the cell heights and internal leadings of their strikes
 # as Windows installs them, at 96 and 120 DPI.
@@ -763,7 +763,7 @@ class FontCollection:
         if any(link.cmap.get(codepoint) for link in self._linked_faces(request, face)):
             return None
         request = replace(request, face_name=LANGUAGE_PACK_FACE, charset=0, underline=False, strikeout=False)
-        if codepoint in _SYMBOLIC:
+        if codepoint in SYMBOLIC:
             symbols = self.installed_face(SYMBOL_FACE, replace(request, charset=1))
             if symbols and symbols.cmap.get(codepoint):
                 return SYMBOL_FACE, symbols

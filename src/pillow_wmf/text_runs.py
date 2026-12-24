@@ -11,7 +11,7 @@ from operator import add
 
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
 from .bitmap_font import CodedGlyphs, font_codepage
-from .complex_text import lacks_letters
+from .complex_text import lacks_letters, leaves_signs
 from .constants import (
     ETO_GLYPH_INDEX,
     ETO_IGNORELANGUAGE,
@@ -93,7 +93,8 @@ class TextRuns(TextRealization):
         of a single-byte charset whose codes start past the space hands it
         every run. So does a face that substitutes Latin glyphs, unless its
         advances are whole pixels, as those of Windows' own text fonts are,
-        and any other outline face with a run that has characters it lacks.
+        and any other outline face with a run that has characters it lacks, or
+        signs that Windows draws in a font of its own.
         The language pack reads the run right to left exactly when the DC's
         mirroring and the reading order differ.
         """
@@ -114,7 +115,7 @@ class TextRuns(TextRealization):
             any(COMPLEX if flag is None else flag & tested for flag in flags)
             or _spaceless(face)
             or (substitutes_latin(face) and not face.whole_advances and face.turned is None)
-            or (face is not None and lacks_letters(characters, face))
+            or (face is not None and (lacks_letters(characters, face) or leaves_signs(characters, face)))
         ):
             return True, reading != self.mapping.rtl
         return False, False
