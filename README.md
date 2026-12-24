@@ -144,6 +144,20 @@ canvas.image.save("drawing.png")
 as far as an EMF can hold it. With `as_windows=True` it is the one that Windows'
 `SetWinMetaFileBits` makes.
 
+`emfplus.Recorder` makes an EMF of the records of EMF+, with the calls of a
+`Graphics` of GDI+. A brush can be a colour with its alpha, as here:
+
+```python
+from pillow_wmf.emfplus import Recorder
+
+recorder = Recorder()
+recorder.set_smoothing_mode(4)
+recorder.fill_ellipse(0x8000_66CC, (10, 10, 80, 50))
+
+with open("drawing.emf", "wb") as file:
+    file.write(recorder.to_bytes())
+```
+
 What isn't supported yet is tracked in the
 [issues](https://github.com/bitplane/pillow-wmf/issues).
 
