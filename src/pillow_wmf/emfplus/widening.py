@@ -9,10 +9,11 @@ Round joins and caps are Bezier curves, so the result still needs flattening.
 """
 
 from array import array
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from itertools import chain, islice, pairwise
+from math import inf
 
 from ..geometry import stretch
 from ..numeric import float32
@@ -27,6 +28,8 @@ CURVE = float32(0.5522848)  # The handles of a quarter circle.
 PARALLEL = float32(0.00001)
 STRAIGHT = float32(0.99)
 OBTUSE = -float32(0.001)
+# A stroke with more points than this on both sides is made in pieces if it is only to be filled.
+PIECE_POINTS = 4096
 
 type Side = tuple[list[PointF], bool]  # The points of one side at a vertex, and whether they are curves.
 
@@ -222,11 +225,20 @@ class _Track:
         track.numbers[::2], track.numbers[1::2] = track.numbers[1::2], track.numbers[::2]
         return track
 
+    def __iadd__(self, other: "_Track") -> "_Track":
+        self.numbers += other.numbers
+        self.types += other.types
+        return self
+
     def continue_with(self, other: "_Track") -> None:
         """Connect another track, whose first point may be this one's last."""
         shared = bool(self.types) and bool(other.types) and _apart(self.point(-1), other.point(0)) < TOLERANCE
         self.numbers += other.numbers[2 * shared :]
         self.types += other.types[shared:]
+
+    def restart(self) -> None:
+        """Forget all points but the last."""
+        del self.numbers[:-2], self.types[:-1]
 
     def close(self) -> "_Track":
         self.types[0] = START
@@ -371,18 +383,30 @@ class _Widener:
             return LineCap.FLAT
         return cap
 
-    def widen(self, outline: Outline) -> Outline | None:
-        """The stroke of an outline without curves, in the space of the outline, or None if GDI+ fails."""
+    def widen(self, outline: Outline, most: float) -> Iterator[Outline] | None:
+        """The stroke of an outline without curves, in the space of the outline, or None if GDI+ fails.
+
+        It is one outline, or several if that has more than ``most`` points.
+        """
         if not self.usable:
             return None
         outline = outline.transformed(self.entry)
         if all(first == second for first, second in pairwise(outline.points)):
             return None
-        outline = _distinct(outline)
+        return self._pieces(_distinct(outline), most)
+
+    def _pieces(self, outline: Outline, most: float) -> Iterator[Outline]:
+        area = _Track()
+        for track in chain(self._tracks(outline, most), (None,)):
+            if track:
+                area += track
+            if not track or len(area.types) > most:
+                yield Outline(PointArray.of(area.numbers), bytes(area.types), True).transformed(self.exit)
+                area = _Track()
+
+    def _tracks(self, outline: Outline, most: float) -> Iterator[_Track]:
         strips = self._strips()
         middle = f32(self.width * 0.5)
-        numbers = array("f")
-        types = bytearray()
         for part in outline.figures():
             figure = stretch(outline.points, part.first, part.last + 1)
             directions = _directions(figure)
@@ -393,17 +417,11 @@ class _Widener:
             single = len(strips) <= 2
             for start, end in zip(strips[::2], strips[1::2], strict=True):
                 left, right = sub(middle, start), sub(middle, end)
-                if not abs(sub(left, right)) > EPSILON:
-                    continue
-                for piece in self._figure(figure, directions, part, left, right, caps, single=single):
-                    numbers += piece.numbers
-                    types += piece.types
+                if abs(sub(left, right)) > EPSILON:
+                    yield from self._figure(figure, directions, part, left, right, caps, single=single, most=most)
             if not single and not part.closed:
                 ends = self._caps(figure, directions, caps, middle, sub(middle, self.width))
-                for piece in (track.close() for track in ends if track.types):
-                    numbers += piece.numbers
-                    types += piece.types
-        return Outline(PointArray.of(numbers), bytes(types), True).transformed(self.exit)
+                yield from (track.close() for track in ends if track.types)
 
     def _caps(self, points, directions, caps, left: float, right: float) -> tuple[_Track, _Track]:
         builders = {LineCap.ROUND: partial(_round_cap, double=self.inset), LineCap.TRIANGLE: _triangle_cap}
@@ -429,35 +447,73 @@ class _Widener:
             miter = abs(cross) > EPSILON and sub(squared, f32(f32(cross * cross) * limit)) <= 0
         return _angular_join(corner, left, right, limit, miter=miter, loops=loops)
 
-    def _figure(self, points, directions, part: Figure, left, right, caps, *, single: bool) -> list[_Track]:
+    def _figure(
+        self, points, directions, part: Figure, left, right, caps, *, single: bool, most: float
+    ) -> Iterator[_Track]:
+        """Closed outlines that together wind around each place as often as the stroke of one figure does."""
+
         def corner(point, before, after):
             return Corner(point, before, after, (before[1], -before[0]), (after[1], -after[0]))
+
+        def add_joins(corners) -> Iterator[None]:
+            """Yields where the sides are long enough to cut them."""
+            for each in corners:
+                for track, side in zip(sides, self._join(each, left, right, loops=single), strict=True):
+                    track.add(side)
+                if min(len(track.types) for track in sides) > most:
+                    yield
 
         sides = _Track(), _Track()
         count = len(points)
         corners = map(corner, points, directions, islice(directions, 1, None))
+        starts = None  # Of both sides, once they are cut.
         if part.closed:
             whole = points[0] == points[-1]
             # The last point repeats the first one's join.
-            for each in islice(corners, count - whole):
-                for track, side in zip(sides, self._join(each, left, right, loops=single), strict=True):
-                    track.add(side)
-            return [sides[0].close(), sides[1].backwards().close()]
+            for _ in add_joins(islice(corners, count - whole)):
+                starts = starts or [track.point(0) for track in sides]
+                yield self._cut(sides)
+            if not starts:
+                yield sides[0].close()
+                yield sides[1].backwards().close()
+                return
+            yield self._cut(sides)
+            for track, start in zip(sides, starts, strict=True):
+                track.add(([start], False))
+            yield self._cut(sides)
+            return
         ends = _angular_join(next(corners), left, right, 0.0, miter=False, loops=single)
         self._end(sides, [side[0][-1] for side in ends], directions[1], caps[0], 1)
-        for each in islice(corners, count - 2):
-            for track, side in zip(sides, self._join(each, left, right, loops=single), strict=True):
-                track.add(side)
+        first, last = self._caps(points, directions, caps, left, right) if single else (_Track(), _Track())
+        start = directions[1]
+        for _ in add_joins(islice(corners, count - 2)):
+            for track in sides:
+                self._straighten(track, start, None)
+            yield self._cut(sides, first)
+            first, start = _Track(), None
         ends = _angular_join(next(corners), left, right, 0.0, miter=False, loops=single)
         self._end(sides, [side[0][0] for side in ends], directions[count - 1], caps[1], -1)
         for track in sides:
-            self._straighten(track, directions[1], directions[count - 1])
-        first, last = self._caps(points, directions, caps, left, right) if single else (_Track(), _Track())
+            self._straighten(track, start, directions[count - 1])
         outline = sides[0]
         for track in last, sides[1].backwards(), first:
-            if track.types:
-                outline.continue_with(track)
-        return [outline.close()]
+            outline.continue_with(track)
+        yield outline.close()
+
+    @staticmethod
+    def _cut(sides: tuple[_Track, _Track], cap: _Track | None = None) -> _Track:
+        """The outline of a stroke so far, with the cap at its start.
+
+        The line across it, from one side to the other, runs back in the next piece.
+        """
+        outline = _Track()
+        for track in sides[0], sides[1].backwards():
+            outline += track
+        if cap:
+            outline.continue_with(cap)
+        for track in sides:
+            track.restart()
+        return outline.close()
 
     def _end(self, sides, points: list[PointF], direction: PointF, cap: int, sign: int) -> None:
         """Add the end of both sides. A square cap moves them outwards by half the width."""
@@ -468,18 +524,19 @@ class _Widener:
             track.add(([(x, y)], False))
 
     @staticmethod
-    def _straighten(track: _Track, first: PointF, last: PointF) -> None:
-        """Drop an end that lies behind the join next to it."""
+    def _straighten(track: _Track, first: PointF | None, last: PointF | None) -> None:
+        """Drop an end that lies behind the join next to it. A side that is cut there has no direction."""
 
         def against(start, end, direction):
             across, down = sub(end[0], start[0]), sub(end[1], start[1])
             return add(f32(down * direction[1]), f32(across * direction[0])) < 0
 
-        if len(track.types) > 2:
-            if against(track.point(0), track.point(1), first):
-                track.numbers[:2] = track.numbers[2:4]
-            if against(track.point(-2), track.point(-1), last):
-                track.numbers[-2:] = track.numbers[-4:-2]
+        if first and last and len(track.types) <= 2:
+            return
+        if first and against(track.point(0), track.point(1), first):
+            track.numbers[:2] = track.numbers[2:4]
+        if last and against(track.point(-2), track.point(-1), last):
+            track.numbers[-2:] = track.numbers[-4:-2]
 
 
 def widen(outline: Outline, pen: PenStyle, matrix: Matrix, *, inset: bool = False) -> Outline | None:
@@ -488,4 +545,10 @@ def widen(outline: Outline, pen: PenStyle, matrix: Matrix, *, inset: bool = Fals
     ``outline`` has no curves. ``inset`` is for one closed figure, whose pen
     already has twice its width: only the part inside the figure shows.
     """
-    return _Widener(pen, matrix, inset=inset).widen(outline)
+    pieces = _Widener(pen, matrix, inset=inset).widen(outline, inf)
+    return None if pieces is None else next(pieces)
+
+
+def widened(outline: Outline, pen: PenStyle, matrix: Matrix, *, inset: bool = False) -> Iterator[Outline] | None:
+    """The same in pieces to fill together, which are only made when they are read. A short stroke has one."""
+    return _Widener(pen, matrix, inset=inset).widen(outline, PIECE_POINTS)

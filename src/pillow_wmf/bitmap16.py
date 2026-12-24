@@ -162,7 +162,7 @@ def read_bitmap16(bitmap, *, native_pattern=False, max_pixels=DEFAULT_MAX_BITMAP
     if width < 0 or height < 0:
         raise RejectedBitmap("Negative Bitmap16 dimensions")
     if width * height > largest_bitmap(max_pixels, len(bitmap.data)):
-        raise ResourceLimitError("Decoded bitmap pixel limit exceeded")
+        raise ResourceLimitError("Decoded bitmap pixel limit exceeded, which a larger max_bitmap_pixels raises")
     zero = not width or not height
     device = 1 if zero else device_depth(planes, depth)
     return Bitmap16Layout(width, height, depth, stride, bitmap.data, offset, planes, device, complete=True)

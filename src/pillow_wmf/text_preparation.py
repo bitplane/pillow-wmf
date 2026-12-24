@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import replace
 
-from .budget import charge_bitmap_work
+from .budget import charge_bitmap_work, hold_memory
 from .complex_text import ComplexRun, has_complex, lacking
 from .constants import (
     ETO_CLIPPED,
@@ -23,6 +23,7 @@ from .freetype_face import UnrealizedFont
 from .gdi import InvalidOperation
 from .geometry import DevicePath
 from .language_pack_text import LanguagePackText, blank_positions, script_runs, with_blanks, without_blanks
+from .limits import CHARACTER_BYTES
 from .mapping import rounded
 from .objects import EncodedText, GlyphIndices, UnicodeText
 from .position import CurrentPosition
@@ -155,6 +156,7 @@ class TextPreparation(LanguagePackText):
         """Lay out a call's run; ``UnrealizedFont`` where GDI cannot realize its font."""
         if not args["text"]:
             return TextLayout()
+        hold_memory(CHARACTER_BYTES * len(args["text"]))
         options = args.get("options", 0)
         request, face, turns = self._selected()
         vector = face.vector
