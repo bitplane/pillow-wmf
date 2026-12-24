@@ -12,15 +12,19 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
 from itertools import pairwise
+from math import ceil, floor
 from threading import Lock
 
 from fontTools.misc.psCharStrings import T2OutlineExtractor
 from fontTools.pens.boundsPen import BoundsPen
+from fontTools.pens.teePen import TeePen
+from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont, TTLibError
 from fontTools.ttLib.tables.otBase import BaseTable
 
 from .binary import FormatError
 from .components import Composites
+from .font_scaler import OBLIQUE
 from .playback import PlaybackError
 
 # What fontTools raises for damaged or unsupported files.
@@ -370,6 +374,8 @@ class _Outline(T2OutlineExtractor):
 class OutlineBoxes(_Boxes):
     """The bounds of PostScript outlines, which have to be drawn for it.
 
+    A third part of each is the extent along the baseline with the slant of a simulated italic, in whole units outwards.
+
     ``family`` and ``tag`` name the font and the outlines' table in the ``PlaybackError`` for a damaged one.
     """
 
@@ -397,11 +403,11 @@ class OutlineBoxes(_Boxes):
             raise damaged_table(self._family, self._tag) from error
         if found is None:
             return None
-        bearing, (left, bottom, right, top) = found
-        return (bearing, bearing + right - left), (bottom, top)
+        bearing, (left, bottom, right, top), leaned = found
+        return (bearing, bearing + right - left), (bottom, top), tuple(bearing - left + value for value in leaned)
 
     def _drawn(self, index):
-        """The left side bearing and the bounds of a glyph; None without ink."""
+        """The left side bearing and the bounds of a glyph, and its extent with a slant; None without ink."""
         with self._lock:  # Drawing an outline parses it in place.
             if self._opened is None:
                 font = TTFont(BytesIO(self._file), fontNumber=font_number(self._index), lazy=True)
@@ -413,11 +419,14 @@ class OutlineBoxes(_Boxes):
             names, glyphs, metrics = self._opened
             if not 0 <= index < len(names):
                 return None
-            name, pen = names[index], BoundsPen(glyphs)
+            name, pen, leaned = names[index], BoundsPen(glyphs), BoundsPen(glyphs)
             outline = glyphs.charStrings[name]
             outline.outlineExtractor = _Outline
-            outline.draw(pen, glyphs.blender)
-            return None if pen.bounds is None else (metrics[name][1], tuple(round(value) for value in pen.bounds))
+            outline.draw(TeePen(pen, TransformPen(leaned, (1, 0, OBLIQUE / 0x10000, 1, 0, 0))), glyphs.blender)
+            if pen.bounds is None:
+                return None
+            left, _, right, _ = leaned.bounds
+            return metrics[name][1], tuple(round(value) for value in pen.bounds), (floor(left), ceil(right))
 
 
 class Extents:

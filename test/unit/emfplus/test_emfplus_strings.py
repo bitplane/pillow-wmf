@@ -31,7 +31,7 @@ from pillow_wmf.emfplus.constants import (
 )
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
-from pillow_wmf.emfplus.glyphs import CompatibleMeasures
+from pillow_wmf.emfplus.glyphs import CompatibleMeasures, compatible_advances
 from pillow_wmf.emfplus.line_breaking import Paragraphs
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.scripts import SURROGATE, code_units
@@ -184,6 +184,24 @@ def test_the_ink_of_a_simulated_italic_is_slanted(face, em, bold, sixths):
     measures = CompatibleMeasures.create(face, em, linear, **options)
     assert [value / 65536 * round(em) * 6 for value in measures.ink(index)] == pytest.approx(sixths, abs=0.1)
     assert measures.advance(index) == CompatibleMeasures.create(face, em, linear, embolden=bold).advance(index)
+
+
+def test_postscript_advances_are_not_rounded_to_pixels():
+    """Measured on Windows: ten As of 6.6 pixels are 66 long, where TrueType's would be 70."""
+    face = FontFace.from_path(FONTS / "cff.otf")
+    a, level = face.cmap[ord("A")], (1.0, 0.0, 0.0, 1.0)
+    assert CompatibleMeasures.create(face, 11.0, level, embolden=False) is None
+    for bold, advance in (False, 600), (True, 620):
+        assert compatible_advances(face, 11.0, level, embolden=bold)(a) == advance
+
+
+def test_fitted_postscript_outlines_are_placed_by_a_rounded_scale():
+    """Measured on Windows: 50 units of 1000 at 10 pixels are 0.4997 of one, not 0.5, so that the B, which
+    begins at -50, does not have the pixel before."""
+    face = FontFace.from_path(FONTS / "cff.otf")
+    options = {**PLAIN, "hint": FITTED, "family": face.family}
+    boxes = [ink(drawn(FontCollection([face]), text, (20, 20, 0, 0), 10.0, **options)) for text in "AB"]
+    assert [(left, right) for left, _, right, _ in boxes] == [(20, 25), (20, 23)]
 
 
 @pytest.mark.parametrize("style", [FontStyle.ITALIC, FontStyle.BOLD | FontStyle.ITALIC])

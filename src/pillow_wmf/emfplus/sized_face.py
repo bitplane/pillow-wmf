@@ -19,6 +19,7 @@ from .glyphs import (
     compatible_advances,
     design_advance,
     font_box,
+    raster_em,
     sideways,
     upright_cell,
 )
@@ -289,8 +290,7 @@ class SizedFace:
             found = CompatibleMeasures.create(
                 self.face, self.size, sideways(linear), embolden=self.text.wider, natural=self.natural
             )
-            # Glyphs of PostScript outlines keep the cells of their design.
-            if found is None or not self.face.truetype:
+            if found is None:
                 advance = lambda index: upright_cell(self.face, index, embolden=self.text.wider)[0]  # noqa: E731
             else:
                 advance = lambda index: self.units * found.cell(index)[0] + 0x8000 >> 16  # noqa: E731
@@ -358,8 +358,13 @@ class SizedFace:
         before, after = (2, 0) if backward else (0, 2)
         return least(cells, before, ending=False), least(reversed(cells), after, ending=True)
 
-    def _design_measures(self) -> Callable[[int], tuple[int, int, int]]:
-        face, bold = self.face, self.text.wider
+    def _design_measures(self, level: bool = False, upright: bool = False) -> Callable[[int], tuple[int, int, int]]:
+        """Those of the font itself.
+
+        A simulated italic slants the box of a glyph, or its outline if the text is ``level``. It slants
+        ``upright`` ones across the line, which leaves these measures alone.
+        """
+        face, bold, italic = self.face, self.text.wider, self.text.italic and not (level and upright)
 
         def measures(index: int) -> tuple[int, int, int]:
             width = design_advance(self.face, index, embolden=bold)
@@ -371,7 +376,10 @@ class SizedFace:
                 # Simulated bold leaves the bearings as they are, but makes glyphs higher.
                 wider = bold_width(face)
                 top, after = top + wider, after - (0 if width else wider)
-            if self.text.italic:
+            if italic and level:
+                left, leaned = face.leaned_spans[index]
+                after += right - leaned
+            elif italic:
                 left, after = left + (bottom * OBLIQUE >> 16), after - (top * OBLIQUE >> 16)
             return left, width, after
 
@@ -392,7 +400,8 @@ class SizedFace:
             upright=upright,
         )
         if found is None:
-            return self._design_measures()
+            level = not all(raster_em(self.size, linear, whole=True)[0])
+            return self._design_measures(level, upright)
 
         def measures(index: int) -> tuple[int, int, int]:
             width, (left, right) = found.advance(index), found.ink(index)

@@ -208,8 +208,7 @@ class Text:
     def cells(self, *, compatible: bool, natural: bool = False) -> Callable[[int], tuple[int, int, int]]:
         """The function from an upright glyph to its width, and the height and top of its cell, in font units."""
         face, bold, found = self.face, self.wider, None
-        # Glyphs of PostScript outlines keep the cells of their design.
-        if compatible and face.truetype:
+        if compatible:
             linear = sideways(self.em_linear(self.baseline))
             found = CompatibleMeasures.create(face, self.size, linear, embolden=bold, natural=natural)
         if found is None:
