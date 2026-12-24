@@ -41,6 +41,7 @@ from typing import NamedTuple
 
 from .bidi_classes import COMMON, KINDS, LATIN, SELECTOR, SELF, TERMINATOR, Shape, Trait, kind_of
 from .bidi_mirrors import MIRRORS
+from .characters import FORMATTING, GRAPHEME_JOINER, JOINERS, VARIATION_SELECTORS, ZERO_WIDTH_SPACE
 
 _LTR, _RTL = "L", "R"
 _RIGHT = frozenset(("AL", "R", "AN"))
@@ -51,11 +52,10 @@ _LEFT_EMBEDDINGS = frozenset(map(kind_of, (0x202A, 0x202D)))
 _RIGHT_EMBEDDINGS = frozenset(map(kind_of, (0x202B, 0x202E)))
 _EMBEDDING_END = kind_of(0x202C)
 DIGITS = kind_of(ord("0"))
-JOINERS = frozenset("\u200c\u200d")
 # Zero-width characters a text run may hold besides the control characters.
-ZERO_WIDTH = JOINERS | frozenset("\u034f\u061c\u180b\u180c\u180d\u180e\u200b\u200e\u200f\ufeff")
+ZERO_WIDTH = frozenset((*FORMATTING, GRAPHEME_JOINER, ZERO_WIDTH_SPACE, *"\u061c\u180b\u180c\u180d\u180e\ufeff"))
 # The selectors of a character's variation, and the tones of an emoji's skin.
-VARIATIONS = frozenset(map(chr, (*range(0xFE00, 0xFE10), *range(0x1F3FB, 0x1F400))))
+VARIATIONS = VARIATION_SELECTORS.union(map(chr, range(0x1F3FB, 0x1F400)))
 # A script's mark joins the placeholders that stand in for its letter.
 _PLACEHOLDERS = frozenset((0xD7, *range(0x2012, 0x2016), 0x2022, *range(0x25FB, 0x25FF), 0x25CC))
 
@@ -333,7 +333,7 @@ class _Analysis:
         if character in "\t\v\x1f":
             self.last = int(self.level != 0)
             return self.paragraph, self._place(self.last)[1]
-        if character in "\u200c\u200d" or "\u206a" <= character <= "\u206f":
+        if character in JOINERS or "\u206a" <= character <= "\u206f":
             return self._place(how)
         if character in "\u200e\u200f":
             self.last = int(character == "\u200f")

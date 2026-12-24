@@ -19,7 +19,7 @@ action, and whether the character is taken or read again in the next state.
 from enum import IntEnum
 from typing import NamedTuple
 
-from .shaping import CIRCLE
+from .characters import CIRCLE
 
 
 class Kind(IntEnum):

@@ -34,6 +34,7 @@ from typing import NamedTuple
 
 from . import hangul, indic
 from .bidi import ZERO_WIDTH
+from .characters import CIRCLE, FORMATTING, JOINERS, ZWJ, is_mark
 from .font import FontFace
 from .marks import composed, ordered_points, pointed
 from .opentype import MARK, Entry
@@ -80,7 +81,6 @@ from .scripts import (
     YI,
 )
 from .shaping import (
-    CIRCLE,
     ArabicShaper,
     attaches,
     circled,
@@ -212,9 +212,6 @@ EVERY = frozenset(("any",))
 # Sara am of Thai, its nikhahit and sara aa, and the marks above that the nikhahit goes before. That of Lao stays.
 SARA_AM, NIKHAHIT, SARA_AA = "\u0e33\u0e4d\u0e32"
 ABOVE = frozenset("\u0e31\u0e34\u0e35\u0e36\u0e37\u0e47\u0e48\u0e49\u0e4a\u0e4b\u0e4c\u0e4d\u0e4e")
-FORMATTING = "\u200c\u200d\u200e\u200f"
-# What has no width in any engine but that of Hebrew.
-NARROW = ZERO_WIDTH
 # What the engines of Arabic and Syriac draw without a width, whatever the font says: the Syriac abbreviation mark.
 UNADVANCED = frozenset("\u070f")
 
@@ -643,7 +640,7 @@ def _generic(text: str, cmap, shaper: ScriptShaper | None, known: _Face, *, back
         at += count
     attached = [_attached(text, at) for at in range(len(text))]
     substituted = shaper is not None and shaper.substitutions and shaper.substitute(buffer)
-    blanks = [at for at, entry in enumerate(buffer) if len(entry.members) == 1 and text[entry.members[0]] in NARROW]
+    blanks = [at for at, entry in enumerate(buffer) if len(entry.members) == 1 and text[entry.members[0]] in ZERO_WIDTH]
     run = _finished(buffer, attached, blanks, cmap, shaper, known.kind, backward=backward)
     if not substituted and run.shaper is None:
         run.restarts = {entry.members[0]: at for at, entry in enumerate(buffer)}
@@ -656,7 +653,7 @@ def _attached(text: str, at: int) -> bool:
     if "\udc00" <= character <= "\udfff" and at and paired(text, at - 1):
         return True
     character = paired(text, at) or character
-    return character == "\u200d" or unicodedata.category(character)[0] == "M"
+    return character == ZWJ or is_mark(character)
 
 
 class Shown(NamedTuple):
@@ -697,7 +694,7 @@ def _from_shown(
     else:
         buffer, shown, substituted = in_clusters(buffer, shown, engine, substitute)
     if hidden is None:
-        blanks = [at for at, entry in enumerate(buffer) if shown[entry.cluster].character in NARROW]
+        blanks = [at for at, entry in enumerate(buffer) if shown[entry.cluster].character in ZERO_WIDTH]
     else:
         blanks = [at for at, entry in enumerate(buffer) if entry.glyph in hidden]
     run = _finished(buffer, [item.joined for item in shown], blanks, cmap, shaper, known.kind, backward=backward)
@@ -728,7 +725,7 @@ def _clustered(text: str, engine: _Engine) -> Iterator[Shown]:
         moved = [sequence for sequence in engine.moved if engine.after_moved and sequence in text[start:end]]
         follows = min((text.index(sequence, start) + len(sequence) for sequence in moved), default=end)
         for at in range(start, end):
-            if known and at == start + len(engine.reph) and unicodedata.category(text[at])[0] == "M":
+            if known and at == start + len(engine.reph) and is_mark(text[at]):
                 yield Shown(CIRCLE, at, True)
             feature = engine.after_moved if at >= follows else forms[at]
             for part in engine.split.get(text[at], text[at]):
@@ -784,7 +781,7 @@ def _ranks(cluster: list[Entry], shown: list[Shown], engine: _Engine, rephs: tup
     ranks, start = [], 0
     while start < len(texts):
         end = next((at + 1 for at in range(start, len(texts)) if texts[at] == engine.halt), len(texts))
-        end += texts[end : end + 1] == ["\u200d"]
+        end += texts[end : end + 1] == [ZWJ]
         reph = _spelled(texts[start:end], engine.reph)
         if engine.reph_feature and (reph != 1 or (cluster[start].glyph,) != rephs):
             reph = 0
@@ -797,7 +794,7 @@ def _ranks_of(texts: list[str], engine: _Engine, reph: int) -> list[int]:
     """The ranks where nothing separates glyphs, the first ones of which are a reph."""
     ranks = [2] * len(texts)
     if reph:
-        is_sign = lambda text: all(unicodedata.category(character)[0] == "M" for character in text)  # noqa: E731
+        is_sign = lambda text: all(map(is_mark, text))  # noqa: E731
         after = next((at for at in range(reph, len(texts)) if is_sign(texts[at])), len(texts))
         ranks = [3] * reph + [2] * (after - reph) + [4] * (len(texts) - after)
     for sequence in engine.moved:
@@ -827,7 +824,7 @@ def _spelled(texts: list[str], sequence: str, start: int = 0) -> int:
 
 def _belongs(character: str) -> bool:
     """Whether a character belongs to the letter before it."""
-    return unicodedata.category(character)[0] == "M" or character in "\u200c\u200d"
+    return is_mark(character) or character in JOINERS
 
 
 def _clusters(text: str, engine: _Engine) -> list[int]:
@@ -845,7 +842,7 @@ def _clusters(text: str, engine: _Engine) -> list[int]:
         ):
             starts.append(at)
             # A cluster without its letter has a dotted circle for one.
-            base = unicodedata.category(character)[0] in "LNM" or character in "\u00a0\u200c\u200d" + CIRCLE
+            base = unicodedata.category(character)[0] in "LNM" or character in ("\u00a0", *JOINERS, CIRCLE)
     return starts
 
 
@@ -856,7 +853,6 @@ def thai(text: str) -> list[Shown]:
     mark that begins a run stands on a dotted circle. Marks find their base in
     the characters as the engine has reordered them.
     """
-    is_mark = lambda character: unicodedata.category(character)[0] == "M"  # noqa: E731
     shown = [(CIRCLE, 0)] if text and is_mark(text[0]) else []
     for at, character in enumerate(text):
         if character == SARA_AM:
@@ -903,7 +899,7 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
         run = _finished(
             [Entry(glyph, at, EVERY, 0, (at,)) for at, glyph in enumerate(cmap(text))],
             [attaches(character) for character in text],
-            [at for at, character in enumerate(text) if character in NARROW],
+            [at for at, character in enumerate(text) if character in ZERO_WIDTH],
             cmap,
             shaper,
             lambda glyph: 0,
@@ -944,7 +940,7 @@ def _first_glyphs_of(buffer: list[Entry], group: Sequence[int]) -> list[int]:
 def _joined(buffer: list[Entry], shown: str, cmap, shaper: ScriptShaper, *, backward: bool) -> ShapedRun:
     """The run of glyphs that the engine for Arabic has shaped."""
     layout = shaper.substitutions
-    blanks = [at for at, entry in enumerate(buffer) if shown[entry.cluster] in NARROW]
+    blanks = [at for at, entry in enumerate(buffer) if shown[entry.cluster] in ZERO_WIDTH]
     # The abbreviation mark that begins a text from left to right is a run of its own, and keeps its width there.
     alone = UNADVANCED.issuperset(shown)
     unadvanced = frozenset(at for at, entry in enumerate(buffer) if not alone and shown[entry.cluster] in UNADVANCED)

@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from itertools import chain, groupby, takewhile
 
 from .bidi import zero_width
+from .characters import CIRCLE, GRAPHEME_JOINER, is_mark
 from .joining import joining_type
 from .opentype import MARK, Entry
 from .positioning import ArabicPositioner
@@ -52,8 +53,6 @@ STAGES = (
 _GLOBAL = frozenset(("ccmp", "locl", "rlig", "rclt", "calt", "liga", "mset"))
 
 
-CIRCLE = "◌"
-_JOINER = "\u034f"
 # Combining marks that modify their letter, by UTR #53.
 _MODIFIERS = frozenset(map(chr, (0x654, 0x655, 0x658, 0x6DC, 0x6E3, 0x6E7, 0x6E8, 0x8CA, 0x8CB, 0x8CD, 0x8CE, 0x8CF)))
 _MODIFIERS |= frozenset("\u08d3\u08f3")
@@ -159,7 +158,7 @@ def _ordered_marks(marks):
 def ordered_text(text):
     """``text`` with the combining marks after each letter in the order they are shaped."""
     result = []
-    for marked, group in groupby(text, key=lambda c: c != _JOINER and bool(unicodedata.combining(c))):
+    for marked, group in groupby(text, key=lambda c: c != GRAPHEME_JOINER and bool(unicodedata.combining(c))):
         characters = list(group)
         result += _ordered_marks(characters) if marked else characters
     return "".join(result)
@@ -167,7 +166,7 @@ def ordered_text(text):
 
 def circled(text):
     """``text`` with a dotted circle under each mark that begins it. Syriac's abbreviation mark needs none."""
-    marks = list(takewhile(lambda c: attaches(c) and unicodedata.category(c)[0] == "M", text))
+    marks = list(takewhile(lambda c: attaches(c) and is_mark(c), text))
     return "".join(CIRCLE + mark for mark in marks) + text[len(marks) :]
 
 
