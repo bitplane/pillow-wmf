@@ -7,6 +7,7 @@ from fractions import Fraction
 
 from PIL import Image
 
+from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT
 from .text_layout import TextLayout
 
 
@@ -147,11 +148,11 @@ def paired_turn(strike, glyphs, pens, turns, start, alignment, opaque):
     of the run, filling whole pixels and one more at the run's far end. Each glyph carries its own rules.
     """
     end = _turn(turns, *pens[-1])
-    if alignment & 6 == 2:
+    if alignment.horizontal == TA_RIGHT:
         start = start[0] - end[0], start[1] - end[1]
-    elif alignment & 6 == 6:
+    elif alignment.horizontal == TA_CENTER:
         start = start[0] - int(Fraction(end[0], 2)), start[1] - int(Fraction(end[1], 2))
-    baseline = 0 if alignment & 24 == 24 else -strike.descent if alignment & 8 else strike.ascent
+    baseline = {0: strike.ascent, TA_BOTTOM: -strike.descent, TA_BASELINE: 0}[alignment.vertical]
     slant = strike.italic_overhang
     placed, decorations = [], []
     for glyph, pen in zip(glyphs, pens, strict=False):

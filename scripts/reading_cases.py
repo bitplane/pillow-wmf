@@ -10,7 +10,9 @@ the layout font's: 600 units for A, ``|``, 1, ``(`` and alef, 450 for B, 2,
 
 from io import BytesIO
 
-from pillow_wmf import Font, Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
+from pillow_wmf import Font
 
 FAMILY = "Pillow WMF Reading"
 RASTER_FAMILY = "Pillow WMF Raster"

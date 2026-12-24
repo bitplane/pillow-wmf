@@ -10,7 +10,6 @@ import pytest
 from pillow_wmf.emfplus import (
     RECORD_CLASSES,
     ClipRects,
-    Limits,
     PointEncoding,
     Points,
     RecordType,
@@ -25,7 +24,6 @@ from pillow_wmf.emfplus import (
 )
 from pillow_wmf.emfplus.constants import CombineMode, CompositingQuality, UnitType
 
-LIMITS = Limits()
 IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 IDENTITY_BYTES = "0000803f 00000000 00000000 0000803f 00000000 00000000"
 SQUARE = (1.0, 2.0, 3.0, 4.0)
@@ -166,10 +164,10 @@ def wire(head: str, data: str) -> bytes:
     return bytes.fromhex(head) + struct.pack("<II", 12 + len(payload), len(payload)) + payload
 
 
-def decode(data: bytes, limits: Limits = LIMITS):
+def decode(data: bytes):
     kind, flags, size, data_size = struct.unpack_from("<HHII", data)
     assert (size, data_size) == (len(data), len(data) - 12)
-    return decode_record(kind, flags, data[12:], limits)
+    return decode_record(kind, flags, data[12:])
 
 
 @pytest.mark.parametrize(("record", "head", "data"), EXAMPLES, ids=NAMES)
@@ -191,20 +189,20 @@ def test_truncated_and_extended_records_are_lossless(record, head, data):
     payload = bytes.fromhex(data)
     kind, flags = struct.unpack("<HH", bytes.fromhex(head))
     for length in range(len(payload)):
-        decoded = decode_record(kind, flags, payload[:length], LIMITS)
+        decoded = decode_record(kind, flags, payload[:length])
         assert decoded.to_bytes()[12:] == payload[:length]
         assert decoded.to_bytes()[:4] == bytes.fromhex(head)
     for extra in b"\xa5", b"\0\0\0\0", b"\xa5" * 7:
-        decoded = decode_record(kind, flags, payload + extra, LIMITS)
+        decoded = decode_record(kind, flags, payload + extra)
         assert not isinstance(decoded, UnknownRecord)
         assert decoded.to_bytes()[12:] == payload + extra
 
 
 def test_too_short_record_stays_opaque():
-    record = decode_record(0x402A, 0x1234, bytes(23), LIMITS)
+    record = decode_record(0x402A, 0x1234, bytes(23))
     assert record == UnknownRecord(0x402A, 0x1234, bytes(23))
-    assert interpret_record(0x402A, 0, bytes(23), LIMITS) is None
-    assert isinstance(decode_record(0x402A, 0, bytes(24), LIMITS), fixed.SetWorldTransform)
+    assert interpret_record(0x402A, 0, bytes(23)) is None
+    assert isinstance(decode_record(0x402A, 0, bytes(24)), fixed.SetWorldTransform)
 
 
 def test_unknown_type_stays_opaque_whatever_its_alignment():
@@ -212,7 +210,7 @@ def test_unknown_type_stays_opaque_whatever_its_alignment():
 
 
 def test_reserved_flags_survive_and_cannot_hide_a_field():
-    record = decode_record(0x400D, 0xD703, bytes.fromhex("01000000 0100 0200"), LIMITS)
+    record = decode_record(0x400D, 0xD703, bytes.fromhex("01000000 0100 0200"))
     assert record.flags == 0xD703
     assert record.reserved_flags == 0x9700
     assert (record.pen, record.closed) == (3, False)
@@ -222,7 +220,7 @@ def test_reserved_flags_survive_and_cannot_hide_a_field():
 
 def test_relative_bit_overrides_the_integer_bit_and_both_survive():
     payload = bytes.fromhex("01000000 81 82 0000")
-    record = decode_record(0x400D, 0x4800, payload, LIMITS)
+    record = decode_record(0x400D, 0x4800, payload)
     assert record.points.coordinates == ((1, 2),)
     assert record.reserved_flags == 0x4000
     assert record.flags == 0x4800
@@ -250,14 +248,14 @@ def test_random_data_is_lossless():
             for offset in range(0, size - 3, 4):
                 if source.random() < 0.5:
                     data[offset : offset + 4] = struct.pack("<I", source.randrange(5))
-            record = decode_record(kind, flags, bytes(data), LIMITS)
+            record = decode_record(kind, flags, bytes(data))
             assert record.to_bytes() == struct.pack("<HHII", kind, flags, 12 + size, size) + data
 
 
 def test_signalling_nan_is_interpreted_and_lossless():
     data = bytes.fromhex("0100807f")
-    decoded = decode_record(0x402F, 0, data, LIMITS)
-    interpreted = interpret_record(0x402F, 0, data, LIMITS)
+    decoded = decode_record(0x402F, 0, data)
+    interpreted = interpret_record(0x402F, 0, data)
     assert decoded.to_bytes()[12:] == data
     assert interpreted.angle != interpreted.angle
 
@@ -284,18 +282,18 @@ def test_counts_must_fit_the_record(kind, flags, prefix, size):
     items = b"\x81" * (4 * size)
     for count in 5 + 3 // size, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF:
         data = bytes.fromhex(prefix.format(struct.pack("<I", count).hex())) + items
-        assert isinstance(decode_record(kind, flags, data, LIMITS), UnknownRecord), count
+        assert isinstance(decode_record(kind, flags, data), UnknownRecord), count
     data = bytes.fromhex(prefix.format("04000000")) + items
-    assert not isinstance(decode_record(kind, flags, data, LIMITS), UnknownRecord)
+    assert not isinstance(decode_record(kind, flags, data), UnknownRecord)
 
 
 def test_string_lengths_count_code_units_and_cannot_exceed_the_record():
     prefix = bytes(8) + struct.pack("<I", 2) + bytes(16)
     for text, units in (("\U0001f600", "3dd8 00de"), ("\ud83d\ud83d", "3dd8 3dd8"), ("\0a", "0000 6100")):
-        record = decode_record(0x401C, 0, prefix + bytes.fromhex(units), LIMITS)
+        record = decode_record(0x401C, 0, prefix + bytes.fromhex(units))
         assert record.text == text
         assert record.to_bytes()[40:] == bytes.fromhex(units)
-    assert isinstance(decode_record(0x401C, 0, bytes(8) + b"\xff" * 4 + bytes(16), LIMITS), UnknownRecord)
+    assert isinstance(decode_record(0x401C, 0, bytes(8) + b"\xff" * 4 + bytes(16)), UnknownRecord)
 
 
 def test_driver_string_keeps_odd_padding_after_the_matrix():
@@ -306,7 +304,7 @@ def test_driver_string_keeps_odd_padding_after_the_matrix():
 
 def test_driver_string_matrix_flag_is_any_nonzero_value():
     data = bytes.fromhex("00000000 00000000 07000000 00000000") + struct.pack("<6f", *IDENTITY)
-    record = decode_record(0x4036, 0, data, LIMITS)
+    record = decode_record(0x4036, 0, data)
     assert (record.matrix, record.matrix_present) == (IDENTITY, 7)
     with pytest.raises(ValueError, match="contradicts"):
         replace(record, matrix_present=0).to_bytes()
@@ -324,11 +322,11 @@ def test_comment_flags_count_the_padding():
 def test_effect_with_a_declared_size_beyond_the_record():
     guid = UUID("633c80a4-1843-482b-9ef2-be2834c5fdd4")
     data = guid.bytes_le + struct.pack("<If", 8, 2.5)
-    record = decode_record(0x4038, 0, data, LIMITS)
+    record = decode_record(0x4038, 0, data)
     assert (record.guid, record.buffer_size, record.data) == (guid, 8, data[20:])
     assert record.effect() is None
     assert record.to_bytes()[12:] == data
-    record = decode_record(0x4038, 0, data + bytes(8), LIMITS)
+    record = decode_record(0x4038, 0, data + bytes(8))
     assert record.effect() == effects.Blur(2.5, 0)
     assert record.trailing == bytes(4)
 
@@ -342,7 +340,7 @@ def test_terminal_server_graphics_without_a_palette():
     with pytest.raises(ValueError, match="Bit 0"):
         replace(record, state_flags=1).to_bytes()
     # A palette flag without the palette.
-    assert isinstance(decode_record(0x4039, 0, b"\1" + bytes(39), LIMITS), UnknownRecord)
+    assert isinstance(decode_record(0x4039, 0, b"\1" + bytes(39)), UnknownRecord)
 
 
 def test_mutable_inputs_are_copied():

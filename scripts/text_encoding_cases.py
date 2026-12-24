@@ -6,8 +6,8 @@ from pathlib import Path
 
 from fontTools.ttLib import TTFont
 from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+from verbatim_recorder import EagerRecorder as Recorder
 
-from pillow_wmf import Recorder
 from pillow_wmf.wmf.objects import Font
 
 SIZE = (640, 180)

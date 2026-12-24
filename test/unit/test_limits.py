@@ -7,6 +7,7 @@ from io import BytesIO
 
 import pytest
 from PIL import Image, ImageChops
+from verbatim_recorder import EagerRecorder
 
 import pillow_wmf.plugin  # noqa: F401
 from pillow_wmf import Limits, RasterContext, Recorder, emf, geometry, render, wmf
@@ -186,7 +187,7 @@ def test_a_meta_region_that_saved_states_share_counts_once():
 @pytest.mark.parametrize("what", ["fill", "frame", "clip"])
 def test_drawing_with_one_large_region_again_and_again_is_limited(what, playback):
     def drawn(times):
-        source = Recorder()
+        source = EagerRecorder()  # Another one makes the region anew for each use.
         source.set_window_origin(0, 0)
         source.set_window_extent(100, 100)
         brush = source.create_brush(0, 255, 0)

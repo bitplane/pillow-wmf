@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from .._values import freeze_fields
 from ..objects import BitmapData, FontRequest, PaletteEntries, PaletteUpdate, RegionGeometry
-from .binary import FormatError, Limits, Reader, pack
+from .binary import FormatError, Reader, pack
 
 
 @dataclass(frozen=True)
@@ -69,7 +69,7 @@ class Palette:
         return PaletteUpdate(self.start, self.entries)
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits, *, allow_incomplete=False):
+    def read(cls, reader: Reader, *, allow_incomplete=False):
         start, count = reader.unpack("HH")
         if count > reader.remaining // 4:
             if not allow_incomplete:
@@ -95,7 +95,7 @@ class Scan:
         )
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         # Playback ignores an unpaired endpoint and the repeated count.
         count, top, bottom = reader.unpack("HHH")
         if count * 2 > reader.remaining:
@@ -153,7 +153,7 @@ class Region:
         )
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         """Read a region under native playback's checks.
 
         The object type is ignored. The record must hold at least one scan's
@@ -170,7 +170,7 @@ class Region:
         start = reader.position
         scans = []
         for _ in range(count):
-            scan = Scan.read(reader, limits)
+            scan = Scan.read(reader)
             if size & 0xFFFF < reader.position - start + 12:
                 raise FormatError("Region size does not cover its scans")
             scans.append(scan)

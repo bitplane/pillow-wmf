@@ -242,6 +242,11 @@ def accepts_pattern(layout):
     )
 
 
+def is_monochrome(layout) -> bool:
+    """Whether DIB[STRETCH]BITBLT makes a monochrome bitmap of a DIB, which it does for a canonical black/white table."""
+    return layout.depth == 1 and layout.colors == ((0, 0, 0), (255, 255, 255))
+
+
 def monochrome_pattern(layout):
     """The pixels of the monochrome brush that a WMF makes of a DIB, or None: GDI makes no such bitmap top-down."""
     if not accepts_dib(layout) or layout.top_down:
@@ -410,10 +415,9 @@ class TransferPreparation:
         stretch_dibits = name == "stretch_dib" or (name == "dib_stretch_blt" and copy)
         if layout.compression in (1, 2) and (layout.top_down or not layout.image_size) and not stretch_dibits:
             return NOTHING
-        # DIB[STRETCH]BITBLT realizes a canonical black/white table as a
-        # monochrome bitmap. Its bits use the destination DC's text/background
+        # A monochrome bitmap's bits use the destination DC's text/background
         # colours; STRETCHDIB keeps an explicit RGB table instead.
-        monochrome = name != "stretch_dib" and layout.depth == 1 and layout.colors == ((0, 0, 0), (255, 255, 255))
+        monochrome = name != "stretch_dib" and is_monochrome(layout)
         if monochrome:
             layout = replace(
                 layout, colors=tuple(self.palette.colorref(c) for c in (self.text_color, self.background_color))
