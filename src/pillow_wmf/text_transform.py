@@ -20,7 +20,7 @@ and each origin then rounds to a pixel, ``(p + 8) >> 4``.
 
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import accumulate
+from itertools import accumulate, pairwise
 from math import floor, hypot, sqrt
 
 from .constants import TA_BOTTOM
@@ -368,7 +368,7 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
             ends = [end for _, end in reaches]
             left = min(0, *(ahead(o) + start for o, (start, _) in zip(offsets, reaches, strict=True)))
         else:
-            ends = [max(16, (own.ink(i)[1] + 15) & ~15) for own, i in letters]
+            ends = [max(16, own.drawn_end(i)) for own, i in letters]
             # Letters that step back behind the start widen the cell there.
             for (own, index), reach in zip(letters, map(ahead, offsets), strict=True):
                 if reach < 0:
@@ -506,21 +506,21 @@ def turned_advances(letters, spaces, scale):
     return tuple(logical)
 
 
-def mirrored_advances(letters, spaces, unit):
-    """The logical advances of a run that a mirroring scale draws and that is given none.
+def mirrored_advances(letters, spaces, unit, whole):
+    """The advances of a run that a mirroring scale draws and that is given none, in logical units and in 28.4 pixels.
 
     They follow GDI's scale-only path: the whole-pixel device advances and
     the ``spaces`` after them accumulate, and each origin rounds to a logical
-    unit, ``unit`` pixels long.
+    unit, ``unit`` pixels long, except in a face with ``whole`` advances
+    (``FontFace.whole_advances``).
     """
-    logical, previous, device = [], 0, 0
-    for (font, index), space in zip(letters, spaces, strict=True):
-        ax, ay = font.advance(index)
-        device += Fraction((round(hypot(ax, ay)) >> 32) + space, 16)
-        position = half_away(unscaled(device, unit))
-        logical.append(position - previous)
-        previous = position
-    return tuple(logical)
+    device = [
+        (round(hypot(*font.advance(index))) >> 32) + space for (font, index), space in zip(letters, spaces, strict=True)
+    ]
+    if whole:
+        return (0,) * len(device), device
+    logical = [half_away(unscaled(Fraction(end, 16), unit)) for end in accumulate(device)]
+    return tuple(end - start for start, end in pairwise([0, *logical])), None
 
 
 def logical_extents(letters, spacings, scale, *, em, rotating):
@@ -543,8 +543,11 @@ def logical_extents(letters, spacings, scale, *, em, rotating):
         if em is None:
             extent = Fraction(device) / scale
         else:
-            # A pixel's 16.16 fraction for each unit of the em, which takes an exact half pixel down or up.
-            pixels += width * Fraction(half_away(Fraction(em(font)) * scale / 16 / font.units_per_em * 65536), 65536)
+            each = Fraction(em(font)) * scale / 16 / font.units_per_em
+            if not font.postscript:
+                # A pixel's 16.16 fraction for each unit of the em, which takes an exact half pixel down or up.
+                each = Fraction(half_away(each * 65536), 65536)
+            pixels += width * each
             extent = pixels * 16 / scale
         extents.append(floor(extent + Fraction(spaced) / scale + bold + half))
     return extents

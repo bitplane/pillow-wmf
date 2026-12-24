@@ -1,9 +1,9 @@
 """What a face's weight costs in GDI's mapper, and when GDI emboldens one."""
 
 
-def simulates_bold(weight, requested, *, outline=True) -> bool:
-    """Whether GDI emboldens a face of this weight for a request. It leaves an outline face alone that is bold."""
-    return requested - weight > 150 and not (outline and weight >= 700)
+def simulates_bold(weight, requested, *, outline=True, bold=700) -> bool:
+    """Whether GDI emboldens a face of this weight for a request. It leaves an outline face alone that is ``bold``."""
+    return requested - weight > 150 and not (outline and weight >= bold)
 
 
 def weight_cost(weight, requested, *, outline=True) -> int:

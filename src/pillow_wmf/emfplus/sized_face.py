@@ -258,9 +258,11 @@ class SizedFace:
     @cached_property
     def realized_advance(self) -> Callable[[int], int]:
         """Advances in font units of the font as it is drawn."""
+        face, bold = self.text.drawn_face, self.text.bold
         if self.text.realization.compatible:
-            return self.compatible_advance(self.text.em_linear(self.text.turned))
-        return lambda index: design_advance(self.face, index, embolden=self.text.bold)
+            linear = self.text.em_linear(self.text.turned)
+            return compatible_advances(face, self.size, linear, embolden=bold, natural=self.natural, drawn=True)
+        return lambda index: design_advance(face, index, embolden=bold)
 
     def _pixel_advance(self, upright: bool) -> tuple[Callable[[int], int], float, float]:
         """Advances in font units, the pixels to such a unit, and back to world units."""

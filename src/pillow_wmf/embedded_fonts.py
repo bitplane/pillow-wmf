@@ -177,6 +177,8 @@ def _named(data: bytes, index: int) -> list[FontFace]:
     """A face, once for each family that text may ask for it by."""
     _check(data, index)
     face = FontFace(data, index=index)
+    # To vary a font can take far longer than its size tells, so one from a file has its default design alone.
+    face.styles = ()
     if face.composites is not None:
         _check_glyphs(face.composites)
     try:

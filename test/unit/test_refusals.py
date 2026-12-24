@@ -44,7 +44,7 @@ REFUSALS = {
         "TextRuns._transformed_text",
         "The driver cannot realize the turned font",
     ): UNREALIZED,
-    ("outline_font.py", "OutlineFont._device_contours", "Glyph {} has no outline: {}"): UNREALIZED,
+    ("outline_font.py", "OutlineFont._loaded_outline", "Glyph {} has no outline: {}"): UNREALIZED,
     ("text_transform.py", "_escapement_split", "The glyphs' base and side are parallel"): UNREALIZED,
     (
         "emfplus/glyphs.py",

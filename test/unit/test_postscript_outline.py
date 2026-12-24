@@ -1,0 +1,281 @@
+"""How outlines of PostScript fonts are scanned, smoothed and spaced."""
+
+from fractions import Fraction
+from io import BytesIO
+from math import ceil, floor, inf, nan
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.t2CharStringPen import T2CharStringPen
+from fontTools.ttLib import TTFont
+
+from pillow_wmf import FontCollection, FontFace, RasterContext
+from pillow_wmf.constants import TA_BASELINE
+from pillow_wmf.font_tables import STANDARD_STEM, StandardStems, _standard_stem
+from pillow_wmf.outline_scan import covered_runs, scan_outline, touched_runs
+from pillow_wmf.postscript_outline import PlainOutline, covering_samples, postscript_contours
+from pillow_wmf.smoothing import gray_levels, smeared_samples
+from pillow_wmf.wmf.objects import Font
+
+FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
+
+
+def box(left, bottom, right, top):
+    return [(left, bottom), (left, top), (right, top), (right, bottom)]
+
+
+def font(*, letters=None, box_=(0, -200, 700, 800), private=None, advance=500):
+    """A font of 1000 units an em whose letters are contours of straight lines."""
+    letters = letters or {"A": [box(100, 0, 300, 700)]}
+    builder = FontBuilder(1000, isTTF=False)
+    names = [".notdef", *letters]
+    builder.setupGlyphOrder(names)
+    builder.setupCharacterMap({ord(name): name for name in letters})
+    strings = {}
+    for name in names:
+        pen = T2CharStringPen(advance, None)
+        for first, *others in letters.get(name, ()):
+            pen.moveTo(first)
+            for point in others:
+                pen.lineTo(point)
+            pen.closePath()
+        strings[name] = pen.getCharString()
+    builder.setupCFF("Lines", {}, strings, private or {})
+    builder.setupHorizontalMetrics(dict.fromkeys(names, (advance, 0)))
+    builder.setupHorizontalHeader(ascent=800, descent=-200)
+    builder.setupNameTable({"familyName": "Lines", "styleName": "Regular"})
+    builder.setupOS2(usWinAscent=800, usWinDescent=200, usWeightClass=400, ulCodePageRange1=1)
+    builder.setupPost()
+    table = builder.font["head"]
+    table.xMin, table.yMin, table.xMax, table.yMax = box_
+    builder.font.recalcBBoxes = False
+    saved = BytesIO()
+    builder.save(saved)
+    return FontFace(saved.getvalue())
+
+
+def levels(face, text=b"A", *, em, quality=4, opaque=False, **style):
+    """What isn't blank around the origin of a text: the darkness of its pixels."""
+    dc = RasterContext(120, 120, fonts=FontCollection([face]))
+    style = {"orientation": style.get("escapement", 0)} | style
+    dc.select_object(dc.create_font(Font(height=-em, quality=quality, face_name=face.family.encode(), **style)))
+    dc.set_text_alignment(TA_BASELINE)
+    dc.set_background_mode(2 if opaque else 1)
+    dc.set_background_color(0x808080)
+    dc.text_out(60, 60, text)
+    image = dc.image.convert("L")
+    pixels = ((x, y) for y in range(120) for x in range(120))
+    return {(x - 60, y - 60): 255 - value for x, y in pixels if (value := image.getpixel((x, y))) != 255}
+
+
+def columns(pixels):
+    return min(x for x, _ in pixels), max(x for x, _ in pixels) + 1
+
+
+def rows(pixels):
+    return min(y for _, y in pixels), max(y for _, y in pixels) + 1
+
+
+# Hints would round these stems to one or two pixels. The last two hold no pixel's centre; their middles count.
+@pytest.mark.parametrize(
+    ("left", "right", "expected"), [(40, 160, (0, 2)), (60, 160, (1, 2)), (60, 130, (0, 1)), (70, 140, (1, 2))]
+)
+def test_unsmoothed_stems_are_scanned_where_they_lie(left, right, expected):
+    face = font(letters={"A": [box(left, 0, right, 700)]})
+    assert columns(levels(face, em=10, quality=3)) == expected
+
+
+def test_points_are_not_rounded_to_a_64th_of_a_pixel():
+    # Rounded, the edge would lie on the first pixel's centre and cover it.
+    outline = PlainOutline([(517, 0), (517, 2048), (2048, 2048), (2048, 0)], [1] * 4, [3])
+    (contour,) = postscript_contours(outline, (1 / 1024, 0, 0, -1 / 1024))
+    assert min(x for x, _ in contour) == Fraction(517, 16)
+    assert min(x for x, _ in scan_outline([contour], closed=True, dropout=False)) == 1
+
+
+def test_small_contours_between_two_rows_of_centres_are_dropped():
+    scale = 1 / 1000
+    level = PlainOutline([(0, 600), (0, 1400), (5000, 1400), (5000, 600)], [1] * 4, [3])
+    slanted = PlainOutline([(0, 600), (0, 1400), (5000, 1600), (5000, 800)], [1] * 4, [3])
+    assert postscript_contours(level, (scale, 0, 0, -scale)) == []
+    assert len(postscript_contours(slanted, (scale, 0, 0, -scale))) == 1
+    assert len(postscript_contours(level, (scale, 0, 0, -scale), touched=True)) == 1
+
+
+# A quarter of a circle, whose radius is so many samples.
+@pytest.mark.parametrize(("radius", "lines", "touched"), [(4, 4, 4), (10, 4, 4), (20, 8, 4), (60, 16, 8)])
+def test_larger_curves_are_drawn_with_more_lines(radius, lines, touched):
+    handle = 552 * radius
+    points = [(0, 0), (1000 * radius, 0), (1000 * radius, handle), (handle, 1000 * radius), (0, 1000 * radius)]
+    outline = PlainOutline(points, [1, 1, 2, 2, 1], [4])
+    scale = 1 / 1000
+    (contour,) = postscript_contours(outline, (scale, 0, 0, -scale))
+    assert len(contour) == 2 + lines
+    (finer,) = postscript_contours(outline, (scale / 4, 0, 0, -scale / 4), 4)
+    assert len(finer) == len(contour)
+    (coarser,) = postscript_contours(outline, (scale, 0, 0, -scale), touched=True)
+    assert len(coarser) == 2 + touched
+
+
+def square(left, top, right, bottom):
+    """A contour with its corners in 64ths, clockwise."""
+    return [(left, top), (right, top), (right, bottom), (left, bottom)]
+
+
+@pytest.mark.parametrize(
+    ("contours", "expected"),
+    [
+        ([square(64, 64, 128, 128)], [(1, 1, 2)]),
+        ([square(63, 64, 129, 128)], [(1, 0, 3)]),
+        ([square(64, 63, 128, 129)], [(0, 1, 2), (1, 1, 2), (2, 1, 2)]),
+        ([square(70, 70, 71, 71)], [(1, 1, 2)]),
+        ([[(0, 0), (192, 64), (0, 64)]], [(0, 0, 3)]),
+        ([[(0, 32), (192, 96), (0, 96)]], [(0, 0, 2), (1, 0, 3)]),
+        # A hole counts what the ink around it doesn't touch.
+        ([square(0, 0, 320, 64), square(60, 0, 200, 64)[::-1]], [(0, 0, 1), (0, 3, 5)]),
+        ([square(0, 0, 64, 64), square(64, 0, 128, 64)], [(0, 0, 2)]),
+        ([[(0, 0), (100, 0)]], []),
+        ([], []),
+    ],
+)
+def test_touched_pixels(contours, expected):
+    assert touched_runs(contours) == covered_runs(contours, closed=True, touched=True) == expected
+    pixels = {(column, row) for row, start, stop in expected for column in range(start, stop)}
+    mirrored = [contour[::-1] for contour in contours]
+    assert scan_outline(contours, closed=True, touched=True) == pixels
+    assert scan_outline(mirrored, closed=False, touched=True) == pixels
+    finer = {(column // 4, row // 4) for row, *ends in touched_runs(contours, (4, 4)) for column in range(*ends)}
+    assert finer == pixels
+
+
+@pytest.mark.parametrize(
+    ("quality", "em", "expected"), [(3, 399, (10, 20)), (3, 400, (9, 21)), (4, 99, (10, 20)), (4, 100, (9, 21))]
+)
+def test_large_letters_cover_all_that_they_touch(quality, em, expected):
+    # A stem that reaches into two pixels or samples beside those whose centres it covers.
+    finer = 4 if quality == 4 else 1
+    first, last = 10 * finer - 0.5, 20 * finer + 0.5
+    left, right = floor(first * 1000 / em / finer) + 1, ceil(last * 1000 / em / finer) - 1
+    face = font(letters={"A": [box(left, 0, right, 100)]})
+    assert columns(levels(face, em=em, quality=quality)) == expected
+
+
+@pytest.mark.parametrize(("stem", "em", "samples"), [(50, 40, 16), (50, 20, 16), (50, 10, 7), (50, 4, 3), (1, 10, 1)])
+def test_a_pixel_is_covered_by_as_many_samples_as_the_standard_stem(stem, em, samples):
+    assert covering_samples(stem, em / 1000) == samples
+
+
+def test_gray_levels_of_thin_stems_are_raised():
+    runs = [(row, 0, 2) for row in range(4)]
+    assert gray_levels(runs)[2] == bytes([7])
+    assert gray_levels(runs, covering=16)[2] == bytes([8])
+    assert gray_levels(runs, covering=8)[2] == gray_levels(runs, covering=3)[2] == bytes([15])
+
+
+def test_a_thin_standard_stem_makes_smoothed_text_darker():
+    letters = {"A": [box(100, 0, 125, 700)]}
+    thin, usual = (levels(font(letters=letters, private={"StdVW": width}), em=20) for width in (20, 100))
+    assert thin.keys() == usual.keys()
+    assert sum(thin.values()) > 1.5 * sum(usual.values())
+
+
+@pytest.mark.parametrize(
+    ("private", "stem"),
+    [
+        ({"StdVW": 80, "StdHW": 60}, 80),
+        ({"StdHW": 60}, 60),
+        ({}, STANDARD_STEM),
+        ({"StdVW": 0}, STANDARD_STEM),
+        ({"StdVW": -5, "StdHW": 60}, 60),
+        ({"StdVW": []}, STANDARD_STEM),
+        ({"StdVW": [70, 20]}, 70),
+        ({"StdVW": inf}, 0x7FFF),
+        ({"StdVW": nan}, STANDARD_STEM),
+    ],
+)
+def test_standard_stem_of_a_private_dictionary(private, stem):
+    assert _standard_stem(SimpleNamespace(**private)) == stem
+
+
+def test_standard_stems_by_glyph():
+    stems = StandardStems((80, 20), (0, 1, 7))
+    assert [stems[glyph] for glyph in range(4)] == [80, 20, STANDARD_STEM, 80]
+
+
+def test_standard_stems_that_cannot_be_read_are_the_usual_ones():
+    source = TTFont(FONTS / "cff.otf")
+    source["CFF "].cff.topDictIndex[0].Private.StdVW = 90
+    saved = BytesIO()
+    source.save(saved)
+    assert StandardStems.read(TTFont(BytesIO(saved.getvalue())), "CFF ").widths == (90,)
+    broken = TTFont(BytesIO(saved.getvalue()))
+    broken["CFF "].cff.topDictIndex[0].Private = SimpleNamespace(StdVW=None)
+    assert StandardStems.read(broken, "CFF ").widths == (STANDARD_STEM,)
+
+
+def test_smoothed_letters_keep_the_columns_nearest_to_the_box_of_the_font():
+    letters = {"A": [box(0, 0, 640, 700)]}
+    # At 10 pixels the letter ends at 6.4 and the box at 6.4 or 6.6: the column of 6 is kept from 6.5.
+    kept, cut = (levels(font(letters=letters, box_=(0, -200, right, 800)), em=10) for right in (660, 640))
+    assert (columns(kept), columns(cut)) == ((0, 7), (0, 6))
+    turned = levels(font(letters=letters, box_=(0, -200, 640, 800)), em=10, escapement=900)
+    assert rows(turned) == (-6, 0)
+
+
+def test_smoothed_bold_repeats_samples():
+    # Both stems cover half of the pixel between them.
+    runs = [(row, 2, 6) for row in range(4)]
+    assert smeared_samples(runs, 1) == [(row, 2, 10) for row in range(4)]
+    assert smeared_samples([(0, 0, 3), (0, 5, 6), (1, 0, 1)], 1) == [(0, 0, 10), (1, 0, 5)]
+
+
+def test_the_window_cuts_samples_before_they_are_repeated():
+    assert smeared_samples([(0, 0, 9)], 1, (0, 2, inf)) == [(0, 0, 12)]
+    assert smeared_samples([(0, 0, 9)], 1, (1, 2, inf)) == [(0, 4, 12)]
+    assert smeared_samples([(0, 0, 9)], 1, (2, 3, 1)) == []
+    assert smeared_samples([], 1, (2, 3, 1)) == []
+
+
+def second_letter(face, em, **style):
+    """Where the second of two letters starts, along the text from the first."""
+    one, two = (levels(face, text, em=em, quality=3, **style) for text in (b"A", b"AA"))
+    return min(x for x, _ in two.keys() - one.keys()) - min(x for x, _ in one)
+
+
+def test_advances_take_an_em_of_whole_pixels():
+    # The advance is 0.625 em. An average width of 3 pixels makes the em 5.6 pixels wide, or 6.
+    face = font(letters={"A": [box(0, 0, 200, 700)]}, advance=625)
+    assert face.average_width == 625
+    assert second_letter(face, 20) == 13  # 12.5, up
+    assert second_letter(face, 12) == 8  # 7.5
+    assert second_letter(face, 20, width=3) == 3  # 0.625 of 5 is 3.1, of 4.8 it is 3.
+
+
+@pytest.mark.parametrize(("em", "above", "below"), [(5, 4, 1), (15, 12, 3), (20, 16, 4)])
+def test_the_paper_spans_the_cell(em, above, below):
+    assert rows(levels(font(), em=em, opaque=True)) == (-above, below)
+
+
+# The descent is 1.5, 4.5 and 13.5 pixels; single precision leaves the last one above the half.
+@pytest.mark.parametrize(("em", "above", "below"), [(5, 5, 1), (15, 14, 4), (45, 40, 14)])
+def test_half_a_pixel_of_descent_goes_to_the_ascent(em, above, below):
+    paper = levels(FontFace.from_path(FONTS / "cff.otf"), em=em, opaque=True)
+    assert rows(paper) == (-above, below)
+
+
+def test_the_paper_of_turned_italic_text_ends_with_its_slanted_ink():
+    face = FontFace.from_path(FONTS / "cff.otf")
+    upright, slanted = (levels(face, b"ABC", em=40, opaque=True, escapement=300, italic=italic) for italic in (0, 1))
+    assert len(slanted) > len(upright)
+    ink = {at for at, value in slanted.items() if value == 255}
+    beside = {(x + dx, y + dy) for x, y in ink for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+    assert len(beside - slanted.keys()) < 0.02 * len(ink)
+
+
+@pytest.mark.parametrize(("em", "smoothed"), [(400, True), (404, False)])
+def test_smoothing_ends_with_a_cell_of_400_pixels(em, smoothed):
+    # The font's box is only 0.7 em high.
+    face = font(letters={"A": [box(24, 0, 51, 100)]}, box_=(0, 0, 700, 700))
+    assert (set(levels(face, em=em).values()) != {255}) is smoothed

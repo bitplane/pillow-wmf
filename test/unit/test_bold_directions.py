@@ -1,6 +1,6 @@
 """Simulated bold of outlines whose contours run the usual way round, the other way, or both."""
 
-from operator import ne
+from operator import ge, ne
 from pathlib import Path
 from statistics import mean
 
@@ -87,7 +87,7 @@ def test_copies_of_a_mask_keep_the_darkest():
 
 
 # How much wider Windows draws PostScript letters on their side.
-WIDER = {1: (10, 16, 20, 24, 25, 26), 2: (27, 28, 40, 60, 61, 62), 3: (64, 66, 74, 90, 94, 98), 4: (102, 110, 120)}
+WIDER = {1: (10, 16, 20, 24, 25, 26), 2: (27, 28, 40, 60, 61, 62), 3: (64, 66, 74, 90, 94, 98, 100), 4: (102, 110, 120)}
 
 
 @pytest.mark.parametrize(("wider", "em"), [(wider, em) for wider, ems in WIDER.items() for em in ems])
@@ -113,7 +113,14 @@ def test_gdi_repeats_postscript_bitmaps_to_the_right(postscript, letter, escapem
     left, top, right, bottom = plain.getbbox()
     expected = Image.new("L", plain.size)
     expected.paste(repeated(plain.crop((left, top, right, bottom)), 2), (left, top))
-    assert bold == expected
+    if quality == 3:
+        assert bold == expected
+        return
+    # Smoothed letters repeat their samples, which cover more of a pixel together than each copy does.
+    assert bold.getbbox() == expected.getbbox()
+    assert all(map(ge, bold.tobytes(), expected.tobytes()))
+    outlines = [image.point(lambda value: 255 * (value > 0)) for image in (bold, expected)]
+    assert outlines[0] == outlines[1]
 
 
 def emfplus(face, letter, em, smoothing, *, bold=True, italic=False):

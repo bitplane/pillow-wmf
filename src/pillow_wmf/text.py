@@ -27,8 +27,8 @@ from .bitmap_font import (
 from .constants import DEVICE_DEFAULT_FONT
 from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
-from .font import FontFace
-from .font_weight import mapper_weight_cost, simulates_bold
+from .font import FontFace, StyledFace
+from .font_weight import mapper_weight_cost
 from .glyph import Glyph
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
@@ -255,6 +255,24 @@ def substitutions_drawn():
         _drawn_substitutions.reset(token)
 
 
+def _key(face) -> tuple[str, int, bool]:
+    """The family, weight and slant that a collection finds a face by."""
+    return face.family.casefold(), face.weight, face.italic
+
+
+def _listed(faces) -> dict[tuple[str, int, bool], "FontFace | BitmapFontFace | StyledFace"]:
+    """The faces by their keys, with the named styles of variable fonts where no other font has the same."""
+    listed = {_key(face): face for face in faces if not (face.outline and face.styles)}
+    for face in faces:
+        for each in face.listed() if face.outline else ():
+            listed.setdefault(_key(each), each)
+    return listed
+
+
+def _made(face) -> "FontFace | BitmapFontFace":
+    return face.face if isinstance(face, StyledFace) else face
+
+
 class _Unavailable(Exception):
     """The collection has no face that Windows would draw a request with; it would draw ``substitute``."""
 
@@ -333,12 +351,12 @@ class FontCollection:
         self.substitutions: list[FontSubstitution] = []
         self.aliases = {name.casefold(): target.casefold() for name, target in (aliases or {}).items()}
         self.fallbacks = {name.casefold(): tuple(targets) for name, targets in (fallbacks or {}).items()}
-        self._faces = {}
+        faces, known = tuple(faces), set()
         for face in faces:
-            key = (face.family.casefold(), face.weight, face.italic)
-            if key in self._faces:
+            if _key(face) in known:
                 raise ValueError(f"Ambiguous font face: {face.family}")
-            self._faces[key] = face
+            known.add(_key(face))
+        self._faces = _listed(faces)
         if default_font is not None and self.supplied_face(default_font) is None:
             raise ValueError(f"Invalid default font: {self.face_name(default_font)!r} is not supplied")
 
@@ -387,7 +405,7 @@ class FontCollection:
                     quality=request.quality,
                     missing_glyph=self.missing_glyph,
                     escapement=request.escapement,
-                    synthetic_bold=simulates_bold(f.weight, request.weight),
+                    synthetic_bold=f.emboldened(request.weight),
                     synthetic_italic=bool(request.italic) and not f.italic,
                 )
                 for f in fallback_faces[1:]
@@ -824,7 +842,7 @@ class FontCollection:
     def carrying(self, faces: Iterable[FontFace]) -> "FontCollection":
         """This collection with the faces that a file has, which come before those here. Both record substitutions."""
         carrying = copy(self)
-        faces = {(face.family.casefold(), face.weight, face.italic): face for face in faces}
+        faces = _listed(tuple(faces))
         carrying._faces = self._faces | faces
         families = {family for family, _, _ in faces}
         carrying.aliases = {name: target for name, target in self.aliases.items() if name not in families}
@@ -867,13 +885,13 @@ class FontCollection:
         missing bold or italic."""
         face = self._faces.get(key)
         if face is not None:
-            return face
+            return _made(face)
         family, weight, italic = key
         faces = self._family_faces(family)
         if not faces or not self.synthesize_styles:
-            return faces.get((weight, italic))
+            return None
         best = min(faces, key=lambda k: (k[1] != italic, mapper_weight_cost(k[0], weight), (k[0] < weight) == k[1]))
-        return faces[best]
+        return _made(faces[best])
 
     def _charset(self, request):
         # GDI realizes SYMBOL_CHARSET for the legacy family named Symbol, not

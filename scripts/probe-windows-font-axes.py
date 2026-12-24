@@ -9,6 +9,12 @@ so their widths at an em of 1000 pixels give the weight and width drawn:
 ``held`` is the signature, count and values that GDI kept, ``ink`` the box of what the EMF draws. It also prints what
 the fonts are enumerated as, and asks for that again; what GDI keeps for a font that does not exist; any signature with
 which the values matter; the font records GDI itself writes for the requests; and where GDI+ draws some of the EMFs.
+
+With ``--styles`` it instead lists the families and styles that GDI and GDI+ make of the fonts of ``style_font.py``, and
+what each family gives for some weights, upright and italic:
+
+    NAME direct WEIGHT upright|italic face=F ... (as above, B's width being another axis)
+    NAME gdiplus FAMILY STYLE available=N em=N ascent=N descent=N line=N ink=[columns with ink at 200 pixels per em]
 """
 
 import argparse
@@ -22,7 +28,18 @@ from pathlib import Path
 
 from axis_cases import BARE, NAMED, POSTSCRIPT, extension, logfont, metafile, requests
 from axis_font import BARE_PATH, FONT_PATH, variable_font
-from windows_wmf_render import bind, check, reference_surface, render_emf, render_emf_plus
+from style_font import FONTS, style_font
+from windows_wmf_render import (
+    HANDLE,
+    HANDLE_OUT,
+    bind,
+    check,
+    gdiplus_render,
+    gdiplus_session,
+    reference_surface,
+    render_emf,
+    render_emf_plus,
+)
 
 EM, SIZE, SMALL = 1000, (1800, 1200), 100
 EMR_SELECTOBJECT, EMR_EXTCREATEFONT = 37, 82
@@ -162,7 +179,7 @@ def written(api, dc, fields, data):
     return result
 
 
-def families(api, dc):
+def families(api, dc, chosen=lambda name: name.startswith("Pillow WMF") and "Axes" in name):
     """The families of the test fonts: GDI makes some of the instances' names."""
     found = set()
 
@@ -174,7 +191,7 @@ def families(api, dc):
     api.EnumFontFamiliesExW(
         dc, ctypes.create_string_buffer(logfont({"face": "", "charset": 1}, 0).to_bytes()), visit, 0, 0
     )
-    return sorted(name for name in found if name.startswith("Pillow WMF") and "Axes" in name)
+    return sorted(filter(chosen, found))
 
 
 def enumerated(api, dc, face):
@@ -261,11 +278,103 @@ def kept(api):
             api.DeleteObject(font)
 
 
+class RectF(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_float) for name in ("x", "y", "width", "height")]
+
+
+REAL, SHORT_OUT = ctypes.c_float, ctypes.POINTER(ctypes.c_ushort)
+METRICS = {"em": "GdipGetEmHeight", "ascent": "GdipGetCellAscent", "descent": "GdipGetCellDescent"}
+METRICS |= {"line": "GdipGetLineSpacing"}
+GDIPLUS_API = dict.fromkeys(METRICS.values(), (HANDLE, INT, SHORT_OUT)) | {
+    "GdipNewInstalledFontCollection": (HANDLE_OUT,),
+    "GdipGetFontCollectionFamilyCount": (HANDLE, ctypes.POINTER(INT)),
+    "GdipGetFontCollectionFamilyList": (HANDLE, INT, ctypes.POINTER(HANDLE), ctypes.POINTER(INT)),
+    "GdipIsStyleAvailable": (HANDLE, INT, ctypes.POINTER(INT)),
+    "GdipCreateFont": (HANDLE, REAL, INT, INT, HANDLE_OUT),
+    "GdipDeleteFont": (HANDLE,),
+    "GdipCreateSolidFill": (UINT, HANDLE_OUT),
+    "GdipDeleteBrush": (HANDLE,),
+    "GdipDrawString": (HANDLE, ctypes.c_wchar_p, INT, HANDLE, ctypes.POINTER(RectF), HANDLE, HANDLE),
+}
+
+
+def columns(image):
+    """The runs of columns with ink."""
+    ink = image.convert("L").point(lambda value: 255 if value < 128 else 0)
+    filled = [bool(ink.crop((x, 0, x + 1, ink.height)).getbbox()) for x in range(ink.width)]
+    edges = [x for x in range(ink.width) if filled[x] != (x > 0 and filled[x - 1])]
+    return list(zip(edges[::2], edges[1::2], strict=False))
+
+
+def gdiplus_styles():
+    """What GDI+ lists of the fonts, and draws for each of the four styles."""
+    with gdiplus_session(api=GDIPLUS_API) as gdiplus:
+        collection, count = HANDLE(), INT()
+        gdiplus("GdipNewInstalledFontCollection", ctypes.byref(collection))
+        gdiplus("GdipGetFontCollectionFamilyCount", collection, ctypes.byref(count))
+        handles = (HANDLE * count.value)()
+        gdiplus("GdipGetFontCollectionFamilyList", collection, count, handles, ctypes.byref(count))
+        for handle in map(HANDLE, handles):
+            name = ctypes.create_unicode_buffer(32)
+            gdiplus("GdipGetFamilyName", handle, name, 0)
+            if not name.value.startswith("Styles"):
+                continue
+            for style in range(4):
+                available, line = INT(), f"gdiplus {name.value!r} {style}"
+                try:
+                    gdiplus("GdipIsStyleAvailable", handle, style, ctypes.byref(available))
+                    line += f" available={available.value}"
+                    for key, function in METRICS.items():
+                        value = ctypes.c_ushort()
+                        gdiplus(function, handle, style, ctypes.byref(value))
+                        line += f" {key}={value.value}"
+                    with (
+                        gdiplus.created("GdipCreateFont", handle, 200, style, 2, delete="GdipDeleteFont") as font,
+                        gdiplus.created("GdipCreateSolidFill", 0xFF000000, delete="GdipDeleteBrush") as brush,
+                    ):
+                        layout = RectF(0, 0, 900, 300)
+
+                        def draw(graphics, font=font, layout=layout, brush=brush):
+                            gdiplus("GdipDrawString", graphics, "AB", 2, font, ctypes.byref(layout), None, brush)
+
+                        image = gdiplus_render(gdiplus, 900, 300, draw)
+                    line += f" ink={columns(image)}"
+                except OSError as error:
+                    line += f" {error}"
+                print(line, flush=True)
+
+
+def styles(output, add):
+    for key in FONTS:
+        path = output / f"{key}.{'otf' if FONTS[key].postscript else 'ttf'}"
+        path.write_bytes(style_font(key))
+        print(f"font {path.name}: loaded={add(str(path.resolve()), FR_PRIVATE, None)}", flush=True)
+    with reference_surface(*SIZE) as (gdi, dc, _):
+        api = Gdi(gdi)
+        # Families by the names they are listed with, and those that would be there if every style were one.
+        listed = families(api, dc, lambda name: name.startswith("Styles"))
+        named = {f"{font.family} {style}" for font in FONTS.values() for style in font.instances}
+        for face in listed:
+            enumerated(api, dc, face)
+        for face in *listed, *sorted(named.difference(listed)):
+            for italic in (0, 1):
+                for weight in (400, 550, 600, 601, 625, 650, 651, 699, 700, 900) if face in listed else (400, 700):
+                    line = direct(api, dc, {"face": face, "weight": weight, "italic": italic}, extension())
+                    print(f"{face!r} direct {weight} {'italic' if italic else 'upright'} {line}", flush=True)
+    gdiplus_styles()
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    output = parser.parse_args().output
+    parser.add_argument("--styles", action="store_true")
+    options = parser.parse_args()
+    output = options.output
     output.mkdir(parents=True, exist_ok=True)
+    if options.styles:
+        add = bind(ctypes.WinDLL("gdi32", use_last_error=True), "AddFontResourceExW", INT, ctypes.c_wchar_p, DWORD, PTR)
+        return styles(output, add)
     postscript = output / "axes-postscript.otf"
     postscript.write_bytes(variable_font(POSTSCRIPT, postscript=True))
     gdi = ctypes.WinDLL("gdi32", use_last_error=True)

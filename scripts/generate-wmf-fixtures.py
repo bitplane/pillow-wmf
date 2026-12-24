@@ -10,6 +10,7 @@ from struct import pack_into
 from unittest.mock import patch
 
 import bitmap16_fixtures
+import centred_text_cases
 import core_dib_pattern_cases
 import dib_boundary_cases
 import dib_format_fixtures
@@ -22,6 +23,7 @@ import layout_fixtures
 import palette_fixtures
 import path_boundary_fixtures
 import pen_integration_fixtures
+import postscript_text_cases
 import precision_fixtures
 import rare_form_fixtures
 import real_text_cases
@@ -76,8 +78,10 @@ def all_cases():
     yield from stock_font_cases.wmf_cases()
     yield from turned_cell_cases.wmf_cases()
     yield from text_spacing_cases.cases()
+    yield from centred_text_cases.cases()
     yield from vertical_face_cases.wmf_cases()
     yield from vertical_text_cases.cases()
+    yield from postscript_text_cases.cases()
     yield from pen_integration_fixtures.cases()
     short = Recorder()
     short.select_object(short.create_pen(0, 3, 0))

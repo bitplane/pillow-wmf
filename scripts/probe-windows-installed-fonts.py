@@ -1,9 +1,9 @@
 """Ask GDI whether it applies the rules of the fonts that Windows has to Latin letters, as it does those of ours.
 
 For each font ``installed-fonts.json.gz`` has the tags of its scripts and features, what it says of its blocks and code
-pages, its version, and the widths of a few texts by several calls: by ``GetTextExtentPoint32`` and character by
-character, and as far as ``ExtTextOutW`` moves the position with ``ETO_IGNORELANGUAGE``, with glyph indices and
-without either. Our own fonts, with and without such rules, are asked the same, also with and without the characters
+pages, its version, em and head box, and the widths of a few texts by several calls: by ``GetTextExtentPoint32`` and
+character by character, and as far as ``ExtTextOutW`` moves the position with ``ETO_IGNORELANGUAGE``, with glyph indices
+and without either. Our own fonts, with and without such rules, are asked the same, also with and without the characters
 that let a face go by whole device advances. No table, glyph or picture of a font of Windows is written.
 """
 
@@ -145,6 +145,7 @@ class Calls:
             "tables": [tag for tag, data in tables.items() if data],
             "version": tables["name"] and version_text(tables["name"]),
             "revision": tables["head"] and struct.unpack_from(">i", tables["head"], 4)[0] / 65536,
+            "em and box": tables["head"] and struct.unpack_from(">H16x4h", tables["head"], 18),
             "charset": charset,
             "signature": [f"{value:08x}" for value in signature],
             "language information": f"{self.language_information():#x}",

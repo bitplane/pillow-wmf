@@ -41,6 +41,7 @@ on:
           - raster-default
           - raster-recorded
           - stock-fonts
+          - fixed-pitch
           - default-fallback
           - vector-fonts
           - text-quality
@@ -113,6 +114,7 @@ on:
           - raster-reading
           - font-edges
           - font-axes
+          - font-styles
           - font-links
           - font-links-large
           - clip-box
@@ -129,6 +131,7 @@ on:
           - western
           - installed-fonts
           - vertical-faces
+          - postscript-text
           - emfplus-recording
           - emfplus-text
           - emfplus-codecs
