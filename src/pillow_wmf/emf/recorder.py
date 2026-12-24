@@ -1901,7 +1901,7 @@ REFERENCE_BITS = 32
 def _from_wmf(a) -> bool:
     """Whether these are the arguments of a transfer that a WMF record with a DIB asks for."""
     source = a.get("source")
-    return isinstance(source, PlayedSource) and not isinstance(source.record, bitmaps.BitmapRecord)
+    return isinstance(source, PlayedSource) and source.from_wmf
 
 
 def _monochrome_blit(a, state) -> dict:

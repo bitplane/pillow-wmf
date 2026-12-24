@@ -238,6 +238,11 @@ class PlayedSource(BitmapData):
     bitmap: BitmapData
     record: object
 
+    @property
+    def from_wmf(self) -> bool:
+        """An EMF record has the header of its bitmap apart from the bits."""
+        return not hasattr(self.record, "bitmap_info")
+
     @classmethod
     def of(cls, record, bitmap: BitmapData, drawn: BitmapData | None = None) -> "PlayedSource":
         """``drawn`` is what the call transfers, if it isn't the bitmap."""

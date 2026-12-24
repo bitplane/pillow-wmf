@@ -633,6 +633,17 @@ def test_a_top_down_bitmap_copied_from_its_origin_counts_its_rows_from_the_top()
     assert rows(0, 2, 3) == [20, 30, 0, 0]
 
 
+def test_a_blit_of_a_top_down_bitmap_has_the_rows_it_names():
+    """Playback copies it from a bitmap in a DC, not as a WMF's with StretchDIBits."""
+    source = encode_dib(1, 4, tuple(v * 0x10101 for v in (10, 20, 30, 40)), depth=32, top_down=True).data
+    fields = dict.fromkeys(bitmaps.BitBlt.fields, 0) | {"width": 1, "height": 3, "src_y": 1, "rop": 0xCC0020}
+    fields |= {"src_m11": 1.0, "src_m22": 1.0, "bitmap_offset": 100, "bitmap_size": 40, "bits_offset": 140}
+    context = RasterContext(1, 4, background=(0, 0, 0), trace_calls=False)
+    record = bitmaps.BitBlt(**fields | {"bits_size": 16, "data": source})
+    play(Metafile.build([record], frame=UNIT_FRAME), context, rect=(0, 0, 128, 128))
+    assert [context.image.getpixel((0, y))[0] for y in range(4)] == [20, 30, 40, 0]
+
+
 def test_the_page_places_a_set_dib_to_device_and_does_not_scale_it():
     device = bitmaps.SetDIBitsToDevice(0, 0, 0, 0, 10, 20, 0, 0, 1, 1, 76, 40, 116, 4, 0, 0, 1, DIB + PIXEL)
     page = (fixed.SetMapMode(8), fixed.SetWindowExtEx(1, 1), fixed.SetViewportExtEx(3, 2))
