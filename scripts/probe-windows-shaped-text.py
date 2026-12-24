@@ -16,7 +16,9 @@ beside others, also as they are drawn, and ``ends.json.gz`` texts of two directi
 ``--only layouts`` asks something else, ``layouts.json.gz``: which font draws a script in a font that has its letters,
 but not all that makes a layout of it, and digits and old symbols beside other scripts. ``--only rules least`` asks about Thai
 and Lao in fonts with all their letters and rules, Hangul beside signs, and the least that a font has to have for a script
-of India and for symbols: ``least.json.gz`` has that and every font that was tried for it.
+of India and for symbols: ``least.json.gz`` has that and every font that was tried for it. ``--only joiners squeezed
+nested`` asks about joiners after digits, spaces and signs, Hangul beside signs in narrow advances, and whether a rule
+that a contextual one calls may reach glyphs beyond those of that one.
 """
 
 import argparse
@@ -1129,7 +1131,202 @@ def rules():
     return in_fonts([*whole_scripts(), *hangul_fonts()], (), ask)
 
 
-LAYOUTS = {"layouts": layouts, "needs": needs, "rules": rules, "least": least}
+def joiner_fonts():
+    return [font for font in whole_scripts() if font[0] in ("thai", "lao")]
+
+
+def joiner_texts(name):
+    """All short texts of a letter, marks, digits, signs and joiners, and longer ones by chance."""
+    start = 0xE00 if name == "thai" else 0xE80
+    alphabet = [*(chr(start + place) for place in (0x01, 0x34, 0x33, 0x51)), *"A1. \u200c\u200d"]
+    found = ["".join(text) for length in (1, 2, 3) for text in product(alphabet, repeat=length)]
+    chance = random.Random(490)
+    weights = [2] * 8 + [5] * 2
+    found += ["".join(chance.choices(alphabet, weights, k=chance.randint(4, 7))) for _ in range(1500)]
+    return [text for text in dict.fromkeys(found) if not {"\u200c", "\u200d"}.isdisjoint(text)]
+
+
+def joiners():
+    """Joiners after digits, spaces and signs, beside Thai and Lao and alone."""
+
+    def ask(calls, surface, name, height):
+        texts = joiner_texts(name)
+        if height == -50:
+            return [[text, calls.some(text)] for text in texts]
+        shaper = INDIC["Uniscribe"](surface.dc)
+        result = [[text, of_text(calls, surface, text), shaper.items(text)] for text in texts]
+        shaper.close()
+        return result
+
+    return in_fonts(joiner_fonts(), (), ask)
+
+
+def squeezed_steps(text):
+    """Advances narrower than the glyphs of ``hangul_fonts`` at an em of 50, whose ink stays apart in them."""
+    return [22 + at % 4 for at in range(len(text))]
+
+
+def squeezed():
+    """The ink of Hangul beside signs in narrow advances."""
+
+    def ask(calls, surface, name, height):
+        if height != -50:
+            return None
+        return [
+            [text, calls.ink(lambda text=text: calls.out(calls.dc, text, 0, squeezed_steps(text)))]
+            for text in hangul_texts()
+        ]
+
+    return in_fonts(hangul_fonts(), (), ask)
+
+
+# For each script the letters a, b and c and the mark m of the rules below, and the features that have these. The
+# letters of a script of India make one syllable.
+NESTED_SCRIPTS = {
+    "latn": ("bcf\u0301", "ccmp", "mark"),
+    "arab": ("\u0628\u062a\u062b\u064e", "ccmp", "mark"),
+    "hebr": ("\u05d0\u05d1\u05d2\u05b8", "ccmp", "mark"),
+    "thai": ("\u0e01\u0e02\u0e04\u0e48", "ccmp", "mark"),
+    "lao ": ("\u0e81\u0e82\u0e84\u0ec8", "ccmp", "mark"),
+    "dev2": ("\u0915\u094d\u0937\u0901", "pres", "abvm"),
+    "khmr": ("\u1780\u17d2\u1781\u17c6", "pres", "abvm"),
+}
+# Lookups N that a contextual rule calls, and the rule.
+NESTED_SUBSTITUTIONS = {
+    "ligature behind one": ("lookup N { sub a b by X; } N;", "sub a' lookup N"),
+    "ligature in the lookahead": ("lookup N { sub a b by X; } N;", "sub a' lookup N b"),
+    "ligature behind the second": ("lookup N { sub b c by X; } N;", "sub a' b' lookup N"),
+    "ligatures of three and two": ("lookup N { sub a b c by X; sub a b by Y; } N;", "sub a' lookup N b'"),
+    "ligature inside": ("lookup N { sub a b by X; } N;", "sub a' lookup N b'"),
+    "ligature over a mark": ("lookup N { lookupflag IgnoreMarks; sub a b by X; } N;", "sub a' lookup N m'"),
+    "ligature with a mark inside": (
+        "lookup N { sub a m b by X; } N;", "lookupflag IgnoreMarks; sub a' lookup N b'",
+    ),
+    "context behind": ("lookup S { sub a by X; } S; lookup N { sub a' lookup S b'; } N;", "sub a' lookup N"),
+    "context before a lookahead": ("lookup S { sub a by X; } S; lookup N { sub a' lookup S b; } N;", "sub a' lookup N"),
+    "context after a backtrack": ("lookup S { sub b by X; } S; lookup N { sub a b' lookup S; } N;", "sub b' lookup N"),
+    "ligature of a grown rule": (
+        "lookup G { sub a by a b; } G; lookup N { sub a b by X; } N;", "sub a' lookup G lookup N",
+    ),
+    "ligature behind a grown rule": (
+        "lookup G { sub a by a b; } G; lookup N { sub a b b by X; } N;", "sub a' lookup G lookup N",
+    ),
+    "ligature behind a shrunk rule": (
+        "lookup G { sub a b by Y; } G; lookup N { sub Y c by X; } N;", "sub a' lookup G lookup N b'",
+    ),
+}  # fmt: skip
+CURSIVE = """
+    pos cursive a <anchor 0 100> <anchor 500 300>;
+    pos cursive b <anchor 0 150> <anchor 550 400>;
+    pos cursive c <anchor 0 200> <anchor 600 500>;
+"""
+ON_LETTERS = "pos base [a b c] <anchor 300 500> mark @TOP;"
+NESTED_POSITIONS = {
+    "pair behind one": ("lookup N { pos a b 200; } N;", "pos a' lookup N"),
+    "both of a pair behind one": ("lookup N { pos a <0 0 100 0> b <0 0 200 0>; } N;", "pos a' lookup N"),
+    "classes behind one": ("lookup N { pos [a c] [b m] 200; } N;", "pos a' lookup N"),
+    "pair in the lookahead": ("lookup N { pos a b 200; } N;", "pos a' lookup N b"),
+    "pair behind the second": ("lookup N { pos b c 200; } N;", "pos a' b' lookup N"),
+    "pair inside": ("lookup N { pos a b 200; } N;", "pos a' lookup N b'"),
+    "pair over a mark": ("lookup N { lookupflag IgnoreMarks; pos a b 200; } N;", "pos a' lookup N m'"),
+    "cursive to the next": (f"lookup N {{ lookupflag RightToLeft; {CURSIVE} }} N;", "pos a' lookup N"),
+    "cursive to the next inside": (f"lookup N {{ lookupflag RightToLeft; {CURSIVE} }} N;", "pos a' lookup N b'"),
+    "cursive to the one before": (f"lookup N {{ {CURSIVE} }} N;", "pos b' lookup N"),
+    "cursive to the one before inside": (f"lookup N {{ {CURSIVE} }} N;", "pos a' b' lookup N"),
+    "cursive to the one before after a backtrack": (f"lookup N {{ {CURSIVE} }} N;", "pos a b' lookup N"),
+    "mark on the one before": (f"lookup N {{ {ON_LETTERS} }} N;", "pos m' lookup N"),
+    "mark after a backtrack": (f"lookup N {{ {ON_LETTERS} }} N;", "pos a m' lookup N"),
+    "mark inside": (f"lookup N {{ {ON_LETTERS} }} N;", "pos a' m' lookup N"),
+    "mark on a mark": ("lookup N { pos mark m <anchor -200 900> mark @TOP; } N;", "pos m' lookup N"),
+    "mark on a mark inside": ("lookup N { pos mark m <anchor -200 900> mark @TOP; } N;", "pos m' m' lookup N"),
+    "context behind": ("lookup S { pos a 200; } S; lookup N { pos a' lookup S b'; } N;", "pos a' lookup N"),
+    "context before a lookahead": ("lookup S { pos a 200; } S; lookup N { pos a' lookup S b; } N;", "pos a' lookup N"),
+    "context after a backtrack": ("lookup S { pos b 200; } S; lookup N { pos a b' lookup S; } N;", "pos b' lookup N"),
+}
+NESTED_TEXTS = [
+    "a",
+    "ab",
+    "abc",
+    "aab",
+    "abab",
+    "ba",
+    "bc",
+    "am",
+    "amb",
+    "ambc",
+    "abm",
+    "amm",
+    "ammb",
+    "bm",
+    "abmc",
+    "acb",
+]
+
+
+def nested_fonts():
+    """A font for each script and rule that calls another, with a name like ``latn, GSUB, ligature inside``."""
+    for tag, (letters, substitutes, places) in NESTED_SCRIPTS.items():
+        glyphs = dict(BASIC) | {
+            name: (ord(letter), 600 + 40 * at, (40, 0, 300 + 40 * at, 300 + 50 * at))
+            for at, (name, letter) in enumerate(zip("abc", letters[:3], strict=True))
+        }
+        glyphs |= {"m": (ord(letters[3]), 0, (-300, 700, -100, 760))}
+        glyphs |= {name: (None, 900 + 50 * at, (40, 0, 700 + 50 * at, 600)) for at, name in enumerate("XY")}
+        start = f"languagesystem DFLT dflt;\nlanguagesystem {tag} dflt;\nmarkClass m <anchor -200 700> @TOP;\n"
+        end = "table GDEF { GlyphClassDef [a b c],[X Y],[m],; } GDEF;"
+        # A script counts only in a font that has the other table for it, too.
+        others = {
+            "GSUB": f"feature {places} {{ pos A -1; }} {places};",
+            "GPOS": f"feature {substitutes} {{ sub A by A; }} {substitutes};",
+        }
+        for table, feature, rules in (
+            ("GSUB", substitutes, NESTED_SUBSTITUTIONS),
+            ("GPOS", places, NESTED_POSITIONS),
+        ):
+            for name, (lookups, rule) in rules.items():
+                text = f"{start}{lookups}\nfeature {feature} {{ {rule}; }} {feature};\n{others[table]}\n{end}"
+                yield f"{tag}, {table}, {name}", glyphs, text
+
+
+def nested_texts(name):
+    letters = dict(zip("abcm", NESTED_SCRIPTS[name[:4]][0], strict=True))
+    return ["".join(map(letters.get, text)) for text in NESTED_TEXTS]
+
+
+def nested():
+    """What rules that others call do beyond those, by Uniscribe and DirectWrite at an em of 1000, and as GDI draws it."""
+    import emfplus_fonts
+
+    def ask(calls, surface, name, height):
+        texts = nested_texts(name)
+        if height == -50:
+            return [calls.some(text) for text in texts]
+        shaper = INDIC["Uniscribe"](surface.dc)
+        kept = [not any(isinstance(record[0], int) for record in of_text(calls, surface, text)) for text in texts]
+        result = {"kept": all(kept), "uniscribe": [shaper.items(text) for text in texts]}
+        shaper.close()
+        return result
+
+    result = in_fonts(nested_fonts(), (), ask)
+    with tempfile.TemporaryDirectory() as folder, emfplus_fonts.DirectWrite() as factory:
+        analyzer = script("probe-windows-emfplus-indic.py")["Analyzer"](factory)
+        for place, (name, glyphs, features) in enumerate(nested_fonts()):
+            path = Path(folder) / f"{place}.ttf"
+            path.write_bytes(font_bytes(f"Pillow WMF Nested {place}", glyphs, features, unicode=1, pages=1))
+            with analyzer.face(path) as face:
+                result[name]["directwrite"] = [analyzer.shaped(face, text) for text in nested_texts(name)]
+    return result
+
+
+LAYOUTS = {
+    "layouts": layouts,
+    "needs": needs,
+    "rules": rules,
+    "least": least,
+    "joiners": joiners,
+    "squeezed": squeezed,
+    "nested": nested,
+}
 PARTS = {"beyond": beyond, "digits": digits, "latin": latin, "ends": ends}
 
 

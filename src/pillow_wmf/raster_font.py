@@ -272,6 +272,13 @@ class RasterFont(RealizedFont):
             whole=whole,
         )
 
+    @property
+    def _stretched_slant(self) -> int:
+        """The 16.16 slope of simulated italic in a stretched outline, cut off: glyphs lean before they are stretched."""
+        if self.postscript or self.square_em or not self.pixels_per_em:
+            return self.slant
+        return floor(self.slant * Fraction(self.advance_fixed) * self.font.units_per_EM / self.pixels_per_em)
+
     def _load_reduced(self, index, scale, design) -> None:
         """Load a glyph as instructions fit it at the em that the driver's ``scale`` makes a little smaller for bold."""
         size, units = self.font.size, self.font.units_per_EM
@@ -318,8 +325,8 @@ class RasterFont(RealizedFont):
         if self.smoothing and not (bold and italic) and self.pixels_per_em and not self.hinted:
             samples = self._driver_samples(index)
         plain = PlainOutline.load(self.font, index) if self.postscript else None
-        design = self._design_points(index) if cleartype and self.hinted else ()
-        slot, slant, scale = self.font.glyph, self.slant, None
+        design = self._design_points(index) if self.smoothing and self.hinted else ()
+        slot, slant, scale = self.font.glyph, self._stretched_slant, None
         if bold and self.hinted and not self.postscript and self.pixels_per_em:
             scale = self._driver_scaler(whole=self.scaled_widths is not None and self.scaled_widths.whole_pixels)
         if scale is not None:
@@ -523,7 +530,7 @@ class RasterFont(RealizedFont):
         if not outline.points:
             return 0
         if self.synthetic_italic:
-            shear = ft.Matrix(65536, self.slant, 0, 65536)
+            shear = ft.Matrix(65536, self._stretched_slant, 0, 65536)
             ft.FT_Outline_Transform(byref(outline._FT_Outline), byref(shear))
         return cleartype_end(Fraction(self.font.glyph.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS).xMax, 64))
 

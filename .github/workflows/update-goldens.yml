@@ -43,6 +43,8 @@ on:
           - stock-fonts
           - fixed-pitch
           - default-fallback
+          - letter-fallback
+          - letter-sizes
           - vector-fonts
           - text-quality
           - wingdings
@@ -136,6 +138,7 @@ on:
           - shaped-text
           - script-layouts
           - script-rules
+          - script-nested
           - vertical-faces
           - vertical-places
           - vertical-boxes

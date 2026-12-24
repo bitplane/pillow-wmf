@@ -272,7 +272,11 @@ def test_a_missing_linked_face_is_left_out_of_the_links(face):
     plain.select_object(plain.create_font(REQUEST))
     plain.ext_text_out(10, 40, b"ACB", options=2, rectangle=(0, 0, 50, 50))
     assert dc.image.tobytes() == plain.image.tobytes()
-    assert fonts.substitutions == [FontSubstitution("Unavailable", face.family, "linked font unavailable")]
+    # The C, which the face lacks, comes from the font that the language pack falls back to.
+    assert fonts.substitutions == [
+        FontSubstitution("Unavailable", face.family, "linked font unavailable"),
+        FontSubstitution("Microsoft Sans Serif", "Liberation Sans", "bundled font"),
+    ]
 
 
 @pytest.mark.parametrize("control", ["\t", "\n", "\r"])
