@@ -210,6 +210,11 @@ class MaskedPattern:
                     painter.pixel(x, y, color, operation=operations[bit])
 
 
+def device_indexes(layout) -> bool:
+    """Whether the pixels are indexes into the palette of a device of their depth, which the display is not."""
+    return layout.color_usage == 2 and layout.depth != 32
+
+
 def accepts_dib(layout):
     # The native reference surface is a 32-bit RGB DIB. PAL_INDICES avoids
     # colour translation and requires matching source/device pixel depths.
@@ -220,7 +225,7 @@ def accepts_dib(layout):
         and layout.compression in (0, 1, 2, 3)
         and layout.depth in (1, 4, 8, 16, 24, 32)
         and not (layout.header_size == 64 and layout.compression == 3)
-        and (layout.color_usage != 2 or layout.depth == 32)
+        and not device_indexes(layout)
     )
 
 
@@ -651,6 +656,8 @@ class TransferPreparation:
         Only a ``copy`` is smoothed in HALFTONE, and leaves pixels alone that get no sample.
         """
         layout = read_dib(a["source"], color_usage=a.get("color_usage", 0), max_pixels=self.max_bitmap_pixels)
+        if device_indexes(layout):
+            return NOTHING
         source = picture = self._turned_picture(layout, gaps=copy)
         width, height = a.get("src_width", a["width"]), a.get("src_height", a["height"])
         top = a["src_y"]
