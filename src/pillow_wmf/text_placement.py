@@ -62,7 +62,8 @@ def _kind(font, escapement, advances, vertical_advances):
             return _SlantedRun
         return _TurnedRun if escapement % 1800 or advances and escapement % 3600 else _Run
     turned = placement[1] or placement[0] < 0
-    summed = not advances and not vertical_advances and turned
+    # A page that leans the letters turns their run too, though its baseline stays level.
+    summed = not advances and not vertical_advances and (turned or _turns(font.transform))
     if slanted and _only_scales(font.transform):
         return _ScaledSlantedRun if summed else _SlantedRun
     if vertical_advances and turned and similarity(font.transform):
@@ -382,7 +383,7 @@ class _Run:
     @cached_property
     def turned_pens(self):
         """The pens that place an outline run turned by right angles."""
-        if self.spaced:
+        if self.spaced or self.glyph_indices is not None and self.pens.spaced is not None:
             return self.pens.spaced
         return self.pens.device if self.whole_advances and not self.advances else self.pens.exact
 
@@ -683,6 +684,9 @@ class _Run:
         if self.measured and not self.device_run:
             # A recording DC bounds the run by its rounded logical extent.
             return ceil(rounded(Fraction(total, 65536) / scale) * scale)
+        if self.whole_advances and (self.device_run or self.ansi_run):
+            # A face that goes by whole pixels keeps the letters' own length.
+            return -(-total // 65536)
         if self.device_run or self.ansi_run:
             # The cell takes the rounded logical extent, in 28.4: under a
             # non-uniform GM_ADVANCED scale, or for a run of characters that the
@@ -874,10 +878,10 @@ class _DriverRun(_Run):
     @property
     def background(self):
         """A 28.4 parallelogram from the run's start: along the baseline to its rounded length plus the overhang,
-        across from the ascent to the descent. Along a device axis it is any run's box."""
+        across from the ascent to the descent. Along a device axis it is any run's box, unless the page leans."""
         if not self.opaque:
             return None
-        if self.on_axis:
+        if self.on_axis and not all(self.placement[2:]):
             return super().background
         box = self.strike.driver_box(self.widths, self.total, [length for length, _ in self.driver_spacing])
         return _offset_from(self.start, box)
@@ -930,6 +934,13 @@ class _ExplicitRun(_Run):
             return super().box
         # A sheared run's box leans, on a level baseline too.
         return _offset_from(self.start, self.placed[1])
+
+    def _rule_spans(self):
+        if not self.on_axis:
+            return super()._rule_spans()
+        # An edge between pixels rounds up on the page, whichever way the run goes, as an outline font's does.
+        length = abs(ceil(Fraction(sum(self.advance_vector), 16)))
+        return [(self.rounded_pens[0], self.baseline, length if self.width >= 0 else -length)]
 
 
 class _SlantedRun(_Run):

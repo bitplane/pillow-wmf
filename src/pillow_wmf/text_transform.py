@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from itertools import accumulate, pairwise
 from math import floor, hypot, sqrt
+from operator import add
 
 from .constants import TA_BOTTOM
 from .freetype_face import UnrealizedFont
@@ -62,7 +63,8 @@ def escapement_unit(escapement, world_to_device):
 class TransformedRun:
     """Glyph pixel origins, the 28.4 total advance and aligned origin, and
     the glyphs' 28.4 baseline offsets. ``length`` is the 28.4 total along the
-    baseline that explicit advances reach, before it is split across x and y.
+    baseline that explicit advances reach, before it is split across x and y;
+    ``starts`` are the 28.4 lengths at which the letters of a run by their own device advances start.
     ``bounds`` is the 28.4 cell, along the glyphs' own baseline and across it, of
     a run placed by its glyphs' centres: left, right, top and bottom."""
 
@@ -72,6 +74,7 @@ class TransformedRun:
     offsets: tuple = ()
     length: int | None = None
     bounds: tuple[int, int, int, int] | None = None
+    starts: tuple[int, ...] = ()
 
 
 def place_run(
@@ -85,13 +88,16 @@ def place_run(
     baseline=None,
     side=None,
     spaces=None,
+    start_rounding=None,
     max_pixels,
 ):
     """Place glyphs by native general-transform placement; ``origin`` is 28.4.
 
     ``baseline`` gives the unit baseline vector and the logical-to-28.4 scale
     along it; ``side`` the same across it, for paired (ETO_PDY) advances.
-    ``spaces`` are the 28.4 spacing along the baseline after each glyph.
+    ``spaces`` are the 28.4 spacing along the baseline after each glyph. In a
+    run by the letters' own device advances they hold those too, and
+    ``start_rounding`` takes the length at which a letter starts to 28.4.
     """
     spaces = spaces or (0,) * len(letters)
     vertical = alignment.vertical
@@ -103,7 +109,7 @@ def place_run(
     elif vertical == TA_BOTTOM:
         down = frame.descent_vector
         origin_x, origin_y = origin_x - down[0], origin_y - down[1]
-    positions = [(0, 0)]
+    positions, starts = [(0, 0)], [0]
     length = bounds = None
     if font.advance_matrix is not None or vertical_advances:
         # Paired advances, too, place each glyph by its centre.
@@ -118,7 +124,9 @@ def place_run(
             x = half_away(float32(ux * float32(along)))
             y = half_away(float32(uy * float32(along)))
             positions.append((x, y))
-        length = along
+            if start_rounding:
+                starts.append(start_rounding(along))
+        length = None if start_rounding else along
     else:
         sx = sy = 0
         base = font.frame().base
@@ -135,9 +143,8 @@ def place_run(
         x = (origin_x + px - shift[0] + 8) >> 4
         y = (origin_y + py - shift[1] + 8) >> 4
         glyphs.append((x + glyph.bearing[0], y + glyph.bearing[1], glyph))
-    return TransformedRun(
-        tuple(glyphs), total, (origin_x - shift[0], origin_y - shift[1]), tuple(positions), length, bounds
-    )
+    start = origin_x - shift[0], origin_y - shift[1]
+    return TransformedRun(tuple(glyphs), total, start, tuple(positions), length, bounds, tuple(starts[:-1]))
 
 
 def _gen_widths(alpha, beta, width, top, bottom, height):
@@ -351,30 +358,31 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
         length = half_away(float32(logical * recorded_scale))
     sampled = drawn and bool(run.offsets) and font.turned_samples()
     if drawn and run.offsets:
-        offsets = run.offsets
+        offsets, lengths = run.offsets, run.starts
         bx, by = frame.base
         if not by and bx > 0 and font.smoothing != "cleartype":
             # Rightward, glyphs without ClearType lie at whole pixels: their
             # ink ends from there, not from their exact origins.
             ox = run.origin[0]
-            offsets = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets]
+            offsets, lengths = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets], ()
+        lengths = lengths or [ahead(offset) for offset in offsets]
         if sampled:
             ends = [16 * max(1, own.sampled_end(i)) for own, i in letters]
             starts = [16 * own.sampled_start(i) for own, i in letters]
-            left = min(0, *(ahead(o) + start for o, start in zip(offsets, starts, strict=True)))
-        elif not by and bx < 0:
-            # Leftward, the cell covers each glyph's bitmap where it lies.
-            reaches = [own.mirrored_reach(i) for own, i in letters]
+            left = min(0, *map(add, lengths, starts))
+        elif not by and bx < 0 or not bx and by < 0 and font.smoothing != "cleartype":
+            # Leftward and upward, the cell covers each glyph's bitmap where it lies.
+            reaches = [own.mirrored_reach(i) if bx else own.ink_reach(i) for own, i in letters]
             ends = [end for _, end in reaches]
-            left = min(0, *(ahead(o) + start for o, (start, _) in zip(offsets, reaches, strict=True)))
+            left = min(0, *(at + start for at, (start, _) in zip(lengths, reaches, strict=True)))
         else:
             ends = [max(16, own.drawn_end(i)) for own, i in letters]
             # Letters that step back behind the start widen the cell there.
-            for (own, index), reach in zip(letters, map(ahead, offsets), strict=True):
+            for (own, index), reach in zip(letters, lengths, strict=True):
                 if reach < 0:
                     ink = own.ink(index)[0] if own.smoothing != "cleartype" else 16 * own.sampled_start(index)
                     left = min(left, reach + ink)
-        length = max(length, *(ahead(o) + end for o, end in zip(offsets, ends, strict=True)))
+        length = max(length, *map(add, lengths, ends))
     if sampled:
         # The cell covers the pixels of the glyphs' ClearType samples, which hold all their ink.
         right = length
@@ -453,11 +461,13 @@ def opaque_area(
 def decoration_areas(font: TransformedFont, run: TransformedRun, metrics, *, whole=False, paired=()):
     """28.4 parallelograms for each (position, thickness) decoration, from the pixel origin along the run.
 
-    ``whole`` ends them on whole pixels. The ``paired`` letters of a run with
-    paired advances each have their own, as wide as their ink.
+    ``whole`` ends them on whole pixels. The ``paired`` letters, of a run with
+    paired advances or of one that they don't turn as far as, each have their
+    own, as wide as their ink.
     """
     if paired:
-        ux, uy = font.frame().base
+        # Letters that turn otherwise than their run are ruled along their own baseline.
+        ux, uy = font.frame().base if run.bounds is None else unit_vector(*matrix_column(font, 0))[1]
         spans = []
         for (drawn, index), (left, top, glyph) in zip(paired, run.glyphs, strict=True):
             ox, oy = (left - glyph.bearing[0]) * 16, (top - glyph.bearing[1]) * 16

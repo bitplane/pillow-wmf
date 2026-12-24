@@ -261,6 +261,34 @@ def test_glyph_indices_step_like_their_characters(fonts):
     assert letters.tobytes() == glyphs.tobytes()
 
 
+@pytest.mark.parametrize("turn", (UP, 1800, BACK))
+@pytest.mark.parametrize("settings", ({}, {"justification": (2, 5)}, {"alignment": TA_RIGHT}))
+def test_glyph_indices_step_alike_in_either_graphics_mode(fonts, turn, settings):
+    # The pictures of turned glyph indices, "emf-text-turned-indices", are of the advanced mode's way of drawing.
+    compatible, advanced = (
+        _drawn(fonts, OUTLINE, -9, turn, (100, 100), (64, 64), (0, 0), (2, 3, 1, 3, 2, 1, 2), **settings, **by)
+        for by in ({"mode": mode, "options": ETO_GLYPH_INDEX} for mode in (1, GM_ADVANCED))
+    )
+    assert compatible.tobytes() == advanced.tobytes()
+
+
+@pytest.mark.parametrize(
+    "turn,point,advances,axis,span",
+    ((OVER, (114, 87), (3, 13), "x", (89, 114)), (BACK, (87, 78), (11, 20), "y", (76, 103))),
+)
+def test_the_rule_of_a_turned_vector_run_covers_the_pixels_that_windows_drew(fonts, turn, point, advances, axis, span):
+    # The run is 25.6 pixels long to the left, or 26.4 down.
+    settings = {"mode": GM_ADVANCED, "advances": advances, "font": {"underline": 1}}
+    assert _spans(_drawn(fonts, VECTOR, -6, turn, ACROSS, point, (0, -2), "A ", **settings), axis) == [span]
+
+
+def test_the_paper_of_slanted_glyph_indices_ends_where_windows_ended_it(fonts):
+    # The last letter lies 128.989 sixteenths of a pixel along the baseline, of which the paper's length takes 128.
+    settings = {"options": ETO_GLYPH_INDEX, "opaque": True}
+    image = _drawn(fonts, OUTLINE, -6, 300, (80, 100), (4, 110), (-1, 1), (2, 3, 2), **settings).convert("L")
+    assert [x for x in range(16) if image.getpixel((x, 108)) < 255] == list(range(1, 13))
+
+
 @pytest.mark.parametrize("turn", (0, UP))
 @pytest.mark.parametrize("whole", (True, False))
 def test_the_language_pack_draws_a_face_with_latin_substitutions_unless_its_advances_are_whole(whole, turn):

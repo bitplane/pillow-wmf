@@ -2,9 +2,12 @@
 
 Instructions can ask for the state of the rasterizer with GETINFO. Windows says
 that a glyph is stretched if the scales across and down are not the same, be the
-difference ever so small, and many fonts then turn their instructions off. FreeType
-never says so, and gives another version. ``answering`` makes a copy of a font for
-it with the right answers: an instruction of its own takes the place of GETINFO.
+difference ever so small, and many fonts then turn their instructions off. Glyphs are
+rotated in text off the axes, but not in text turned by quarters. FreeType says neither,
+gives another version, and speaks of smoothed text as DirectWrite does.
+``answering`` makes a copy of a font for it with the right answers: an instruction of its
+own takes the place of GETINFO. In ClearType instructions move nothing across unless the
+font asks for it, which the copy for gray text does: FreeType has one way for both.
 
 SCANCTRL says up to which size glyphs have dropout control, and whether they have it
 where they are rotated or stretched, which FreeType never says of them either.
@@ -23,6 +26,7 @@ from .components import glyph_program
 GETINFO = 0x88
 SCANCTRL = 0x85
 MPPEM = 0x4B
+INSTCTRL = 0x8E
 VERSION = 42
 REPLACEMENT, DECISION, UNSIZED = 0xA0, 0xA1, 0xA2  # Opcodes without a meaning, which IDEF can give one.
 NPUSHB, NPUSHW, PUSHB, PUSHW = 0x40, 0x41, 0xB0, 0xB8
@@ -36,24 +40,45 @@ def _without_remainder(number: int) -> tuple[int, ...]:
     return (*push, 0x62, *push, 0x63)  # DIV and MUL, which count in 1/64
 
 
-def _definition(*, stretched: bool) -> bytes:
-    """An IDEF of the replacement: GETINFO, with bits of its answer changed if those of the selector ask for them."""
-    version = (
-        *(0x20, 0x20, *_without_remainder(2), 0x61),  # DUP, DUP, SUB: whether bit 1 of the selector is set
-        # IF, SWAP, the answer without its first 8 bits, VERSION, ADD, SWAP, EIF
-        *(0x58, 0x23, *_without_remainder(256), PUSHB, VERSION, 0x60, 0x23, 0x59),
+def _remainder(number: int) -> tuple[int, ...]:
+    """The top of the stack modulo a power of two up to 256."""
+    return 0x20, *_without_remainder(number), 0x61  # DUP, SUB
+
+
+def _where(bit: int, answer: tuple[int, ...]) -> tuple[int, ...]:
+    """Add to the answer, below the selector, if that asks for the bit. The top of the stack stays."""
+    shift = max(bit - 7, 0)
+    shifted = (PUSHW, *(64 << shift).to_bytes(2, "big"), 0x62) if shift else ()  # DIV
+    return (
+        *(0x20, *shifted, *_remainder(2 << bit - shift)),  # DUP
+        *(PUSHB, 1 << bit - shift, 0x53, 0x58),  # GTEQ, IF
+        *(0x23, *answer, 0x60, 0x23, 0x59),  # SWAP, ADD, SWAP, EIF
     )
-    stretch = (
-        *(0x20, *_without_remainder(8), 0x61),  # DUP, SUB: the selector modulo 8
-        *(PUSHB, 4, 0x53, 0x58, PUSHW, 2, 0, 0x60, 0x59),  # 4, GTEQ, IF, 512, ADD, EIF
-    )
+
+
+def _definition(
+    *, rotated: bool, stretched: bool, smoothing: str | None, compatible: bool, vertical: bool, symmetric: bool
+) -> bytes:
+    """An IDEF of the replacement, which leaves FreeType the bits of the selector below smoothing's."""
+    # Every bit of the answer is 7 higher than the one that asks for it. Smoothing's are gray, ClearType, its
+    # compatible widths, its stripes up the glyph and its rows of samples.
+    bits = {"gray": (5,), "cleartype": (6, *(7,) * compatible, *(8,) * vertical, *(11,) * symmetric)}.get(smoothing, ())
+    smoothed = [
+        code
+        for bit in bits
+        for code in _where(bit, (PUSHW, *(1 << bit).to_bytes(2, "big"), PUSHW, 0x20, 0, 0x63))  # MUL by 8192 / 64
+    ]
     return bytes(
         (
             *(PUSHB, REPLACEMENT, 0x89),  # IDEF
-            *(0x20, GETINFO, 0x23),  # DUP, GETINFO, SWAP: the answer and the selector
-            *version,
-            *(stretch if stretched else (0x21,)),  # POP
-            0x2D,  # ENDF
+            *(0x20, *_remainder(32), GETINFO, 0x23),  # DUP, SWAP: the answer and the selector
+            # DUP, whether bit 1 is set, IF, SWAP, the answer without its first 8 bits, VERSION, ADD, SWAP, EIF
+            *(0x20, *_remainder(2), 0x58, 0x23, *_without_remainder(256), PUSHB, VERSION, 0x60, 0x23, 0x59),
+            *(_where(1, (PUSHW, 1, 0)) if rotated else ()),
+            *(_where(2, (PUSHW, 2, 0)) if stretched else ()),
+            # Only where FreeType smooths the glyph: those that text takes its widths from are not smoothed.
+            *((PUSHB, 96, GETINFO, 0x58, *smoothed, 0x59) if smoothed else ()),
+            *(0x21, 0x2D),  # POP, ENDF
         )
     )
 
@@ -88,19 +113,49 @@ def controls_scan(data: bytes, index: int = 0) -> bool:
     return any(opcode == SCANCTRL for program in programs for _, opcode in _opcodes(program))
 
 
-def answering(data: bytes, index: int = 0, *, stretched: bool) -> bytes | None:
-    """A copy of one face for glyphs of a kind, or None if its programs do not ask about the rasterizer."""
+def answering(
+    data: bytes,
+    index: int = 0,
+    *,
+    stretched: bool,
+    rotated: bool = False,
+    smoothing: str | None = None,
+    compatible: bool = False,
+    vertical: bool = False,
+    symmetric: bool = False,
+) -> bytes | None:
+    """A copy of one face for glyphs of a kind, or None if FreeType runs its programs as they are.
+
+    ``smoothing`` is as for ``TransformedFont``. ClearType text says whether it has the widths of text without
+    smoothing (``compatible``), has the parts of its pixels up the glyph (``vertical``) and is smoothed that way
+    too (``symmetric``).
+    """
     with TTFont(BytesIO(data), fontNumber=index, lazy=True, recalcBBoxes=False, recalcTimestamp=False) as font:
-        programs = {tag: font[tag].program for tag in ("fpgm", "prep") if tag in font}
-        codes = {tag: program.getBytecode() for tag, program in programs.items()}
+        codes = {tag: font[tag].program.getBytecode() for tag in ("fpgm", "prep") if tag in font}
         changed = {tag: _replaced(code, {GETINFO: REPLACEMENT}) for tag, code in codes.items()}
+        if changed != codes:
+            first = next(iter(changed))
+            definition = _definition(
+                rotated=rotated,
+                stretched=stretched,
+                smoothing=smoothing,
+                compatible=compatible,
+                vertical=vertical,
+                symmetric=symmetric,
+            )
+            changed[first] = definition + changed[first]
+            font["maxp"].maxInstructionDefs += 1
+            font["maxp"].maxStackElements += STACK
+        if smoothing == "gray":
+            changed["prep"] = changed.get("prep", b"") + bytes((PUSHB + 1, 4, 3, INSTCTRL))
+            font["maxp"].maxStackElements += 2
         if changed == codes:
             return None
-        first = next(iter(changed))
         for tag, code in changed.items():
-            programs[tag].fromBytecode(_definition(stretched=stretched) + code if tag == first else code)
-        font["maxp"].maxInstructionDefs += 1
-        font["maxp"].maxStackElements += STACK
+            if tag not in font:
+                font[tag] = newTable(tag)
+                font[tag].program = Program()
+            font[tag].program.fromBytecode(code)
         output = BytesIO()
         font.save(output, reorderTables=False)
     return output.getvalue()

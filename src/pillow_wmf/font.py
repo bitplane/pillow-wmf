@@ -388,21 +388,27 @@ class FontFace:
         with self.tables() as font:
             return ScaledWidths.read(font)
 
-    def answered(self, *, stretched: bool) -> bytes | None:
-        """The face with Windows' answers about the rasterizer, or None if it does not ask.
+    def answered(self, *, stretched: bool, **kind) -> bytes | None:
+        """The face with Windows' answers about the rasterizer, or None if it does not ask; see ``answering``.
 
         Glyphs are stretched if their scales across and down differ.
         """
         if not hasattr(self, "_answered"):
             self._answered = {}
-        if stretched not in self._answered:
+        key = stretched, *sorted(kind.items())
+        if key not in self._answered:
             try:
                 with reading_font():
-                    data = answering(self.data, self.index, stretched=stretched) if self.hinted else None
+                    data = answering(self.data, self.index, stretched=stretched, **kind) if self.hinted else None
             except FormatError:
                 data = None
-            self._answered[stretched] = data
-        return self._answered[stretched]
+            self._answered[key] = data
+        return self._answered[key]
+
+    @property
+    def _programs(self):
+        """``answered`` for glyphs that instructions fit after ``TransformedFont`` scales them; None without any."""
+        return self.answered if self.hinted and self.truetype else None
 
     def advances(self, *, bold=False) -> dict[int, int]:
         """The notional advances, which simulated bold of PostScript outlines makes wider, whatever the em has."""
@@ -493,7 +499,7 @@ class FontFace:
         height = self.em_height(request.height, sy) if request.height else default_em_height(0, sy) * abs(sy)
         whole, device_scale = None, 1
         if request.height > 0 and self.rounds_scales and not request.escapement % 3600:
-            whole, listed = self._em_for_cell(max(1, rounded(request.height * sy)))
+            whole, listed = self.em_for_cell(max(1, rounded(request.height * sy)))
             if listed:
                 device_scale = Fraction(whole * (self.ascent + self.descent), self.units_per_em) / (request.height * sy)
                 height = whole
@@ -586,6 +592,8 @@ class FontFace:
             # A quarter turn bounds its bitmaps by the Windows cell.
             bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent) if quarter else self.bounds,
             outlined=outlined,
+            compatible_widths=not size.natural_widths,
+            programs=self._programs,
             cleartype_rows=self.cleartype_rows(
                 size.whole, square=whole_em(size.width, self.units_per_em) == size.whole
             ),
@@ -658,7 +666,7 @@ class FontFace:
             em = Fraction(int(em * Fraction(self.units_per_em, self.ascent + self.descent) * 65536), 65536)
         return em
 
-    def _em_for_cell(self, pixels) -> tuple[int, bool]:
+    def em_for_cell(self, pixels) -> tuple[int, bool]:
         """The whole-pixel em of an upright cell in a font with a VDMX table, and whether the table lists it.
 
         It is the first em whose cell is as high, or else the last before a
@@ -729,15 +737,18 @@ class FontFace:
         synthetic_bold=False,
         synthetic_italic=False,
         blank=False,
+        proportional=False,
     ) -> TransformedFont:
         """The face through a notional-to-device matrix: see ``TransformedFont`` for the arguments.
+
+        A ``proportional`` font leaves the face's device metrics (VDMX) out.
 
         Whoever asks for the same font gets the same object, so all that sets
         two apart has to be an argument here, or belong to the face.
         """
         across = pixels_per_em(matrix[0], matrix[2], self.units_per_em)
         down = pixels_per_em(matrix[1], matrix[3], self.units_per_em)
-        smoothing, _ = self.ink(quality, down)
+        smoothing, natural_widths = self.ink(quality, down)
         upright, quarter = not (matrix[1] or matrix[2]), not (matrix[0] or matrix[3])
 
         def realized():
@@ -762,7 +773,7 @@ class FontFace:
                 # A quarter turn bounds its bitmaps by the Windows cell.
                 bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent) if quarter else self.bounds,
                 outlined=self._fills_outlines(matrix, smoothing),
-                device_metrics=self.device_metrics if self.rounds_scales else None,
+                device_metrics=self.device_metrics if self.rounds_scales and not proportional else None,
                 average_width=self.average_width,
                 composites=self.composites,
                 postscript=not self.truetype,
@@ -772,9 +783,11 @@ class FontFace:
                 strike=self.strike(matrix, smoothing=smoothing, italic=synthetic_italic, bold=synthetic_bold),
                 cleartype_rows=self.cleartype_rows(down, square=across == down),
                 whole_pixels=self.scaled_widths.whole_pixels,
+                compatible_widths=not natural_widths,
+                programs=self._programs,
             )
 
-        styles = synthetic_bold, synthetic_italic, blank
+        styles = synthetic_bold, synthetic_italic, blank, natural_widths, proportional
         return self._kept((matrix, smoothing, advance_matrix, unit_matrix, reversed_escapement, *styles), realized)
 
     def _kept(self, key, realize):
@@ -804,8 +817,15 @@ class FontFace:
             # Bitmaps at an em FreeType holds no size for: Windows drew a face whose box has no height
             # there as it drew one whose box holds its glyphs, which fills their outlines.
             outlines = self._outlines(size, forced=True)
+        # A font scaled a little unequally, as a metafile's text may be, has the strike's em too.
+        cleartype_rows = self.cleartype_rows(whole, square=whole_em(mask_width, units) == whole)
         try:
-            answered = self.answered(stretched=stretched)
+            answered = self.answered(
+                stretched=stretched,
+                smoothing=size.smoothing,
+                compatible=not size.natural_widths,
+                symmetric=cleartype_rows > 1,
+            )
             with FREETYPE:
                 font = Face.outlines(self.data, index=self.index) if answered is None else Face.outlines(answered)
             # Glyph IDs come from the selected cmap; FreeType only rasterizes.
@@ -849,8 +869,7 @@ class FontFace:
             scaled_widths=self.scaled_widths if self.hinted and self.truetype else None,
             square_em=0 if stretched else whole,
             pixels_per_em=whole,
-            # A font scaled a little unequally, as a metafile's text may be, has the strike's em too.
-            cleartype_rows=self.cleartype_rows(whole, square=whole_em(mask_width, units) == whole),
+            cleartype_rows=cleartype_rows,
             escapement=size.escapement,
             background_cell=self._background_cell(size, (ascent, descent)),
             alignment_cell=self._alignment_cell(size),

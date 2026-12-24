@@ -23,7 +23,7 @@ from .face_metrics import character_glyph
 from .font_scaler import driver_matrix, fix
 from .freetype_face import UnrealizedFont
 from .mapping import round_half_away, rounded
-from .numeric import float32, round_away
+from .numeric import float32, half_away, round_away
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
 from .text_layout import TextAlignment, TextLayout, shown_within
 from .text_math import glyph_spaces, text_rotation
@@ -282,13 +282,11 @@ class TextRuns(TextRealization):
                 return layout
             position = (Fraction(sum(steps), 16) for steps in zip(fixed_origin, alignment.onward(end), strict=True))
             return replace(layout, position=tuple(position))
-        precise_origin = None
-        if advances:
-            # Each glyph's pixel rounds half up on the device: where the run
-            # goes back along its axis, that is half down along the run.
-            axis, back = turns % 2, turns in (1, 2)
-            beyond = fixed_origin[axis] - origin[axis] * 16
-            precise_origin = origin[0] + Fraction(-beyond - 1 if back else beyond, 16), origin[1]
+        # Each glyph's pixel rounds half up on the device: where the run goes back along its axis, that is half down
+        # along the run.
+        axis, back = turns % 2, turns in (1, 2)
+        beyond = fixed_origin[axis] - origin[axis] * 16
+        precise_origin = origin[0] + Fraction(-beyond - 1 if back else beyond, 16), origin[1]
         lay = partial(
             layout_text,
             font,
@@ -488,10 +486,15 @@ class TextRuns(TextRealization):
                 return abs(em_width)
             return Fraction(round_half_away(Fraction(length) * 16), 16) * Fraction(logical_length)
 
-        apart = spaces
+        apart, steps = spaces, baseline
+        indexed = glyph_indices is not None and not advances
+        # Glyph indexes, character extra and faces that go by whole pixels when level go by the letters' own device
+        # advances, not whole logical units.
+        measured = rotating and not advances and bool(extra or indexed or face.whole_advances)
+        if measured:
+            steps = *baseline[:2], 1.0
         if not advances and rotating and advance_matrix is None:
-            if extra:
-                # With character extra, the letters' own device advances space them, not whole logical units.
+            if measured:
                 advances = (0,) * len(letters)
                 own = (drawn.advance_length(index) for drawn, index in letters)
                 apart = [advance + space for advance, space in zip(own, spaces, strict=True)]
@@ -500,7 +503,8 @@ class TextRuns(TextRealization):
         # A run that only scales, by its own widths, is decorated to a whole pixel.
         whole = not advances and not rotating
         if whole:
-            advances, apart = mirrored_advances(letters, spaces, math.hypot(*world_baseline), face.whole_advances)
+            unrounded = face.whole_advances or indexed
+            advances, apart = mirrored_advances(letters, spaces, math.hypot(*world_baseline), unrounded)
         placed = place_run(
             font,
             letters,
@@ -508,9 +512,11 @@ class TextRuns(TextRealization):
             alignment,
             advances=advances,
             vertical_advances=vertical_advances,
-            baseline=baseline,
+            baseline=steps,
             side=side,
             spaces=apart,
+            # Windows rounds where the letters of a run with character extra start, and cuts where others do.
+            start_rounding=(half_away if extra else int) if measured else None,
             max_pixels=self.max_bitmap_pixels,
         )
 
@@ -554,7 +560,7 @@ class TextRuns(TextRealization):
             for m, on in ((face.underline_metrics, request.underline), (face.strikeout_metrics, request.strikeout))
             if on
         ]
-        paired = letters if vertical_advances else ()
+        paired = letters if vertical_advances or advance_matrix is not None else ()
         decorations = tuple(
             pixels(area) for area in decoration_areas(font, placed, metrics, whole=whole, paired=paired)
         )
@@ -641,4 +647,6 @@ class TextRuns(TextRealization):
             synthetic_bold=face.emboldened(request.weight),
             synthetic_italic=bool(request.italic) and not face.italic,
             blank=blank,
+            # The table is not asked about a cell that hangs upside down, nor about its em; see ``_logical_em``.
+            proportional=request.height > 0 and matrix[3] > 0,
         )
