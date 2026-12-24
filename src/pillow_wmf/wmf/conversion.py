@@ -8,8 +8,9 @@ curves: they are worked out here as they are for drawing.
 import heapq
 from dataclasses import replace
 from fractions import Fraction
-from itertools import pairwise
+from itertools import accumulate, pairwise
 from math import atan2, ceil, cos, degrees, floor, hypot, isfinite, radians, sin
+from operator import xor
 from struct import pack, unpack
 from unicodedata import normalize
 
@@ -53,7 +54,7 @@ from ..emf import bitmaps as emf_bitmaps
 from ..emf import fixed as emf_fixed
 from ..emf.dib import DIB_PAL_INDICES
 from ..emf.file import Metafile as EnhancedMetafile
-from ..emf.player import HANDLERS, EmbeddedPlayback, Playback, embedded_metafile, record_type
+from ..emf.player import HANDLERS, EmbeddedPlayback, Playback, culling_box, embedded_metafile, record_type
 from ..emf.text import SmallTextOut
 from ..gdi import Call, UnsupportedOperation
 from ..geometry import Curves, DevicePath
@@ -62,9 +63,12 @@ from ..mapping import REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_awa
 from ..numeric import float32
 from ..objects import BitmapData, GlyphIndices, UnicodeText
 from ..paint import uses_source
+from ..palette import PaletteIndex
 from ..raster import RasterContext
-from ..raster_state import pen_style
+from ..raster_state import RecordedPath, pen_style
 from ..surface import Surface
+from ..text_layout import TextLayout
+from ..text_preparation import TurnedRectangle
 from ..transfer import TRANSFER_CALLS, TransferMask
 from ..turned_bits import parallelogram
 from . import bitmaps, fixed, variable
@@ -76,6 +80,10 @@ from .objects import Font, Palette
 from .recorder import _device_pattern, _region
 
 LARGEST_CLIP = -30000, -30000, 30000, 30000  # What a change of the clip starts from where there is none.
+LARGEST_UNIT = 32000
+NO_CLIP = ClipRegion()
+DEVICE_DEFAULT_FONT = 14
+SLANTED = "No font of a WMF is mirrored or slanted by a transform"
 KEPT_STATE = frozenset(
     (
         "set_background_mode",
@@ -139,8 +147,9 @@ def from_emf(
     return Metafile.build(records)
 
 
+DITHER_SIZE = 65, 66  # Of the table that Windows dithers colours by as it adjusts them.
 SRCAND = 0x008800C6
-SRCPAINT = 0x00EE0086
+SRCINVERT = 0x00660046
 MASK = 0x00FF0000  # MaskBlt's operation that draws the mask: white where it is set, black elsewhere.
 
 
@@ -247,7 +256,10 @@ class _Records:
 
 
 class _Converter(_Records, Playback):
-    """The EMF's player, which writes objects when the file makes them and never leaves records out for their bounds."""
+    """The EMF's player, which writes objects when the file makes them.
+
+    Windows also writes records that it leaves out of a picture for their bounds.
+    """
 
     def __init__(self, metafile, target, *, strict):
         header = metafile.header
@@ -267,6 +279,9 @@ class _Converter(_Records, Playback):
     def begin(self):
         self.playing = -1, 1
         self.set_transform(-1, 1)
+        target = self.backend
+        if not target.as_windows and (box := target.show_page(self.metafile.header)) is not None:
+            self.cull = culling_box(box, self.metafile.header)
         return True
 
 
@@ -315,6 +330,7 @@ class _Target(RasterContext):
         self.lost = None  # The first thing that it was told.
         self.mode = mode
         self.page = None
+        self._page_box = None  # The pixels of the picture.
         if MM_TEXT < mode < MM_ISOTROPIC:
             window, viewport = replace(device, dpi=None).extents(mode)  # Windows takes the size, not the resolution.
             self.page = Mapping(mode=mode, window_extent=window, viewport_extent=viewport, device=device)
@@ -326,8 +342,9 @@ class _Target(RasterContext):
         self._capacity = 0
         self._pen = None  # The handle of the pen that is selected.
         self._font = None
-        self._makers = {}  # What gives the record for the pen or font of a handle under the transform of the moment.
+        self._makers = {}  # What gives the record for the pen of a handle under the transform of the moment.
         self._pens = {}  # The arguments that they were made of.
+        self._fonts = {}  # The fonts of handles in logical units.
         self._first = {}  # The records that they were made with.
         self._shown = {}  # The records of the pen and the font that the WMF has selected.
         self._outlined = False  # The WMF can't have the pen that the last record needs, so it takes its outlines.
@@ -335,7 +352,7 @@ class _Target(RasterContext):
 
     @property
     def _bounds(self):
-        return LARGEST_CLIP
+        return self._page_box or LARGEST_CLIP
 
     def invoke(self, call):
         self._outlined = False
@@ -355,6 +372,8 @@ class _Target(RasterContext):
         """Fill the outlines of what a pen draws that no pen of a WMF does."""
         if call.name in ("stroke_path", "stroke_and_fill_path"):
             calls = ()
+            if call.name == "stroke_and_fill_path" and state.path:
+                state.path = RecordedPath((commands, True) for commands, _ in state.path)
         else:
             calls = Call("begin_path", ()), call, Call("end_path", ())
         context = RasterContext.measuring(state, fonts=self.fonts)
@@ -419,14 +438,26 @@ class _Target(RasterContext):
             points.append(points[0])  # GDI closes a figure whose last curve ends at its start once more.
         return tuple(points)
 
-    def frame(self, header):
-        """The records that all others stand on."""
-        left, top, right, bottom = (
+    def _frame_edges(self, header):
+        """The edges of the frame in pixels."""
+        return tuple(
             Fraction(edge * pixels, millimetres * 100)
             for edge, pixels, millimetres in zip(
                 header.frame, self.device.pixels * 2, self.device.millimetres * 2, strict=True
             )
         )
+
+    def show_page(self, header):
+        """The clip box that a picture of the frame has as it starts. It is None for an empty one."""
+        left, top, right, bottom = self._frame_edges(header)
+        width, height = (int(abs(size) + Fraction(1, 2)) for size in (right - left, bottom - top))
+        left, top = (int(edge + Fraction(1, 2)) for edge in (min(left, right), min(top, bottom)))
+        self._page_box = left, top, left + width, top + height
+        return self.get_clip_box()
+
+    def frame(self, header):
+        """The records that all others stand on."""
+        left, top, right, bottom = self._frame_edges(header)
         width, height = (int(size + Fraction(1, 2)) for size in (right - left, bottom - top))
         if self.page is None:
             x, y = (int(edge + Fraction(1, 2)) for edge in (left, top))
@@ -448,13 +479,8 @@ class _Target(RasterContext):
             if isinstance(record, self.unwritten):
                 return False
             record.to_bytes()
-            if not self.as_windows:
-                if isinstance(record, PEN_RECORDS):
-                    self._fit("pen", self._pen)
-                elif isinstance(record, variable.ExtTextOut):
-                    self._fit("font", self._font)
-                    if not self._text_turn()[1]:
-                        self.lose("No font of a WMF is mirrored or slanted by a transform")
+            if isinstance(record, PEN_RECORDS) and not self.as_windows:
+                self._fit_pen(self._pen)
         except FieldError:
             if not self.as_windows:
                 self.lose(f"A WMF has only 16 bits for a number, and one of this {type(record).__name__} needs more")
@@ -492,8 +518,8 @@ class _Target(RasterContext):
         self._objects[result] = prepared
         self._slot(result, record)
 
-    def _fit(self, kind, handle):
-        """Select a pen or font of the size that it has now.
+    def _fit_pen(self, handle):
+        """Select a pen of the size that it has now.
 
         Windows writes it once, in the size that it has where it is made. A WMF has no transforms, so it takes another
         object after each that changes the size.
@@ -503,10 +529,10 @@ class _Target(RasterContext):
             return
         record = maker()
         self._outlined = record is NO_PEN
-        if record == self._shown.get(kind):
+        if record == self._shown.get("pen"):
             return
         self._show(handle, record)
-        self._shown = self._shown | {kind: record}
+        self._shown = self._shown | {"pen": record}
 
     def _show(self, handle, record):
         slot = self._slots.get((handle, record))
@@ -616,6 +642,9 @@ class _Target(RasterContext):
         if self.as_windows and DIBHeader.read(self.record.bitmap_info).size < 40:
             self._objects[result] = prepared
             return
+        if not (prepared.realizable or self.as_windows):
+            self._made(result, prepared, fixed.CreateBrushIndirect(BS_NULL, 0, 0))  # It paints nothing.
+            return
         self._made(result, prepared, self._dib_brush(a["style"], a["bitmap"], a["color_usage"]))
 
     def _dib_brush(self, style, bitmap, usage):
@@ -637,19 +666,83 @@ class _Target(RasterContext):
 
     def _apply_create_font(self, call, prepared, result):
         font = font_record(call.kwargs["font"])
+        record = variable.CreateFontIndirect(self._sized(font))
+        if not self.as_windows:
+            self._fonts[result] = font
+            self._first[result] = record
+        self._made(result, prepared, record)
 
-        def maker():
-            across, down = self._scales()
-            height, width = round_half_away(font.height * down), round_half_away(font.width * across)
-            if self.as_windows:
-                return variable.CreateFontIndirect(replace(font, height=height, width=width))
-            if font.height and not height:
-                height = 1 if font.height > 0 else -1  # Zero is the default height.
-            turn, _ = self._text_turn()
-            turned = {"escapement": font.escapement + turn, "orientation": font.orientation + turn}
-            return variable.CreateFontIndirect(replace(font, height=height, width=width, **turned))
+    def _sized(self, font):
+        across, down = self._scales()
+        height, width = round_half_away(font.height * down), round_half_away(font.width * across)
+        if font.height and not height and not self.as_windows:
+            height = 1 if font.height > 0 else -1  # Zero is the default height.
+        return replace(font, height=height, width=width)
 
-        self._make(result, prepared, maker, call.kwargs)
+    def _fit_font(self):
+        """Select a font that has the size and the turn of the selected one under the transform of the moment.
+
+        It gives what a logical unit along the line of the text is in pixels, or None for text as it is upright.
+        """
+        font = self._fonts.get(self._font) or self._stock_font(self._stock.get(self._font))
+        first = self._first.get(self._font) or variable.CreateFontIndirect(self._stock_font())
+        form, along = self._font_form(font)
+        record = variable.CreateFontIndirect(form)
+        if record != self._shown.get("font", first):
+            self._show(self._font, record)
+            self._shown = self._shown | {"font": record}
+        return along
+
+    def _font_form(self, font):
+        try:
+            request, face, em = self._text_preparation().device_em()
+        except UnsupportedOperation:
+            em = None
+        simple = font if self._font in self._stock or self._font is None else self._sized(font)
+        if em is None:  # Only the height of a raster or vector font is sure.
+            turn, whole = self._text_turn()
+            if not whole:
+                self.lose(SLANTED)
+            turned = {"escapement": simple.escapement + turn, "orientation": simple.orientation + turn}
+            return replace(simple, **turned), self._along(font.escapement)
+        across, up, along = em
+        wide, high = hypot(*across), hypot(*up)
+        if across[0] * up[1] > across[1] * up[0] or abs(across[0] * up[0] + across[1] * up[1]) > 0.02 * wide * high:
+            self.lose(SLANTED)
+            if not self.mapping.rotated:  # They stay upright, at the places that the EMF gives them.
+                across, along = self._along(font.escapement), (1.0, 0.0)
+        angle = _angle(across)
+        if abs((angle - _angle(along) + 1800) % 3600 - 1800) > 5:
+            self.lose("The letters of a WMF's font are turned as its line is")
+        wide, high = (float(size * unit) for size, unit in zip((wide, high), self._units, strict=True))
+        height, exact = simple.height, high
+        if not self._unscaled or not height:
+            cell = (face.ascent + face.descent) / face.units_per_em if request.height > 0 else 1
+            size = max(1, round_half_away(high * cell))
+            height = size if request.height > 0 else -size
+            if not request.height and abs(size - 16) < 2:
+                height = 0  # The default is as high.
+            high = size / cell
+        average = face.average_width / face.units_per_em
+        width = simple.width
+        if not width and average > 0 and abs(wide - exact) > 0.02 * exact:
+            wanted = wide * average
+            nearest = max(1, round_half_away(wanted))
+            if abs(nearest - wanted) < abs(high * average - wanted) - 0.05:
+                width = nearest
+        elif width and average > 0:
+            width = max(1, round_half_away(wide * average))
+        turn = angle if angle or font.escapement else 0
+        form = replace(simple, height=height, width=width, escapement=turn, orientation=turn)
+        return form, None if not angle and self._along(0)[1] == 0 else along
+
+    def _along(self, escapement):
+        """What a logical unit along a line of this angle is in pixels."""
+        m11, m12, m21, m22 = map(float, self.mapping.device_world[:4])
+        if not self.mapping.upward:
+            m21, m22 = -m21, -m22
+        angle = radians(escapement / 10)
+        return m11 * cos(angle) + m21 * sin(angle), m12 * cos(angle) + m22 * sin(angle)
 
     def _text_turn(self):
         """The angle that the transform turns text by, in 1/10 degrees, and whether that is all it does but for sizes."""
@@ -672,7 +765,9 @@ class _Target(RasterContext):
 
     def _apply_get_stock_object(self, call, prepared, result):
         self._objects[result] = prepared
-        self._stock[result] = call.kwargs["index"]
+        self._stock[result] = index = call.kwargs["index"]
+        if index in STOCK_FONTS and not self.as_windows:
+            self._first[result] = variable.CreateFontIndirect(self._stock_font(index))
 
     def _stock_slot(self, index):
         """The slot of a stock object, which the file has to make as any other."""
@@ -683,17 +778,7 @@ class _Target(RasterContext):
         elif index in STOCK_BRUSH_COLORS:
             record = fixed.CreateBrushIndirect(BS_NULL if index == 5 else 0, STOCK_BRUSH_COLORS[index], 0)
         elif index in STOCK_FONTS:
-            height, width, weight, charset, precision, family, name = STOCK_FONTS[index]
-            face = name.ljust(32, b"\0")
-            mine, theirs = (self.device.pixels, self.device.millimetres), self.source_device
-            across, down = (
-                unit * pixels * their_size / (size * their_pixels or 1)
-                for unit, pixels, size, their_pixels, their_size in zip(self._units, *mine, *theirs, strict=True)
-            )
-            width, height = round_half_away(width * across), round_half_away(height * down)
-            record = variable.CreateFontIndirect(
-                Font(height, width, 0, 0, weight, 0, 0, 0, charset, precision, 2, 2, family, face)
-            )
+            record = variable.CreateFontIndirect(self._stock_font(index))
         elif index == 18 and not self.as_windows:
             record = fixed.CreateBrushIndirect(BS_SOLID, 0xFFFFFF, 0)
         elif index == 19 and not self.as_windows:
@@ -703,6 +788,20 @@ class _Target(RasterContext):
         else:
             return None
         return self._slot(index, record)
+
+    def _stock_font(self, index=None):
+        # Of those that are not in the list, 17 is the default font of dialogs.
+        if index not in STOCK_FONTS:
+            index = DEVICE_DEFAULT_FONT
+        height, width, weight, charset, precision, family, name = STOCK_FONTS[index]
+        face = name.ljust(32, b"\0")
+        mine, theirs = (self.device.pixels, self.device.millimetres), self.source_device
+        across, down = (
+            unit * pixels * their_size / (size * their_pixels or 1)
+            for unit, pixels, size, their_pixels, their_size in zip(self._units, *mine, *theirs, strict=True)
+        )
+        width, height = round_half_away(width * across), round_half_away(height * down)
+        return Font(height, width, 0, 0, weight, 0, 0, 0, charset, precision, 2, 2, family, face)
 
     def _slot_of(self, handle):
         return self._stock_slot(self._stock[handle]) if handle in self._stock else self._slots.get(handle)
@@ -746,6 +845,7 @@ class _Target(RasterContext):
         self._makers.pop(handle, None)
         self._first.pop(handle, None)
         self._pens.pop(handle, None)
+        self._fonts.pop(handle, None)
         # Those of other sizes come after the one of the handle itself.
         for key in [key for key in self._slots if key == handle or isinstance(key, tuple) and key[0] == handle]:
             self._free_slot(self._slots.pop(key))
@@ -928,6 +1028,15 @@ class _Target(RasterContext):
         right, bottom = self._unit(right + 1, bottom + 1)
         return {"left": left, "top": top, "right": right, "bottom": bottom}
 
+    def _thin_box(self, name, a):
+        """The box of a rectangle with a pen of one pixel or of a figure without one, whose edges are rounded up."""
+        pen = self._painter().realized_pen
+        thin = pen.cosmetic and (name == "rectangle" or self._state.pen.style == PS_NULL)
+        figure = BoxFigures(self._state).figure(name, a, pen) if thin and not self.as_windows else None
+        if figure is None:
+            return None
+        return dict(zip(("left", "top", "right", "bottom"), self._unit_box(*figure.box.pixels), strict=True))
+
     def _radials(self, a):
         """The ends of an arc, which a WMF always draws counterclockwise."""
         ends = [self._place(a[f"{end}_x"], a[f"{end}_y"]) for end in ("start", "end")]
@@ -952,7 +1061,7 @@ class _Target(RasterContext):
             else:
                 self._polygons((self._figure(figure.path, close=True),))
             return
-        fields = self._box(a)
+        fields = self._thin_box(name, a) or self._box(a)
         if name == "round_rect":
             world = self.mapping.device_world
             scales = (Fraction(world[index]) * unit for index, unit in zip((0, 3), self._units, strict=True))
@@ -1120,6 +1229,11 @@ class _Target(RasterContext):
         if region is None:
             return
         region = region.whole()
+        if not self.as_windows:
+            frame = (a["width"], a["height"]) if "width" in a else None
+            brush = self._slot_of(a["brush"]) if "brush" in a else None
+            self._draw_region(call.name, self._drawn_region(region, frame), brush)
+            return
         drawn = self._drawn_region(region, None) if self.mapping.rotated else region.transformed(self._pixel)
         rectangles = tuple(self._unit_box(*box) for box in drawn.rectangles())
         geometry = region_record(_Rectangles(rectangles if self.page is None else tuple(sorted(rectangles, key=_row))))
@@ -1135,6 +1249,24 @@ class _Target(RasterContext):
         self._write(fixed.DeleteObject(slot))
         heapq.heappush(self._free, self._slots.pop("region"))
 
+    def _draw_region(self, name, drawn, brush=None):
+        """Draw pixels with the brush of a slot, with the one that is selected or by inverting them."""
+        rectangles = (
+            tuple(max(-LARGEST_UNIT, min(LARGEST_UNIT, edge)) for edge in self._unit_box(*box))
+            for box in drawn.rectangles()
+        )
+        rectangles = sorted((box for box in rectangles if box[0] < box[2] and box[1] < box[3]), key=_row)
+        if not rectangles:
+            return
+        slot = self._slot("region", variable.CreateRegion(_region(region_record(_Rectangles(tuple(rectangles))), True)))
+        if name == "invert_region":
+            self._write(fixed.InvertRegion(slot))
+        elif brush is None:
+            self._write(fixed.PaintRegion(slot))
+        else:
+            self._write(fixed.FillRegion(region=slot, brush=brush))
+        self._free_slot(self._slots.pop("region"))
+
     _apply_paint_region = _apply_fill_region
     _apply_invert_region = _apply_fill_region
     _apply_frame_region = _apply_fill_region
@@ -1149,9 +1281,8 @@ class _Target(RasterContext):
             if not self.as_windows:
                 self._stamp(call, self._transfer_corners(a))
             return
-        adjusted = self._state.color_adjustment != NEUTRAL and self._state.stretch_mode == HALFTONE
-        if adjusted and not self.as_windows and a.get("rop", SRCCOPY) == SRCCOPY and a.get("source"):
-            self._stamp(call, self._transfer_corners(a))  # In its final colours, which a WMF can't adjust.
+        if not self.as_windows and self._needs_picture(call):
+            self._stamp(call, self._transfer_corners(a))
             return
         try:
             if self.mapping.rotated or call.name == "plg_blt":
@@ -1161,7 +1292,22 @@ class _Target(RasterContext):
         except RejectedBitmap:
             pass
 
+    def _needs_picture(self, call):
+        """Whether only a picture of what a transfer draws is the same: in its final colours, or turned."""
+        a, name = call.kwargs, call.name
+        source = a.get("source")
+        if name == "plg_blt" or name == "mask_blt" and (a["mask"] or self.mapping.rotated):
+            return self.mapping.rotated or name == "plg_blt" or not self._unscaled
+        if source is None or not uses_source(a.get("rop", SRCCOPY)):
+            return False
+        adjusted = self._state.color_adjustment != NEUTRAL and self._state.stretch_mode == HALFTONE
+        return adjusted or self.mapping.rotated or _is_run_length(source)
+
     def _transfer_corners(self, a):
+        if "points" in a:
+            upper_left, upper_right, lower_left = a["points"]
+            lower_right = tuple(b + c - o for o, b, c in zip(*a["points"], strict=True))
+            return self._mapped_path((upper_left, upper_right, lower_right, lower_left))
         x, y, width, height = a["x"], a["y"], a["width"], a["height"]
         return self._mapped_path(((x, y), (x + width, y), (x + width, y + height), (x, y + height)))
 
@@ -1183,21 +1329,18 @@ class _Target(RasterContext):
         if width * height > self.max_bitmap_pixels:
             self.lose(f"A WMF has no record for {call.name}, and it is too large for a picture")
             return
-        dark, light = (self._drawn(call, (left, top), width, height, paper=paper) for paper in (0, 255))
+        dark, light = (self._stamped(call, left, top, width, height, paper) for paper in (0, 255))
         if dark == light:
             passes = [(SRCCOPY, dark)]
         else:
-            # White where the call leaves the paper, black where it draws.
-            seen = bytearray(len(dark))
-            for at in range(0, len(dark), 3):
-                if dark[at : at + 3] != light[at : at + 3]:
-                    if any(dark[at : at + 3]) or light[at : at + 3] != b"\xff\xff\xff":
-                        self.lose(f"A WMF has no record for {call.name}, which mixes colours with those below")
-                        return
-                    seen[at : at + 3] = b"\xff\xff\xff"
-            if all(seen):
+            # Every operation gives a bit of the paper, its opposite, 0 or 1.
+            kept = bytes(map(xor, dark, light))
+            if call.name == "alpha_blend" and set(kept) - {0, 255}:
+                self.lose("A WMF has no record for alpha_blend, which mixes colours with those below")
                 return
-            passes = [(SRCAND, bytes(seen)), (SRCPAINT, dark)]
+            if all(byte == 255 for byte in kept) and not any(dark):
+                return
+            passes = [(SRCAND, kept), (SRCINVERT, dark)]
         x, y = self._unit(left, top)
         far = self._unit(left + width, top + height)
         place = {"x": x, "y": y, "width": far[0] - x, "height": far[1] - y}
@@ -1205,17 +1348,23 @@ class _Target(RasterContext):
             picture = encode_dib24(RGBBitmap(width, height, pixels))
             self._pass(place, rop, picture, src_width=width, src_height=height)
 
+    def _stamped(self, call, left, top, width, height, paper):
+        """What a call draws there. Where the dither of its colours starts depends on the place in the picture."""
+        x, y = (
+            (edge - start) % size for edge, start, size in zip((left, top), self._bounds, DITHER_SIZE, strict=False)
+        )
+        pixels = self._drawn(
+            call, (left - x, top - y), width + x, height + y, rop=None, paper=paper, clip=self._state.clip
+        )
+        row = 3 * (width + x)
+        return b"".join(pixels[at + 3 * x : at + row] for at in range(row * y, len(pixels), row))
+
     def _turned(self, call):
         """A turned picture is written as one of the box around it, clipped to its outline."""
         a = call.kwargs
         if call.name == "pat_blt" and uses_source(a["rop"]) or call.name == "mask_blt" and not self._masks(a):
             return
-        if call.name == "plg_blt":
-            upper_left, upper_right, lower_left = a["points"]
-            lower_right = tuple(b + c - o for o, b, c in zip(*a["points"], strict=True))
-            corners = self._mapped_path((upper_left, upper_right, lower_right, lower_left))
-        else:
-            corners = self._transfer_corners(a)
+        corners = self._transfer_corners(a)
         left, top, right, bottom = _around(corners)
         if max(-left, -top, right, bottom) > 0x7FFF:
             self.lose(f"The place of this {call.name} is too far away for a WMF")
@@ -1286,14 +1435,14 @@ class _Target(RasterContext):
     def _picture(self, call, origin, width, height, **drawing):
         return encode_dib24(RGBBitmap(width, height, self._drawn(call, origin, width, height, **drawing)))
 
-    def _drawn(self, call, origin, width, height, *, rop=SRCCOPY, paper=0):
-        """The pixels of a box when only this call draws there."""
+    def _drawn(self, call, origin, width, height, *, rop=SRCCOPY, paper=0, clip=NO_CLIP):
+        """The pixels of a box when only this call draws there, with another ``rop`` unless that is None."""
         surface = Surface(width, height, (paper, paper, paper))
         context = RasterContext.lent(surface, limits=self.limits, geometry=self._geometry_budget)
         x, y = self.mapping.viewport_origin
         mapping = replace(self.mapping, viewport_origin=(x - origin[0], y - origin[1]))
-        context._state = replace(self._state, mapping=mapping, clip=ClipRegion())
-        arguments = call.kwargs | ({"rop": rop} if "rop" in call.kwargs else {})
+        context._state = replace(self._state, mapping=mapping, clip=_moved_clip(clip, origin))
+        arguments = call.kwargs | ({"rop": rop} if "rop" in call.kwargs and rop is not None else {})
         context.invoke(Call(call.name, tuple(arguments.items())))
         return context.image.convert("RGB").tobytes()
 
@@ -1419,15 +1568,16 @@ class _Target(RasterContext):
         if self._state.recording_path and a["text"]:
             self._text_to_path(*prepared, a["options"])
             return
+        if not self.as_windows:
+            self._write_text(a)
+            return
         text, options = a["text"], a["options"] & ~ETO_IGNORELANGUAGE
         steps = [(advance, 0) for advance in a["advances"]]
         if options & ETO_PDY:
             steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
         data, steps = self._encoded(text, steps, options)
         x, y = a["x"], a["y"]
-        state = self._state.text_state
-        spaced = not self.as_windows and (any(state.justification) or state.character_extra)
-        if not steps and (spaced or self.mapping.rotated):
+        if not steps and self.mapping.rotated:
             steps = [(advance, 0) for advance in self.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
         moved = self._state.text_state.alignment & TA_UPDATECP
         if moved:
@@ -1451,6 +1601,75 @@ class _Target(RasterContext):
             self._state.text_ended(layout.position, layout.fixed_position)
 
     _apply_text_out = _apply_ext_text_out
+
+    def _write_text(self, a):
+        """Write a text whose letters are where the EMF has them, on a line that turns as its does."""
+        text, options = a["text"], a["options"] & ~ETO_IGNORELANGUAGE
+        state = self._state.text_state
+        layout = None
+        try:
+            layout, rectangle = self.prepare_text(a)
+        except UnsupportedOperation:
+            rectangle = a["rectangle"]
+        if layout == TextLayout() and rectangle is None:
+            return  # GDI can't make the font or fails otherwise.
+        steps = [(advance, 0) for advance in a["advances"]]
+        if options & ETO_PDY:
+            steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
+        data, steps = self._encoded(text, steps, options)
+        along = self._fit_font()
+        if not steps and (any(state.justification) or state.character_extra or self.mapping.rotated or self._warped):
+            steps = [(advance, 0) for advance in self.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
+        x, y = a["x"], a["y"]
+        moved = state.alignment & TA_UPDATECP
+        if moved:
+            self._started()
+            x, y = self.mapping.text_end(self._start_point())
+        box, clipped = None, False
+        if a["rectangle"] is not None and options & (ETO_OPAQUE | ETO_CLIPPED):
+            if isinstance(rectangle, TurnedRectangle) and not _square(rectangle.corners):
+                outline = PolygonRegion((rectangle.corners,), WINDING).clipped(LARGEST_CLIP)
+                if options & ETO_OPAQUE:
+                    self._fill_region(outline, self._state.background_color)
+                if options & ETO_CLIPPED:
+                    clipped = True
+                    clip = self._state.clip
+                    self._write(fixed.SaveDC())
+                    self._state.clip = clip.combine(outline, RGN_AND, LARGEST_CLIP)
+                    self._write_clip()
+                    self._state.clip = clip
+                options &= ~(ETO_OPAQUE | ETO_CLIPPED)
+            else:
+                left, top, right, bottom = a["rectangle"]
+                box = *self._place(left, top), *self._place(right, bottom)
+        left, top = self._place(x, y)
+        if along is None:
+            advances = self._advances(x, y, steps, options)
+        else:
+            advances = self._lengths(steps, along, options)
+        self._write(variable.ExtTextOut(left, top, data, options, box, advances))
+        if clipped:
+            self._write(fixed.RestoreDC(-1))
+        if moved:
+            self._position = None  # The letters of a WMF end somewhere near.
+            if layout is None:
+                self.lose("Where the text ends is not known")
+            else:
+                self._state.text_ended(layout.position, layout.fixed_position)
+
+    def _fill_region(self, drawn, color):
+        color = 0x01000000 | color.index if isinstance(color, PaletteIndex) else int.from_bytes(bytes(color), "little")
+        slot = self._slot("filling", fixed.CreateBrushIndirect(BS_SOLID, color, 0))
+        self._draw_region("fill_region", drawn, slot)
+        self._free_slot(self._slots.pop("filling"))
+
+    def _lengths(self, steps, along, options):
+        """The advances along a line that is turned, and away from it."""
+        length = hypot(*along) * float(self._units[0])
+        ends = [(0, 0), *accumulate(steps, lambda sums, step: (sums[0] + step[0], sums[1] + step[1]))]
+        ends = [tuple(round_half_away(Fraction(value * length)) for value in end) for end in ends]
+        rounded = [value for start, end in pairwise(ends) for value in (end[0] - start[0], end[1] - start[1])]
+        return tuple(rounded if options & ETO_PDY else rounded[::2])
 
     def _encoded(self, text, steps, options):
         """The bytes of the text in the code page of its font, and an advance for each."""
@@ -1491,6 +1710,35 @@ class _Target(RasterContext):
             places.append(self._place(x, y))
         rounded = [value for start, end in pairwise(places) for value in (end[0] - start[0], start[1] - end[1])]
         return tuple(rounded[::2] if single else rounded)
+
+
+def _is_run_length(bitmap):
+    try:
+        return "RLE" in Compression(DIBHeader.read(bitmap.data).compression).name
+    except ValueError:  # A number that names none.
+        return False
+
+
+def _moved_clip(clip, origin):
+    """A clip in the pixels of a picture that starts at a place."""
+    if clip == NO_CLIP:
+        return clip
+    region = clip.within(LARGEST_CLIP)
+    moved = [
+        (left - origin[0], top - origin[1], right - origin[0], bottom - origin[1])
+        for left, top, right, bottom in region.rectangles()
+    ]
+    return NO_CLIP.combine(RegionMask.from_rectangles(tuple(moved)), RGN_AND, LARGEST_CLIP)
+
+
+def _square(corners):
+    (x0, y0), (x1, y1), (x2, y2), _ = corners
+    return x0 == x1 and y1 == y2 or y0 == y1 and x1 == x2
+
+
+def _angle(vector):
+    """The angle of a direction on the page in 1/10 degrees."""
+    return round(degrees(atan2(-vector[1], vector[0])) * 10) % 3600
 
 
 def _row(box):

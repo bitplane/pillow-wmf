@@ -15,6 +15,7 @@ from .constants import (
 from .face_metrics import character_glyph
 from .font_scaler import default_em_height, fix
 from .freetype_face import UnrealizedFont
+from .gdi_math import sincos_degrees
 from .mapping import CONVERSION_LIMIT, rounded
 from .numeric import float32
 from .raster_state import DrawingState
@@ -452,6 +453,20 @@ class TextRealization:
         # GM_ADVANCED rotates glyphs by the orientation and lays the baseline
         # along the escapement; compatible records use the escapement for both.
         return request, (m11, m12, m21, m22), em_width, notional_matrix
+
+    def device_em(self):
+        """The selected font's request and face, and in device pixels an em across, an em up and a logical unit along
+        the baseline: None for a font that is no outline one."""
+        request, face, _ = self._selected()
+        if not face.outline:
+            return request, face, None
+        request, (m11, m12, m21, m22), _, notional_matrix = self._glyph_frame(request, face)
+        angle = request.escapement if self._compatible_text() else request.orientation
+        rows = notional_matrix(angle)
+        across, up = ([float(row) * face.units_per_em for row in rows[at::2]] for at in (0, 1))
+        sine, cosine = sincos_degrees(request.escapement % 3600 / 10)
+        along = float(m11) * cosine - float(m21) * sine, float(m12) * cosine - float(m22) * sine
+        return request, face, (across, up, along)
 
     def _stand_ins(self, request, face, characters):
         """The face drawing each character that an outline ``face`` lacks under a transform, and its font request.
