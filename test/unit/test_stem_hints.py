@@ -214,6 +214,23 @@ def test_stems_are_compared_with_few_of_the_widths_that_a_font_lists(widths, em,
     assert grid([(0, stem)], em, widths=widths)(stem) == [expected]
 
 
+@pytest.mark.parametrize(
+    ("other", "em", "smoothed", "expected"),
+    [
+        ((20, 80), 28, False, [0, 5, 0, 2.22]),
+        ((20, 140), 24, False, [0, 4, 0, 3.11]),
+        ((100, 160), 24, False, [0, 4, 2.22, 4]),
+        ((20, 80), 28, True, [0, 5.04, 0, 2.24]),
+        ((20, 200), 21, True, [0, 3.36, 0, 3.78]),
+        ((20, 260), 21, True, [0, 3.36, 0.42, 5.04]),  # The second stem is wider.
+        ((60, 120), 10, True, [0, 1.8, 0.6, 1.2]),  # The edges aren't close.
+    ],
+)
+def test_close_edges_of_stems_that_overlap_share_a_place(other, em, smoothed, expected):
+    """As the edges of bars are in Windows' pictures."""
+    assert grid([(0, 180), other], em, smoothed=smoothed)(0, 180, *other) == pytest.approx(expected, abs=0.02)
+
+
 def test_three_equal_stems_stay_evenly_spaced():
     stems = (0, 100), (230, 330), (460, 560)
     assert grid(stems, 14)(0, 230, 460) == [0, 3, 7]

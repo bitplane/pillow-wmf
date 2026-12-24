@@ -9,6 +9,7 @@ its book on Type 1 fonts.
 from dataclasses import dataclass
 from fractions import Fraction
 from io import BytesIO
+from itertools import combinations
 from math import ceil, floor, inf
 from threading import Lock
 from typing import NamedTuple
@@ -35,6 +36,9 @@ NARROW_SHARE = Fraction(2, 3)
 # A standard stem thinner than a pixel is drawn as wide as one, and tops that go to a zone of the font's family rise by
 # half of the difference, but by no more than this.
 MOST_RAISED = Fraction(3, 8)
+# Edges of two stems that overlap are close where less than this share of the wider stem is between them. In Windows'
+# pictures 1/9 is close and 2/9 isn't.
+CLOSE = Fraction(1, 6)
 LEAST = Fraction(1, 1 << 20)
 # Without smoothing, what lies outside of all stems is whole parts of a pixel away from the nearest: so many to a pixel.
 # It gives up this share of what that stem was made wider by. Any from 3/16 to 19/96 does.
@@ -189,6 +193,11 @@ class StemGrid:
         self._stems = sorted(filter(None, (self._placed(low, high, zones) for low, high in stems)))
         for group in groups:
             self._space(sorted(group))
+        self._overlaps = [
+            (stem, other)
+            for stem, other in combinations(self._stems, 2)
+            if stem[0] < other[0] < min(stem[1], other[1]) and other[1] - other[0] <= stem[1] - stem[0]
+        ]
 
     def _nearest(self, place, parts=1):
         """The edge of a pixel, or of one of the ``parts`` of it, that is nearest to a place."""
@@ -265,6 +274,25 @@ class StemGrid:
         return (place if self._smoothed else place - LEAST) / self._scale
 
     def _place(self, value):
+        """Where a coordinate goes, in pixels. Close edges of two stems that overlap share a place if each stem alone
+        would have its edge there and the later isn't wider."""
+        for (low, high, start, end), (inner, until, inner_start, inner_end) in self._overlaps:
+            close = (high - low) * CLOSE
+            upper = min(high, until)
+            starts = start == inner_start and inner - low < close
+            ends = end == inner_end and 0 <= high - until < close
+            if starts and low <= value <= inner:
+                return start
+            if ends and until <= value <= high:
+                return end
+            if (starts or ends) and inner < value < upper:
+                begin = start if starts else self._placed_in_first(inner)
+                stop = end if ends else self._placed_in_first(upper)
+                return begin + (value - inner) * (stop - begin) / Fraction(upper - inner)
+        return self._placed_in_first(value)
+
+    def _placed_in_first(self, value):
+        """Where the first of the stems that has a coordinate takes it, or those nearest to it."""
         before = after = None
         for stem in self._stems:
             low, high, start, end = stem
