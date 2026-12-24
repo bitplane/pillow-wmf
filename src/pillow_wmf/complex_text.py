@@ -1218,8 +1218,8 @@ class ComplexRun:
         for width in self._logical_widths():
             total += width
             extents.append(total)
-        if any(item.strike is not self.strike for item in self.items):
-            layout = replace(layout, background=None)  # Text that another face draws records no bounds.
+        if self.context.unbounded_fallback and any(item.strike is not self.strike for item in self.items):
+            layout = replace(layout, background=None)
         if not self.alignment.updates:
             layout = replace(layout, position=None, fixed_position=None)
         return replace(layout, extents=tuple(extents))

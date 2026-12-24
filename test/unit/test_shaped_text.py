@@ -57,9 +57,10 @@ def drawn(face, text, **options):
     return ink(written(RasterContext(480, 96, fonts=fonts, background="white"), face, text, **options).image)
 
 
-def recorded(faces, text):
+def recorded(faces, text, **options):
     """The bounds and the widths in the record of a text in the first of the faces."""
-    data = written(Recorder(fonts=FontCollection(faces)), faces[0], text).to_bytes(frame=(0, 0, 1000, 1000))
+    recorder = Recorder(fonts=FontCollection(faces), **options)
+    data = written(recorder, faces[0], text).to_bytes(frame=(0, 0, 1000, 1000))
     ((bounds, _, widths),) = (record for record in SCRIPT["text_records"](data) if isinstance(record[0], list))
     return bounds, widths
 
@@ -114,7 +115,10 @@ def test_emoji_come_from_the_font_for_them(text, widths):
     glyphs = {".notdef": (None, 1000, (0, 0, 900, 900))}
     glyphs |= {f"u{ord(one):X}": (ord(one), 1373, (0, 0, 1300, 1000)) for one in (FACE, THUMB)}
     emoji = FontFace(font_bytes("Segoe UI Emoji", glyphs, "", unicode=1, pages=1, windows=(1300, 400)))
-    assert recorded([face, emoji], text) == ([0, 0, -1, -1], widths)
+    assert recorded([face, emoji], text, as_windows=True) == ([0, 0, -1, -1], widths)
+    # Windows leaves the bounds out, without which a recording can open as an empty picture.
+    (left, top, right, bottom), ours = recorded([face, emoji], text)
+    assert ours == widths and (left, right) == (60, 59 + sum(widths)) and top < 70 < bottom
     fonts = FontCollection([face, emoji])
     picture = written(RasterContext(480, 96, fonts=fonts, background="white"), face, text)
     assert ink(picture.image) != drawn(face, text)
