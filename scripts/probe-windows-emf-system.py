@@ -53,6 +53,11 @@ SIGNATURES = {
     "SetGraphicsMode": "i:pi",
     "SetWorldTransform": "i:pp",
     "SetMapMode": "i:pi",
+    "SetWindowExtEx": "i:piip",
+    "SetViewportExtEx": "i:piip",
+    "IntersectClipRect": "i:piiii",
+    "BeginPath": "i:p",
+    "GetStockObject": "p:i",
     "MoveToEx": "i:piip",
     "LineTo": "i:pii",
     "SetICMMode": "i:pi",
@@ -243,6 +248,12 @@ def poly_texts():
     yield "turned", poly_text(plain, second, before=[("SetGraphicsMode", 2), ("SetWorldTransform", ROTATED)])
     yield "escapement", poly_text(plain, second, escapement=300)
     yield "opaque-mode", poly_text(plain, second, before=[("SetBkMode", 2)])
+    yield "path", poly_text(plain, second, before=[("BeginPath",)])
+    yield "clip", poly_text(plain, second, before=[("IntersectClipRect", 0, 0, 55, 55)])
+    yield "clip-first", poly_text(plain, second, before=[("IntersectClipRect", 45, 45, 99, 99)])
+    yield "opaque-path", poly_text((10, 40, "AB", 2, box, None), second, before=[("BeginPath",)])
+    yield "empty-opaque-first", poly_text((10, 40, "", 2, (70, 80, 90, 100), None), second)
+    yield "empty-opaque-narrow", poly_text((10, 40, b"", 2, box, None), (50, 60, b"B", 0, None, None), wide=False)
 
 
 def with_space(*steps, wide=True, make=None):
@@ -310,6 +321,22 @@ def color_spaces():
 
     yield "as-object", as_object
 
+    def replaced(*, stock=False, delete="DeleteColorSpace"):
+        """Delete a space in the file that is no longer set, and then see which slot the next object gets."""
+
+        def call(dc):
+            normal, first = g.GetColorSpace(dc), g.CreateColorSpaceW(color_space())
+            second = normal if stock else g.CreateColorSpaceW(color_space(intent=2))
+            results = [bool(g.SetColorSpace(dc, first)), bool(g.SetColorSpace(dc, second))]
+            results.append(getattr(g, delete)(first))
+            return [*results, bool(g.SelectObject(dc, g.CreateSolidBrush(255)))]
+
+        return call
+
+    yield "deleted-replaced", replaced()
+    yield "deleted-reset", replaced(stock=True)
+    yield "deleted-as-object", replaced(delete="DeleteObject")
+
 
 def icm():
     for mode in (0, 1, 2, 3, 4, 5, -1):
@@ -358,6 +385,7 @@ def icm():
     yield "correct-off", correct(True, on=False)
     yield "correct-unselected", correct(False)
     yield "correct-range", correct(True, 1, 9)
+    yield "correct-stock", lambda dc: [g.ColorCorrectPalette(dc, g.GetStockObject(15), 0, 2)]
     yield "correct-none", calls(("ColorCorrectPalette", None, 0, 1))
 
 
@@ -415,7 +443,7 @@ def pixel_formats():
     yield "gls-bounded", calls(("GdiAddGlsRecord", 8, b"abcdefgh", struct.pack("<4i", 30, 31, 90, 91)))
 
 
-def multiformats(extra=()):
+def multiformats(extra=(), output=(0, 0, 128, 128)):
     """The comment that has a picture as an EMF and as others, each (signature, version, data)."""
     picture = Metafile.build([fixed.Rectangle(40, 40, 60, 60)], bounds=(40, 40, 59, 59), frame=FRAME).to_bytes()
     formats = [*extra, (0x464D4520, 0x10000, picture)]
@@ -423,7 +451,7 @@ def multiformats(extra=()):
     for signature, version, content in formats:
         table += struct.pack("<4I", signature, version, len(content), offset + len(data))
         data += content
-    return struct.pack("<4sI4iI", b"GDIC", 0x40000004, 0, 0, 128, 128, len(formats)) + table + data
+    return struct.pack("<4sI4iI", b"GDIC", 0x40000004, *output, len(formats)) + table + data
 
 
 PLUS_HEADER = struct.pack("<HHII4I", 0x4001, 1, 28, 16, 0xDBC01002, 1, 96, 96)
@@ -464,6 +492,18 @@ def comments():
     for name, given in COMMENTS.items():
         yield name, calls(*(("GdiComment", len(data), data) for data in given))
     yield "null", calls(("GdiComment", 4, None))
+    # Which of its rectangles count in the bounds of the file, and in what units.
+    doubled = ("SetMapMode", 8), ("SetWindowExtEx", 50, 50, None), ("SetViewportExtEx", 100, 100, None)
+    clip = (("IntersectClipRect", 0, 0, 64, 64),)
+    for place, output in {"far": (90, 110, 140, 150), "reversed": (140, 150, 90, 110), "empty": (3, 3, 3, 3)}.items():
+        given = {
+            "group": struct.pack("<4sI4iI", b"GDIC", 2, *output, 0),
+            "multiformats": multiformats(output=output),
+            "multiformats-none": struct.pack("<4sI4iI", b"GDIC", 0x40000004, *output, 0),
+        }
+        for name, data in given.items():
+            for state, before in {"": (), "-doubled": doubled, "-clipped": clip}.items():
+                yield f"{name}-{place}{state}", calls(*before, ("GdiComment", len(data), data))
 
 
 def played():
