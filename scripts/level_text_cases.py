@@ -1,4 +1,4 @@
-"""Level Unicode text on stretched pages: runs of several scripts, and underlined words.
+"""Level text on stretched pages: runs of several scripts, underlined words, and lines in ordinary letters.
 
 The language pack draws text of several scripts in a part for each, from places in whole logical units. An en space
 doesn't make it take the Unicode text of an ordinary font, though no code page has one. The windows are
@@ -39,6 +39,45 @@ WORD_STYLES = (
     {"font": UNDERLINED, "mode": 2},
     {"font": STRUCK, "mode": 2, "alignment": RIGHT},
 )
+# Text of the ANSI code page: its size and window, on which its line or the text after it would be a pixel or more off
+# by another rule. The fonts take turns, then come four texts in bytes.
+LINE_FONTS = (KERNED_WHOLE, WHOLE) * 14 + (KERNED_WHOLE, WHOLE, OUTLINE, OUTLINE)
+LINE_ALIGNMENTS = LEFT, RIGHT, CENTER, UPDATE, UPDATE | RIGHT, UPDATE | CENTER
+LINES = (
+    ("dorf", 9, (100, 110)),
+    ("A nab", 11, (100, 142)),
+    ("Bill", 7, (85, 85)),
+    ("candy", 9, (100, 110)),
+    ("rTil", 10, (100, 142)),
+    ("lazy", 8, (85, 85)),
+    ("Mor-", 7, (96, 110)),
+    ("il A", 10, (100, 142)),
+    ("A Vl", 8, (142, 85)),
+    ("Hand", 11, (100, 110)),
+    ("rTil", 11, (100, 142)),
+    ("A nab", 10, (100, 85)),
+    ("AB d", 7, (96, 110)),
+    ("x yz", 8, (100, 142)),
+    ("Bill", 9, (100, 85)),
+    ("Ab-c", 8, (85, 110)),
+    ("dorf", 9, (100, 142)),
+    ("candy", 10, (100, 85)),
+    ("fill", 7, (85, 110)),
+    ("Hand", 11, (100, 142)),
+    ("ox d", 8, (142, 85)),
+    ("abc", 9, (100, 110)),
+    ("VdM", 9, (96, 142)),
+    ("lazy", 7, (100, 85)),
+    ("Mor-", 9, (85, 110)),
+    ("candy", 11, (100, 142)),
+    ("rTil", 10, (100, 85)),
+    ("candy", 9, (100, 110)),
+    ("ox d", 10, (85, 142)),
+    ("A B", 11, (100, 85)),
+    ("A A B", 8, (100, 110)),
+    ("B A B", 10, (85, 142)),
+)
+CODED_ALIGNMENTS = LEFT, UPDATE, UPDATE, UPDATE | RIGHT
 SCRIPT_WINDOWS = (
     *((100, 60), (110, 150), (120, 100), (90, 150), (90, 110), (80, 110), (120, 60), (150, 70)),
     *((60, 90), (130, 140), (60, 110), (130, 140), (100, 90), (90, 70), (100, 130), (90, 120)),
@@ -68,6 +107,24 @@ def _words():
         yield Run(" ", turn=0) if number == 7 else run
 
 
+def _lines():
+    """Each alignment with a line under and through the text, on paper and without, in both fonts."""
+    for number, (text, size, window) in enumerate(LINES):
+        pair, coded = number // 2, number >= 28
+        yield Run(
+            text,
+            turn=0,
+            family=LINE_FONTS[number],
+            size=size,
+            window=window,
+            length=22,
+            alignment=BASELINE | (CODED_ALIGNMENTS[number - 28] if coded else LINE_ALIGNMENTS[pair % 6]),
+            opaque=number // 4 % 2 == 0 if not coded else number % 2 == 0,
+            font=STRUCK if (number % 2 if coded else (pair + number // 12) % 2) else UNDERLINED,
+            coded=coded,
+        )
+
+
 def _rows(runs, columns, top, height):
     """The runs in rows, each around the middle of its place."""
     for number, run in enumerate(runs):
@@ -81,3 +138,4 @@ def _rows(runs, columns, top, height):
 def emf_cases():
     yield "emf-text-level-scripts", emf(_rows(_scripts(), 4, 0, 16))
     yield "emf-text-level-lines", emf(_rows(_words(), 3, 0, 18))
+    yield "emf-text-level-ansi", emf(_rows(_lines(), 4, 0, 16))
