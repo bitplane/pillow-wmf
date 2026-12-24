@@ -838,6 +838,7 @@ class FontFace:
                 smoothing=size.smoothing,
                 compatible=not size.natural_widths,
                 symmetric=cleartype_rows > 1,
+                bold=size.bold and size.smoothing == "cleartype",
             )
             with FREETYPE:
                 font = Face.outlines(self.data, index=self.index) if answered is None else Face.outlines(answered)

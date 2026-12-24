@@ -512,15 +512,11 @@ class TransformedFont(OutlineFont):
                 plain, fitted = self._fitted_contours(index, scale)
             except (ft.FT_Exception, UnsupportedOperation):
                 return contours
-        finer = self._stripes_along(index)
 
         def place(own, before, after):
             """FreeType rounds other than the driver: a point that stays, or moves by whole pixels, keeps the driver's
             place."""
-            if (after - before) % 64:
-                # Rounded up a glyph, where its pixels have parts, it stays close to its place.
-                return own if finer else after
-            return own + after - before
+            return after if (after - before) % 64 else own + after - before
 
         return [
             [(place(x, u, p), place(y, v, q), on) for (x, y, on), ((u, v), _), ((p, q), _) in zip(*points, strict=True)]
@@ -546,7 +542,8 @@ class TransformedFont(OutlineFont):
         }
         key = tuple(kind.values())
         if key not in self._fitted:
-            data = self.programs(smoothing=self.smoothing, symmetric=self.cleartype_rows > 1, **kind)
+            bold = self.embolden and self.smoothing == "cleartype"
+            data = self.programs(smoothing=self.smoothing, symmetric=self.cleartype_rows > 1, bold=bold, **kind)
             with FREETYPE:
                 self._fitted[key] = Face.outlines(self.data, index=self.index) if data is None else Face.outlines(data)
         face = self._fitted[key]
