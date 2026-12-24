@@ -231,10 +231,12 @@ def _alpha_blend(record):
     height = dib_height(record.bitmap_info)
     if not (source[2] and source[3]) and record.src_width and record.src_height and height is not None:
         # The stretch of a source the transform leaves no pixels of paints
-        # nothing into the buffer it blends from, which stays black.
+        # nothing into the buffer it blends from, which stays black. As for
+        # any blend, the source has to lie inside the bitmap.
         constant, alpha = record.blend >> 16 & 255, record.blend >> 24
-        (width,) = struct.unpack_from("<i", info_header(record.bitmap_info), 4)
-        inside = 0 <= source[0] <= width and 0 <= source[1] <= abs(height)
+        x, y, across, down = source
+        width = DIBHeader.read(record.bitmap_info).width
+        inside = min(source) >= 0 and x + across <= width and y + down <= abs(height)
         if record.blend & 0x100 or not inside or (constant == 255 and not alpha):
             return
         source = 0, 0, 1, 1

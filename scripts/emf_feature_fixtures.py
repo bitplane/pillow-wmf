@@ -972,6 +972,29 @@ def blend_sources(d):
         )
 
 
+def blends_of_nothing(d):
+    """AlphaBlend whose source transform leaves no rows: first all of the bitmap, then from further right.
+
+    One row for each header and kind of table: a BITMAPINFOHEADER and a BITMAPCOREHEADER with palette
+    indexes, and the latter with colours. The last cell of a row blends the whole bitmap.
+    """
+    transfer_background(d)
+    indexed, bits = palette_dib(1, 16, 12, (13, 16), lambda x, y: (x // 4 + y // 4) % 2)
+    core = struct.pack("<IHHHH", 12, 16, 12, 1, 1)
+    sources = (
+        (DIB_PAL_COLORS, indexed),
+        (DIB_PAL_COLORS, core + indexed[40:]),
+        (DIB_RGB_COLORS, core + bytes((0, 0, 255, 255, 0, 0, 0, 0))),  # Two of padding: the blocks fill a record.
+    )
+    for row, (usage, info) in enumerate(sources):
+        fields, data = source_fields(bitmaps.AlphaBlend, (info, bits))
+        fields |= {"usage": usage, "width": 16, "height": 12, "src_width": 16, "src_height": 12, "blend": 0x00800000}
+        for column, src_x in enumerate((0, 8, 16, 17, 600, None)):
+            place = {"x": 4 + 20 * column, "y": 8 + 40 * row}
+            place |= {} if src_x is None else {"src_x": src_x, "src_m22": 0.01}
+            d.add(bitmaps.AlphaBlend(**fields | place, data=data))
+
+
 def scan_bands(d):
     """SetDIBitsToDevice records carrying partial scan bands of a 16x12 DIB.
 
@@ -4109,6 +4132,7 @@ FEATURES = (
     ("source-transforms", source_transforms, (128, 51)),
     ("palette-sources", palette_sources, (128,)),
     ("blend-sources", blend_sources, (128,)),
+    ("blends-of-nothing", blends_of_nothing, (128,)),
     ("scan-bands", scan_bands, (128, 51)),
     ("offset-ties", offset_ties, (128,)),
     ("tip-tie", runpy.run_path(str(Path(__file__).with_name("tip_tie_cases.py")))["plain"], (128,)),
