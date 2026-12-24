@@ -7,6 +7,7 @@ import pytest
 from pillow_wmf import RasterContext
 from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.constants import BLACKONWHITE, COLORONCOLOR, HALFTONE, SRCCOPY
+from pillow_wmf.objects import BitmapData
 from pillow_wmf.turned_transfer import Placement
 
 SIZE = 24
@@ -107,3 +108,24 @@ def test_a_clip_with_gaps_hides_only_its_own_pixels(kind):
     for hole in holes:
         expected.paste(blank.crop(hole), hole)
     assert drawn(*holes) == expected
+
+
+@pytest.mark.parametrize("turn", ((1, 0, 0, 1, 0, 0), (0.8, 0.5, -0.5, 0.8, 9, 2)))
+def test_a_damaged_source_does_not_stop_an_operation_that_ignores_it(turn):
+    damaged = BitmapData("dib", COLORS.data[:20])
+    calls = (
+        lambda dc: dc.pat_blt(0, 0, 14, 14, 0x5A0049),
+        lambda dc: dc.stretch_dib(0, 0, 14, 14, 0, 0, 12, 12, 0x5A0049, 0, damaged),
+        lambda dc: dc.dib_bit_blt(0, 0, 14, 14, 0, 0, 0x5A0049, damaged),
+        lambda dc: dc.dib_stretch_blt(0, 0, 14, 14, 0, 0, 12, 12, 0x5A0049, damaged),
+        lambda dc: dc.mask_blt(0, 0, 14, 14, 0, 0, 0x5A0049, damaged),
+    )
+    drawn = set()
+    for call in calls:
+        context = RasterContext(SIZE, SIZE)
+        context.select_object(context.create_brush(0, 0x3060C0, 0))
+        context.set_graphics_mode(2)
+        context.set_world_transform(*turn)
+        call(context)
+        drawn.add(context.image.tobytes())
+    assert len(drawn) == 1 and set(drawn.pop()) != {255}
