@@ -12,6 +12,7 @@ import struct
 from pathlib import Path
 
 import far_box_fixtures
+import far_clip_fixtures
 import swapped_box_fixtures
 import universal_font
 from emf_drawing import EXTENTS, Drawing
@@ -1790,10 +1791,10 @@ def nested_reset(d):
     d.add(fixed.LineTo(d.u(100), d.u(124)))
 
 
-def embedded_emf(records, **header):
+def embedded_emf(records, size=(128, 128), **header):
     """A comment with an EMF of these records, which plays 1:1 with a drawing of 128 units."""
     data = Metafile.build(records, **{"frame": (0, 0, 3388, 3383)} | header).to_bytes()
-    header = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 128, 128, 1)
+    header = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, *size, 1)
     return variable.Comment(header + struct.pack("<4I", 0x464D4520, 0x00010000, len(data), 44) + data)
 
 
@@ -4209,6 +4210,7 @@ FEATURES = (
     ("stroke-bounds", stroke_bounds, (128,)),
     ("far-boxes", far_box_fixtures.far_boxes, (128,)),
     ("far-rectangles", far_box_fixtures.far_rectangles, (128,)),
+    ("far-clips", far_clip_fixtures.far_clips(embedded_emf, region_data), (128,)),
     ("low-gammas", low_gammas, (128,)),
     ("color-adjustment-combos", color_adjustment_combos, (128,)),
     ("background-mode-values", background_mode_values, (128,)),

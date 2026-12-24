@@ -21,7 +21,7 @@ from .constants import (
     MM_TEXT,
     MM_TWIPS,
 )
-from .numeric import float32, half_away, int32, trunc_div
+from .numeric import float32, half_away, int32, trunc_div, wrapped_pixel
 
 # GDI converts single-precision results to integers only below this magnitude.
 CONVERSION_LIMIT = 2**32
@@ -45,6 +45,11 @@ def fixed(value: float) -> int:
         return 0
     magnitude = floor(magnitude + 0.5)
     return -magnitude if value < 0 else magnitude
+
+
+def fixed_translation(value: float) -> int:
+    """``fixed`` for a translation. GDI takes the pixels of one that is too large for sixteenths of them."""
+    return fixed(value) if abs(value) * 16 < CONVERSION_LIMIT else fixed(value / 16)
 
 
 def _sixteenths(value) -> int:
@@ -308,9 +313,11 @@ class Mapping:
         scale_x, scale_y = self.linear_scale
         return rounded(x * scale_x), rounded(y * scale_y)
 
-    def clip_point(self, x: int, y: int) -> tuple[int, int]:
-        """Rectangular clip edges use the driver's fixed-point transform."""
-        return self.edge_point(x, y)
+    def clip_points(self, points) -> list[tuple[int, int]]:
+        """The pixels of a clip's corners. Their 28.4 positions wrap in 32 bits, but nothing maps them on an identity."""
+        if self.identity:
+            return list(points)
+        return [(wrapped_pixel(x) + self.rtl, wrapped_pixel(y)) for x, y in self.fixed_points(points)]
 
     def edge_point(self, x: int, y: int) -> tuple[int, int]:
         """Map half-open device edges, rather than inclusive pixel centres."""
@@ -339,14 +346,16 @@ class Mapping:
         if self.rotated:
             m11, m12, m21, m22, dx, dy = self.device_world
             return (
-                fixed(float32(float32(x * m11) + float32(y * m21))) + fixed(dx),
-                fixed(float32(float32(x * m12) + float32(y * m22))) + fixed(dy),
+                fixed(float32(float32(x * m11) + float32(y * m21))) + fixed_translation(dx),
+                fixed(float32(float32(x * m12) + float32(y * m22))) + fixed_translation(dy),
             )
         (scale_x, origin_x), (scale_y, origin_y) = self._transform()
         if scale_x == scale_y == 1:
             # A unit scale is a translation, applied to integers exactly.
-            return _sixteenths(x) + fixed(origin_x), _sixteenths(y) + fixed(origin_y)
-        return fixed(float32(x * scale_x)) + fixed(origin_x), fixed(float32(y * scale_y)) + fixed(origin_y)
+            return _sixteenths(x) + fixed_translation(origin_x), _sixteenths(y) + fixed_translation(origin_y)
+        return fixed(float32(x * scale_x)) + fixed_translation(origin_x), fixed(
+            float32(y * scale_y)
+        ) + fixed_translation(origin_y)
 
     def shape_edges(self, left: int, right: int, *, twice=False) -> tuple[int, int]:
         """The logical edges that GDI maps for those of a shape.
@@ -392,7 +401,7 @@ class Mapping:
                 return starmap(self.fixed_point, points)
             # ``fixed_point`` for each point, with the transform realized once.
             (scale_x, origin_x), (scale_y, origin_y) = self._transform()
-            origin_x, origin_y = fixed(origin_x), fixed(origin_y)
+            origin_x, origin_y = fixed_translation(origin_x), fixed_translation(origin_y)
             if scale_x == scale_y == 1:
                 return ((_sixteenths(x) + origin_x, _sixteenths(y) + origin_y) for x, y in points)
             return ((fixed(float32(x * scale_x)) + origin_x, fixed(float32(y * scale_y)) + origin_y) for x, y in points)
@@ -404,7 +413,7 @@ class Mapping:
         if self.rotated:
             sums = (float32(float32(x * a) + float32(y * b)) for x, y in points for a, b in ((m11, m21), (m12, m22)))
             if not all(map(isfinite, sums)):
-                yield from repeat((fixed(dx), fixed(dy)), len(points))
+                yield from repeat((fixed_translation(dx), fixed_translation(dy)), len(points))
                 return
         last, quarter = [0, 0], self.rotated and m11 == m22 == 0
         for x, y in points:
@@ -415,13 +424,13 @@ class Mapping:
                     across = float32(float32(x * m11) + float32(y * m21))
                     if abs(across) * 16 < CONVERSION_LIMIT:
                         last[0] = fixed(across)
-                yield last[0] + fixed(dx), last[1] + fixed(dy)
+                yield last[0] + fixed_translation(dx), last[1] + fixed_translation(dy)
                 continue
             for axis, product in enumerate((y * m21, x * m12) if quarter else (x * m11, y * m22)):
                 product = float32(product)
                 if abs(product) * 16 < CONVERSION_LIMIT:
                     last[axis] = fixed(product)
-            yield last[0] + fixed(dx), last[1] + fixed(dy)
+            yield last[0] + fixed_translation(dx), last[1] + fixed_translation(dy)
 
     def _linear(self):
         """The linear part of the logical-to-device transform: m11, m12, m21, m22."""

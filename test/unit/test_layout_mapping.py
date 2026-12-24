@@ -220,7 +220,7 @@ def test_points_clip_edges_and_displacements_have_distinct_contracts():
     mapping = Mapping()
     mapping.set_layout(1)
     assert mapping.device_point(8, 5) == (119, 5)
-    assert mapping.clip_point(8, 5) == (120, 5)
+    assert mapping.clip_points([(8, 5)]) == [(120, 5)]
     assert mapping.clip_displacement(3, 2) == (-3, 2)
     assert mapping.vector(3, 2) == (-3, 2)
 

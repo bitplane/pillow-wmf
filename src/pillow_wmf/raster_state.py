@@ -494,7 +494,8 @@ class DrawingState:
         """What IntersectClipRect or ExcludeClipRect changes the clip by, or None if the call fails."""
         mapping = self.mapping
         if not mapping.rotated:
-            edges = *mapping.clip_point(left, top), *mapping.clip_point(right, bottom)
+            first, second = mapping.clip_points(((left, top), (right, bottom)))
+            edges = *first, *second
             return None if too_far(edges) else RegionMask.from_rectangles((edges,))
         if too_far((left, top, right, bottom)):
             return None
@@ -503,9 +504,9 @@ class DrawingState:
         # ExcludeClipRect keeps them in 28.4.
         corners = ((left, top), (right, top), (right, bottom), (left, bottom))
         if name == "intersect_clip_rect":
-            polygon = [tuple(16 * value for value in mapping.device_point(*point)) for point in corners]
+            polygon = [(16 * x, 16 * y) for x, y in mapping.clip_points(corners)]
         else:
-            polygon = [mapping.fixed_point(*point) for point in corners]
+            polygon = [(int32(x), int32(y)) for x, y in mapping.fixed_points(corners)]
         if too_tall((polygon,)):
             return None
         sides = zip(polygon, polygon[1:] + polygon[:1], strict=True)
