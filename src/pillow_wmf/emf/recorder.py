@@ -69,7 +69,6 @@ from ..limits import (
     DEFAULT_MAX_PAINTED_PIXELS,
 )
 from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
-from ..mapping import fixed as to_fixed
 from ..numeric import float32, int32
 from ..objects import BitmapData, FontRequest, PlayedSource, RegionGeometry
 from ..paint import uses_source
@@ -89,7 +88,7 @@ from ..raster_state import (
     make_pen,
     pen_style,
 )
-from ..stroke import frame_pen, realize_pen, stroke_reach, widened_box
+from ..stroke import frame_pen, is_hairline, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
 from ..text_preparation import text_path_figures
 from ..trace import TraceContext
@@ -377,9 +376,10 @@ class _State(DrawingState):
         pen = self.pen_object
         geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
         geometric = geometric and bool(pen.realize[1]["style"] & 0x00010000)
-        width = abs(pen.width * self.mapping.linear_scale[0])
-        # A plain pen narrower than a pixel and a half draws a one-pixel line.
-        thin = 0 < width <= 1 if geometric else to_fixed(width) < 24
+        if geometric:
+            thin = 0 < abs(pen.width * self.mapping.linear_scale[0]) <= 1
+        else:
+            thin = is_hairline(pen.width, self.mapping)
         if pen.style == PS_NULL or thin:
             return (0, 0)
         miter_limit = self.miter_limit if pen.miter or (frame and not geometric) else None
@@ -1122,7 +1122,7 @@ class Recorder(TraceContext):
         width, pen = 0, state.pen_object
         if pen.style == PS_INSIDEFRAME:
             geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
-            if not realize_pen(pen.width, *state.mapping.linear_scale, geometric=geometric).cosmetic:
+            if geometric or not is_hairline(pen.width, state.mapping):
                 width, inner = pen.width, box
         if state.mapping.graphics_mode == GM_COMPATIBLE and not width:
             if not state.world_transformed:
