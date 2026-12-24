@@ -500,10 +500,67 @@ def _spans(crossings):
     return out
 
 
+def _area(contour):
+    """The signed area of a contour of corners and control points: positive if it turns clockwise, y down."""
+    return sum(
+        x * next_y - next_x * y
+        for (x, y, *_), (next_x, next_y, *_) in zip(contour, contour[1:] + contour[:1], strict=True)
+    )
+
+
+def _cut_apart(boxes, axis):
+    """Boxes, (least x, least y, greatest x, greatest y, ...), in the groups that gaps along ``axis`` part."""
+    groups, reach = [], None
+    for box in sorted(boxes, key=lambda box: box[axis]):
+        if reach is None or box[axis] > reach:
+            groups.append([])
+            reach = box[axis + 2]
+        groups[-1].append(box)
+        reach = max(reach, box[axis + 2])
+    return groups
+
+
+def _by_orientation(contours, closed):
+    """An outline's contours in the parts that ``scan_outline`` takes, each with whether it is closed.
+
+    A contour that turns against those around it is a hole in them. One that lies by itself is not.
+    """
+    areas = [_area(contour) for contour in contours]
+    if not any(area < 0 if closed else area > 0 for area in areas):
+        return [(contours, closed)]
+    boxes = []
+    for number, contour in enumerate(contours):
+        xs, ys = ([point[axis] for point in contour] for axis in (0, 1))
+        boxes.append((min(xs), min(ys), max(xs), max(ys), number))
+    parts, groups = {True: [], False: []}, [(boxes, 0, False)]
+    while groups:
+        group, axis, whole = groups.pop()
+        found = _cut_apart(group, axis)
+        if len(found) > 1 or not whole:
+            # Cut across the other axis next, until neither has a gap.
+            groups += [(piece, 1 - axis, len(found) == 1) for piece in found]
+            continue
+        numbers = [box[-1] for box in group]
+        area = sum(areas[number] for number in numbers)
+        parts[area > 0 if area else closed] += numbers
+    return [([contours[number] for number in sorted(numbers)], way) for way, numbers in parts.items() if numbers]
+
+
+def _scanned_apart(scan, parts, *, points=(), **control):
+    """What ``scan`` finds in each of the ``parts`` of an outline, in a glyph bitmap with room for all of them."""
+    points = [
+        *points,
+        *(point for contours, _ in parts for contour in contours for point in contour if len(point) == 2),
+    ]
+    for contours, closed in parts:
+        yield from scan(contours, closed=closed, points=points, **control)
+
+
 def scan_outline(
     contours,
     *,
     closed,
+    oriented=False,
     dropout=True,
     across=True,
     stubs=True,
@@ -517,8 +574,9 @@ def scan_outline(
 
     A pixel is covered when its centre lies inside the outline by the nonzero
     rule. A centre exactly on the outline is covered when ``closed`` (the
-    font's own orientation) and not when the outline is mirrored. Dropout
-    control then fills, along every row and column centre line, each stretch
+    font's own orientation) and not when the outline is mirrored. With
+    ``oriented`` that is by itself for each part of the outline that turns the
+    other way. Dropout control then fills, along every row and column centre line, each stretch
     of interior that holds no pixel centre (including vertices that only touch
     the line, and edges that do so unless the outline is mirrored): the pixel to
     the left or below, or the other neighbour when that one lies outside the
@@ -536,6 +594,12 @@ def scan_outline(
     """
     if touched:
         return {(column, row) for row, start, stop in touched_runs(contours, scale) for column in range(start, stop)}
+    if oriented:
+        parts = _by_orientation(contours, closed)
+        if len(parts) > 1:
+            control = {"dropout": dropout, "across": across, "stubs": stubs, "smart": smart, "postscript": postscript}
+            return set(_scanned_apart(scan_outline, parts, points=points, scale=scale, **control))
+        ((contours, closed),) = parts
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
     segments = _segments(contours)
@@ -748,7 +812,7 @@ def touched_runs(contours, scale=(1, 1)):
     return _merged(pieces)
 
 
-def covered_runs(contours, *, closed, dropout=True, touched=False, scale=(1, 1), **control):
+def covered_runs(contours, *, closed, oriented=False, dropout=True, touched=False, scale=(1, 1), **control):
     """``scan_outline``'s pixels as runs along each row: (row, first column, column after the last).
 
     Without dropout control a closed outline's runs come straight from its
@@ -757,6 +821,14 @@ def covered_runs(contours, *, closed, dropout=True, touched=False, scale=(1, 1),
     """
     if touched:
         return touched_runs(contours, scale)
+    if oriented:
+        parts = _by_orientation(contours, closed)
+        if len(parts) > 1:
+            pieces = defaultdict(list)
+            for row, start, stop in _scanned_apart(covered_runs, parts, dropout=dropout, scale=scale, **control):
+                pieces[row].append((start, stop))
+            return _merged(pieces)
+        ((contours, closed),) = parts
     if dropout or not closed:
         # Sorting the pixels themselves would take most of the time of a large glyph.
         columns = defaultdict(list)
@@ -836,10 +908,10 @@ def offset_contours(contours, scale, offsets):
     ]
 
 
-def scaled_contours(outline, scale, offsets=None, *, rows=None):
-    """A FreeType outline in font units, y up, through the driver's ``scale`` as 26.6 contours, y down: see
-    ``offset_contours`` and ``scan_contours``."""
-    stage = offset_contours(raw_contours(outline), scale, offsets)
+def scaled_contours(raw, scale, offsets=None, *, rows=None):
+    """Contours in font units, y up, through the driver's ``scale`` as 26.6 contours, y down: see ``offset_contours``
+    and ``scan_contours``."""
+    stage = offset_contours(raw, scale, offsets)
     raw = ([(scale.place(x, y), on) for x, y, on in contour] for contour in stage)
     return scan_contours(raw, rows)
 

@@ -1,4 +1,4 @@
-"""Build ``test/fonts/parts.ttf``, whose letters are parts that have a scale, or that lend their metrics.
+"""Build ``test/fonts/parts*.ttf``, whose letters are parts that have a scale, or that lend their metrics.
 
 The em is 2048 units, so at 16 pixels to the em a unit is half a 64th of a
 pixel. ``SCALES`` has the parts with a scale: each letter is a stack of bars, a
@@ -8,9 +8,9 @@ result is rounded otherwise. In ``A`` the bars have no scale: they end a 64th
 before the middle of a pixel, on it and a 64th after it, twice.
 
 In ``BORROWED`` a post stands a pixel and a half right of its side bearing, in
-a letter with another post that stands on its own. The font has no
-instructions. The geometry is original and dedicated to the public domain
-under CC0 1.0.
+a letter with another post that stands on its own. The parts of the hinted font
+have instructions, which touch a point and move none. The geometry is original
+and dedicated to the public domain under CC0 1.0.
 """
 
 from io import BytesIO
@@ -19,7 +19,9 @@ from math import floor
 from pathlib import Path
 
 FAMILY = "Pillow WMF Parts"
-FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/parts.ttf"
+HINTED_FAMILY = "Pillow WMF Parts Hinted"
+FONTS = Path(__file__).resolve().parents[1] / "test/fonts"
+FACES = {FAMILY: FONTS / "parts.ttf", HINTED_FAMILY: FONTS / "parts-hinted.ttf"}
 EM, PPEM, PIXEL = 2048, 16, 128
 ROUND, METRICS = 0x4, 0x200
 BARS = 6
@@ -103,7 +105,32 @@ def _stack(ends):
     return _simple([(0, end, PIXEL * row, PIXEL * (row + 1)) for row, end in enumerate(ends)])
 
 
-def font_bytes():
+def _program(text):
+    from fontTools.ttLib.tables.ttProgram import Program
+
+    program = Program()
+    program.fromAssembly(text.split("\n"))
+    return program
+
+
+def _hinted(font):
+    """Give the parts instructions that say that their first point is where it is."""
+    from fontTools.ttLib import newTable
+
+    # An empty function, and a control value program that keeps dropout control off.
+    for tag, text in (("fpgm", "PUSH[] 0\nFDEF[]\nENDF[]"), ("prep", "PUSH[] 0\nSCANCTRL[]")):
+        font[tag] = newTable(tag)
+        font[tag].program = _program(text)
+    table = font["glyf"]
+    for name in table.glyphs:
+        if table[name].numberOfContours > 0:
+            table[name].program = _program("SVTCA[0]\nPUSH[] 0\nMDAP[0]")
+    limits = font["maxp"]
+    limits.maxZones, limits.maxFunctionDefs, limits.maxStackElements = 2, 1, 16
+    limits.maxSizeOfInstructions = 16
+
+
+def font_bytes(family=FAMILY):
     from fontTools.fontBuilder import FontBuilder
 
     glyphs = {
@@ -131,13 +158,13 @@ def font_bytes():
         {name: (ADVANCE, bearings.get(name, getattr(table[name], "xMin", 0))) for name in glyphs}
     )
     builder.setupHorizontalHeader(ascent=EM, descent=-256, lineGap=0)
-    compact = FAMILY.replace(" ", "")
+    compact = family.replace(" ", "")
     builder.setupNameTable(
         {
-            "familyName": FAMILY,
+            "familyName": family,
             "styleName": "Regular",
             "uniqueFontIdentifier": f"{compact}-Regular-1",
-            "fullName": FAMILY,
+            "fullName": family,
             "psName": f"{compact}-Regular",
             "version": "Version 1.000",
             "licenseDescription": "Original test geometry dedicated to the public domain under CC0 1.0.",
@@ -157,6 +184,8 @@ def font_bytes():
         ulCodePageRange2=0,
     )
     builder.setupPost()
+    if family == HINTED_FAMILY:
+        _hinted(builder.font)
     # Fixed timestamps keep the font byte-for-byte reproducible.
     builder.font["head"].created = builder.font["head"].modified = 3786912000
     stream = BytesIO()
@@ -165,5 +194,6 @@ def font_bytes():
 
 
 if __name__ == "__main__":
-    FONT_PATH.write_bytes(font_bytes())
-    print(FONT_PATH)
+    for family, path in FACES.items():
+        path.write_bytes(font_bytes(family))
+        print(path)

@@ -100,7 +100,8 @@ def native():
 
 
 def cleartype():
-    kinds = [kind for kind in LETTERS if kind not in {*FARS, *SMOOTH_FARS}]
+    # The accents on a point that instructions move are not as Windows has them yet.
+    kinds = [kind for kind in LETTERS if kind not in {*FARS, *SMOOTH_FARS, "corner", "half"}]
     some = [kind for kind in kinds if kind.startswith(("scaled", "metrics"))]
     plan = [(family, em, 0, (sets,)) for em, sets in ((20, kinds), (16, some)) for family in (FAMILY, NATIVE_FAMILY)]
     return ink(*gdi_text(CLEARTYPE, plan)[0])

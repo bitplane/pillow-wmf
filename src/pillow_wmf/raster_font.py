@@ -18,6 +18,7 @@ from .freetype_face import (
     FREETYPE,
     Face,
     UnrealizedFont,
+    design_contours,
     dropout_control,
     halves_up,
     hinting_target,
@@ -260,7 +261,8 @@ class RasterFont(RealizedFont):
             grids = offset_grids(scale.turn, cleartype=self.smoothing == "cleartype")
             offsets = self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
         rows = self.cleartype_rows if self.smoothing == "cleartype" else None
-        contours = scaled_contours(self.font.glyph.outline, scale, offsets, rows=rows)
+        raw, _ = design_contours(self.font, index, self.composites, offsets)
+        contours = scaled_contours(raw, scale, offsets, rows=rows)
         return contours, sampled_bold(bold_strength(self.pixels_per_em)) if self.synthetic_bold else (0, 0)
 
     def _hinted_glyph(self, index, advance, masks, max_pixels):
@@ -385,7 +387,9 @@ class RasterFont(RealizedFont):
             )
         if not self.smoothing:
             contours = device_contours(slot.outline) if samples is None else samples[0]
-            mask = pixel_mask(scan_outline(contours, closed=True, **control), index, max_pixels)
+            mask = pixel_mask(
+                scan_outline(contours, closed=True, oriented=not self.postscript, **control), index, max_pixels
+            )
             return mask.size, mask.bearing, mask.pixels
         # Smoothed ink is sampled as GDI samples it.
         rows = self.cleartype_rows if self.smoothing == "cleartype" else None
@@ -394,6 +398,7 @@ class RasterFont(RealizedFont):
             contours,
             self.smoothing,
             closed=True,
+            oriented=not self.postscript,
             **control,
             rows=self.cleartype_rows,
             bold=bold,

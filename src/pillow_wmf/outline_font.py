@@ -9,17 +9,25 @@ import freetype as ft
 from .binary import ResourceLimitError
 from .components import UNROUNDED, offset_grids, scaled_offsets
 from .embolden import embolden, postscript_turned, turned_contours
-from .freetype_face import FREETYPE, Face, UnrealizedFont, dropout_control
+from .freetype_face import FREETYPE, Face, UnrealizedFont, design_contours, dropout_control
 from .glyph import Glyph, pixel_mask
 from .numeric import half_away
 from .outline_scan import (
     offset_contours,
-    raw_contours,
     scan_contours,
     scan_outline,
     sign,
     spread,
 )
+
+
+def _mirror(stage, parts, scale, offsets) -> None:
+    """Put the points of mirrored parts where ``mirrored_place`` has them."""
+    for number, (part, points) in parts.items():
+        if part.mirrored:
+            left = offsets[number][2]
+            places = (part.mirrored_place(*scale.scale(*point)) + left for point in points)
+            stage[number] = [(x, y, on) for x, (_, y, on) in zip(places, stage[number], strict=True)]
 
 
 @dataclass
@@ -166,8 +174,11 @@ class OutlineFont:
             scale = self._glyph_scaler(index)
             if scale is None or not outline.n_contours:
                 return index, [], True
-            raw = list(raw_contours(outline, 64 if arcs else self.pieces))
-        stage = offset_contours(raw, scale, self._component_offsets(index, scale))
+            offsets = self._component_offsets(index, scale)
+            raw, parts = design_contours(self._ft_face(), index, self.composites, offsets, 64 if arcs else self.pieces)
+        stage = offset_contours(raw, scale, offsets)
+        if scale.fitted and not arcs:
+            _mirror(stage, parts, scale, offsets)
         if not arcs:
             stage = self._instructed(index, scale, stage)
         if bold is None:
@@ -214,5 +225,6 @@ class OutlineFont:
         scale = self._glyph_scaler(index)
         if scale.diagonal and not self.postscript:
             contours = [[(x + 1, *rest) for x, *rest in contour] for contour in contours]
-        pixels = scan_outline(contours, closed=closed, across=across, **self._dropout_control(index))
+        control = self._dropout_control(index)
+        pixels = scan_outline(contours, closed=closed, oriented=not self.postscript, across=across, **control)
         return pixel_mask(self._finished(pixels, index), index, max_pixels)
