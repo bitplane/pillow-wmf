@@ -159,7 +159,7 @@ def khmer(strike, shaper, text):
             rest[:] = [*rest[-2:], *rest[:-2]]
             below = True
     shown = [first + rest for first, rest in found]
-    glyphs, starts = _shaped(strike, shaper, shown, numbers, across=_KHMER_ENGINE.across, hides=JOINERS)
+    glyphs, starts = shaped(strike, shaper, shown, numbers, across=_KHMER_ENGINE.across, hides=JOINERS)
     return _wide_ends(glyphs, shown), starts
 
 
@@ -178,7 +178,7 @@ def myanmar(strike, shaper, text):
         # A medial ra after the vowel signs stays there.
         found[-1].append(("" if kind == "r" and after not in ("ra", "end") else kind, Shown(text[at], at)))
     shown = [[item for _, item in (cluster if older else _in_order(cluster))] for cluster in found]
-    return _shaped(strike, shaper, shown, numbers, _MYANMAR_WITHIN, _MYANMAR_ACROSS, FORMATTING)
+    return shaped(strike, shaper, shown, numbers, _MYANMAR_WITHIN, _MYANMAR_ACROSS, FORMATTING)
 
 
 def hangul(strike, shaper, text):
@@ -196,7 +196,7 @@ def hangul(strike, shaper, text):
         found[-1].append(Shown(character, kept[source], feature=feature))
     numbers = [cluster_of[at] for at in accumulate(range(len(text)), lambda last, at: at if at in cluster_of else last)]
     across = (shaper.substitutions.FEATURES,) if shaper else ()
-    glyphs, starts = _shaped(strike, shaper, found, numbers, across=across, wide=False)
+    glyphs, starts = shaped(strike, shaper, found, numbers, across=across, wide=False)
     return _wide_ends(glyphs, found), starts
 
 
@@ -229,9 +229,10 @@ def _wide_ends(glyphs, found):
     return glyphs
 
 
-def _shaped(strike, shaper, found, numbers, within=(), across=(), hides=(), wide=True):
+def shaped(strike, shaper, found, numbers, within=(), across=(), hides=(), wide=True):
     """The glyphs of clusters that are in order, and the first one of each character's, by the ``numbers`` of these.
 
+    ``within`` has what is applied to each cluster by itself, or is a function that makes its glyphs of it.
     A zero-width space is a blank, as ``wide`` as a space or without a width.
     """
     entries, shown = [], []
@@ -243,8 +244,11 @@ def _shaped(strike, shaper, found, numbers, within=(), across=(), hides=(), wide
             glyph_class = shaper.substitutions.glyph_class(glyph) if shaper else 0
             cluster.append(Entry(glyph, len(shown), features, glyph_class, (len(shown),)))
             shown.append(item)
-        for stage in within:
-            shaper.substitute(cluster, stage)
+        if callable(within):
+            cluster = within(cluster)
+        else:
+            for stage in within:
+                shaper.substitute(cluster, stage)
         entries += cluster
     for stage in across:
         shaper.substitute(entries, stage)
