@@ -4,18 +4,17 @@ Colours are 16-bit channels clamped to 0xff00. Each channel's plane is held
 as a 64-bit value with 48 fractional bits: its per-pixel and per-row steps
 are the plane's slopes divided by the triangle's doubled area and floored,
 and its value at the top vertex carries a half-unit rounding bias. Rows run
-from the top vertex to the row before the bottom one. Each edge is walked
-with an integer error term; a row starts at the smallest x any edge reaches
-on it, with that edge's colour, and ends before the largest. A horizontal
-edge instead starts its row at its left vertex with the vertex's exact
-colour, without the bias. Pixels step one x at a time and keep each
-channel's top 8 bits.
+from the top vertex to the row before the bottom one, each from the first
+pixel at or after the edge on its left to the one at or after the edge on its
+right. A horizontal edge on top starts its row with the exact colour of its
+left vertex, without the bias. Pixels keep each channel's top 8 bits.
 """
 
 from .numeric import float32, int32, round_away, trunc_div
 
 MASK = (1 << 64) - 1
 ONE = 1 << 48
+LANE = 9  # Bytes for each channel in ``Shading.pixels``.
 
 
 def _mdiv64(a, b, c):
@@ -50,9 +49,68 @@ def _gradient(p1, p2, p3):
     return channels
 
 
-def triangle_spans(corners, top_limit, bottom_limit):
-    """Yield (y, left, right, colours) rows, colours a function of x giving (r, g, b)."""
-    a, b, c = (tuple(v[:2]) + tuple(min(channel, 0xFF00) for channel in v[2:5]) for v in corners)
+def _lanes(values, times=1):
+    """One integer with ``LANE`` bytes for each value modulo 2**64, all of them repeated."""
+    return int.from_bytes(b"".join([(value & MASK).to_bytes(LANE) for value in values]) * times)
+
+
+class Shading:
+    """The colours of a triangle, and of all pixels around it, by three of its vertices and any horizontal edge on top."""
+
+    def __init__(self, first, second, third, flat=None):
+        self.x, self.y = first[:2]
+        self.across, self.down, self.origin = zip(*_gradient(first, second, third), strict=True)
+        self.flat = flat and min(flat)  # Its left vertex.
+
+    def _at(self, x, y):
+        """The channels of one pixel in fixed point."""
+        if self.flat and y == self.flat[1]:
+            return [
+                (value << 48) + step * (x - self.flat[0])
+                for value, step in zip(self.flat[2:], self.across, strict=True)
+            ]
+        return [
+            value + across * (x - self.x) + down * (y - self.y)
+            for value, across, down in zip(self.origin, self.across, self.down, strict=True)
+        ]
+
+    def color(self, x, y):
+        return tuple([value >> 56 & 0xFF for value in self._at(x, y)])
+
+    def pixels(self, boxes):
+        """The RGB bytes of each box.
+
+        A row is one integer, so that a single addition takes all of its pixels to the
+        next row. The 64 bits of each channel have a byte before them for what they
+        carry, which is enough for 255 additions.
+        """
+        widest = max(right - left for left, _, right, _ in boxes)
+        offsets = _lanes(step * index for index in range(widest) for step in self.across)
+        steps = _lanes(self.down, widest)
+        for left, top, right, bottom in boxes:
+            size = LANE * 3 * (right - left)
+            spare = 8 * (LANE * 3 * widest - size)
+            across, down = offsets >> spare, steps >> spare
+            rows = []
+            for y in range(top, bottom):
+                if y == top or (self.flat and y == self.flat[1] + 1):
+                    row = across + _lanes(self._at(left, y), right - left)
+                else:
+                    row += down
+                rows.append(row.to_bytes(size)[1::LANE])
+            yield b"".join(rows)
+
+
+def _crossings(start, end, rows):
+    """The first pixel at or after an edge on each of some rows."""
+    (x, y), (x2, y2) = start[:2], end[:2]
+    width, height = x2 - x, y2 - y
+    return [x - (y - row) * width // height for row in rows]
+
+
+def triangle_rows(corners, top_limit, bottom_limit):
+    """The (y, left, right) rows of a triangle between two limits, and its ``Shading``. Colours are clamped already."""
+    a, b, c = corners
     # Native order: top vertex, then the other two with a positive area.
     low = b
     if a[1] <= b[1]:
@@ -62,85 +120,20 @@ def triangle_spans(corners, top_limit, bottom_limit):
         bottom, a = a, c
     top = a if a[1] < low[1] else low
     middle = low if a[1] < low[1] else a
-
-    def area(p, q, r):
-        return (q[1] - r[1]) * (p[0] - r[0]) - (p[1] - r[1]) * (q[0] - r[0])
-
-    signed = area(top, middle, bottom)
+    signed = (middle[1] - bottom[1]) * (top[0] - bottom[0]) - (top[1] - bottom[1]) * (middle[0] - bottom[0])
     if signed == 0:
-        return
+        return [], None
     if signed < 0:
         middle, bottom = bottom, middle
-    first_row = max(top[1], top_limit)
-    last_row = min(max(middle[1], bottom[1]), bottom_limit)
-    if last_row <= first_row:
-        return
-    rows = [[0x7FFFFFFF, -0x80000000, None] for _ in range(last_row - first_row)]
-    gradient = _gradient(top, middle, bottom)
-    ox, oy = top[0], top[1]
-
-    def colour_at(x, y):
-        return [step_x * (x - ox) + step_y * (y - oy) + origin for step_x, step_y, origin in gradient]
-
-    for p, q in ((top, middle), (middle, bottom), (bottom, top)):
-        if q[1] < p[1]:
-            x0, y0, dx, dy = q[0], q[1], p[0] - q[0], p[1] - q[1]
-        else:
-            x0, y0, dx, dy = p[0], p[1], q[0] - p[0], q[1] - p[1]
-        if dy == 0:
-            if top_limit <= y0 < bottom_limit and 0 <= y0 - first_row < len(rows):
-                left, right = (q, p) if q[0] < p[0] else (p, q)
-                rows[y0 - first_row][:] = [left[0], right[0], [channel << 48 for channel in left[2:5]]]
-            continue
-        if not (y0 <= bottom_limit and top_limit <= y0 + dy):
-            continue
-        count = dy if y0 + dy <= bottom_limit else bottom_limit - y0
-        if dx < 0:
-            whole = (-1 - dx) // dy
-            step, remainder = -whole - 1, (whole + 1) * dy + dx
-        else:
-            step, remainder = dx // dy, dx - (dx // dy) * dy
-        start = remainder * y0 - 1 + (x0 + 1) * dy - y0 * dx
-        offset = start // dy
-        x = step * y0 + offset
-        error = dy - (start - offset * dy) - 1
-        colours = colour_at(x0, y0)
-        row_steps = [step_y + step * step_x for step_x, step_y, _ in gradient]
-        # Rows above the first one drawn are stepped over together: the error
-        # term carries into x once for every multiple of dy it passes.
-        skipped = min(count, max(0, first_row - y0))
-        if skipped:
-            carries, error = divmod(error - skipped * remainder, dy)
-            x += skipped * step - carries
-            colours = [
-                value + skipped * delta - carries * step_x
-                for value, delta, (step_x, _, _) in zip(colours, row_steps, gradient, strict=True)
-            ]
-        index = y0 - first_row + skipped
-        for _ in range(min(count - skipped, len(rows) - index)):
-            if index >= 0:
-                entry = rows[index]
-                if x < entry[0]:
-                    entry[0], entry[2] = x, list(colours)
-                if entry[1] < x:
-                    entry[1] = x
-            colours = [value + delta for value, delta in zip(colours, row_steps, strict=True)]
-            index += 1
-            x += step
-            error -= remainder
-            if error < 0:
-                x += 1
-                colours = [value + step_x for value, (step_x, _, _) in zip(colours, gradient, strict=True)]
-                error += dy
-    steps = [step_x for step_x, _, _ in gradient]
-    for offset, (left, right, start) in enumerate(rows):
-        if start is None or left >= right:
-            continue
-
-        def colour(x, start=start, left=left):
-            return tuple((((value + steps[i] * (x - left)) & MASK) >> 56) for i, value in enumerate(start))
-
-        yield first_row + offset, left, right, colour
+    upper, lower = sorted((middle, bottom), key=lambda vertex: vertex[1])
+    first, last = max(top[1], top_limit), min(lower[1], bottom_limit)
+    if first >= last:
+        return [], None
+    turn = min(max(first, upper[1]), last)
+    long = _crossings(top, lower, range(first, last))
+    short = _crossings(top, upper, range(first, turn)) + _crossings(upper, lower, range(turn, last))
+    rows = [(y, *sorted(ends)) for y, ends in enumerate(zip(long, short, strict=True), first)]
+    return rows, Shading(top, middle, bottom, (top, upper) if top[1] == upper[1] else None)
 
 
 def _midpoint(p, q):
@@ -168,6 +161,14 @@ def mesh_triangles(vertices, meshes, clip):
     drawing stops when either runs out. Drawing clamps the vertices' colours
     to 0xff00 in place, so later midpoints see the clamped values.
     """
+    clamped = [(x, y, min(red, 0xFF00), min(green, 0xFF00), min(blue, 0xFF00)) for x, y, red, green, blue in vertices]
+    xs, ys = [p[0] for p in clamped], [p[1] for p in clamped]
+    if not clamped or (max(xs) - min(xs) < SPLIT_EXTENT and max(ys) - min(ys) < SPLIT_EXTENT):
+        for first, second, third in meshes:
+            corners = clamped[first], clamped[second], clamped[third]
+            if _in_bounds(*corners, clip):
+                yield corners
+        return
     points = [list(v) for v in vertices]
 
     def draw(indexes):
@@ -175,12 +176,6 @@ def mesh_triangles(vertices, meshes, clip):
             points[index][2:5] = [min(channel, 0xFF00) for channel in points[index][2:5]]
         return tuple(tuple(points[index]) for index in indexes)
 
-    xs, ys = [p[0] for p in points], [p[1] for p in points]
-    if not points or (max(xs) - min(xs) < SPLIT_EXTENT and max(ys) - min(ys) < SPLIT_EXTENT):
-        for mesh in meshes:
-            if _in_bounds(*(points[i] for i in mesh), clip):
-                yield draw(mesh)
-        return
     vertex_limit = len(points) + 0x1C
     triangle_limit = len(meshes) + 0x38
     stack = [list(mesh) for mesh in meshes]

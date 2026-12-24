@@ -1,8 +1,14 @@
 """GradientFill. Expected pixels were read back from native fills on a 32-bit DIB."""
 
+import random
+
+import pytest
+
+from pillow_wmf import raster_paint
 from pillow_wmf.emf import variable
 from pillow_wmf.emf.file import Metafile
 from pillow_wmf.emf.records import decode_record
+from pillow_wmf.objects import RegionGeometry
 from pillow_wmf.raster import RasterContext
 
 COLOURS = ((0xF000, 0x1000, 0x2000), (0x0800, 0xE000, 0x4000), (0x3000, 0x2400, 0xF0F0))
@@ -46,6 +52,32 @@ def test_triangle_rows_span_ceiling_edges_and_colours_round_to_16_bits():
     # Blue is 95.999 and 127.997 of 255 exactly: the 16-bit value rounds up.
     assert image.getpixel((33, 25)) == (25, 179, 96)
     assert image.getpixel((26, 30)) == (43, 134, 128)
+
+
+@pytest.mark.parametrize("clipped", [False, True])
+def test_whole_rows_get_the_colours_of_their_pixels(clipped, monkeypatch):
+    rng = random.Random(625)
+
+    def drawn(shapes, single):
+        monkeypatch.setattr(raster_paint, "SINGLE_PIXELS", single)
+        context = RasterContext(90, 200, trace_calls=False)
+        if clipped:
+            stripes = tuple((x, y, x + 9, y + 23) for x in range(0, 90, 13) for y in range(x % 7, 200, 31))
+            context.select_clip_region(context.create_region(RegionGeometry(stripes)))
+        for vertices in shapes:
+            context.gradient_fill(2, vertices, ((0, 1, 2), (1, 2, 3)))
+        return context.image.tobytes()
+
+    def vertices(extent, flat):
+        points = [[rng.randrange(-extent, extent) + 40 for _ in range(2)] for _ in range(4)]
+        points[1][1] = points[0][1] if flat else points[1][1]
+        return tuple(
+            (*point, *(rng.choice((0, 0xFFFF, rng.randrange(1 << 16))) for _ in range(3)), 0) for point in points
+        )
+
+    for _ in range(12):
+        shapes = [vertices(extent, rng.random() < 0.4) for extent in (4, 30, 100, 1500, 40000)]
+        assert drawn(shapes, 0) == drawn(shapes, 1 << 30)
 
 
 NATIVE_TWO_RECTANGLES = bytes.fromhex(
