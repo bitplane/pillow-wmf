@@ -99,9 +99,10 @@ def compare(relative):
         with Image.open(reference) as image:
             native = image.convert("RGB")
         FONTS.substitutions.clear()
-        # As PlayMetaFile drew the reference, without the placeable bounds that ``render`` goes by.
+        # As PlayMetaFile drew the reference: the WMF's own records, not an EMF that they carry, and without the
+        # placeable bounds that ``render`` goes by.
         canvas = RasterContext(*native.size, fonts=FONTS, trace_calls=False)
-        play(data, canvas, strict=True)
+        play(metafile, canvas, strict=True)
         difference = ImageChops.difference(native, canvas.image)
         count = sum(pixel != (0, 0, 0) for pixel in difference.get_flattened_data())
         status = comparison_status(count, FONTS.substitutions)

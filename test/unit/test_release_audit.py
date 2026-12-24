@@ -60,6 +60,20 @@ def test_invalid_record_remains_blocked(tmp_path, load_script):
     assert "differing_pixels" not in result
 
 
+def test_a_wmf_that_carries_an_emf_is_drawn_from_its_own_records(tmp_path, load_script):
+    """As Windows' pictures were: the EMF in the comments shows something else here."""
+    script, carrying = load_script("audit-release.py"), load_script("embedded_emf_cases.py")
+    red_square, comments = carrying["red_square"], carrying["chunks"](carrying["emf"]())
+    data, records = (carrying["wmf"](steps).to_bytes() for steps in ([*comments, red_square], [red_square]))
+    (tmp_path / "128x128").mkdir()
+    (tmp_path / "carrying.wmf").write_bytes(data)
+    size = 64, 64
+    assert render(data, size).tobytes() != render(records, size).tobytes()
+    render(records, size).save(tmp_path / "128x128/carrying.png")
+    script["initialize"](tmp_path, [])
+    assert script["compare"]("carrying.wmf")["status"] == "exact"
+
+
 def test_text_in_a_substituted_font_is_never_exact(tmp_path, load_script):
     script = load_script("audit-release.py")
     (tmp_path / "128x128").mkdir()
