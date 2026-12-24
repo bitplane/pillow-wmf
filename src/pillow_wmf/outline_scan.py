@@ -515,16 +515,16 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
     return covered
 
 
-def smoothed_mask(contours, quality, *, closed, dropout, stubs=True, rows=1, bold=(0, 0), window=None):
-    """An upright glyph's ClearType or grayscale mask, from its contours of 26.6 device points, y down: its size,
-    the offset of its first pixel, its levels and their kind. GDI scans the outline more finely than the pixels
-    (see ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down. Simulated bold smears it by
+def smoothed_mask(contours, smoothing, *, closed, dropout, stubs=True, rows=1, bold=(0, 0), window=None):
+    """An upright glyph's mask in "cleartype" or "gray" ``smoothing``, from its contours of 26.6 device points, y down:
+    its size, the offset of its first pixel and its levels. GDI scans the outline more finely than the pixels (see
+    ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down. Simulated bold smears it by
     ``bold`` (see ``sampled_bold``), and it is cut to a ``window`` of columns (see ``cleartype_levels``)."""
-    across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if quality == 4 else (CLEARTYPE_SAMPLES, rows)
+    across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if smoothing == "gray" else (CLEARTYPE_SAMPLES, rows)
     runs = covered_runs(contours, closed=closed, dropout=dropout, stubs=stubs, scale=(across, down))
-    if quality == 4:
-        return (*gray_levels(runs, bold, window), "gray")
-    return (*cleartype_levels(runs, rows, bold, window), "cleartype")
+    if smoothing == "gray":
+        return gray_levels(runs, bold, window)
+    return cleartype_levels(runs, rows, bold, window)
 
 
 def rounded_over(extent, samples):

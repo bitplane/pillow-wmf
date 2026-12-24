@@ -199,7 +199,7 @@ class Player:
                 continue
             read = record
             if isinstance(record, UnknownRecord):
-                read = interpret_record(record.type, record.flags, record.data, self.limits)
+                read = interpret_record(record.type, record.flags, record.data)
                 if read is None and record_kind == RecordType.SETTSCLIP:
                     read = NOTHING
             if accepted(read):
@@ -226,7 +226,7 @@ class Player:
             with self.graphics.geometry.activate():
                 self.state = replace(self.state, **change(self, record))
         elif isinstance(record, system.SerializableObject):
-            self.effect.set(record.guid, record.effect(self.limits))
+            self.effect.set(record.guid, record.effect())
         elif isinstance(record, fixed.GetDC):
             self.lent = True
         elif isinstance(record, system.MultiFormatStart):

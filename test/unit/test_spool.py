@@ -618,8 +618,8 @@ DAMAGED = {
     "it has no outlines": lambda: changed("accent", "glyf"),
     "it has no name": lambda: changed("accent", "name"),
     "it has no cell": lambda: (FONTS / "broken/no-cell.ttf").read_bytes(),
-    # With a font of the host, these are errors of the drawing.
     "it has no metrics": lambda: changed("layout-hdmx", "hhea"),
+    # With a font of the host, these are errors of the drawing.
     "the em is one that FreeType refuses": lambda: changed(
         "accent", "head", b"\0\1" + bytes(16) + b"\xff\xff" + bytes(34)
     ),

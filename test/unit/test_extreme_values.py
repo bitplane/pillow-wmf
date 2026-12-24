@@ -183,10 +183,10 @@ def test_the_font_driver_holds_scales_in_16_16():
     assert not realizes(box, (1.0, 0, 0, 2**-17))
     assert realizes(box, (1.0, 0, 0, 2**-16))
     assert not realizes(box, (190.0, 0, 0, 190.0))  # A bitmap of 2**35 pixels or more.
-    assert not fills_outlines(device_box(box, (1.6, 0, 0, 0.8)), 3)
-    assert fills_outlines(device_box(box, (0.1, 0, 0, 0.801)), 3)
-    assert fills_outlines(device_box(box, (1.601, 0, 0, 0.1)), 3)
-    assert fills_outlines(device_box(box, (0.1, 0, 0, 0.401)), 5)
+    assert not fills_outlines(device_box(box, (1.6, 0, 0, 0.8)), None)
+    assert fills_outlines(device_box(box, (0.1, 0, 0, 0.801)), None)
+    assert fills_outlines(device_box(box, (1.601, 0, 0, 0.1)), None)
+    assert fills_outlines(device_box(box, (0.1, 0, 0, 0.401)), "cleartype")
 
 
 @pytest.mark.parametrize("height", [MOST, LEAST, -400_000_000])

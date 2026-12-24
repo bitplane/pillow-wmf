@@ -8,7 +8,7 @@ import struct
 from dataclasses import dataclass
 from typing import ClassVar
 
-from ..binary import FormatError, Limits, Reader, pack
+from ..binary import FormatError, Reader, pack
 from .constants import RecordType
 from .records import ENVELOPE_SIZE, OffsetRecord, define, register
 
@@ -137,7 +137,7 @@ class ExtCreatePen(BitmapRecord):
         return pack(self.wire_layout, *(getattr(self, name) for name in self.fields)) + entries + self.data
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         values = dict(zip(cls.fields, reader.unpack(cls.wire_layout), strict=True))
         count = reader.unpack("I")[0]
         if count > reader.remaining // 4:

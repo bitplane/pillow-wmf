@@ -946,7 +946,7 @@ class Playback(Player):
         if isinstance(record, UnknownRecord):
             # Native playback ignores types it does not know, and fails valid
             # records whose contents it cannot use.
-            record = interpret_record(kind, record.data, self.limits)
+            record = interpret_record(kind, record.data)
             if record is None:
                 return True
         if self.cull is not None and isinstance(record, CULLED_RECORDS) and culled(record, self.cull):

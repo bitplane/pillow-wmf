@@ -12,7 +12,7 @@ from dataclasses import dataclass, make_dataclass
 from typing import ClassVar
 
 from .._values import freeze_fields
-from ..binary import FormatError, Limits, Reader, ResourceLimitError, pack
+from ..binary import FormatError, Reader, pack
 from .constants import RecordType
 
 RECORD_CLASSES: dict[RecordType, type["Record"]] = {}
@@ -58,7 +58,7 @@ class FixedRecord(Record):
         return pack(self.wire_layout, *(getattr(self, name) for name in self.fields))
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         values = reader.unpack(cls.wire_layout)
         return cls(**dict(zip(cls.fields, values, strict=True)), trailing=reader.rest())
 
@@ -95,7 +95,7 @@ class OffsetRecord(FixedRecord):
         return whole[offset : offset + size]
 
     @classmethod
-    def read(cls, reader: Reader, limits: Limits):
+    def read(cls, reader: Reader):
         values = reader.unpack(cls.wire_layout)
         return cls(**dict(zip(cls.fields, values, strict=True)), data=reader.rest())
 
@@ -140,21 +140,19 @@ class UnknownRecord:
         return envelope(self.type, self.data)
 
 
-def interpret_record(kind: int, payload: bytes, limits: Limits) -> Record | None:
+def interpret_record(kind: int, payload: bytes) -> Record | None:
     """The typed fields playback reads, even if they cannot reproduce the bytes; None without any."""
     cls = RECORD_CLASSES.get(kind)
     if cls is None:
         return None
     try:
-        return cls.read(Reader(payload), limits)
-    except ResourceLimitError as error:
-        raise ResourceLimitError(f"{cls.kind.name}: {error}") from error
+        return cls.read(Reader(payload))
     except FormatError:
         return None
 
 
-def decode_record(kind: int, payload: bytes, limits: Limits) -> Record | UnknownRecord:
-    record = interpret_record(kind, payload, limits)
+def decode_record(kind: int, payload: bytes) -> Record | UnknownRecord:
+    record = interpret_record(kind, payload)
     if record is None:
         return UnknownRecord(kind, payload)
     # A layout the typed fields cannot express, such as an EOF palette away
