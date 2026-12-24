@@ -177,7 +177,7 @@ def test_stems_are_wider_than_the_usual_width_by_whole_pixels():
     [
         ((130,), 115, 3),  # 2.3 pixels, and 2.6 for the usual width.
         ((130,), 110, 2),  # 0.4 less than usual
-        ((130, 115), 115, 3),  # Usual widths less than a pixel apart count as the first of them.
+        ((130, 115), 115, 3),  # The standard width counts, not another near it.
         ((130, 60), 90, 1),
         ((130, 60, 80), 90, 1),
     ],
@@ -185,6 +185,33 @@ def test_stems_are_wider_than_the_usual_width_by_whole_pixels():
 def test_stems_near_a_usual_width_are_as_wide(widths, stem, expected):
     assert grid([(0, stem)], 20, widths=widths)(stem) == [expected]
     assert grid([(0, stem)], 20, widths=widths, smoothed=True)(stem) == [stem / 50]
+
+
+# What fonts of the Nimbus families list, the standard width first. The widths expected are Windows'.
+SANS_LYING = 81, 43, 46, 53, 57, 61, 68, 73, 78, 81, 91, 101, 104
+BOLD_LYING = 124, 61, 68, 73, 76, 80, 95, 106, 113, 118, 121, 124, 128
+ROMAN_STANDING = 138, 43, 61, 68, 93, 101, 126, 138, 148, 157, 161, 166, 178
+ITALIC_LYING = 33, 23, 29, 33, 37, 41, 45, 49, 56, 63, 67, 72, 77
+
+
+@pytest.mark.parametrize(
+    ("widths", "em", "stem", "expected"),
+    [
+        (SANS_LYING, 23, 68, 1),  # Near 43 and 81, and two thirds of the way.
+        (SANS_LYING, 23, 70, 2),
+        (BOLD_LYING, 25, 90, 2),  # Compared with 106, not with 95.
+        (BOLD_LYING, 25, 93, 3),
+        (BOLD_LYING, 23, 118, 2),
+        (BOLD_LYING, 23, 119, 3),
+        (ROMAN_STANDING, 12, 119, 1),
+        (ROMAN_STANDING, 25, 94, 3),  # 101, not 93
+        (ROMAN_STANDING, 17, 169, 3),  # 178
+        (ITALIC_LYING, 26, 98, 3),  # The standard width is one pixel.
+        (ITALIC_LYING, 22, 64, 1),
+    ],
+)
+def test_stems_are_compared_with_few_of_the_widths_that_a_font_lists(widths, em, stem, expected):
+    assert grid([(0, stem)], em, widths=widths)(stem) == [expected]
 
 
 def test_three_equal_stems_stay_evenly_spaced():
