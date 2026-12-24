@@ -628,7 +628,7 @@ class TextRuns(TextRealization):
             # Widths follow the glyphs' own baseline, not the escapement.
             glyph_scale = math.hypot(float(matrix[0]), float(matrix[2])) * 16 * upem / float(em_width)
         widths = tuple(
-            Fraction(drawn.glyph_advance(index, bold=not rotating)[0] + (16 if rotating and drawn.embolden else 0))
+            Fraction(drawn.glyph_advance(index, bold=not rotating)[0] + (16 if rotating and drawn.widened else 0))
             / Fraction(glyph_scale)
             for drawn, index in letters
         )

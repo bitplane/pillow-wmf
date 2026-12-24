@@ -11,19 +11,22 @@ from its exact place. An em of 32768 pixels or more wraps.
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from math import floor, isqrt
+from math import floor, isqrt, radians, tan
 
 from .mapping import rounded
 from .numeric import efloat_sqrt, float32, half_away, int32
 
 DPI = 96
-# The 16.16 share of y that a simulated italic shears x by: of TrueType outlines, and of PostScript ones, ten degrees.
+# The 16.16 share of y that a simulated italic shears x by, of TrueType outlines.
 OBLIQUE = 0x5700
-POSTSCRIPT_OBLIQUE = 0x2D24
 
 
-def simulated_slant(postscript: bool) -> int:
-    return POSTSCRIPT_OBLIQUE if postscript else OBLIQUE
+def postscript_slant(italic_angle: float) -> int:
+    """That share of PostScript outlines: by the angle that the font itself gives, or by 10 degrees if it gives none.
+
+    Windows was only asked about a font that leans to the right, so the 10 degrees also stand in for other angles.
+    """
+    return round(tan(radians(-italic_angle if 0 < -italic_angle <= 45 else 10)) * 0x10000)
 
 
 def _saturated(value):

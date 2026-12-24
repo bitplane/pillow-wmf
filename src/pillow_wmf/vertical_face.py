@@ -53,26 +53,32 @@ def sideways_characters(codepages: int) -> frozenset[str]:
     }
 
 
-def other_forms(font, *, postscript: bool) -> dict[int, int]:
-    """The glyphs for vertical text by those they replace, from a font's GSUB table.
+def vertical_feature(font, *, postscript: bool):
+    """The feature of a font's GSUB table with the glyphs for vertical text, or None.
 
-    Windows takes them from the first ``vert`` in the table, whatever script that is for, and only where they are
-    listed one by one (format 2). For PostScript outlines it takes those of ``vrt2`` in either format.
+    Windows takes the first ``vert``, whatever script that is for. For PostScript outlines it takes ``vrt2``, and
+    offers no vertical face without it.
     """
     table = font["GSUB"].table if "GSUB" in font else None
     if table is None or not (table.FeatureList and table.LookupList):
-        return {}
-    first = {}
-    for record in table.FeatureList.FeatureRecord:
-        first.setdefault(record.FeatureTag, record.Feature)
-    feature = postscript and first.get("vrt2") or first.get("vert")
+        return None
+    tag = "vrt2" if postscript else "vert"
+    return next((record.Feature for record in table.FeatureList.FeatureRecord if record.FeatureTag == tag), None)
+
+
+def other_forms(font, *, postscript: bool) -> dict[int, int]:
+    """The glyphs for vertical text by those they replace.
+
+    Windows takes only those that are listed one by one (format 2), but for PostScript outlines either format.
+    """
+    feature = vertical_feature(font, postscript=postscript)
     if feature is None:
         return {}
     data, forms = font.getTableData("GSUB"), {}
     lookups = unpack_from(">H", data, 8)[0]
     for number in feature.LookupListIndex:
         lookup = lookups + unpack_from(">H", data, lookups + 2 + 2 * number)[0]
-        for place, subtable in enumerate(table.LookupList.Lookup[number].SubTable):
+        for place, subtable in enumerate(font["GSUB"].table.LookupList.Lookup[number].SubTable):
             at = lookup + unpack_from(">H", data, lookup + 6 + 2 * place)[0]
             if hasattr(subtable, "ExtSubTable"):
                 subtable, at = subtable.ExtSubTable, at + unpack_from(">L", data, at + 4)[0]

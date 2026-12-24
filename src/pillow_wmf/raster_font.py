@@ -7,9 +7,11 @@ from math import ceil, floor, inf
 from threading import Lock
 
 import freetype as ft
+from PIL import Image
 
 from .binary import ResourceLimitError
 from .components import offset_grids, scaled_offsets
+from .embolden import postscript_repeats, repeated
 from .face_metrics import ScaledWidths, character_glyph
 from .font_scaler import OBLIQUE, scaler
 from .freetype_face import FREETYPE, Face, UnrealizedFont, dropout_control, load_glyph, load_placed, unpack_bitmap
@@ -88,6 +90,7 @@ class RasterFont:
     synthetic_italic: bool = False
     # The 16.16 share of y that a simulated italic shears x by.
     slant: int = OBLIQUE
+    postscript: bool = False
     decorations: tuple[tuple[int, int], ...] = ()
     background_cell: tuple[int, int] = (0, 0)
     # The ascent and descent TA_TOP and TA_BOTTOM move a quarter-turned run
@@ -199,7 +202,7 @@ class RasterFont:
     def _advance(self, index):
         """A glyph's advance in pixels without simulated styles, and the transformed font that draws it unsmoothed,
         or None where FreeType does."""
-        if not self.hinted:
+        if not self.hinted or self.postscript:
             return self._scaled_advance(index), self.scan_masks
         # Text keeps its width however it is smoothed. If instructions
         # decide on that, they do so without smoothing. Only with
@@ -260,15 +263,17 @@ class RasterFont:
         if bold and cleartype:
             # With ClearType, those that its samples cover.
             plain_end = cleartype_end(Fraction(max(xs)) / 64)
-        if bold and self.quality == 4 and samples is None:
+        # Of PostScript outlines, simulated bold repeats the finished bitmap.
+        repeats = postscript_repeats(ppem) if bold and self.postscript else 0
+        if bold and self.quality == 4 and samples is None and not repeats:
             # Instructions have fitted the outline whose samples simulated bold smears.
             samples = (
                 device_contours(slot.outline, self.slant * italic, cleartype=False),
                 sampled_bold(bold_strength(ppem)),
             )
-        if bold:
+        if bold and not repeats:
             ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
-            advance += bool(advance)  # An advance that rounds to nothing stays so.
+            advance += bool(self.widened and advance)  # An advance that rounds to nothing stays so.
         if italic:
             # Measured native outline shear, distinct from FreeType's
             # default oblique angle. Real-font masks remain approximate.
@@ -281,11 +286,14 @@ class RasterFont:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         channels = 3 if cleartype else 1
         size, bearing, pixels, smoothing = self._mask(index, samples, masks, ppem, max_pixels)
+        if repeats and pixels:
+            image = repeated(Image.frombytes("L", size, pixels), repeats)
+            size, pixels = image.size, image.tobytes()
         size, bearing, pixels = _within_cell(size, bearing, pixels, channels, self.ascent, self.descent, ppem)
         window = self.ink_window if channels == 1 and pixels else None
         if window is not None:
             size, bearing, pixels = _windowed(size, bearing, pixels, *window)
-        ink_span = rounded(Fraction(ink_bounds.xMin, 64)), rounded(Fraction(ink_bounds.xMax, 64))
+        ink_span = rounded(Fraction(ink_bounds.xMin, 64)), rounded(Fraction(ink_bounds.xMax, 64)) + repeats
         if self.quality == 3:
             # GDI's monochrome bitmap starts at the first pixel centre
             # that the ink strictly covers, FreeType's may start earlier.
@@ -298,7 +306,8 @@ class RasterFont:
             last_column = max(plain_start, 0) + plain_end - plain_start + 1
         else:
             last_column = bearing[0] + size[0] - 1 if sampled_end is None else sampled_end
-        reach = 0 if cleartype or bold else rounded(Fraction(max(xs)) / 64)
+        # The points between the ends of PostScript curves don't count.
+        reach = 0 if cleartype or bold or self.postscript else rounded(Fraction(max(xs)) / 64)
         if window is not None:
             # What the bitmap leaves out is no ink to the background either.
             start, end, _ = window
@@ -369,7 +378,7 @@ class RasterFont:
             (width, height),
             (left, top),
             pixels,
-            advance + bool(self.synthetic_bold and advance),
+            advance + bool(self.widened and advance),
             index,
             ink_span=(left, left + width),
             background_ink_span=(left, left + width),
@@ -429,6 +438,11 @@ class RasterFont:
             for value, units, scale in zip(point, design, self.plain_scale, strict=True)
         )
 
+    @property
+    def widened(self) -> bool:
+        """Whether simulated bold adds a pixel to the advances, which with PostScript outlines are wider already."""
+        return self.synthetic_bold and not self.postscript
+
     def _outline(self, index, max_pixels, source):
         glyph = source.glyph(index, max_pixels)
         units = self.design_advances[index]
@@ -443,7 +457,7 @@ class RasterFont:
         ink_span = rounded(start), rounded(end)
         return replace(
             glyph,
-            advance=advance + bool(self.synthetic_bold and advance),
+            advance=advance + bool(self.widened and advance),
             ink_span=ink_span,
             background_ink_span=ink_span,
             # Through a plain scale, the column where the driver's black box starts.

@@ -112,23 +112,29 @@ VRT2 = "feature vrt2 { sub b by b.vrt2; sub mark by mark.vrt2; } vrt2;"
 @pytest.mark.parametrize(
     "features, truetype, postscript",
     [
-        (DEFAULT + VERT, "vert vert vert", "vert vert vert"),
-        (KANA + VERT, "vert vert vert", "vert vert vert"),
-        (HAN + VERT, "vert vert vert", "vert vert vert"),
+        (DEFAULT + VERT, "vert vert vert", None),
+        (KANA + VERT, "vert vert vert", None),
+        (HAN + VERT, "vert vert vert", None),
         (
             f"{KANA} lookup all useExtension {{ {ALL} }} all; feature vert {{ lookup all; }} vert;",
-            *["vert vert vert"] * 2,
+            "vert vert vert",
+            None,
         ),
         # A single substitution is written as a difference, format 1, which counts in PostScript outlines only.
-        (KANA + "feature vert { sub mark by mark.vert; } vert;", "- - -", "- vert -"),
+        (KANA + "feature vert { sub mark by mark.vert; } vert;", "- - -", None),
+        (KANA + "feature vrt2 { sub mark by mark.vrt2; } vrt2;", "- - -", "- vrt2 -"),
         (KANA + VERT + VRT2, "vert vert vert", "vrt2 vrt2 -"),
         (KANA + VRT2, "- - -", "vrt2 vrt2 -"),
-        ("", "- - -", "- - -"),
+        ("", "- - -", None),
     ],
 )
 @pytest.mark.parametrize("cff", [False, True])
 def test_vertical_faces_take_other_forms(make, features, truetype, postscript, cff):
+    # PostScript outlines without vrt2 have no vertical face at all.
     vertical = make(FORMS, features, pages=JAPANESE, cff=cff).vertical_face
+    if cff and postscript is None:
+        assert vertical is None
+        return
     names = "b", "mark", "stop"
     expected = [
         name if tag == "-" else f"{name}.{tag}"

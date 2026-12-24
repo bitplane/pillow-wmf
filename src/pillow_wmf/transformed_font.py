@@ -13,7 +13,7 @@ from PIL import Image
 
 from .binary import ResourceLimitError
 from .embolden import postscript_repeats, repeated
-from .font_scaler import driver_matrix, fix, fix_mul, scaler, simulated_slant, whole_em
+from .font_scaler import OBLIQUE, driver_matrix, fix, fix_mul, scaler, whole_em
 from .freetype_face import dropout_control
 from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start
 from .mapping import rounded
@@ -126,7 +126,7 @@ def realizes_bitmap(face, matrix, *, oblique=False) -> bool:
     bounds = face.bounds
     if not (realized[0] or realized[3]):
         bounds = (bounds[0], -face.descent, bounds[2], face.ascent)
-    slant = simulated_slant(not face.truetype) if oblique else 0
+    slant = face.simulated_slant if oblique else 0
     extent = bitmap_extent(bounds, realized if turned else matrix, face.units_per_em, slant=slant)
     return all(low < high for low, high in extent)
 
@@ -159,6 +159,8 @@ class TransformedFont(OutlineFont):
     bounds: tuple | None = None
     # Filled as outlines, at sizes GDI makes no glyph bitmaps for.
     outlined: bool = False
+    # The slant of simulated italic: see ``FontFace.simulated_slant``.
+    simulated_slant: int = OBLIQUE
     # A face with device metrics (VDMX): its cells by whole pixels per em,
     # and its average character width; None for a face without.
     device_metrics: dict | None = None
@@ -424,7 +426,7 @@ class TransformedFont(OutlineFont):
     @property
     def slant(self) -> int:
         """The 16.16 share of y that a simulated italic shears x by."""
-        return simulated_slant(self.postscript) if self.oblique else 0
+        return self.simulated_slant if self.oblique else 0
 
     def _scaler(self):
         return scaler(
@@ -502,6 +504,11 @@ class TransformedFont(OutlineFont):
         """
         return self._advance(index, self._device_matrix() if self.advance_matrix is None else self.advance_matrix)
 
+    @property
+    def widened(self) -> bool:
+        """Whether simulated bold adds a pixel to the advances, which with PostScript outlines are wider already."""
+        return self.embolden and not self.postscript
+
     def glyph_advance(self, index: int, *, bold=True) -> tuple[int, tuple[int, int]]:
         """The driver's 28.4 advance length (fxD) and vector (ptqD) along the glyph's own baseline.
 
@@ -517,7 +524,7 @@ class TransformedFont(OutlineFont):
         units = self.design_advances.get(index, 0)
         length = float32(sqrt(float(a) ** 2 + float(c) ** 2) * 16)
         width = half_away(float32(units * length))
-        pixel = 16 if bold and self.embolden and units else 0
+        pixel = 16 if bold and self.widened and units else 0
         if not a and not matrix[3]:
             width = 16 * int(width / 16 + 0.5) + pixel  # A quarter turn keeps whole pixels.
             return width, tuple(width if value > 0 else -width if value else 0 for value in (a, c))
@@ -534,7 +541,7 @@ class TransformedFont(OutlineFont):
             return self.glyph_advance(index)[0]
         units = self.design_advances.get(index, 0)
         length = float32(sqrt(float(a) ** 2 + float(c) ** 2) * 16)
-        return float32(units * length) + (16 if self.embolden and units else 0)
+        return float32(units * length) + (16 if self.widened and units else 0)
 
     def _advance(self, index, matrix, bold=True):
         a, b, c, _ = matrix
@@ -552,8 +559,8 @@ class TransformedFont(OutlineFont):
         if not b and not c:
             scale = Fraction(half_away(abs(Fraction(a)) * 65536), 65536)
             pixels = half_away(units * scale)
-            return pixels + (1 if bold and self.embolden and pixels else 0)
-        bold = 1 if bold and self.embolden and units else 0
+            return pixels + (1 if bold and self.widened and pixels else 0)
+        bold = 1 if bold and self.widened and units else 0
         # Rounded half up at the transformed x axis's whole pixels per em.
         em = int(sqrt(float(a) ** 2 + float(c) ** 2) * self.units_per_em + 0.5)
         return int(Fraction(units * em, self.units_per_em) + Fraction(1, 2)) + bold
@@ -696,13 +703,13 @@ class TransformedFont(OutlineFont):
         top = half_away(float32(float32(-(self.ascent + margin)) * side_length))
         bottom = half_away(float32(float32(self.descent + margin) * side_length))
         ascent, descent = ((15 - top) >> 4) * 16, ((bottom + 15) >> 4) * 16
-        if self.turned is not None and self.postscript:
-            # The vertical face keeps its upright cell, an em high.
-            ascent, em = (
+        if self.postscript:
+            # These keep their upright cell.
+            ascent, descent, height = (
                 rounded(Fraction(half_away(float32(float(units) * side_length)), 16)) * 16
-                for units in (self.ascent, self.units_per_em)
+                for units in (self.ascent, self.descent, self.ascent + self.descent)
             )
-            descent = em - ascent
+            ascent, descent = (ascent, height - ascent) if self.turned else (height - descent, descent)
         return Frame(
             base,
             side,
