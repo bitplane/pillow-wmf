@@ -187,3 +187,14 @@ def test_a_blend_needs_all_of_its_source_and_no_negative_size(blend):
     assert blank(context)
     blend(context, 0, 0, 10, 10, 7, 7, 5, 5)
     assert not blank(context)
+
+
+@pytest.mark.parametrize("rop", (0xAACC0020, 0x66CC0020))
+def test_a_mask_is_as_large_as_the_source(rop):
+    def draw(columns, across, down):
+        context = turned()
+        context.mask_blt(0, 0, across, down, 2, 2, rop, COLORS, ones(columns, 6), 0, 0, src_size=(6, 6))
+        return context
+
+    assert not blank(draw(6, 12, 12))
+    assert blank(draw(5, 5, 6))

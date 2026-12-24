@@ -635,7 +635,7 @@ class TransferPreparation:
             return self._pattern(a, foreground)
         if not mask.holds(a["width"], a["height"]):
             raise FailedTransfer
-        turned = self._turned_mask(a, mask) if self.mapping.rotated else None
+        turned = self._turned_mask(a, mask, a["width"], a["height"]) if self.mapping.rotated else None
         rectangle = (a["x"], a["y"], a["width"], a["height"])
         return MaskedPattern(rectangle, mask, foreground, background, turned)
 
@@ -685,21 +685,22 @@ class TransferPreparation:
     def _turned_mask_blt(self, a, arguments, foreground, background) -> Transfer:
         # The background may read a source that the foreground does not.
         tables = foreground >> 16 & 255, background >> 16 & 255
+        # The mask covers the source rectangle and is scaled with it.
+        size = arguments.get("src_width", a["width"]), arguments.get("src_height", a["height"])
         copied, masked = tables == (0xCC, 0xAA), tables[0] != tables[1]
         if copied:
-            size = arguments.get("src_width", a["width"]), arguments.get("src_height", a["height"])
             transfer = self._turned_copy(a, self._corners(a), size, filled=True)
         else:
             transfer = self._turned("dib_bit_blt", {**arguments, "rop": foreground}, copy=tables == (0xCC, 0xCC))
         mask = self._mask(a)
-        if masked and not mask.holds(a["width"], a["height"]):
+        if masked and not mask.holds(*size):
             raise FailedTransfer
         if copied or not masked:
             return transfer
-        return replace(transfer, mask=self._turned_mask(a, mask), background=background)
+        return replace(transfer, mask=self._turned_mask(a, mask, *size), background=background)
 
-    def _turned_mask(self, a, mask) -> TurnedBits | None:
-        placement = Placement.oriented(self._corners(a), (mask.left, mask.top, a["width"], a["height"]))
+    def _turned_mask(self, a, mask, width, height) -> TurnedBits | None:
+        placement = Placement.oriented(self._corners(a), (mask.left, mask.top, width, height))
         return self._turned_bits(mask.bitmap, placement) if placement is not None else None
 
     def _turned_bits(self, bitmap, placement) -> TurnedBits:
