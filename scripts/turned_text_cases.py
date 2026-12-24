@@ -1,5 +1,6 @@
-"""Turned text: runs of glyph indexes, raster letters that both the page and their font turn, text on mirrored and
-sheared pages, and the paper of spaced and of upward runs, and of a face that goes by whole pixels.
+"""Turned text: runs of glyph indexes, raster letters that both the page and their font turn, and text on mirrored and
+sheared pages, in GM_COMPATIBLE under a world transform too. Then the paper of spaced, of smoothed and of upward runs,
+and of a face that goes by whole pixels.
 
 Programs record rotated labels as glyph indexes. The language pack leaves such runs alone, so without advances they
 don't go by whole logical units as characters do. The windows are those on which the two ways differ.
@@ -15,6 +16,7 @@ from vertical_text_cases import (
     CENTER,
     DOWN,
     LEFT,
+    OUTLINE,
     OVER,
     RASTER,
     RIGHT,
@@ -399,7 +401,81 @@ def _whole_paper():
     yield from _rows(_whole_slanted(), 6, 0, 64, 64 / 3, 64 / 3)
 
 
+# What smoothed runs have besides their letters. Paired advances take the paper and the strokes from each letter.
+PAIRED, GRAY, CLEARTYPE = {"advances": STEPS, "rises": RISES}, 4, 5
+SMOOTHED_STYLES = (
+    {"opaque": True, **PAIRED},
+    {"font": RULED, "alignment": RIGHT | BASELINE, **PAIRED},
+    {"opaque": True, "advances": STEPS, "alignment": RIGHT},
+    {"opaque": True, "font": CROSSED | {"weight": 700}, "alignment": CENTER | BOTTOM, **PAIRED},
+    {"opaque": True, "font": RULED | {"italic": 1}, "alignment": BASELINE, **PAIRED},
+    {"opaque": True, "extra": 1, "alignment": CENTER | BASELINE},
+)
+# The windows of their pages, where paper and strokes that went by the outlines would end elsewhere.
+SMOOTHED = (
+    *((130, 100), (110, 150), (120, 100), (90, 150), (90, 110), (80, 60), (120, 60), (120, 80)),
+    *((110, 80), (80, 60), (110, 70), (130, 140), (130, 140), (90, 70), (100, 130), (90, 120)),
+    *((130, 100), (90, 80), (130, 90), (110, 130), (80, 150), (120, 130), (150, 60), (110, 120)),
+    *((120, 140), (90, 100), (140, 140), (90, 140), (110, 120), (80, 80), (80, 140), (90, 110)),
+    *((150, 80), (100, 110), (140, 100), (110, 70), (150, 90), (90, 140), (60, 100), (80, 110)),
+    (110, 90),
+)
+
+
+def _smoothed():
+    """Smoothed runs in either kind of face: upward and downward, upside down, and slanted."""
+    turns = *(UP, DOWN, DOWN) * 7, *(OVER,) * 15, *(300, 2000, 300, 2000, 300)
+    for number, turn in enumerate(turns):
+        style = SMOOTHED_STYLES[number % 6]
+        whole, quality = (number if turn % 900 else number // 6) % 2, (CLEARTYPE, GRAY)[(number + number // 12) % 2]
+        if number // 12 == 1 and "font" in style and "opaque" in style:
+            quality = 3
+        text, family = ("A!iB", WHOLE) if whole else ("ABAB", OUTLINE)
+        base = Run(text, family=family, length=20, turn=turn, window=SMOOTHED[number])
+        yield replace(base, **style | {"font": {"quality": quality} | style.get("font", {})})
+
+
+def _smoothed_sheet():
+    runs = tuple(_smoothed())
+    yield from _rows(runs[:21], 7, 0, 0, 128 / 7, 22)
+    yield from _rows(runs[21:36], 5, 0, 66, 25.6, 12)
+    yield from _rows(runs[36:], 5, 0, 102, 25.6, 26)
+
+
+# World transforms that stay when a program goes back to GM_COMPATIBLE, whose text they turn, shear, stretch or mirror.
+LEFT_WORLDS = turned(300), (1, 0.2, -0.5, 1), turned(2700), (1.3, 0, 0, 0.8), (-1, 0, 0, 1)
+LEFT_STYLES = (
+    {"opaque": True, "font": RULED},
+    {"opaque": True, "advances": STEPS, "alignment": RIGHT},
+    {"font": RULED, "alignment": BASELINE, **PAIRED},
+    {"alignment": UPDATE | BASELINE, "opaque": True},
+    {"justification": (1, 4), "alignment": CENTER, "font": CROSSED},
+    {"font": {"quality": CLEARTYPE}, "opaque": True, "alignment": CENTER | BOTTOM},
+    {"font": {"escapement": 600, "orientation": 600, "underline": 1}, "alignment": RIGHT | BASELINE},
+)
+# The windows of their pages. Most tell apart text that goes by whole pixels and by logical units.
+LEFT_WINDOWS = (
+    *((60, 120), (90, 120), (150, 60), (130, 100), (120, 100), (140, 140), (130, 140), (80, 140)),
+    *((130, 60), (120, 60), (110, 60), (150, 140), (80, 100), (80, 60), (110, 140), (80, 120)),
+    *((60, 120), (60, 100), (120, 60), (110, 120), (70, 60), (130, 80), (130, 100), (110, 120)),
+    *((120, 80), (110, 120), (120, 80), (120, 100), (110, 60), (110, 60)),
+)
+
+
+def _left():
+    """GM_COMPATIBLE records under world transforms, in either kind of face."""
+    for number, window in enumerate(LEFT_WINDOWS):
+        whole, style = number % 2, LEFT_STYLES[number % 7]
+        text, family = ("A!iB", WHOLE) if whole else ("ABAB", OUTLINE)
+        if "justification" in style:
+            text = "i A" if whole else "A B"
+        yield replace(
+            Run(text, turn=0, family=family, length=20, window=window), world=LEFT_WORLDS[number % 5], **style
+        )
+
+
 def cases():
+    yield "text-turned-smoothed", wmf(_smoothed_sheet())
     yield "text-turned-spacing", wmf(_rows(_spaced(), 6, 0, 0, 64 / 3, 64 / 3))
 
 
@@ -409,3 +485,4 @@ def emf_cases():
     yield "emf-text-mirrored-edges", emf(_mirrored())
     yield "emf-text-upward-paper", emf(_rows(_upward(), 10, 0, 0, 12.8, 64 / 3))
     yield "emf-text-whole-paper", emf(_whole_paper())
+    yield "emf-text-left-worlds", emf(_rows(_left(), 6, 0, 0, 64 / 3, 25.6))
