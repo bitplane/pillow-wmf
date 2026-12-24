@@ -263,11 +263,14 @@ def test_glyph_indices_step_like_their_characters(fonts):
 
 @pytest.mark.parametrize("turn", (0, UP))
 @pytest.mark.parametrize("whole", (True, False))
-def test_a_face_with_latin_substitutions_and_whole_advances_places_code_page_text_as_any_other(whole, turn):
-    # Windows' own text fonts are such faces: Arial, Times New Roman and Courier New.
+def test_the_language_pack_draws_a_face_with_latin_substitutions_unless_its_advances_are_whole(whole, turn):
+    # Windows' own text fonts are faces of whole advances: Arial, Times New Roman and Courier New.
     face = _whole_advances("kerning", SUBSTITUTED) if whole else FontFace.from_path(FONTS / "kerning.ttf")
-    fonts = FontCollection([face])
-    encoded, wide = (
-        _drawn(fonts, SUBSTITUTED, -9, turn, ACROSS, (20, 110), (0, 0), text) for text in (b"ABAB", "ABAB")
+    indices = tuple(face.cmap[ord(character)] for character in "ABAB")
+    encoded, wide, glyphs = (
+        _drawn(FontCollection([face]), SUBSTITUTED, -9, turn, ACROSS, (20, 110), (0, 0), text, options=options)
+        for text, options in ((b"ABAB", 0), ("ABAB", 0), (indices, ETO_GLYPH_INDEX))
     )
-    assert (encoded.tobytes() == wide.tobytes()) is whole
+    assert encoded.tobytes() == wide.tobytes()
+    # The language pack takes no glyph indices.
+    assert (encoded.tobytes() == glyphs.tobytes()) is whole

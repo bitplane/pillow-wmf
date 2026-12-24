@@ -74,6 +74,7 @@ import scaled_em_fixtures
 import stock_font_cases
 import stroke_tip_fixtures
 import text_path_fixtures
+import text_spacing_cases
 import text_width_fixtures
 import transfer_edge_fixtures
 import turned_cell_cases
@@ -483,6 +484,7 @@ def drawings():
     yield from stroke_tip_fixtures.emf_cases()
     yield from vertical_face_cases.emf_cases()
     yield from vertical_text_cases.emf_cases()
+    yield from text_spacing_cases.emf_cases()
     yield from composite_fixtures.cases()
     yield from direction_fixtures.cases()
     yield from text_path_fixtures.cases(Drawing)

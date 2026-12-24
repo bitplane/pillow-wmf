@@ -24,6 +24,28 @@ class TextAlignment:
     # current position where it measured the run: at the end of one that starts from the logical origin.
     half_centered: bool = False
 
+    @property
+    def moves(self):
+        """Whether a run takes the current position along. A centred one leaves it as it was."""
+        return self.updates and self.horizontal != TA_CENTER
+
+    @property
+    def of_parts(self):
+        """The alignment by which the language pack places the parts of a run."""
+        return replace(self, horizontal=0) if self.half_centered else self
+
+    def back(self, end):
+        """How far a run with an ``end`` moves back from its reference point: by half, toward zero, if centred."""
+        if self.horizontal == TA_RIGHT:
+            return tuple(end)
+        return tuple(int(value / 2) for value in end) if self.horizontal == TA_CENTER else (0, 0)
+
+    def onward(self, end):
+        """How far such a run takes the current position from its reference point: to its other end."""
+        if self.horizontal == TA_CENTER:
+            return 0, 0
+        return tuple(-value for value in end) if self.horizontal == TA_RIGHT else tuple(end)
+
     @classmethod
     def read(cls, flags, rtl=False):
         """The alignment that SetTextAlign's ``flags`` give, in a layout that is ``rtl``.

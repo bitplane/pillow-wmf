@@ -155,3 +155,12 @@ def test_a_face_with_damaged_glyphs_gives_way_to_another(tmp_path, damage):
     path.write_bytes(data[:at] + damage + data[at + 2 :])
     fonts = SystemFontCollection(paths=[path])
     assert fonts.resolve(Font(face_name=b"Pillow WMF Test")).family == "Liberation Sans"
+
+
+@pytest.mark.parametrize(
+    ("name", "character"),
+    [("layout", 32), ("bidi", 0x1F), ("returns", 10), ("controls", 3), ("gaps", 2), ("symbols", 0xF020)],
+)
+def test_the_first_character_of_a_face_is_its_break(name, character):
+    # Two further on if it is one of the first two, and the space if it lies past the single bytes.
+    assert FontFace.from_path(FONTS / f"{name}.ttf").break_character == character
