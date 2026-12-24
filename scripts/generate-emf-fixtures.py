@@ -45,6 +45,7 @@ import emfplus_jpeg_kind_fixtures
 import emfplus_jpeg_sampling_fixtures
 import emfplus_old_jpeg_fixtures
 import emfplus_other_format_fixtures
+import emfplus_overlap_fixtures
 import emfplus_rare_form_fixtures
 import emfplus_record_fixtures
 import emfplus_refused_bmp_fixtures
@@ -66,6 +67,7 @@ import frame_micrometre_fixtures
 import half_pixel_fixtures
 import malformed_emf_cases
 import moves_fixtures
+import overlap_fixtures
 import pal_indices_pattern_cases
 import rare_form_fixtures
 import samples_fixtures
@@ -450,6 +452,8 @@ def drawings():
     yield from composite_fixtures.cases()
     yield from samples_fixtures.cases()
     yield from moves_fixtures.cases()
+    yield from overlap_fixtures.cases()
+    yield from emfplus_overlap_fixtures.cases()
     yield from emfplus_edge_fixtures.cases()
     yield from direction_fixtures.cases()
     yield from text_path_fixtures.cases()
