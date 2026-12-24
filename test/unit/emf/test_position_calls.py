@@ -11,6 +11,7 @@ import json
 import runpy
 import zlib
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ from pillow_wmf.objects import RegionGeometry
 from pillow_wmf.raster import RasterContext
 
 SCRIPT = runpy.run_path(str(Path(__file__).parents[3] / "scripts/current_position_cases.py"))
-CASES, bracketed = SCRIPT["CASES"], SCRIPT["bracketed"]
+CASES, SHAPED, bracketed = (SCRIPT[name] for name in ("CASES", "SHAPED", "bracketed"))
 NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("position_calls.json.gz").read_bytes()))
 SIZES = ((128, 128), (90, 77))
 FRAME = (0, 0, 3388, 3383)  # 128 pixels of the display Windows had.
@@ -62,10 +63,16 @@ def perform(dc, calls):
         text_font(dc)
         dc.ext_text_out(x, y, "AB")
 
+    def shaped(characters, face, height, x, y, options=0):
+        text_font(dc, height, face)
+        dc.ext_text_out(x, y, characters, options=options)
+
     special = {
+        **{name: partial(shaped, *drawn) for name, drawn in SHAPED.items()},
         "pen": lambda width: dc.select_object(dc.create_pen(0, width, 0xFF)),
         "advance": advance,
         "text": text,
+        "set_text_justification": lambda extra, count: dc.set_text_justification(count, extra),
         "fill_region": lambda *box: dc.fill_region(dc.create_region(RegionGeometry((box,))), dc.get_stock_object(4)),
         "poly_draw": lambda types, *points: dc.poly_draw(pairs(points), bytes(map(int, str(types)))),
     }
@@ -115,7 +122,7 @@ def results():
     result = {}
     for case, native in NATIVE.items():
         calls = list(parse(case))
-        text = calls[-1][0] == "text"
+        text = calls[-1][0] == "text" or calls[-1][0] in SHAPED
         drawing, recorder = perform(new(Drawing), calls), perform(new(Recorder), calls)
         ours = {"position": list(drawing._state.position), "drawn": checksum(drawing)}
         ours["path"] = points(perform(new(Drawing), bracketed(calls))._state.path, text=text)

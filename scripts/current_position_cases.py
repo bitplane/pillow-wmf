@@ -2,7 +2,8 @@
 
 Each case is written as in ``state_call_cases.py``. Its last call draws from the current position. ``advance`` stands for
 two spaces with the advances given, so that text moves the position and leaves nothing to see, and the first argument
-of ``poly_draw`` has the type of each point.
+of ``poly_draw`` has the type of each point. The names in ``SHAPED`` draw that text: their arguments are the height, the
+position and the options, if any.
 """
 
 import random
@@ -76,6 +77,47 @@ REFLECTED = (
     f"{PAGE}; scale_viewport_extent 1 1 -1 1; set_viewport_origin 0 100",
     f"{PAGE}; scale_viewport_extent -1 1 -1 1; set_viewport_origin 100 100",
 )
+UNIVERSAL = "Pillow WMF Universal Syllables"
+# A text or two of each family of scripts, and the face that draws it: letters that join, marks on them, vowels that go
+# before their consonant or on both sides of it, ligatures and conjuncts, spaces, digits, and letters above U+FFFF.
+SHAPED = {
+    "latin": ("AVfi AB", "Pillow WMF Kerning"),
+    "arabic": ("\u0628\u064e\u0628 \u0644\u0627\u0650\u0628", "Pillow WMF Arabic Marks"),
+    "arabic_mixed": ("A \u0628\u0628 \u0661\u0662", "Pillow WMF Arabic Marks"),
+    "syriac": ("\u0712\u0730\u0720\u0710 \u0715\u0710", "Pillow WMF Syriac"),
+    "hebrew": ("\u05e9\u05b8\u05c1\u05d1\u05b9\u05bc \u05d0\u05b7", "Pillow WMF Marks"),
+    "hebrew_mixed": ("A \u05d1\u05bc\u05d0)\u05e9\u05c1", "Pillow WMF Marks"),
+    "hebrew_plain": ("\u05d0\u05dc\u05d1\u05d2\u05d5\u05d1", "Pillow WMF Hebrew"),
+    "thaana": ("\u0780\u07b0\u0787\u07a9 \u0781\u07aa\u0783\u07a8", "Pillow WMF Thaana"),
+    "thai": ("\u0e01\u0e48\u0e1b\u0e49\u0e33 \u0e0d\u0e38\u0e01\u0e33", "Pillow WMF Thai"),
+    "thai_mixed": ("A\u0e01\u0e483 \u0e1b\u0e33A", "Pillow WMF Thai"),
+    "lao": ("\u0e81\u0eb4\u0ec8\u0e82\u0eb8\u0e81\u0ec8\u0eb3", "Pillow WMF Thai"),
+    "lao_plain": ("\u0e81\u0eb4\u0ec8\u0e82\u0eb8\u0e81\u0ec8\u0eb3", "Pillow WMF Plain Thai"),
+    "devanagari": ("\u0915\u093f\u0930\u094d\u0915\u093f \u0915\u094d\u0937\u0947", "Pillow WMF Devanagari"),
+    "devanagari_mixed": ("A\u0915\u093f3\u0915\u0941\u0930\u094d\u0915A", "Pillow WMF Devanagari"),
+    "bengali": ("\u0995\u09cb\u0995\u09cd\u09af\u09bf\u0995\u09cd\u09b0\u09c7", "Pillow WMF Indic"),
+    "tamil": ("\u0b95\u0bca\u0b95\u0bcd\u0bb7 \u0bc6", "Pillow WMF Indic"),
+    "malayalam": ("\u0d15\u0d4a\u0d15\u0d4d\u0d30\u0d46\u0d28\u0d4d\u200d", "Pillow WMF Indic"),
+    "gurmukhi": ("\u0a15\u0a3f\u0a15\u0a4d\u0a30\u0a15\u0a71", "Pillow WMF Indic More"),
+    "gujarati": ("\u0ab0\u0acd\u0a95\u0abf\u0a95\u0acd\u0ab7", "Pillow WMF Indic More"),
+    "oriya": ("\u0b15\u0b4c\u0b30\u0b4d\u0b15\u0b15\u0b4d\u0b2f\u0b47", "Pillow WMF Indic More"),
+    "telugu": ("\u0c15\u0c48\u0c15\u0c4d\u0c15\u0c30\u0c4d\u0c15", "Pillow WMF Indic More"),
+    "kannada": ("\u0c95\u0cbf\u0c95\u0ccb\u0cb0\u0ccd\u0c95", "Pillow WMF Indic More"),
+    "old_devanagari": ("\u0915\u094d\u0930\u093f\u0930\u094d\u0915\u0915\u094d\u0937", "Pillow WMF Old Indic"),
+    "sinhala": ("\u0d9a\u0dd9\u0d9a\u0ddc\u0dbb\u0dca\u200d\u0d9a", "Pillow WMF Clusters"),
+    "khmer": ("\u178a\u17c1\u178a\u17d2\u179a \u178a\u17be\u1780\u17bb\u17c6", "Pillow WMF Syllables"),
+    "myanmar": ("\u101b\u1031\u1004\u103a\u1039\u1000\u102d \u1000\u103c\u1031", "Pillow WMF Syllables"),
+    "hangul": ("\uac00\u1100\u1161\uac00\u11a8 \u1113\u1176\u11c3", "Pillow WMF Hangul"),
+    "nko": ("\u07ca\u07eb\u07cb\u07cd \u07cb\u07cb", UNIVERSAL),
+    "mongolian": ("\u1820\u180b\u1821\u1885\u1823 \u1821\u1821", UNIVERSAL),
+    "adlam": ("\U0001e922\U0001e944\U0001e923 \U0001e923\U0001e925", UNIVERSAL),
+    "balinese": ("\u1b13\u1b3e\u1b13\u1b44\u1b14\u1b34 \u1b15\u1b40", UNIVERSAL),
+    "tibetan": ("\u0f40\u0f8d\u0f71\u0f41\u0f7f\u0f0b\u0f42", UNIVERSAL),
+    "chakma": ("\U00011107\U0001112c\U00011107\U00011133\U00011108 \U00011109\U00011127", UNIVERSAL),
+    "astral": ("A\U00010330\U00010331 \U0001f600A", "Pillow WMF Astral"),
+    "astral_mixed": ("A\U0001e922\U0001e923 \u1b13\u1b3e3", UNIVERSAL),
+    "astral_plain": ("\U0001e922\U0001e944\U0001e923", "Pillow WMF Plain Universal"),
+}
 LAST = tuple(use for name, use in USE.items() if name != "text")
 RANDOM = (
     *(use for use in (*LEAVE.values(), *USE.values()) if use),
@@ -217,6 +259,38 @@ CASES = list(
                 for page in REFLECTED
                 for alignment in (2, 6)
                 for x in (30, 31)
+            ),
+            # Text of each script, whose record has the widths that Windows measures.
+            *(
+                join(before, f"{name} {after}")
+                for name, (characters, _) in SHAPED.items()
+                for before, after in (
+                    ("", "-20 4 40"),
+                    ("", "-43 4 60"),
+                    ("", "-20 4 40 128"),
+                    ("set_text_character_extra 3", "-20 4 40"),
+                    *((("set_text_justification 7 1", "-20 4 40"),) if " " in characters else ()),
+                    (PAGE, "-23 4 40"),
+                    (join(ADVANCED, TURN), "-20 14 40"),
+                )
+            ),
+            # The position it leaves, in units of the page or exact.
+            *(
+                join(mode, "set_text_alignment 1; move_to 5 40", f"{name} -21 0 0", change, "line_to 50 60")
+                for name in SHAPED
+                for mode, change in (
+                    ("", "set_viewport_origin 7 4"),
+                    (PAGE, "set_viewport_origin 7 4"),
+                    (ADVANCED, TURN),
+                    (join(ADVANCED, TURN), "set_world_transform 1 0 0 1 7 3"),
+                )
+            ),
+            # Centred, right-aligned and with only the bit that these two don't share.
+            *(
+                join(page, f"set_text_alignment {alignment}; move_to 64 40; {name} -20 64 40", use)
+                for name in tuple(SHAPED)[:8]  # Latin, and scripts that read from right to left.
+                for page in ("", PAGE)
+                for alignment, use in ((2, ""), (4, ""), (6, ""), (28, ""), (260, ""), (5, "line_to 50 60"))
             ),
         ]
     )

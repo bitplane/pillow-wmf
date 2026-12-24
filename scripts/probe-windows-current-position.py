@@ -31,6 +31,7 @@ current_position_cases.py: see ``run_cases``.
 """
 
 import ctypes
+import functools
 import gzip
 import json
 import platform
@@ -175,6 +176,14 @@ def run_cases():
     calls, surface, fonts = recording["native_calls"](), recording["reference_surface"], recording["private_fonts"]
     lines = calls["polyline"]
     calls["polyline"] = lambda dc, *values: lines(dc, list(zip(values[::2], values[1::2], strict=True)))
+
+    def shaped(units, face, dc, height, x, y, options=0):
+        recording["text_font"](dc, height, face)
+        recording["wide"](dc, x, y, units, options, glyphs=True)
+
+    for name, (characters, face) in cases["SHAPED"].items():
+        data = characters.encode("utf-16-le")
+        calls[name] = functools.partial(shaped, struct.unpack(f"<{len(data) // 2}H", data), face)
     gdi = ctypes.WinDLL("gdi32", use_last_error=True)
     ptr, integer, uint, boolean = ctypes.c_void_p, ctypes.c_int, wintypes.UINT, wintypes.BOOL
     rectangle = ctypes.POINTER(wintypes.RECT)
