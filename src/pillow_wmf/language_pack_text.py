@@ -573,8 +573,8 @@ class LanguagePackText(TextRuns):
         position = None
         if alignment.updates:
             position = end if alignment.half_centered else tuple(map(add, origin, alignment.onward(end)))
-        if general or run.turns or run.request.escapement % 3600:
-            # A level run's rules are those of its parts alone.
+        if self.state.opaque_background:
+            # Without paper to paint GDI leaves the space out, and its rules with it.
             decorations = space.decorations + decorations
         return TextLayout(glyphs, space.background, position, decorations, parts=parts)
 
