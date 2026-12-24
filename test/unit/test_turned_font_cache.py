@@ -51,7 +51,7 @@ def test_every_argument_sets_a_turned_font_apart():
         assert face.through(**variant) is font
         alone = _settings(FontFace.bundled_sans().through(**variant))
         # What the face reads on demand has no equality of its own.
-        shared = ("ink_spans", "ink_heights", "composites", "strike")
+        shared = ("ink_spans", "ink_heights", "composites", "strike", "programs")
         assert {name: value for name, value in _settings(font).items() if name not in shared} == {
             name: value for name, value in alone.items() if name not in shared
         }

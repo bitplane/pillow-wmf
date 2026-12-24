@@ -20,6 +20,7 @@ from .freetype_face import (
     UnrealizedFont,
     dropout_control,
     halves_up,
+    hinting_target,
     load_glyph,
     load_placed,
     unpack_bitmap,
@@ -209,8 +210,7 @@ class RasterFont(RealizedFont):
     @property
     def _target(self):
         """FreeType's way of hinting for the smoothing."""
-        targets = {None: ft.FT_LOAD_TARGET_MONO, "gray": ft.FT_LOAD_TARGET_NORMAL, "cleartype": ft.FT_LOAD_TARGET_LCD}
-        return targets[self.smoothing]
+        return hinting_target(self.smoothing)
 
     def _scaled_advance(self, index) -> int:
         scale = self.advance_fixed
