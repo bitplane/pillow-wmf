@@ -61,6 +61,21 @@ def far_boxes(d):
             d.add(fixed.RestoreDC(-1))
 
 
+def far_rectangles(d):
+    """GM_ADVANCED rectangles with each kind of pen, and under a world transform that scales or turns them."""
+    d.brush(BS_SOLID, FILL)
+    plain, doubled, turned = (1, 0, 0, 1), (2, 0, 0, 2), (0, 1, 1, 0)
+    pens = (PS_SOLID, 0), (PS_NULL, 0), (PS_SOLID, 3), (PS_INSIDEFRAME, 3)
+    rows = [(plain, pen) for pen in pens[1:]] + [(doubled, pen) for pen in pens] + [(turned, pen) for pen in pens[::2]]
+    for row, (world, pen) in enumerate(rows):
+        d.pen(*pen, OUTLINE)
+        size = world[0] or 1
+        for column, box in enumerate(BOXES):
+            d.add(fixed.SaveDC(), fixed.SetViewportOrgEx(CELL[0] * column, CELL[1] * row))
+            d.add(fixed.IntersectClipRect(1, 1, *CELL), fixed.SetWorldTransform(*map(float, world), 0.0, 0.0))
+            d.add(fixed.Rectangle(*(edge // size for edge in box)), fixed.RestoreDC(-1))
+
+
 def wmf_cases(recorder):
     """GM_COMPATIBLE figures, as WMFs have them."""
     recorder.set_map_mode(8)

@@ -84,16 +84,13 @@ def corner_axes(corners):
 
 
 def _wrapped_edges(near, far) -> tuple[int, int, bool]:
-    """Two pixel edges in 28.4 as 32 bits hold them, the greater a pixel further in, and whether they are as they were.
+    """Two pixel edges in 28.4 as 32 bits hold them, the greater a pixel further in, and whether that is the first.
 
-    A difference that wraps as well takes the lesser edge for the greater.
+    It is where their difference wraps as well.
     """
     first, last = int32(near * 16), int32(far * 16)
-    if int32(last - first) < 0:
-        first = int32(first - 16)
-    else:
-        last = int32(last - 16)
-    return first, last, 0 <= last - first < 1 << 31
+    turned = int32(last - first) < 0
+    return int32(first - 16 * turned), int32(last - 16 * (not turned)), turned
 
 
 def _wrapped_corners(corners):
@@ -607,6 +604,8 @@ class BoxFigures:
         corners = (a["left"], a["top"]), (a["right"], a["bottom"])
         if name == "rectangle":
             corners = starmap(self.mapping.device_point, corners)
+            if not self.mapping.translation_only:
+                corners = (tuple(int32(value * 16) >> 4 for value in point) for point in corners)
         else:
             corners = ((x + 8 >> 4, y + 8 >> 4) for x, y in self.mapping.fixed_points(corners))
         (left, right), (top, bottom) = map(sorted, zip(*corners, strict=True))
@@ -615,13 +614,13 @@ class BoxFigures:
         # Curves are built from the 28.4 box, inclusive at the far edges, whose
         # 32-bit values wrap. That can turn the box over, or make it too wide.
         (x0, x1, across), (y0, y1, down) = _wrapped_edges(left, right), _wrapped_edges(top, bottom)
-        corners = None
-        if not (across and down):
-            upper, lower = (y1, y0) if self._clockwise else (y0, y1)
-            corners = (x0, upper), (x1, upper), (x1, lower), (x0, lower)
-            if self.state.pen.style == PS_NULL:
-                corners = null_pen_corners(corners)
         (left, right), (top, bottom) = sorted((x0 >> 4, x1 >> 4)), sorted((y0 >> 4, y1 >> 4))
+        corners = None
+        if not (0 <= x1 - x0 < 1 << 31 and 0 <= y1 - y0 < 1 << 31):
+            if self.state.pen.style == PS_NULL:  # As in ``_ellipse_bounds``.
+                x0, x1, y0, y1 = x0 - 4 - 8 * across, x1 - 12 + 8 * across, y0 - 4 - 8 * down, y1 - 12 + 8 * down
+            upper, lower = (y1, y0) if self._clockwise else (y0, y1)
+            corners = _wrapped_corners(((x0, upper), (x1, upper), (x1, lower), (x0, lower)))
         return ShapeBox(left, top, right + 1, bottom + 1, corners=corners)
 
     def arc_to_path(self, a) -> DevicePath | None:

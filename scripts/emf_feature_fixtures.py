@@ -4208,6 +4208,7 @@ FEATURES = (
     ("swapped-boxes", swapped_box_fixtures.swapped_boxes, (128,)),
     ("stroke-bounds", stroke_bounds, (128,)),
     ("far-boxes", far_box_fixtures.far_boxes, (128,)),
+    ("far-rectangles", far_box_fixtures.far_rectangles, (128,)),
     ("low-gammas", low_gammas, (128,)),
     ("color-adjustment-combos", color_adjustment_combos, (128,)),
     ("background-mode-values", background_mode_values, (128,)),
