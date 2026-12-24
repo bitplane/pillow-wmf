@@ -118,6 +118,11 @@ class RealizedFont:
     # The transformed font that draws the glyphs of an outline font too large for bitmaps.
     outlines = None
 
+    @property
+    def background_cell(self):
+        """The ascent and descent of the opaque background of each glyph that is lifted by itself."""
+        return self.opaque_cell or (self.ascent, self.descent)
+
 
 GLYPH_CACHE_BYTES = 4 << 20
 
