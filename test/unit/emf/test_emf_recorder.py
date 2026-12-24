@@ -1751,6 +1751,14 @@ def recorded_bounds_scenarios():
         text_font(r)
         r.ext_text_out(x, y, "AB")
 
+    def advance(r, x, y, *advances):
+        text_font(r)
+        r.set_background_mode(1)
+        r.ext_text_out(x, y, " " * len(advances), advances=advances)
+
+    def pairs(values):
+        return tuple(zip(values[::2], values[1::2], strict=True))
+
     def transfers(r):
         for name, _, draw in (*scenarios(), *more_scenarios()):
             if name in ("transfers", "transfers-all"):
@@ -1765,6 +1773,10 @@ def recorded_bounds_scenarios():
 
     calls = {
         "pen": lambda r, width: r.select_object(r.create_pen(0, width, 0xFF)),
+        "inside_pen": lambda r, width: r.select_object(r.create_pen(6, width, 0xFF)),
+        "poly_draw": lambda r, kinds, *values: r.poly_draw(pairs(values), bytes(map(int, str(kinds)))),
+        "polyline_to": lambda r, *values: r.polyline_to(pairs(values)),
+        "advance": advance,
         "no_pen": lambda r: r.select_object(r.get_stock_object(8)),
         "text": text,
         "transfers": transfers,

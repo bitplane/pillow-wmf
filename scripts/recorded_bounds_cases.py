@@ -21,6 +21,9 @@ STEPS = {
     "leftward": (*MIRRORED, ("set_window_extent", -64, 48), ("set_viewport_origin", 90, 0)),
     "upward": (*MIRRORED, ("set_window_extent", 64, -48), ("set_viewport_origin", 0, 90)),
     "backward": (*MIRRORED, ("set_window_extent", -64, -48), ("set_viewport_origin", 90, 90)),
+    "layout": (("set_layout", 1), ("set_viewport_origin", 900, 0)),
+    "double-page": (("set_map_mode", 8), ("set_window_extent", 10, 10), ("set_viewport_extent", 20, 20)),
+    "large-page": (("set_map_mode", 8), ("set_window_extent", 10, 10), ("set_viewport_extent", 35, 35)),
     "tiny-page": (("set_map_mode", 8), ("set_window_extent", 2000, 2000), ("set_viewport_extent", 100, 100)),
     # Draw from the current position.
     "line-to": (("line_to", 40, 30),),
@@ -35,6 +38,18 @@ STEPS = {
         ("select_clip_region", None),
     ),
     "far-move": (("move_to", 700, 450),),
+    # A figure that PolyDraw closes: its last point is the logical position, its first the one on the device.
+    "far-closed": (
+        ("intersect_clip_rect", 2, 2, 5, 5),
+        ("poly_draw", 6223, 700, 450, 760, 450, 760, 470, 730, 490),
+        ("select_clip_region", None),
+    ),
+    "far-closed-start": (
+        ("move_to", 700, 450),
+        ("intersect_clip_rect", 2, 2, 5, 5),
+        ("poly_draw", 223, 760, 450, 760, 470, 730, 490),
+        ("select_clip_region", None),
+    ),
     # Changes to the transform, and calls that leave it as it was.
     "window-org": (("set_window_origin", 30, 50),),
     "viewport-org": (("set_viewport_origin", -45, -25),),
@@ -52,16 +67,32 @@ STEPS = {
     "rectangle": (("rectangle", 30, 30, 40, 40),),
     "ellipse": (("ellipse", 30, 30, 40, 40),),
     "arc": (("arc", *RADIAL),),
+    "round-rect": (("round_rect", 30, 30, 40, 40, 6, 5),),
+    "pie": (("pie", *RADIAL),),
+    "chord": (("chord", *RADIAL),),
+    # Shapes without a width or a height.
+    "narrow-rectangle": (("rectangle", 30, 30, 30, 40),),
+    "narrow-ellipse": (("ellipse", 30, 30, 30, 40),),
+    "narrow-round-rect": (("round_rect", 30, 30, 30, 40, 6, 5),),
+    "narrow-arc": (("arc", 30, 30, 30, 40, 40, 32, 20, 32),),
+    "narrow-chord": (("chord", 30, 30, 30, 40, 40, 32, 20, 32),),
+    "low-rectangle": (("rectangle", 30, 30, 40, 30),),
+    "low-ellipse": (("ellipse", 30, 30, 40, 30),),
+    "polyline-to": (("polyline_to", 40, 30, 50, 60),),
     "polyline": (("polyline", ((30, 30), (35, 35))),),
     "poly-polyline": (("poly_polyline", (((30, 30), (35, 35)), ((30, 40), (35, 45)))),),
     "poly-polygon": (("poly_polygon", (((30, 30), (35, 35), (30, 40)), ((40, 30), (45, 35), (40, 40)))),),
     "pixel": (("set_pixel", 33, 30, 0),),
     "text": (("text", 30, 30),),
+    "spaced-text": (("advance", 30, 30, 5, 6),),
+    "text-moves": (("set_text_alignment", 1),),
     "pat-blt": (("pat_blt", 30, 30, 5, 5, 0x00F00021),),
     "transfers": (("transfers",),),
     "fill-region": (("fill_region", 30, 30, 35, 35),),
     "regions": (("frame_region", 30, 30, 37, 38), ("paint_region", 40, 30, 47, 35), ("invert_region", 30, 40, 33, 46)),
     "wide-pen": (("pen", 10),),
+    "inside-pen": (("inside_pen", 5),),
+    "even-inside-pen": (("inside_pen", 4),),
     "no-pen": (("no_pen",),),
     "clockwise": (("set_arc_direction", 2),),
     "save": (("save_dc",),),
@@ -223,6 +254,42 @@ POSITIONS = (
     "advanced save save save restore-second line-to",
     "advanced save shift save turn restore-second line-to",
     "advanced begin rectangle save end stroke-path",
+    # Pens inside the frame, on a page that its layout mirrors or its extents do.
+    *(
+        f"{mode} layout inside-pen {shape}"
+        for mode in ("advanced", "compatible")
+        for shape in ("arc-to", "arc", "rectangle", "ellipse", "round-rect", "pie", "chord")
+    ),
+    *(
+        f"{mode} {page} even-inside-pen {shape}"
+        for mode in ("advanced", "compatible")
+        for page in ("layout", "leftward", "upward")
+        for shape in ("arc-to", "ellipse")
+    ),
+    # Shapes without a width or a height, on pages that are scaled up.
+    *(
+        f"compatible large-page {shape}"
+        for shape in ("narrow-rectangle", "narrow-ellipse", "narrow-round-rect", "narrow-arc", "narrow-chord")
+    ),
+    "compatible large-page low-rectangle",
+    "compatible large-page low-ellipse",
+    "advanced large-page narrow-rectangle",
+    "compatible double-page narrow-rectangle",
+    "compatible double-page narrow-ellipse",
+    # What goes on from a figure that PolyDraw closed.
+    *(
+        f"{mode} {closed} line-to"
+        for mode in ("advanced", "compatible")
+        for closed in ("far-closed", "far-closed wide-pen", "far-closed-start")
+    ),
+    "advanced far-closed window-org line-to",
+    "advanced far-closed polyline-to",
+    # Text with advances, and in a font that has been used, before an arc.
+    "advanced window-org spaced-text arc-to shift line-to",
+    "advanced text-moves window-org spaced-text arc-to shift line-to",
+    "advanced spaced-text window-org text arc-to shift line-to",
+    "advanced text window-org text arc-to shift line-to",
+    "advanced text-moves spaced-text window-org spaced-text arc-to shift line-to",
 )
 
 MAIN = "320,640 800,640 800,960 320,960"
