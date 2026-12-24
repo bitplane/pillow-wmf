@@ -52,7 +52,7 @@ def drawn(fonts, name, text, **settings):
 
 def test_vertical_fonts_are_reproducible(load_script):
     files = load_script("vertical_font.py")["FILES"]
-    assert len(files) == 5
+    assert len(files) == 7
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -303,3 +303,60 @@ def test_gdi_plus_knows_no_vertical_faces(face):
     font = PlusFont(em_size=20, unit=2, style=0, family=f"@{NAME}")
     _, chosen = resolve(fonts, font)
     assert chosen.turned is None
+
+
+@pytest.mark.parametrize(
+    "text, height, turn, ink",
+    [
+        (IDEOGRAPH, 40, 3300, (-13, 17, 20, 47)),
+        (IDEOGRAPH, 40, 3500, (0, 19, 30, 43)),
+        (IDEOGRAPH, 100, 2100, (-109, -70, -28, 5)),
+    ],
+)
+@pytest.mark.parametrize("smooth", [False, True])
+def test_glyphs_off_the_axes_start_no_sooner_than_the_box_of_the_font(face, text, height, turn, ink, smooth):
+    fonts = FontCollection([face])
+    context = RasterContext(400, 400, fonts=fonts)
+    font = Font(
+        height=-height,
+        escapement=turn,
+        orientation=turn,
+        weight=400,
+        quality=4 if smooth else 3,
+        charset=1,
+        face_name=f"@{NAME}".encode(),
+    )
+    context.select_object(context.create_font(font))
+    context.ext_text_out(200, 200, UnicodeText(text))
+    found = [edge - 200 for edge in box(context.image)]
+    assert all(abs(edge - expected) <= smooth for edge, expected in zip(found, ink, strict=True))
+
+
+@pytest.fixture(scope="module")
+def overhanging():
+    return FontCollection([FontFace.from_path(FONTS / f"vertical-over.{kind}") for kind in ("ttf", "otf")])
+
+
+@pytest.mark.parametrize(
+    "name, text, height, turn, ink, paper",
+    [
+        # The font's box cuts them, and their paper begins with the ink before the run.
+        ("Over", IDEOGRAPH, 48, 0, (-3, 20, 21, 53), (-3, 0, 45, 53)),
+        ("Over", f"A{IDEOGRAPH}", 48, 0, (-3, 9, 50, 53), (-3, 0, 74, 53)),
+        ("Over", "\uff0c", 48, 0, None, (0, 0, 34, 53)),
+        ("Over", "\uff0c", 30, 900, None, (0, -21, 35, 1)),
+        ("Over", "\uff0c", 30, 2700, None, (-35, 0, 0, 22)),
+        # A cell of the others takes in what is below the em.
+        ("Curved Over", IDEOGRAPH, 48, 0, (7, 15, 39, 48), (0, 0, 45, 48)),
+        ("Curved Over", "\uff0c", 30, 900, (21, -27, 30, -21), (0, -27, 30, 1)),
+        ("Curved Over", "\uff0c", 30, 1800, (-27, -30, -21, -21), (-27, -30, 1, 0)),
+    ],
+)
+def test_glyphs_that_begin_before_their_cells(overhanging, name, text, height, turn, ink, paper):
+    context = select(overhanging, f"@Pillow WMF {name}", height=-height, escapement=turn, orientation=turn)
+    context.set_background_mode(2)
+    context.set_background_color(0x808080)
+    context.ext_text_out(50, 50, UnicodeText(text))
+    for below, expected in ((64, ink), (255, paper)):
+        found = box(context.image, below=below)
+        assert (found and tuple(edge - 50 for edge in found)) == expected

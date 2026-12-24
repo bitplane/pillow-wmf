@@ -99,7 +99,10 @@ class TurnedGlyphs:
         if self._all:
             # The em is centred on the typographic cell.
             self.descent = Fraction(level.units_per_em - self.ascent + self.descent, 2)
-        self.em = level.units_per_em - self.descent, self.descent
+        # The font's box as it lies: a cell takes in what is below the em, and is as high as the box at least.
+        left, _, right, _ = level.bounds
+        below = self.descent - min(0, left)
+        self.em = max(level.units_per_em, right - left) - below, below
         with level.tables() as font:
             forms = other_forms(font, postscript=self._all)
         self.cmap = {code: forms.get(glyph, glyph) for code, glyph in level.cmap.items()}
