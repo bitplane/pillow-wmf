@@ -17,7 +17,7 @@ from .constants import (
     TRANSPARENT,
 )
 from .mapping import round_half_away, rounded
-from .numeric import mul_div, round_away, unscaled
+from .numeric import float32, mul_div, round_away, unscaled
 from .text_encoding import COMPLEX, SEPARATORS, blank_control, language_flags
 from .text_layout import TextAlignment, TextLayout, carried_space
 from .text_math import glyph_spaces
@@ -317,7 +317,7 @@ class LanguagePackText(TextRuns):
             aspect=self.font_aspect(request, face),
         )
         # Uniscribe knows nothing of a world transform, through which metafiles' records are played.
-        scale, page = abs(Fraction(sx)), abs(Fraction(self.mapping.page_scale[0]))
+        page = abs(Fraction(self.mapping.page_scale[0]))
         along, _ = self.baseline_scales(request)
 
         def logical(device):
@@ -334,7 +334,8 @@ class LanguagePackText(TextRuns):
                 for index, advance in enumerate(advances)
             ]
         else:
-            cached = [math.trunc(unscaled(advance, scale)) for advance in advances]
+            inverse = self.pixel_units(request)
+            cached = [math.trunc(float32(advance * inverse)) for advance in advances]
         shares = self._break_shares(font, characters, cached)
         spaces = self._break_shares(font, characters, [advance * 16 for advance in advances], along * 16)
         widths = [0] * len(characters)
@@ -360,8 +361,9 @@ class LanguagePackText(TextRuns):
         """The vector font that measures a run's characters, and the device pixels of a logical unit there.
 
         It is the turned font where its glyphs turn with the baseline, and
-        the upright one where they do not. GM_ADVANCED realizes the font in
-        logical units, whatever the world transform.
+        the upright one where they do not. GM_ADVANCED measures the upright
+        font, in whole pixels of a page that is not turned, and in logical
+        units under any other transform.
         """
         request, face, characters = run.request, run.face, run.characters
         upright = replace(request, escapement=0, orientation=0)
@@ -370,8 +372,10 @@ class LanguagePackText(TextRuns):
             measured = upright if (request.escapement - request.orientation) % 3600 else request
             font = self.fonts.layout_font(measured, face, (abs(sx), abs(sy)), characters=characters)
             return font.primary, abs(Fraction(sx))
-        font = self.fonts.layout_font(upright, face, (1, 1), characters=characters, advanced=(1, 0, 0, 1))
-        return font.primary, 1
+        across, down = (1, 1) if self.mapping.rotated else (abs(scale) for scale in self.mapping.linear_scale)
+        transform = tuple(map(float, (across, 0, 0, down)))
+        font = self.fonts.layout_font(upright, face, (1, 1), characters=characters, advanced=transform)
+        return font.primary, across
 
     def _vector_character_widths(self, run):
         """Each character's logical width, as GetCharWidth reports it: the advance over the page scale."""
@@ -392,14 +396,17 @@ class LanguagePackText(TextRuns):
         simulated bold. GDI reports the extents of a run it measures from
         their sums; Uniscribe caches each glyph's logical width truncated,
         and maps the running totals of a run it places to whole pixels and
-        back. The width sums what each run measures alone: along an
-        escapement apart from the orientation, GDI gives its glyphs' ink
-        rather than their advances.
+        back, but not those of one read right to left. The width sums what
+        each run measures alone: along an escapement apart from the
+        orientation, GDI gives its glyphs' ink rather than their advances.
         """
         request, face, characters, blanks = run.request, run.face, run.characters, run.blanks
-        scale = abs(Fraction(self.mapping.linear_scale[0]))
+        scale, page = (abs(Fraction(scales[0])) for scales in (self.mapping.linear_scale, self.mapping.page_scale))
+        inverse = self.pixel_units(request)
         _, m12, m21, _ = self._linear_transform()
-        steps = 16 if m12 or m21 or request.orientation % 3600 else 1
+        steps = 16 if m12 or m21 or request.orientation % 1800 else 1
+        # GM_ADVANCED measures a turned letter along its own baseline.
+        along = steps == 16 and self.mapping.graphics_mode == GM_ADVANCED
 
         def measure(face, request):
             """The pixels a unit of the face spans, and those simulated bold adds."""
@@ -425,8 +432,11 @@ class LanguagePackText(TextRuns):
                     pixel, bold = measures[id(drawn)]
                     units = drawn.design_advances.get(drawn.cmap.get(ord(characters[index]), 0), 0)
                     pixels = Fraction(rounded(units * pixel * steps), steps) + (bold if units else 0)
-                    total += math.trunc(pixels / scale)
-                    ends.append(round_away(round_away(total * scale) / scale))
+                    if along:
+                        total += math.trunc(self._transformed_text(self._part(run, characters[index])).widths[0])
+                    else:
+                        total += math.trunc(float32(float(pixels) * inverse))
+                    ends.append(total if one.backward else round_away(round_away(total * page) / page))
                 if one.backward:
                     indices.reverse()
                 advances = [after - before for before, after in pairwise((0, *ends))]

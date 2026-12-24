@@ -139,6 +139,8 @@ class FontFace:
     turned: TurnedGlyphs | None = None
     # The weight from which GDI does not embolden the face.
     bold_from: float = inf
+    # What has the face for each size, where the letters are lines that are always a pixel wide; see ``type1_lines``.
+    lines = None
 
     def __init__(self, data: bytes, *, index: int = 0):
         self._varied = bytes(data), index
@@ -282,6 +284,13 @@ class FontFace:
         face = copy(self)
         face.design_metrics = other.design_metrics
         return face
+
+    def drawn_through(self, matrix) -> "FontFace":
+        """The face that has the outlines for a notional-to-device matrix: this one, unless they depend on it."""
+        return self if self.lines is None else self.lines.at(self, matrix)
+
+    def _drawn_by_gdi(self, matrix, smoothing) -> "FontFace":
+        return self if self.lines is None else self.lines.for_gdi(self, matrix, smoothing)
 
     def emboldened(self, weight) -> bool:
         """Whether GDI emboldens the face for a request of a weight."""
@@ -598,7 +607,7 @@ class FontFace:
             **options,
         )
 
-    def _fills_outlines(self, matrix, smoothing) -> bool:
+    def fills_outlines(self, matrix, smoothing) -> bool:
         """Whether GDI fills the glyphs as outlines. A font with PostScript outlines counts its Windows cell, where that
         is larger than its box."""
         left, bottom, right, top = self.bounds
@@ -613,7 +622,7 @@ class FontFace:
         driver slants the outline through its matrix, as it turns one, and smears the samples as upright (see
         ``sampled_bold``).
         """
-        outlined = forced or self._fills_outlines(size.matrix, size.smoothing)
+        outlined = forced or self.fills_outlines(size.matrix, size.smoothing)
         styled = size.bold and size.italic and size.smoothing and not self.hinted
         if not (outlined or size.escapement or styled):
             return None
@@ -779,7 +788,7 @@ class FontFace:
         if missing_glyph not in ("error", "notdef"):
             raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
         key = size, missing_glyph, underline, strikeout
-        return self._kept(key, lambda: self._realized(size, missing_glyph, underline, strikeout))
+        return self._kept(key, lambda: self._drawn_by_gdi(size.matrix, size.smoothing)._realized(*key))
 
     def through(
         self,
@@ -807,39 +816,40 @@ class FontFace:
         upright, quarter = not (matrix[1] or matrix[2]), not (matrix[0] or matrix[3])
 
         def realized():
+            face = self._drawn_by_gdi(matrix, smoothing)
             return TransformedFont(
-                self.data,
-                self.index,
+                face.data,
+                face.index,
                 matrix,
-                self.units_per_em,
+                face.units_per_em,
                 # Vertical alignment takes the Windows cell along the device axes,
                 # and the font-wide outline bounds off them.
-                *((self.ascent, self.descent) if upright or quarter or not self.truetype else self.outline_cell),
-                self.advances(bold=synthetic_bold),
+                *((face.ascent, face.descent) if upright or quarter or not face.truetype else face.outline_cell),
+                face.advances(bold=synthetic_bold),
                 smoothing=smoothing,
-                ink_spans=self.ink_spans,
-                ink_heights=self.ink_heights,
+                ink_spans=face.ink_spans,
+                ink_heights=face.ink_heights,
                 advance_matrix=advance_matrix,
                 unit_matrix=unit_matrix,
                 reversed_escapement=reversed_escapement,
                 oblique=synthetic_italic,
                 embolden=synthetic_bold,
                 blank=blank,
-                bounds=self._bitmap_bounds(quarter),
-                outlined=self._fills_outlines(matrix, smoothing),
-                device_metrics=self.device_metrics if self.rounds_scales and not proportional else None,
-                average_width=self.average_width,
-                composites=self.composites,
-                postscript=not self.truetype,
-                standard_stems=self.standard_stems,
-                stem_hints=self.stem_hints,
-                simulated_slant=self.simulated_slant,
-                turned=self.turned,
-                strike=self.strike(matrix, smoothing=smoothing, italic=synthetic_italic, bold=synthetic_bold),
-                cleartype_rows=self.cleartype_rows(down, square=across == down),
-                whole_pixels=self.scaled_widths.whole_pixels,
+                bounds=face._bitmap_bounds(quarter),
+                outlined=face.fills_outlines(matrix, smoothing),
+                device_metrics=face.device_metrics if face.rounds_scales and not proportional else None,
+                average_width=face.average_width,
+                composites=face.composites,
+                postscript=not face.truetype,
+                standard_stems=face.standard_stems,
+                stem_hints=face.stem_hints,
+                simulated_slant=face.simulated_slant,
+                turned=face.turned,
+                strike=face.strike(matrix, smoothing=smoothing, italic=synthetic_italic, bold=synthetic_bold),
+                cleartype_rows=face.cleartype_rows(down, square=across == down),
+                whole_pixels=face.scaled_widths.whole_pixels,
                 compatible_widths=not natural_widths,
-                programs=self._programs,
+                programs=face._programs,
             )
 
         styles = synthetic_bold, synthetic_italic, blank, natural_widths, proportional

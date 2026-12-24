@@ -329,7 +329,7 @@ def test_a_page_is_drawn_with_the_fonts_in_the_file(fonts, playback):
 
 
 def test_a_page_by_itself_is_drawn_without_its_fonts():
-    """Windows does not look at the font records of an EMF that it plays (``probe-windows-emf-fonts.py``)."""
+    """Windows does not look at the font records of an EMF that it plays, as the ``page-fonts`` sheets show too."""
     for playback in ("gdi", "gdi+"):
         page = writing("AB12", ACCENT, engine_font(font("accent")))
         drawn, plain = (
@@ -744,7 +744,7 @@ def test_a_type_1_font_whose_letters_are_lines(made):
         font = type1_font(made.font_bytes(**options), made.metrics_bytes())
         return drawn_without(spooled(printed(writing("ABC", made.FAMILY, font))))
 
-    assert len({shown(drawn(**options)) for options in ({}, {"stroke": 20}, {"stroke": 60})}) == 3
+    assert len({shown(drawn(**options)) for options in ({}, {"stroke": ""}, {"stroke": 20}, {"stroke": 60})}) == 4
 
 
 def test_a_design_for_no_font_with_masters_is_reported():

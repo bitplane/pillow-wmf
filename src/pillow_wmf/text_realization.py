@@ -139,6 +139,20 @@ class TextRealization:
         scales = tuple(abs(Fraction(scale)) for scale in self.mapping.linear_scale)
         return scales[::-1] if request.escapement % 1800 == 900 else scales
 
+    def pixel_units(self, request):
+        """The logical units to a device pixel by which GDI converts the ABC widths of an outline font, in float32.
+
+        On a page stretched unevenly, GM_ADVANCED and quarter turned fonts
+        take the inverse of the whole matrix (see
+        ``Mapping.fixed_logical_point``), which can lie just below.
+        """
+        across, down = (float32(float(abs(scale))) for scale in self.mapping.linear_scale)
+        whole = self.mapping.graphics_mode == GM_ADVANCED or request.orientation % 1800 == 900
+        product = float32(across * down)
+        if whole and across != down and product:
+            return float32(down / product)
+        return float32(1 / across) if across else 0.0
+
     def _current_font(self):
         """The selected font; a collection's configured default, or System, stands in for none."""
         return self.fonts.realized_request(self.state.text_state.font or self.fonts.default_font or DEFAULT_FONT)

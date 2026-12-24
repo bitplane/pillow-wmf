@@ -6,7 +6,7 @@ by. A multiple master font has several designs, and may be asked for any between
 
 import re
 import struct
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from itertools import product
@@ -21,9 +21,9 @@ from .bitmap_font import font_codepage
 from .budget import WorkClock
 from .font_tables import reading_font
 from .type1_design import master_shares
-from .type1_outlines import Type1Outlines
+from .type1_outlines import REACH, Type1Glyph, Type1Outlines
 from .type1_program import PROCEDURES, Type1Program
-from .type1_stroke import stroked
+from .type1_stroke import stroked, thinly_stroked
 
 METRICS_VERSION, SYMBOL = 0x100, 2
 STROKED = 2  # The PaintType of a font whose letters are lines.
@@ -228,31 +228,64 @@ def _family(program: Type1Program, metrics: Type1Metrics | None) -> str:
 
 
 def as_opentype(data: bytes, metrics: bytes, design: Sequence[int] | None, clock: WorkClock) -> bytes:
-    """A Type 1 font as an OpenType one, at a design of its axes if it is asked for one.
-
-    ``metrics`` may be empty. Raises ``FormatError`` for a damaged font, and ``ResourceLimitError`` for one that takes
-    longer than there is time.
-    """
-    with reading_font():
-        program = Type1Program.read(data, clock)
-        read = Type1Metrics.read(metrics) if Type1Metrics.accepts(metrics) else None
-        weights = _weights(program, design, clock)
-        if design is not None:
-            program.values = _redesigned(program, weights)
-        return _built(program, read, weights, design is not None, clock)
+    """A Type 1 font as an OpenType one; see ``Type1Font``."""
+    return Type1Font.read(data, metrics, design, clock).as_opentype(clock)
 
 
-def _built(
-    program: Type1Program,
-    metrics: Type1Metrics | None,
-    weights: Sequence[float],
-    redesigned: bool,
-    clock: WorkClock,
-) -> bytes:
+@dataclass
+class Type1Font:
+    """A Type 1 font that has been read, at one design."""
+
+    program: Type1Program
+    metrics: Type1Metrics | None
+    # How much of each master it has, and whether that is another design than the font's own.
+    weights: Sequence[float]
+    redesigned: bool
+
+    @classmethod
+    def read(cls, data: bytes, metrics: bytes, design: Sequence[int] | None, clock: WorkClock) -> "Type1Font":
+        """The font at a design of its axes if it is asked for one. ``metrics`` may be empty.
+
+        Raises ``FormatError`` for a damaged font, and ``ResourceLimitError`` for one that takes longer than there is
+        time, as ``as_opentype`` does.
+        """
+        with reading_font():
+            program = Type1Program.read(data, clock)
+            read = Type1Metrics.read(metrics) if Type1Metrics.accepts(metrics) else None
+            weights = _weights(program, design, clock)
+            if design is not None:
+                program.values = _redesigned(program, weights)
+            return cls(program, read, weights, design is not None)
+
+    @property
+    def line_width(self) -> float | None:
+        """How wide the lines are that its letters are drawn with, None if they are filled.
+
+        Without a width PostScript draws the thinnest lines that there are: of one pixel, at any size.
+        """
+        values = self.program.values
+        return values.get(b"StrokeWidth", 0) if values.get(b"PaintType", 0) == STROKED else None
+
+    def as_opentype(self, clock: WorkClock, scale: Sequence[float] | None = None, pixels: float = 1) -> bytes:
+        """The font as an OpenType one. Lines without a width are so many ``pixels`` wide at a ``scale``, as
+        ``thinly_stroked`` has it, or else a font unit."""
+        with reading_font():
+            return _built(self, clock, scale, pixels)
+
+
+def _parts(glyphs: Iterable[Type1Glyph], units: int) -> int:
+    """Into how many parts to divide the units of a font with the thinnest lines, for whole ones to be less than a pixel
+    at any size. Its longest lines have to fit yet."""
+    reach = max(max(map(abs, (glyph.width, *(glyph.box or ())))) for glyph in glyphs)
+    return next((parts for parts in (8, 4, 2) if parts * units <= 0x4000 and 2 * parts * reach <= REACH), 1)
+
+
+def _built(source: Type1Font, clock: WorkClock, scale: Sequence[float] | None, pixels: float) -> bytes:
     from fontTools.fontBuilder import FontBuilder  # Few files have use for it.
     from fontTools.ttLib import newTable
     from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
 
+    program, metrics, weights, redesigned = source.program, source.metrics, source.weights, source.redesigned
     values = program.values
     a, b, c, d, right, up = values.get(b"FontMatrix", (0.001, 0, 0, 0.001, 0, 0))
     units = round(1 / hypot(c, d))
@@ -261,22 +294,28 @@ def _built(
     matrix = a * units, b * units, c * units, d * units, right * units, up * units
     if max(abs(own - usual) for own, usual in zip(matrix, (1, 0, 0, 1, 0, 0), strict=True)) < 1e-4:
         matrix = None
-    pen = values.get(b"StrokeWidth", 0) if values.get(b"PaintType", 0) == STROKED else None
-    if pen is not None and pen <= 0:
-        raise FormatError("Its letters are drawn with strokes, and it does not say how wide")
+    pen = source.line_width
+    if pen is not None and pen < 0:
+        raise FormatError("Its letters are drawn with strokes of less than no width")
     codes = program.glyphs
     if len(codes) > GLYPHS:
         raise FormatError("It has too many glyphs")
     names = [".notdef", *(name for name in codes if name != ".notdef")]
     clock.spend(GLYPH_WORK * len(names))
     outlines = Type1Outlines(program.subroutines, weights, clock)
+    glyphs = {name: outlines.glyph(codes.get(name, EMPTY)) for name in names}
+    parts = 1
+    if pen == 0 and (parts := _parts(glyphs.values(), units)) > 1:
+        units *= parts
+        matrix = tuple(parts * number for number in matrix or (1, 0, 0, 1, 0, 0))
     charstrings, widths, boxes, accented = {}, {}, {}, {}
-    for name in names:
-        glyph = outlines.glyph(codes[name]) if name in codes else outlines.glyph(EMPTY)
+    for name, glyph in glyphs.items():
         if pen:
             glyph = stroked(glyph, pen, clock)
         if matrix:
             glyph = glyph.placed(matrix)
+        if pen == 0:
+            glyph = thinly_stroked(glyph, scale, pixels, clock) if scale else stroked(glyph, 1, clock)
         charstrings[name] = glyph.charstring()
         charstrings[name].compile()
         widths[name] = max(otRound(glyph.width), 0)
@@ -284,8 +323,8 @@ def _built(
             boxes[name] = box
         if glyph.accent:
             accented[name] = glyph.accent
-    for name, (across, higher, *parts) in accented.items():
-        letter, accent = (StandardEncoding[code] for code in parts)
+    for name, (across, higher, *two) in accented.items():
+        letter, accent = (StandardEncoding[code] for code in two)
         if letter not in codes or accent not in codes or {letter, accent} & accented.keys():
             raise FormatError("Its glyphs are damaged")
         found = [boxes[letter]] if letter in boxes else []
@@ -298,7 +337,7 @@ def _built(
     boxes = list(boxes.values())
     stated = values.get(b"FontBBox", ())
     if len(stated) == 4 and stated[0] < stated[2] and stated[1] < stated[3]:
-        boxes.append(stated)
+        boxes.append([parts * side for side in stated])
     box = [otRound(side) for side in _around(boxes)] if boxes else [0] * 4
 
     characters = _characters(names)
@@ -329,14 +368,16 @@ def _built(
         font["cmap"].tableVersion, font["cmap"].tables = 0, [table]
     else:
         builder.setupCharacterMap(characters)
-    # Zones are where the edges of letters lie, and lines have theirs elsewhere.
-    builder.setupCFF("Type1", {"FontBBox": box}, charstrings, {} if pen else _private(values))
+    # Zones are where the edges of letters lie, and lines have theirs elsewhere. Thin stems make letters darker, which
+    # is not for the thinnest lines.
+    private = _private(values) if pen is None else {} if pen else {"StdVW": units}
+    builder.setupCFF("Type1", {"FontBBox": box}, charstrings, private)
     builder.setupHorizontalMetrics(advances)
     leading = otRound(metrics.leading * scale) if metrics else 0
     builder.setupHorizontalHeader(ascent=ascent, descent=-descent, lineGap=leading)
     named = " ".join(name for name, there in (("Bold", bold), ("Italic", italic)) if there) or "Regular"
     builder.setupNameTable({"familyName": family, "styleName": named}, mac=False)
-    thickness = values.get(b"UnderlineThickness", 50)
+    thickness = values.get(b"UnderlineThickness", 50) * parts
     line, height = thickness, units / 4
     if metrics and metrics.strikeout:
         line, height = (part * scale for part in metrics.strikeout)
@@ -357,7 +398,7 @@ def _built(
         keepGlyphNames=False,
         italicAngle=slant,
         # PostScript has the middle of the line, and OpenType its top.
-        underlinePosition=otRound(values.get(b"UnderlinePosition", -100) + thickness / 2),
+        underlinePosition=otRound(values.get(b"UnderlinePosition", -100) * parts + thickness / 2),
         underlineThickness=otRound(thickness),
         isFixedPitch=int(bool(values.get(b"isFixedPitch"))),
     )

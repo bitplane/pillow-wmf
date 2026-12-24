@@ -54,6 +54,7 @@ MEDIUM = 500  # The greatest weight of a font that is not one of the bold ones o
 HEAVY = 550  # The greatest weight of a font that DirectWrite makes a bold one of.
 REACH = 2**30  # Pixels from the origin within which anything is drawn.
 SOURCES = 16  # Realized sizes that stay in memory.
+DESIGNS = 64  # The same for outlines, of which most faces have one for all sizes.
 GLYPH_WORK = 1000  # Of a glyph in its place.
 
 
@@ -263,6 +264,12 @@ class Text:
     def _down(self) -> Matrix:
         return _quarter_turn(self.baseline)
 
+    @cached_property
+    def outlined_face(self) -> FontFace:
+        """The face that has the outlines of the glyphs at their size."""
+        matrix = self.turned
+        return self.drawn_face.drawn_through((matrix.m11, matrix.m21, matrix.m12, matrix.m22))
+
     def em_linear(self, matrix: Matrix) -> Linear:
         """A matrix for font units as one for the em, in DirectWrite's order."""
         per_unit = divide(float(self.face.units_per_em), self.size)
@@ -413,7 +420,7 @@ class TextEngine:
     def realize(self, text: Text, mode: TextMode) -> Realization | None:
         """How the glyphs of a text are drawn, or None if not at all."""
         realization = realize(
-            text.drawn_face,
+            text.outlined_face,
             text.size,
             text.turned,
             mode.smoothing,
@@ -542,10 +549,12 @@ class TextEngine:
 
         A simulated italic slants those of upright characters as any others: across the column, unlike their bitmaps.
         """
-        face = text.drawn_face
+        face = text.outlined_face
         key = id(face.data), face.index, text.bold, text.italic
         if key not in self._designs:
             whole = fix(face.units_per_em)
             options = {"fitted": False, "oblique": text.italic, "embolden": text.bold}
             self._designs[key] = GlyphSource.create(face, (whole, 0, 0, whole), **options)
+            if len(self._designs) > DESIGNS:
+                self._designs.pop(next(iter(self._designs)))
         return self._designs[key]

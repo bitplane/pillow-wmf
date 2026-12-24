@@ -77,12 +77,14 @@ import level_text_cases
 import malformed_emf_cases
 import moves_fixtures
 import overlap_fixtures
+import page_font_fixtures
 import pal_indices_pattern_cases
 import parts_fixtures
 import rare_form_fixtures
 import samples_fixtures
 import saved_image_fixtures
 import scaled_em_fixtures
+import shaped_text_cases
 import stock_font_cases
 import stretched_text_cases
 import stroke_tip_fixtures
@@ -466,6 +468,7 @@ def drawings():
     yield from turned_text_cases.emf_cases()
     yield from level_text_cases.emf_cases()
     yield from stretched_text_cases.emf_cases()
+    yield from shaped_text_cases.emf_cases()
     yield from fitted_text_cases.emf_cases()
     yield from large_arc_fixtures.cases()
     yield from bold_letter_fixtures.cases()
@@ -481,6 +484,7 @@ def drawings():
     yield from direction_fixtures.cases()
     yield from text_path_fixtures.cases()
     yield from axis_cases.cases()
+    yield from page_font_fixtures.cases()
 
 
 def main(argv=None):

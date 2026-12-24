@@ -203,6 +203,8 @@ _ALL_TEN = {zero: script for script, zero in _DIGITS_APART.items()} | {
     )
 }
 _WESTERN_SIGNS = "\ua92e\ua9cf"
+# The ganda and the rupee of Gujarati, which are apart from the letters of Bengali and Gujarati.
+_APART_SIGNS = "\u09fb\u0af1"
 _KHMER_DIGITS = "\u17d3\u17e0\u17e1\u17e2\u17e3\u17e4\u17e5\u17e6\u17e7\u17e8\u17e9"
 # The scripts of which a letter with a mark makes an item of its own, shaped as if it were Latin.
 _MARKED_APART = frozenset(("GREEK", "CYRILLIC", "ARMENIAN", "GEORGIAN"))
@@ -257,6 +259,9 @@ def _script(character):
         return unicodedata.name(character, "LATIN").split()[0]
     if category == "Nd" and (script := unicodedata.name(character).split()[0]) in (*_INDIAN, *_SARA_AM):
         return script + _OWN_DIGITS
+    if 0x900 <= code < 0xD80 and category[0] in "NPS" and character not in _APART_SIGNS:
+        # Fractions, currency signs and the like, which are of the script of their block.
+        return unicodedata.name(character).split()[0]
     return NEUTRAL
 
 
@@ -275,10 +280,10 @@ def _scripts_along(characters):
     """The scripts of a text's characters. A danda is of the script of India before it, else Devanagari.
 
     A variation selector after a syllable is of the script of that, and a space or a dotted circle of the script of the
-    sign that it carries.
+    sign that it carries. A grapheme joiner is of the script of India before it, whatever joiners stand between them.
     """
     characters = _whole(characters)
-    scripts, latest = [], None
+    scripts, latest, before = [], None, None
     for character, following in zip(characters, (*characters[1:], ""), strict=True):
         carries = character in _CARRIERS and following and _is_mark(following)
         script = _script(following if carries else character)
@@ -290,8 +295,12 @@ def _scripts_along(characters):
             script = scripts[-1]
         if character == GRAPHEME_JOINER and scripts and scripts[-1] in _UNIVERSAL:
             script = scripts[-1]
+        if character == GRAPHEME_JOINER and before in _INDIAN:
+            script = before
         if script not in (NEUTRAL, NUMBER):
             latest = script
+        if character not in JOINERS:
+            before = script
         scripts.append(script)
     return scripts
 
@@ -613,25 +622,16 @@ class _Strike:
     def blank(self):
         return self.cmap.get(32, 0)
 
-    @cached_property
-    def _inverse(self):
-        """The logical units to a device pixel, in float32.
-
-        On a page stretched unevenly, a quarter turned font's come from the
-        inverse of the whole matrix (see ``Mapping.fixed_logical_point``),
-        which can lie just below.
-        """
-        across, down = (float32(float(abs(scale))) for scale in self.scale)
-        if self.request.orientation % 1800 == 900 and across != down:
-            return float32(down / float32(across * down))
-        return float32(1 / across)
-
     def width(self, glyph):
         """A glyph's cached logical width."""
         if glyph not in self._widths:
             if self.context.general_text(self.request):
                 layout = self.context.plain_text((0, 0), GlyphIndices((glyph,)), self, BASELINE)
-                self._widths[glyph] = math.trunc(float32((layout.widths or layout.extents)[0]))
+                width = (layout.widths or layout.extents)[0]
+                if self.face.outline and not self.context.mapping.rotated and self.request.orientation % 1800 == 0:
+                    # Along the page it is one of whole pixels, converted as below.
+                    width = float(width * abs(self.scale[0])) * self.context.pixel_units(self.request)
+                self._widths[glyph] = math.trunc(float32(width))
             elif not self.face.outline:
                 # It has no ABC widths.
                 advance = self.font.glyph_index(glyph, self.context.max_bitmap_pixels).advance
@@ -639,7 +639,7 @@ class _Strike:
             else:
                 # The ABC widths convert from 28.4 pixels one by one.
                 mask = self.font.glyph_index(glyph, self.context.max_bitmap_pixels)
-                scale = self._inverse / 16
+                scale = self.context.pixel_units(self.request) / 16
                 start = mask.bearing[0] if mask.size[0] else 0
                 end = start + mask.size[0]
                 a, b, c = (float32(float(span) * 16 * scale) for span in (start, end - start, mask.advance - end))
@@ -675,6 +675,10 @@ class _Strike:
             # A turned or sheared cell's leading leaves the em as requested.
             units = self.face.ascent + self.face.descent
             size = -request.height if request.height < 0 else Fraction(request.height * self.face.units_per_em, units)
+            angle, across = math.radians(request.orientation / 10), context.mapping.linear_scale[0]
+            if context.font_xform is not None and across:
+                # A record's font turns in pixels, and its height is measured across its baseline.
+                size *= Fraction(math.hypot(math.sin(angle) * sy / across, math.cos(angle)))
             height, leading = rounded(size), 0
         vertical = abs(mul_div(viewport[1], height - leading, window[1]))
         if not request.width:

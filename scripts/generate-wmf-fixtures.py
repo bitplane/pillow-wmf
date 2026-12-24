@@ -31,6 +31,7 @@ import precision_fixtures
 import rare_form_fixtures
 import real_text_cases
 import saved_image_fixtures
+import shaped_text_cases
 import state_review_fixtures
 import stock_font_cases
 import stretched_text_cases
@@ -86,6 +87,7 @@ def all_cases():
     yield from centred_text_cases.cases()
     yield from turned_text_cases.cases()
     yield from stretched_text_cases.cases()
+    yield from shaped_text_cases.cases()
     yield from vertical_face_cases.wmf_cases()
     yield from vertical_text_cases.cases()
     yield from fitted_text_cases.wmf_cases()

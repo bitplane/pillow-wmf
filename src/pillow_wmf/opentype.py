@@ -5,6 +5,7 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from math import inf
 
 from .font_tables import damaged_table
 
@@ -72,7 +73,7 @@ class OpenTypeLayout:
     TAG, EXTENSION = "", 0
     SCRIPTS, FEATURES, LANGUAGE = ("arab",), None, None
     # The lookups that the match at hand has led to.
-    _applied = 0
+    _applied, _end = 0, inf
     # How fontTools names the table's contextual rules and their lookup records.
     RULE, RECORD = "", ""
 
@@ -216,12 +217,15 @@ class OpenTypeLayout:
                 return True
         return False
 
-    def _match(self, buffer, position, lookup, features, tests):
-        """The positions after ``position`` matching ``tests`` in turn, passing over ignored glyphs, or None."""
+    def _match(self, buffer, position, lookup, features, tests, end=inf):
+        """The positions after ``position`` matching ``tests`` in turn, passing over ignored glyphs, or None.
+
+        None may be at ``end`` or after it.
+        """
         matched, current = [], position
         for test in tests:
             current = self._step(buffer, current, lookup, 1)
-            if current is None or not test(buffer[current].glyph):
+            if current is None or current >= end or not test(buffer[current].glyph):
                 return None
             if features is not None and not features & buffer[current].features:
                 return None
@@ -258,9 +262,10 @@ class OpenTypeLayout:
         else:
             candidates, tests = rule_sets, (lambda value: value.__contains__,) * 3
         if not depth:
-            self._applied = 0
+            self._applied, self._end = 0, inf
         for back, inputs, ahead, records in candidates:
-            matched = self._match(buffer, position, lookup, features, [tests[1](value) for value in inputs])
+            # A rule that another one calls for takes no glyphs behind those of that one.
+            matched = self._match(buffer, position, lookup, features, map(tests[1], inputs), self._end)
             if matched is None:
                 continue
             positions = [position, *matched]
@@ -279,7 +284,11 @@ class OpenTypeLayout:
                 self._applied += 1
                 if depth == MOST_NESTED or self._applied > MOST_APPLIED:
                     raise damaged_table(self._family, self.TAG)
-                self._apply_at(buffer, at, self.lookups[nested], None, depth + 1)
+                outer, self._end = self._end, end
+                try:
+                    self._apply_at(buffer, at, self.lookups[nested], None, depth + 1)
+                finally:
+                    self._end = outer
                 delta = len(buffer) - before
                 if delta:
                     end += delta
