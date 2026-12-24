@@ -122,6 +122,7 @@ on:
           - arabic-unrealized
           - bidi
           - indic
+          - syllables
           - emfplus-recording
           - emfplus-text
           - emfplus-codecs
