@@ -43,7 +43,8 @@ CAPS = {
 FLAG_BITS = [1 << bit for bit in (4, 5, 6, 7, 8, 12, 15, 16, 24, 31)]
 SHEET_KINDS = ["screen-8", "screen-1", "screen-7"]
 KINDS = [
-    *(f"plus-{flags}" for flags in (0, 1, 2, 3, 4)),
+    *SHEET_KINDS, *(f"screen-{mode}" for mode in (0, 2, 3, 4, 5, 6, 9)), "memory", "printer",
+    *(f"flag-{bit}" for bit in FLAG_BITS), *(f"plus-{flags}" for flags in range(5)),
 ]  # fmt: skip
 
 

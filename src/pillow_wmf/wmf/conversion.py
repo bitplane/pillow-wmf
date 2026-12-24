@@ -9,7 +9,7 @@ import heapq
 from dataclasses import replace
 from fractions import Fraction
 from itertools import pairwise
-from math import ceil, cos, floor, hypot, isfinite, radians, sin
+from math import atan2, ceil, cos, degrees, floor, hypot, isfinite, radians, sin
 from struct import pack, unpack
 from unicodedata import normalize
 
@@ -450,6 +450,8 @@ class _Target(RasterContext):
                     self._fit("pen", self._pen)
                 elif isinstance(record, variable.ExtTextOut):
                     self._fit("font", self._font)
+                    if not self._text_turn()[1]:
+                        self.lose("No font of a WMF is mirrored or slanted by a transform")
         except FieldError:
             if not self.as_windows:
                 self.lose(f"A WMF has only 16 bits for a number, and one of this {type(record).__name__} needs more")
@@ -636,9 +638,27 @@ class _Target(RasterContext):
         def maker():
             across, down = self._scales()
             height, width = round_half_away(font.height * down), round_half_away(font.width * across)
-            return variable.CreateFontIndirect(replace(font, height=height, width=width))
+            if self.as_windows:
+                return variable.CreateFontIndirect(replace(font, height=height, width=width))
+            if font.height and not height:
+                height = 1 if font.height > 0 else -1  # Zero is the default height.
+            turn, _ = self._text_turn()
+            turned = {"escapement": font.escapement + turn, "orientation": font.orientation + turn}
+            return variable.CreateFontIndirect(replace(font, height=height, width=width, **turned))
 
         self._make(result, prepared, maker, call.kwargs)
+
+    def _text_turn(self):
+        """The angle that the transform turns text by, in 1/10 degrees, and whether that is all it does but for sizes."""
+        if self.mapping.graphics_mode != GM_ADVANCED:
+            return 0, True
+        across, along, slant, down = map(float, self.mapping.device_world[:4])
+        if not self.mapping.upward:
+            slant, down = -slant, -down
+        upright = along * slant - across * down > 0
+        if not isfinite(across * along) or not upright and not self.mapping.rotated:
+            return 0, False
+        return -round(degrees(atan2(along, across)) * 10), upright and not (self.mapping.rotated and self._warped)
 
     def _apply_create_palette(self, call, prepared, result):
         palette = call.kwargs["palette"]
@@ -1402,7 +1422,9 @@ class _Target(RasterContext):
             steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
         data, steps = self._encoded(text, steps, options)
         x, y = a["x"], a["y"]
-        if self.mapping.rotated and not steps:
+        state = self._state.text_state
+        spaced = not self.as_windows and (any(state.justification) or state.character_extra)
+        if not steps and (spaced or self.mapping.rotated):
             steps = [(advance, 0) for advance in self.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
         moved = self._state.text_state.alignment & TA_UPDATECP
         if moved:
