@@ -638,11 +638,14 @@ class FontCollection:
                 raise _Unavailable(substitute, "bundled font")
             raster = None if outline or scale is None else self.raster_default(request, scale)
             if raster is not None and raster[1] is not None:
-                self._report(request, raster[1], "family")
+                if family:
+                    self._report(request, raster[1], "family")
                 return raster[1]
             face = self._supplied(replace(request, face_name=substitute), outline, missing=True)
             face = self._facing(request, face)
-            self._report(request, face, "family" if raster is None else f"family; Windows draws {raster[0]!r}")
+            # Without a name no family is missing, and this is the face Windows draws.
+            if family or raster is not None:
+                self._report(request, face, "family" if raster is None else f"family; Windows draws {raster[0]!r}")
             return face
         if not face.outline and (outline or request.out_precision in OUTLINE_PRECISIONS):
             # Outline-only precisions refuse raster and vector faces, transforms raster ones.

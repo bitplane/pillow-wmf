@@ -49,15 +49,20 @@ SETTINGS = [settings for settings in cases.MAPPER_SETTINGS if settings[0] != OUT
 SAMPLED = (0, 2, -2, 3, 4, -4, 11, -11, 12, -12, 13, -13, 14, 15, -15, 25, -25, 32, -32, 37, -37, 46, -40, 100)
 
 
-@pytest.fixture(scope="module")
-def collection():
+@cache
+def default_faces():
     faces = []
     for family in DEFAULT_FACES.values():
         for weight in (400, 700):
             faces += [FontFace(cases.face_bytes(family, weight, italic)) for italic in (False, True)]
     for family, strikes in MAPPER["strikes"].items():
         faces += BitmapFontFace.from_bytes(cases.raster_bytes(family, strikes))
-    return FontCollection([*faces, *system_face()])
+    return [*faces, *system_face()]
+
+
+@pytest.fixture(scope="module")
+def collection():
+    return FontCollection(default_faces())
 
 
 def system_face():
@@ -165,6 +170,38 @@ def test_a_host_with_the_raster_face_draws_in_it(tmp_path):
     assert [(entry.selected, entry.reason) for entry in fonts.substitutions] == [("MS Sans Serif", "family")]
     # At 400 Windows draws Arial, which this host lacks.
     assert fonts.resolve(request(-32, 400, 0, 0x22), scale=SCALE).family == "Liberation Sans"
+
+
+# What the ``face-metrics`` probe's requests without a name took: the pitch
+# and family asked for, the height and the weight, then the face.
+UNNAMED = [
+    (0x00, 15, 400, "Arial"),
+    (0x22, 15, 400, "Arial"),
+    (0x01, 15, 400, "Courier New"),
+    (0x12, 15, 400, "Times New Roman"),
+    (0x00, 0, 0, "MS Sans Serif"),
+    (0x01, 13, 0, "Courier"),
+    (0x01, 15, 0, "Fixedsys"),
+    (0x12, 13, 0, "MS Serif"),
+]
+
+
+@pytest.mark.parametrize(("hint", "height", "weight", "family"), UNNAMED)
+def test_a_font_without_a_name_takes_the_face_of_a_missing_family(tmp_path, hint, height, weight, family):
+    font = request(height, weight, 0, hint, face="")
+    fonts = FontCollection(default_faces())
+    assert fonts.resolve(font, scale=SCALE).family == family
+    assert not fonts.substitutions
+    # Nothing is missing on a host with that face; another is reported in its place.
+    strikes = MAPPER["strikes"].get(family)
+    path = tmp_path / ("face.fon" if strikes else "face.ttf")
+    path.write_bytes(cases.raster_bytes(family, strikes) if strikes else cases.face_bytes(family, 400, 0))
+    host = SystemFontCollection(paths=[path])
+    assert host.resolve(font, scale=SCALE).family == family
+    assert not host.substitutions
+    host = SystemFontCollection(paths=[])
+    selected = host.resolve(font, scale=SCALE).family
+    assert [(entry.requested, entry.selected) for entry in host.substitutions] == [(family, selected)]
 
 
 @pytest.mark.parametrize("quality", [0, 2, 4])
