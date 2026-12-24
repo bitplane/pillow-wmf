@@ -49,6 +49,11 @@ from .turned_runs import paired_turn, reflected_run, transformed_run
 from .vector_font import axis_scales, similarity
 
 
+def substitutes_latin(face):
+    """Whether the language pack draws western text of ``face`` as glyphs: its GSUB table has a Latin script."""
+    return not isinstance(face, BitmapFontFace) and "latn" in face.substituted_scripts
+
+
 def _spaceless(face):
     """Whether a raster face of a charset the language pack shapes has no code as low as the space."""
     return (
@@ -82,7 +87,7 @@ def _opened_by_space(layout, lay, font, characters, advances, scale):
 class TextRuns(TextRealization):
     """A text call's ways to place characters or glyph indices that it draws in one part."""
 
-    def _language_pack(self, options, characters, face=None):
+    def _language_pack(self, options, characters, face=None, coded=False):
         """Whether GDI hands a run to the language pack, and whether the run reads right to left there.
 
         It does unless the run is glyph indices, paired advances or carries
@@ -90,7 +95,8 @@ class TextRuns(TextRealization):
         characters always, ASCII digits with ETO_NUMERICSLOCAL, and neutrals
         when the DC's mirroring differs from the reading order. A raster face
         of a single-byte charset whose codes start past the space hands it
-        every run. The language pack reads the run right to left exactly when
+        every run, and so does text ``coded`` in a code page in a face that
+        substitutes Latin glyphs. The language pack reads the run right to left exactly when
         the DC's mirroring and the reading order differ.
         """
         if (
@@ -106,7 +112,11 @@ class TextRuns(TextRealization):
             COMPLEX | (DIGIT if options & ETO_NUMERICSLOCAL else 0) | (NEUTRAL if reading != self.mapping.rtl else 0)
         )
         flags = (language_flags(character) for character in characters)
-        if any(COMPLEX if flag is None else flag & tested for flag in flags) or _spaceless(face):
+        if (
+            any(COMPLEX if flag is None else flag & tested for flag in flags)
+            or _spaceless(face)
+            or (coded and substitutes_latin(face) and face.turned is None)
+        ):
             return True, reading != self.mapping.rtl
         return False, False
 

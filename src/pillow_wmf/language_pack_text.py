@@ -25,7 +25,7 @@ from .mapping import rounded
 from .numeric import mul_div, round_away, unscaled
 from .text_encoding import COMPLEX, SEPARATORS, blank_control, language_flags
 from .text_layout import TextLayout, carried_space
-from .text_runs import TextRuns
+from .text_runs import TextRuns, substitutes_latin
 
 
 def _reading_steps(advances, widths, backward):
@@ -72,7 +72,7 @@ def _drawn_apart(face):
         if backward or "AN" in kinds:
             return False
         if latin is None:
-            latin = not isinstance(face, BitmapFontFace) and "latn" in face.substituted_scripts
+            latin = substitutes_latin(face)
         return not latin
 
     return apart

@@ -61,7 +61,8 @@ def _drawn(fonts, family, height, turn, window, origin, point, text, **settings)
     context.set_text_character_extra(settings.get("extra", 0))
     context.set_text_justification(*settings.get("justification", (0, 0)))
     options = settings.get("options", 0)
-    text = GlyphIndices(text) if options & ETO_GLYPH_INDEX else UnicodeText(text)
+    if not isinstance(text, bytes):
+        text = GlyphIndices(text) if options & ETO_GLYPH_INDEX else UnicodeText(text)
     context.ext_text_out(*point, text, options=options, advances=settings.get("advances", ()))
     return context.image
 
@@ -244,3 +245,13 @@ def test_glyph_indices_step_like_their_characters(fonts):
     )
     assert _spans(letters, "y") == _spans(glyphs, "y") != []
     assert letters.tobytes() == glyphs.tobytes()
+
+
+@pytest.mark.parametrize("turn", (0, UP))
+@pytest.mark.parametrize("family,same", (("Arial", True), ("MS Sans Serif", True), ("Liberation Sans", False)))
+def test_code_page_text_goes_by_the_substitutions_of_the_named_face_alone(family, same, turn):
+    # Liberation Sans draws all three. Only its own name tells that Windows' face has Latin substitutions.
+    encoded, wide = (
+        _drawn(FontCollection([]), family, -9, turn, ACROSS, (20, 110), (0, 0), text) for text in (b"ABAB", "ABAB")
+    )
+    assert (encoded.tobytes() == wide.tobytes()) is same

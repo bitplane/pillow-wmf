@@ -124,6 +124,10 @@ class TextRealization:
         """The selected font; a collection's configured default, or System, stands in for none."""
         return self.fonts.realized_request(self.state.text_state.font or self.fonts.default_font or DEFAULT_FONT)
 
+    def _named(self, request, face):
+        """Whether ``face`` is of the family a request names, rather than one that stands in for it."""
+        return face.family.casefold() == self.fonts.face_name(request).casefold()
+
     def _logical_font(self, request, face):
         """A stock font as an ordinary font of the logical size that the page makes what Windows draws; any other
         request as it is.
@@ -136,7 +140,7 @@ class TextRealization:
             return request
         family = self.fonts.face_name(request).casefold()
         raster = isinstance(face, BitmapFontFace) and not face.vector
-        if not raster and face.family.casefold() == family:
+        if not raster and self._named(request, face):
             return request.ordinary()
         scale = across, down = tuple(abs(Fraction(scale)) for scale in self.mapping.linear_scale)
         advanced = self.mapping.graphics_mode == GM_ADVANCED
@@ -196,7 +200,7 @@ class TextRealization:
         stock = self._current_font()
         if not self.mapping.rotated or not self._compatible_text() or not isinstance(stock, StockFont):
             return False
-        if face.family.casefold() == self.fonts.face_name(stock).casefold():
+        if self._named(stock, face):
             return False
         return self.mapping.graphics_mode != GM_ADVANCED or bool(quarter_turns(*self._linear_transform()))
 

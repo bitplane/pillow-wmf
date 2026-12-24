@@ -23,8 +23,9 @@ OUTLINE, VECTOR, STROKED, RASTER = (
     "Pillow WMF Bidi Vector",
     "Pillow WMF Raster",
 )
-READING, ARABIC = "Pillow WMF Reading", "Pillow WMF Arabic"
-CODECS = {177: "cp1255", 178: "cp1256"}
+BIDI, READING, ARABIC, THAI = "Pillow WMF Bidi", "Pillow WMF Reading", "Pillow WMF Arabic", "Pillow WMF Thai"
+KERNED = "Pillow WMF Kerning"
+CODECS = {177: "cp1255", 178: "cp1256", 222: "cp874"}
 MM_ANISOTROPIC, TRANSPARENT, OPAQUE = 8, 1, 2
 LEFT, UPDATE, RIGHT, CENTER, BOTTOM, BASELINE = 0, 1, 2, 6, 8, 24
 ETO_PDY, ETO_RTLREADING = 0x2000, 0x80
@@ -52,6 +53,8 @@ class Run:
     advances: tuple = ()
     rises: tuple = ()
     options: int = 0
+    # Whether TextOut draws it.
+    plain: bool = False
     extra: int = 0
     justification: tuple = (0, 0)
     opaque: bool = False
@@ -64,6 +67,8 @@ class Run:
     # The em, and how far the run reaches, in pixels.
     size: int = 8
     length: int = 0
+    # The pixel near which it has its reference point, if not in a column.
+    at: tuple = ()
     font: dict = field(default_factory=dict)
 
     @property
@@ -92,6 +97,8 @@ class Run:
 
     def origin(self, cell, rows):
         """The pixel near which the run of a cell has its reference point."""
+        if self.at:
+            return self.at
         row, column = divmod(cell, COLUMNS)
         length = self.length or sum(self.advances) or 19
         side = {LEFT: -1, RIGHT: 1, CENTER: 0}[self.alignment & 6] * length // 2
@@ -132,7 +139,10 @@ def wmf(runs, rows=4):
         x, y = points(cell)
         r.move_to(x, y)
         text = run.text.encode(CODECS.get(run.font.get("charset"), "cp1252"))
-        r.ext_text_out(x, y, text, options=run.options | ETO_PDY * bool(run.rises), advances=run.steps)
+        if run.plain:
+            r.text_out(x, y, text)
+        else:
+            r.ext_text_out(x, y, text, options=run.options | ETO_PDY * bool(run.rises), advances=run.steps)
         if run.alignment & UPDATE:
             # Another letter shows the current position that the run leaves.
             r.set_text_color(MARK)
@@ -149,7 +159,7 @@ def emf(runs, rows=4):
         recorded = {"mode": run.mode, "scales": tuple(a * b for a, b in zip(TEXT_SCALES, run.scales, strict=True))}
         records += [
             fixed.SetWindowExtEx(*run.window),
-            fixed.SetViewportExtEx(SIDE, SIDE),
+            fixed.SetViewportExtEx(*(SIDE * sign for sign in run.signs)),
             fixed.SetViewportOrgEx(*run.origin(cell, rows)),
             fixed.SetWorldTransform(*run.world, 0, 0),
             variable.ExtCreateFontIndirectW(cell + 1, logfont, bytes(256) + struct.pack("<II", 0x08007664, 0)),
@@ -267,6 +277,46 @@ def ruled():
             yield replace(run, advances=STEPS, rises=RISES)
 
 
+def ruled_scripts():
+    """Underlined Latin letters, in a font of a Latin charset and of a Hebrew one, and the positions they leave."""
+    fonts = Run(length=8), Run(family=BIDI, size=12, length=8, font={"charset": 177})
+    return _on_pages(
+        replace(base, text=text, alignment=update | BASELINE, plain=bool(plain), font=base.font | {"underline": 1})
+        for base in fonts
+        for text, updates in (("A", (LEFT, LEFT)), ("A", (UPDATE, UPDATE)), ("A A", (LEFT, UPDATE)))
+        for plain, update in enumerate(updates)
+    )
+
+
+def charsets():
+    """Latin letters in fonts of the charsets that the language pack draws, some with rules, turned and level."""
+    underline, strikeout = {"underline": 1}, {"strikeout": 1}
+    hebrew = Run(text="A A A", family=BIDI, size=10, length=24, font={"charset": 177})
+    # Their letters tell only by where the next run starts.
+    marked = Run(text="A A", length=18, alignment=UPDATE | BASELINE)
+    arabic = replace(marked, family=ARABIC, size=12, font={"charset": 178})
+    thai = replace(marked, family=THAI, size=12, font={"charset": 222})
+    variants = (
+        hebrew,
+        replace(hebrew, font=hebrew.font | underline),
+        replace(hebrew, font=hebrew.font | strikeout),
+        replace(hebrew, font=underline),
+        replace(hebrew, font=hebrew.font | underline, extra=1),
+        replace(hebrew, font=hebrew.font | underline, advances=(6, 3, 6, 4, 5)),
+        replace(hebrew, font={"charset": 204} | underline, family=KERNED),
+        arabic,
+        replace(arabic, font=arabic.font | underline),
+        thai,
+        replace(thai, font=thai.font | underline),
+        replace(marked, size=8, length=12),
+    )
+    yield from _on_pages(variants, (UP,))
+    # The level ones fill the lower half, four abreast.
+    for cell, run in enumerate(_on_pages(variants, (0,))):
+        row, column = divmod(cell, 4)
+        yield replace(run, at=(column * 32 + 2, 74 + row * 10))
+
+
 def mirrored():
     """Runs on pages mirrored either way or both, and in a mirrored layout."""
     base = Run(text="ABA", size=7)
@@ -320,6 +370,8 @@ def cases():
     yield "text-vertical-mirrored", wmf(mirrored())
     yield "text-vertical-reading", wmf(hebrew(), rows=2)
     yield "text-vertical-arabic", wmf(arabic(), rows=2)
+    yield "text-vertical-ruled", wmf(ruled_scripts())
+    yield "text-vertical-charsets", wmf(charsets())
     yield "text-upside-down-spaced", wmf((*spaced(outline, (OVER,)), *celled(outline, (OVER,))))
     yield "vector-vertical-spaced", wmf(spaced(vector))
     yield "vector-vertical-cells", wmf(celled(vector))
