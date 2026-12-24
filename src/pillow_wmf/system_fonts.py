@@ -154,7 +154,12 @@ class InstalledFace:
         if self.characters is not None:
             return self.characters
         try:
-            with reading_font(), NumberedFont(self.path, fontNumber=self.index, lazy=True) as font:
+            # fontTools does not close a file that it opened itself and cannot read.
+            with (
+                reading_font(),
+                self.path.open("rb") as file,
+                NumberedFont(file, fontNumber=self.index, lazy=True) as font,
+            ):
                 ranges = character_ranges(font)
                 return Coverage(font.getBestCmap() or ()) if ranges is None else Coverage.of_ranges(ranges)
         except FormatError:
@@ -196,7 +201,7 @@ def _raster_faces(path):
 
 def _outline_face(path, index, data=None) -> InstalledFace | None:
     """The installed entry of an outline font, None without outlines or a family name."""
-    with reading_font(), NumberedFont(data or path, fontNumber=index, lazy=True) as font:
+    with reading_font(), data or path.open("rb") as file, NumberedFont(file, fontNumber=index, lazy=True) as font:
         if not any(tag in font for tag in ("glyf", "CFF ", "CFF2")):
             return None
         family = font["name"].getBestFamilyName()
