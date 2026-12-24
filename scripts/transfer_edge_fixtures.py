@@ -10,6 +10,7 @@ from emf_feature_fixtures import (
     SCATTERED,
     SOURCE,
     SRCCOPY,
+    indexed_dib,
     mono_dib,
     region_data,
     source_fields,
@@ -63,8 +64,9 @@ def whole_picture(name, source, place, crop, **more):
     return lambda d: d.add(cls(**fields, data=data))
 
 
-def to_device(source, usage=0, lines=12):
-    return whole_picture("SetDIBitsToDevice", source, (0, 0, 0, 0), (2, 1, 12, 9), usage=usage, scan_count=lines)
+def to_device(source, usage=0, lines=12, start=0, crop=(2, 1, 12, 9)):
+    more = {"usage": usage, "start_scan": start, "scan_count": lines}
+    return whole_picture("SetDIBitsToDevice", source, (0, 0, 0, 0), crop, **more)
 
 
 def mask_blt(rop, source=SOURCE, mask=SCATTERED, place=(0, 0, 12, 9), crop=(1, 2, 0, 0), **more):
@@ -141,6 +143,48 @@ def sized(width, height):
     return info[:4] + struct.pack("<ii", width, height) + info[12:], bits
 
 
+def direct_dib(depth, word):
+    """A picture of 16 by 12 pixels of this many bits, which ``word(x, y)`` gives as they are."""
+    header = struct.pack("<IiiHHIIiiII", 40, 16, 12, 1, depth, 0, 24 * depth, 0, 0, 0, 0)
+    pixels = (word(x, y).to_bytes(depth // 8, "little") for y in range(11, -1, -1) for x in range(16))
+    return header, b"".join(pixels)
+
+
+def keys():
+    """TransparentBlt records whose colour to leave out is none of the picture's, or which looks like one that is."""
+
+    def keyed(source, key, **more):
+        return transfer("TransparentBlt", source, transparent=key, **more)
+
+    def recoloured(d):
+        d.add(fixed.SetTextColor(0x2020E0), fixed.SetBkColor(0xE0A020))
+
+    two = mono_dib(16, 12, bit, ((0, 0, 0), (255, 255, 255)))
+    four = indexed_dib(16, 12, 4, sample, COLOURS)
+    # Two entries of one colour, and one as far from the first key as another.
+    twice = indexed_dib(16, 12, 8, sample, ((20, 110, 230), KEY, KEY, (250, 250, 250)))
+    tied = indexed_dib(16, 12, 8, sample, ((90, 0, 0), (110, 0, 0), (0, 90, 0), (0, 0, 200)))
+    listed = indexed_dib(16, 12, 8, sample, ((240, 240, 160), KEY, (200, 30, 90), (0, 96, 0)))
+    # 0x7F20 is (248, 200, 0) or, with its high bits again as low ones, (255, 206, 0).
+    five = direct_dib(16, lambda x, y: (0x7F20, 0xFF20, 0x001F, 0x03E0)[sample(x, y)])
+    junk = direct_dib(32, lambda x, y: (0x00F0C828, 0x7FF0C828, 0xFFF0C829, 0x001E5AC8)[sample(x, y)])
+    three = direct_dib(24, lambda x, y: (0xF0C828, 0xF0C829, 0xF1C828, 0x1E5AC8)[sample(x, y)])
+    return [
+        keyed(two, 0x000000, brush=recoloured),
+        keyed(two, 0x909090, brush=recoloured),
+        keyed(four, 0x605090),
+        keyed(twice, TRANSPARENT),
+        keyed(tied, 0x000064),
+        keyed(five, 0x00C8F8),
+        keyed(five, 0x00CEFF),
+        keyed(three, TRANSPARENT),
+        keyed(junk, TRANSPARENT),
+        keyed(listed, 0x01000002),
+        keyed(listed, 0x02000000 | TRANSPARENT),
+        keyed(three, 0x02000000 | TRANSPARENT),
+    ]
+
+
 SMALL = mono_dib(8, 6, lambda x, y: (x + y) % 2, ((0, 0, 0), (255, 255, 255)))
 
 
@@ -167,7 +211,7 @@ def blend_crops(name, source, more):
 
 
 def refused_blends(d):
-    """Blends beyond the picture and mirrored, then transfers with a null brush and masks that are too small.
+    """Blends beyond the picture and mirrored, transfers with a null brush, masks that are too small, and colour keys.
 
     Of each blend, parts beyond the right and bottom (stretched), the left, the
     right and the bottom by one pixel, then negative sizes of the destination,
@@ -199,6 +243,13 @@ def refused_blends(d):
         ]
     content += [(UPRIGHT, plg((0, 0, 12, 0, 0, 9), (*SOURCE, *SMALL)))]
     content += [(UPRIGHT, plg((0, 0, 12, 0, 0, 9), (*SOURCE, *MASK), BEYOND))]
+    # The same where no operation reads the source.
+    unread = {"mask": SMALL, "crop": (0, 0, 0, 0)}
+    content += [
+        (UPRIGHT, mask_blt(0xF0550009, **unread, src_m11=0.5, src_m22=0.5)),
+        (UPRIGHT, mask_blt(0xF0550009, **unread, place=(0, 0, 8, 6), src_m11=2.0, src_m22=2.0)),
+    ]
+    content += [(UPRIGHT, draw) for draw in keys()]
     cells(d, content)
 
 
@@ -206,48 +257,59 @@ def regions(d, first):
     """Regions of a rectangle in each cell and of another that reaches the last place a region can, or beyond it."""
 
     def region(x, y, far, scale=1):
-        return region_data([(x // scale, y // scale, (x + 12) // scale, (y + 4) // scale), far(y // scale)])
+        near = (x // scale, y // scale, (x + 12) // scale, (y + 4) // scale)
+        return region_data([near, far(y // scale)])
 
-    def right(edge):
-        return lambda y: (300, y + 2, edge, y + 6)
+    def right(edge, top=2, bottom=6):
+        return lambda y: (300, y + top, edge, y + bottom)
 
     def left(edge):
         return lambda y: (edge, y + 2, -300, y + 6)
 
-    box, brush = {"bounds": (0, 0, 127, 127)}, d.brush(BS_SOLID, 0x4040FF)
-    ways = [
-        lambda x, y, edge=edge: [variable.FillRgn(**box, brush=brush, region=region(x, y, edge))]
-        for edge in (right(FAR - 1), right(FAR), left(-FAR), left(-FAR - 1), lambda y: (300, y + 2, 310, FAR))
-    ]
-    ways += [
-        lambda x, y: [variable.PaintRgn(**box, region=region(x, y, right(FAR)))],
-        lambda x, y: [variable.InvertRgn(**box, region=region(x, y, right(FAR)))],
-        lambda x, y: [variable.FrameRgn(**box, brush=brush, width=1, height=1, region=region(x, y, right(FAR)))],
-        lambda x, y: [variable.FrameRgn(**box, brush=brush, width=1, height=1, region=region(x, y, right(FAR - 1)))],
-    ]
-    for edge in (FAR - 1, FAR):
-        ways.append(
-            lambda x, y, edge=edge: [
-                variable.ExtSelectClipRgn(5, region(x, y, right(edge))),
-                fixed.Rectangle(x, y, x + 13, y + 9),
-            ]
-        )
-    # A page moved by the cell's place, and pages of twice the size.
-    ways.append(
-        lambda x, y: [
+    box = {"bounds": (0, 0, 127, 127)}
+    green, blue = d.brush(BS_SOLID, 0x309020), d.brush(BS_SOLID, 0x4040FF)
+
+    def frame(edge, width):
+        framed = box | {"brush": blue, "width": width, "height": width}
+        return lambda x, y: [variable.FrameRgn(**framed, region=region(x, y, right(edge)))]
+
+    def moved(cls, brush, **more):
+        """On a page moved by the cell's place."""
+        return lambda x, y: [
             fixed.SetWorldTransform(*UPRIGHT, float(x), float(y)),
-            variable.FillRgn(**box, brush=brush, region=region(0, 0, right(FAR - 1))),
+            cls(**box, brush=brush, **more, region=region(0, 0, right(FAR - 1))),
         ]
-    )
-    for edge in (FAR // 2 - 1, FAR // 2):
-        ways.append(
-            lambda x, y, edge=edge: [
-                fixed.SetWorldTransform(2.0, 0.0, 0.0, 2.0, 0.0, 0.0),
-                variable.FillRgn(**box, brush=brush, region=region(x, y, right(edge), 2)),
-            ]
-        )
-    for index, way in enumerate(ways, first):
-        d.add(fixed.SaveDC(), *way(14 * (index % 9) + 1, 12 * (index // 9) + 1), fixed.RestoreDC(-1))
+
+    def doubled(far):
+        """On a page of twice the size."""
+        return lambda x, y: [
+            fixed.SetWorldTransform(2.0, 0.0, 0.0, 2.0, 0.0, 0.0),
+            variable.FillRgn(**box, brush=green, region=region(x, y, far, 2)),
+        ]
+
+    # Those whose far edge comes out on the left are rows across the sheet, which the others are drawn over.
+    ways = {
+        12: moved(variable.FillRgn, green),
+        16: doubled(right(FAR // 2 - 1, 2, 3)),
+        17: doubled(right(FAR // 2, 4, 5)),
+    }
+    fills = (right(FAR - 1), right(FAR), left(-FAR), left(-FAR - 1), lambda y: (300, y + 2, 310, FAR))
+    for index, far in enumerate(fills):
+        ways[index] = lambda x, y, far=far: [variable.FillRgn(**box, brush=blue, region=region(x, y, far))]
+    ways |= {
+        5: lambda x, y: [variable.PaintRgn(**box, region=region(x, y, right(FAR)))],
+        6: lambda x, y: [variable.InvertRgn(**box, region=region(x, y, right(FAR)))],
+    }
+    for index, edge in ((7, FAR - 1), (8, FAR)):
+        ways[index] = lambda x, y, edge=edge: [
+            variable.ExtSelectClipRgn(5, region(x, y, right(edge))),
+            fixed.Rectangle(x, y, x + 13, y + 9),
+        ]
+    ways |= {9: frame(FAR, 1), 10: frame(FAR - 1, 1), 11: frame(FAR - 2, 1), 13: frame(FAR - 2, 2)}
+    ways |= {14: frame(FAR - 3, 2), 15: moved(variable.FrameRgn, blue, width=1, height=1)}
+    for index, way in ways.items():
+        cell = first + index
+        d.add(fixed.SaveDC(), *way(14 * (cell % 9) + 1, 12 * (cell // 9) + 1), fixed.RestoreDC(-1))
 
 
 def refused_sources(d):
@@ -267,6 +329,9 @@ def refused_sources(d):
             (UPRIGHT, mask_blt(0xF0550009, source, **pal)),
             (UPRIGHT, stretch_dib(source, PATCOPY, usage=usage)),
         ]
+    # A picture whose header gives it no row, of which the record has more or fewer than it draws.
+    ways = ({"lines": 5}, {"lines": 6, "start": 3}, {"lines": 20}, {"lines": 9, "crop": (0, 0, 12, 9)})
+    content += [(UPRIGHT, to_device(sized(16, 0), **way)) for way in ways]
     cells(d, content)
     regions(d, len(content))
 
