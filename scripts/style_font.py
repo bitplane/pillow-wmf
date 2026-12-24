@@ -3,10 +3,14 @@
 The letters measure the axes as those of ``axis_font.py`` do: A the weight, B whichever other axis there is, as if it
 were a width of 50, 100 and 200 at its least, default and greatest value. The geometry is original and dedicated to
 the public domain under CC0 1.0.
+
+``test/fonts/styles.ttf`` and ``styles.otf`` are the ones that sheets draw. Their lines for underlined and struck out
+text move and grow with the weight. Alef and dal are the A and the B again, nearer to each other the heavier they are.
 """
 
 from dataclasses import dataclass, field
 from io import BytesIO
+from pathlib import Path
 
 import axis_font
 
@@ -64,6 +68,8 @@ class Styled:
     postscript: bool = False
     # Places to give the instances after the font is built, outside of their axes.
     moved: dict = field(default_factory=dict)
+    # Whether it has what the sheets draw besides A and B.
+    drawn: bool = False
 
 
 FONTS = {
@@ -139,7 +145,38 @@ FONTS = {
         {"wght": weights(400, 600, 700)},
         postscript=True,
     ),
+    "styles.ttf": Styled(
+        "Pillow WMF Styles",
+        {
+            "Regular": (100, 400),
+            "Bold": (100, 700),
+            "Light": (100, 300),
+            "Medium": (100, 500),
+            "SemiBold": (100, 600),
+            "Condensed": (60, 400),
+            "Condensed Bold": (60, 700),
+        },
+        {"wdth": WIDTHS, "wght": weights(300, 400, 500, 600, 700)},
+        (WIDTH, WEIGHT),
+        drawn=True,
+    ),
+    "styles.otf": Styled(
+        "Pillow WMF CFF2 Styles",
+        {"Regular": (400,), "SemiBold": (600,), "Bold": (700,)},
+        {"wght": weights(400, 600, 700)},
+        postscript=True,
+        drawn=True,
+    ),
 }
+FOLDER = Path(__file__).resolve().parents[1] / "test/fonts"
+DRAWN, CURVED = (FONTS[name].family for name in ("styles.ttf", "styles.otf"))
+KERNING = """
+languagesystem DFLT dflt;
+languagesystem arab dflt;
+feature ccmp { sub C by C; } ccmp;
+feature kern { pos A B (wght=400:-100 wght=900:-300); } kern;
+table GDEF { GlyphClassDef [A B C space], , , ; } GDEF;
+"""
 
 
 def _master(styled, place):
@@ -154,6 +191,13 @@ def _master(styled, place):
         font["name"].setName(text, number, 3, 1, 0x409)
     font["OS/2"].usWeightClass, font["OS/2"].fsSelection = styled.weight, styled.selection
     font["head"].macStyle = 2 if styled.selection & 1 else 0
+    if styled.drawn:
+        heavier = (measures["wght"] - 400) // 10
+        font["post"].underlinePosition, font["post"].underlineThickness = -100 - heavier, 50 + heavier
+        font["OS/2"].yStrikeoutPosition, font["OS/2"].yStrikeoutSize = 250 + heavier, 50 + heavier
+        font["OS/2"].ulCodePageRange1 = 1 << 0 | 1 << 6  # Latin 1 and Arabic.
+        for table in font["cmap"].tables:
+            table.cmap |= {0x627: "A", 0x62F: "B"}
     return font
 
 
@@ -161,6 +205,7 @@ def style_font(key):
     """The bytes of one of ``FONTS``."""
     from fontTools import varLib
     from fontTools.designspaceLib import AxisDescriptor, DesignSpaceDocument, InstanceDescriptor, SourceDescriptor
+    from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.otlLib.builder import buildStatTable
 
     styled, document = FONTS[key], DesignSpaceDocument()
@@ -185,6 +230,8 @@ def style_font(key):
         titles = {tag: name for name, tag, _ in (WEIGHT, WIDTH, ITALIC, SLANT)}
         tables = [{"tag": tag, "name": titles[tag], "values": values} for tag, values in styled.places.items()]
         buildStatTable(font, tables, elidedFallbackName=2)
+    if styled.drawn:
+        addOpenTypeFeaturesFromString(font, KERNING)
     for instance in font["fvar"].instances:
         if moved := styled.moved.get(font["name"].getDebugName(instance.subfamilyNameID)):
             instance.coordinates = dict(zip((axis[1] for axis in styled.axes), moved, strict=True))
@@ -192,3 +239,12 @@ def style_font(key):
     font.recalcTimestamp = False
     font.save(stream)
     return stream.getvalue()
+
+
+def main():
+    for name in ("styles.ttf", "styles.otf"):
+        (FOLDER / name).write_bytes(style_font(name))
+
+
+if __name__ == "__main__":
+    main()

@@ -114,6 +114,8 @@ STRING_FONTS = [
         "indic-alternates.ttf",
         "hangul-more.ttf",
         "upright-cff.otf",
+        "styles.ttf",
+        "styles.otf",
     )
 ]
 LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"
