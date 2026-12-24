@@ -198,3 +198,14 @@ def test_a_mask_is_as_large_as_the_source(rop):
 
     assert not blank(draw(6, 12, 12))
     assert blank(draw(5, 5, 6))
+
+
+@pytest.mark.parametrize("rop", (0xF0550009, 0x5A5A0049))
+def test_a_masked_operation_may_ignore_its_source(rop):
+    drawn = set()
+    for source in (None, COLORS, BitmapData("dib", COLORS.data[:20])):
+        context = turned()
+        context.select_object(context.create_brush(0, 0x3060C0, 0))
+        context.mask_blt(0, 0, 12, 12, 0, 0, rop, source, BITS, 0, 0)
+        drawn.add(context.image.tobytes())
+    assert len(drawn) == 1 and set(drawn.pop()) != {255}

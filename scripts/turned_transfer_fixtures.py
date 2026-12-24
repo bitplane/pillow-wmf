@@ -10,14 +10,17 @@ from emf_feature_fixtures import (
     DIB_PAL_COLORS,
     HALFTONE,
     HS_DIAGCROSS,
+    SCATTERED,
     SOURCE,
     SRCAND,
     SRCCOPY,
     SRCINVERT,
     argb_dib,
+    gradient,
     indexed_dib,
     mono_dib,
     palette_dib,
+    rgb_dib,
     source_fields,
     transfer_background,
 )
@@ -200,6 +203,39 @@ def pictures(d):
         d.add(fixed.RestoreDC(-1))
 
 
+def masks(d):
+    """MaskBlts of a picture that are clipped, sheared, mirrored or scaled, and those of a brush too."""
+    copy, chosen, merged = 0xAACC0020, 0xCCAA0029, 0xF0660046
+    blocks = (*SOURCE, *SCATTERED)
+    pattern = rgb_dib(5, 3, gradient)
+
+    def dib_pattern(d):
+        info, bits = pattern
+        offset = 8 + struct.calcsize("<" + bitmaps.CreateDIBPatternBrushPt.wire_layout)
+        place = offset, len(info), offset + len(info), len(bits)
+        d.select(lambda slot: bitmaps.CreateDIBPatternBrushPt(slot, 0, *place, info + bits))
+
+    def mask_blt(rop, place=(0, 0, 12, 9), crop=(1, 2, 0, 0), **more):
+        return transfer("MaskBlt", blocks, place, crop, **{"rop": rop, "mask_x": 2, "mask_y": 1} | more)
+
+    content = []
+    for rop in (copy, chosen, merged):
+        content += [
+            (TILTED, mask_blt(rop), True),
+            (SHEARED, mask_blt(rop)),
+            (TILTED, mask_blt(rop, (12, 0, -12, 9), (13, 2, 0, 0), mask_x=14)),
+            (TILTED, mask_blt(rop, src_m11=0.5, src_m22=0.5)),
+        ]
+    brushes = (
+        lambda d: d.brush(BS_HATCHED, 0x0000C0, HS_DIAGCROSS),
+        dib_pattern,
+    )
+    for rop in (0xCCF00021, 0x55C000CA, 0xF0550009):
+        content += [(TILTED, mask_blt(rop, brush=brush)) for brush in brushes]
+    content += [(TILTED, mask_blt(rop, mode=HALFTONE)) for rop in (copy, chosen)]
+    cells(d, content)
+
+
 def blends(d):
     """TransparentBlts and AlphaBlends that are sheared, mirrored, clipped or smaller, or take a part of the picture."""
     content = []
@@ -216,7 +252,7 @@ def blends(d):
     cells(d, content)
 
 
-SHEETS = (palette_bits, two_colours, pictures, blends)
+SHEETS = (palette_bits, two_colours, pictures, masks, blends)
 
 
 def cases(drawing_class):

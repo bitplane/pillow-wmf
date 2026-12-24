@@ -683,7 +683,8 @@ class TransferPreparation:
         return TurnedPicture(layout.decode(palette=self.palette.colors(), gap_color=(0, 0, 0)), gaps=gaps)
 
     def _turned_mask_blt(self, a, arguments, foreground, background) -> Transfer:
-        # The background may read a source that the foreground does not.
+        if pattern_rop2(foreground) is not None and pattern_rop2(background) is not None:
+            return self._masked_pattern(a, foreground, background)
         tables = foreground >> 16 & 255, background >> 16 & 255
         # The mask covers the source rectangle and is scaled with it.
         size = arguments.get("src_width", a["width"]), arguments.get("src_height", a["height"])
