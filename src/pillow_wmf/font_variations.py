@@ -17,7 +17,7 @@ from fontTools.varLib.builder import buildVarData, buildVarRegionList, buildVarS
 from fontTools.varLib.varStore import VarStoreInstancer
 
 from .binary import FormatError
-from .font_family import FontNames, Member
+from .font_family import PERCENT, FontNames, Member
 from .font_tables import NumberedFont, font_number, reading_font, style_location
 
 # Names that a family's name goes without, as LOGFONT has members for them.
@@ -41,7 +41,9 @@ class NamedStyle:
 
     number: int
     suffix: str
+    # That of its name, and that of its place on the axis, which may be another.
     weight: int
+    place: float
     italic: bool
     width: float
     # The ascent and descent of the default design. With TrueType outlines GDI has them for all styles.
@@ -52,9 +54,10 @@ class NamedStyle:
         return f"{name} {self.suffix}" if self.suffix else name
 
     def member(self, names: FontNames) -> Member:
-        """What the style is in the family of a font with these names."""
-        font = names.member()
-        return replace(font, weight=self.weight, width=self.width or font.width, slope=2 * self.italic)
+        """What the style is in the family of a font with these names, of which none is taken for that of a style."""
+        font = replace(names, settled=True).member()
+        width = min(PERCENT.values(), key=lambda percent: abs(percent - self.width)) if self.width else font.width
+        return replace(font, weight=min(round(self.place), 999), width=width, slope=2 * self.italic)
 
     def bold_from(self, truetype: bool) -> float:
         """The weight from which GDI does not embolden the style."""
@@ -136,7 +139,7 @@ def _style(font: NumberedFont, number: int, location: dict[str, float]) -> Named
         parts.append(value)
     suffix = " ".join(filter(None, (names.getDebugName(value.ValueNameID) for value in parts)))
     cell = font["OS/2"].usWinAscent, font["OS/2"].usWinDescent
-    return NamedStyle(number, suffix, round(weight), italic, width, cell)
+    return NamedStyle(number, suffix, round(weight), location.get("wght", weight), italic, width, cell)
 
 
 def _nominal(value) -> float:
