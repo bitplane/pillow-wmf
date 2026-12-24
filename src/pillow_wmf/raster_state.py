@@ -1,6 +1,7 @@
 """Selected drawing objects and the state retained by SaveDC."""
 
 import struct
+from copy import copy
 from dataclasses import dataclass, field, replace
 from itertools import islice
 
@@ -502,7 +503,7 @@ class DrawingState:
         return replace(pen, cosmetic=False) if self.pen.geometric else pen
 
     def snapshot(self):
-        return replace(self, mapping=replace(self.mapping))
+        return replace(self, mapping=copy(self.mapping))
 
     def clip_shape(self, name: str, left: int, top: int, right: int, bottom: int) -> Region | None:
         """What IntersectClipRect or ExcludeClipRect changes the clip by, or None if the call fails."""
@@ -604,7 +605,7 @@ class DrawingState:
 
     def invert_transform(self) -> None:
         """Note that GDI maps device points back with the present transform."""
-        self.inverted = replace(self.mapping)
+        self.inverted = copy(self.mapping)
 
     @property
     def _pen_used(self):

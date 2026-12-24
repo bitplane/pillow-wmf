@@ -92,7 +92,7 @@ class TextRealization:
         if self.mapping.rotated:
             m11, m12, m21, m22 = self.mapping.device_world[:4]
         else:
-            (m11, _), (m22, _) = self.mapping._transform()
+            (m11, _), (m22, _) = self.mapping._transform
             m12 = m21 = 0.0
         if self._upward_page():
             m21, m22 = -m21, -m22

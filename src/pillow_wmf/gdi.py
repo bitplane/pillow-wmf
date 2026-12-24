@@ -124,6 +124,8 @@ class Call:
         """The call with every argument of ``arguments``: its own, and the operation's defaults."""
         if not self.__dict__.get("_made"):
             return Call.make(self.name, **arguments)
+        if len(arguments) == len(self.arguments):
+            return self
         call = Call(self.name, tuple(sorted(arguments.items())))
         object.__setattr__(call, "_made", True)
         return call

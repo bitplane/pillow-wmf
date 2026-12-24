@@ -88,9 +88,9 @@ class ExecutionContext[SavedState](GDI):
     def _prepare(self, call: Call) -> Call:
         if call.name not in SIGNATURES:
             raise UnsupportedOperation(call.name)
-        if len(call.kwargs) != len(call.arguments):
-            raise ValueError("Duplicate call arguments")
         given = call.kwargs
+        if len(given) != len(call.arguments):
+            raise ValueError("Duplicate call arguments")
         parameters = PARAMETERS[call.name]
         arguments = {name: given.get(name, default) for name, default in parameters}
         if (

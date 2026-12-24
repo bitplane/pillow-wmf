@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import astuple, replace
 from functools import partial
 from itertools import chain, pairwise, starmap
 
@@ -49,7 +49,7 @@ from .ellipse import (
     circle_box,
 )
 from .execution import CREATED_KINDS, ExecutionContext
-from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
+from .gdi import Call, Handle, InvalidOperation, PreparedCall, UnsupportedOperation
 from .geometry import Curves, DevicePath, extent, made, union
 from .gradient import mesh_triangles
 from .limits import (
@@ -258,8 +258,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         return prepare(call.kwargs) if prepare is not None else None
 
     def prepare(self, call: Call):
-        token = super().prepare(call)
-        call = token.call
+        self._check_usable()
+        call = self._prepare(call)
         if call.name in STATE_CALLS:
             handler = self._apply_state_call
         elif call.name in TRANSFER_CALLS:
@@ -275,12 +275,9 @@ class RasterContext(ExecutionContext[DrawingState]):
             # Native GDI rejects the bitmap or the transfer: creation yields a
             # null object and any other call fails without effect.
             prepared = None if call.name in CREATED_KINDS else NATIVE_FAILURE
-        return replace(
-            token,
-            payload=(handler, prepared),
-            # Creation preparation returns the realized object, or None for a native null object.
-            null_object=call.name in CREATED_KINDS and prepared is None,
-        )
+        # Creation preparation returns the realized object, or None for a native null object.
+        null = call.name in CREATED_KINDS and prepared is None
+        return PreparedCall(self, self._revision, call, (handler, prepared), null)
 
     def _execute(self, token):
         call = token.call
@@ -861,7 +858,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         frame = (a["width"], a["height"]) if name == "frame_region" else None
         charge_painting(region.work)
         # Using the extents settles them, so they come before the rest of the mapping.
-        used = self.mapping.extents, *vars(self.mapping).values()
+        used = self.mapping.extents, *astuple(self.mapping)
         known = region, frame, self._state.miter_limit, self._bounds, *used
         drawn = recall(known, lambda: self._drawn_region(region, frame), lambda drawn: region.work + drawn.work)
         brush = self._region_brush(a["brush"]) if "brush" in a else self._state.brush
