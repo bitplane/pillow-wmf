@@ -216,7 +216,12 @@ class EmfImageFile(WmfImageFile):
             self._show_page(0, self._placement_of(0))
 
     def _describe(self, header, read_start):
-        if names := emf_loader.names(header, read_start):
+        try:
+            names = emf_loader.names(header, read_start)
+        except ResourceLimitError:
+            # Of a packed file, which can still be drawn with other limits.
+            return
+        if names:
             self.info["description"] = names
 
     def _show_page(self, frame, placement):

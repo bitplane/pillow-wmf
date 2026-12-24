@@ -410,6 +410,18 @@ class Counted(BytesIO):
         return data
 
 
+def test_a_description_is_read_within_the_limit(monkeypatch):
+    stream = BytesIO()
+    Image.new("L", (3, 3)).save(stream, "EMF", description=("Program", "Title"))
+    for plain in stream.getvalue(), spooled(test_spool.record(METAFILE, stream.getvalue())):
+        for limit, names in (len(plain), ("Program", "Title")), (plain.index(stream.getvalue()) + 120, None):
+            for function in "read", "spooled":
+                monkeypatch.setattr(f"pillow_wmf.wrapped.{function}.__defaults__", (Limits(max_bytes=limit),))
+            with Image.open(BytesIO(gzip.compress(plain))) as image:
+                assert image.info.get("description") == names
+                image.load(limits=Limits())
+
+
 def test_opening_unpacks_only_the_start():
     long = EMF + os.urandom(1 << 20)
     for plain in (
