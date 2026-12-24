@@ -509,13 +509,13 @@ class GlyphSource(OutlineFont):
         except UnrealizedFont:
             return None
         if self.hinted and self.fitted and not self.em[1] and not self.em[2]:
-            # The stems of level letters move as in GDI's unsmoothed text, or its smoothed text once ``_touched``, with
-            # samples in place of pixels.
+            # The stems of level letters move as in GDI's unsmoothed text, with samples in place of pixels.
             scales = (
                 Fraction(em * samples, self.units_per_em << 16)
                 for em, samples in zip((width, height), self.smoothing.samples, strict=True)
             )
-            moved = self.stem_hints.fitted(index, plain, *scales, smoothed=self._touched() and not self.embolden)
+            touched = self._touched() and not self.embolden
+            moved = self.stem_hints.fitted(index, plain, *scales, smoothed=False, cleartype=True, touched=touched)
             if self.oblique:
                 # Stems that lean don't stand between samples.
                 moved = moved._replace(
