@@ -13,8 +13,9 @@ from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emfplus import Points, aliased, drawing, fixed
 from pillow_wmf.emfplus.antialias import EIGHT_BY_EIGHT, EIGHT_BY_FOUR, WHOLE_PIXELS, Grid, coverage, grid_of
 from pillow_wmf.emfplus.areas import Area
-from pillow_wmf.emfplus.blending import LONG_RUN, covered, paint, premultiplied
+from pillow_wmf.emfplus.blending import LONG_RUN, covered, paint, premultiplied, tables
 from pillow_wmf.emfplus.brushes import SolidBrush
+from pillow_wmf.emfplus.compositing import SOURCE_OVER, Compositing
 from pillow_wmf.emfplus.constants import LineStyle, PenAlignment
 from pillow_wmf.emfplus.inks import SolidInk
 from pillow_wmf.emfplus.paths import Path
@@ -244,3 +245,21 @@ def test_paint_does_the_same_for_long_runs_as_for_single_pixels(color):
 
 def test_grid_counts_its_samples():
     assert (Grid(8, 4).full, Grid(8, 8).full, WHOLE_PIXELS.full) == (32, 64, 1)
+
+
+@pytest.mark.parametrize("compositing", (SOURCE_OVER, Compositing(gamma=True)))
+def test_tables_give_what_each_value_becomes(compositing):
+    for color in (
+        (0, 0, 0, 0),
+        (1, 1, 0, 1),
+        (100, 0, 50, 100),
+        (254, 254, 3, 127),
+        (255, 255, 0, 9),
+        (90, 200, 91, 7),
+    ):
+        alpha, *channels = color
+        pixel = bytes((*reversed(channels), alpha))
+        made = tables(color, compositing)
+        for value in range(256):
+            blue, green, red, _ = compositing.combined(pixel, bytes((value, value, value, 255)))
+            assert (red, green, blue) == tuple(table[value] for table in made)

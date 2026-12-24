@@ -1,5 +1,6 @@
 import random
 import struct
+from dataclasses import replace
 from itertools import product
 
 import pytest
@@ -132,3 +133,33 @@ def test_an_empty_run_beside_an_excluded_clip_draws_nothing():
     before = context.image.tobytes()
     context._painter().spans([(4, 12, 8)], (0, 0, 0), operation=7)
     assert context.image.tobytes() == before
+
+
+def test_strips_that_read_the_same_columns_again(monkeypatch):
+    generator, transfers = random.Random(5), []
+    bitmaps = [RGBBitmap(width, 6, generator.randbytes(18 * width)) for width in (9, 40, 40)]
+    axes = [
+        StretchAxis.create(generator.randint(-3, 9), size, -1, extent, width)
+        for size, extent, width in ((30, 9, 9), (30, 40, 40), (-30, 40, 40), (12, 40, 40), (30, 9, 40))
+    ]
+    for _ in range(120):
+        bitmap, across = generator.choice(bitmaps), generator.choice(axes)
+        across = replace(across, limit=bitmap.width)
+        down = StretchAxis.create(generator.randint(0, 30), generator.choice((3, 9)), 0, 6, 6)
+        pad = generator.choice((None, None, (0, 2, 33, 20)))
+        operation = generator.choice((0xCC0020, 0x8800C6))
+        transfers.append((generator.randint(1, 3), SourceTransfer(bitmap, across, down, operation, pad_bounds=pad)))
+
+    def drawn():
+        context, pictures = RasterContext(40, 36, background=(250, 160, 90), trace_calls=False), []
+        with context._geometry_budget.activate():
+            for stretch, transfer in transfers:
+                context.set_stretch_mode(stretch)
+                context._painter().source_blt(transfer)
+                pictures.append(context.image.tobytes())
+        return pictures, len(context._geometry_budget.recent._results)
+
+    recalled, kept = drawn()
+    assert 0 < kept < len(transfers)
+    monkeypatch.setattr("pillow_wmf.raster_paint.recall", lambda key, make, size: make())
+    assert drawn() == (recalled, 0)

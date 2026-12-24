@@ -60,10 +60,22 @@ def blend_run(image: Image.Image, x: int, y: int, pixels: bytes, compositing: Co
     return True
 
 
+RAMP = bytes(range(256)) + bytes(256)
+
+
+@lru_cache(256)
+def _remaining(alpha: int) -> bytes:
+    """By value, what a colour with an alpha leaves of the one under it."""
+    return bytes(divide_255(value * (OPAQUE - alpha)) for value in range(256))
+
+
 @lru_cache(256)
 def tables(color: Premultiplied, compositing: Compositing) -> tuple[bytes, bytes, bytes]:
     """By value, what the red, green and blue of an opaque pixel become under a colour."""
     alpha, red, green, blue = color
+    if compositing == SOURCE_OVER and max(red, green, blue) <= alpha:
+        # No sum is above 255, so each channel is on its own.
+        return tuple(_remaining(alpha).translate(RAMP[channel : channel + 256]) for channel in (red, green, blue))
     pixel = bytes((blue, green, red, alpha))
     grays = [compositing.combined(pixel, bytes((value, value, value, OPAQUE))) for value in range(256)]
     return tuple(bytes(gray[channel] for gray in grays) for channel in (2, 1, 0))
