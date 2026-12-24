@@ -571,8 +571,9 @@ def _bounds():
         add(f"width-{width}-corner", ("path", (100.0, 100.0, 200.0, 100.0, 200.0, 200.0), None), width=width)
         add(f"width-{width}-shrunk", ("matrix", 0.1, 0.0, 0.0, 0.1, 0.0, 0.0), small, width=width)
     for unit in range(7):
-        add(f"pen-unit-{unit}", line, width=100.0, unit=unit)
-        add(f"pen-unit-{unit}-scaled", ("matrix", 2.0, 0.0, 0.0, 3.0, 0.0, 0.0), line, width=100.0, unit=unit)
+        if unit != 1:  # No pen can have the unit of the display.
+            add(f"pen-unit-{unit}", line, width=100.0, unit=unit)
+            add(f"pen-unit-{unit}-scaled", ("matrix", 2.0, 0.0, 0.0, 3.0, 0.0, 0.0), line, width=100.0, unit=unit)
         if unit:
             add(f"page-unit-{unit}", ("SetPageUnit", unit), line, width=100.0)
             add(f"page-unit-{unit}-scale", ("SetPageUnit", unit), ("SetPageScale", 0.5), line, width=100.0)

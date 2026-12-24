@@ -140,6 +140,20 @@ play(metafile, canvas, rect=(5, 5, 95, 65))  # or on all of it, without rect
 canvas.image.save("drawing.png")
 ```
 
+`emfplus.Recorder` makes an EMF of the records of EMF+, with the calls of a
+`Graphics` of GDI+. A brush can be a colour with its alpha, as here:
+
+```python
+from pillow_wmf import emfplus
+
+recorder = emfplus.Recorder()
+recorder.set_smoothing_mode(4)
+recorder.fill_ellipse(0x8000_66CC, (10, 10, 80, 50))
+
+with open("drawing.emf", "wb") as file:
+    file.write(recorder.to_bytes())
+```
+
 What isn't supported yet is tracked in the
 [issues](https://github.com/bitplane/pillow-wmf/issues).
 

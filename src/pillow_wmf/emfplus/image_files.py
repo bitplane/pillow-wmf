@@ -7,11 +7,11 @@ free profiles convert the colours of CMYK, YCCK and CIELab, for example.
 
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS
 from .bmp_files import ICON, read_bmp, read_icon
-from .decoding import EncodedImage
+from .decoding import EncodedImage, resolution
 from .gif_files import read_gif
 from .images import Bitmap
 from .jpeg_files import read_jpeg
-from .pixels import StoredPixels, UnreadableImage
+from .pixels import REFERENCE_DPI, StoredPixels, UnreadableImage
 from .png_files import PNG, read_png
 from .tiff_pixels import read_tiff
 
@@ -26,6 +26,14 @@ def load_image(bitmap: Bitmap, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> Stored
     if not bitmap.compressed:
         return StoredPixels.from_bitmap(bitmap, limit)
     return _read(bitmap.data, limit).pixels(limit)
+
+
+def image_size(bitmap: Bitmap) -> tuple[tuple[int, int], tuple[float, float]]:
+    """Width and height in pixels, and the resolution. The pixels of a file are not decoded for it."""
+    if not bitmap.compressed:
+        return (bitmap.width, bitmap.height), REFERENCE_DPI
+    file = _read(bitmap.data, DEFAULT_MAX_BITMAP_PIXELS)
+    return file.size, resolution(*file.dots)
 
 
 def _read(data: bytes, limit: int) -> EncodedImage:
