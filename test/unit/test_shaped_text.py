@@ -161,7 +161,7 @@ def test_thai_and_myanmar_have_their_widths_in_a_font_without_layout(name):
 
 
 @pytest.mark.parametrize("name", NATIVE["syllables"])
-def test_syllables_keep_their_widths_under_explicit_advances_in_a_font_without_rules(name):
+def test_explicit_advances_go_where_windows_adds_them_in_a_font_without_rules(name):
     face, native = made(*OF_SCRIPTS[name]), NATIVE["syllables"][name]
     ours = {text: [drawn(face, text), drawn(face, text, advances=(*range(30, 30 + len(text)),))] for text in native}
     assert ours == native

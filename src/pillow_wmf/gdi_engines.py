@@ -11,7 +11,7 @@ cluster starts at, both in logical order.
 import unicodedata
 
 from .bidi import VARIATIONS, combining, zero_width
-from .characters import CIRCLE, ZWJ
+from .characters import CIRCLE, ZERO_WIDTH_SPACE, ZWJ
 from .marks import is_point, ordered_points
 from .opentype import Entry
 from .shaped_glyphs import EVERY, NIKHAHIT, SARA_AA, SARA_AM, Shown
@@ -198,7 +198,7 @@ def _older_thai(strike, text):
             )
         # Explicit advances widen the last mark too where sara am comes apart.
         for last in glyphs[-1:] if characters[-1] != SARA_AA or len(cluster) == 1 else glyphs[-2:]:
-            last.kind = 0 if zero_width(characters[-1]) else CHARACTER
+            last.kind = 0 if characters[-1] != ZERO_WIDTH_SPACE and zero_width(characters[-1]) else CHARACTER
     return glyphs, starts
 
 
