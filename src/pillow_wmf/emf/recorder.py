@@ -1608,7 +1608,7 @@ class Recorder(TraceContext):
             return  # The call fails.
         values = {key: a[key] for key in ("x", "y", "width", "height")}
         values |= {"src_m11": 1.0, "src_m22": 1.0} | extra
-        blocks, draws, place = (), True, self._transfer_bounds
+        blocks, draws, bounds_of = (), True, self._transfer_bounds
         if source:
             fields, block = self._source(a, sizes, transform, state)
             values |= fields
@@ -1616,14 +1616,17 @@ class Recorder(TraceContext):
                 records = []  # It counts as drawn, but isn't recorded.
             blocks = (block, mask)
         elif mask is not None:  # MaskBlt keeps it, and the place of the source that it doesn't read.
-            values |= {"src_x": a["src_x"], "src_y": a["src_y"]}
-            values |= dict(zip(bitmaps.SOURCE_XFORM, transform, strict=True))
+            place = "src_x", "src_y", *bitmaps.SOURCE_XFORM
+            if isinstance(a["source"], PlayedSource):
+                values |= {name: getattr(a["source"].record, name) for name in place}
+            else:
+                values |= zip(place, (a["src_x"], a["src_y"], *transform), strict=True)
             blocks = (None, mask)
         if cls in (bitmaps.AlphaBlend, bitmaps.TransparentBlt):
-            place = self._blend_bounds
+            bounds_of = self._blend_bounds
             draws = min(values[name] for name in ("width", "height", *sizes, "src_m11", "src_m22")) >= 0
             draws &= cls is not bitmaps.AlphaBlend or all(values[name] for name in sizes)
-        bounds = place(state, a["x"], a["y"], a["width"], a["height"])
+        bounds = bounds_of(state, a["x"], a["y"], a["width"], a["height"])
         self._transfer(cls, bounds if draws else None, values, state, records, *blocks)
 
     def _record_pat_blt(self, a, state, records):
