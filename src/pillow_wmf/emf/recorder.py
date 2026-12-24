@@ -1703,6 +1703,8 @@ class Recorder(TraceContext):
             if a["source"] is None or isinstance(a["source"], UnsizedLines):
                 return  # The call fails.
             *block, faults = recorded_dib(a["source"], a["color_usage"])
+            if not isinstance(a["source"], PlayedSource):
+                block = with_every_colour(a["source"], a["color_usage"], *block)
         mirrored = not state.mapping.rotated
         bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"], mirrored=mirrored)
         self._transfer(

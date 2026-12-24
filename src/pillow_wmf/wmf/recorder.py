@@ -38,7 +38,7 @@ from .records import Record
 NULL_PEN = {"style": PS_NULL, "width": 1, "color": 0}
 NULL_BRUSH = {"style": BS_NULL, "color": 0, "hatch": 0}
 BLACK_AND_WHITE = b"\0\0\0\0\xff\xff\xff\0"
-# These have a second word, which is reserved.
+# GDI writes 32 bits of these, of which playback reads 16, with a sign.
 MODES = tuple(
     getattr(RecordType, name)
     for name in ("SETBKMODE", "SETPOLYFILLMODE", "SETROP2", "SETSTRETCHBLTMODE", "SETTEXTALIGN")
@@ -95,7 +95,9 @@ def _created_object(name: str, a: dict, whole: bool) -> _Object | None:
         return None if pattern is None else _Object("brush", _device_pattern(monochrome_layout(pattern)))
     elif name == "create_dib_pattern_brush":
         layout = read_pattern_dib(a["bitmap"], color_usage=a["color_usage"])
-        if not layout.complete or not accepts_pattern(replace(layout, color_usage=0)):
+        if not layout.complete or not accepts_pattern(
+            replace(layout, color_usage=0, header_size=max(layout.header_size, 40))
+        ):
             return None
         a["style"] = BS_DIBPATTERN
         if layout.depth <= 8:
@@ -123,8 +125,12 @@ def _device_pattern(layout: Bitmap16Layout) -> Record | None:
     return None  # The display takes no such brush.
 
 
-def _transferred(name: str, a: dict) -> dict | None:
-    """The arguments of a transfer as GDI writes them, or None for one that fails and so has no record."""
+def _transferred(name: str, a: dict, whole: bool) -> dict | None:
+    """The arguments of a transfer as GDI writes them, or None for one that fails and so has no record.
+
+    GDI writes only the lines that SetDIBitsToDevice draws, but doesn't play such a record, and it writes nothing for
+    a StretchDIBits of 16 or 32 bits that starts with its top row. With ``whole`` these can be played.
+    """
     if name == "stretch_dib" and not uses_source(a["rop"]):
         return a | {"color_usage": a["color_usage"] & 0xFFFF, "source": None}
     if a["source"] is None or isinstance(a["source"], UnsizedLines):
@@ -135,6 +141,8 @@ def _transferred(name: str, a: dict) -> dict | None:
         lines = min(a["scan_count"], (height - a["start_scan"]) & 0xFFFFFFFF)
         if not lines:
             return None
+        if whole:
+            lines = None
     try:
         info, bits, faults = recorded_dib(a["source"], a["color_usage"], lines)
     except RejectedBitmap:
@@ -143,6 +151,9 @@ def _transferred(name: str, a: dict) -> dict | None:
         return None
     if not isinstance(a["source"], PlayedSource):
         info, bits = with_every_colour(a["source"], a["color_usage"], info, bits)
+    height, _, depth = struct.unpack_from("<iHH", info, 8)
+    if name == "stretch_dib" and height < 0 and depth in (16, 32) and not whole:
+        return None
     info, bits = _in_24_bits(info, bits, lines)
     return a | {"source": BitmapData("dib", info + bits)}
 
@@ -175,7 +186,8 @@ def _record(call: Call, slots: Mapping[Handle, int] | None = None) -> Record:
         arguments["reserved"] = 0
     record = binding.record(**arguments)
     if record.kind in MODES:
-        record = replace(record, trailing=bytes(2))
+        sign = record.to_bytes()[7] >> 7
+        record = replace(record, trailing=bytes([0xFF * sign] * 2))
     record.to_bytes()  # Validate before changing bookkeeping or appending.
     return record
 
@@ -243,7 +255,7 @@ class Recorder(TraceContext):
             if played := self._played(token):
                 return played
             if name in ("stretch_dib", "set_dib_to_device"):
-                a = _transferred(name, a)
+                a = _transferred(name, a, self._beside_drawing)
                 if a is None:
                     return token
                 if a["source"] is None and self._beside_drawing:
