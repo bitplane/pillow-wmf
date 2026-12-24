@@ -169,7 +169,7 @@ PROBES = {
         "font-edges",
         {"font-edges": (), "font-links": ("--links",), "font-links-large": ("--large-links",)},
     ),
-    "font-axes": Probe("probe-windows-font-axes.py", ("--output", "font-axes"), "font-axes"),
+    **_family("probe-windows-font-axes.py", "font-axes", {"font-axes": (), "font-styles": ("--styles",)}),
     "clip-box": Probe("probe-windows-clip-box.py", output="clip-box"),
     "recorded-clips": Probe("probe-windows-recorded-clips.py", output="recorded-clips"),
     "tall-clips": Probe("probe-windows-tall-clips.py", output="tall-clips"),

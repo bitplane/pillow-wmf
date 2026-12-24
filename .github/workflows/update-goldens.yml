@@ -114,6 +114,7 @@ on:
           - raster-reading
           - font-edges
           - font-axes
+          - font-styles
           - font-links
           - font-links-large
           - clip-box

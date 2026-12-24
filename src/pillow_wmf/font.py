@@ -33,10 +33,12 @@ from .font_tables import (
     OutlineBoxes,
     StandardStems,
     TrueTypeBoxes,
+    font_number,
     italic_angle,
     post_header,
     reading_font,
 )
+from .font_variations import NamedStyle, named_styles, styled
 from .font_weight import simulates_bold
 from .freetype_face import FREETYPE, MOST_PIXELS_PER_EM, Face, UnrealizedFont
 from .gdi import UnsupportedOperation
@@ -54,6 +56,8 @@ from .vertical_face import VERTICAL_CODEPAGES, TurnedExtents, TurnedGlyphs, vert
 
 # How much wider simulated bold makes the advances of PostScript outlines, in font units.
 POSTSCRIPT_BOLD = 27
+# The lightest design of a variable font that GDI+ thickens.
+THICKENED_WEIGHT = 500
 # The gasp flag that asks ClearType to smooth vertically too.
 GASP_SYMMETRIC_SMOOTHING = 8
 # The characters a face's cmap must map for GDI to place runs without
@@ -102,7 +106,9 @@ class FontFace:
     """A pinned font face with its Windows metrics, not Pillow's metrics.
 
     TrueType, CFF and CFF2 outlines are accepted; FreeType rasterizes CFF
-    glyphs, and a variable font draws its default instance.
+    glyphs. A variable font draws its default instance, or the named style
+    whose number, from 1, the bits of ``index`` above the lowest 16 have. A
+    font collection finds the ones of a default instance; see ``listed``.
 
     Windows loads no font without outlines, without an em or without a
     Windows cell (OS/2 usWinAscent and usWinDescent both zero, whatever the
@@ -126,13 +132,17 @@ class FontFace:
     outline, raster, vector = True, False, False
     # The glyphs that lie on their side, for a vertical face; see ``vertical_face``.
     turned: TurnedGlyphs | None = None
+    # The weight from which GDI does not embolden the face.
+    bold_from: float = 700
 
     def __init__(self, data: bytes, *, index: int = 0):
-        self.data = bytes(data)
-        self.index = index
-        with reading_font(), NumberedFont(BytesIO(self.data), fontNumber=index) as font:
-            # Variable fonts draw their default instance; CFF and CFF2 outlines
-            # are rasterized by FreeType like TrueType ones.
+        self._varied = bytes(data), index
+        self._read(*styled(*self._varied))
+
+    def _read(self, data, index, style):
+        self.data, self.index = data, index
+        with reading_font(), NumberedFont(BytesIO(self.data), fontNumber=font_number(self.index)) as font:
+            # CFF and CFF2 outlines are rasterized by FreeType like TrueType ones.
             outlines = next((tag for tag in ("glyf", "CFF ", "CFF2") if tag in font), None)
             if outlines is None:
                 raise FormatError("Windows loads no font without TrueType or CFF outlines")
@@ -141,12 +151,19 @@ class FontFace:
                 raise FormatError("The font has no family name")
             self.weight = font["OS/2"].usWeightClass
             self.italic = bool(font["OS/2"].fsSelection & 1)
+            self.styles = named_styles(font) if style is None else ()
             self.units_per_em = font["head"].unitsPerEm
             self.truetype = outlines == "glyf"
+            self.variable = style is not None or "fvar" in font
+            if style is not None:
+                self.family, self.weight, self.italic = style.family(self.family), style.weight, style.italic
+                self.bold_from = 500 if self.truetype else inf
             self.outline_cell = font["head"].yMax, -font["head"].yMin
             self.bounds = tuple(getattr(font["head"], name) for name in ("xMin", "yMin", "xMax", "yMax"))
             self.ascent = font["OS/2"].usWinAscent
             self.descent = font["OS/2"].usWinDescent
+            if style is not None and self.truetype:
+                self.ascent, self.descent = style.cell
             if self.units_per_em <= 0:
                 raise FormatError("Windows loads no font without an em")
             if not self.ascent + self.descent:
@@ -171,7 +188,7 @@ class FontFace:
                 if maxp.tableVersion >= 0x10000:
                     self.overflowing = boxes.exceeding(maxp.maxPoints, maxp.maxContours)
             else:
-                boxes = OutlineBoxes(self.data, index, self.family, outlines)
+                boxes = OutlineBoxes(self.data, self.index, self.family, outlines)
                 self.standard_stems = StandardStems.read(font, outlines)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
@@ -212,6 +229,36 @@ class FontFace:
         self._sizes = {}
         self._vertical = None
         self._lock = Lock()
+
+    def listed(self) -> "tuple[FontFace | StyledFace, ...]":
+        """The faces that Windows lists for the font, each family, weight and slant once.
+
+        A variable font has its named styles in place of the default design. That stays where its family would
+        otherwise not be found at all.
+        """
+        styles = {}
+        for style in self.styles:
+            styles.setdefault((style.suffix, style.weight, style.italic), StyledFace(self, style))
+        whole = any(not suffix for suffix, _, _ in styles)
+        return tuple(styles.values()) if whole else (self, *styles.values())
+
+    @cached_property
+    def thickened(self) -> "FontFace":
+        """The design that GDI+ thickens for bold text: Windows thickened Light as Medium, with TrueType outlines."""
+        named = self._varied[1] >> 16
+        if not (named and self.variable and self.truetype and self.weight < THICKENED_WEIGHT):
+            return self
+        face = FontFace.__new__(FontFace)
+        face._varied = self._varied
+        try:
+            face._read(*styled(*self._varied, THICKENED_WEIGHT))
+        except FormatError:
+            return self
+        return face
+
+    def emboldened(self, weight) -> bool:
+        """Whether GDI emboldens the face for a request of a weight."""
+        return simulates_bold(self.weight, weight, bold=self.bold_from)
 
     @property
     def draws_text(self):
@@ -458,7 +505,7 @@ class FontFace:
             quality=request.quality,
             missing_glyph=missing_glyph,
             escapement=request.escapement,
-            synthetic_bold=simulates_bold(self.weight, request.weight),
+            synthetic_bold=self.emboldened(request.weight),
             synthetic_italic=bool(request.italic) and not self.italic,
             underline=bool(request.underline),
             strikeout=bool(request.strikeout),
@@ -739,6 +786,10 @@ class FontFace:
         units, whole = self.units_per_em, size.whole
         across, down = self._scales(size.height, size.width, size.whole)
         stretched = across != down
+        slant = self.simulated_slant
+        if stretched and not self.truetype:
+            # Glyphs with PostScript outlines lean before they are stretched.
+            slant = round(slant * across / down)
         mask_width = across * units if stretched else whole
         outlines = self._outlines(size)
         if outlines is None and max(mask_width, whole) > MOST_PIXELS_PER_EM:
@@ -797,7 +848,7 @@ class FontFace:
             alignment_cell=self._alignment_cell(size),
             synthetic_bold=size.bold,
             synthetic_italic=size.italic,
-            slant=self.simulated_slant,
+            slant=slant,
             postscript=not self.truetype,
             standard_stems=self.standard_stems,
             scan_masks=scan_masks,
@@ -898,3 +949,41 @@ class FontFace:
             )
             for position, thickness in rules
         )
+
+
+class StyledFace:
+    """A named style of a variable font, which takes making only once it is asked for."""
+
+    outline, raster, vector = True, False, False
+
+    def __init__(self, font: FontFace, style: NamedStyle):
+        self.family, self.weight, self.italic = style.family(font.family), style.weight, style.italic
+        self.truetype = font.truetype
+        self._font, self._number = font, style.number
+        self._lock = Lock()
+
+    @cached_property
+    def _made(self) -> FontFace:
+        try:
+            face = FontFace(self._font.data, index=self._font.index | self._number << 16)
+        except FormatError:
+            # The design cannot be used, though the default one can.
+            face = copy(self._font)
+        face.family, face.weight, face.italic = self.family, self.weight, self.italic
+        return face
+
+    @property
+    def face(self) -> FontFace:
+        with self._lock:
+            return self._made
+
+    @property
+    def vertical_face(self) -> FontFace | None:
+        return self._font.vertical_face and self.face.vertical_face
+
+    def __getstate__(self):
+        return {key: value for key, value in vars(self).items() if key != "_lock"}
+
+    def __setstate__(self, state):
+        vars(self).update(state)
+        self._lock = Lock()

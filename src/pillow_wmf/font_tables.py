@@ -49,6 +49,19 @@ def reading_font():
         raise FormatError(f"The font cannot be read: {error!r}") from error
 
 
+def font_number(index: int) -> int:
+    """A font's place in its file. As in FreeType, the bits above it are the number of a named style, from 1."""
+    return index & 0xFFFF
+
+
+def style_location(font: TTFont, number: int) -> dict[str, float]:
+    """Where a named style of a variable font is on each of its axes, which it cannot leave."""
+    coordinates = font["fvar"].instances[number - 1].coordinates
+    return {
+        axis.axisTag: min(max(coordinates[axis.axisTag], axis.minValue), axis.maxValue) for axis in font["fvar"].axes
+    }
+
+
 class NumberedFont(TTFont):
     """A font whose glyphs have their numbers for names."""
 
@@ -380,17 +393,19 @@ class OutlineBoxes(_Boxes):
         """The left side bearing and the bounds of a glyph; None without ink."""
         with self._lock:  # Drawing an outline parses it in place.
             if self._opened is None:
-                font = TTFont(BytesIO(self._file), fontNumber=self._index, lazy=True)
+                font = TTFont(BytesIO(self._file), fontNumber=font_number(self._index), lazy=True)
+                number = self._index >> 16
+                location = style_location(font, number) if number else None
                 if "vmtx" in font:
                     del font["vmtx"]  # fontTools would read it along, but these boxes need nothing of it.
-                self._opened = font.getGlyphOrder(), font.getGlyphSet(), font["hmtx"]
+                self._opened = font.getGlyphOrder(), font.getGlyphSet(location=location), font["hmtx"]
             names, glyphs, metrics = self._opened
             if not 0 <= index < len(names):
                 return None
             name, pen = names[index], BoundsPen(glyphs)
             outline = glyphs.charStrings[name]
             outline.outlineExtractor = _Outline
-            outline.draw(pen)
+            outline.draw(pen, glyphs.blender)
             return None if pen.bounds is None else (metrics[name][1], tuple(round(value) for value in pen.bounds))
 
 

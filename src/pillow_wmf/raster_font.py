@@ -395,7 +395,7 @@ class RasterFont(RealizedFont):
         lean = Fraction(self.slant * self.synthetic_italic, 0x10000)
         samples = GRAY_SAMPLES if self.smoothing else 1
         return postscript_contours(
-            plain, (across, across * lean, 0, -down), samples, touched=self._touched(ppem), fitted=fitted
+            plain, (across, down * lean, 0, -down), samples, touched=self._touched(ppem), fitted=fitted
         )
 
     def _touched(self, ppem) -> bool:

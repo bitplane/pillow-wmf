@@ -4,12 +4,14 @@
 full name, style and script, then a signature, a count and that many values. ``probe-windows-font-axes.py`` asks GDI
 for each, and ``metafile`` draws one, or several in one picture.
 
-``cases`` is a sheet of them. GDI draws every cell as if the record had no values.
+``cases`` are sheets: one of these, where GDI draws every cell as if the record had no values, and one of the named
+styles that it chooses for a family and a weight.
 """
 
 import struct
 
 from emf_feature_fixtures import ext_text_w
+from style_font import CURVED, DRAWN
 
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf.objects import LogFont
@@ -125,3 +127,30 @@ def cases():
         records += variable.ExtCreateFontIndirectW(index + 1, font, data), fixed.SelectObject(index + 1)
         records.append(ext_text_w(None, 1 + 42 * (index % 3), 32 * (index // 3) - 2, "AB"))
     yield "emf-text-axis-values", picture(records, (128, 128))
+    yield "emf-text-named-styles", named_styles()
+
+
+def named_styles():
+    """Styles by weight, slant and family, with lines where MVAR would move them, and letters nearer by GPOS."""
+    lines, letters = {"underline": 1, "strikeout": 1}, "\u0627\u062f\u0627"
+    cells = (
+        *((DRAWN, {"weight": weight}, "AB") for weight in (400, 600, 625, 700, 900)),
+        (DRAWN, {"weight": 700, "italic": 1}, "AB"),
+        *((DRAWN, {"weight": weight} | lines, "BA") for weight in (400, 700)),
+        (f"{DRAWN} Light", {}, "AB"),
+        (f"{DRAWN} Light", {"weight": 700}, "AB"),
+        (f"{DRAWN} Medium", {"weight": 900}, "AB"),
+        (f"{DRAWN} SemiBold", {"weight": 900}, "AB"),
+        *((f"{DRAWN} Condensed", {"weight": weight}, "AB") for weight in (400, 700)),
+        *((DRAWN, {"weight": weight, "charset": 178}, letters) for weight in (400, 700)),
+        *((CURVED, {"weight": weight}, "AB") for weight in (400, 700, 900)),
+        (CURVED, {"weight": 700, "italic": 1}, "AB"),
+        *((CURVED, {"weight": weight} | lines, "BA") for weight in (400, 700)),
+        *((CURVED, {"weight": weight, "charset": 178}, letters) for weight in (400, 700)),
+    )
+    records = [fixed.SetBkMode(1)]
+    for index, (face, fields, string) in enumerate(cells):
+        font = logfont({"face": face, "weight": 400} | fields, 40)
+        records += variable.ExtCreateFontIndirectW(index + 1, font, extension()), fixed.SelectObject(index + 1)
+        records.append(ext_text_w(None, 2 + 56 * (index % 4), 42 * (index // 4), string))
+    return picture(records, (224, 256))
