@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from fontTools.ttLib import TTFont
+from PIL import ImageChops
 from PIL.Image import Transpose
 
 from pillow_wmf import Font, FontCollection, FontFace, RasterContext
@@ -67,9 +68,14 @@ def _drawn(fonts, family, height, turn, window, origin, point, text, **settings)
     return context.image
 
 
+def _marks(image):
+    """The pixels that are no longer white."""
+    return image.convert("L").point(lambda value: 255 * (value < 255))
+
+
 def _spans(image, axis):
     """The stretches of ink along an axis."""
-    ink = image.convert("L").point(lambda value: 255 * (value < 255))
+    ink = _marks(image)
     if axis == "x":
         ink = ink.transpose(Transpose.TRANSPOSE)
     lines = [False, *(ink.crop((0, y, 128, y + 1)).getbbox() is not None for y in range(128)), False]
@@ -231,7 +237,19 @@ def test_the_paper_of_smoothed_letters_with_paired_advances_is_as_large_as_windo
 ):
     settings = {"advances": advances, "options": ETO_PDY, "alignment": alignment, "opaque": True}
     image = _drawn(fonts, *run, "ABAB", font={"quality": quality}, **settings)
-    assert image.convert("L").point(lambda value: 255 * (value < 255)).getbbox() == box
+    assert _marks(image).getbbox() == box
+
+
+@pytest.mark.parametrize("quality", (3, 5))
+@pytest.mark.parametrize("turn", (UP, OVER, BACK))
+def test_the_paper_of_turned_italics_with_paired_advances_is_under_every_letter(fonts, turn, quality):
+    run, font = (OUTLINE, -12, turn, ACROSS, (64, 64), (0, 0), "ABAB"), {"quality": quality, "italic": True}
+    letters, paper = (
+        _marks(_drawn(fonts, *run, font=font, advances=PAIRS, options=ETO_PDY, opaque=opaque))
+        for opaque in (False, True)
+    )
+    assert letters.getbbox() is not None
+    assert ImageChops.subtract(letters, paper).getbbox() is None
 
 
 @pytest.mark.parametrize("family,height", ((OUTLINE, -9), (VECTOR, -6)))

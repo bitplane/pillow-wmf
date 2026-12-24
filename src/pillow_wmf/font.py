@@ -589,6 +589,7 @@ class FontFace:
             size.matrix,
             smoothing=size.smoothing,
             ink_spans=self.ink_spans,
+            ink_heights=self.ink_heights,
             # A quarter turn bounds its bitmaps by the Windows cell.
             bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent) if quarter else self.bounds,
             outlined=outlined,
