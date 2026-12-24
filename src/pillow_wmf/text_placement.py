@@ -930,6 +930,13 @@ class _ExplicitRun(_Run):
         # A sheared run's box leans, on a level baseline too.
         return _offset_from(self.start, self.placed[1])
 
+    def _rule_spans(self):
+        if not self.on_axis:
+            return super()._rule_spans()
+        # An edge between pixels rounds up on the page, whichever way the run goes, as an outline font's does.
+        length = abs(ceil(Fraction(sum(self.advance_vector), 16)))
+        return [(self.rounded_pens[0], self.baseline, length if self.width >= 0 else -length)]
+
 
 class _SlantedRun(_Run):
     """A vector run with a slanted escapement: each glyph lies at its 28.4 origin rounded half up to a whole pixel.

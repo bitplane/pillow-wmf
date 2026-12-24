@@ -272,6 +272,16 @@ def test_glyph_indices_step_alike_in_either_graphics_mode(fonts, turn, settings)
     assert compatible.tobytes() == advanced.tobytes()
 
 
+@pytest.mark.parametrize(
+    "turn,point,advances,axis,span",
+    ((OVER, (114, 87), (3, 13), "x", (89, 114)), (BACK, (87, 78), (11, 20), "y", (76, 103))),
+)
+def test_the_rule_of_a_turned_vector_run_covers_the_pixels_that_windows_drew(fonts, turn, point, advances, axis, span):
+    # The run is 25.6 pixels long to the left, or 26.4 down.
+    settings = {"mode": GM_ADVANCED, "advances": advances, "font": {"underline": 1}}
+    assert _spans(_drawn(fonts, VECTOR, -6, turn, ACROSS, point, (0, -2), "A ", **settings), axis) == [span]
+
+
 def test_the_paper_of_slanted_glyph_indices_ends_where_windows_ended_it(fonts):
     # The last letter lies 128.996 sixteenths of a pixel along the baseline, of which the paper's length takes 128.
     settings = {"options": ETO_GLYPH_INDEX, "opaque": True}
