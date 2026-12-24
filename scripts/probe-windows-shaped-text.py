@@ -18,7 +18,8 @@ but not all that makes a layout of it, and digits and old symbols beside other s
 and Lao in fonts with all their letters and rules, Hangul beside signs, and the least that a font has to have for a script
 of India and for symbols: ``least.json.gz`` has that and every font that was tried for it. ``--only joiners squeezed
 nested`` asks about joiners after digits, spaces and signs, Hangul beside signs in narrow advances, and whether a rule
-that a contextual one calls may reach glyphs beyond those of that one. ``--only marked several pointed stacked first
+that a contextual one calls may reach glyphs beyond those of that one, and ``--only called`` the same with contexts
+of every kind and in Devanagari. ``--only marked several pointed stacked first
 spaced`` asks about letters with combining marks beside others, letters that become several glyphs, Hebrew points without
 a place, clusters of Khmer in DirectWrite, fonts without the first letters of Hebrew and Thai, and joiners beside spaces.
 """
@@ -1265,7 +1266,7 @@ NESTED_TEXTS = [
 ]
 
 
-def nested_fonts():
+def nested_fonts(substitutions=NESTED_SUBSTITUTIONS, positions=NESTED_POSITIONS):
     """A font for each script and rule that calls another, with a name like ``latn, GSUB, ligature inside``."""
     for tag, (letters, substitutes, places) in NESTED_SCRIPTS.items():
         glyphs = dict(BASIC) | {
@@ -1282,12 +1283,83 @@ def nested_fonts():
             "GPOS": f"feature {substitutes} {{ sub A by A; }} {substitutes};",
         }
         for table, feature, rules in (
-            ("GSUB", substitutes, NESTED_SUBSTITUTIONS),
-            ("GPOS", places, NESTED_POSITIONS),
+            ("GSUB", substitutes, substitutions),
+            ("GPOS", places, positions),
         ):
             for name, (lookups, rule) in rules.items():
                 text = f"{start}{lookups}\nfeature {feature} {{ {rule}; }} {feature};\n{others[table]}\n{end}"
                 yield f"{tag}, {table}, {name}", glyphs, text
+
+
+# More rules that call others: contexts that name glyphs and classes, marks on ligatures, and single positions.
+CALLED_SUBSTITUTIONS = {
+    "ligature in contexts of glyphs": (
+        "lookup N { sub a b by X; sub b c by Y; } N;",
+        "sub a' lookup N a; sub a' lookup N b; sub b' lookup N c'; sub b' lookup N a; sub b' lookup N b",
+    ),
+    "ligature in plain contexts of glyphs": (
+        "lookup N { sub a b by X; sub b c by Y; } N;",
+        "sub a' lookup N; sub b' lookup N c'; sub b' lookup N a'; sub b' lookup N b'",
+    ),
+    "ligature in contexts of classes": (
+        "lookup N { sub a b by X; sub b c by Y; } N;",
+        "; ".join(
+            f"sub [a b]' lookup N {' '.join(ahead)}"
+            for count in (3, 2, 1)
+            for ahead in product(("[a b]", "m", "c"), repeat=count)
+        ),
+    ),
+    "ligature in plain contexts of classes": (
+        "lookup N { sub a b by X; sub b c by Y; } N;",
+        "; ".join(f"sub {before}[a b]' lookup N" for before in ("", "c' ", "m' ", "m' m' ", "m' c' ", "c' m' ", "c' c' ")),
+    ),
+}  # fmt: skip
+CALLED_PAIRS = "lookup N { pos a b 200; pos b c 300; } N;"
+CALLED_POSITIONS = {
+    name: (lookups, rule.replace("sub ", "pos ")) for name, lookups, rule in (
+        (name.replace("ligature", "pair"), CALLED_PAIRS, rule) for name, (_, rule) in CALLED_SUBSTITUTIONS.items()
+    )
+} | {
+    "single": ("lookup N { pos a 200; pos b 300; } N;", "pos a' lookup N"),
+    "single at the end": ("lookup N { pos a 200; pos b 300; } N;", "pos a' b' lookup N"),
+    "single over a mark": ("lookup N { pos a 200; pos b 300; } N;", "lookupflag IgnoreMarks; pos a' b' lookup N"),
+    "mark on a ligature": (
+        "lookup N { pos ligature X <anchor 200 500> mark @TOP ligComponent <anchor 600 550> mark @TOP; } N;",
+        "pos m' lookup N",
+    ),
+    "mark on a ligature inside": (
+        "lookup N { pos ligature X <anchor 200 500> mark @TOP ligComponent <anchor 600 550> mark @TOP; } N;",
+        "pos X' m' lookup N",
+    ),
+    "mark at the letter": (f"lookup N {{ {ON_LETTERS} }} N;", "pos a' lookup N m'"),
+}  # fmt: skip
+
+
+def whole_indian(glyphs, text):
+    """The glyphs and rules of a script of India with all that Windows asks a font for, in which a is ka and b virama."""
+    parts = [part for part in INDIAN if part not in ("classes", "half", "liga", *POSITIONS)]
+    more, rules, bits = indian_font("dev2", parts)
+    named = {"ka": "a", "virama": "b"}
+    glyphs = {named.get(name, name): value for name, value in more.items() if name not in glyphs} | glyphs
+    rules = re.sub(r"\b(ka|virama)\b", lambda found: named[found[0]], rules.split("dev2 dflt;\n")[1])
+    glyphs = {name: glyphs[name] for name in glyphs if name not in named}
+    return glyphs, text.replace("table GDEF", rules + "table GDEF").replace("[a b c]", "[a b c ya ra]"), bits
+
+
+def called_fonts():
+    """More fonts whose rules call others: with contexts of the plain kind for positions too, and for Devanagari."""
+    for name, glyphs, text in nested_fonts():
+        tag, table, _ = name.split(", ")
+        if tag == "dev2":
+            yield name, *whole_indian(glyphs, text)
+        elif tag in ("latn", "arab") and table == "GPOS":
+            yield f"{name}, plain", glyphs, text, {"plain_contexts": True}
+    for name, glyphs, text in nested_fonts(CALLED_SUBSTITUTIONS, CALLED_POSITIONS):
+        tag, _, rule = name.split(", ")
+        if tag in ("latn", "arab"):
+            if "mark on a ligature" in rule:
+                text = text.replace("sub A by A;", "sub a b by X;")
+            yield name, glyphs, text, {"plain_contexts": True}
 
 
 def nested_texts(name):
@@ -1295,7 +1367,7 @@ def nested_texts(name):
     return ["".join(map(letters.get, text)) for text in NESTED_TEXTS]
 
 
-def nested():
+def nested(fonts=nested_fonts):
     """What rules that others call do beyond those, by Uniscribe and DirectWrite at an em of 1000, and as GDI draws it."""
     import emfplus_fonts
 
@@ -1309,12 +1381,13 @@ def nested():
         shaper.close()
         return result
 
-    result = in_fonts(nested_fonts(), (), ask)
+    result = in_fonts(fonts(), (), ask)
     with tempfile.TemporaryDirectory() as folder, emfplus_fonts.DirectWrite() as factory:
         analyzer = script("probe-windows-emfplus-indic.py")["Analyzer"](factory)
-        for place, (name, glyphs, features) in enumerate(nested_fonts()):
+        for place, (name, glyphs, features, *more) in enumerate(fonts()):
             path = Path(folder) / f"{place}.ttf"
-            path.write_bytes(font_bytes(f"Pillow WMF Nested {place}", glyphs, features, unicode=1, pages=1))
+            described = {"unicode": 1, "pages": 1} | (more[0] if more else {})
+            path.write_bytes(font_bytes(f"Pillow WMF Nested {place}", glyphs, features, **described))
             with analyzer.face(path) as face:
                 result[name]["directwrite"] = [analyzer.shaped(face, text) for text in nested_texts(name)]
     return result
@@ -1591,6 +1664,7 @@ LAYOUTS = {
     "joiners": joiners,
     "squeezed": squeezed,
     "nested": nested,
+    "called": functools.partial(nested, called_fonts),
     "marked": marked,
     "several": several,
     "pointed": pointed,

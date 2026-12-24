@@ -139,6 +139,7 @@ on:
           - script-layouts
           - script-rules
           - script-nested
+          - script-called
           - script-clusters
           - vertical-faces
           - vertical-places
