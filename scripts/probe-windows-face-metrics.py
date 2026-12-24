@@ -15,6 +15,9 @@ the box around the character:
     symbol CODE width=N abc=A,B,C box=LEFT,TOP,WIDTH,HEIGHT
 
 These are plain numbers. No outline, table or picture of the font is read.
+
+``listed`` lines ask for cells of fonts made here, whose device metrics leave out
+some sizes, with the box around the A, which is 0.7 em high.
 """
 
 import argparse
@@ -22,8 +25,11 @@ import ctypes
 import platform
 import sys
 from ctypes import wintypes
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from windows_wmf_render import bind, check, module_versions, reference_surface
+from test_font import UNEVEN_DEVICE_CELLS, device_font_bytes
+from windows_wmf_render import bind, check, module_versions, private_fonts, reference_surface
 
 MISSING = "Pillow WMF Absent"
 HINTS = tuple(family | pitch for family in (0, 0x10, 0x20, 0x30, 0x40, 0x50) for pitch in (0, 1, 2))
@@ -74,6 +80,9 @@ class Fonts:
         self.text_face = bind(gdi, "GetTextFaceW", integer, ptr, integer, ctypes.c_wchar_p)
         self.charset_info = bind(gdi, "GetTextCharsetInfo", integer, ptr, ptr, wintypes.DWORD)
         self.text_metrics = bind(gdi, "GetTextMetricsW", wintypes.BOOL, ptr, ctypes.POINTER(TextMetric))
+        self.outline = bind(
+            gdi, "GetGlyphOutlineW", wintypes.DWORD, ptr, *[wintypes.UINT] * 2, ptr, wintypes.DWORD, ptr, ptr
+        )
         self.previous = None
 
     def choose(self, face, *, height, width=0, weight=400, charset=0, hint=0, precision=0, quality=0, italic=0):
@@ -98,6 +107,12 @@ class Fonts:
             f"cell={metric.height} ascent={metric.ascent} descent={metric.descent} internal={metric.internal} "
             f"average={metric.average} weight={metric.weight} italic={metric.italic} pitch={metric.pitch:#x}"
         )
+
+    def box(self, character):
+        """The size and place of the box around a character; there is no buffer for an outline."""
+        box, identity = GlyphMetrics(), Matrix(1 << 16, 0, 0, 1 << 16)
+        measured = self.outline(self.dc, character, GGO_METRICS, ctypes.byref(box), 0, None, ctypes.byref(identity))
+        return "none" if measured == 0xFFFFFFFF else f"{box.left},{box.top},{box.width},{box.height}"
 
     def ask(self, label, face, **request):
         self.choose(face, **request)
@@ -146,19 +161,28 @@ def print_symbol(fonts):
     ptr, uint = ctypes.c_void_p, wintypes.UINT
     widths = bind(fonts.gdi, "GetCharWidth32W", wintypes.BOOL, ptr, uint, uint, ptr)
     spaces = bind(fonts.gdi, "GetCharABCWidthsW", wintypes.BOOL, ptr, uint, uint, ptr)
-    outline = bind(fonts.gdi, "GetGlyphOutlineW", wintypes.DWORD, ptr, uint, uint, ptr, wintypes.DWORD, ptr, ptr)
-    identity = Matrix(1 << 16, 0, 0, 1 << 16)
     for code in range(0x20, 0x100):
         character = 0xF000 | code
-        width, space, box = ctypes.c_int(), ABC(), GlyphMetrics()
+        width, space = ctypes.c_int(), ABC()
         check(widths(fonts.dc, character, character, ctypes.byref(width)), "GetCharWidth32W")
         check(spaces(fonts.dc, character, character, ctypes.byref(space)), "GetCharABCWidthsW")
-        # GGO_METRICS gives the box alone; there is no buffer for an outline.
-        measured = outline(fonts.dc, character, GGO_METRICS, ctypes.byref(box), 0, None, ctypes.byref(identity))
-        place = "none" if measured == 0xFFFFFFFF else f"{box.left},{box.top},{box.width},{box.height}"
-        print(f"symbol {code:#x} width={width.value} abc={space.a},{space.b},{space.c} box={place}")
+        spaces_around = f"{space.a},{space.b},{space.c}"
+        print(f"symbol {code:#x} width={width.value} abc={spaces_around} box={fonts.box(character)}")
     for height, width in ((-100, 0), (-100, 40), (-100, 80), (100, 0), (15, 0), (15, 11), (-12, 0), (-12, 5)):
         fonts.ask("symbol", "Symbol", height=height, width=width, charset=2)
+
+
+def print_listed(fonts, folder):
+    paths = []
+    for family, cells in UNEVEN_DEVICE_CELLS.items():
+        paths.append(Path(folder, f"{family}.ttf"))
+        paths[-1].write_bytes(device_font_bytes(family, cells))
+    with private_fonts(paths):
+        for family in UNEVEN_DEVICE_CELLS:
+            for height in (*range(1, 31), *range(-17, -6)):
+                fonts.choose(family, height=height)
+                print(f"listed height={height} box={fonts.box(ord('A'))} {fonts.described()}")
+        fonts.choose("", height=0)
 
 
 def main():
@@ -166,8 +190,9 @@ def main():
     sys.stdout.reconfigure(errors="backslashreplace")  # Face names need not fit the console's code page.
     print(f"Windows face metrics probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
-    with reference_surface(64, 64) as (gdi, dc, _):
+    with reference_surface(64, 64) as (gdi, dc, _), TemporaryDirectory() as folder:
         fonts = Fonts(gdi, dc)
+        print_listed(fonts, folder)
         print_symbol(fonts)
         print_unnamed(fonts)
         fonts.release()
