@@ -15,7 +15,7 @@ from pathlib import Path
 if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
-from advance_font import FACES, characters
+from advance_font import FACES, FEW, FEW_SIZES, SAYING, characters
 from composite_fixtures import CLEARTYPE, SQUARE, ink
 from moves_fixtures import BOLD, BOTH, NATURAL, Sheet
 
@@ -52,6 +52,9 @@ FLAGGED_ROWS = (
 )
 
 
+SAYING_ROWS = tuple((face, CLEARTYPE, ppem, FEW, {}) for face, _ in SAYING.values() for ppem in FEW_SIZES)
+
+
 def advances(rows, pitch, turned, face, **style):
     sheet = Sheet()
     for row, (face_name, quality, ppem, letters, row_style) in enumerate(rows):
@@ -63,9 +66,20 @@ def advances(rows, pitch, turned, face, **style):
     return ink(*sheet.records)
 
 
+def large():
+    """Two rows at 85 pixels to the em, as formulas in documents have."""
+    sheet = Sheet()
+    for i, (face, letters) in enumerate(((PLAIN, "Rf"), (SAYING["advance-8-16.ttf"][0], "bD"))):
+        for column, letter in enumerate(letters):
+            sheet.cell(64 * column, 60 + 64 * i, CLEARTYPE, face=face, height=85, run=characters(letter + "I", 16))
+    return ink(*sheet.records)
+
+
 def cases():
     for name, sheet in (
         ("emf-text-advances", advances(ROWS, 12, SOME, PLAIN, **BOLD)),
         ("emf-text-advances-flagged", advances(FLAGGED_ROWS, 13, TURNED, FLAGGED)),
+        ("emf-text-advances-saying", advances(SAYING_ROWS, 13, "", "")),
+        ("emf-text-advances-large", large()),
     ):
         yield name, Metafile.build(sheet, frame=(0, 0, 3200, 3200), device=SQUARE)
