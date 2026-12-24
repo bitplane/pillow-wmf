@@ -281,7 +281,7 @@ class TurnedTransfer:
 
     def draw(self, painter: RasterPainter) -> None:
         runs = self.placement.runs(painter)
-        if not runs:
+        if not runs or not painter.has_brush_for(self.operation, self.background):
             return
         surface = painter.surface
         left, top, *_ = window = _box(runs)

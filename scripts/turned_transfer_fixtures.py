@@ -5,6 +5,7 @@ import struct
 from emf_feature_fixtures import (
     BLACKONWHITE,
     BS_HATCHED,
+    BS_NULL,
     BS_SOLID,
     DEFAULT_PALETTE,
     DIB_PAL_COLORS,
@@ -31,7 +32,7 @@ TILTED, SHEARED = (0.96, 0.28, -0.28, 0.96), (1.0, 0.0, 0.4, 1.0)
 MIRRORED, QUARTER = (-0.96, 0.28, 0.28, 0.96), (0.0, 1.0, -1.0, 0.0)
 # How far right and down of its cell's corner each page has its origin.
 ORIGINS = {TILTED: (4, 1), SHEARED: (1, 2), MIRRORED: (14, 1), QUARTER: (13, 2)}
-WHITEONBLACK, COLORONCOLOR = 2, 3
+WHITEONBLACK, COLORONCOLOR, DIB_PAL_INDICES = 2, 3, 2
 MERGECOPY, PATPAINT = 0x00C000CA, 0x00FB0A09
 NOTSRCCOPY = 0x00330008
 
@@ -135,6 +136,30 @@ def palette_bits(d):
         return lambda d: (d.add(fixed.SelectPalette(DEFAULT_PALETTE)), draw(d))
 
     cells(d, content + [(TILTED, stock(mode)) for mode in (1, 2, 3, 4)], height=21)
+
+
+def odd_sources(d):
+    """Sources that a transfer may refuse: palette indexes for the device, flat places, null brushes, beyond the edges."""
+    select_palette(d)
+    two = palette_dib(1, 16, 12, (2, 3), bit)
+    raw = {n: palette_dib(n, 16, 12, (), lambda x, y, n=n: (x // 2 + y // 3) % min(1 << n, 5)) for n in (1, 8)}
+    content = [(TILTED, stretch_dib(raw[1], mode=mode, usage=DIB_PAL_INDICES)) for mode in (1, 2, 3, 4)]
+    content += [(TILTED, stretch_dib(raw[8], mode=mode, usage=DIB_PAL_INDICES)) for mode in (3, 4)]
+    content += [(TILTED, stretch_dib(raw[1], SRCINVERT, mode=mode, usage=DIB_PAL_INDICES)) for mode in (1, 3)]
+    content += [(TILTED, stretch_dib(two, mode=mode, usage=3)) for mode in (1, 3)]
+    pal = {"usage": DIB_PAL_COLORS}
+    content += [(TILTED, transfer("BitBlt", two, rop=SRCCOPY, mode=mode, **pal)) for mode in (1, 4)]
+    content += [(TILTED, transfer("StretchBlt", two, rop=SRCINVERT, mode=2, **pal))]
+    masked = {"crop": (1, 2, 0, 0), "mask_x": 2, "mask_y": 1}
+    content += [(TILTED, transfer("MaskBlt", (*two, *SCATTERED), rop=0xCCAA0029, mode=2, **masked, **pal))]
+    content += [(TILTED, stretch_dib(SOURCE, place=(0, 4, 12, 0)))]
+    content += [(TILTED, transfer("StretchBlt", SOURCE, (0, 4, 12, 0), rop=SRCCOPY))]
+    # The brush, the source and the brush, and neither where the mask is 1.
+    for rop in (0xCCF00021, 0x55C000CA, 0xF0550009):
+        blocks = (*SOURCE, *SCATTERED)
+        content += [(TILTED, transfer("MaskBlt", blocks, rop=rop, **masked, brush=lambda d: d.brush(BS_NULL, 0)))]
+    content += [(TILTED, transfer(name, source, crop=BEYOND, **more)) for name, source, more in BLENDS]
+    cells(d, content)
 
 
 def two_colours(d):
@@ -252,7 +277,7 @@ def blends(d):
     cells(d, content)
 
 
-SHEETS = (palette_bits, two_colours, pictures, masks, blends)
+SHEETS = (palette_bits, odd_sources, two_colours, pictures, masks, blends)
 
 
 def cases(drawing_class):

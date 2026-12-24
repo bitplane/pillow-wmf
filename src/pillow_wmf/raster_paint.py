@@ -761,22 +761,28 @@ class RasterPainter:
                     mask[left - start : right - start] = b"\xff" * (right - left)
             yield y, start, end, mask
 
+    def has_brush_for(self, *operations) -> bool:
+        """Whether the brush has colours, if any of some ROP3s reads it. A null one has none."""
+        tables = [operation >> 16 & 255 for operation in operations if operation is not None]
+        if all(table >> 4 == table & 15 for table in tables):
+            return True
+        return self.brush_color_at(0, 0, self.state.brush, opaque=True) is not None
+
     def rop_row(self, y, left, source, operation) -> bytes:
-        """What a ROP3 makes of a row of RGB bytes. A brush without a colour at a pixel is black there."""
+        """What a ROP3 makes of a row of RGB bytes, with a brush that ``has_brush_for`` it."""
         table = (operation >> 16) & 255
         if table == 0xCC:
             return source
         right = left + len(source) // 3
-        needs_pattern = table >> 4 != table & 15
-        pattern = self._pattern_row(y, left, right, missing=(0, 0, 0)) if needs_pattern else bytes(len(source))
+        pattern = self._pattern_row(y, left, right) if table >> 4 != table & 15 else bytes(len(source))
         return rop3_row(operation, pattern, source, self.surface.row(y, left, right))
 
-    def _pattern_row(self, y, start, end, missing=None) -> bytes | None:
-        """The brush's colours for a row run, as RGB bytes. None if a pixel has none and nor is any ``missing``."""
+    def _pattern_row(self, y, start, end) -> bytes | None:
+        """The brush's colours for a row run, as RGB bytes. None if a pixel has none."""
         brush = self.state.brush
         if (solid := self._solid_color(brush)) is not None:
             return bytes(channel & 255 for channel in solid) * (end - start)
-        colors = [self.brush_color_at(x, y, brush, opaque=True) or missing for x in range(start, end)]
+        colors = [self.brush_color_at(x, y, brush, opaque=True) for x in range(start, end)]
         return None if None in colors else bytes(channel & 255 for color in colors for channel in color)
 
     def gradient_rectangle(self, corners, *, vertical: bool) -> None:

@@ -175,7 +175,7 @@ class MaskedPattern:
         bounds = 0, 0, painter.surface.width, painter.surface.height
         clip = state.clip.within(bounds)
         if state.mapping.rotated:
-            if turned is None:
+            if turned is None or not painter.has_brush_for(self.foreground, self.background):
                 return
             box = turned.box
             across, down = box[2] - box[0], box[3] - box[1]

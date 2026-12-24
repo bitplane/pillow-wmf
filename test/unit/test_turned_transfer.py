@@ -209,3 +209,20 @@ def test_a_masked_operation_may_ignore_its_source(rop):
         context.mask_blt(0, 0, 12, 12, 0, 0, rop, source, BITS, 0, 0)
         drawn.add(context.image.tobytes())
     assert len(drawn) == 1 and set(drawn.pop()) != {255}
+
+
+def test_a_null_brush_draws_nothing_where_an_operation_reads_it():
+    calls = (
+        lambda dc: dc.stretch_dib(0, 0, 12, 12, 0, 0, 12, 12, 0xB8074A, 0, COLORS),
+        lambda dc: dc.mask_blt(0, 0, 12, 12, 0, 0, 0xCCF00021, COLORS, BITS, 0, 0),
+        lambda dc: dc.mask_blt(0, 0, 12, 12, 0, 0, 0xF0CC0020, COLORS, BITS, 0, 0),
+        lambda dc: dc.mask_blt(0, 0, 12, 12, 0, 0, 0x55F00021, None, BITS, 0, 0),
+    )
+    for call in calls:
+        context = turned()
+        context.select_object(context.create_brush(1, 0, 0))
+        call(context)
+        assert blank(context)
+        context.select_object(context.create_brush(0, 0x3060C0, 0))
+        call(context)
+        assert not blank(context)
