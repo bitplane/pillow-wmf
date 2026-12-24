@@ -420,6 +420,16 @@ class Recorder(TraceContext):
     def _object(self, state: _State, handle: Handle) -> _Object:
         return state.file.objects[handle.serial]
 
+    def fail(self, call: Call) -> None:
+        a = call.kwargs
+        if call.name in ("stretch_dib", "set_dib_to_device"):
+            try:
+                *_, faults = recorded_dib(a["source"], a["color_usage"])
+            except RejectedBitmap:
+                return
+            if faults:  # Otherwise it is only the player that makes nothing of the bitmap.
+                self.invoke(call)
+
     def is_null_object(self, handle: Handle) -> bool:
         entry = self._state.file.objects.get(handle.serial)
         return entry is not None and entry.null
@@ -1567,7 +1577,12 @@ class Recorder(TraceContext):
         x, y = self._device(state, a["x"], a["y"])  # Its size is in pixels.
         bounds = (x, y, x + a["width"] - 1, y + a["height"] - 1)
         self._transfer(
-            bitmaps.SetDIBitsToDevice, None if faults & {"size", "order"} else bounds, values, state, records, block
+            bitmaps.SetDIBitsToDevice,
+            None if faults & {"size", "planes", "order"} else bounds,
+            values,
+            state,
+            records,
+            block,
         )
 
     def _record_stretch_dib(self, a, state, records):
@@ -1582,7 +1597,7 @@ class Recorder(TraceContext):
         bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"], mirrored=mirrored)
         self._transfer(
             bitmaps.StretchDIBits,
-            None if faults & {"size", "masks", "usage"} else bounds,
+            None if faults & {"size", "planes", "masks", "usage"} else bounds,
             values,
             state,
             records,

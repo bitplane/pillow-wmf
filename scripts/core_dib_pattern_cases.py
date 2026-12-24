@@ -10,7 +10,8 @@ draws cyan there instead. No pattern holds cyan.
 
 from struct import pack
 
-from pillow_wmf import Recorder
+from verbatim_recorder import VerbatimRecorder
+
 from pillow_wmf.emf import Metafile, bitmaps, fixed
 from pillow_wmf.mapping import REFERENCE_DEVICE
 from pillow_wmf.wmf.objects import BitmapData
@@ -70,7 +71,7 @@ def origin(index):
 
 
 def wmf_brushes(style=5):
-    r = Recorder()
+    r = VerbatimRecorder()
     r.set_map_mode(8)
     r.set_window_extent(128, 128)
     r.set_viewport_extent(128, 128)

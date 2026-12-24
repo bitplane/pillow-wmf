@@ -165,6 +165,12 @@ class GDI:
     def invoke(self, call: Call) -> Handle | int | None:
         raise UnsupportedOperation(call.name)
 
+    def fail(self, call: Call) -> None:
+        """Take a call that a player knows to fail, for the damaged bitmap in its record.
+
+        It draws nothing, so only a recorder has a use for it: Windows records some of these calls.
+        """
+
     def prepare(self, call: Call) -> PreparedCall:
         """Validate without drawing; backends must opt into staged execution."""
         raise UnsupportedOperation("Staged execution")
@@ -937,7 +943,8 @@ OPERATION_NAMES = frozenset(
     for name, method in vars(GDI).items()
     if callable(method)
     and not name.startswith("_")
-    and name not in {"invoke", "is_null_object", "prepare", "apply", "get_clip_box", "extend_limits", "charge_work"}
+    and name
+    not in {"invoke", "fail", "is_null_object", "prepare", "apply", "get_clip_box", "extend_limits", "charge_work"}
 )
 
 _INT, _DWORD, _WORD, _BYTE = integer(32, signed=True), integer(32), integer(16), integer(8)

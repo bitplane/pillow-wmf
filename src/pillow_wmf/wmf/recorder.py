@@ -3,14 +3,59 @@
 import heapq
 from dataclasses import replace
 
-from ..constants import MFCOMMENT
+from ..bitmap import RejectedBitmap, read_pattern_dib
+from ..bitmap16 import read_bitmap16
+from ..constants import BS_PATTERN, MFCOMMENT
+from ..emf.dib import info_header, recorded_dib
 from ..execution import CREATED_KINDS
 from ..gdi import Call, Handle, UnsupportedOperation
+from ..objects import BitmapData
+from ..paint import uses_source
+from ..raster import brush_created
 from ..trace import TraceContext
+from ..transfer import accepts_pattern
 from .adapters import wire_arguments
 from .bindings import BINDINGS
 from .file import Metafile, PlaceableHeader
 from .records import Record
+
+
+def _recorded_arguments(name: str, a: dict) -> dict | None:
+    """The arguments of a call as Windows records them, or None for a call that fails and so has no record."""
+    if name == "create_brush":
+        made = brush_created(a)
+    elif name == "create_palette":
+        made = a["palette"] is not None and a["palette"].entries
+    elif name == "create_region":
+        made = a["region"] is not None
+    elif name == "create_pattern_brush":
+        made = read_bitmap16(a["bitmap"], native_pattern=a["bitmap"].format == "pattern16").device
+    elif name == "create_dib_pattern_brush":
+        legacy = a["style"] == BS_PATTERN  # Made through a monochrome bitmap, which GDI makes of no top-down DIB.
+        usage = 0 if legacy else a["color_usage"]
+        layout = read_pattern_dib(a["bitmap"], color_usage=usage)
+        a |= {"bitmap": _widened(a["bitmap"], layout.data[: layout.offset], layout.data[layout.offset :], usage)}
+        layout = replace(read_pattern_dib(a["bitmap"], color_usage=usage), color_usage=0)
+        made = layout.complete and accepts_pattern(layout) and not (legacy and layout.top_down)
+    elif name == "stretch_dib" and not uses_source(a["rop"]):
+        made = True
+        a |= {"color_usage": a["color_usage"] & 0xFFFF}
+    elif name in ("stretch_dib", "set_dib_to_device"):
+        if a["source"] is None:
+            return None
+        info, bits, faults = recorded_dib(a["source"], a["color_usage"])
+        made = not faults & {"planes", "masks", "usage"}
+        a |= {"source": _widened(a["source"], info, bits, a["color_usage"])}
+    else:
+        made = True
+    return a if made else None
+
+
+def _widened(bitmap: BitmapData, info: bytes, bits: bytes, usage: int) -> BitmapData:
+    """The DIB, with a longer header for a core one, as GDI gives it: playback takes no DIB with a core header."""
+    if bitmap.data[:4] != b"\x0c\0\0\0":
+        return bitmap
+    return BitmapData("dib", info_header(info, usage) + bits)
 
 
 class Recorder(TraceContext):
@@ -30,6 +75,14 @@ class Recorder(TraceContext):
         self._indexes: dict[Handle, int] = {}
         self._free: list[int] = []
         self._capacity = 0
+        self._null: set[Handle] = set()
+
+    def is_null_object(self, handle: Handle) -> bool:
+        return handle in self._null
+
+    def fail(self, call: Call) -> None:
+        """Playback into a recording DC copies the record of a bitmap transfer, whatever is wrong with the bitmap."""
+        self.apply(self._recorded(super().prepare(call)))
 
     def prepare(self, call: Call):
         if call.name == "gdi_comment":
@@ -37,9 +90,20 @@ class Recorder(TraceContext):
             call = Call.make("escape", escape_function=MFCOMMENT, data=call.kwargs["data"])
         token = super().prepare(call)
         call = token.call
-        binding = BINDINGS.get(call.name)
-        if binding is None:
+        if call.name not in BINDINGS:
             raise UnsupportedOperation(f"A WMF has no record for {call.name}")
+        try:
+            arguments = _recorded_arguments(call.name, call.kwargs)
+        except RejectedBitmap:
+            arguments = None
+        if arguments is None:
+            return replace(token, null_object=call.name in CREATED_KINDS)
+        return self._recorded(replace(token, call=Call.unchecked(call.name, **arguments)))
+
+    def _recorded(self, token):
+        """The token with the record of its call, unless the call names an object that couldn't be made."""
+        call = token.call
+        binding = BINDINGS[call.name]
         arguments = wire_arguments(call.name, call.kwargs)
         for parameter in binding.signed_words:
             value = arguments[parameter]
@@ -48,10 +112,11 @@ class Recorder(TraceContext):
             arguments[parameter] = value & 0xFFFF
         for parameter, field in binding.references:
             handle = arguments.pop(parameter)
-            if call.name in ("select_object", "select_palette") and handle is None:
-                raise ValueError("A null object selection has no portable WMF object index")
+            null = handle is None or self.is_null_object(handle)
+            if null and call.name != "select_clip_region":
+                return token
             if call.name == "select_clip_region":
-                if handle is None:
+                if null:
                     arguments[field] = 0
                     continue
                 if self._indexes[handle] == 0:
@@ -68,6 +133,10 @@ class Recorder(TraceContext):
     def _execute(self, prepared):
         call = prepared.call
         result = self._commit(call)
+        if prepared.null_object:
+            self._null.add(result)
+        if prepared.payload is None:
+            return result
         if call.name in CREATED_KINDS:
             if self._free:
                 index = heapq.heappop(self._free)

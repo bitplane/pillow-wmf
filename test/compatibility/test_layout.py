@@ -42,7 +42,7 @@ def test_generated_fixtures_are_reproducible_and_playable() -> None:
             trace = TraceContext()
             assert play(parsed, trace, strict=True) == ()
             # The codec round trip above is lossless, but playback changes some calls.
-            expected = played_calls(recorder.calls)
+            expected = played_calls(recorder)
             assert expected is None or trace.calls == expected
     committed = {path.stem for path in WMF_ROOT.glob("*.wmf")}
     assert committed == generated, f"Stale generated fixtures: {sorted(committed - generated)}"

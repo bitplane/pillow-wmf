@@ -7,8 +7,10 @@ from ..bitmap import RejectedBitmap, read_dib
 from ..constants import BS_PATTERN, ETO_PDY
 from ..execution import REFERENCES
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
+from ..paint import uses_source
 from ..playback import Omission as Omission
 from ..playback import Omissions, PlaybackError, Player, SaveLevels
+from ..transfer import accepts_dib
 from .binary import Limits, ResourceLimitError
 from .bindings import BY_KIND
 from .constants import RecordType
@@ -25,10 +27,11 @@ DIB_USES = {
 }
 
 
-def usable_dib(bitmap, color_usage: int, scans: int | None = None) -> bool:
+def usable_dib(bitmap, color_usage: int, scans: int | None = None, *, drawn: bool = False) -> bool:
     """Whether playback uses a record's DIB: one with a core header, or that its record cuts short, is not used.
 
     The bits of a scan band must be there for ``scans`` lines as well as for the height in the header.
+    With ``drawn``, the display must also take its format.
     """
     try:
         layout = read_dib(bitmap, color_usage=color_usage)
@@ -36,7 +39,7 @@ def usable_dib(bitmap, color_usage: int, scans: int | None = None) -> bool:
         return False
     except ResourceLimitError:
         return True  # The backend has the limit that counts.
-    if layout.header_size < 40 or not layout.complete:
+    if layout.header_size < 40 or not layout.complete or drawn and not accepts_dib(layout):
         return False
     return scans is None or replace(layout, height=scans).complete
 
@@ -139,14 +142,16 @@ class Playback(Player):
         if name == "restore_dc":
             arguments["saved_dc"] = self.levels.backend_level(native_saved, level)
 
+        run = self.backend.invoke
         if record.kind in DIB_USES and arguments[DIB_USES[record.kind]] is not None:
-            field = DIB_USES[record.kind]
             # Bit blocks and monochrome patterns always have RGB colours.
             usage = 0 if arguments.get("style") == BS_PATTERN else arguments.get("color_usage", 0)
-            if not usable_dib(arguments[field], usage, arguments.get("scan_count")):
-                if record.kind != RecordType.STRETCHDIB:
-                    return True  # Nothing is drawn, whatever the operation, and nothing created.
-                arguments[field] = None
+            created = record.kind in CREATION_TYPES
+            if not usable_dib(arguments[DIB_USES[record.kind]], usage, arguments.get("scan_count"), drawn=not created):
+                if created:
+                    return True
+                if record.kind != RecordType.STRETCHDIB or uses_source(arguments["rop"]):
+                    run = self.backend.fail  # The others draw nothing, whatever the operation.
 
         slot = None
         if record.kind in CREATION_TYPES:
@@ -163,7 +168,7 @@ class Playback(Player):
         if name == "delete_object" and arguments["handle"] is None:
             return True  # An empty slot has no backend resource to delete.
         try:
-            result = self.backend.invoke(Call.unchecked(name, **arguments))
+            result = run(Call.unchecked(name, **arguments))
         except (UnsupportedOperation, InvalidOperation) as error:
             if self.strict and isinstance(error, InvalidOperation):
                 raise PlaybackError(f"Record {index}: {error}") from error

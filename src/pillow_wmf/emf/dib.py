@@ -251,19 +251,21 @@ def recorded_dib(bitmap: BitmapData, color_usage: int, lines: int | None = None)
 
     A core header is widened. The bits are as many as the header asks for, or
     ``lines`` of them. A fault is a "size" of zero or a header too short for
-    its channel masks, "masks" that are zero, a compressed bitmap in top-down
-    "order", or a "usage" that no transfer to a display takes. A recording DC
-    writes such a bitmap, whether or not the call then draws; with anything
-    else wrong it writes nothing, and this raises RejectedBitmap.
+    its channel masks, a count of "planes" that is zero, "masks" that are, a
+    compressed bitmap in top-down "order", or a "usage" that no transfer to a
+    display takes. A recording DC writes such a bitmap, whether or not the call
+    then draws; with anything else wrong it writes nothing, and this raises
+    RejectedBitmap.
     """
     data, faults = bytearray(bitmap.data), set()
     if len(data) >= 16:
         header_size = struct.unpack_from("<I", data)[0]
         # Read it as if what is zero were not, to find its bits.
-        for form, at in (("<H", 4), ("<H", 6), ("<H", 8)) if header_size == 12 else (("<i", 4), ("<i", 8), ("<H", 12)):
+        fields = (("<H", 4), ("<H", 6), ("<H", 8)) if header_size == 12 else (("<i", 4), ("<i", 8), ("<H", 12))
+        for (form, at), fault in zip(fields, ("size", "size", "planes"), strict=True):
             if not struct.unpack_from(form, data, at)[0]:
                 struct.pack_into(form, data, at, 1)
-                faults.add("size")
+                faults.add(fault)
         if compression_of(bitmap.data) == 3:
             if 40 < header_size < 52:
                 struct.pack_into("<I", data, 16, 0)

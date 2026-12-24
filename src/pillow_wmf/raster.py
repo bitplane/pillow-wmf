@@ -67,7 +67,7 @@ from .limits import DEFAULT_LIMITS, Limits
 from .mapping import IDENTITY_TRANSFORM, Mapping
 from .numeric import float32, int32
 from .objects import FontRequest, RegionOutline
-from .paint import pattern_rop2
+from .paint import pattern_rop2, uses_source
 from .palette import DEFAULT_COLORS, LogicalPalette, logical_color
 from .raster_paint import RasterPainter
 from .raster_state import STATE_CALLS, STOCK_PENS, TEXT_CALLS, DrawingState, RecordedPath
@@ -1253,7 +1253,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         parallelogram; see ``RasterPainter.transform_blt``."""
         x, y = a["x"], a["y"]
         corners = tuple(self.mapping.fixed_points(((x, y), (x + a["width"], y), (x, y + a["height"]))))
-        if a["source"] is None:
+        if a["source"] is None or not uses_source(a["rop"]):
             # Without a source the brush fills the parallelogram.
             return ParallelogramTransfer(None, corners, (0, 0, 0, 0), rop=a["rop"])
         source = self._parallelogram_source(a["source"], a.get("color_usage", 0))

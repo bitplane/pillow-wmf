@@ -226,11 +226,12 @@ def test_font_scales_are_given_together(context, scales):
     context.set_font_xform(None, None)
 
 
-def test_a_wmf_needs_the_bitmap_that_other_contexts_can_do_without():
+def test_a_wmf_has_a_transfer_without_a_bitmap_only_if_the_operation_needs_none():
     recorder = Recorder("wmf")
-    with pytest.raises(ValueError):
-        recorder.stretch_dib(0, 0, 8, 8, 0, 0, 8, 8, 0xCC0020, 0, None)
+    recorder.stretch_dib(0, 0, 8, 8, 0, 0, 8, 8, 0xCC0020, 0, None)
     assert not recorder.records
+    recorder.stretch_dib(0, 0, 8, 8, 0, 0, 8, 8, 0xF00021, 0, None)
+    assert [record.source for record in recorder.records] == [None]
 
 
 @pytest.mark.parametrize("reader, kind", [(wmf, "wmf"), (emf, "emf")])
