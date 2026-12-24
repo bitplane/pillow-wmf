@@ -825,9 +825,12 @@ class Recorder(TraceContext):
         self._created(state, _Object("brush", create))
 
     def _record_create_palette(self, a, state, records):
-        # Native recording clears the palette entry flags.
         palette = a["palette"]
-        entries = tuple((r, g, b, 0) for r, g, b, _ in palette.entries) if palette is not None else ()
+        if palette is None or not palette.entries:
+            self._created(state, _Object("palette", null=True))  # A failed creation.
+            return
+        # Native recording clears the palette entry flags.
+        entries = tuple((r, g, b, 0) for r, g, b, _ in palette.entries)
         self._created(state, _Object("palette", lambda slot: variable.CreatePalette(slot, entries, 0x300)))
 
     def _record_create_region(self, a, state, records):

@@ -8,7 +8,7 @@ import pytest
 from pillow_wmf import Metafile, RasterContext, RecordingContext, play
 from pillow_wmf.bitmap import RGBBitmap, encode_dib, encode_dib24
 from pillow_wmf.emf import Recorder as EmfRecorder
-from pillow_wmf.objects import BitmapData
+from pillow_wmf.objects import BitmapData, PaletteEntries, PaletteUpdate, RegionGeometry
 from pillow_wmf.wmf import Recorder as WmfRecorder
 
 SIZE = 48, 48
@@ -84,3 +84,49 @@ def test_a_recording_and_a_recording_of_it_draw_what_the_transfers_drew(recorder
                 if not first.image.tobytes() == second.image.tobytes() == third.image.tobytes():
                     different.append((kind, again.__module__, transfer[:-1]))
     assert not different
+
+
+def _records(target, draw):
+    draw(target)
+    recorder = getattr(target, "recorder", target)
+    return [type(record).__name__ for record in Metafile.from_bytes(recorder.to_bytes()).records]
+
+
+def _animated(dc):
+    palette = dc.create_palette(PaletteEntries(((255, 0, 0, 1),)))
+    dc.select_palette(palette)
+    dc.animate_palette(PaletteUpdate(0, ((0, 255, 0, 1),)))
+
+
+def _unclipped(dc):
+    dc.select_clip_region(dc.create_region(RegionGeometry(((2, 2, 9, 9),))))
+    dc.select_clip_region(None)
+
+
+@pytest.mark.parametrize(
+    ("draw", "record"),
+    [
+        (lambda dc: dc.stretch_dib(0, 0, 9, 7, 0, 0, 9, 7, 0xCC0020, 0, _samples(32, -HEIGHT)), "StretchDib"),
+        (_unclipped, "SelectClipRegion"),
+        (_animated, "AnimatePalette"),
+    ],
+)
+def test_a_wmf_leaves_out_what_windows_does_unless_a_drawing_needs_it(draw, record):
+    alone = _records(WmfRecorder(), draw)
+    beside = _records(RecordingContext(RasterContext(*SIZE), WmfRecorder()), draw)
+    assert beside.count(record) == alone.count(record) + 1
+
+
+def test_a_wmf_keeps_the_lines_that_a_band_draws_unless_a_drawing_needs_them_all():
+    """Playback takes no record with a part of the lines, which is all that Windows writes."""
+    sizes = []
+    for target in (WmfRecorder(), RecordingContext(RasterContext(*SIZE), WmfRecorder())):
+        target.set_dib_to_device(0, 0, WIDTH, 3, 0, 0, 0, 3, 0, BITMAPS["24-bit"])
+        sizes.append(len(getattr(target, "recorder", target).to_bytes()))
+    assert sizes[1] - sizes[0] == (HEIGHT - 3) * 28
+
+
+def test_a_palette_without_entries_takes_no_slot():
+    """As in Windows, which makes none: the pen after it is then the first object."""
+    recorder = EmfRecorder()
+    assert recorder.is_null_object(recorder.create_palette(PaletteEntries(())))
