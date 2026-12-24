@@ -586,7 +586,7 @@ class _Run:
         if self.vertical_advances and self.escapement % 3600:
             start, _, rises = self.rounded_pens
             return paired_background(
-                self.glyphs,
+                [self._reach(glyph) for glyph in self.glyphs],
                 self.pens.exact[:-1],
                 self.rises[:-1],
                 start,
@@ -595,6 +595,7 @@ class _Run:
                 self.x,
                 self.y,
                 self.escapement,
+                filtered=self.filtered,
             )
         return self._past_far_edge(self.box)
 
@@ -694,6 +695,12 @@ class _Run:
             return ceil(Fraction(rounded(rounded(unscaled(Fraction(total // 65536), scale)) * scale * 16), 16))
         # Other runs floor it.
         return ceil((Fraction(total, 65536) // scale) * scale)
+
+    def _reach(self, glyph):
+        """Where a glyph with paired advances starts and ends along the baseline, from its origin."""
+        if not self.outline or not glyph.covered or glyph.source is None:
+            return glyph.background_ink_span
+        return tuple(Fraction(edge, 16) for edge in glyph.source.ink_reach(glyph.index))
 
     def _ink(self, glyph):
         """Where a glyph's bitmap starts and ends along the baseline, from its origin."""
@@ -1179,14 +1186,14 @@ def _vector_run_axis(escapement, placement):
     return None
 
 
-def paired_background(glyphs, offsets, vertical_offsets, origin_x, baseline, cell, x, y, escapement):
-    """Bound positioned glyph cells in font space, then realize their corners."""
-    left = min(
-        origin_x + dx + glyph.background_ink_span[0] - Fraction(1, 4) for glyph, dx in zip(glyphs, offsets, strict=True)
-    )
-    right = max(
-        origin_x + dx + glyph.background_ink_span[1] + Fraction(1, 4) for glyph, dx in zip(glyphs, offsets, strict=True)
-    )
+def paired_background(inks, offsets, vertical_offsets, origin_x, baseline, cell, x, y, escapement, *, filtered=False):
+    """Bound positioned glyph cells in font space, then realize their corners.
+
+    ``inks`` are where the glyphs start and end from their origins. A box of ``filtered`` ClearType text is a pixel
+    wider on both sides.
+    """
+    left = min(origin_x + dx + ink[0] - Fraction(1, 4) for ink, dx in zip(inks, offsets, strict=True))
+    right = max(origin_x + dx + ink[1] + Fraction(1, 4) for ink, dx in zip(inks, offsets, strict=True))
     top = baseline + min(vertical_offsets) - cell[0]
     bottom = baseline + max(vertical_offsets) + cell[1]
     sine, cosine = text_rotation(escapement)
@@ -1207,4 +1214,6 @@ def paired_background(glyphs, offsets, vertical_offsets, origin_x, baseline, cel
         bottom += 1
     else:
         right += 1
+    if filtered:
+        left, right = left - 1, right + 1
     return ((left, top), (right, top), (right, bottom), (left, bottom))

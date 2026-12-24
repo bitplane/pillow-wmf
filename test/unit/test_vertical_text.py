@@ -78,7 +78,7 @@ def _spans(image, axis):
 
 
 UP, OVER, BACK = 900, 1800, 2700
-STEPS, PAIRS = (11, 6, 9, 5), (11, 2, 6, -3, 9, 1, 5, 2)
+STEPS, PAIRS, SHORT_PAIRS = (11, 6, 9, 5), (11, 2, 6, -3, 9, 1, 5, 2), (6, 2, 3, -3, 5, 1, 2, 2)
 HEBREW, THAI = {"charset": 177}, {"charset": 222}
 
 
@@ -213,6 +213,25 @@ def test_a_turned_run_covers_what_windows_drew(fonts, run, settings, spans):
     family, *_ = run
     # A raster font's letters turn, but the run stays level unless a transform turns it.
     assert _spans(_drawn(fonts, *run, **settings), "x" if family == RASTER else "y") == spans
+
+
+@pytest.mark.parametrize(
+    "run,quality,advances,alignment,box",
+    [
+        ((OUTLINE, -9, UP, ACROSS, (8, 29), (-1, -2)), 4, PAIRS, 0, (0, 1, 11, 29)),
+        ((OUTLINE, -9, BACK, ACROSS, (87, 61), (0, -2)), 5, PAIRS, TA_RIGHT, (78, 32, 96, 60)),
+        ((OUTLINE, -5, UP, DOWN, (93, 67), (0, -1)), 5, SHORT_PAIRS, TA_RIGHT, (84, 65, 100, 93)),
+        ((OUTLINE, -5, BACK, DOWN, (44, 112), (1, -2)), 4, SHORT_PAIRS, TA_CENTER, (40, 95, 54, 123)),
+        ((OUTLINE, -5, OVER, DOWN, (77, 55), (1, 0)), 4, PAIRS, 0, (52, 51, 80, 66)),
+        ((OUTLINE, -9, OVER, ACROSS, (93, 44), (0, 1)), 5, SHORT_PAIRS, TA_RIGHT, (92, 40, 122, 52)),
+    ],
+)
+def test_the_paper_of_smoothed_letters_with_paired_advances_is_as_large_as_windows_drew_it(
+    fonts, run, quality, advances, alignment, box
+):
+    settings = {"advances": advances, "options": ETO_PDY, "alignment": alignment, "opaque": True}
+    image = _drawn(fonts, *run, "ABAB", font={"quality": quality}, **settings)
+    assert image.convert("L").point(lambda value: 255 * (value < 255)).getbbox() == box
 
 
 @pytest.mark.parametrize("family,height", ((OUTLINE, -9), (VECTOR, -6)))
