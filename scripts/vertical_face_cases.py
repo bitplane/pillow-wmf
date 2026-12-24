@@ -284,8 +284,55 @@ BYTES = (
     (1, 102, 0, 128, MIXED, (), 0, (2, 1)),
 )
 
+# The family, height and angle of a glyph on paper. The scale of the font puts one of its edges, its advance or its
+# paper on another pixel than the glyph's em would, or the paper goes as far as the glyph's bitmap does off the axes.
+PAPERED = (
+    (VERTICAL, 25, 0, IDEOGRAPH),
+    (VERTICAL, 25, 900, COMMA),
+    (VERTICAL, -25, 0, IDEOGRAPH),
+    (OUTLINES, 25, 0, IDEOGRAPH),
+    (OUTLINES, 25, 900, COMMA),
+    (OVER, 25, 2700, COMMA),
+    (OVER, 25, 1800, IDEOGRAPH),
+    (OVER, -30, 1800, IDEOGRAPH),
+    (OVER_CURVED, 25, 1800, LETTER),
+    (OVER_CURVED, -30, 0, IDEOGRAPH),
+    (INSIDE, 25, 2700, IDEOGRAPH),
+    (BARE, 20, 300, IDEOGRAPH),
+    (BARE, 20, 2100, IDEOGRAPH),
+)
+# Where in its cell each begins.
+BEGIN = (
+    *((4, 2), (1, 28), (5, 3), (4, 3), (2, 24), (30, 7), (27, 29), (28, 31)),
+    *((28, 28), (2, 1), (28, 3), (1, 12), (30, 18)),
+)
+
+
+def _papered():
+    r = Recorder()
+    r.set_map_mode(8)
+    r.set_window_extent(128, 128)
+    r.set_viewport_extent(128, 128)
+    r.set_background_mode(2)
+    for number, ((x, y), (family, height, angle, text)) in enumerate(zip(BEGIN, PAPERED, strict=True)):
+        row, column = divmod(number, 4)
+        font = Font(
+            height=-height,
+            escapement=angle,
+            orientation=angle,
+            weight=400,
+            charset=128,
+            quality=3,
+            face_name=f"@{family}".encode().ljust(32, b"\0"),
+        )
+        r.select_object(r.create_font(font))
+        r.set_background_color(PAPER[(row + column) % 2])
+        r.text_out(32 * column + x, 32 * row + y, text.encode("cp932"))
+    return r
+
 
 def wmf_cases():
+    yield "text-vertical-papered", _papered()
     r = Recorder()
     r.set_map_mode(8)
     r.set_window_extent(128, 128)
