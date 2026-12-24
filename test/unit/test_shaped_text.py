@@ -3,22 +3,26 @@
 ``shaped_text.json.gz`` holds what Windows made of the texts of ``scripts/probe-windows-shaped-text.py`` in its fonts:
 the ink of ``latin`` and ``ends``, of those that it drew in the font asked for alone, whether it took ``digits`` and
 the letters of one script (``fonts``) from another, the ``widths`` that it recorded of Thai and Myanmar in fonts that it
-kept, the glyphs of Thai (``forms``), the ink of ``syllables`` without and with explicit advances, and which
-``ordinary`` digits it took from another font. Left out are widths of Thai with a box for a form that the font lacks,
-where ours has the ordinary letter or mark, and of sara am after thanthakhat, which Windows leaves out.
+kept, the glyphs of Thai (``forms``), the ink of ``syllables`` without and with explicit advances, which ``ordinary``
+digits it took from another font, the widths and both inks of Thai, Lao and Hangul in whole fonts (``laid out``), where
+each item of a text with Hangul starts (``items``), the ink of wide Hangul in narrow widths (``squeezed``), and the
+rules by which it kept a font for a script (``forms of india``). Left out are widths of Thai with a box for a
+form that the font lacks, where ours has the ordinary letter or mark, and of sara am after thanthakhat, which Windows
+leaves out.
 """
 
 import gzip
 import json
 import runpy
 from pathlib import Path
-from string import ascii_letters
+from string import printable
 
 import pytest
 from kerning_font import font_bytes
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
-from pillow_wmf.complex_text import ComplexRun
+from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.complex_text import ComplexRun, itemize_letters, lacking
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import FontRequest, UnicodeText
 
@@ -41,6 +45,7 @@ def made(glyphs, features, options=()):
 
 
 OF_SCRIPTS = {name: font for part in ("layout_fonts", "beside_fonts", "needs_fonts") for name, *font in SCRIPT[part]()}
+WHOLE = {name: font for part in ("whole_scripts", "hangul_fonts") for name, *font in SCRIPT[part]()}
 THUMB, SKIN, FACE = "\U0001f44d", "\U0001f3fd", "\U0001f600"
 KO, MAI_EK = "\u0e01\u0e48"
 
@@ -167,6 +172,49 @@ def test_explicit_advances_go_where_windows_adds_them_in_a_font_without_rules(na
     assert ours == native
 
 
+@pytest.mark.parametrize("name", NATIVE["laid out"])
+def test_thai_lao_and_hangul_lie_where_windows_has_them(name):
+    face, native, ours = made(*WHOLE[name]), NATIVE["laid out"][name], {}
+    for text in native:
+        _, widths = recorded([face], text, -1000, as_windows=True)
+        ours[text] = [widths, drawn(face, text), drawn(face, text, advances=tuple(range(30, 30 + len(text))))]
+    assert ours == native
+
+
+def test_hangul_keeps_the_spaces_beside_it_and_leaves_signs_to_items_of_their_own():
+    native = NATIVE["items"]
+    assert {text: [members[0] for _, members in itemize_letters(text, range(len(text)))] for text in native} == native
+
+
+def test_the_last_glyph_of_an_item_of_hangul_keeps_its_width_when_squeezed():
+    face, native = made(*OF_SCRIPTS["latn, without ''"]), NATIVE["squeezed"]
+    assert {text: drawn(face, text, advances=tuple(range(30, 30 + len(text)))) for text in native} == native
+
+
+@pytest.mark.parametrize("tag", NATIVE["forms of india"])
+def test_windows_keeps_a_font_for_a_script_of_india_by_its_forms_of_a_letter_with_a_virama(tag):
+    kept = []
+    for rule in SCRIPT["ONE_RULE"]:
+        for older in ([], ["older"]):
+            glyphs, features, bits = SCRIPT["indian_font"](
+                tag, ["ka", "ya", "ra", "virama", "classes", "kern", rule, *older]
+            )
+            if not lacking(chr(SCRIPT["OLDER"][tag][0] + 0x15), made(glyphs, features, bits)):
+                kept.append(", ".join([rule, *older]))
+    assert kept == NATIVE["forms of india"][tag]
+
+
+@pytest.mark.parametrize("tag", ["tml2", "mlm2"])
+def test_a_font_for_tamil_or_malayalam_needs_three_tables_and_no_rules(tag):
+    letter, parts = chr(SCRIPT["OLDER"][tag][0] + 0x15), ["ka", "classes", "kern", "liga", "ya"]
+    without = [[part for part in parts if part != left_out] for left_out in ("classes", "kern", "liga")]
+    faces = [made(*SCRIPT["indian_font"](tag, some)) for some in (parts, *without)]
+    glyphs, features, bits = SCRIPT["indian_font"](tag, parts)
+    faces.append(made(glyphs, features, {**bits, "hollow": True}))
+    assert [bool(lacking(letter, face)) for face in faces] == [False, True, True, True, False]
+    assert drawn(faces[-1], letter) == drawn(faces[0], letter)
+
+
 def thai_item(monkeypatch, face, text):
     """The glyphs of a text of one item, as the characters that the font has them for, and their widths."""
     runs, start = [], ComplexRun.__init__
@@ -210,8 +258,9 @@ def test_digits_that_no_font_has_all_of_are_drawn_as_they_are_and_reported():
     assert ink(dc.image)
 
 
-@pytest.mark.parametrize(("letters", "taken"), [("A", True), (ascii_letters, False)])
-def test_a_font_of_western_letters_keeps_its_own_symbols(letters, taken):
+@pytest.mark.parametrize("beside", ["", "\u05d0\u05b8"])
+@pytest.mark.parametrize(("letters", "taken"), [(printable[:95].replace("b", ""), True), ("b", False)])
+def test_a_font_with_the_letter_b_keeps_its_own_symbols(letters, taken, beside):
     heart = {"heart": (0x2764, 700, (40, 0, 600, 600))}
     glyphs = {".notdef": (None, 1000, (0, 0, 900, 900))}
     glyphs |= {f"u{ord(one):X}": (ord(one), 620, (40, 0, 500, 700)) for one in letters}
@@ -219,8 +268,16 @@ def test_a_font_of_western_letters_keeps_its_own_symbols(letters, taken):
     emoji = {".notdef": glyphs[".notdef"], "heart": (0x2764, 1373, (0, 0, 1300, 1000))}
     emoji = FontFace(font_bytes("Segoe UI Emoji", emoji, "", unicode=1, pages=1))
     fonts = FontCollection([face, emoji])
-    picture = written(RasterContext(480, 96, fonts=fonts, background="white"), face, "\u05d0\u05b8\u2764").image
-    assert (ink(picture) != drawn(face, "\u05d0\u05b8\u2764")) == taken
+    picture = written(RasterContext(480, 96, fonts=fonts, background="white"), face, beside + "\u2764").image
+    assert (ink(picture) != drawn(face, beside + "\u2764")) == taken
+
+
+def test_a_bitmap_font_draws_its_missing_character_for_an_emoji():
+    (face,) = BitmapFontFace.from_path(Path(__file__).parents[1] / "fonts/raster.fon")
+    context = RasterContext(480, 96, fonts=FontCollection([face]), background="white")
+    context.select_object(context.create_font(FontRequest(height=16, charset=1, face_name=face.family)))
+    context.ext_text_out(60, 20, UnicodeText(FACE))
+    assert ink(context.image)
 
 
 def test_a_symbol_alone_that_a_font_lacks_comes_from_the_font_for_symbols():

@@ -322,14 +322,25 @@ class FontFace:
     @cached_property
     def layout_scripts(self):
         """The OpenType scripts the face's GSUB and GPOS tables cover, read on first use."""
-        with self.tables() as font:
-            return script_tags(font, "GSUB") | script_tags(font, "GPOS")
+        return self.substituted_scripts | self.positioned_scripts
 
     @cached_property
     def substituted_scripts(self):
         """The OpenType scripts the face's GSUB table covers, read on first use."""
         with self.tables() as font:
             return script_tags(font, "GSUB")
+
+    @cached_property
+    def positioned_scripts(self):
+        """The OpenType scripts the face's GPOS table covers, read on first use."""
+        with self.tables() as font:
+            return script_tags(font, "GPOS")
+
+    @cached_property
+    def classes_glyphs(self):
+        """Whether the face has a GDEF table, read on first use."""
+        with self.tables() as font:
+            return "GDEF" in font
 
     @cached_property
     def _gasp(self) -> tuple[dict[int, int], int | None]:

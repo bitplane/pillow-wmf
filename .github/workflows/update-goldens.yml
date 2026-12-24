@@ -133,6 +133,7 @@ on:
           - installed-fonts
           - shaped-text
           - script-layouts
+          - script-rules
           - vertical-faces
           - vertical-places
           - vertical-boxes
