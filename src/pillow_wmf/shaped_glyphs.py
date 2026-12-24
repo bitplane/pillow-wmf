@@ -699,6 +699,13 @@ def _from_shown(
         buffer[at].glyph = cmap(" ")[0]
     joined = [item.joined for item in shown]
     run = _finished(buffer, joined, blanks, cmap, shaper, known.kind, backward=backward, unadvanced=unadvanced)
+    if engine is not None:
+        # A letter that a rule joins to a sign of the cluster before still begins its own, at the glyph of both.
+        starts = {member: at for at, entry in enumerate(buffer) for member in entry.members}
+        run.clusters = [
+            start if item.joined else starts.get(at, start)
+            for at, (item, start) in enumerate(zip(shown, run.clusters, strict=True))
+        ]
     last = {item.source: at for at, item in enumerate(shown)}
     run.clusters = [run.clusters[last[at]] for at in range(len(last))]
     if not substituted and run.shaper is None and len(shown) == len(last):
@@ -963,8 +970,9 @@ def _arabic(text: str, cmap, shaper: ScriptShaper | None, *, backward: bool, for
         last = len(shown) - 1
         buffer = [entry.renumbered(lambda at: last - at) for entry in reversed(buffer)]
     run = _joined(buffer, shown, cmap, shaper, backward=backward)
-    # Positioned turned around too, as the engine shaped them.
-    run.turned = reading is not shown
+    if reading is not shown:
+        # Positioned turned around too, as the engine shaped them.
+        run.clusters, run.turned = _first_glyphs_of(buffer, range(len(shown))), True
     run.clusters = uncircled(run.clusters, shown, text)
     return run
 
@@ -973,7 +981,7 @@ def _first_glyphs_of(buffer: list[Entry], group: Sequence[int]) -> list[int]:
     """For each character of a text its cluster, which is the first glyph of any character in its group."""
     first: dict[int, int] = {}
     for at, entry in enumerate(buffer):
-        for member in entry.members:
+        for member in entry.members or (entry.cluster,):  # Glyphs that a rule added have no characters of their own.
             first.setdefault(group[member], at)
     return [first[number] for number in group]
 

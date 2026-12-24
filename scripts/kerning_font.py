@@ -649,6 +649,7 @@ def font_bytes(
     without=(),
     horizontal=None,
     origins=None,
+    plain_contexts=False,
 ):
     """A font with a box for each glyph. ``unicode`` and ``pages`` are the bits for its blocks and code pages,
     ``more_unicode`` those of the second word of blocks.
@@ -657,7 +658,8 @@ def font_bytes(
     heights and free tops of some glyphs in vertical text. A ``cff`` font has PostScript outlines. ``underline`` and
     ``strikeout`` are the positions and thicknesses of these lines. A ``stock`` font is described by a ``Stock``.
     The tables named ``without`` are left out. ``horizontal`` has the ascender and descender of hhea, and ``origins``
-    the tops of glyphs in vertical text in a CFF font, that of the others under None.
+    the tops of glyphs in vertical text in a CFF font, that of the others under None. With ``plain_contexts`` rules of
+    GPOS that call others are in contextual lookups where they can be, not all in chained ones.
     """
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.fontBuilder import FontBuilder
@@ -728,6 +730,7 @@ def font_bytes(
         builder.setupVerticalHeader(ascent=500, descent=-500, lineGap=0)
     if origins is not None:
         builder.setupVerticalOrigins({name: top for name, top in origins.items() if name}, origins[None])
+    builder.font.cfg["fontTools.otlLib.builder:WRITE_GPOS7"] = plain_contexts
     addOpenTypeFeaturesFromString(builder.font, features)
     for tag in without:
         del builder.font[tag]
