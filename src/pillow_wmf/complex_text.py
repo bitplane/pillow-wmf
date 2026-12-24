@@ -542,11 +542,12 @@ class _Strike:
     def _inverse(self):
         """The logical units to a device pixel, in float32.
 
-        A quarter turned font's come from the inverse of the whole matrix
-        (see ``Mapping.fixed_logical_point``), which can lie just below.
+        On a page stretched unevenly, a quarter turned font's come from the
+        inverse of the whole matrix (see ``Mapping.fixed_logical_point``),
+        which can lie just below.
         """
         across, down = (float32(float(abs(scale))) for scale in self.scale)
-        if self.request.orientation % 1800 == 900:
+        if self.request.orientation % 1800 == 900 and across != down:
             return float32(down / float32(across * down))
         return float32(1 / across)
 
