@@ -11,6 +11,10 @@ from .constants import (
     AD_COUNTERCLOCKWISE,
     ALTERNATE,
     BLACKONWHITE,
+    BS_DIBPATTERN,
+    BS_DIBPATTERNPT,
+    BS_HATCHED,
+    BS_NULL,
     BS_SOLID,
     COLORONCOLOR,
     GM_ADVANCED,
@@ -22,10 +26,13 @@ from .constants import (
     MM_ISOTROPIC,
     MM_TEXT,
     OPAQUE,
+    PS_ALTERNATE,
     PS_DASH,
     PS_DASHDOTDOT,
+    PS_INSIDEFRAME,
     PS_NULL,
     PS_SOLID,
+    PS_USERSTYLE,
     R2_COPYPEN,
     TA_UPDATECP,
     WHITEONBLACK,
@@ -33,7 +40,7 @@ from .constants import (
 )
 from .geometry import DevicePath
 from .mapping import IDENTITY_TRANSFORM, Mapping
-from .numeric import float32
+from .numeric import float32, int32
 from .objects import FontRequest
 from .palette import LogicalPalette, PaletteIndex, logical_color
 from .position import CurrentPosition
@@ -82,6 +89,50 @@ class Brush:
     pattern: RGBBitmap | DIBLayout | None = None
     monochrome: bool = False
     realizable: bool = True
+
+
+# Geometric predefined styles, in multiples of the pen width.
+GEOMETRIC_DASHES = {1: (3, 1), 2: (1, 1), 3: (3, 1, 1, 1), 4: (3, 1, 1, 1, 1, 1)}
+
+
+def ext_pen_created(a) -> bool:
+    """Whether ExtCreatePen makes a pen of these arguments; otherwise it returns NULL.
+
+    It needs known style bits, a user style exactly when one is given, and a
+    brush it can hold: a cosmetic pen a solid one (or none) and no inside
+    frame; a geometric pen no alternate style, and a positive width unless
+    solid. Whether a DIB pattern's bitmap makes a brush is decided apart.
+    """
+    style, entries = a["style"], tuple(a["entries"])
+    kind, line_style = style & 0x000F0000, style & 0x0F
+    cap, join = (style >> 8) & 0x0F, (style >> 12) & 0x0F
+    if style & ~0x000FFF0F or kind not in (0, 0x00010000) or cap > 2 or join > 2 or line_style > PS_ALTERNATE:
+        return False
+    if (line_style == PS_USERSTYLE) != bool(entries) or len(entries) > 16:
+        return False
+    if entries:
+        # Cosmetic entries are 1 to 0x3fff and sum below 0x4000; geometric
+        # ones may be zero, but not all of them.
+        least, total = (0 if kind else 1), int32(sum(entries))
+        if min(entries) < least or total <= 0 or not kind and total >= 0x4000:
+            return False
+    brush_style = a["brush_style"]
+    if brush_style not in (BS_SOLID, BS_NULL, BS_HATCHED, BS_DIBPATTERN, BS_DIBPATTERNPT):
+        return False  # Bitmap brushes need a handle a metafile cannot carry.
+    if brush_style in (BS_DIBPATTERN, BS_DIBPATTERNPT) and a["bitmap"] is None:
+        return False
+    if not kind:
+        return brush_style in (BS_SOLID, BS_NULL) and line_style != PS_INSIDEFRAME
+    return line_style != PS_ALTERNATE and (a["width"] > 0 or line_style == PS_SOLID)
+
+
+def brush_created(a) -> bool:
+    """Whether CreateBrushIndirect makes a brush of these arguments; otherwise it returns NULL.
+
+    Bitmap brushes need a bitmap handle a LOGBRUSH cannot carry here, other
+    styles are unknown, and GDI has twelve hatches: creation fails.
+    """
+    return a["style"] in (BS_SOLID, BS_NULL) or a["style"] == BS_HATCHED and a["hatch"] in range(12)
 
 
 @dataclass(frozen=True)

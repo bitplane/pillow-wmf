@@ -60,14 +60,23 @@ from .numeric import float32, int32
 from .objects import FontRequest, RegionOutline
 from .palette import DEFAULT_COLORS, LogicalPalette, logical_color
 from .raster_paint import RasterPainter
-from .raster_state import STATE_CALLS, STOCK_PENS, TEXT_CALLS, DrawingState, RecordedPath
+from .raster_state import (
+    GEOMETRIC_DASHES,
+    STATE_CALLS,
+    STOCK_PENS,
+    TEXT_CALLS,
+    DrawingState,
+    RecordedPath,
+    brush_created,
+    ext_pen_created,
+)
 from .raster_state import Brush as Brush
 from .raster_state import Pen as Pen
 from .raster_state import TextState as TextState
 from .stroke import frame_footprint, wrapped_frame
 from .surface import Surface
 from .text import STOCK_FONTS, FontCollection
-from .text_preparation import TextPreparation, TurnedRectangle
+from .text_preparation import TextPreparation, TurnedRectangle, text_path_figures
 from .transfer import (
     TRANSFER_CALLS,
     FailedTransfer,
@@ -75,10 +84,6 @@ from .transfer import (
     accepts_pattern,
     monochrome_pattern,
 )
-
-# Geometric predefined styles, in multiples of the pen width.
-GEOMETRIC_DASHES = {1: (3, 1), 2: (1, 1), 3: (3, 1, 1, 1), 4: (3, 1, 1, 1, 1, 1)}
-
 
 # Escapes, printer operations and embedded metadata alike, have no effect on
 # the native RGB memory device: GDI fails the ones it does not support.
@@ -111,90 +116,6 @@ class ShapeBox:
     @property
     def empty(self) -> bool:
         return self.right <= self.left or self.bottom <= self.top
-
-
-def ext_pen_created(a) -> bool:
-    """Whether ExtCreatePen makes a pen of these arguments; otherwise it returns NULL.
-
-    It needs known style bits, a user style exactly when one is given, and a
-    brush it can hold: a cosmetic pen a solid one (or none) and no inside
-    frame; a geometric pen no alternate style, and a positive width unless
-    solid. Whether a DIB pattern's bitmap makes a brush is decided apart.
-    """
-    style, entries = a["style"], tuple(a["entries"])
-    kind, line_style = style & 0x000F0000, style & 0x0F
-    cap, join = (style >> 8) & 0x0F, (style >> 12) & 0x0F
-    if style & ~0x000FFF0F or kind not in (0, 0x00010000) or cap > 2 or join > 2 or line_style > PS_ALTERNATE:
-        return False
-    if (line_style == PS_USERSTYLE) != bool(entries) or len(entries) > 16:
-        return False
-    if entries:
-        # Cosmetic entries are 1 to 0x3fff and sum below 0x4000; geometric
-        # ones may be zero, but not all of them.
-        least, total = (0 if kind else 1), int32(sum(entries))
-        if min(entries) < least or total <= 0 or not kind and total >= 0x4000:
-            return False
-    brush_style = a["brush_style"]
-    if brush_style not in (BS_SOLID, BS_NULL, BS_HATCHED, BS_DIBPATTERN, BS_DIBPATTERNPT):
-        return False  # Bitmap brushes need a handle a metafile cannot carry.
-    if brush_style in (BS_DIBPATTERN, BS_DIBPATTERNPT) and a["bitmap"] is None:
-        return False
-    if not kind:
-        return brush_style in (BS_SOLID, BS_NULL) and line_style != PS_INSIDEFRAME
-    return line_style != PS_ALTERNATE and (a["width"] > 0 or line_style == PS_SOLID)
-
-
-def brush_created(a) -> bool:
-    """Whether CreateBrushIndirect makes a brush of these arguments; otherwise it returns NULL.
-
-    Bitmap brushes need a bitmap handle a LOGBRUSH cannot carry here, other
-    styles are unknown, and GDI has twelve hatches: creation fails.
-    """
-    return a["style"] in (BS_SOLID, BS_NULL) or a["style"] == BS_HATCHED and a["hatch"] in range(12)
-
-
-def text_path_figures(layout, rectangle, options, *, outlines=True):
-    """The figures text adds to an open path, in 28.4 device units, in GDI's order.
-
-    The ETO_OPAQUE rectangle comes first, then in OPAQUE background mode the
-    run's background, each closed from its top-left corner clockwise; a
-    turned rectangle is its parallelogram, from its lower-left corner. Unless
-    ``outlines`` is false, as on a recording DC, each glyph follows from its
-    pixel origin: an outline font's closed contours, a vector font's open
-    strokes; then the underline and strikeout. None where the call fails:
-    clipped text, and a raster font's glyphs, which have no outlines.
-    Nothing is painted.
-    """
-
-    def polygon(points):
-        return DevicePath.polyline([(int(16 * x), int(16 * y)) for x, y in points], closed=True)
-
-    if options & ETO_CLIPPED:
-        return None
-    figures = []
-    if options & ETO_OPAQUE and isinstance(rectangle, TurnedRectangle):
-        figures.append(DevicePath.polyline(rectangle.corners, closed=True))
-    elif options & ETO_OPAQUE and rectangle is not None:
-        left, top, right, bottom = rectangle
-        figures.append(polygon(((left, top), (right, top), (right, bottom), (left, bottom))))
-    if layout.background is not None:
-        figures.append(polygon(layout.background))
-    if not outlines:
-        return figures
-    placed = set()
-    for left, top, glyph in layout.glyphs:
-        x, y = 16 * (left - glyph.bearing[0]), 16 * (top - glyph.bearing[1])
-        if (x, y, id(glyph)) in placed:
-            continue  # The copies of a glyph drawn in one place are one.
-        placed.add((x, y, id(glyph)))
-        if glyph.path_source is not None:
-            for (sx, sy), commands, closed in glyph.path_source.path_figures(glyph.index):
-                moved = tuple(tuple((px + x, py + y) for px, py in command) for command in commands)
-                figures.append(DevicePath(moved or (((sx + x, sy + y),) * 2,), closed=closed))
-        elif glyph.pixels.strip(b"\0") or glyph.outline:
-            return None  # A glyph without outlines fails the call.
-    figures += [polygon(contour) for contour in layout.decorations]
-    return figures
 
 
 def _overflows(paths) -> bool:

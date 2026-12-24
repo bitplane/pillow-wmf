@@ -70,10 +70,20 @@ from ..mapping import fixed as to_fixed
 from ..numeric import float32, int32
 from ..objects import BitmapData, FontRequest, RegionGeometry
 from ..paint import uses_source
-from ..raster import RasterContext, brush_created, ext_pen_created, text_path_figures
-from ..raster_state import BOX_SHAPES, STATE_CALLS, TEXT_CALLS, DrawingState, Pen, RecordedPath
+from ..raster import RasterContext
+from ..raster_state import (
+    BOX_SHAPES,
+    STATE_CALLS,
+    TEXT_CALLS,
+    DrawingState,
+    Pen,
+    RecordedPath,
+    brush_created,
+    ext_pen_created,
+)
 from ..stroke import realize_pen, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
+from ..text_preparation import text_path_figures
 from ..trace import TraceContext
 from ..transfer import monochrome_pattern
 from ..world import MWT_IDENTITY, MWT_SET
