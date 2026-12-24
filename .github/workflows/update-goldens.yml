@@ -137,6 +137,7 @@ on:
           - vertical-places
           - vertical-boxes
           - postscript-text
+          - postscript-stems
           - emfplus-recording
           - emfplus-text
           - emfplus-codecs

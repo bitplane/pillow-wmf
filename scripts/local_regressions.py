@@ -124,6 +124,7 @@ text-turned-cell-alignment
 text-slanted-cell-sizes
 text-postscript-outlines
 text-postscript-sizes
+text-postscript-stems
 text-vertical-faces
 text-vertical-aligned
 text-vertical-spaced

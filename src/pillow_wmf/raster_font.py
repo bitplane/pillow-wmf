@@ -109,6 +109,8 @@ class RasterFont(RealizedFont):
     postscript: bool = False
     # The stems of a face with PostScript outlines, by glyph; see ``StandardStems``.
     standard_stems: object = None
+    # The hints of such a face; see ``StemHints``.
+    stem_hints: object = None
     decorations: tuple[tuple[int, int], ...] = ()
     background_cell: tuple[int, int] = (0, 0)
     # What TA_TOP and TA_BOTTOM move a quarter-turned run by.
@@ -284,7 +286,7 @@ class RasterFont(RealizedFont):
         slot = self.font.glyph
         halves_up(slot.outline, design, self.font.size)
         if plain is not None:
-            samples = self._postscript_samples(plain, slot.outline.points, ppem), (0, 0)
+            samples = self._postscript_samples(plain, index, ppem), (0, 0)
         # The pixels that the glyph touches before bold is simulated.
         slope = self.slant / 0x10000 * italic
         xs = [x + slope * y for x, y in slot.outline.points] or [0]
@@ -410,15 +412,15 @@ class RasterFont(RealizedFont):
             repeats=repeats,
         )
 
-    def _postscript_samples(self, plain, fitted, ppem):
-        """The contours that a glyph with a PostScript outline is scanned from, whose points FreeType's hints moved to
-        ``fitted``."""
+    def _postscript_samples(self, plain, index, ppem):
+        """The contours that a glyph with a PostScript outline is scanned from, its stems moved as hints ask for."""
         across, down = Fraction(self.advance_fixed), Fraction(ppem, self.font.units_per_EM)
         lean = Fraction(self.slant * self.synthetic_italic, 0x10000)
         samples = GRAY_SAMPLES if self.smoothing else 1
-        return postscript_contours(
-            plain, (across, down * lean, 0, -down), samples, touched=self._touched(ppem), fitted=fitted
-        )
+        touched = self._touched(ppem)
+        if not touched:
+            plain = self.stem_hints.fitted(index, plain, across, down, smoothed=self.smoothing is not None)
+        return postscript_contours(plain, (across, down * lean, 0, -down), samples, touched=touched)
 
     def _touched(self, ppem) -> bool:
         """Whether glyphs with PostScript outlines cover all that they touch."""

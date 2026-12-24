@@ -6,6 +6,7 @@ from pillow_wmf import Font
 from pillow_wmf.constants import TA_BASELINE
 
 FAMILY = b"Pillow WMF CFF".ljust(32, b"\0")
+BARS = b"Pillow WMF Bars".ljust(32, b"\0")
 SIDE = 128
 PAPER = 0xC0E0F0, 0xF0D0C0
 MONO, GRAY = 3, 4
@@ -28,6 +29,27 @@ OUTLINES = (
     (108, 121, 20, 8, 0, {}, GRAY, b"AC"),
 )
 
+# The same in letters whose stems have hints.
+STEMS = (
+    (1, 12, 14, 0, 0, {}, GRAY, b"AGL036"),
+    (62, 12, 12, 0, 0, {}, MONO, b"bBYQ45"),
+    (114, 14, 17, 0, 0, {}, MONO, b"T"),
+    (1, 30, 17, 0, 0, {}, MONO, b"rT467"),
+    (62, 30, 20, 0, 0, {}, GRAY, b"dY3S"),
+    (1, 58, 36, 0, 0, {}, GRAY, b"GZ"),
+    (54, 52, 26, 0, 0, {}, MONO, b"7Lk"),
+    (104, 56, 32, 0, 0, {}, GRAY, b"6"),
+    (1, 84, 29, 0, 0, {"italic": 1}, GRAY, b"H2"),
+    (44, 84, 29, 0, 0, {"weight": 700}, GRAY, b"4r"),
+    (86, 82, 29, 12, 0, {}, MONO, b"3g"),
+    (112, 82, 22, 9, 0, {}, GRAY, b"b"),
+    (26, 124, 29, 0, 900, {}, GRAY, b"L6"),
+    (54, 124, 29, 0, 900, {}, MONO, b"3G"),
+    (126, 92, 29, 0, 1800, {}, GRAY, b"4RS"),
+    (62, 125, 22, 0, 0, {"weight": 700, "italic": 1}, MONO, b"LBn"),
+    (110, 125, 23, 0, 0, {}, MONO, b"h"),
+)
+
 # Strips of the stem of one letter, around its right edge.
 STRIP = 32, 4
 EDGE = 20
@@ -48,9 +70,9 @@ def _sheet():
     return recorder
 
 
-def _text(recorder, x, y, em, width, angle, style, quality, text):
+def _text(recorder, x, y, em, width, angle, style, quality, text, family=FAMILY):
     font = Font(
-        height=-em, width=width, escapement=angle, orientation=angle, quality=quality, face_name=FAMILY, **style
+        height=-em, width=width, escapement=angle, orientation=angle, quality=quality, face_name=family, **style
     )
     handle = recorder.create_font(font)
     previous = recorder.select_object(handle)
@@ -63,6 +85,14 @@ def _outlines():
     for number, cell in enumerate(OUTLINES):
         recorder.set_background_color(PAPER[number % 2])
         _text(recorder, *cell)
+    return recorder
+
+
+def _stems():
+    recorder = _sheet()
+    recorder.set_background_mode(1)
+    for cell in STEMS:
+        _text(recorder, *cell, BARS)
     return recorder
 
 
@@ -86,3 +116,4 @@ def _sizes():
 def cases():
     yield "text-postscript-outlines", _outlines()
     yield "text-postscript-sizes", _sizes()
+    yield "text-postscript-stems", _stems()
