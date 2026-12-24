@@ -272,6 +272,11 @@ class Mapping:
         return x * _exact(self.world[0]), y * _exact(self.world[3])
 
     @cached_property
+    def pens(self) -> dict:
+        """What ``DrawingState`` has worked out about pens under this mapping."""
+        return {}
+
+    @cached_property
     def translation_only(self) -> bool:
         """Whether the realized FLOAT transform leaves both axes unchanged."""
         return all(float32(scale) == 1 for scale in self.linear_scale)

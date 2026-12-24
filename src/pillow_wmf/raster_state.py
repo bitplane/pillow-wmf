@@ -105,6 +105,8 @@ GEOMETRIC_DASHES = {1: (3, 1), 2: (1, 1), 3: (3, 1, 1, 1), 4: (3, 1, 1, 1, 1, 1)
 LOGCOLORSPACEA_SIZE, LOGCOLORSPACEW_SIZE = 328, 588
 COLOR_SPACES = 0, 0x73524742, 0x57696E20  # LCS_CALIBRATED_RGB, LCS_sRGB, LCS_WINDOWS_COLOR_SPACE
 PATTERN_STYLES = BS_PATTERN, BS_DIBPATTERN, BS_DIBPATTERNPT
+# How many answers about pens a mapping keeps.
+KEPT_PENS = 64
 
 
 def ext_pen_created(a) -> bool:
@@ -157,6 +159,19 @@ def color_space_created(data: bytes) -> bool:
         return False
     signature, version, size, kind = struct.unpack_from("<4I", data)
     return (signature, version, size) == (0x50534F43, 0x400, len(data)) and kind in COLOR_SPACES
+
+
+def _draws_hairline(width: int, geometric: bool, mapping: Mapping) -> bool:
+    return not geometric and is_hairline(width, mapping)
+
+
+def _pen_outline(width: int, geometric: bool, mapping: Mapping) -> PenGeometry:
+    if mapping.rotated:
+        pen = realize_transformed_pen(width, mapping, geometric=geometric)
+    else:
+        pen = realize_pen(width, *mapping.linear_scale, hairline=_draws_hairline(width, geometric, mapping))
+    # Geometric pens are widened even below the cosmetic hairline width.
+    return replace(pen, cosmetic=False) if geometric else pen
 
 
 def pen_style(style: int) -> int:
@@ -492,15 +507,19 @@ class DrawingState:
             self.dash = (self.pen, 0)
         return self.dash[1]
 
+    def _under_mapping(self, work):
+        """What ``work`` makes of the pen's width, kept until the mapping changes: most calls share a few pens."""
+        pens = self.mapping.pens
+        key = work, self.pen.width, self.pen.geometric
+        if key not in pens:
+            if len(pens) >= KEPT_PENS:
+                pens.clear()
+            pens[key] = work(*key[1:], self.mapping)
+        return pens[key]
+
     def realize_pen(self) -> PenGeometry:
         """The pen's outline under the mapping."""
-        mapping = self.mapping
-        if mapping.rotated:
-            pen = realize_transformed_pen(self.pen.width, mapping, geometric=self.pen.geometric)
-        else:
-            pen = realize_pen(self.pen.width, *mapping.linear_scale, hairline=self._hairline)
-        # Geometric pens are widened even below the cosmetic hairline width.
-        return replace(pen, cosmetic=False) if self.pen.geometric else pen
+        return self._under_mapping(_pen_outline)
 
     def snapshot(self):
         return replace(self, mapping=copy(self.mapping))
@@ -620,7 +639,7 @@ class DrawingState:
     @property
     def _hairline(self) -> bool:
         """Whether the pen draws one-pixel lines, which a geometric one never does, however thin it is across."""
-        return not self.pen.geometric and is_hairline(self.pen.width, self.mapping)
+        return self._under_mapping(_draws_hairline)
 
     @property
     def wide_pen(self) -> bool:
