@@ -10,11 +10,16 @@ three that only Alaph takes: fin2 and fin3 at the end of a word, and med2
 within one. Its rlig joins Lamadh and Alaph, and GDEF classes Pthaha as a
 mark. The N'Ko face reaches its forms only through ``nko `` features, so that
 they show whether its script is shaped at all.
+
+A second Syriac face has Arabic too, with rules for either script, and
+letters of the block Syriac Supplement, which take the lower of their forms
+through ``syrc`` and the higher through ``arab``.
 """
 
 from arabic_font import _build
 
 SYRIAC_FAMILY = "Pillow WMF Syriac"
+SYRIAC_ARABIC_FAMILY = "Pillow WMF Syriac Arabic"
 NKO_FAMILY = "Pillow WMF NKo"
 # Glyph name: (code point or None, advance, bottom of the bar). Every bar is 150 units tall.
 SYRIAC_GLYPHS = {
@@ -69,6 +74,47 @@ table GDEF {
         zwj waw waw.fina], [lamadhalaph], [pthaha], ;
 } GDEF;
 """
+# With wider bars for Arabic, and narrow ones that lie to the right for the supplement: nya joins on both sides, ra on
+# one and ja on none.
+SYRIAC_ARABIC_GLYPHS = SYRIAC_GLYPHS | {
+    "circle": (0x25CC, 600, 350, 500),
+    "beh": (0x628, 500, -200, 260),
+    "beh.init": (None, 420, 0, 260),
+    "beh.medi": (None, 380, 200, 260),
+    "beh.fina": (None, 460, 400, 260),
+    "alef": (0x627, 340, -100, 260),
+    "alef.fina": (None, 360, 100, 260),
+    "tatweel": (0x640, 300, 300, 300),
+    "fatha": (0x64E, 150, 800, 60),
+    "shadda": (0x651, 160, 600, 60),
+    "comma": (0x60C, 250, -300, 60, 90),
+    **{
+        name + form: (code if not form else None, 400 + 20 * step, bottom + 100 * step, 60, 200)
+        for name, code, bottom, forms in (
+            ("nya", 0x860, -300, ("", ".init", ".medi", ".fina", ".arabinit", ".arabmedi", ".arabfina")),
+            ("ja", 0x861, 0, ("",)),
+            ("ra", 0x867, 500, ("", ".fina", ".arabfina")),
+        )
+        for step, form in enumerate(forms)
+    },
+}
+SYRIAC_ARABIC_FEATURES = (
+    SYRIAC_FEATURES[: SYRIAC_FEATURES.index("table GDEF")].replace(
+        "syrc dflt;\n", "syrc dflt;\nlanguagesystem arab dflt;\n"
+    )
+    + """
+feature init { script syrc; sub nya by nya.init; script arab; sub beh by beh.init; sub nya by nya.arabinit; } init;
+feature medi { script syrc; sub nya by nya.medi; script arab; sub beh by beh.medi; sub nya by nya.arabmedi; } medi;
+feature fina {
+    script syrc; sub nya by nya.fina; sub ra by ra.fina;
+    script arab; sub beh by beh.fina; sub alef by alef.fina; sub nya by nya.arabfina; sub ra by ra.arabfina;
+} fina;
+feature kern { script syrc; pos one one 40; script arab; pos one one 40; } kern;
+"""
+    + SYRIAC_FEATURES[SYRIAC_FEATURES.index("table GDEF") :]
+    .replace("waw waw.fina", "waw waw.fina circle beh beh.init beh.medi beh.fina alef alef.fina tatweel comma")
+    .replace("[pthaha]", "[pthaha fatha shadda]")
+)
 NKO_GLYPHS = {
     "space": (0x20, 300, None),
     "A": (0x41, 600, -300),
@@ -110,6 +156,13 @@ def syriac_font_bytes():
     return _build(SYRIAC_FAMILY, SYRIAC_GLYPHS, SYRIAC_FEATURES, ranges=ranges, pages=1)
 
 
+def syriac_arabic_font_bytes():
+    # Arabic (bit 13) and its code page too.
+    ranges = {"ulUnicodeRange1": 1 | 1 << 13 | 1 << 31, "ulUnicodeRange2": 0, "ulUnicodeRange3": 1 << 7}
+    glyphs, features = SYRIAC_ARABIC_GLYPHS, SYRIAC_ARABIC_FEATURES
+    return _build(SYRIAC_ARABIC_FAMILY, glyphs, features, ranges=ranges, pages=1 | 1 << 6)
+
+
 def nko_font_bytes():
     # Basic Latin and N'Ko (bit 14 of the Unicode ranges).
     ranges = {"ulUnicodeRange1": 1 | 1 << 14 | 1 << 31, "ulUnicodeRange2": 0, "ulUnicodeRange3": 0}
@@ -121,4 +174,5 @@ if __name__ == "__main__":
 
     fonts = Path(__file__).resolve().parents[1] / "test/fonts"
     (fonts / "syriac.ttf").write_bytes(syriac_font_bytes())
+    (fonts / "syriac-arabic.ttf").write_bytes(syriac_arabic_font_bytes())
     (fonts / "nko.ttf").write_bytes(nko_font_bytes())

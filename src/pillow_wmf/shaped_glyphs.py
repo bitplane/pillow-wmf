@@ -62,6 +62,7 @@ from .scripts import (
     KANNADA,
     KATAKANA,
     KHMER,
+    LAO,
     LATIN,
     MALAYALAM,
     MONGOLIAN,
@@ -226,6 +227,14 @@ class _Positions(Positions):
     FEATURES = frozenset(("kern", "mark", "mkmk", "dist"))
 
 
+class _LaoPositions(_Positions):
+    """In a font without substitutions for the script Windows leaves the marks of Lao where they are."""
+
+    @classmethod
+    def supports(cls, font, scripts=None):
+        return super().supports(font, scripts) and _Substitutions.supports(font, scripts)
+
+
 class _IndicSubstitutions(Substitutions):
     FEATURES = frozenset(indic.BASIC + indic.PRESENTATION)
 
@@ -326,6 +335,7 @@ LAYOUTS = {
     }.items()
 }
 LAYOUTS |= {
+    LAO: _Script(("lao ", "latn", "DFLT"), (_Substitutions, _LaoPositions)),
     ARABIC: _Script(("arab", "DFLT"), (ArabicShaper, ArabicPositioner), None),
     SYRIAC: _Script(("syrc", "DFLT"), (ArabicShaper, ArabicPositioner), None),
     HANGUL: _Script(
@@ -931,7 +941,9 @@ def _joined(buffer: list[Entry], shown: str, cmap, shaper: ScriptShaper, *, back
     """The run of glyphs that the engine for Arabic has shaped."""
     layout = shaper.substitutions
     blanks = [at for at, entry in enumerate(buffer) if shown[entry.cluster] in NARROW]
-    unadvanced = frozenset(at for at, entry in enumerate(buffer) if shown[entry.cluster] in UNADVANCED)
+    # The abbreviation mark that begins a text from left to right is a run of its own, and keeps its width there.
+    alone = UNADVANCED.issuperset(shown)
+    unadvanced = frozenset(at for at, entry in enumerate(buffer) if not alone and shown[entry.cluster] in UNADVANCED)
     attached = [attaches(character) for character in shown]
     kind = lambda glyph: layout.glyph_class(glyph, " ")  # noqa: E731
     run = _finished(buffer, attached, blanks, cmap, shaper, kind, backward=backward, always=True, unadvanced=unadvanced)
