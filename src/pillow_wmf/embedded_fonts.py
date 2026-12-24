@@ -110,6 +110,8 @@ class _Read:
     cost: int = 0
     # Of the variable fonts among them, by their numbers, how many styles they have and what each takes.
     styles: dict[int, tuple[int, StyleCost]] = field(default_factory=dict)
+    # Those whose styles are damaged, with the reason.
+    unstyled: dict[int, str] = field(default_factory=dict)
 
 
 def _mapped(table: bytes) -> tuple[int, int]:
@@ -227,14 +229,17 @@ class _StyleAllowance:
         self._memory -= count * cost.kept
         return True
 
-    def faces(self, read: _Read) -> Iterable[FontFace]:
-        """The faces of a font, without those styles that it cannot have here."""
-        plain = {number for number, styles in read.styles.items() if not self._allows(*styles)}
-        for face in read.faces:
-            if face.index in plain:
-                face = copy(face)
-                face.styles = ()
-            yield face
+    def unstyled(self, read: _Read) -> dict[int, str]:
+        """The fonts, by their numbers, that cannot have their styles here, with the reason."""
+        slow = (number for number, styles in read.styles.items() if not self._allows(*styles))
+        return read.unstyled | dict.fromkeys(slow, "they would take too long to make")
+
+
+def _plain(face: FontFace) -> FontFace:
+    """A variable font with its default design alone."""
+    face = copy(face)
+    face.styles = ()
+    return face
 
 
 def _checked(font: CarriedFont) -> bytes:
@@ -279,7 +284,11 @@ class FontReader:
             read = known[key] = self._read.get(key) or self._faces(key, limits)
             cost += read.cost
             _check_cost(cost, limits)
-            faces += allowance.faces(read)
+            unstyled = allowance.unstyled(read)
+            faces += (_plain(face) if face.index in unstyled else face for face in read.faces)
+            for index, problem in unstyled.items():
+                family = next(face.family for face in read.faces if face.index == index)
+                left_out.append(FontSubstitution(family, family, f"styles of a font in the file left out: {problem}"))
             for place, problem in read.problems.items():
                 number, font = parts[place]
                 left_out.append(FontSubstitution(_name(font, number), "", f"font in the file left out: {problem}"))
@@ -308,9 +317,8 @@ class FontReader:
                 if count := len({style.number for style in faces[0].styles}):
                     try:
                         read.styles[index] = count, style_cost(data, index, len(faces[0].cmap))
-                    except FormatError:  # What varies it is damaged, which its default design does without.
-                        for face in faces:
-                            face.styles = ()
+                    except FormatError as error:  # Its default design does without what varies it.
+                        read.unstyled[index] = str(error)
         except ResourceLimitError:
             raise
         except FormatError as error:

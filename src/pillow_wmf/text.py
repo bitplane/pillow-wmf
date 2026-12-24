@@ -232,7 +232,8 @@ OUTLINE_PRECISIONS = {OUT_TT_ONLY_PRECIS, OUT_PS_ONLY_PRECIS}
 class FontSubstitution:
     """A face drawn in place of the requested one, or a style or glyphs it lacked.
 
-    Of a font in the file itself that cannot be used, ``selected`` is empty.
+    Of a font in the file itself that cannot be used, ``selected`` is empty, and one whose named styles cannot be is
+    the same as ``requested``.
     """
 
     requested: str

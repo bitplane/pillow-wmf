@@ -295,10 +295,10 @@ def test_a_style_can_be_copied_to_another_process():
     assert chosen(pickle.loads(pickle.dumps(fonts)), f"{DRAWN} Light", 400) == (300, False, False)
 
 
-def carried(*fonts, reader=None, **limits):
-    """The faces that a page has from fonts in its file."""
+def carried(*fonts, reader=None, unstyled=0, **limits):
+    """The faces that a page has from fonts in its file, so many of them without their styles."""
     found = (reader or FontReader()).read(fonts, Limits(**limits))
-    assert found.left_out == ()
+    assert len(found.left_out) == unstyled
     return found
 
 
@@ -346,8 +346,11 @@ def test_fonts_that_a_file_carries_have_their_named_styles(collection):
 def test_styles_that_take_too_long_are_left_out_of_a_file(build):
     """The 56 KB would take some minutes for each style. No limit is met, as the default design can be drawn."""
     font = changing(build("stat"), 50000, 4000)
-    (face,) = carried(font).faces
+    found = carried(font, unstyled=1)
+    (face,), (report,) = found.faces, found.left_out
     assert (face.styles, face.listed(), face.weight) == ((), (face,), 400)
+    assert report.requested == report.selected == face.family
+    assert report.reason == "styles of a font in the file left out: they would take too long to make"
     assert len(carried(font, max_geometry_points=10**8, max_bytes=1 << 31).faces[0].styles) == 3
     # Fewer changes take as little time as those of other fonts, and all of them are made.
     (face,) = carried(changing(build("stat"), 50000, 4)).faces
@@ -361,7 +364,8 @@ def test_the_fonts_of_a_page_have_their_styles_in_order():
     reader = FontReader()
     for _ in range(2):
         assert [len(face.styles) for face in carried(second, reader=reader, **limits).faces] == [3]
-        assert [len(face.styles) for face in carried(first, second, reader=reader, **limits).faces] == [7, 0]
+        found = carried(first, second, reader=reader, unstyled=1, **limits)
+        assert [len(face.styles) for face in found.faces] == [7, 0]
         assert [len(face.styles) for face in carried(first, second, reader=reader).faces] == [7, 3]
 
 
@@ -379,8 +383,10 @@ def test_a_font_in_a_file_whose_variations_are_damaged_has_its_default_design(bu
         font["gvar"] = DefaultTable("gvar")
         font["gvar"].data = b"\0\1"
 
-    (face,) = carried(CarriedFont(edited(build("stat"), damage))).faces
+    found = carried(CarriedFont(edited(build("stat"), damage)), unstyled=1)
+    (face,), (report,) = found.faces, found.left_out
     assert (face.styles, face.design_advances[2]) == ((), 400)
+    assert report.reason.startswith("styles of a font in the file left out: The font cannot be read")
 
 
 def test_there_is_an_end_to_the_names_looked_at(build):
