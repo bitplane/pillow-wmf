@@ -22,6 +22,7 @@ from .font_scaler import (
     bold_reach,
     default_em_height,
     driver_matrix,
+    equal_scales,
     fix,
     postscript_slant,
     strike_em,
@@ -668,7 +669,7 @@ class FontFace:
         if not self.rounds_scales:
             return across, down
         whole = self._per_unit(whole_em(size, self.units_per_em) if whole is None else whole)
-        if across == down or not whole or not rounded((across - whole) * self.average_width):
+        if not whole or equal_scales(across, down, whole, self.average_width, rounded):
             return whole, whole
         return Fraction(round(across * whole / down * 65536), 65536), whole
 
