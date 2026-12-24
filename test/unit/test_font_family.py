@@ -9,6 +9,7 @@ from pillow_wmf.embedded_fonts import CarriedFont, FontReader
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.text_engine import Text, resolve
 from pillow_wmf.font_family import FontNames
+from pillow_wmf.objects import FontRequest
 from pillow_wmf.system_fonts import SystemFontCollection
 
 NAME = "Styles Made"
@@ -35,11 +36,12 @@ def files(script):
 
 @pytest.fixture
 def alike(script):
-    """Makes files that have one name, whatever their weights."""
+    """Makes files that have one name, whatever their weights, which are negative for italic ones."""
 
     def make(*weights, name=NAME):
-        plain = script["member"](name, 400)
-        return [script["_bytes"](script["_master"](replace(plain, weight=weight), ())) for weight in weights]
+        plain = [script["member"](name, 400, italic=weight < 0) for weight in weights]
+        fonts = [replace(each, weight=abs(weight)) for each, weight in zip(plain, weights, strict=True)]
+        return [script["_bytes"](script["_master"](font, ())) for font in fonts]
 
     return make
 
@@ -133,9 +135,16 @@ def test_a_file_is_found_by_the_name_that_gdi_has_for_it(files, tmp_path):
         # The lightest that is not bold and the lightest that is.
         ((400, 600, 700), ["400", "600", "400/", "600/"]),
         ((700, 900), ["700", "700", "700/", "700/"]),
-        # Bold is made of the heaviest, with the widths of the lightest.
+        # Bold is made of the heaviest, with the widths of the lightest, unless both are too light.
         ((300, 400), ["300", "400++", "300/", "400++/"]),
         ((350, 400, 500), ["350", "500++", "350/", "500++/"]),
+        ((100, 200), ["100", "100+", "100/", "100+"]),
+        ((100, 900), ["100", "900", "100/", "900/"]),
+        ((900, 950), ["900", "900", "900/", "900/"]),
+        ((500, 510), ["500", "510", "500/", "510/"]),
+        ((540, 560), ["540", "540", "540/", "540/"]),
+        # The slant comes before the weight.
+        ((100, 900, -130, -930), ["100", "900", "130i", "930i"]),
     ],
 )
 def test_fonts_of_one_name(alike, tmp_path, weights, expected):
@@ -339,3 +348,28 @@ def test_lines_are_as_wide_as_the_bold_font_that_is_slanted_alone(script):
     font = Font(20.0, 0, 3, "Pillow WMF Slope")
     text = Text(font, resolve(fonts, font)[1], (), None, 1.0, fonts)
     assert (text.bold, text.italic, text.wider, text.drawn_wider) == (False, True, True, False)
+
+
+@pytest.mark.parametrize(
+    "weights, expected",
+    [
+        # What is slanted has a /, and what is thickened a +. An italic font is taken for its weight, too.
+        ((400, -400, 700), {400: "400", 700: "700", -400: "400i", -700: "700/"}),
+        ((400, 700, -700), {400: "400", 700: "700", -400: "400/", -700: "700i"}),
+        ((400, -700), {400: "400", 700: "700i", -400: "400/", -700: "700i"}),
+        ((400, -500), {400: "400", 700: "500i+", -400: "400/", -700: "500i+"}),
+        ((400, -500, 700), {400: "400", 700: "700", -400: "400/", -700: "700/"}),
+        ((400, -630), {500: "400", 600: "630i", 900: "630i+", -500: "400/", -600: "630i"}),
+        ((100, -130, 900, -930), {100: "100", 400: "130i+", 600: "900", -100: "100/", -400: "130i+", -700: "900/"}),
+    ],
+)
+def test_gdi_goes_by_the_weight_before_the_slant(alike, tmp_path, weights, expected):
+    data = alike(*weights)
+    paths = [tmp_path / f"{weight}.ttf" for weight in weights]
+    for path, each in zip(paths, data, strict=True):
+        path.write_bytes(each)
+    for fonts in collected(data), SystemFontCollection(paths=paths):
+        for asked, drawn in expected.items():
+            face = fonts.resolve(FontRequest(height=-20, weight=abs(asked), italic=asked < 0, face_name=NAME))
+            made = f"{face.weight}{'i' * face.italic}{'+' * face.emboldened(abs(asked))}{'/' * (asked < 0 and not face.italic)}"
+            assert made == drawn, asked

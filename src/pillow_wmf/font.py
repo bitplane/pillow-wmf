@@ -55,7 +55,7 @@ from .raster_font import RasterFont, Strike
 from .shaping import ArabicShaper
 from .smoothing import CLEARTYPE_ROWS
 from .stem_hints import StemHints
-from .strikes import lent_sizes, strike_ems, strike_sizes
+from .strikes import lent_sizes, strike_sizes
 from .symbol import WINDOWS_SYMBOL_BYTES, fitted_symbol
 from .text_math import glyph_rotation
 from .transformed_font import TransformedFont, device_box, fills_outlines, pixels_per_em
@@ -224,7 +224,6 @@ class FontFace:
             self.device_metrics = {}
             self.rounds_scales = "VDMX" in font
             self.strike_sizes = strike_sizes(font.getTableData("EBLC")) if "EBLC" in font else {}
-            self.strike_ems = strike_ems(font.getTableData("EBLC")) if "EBLC" in font else frozenset()
             self.lent_sizes = lent_sizes(font.getTableData("EBSC")) if "EBSC" in font and self.strike_sizes else {}
             if "VDMX" in font:
                 table = font["VDMX"]
@@ -245,16 +244,13 @@ class FontFace:
         self._lock = Lock()
 
     def listed(self) -> "tuple[FontFace | StyledFace, ...]":
-        """The faces that Windows lists for the font, each family, weight and slant once.
+        """The faces that Windows lists for the font. Of styles with one family, weight and slant GDI takes the first.
 
         A variable font has its named styles in place of the default design. That stays where its family would
         otherwise not be found at all.
         """
-        styles = {}
-        for style in self.styles:
-            styles.setdefault((style.suffix, style.weight, style.italic), StyledFace(self, style))
-        whole = any(not suffix for suffix, _, _ in styles)
-        return tuple(styles.values()) if whole else (self, *styles.values())
+        styles = tuple(StyledFace(self, style) for style in self.styles)
+        return styles if any(not style.suffix for style in self.styles) else (self, *styles)
 
     def design(self, number: int) -> "FontFace":
         """The font at the design of a named style, or its default one if that one cannot be used."""
@@ -400,19 +396,16 @@ class FontFace:
             return "gray", False
         return "cleartype", quality == 6 and self.hinted
 
-    def cleartype_rows(self, pixels: int, *, square: bool) -> int:
+    def cleartype_rows(self, pixels: int) -> int:
         """How many rows of samples a pixel GDI takes of ClearType ink at an em of ``pixels``: 5, smoothing it
         vertically, or 1 (see ``smoothing``).
 
-        It takes one where the face has a strike of any depth at a square em,
-        and where its gasp table does not ask for symmetric smoothing at the
-        size; without a gasp table of version 1 or more, five everywhere else.
-        At 20 pixels or fewer the driver also keeps whole rows for a face of
-        bitmaps alone (EBLC without glyf), whose ink never comes from outlines
-        here; the table slots it checks beside that are never filled.
+        It takes one where the gasp table, of version 1 or more, does not ask
+        for symmetric smoothing at the size, and five otherwise. Strikes of the
+        face at the size change nothing. At 20 pixels or fewer the driver also
+        keeps whole rows for a face of bitmaps alone (EBLC without glyf), whose
+        ink never comes from outlines here.
         """
-        if square and (pixels, pixels) in self.strike_ems:
-            return 1
         ranges = self.grayscale_ranges
         if not ranges or not self.gasp_version:
             return CLEARTYPE_ROWS
@@ -641,9 +634,7 @@ class FontFace:
             outlined=outlined,
             compatible_widths=not size.natural_widths,
             programs=self._programs,
-            cleartype_rows=self.cleartype_rows(
-                size.whole, square=whole_em(size.width, self.units_per_em) == size.whole
-            ),
+            cleartype_rows=self.cleartype_rows(size.whole),
         )
 
     def _bitmap_bounds(self, quarter):
@@ -810,7 +801,6 @@ class FontFace:
         Whoever asks for the same font gets the same object, so all that sets
         two apart has to be an argument here, or belong to the face.
         """
-        across = pixels_per_em(matrix[0], matrix[2], self.units_per_em)
         down = pixels_per_em(matrix[1], matrix[3], self.units_per_em)
         smoothing, natural_widths = self.ink(quality, down)
         upright, quarter = not (matrix[1] or matrix[2]), not (matrix[0] or matrix[3])
@@ -851,7 +841,7 @@ class FontFace:
                 simulated_slant=face.simulated_slant,
                 turned=turned,
                 strike=face.strike(matrix, smoothing=smoothing, italic=synthetic_italic, bold=synthetic_bold),
-                cleartype_rows=face.cleartype_rows(down, square=across == down),
+                cleartype_rows=face.cleartype_rows(down),
                 whole_pixels=face.scaled_widths.whole_pixels,
                 compatible_widths=not natural_widths,
                 programs=face._programs,
@@ -887,8 +877,7 @@ class FontFace:
             # Bitmaps at an em FreeType holds no size for: Windows drew a face whose box has no height
             # there as it drew one whose box holds its glyphs, which fills their outlines.
             outlines = self._outlines(size, forced=True)
-        # A font scaled a little unequally, as a metafile's text may be, has the strike's em too.
-        cleartype_rows = self.cleartype_rows(whole, square=whole_em(mask_width, units) == whole)
+        cleartype_rows = self.cleartype_rows(whole)
         try:
             answered = self.answered(
                 stretched=stretched,

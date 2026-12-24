@@ -306,6 +306,44 @@ def test_thin_letters_are_higher_in_fonts_with_zones_of_a_family(widths, em, exp
     ]
 
 
+@pytest.mark.parametrize(
+    ("zone", "widths", "em", "place"),
+    [
+        ((524, 539), (81, 43, 104), 12, 7),
+        ((524, 539), (81, 43, 104), 24, 13),
+        ((709, 724), (81, 43, 104), 24, 17),
+        ((450, 460), (38, 25, 105), 9, 4),
+        ((450, 460), (38, 25, 105), 16, 8),
+        ((692, 709), (44, 31, 68), 9, 7),
+        ((670, 685), (46, 36, 46), 24, 17),
+    ],
+)
+def test_thin_letters_of_cleartype_are_higher_by_the_least_usual_width(zone, widths, em, place):
+    """As the tops of letters are in Windows' pictures of free fonts."""
+    zones = Zones(((-14, 0),), (zone,), widths, scale=0.0375, cleartype=True)
+    assert zones.aligned(zone[1], em / 1000, top=True, smoothed=False) == place
+
+
+@pytest.mark.parametrize(
+    ("stem", "edges"),
+    [
+        ((0, 80), [-1 / 128, 1.6]),  # Just beyond the edge that is in a zone,
+        ((620, 700), [12.4, 14 + 1 / 128]),
+        ((0, 95), [0, 1.875]),  # but not where it nearly fills its pixels.
+        ((300, 380), [6.1953125, 7.796875]),  # In the middle of them where no zone is.
+    ],
+)
+def test_stems_keep_their_width_in_letters_that_paint_every_pixel_they_touch(stem, edges):
+    moved = StemGrid([stem], round(20 * UNIT / 1000), ZONES, (), (), False, touched=True)
+    assert [moved(edge) * 20 / 1000 for edge in stem] == pytest.approx(edges, abs=0.01)
+
+
+def test_the_greatest_usual_width_is_compared_before_the_middle_ones_in_such_letters():
+    widths = 44, 31, 34, 38, 41, 44, 48, 51, 54, 58, 61, 64, 68
+    moved = StemGrid([(0, 66)], round(72 * UNIT / 1000), None, widths, (), False, touched=True)
+    assert moved(66) - moved(0) == pytest.approx(68, abs=0.5)
+
+
 @pytest.mark.parametrize(("ghost", "place"), [((21, 0), 0), ((700, 680), 14), ((715, 695), 14)])
 def test_hints_of_a_single_edge_move_it_to_its_zone(ghost, place):
     edge = ghost[0] if place else ghost[1]

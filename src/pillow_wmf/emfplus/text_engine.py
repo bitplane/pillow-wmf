@@ -114,7 +114,7 @@ def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
         # The vertical faces are GDI's: to GDI+ their names are those of missing families.
         if face and face.outline and face.turned is None:
             named = replace(request, face_name=family)
-            face = _slanted(fonts, named, _of_one_name(fonts, named, face))
+            face = _slanted(fonts, named, _of_one_name(fonts, named, fonts.slanted_alike(face, named)))
             return request, _bold_italic(fonts, named, face)
     face = fonts.resolve(request)
     return request, face if face.turned is None else fonts.resolve(replace(request, face_name=GENERIC_FAMILIES[0]))
@@ -127,9 +127,7 @@ def _of_one_name(fonts: FontCollection, request: FontRequest, face: FontFace) ->
     """
     weights = fonts.alike(face)
     bold = request.weight > MEDIUM
-    weight = weights[min(weights, key=lambda weight: ((weight > MEDIUM) != bold, weight))]
-    if weight != face.weight:
-        face = fonts.supplied_face(replace(request, weight=weight))
+    face = fonts.face_alike(face, min(weights, key=lambda weight: ((weight > MEDIUM) != bold, weight)))
     heavy = _emboldened(fonts, face, request.italic) if bold and face.member.weight <= MEDIUM else None
     return face if heavy in (None, face) else face.in_line_with(heavy)
 
@@ -141,11 +139,10 @@ def _slanted(fonts: FontCollection, request: FontRequest, face: FontFace) -> Fon
     has for bold and for upright text. In place of the italic one it takes the file, which gives the default design.
     That is upright, so it is slanted, but the lines are those of the style.
     """
-    if not request.italic or request.weight > MEDIUM or face.weight <= MEDIUM:
+    if not request.italic or request.weight > MEDIUM or face.member.weight <= MEDIUM:
         return face
-    upright = fonts.supplied_face(replace(request, italic=False))
-    upright = _of_one_name(fonts, request, upright)
-    if upright.weight <= MEDIUM:
+    upright = _of_one_name(fonts, request, fonts.slanted_alike(face, replace(request, italic=False)))
+    if upright.member.weight <= MEDIUM:
         return upright
     return face if face.default_design is None else face.default_design.in_line_with(face)
 
@@ -154,7 +151,7 @@ def _bold_italic(fonts: FontCollection, request: FontRequest, face: FontFace) ->
     """The face for bold italic text that found an italic one, which is an upright one where that comes before it."""
     if not (request.italic and request.weight > MEDIUM >= face.member.weight and face.member.slope):
         return face
-    upright = fonts.supplied_face(replace(request, italic=False))
+    upright = fonts.slanted_alike(face, replace(request, italic=False))
     if upright.member.slope or upright.member.family != face.member.family:
         return face
     upright = _of_one_name(fonts, request, upright)
@@ -189,13 +186,10 @@ def _emboldened(fonts: FontCollection, face: FontFace, italic: bool) -> FontFace
     It does so with the heaviest font of a family's width and slope, be they styles of a variable font or files of their
     own, unless that is bold or too light.
     """
-    weights, heaviest = fonts.alike(face), fonts.heaviest(face.member)
-    if face.member.slope and not italic or heaviest < LIGHT or heaviest not in weights:
+    heaviest = fonts.heaviest(face.member)
+    if face.member.slope and not italic or heaviest < LIGHT or heaviest not in fonts.alike(face):
         return None
-    if heaviest == face.member.weight:
-        return face
-    named = FontRequest(face_name=face.family, weight=weights[heaviest], italic=face.italic, charset=1)
-    return fonts.supplied_face(replace(named, out_precision=OUT_TT_ONLY_PRECIS))
+    return fonts.face_alike(face, heaviest)
 
 
 class Text:
@@ -312,25 +306,33 @@ class Text:
         matrix: Matrix | None = None,
         *,
         from_ink: bool = False,
+        in_units: bool = False,
         as_path: bool = False,
     ) -> PointF:
         """How far the origin of an upright glyph is from its place on the baseline, through a matrix for font units.
 
         Without a matrix it is that of the realized font. ``from_ink`` slants the glyph about the left of its ink, as
-        PostScript outlines fitted to the grid are.
+        PostScript outlines fitted to the grid are. ``in_units`` moves it by whole font units, see ``hangs_in_units``.
         """
         (width, _, top), metrics = cell, self.face.design_metrics
         x = sub(f32((metrics.ascent - width + metrics.descent) * 0.5), float(metrics.descent))
         if self.italic:
             # A simulated italic slants the glyph down the column, about the middle of its own advance in the design,
             # without simulated bold, or else about the left of its ink. A path is moved as if it slanted that way
-            # too, though it slants across the column: in whole font units, with simulated bold in the advance.
-            if as_path:
+            # too, though it slants across the column: in whole font units, with simulated bold in the advance. So are
+            # PostScript outlines in ClearType.
+            if from_ink:
+                lean = OBLIQUE * self.face.ink_spans.get(index, (0, 0))[0]
+                top -= lean >> 16 if in_units else lean / 0x10000
+            elif as_path or in_units:
                 top -= OBLIQUE * design_advance(self.face, index, embolden=self.wider) // 0x20000
-            elif from_ink:
-                top -= OBLIQUE / 0x10000 * self.face.ink_spans.get(index, (0, 0))[0]
             else:
                 top -= OBLIQUE / 0x10000 * self.face.design_advances.get(index, 0) / 2
+        if in_units and self.bold and self.straight():
+            # Windows' pictures have simulated bold a font unit higher here, by 0.96 to 1.01 thousandths of the em, and
+            # with a simulated italic as much further back too.
+            top -= 1
+            x -= self.italic
         across, down = vector(self.baseline if matrix is None else matrix, x, float(top))
         if from_ink and self.bold:
             # In simulated bold as well, the glyph stands a 64th of a pixel further back across the column.
@@ -361,6 +363,15 @@ class Text:
         source = realization.source
         fitted = source is not None and source.fitted and realization.compatible
         return self.italic and not self.face.truetype and fitted
+
+    def hangs_in_units(self, realization: Realization) -> bool:
+        """Whether simulated styles move upright glyphs by whole font units: PostScript outlines in ClearType."""
+        return realization.smoothing is Smoothing.CLEAR_TYPE and not self.face.truetype
+
+    def straight(self) -> bool:
+        """Whether the baseline is along an axis of the device."""
+        matrix = self.baseline
+        return not (matrix.m12 or matrix.m21) or not (matrix.m11 or matrix.m22)
 
     def drawn(self) -> bool:
         """Whether GDI+ draws text of this size through these transforms at all."""

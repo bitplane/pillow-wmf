@@ -116,7 +116,8 @@ class Fallback:
         return found
 
     def _named(self, family: str) -> FontFace | None:
-        return self.fonts.installed_face(family, self.request)
+        face = self.fonts.installed_face(family, self.request)
+        return face and self.fonts.slanted_alike(face, self.request)
 
     def _linked(self, codepoint: int) -> FontFace | None:
         default = self.fonts.aliases.get("ms shell dlg") or DEFAULT_FAMILIES.get(self.fonts.ansi_codepage)

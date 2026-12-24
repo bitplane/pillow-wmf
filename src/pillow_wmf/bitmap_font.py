@@ -29,7 +29,7 @@ from pathlib import Path
 
 from .binary import ResourceLimitError
 from .dbcs import LEAD_RANGES
-from .font_weight import mapper_weight_cost, simulates_bold
+from .font_weight import mapper_slant_cost, mapper_weight_cost, simulates_bold
 from .gdi import UnsupportedOperation
 from .glyph import Glyph, GlyphCache, RealizedFont
 from .mapping import rounded
@@ -322,7 +322,7 @@ class BitmapFontFace:
         best = self._cheapest(*self._requested(request, scale))
         if best is None:
             return None
-        slant = 0 if bool(request.italic) == self.italic else 1 if request.italic else 4
+        slant = mapper_slant_cost(self.italic, bool(request.italic))
         if not request.weight:
             return best[0] + slant + (abs(self.weight - 400) * 19 >> 7)
         return best[0] + slant + mapper_weight_cost(self.weight, request.weight)

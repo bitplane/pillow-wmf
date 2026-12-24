@@ -29,7 +29,8 @@ from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
 from ..outline_scan import arc_lines, bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
-from ..postscript_outline import PlainOutline, reaches_a_row, stem_darkening
+from ..postscript_outline import PlainOutline, paints_touched, reaches_a_row, stem_darkening
+from ..stem_hints import StemHints
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
 
@@ -207,6 +208,7 @@ class GlyphSource(OutlineFont):
     upright: bool = False
     # The widths of a PostScript font's upright stems, by glyph.
     standard_stems: StandardStems | None = None
+    stem_hints: StemHints | None = None
     _masks: GlyphCache = field(default_factory=GlyphCache, repr=False)
     _samples: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
@@ -228,6 +230,7 @@ class GlyphSource(OutlineFont):
             composites=face.composites,
             postscript=not face.truetype,
             standard_stems=face.standard_stems,
+            stem_hints=face.stem_hints,
             **options,
         )
 
@@ -293,7 +296,10 @@ class GlyphSource(OutlineFont):
         return self.fitted
 
     def _touched(self) -> bool:
-        """Larger bold PostScript letters paint every sample that they touch."""
+        """Larger PostScript letters paint every sample that they touch, bold ones before others."""
+        if not self.embolden and self._cleartype_postscript():
+            xx, xy, yx, yy = (abs(value) for value in self._leaned())
+            return paints_touched(Fraction(max(SIXTHS * xx + xy, SIXTHS * yx + yy), 1 << 16), 1)
         if not self.postscript or not self.embolden or self._smeared():
             return False
         if self._grows_by_axes():
@@ -311,10 +317,11 @@ class GlyphSource(OutlineFont):
         return bool((xx or yy) and (xy or yx))
 
     def _grows_by_axes(self) -> bool:
-        """Whether each axis of the em says how much bolder letters get: PostScript ones in ClearType, but not level ones
-        that are stretched, of which there is no picture from Windows."""
-        cleartype = self.postscript and self.embolden and self.smoothing is Smoothing.CLEAR_TYPE
-        return cleartype and (self._placed_first() or self.em[0] == self.em[3])
+        """Whether each axis of the em says how much bolder letters get: PostScript ones in ClearType."""
+        return self.embolden and self._cleartype_postscript()
+
+    def _cleartype_postscript(self) -> bool:
+        return self.postscript and self.smoothing is Smoothing.CLEAR_TYPE
 
     def _em_across(self) -> float:
         """The pixels of the em along the baseline, where one down counts for as much as a sample across."""
@@ -448,13 +455,10 @@ class GlyphSource(OutlineFont):
             return None
         width, height = self._em_size()
         try:
-            advance, outline, plain, moved = self._hinted_outline(index, width, height, scale.turn)
+            advance, outline, plain = self._hinted_outline(index, width, height, scale.turn)
         except ft.FT_Exception:
             return None
         if plain is not None:
-            if self._grows_by_axes() and not moved:
-                # FreeType's rounding to 64ths of pixels would only be less exact.
-                return advance, self._exact(index)
             if bold:
                 # Its curves are lines before it gets bolder.
                 pixels = Fraction(max(1, width >> 10), self.units_per_em)
@@ -471,7 +475,7 @@ class GlyphSource(OutlineFont):
         return advance, outline
 
     def _hinted_outline(self, index: int, width: int, height: int, turn: Em):
-        """A glyph's advance and outline from FreeType, its PostScript outline and whether hints have moved that."""
+        """A glyph's advance and outline from FreeType, and its PostScript outline as hints have moved it."""
         face = self._ft_face()
         flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
         grids = offset_grids(turn, cleartype=self._cleartype())
@@ -480,21 +484,10 @@ class GlyphSource(OutlineFont):
         load_placed(face, index, flags, self.composites, grids)
         advance, outline = face.glyph.advance.x, face.glyph.outline
         if plain is None or len(plain.points) != len(outline.points):
-            return advance, outline, None, True
+            return advance, outline, None
         # As in GDI, nothing rounds these. Hints have moved them up and down alone.
         fitted = [(x, y) for (x, _), (_, y) in zip(plain.points, outline.points, strict=True)]
-        rise = Fraction(max(1, height >> 10), self.units_per_em)
-        moved = any(abs(y * rise - up) >= 2 for (_, y), (_, up) in zip(plain.points, fitted, strict=True))
-        return advance, outline, plain._replace(points=fitted), moved
-
-    def _keeps_hints(self, index: int) -> bool:
-        """Whether a level letter gets bolder as its hints have moved it, of which there is no picture from Windows."""
-        if self._placed_first() or not self.hinted or (scale := self._scaler()) is None:
-            return False
-        try:
-            return self._hinted_outline(index, *self._em_size(), scale.turn)[-1]
-        except ft.FT_Exception:
-            return False
+        return advance, outline, plain._replace(points=fitted)
 
     def _em_size(self) -> tuple[int, int]:
         """The pixels of the em along its axes, in 16.16."""
@@ -503,7 +496,7 @@ class GlyphSource(OutlineFont):
         return tuple(value + 0x8000 & ~0xFFFF for value in size) if self.whole else size
 
     def _exact(self, index: int) -> PlainOutline | None:
-        """The outline of a PostScript glyph without its hints, in 26.6 pixels that are not rounded."""
+        """The outline of a PostScript glyph in ClearType, in 26.6 pixels that are not rounded."""
         scale = self._scaler()
         if scale is None:
             return None
@@ -515,6 +508,20 @@ class GlyphSource(OutlineFont):
                 plain = PlainOutline.load(self._ft_face(), index)
         except UnrealizedFont:
             return None
+        if self.hinted and self.fitted and not self.em[1] and not self.em[2]:
+            # The stems of level letters move as in GDI's unsmoothed text, with samples in place of pixels.
+            scales = (
+                Fraction(em * samples, self.units_per_em << 16)
+                for em, samples in zip((width, height), self.smoothing.samples, strict=True)
+            )
+            touched = self._touched() and not self.embolden
+            moved = self.stem_hints.fitted(index, plain, *scales, smoothed=False, cleartype=True, touched=touched)
+            if self.oblique:
+                # Stems that lean don't stand between samples.
+                moved = moved._replace(
+                    points=[(x, y) for (x, _), (_, y) in zip(plain.points, moved.points, strict=True)]
+                )
+            plain = moved
         return plain._replace(points=self._placed(plain.points, width, height, turn, hinted=False))
 
     def _placed(self, points, width: int, height: int, turn: Em, *, hinted=True) -> list[tuple[Fraction, Fraction]]:
@@ -547,14 +554,14 @@ class GlyphSource(OutlineFont):
 
         ``cubic`` arcs keep their control points.
         """
-        if bold and self._grows_by_axes() and not self._smeared() and not self._keeps_hints(index):
+        if bold and self._grows_by_axes() and not self._smeared():
             return self._thickened(index, across, down)
         if bold and not self._smeared() and self._placed_first():
             contours = self._sample_contours(index, across, down, bold=False)
             return self._bolder_on_device(index, contours, across, down) if contours else []
-        hinted = self.hinted and self.fitted
-        if hinted or self._grows_by_axes():
-            _, outline = (self._load(index, bold=bold) or (0, None)) if hinted else (0, self._exact(index))
+        exact = self._cleartype_postscript()
+        if exact or self.hinted and self.fitted:
+            outline = self._exact(index) if exact else (self._load(index, bold=bold) or (0, None))[1]
             contours = [] if outline is None else raw_contours(outline, 0 if cubic else self.pieces)
             return [[((x * across, -y * down), on) for (x, y), on in contour] for contour in contours]
         _, contours, _ = self._device_contours(index, bold=bold)
@@ -818,7 +825,7 @@ def grayscale(face: FontFace, pixels: int, *, bold: bool) -> bool:
     return (not face.grayscale_ranges and (bold or face.weight >= 600)) or face.smoothed_in_gray(pixels)
 
 
-def font_box(face: FontFace, linear: Linear, *, oblique: bool) -> tuple[int, int] | None:
+def font_box(face: FontFace, linear: Linear, *, oblique: bool, cleartype: bool = False) -> tuple[int, int] | None:
     """The width and height in pixels that all glyphs of a font need, or None for a font without any."""
     left, bottom, right, top = face.bounds
     straight = _aligned(linear)
@@ -828,7 +835,10 @@ def font_box(face: FontFace, linear: Linear, *, oblique: bool) -> tuple[int, int
         return None
     if oblique:
         slant = OBLIQUE / 0x10000
-        left, right = left - slant * below, right + slant * above
+        # The sizes where Windows turns from ClearType to paths show that it slants the outlines' own bounds. Nothing
+        # has shown that yet for other text, where the ascent and descent are slanted.
+        high, low = (top, -bottom) if cleartype else (above, below)
+        left, right = left - slant * low, right + slant * high
     if right <= left:
         return None
     m11, m12, m21, m22 = linear
@@ -860,7 +870,10 @@ def realize(
     None for a font that GDI+ cannot realize, whose text is not drawn.
     """
     linear = enlarged((matrix.m11, matrix.m12, matrix.m21, matrix.m22), face.units_per_em)
-    if linear is None or (box := font_box(face, linear, oblique=italic)) is None:
+    if (
+        linear is None
+        or (box := font_box(face, linear, oblique=italic, cleartype=smoothing is Smoothing.CLEAR_TYPE)) is None
+    ):
         return None
     # ``hint_fitted`` is false for the hints without grid fitting, whose advances are the font's own.
     if smoothing is Smoothing.CLEAR_TYPE:

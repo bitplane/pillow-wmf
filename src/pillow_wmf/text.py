@@ -30,7 +30,7 @@ from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
 from .font import FontFace, StyledFace
 from .font_family import Member
-from .font_weight import mapper_weight_cost
+from .font_weight import mapper_slant_cost, mapper_weight_cost
 from .glyph import Glyph
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
@@ -266,13 +266,34 @@ def _key(face) -> tuple[str, int, bool]:
     return face.family.casefold(), face.weight, face.italic
 
 
-def _listed(faces) -> dict[tuple[str, int, bool], "FontFace | BitmapFontFace | StyledFace"]:
-    """The faces by their keys, with the named styles of variable fonts where no other font has the same."""
-    listed = {_key(face): face for face in faces if not (face.outline and face.styles)}
+def _listed(faces) -> tuple[dict[tuple[str, int, bool], "FontFace | BitmapFontFace | StyledFace"], tuple]:
+    """The faces by their keys, with the named styles of variable fonts where no other font has the same, and the rest.
+
+    GDI never draws with the rest, but GDI+ goes by the weight that a font has in its family, which may be another.
+    """
+    listed, others = {_key(face): face for face in faces if not (face.outline and face.styles)}, []
     for face in faces:
         for each in face.listed() if face.outline else ():
-            listed.setdefault(_key(each), each)
-    return listed
+            if listed.setdefault(_key(each), each) is not each:
+                others.append(each)
+    return listed, tuple(others)
+
+
+def _nearest(faces, weight, italic) -> "FontFace | BitmapFontFace":
+    """The face of a family that costs GDI's mapper the least, where one that will be emboldened counts as bolder.
+
+    Of faces that cost the same, one of the requested slant wins, then an
+    upright one that is lighter, and a slanted one that is heavier, as in the
+    order Windows lists its default faces: Regular, Bold, Bold Italic and
+    Italic. The styles of a variable font are in the order of the font.
+    """
+
+    def cost(key):
+        face, (nearby, slanted) = faces[key], key
+        penalty = mapper_weight_cost(nearby, weight, bold_from=face.bold_from) + mapper_slant_cost(slanted, italic)
+        return penalty, slanted != italic, not isinstance(face, StyledFace) and (nearby < weight) == slanted
+
+    return _made(faces[min(faces, key=cost)])
 
 
 def _made(face) -> "FontFace | BitmapFontFace":
@@ -363,7 +384,7 @@ class FontCollection:
             if _key(face) in known:
                 raise ValueError(f"Ambiguous font face: {face.family}")
             known.add(_key(face))
-        self._faces = _listed(faces)
+        self._faces, self._others = _listed(faces)
         if default_font is not None and self.supplied_face(default_font) is None:
             raise ValueError(f"Invalid default font: {self.face_name(default_font)!r} is not supplied")
 
@@ -879,8 +900,8 @@ class FontCollection:
     def carrying(self, faces: Iterable[FontFace]) -> "FontCollection":
         """This collection with the faces that a file has, which come before those here. Both record substitutions."""
         carrying = copy(self)
-        faces = _listed(tuple(faces))
-        carrying._faces = self._faces | faces
+        faces, others = _listed(tuple(faces))
+        carrying._faces, carrying._others = self._faces | faces, (*others, *self._others)
         families = {family for family, _, _ in faces}
         for known in "_weights", "_alike":
             vars(carrying).pop(known, None)
@@ -889,7 +910,8 @@ class FontCollection:
 
     def _listed_faces(self) -> Iterable:
         """What has a member of a family. DirectWrite lists no default design beside named styles."""
-        return (face for face in self._faces.values() if face.outline and not getattr(face, "styles", ()))
+        faces = (*self._faces.values(), *self._others)
+        return (face for face in faces if face.outline and not getattr(face, "styles", ()))
 
     @cached_property
     def _weights(self) -> dict[tuple, set[int]]:
@@ -899,11 +921,11 @@ class FontCollection:
         return weights
 
     @cached_property
-    def _alike(self) -> dict[tuple, dict[int, int]]:
+    def _alike(self) -> dict[tuple, dict]:
         alike = {}
         for face in self._listed_faces():
             alike.setdefault((face.family.casefold(), face.italic, face.member.group), {}).setdefault(
-                face.member.weight, face.weight
+                face.member.weight, face
             )
         return alike
 
@@ -915,10 +937,24 @@ class FontCollection:
         """The weights that a family has in the width of one of its fonts and in a slope."""
         return self._weights.get(replace(member, slope=slope).group, (0,))
 
-    def alike(self, face: FontFace) -> dict[int, int]:
-        """The weights in their family of the fonts that have the name, slant and width of one, and those in its tables."""
+    def alike(self, face: FontFace) -> dict:
+        """The fonts that have the name, slant and width of one, by their weights in the family."""
         found = self._alike.get((face.family.casefold(), face.italic, face.member.group), {})
-        return found | {face.member.weight: face.weight}
+        return found | {face.member.weight: face}
+
+    def face_alike(self, face: FontFace, weight: int) -> FontFace:
+        """The one of these that has a weight."""
+        return face if weight == face.member.weight else _made(self.alike(face)[weight])
+
+    def slanted_alike(self, face: FontFace, request: FontRequest) -> FontFace:
+        """The outline font with the name of one that has the slant of a request, or the font itself if none has.
+
+        GDI+ looks for the slant first, where to GDI the weight matters more.
+        """
+        italic = bool(request.italic)
+        faces = {} if face.italic == italic else self._family_faces(face.family.casefold())
+        faces = {key: each for key, each in faces.items() if each.outline and key[1] == italic}
+        return _nearest(faces, request.weight or 400, italic) if faces else face
 
     def __getstate__(self):
         return {key: value for key, value in vars(self).items() if key != "_lock"}
@@ -948,28 +984,14 @@ class FontCollection:
         return {style: face.vertical_face for style, face in level.items() if face.vertical_face is not None}
 
     def _select_face(self, key):
-        """The exact face, else, as GDI's mapper does, the family's nearest
-        face: the requested slant first, then the mapper's weight penalty,
-        where a face that will be emboldened counts as bolder. Of faces that
-        cost the same, an upright one that is lighter wins, and a slanted one
-        that is heavier, as in the order Windows lists its default faces:
-        Regular, Bold, Bold Italic and Italic. The styles of a variable font
-        are in the order of the font. Realization simulates the missing bold
-        or italic."""
+        """The exact face, else, as GDI's mapper does, the family's nearest.
+        Realization simulates the missing bold or italic."""
         face = self._faces.get(key)
         if face is not None:
             return _made(face)
         family, weight, italic = key
         faces = self._family_faces(family)
-        if not faces or not self.synthesize_styles:
-            return None
-
-        def cost(key):
-            face, (nearby, slanted) = faces[key], key
-            penalty = mapper_weight_cost(nearby, weight, bold_from=face.bold_from)
-            return slanted != italic, penalty, not isinstance(face, StyledFace) and (nearby < weight) == slanted
-
-        return _made(faces[min(faces, key=cost)])
+        return _nearest(faces, weight, italic) if faces and self.synthesize_styles else None
 
     def _charset(self, request):
         # GDI realizes SYMBOL_CHARSET for the legacy family named Symbol, not
