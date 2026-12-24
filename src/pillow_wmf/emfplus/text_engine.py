@@ -113,49 +113,60 @@ def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
         face = fonts.supplied_face(replace(request, face_name=family))
         # The vertical faces are GDI's: to GDI+ their names are those of missing families.
         if face and face.outline and face.turned is None:
-            named = replace(request, face_name=family)
-            face = _slanted(fonts, named, _of_one_name(fonts, named, fonts.slanted_alike(face, named)))
-            return request, _bold_italic(fonts, named, face)
+            face = fonts.slanted_alike(face, replace(request, face_name=family))
+            bold = request.weight > MEDIUM
+            face = _of_one_name(fonts, face, bold, request.italic)
+            if request.italic:
+                face = _bold_italic(fonts, face) if bold else _italic(face)
+            return request, face
     face = fonts.resolve(request)
     return request, face if face.turned is None else fonts.resolve(replace(request, face_name=GENERIC_FAMILIES[0]))
 
 
-def _of_one_name(fonts: FontCollection, request: FontRequest, face: FontFace) -> FontFace:
-    """The face that GDI+ has of several with one name: the lightest, and for bold text the lightest that is bold.
+# What GDI+ takes for a style by the name of several fonts, whether they are bold and whether they are italic. A bold
+# italic font comes first for that style, and what comes after it is up to ``_bold_italic``.
+STYLES = {
+    (False, False): ((False, False), (False, True), (True, False), (True, True)),
+    (True, False): ((True, False), (False, False), (False, True), (True, True)),
+    (False, True): ((False, True), (False, False), (True, True), (True, False)),
+    (True, True): ((True, True), (False, True), (True, False), (False, False)),
+}
 
-    If none is, the lines are those of the one that is made bold.
+
+def _of_one_name(fonts: FontCollection, face: FontFace, bold: bool, italic: bool) -> FontFace:
+    """The face that GDI+ has for a style of several with one name: the first in the family's order that comes nearest.
+
+    If it is not bold but should be, the lines are those of the one that is made bold.
     """
-    weights = fonts.alike(face)
-    bold = request.weight > MEDIUM
-    face = fonts.face_alike(face, min(weights, key=lambda weight: ((weight > MEDIUM) != bold, weight)))
-    heavy = _emboldened(fonts, face, request.italic) if bold and face.member.weight <= MEDIUM else None
+    styles = STYLES[bold, italic]
+
+    def rank(kind):
+        member = kind[0]
+        return styles.index((member.weight > MEDIUM, member.slope > 0)), member.place
+
+    face = fonts.face_alike(face, min(fonts.alike(face), key=rank))
+    heavy = _emboldened(fonts, face, italic) if bold and face.member.weight <= MEDIUM else None
     return face if heavy in (None, face) else face.in_line_with(heavy)
 
 
-def _slanted(fonts: FontCollection, request: FontRequest, face: FontFace) -> FontFace:
-    """The face for a request that found one, which is another where italic text finds a bold one.
+def _italic(face: FontFace) -> FontFace:
+    """The face for italic text whose name has nothing but bold ones.
 
-    GDI+ slants the regular one instead. A family that has none may be that of a bold style of a variable font, which GDI+
-    has for bold and for upright text. In place of the italic one it takes the file, which gives the default design.
-    That is upright, so it is slanted, but the lines are those of the style.
+    The name may be that of a bold style of a variable font, which GDI+ has for bold and for upright text. In place of the
+    italic one it takes the file, which gives the default design. That is upright, so it is slanted, but the lines are
+    those of the style.
     """
-    if not request.italic or request.weight > MEDIUM or face.member.weight <= MEDIUM:
+    if face.member.weight <= MEDIUM or face.default_design is None:
         return face
-    upright = _of_one_name(fonts, request, fonts.slanted_alike(face, replace(request, italic=False)))
-    if upright.member.weight <= MEDIUM:
-        return upright
-    return face if face.default_design is None else face.default_design.in_line_with(face)
+    return face.default_design.in_line_with(face)
 
 
-def _bold_italic(fonts: FontCollection, request: FontRequest, face: FontFace) -> FontFace:
+def _bold_italic(fonts: FontCollection, face: FontFace) -> FontFace:
     """The face for bold italic text that found an italic one, which is an upright one where that comes before it."""
-    if not (request.italic and request.weight > MEDIUM >= face.member.weight and face.member.slope):
+    if face.member.weight > MEDIUM or not face.member.slope:
         return face
-    upright = fonts.slanted_alike(face, replace(request, italic=False))
-    if upright.member.slope or upright.member.family != face.member.family:
-        return face
-    upright = _of_one_name(fonts, request, upright)
-    return max(face, upright, key=lambda face: _made(fonts, face))
+    upright = _of_one_name(fonts, face, True, False)
+    return face if upright.member.slope else max(face, upright, key=lambda face: _made(fonts, face))
 
 
 def _made(fonts: FontCollection, face: FontFace) -> tuple[bool, bool]:
@@ -168,14 +179,14 @@ def _made(fonts: FontCollection, face: FontFace) -> tuple[bool, bool]:
     own = face.member
     bold, sloped = own.weight > MEDIUM, own.slope > 0
     made = [(bold, sloped)]
-    thickened = not bold and _emboldened(fonts, face, True) is not None
-    if thickened:
+    thickened = None if bold else _emboldened(fonts, face, True)
+    if thickened is not None:
         made.append((True, sloped))
     if not sloped:
         obliques = fonts.weights(own, 1)
         if own.weight not in obliques:
             made.append((bold, True))
-        if thickened and not LIGHT <= max(obliques) <= HEAVY:
+        if thickened is not None and not LIGHT <= max(fonts.weights(thickened.member, 1)) <= HEAVY:
             made.append((True, True))
     return max(made)
 
@@ -183,13 +194,20 @@ def _made(fonts: FontCollection, face: FontFace) -> tuple[bool, bool]:
 def _emboldened(fonts: FontCollection, face: FontFace, italic: bool) -> FontFace | None:
     """The font that DirectWrite makes a bold one of, and with that an oblique one, if any has the name of the face.
 
-    It does so with the heaviest font of a family's width and slope, be they styles of a variable font or files of their
-    own, unless that is bold or too light.
+    It does so with the heaviest font of each of a family's widths and slopes, be they styles of a variable font or files of
+    their own, unless that is bold or too light.
     """
-    heaviest = fonts.heaviest(face.member)
-    if face.member.slope and not italic or heaviest < LIGHT or heaviest not in fonts.alike(face):
+    own = face.member
+    if own.slope and not italic:
         return None
-    return fonts.face_alike(face, heaviest)
+    heaviest = [
+        kind
+        for kind in fonts.alike(face)
+        if (kind[0].slope, kind[1]) == (own.slope, face.italic)
+        and LIGHT <= kind[0].weight <= MEDIUM
+        and kind[0].weight == fonts.heaviest(kind[0])
+    ]
+    return fonts.face_alike(face, min(heaviest, key=lambda kind: kind[0].stretched)) if heaviest else None
 
 
 class Text:
