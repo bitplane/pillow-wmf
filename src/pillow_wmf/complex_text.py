@@ -666,7 +666,13 @@ def _joined(before, after):
     return before if after in weak else None
 
 
-class _Strike:
+def whole_cell(ascent, descent):
+    """An ascent and descent in logical units as TEXTMETRIC reports them, the descent as what the height leaves."""
+    top, height = (math.floor(value + Fraction(1, 2)) for value in (ascent, ascent + descent))
+    return top, height - top
+
+
+class Strike:
     """A face realized for the run: cached glyph widths and whole-pixel metrics."""
 
     def __init__(self, context, request, face):
@@ -823,10 +829,13 @@ class _Strike:
         if self.request.escapement % 3600 or self.context.general_text(self.request):
             spans = self.context.plain_text((0, 0), GlyphIndices((self.blank,)), self, BASELINE).cell
         if spans is None:
-            inverse = float32(1 / float32(16 * float(abs(self.scale[1]))))
-            spans = tuple(16 * value * inverse for value in (self.font.ascent, self.font.descent))
-        ascent, height = (math.floor(value + Fraction(1, 2)) for value in (spans[0], sum(spans)))
-        return ascent, height - ascent
+            return self.logical_cell(self.font.ascent, self.font.descent)
+        return whole_cell(*spans)
+
+    def logical_cell(self, ascent, descent):
+        """A cell in pixels as TEXTMETRIC reports it, in logical units."""
+        inverse = float32(1 / float32(16 * float(abs(self.scale[1]))))
+        return whole_cell(*(16 * value * inverse for value in (ascent, descent)))
 
 
 def _joined_glyphs(strike, shaper, text, backward, forms=joining_forms):
@@ -975,6 +984,23 @@ PLAIN_ENGINES = {
 WESTERN_ENGINE = _Engine("latn", _apart("latin"), Without.ENGINE)
 
 
+def fallback_ratio(cell, fallback):
+    """The size over a font's, in 1024ths, that Uniscribe gives another that stands in for it, from the cells of both."""
+    (ascent, descent), (own_ascent, own_descent) = cell, fallback
+    if own_ascent <= 0 or own_descent <= 0:
+        return 1024
+    up, down = ascent * 1024 // own_ascent, descent * 1024 // own_descent
+    if up != down:
+        # The cells may trade one unit between ascent and descent.
+        step = 1 if up < down else -1
+        up = (ascent + step) * 1024 // own_ascent
+        down = (descent - step) * 1024 // own_descent
+    ratio = min(up, down)
+    if 1000 <= ratio <= 1048:
+        return 1024
+    return max(ratio, 768)
+
+
 class ComplexRun:
     """One ExtTextOut call that ``has_complex`` picks; ``context`` is the ``TextPreparation`` laying it out."""
 
@@ -987,7 +1013,7 @@ class ComplexRun:
         self.alignment = run.alignment
         self.opaque = bool(run.options & ETO_OPAQUE)
         self.explicit = list(run.advances)
-        self.strike = _Strike(context, request, run.face)
+        self.strike = Strike(context, request, run.face)
         self._fallback, self._letters, self._others = None, {}, {}
         runs = level_runs(characters, reversed_reading)
         self.items = [item for backward, clusters, control in runs for item in self._items(backward, clusters, control)]
@@ -1309,8 +1335,8 @@ class ComplexRun:
 
     def _scaled(self, request, face):
         """The strike of a face that Uniscribe falls back to, scaled to the run's."""
-        strike = _Strike(self.context, request, face)
-        ratio = self._fallback_ratio(strike)
+        strike = Strike(self.context, request, face)
+        ratio = fallback_ratio(self.strike.cell, strike.cell)
         if ratio == 1024:
             return strike
         # A stock font's logical size may be a fraction of a unit.
@@ -1318,23 +1344,7 @@ class ComplexRun:
             int(size * ratio / 1024) if size.denominator == 1 else size * ratio / 1024
             for size in (request.height, request.width)
         )
-        return _Strike(self.context, replace(request, height=height, width=width), face)
-
-    def _fallback_ratio(self, strike):
-        """The fallback's size over the face's, in 1024ths."""
-        (ascent, descent), (own_ascent, own_descent) = self.strike.cell, strike.cell
-        if own_ascent <= 0 or own_descent <= 0:
-            return 1024
-        up, down = ascent * 1024 // own_ascent, descent * 1024 // own_descent
-        if up != down:
-            # The cells may trade one unit between ascent and descent.
-            step = 1 if up < down else -1
-            up = (ascent + step) * 1024 // own_ascent
-            down = (descent - step) * 1024 // own_descent
-        ratio = min(up, down)
-        if 1000 <= ratio <= 1048:
-            return 1024
-        return max(ratio, 768)
+        return Strike(self.context, replace(request, height=height, width=width), face)
 
     def _apart(self, item):
         """Whether an item goes to GDI in a call of its own."""
@@ -1381,7 +1391,7 @@ class ComplexRun:
             # A space as wide as the glyphs carries the rules and the background.
             layouts.append(context.plain_text(point, UnicodeText(" "), strike, alignment, (sum(steps),)))
             plain = replace(request, underline=False, strikeout=False)
-            strike = _Strike(context, plain, strike.face)
+            strike = Strike(context, plain, strike.face)
         layouts.append(context.plain_text(point, GlyphIndices(tuple(glyphs)), strike, alignment, steps, rises))
         return _merged(layouts)
 
@@ -1457,8 +1467,6 @@ class ComplexRun:
         for width in self._logical_widths():
             total += width
             extents.append(total)
-        if self.context.unbounded_fallback and any(item.strike is not self.strike for item in self.items):
-            layout = replace(layout, background=None)
         if not self.alignment.updates:
             layout = replace(layout, position=None, fixed_position=None)
         return replace(layout, extents=tuple(extents))

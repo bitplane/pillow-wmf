@@ -70,7 +70,8 @@ def _with_text(name: str, arguments: dict[str, object]) -> dict[str, object]:
         text = bytes(text)
         if arguments.get("options", 0) & ETO_GLYPH_INDEX:
             # Compatibility with the original byte-oriented API.
-            text = GlyphIndices(tuple(int.from_bytes(text[i : i + 2], "little") for i in range(0, len(text) - 1, 2)))
+            indices = tuple(int.from_bytes(text[i : i + 2], "little") for i in range(0, len(text) - 1, 2))
+            text = GlyphIndices(indices, encoded=True)
             stride = 2 if arguments.get("options", 0) & ETO_PDY else 1
             arguments["advances"] = arguments.get("advances", ())[: len(text.indices) * stride]
         else:
