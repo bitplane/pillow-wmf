@@ -21,6 +21,7 @@ import pytest
 from kerning_font import font_bytes
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
+from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.complex_text import ComplexRun, itemize_letters, lacking
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import FontRequest, UnicodeText
@@ -269,6 +270,14 @@ def test_a_font_with_the_letter_b_keeps_its_own_symbols(letters, taken, beside):
     fonts = FontCollection([face, emoji])
     picture = written(RasterContext(480, 96, fonts=fonts, background="white"), face, beside + "\u2764").image
     assert (ink(picture) != drawn(face, beside + "\u2764")) == taken
+
+
+def test_a_bitmap_font_draws_its_missing_character_for_an_emoji():
+    (face,) = BitmapFontFace.from_path(Path(__file__).parents[1] / "fonts/raster.fon")
+    context = RasterContext(480, 96, fonts=FontCollection([face]), background="white")
+    context.select_object(context.create_font(FontRequest(height=16, charset=1, face_name=face.family)))
+    context.ext_text_out(60, 20, UnicodeText(FACE))
+    assert ink(context.image)
 
 
 def test_a_symbol_alone_that_a_font_lacks_comes_from_the_font_for_symbols():

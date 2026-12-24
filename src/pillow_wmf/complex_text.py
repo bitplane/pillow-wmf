@@ -402,7 +402,7 @@ def takes_signs(characters, request, face, fonts):
     """Whether one of the fonts that Windows has for symbols is there and draws one of a text, not ``face``."""
     signs = {one for one in characters if unicodedata.category(one) in _SIGNS} if face.outline else ()
     lacked = {ord(sign) for sign in signs if ord(sign) not in face.cmap}
-    leaves = {ord(sign) for sign in signs if _leaves_to_emoji(sign, face)}
+    leaves = {ord(sign) for sign in signs if _leaves_to_emoji(sign, face, face.cmap)}
     return any(
         any(sign in found.cmap for sign in (lacked | leaves if family == _BEYOND[0] else lacked))
         for family in (_BEYOND[:3] if lacked or leaves else ())
@@ -410,15 +410,13 @@ def takes_signs(characters, request, face, fonts):
     )
 
 
-def _leaves_to_emoji(character, face):
+def _leaves_to_emoji(character, face, cmap):
     """Whether Windows takes a symbol from its font of emoji, if that has it, even though ``face`` has it too.
 
     It leaves its own two fonts for symbols alone, and those with western letters, which it tells by the letter b.
     """
     return (
-        unicodedata.category(character) == "So"
-        and face.family.casefold() not in _WITH_EMOJI
-        and not face.cmap.get(ord("b"))
+        unicodedata.category(character) == "So" and face.family.casefold() not in _WITH_EMOJI and not cmap.get(ord("b"))
     )
 
 
@@ -1175,7 +1173,7 @@ class ComplexRun:
 
     def _found(self, character):
         fonts, own, code = self.context.fonts, self.strike, ord(character)
-        emoji = _leaves_to_emoji(character, own.face)
+        emoji = _leaves_to_emoji(character, own.face, own.cmap)
         has = own.cmap.get(code)
         request = replace(own.request, charset=1, underline=False, strikeout=False)
         for family in _BEYOND[: 1 if emoji else 0] if has else _BEYOND:

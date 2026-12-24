@@ -298,9 +298,7 @@ def _with_sara_am(strike, shaper, text, script):
             character, carried = present(script.sara_aa), False
         shown.append(Shown(character, at, True))
         above = above or not below
-    # Windows showed this space as wide as a blank in fonts with neither a glyph for it nor GDEF, and nowhere else.
-    lacks_space = ord(ZERO_WIDTH_SPACE) not in strike.cmap and not strike.face.classes_glyphs
-    wide = ZERO_WIDTH_SPACE if lacks_space else ""
+    wide = "" if ord(ZERO_WIDTH_SPACE) in strike.cmap else ZERO_WIDTH_SPACE
     glyphs, starts = _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), _last_stretches(shown), wide)
     glyphs[-1].kind = 0
     return glyphs, starts
