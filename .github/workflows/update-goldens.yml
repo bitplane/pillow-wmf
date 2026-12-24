@@ -155,6 +155,7 @@ on:
           - emf-system
           - opengl
           - face-metrics
+          - wmf-conversion
   push:
     branches: [master]
     paths:

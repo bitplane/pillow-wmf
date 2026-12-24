@@ -225,6 +225,7 @@ PROBES = {
     "emf-system": Probe("probe-windows-emf-system.py", ("--output", "emf-system"), "emf-system"),
     "opengl": Probe("probe-windows-opengl.py", ("--output", "opengl"), "opengl"),
     "face-metrics": Probe("probe-windows-face-metrics.py", output="face-metrics"),
+    **_family("probe-windows-wmf-conversion.py", "wmf-conversion", {"wmf-conversion": ()}),
     "missing-styles": Probe("probe-windows-missing-styles.py", ("--output", "missing-styles"), "missing-styles"),
 }
 
