@@ -18,7 +18,9 @@ but not all that makes a layout of it, and digits and old symbols beside other s
 and Lao in fonts with all their letters and rules, Hangul beside signs, and the least that a font has to have for a script
 of India and for symbols: ``least.json.gz`` has that and every font that was tried for it. ``--only joiners squeezed
 nested`` asks about joiners after digits, spaces and signs, Hangul beside signs in narrow advances, and whether a rule
-that a contextual one calls may reach glyphs beyond those of that one.
+that a contextual one calls may reach glyphs beyond those of that one. ``--only marked several pointed stacked first
+spaced`` asks about letters with combining marks beside others, letters that become several glyphs, Hebrew points without
+a place, clusters of Khmer in DirectWrite, fonts without the first letters of Hebrew and Thai, and joiners beside spaces.
 """
 
 import argparse
@@ -1318,6 +1320,263 @@ def nested():
     return result
 
 
+# Marks and what else one cluster has more than one glyph for.
+MARK = "\u0301"
+WESTERN_RULES = {
+    "liga": "sub f i by other;",
+    "kern": "pos A V -200; pos V A -300;",
+    "mark": "pos base [A V f i] <anchor 300 500> mark @TOP;",
+}
+# Letters of scripts whose items stand beside those of Latin.
+OF_OTHERS = "\u03b1\u0431\u0561\u10d0\u05d0\u05d1\u0e01\u0e02\u3042\u4e00\uac00"
+
+
+def classed(glyphs, marks):
+    """The GDEF table that tells marks from the others."""
+    others = " ".join(name for name in glyphs if name not in (*marks, ".notdef"))
+    return f"table GDEF {{ GlyphClassDef [{others}],,[{' '.join(marks)}],; }} GDEF;"
+
+
+def chosen(alphabet, whole, longest, count, seed, weights=None):
+    """All texts of an alphabet up to a length, and some by chance up to another."""
+    found = ["".join(text) for length in range(1, whole + 1) for text in product(alphabet, repeat=length)]
+    chance = random.Random(seed)
+    found += ["".join(chance.choices(alphabet, weights, k=chance.randint(whole + 1, longest))) for _ in range(count)]
+    return list(dict.fromkeys(found))
+
+
+def lettered(characters):
+    """Glyphs as those of ``with_characters``, in which Latin letters go by their own names."""
+    named = {}
+    for name, (code, *more) in with_characters(characters).items():
+        letter = chr(code or 0)
+        named[letter if letter.isascii() and letter.isalpha() else name] = (code, *more)
+    return named
+
+
+def marked_fonts():
+    """Fonts with Latin letters and an accent, with rules for these or none."""
+    glyphs = lettered("AVfi" + MARK + "-1,")
+    wide = glyphs | {"u0301": (0x301, 250, (40, 700, 200, 760))}
+    start = "markClass u0301 <anchor -200 700> @TOP;\n"
+    rules = {tag: f"feature {tag} {{ {rule} }} {tag};\n" for tag, rule in WESTERN_RULES.items()}
+    every, classes = "".join(rules.values()), classed(glyphs, ["u0301"])
+    latin, default = "languagesystem latn dflt;\n", "languagesystem DFLT dflt;\n"
+    yield "latin: rules", glyphs, latin + start + every + classes
+    yield "latin: default", glyphs, default + start + every + classes
+    yield "latin: places", glyphs, latin + start + rules["kern"] + rules["mark"] + classes
+    yield "latin: none", glyphs, ""
+    yield "latin: wide", wide, ""
+    yield "latin: rules, wide", wide, latin + rules["liga"] + rules["kern"]
+    beside = lettered("AV" + MARK + "-1" + OF_OTHERS)
+    systems = "".join(f"languagesystem {tag} dflt;\n" for tag in ("latn", "grek", "cyrl"))
+    kern = "feature kern { pos A V -200; pos V A -300; pos [A u03B1 u0431] [u03B1 u0431] -150; } kern;\n"
+    yield "beside: none", beside, ""
+    yield "beside: rules", beside, systems + "feature liga { sub A by A; } liga;\n" + kern
+
+
+def marked_texts(name):
+    if name.startswith("beside"):
+        alphabet = [*"AV1 -", MARK, *OF_OTHERS]
+        found = [one + MARK + other for one in alphabet for other in alphabet]
+        return found + chosen(alphabet, 1, 6, 900, 490, [3, 2, 2, 5, 2, 9] + [1] * len(OF_OTHERS))
+    found = chosen(["A", "V", MARK, " ", "1", "-"], 3, 7, 200, 491, [3, 3, 3, 2, 1, 1])
+    return list(dict.fromkeys(found + chosen(["A", "V", "f", "i", MARK, " ", ","], 2, 7, 200, 492)))
+
+
+def widened(calls, text):
+    """The ink of a text as it is and with four sets of advances."""
+    count = range(len(text))
+    sets = {"wide": [60 + 3 * at for at in count], "narrow": [12 + at for at in count], "large": [90] * len(text)}
+    inks = {
+        name: calls.ink(lambda steps=steps: calls.out(calls.dc, text, 0, steps))
+        for name, steps in sets.items()
+        if name != "large" or len(text) < 4
+    }
+    return calls.some(text) | inks
+
+
+def asked(texts, drawn=True):
+    """Asks for the record and the items of the texts for each font, and their ink where that is its own."""
+
+    def ask(calls, surface, name, height):
+        if height == -50:
+            return [[text, widened(calls, text)] for text in texts(name)] if drawn else None
+        shaper = INDIC["Uniscribe"](surface.dc)
+        result = [[text, of_text(calls, surface, text), shaper.items(text)] for text in texts(name)]
+        shaper.close()
+        return result
+
+    return ask
+
+
+def marked():
+    """Items, glyphs and ink of texts with combining marks, and the items beside every such mark there is."""
+    result = in_fonts(marked_fonts(), (), asked(marked_texts))
+    ranges = ((0x300, 0x590), (0x1AB0, 0x1B00), (0x1DC0, 0x1E00), (0x20D0, 0x2100), (0x2DE0, 0x2E00), (0x3000, 0x3100))
+    ranges += ((0x200B, 0x2070), (0xA640, 0xA6A0), (0xFE00, 0xFE30))
+    marks = [
+        chr(code)
+        for ends in ranges
+        for code in range(*ends)
+        if unicodedata.category(chr(code)) in ("Mn", "Me", "Mc", "Cf")
+    ]
+    texts = [text for mark in marks for text in (mark, f"A{mark}A", f"\u0431{mark}\u0431", f"\u3042{mark}\u3042")]
+    found = in_fonts([("every", with_characters("A\u0431\u3042"), "")], (), asked(lambda name: texts, drawn=False))
+    return result | found
+
+
+# What a rule makes of the letter a, the mark m or both a and b.
+SEVERAL = {
+    "nothing": "sub X by X;",
+    "two": "sub a by X Y;",
+    "three": "sub a by X Y X;",
+    "letter and mark": "sub a by a m;",
+    "mark and letter": "sub a by m X;",
+    "a mark becomes two": "sub m by m Y;",
+    "a pair becomes two": "sub a b by X; } {feature}; feature {feature} { sub X by X Y;",
+}
+SEVERAL_SCRIPTS = NESTED_SCRIPTS | {
+    "mym2": ("\u1000\u1039\u1001\u1036", "pres", "abvm"),
+    "sinh": ("\u0d9a\u0dca\u0d9b\u0d82", "pres", "abvm"),
+    "java": ("\ua98f\ua9c0\ua990\ua981", "pres", "abvm"),
+    "hang": ("\uac00\ub098\ub2e4\u302e", "ccmp", "mark"),
+}
+SEVERAL_TEXTS = ["a", "aa", "ab", "ba", "ac", "am", "amm", "ama", "abm", "aba", "bab", "a a", "a1", "aA", "cac"]
+
+
+def several_fonts():
+    """A font for each script and rule by which one letter has several glyphs."""
+    for tag, (letters, substitutes, places) in SEVERAL_SCRIPTS.items():
+        glyphs = dict(BASIC) | {
+            name: (ord(letter), 600 + 40 * at, (40, 0, 300 + 40 * at, 300 + 50 * at))
+            for at, (name, letter) in enumerate(zip("abc", letters[:3], strict=True))
+        }
+        glyphs |= {"one": (0x31, 500, (40, 0, 300, 650)), "m": (ord(letters[3]), 0, (-300, 700, -100, 760))}
+        glyphs |= {name: (None, 700 + 50 * at, (40, 0, 500 + 50 * at, 600)) for at, name in enumerate("XY")}
+        start = f"languagesystem DFLT dflt;\nlanguagesystem {tag} dflt;\n"
+        end = f"feature {places} {{ pos A -1; }} {places};\n" + classed(glyphs, ["m"])
+        for name, rule in SEVERAL.items():
+            rule = rule.replace("{feature}", substitutes)
+            yield f"{tag}, {name}", glyphs, f"{start}feature {substitutes} {{ {rule} }} {substitutes};\n{end}"
+
+
+def several_texts(name):
+    letters = dict(zip("abcm", SEVERAL_SCRIPTS[name[:4]][0], strict=True))
+    return ["".join(letters.get(one, one) for one in text) for text in SEVERAL_TEXTS]
+
+
+def several():
+    """The glyphs and ink of letters that have more than one, with and without explicit advances."""
+    return in_fonts(several_fonts(), (), asked(several_texts))
+
+
+POINTS = "\u05b8\u05b7\u05bc"
+
+
+def pointed_fonts():
+    """Hebrew fonts whose rules place all points, some or none, and tell them from letters or not."""
+    glyphs = with_characters("\u05d0\u05d1\u05e9A1" + POINTS)
+    wide = glyphs | {"u05B7": (0x5B7, 200, (20, -200, 160, -100))}
+    start, marks = "languagesystem hebr dflt;\n", [f"u{ord(point):04X}" for point in POINTS]
+    rules = "feature liga { sub A by A; } liga;\n"
+    letters = "pos base [u05D0 u05D1 u05E9] <anchor 300 0> mark @LOW;"
+    some = f"markClass u05B8 <anchor -200 700> @LOW;\nfeature mark {{ {letters} }} mark;\n"
+    every = f"markClass [u05B7 u05BC] <anchor -200 600> @LOW;\n{some}"
+    yield "none", glyphs, ""
+    yield "rules", glyphs, start + rules + classed(glyphs, marks)
+    yield "rules, no classes", glyphs, start + rules
+    yield "rules, qamats placed", glyphs, start + rules + some + classed(glyphs, marks)
+    yield "rules, all placed", glyphs, start + rules + every + classed(glyphs, marks)
+    yield "qamats placed", glyphs, start + some + classed(glyphs, marks)
+    yield "rules, wide", wide, start + rules + classed(wide, marks)
+    yield "rules, wide, no classes", wide, start + rules
+
+
+def pointed():
+    """Hebrew points without a width or place of their own, one after another and with explicit advances."""
+    texts = chosen(["\u05d0", "\u05e9", *POINTS, " "], 3, 6, 150, 493)
+    return in_fonts(pointed_fonts(), (), asked(lambda name: texts))
+
+
+# Of Khmer: letters, the coeng, vowel signs before, around, above, below and after a letter, signs and joiners.
+KHMER = [*"\u1780\u179a\u17a5\u17d2\u17c1\u17be\u17b7\u17bb\u17b6\u17c6\u17c7\u17c9\u17cc\u17d0\u200c\u200d"]
+
+
+def stacked():
+    """How DirectWrite divides Khmer into clusters."""
+    import emfplus_fonts
+
+    glyphs = with_characters([*KHMER, "\u25cc"])
+    rules = "feature blwf { sub u17D2 u1780 by other; } blwf;\nfeature abvm { pos A -1; } abvm;\n"
+    marks = [name for name, (code, *_) in glyphs.items() if code and unicodedata.category(chr(code)) == "Mn"]
+    features = "languagesystem DFLT dflt;\nlanguagesystem khmr dflt;\n" + rules + classed(glyphs, marks)
+    texts = chosen(KHMER, 3, 7, 1500, 494)
+    texts += [f"\u1780\u17d2{one}{other}" for one in KHMER for other in KHMER]
+    with tempfile.TemporaryDirectory() as folder, emfplus_fonts.DirectWrite() as factory:
+        analyzer = script("probe-windows-emfplus-indic.py")["Analyzer"](factory)
+        path = Path(folder) / "khmer.ttf"
+        path.write_bytes(font_bytes("Pillow WMF Khmer", glyphs, features, unicode=1, pages=1))
+        with analyzer.face(path) as face:
+            return [[text, analyzer.shaped(face, text)] for text in texts]
+
+
+FIRST_LETTERS = {
+    "hebr": ("\u05d0", "\u05d1", "\u05d2\u05d3\u05e9\u05ea\u05b8"),
+    "thai": ("\u0e01", "\u0e02", "\u0e04\u0e07\u0e48"),
+}
+
+
+def first_fonts():
+    """Fonts with some of the first letters of a script, and with rules for it or none."""
+    rules = {
+        "rules": RULES,
+        "places": PLACES,
+        "rules, places": RULES + PLACES,
+        "points": None,
+        "rules that do something": None,
+        "": "",
+    }
+    for tag, (first, second, more) in FIRST_LETTERS.items():
+        for letters in (first + second, first, second, ""):
+            glyphs = with_characters(letters + more)
+            names = [f"u{ord(letter):04X}" for letter in more]
+            own = {
+                "points": f"markClass {names[-1]} <anchor 0 0> @ONE;\n"
+                f"feature mark {{ pos base {names[0]} <anchor 300 0> mark @ONE; }} mark;",
+                "rules that do something": f"feature ccmp {{ sub {names[0]} by {names[1]}; }} ccmp;",
+            }
+            for name, rule in rules.items():
+                rule = own.get(name, rule)
+                system = f"languagesystem {tag} dflt;\n" if rule else ""
+                has = "".join(f"{ord(letter):04X} " for letter in letters)
+                yield f"{tag}, {has}{name}", glyphs, system + rule
+                if name in ("rules", "rules, places"):
+                    yield f"{tag}, {has}{name}, classes", glyphs, system + rule + classed(glyphs, names[-1:])
+
+
+def first():
+    """Which font draws a script in one without its first letters."""
+
+    def ask(calls, surface, name, height):
+        letters = FIRST_LETTERS[name[:4]]
+        texts = [letters[0], letters[1], letters[2][0], letters[2][0] + letters[2][-1]]
+        return [[text, of_text(calls, surface, text)] for text in texts] if height == -1000 else None
+
+    return in_fonts(first_fonts(), (), ask)
+
+
+def spaced():
+    """Thai with joiners, spaces and digits in fonts without a full stop."""
+    fonts = [(name, glyphs, rules, *more) for name, glyphs, rules, *more in whole_scripts() if name.startswith("thai")]
+    fonts = [
+        (name, {key: one for key, one in glyphs.items() if one[0] != 0x2E}, *more) for name, glyphs, *more in fonts
+    ]
+    fonts.append(("none", fonts[0][1], ""))
+    texts = chosen([*"\u0e01\u0e48 1\u200c\u200d"], 3, 6, 500, 495)
+    return in_fonts(fonts, (), asked(lambda name: texts))
+
+
 LAYOUTS = {
     "layouts": layouts,
     "needs": needs,
@@ -1326,6 +1585,12 @@ LAYOUTS = {
     "joiners": joiners,
     "squeezed": squeezed,
     "nested": nested,
+    "marked": marked,
+    "several": several,
+    "pointed": pointed,
+    "stacked": stacked,
+    "first": first,
+    "spaced": spaced,
 }
 PARTS = {"beyond": beyond, "digits": digits, "latin": latin, "ends": ends}
 
