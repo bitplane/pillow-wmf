@@ -412,6 +412,23 @@ def test_what_a_recording_lacks_is_reported_and_never_refused(what):
     assert [omission.reason for omission in play(metafile, both, strict=True)] == [omissions[0][1]]
 
 
+@pytest.mark.parametrize("what", ["a record of the unknown type 200", "EMF+ records"])
+def test_windows_copies_what_no_call_makes_wherever_the_picture_is_placed(what):
+    metafile = Metafile.build([fixed.Rectangle(1, 1, 9, 9), *LOST[what]], frame=(0, 0, 3388, 3383))
+    alone, beside = Recorder(as_windows=True), Recorder(as_windows=True)
+    for target, recorder in (alone, alone), (RecordingContext(RasterContext(16, 16), beside), beside):
+        assert play(metafile, target, strict=True, rect=(20, 20, 40, 60)) == ()
+        assert [record for record in recorder.metafile().records if record in LOST[what]] == LOST[what]
+
+
+def test_windows_copies_the_records_of_a_picture_of_emf_plus_alone():
+    header = PLUS[:6] + struct.pack("<H", 0) + PLUS[8:]
+    comments = [variable.Comment(header), variable.Comment(PLUS_ENDS)]
+    metafile = Metafile.build(comments, frame=(0, 0, 3388, 3383))
+    assert play(metafile, recorder := Recorder(as_windows=True), strict=True) == ()
+    assert [record for record in recorder.metafile().records if record in comments] == comments
+
+
 @pytest.mark.parametrize("what", LOST)
 @pytest.mark.parametrize("target", [lambda: RasterContext(16, 16), TraceContext])
 def test_a_target_that_only_draws_lacks_nothing(what, target):

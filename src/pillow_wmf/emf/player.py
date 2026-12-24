@@ -646,6 +646,17 @@ SIZED_RECORDS = (
 )
 
 
+def calls_of(record, max_bitmap_pixels: int) -> list[tuple[str, dict[str, object]]]:
+    """The calls that a record stands for. If its data is no good for one of them there are none."""
+    limit = (max_bitmap_pixels,) if isinstance(record, SIZED_RECORDS) else ()
+    try:
+        return list(TRANSLATIONS[type(record)](record, *limit))
+    except ResourceLimitError:
+        raise
+    except (Fails, FormatError):
+        return []  # FormatError: offset-addressed data lies outside the record.
+
+
 # The records that paint a region of their own.
 REGION_CALLS = {
     variable.FillRgn: "fill_region",
@@ -971,9 +982,9 @@ class Playback(Player):
         if isinstance(record, UnknownRecord):
             # Native playback ignores types it does not know, and fails valid
             # records whose contents it cannot use.
-            record = interpret_record(kind, record.data)
+            given, record = record, interpret_record(kind, record.data)
             if record is None:
-                if kind not in RecordType:
+                if kind not in RecordType and not self.backend.copy_record(given):
                     self.lose(index, kind, f"a record of the unknown type {kind}")
                 return True
         if self.cull is not None and isinstance(record, CULLED_RECORDS) and culled(record, self.cull):
@@ -1026,27 +1037,17 @@ class Playback(Player):
                 self.invoke(index, kind, "color_correct_palette", arguments)
 
     def make_calls(self, index, kind, record):
-        for name, arguments in self.translate(record):
+        for name, arguments in calls_of(record, self.max_bitmap_pixels):
             # Windows records a transfer from the bitmap that a DC has at first, but draws nothing.
             source = arguments.get("source")
             fails = isinstance(source, PlayedSource) and source.bitmap is DEFAULT_MEMORY_BITMAP
             self.invoke(index, kind, name, arguments, fails=fails)
 
-    def translate(self, record) -> list[tuple[str, dict[str, object]]]:
-        """The calls that a record stands for. If its data is no good for one of them there are none."""
-        limit = (self.max_bitmap_pixels,) if isinstance(record, SIZED_RECORDS) else ()
-        try:
-            return list(TRANSLATIONS[type(record)](record, *limit))
-        except ResourceLimitError:
-            raise
-        except (Fails, FormatError):
-            return []  # FormatError: offset-addressed data lies outside the record.
-
     def create_object(self, index, kind, record):
         if not 0 < record.object_index < len(self.slots):
             return  # Native playback cannot store the object.
         result = None
-        for name, arguments in self.translate(record):
+        for name, arguments in calls_of(record, self.max_bitmap_pixels):
             ok, result = self.invoke(index, kind, name, arguments)
             if ok and not isinstance(result, Handle):
                 raise PlaybackError(f"Record {index}: object creation did not return a handle")
@@ -1179,7 +1180,7 @@ class Playback(Player):
     def set_dib_to_device(self, index, kind, record):
         """The page and the world transform give the bitmap's place, in pixels of the reference device, not its size."""
         fitted = not self.transform.fit == self.transform.device == IDENTITY_TRANSFORM
-        for name, arguments in self.translate(record):
+        for name, arguments in calls_of(record, self.max_bitmap_pixels):
             if fitted:
                 arguments |= zip(("x", "y"), self.transform.reference_pixel(record.x, record.y), strict=True)
                 self.set_transform(index, kind, self.transform.fit)
@@ -1188,6 +1189,8 @@ class Playback(Player):
                 self.set_transform(index, kind)
 
     def comment(self, index, kind, record):
+        if record.emf_plus and self.backend.copy_record(record):
+            return
         if index == 0 and self.plus_only:
             self.omissions.omit(index, kind, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
         embedded = embedded_metafile(record)
