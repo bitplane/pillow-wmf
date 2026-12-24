@@ -7,7 +7,6 @@ as the printer can print on that paper, and as it is turned.
 """
 
 import logging
-import os
 import struct
 from collections.abc import Iterator
 
@@ -54,8 +53,7 @@ class SpoolFile:
     """The pages of a spool file, from 0, found as they are asked for. The stream has to stay open."""
 
     def __init__(self, stream):
-        self._stream = stream
-        self._length = stream.seek(0, os.SEEK_END)
+        self.stream = stream
         _, self._next, *_ = HEADER.unpack(self._at(0, HEADER.size))
         self._pages: list[tuple[int, int]] = []
         self._cut = None  # The number of the page that the file ends in.
@@ -79,23 +77,23 @@ class SpoolFile:
         return file
 
     def _at(self, offset: int, size: int) -> bytes:
-        self._stream.seek(offset)
-        return self._stream.read(max(min(size, self._length - offset), 0))
+        self.stream.seek(offset)
+        return self.stream.read(size)
 
     def _step(self) -> bool:
         """Go past a record. False at the end, which nothing marks."""
-        record = self._at(self._next, RECORD.size) if self._next < self._length else b""
+        record = self._at(self._next, RECORD.size)
         if len(record) < RECORD.size:
             return False
         kind, size = RECORD.unpack(record)
         start = self._next + RECORD.size
         self._next = start + -(-size // 4) * 4
         if kind in PAGES:
-            if start + size > self._length:
+            # A packed file would have to be unpacked as far to tell this of the first.
+            if self._pages and size and not self._at(start + size - 1, 1):
                 self._cut = len(self._pages)
-                if self._pages:
-                    logger.warning("%s", self._cut_off())
-                    return False
+                logger.warning("%s", self._cut_off())
+                return False
             self._pages.append((start, size))
         elif kind in FONTS:
             self._loose.append((max(len(self._pages) - 1, 0), kind, start, size))
