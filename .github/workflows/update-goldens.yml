@@ -130,6 +130,7 @@ on:
           - universal-more
           - western
           - installed-fonts
+          - shaped-text
           - vertical-faces
           - postscript-text
           - emfplus-recording

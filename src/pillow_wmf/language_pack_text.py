@@ -467,12 +467,16 @@ class LanguagePackText(TextRuns):
             return run.origin
         return self._oriented_vector_text(self._part(run, " ", run.origin, (total,), run.alignment)).position
 
+    def measured_end(self, point):
+        """The current position GDI reports after text that ends at a 28.4 point: a path keeps it between pixels."""
+        return self.mapping.fixed_logical_point(*point) if self.state.recording_path else self.mapping.text_end(point)
+
     def _language_pack_end(self, run, total):
         """The logical end vector of the language pack's space of width W, as GetCurrentPositionEx reports it."""
         # A mirrored DC holds TA_LEFT as TA_RIGHT, so there the space moves the position the other way.
         held, sign = TextAlignment(updates=True).mirrored(self.mapping.rtl), -1 if self.mapping.rtl else 1
         measured = self._oriented_vector_text(self._part(run, " ", advances=(total,), alignment=held))
-        return tuple(sign * value for value in self.mapping.text_end(measured.fixed_position))
+        return tuple(sign * value for value in self.measured_end(measured.fixed_position))
 
     def _recorded_language_pack_text(self, run, reversed_reading):
         """What a recording DC reports for a turned run the language pack draws.
@@ -538,12 +542,10 @@ class LanguagePackText(TextRuns):
             held = TextAlignment(updates=True).mirrored(rtl)
             measured = draw(self, self._part(run, " ", advances=(total,), alignment=held))
             # GetCurrentPositionEx maps back the whole pixel the space leaves it in.
-            pixel = measured.position
-            if measured.fixed_position is not None:
-                pixel = (value >> 4 for value in measured.fixed_position)
-            end = self.mapping.device_logical_point(*(math.floor(value) for value in pixel))
+            point = measured.fixed_position or tuple(math.floor(value) << 4 for value in measured.position)
+            end = self.measured_end(point)
         else:
-            end = self.mapping.device_logical_point(self.mapping.fixed_point(total, 0)[0] >> 4, 0)[0], 0
+            end = self.measured_end((self.mapping.fixed_point(total, 0)[0], 0))[0], 0
         if not any(end):
             # GDI takes a vanishing end for a run along the x axis.
             end = total, 0

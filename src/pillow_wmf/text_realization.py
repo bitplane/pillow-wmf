@@ -43,6 +43,8 @@ class TextRealization:
     font_xform: tuple[float, float] | None = None
     # Whether a recording DC measures the text.
     measuring: bool = False
+    # Whether text that another font draws has no bounds in a recording, as Windows leaves them out.
+    unbounded_fallback: bool = False
     # The face of a part of a run the language pack has laid out.
     plain_face: object = None
 

@@ -1,5 +1,6 @@
 """Turned and mirrored text takes the glyphs its face lacks from the faces that fill its gaps, as upright text does."""
 
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -110,7 +111,17 @@ def test_a_run_goes_on_past_another_faces_glyph_by_its_own_width(transform, text
 @pytest.mark.parametrize("transform", TRANSFORMS.values(), ids=TRANSFORMS)
 @pytest.mark.parametrize("alignment", (24, 24 | 2, 24 | 6))
 def test_the_runs_rules_span_another_faces_glyphs(transform, alignment):
-    """A face with the same rules that has every letter draws the same picture."""
+    """A face with the same rules that has every letter draws the same picture.
+
+    It has no layout for them either, with which letters would lie at the other end of explicit advances.
+    """
+    plain = BytesIO()
+    with TTFont(FONTS / "hebrew.ttf") as font:
+        for table in ("GDEF", "GPOS", "GSUB"):
+            if table in font:
+                del font[table]
+        font.save(plain)
+    alone = FontCollection([FontFace(plain.getvalue())])
 
     def setup(context):
         context.set_text_alignment(alignment)
@@ -120,7 +131,7 @@ def test_the_runs_rules_span_another_faces_glyphs(transform, alignment):
         run = {"advances": advances, "setup": setup, "underline": 1, "strikeout": 1}
         assert _same(
             _picture(fonts, text, transform, **run),
-            _picture(fonts, text, transform, family=HEBREW, **run),
+            _picture(alone, text, transform, family=HEBREW, **run),
         )
 
 

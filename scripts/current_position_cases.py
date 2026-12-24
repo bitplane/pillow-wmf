@@ -121,6 +121,19 @@ SHAPED = {
     "vector": ("\u05d1\u05b8\u05d0 \u05d0\u05bc\u05d1", VECTOR),
     "vector_mixed": ("1\u05d0\u05bc A\u05d1\u05b7", VECTOR),
 }
+# Texts of several parts, for what a scale does to where each part stands.
+MIXED = {
+    "thai_first": ("\u0e01\u0e48AA", "Pillow WMF Thai"),
+    "thai_last": ("AA\u0e01\u0e33", "Pillow WMF Thai"),
+    "thai_between": ("A \u0e01\u0e48 AA \u0e1b\u0e33 A", "Pillow WMF Thai"),
+    "arabic_first": ("\u0628\u0628 AAA", "Pillow WMF Arabic Marks"),
+    "arabic_last": ("AA \u0628\u064e", "Pillow WMF Arabic Marks"),
+    "arabic_between": ("A \u0628 A \u0661 \u0628\u0628", "Pillow WMF Arabic Marks"),
+    "devanagari_between": ("AA\u0915\u093fA\u0915\u094d\u0937AA", "Pillow WMF Devanagari"),
+    "hebrew_last": ("A \u05d0\u05d1", "Pillow WMF Hebrew"),
+    "hebrew_between": ("\u05d0\u05d1 AV \u05d2", "Pillow WMF Hebrew"),
+    "hebrew_digits": ("\u05d0 12 \u05d1\u05d2", "Pillow WMF Hebrew"),
+}
 LAST = tuple(use for name, use in USE.items() if name != "text")
 RANDOM = (
     *(use for use in (*LEAVE.values(), *USE.values()) if use),
@@ -301,3 +314,20 @@ CASES = list(
         ]
     )
 )
+# What is played, and drawn, at other scales.
+SCALED = [
+    *(join(before, f"{name} {after}") for name in SHAPED for before, after in (("", "-20 4 40"), ("", "-43 4 60"))),
+    *(
+        join(before, f"{name} {height} {x} 60")
+        for name in (*MIXED, *(name for name in SHAPED if name.endswith("_mixed")))
+        for before, x, heights in (
+            ("", 4, (-14, -31, -33, -37)),
+            ("set_text_alignment 2", 124, (-29,)),
+            ("set_text_alignment 6", 64, (-29,)),
+            (join(ADVANCED, "set_world_transform 0.866 0.5 -0.5 0.866 40 -20"), 4, (-26,)),
+        )
+        for height in heights
+        if not (before.startswith(ADVANCED) and SHAPED.get(name, ("", ""))[1] == RASTER)
+    ),
+]
+SCALES = ((90, 77), (64, 64), (100, 140), (200, 170), (128, 128))
