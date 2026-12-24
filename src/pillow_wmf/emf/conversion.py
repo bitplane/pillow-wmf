@@ -12,7 +12,7 @@ from . import variable
 from .constants import CommentIdentifier, PublicComment
 from .file import Metafile
 from .loader import FRAME_UNITS_PER_INCH
-from .recorder import EMPTY_BOX, RECORDING_DEVICE, Recorder
+from .recorder import RECORDING_DEVICE, Recorder
 
 if TYPE_CHECKING:
     from ..placement import Placement
@@ -84,7 +84,8 @@ def from_wmf(
         if as_windows and not all(pixels):
             raise ValueError("Windows does not convert a picture of less than a pixel")
 
-    recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows)
+    width = None if as_windows else max(1, pixels[0])  # Windows mirrors a page at the device's, and loses it.
+    recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width)
     recorder.extend_limits(metafile.byte_count)
     # Windows can give the WMF back from this comment, but not if it was itself made from an EMF.
     commented = mode == MM_ANISOTROPIC and not (metafile.records and embedded.is_chunk(metafile.records[0]))
@@ -99,11 +100,8 @@ def from_wmf(
         recorder.set_window_extent(right - left, bottom - top)
     else:
         recorder.set_window_extent(*(max(1, side) for side in pixels))
-    mirrored = _play(Playback(metafile, recorder, strict=not as_windows), recorder)
+    _play(Playback(metafile, recorder, strict=not as_windows), recorder)
     frame = None if size is None else (0, 0, *size)
-    if mirrored and size is not None and not as_windows:
-        right = 100 * device.millimetres[0]  # Where a page that runs leftward starts.
-        frame = (right - size[0], 0, right, size[1])
     result = recorder.metafile(frame=frame)
     if commented:
         total = sum(struct.unpack(f"<{result.header.size // 4}I", result.to_bytes()))
@@ -130,22 +128,16 @@ def _comment(metafile: WindowsMetafile, source: bytes, checksum: int = 0) -> var
     return variable.Comment(WINDOWS_METAFILE.pack(*kinds, metafile.header.version, checksum, 0, len(source)) + source)
 
 
-def _play(playback, recorder: Recorder) -> bool:
-    """Play all of the WMF, then undo what it left behind, in the order that Windows does.
-
-    Return whether the first thing is drawn on a page that runs leftward.
-    """
+def _play(playback, recorder: Recorder) -> None:
+    """Play all of the WMF, then undo what it left behind, in the order that Windows does."""
     from ..wmf.variable import PolyPolygon
 
     font = recorder._state.text_state.font
-    mirrored = None
     for index, record in enumerate(playback.metafile.records):
         if isinstance(record, PolyPolygon) and not record.polygons and not record.trailing:
             continue  # Windows leaves out a count of zero that ends the record, but not one with more after it.
         if not playback.play_record(index, record):
             break
-        if mirrored is None and recorder.bounds != EMPTY_BOX:
-            mirrored = recorder._state.mapping.rtl
     for index in BLACK_PEN, WHITE_BRUSH:
         recorder.select_object(recorder.get_stock_object(index))
     recorder.select_palette(recorder.get_stock_object(DEFAULT_PALETTE))
@@ -157,4 +149,3 @@ def _play(playback, recorder: Recorder) -> bool:
     for handle in playback.slots:
         if handle not in (playback.EMPTY, playback.UNAVAILABLE):
             recorder.delete_object(handle)
-    return bool(mirrored)

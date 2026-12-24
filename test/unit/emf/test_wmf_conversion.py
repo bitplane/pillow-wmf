@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from PIL import ImageOps
 
+from pillow_wmf import Font
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Metafile, from_wmf
 from pillow_wmf.emf.recorder import RECORDING_DEVICE
@@ -109,18 +110,91 @@ def test_the_page_that_the_records_set_keeps_its_margins():
     assert from_wmf(source, as_windows=True).header.frame != result.header.frame
 
 
-def test_a_page_that_runs_leftward_starts_at_the_right_of_the_device():
+def leftward(r):
+    r.set_layout(1)
+    r.set_map_mode(8)
+    r.set_viewport_extent(200, 100)
+    r.set_window_extent(200, 100)
+    r.rectangle(10, 10, 60, 40)
+
+
+def turned_midway(r):
+    r.set_map_mode(8)
+    r.set_viewport_extent(200, 100)
+    r.set_window_extent(400, 300)
+    r.rectangle(20, 20, 120, 110)
+    r.set_layout(1)
+    r.rectangle(20, 20, 60, 110)
+
+
+def turned_and_restored(r):
+    r.set_map_mode(8)
+    r.set_viewport_extent(200, 100)
+    r.set_window_extent(200, 100)
+    r.set_window_origin(-5, 0)
+    r.save_dc()
+    r.set_layout(1)
+    r.set_window_origin(5, 0)
+    r.offset_window_origin(-30, 0)
+    r.rectangle(10, 10, 30, 40)
+    r.scale_window_extent(2, 1, 1, 1)
+    r.rectangle(10, 50, 30, 80)
+    r.restore_dc(-1)
+    r.rectangle(3, 10, 30, 40)
+
+
+@pytest.mark.parametrize("draw", (leftward, turned_midway, turned_and_restored))
+def test_a_page_that_runs_leftward_keeps_its_place(draw):
+    source = drawing(draw)
+    result = from_wmf(source, extents=(5292, 2646))
+    assert result.header.frame == (0, 0, 5292, 2646)
+    pictures = [render(x.to_bytes(), (200, 100), playback="gdi").convert("L") for x in (result, source)]
+    for box in (0, 0, 100, 50), (100, 0, 200, 50), (0, 50, 200, 100):
+        found, expected = (ImageOps.invert(picture.crop(box)).getbbox() for picture in pictures)
+        assert found == (expected and pytest.approx(expected, abs=1))
+
+
+@pytest.mark.parametrize("alignment", (0, 2, 4, 6, 0x100, 0x102))
+@pytest.mark.parametrize("reading", (0, 0x80))
+@pytest.mark.parametrize("text", (b"AB", b"A||B"))
+def test_text_on_a_page_that_runs_leftward_keeps_its_side_and_order(alignment, reading, text):
     def draw(r):
-        r.set_layout(1)
         r.set_map_mode(8)
-        r.set_viewport_extent(200, 100)
-        r.set_window_extent(200, 100)
-        r.rectangle(10, 10, 60, 40)
+        r.set_viewport_extent(128, 128)
+        r.set_window_extent(128, 128)
+        r.set_text_alignment(alignment)
+        r.select_object(r.create_font(Font(height=-20, quality=3, face_name=b"Pillow WMF Bidi".ljust(32, b"\0"))))
+        r.ext_text_out(60, 10, text, options=reading)
+        r.save_dc()
+        r.set_layout(1)
+        r.ext_text_out(60, 50, text, options=reading)
+        r.restore_dc(-1)
+        r.ext_text_out(60, 90, text, options=reading)
 
     source = drawing(draw)
-    result = from_wmf(source)
-    assert result.header.frame[2] == 27100
-    assert_same_box(result, source, (200, 100))
+    result = from_wmf(source, fonts=FONTS, extents=(3387, 3387))
+    pictures = [render(x.to_bytes(), (128, 128), playback="gdi", fonts=FONTS) for x in (result, source)]
+    for top in 0, 44, 88:
+        found, expected = (ImageOps.invert(x.crop((0, top, 128, top + 40)).convert("L")).getbbox() for x in pictures)
+        assert found == pytest.approx(expected, abs=1)
+
+
+@pytest.mark.parametrize("layout", (1, 2, 3))
+@pytest.mark.parametrize("mode", (1, 8, 99))
+def test_chords_run_the_same_way_on_a_page_that_runs_leftward(layout, mode):
+    def draw(r):
+        r.set_layout(layout)
+        r.set_map_mode(mode)
+        for left in 10, -118:
+            r.chord(left, 10, left + 100, 100, left + 90, 40, left + 5, 20)
+
+    source = drawing(draw)
+    pictures = [
+        ImageOps.invert(render(x.to_bytes(), (128, 128), playback="gdi").convert("L"))
+        for x in (from_wmf(source, extents=(3387, 3387)), source)
+    ]
+    assert pictures[1].getbbox()
+    assert pictures[0].getbbox() == pytest.approx(pictures[1].getbbox(), abs=1)
 
 
 def test_without_a_size_the_frame_is_around_the_drawing():
