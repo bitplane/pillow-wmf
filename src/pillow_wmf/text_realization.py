@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from fractions import Fraction
 
 from .bitmap_font import is_control
+from .budget import recall
 from .constants import (
     ASPECT_FILTERING,
     GM_ADVANCED,
@@ -288,7 +289,12 @@ class TextRealization:
         return all(map(math.isfinite, scales)) and face.ignores_width(request, scales)
 
     def _font_realizes(self, request, face) -> bool:
-        """Whether GDI can realize the font, here and through the current transform; see ``realizes``.
+        """Whether GDI can realize the font, here and through the current transform; see ``realizes``."""
+        key = "realizes", request, face, self.font_xform, *self.mapping.turn_and_scale
+        return recall(key, lambda: self._judged(request, face), lambda realized: 1)
+
+    def _judged(self, request, face) -> bool:
+        """``_font_realizes``, worked out.
 
         A raster font only needs a transform that is finite, and a vector
         font one that its design grid can scale by in 16.16.

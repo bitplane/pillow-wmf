@@ -224,6 +224,12 @@ class Mapping:
         return self.window_extent, self.viewport_extent
 
     @property
+    def turn_and_scale(self) -> tuple:
+        """All of the mapping that the size, turn and direction of text follow from, wherever it stands."""
+        world = self.world[:4], self.device_world[:4] if self.rotated else None
+        return self.graphics_mode, self.upward, self.rtl, self.extents, *world
+
+    @property
     def identity_page(self) -> bool:
         window, viewport = self.extents
         return not self.rtl and self.window_origin == self.viewport_origin == (0, 0) and window == viewport

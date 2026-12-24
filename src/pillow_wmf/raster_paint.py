@@ -145,6 +145,8 @@ def _covered(coverage: Image.Image, under: Image.Image, foreground: int) -> Imag
 
 # For each level, a table that marks the pixels at that level.
 _LEVEL_MASKS = tuple(bytes(255 * (value == level) for value in range(256)) for level in range(GRAY_LEVELS + 1))
+# Text over one colour is faster to look up pixel by pixel up to this many.
+PLAIN_PIXELS = 1 << 12
 # From this many pixels, ``_looked_up`` leaves the lookup to Pillow.
 POINTED_PIXELS = 1 << 14
 
@@ -162,8 +164,29 @@ def _channel_tables(value: int, smoothing: str) -> tuple[bytes, ...]:
     return tuple(bytes(table) for table in channel_tables(value, smoothing))
 
 
+class _Ink(dict):
+    """``smoothed_pixel`` over one colour, as the bytes for each pixel's levels."""
+
+    def __init__(self, *colors):
+        self._colors = colors
+
+    def __missing__(self, levels: tuple[int, ...]) -> bytes:
+        foreground, background, smoothing = self._colors
+        self[levels] = pixel = bytes(smoothed_pixel(foreground, background, levels, smoothing))
+        return pixel
+
+
+_ink = lru_cache(maxsize=64)(_Ink)
+
+
 def _smoothed(levels: Image.Image, under: Image.Image, foreground, smoothing: str) -> Image.Image:
     """``smoothed_pixel`` for every pixel at once: ``levels`` of ClearType ("RGB") or gray ("L") ink over ``under``."""
+    if levels.width * levels.height <= PLAIN_PIXELS:
+        darkest, lightest = zip(*under.getextrema(), strict=True)
+        if darkest == lightest:
+            ink, count, pixels = _ink(tuple(foreground), darkest, smoothing), len(levels.getbands()), levels.tobytes()
+            pixels = zip(*(pixels[channel::count] for channel in range(count)), strict=True)
+            return Image.frombytes("RGB", levels.size, b"".join(map(ink.__getitem__, pixels)))
     planes = levels.split() if levels.mode == "RGB" else (levels,) * 3
     bands = []
     for plane, band, value in zip(planes, under.split(), foreground, strict=True):

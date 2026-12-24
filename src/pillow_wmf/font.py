@@ -15,6 +15,7 @@ from threading import Lock
 import freetype as ft
 
 from .binary import FormatError
+from .budget import recall
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
 from .font_family import FontNames, family_name
 from .font_queries import answering
@@ -517,6 +518,12 @@ class FontFace:
         the width also multiplied by ``aspect`` (a metafile text record's
         font transform).
         """
+        key = "size", self, request, scale, advanced, aspect
+        size = recall(key, lambda: self._requested(request, scale, advanced, aspect), lambda size: 1)
+        return self._of_size(size, missing_glyph, bool(request.underline), bool(request.strikeout))
+
+    def _requested(self, request, scale, advanced, aspect) -> _Size:
+        """The size and style that ``realize`` gives a request."""
         sx, sy = scale
         height = self.em_height(request.height, sy) if request.height else default_em_height(0, sy) * abs(sy)
         whole, device_scale = None, 1
@@ -534,17 +541,14 @@ class FontFace:
         )
         if advanced and not request.width and (abs(sx) != abs(sy) or aspect != 1):
             width = height * Fraction(abs(sx)) / Fraction(abs(sy)) * Fraction(aspect)
-        return self.at_size(
+        return self._sized(
             height,
-            whole=whole,
-            width=width,
-            quality=request.quality,
-            missing_glyph=missing_glyph,
-            escapement=request.escapement,
-            synthetic_bold=self.emboldened(request.weight),
-            synthetic_italic=bool(request.italic) and not self.italic,
-            underline=bool(request.underline),
-            strikeout=bool(request.strikeout),
+            whole,
+            width,
+            request.quality,
+            request.escapement,
+            self.emboldened(request.weight),
+            bool(request.italic) and not self.italic,
         )
 
     def ignores_width(self, request, scale) -> bool:
@@ -738,12 +742,15 @@ class FontFace:
         underline=False,
         strikeout=False,
     ):
+        size = self._sized(size, whole, width, quality, escapement, synthetic_bold, synthetic_italic)
+        return self._of_size(size, missing_glyph, underline, strikeout)
+
+    def _sized(self, size, whole, width, quality, escapement, synthetic_bold, synthetic_italic) -> _Size:
+        """An em of ``width`` by ``size`` pixels as the driver realizes it, with its style."""
         # Draft and proof only matter to the choice of a bitmap strike. Outlines
         # are smoothed as by default at both.
         if quality not in range(256):
             raise ValueError("Font quality is a byte")
-        if missing_glyph not in ("error", "notdef"):
-            raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
         if size <= 0:
             raise ValueError("Font pixel size must be positive")
         units = self.units_per_em
@@ -755,7 +762,11 @@ class FontFace:
             size, width, whole = -down * units, across * units, None
         whole = whole_em(size, units) if whole is None else whole
         ink = self.ink(quality, whole)
-        size = _Size(units, size, width, whole, *ink, escapement % 3600, synthetic_bold, synthetic_italic, blank)
+        return _Size(units, size, width, whole, *ink, escapement % 3600, synthetic_bold, synthetic_italic, blank)
+
+    def _of_size(self, size, missing_glyph, underline, strikeout):
+        if missing_glyph not in ("error", "notdef"):
+            raise ValueError("Missing-glyph policy must be 'error' or 'notdef'")
         key = size, missing_glyph, underline, strikeout
         return self._kept(key, lambda: self._realized(size, missing_glyph, underline, strikeout))
 
