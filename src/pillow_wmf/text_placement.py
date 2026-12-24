@@ -62,7 +62,8 @@ def _kind(font, escapement, advances, vertical_advances):
             return _SlantedRun
         return _TurnedRun if escapement % 1800 or advances and escapement % 3600 else _Run
     turned = placement[1] or placement[0] < 0
-    summed = not advances and not vertical_advances and turned
+    # A page that leans the letters turns their run too, though its baseline stays level.
+    summed = not advances and not vertical_advances and (turned or _turns(font.transform))
     if slanted and _only_scales(font.transform):
         return _ScaledSlantedRun if summed else _SlantedRun
     if vertical_advances and turned and similarity(font.transform):
@@ -872,10 +873,10 @@ class _DriverRun(_Run):
     @property
     def background(self):
         """A 28.4 parallelogram from the run's start: along the baseline to its rounded length plus the overhang,
-        across from the ascent to the descent. Along a device axis it is any run's box."""
+        across from the ascent to the descent. Along a device axis it is any run's box, unless the page leans."""
         if not self.opaque:
             return None
-        if self.on_axis:
+        if self.on_axis and not all(self.placement[2:]):
             return super().background
         box = self.strike.driver_box(self.widths, self.total, [length for length, _ in self.driver_spacing])
         return _offset_from(self.start, box)
