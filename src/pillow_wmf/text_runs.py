@@ -23,7 +23,7 @@ from .face_metrics import character_glyph
 from .font_scaler import driver_matrix, fix
 from .freetype_face import UnrealizedFont
 from .mapping import round_half_away, rounded
-from .numeric import float32, round_away
+from .numeric import float32, half_away, round_away
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, single_byte_characters
 from .text_layout import TextAlignment, TextLayout, shown_within
 from .text_math import glyph_spaces, text_rotation
@@ -515,7 +515,8 @@ class TextRuns(TextRealization):
             baseline=steps,
             side=side,
             spaces=apart,
-            measured=measured,
+            # Windows rounds where the letters of a run with character extra start, and cuts where others do.
+            start_rounding=(half_away if extra else int) if measured else None,
             max_pixels=self.max_bitmap_pixels,
         )
 
@@ -559,7 +560,7 @@ class TextRuns(TextRealization):
             for m, on in ((face.underline_metrics, request.underline), (face.strikeout_metrics, request.strikeout))
             if on
         ]
-        paired = letters if vertical_advances else ()
+        paired = letters if vertical_advances or advance_matrix is not None else ()
         decorations = tuple(
             pixels(area) for area in decoration_areas(font, placed, metrics, whole=whole, paired=paired)
         )

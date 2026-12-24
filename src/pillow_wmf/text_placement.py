@@ -684,6 +684,9 @@ class _Run:
         if self.measured and not self.device_run:
             # A recording DC bounds the run by its rounded logical extent.
             return ceil(rounded(Fraction(total, 65536) / scale) * scale)
+        if self.whole_advances and (self.device_run or self.ansi_run):
+            # A face that goes by whole pixels keeps the letters' own length.
+            return -(-total // 65536)
         if self.device_run or self.ansi_run:
             # The cell takes the rounded logical extent, in 28.4: under a
             # non-uniform GM_ADVANCED scale, or for a run of characters that the

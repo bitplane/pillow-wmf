@@ -88,15 +88,16 @@ def place_run(
     baseline=None,
     side=None,
     spaces=None,
-    measured=False,
+    start_rounding=None,
     max_pixels,
 ):
     """Place glyphs by native general-transform placement; ``origin`` is 28.4.
 
     ``baseline`` gives the unit baseline vector and the logical-to-28.4 scale
     along it; ``side`` the same across it, for paired (ETO_PDY) advances.
-    ``spaces`` are the 28.4 spacing along the baseline after each glyph, with
-    its own device advance where the run is ``measured``.
+    ``spaces`` are the 28.4 spacing along the baseline after each glyph. In a
+    run by the letters' own device advances they hold those too, and
+    ``start_rounding`` takes the length at which a letter starts to 28.4.
     """
     spaces = spaces or (0,) * len(letters)
     vertical = alignment.vertical
@@ -123,8 +124,9 @@ def place_run(
             x = half_away(float32(ux * float32(along)))
             y = half_away(float32(uy * float32(along)))
             positions.append((x, y))
-            starts.append(half_away(along))
-        length = None if measured else along
+            if start_rounding:
+                starts.append(start_rounding(along))
+        length = None if start_rounding else along
     else:
         sx = sy = 0
         base = font.frame().base
@@ -142,8 +144,7 @@ def place_run(
         y = (origin_y + py - shift[1] + 8) >> 4
         glyphs.append((x + glyph.bearing[0], y + glyph.bearing[1], glyph))
     start = origin_x - shift[0], origin_y - shift[1]
-    starts = tuple(starts[:-1]) if measured else ()
-    return TransformedRun(tuple(glyphs), total, start, tuple(positions), length, bounds, starts)
+    return TransformedRun(tuple(glyphs), total, start, tuple(positions), length, bounds, tuple(starts[:-1]))
 
 
 def _gen_widths(alpha, beta, width, top, bottom, height):
@@ -460,11 +461,13 @@ def opaque_area(
 def decoration_areas(font: TransformedFont, run: TransformedRun, metrics, *, whole=False, paired=()):
     """28.4 parallelograms for each (position, thickness) decoration, from the pixel origin along the run.
 
-    ``whole`` ends them on whole pixels. The ``paired`` letters of a run with
-    paired advances each have their own, as wide as their ink.
+    ``whole`` ends them on whole pixels. The ``paired`` letters, of a run with
+    paired advances or of one that they don't turn as far as, each have their
+    own, as wide as their ink.
     """
     if paired:
-        ux, uy = font.frame().base
+        # Letters that turn otherwise than their run are ruled along their own baseline.
+        ux, uy = font.frame().base if run.bounds is None else unit_vector(*matrix_column(font, 0))[1]
         spans = []
         for (drawn, index), (left, top, glyph) in zip(paired, run.glyphs, strict=True):
             ox, oy = (left - glyph.bearing[0]) * 16, (top - glyph.bearing[1]) * 16
