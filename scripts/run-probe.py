@@ -173,6 +173,7 @@ PROBES = {
     "clip-box": Probe("probe-windows-clip-box.py", output="clip-box"),
     "recorded-clips": Probe("probe-windows-recorded-clips.py", output="recorded-clips"),
     "tall-clips": Probe("probe-windows-tall-clips.py", output="tall-clips"),
+    "far-clips": Probe("probe-windows-tall-clips.py", ("--far",), "far-clips"),
     "arabic": Probe("probe-windows-arabic.py", ("--output", "arabic"), "arabic"),
     **_family(
         "probe-windows-arabic-layout.py",
