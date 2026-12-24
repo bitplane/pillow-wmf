@@ -11,7 +11,7 @@ cluster starts at, both in logical order.
 import unicodedata
 
 from .bidi import VARIATIONS, combining, zero_width
-from .characters import CIRCLE, ZERO_WIDTH_SPACE, ZWJ
+from .characters import CIRCLE, ZWJ
 from .marks import is_point, ordered_points
 from .opentype import Entry
 from .shaped_glyphs import EVERY, SARA_AA, SARA_AM, Shown
@@ -172,7 +172,7 @@ def thai(strike, shaper, text):
         item._replace(joined=item.joined or (item.character == SARA_AA and text[item.source] == SARA_AM))
         for item in shown
     ]
-    return _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), _last_stretches(shown), wide=ZERO_WIDTH_SPACE)
+    return _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), _last_stretches(shown), wide="\u200b")
 
 
 def lao(strike, shaper, text):
