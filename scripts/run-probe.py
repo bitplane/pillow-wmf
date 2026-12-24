@@ -163,6 +163,7 @@ PROBES = {
     "emfplus-reference": Probe("probe-windows-emfplus-reference.py", output="emfplus-reference"),
     "embedded-emf": Probe("probe-windows-embedded-emf.py", output="embedded-emf"),
     "rare-forms": Probe("probe-windows-rare-forms.py", output="rare-forms"),
+    "blank-wmf": Probe("probe-windows-rare-forms.py", ("--blank",), "blank-wmf"),
     "raster-reading": Probe("probe-windows-raster-reading.py", ("--output", "raster-reading"), "raster-reading"),
     **_family(
         "probe-windows-font-edges.py",
@@ -170,6 +171,7 @@ PROBES = {
         {"font-edges": (), "font-links": ("--links",), "font-links-large": ("--large-links",)},
     ),
     **_family("probe-windows-font-axes.py", "font-axes", {"font-axes": (), "font-styles": ("--styles",)}),
+    "emf-fonts": Probe("probe-windows-emf-fonts.py", output="emf-fonts"),
     "clip-box": Probe("probe-windows-clip-box.py", output="clip-box"),
     "recorded-clips": Probe("probe-windows-recorded-clips.py", output="recorded-clips"),
     "tall-clips": Probe("probe-windows-tall-clips.py", output="tall-clips"),
