@@ -15,7 +15,7 @@ from pathlib import Path
 if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
-from advance_font import FACES, characters
+from advance_font import FACES, FEW, FEW_SIZES, SAYING, characters
 from composite_fixtures import CLEARTYPE, SQUARE, ink
 from moves_fixtures import BOLD, BOTH, NATURAL, Sheet
 
@@ -52,6 +52,9 @@ FLAGGED_ROWS = (
 )
 
 
+SAYING_ROWS = tuple((face, CLEARTYPE, ppem, FEW, {}) for face, _ in SAYING.values() for ppem in FEW_SIZES)
+
+
 def advances(rows, pitch, turned, face, **style):
     sheet = Sheet()
     for row, (face_name, quality, ppem, letters, row_style) in enumerate(rows):
@@ -67,5 +70,6 @@ def cases():
     for name, sheet in (
         ("emf-text-advances", advances(ROWS, 12, SOME, PLAIN, **BOLD)),
         ("emf-text-advances-flagged", advances(FLAGGED_ROWS, 13, TURNED, FLAGGED)),
+        ("emf-text-advances-saying", advances(SAYING_ROWS, 13, "", "")),
     ):
         yield name, Metafile.build(sheet, frame=(0, 0, 3200, 3200), device=SQUARE)
