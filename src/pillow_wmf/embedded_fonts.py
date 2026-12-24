@@ -20,8 +20,10 @@ from .budget import WorkClock
 from .cff_lists import COPIED, check_lists
 from .components import DEPTH, Composites
 from .font import FontFace
+from .font_family import family_names
 from .font_subset import PartialFont
 from .font_tables import NumberedFont, reading_font
+from .font_variations import named_styles
 from .freetype_face import FREETYPE, Face
 from .gdi import UnsupportedOperation
 from .limits import POINT_WORK
@@ -32,7 +34,6 @@ from .text import FontCollection, FontSubstitution
 COLLECTION = b"ttcf"
 # Compressed fonts are none of them: they could unpack to any size.
 SIGNATURES = (b"\0\1\0\0", b"true", b"OTTO", COLLECTION)
-FAMILY_NAMES = (1, 16, 21)
 CHARACTERS = 0x110000
 # The platform and encoding of a table in ``cmap`` that maps no characters: it has variants of them.
 VARIANTS = 0, 5
@@ -199,9 +200,7 @@ def _check_glyphs(composites: Composites) -> None:
 def _families(data: bytes, index: int) -> tuple[str, ...]:
     """The names of a font's family in all languages, first the one that is best in English."""
     with reading_font(), NumberedFont(BytesIO(data), fontNumber=index, lazy=True) as font:
-        best = font["name"].getBestFamilyName()
-        names = [entry.toUnicode(errors="replace") for entry in font["name"].names if entry.nameID in FAMILY_NAMES]
-        return tuple(dict.fromkeys(name for name in (best, *names) if name))
+        return family_names(font, styled=bool(named_styles(font)))
 
 
 def _named(data: bytes, index: int) -> list[FontFace]:

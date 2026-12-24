@@ -15,6 +15,7 @@ import freetype as ft
 
 from .binary import FormatError
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
+from .font_family import FontNames, family_name
 from .font_queries import answering
 from .font_scaler import (
     OBLIQUE,
@@ -144,12 +145,14 @@ class FontFace:
             outlines = next((tag for tag in ("glyf", "CFF ", "CFF2") if tag in font), None)
             if outlines is None:
                 raise FormatError("Windows loads no font without TrueType or CFF outlines")
-            self.family = font["name"].getBestFamilyName()
-            if not self.family:
-                raise FormatError("The font has no family name")
             self.weight = font["OS/2"].usWeightClass
             self.italic = bool(font["OS/2"].fsSelection & 1)
             self.styles = named_styles(font) if style is None else ()
+            self.family = family_name(font, styled=bool(style or self.styles))
+            if not self.family:
+                raise FormatError("The font has no family name")
+            self.names = FontNames.read(font)
+            self.member = style.member(self.names) if style is not None else self.names.member()
             self.units_per_em = font["head"].unitsPerEm
             self.truetype = outlines == "glyf"
             self.variable = style is not None or "fvar" in font
@@ -189,6 +192,7 @@ class FontFace:
             else:
                 boxes = OutlineBoxes(self.data, self.index, self.family, outlines)
                 self.standard_stems = StandardStems.read(font, outlines)
+                self.leaned_spans = Extents(boxes, 2)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
             # Black boxes along the baseline: the left side bearing to it plus the box width.
@@ -266,11 +270,10 @@ class FontFace:
         data, index = self._varied
         return FontFace(data, index=font_number(index)) if index >> 16 and self.variable else None
 
-    @cached_property
-    def default_in_line(self) -> "FontFace":
-        """The default design with the lines of this style."""
-        face = copy(self.default_design)
-        face.design_metrics = self.design_metrics
+    def in_line_with(self, other: "FontFace") -> "FontFace":
+        """This face with the lines of another."""
+        face = copy(self)
+        face.design_metrics = other.design_metrics
         return face
 
     def emboldened(self, weight) -> bool:
@@ -996,9 +999,9 @@ class StyledFace:
 
     def __init__(self, font: FontFace, style: NamedStyle):
         self.family, self.weight, self.italic = style.family(font.family), style.weight, style.italic
-        self.truetype = font.truetype
+        self.truetype, self.member = font.truetype, style.member(font.names)
         self.bold_from = style.bold_from(font.truetype)
-        self._font, self._number = font, style.number
+        self._font, self._number, self.style = font, style.number, style
         self._lock = Lock()
 
     @cached_property

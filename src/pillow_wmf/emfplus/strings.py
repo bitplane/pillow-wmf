@@ -651,7 +651,7 @@ def string_layers(
         return []
     request, face = resolve(engine.fonts, font)
     vertical = bool(flags & Flag.DIRECTION_VERTICAL)
-    text = PlacedText(font, face, (), stage, font_scale(font.unit, stage.dpi, page), vertical=vertical)
+    text = PlacedText(font, face, (), stage, font_scale(font.unit, stage.dpi, page), engine.fonts, vertical=vertical)
     if not text.size > 0 or not isfinite(text.size) or stage.matrix.inverse() is None:
         return []
     sized = SizedFace(engine, text, mode, (format or PLAIN).tracking)

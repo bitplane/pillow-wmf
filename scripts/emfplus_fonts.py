@@ -124,6 +124,13 @@ STRING_FONTS = [
         "weight-flag-head.ttf",
         "weights.ttf",
         "weights.otf",
+        "italics.ttf",
+        "group-light.ttf",
+        "group-regular.ttf",
+        "group-semibold.ttf",
+        "group-bold.ttf",
+        "pair-light.otf",
+        "pair-regular.otf",
         "layout-rounded.ttf",
         "cff.otf",
     )
@@ -132,7 +139,7 @@ LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"
 PREFIX = "Pillow WMF reference: "
 IID_FACTORY = "b859ee5a-d838-4b5b-a2e8-1adc7d93db48"
 IID_LOCAL_LOADER = "b2d9f3ec-c9fe-4a11-a2ec-d86208f7c0a2"
-REGULAR, NORMAL_WIDTH, UPRIGHT = 400, 5, 0
+UPRIGHT, ITALIC = 0, 2
 PATIENCE = 10  # Seconds to wait for GDI.
 
 
@@ -163,15 +170,30 @@ def font_families(path: Path) -> set[str]:
     """That family and those that its named styles have, if it is a variable font."""
     from fontTools.ttLib import TTFont
 
-    family = font_family(path)
+    family = font_place(path)[0]
     with TTFont(path, lazy=True) as font:
-        return {family, *(style.family(family) for style in named_styles(font))}
+        return {font_family(path), *(style.family(family) for style in named_styles(font))}
+
+
+def font_place(path: Path) -> tuple[str, int, int, int]:
+    """Where DirectWrite lists a font file: the family that its files say they make, the weight, width and slope."""
+    from fontTools.ttLib import TTFont
+
+    with TTFont(path, lazy=True) as font:
+        os2 = font["OS/2"]
+        slope = ITALIC if os2.fsSelection & 1 else UPRIGHT
+        return font["name"].getBestFamilyName(), os2.usWeightClass, os2.usWidthClass, slope
 
 
 def fonts_for(sources, paths) -> list[Path]:
-    """Those of the font files, rasters left out, whose families some EMF of ``sources`` names."""
+    """Those of the font files, rasters left out, whose families some EMF of ``sources`` names.
+
+    With them come the other files of their families, which count when Windows looks for a bold or italic one.
+    """
     needed = set().union(*map(metafile_families, sources))
-    return [path for path in paths if path.suffix.lower() != ".fon" and font_families(path) & needed]
+    paths = [path for path in paths if path.suffix.lower() != ".fon"]
+    together = {font_place(path)[0] for path in paths if font_families(path) & needed}
+    return [path for path in paths if font_place(path)[0] in together]
 
 
 class Com:
@@ -218,8 +240,8 @@ class DirectWrite(Com):
         self.call(3, ctypes.byref(result), True, types=(ctypes.POINTER(ctypes.c_void_p), wintypes.BOOL))
         return Com(result)
 
-    def font_file(self, family: str) -> Path | None:
-        """The file of a family's regular face, or None for a family that is not installed."""
+    def font_file(self, family: str, weight: int, width: int, slope: int) -> Path | None:
+        """The file of the nearest face of a family, or None for a family that is not installed."""
         with self.collection() as collection:
             index, exists = wintypes.UINT(), wintypes.BOOL()
             types = ctypes.c_wchar_p, ctypes.POINTER(wintypes.UINT), ctypes.POINTER(wintypes.BOOL)
@@ -228,7 +250,7 @@ class DirectWrite(Com):
                 return None
             with (
                 collection.get(4, index, types=(wintypes.UINT,)) as found,  # GetFontFamily
-                found.get(7, REGULAR, NORMAL_WIDTH, UPRIGHT, types=(ctypes.c_int,) * 3) as font,  # GetFirstMatchingFont
+                found.get(7, weight, width, slope, types=(ctypes.c_int,) * 3) as font,  # GetFirstMatchingFont
                 font.get(13) as face,  # CreateFontFace
             ):
                 count = wintypes.UINT(1)
@@ -303,13 +325,11 @@ def _forget(key):
             winreg.DeleteValue(key, name)
 
 
-def wrong_files(families: dict[str, Path], write) -> dict[str, Path | None]:
-    """The families that DirectWrite does not take from the file intended, with what it takes instead."""
-    found = {family: write.font_file(family) for family in families}
+def wrong_files(paths, write) -> dict[str, Path | None]:
+    """The font files that DirectWrite does not list where they should be, with what it has there instead."""
+    found = {path: write.font_file(*font_place(path)) for path in paths}
     return {
-        family: path
-        for family, path in found.items()
-        if path is None or path.read_bytes() != families[family].read_bytes()
+        path.name: other for path, other in found.items() if other is None or other.read_bytes() != path.read_bytes()
     }
 
 
@@ -318,24 +338,24 @@ def installed_fonts(paths):
     """Let GDI+ find fonts by name in this process, and give the families it finds in the files intended.
 
     It must be entered before the first use of GDI+, which reads the collection
-    once. Any family that is missing or comes from another file is an error.
+    once. Any file that is missing, or has another in its place, is an error.
     """
     if os.name != "nt":
         raise RuntimeError("Fonts for GDI+ need Windows")
     import winreg
 
-    families = {font_family(path): path.resolve() for path in paths}
-    before = {family: gdi_fonts(family) for family in families}
+    paths = [path.resolve() for path in paths]
+    before = {family: gdi_fonts(family) for family in map(font_family, paths)}
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, KEY, 0, winreg.KEY_ALL_ACCESS) as key:
         _forget(key)
         try:
-            for family, path in families.items():
-                winreg.SetValueEx(key, f"{PREFIX}{family} (TrueType)", 0, winreg.REG_SZ, str(path))
+            for path in paths:
+                winreg.SetValueEx(key, f"{PREFIX}{path.stem} (TrueType)", 0, winreg.REG_SZ, str(path))
             # While this factory lives, GDI+ gets the same one with the same collection.
             with DirectWrite() as write:
-                if wrong := wrong_files(families, write):
+                if wrong := wrong_files(paths, write):
                     raise RuntimeError(f"DirectWrite does not find these fonts where they are: {wrong}")
-                yield frozenset().union(*map(font_families, families.values()))
+                yield frozenset().union(*map(font_families, paths))
         finally:
             _forget(key)
             wait_for_gdi(before)

@@ -17,6 +17,7 @@ from fontTools.varLib.builder import buildVarData, buildVarRegionList, buildVarS
 from fontTools.varLib.varStore import VarStoreInstancer
 
 from .binary import FormatError
+from .font_family import FontNames, Member
 from .font_tables import NumberedFont, font_number, reading_font, style_location
 
 # Names that a family's name goes without, as LOGFONT has members for them.
@@ -49,6 +50,11 @@ class NamedStyle:
     def family(self, name: str) -> str:
         """The family of the style in a font whose family has a name."""
         return f"{name} {self.suffix}" if self.suffix else name
+
+    def member(self, names: FontNames) -> Member:
+        """What the style is in the family of a font with these names."""
+        font = names.member()
+        return replace(font, weight=self.weight, width=self.width or font.width, slope=2 * self.italic)
 
     def bold_from(self, truetype: bool) -> float:
         """The weight from which GDI does not embolden the style."""

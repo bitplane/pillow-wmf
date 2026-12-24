@@ -162,7 +162,7 @@ def designs(fonts, family):
     result = []
     for style in range(4):
         font = Font(20.0, 0, style, family)
-        text = Text(font, resolve(fonts, font)[1], (), None, 1.0)
+        text = Text(font, resolve(fonts, font)[1], (), None, 1.0, fonts)
         face, usual = text.drawn_face, text.drawn_face.default_design or text.drawn_face
         weight, line = 2 * face.design_advances[2] - 400, (text.face.design_metrics.ascent - 760) * 10
         drawn = f"{weight}{'*' * (face.design_advances[3] != usual.design_advances[3])}"
