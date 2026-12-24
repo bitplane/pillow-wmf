@@ -10,6 +10,7 @@ from PIL import Image, ImageFile, WmfImagePlugin
 from PIL._util import DeferredError
 
 from . import compressed, wrapped
+from .binary import ResourceLimitError
 from .emf import loader as emf_loader
 from .gdi import UnsupportedOperation
 from .limits import DEFAULT_LIMITS
@@ -48,11 +49,18 @@ class WmfImageFile(ImageFile.ImageFile):
         return cls._loader.accepts(prefix) or wrapped.accepts(prefix)
 
     def _open(self):
+        try:
+            self._identify()
+        except ResourceLimitError as error:
+            # It may as well be a file of another format, of which more would have to be unpacked to tell.
+            raise SyntaxError(str(error)) from error
+
+    def _identify(self):
         # Identify from the headers only; load() reads and checks the records.
-        data, stored, pict = wrapped.read(self.fp, self._loader.HEADER_BYTES)
+        data, pict, _, gzip = wrapped.read(self.fp, self._loader.HEADER_BYTES)
         if not self._loader.accepts(data):
             raise SyntaxError(f"No {self.format} header")
-        if stored is not None:
+        if gzip:
             self.custom_mimetype = self._compressed_mime
         try:
             self._placement = self._loader.placement(data)
@@ -194,10 +202,10 @@ class EmfImageFile(WmfImageFile):
     _pages: wrapped.Pages | None = None
     _frame = 0
 
-    def _open(self):
+    def _identify(self):
         self._pages = wrapped.spooled(self.fp)
         if self._pages is None:
-            super()._open()
+            super()._identify()
         else:
             self._fp = self.fp
             self._show_page(0, self._placement_of(0))
@@ -225,7 +233,10 @@ class EmfImageFile(WmfImageFile):
         """The number of pages. The first use looks through a spool file for them."""
         if self._pages is None:
             return 1
-        return len(self._pages if self._pages.ended else self._open_pages())
+        try:
+            return len(self._pages if self._pages.ended else self._open_pages())
+        except FormatError as error:
+            raise OSError(f"Cannot count the pages: {error}") from error
 
     @property
     def is_animated(self) -> bool:
@@ -248,9 +259,11 @@ class EmfImageFile(WmfImageFile):
         return wrapped.read_page(self._open_pages(), limits, self._frame)
 
     def _finish_reading(self):
-        if self.is_animated:
+        # Only as far as the next page, as the others of a packed file may take long to find.
+        if self._pages is not None and self._pages.has(1):
             self.fp = None
         else:
+            self._pages = None
             super()._finish_reading()
 
 

@@ -17,6 +17,8 @@ with Image.open("drawing.wmf") as image:
 
 Compressed files, `.wmz` and `.emz`, open in the same way. So do clipboard files,
 `.clp`, and metafiles that still have their clipboard or OLE header.
+Any of these may also be packed with gzip or with the `COMPRESS.EXE` of MS-DOS and
+Windows 3, as the `.wm_` files of setup disks are.
 
 The pages of a print spool file, `.spl`, are the frames of its image, as in a
 TIFF: `image.seek(1)` goes to the second. They are drawn with the TrueType and
