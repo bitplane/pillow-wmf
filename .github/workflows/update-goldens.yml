@@ -44,6 +44,7 @@ on:
           - fixed-pitch
           - default-fallback
           - letter-fallback
+          - letter-sizes
           - vector-fonts
           - text-quality
           - wingdings
