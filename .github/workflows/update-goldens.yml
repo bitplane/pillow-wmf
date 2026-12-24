@@ -123,6 +123,8 @@ on:
           - bidi
           - indic
           - syllables
+          - universal
+          - western
           - emfplus-recording
           - emfplus-text
           - emfplus-codecs

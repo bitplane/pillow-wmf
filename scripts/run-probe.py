@@ -181,6 +181,8 @@ PROBES = {
     "bidi": Probe("probe-windows-bidi.py", output="bidi"),
     "indic": Probe("probe-windows-indic.py", ("--output", "indic"), "indic"),
     "syllables": Probe("probe-windows-syllables.py", ("--output", "syllables"), "syllables"),
+    "universal": Probe("probe-windows-universal.py", ("--output", "universal"), "universal"),
+    "western": Probe("probe-windows-western.py", ("--output", "western"), "western"),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
     "emfplus-codecs": Probe("probe-windows-emfplus-codecs.py", output="emfplus-codecs"),
