@@ -75,7 +75,9 @@ def comments(source: bytes, records) -> Metafile:
             yield Escape(MFCOMMENT, HEADER.pack(IDENTIFIER, *fields) + piece)
 
     metafile = Metafile.build((*chunks(0), *records))
-    return replace(metafile, records=(*chunks(-word_sum(metafile.to_bytes()) & 0xFFFF), *metafile.records[len(pieces) :]))
+    return replace(
+        metafile, records=(*chunks(-word_sum(metafile.to_bytes()) & 0xFFFF), *metafile.records[len(pieces) :])
+    )
 
 
 def word_sum(source: bytes | memoryview) -> int:

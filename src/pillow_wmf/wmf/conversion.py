@@ -8,27 +8,27 @@ curves: they are worked out here as they are for drawing.
 import heapq
 from dataclasses import replace
 from fractions import Fraction
-from math import ceil, cos, hypot, isfinite, radians, sin
+from itertools import pairwise
+from math import ceil, cos, floor, hypot, isfinite, radians, sin
+from struct import pack, unpack
 from unicodedata import normalize
 
 from ..binary import FieldError
-from ..bitmap import RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
+from ..bitmap import RejectedBitmap, RGBBitmap, encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import read_bitmap16
 from ..bitmap_font import font_codepage
 from ..budget import GeometryBudget
-from ..clip import RegionMask
+from ..clip import ClipRegion, PolygonRegion, RegionMask
 from ..constants import (
-    BS_DIBPATTERN,
     BS_HATCHED,
     BS_NULL,
     BS_SOLID,
     ETO_CLIPPED,
-    ETO_GLYPH_INDEX,
+    ETO_IGNORELANGUAGE,
     ETO_OPAQUE,
     ETO_PDY,
     GM_ADVANCED,
     MM_ANISOTROPIC,
-    MM_HIMETRIC,
     MM_ISOTROPIC,
     MM_TEXT,
     PS_ALTERNATE,
@@ -36,25 +36,29 @@ from ..constants import (
     PS_NULL,
     PS_SOLID,
     PS_USERSTYLE,
+    RGN_AND,
+    SRCCOPY,
     TA_UPDATECP,
 )
 from ..dib_header import Compression, DIBHeader, dib_header, row_bytes
 from ..ellipse import BoxFigures
+from ..emf import bitmaps as emf_bitmaps
 from ..emf import fixed as emf_fixed
 from ..emf.file import Metafile as EnhancedMetafile
-from ..emf.player import HANDLERS, Playback
+from ..emf.player import HANDLERS, EmbeddedPlayback, Playback, embedded_metafile, record_type
 from ..emf.text import SmallTextOut
-from ..gdi import UnsupportedOperation
+from ..gdi import Call, UnsupportedOperation
 from ..geometry import Curves, DevicePath
 from ..limits import DEFAULT_LIMITS
 from ..mapping import REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
 from ..numeric import float32
-from ..objects import BitmapData, EncodedText, GlyphIndices, PolyText, UnicodeText
+from ..objects import BitmapData, GlyphIndices, UnicodeText
 from ..paint import uses_source
 from ..raster import RasterContext
 from ..raster_state import pen_style
 from ..surface import Surface
 from ..transfer import TRANSFER_CALLS
+from ..turned_bits import parallelogram
 from . import bitmaps, fixed, variable
 from .adapters import font_record, region_record
 from .bindings import RECORDS
@@ -126,35 +130,20 @@ def from_emf(
     return Metafile.build(records)
 
 
-class _Converter(Playback):
-    """The EMF's player, which writes objects when the file makes them and never leaves records out for their bounds."""
+class _Records:
+    """Plays the records that a WMF needs in another way than a picture does."""
 
-    def __init__(self, metafile, target):
-        header = metafile.header
-        left, top, right, bottom = header.frame
-        upright = min(left, right), min(top, bottom), max(left, right), max(top, bottom)
-        super().__init__(replace(metafile, header=replace(header, frame=upright)), target)
-        scales = [
-            float32(Fraction(size * pixels, count * millimetres))
-            for size, count, pixels, millimetres in zip(
-                header.millimetres, header.device, target.device.pixels, target.device.millimetres, strict=True
-            )
-        ]
-        # The frame keeps its place on the device, in the size it has in millimetres.
-        self.transform.fit = self.transform.device = (scales[0], 0.0, 0.0, scales[1], 0.0, 0.0)
-        target.lose = self.omit
-        self.playing = None
+    playing = None
 
     def omit(self, reason):
         self.omissions.omit(*self.playing, reason)
 
-    def begin(self):
-        self.playing = -1, 1
-        self.set_transform(-1, 1)
-        return True
+    def nested(self, metafile, backend, **options):
+        return _EmbeddedConverter(metafile, backend, **options)
 
     def play_record(self, index, record):
-        self.playing = index, record.kind
+        self.playing = index, record_type(record)
+        self.backend.device_bits = isinstance(record, emf_bitmaps.SetDIBitsToDevice)
         if self.backend.as_windows and isinstance(record, (emf_fixed.SetLayout, SmallTextOut)):
             return True
         handler = OWN_HANDLERS.get(type(record))
@@ -173,8 +162,47 @@ class _Converter(Playback):
         self.invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
 
     def comment(self, index, kind, record):
-        if not self.backend.as_windows:
+        if not self.backend.as_windows or embedded_metafile(record) is not None:
             super().comment(index, kind, record)
+
+
+class _Converter(_Records, Playback):
+    """The EMF's player, which writes objects when the file makes them and never leaves records out for their bounds."""
+
+    def __init__(self, metafile, target):
+        header = metafile.header
+        left, top, right, bottom = header.frame
+        upright = min(left, right), min(top, bottom), max(left, right), max(top, bottom)
+        super().__init__(replace(metafile, header=replace(header, frame=upright)), target)
+        scales = [
+            float32(Fraction(size * pixels, count * millimetres))
+            for size, count, pixels, millimetres in zip(
+                header.millimetres, header.device, target.device.pixels, target.device.millimetres, strict=True
+            )
+        ]
+        # The frame keeps its place on the device, in the size it has in millimetres.
+        self.transform.fit = self.transform.device = (scales[0], 0.0, 0.0, scales[1], 0.0, 0.0)
+        target.lose = self.omit
+
+    def begin(self):
+        self.playing = -1, 1
+        self.set_transform(-1, 1)
+        return True
+
+
+class _EmbeddedConverter(_Records, EmbeddedPlayback):
+    """A metafile in a comment of the EMF."""
+
+    def begin(self):
+        self.backend.start_nested()
+        super().begin()
+        self.backend.unwritten = ()
+        self.cull = None
+        return True
+
+    def steps(self):
+        yield from super().steps()
+        self.backend.end_nested(self.slots)
 
 
 OWN_HANDLERS = {
@@ -197,6 +225,9 @@ class _Target(RasterContext):
         )
         self.device = device
         self.as_windows = as_windows
+        self._ended = False  # What a comment held has just been played.
+        self.unwritten = ()  # Kinds of records that Windows leaves out here.
+        self.device_bits = False  # The bitmap comes from SetDIBitsToDevice.
         self.lose = None  # Set by the player.
         self.mode = mode
         self.page = None
@@ -222,8 +253,14 @@ class _Target(RasterContext):
         """A pixel of the device in the units of the WMF."""
         return (x, y) if self.page is None else self.page.device_logical_point(x, y)
 
+    def _pixel(self, x, y, half=0.5):
+        """The nearest pixel. Drawing finds the nearest sixteenth of one first."""
+        m11, m12, m21, m22, dx, dy = self.mapping.device_world
+        point = x * m11 + y * m21 + dx, x * m12 + y * m22 + dy
+        return tuple(floor(value + half) if isfinite(value) else 1 << 31 for value in point)
+
     def _place(self, x, y):
-        return self._unit(*self._point(x, y))
+        return self._unit(*self._pixel(x, y))
 
     def _size(self, x, y, width, height):
         """The place and the size of a box, which a mirroring transform makes negative."""
@@ -272,6 +309,8 @@ class _Target(RasterContext):
     def _write(self, record):
         """Add a record. Windows leaves out what is too far away for one."""
         try:
+            if isinstance(record, self.unwritten):
+                return False
             record.to_bytes()
         except FieldError:
             if not self.as_windows:
@@ -388,7 +427,7 @@ class _Target(RasterContext):
             record = variable.CreateFontIndirect(
                 Font(height, width, 0, 0, weight, 0, 0, 0, charset, precision, 2, 2, family, face)
             )
-        elif index == 15:
+        elif index == 15 and fixed.SelectPalette not in self.unwritten:
             record = variable.CreatePalette(Palette(entries=self._default_palette.entries))
         else:
             return None
@@ -425,11 +464,14 @@ class _Target(RasterContext):
         self._write(fixed.ResizePalette(call.kwargs["count"]))
 
     def _apply_delete_object(self, call, prepared, result):
-        slot = self._slots.pop(call.kwargs["handle"], None)
+        self._delete(call.kwargs["handle"])
+        super()._apply_delete_object(call, prepared, result)
+
+    def _delete(self, handle):
+        slot = self._slots.pop(handle, None)
         if slot is not None:
             self._write(fixed.DeleteObject(slot))
             heapq.heappush(self._free, slot)
-        super()._apply_delete_object(call, prepared, result)
 
     # Saved DCs
 
@@ -444,11 +486,35 @@ class _Target(RasterContext):
     def clip_bytes(self):
         return 0
 
+    def start_nested(self):
+        """A metafile within the EMF starts from a state of its own. Windows doesn't write all of it."""
+        if self.as_windows:
+            self._write(fixed.SetMapMode(self.mode))
+            self._write(fixed.SaveDC())
+            # It makes stock objects again, and leaves those it has.
+            self._slots = {key: slot for key, slot in self._slots.items() if not isinstance(key, int)}
+            self.unwritten = (
+                fixed.SelectClipRegion,
+                fixed.IntersectClipRect,
+                variable.CreatePalette,
+                fixed.SelectPalette,
+                fixed.SetTextCharExtra,
+                fixed.SetMapperFlags,
+            )
+
+    def end_nested(self, handles):
+        self._ended = self.as_windows
+        if self.as_windows:
+            self._write(fixed.RestoreDC(-1))
+        for handle in handles:
+            self._delete(handle)
+
     def _apply_save_dc(self, call, prepared, result):
         self._write(fixed.SaveDC())
 
     def _apply_restore_dc(self, call, prepared, result):
-        level = call.kwargs["saved_dc"]
+        level = -1 if self._ended else call.kwargs["saved_dc"]
+        self._ended = False
         self._write(fixed.RestoreDC(level))
 
     # Lines and figures
@@ -511,7 +577,11 @@ class _Target(RasterContext):
             self._polygons(self._places(points) for points in call.kwargs["polygons"])
 
     def _polygons(self, figures):
-        figures = tuple(figure if figure[:1] == figure[-1:] and len(figure) > 1 else figure + figure[:1] for figure in figures if figure)
+        figures = tuple(
+            figure if figure[:1] == figure[-1:] and len(figure) > 1 else figure + figure[:1]
+            for figure in figures
+            if figure
+        )
         if figures:
             self._write(variable.PolyPolygon(figures))
 
@@ -567,7 +637,7 @@ class _Target(RasterContext):
 
     def _box(self, a):
         """The box of a figure, whose far edges a WMF's leave out."""
-        corners = self._point(a["left"], a["top"]), self._point(a["right"], a["bottom"])
+        corners = self._pixel(a["left"], a["top"]), self._pixel(a["right"], a["bottom"])
         (left, right), (top, bottom) = map(sorted, zip(*corners, strict=True))
         left, top = self._unit(left, top)
         right, bottom = self._unit(right + 1, bottom + 1)
@@ -617,18 +687,27 @@ class _Target(RasterContext):
             return
         path = BoxFigures(self._state).arc_to_path(call.kwargs)
         if path is not None:
-            self._arc_from_position(path, call.kwargs, self._radials)
+            self._arc_from_position(path, call.kwargs)
 
-    def _arc_from_position(self, path, a, radials):
+    def _arc_from_position(self, path, a, swept=None):
         """A line to an arc and the arc, which a WMF has no single record for."""
         if self.mapping.rotated:
             start = self._started()
-            self._polyline((start, *self._figure(path)))
+            figure = self._figure(path)
+            if self.as_windows and swept is None:
+                self._write(fixed.LineTo(y=figure[0][1], x=figure[0][0]))
+                self._polyline(figure)
+            else:
+                self._polyline((start, *figure))
         else:
             self._started()
-            x, y = self._end(path.commands[0][0])
+            # Windows leads the line to the point that the angle gives, though the arc starts beside it.
+            if swept and self.as_windows:
+                x, y = self._unit(*self._pixel(*swept, half=0))
+            else:
+                x, y = self._end(path.commands[0][0])
             self._write(fixed.LineTo(y=y, x=x))
-            self._write(fixed.Arc(**self._box(a), **radials(a)))
+            self._write(fixed.Arc(**self._box(a), **self._radials(a)))
         self._state.ended_at(path.commands[-1][-1])
 
     def _apply_angle_arc(self, call, prepared, result):
@@ -642,13 +721,15 @@ class _Target(RasterContext):
             return
         a = self._angle
         x, y, radius = a["x"], a["y"], a["radius"]
-        ends = {}
+        ends, places = {}, []
         for name, angle in (("start", a["start"]), ("end", a["start"] + a["sweep"])):
-            angle = radians(angle)
-            ends[f"{name}_x"], ends[f"{name}_y"] = x + ceil(radius * cos(angle)), y - ceil(radius * sin(angle))
+            angle = radians(angle) if isfinite(angle) else 0.0
+            across, up = radius * cos(angle), radius * sin(angle)
+            places.append((x + across, y - up))
+            ends[f"{name}_x"], ends[f"{name}_y"] = x + ceil(across), y - ceil(up)
         box = {"left": x - radius, "top": y - radius, "right": x + radius, "bottom": y + radius}
         direction, self._state.arc_direction = self._state.arc_direction, 1 if a["sweep"] >= 0 else 2
-        self._arc_from_position(path, box | ends, self._radials)
+        self._arc_from_position(path, box | ends, places[0])
         self._state.arc_direction = direction
 
     # Paths
@@ -776,9 +857,56 @@ class _Target(RasterContext):
                 self.lose(f"A WMF has no record for {name}")
             return
         try:
-            handler(a)
+            if self.mapping.rotated:
+                self._turned(call)
+            else:
+                handler(a)
         except RejectedBitmap:
             pass
+
+    def _turned(self, call):
+        """A turned picture is written as one of the box around it, clipped to its outline."""
+        a = call.kwargs
+        x, y, width, height = a["x"], a["y"], a["width"], a["height"]
+        if call.name == "pat_blt" and uses_source(a["rop"]):
+            return
+        corners = self._mapped_path(((x, y), (x + width, y), (x + width, y + height), (x, y + height)))
+        places = [tuple(value + 8 >> 4 for value in corner) for corner in corners]
+        left, top, right, bottom = (edge(axis) for edge in (min, max) for axis in zip(*places, strict=True))
+        if max(-left, -top, right, bottom) > 0x7FFF:
+            self.lose(f"The place of this {call.name} is too far away for a WMF")
+            return
+        place = {"width": right - left, "height": bottom - top}
+        if not all(place.values()):
+            return
+        source = None
+        if uses_source(a.get("rop", SRCCOPY)):
+            source = self._picture(call, (left, top), **place)
+        outline = PolygonRegion((parallelogram((corners[0], corners[1], corners[3])),)).clipped(LARGEST_CLIP)
+        clip = self._state.clip
+        self._write(fixed.SaveDC())
+        self._state.clip = clip.combine(outline, RGN_AND, LARGEST_CLIP)
+        self._write_clip()
+        self._state.clip = clip
+        place["x"], place["y"] = self._unit(left, top)
+        rop = a.get("rop", SRCCOPY)
+        if source is None:
+            self._write(bitmaps.DibBitBlt(**place, src_x=0, src_y=0, rop=rop))
+        else:
+            whole = {"src_x": 0, "src_width": place["width"], "src_height": place["height"], "rop": rop}
+            self._blit(place, whole, 0, source)
+        self._write(fixed.RestoreDC(-1))
+
+    def _picture(self, call, origin, width, height):
+        """What a transfer draws in a box, as a bitmap."""
+        surface = Surface(width, height, (0, 0, 0))
+        context = RasterContext.lent(surface, limits=self.limits, geometry=self._geometry_budget)
+        x, y = self.mapping.viewport_origin
+        mapping = replace(self.mapping, viewport_origin=(x - origin[0], y - origin[1]))
+        context._state = replace(self._state, mapping=mapping, clip=ClipRegion())
+        arguments = call.kwargs | ({"rop": SRCCOPY} if "rop" in call.kwargs else {})
+        context.invoke(Call(call.name, tuple(arguments.items())))
+        return encode_dib24(RGBBitmap(width, height, context.image.convert("RGB").tobytes()))
 
     def _transfer_pat_blt(self, a):
         if uses_source(a["rop"]):
@@ -794,7 +922,7 @@ class _Target(RasterContext):
         if not uses_source(a["rop"]):
             self._transfer_pat_blt(a)
             return
-        if a["source"] is None:
+        if a["source"] is None or self.as_windows and usage > 1:
             return
         source, height = self._bitmap(a["source"], usage)
         src_y = height - a["src_y"] - a["src_height"] if bottom_up else a["src_y"]
@@ -816,36 +944,34 @@ class _Target(RasterContext):
     def _transfer_stretch_dib(self, a):
         self._transfer_dib_stretch_blt(a, a["color_usage"], bottom_up=True)
 
-    def _transfer_set_dib_to_device(self, a):
-        start, count = a["start_scan"], a["scan_count"]
-        source, height = self._bitmap(a["source"], a["color_usage"], lines=(start, count))
-        place = self._size(a["x"], a["y"], a["width"], a["height"])
-        sizes = {"src_width": a["width"], "src_height": a["height"], "rop": 0xCC0020}
-        self._blit(place, a | sizes, start + height - a["src_y"] - a["height"], source)
-
-    def _bitmap(self, bitmap, usage, lines=None):
+    def _bitmap(self, bitmap, usage):
         """A bitmap in a form that a WMF always draws, and its height."""
         layout = read_dib(BitmapData("dib", bitmap.data), color_usage=usage, max_pixels=self.max_bitmap_pixels)
-        if not layout.complete and lines is None:
+        if not layout.complete:
             raise RejectedBitmap("The bitmap ends early")
         header = DIBHeader.read(bitmap.data)
         layout = layout.with_palette(self._state.palette.colors())
         if layout.depth in (16, 32) or header.compression != Compression.RGB:
             return encode_dib24(layout.decode()), layout.height
         colors = b"".join(bytes((blue, green, red, 0)) for red, green, blue in layout.colors)
+        if usage or header.size < 40:
+            info = dib_header(layout.width, layout.height, layout.depth)
+            colors = colors.ljust(4 << layout.depth, b"\0") if colors else colors
+        else:
+            info = bitmap.data[: header.size]
+            if self.as_windows:
+                # Windows takes no colours where the header doesn't say how many there are.
+                colors = colors[: 4 * header.colors]
         stride, height = row_bytes(layout.width, layout.depth), layout.height
         bits = bytes(layout.data[layout.offset : layout.offset + stride * height])
-        if lines is not None:
-            height = min(lines[1], height - min(lines[0], height))
-            bits = bits[: stride * height]
-        info = dib_header(
-            layout.width,
-            -height if layout.top_down else height,
-            layout.depth,
-            image_size=stride * height,
-            colors=header.colors,
-        )
-        return BitmapData("dib", info + colors + bits), height
+        signed = -height if layout.top_down else height
+        size = header.image_size if self.as_windows and not (usage or self.device_bits) else stride * height
+        info = b"".join((info[:8], pack("<i", signed), info[12:20], pack("<I", size), info[24:]))
+        if header.size == 124 and not usage and info[56:60] in (b"DEBM", b"KNIL"):
+            offset, count = unpack("<II", info[112:120])
+            bits += bitmap.data[offset : offset + count]  # The colour profile, or the name of one.
+        data = info + colors + bits
+        return BitmapData("dib", data + b"\0" * (len(data) & 1)), height
 
     # Text
 
@@ -857,12 +983,14 @@ class _Target(RasterContext):
         if self._state.recording_path and a["text"]:
             self._text_to_path(*prepared, a["options"])
             return
-        text, options = a["text"], a["options"]
+        text, options = a["text"], a["options"] & ~ETO_IGNORELANGUAGE
         steps = [(advance, 0) for advance in a["advances"]]
         if options & ETO_PDY:
             steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
         data, steps = self._encoded(text, steps, options)
         x, y = a["x"], a["y"]
+        if self.mapping.rotated and not steps:
+            steps = [(advance, 0) for advance in self.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
         moved = self._state.text_state.alignment & TA_UPDATECP
         if moved:
             layout, _ = self.prepare_text(a)
@@ -878,8 +1006,9 @@ class _Target(RasterContext):
                 self._write(variable.ExtTextOut(left, top, data[index : index + 1], options, rectangle))
                 x, y = x + step[0], y - step[1]
         else:
-            x, y = self._place(x, y)
-            self._write(variable.ExtTextOut(x, y, data, options, rectangle, self._advances(steps, options)))
+            left, top = self._place(x, y)
+            advances = self._advances(x, y, steps, options)
+            self._write(variable.ExtTextOut(left, top, data, options, rectangle, advances))
         if moved:
             self._state.text_ended(layout.position, layout.fixed_position)
 
@@ -909,20 +1038,16 @@ class _Target(RasterContext):
             self.lose(f"The code page of the font has no {ascii(''.join(lost))}")
         return bytes(data), spread
 
-    def _advances(self, steps, options):
+    def _advances(self, x, y, steps, options):
         """The advances in the units of the WMF, so that each character starts where it would."""
         if options & ETO_PDY and self.as_windows:
             # Windows takes the numbers one by one from the pairs.
             return tuple(value for step in steps for value in step)[: len(steps)]
-        world = self.mapping.device_world
-        scales = Fraction(world[0]), Fraction(world[3])
-        rounded, position, last = [], [0, 0], [0, 0]
-        for step in steps:
-            for axis in (0, 1):
-                position[axis] += step[axis]
-                place = round_half_away(position[axis] * scales[axis])
-                rounded.append(place - last[axis])
-                last[axis] = place
+        places = [self._place(x, y)]
+        for across, up in steps:
+            x, y = x + across, y - up
+            places.append(self._place(x, y))
+        rounded = [value for start, end in pairwise(places) for value in (end[0] - start[0], start[1] - end[1])]
         return tuple(rounded) if options & ETO_PDY else tuple(rounded[::2])
 
 
