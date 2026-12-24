@@ -68,6 +68,14 @@ UPWARD = (
     "set_map_mode 4; set_layout 1; save_dc; set_map_mode 8; restore_dc -1",
     "set_layout 1; save_dc; set_map_mode 4; restore_dc -1; set_map_mode 8",
 )
+# Pages that run leftward, upward or both.
+REFLECTED = (
+    "set_map_mode 4; set_viewport_origin 10 60",
+    f"{PAGE}; set_layout 1",
+    f"{PAGE}; scale_viewport_extent -1 1 1 1; set_viewport_origin 100 0",
+    f"{PAGE}; scale_viewport_extent 1 1 -1 1; set_viewport_origin 0 100",
+    f"{PAGE}; scale_viewport_extent -1 1 -1 1; set_viewport_origin 100 100",
+)
 LAST = tuple(use for name, use in USE.items() if name != "text")
 RANDOM = (
     *(use for use in (*LEAVE.values(), *USE.values()) if use),
@@ -202,6 +210,13 @@ CASES = list(
                     ("", UPWARD[:4]),
                 )
                 for page in pages
+            ),
+            # Text that its alignment moves back from the reference point.
+            *(
+                join(page, f"set_text_alignment {alignment}; text {x} 20")
+                for page in REFLECTED
+                for alignment in (2, 6)
+                for x in (30, 31)
             ),
         ]
     )
