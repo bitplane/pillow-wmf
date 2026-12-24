@@ -1,9 +1,11 @@
 import random
+import struct
 from fractions import Fraction
+from itertools import chain
 from math import ceil, floor
 
 import pytest
-from PIL import ImageChops
+from PIL import Image, ImageChops
 
 from pillow_wmf import Limits, RasterContext
 from pillow_wmf.bitmap import encode_dib, read_dib
@@ -50,6 +52,81 @@ def test_a_row_reads_the_sample_just_right_of_each_point(placement):
         inside = [x for x, (u, v) in enumerate(expected, start) if left <= u < left + width and top <= v < top + height]
         first, last = placement.within(y, start, end)
         assert list(range(first, last)) == inside
+
+
+def test_a_row_of_a_picture_is_its_sample_at_each_position():
+    chosen, coarse, drawn = random.Random(625), 0, 0
+    for _ in range(600):
+        width, height, most = (
+            chosen.randint(1, 256),
+            chosen.randint(1, 256),
+            chosen.choice((99, 9999, 1 << 20, 1 << 40)),
+        )
+        # Each pixel says where it is, and only those have a blue.
+        places = Image.merge("RGB", [Image.new("L", (width, height), 255)] * 3)
+        places.putdata([(x, y, 255) for y in range(height) for x in range(width)])
+        corners = tuple((chosen.randint(-most, most), chosen.randint(-most, most)) for _ in range(3))
+        placement = Placement(corners, (0, 0, width, height))
+        if not placement._sides[-1]:
+            continue
+        y, start = chosen.randint(-most, most) // 16, chosen.randint(-most, most) // 16
+        row = placement.sampled(places, y, start, start + 90)
+        if row is None:
+            coarse += 1
+            continue
+        expected = [
+            (u, v, 255) if 0 <= u < width and 0 <= v < height else (0, 0, 0)
+            for u, v in placement.positions(y, start, start + 90)
+        ]
+        assert row.tobytes() == bytes(chain.from_iterable(expected))
+        drawn += any(map(any, expected))
+    assert coarse > 50 and drawn > 50
+
+
+def slanted(name, size, clipped):
+    """A page with a random source of this size that a turned or slanted call draws."""
+    chosen, (width, height) = random.Random(size[0]), size
+    header = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 32, 0, 0, 0, 0, 0, 0)
+    pixels = b"".join(chosen.choice((b"\0\0\0\0", b"\x10\x20\x30\x40", b"\xff" * 4)) for _ in range(width * height))
+    source = BitmapData("dib", header + b"\x10\x20\x30\x40" + pixels[4:])  # One pixel has to be seen, too.
+    header = struct.pack("<IiiHHIIiiIIII", 40, width + 3, height + 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0xFFFFFF)
+    mask = BitmapData("dib", header + b"\x35" * ((width + 34) // 32 * 4 * (height + 2)))
+    context = RasterContext(150, 90, background=(250, 160, 90), trace_calls=False)
+    if clipped:
+        context.exclude_clip_rect(50, 20, 70, 60)
+        context.intersect_clip_rect(9, 5, 140, 80)
+    context.set_stretch_mode(HALFTONE if name == "smooth" else COLORONCOLOR)
+    corners = ((20, 3), (145, 21), (-9, 70))
+    if name in ("slant", "mask"):
+        across = (0, 0, width, height) if name == "mask" else (-1, -1, width + 3, height + 2)
+        context.plg_blt(corners, *across, source, *((mask, 2, 1) if name == "mask" else (None, 0, 0)))
+        return context.image.tobytes()
+    context.set_graphics_mode(2)
+    context.set_world_transform(0.95, 0.3, -0.4, 1.1, 25, -9)
+    if name == "transparent":
+        context.transparent_blt(0, 0, 120, 60, 0, 0, width, height, 0xFFFFFF, source)
+    elif name == "blend":
+        context.alpha_blend(0, 0, 120, 60, 0, 0, width, height, 0x01FF0000, source)
+    else:
+        rectangle = (-1, -1, width + 3, height + 2) if name == "beyond" else (0, 0, width, height)
+        context.stretch_dib(0, 0, 120, 60, *rectangle, 0x660046 if name == "invert" else SRCCOPY, 0, source)
+    return context.image.tobytes()
+
+
+@pytest.mark.parametrize("clipped", (False, True))
+@pytest.mark.parametrize("size", ((1, 1), (5, 4), (40, 30), (300, 200)))
+@pytest.mark.parametrize("name", ("copy", "invert", "beyond", "smooth", "transparent", "blend", "slant", "mask"))
+def test_wide_rows_are_what_each_pixel_gives(monkeypatch, name, size, clipped):
+    asked, positions = [], Placement.positions
+    monkeypatch.setattr(Placement, "positions", lambda *a: asked.append(a[3] - a[2]) or positions(*a))
+    pages = []
+    for least in (1, 1 << 30):
+        monkeypatch.setattr("pillow_wmf.turned_transfer.SAMPLED_RUN", least)
+        pages.append((slanted(name, size, clipped), sum(asked)))
+        asked.clear()
+    (rows, few), (single, many) = pages
+    assert rows == single and rows != RasterContext(150, 90, background=(250, 160, 90)).image.tobytes()
+    assert few < many / 5
 
 
 @pytest.mark.parametrize("mirrored", ((1, 1), (-1, 1), (1, -1), (-1, -1)))

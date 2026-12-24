@@ -520,6 +520,12 @@ class DIBLayout:
         packed = self.data[start : start + self.stride]
         return Image.frombytes("1", (8 * len(packed), 1), packed).convert("L").tobytes()[: self.width]
 
+    def bits(self) -> Image.Image:
+        """The pixels of a complete 1-bpp DIB as a picture, 0 or 255 each."""
+        packed = self.data[self.offset : self.offset + self.height * self.stride]
+        order = self.stride, 1 if self.top_down else -1
+        return Image.frombytes("1", (self.width, self.height), packed, "raw", "1", *order).convert("L")
+
     def bit_column(self, x: int) -> bytes:
         """The pixels of a column of a complete 1-bpp DIB from the top, 0 or 255 each."""
         packed = self.data[self.offset + x // 8 : self.offset + self.height * self.stride : self.stride]

@@ -160,14 +160,11 @@ class TransferMask:
 
         return read
 
-    def selects(self, x, y) -> bool:
-        """Whether the mask is 1 for a pixel this far into the transfer; it is 0 all around."""
-        x, y = self.left + x * self.steps[0], self.top + y * self.steps[1]
-        return 0 <= x < self.bitmap.width and 0 <= y < self.bitmap.height and self.bitmap.index(x, y) == 1
-
-    def opacity(self, left, top):
-        """For a ``TurnedPicture``, whose mask is read where the source is: it starts at this source position."""
-        return lambda places, colors: bytes([255 * self.selects(u - left, v - top) for u, v in places])
+    def opacity(self, left, top, width, height) -> bytes:
+        """For a source of this size, whose mask starts at this position in it: a byte per pixel, 255 if that is 1."""
+        shown = Image.new("L", (width, height))
+        shown.paste(self.bitmap.bits(), (left - self.left, top - self.top))
+        return shown.tobytes()
 
     def holds(self, width, height) -> bool:
         """Whether a transfer of this logical size stays within the mask."""
@@ -293,13 +290,6 @@ class Marks:
         """Part of one row."""
         y, left = divmod(part.start, self.bitmap.width)
         return self.bitmap.run(y, left, left + part.stop - part.start)[::3]
-
-
-def _opacity(shown, width):
-    """For a ``TurnedPicture`` of this width: what shows of its samples, given a byte for each pixel."""
-    if isinstance(shown, Marks):
-        return lambda places, colors: shown.bitmap.gather(places, bytes(3))[::3]
-    return lambda places, colors: bytes([shown[v * width + u] for u, v in places])
 
 
 @dataclass(frozen=True)
@@ -531,7 +521,8 @@ class TransferPreparation:
         shown = self._shown(layout, bytes(key))
         if isinstance(transfer, SourceTransfer):
             return replace(transfer, bitmap=replace(transfer.bitmap, coverage=shown))
-        return replace(transfer, source=replace(transfer.source, opacity=_opacity(shown, layout.width)))
+        opacity = shown.bitmap if isinstance(shown, Marks) else shown
+        return replace(transfer, source=replace(transfer.source, opacity=opacity))
 
     def _shown(self, layout, key) -> bytes | Marks:
         """A byte for each pixel of a source, which is 0 for those of the colour to leave out: that in its format."""
@@ -570,8 +561,7 @@ class TransferPreparation:
         if isinstance(transfer, TurnedTransfer):
             if alpha is None:
                 return replace(transfer, constant=constant)
-            source = replace(transfer.source, opacity=_opacity(alpha, layout.width))
-            return replace(transfer, source=source, constant=constant)
+            return replace(transfer, source=replace(transfer.source, opacity=alpha), constant=constant)
         # BlendFlags bit 0 sends a stretched source through the HALFTONE
         # engine; applications write 0x80, and the other bits are ignored.
         if flags & 1 and transfer.stretched and not isinstance(transfer.horizontal, EdgeStretchAxis):
@@ -628,7 +618,8 @@ class TransferPreparation:
         if mask is None:
             return TurnedTransfer(placement, self._turned_samples(layout, placement, gaps=True))
         picture = self._turned_picture(layout, gaps=True)
-        return TurnedTransfer(placement, replace(picture, opacity=mask.opacity(a["src_x"], a["src_y"])))
+        opacity = mask.opacity(a["src_x"], a["src_y"], layout.width, layout.height)
+        return TurnedTransfer(placement, replace(picture, opacity=opacity))
 
     def _rectangular_plg_blt(self, a, x, y, width, height) -> Transfer:
         """A parallelogram that is a whole-pixel device rectangle is a stretch.
