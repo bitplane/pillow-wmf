@@ -8,7 +8,8 @@ stay as they are. What GDI+ does nothing with is left out and noted.
 
 from collections import deque
 from collections.abc import Callable, Iterator
-from dataclasses import replace
+from contextlib import contextmanager
+from dataclasses import astuple, replace
 from math import isfinite
 
 from ..budget import GeometryBudget, WorkClock, hold_memory
@@ -30,7 +31,7 @@ from ..playback import Omission, Omissions
 from ..wmf import Metafile as WindowsMetafile
 from ..wmf import loader as wmf_loader
 from . import aliased, drawing, fixed, system
-from .constants import VERSION_1, MetafileType, RecordType, SmoothingMode
+from .constants import VERSION_1, CombineMode, MetafileType, RecordType, SmoothingMode, UnitType
 from .coordinates import Device
 from .drawn_bounds import image_bounds, shape_bounds, text_bounds
 from .effects import EFFECT_CLASSES
@@ -41,12 +42,13 @@ from .interpreter import STATE_CHANGES, Interpreter, comment_data
 from .objects import Font, GraphicsObject, ImageAttributes, StringFormat
 from .paths import Path
 from .pens import Pen
-from .placement import Rect
+from .placement import Rect, emf_plus_transform
 from .recorder import FARTHEST, KEEP_DESTINATION, SMOOTH, Recorder
 from .records import Record, UnknownRecord, record_type
 from .regions import Region
 from .saves import SavedStates
 from .state import State
+from .stream import Payload
 from .table import ObjectTable
 from .validation import NO_OBJECT, file_header
 from .wmf_picture import as_enhanced, placeable_bounds
@@ -80,6 +82,10 @@ def _closes(records: list) -> bool:
         case [gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(), gdi_bitmaps.BitBlt(rop=rop), gdi_fixed.RestoreDC()]:
             return rop == KEEP_DESTINATION
     return False
+
+
+def _of_another_program(record) -> bool:
+    return isinstance(record, Comment) and public_comment(record.data) is None
 
 
 class _Objects(ObjectTable):
@@ -169,6 +175,21 @@ class Replay(Interpreter):
         if not _closes([record for _, record in held]):
             yield from held
 
+    def draws_with_gdi(self) -> bool:
+        """Whether GDI records play after a GetDC. This reads the file, which another ``Replay`` is to play then."""
+        records = enumerate(self.metafile.records)
+        data = comment_data(next(records)[1])
+        while data is not None:
+            payload = Payload.from_bytes(data, limits=self.limits)
+            lent = any([record_type(record) == RecordType.GETDC for record in self.within_budget(payload.records)])
+            played = [record for _, record in self.section(records) if not _of_another_program(record)]
+            if not payload.valid:
+                return False
+            if lent and played:
+                return True
+            data = comment_data(self.following[1]) if self.following else None
+        return False
+
     def lend(self, section: Iterator[tuple[int, object]]) -> bool:
         """Keep the GDI records after GetDC. False where the playback ends.
 
@@ -222,7 +243,7 @@ class Replay(Interpreter):
         for index, record in section:
             if isinstance(record, gdi_fixed.RestoreDC) and self.ended:
                 continue  # Closing the DC undoes the saves it still holds.
-            if isinstance(record, Comment) and public_comment(record.data) is None:
+            if _of_another_program(record):
                 self.recorder._writer.gdi(record)
             elif not self.unplayed:
                 self.unplayed = True
@@ -407,6 +428,25 @@ class Replay(Interpreter):
         return None
 
 
+class Placed(Replay):
+    """An EMF+ file whose GDI records don't play, as a part of a recording that goes on in its state."""
+
+    def __init__(self, metafile: Metafile, recorder: Recorder, *, rect: Rect, strict: bool, limits: Limits):
+        super().__init__(metafile, recorder, strict=strict, limits=limits)
+        self.rect = rect
+
+    def run(self) -> tuple[Omission, ...]:
+        with _begun(self.recorder) as recorder:
+            recorder.set_clip_rect(corner_and_size(self.rect), CombineMode.INTERSECT)
+            recorder.set_world_transform(astuple(emf_plus_transform(self.metafile.header, self.rect)))
+            recorder.begin_container()
+            return super().run()
+
+    def lend(self, section: Iterator[tuple[int, object]]) -> bool:
+        self.recorder._writer.get_dc(*(record for _, record in section))  # Only comments of other programs.
+        return True
+
+
 MISSING = " whose object is missing"
 TRANSFORMS = {
     fixed.SetWorldTransform,
@@ -428,6 +468,36 @@ RECORDINGS = {
 }
 
 
+@contextmanager
+def _begun(recorder: Recorder) -> Iterator[Recorder]:
+    """The recorder with pixels as coordinates, those of a container if it is in one, and afterwards as it was."""
+    token = recorder.save()
+    try:
+        recorder.reset_world_transform()
+        recorder.set_page_unit(UnitType.PIXEL)
+        recorder.set_page_scale(1.0)
+        recorder.set_rendering_origin(0, 0)
+        yield recorder
+    finally:
+        recorder.restore(token)
+
+
+def _draw_whole(recorder: Recorder, image: MetafileImage, place: Rect | tuple[float, float]) -> None:
+    """Draw a metafile as an image in pixels of the device, whatever the state of the recorder is."""
+    if recorder._writer.empty and recorder._state.coordinates.device.display:
+        recorder.draw_image(image, place)
+        return
+    with _begun(recorder):
+        recorder.begin_container()
+        recorder.set_page_unit(UnitType.PIXEL)
+        recorder.draw_image(image, place)
+
+
+def _empty(rect: Rect | None) -> bool:
+    """Whether nothing is drawn in this rectangle: a turned one is no mirror."""
+    return rect is not None and not (rect[0] < rect[2] and rect[1] < rect[3])
+
+
 def corner_and_size(rect: Rect) -> Rect:
     left, top, right, bottom = rect
     return left, top, right - left, bottom - top
@@ -444,23 +514,27 @@ def play(
     """Record an EMF again; return what is lost.
 
     The records of an EMF+ file for the resolution of the recorder go into its
-    file. Any other EMF is drawn as an image.
+    file: as they are if that is new and there is no ``rect``, or else in a
+    container. Any other EMF is drawn as an image, which GDI+ places with other
+    roundings than a file that it plays. So is a file for a container that has
+    GDI records after GetDC, as those go by the state of a DC of their own.
     """
     recorder._ready()
-    if metafile.header.empty:
+    if metafile.header.empty or _empty(rect):
         return ()
     header = file_header(metafile)
-    if header is None or Device.of(header) != recorder._state.coordinates.device:
-        kind = MetafileType.EMF
-        if header is not None:
-            kind = MetafileType.EMF_PLUS_DUAL if header.dual else MetafileType.EMF_PLUS_ONLY
-        rect = rect or (0, 0, *natural_size(metafile.header))
-        recorder.draw_image(MetafileImage(kind, metafile.to_bytes()), corner_and_size(rect))
-        return ()
     limits = limits if limits is not None else recorder.limits
-    if rect is not None or not recorder._writer.empty:
-        raise UnsupportedOperation("An EMF+ file plays into a new emfplus.Recorder alone so far, and without a rect")
-    return Replay(metafile, recorder, strict=strict, limits=limits).run()
+    kept = header is not None and Device.of(header) == recorder._state.coordinates.device
+    if kept and rect is None and recorder._writer.empty:
+        return Replay(metafile, recorder, strict=strict, limits=limits).run()
+    rect = rect or (0, 0, *natural_size(metafile.header))
+    if kept and not Replay(metafile, recorder, strict=strict, limits=limits).draws_with_gdi():
+        return Placed(metafile, recorder, rect=rect, strict=strict, limits=limits).run()
+    kind = MetafileType.EMF
+    if header is not None:
+        kind = MetafileType.EMF_PLUS_DUAL if header.dual else MetafileType.EMF_PLUS_ONLY
+    _draw_whole(recorder, MetafileImage(kind, metafile.to_bytes()), corner_and_size(rect))
+    return ()
 
 
 def play_wmf(
@@ -477,7 +551,10 @@ def play_wmf(
     data = data.to_bytes() if isinstance(data, WindowsMetafile) else data
     metafile = wmf_loader.read(data, limits)
     if placeable_bounds(data) is not None:
-        recorder.draw_image(MetafileImage.from_placeable(data), (0, 0) if rect is None else corner_and_size(rect))
+        if _empty(rect):
+            return ()
+        place = (0, 0) if rect is None else corner_and_size(rect)
+        _draw_whole(recorder, MetafileImage.from_placeable(data), place)
         return ()
     graphics = Graphics(1, 1, fonts=recorder.fonts)  # Only its fonts count.
     picture, omissions = as_enhanced(data, metafile, graphics, limits, strict, map_mode)
