@@ -165,7 +165,7 @@ def combined_cleartype(glyphs):
 _ROUNDED = bytes((value + sum(_ROW_WEIGHTS) // 2) // sum(_ROW_WEIGHTS) for value in range(256))
 
 
-def _nearest(levels):
+def filterable(levels):
     """A row of levels, three a pixel, with each pixel's the nearest the filter can give."""
     nearest = _nearest_bytes()
     out = bytearray(levels)
@@ -235,7 +235,7 @@ def cleartype_levels(runs, rows=1, bold=(0, 0), window=None) -> tuple[tuple[int,
         sums = defaultdict(int)
         for row, line in filtered.items():
             sums[row // rows] += _ROW_WEIGHTS[row % rows] * line
-        filtered = {row: _nearest(total.to_bytes(3 * width).translate(_ROUNDED)) for row, total in sums.items()}
+        filtered = {row: filterable(total.to_bytes(3 * width).translate(_ROUNDED)) for row, total in sums.items()}
     else:
         filtered = {row: line.to_bytes(3 * width) for row, line in filtered.items()}
     (size, (left, top), pixels) = _box(filtered, width, 3)

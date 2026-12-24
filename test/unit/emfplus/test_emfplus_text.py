@@ -43,9 +43,10 @@ from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.emfplus.system import SetTSGraphics
 from pillow_wmf.emfplus.text_engine import TextEngine, TextMode, font_scale, resolve
-from pillow_wmf.emfplus.text_layers import contrast_alpha
+from pillow_wmf.emfplus.text_layers import contrast_alpha, merged_glyphs
 from pillow_wmf.emfplus.validation import NO_OBJECT
 from pillow_wmf.face_metrics import ScaledWidths
+from pillow_wmf.glyph import Glyph
 from pillow_wmf.mapping import ReferenceDevice
 
 FAMILY = "Pillow WMF Test"
@@ -444,6 +445,26 @@ def test_default_hint_is_clear_type(fonts):
     row = shades(image, 30)
     assert row[9:18] == [WHITE, (224, 156, 72), *(BLACK,) * 5, (72, 156, 224), WHITE]
     assert ink(image) == (10, 26, 26, 47)
+
+
+@pytest.mark.parametrize(
+    ("letters", "expected"),
+    [
+        # They add to 6, 6 and 2, which the filter over the samples cannot give.
+        ([(4, 2, 0), (2, 4, 2)], (6, 5, 3)),
+        ([(4, 6, 6), (6, 6, 4)], (6, 6, 6)),
+        # The third adds to what the first two became. All at once would become 1, 1 and 3.
+        ([(0, 0, 1), (0, 0, 2), (1, 1, 0)], (1, 1, 2)),
+        ([(0, 0, 0), (4, 2, 0), (0, 0, 0)], (4, 2, 0)),
+    ],
+)
+def test_cleartype_letters_over_one_pixel_add_to_what_the_filter_can_give(letters, expected):
+    glyphs = [
+        (0, 0, Glyph((1, 1), (0, 0), bytes(round(level * 255 / 6) for level in levels), 0, 0, 3)) for levels in letters
+    ]
+    left, top, mask = merged_glyphs(glyphs, (0, 0, 1, 1), Smoothing.CLEAR_TYPE)
+    assert (left, top, mask.size) == (0, 0, (1, 1))
+    assert tuple(round(share * 6 / 255) for share in mask.tobytes()) == expected
 
 
 def test_gray_text_has_quarter_pixels(fonts):

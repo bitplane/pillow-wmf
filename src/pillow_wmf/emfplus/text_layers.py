@@ -9,6 +9,7 @@ from PIL import Image, ImageChops
 
 from ..budget import charge_bitmap_work, charge_painting
 from ..glyph import Glyph
+from ..smoothing import filterable
 from .antialias import Grid
 from .areas import Area, Box
 from .blending import SAMPLES, divide_255
@@ -19,12 +20,13 @@ DEFAULT_CONTRAST, HIGHEST_CONTRAST = 4, 12
 SCAN_WORK = 10  # Of a byte of the mask of a text.
 GRAY_LEVELS = [min((value * 16 + 127) // 255, 15) for value in range(256)]  # Of a mask.
 CHANNEL_SAMPLES = bytes((value * SAMPLES + 127) // 255 for value in range(256))
+_CHANNEL_SHARES = bytes(min((value * 255 + SAMPLES // 2) // SAMPLES, 255) for value in range(256))
 TEXT_COVERAGE = Grid(255, 1)  # What gray text in a brush is covered by, with its contrast.
 LEVELS = 15  # The whole coverage of a pixel with gray smoothing, though it has 16 samples.
 type Run = tuple[int, int, int, int]  # Row, first pixel, end, and coverage up to 255.
 type ClearTypeRun = tuple[int, int, int, bytes]  # The same, with a coverage up to 6 for each of red, green and blue.
 _RUNS = re.compile(rb"([^\0])\1*", re.DOTALL)
-_PIXELS = re.compile(rb"(?!\0\0\0)(...)\1*", re.DOTALL)
+_PIXELS = re.compile(rb"(?:\0\0\0)*+(...)\1*", re.DOTALL)  # The next with coverage, after the blanks.
 _BLANKS = re.compile(rb"\0+")
 
 
@@ -77,8 +79,22 @@ def glyph_box(glyphs) -> Box:
     )
 
 
+def _added(under: Image.Image, over: Image.Image, box: Box) -> Image.Image:
+    """ClearType masks as one, as GDI combines them: see ``smoothing``. ``under`` is blank outside the box."""
+    total = ImageChops.add(under, over)
+    shared = total.crop(box)
+    charge_bitmap_work(3 * shared.width * shared.height * SCAN_WORK)
+    levels = shared.tobytes().translate(CHANNEL_SAMPLES)
+    if (kept := filterable(levels)) != levels:
+        total.paste(Image.frombytes("RGB", shared.size, kept.translate(_CHANNEL_SHARES)), box)
+    return total
+
+
 def merged_glyphs(glyphs, clip, smoothing: Smoothing) -> tuple[int, int, Image.Image] | None:
-    """The glyphs within the clip as one mask, with its left and top. Where they overlap, they blend once."""
+    """The glyphs within the clip as one mask, with its left and top. Where they overlap, they blend once.
+
+    Gray ones then cover as much of a pixel as the one that covers the most.
+    """
     if not glyphs:
         return None
     left, top, right, bottom = glyph_box(glyphs)
@@ -87,16 +103,21 @@ def merged_glyphs(glyphs, clip, smoothing: Smoothing) -> tuple[int, int, Image.I
         return None
     charge_painting((right - left) * (bottom - top))
     mode = "RGB" if smoothing is Smoothing.CLEAR_TYPE else "L"
-    join = ImageChops.add if smoothing is Smoothing.CLEAR_TYPE else ImageChops.lighter
-    merged = Image.new(mode, (right - left, bottom - top))
+    merged, reach = Image.new(mode, (right - left, bottom - top)), 0
     for x, y, mask in glyphs:
         box = max(x, left), max(y, top), min(x + mask.size[0], right), min(y + mask.size[1], bottom)
         if box[0] >= box[2] or box[1] >= box[3]:
             continue
         charge_painting((box[2] - box[0]) * (box[3] - box[1]))
-        tile = Image.frombytes(mode, mask.size, mask.pixels).crop((box[0] - x, box[1] - y, box[2] - x, box[3] - y))
+        tile = Image.frombytes(mode, mask.size, mask.pixels)
+        if box != (x, y, x + mask.size[0], y + mask.size[1]):
+            tile = tile.crop((box[0] - x, box[1] - y, box[2] - x, box[3] - y))
         box = box[0] - left, box[1] - top, box[2] - left, box[3] - top
-        merged.paste(join(merged.crop(box), tile), box)
+        # Most letters begin right of all those before, or have no ink in the pixels of those.
+        if box[0] < reach and (inked := (under := merged.crop(box)).getbbox()) is not None:
+            tile = _added(under, tile, inked) if mode == "RGB" else ImageChops.lighter(under, tile)
+        merged.paste(tile, box)
+        reach = max(reach, box[2])
     return left, top, merged
 
 
@@ -183,14 +204,11 @@ def mask_layers(
     if smoothing is Smoothing.CLEAR_TYPE:
         runs = []
         for y, row in enumerate(rows, top):
-            # A match could begin within a pixel, so the search goes from one pixel to the next.
+            # A search could begin within a pixel, so each match begins where the last one ends.
             at = 0
-            while at < width:
-                if (match := _PIXELS.match(row, at)) is None:
-                    at += 3
-                    continue
-                runs.append((y, left + at // 3, left + match.end() // 3, match[1].translate(CHANNEL_SAMPLES)))
+            while (match := _PIXELS.match(row, at)) is not None:
                 at = match.end()
+                runs.append((y, left + match.start(1) // 3, left + at // 3, match[1].translate(CHANNEL_SAMPLES)))
         return [*blank, Layer(runs, ink, contrast=contrast)]
     levels: dict[int, list[tuple[int, int, int]]] = {}
     for y, row in enumerate(rows, top):
