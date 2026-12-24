@@ -12,7 +12,7 @@ from PIL import Image, ImageChops, ImageMath
 
 from .bitmap import DIBLayout
 from .blit import BlitAxis, SampleReducer, StretchAxis, clipped_samples
-from .budget import charge_painting
+from .budget import charge_painting, recall
 from .clip import PAINTED_END_WORK
 from .constants import (
     ALTERNATE,
@@ -261,6 +261,44 @@ def _rop2_table(operation: int, color: tuple[int, int, int]) -> tuple[int, ...]:
     return tuple(rop2(operation, color, (value, value, value))[channel] for channel in range(3) for value in range(256))
 
 
+class _Gathered:
+    """The source columns that a transfer reads for each of its columns.
+
+    Those that it reads any for are ``chosen``, from the one numbered ``near``
+    on. ``simple`` is False if they are not in one run, or too many to gather.
+    """
+
+    def __init__(self, columns: range, samples: list, left: int, right: int):
+        self.samples = samples
+        inside = [
+            number for number, (x, xs) in enumerate(zip(columns, samples, strict=True)) if xs and left <= x < right
+        ]
+        self.chosen = chosen = [samples[number] for number in inside]
+        self.most = most = max(map(len, chosen), default=0)
+        self.near = inside[0] if inside else len(columns)
+        self.first = first = chosen[0][0] if chosen else 0
+        self.in_order = most == 1 and all(xs[0] == first + number for number, xs in enumerate(chosen))
+        self.simple = len(columns) * max(most, 1) <= MAX_GATHERED_SAMPLES and (
+            not inside or len(inside) == inside[-1] + 1 - inside[0]
+        )
+
+    @cached_property
+    def gather(self) -> list[itemgetter]:
+        """Pick the first sample of each chosen column, the second, and so on."""
+        if self.in_order:
+            return [itemgetter(slice(3 * self.first, 3 * (self.first + len(self.chosen))))]
+        # A column with fewer samples than others repeats its last one.
+        return [
+            itemgetter(*(3 * xs[min(depth, len(xs) - 1)] + channel for xs in self.chosen for channel in range(3)))
+            for depth in range(self.most)
+        ]
+
+    @classmethod
+    def of(cls, columns: range, axis: BlitAxis | StretchAxis, mode: int, width: int) -> "_Gathered":
+        samples = [clipped_samples(axis.samples(x, mode), width) for x in columns]
+        return cls(columns, samples, axis.destination, axis.destination + axis.length)
+
+
 @dataclass
 class RasterPainter:
     """Paint one operation against stable pen/mapping state; never retain across calls."""
@@ -317,13 +355,17 @@ class RasterPainter:
             background = mask[1]
             mask_horizontal, mask_vertical = horizontal.unlimited(), vertical.unlimited()
             read_mask = mask[0].row_reader(next(iter(mask_horizontal.samples(x, mode)), None) for x in columns)
-        column_samples = [clipped_samples(horizontal.samples(x, mode), width) for x in columns]
+        # A picture in strips reads the same columns for each of them.
+        gathered = recall(
+            ("gathered", horizontal, mode, width, columns),
+            lambda: _Gathered.of(columns, horizontal, mode, width),
+            lambda gathered: len(columns) * (1 + 3 * gathered.most),
+        )
+        column_samples = gathered.samples
         cost = len(columns) * (1 if bitmap.direct else FILTERED_PAINT)
         rows = None
         if reducer is not None and blend is None:
-            rows = self._source_rows(
-                reducer, columns, column_samples, source_left, source_right, pad_bounds is not None
-            )
+            rows = self._source_rows(reducer, columns, gathered, pad_bounds is not None)
         for y in range(max(0, top), min(self._height, bottom)):
             charge_painting(cost)
             if mask is not None:
@@ -377,36 +419,21 @@ class RasterPainter:
                         pixels[x, y] = rop3(op, pattern, source, pixels[x, y])
 
     @staticmethod
-    def _source_rows(reducer, columns, samples, left, right, padded):
+    def _source_rows(reducer, columns, gathered, padded):
         """A function from source rows, or None, to what a transfer reads of them: (first column, RGB bytes, mask).
 
-        ``samples`` are the source columns of each of ``columns``, and the
-        source lies from ``left`` to ``right``; ``padded`` puts black around
-        it. The mask is for a source with gaps, or None. None for columns that
-        only a pixel by pixel transfer can do.
+        ``gathered`` is what it reads for each of ``columns``, and ``padded``
+        puts black around the source. The mask is for a source with gaps, or
+        None. None for columns that only a pixel by pixel transfer can do.
         """
-        inside = [
-            number for number, (x, xs) in enumerate(zip(columns, samples, strict=True)) if xs and left <= x < right
-        ]
-        bitmap, chosen = reducer.bitmap, [samples[number] for number in inside]
-        most = max(map(len, chosen), default=0)
-        if len(columns) * max(most, 1) > MAX_GATHERED_SAMPLES or inside and len(inside) != inside[-1] + 1 - inside[0]:
+        if not gathered.simple:
             return None
+        bitmap, chosen, most = reducer.bitmap, gathered.chosen, gathered.most
         coverage = bitmap.coverage
         if coverage is not None and (padded or most > 1 or len(columns) < MASKED_COLUMNS):
             return None
-        near = inside[0] if inside else len(columns)
-        before, after = bytes(3 * near), bytes(3 * (len(columns) - near - len(inside)))
-        first = chosen[0][0] if chosen else 0
-        in_order = most == 1 and all(xs[0] == first + number for number, xs in enumerate(chosen))
-        if in_order:
-            gather = [itemgetter(slice(3 * first, 3 * (first + len(chosen))))]
-        else:
-            # A column with fewer samples than others repeats its last one.
-            gather = [
-                itemgetter(*(3 * xs[min(depth, len(xs) - 1)] + channel for xs in chosen for channel in range(3)))
-                for depth in range(most)
-            ]
+        near, first, in_order, gather = gathered.near, gathered.first, gathered.in_order, gathered.gather
+        before, after = bytes(3 * near), bytes(3 * (len(columns) - near - len(chosen)))
 
         def shown(y):
             if coverage is None:
@@ -420,7 +447,7 @@ class RasterPainter:
 
         @lru_cache(maxsize=1)  # An enlargement repeats its rows.
         def read(rows):
-            if rows is None or not inside:
+            if rows is None or not chosen:
                 return (columns.start, bytes(3 * len(columns)), None) if padded else None
             if len(rows) > 1 or most > 1:
                 data = reducer.combined_row(rows)
