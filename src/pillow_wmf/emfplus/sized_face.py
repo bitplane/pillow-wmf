@@ -273,7 +273,7 @@ class SizedFace:
         if self.text.realization.compatible:
             linear = self.text.em_linear(self.text.turned)
             return compatible_advances(face, self.size, linear, embolden=bold, natural=self.natural, drawn=True)
-        return lambda index: design_advance(face, index, embolden=bold)
+        return self.text.drawn_design_advance
 
     def _pixel_advance(self, upright: bool) -> tuple[Callable[[int], int], float, float]:
         """Advances in font units, the pixels to such a unit, and back to world units."""

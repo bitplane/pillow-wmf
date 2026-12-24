@@ -38,3 +38,21 @@ def test_driver_strings_have_the_widths_of_the_font(fonts, family):
     image, _ = draw(writer, fonts, 128)
     lefts = [left for left, _ in spans(image)]
     assert {after - before for before, after in pairwise(lefts)} == {16}
+
+
+@pytest.mark.parametrize("name", ["weights.ttf", "weights.otf"])
+def test_driver_strings_count_simulated_bold_in_every_outline_of_a_default_design(load_script, name):
+    """Windows draws ``emfplus-string-varied-driver-text`` so: a fiftieth of the em for each glyph."""
+    fonts, family = (
+        FontCollection([FontFace.from_path(FONTS / name)]),
+        load_script("style_font.py")["FONTS"][name].family,
+    )
+    lefts = {}
+    for style in (0, 1):
+        writer = sheet(hint=UNFITTED)
+        writer.add(
+            string("AAAA", (2, 90), writer.define(0, Font(100.0, 0, style, family)), options=CHARACTERS | ADVANCE)
+        )
+        lefts[style] = [left for left, _ in spans(draw(writer, fonts, 512)[0])]
+    grown = [bold - plain for plain, bold in zip(*lefts.values(), strict=True)]
+    assert [step - grown[0] for step in grown] == [0, 2, 4, 6]
