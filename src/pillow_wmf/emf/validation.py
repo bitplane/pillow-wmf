@@ -14,6 +14,7 @@ from .constants import RecordType as R
 from .records import ENVELOPE_SIZE, Record, UnknownRecord, record_type
 
 ETO_SMALL_CHARS = 0x0200
+RESERVED_107 = 107  # The one type without a name whose size is checked.
 
 
 SCALING = {R.SCALEVIEWPORTEXTEX, R.SCALEWINDOWEXTEX}
@@ -23,7 +24,7 @@ WIDE = {R.EXTTEXTOUTW, R.POLYTEXTOUTW, R.SETICMPROFILEW}  # Their strings are UT
 class Fields:
     """A record's DWORDs by their offset from the record start."""
 
-    def __init__(self, kind: R, payload: bytes):
+    def __init__(self, kind: int, payload: bytes):
         self.unit = 2 if kind in WIDE else 1
         self.payload = payload
         self.size = ENVELOPE_SIZE + len(payload)
@@ -153,8 +154,9 @@ def _named_escape(r: Fields) -> bool:
 
 # By record type: the least size, then a check that may read that many bytes.
 # Playback ignores OpenGL, pixel format and DeleteColorSpace records unchecked.
-CHECKS: dict[R, tuple[int, Callable[[Fields], bool]]] = {
+CHECKS: dict[int, tuple[int, Callable[[Fields], bool]]] = {
     R.HEADER: at_least(0x58),
+    RESERVED_107: at_least(0x30),
     R.CREATEPEN: at_least(0x1C),
     R.COMMENT: at_least(0x0C),
     R.DRAWESCAPE: at_least(0x10),
@@ -239,6 +241,6 @@ def accepted(record: Record | UnknownRecord, map_mode: int = MM_ANISOTROPIC) -> 
     kind = record_type(record)
     if kind not in CHECKS or (kind in SCALING and map_mode < MM_ISOTROPIC):
         return True
-    least, check = CHECKS[R(kind)]
-    fields = Fields(R(kind), record.data if isinstance(record, UnknownRecord) else record.body())
+    least, check = CHECKS[kind]
+    fields = Fields(kind, record.data if isinstance(record, UnknownRecord) else record.body())
     return fields.size >= least and check(fields)

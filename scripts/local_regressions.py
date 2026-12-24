@@ -422,6 +422,8 @@ usage-records
 usage-header-version100
 usage-header-disk
 usage-header-version100-disk
+rare-forms
+emfplus-rare-placeable
 """
 
 # Images that the package saved as metafiles.

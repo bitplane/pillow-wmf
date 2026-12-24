@@ -21,6 +21,7 @@ from pillow_wmf import (
     render,
 )
 from pillow_wmf.binary import ResourceLimitError
+from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.emf import (
     RECORD_CLASSES,
     FormatError,
@@ -768,6 +769,8 @@ RECTANGLE = fixed.Rectangle(0, 0, 1, 1)
         UnknownRecord(0x7777, b""),  # A type playback does not know.
         UnknownRecord(103, b""),  # Types playback never checks.
         UnknownRecord(104, bytes(3 * 4)),
+        UnknownRecord(107, bytes(40)),  # The one reserved type that is checked, when it is long enough.
+        UnknownRecord(117, b""),
         UnknownRecord(31, bytes(4)),  # The fixed map modes ignore extent scaling first.
         UnknownRecord(22, struct.pack("<3I", 6, 1, 2)),  # One-value records may be longer.
         fixed.SetColorAdjustment(24, 0, 0, 10000, 10000, 10000, 0, 0, 0, 0, 0, 0),  # White below its range.
@@ -790,6 +793,7 @@ def test_playback_continues_after_records_gdi_ignores_or_fails(record):
         UnknownRecord(86, struct.pack("<4iI", 0, 0, 0, 0, 1) + bytes(8)),
         fixed.SetColorAdjustment(20, 0, 0, 10000, 10000, 10000, 0, 10000, 0, 0, 0, 0),
         UnknownRecord(97, struct.pack("<4iIffi", 0, 0, 0, 0, 1, 1, 1, -1)),
+        UnknownRecord(107, bytes(36)),
     ],
 )
 def test_playback_stops_at_records_that_fail_the_size_check(record):
@@ -896,6 +900,25 @@ def test_extreme_values_in_drawing_records_raise_only_documented_errors():
 def multiformats(embedded: bytes, output=(0, 0, 100, 100), signature=0x464D4520) -> variable.Comment:
     header = struct.pack("<II4iI", 0x43494447, 0x40000004, *output, 1)
     return variable.Comment(header + struct.pack("<4I", signature, 0x00010000, len(embedded), 44) + embedded)
+
+
+def test_the_first_embedded_format_that_needs_no_later_version_plays():
+    def played(*versions):
+        files = [Metafile.build([fixed.SetPixelV(x, 0, 0)], frame=UNIT_FRAME).to_bytes() for x in range(len(versions))]
+        at = 28 + 16 * len(files)
+        offsets = [at + sum(map(len, files[:index])) for index in range(len(files))]
+        entries = [
+            struct.pack("<4I", 0x464D4520, version, len(data), offset)
+            for version, data, offset in zip(versions, files, offsets, strict=True)
+        ]
+        header = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 128, 128, len(files))
+        calls, _ = run([variable.Comment(header + b"".join(entries + files))])
+        return [call.kwargs["x"] for call in calls if call.name == "set_pixel"]
+
+    assert played(0x10000, 0x10000) == [0]
+    assert [played(version) for version in (0, 1, 0xFFFF)] == [[0]] * 3
+    assert played(0x10001, 0x20000, 0xFFFFFFFF, 0x10000) == [3]
+    assert played(0x10001) == []
 
 
 def test_embedded_metafiles_play_into_their_output_rectangle():
@@ -1224,6 +1247,157 @@ def test_short_bitmaps_are_completed_up_to_the_limit_of_the_backend():
     for rows in (20, 40):
         with pytest.raises(ResourceLimitError, match="pixel limit"):
             play(Metafile.build([stretched(40, 40, rows)], frame=UNIT_FRAME), context, rect=(0, 0, 128, 128))
+
+
+def packed(depth, *samples, usage=0, colors=()):
+    """The header with its table, and eight rows of these samples, each two pixels wide."""
+    row = [sample for sample in samples for _ in range(8 // len(samples))]
+    data = encode_dib(8, 8, row * 8, depth=depth, colors=colors, color_usage=usage).data
+    return data[: -8 * max(4, depth)], data[-8 * max(4, depth) :]
+
+
+def patterned(usage, info, bits):
+    """What a CreateMonoBrush and a pen with this bitmap draw: 1 is the background colour, None is no such object."""
+    offsets = [(start, len(info), start + len(info), len(bits)) for start in (32, 56)]
+    brush = bitmaps.CreateMonoBrush(1, usage, *offsets[0], info + bits)
+    pen = bitmaps.ExtCreatePen(1, *offsets[1], 0x10000, 8, 3, usage, 0, (), bytes(4) + info + bits)
+    fill = [fixed.SelectObject(NULL_PEN), fixed.Rectangle(0, 0, 9, 9)]
+    line = [fixed.MoveToEx(-9, 4), fixed.LineTo(20, 4)]
+    for record, drawing in ((brush, fill), (pen, line)):
+        if not run([record], strict=True)[0]:
+            yield None
+            continue
+        context = RasterContext(8, 8, background=(255, 0, 0), trace_calls=False)
+        records = [record, fixed.SelectObject(1), *drawing]
+        play(Metafile.build(records, frame=UNIT_FRAME), context, rect=(0, 0, 128, 128))
+        row = [context.image.getpixel((x, 4)) for x in range(8)]
+        assert set(row) <= {(0, 0, 0), (255, 255, 255)}
+        yield [channel // 255 for channel, _, _ in row[1::2]]
+
+
+BLACK, RED, WHITE = (0, 0, 0), (255, 0, 0), (255, 255, 255)
+CONVERTED = [
+    # The first white, or else the nearest to it.
+    (0, packed(1, 0, 1, 1, 0, colors=(WHITE, RED)), [1, 0, 0, 1]),
+    (0, packed(4, 0, 1, 2, 3, colors=(RED, WHITE, WHITE, RED)), [0, 1, 0, 0]),
+    # Palette indexes by their colours in the default palette, even where a table has two that are light.
+    (1, packed(1, 0, 1, 1, 0, usage=1, colors=(19, 0)), [1, 0, 0, 1]),
+    (1, packed(8, 0, 1, 2, 3, usage=1, colors=(0, 19, 12, 16)), [0, 1, 1, 0]),
+    # No table: the bits of a monochrome bitmap, and nothing of any other.
+    (2, packed(1, 0, 1, 1, 0, usage=2), [0, 1, 1, 0]),
+    (2, packed(8, 0, 1, 19, 255, usage=2), [0, 0, 0, 0]),
+    # The pixels that have all the bits of the channels and no other.
+    (0, packed(16, 0x7FFF, 0xFFFF, 0x7FFE, 0), [1, 0, 0, 0]),
+    (0, packed(24, 0xFFFFFF, 0xFFFFFE, 0, 0xFFFFFF), [1, 0, 0, 1]),
+    (0, packed(32, 0xFFFFFF, 0xFFFFFFFF, 0, 0xFFFFFF), [1, 0, 0, 1]),
+    (2, packed(32, 0xFFFFFF, 0xFFFFFFFF, 0, 0xFFFFFF), [0, 0, 0, 0]),
+]
+
+
+@pytest.mark.parametrize("usage, blocks, expected", CONVERTED)
+def test_bitmaps_that_become_monochrome(usage, blocks, expected):
+    assert list(patterned(usage, *blocks)) == [expected] * 2
+
+
+@pytest.mark.parametrize("usage, blocks, expected", CONVERTED)
+@pytest.mark.parametrize("cls", [bitmaps.MaskBlt, bitmaps.PlgBlt])
+def test_masks_become_monochrome(cls, usage, blocks, expected):
+    assert masked(cls, usage, *blocks) == expected
+
+
+def masked(cls, usage, info, bits, padding=0):
+    """What a copy of white through this mask draws on black."""
+    context = RasterContext(8, 8, background=(0, 0, 0), trace_calls=False)
+    records = [masked_record(cls, usage, info, bits, padding=padding)]
+    play(Metafile.build(records, frame=UNIT_FRAME), context, rect=(0, 0, 128, 128))
+    return [context.image.getpixel((x, 4))[0] // 255 for x in range(1, 8, 2)]
+
+
+def masked_record(cls, usage, info, bits, *, scale=(1.0, 1.0), padding=0):
+    source = packed(24, 0xFFFFFF)
+    lead = 8 + struct.calcsize("<" + cls.wire_layout)
+    blocks, offsets = (*source, info, bits), []
+    for block in blocks:
+        offsets += [lead + sum(offsets[1::2]), len(block)]
+    names = ("bitmap_offset", "bitmap_size", "bits_offset", "bits_size")
+    names += ("mask_offset", "mask_size", "mask_bits_offset", "mask_bits_size")
+    fields = dict.fromkeys(cls.fields, 0) | {"src_m11": scale[0], "src_m22": scale[1], "mask_usage": usage}
+    fields |= dict(zip(names, offsets, strict=True))
+    if cls is bitmaps.MaskBlt:
+        fields |= {"width": 8, "height": 8, "rop": 0xAACC0020}
+    else:
+        fields |= {"x1": 8, "y2": 8, "src_width": 8, "src_height": 8}
+    return cls(**fields, data=b"".join(blocks) + bytes(padding))
+
+
+def test_bitmaps_that_become_no_monochrome_one():
+    info, bits = packed(1, 0, 1, 1, 0, colors=(WHITE, RED))
+    core = struct.pack("<IHHHH", 12, 8, 8, 1, 1) + bytes((255, 255, 255, 0, 0, 255, 0, 0))
+    top_down = info[:8] + struct.pack("<i", -8) + info[12:]
+    marked = struct.pack("<I", 0x20000000) + info[4:]
+    for usage, header, data in (
+        (0, core, bits),
+        (0, top_down, bits),
+        (0, marked, bits),
+        (0, info[:40], bits),  # The table is missing.
+        (1, info[:40], bits),
+        (0, info, bits[:-4]),
+    ):
+        assert list(patterned(usage, header, data)) == [None, None]
+    assert [masked(cls, 0, core, bits) for cls in (bitmaps.MaskBlt, bitmaps.PlgBlt)] == [[0] * 4] * 2
+
+
+def compressed(*samples, colors):
+    """As ``packed``, with 8 bits a pixel in runs; None is for pixels that the runs leave out."""
+    row = b"".join(bytes((0, 2, 2, 0)) if sample is None else bytes((2, sample)) for sample in samples)
+    bits = (row + bytes(2)) * 7 + row + bytes((0, 1))
+    info, _ = packed(8, 0, colors=colors)
+    return info[:16] + struct.pack("<II", 1, len(bits)) + info[24:], bits + bytes(-len(bits) % 4)
+
+
+@pytest.mark.parametrize(
+    "samples, expected",
+    [
+        ((0, 1, 2, 3), [1, 1, 0, 1]),  # The first white, and the lowest bit of any other.
+        ((2, None, 0, 1), [0, 0, 1, 1]),
+        ((4, 5, None, 254), [0, 1, 0, 0]),
+    ],
+)
+def test_compressed_bitmaps_that_become_monochrome(samples, expected):
+    blocks = compressed(*samples, colors=(WHITE, RED, WHITE, RED))
+    assert list(patterned(0, *blocks)) == [expected] * 2
+    assert [masked(cls, 0, *blocks) for cls in (bitmaps.MaskBlt, bitmaps.PlgBlt)] == [expected] * 2
+
+
+@pytest.mark.parametrize("cls", [bitmaps.MaskBlt, bitmaps.PlgBlt])
+def test_a_compressed_mask_of_a_number_of_bytes_that_is_no_multiple_of_four_draws_nothing(cls):
+    info, bits = compressed(1, 1, 1, 1, colors=(RED, WHITE))
+    assert masked(cls, 0, info, bits) == [1] * 4
+    for more in (1, 2, 3):
+        assert masked(cls, 0, info, bits + bytes(more), padding=4 - more) == [0] * 4
+
+
+@pytest.mark.parametrize("usage", (1, 2))
+def test_the_monochrome_copy_of_compressed_palette_indexes_is_refused(usage):
+    info, bits = compressed(1, 1, 1, 1, colors=(RED, WHITE))
+    with pytest.raises(UnsupportedOperation, match="compressed bitmap of palette indexes"):
+        list(patterned(usage, info, bits))
+
+
+def test_channel_masks_in_a_longer_header_leave_a_monochrome_bitmap_black():
+    info, bits = packed(32, 0xFFFFFF)
+    masks = struct.pack("<3I", 0xFF0000, 0xFF00, 0xFF)
+    fields = info[4:16] + struct.pack("<I", 3) + info[20:40] + masks
+    assert list(patterned(0, struct.pack("<I", 40) + fields, bits)) == [[1] * 4] * 2
+    assert list(patterned(0, struct.pack("<I", 52) + fields, bits)) == [[0] * 4] * 2
+
+
+@pytest.mark.parametrize("scale", ((0.0, 1.0), (1.0, 0.0)))
+@pytest.mark.parametrize("cls", [bitmaps.MaskBlt, bitmaps.PlgBlt])
+def test_a_transfer_with_a_source_scale_of_zero_fails(cls, scale):
+    blocks = packed(1, 1, colors=(BLACK, WHITE))
+    assert run([masked_record(cls, 0, *blocks)], strict=True)[0]
+    assert not run([masked_record(cls, 0, *blocks, scale=scale)], strict=True)[0]
 
 
 def test_monochrome_brushes_beyond_what_a_pattern_holds():

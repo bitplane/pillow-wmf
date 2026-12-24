@@ -240,7 +240,12 @@ def accepts_pattern(layout):
 
 def monochrome_pattern(layout):
     """The pixels of the monochrome brush that a WMF makes of a DIB, or None: GDI makes no such bitmap top-down."""
-    return layout.monochrome() if accepts_pattern(layout) and not layout.top_down else None
+    if not accepts_dib(layout) or layout.top_down:
+        return None
+    if layout.depth in (16, 32) and layout.compression == 0:
+        # Playback leaves room for three channel masks before the bits, which only bit fields have.
+        layout = replace(layout, offset=layout.offset + 12, data=layout.data + bytes(12))
+    return layout.monochrome()
 
 
 def _check_blend(a, bitmap) -> None:
