@@ -2,7 +2,8 @@
 
 ``text-smart-strokes`` is GDI's text in the font that asks for smart dropout control. Its letters are 9 to 15 pixels
 high and up to 6 across, then smoothed; below them are the small letters, each of which asks for something else: at 12
-and 13 pixels to the em, at uneven sizes, turned half round, by 30 degrees and by a quarter. ``emfplus-text-strokes``
+and 13 pixels to the em, at uneven sizes, in a simulated italic, turned half round, by 30 degrees and by a quarter.
+``emfplus-text-strokes``
 is unsmoothed EMF+ text, fitted to the grid on the left and not on the right, in all three fonts, and the small
 letters again.
 """

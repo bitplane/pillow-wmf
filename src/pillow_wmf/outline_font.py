@@ -71,7 +71,8 @@ class OutlineFont:
         """What the font's programs ask for one glyph."""
         a, b, c, d = self._glyph_matrix(index)
         scale = self._glyph_scaler(index)
-        rotated = bool((a or d) and (b or c))
+        # A simulated italic counts as both.
+        rotated = self.oblique or bool((a or d) and (b or c))
         return dropout_control(
             self.data,
             self.index,
@@ -79,7 +80,7 @@ class OutlineFont:
             scale.pixels_across,
             scale.pixels_per_em,
             rotated=rotated,
-            stretched=not (a == -d > 0 and not b and not c),
+            stretched=self.oblique or not (a == -d > 0 and not b and not c),
             sized=self._grid_fitted(),
         )
 

@@ -500,10 +500,17 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, sca
             for beside in (line - 1, line + 1)
         )
 
-    def beyond(start, end, pixel):
+    @cache
+    def curved(axis):
+        """Where arcs cross centre lines of ``axis``."""
+        found = _crossings_by_line([segment for segment in segments if len(segment) == 3], axis, unit)
+        return {position for crossings in found.values() for position, _ in crossings}
+
+    def beyond(axis, start, end, pixel):
         """Twice how far the middle of a stretch is beyond the border of a pixel and the one before it, in 64ths. The
-        ends are whole ones."""
-        return sum((2 * position + unit) // (2 * unit) for position in (start, end)) - 128 * pixel
+        ends are whole ones: the nearest to a line's, and the next to the left or above an arc's."""
+        ends = (position + (0 if position in curved(axis) else unit // 2) for position in (start, end))
+        return sum(end // unit for end in ends) - 128 * pixel
 
     for row in rows:
         for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
@@ -511,7 +518,7 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, sca
             if first is None or not stubs and stub(1, row, first):
                 continue
             if not covered & {(first - 1, row), (first, row)}:
-                nearer = smart and beyond(start, end, first) > 0
+                nearer = smart and beyond(1, start, end, first) > 0
                 covered.add((first if first - 1 < left or nearer and first <= right else first - 1, row))
     for column in columns:
         for start, end in sorted(_dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed)):
@@ -519,7 +526,7 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, sca
             if first is None or not stubs and stub(0, column, first):
                 continue
             if not covered & {(column, first - 1), (column, first)}:
-                nearer = smart and beyond(start, end, first) < 0
+                nearer = smart and beyond(0, start, end, first) < 0
                 covered.add((column, first - 1 if first > bottom or nearer and first - 1 >= top else first))
     return covered
 

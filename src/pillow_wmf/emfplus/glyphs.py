@@ -351,7 +351,8 @@ class GlyphSource(OutlineFont):
         box = slot.outline.get_cbox()
         if ((box.xMax + 63 >> 6) - (box.xMin >> 6)) * ((box.yMax + 63 >> 6) - (box.yMin >> 6)) > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
-        control = self._dropout_control(index) if smoothing is Smoothing.NONE else None
+        programs = smoothing is Smoothing.NONE and not self.postscript
+        control = self._dropout_control(index) if programs else None
         (left, top), size, pixels = _sampled(slot.outline, index, max_pixels, control)
         if not pixels:
             return empty
