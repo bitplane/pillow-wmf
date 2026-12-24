@@ -33,9 +33,9 @@ LEAST = Fraction(1, 1 << 20)
 # Without smoothing, what lies outside of all stems is whole parts of a pixel away from the nearest: so many to a pixel.
 # It gives up this share of what that stem was made wider by. Any from 3/16 to 19/96 does.
 WHOLE, WIDENED = 16, Fraction(3, 16)
-# With smoothing, round letters are as high as flat ones from the first of these scales, in pixels a unit, until they
-# would be higher by a pixel or the second is reached, which is between 0.067 and 0.071.
-FLAT_SCALE, ROUND_SCALE = Fraction(41, 1000), Fraction(7, 100)
+# With smoothing, flat and round letters are as high up to a scale larger by this many pixels a unit. From there an
+# overshoot shows from this part of a pixel on; without smoothing, from the least.
+LATER, SHOWN = Fraction(1, 800), Fraction(3, 8)
 
 
 class Stems(NamedTuple):
@@ -96,19 +96,27 @@ class Zones:
             number("BlueFuzz", cls.fuzz),
         )
 
+    @property
+    def _level(self):
+        """The scale up to which flat and round letters are as high: no zone is higher than a pixel then."""
+        highest = max((high - low for low, high in self.bottoms + self.tops), default=0)
+        level = min(Fraction(self.scale), 1 / Fraction(highest)) if highest else Fraction(self.scale)
+        return Fraction(_nearest(level * 0x10000), 0x10000)
+
     def aligned(self, edge, scale, *, top, smoothed):
         """The whole pixel that an edge goes to at ``scale`` pixels a unit; None for one outside of the zones."""
         for low, high in self.tops if top else self.bottoms:
             if not low - self.fuzz <= edge <= high + self.fuzz:
                 continue
-            if scale < (FLAT_SCALE if smoothed else self.scale):
+            level = self._level
+            if scale <= level + LATER if smoothed else scale < level:
                 return _nearest(high * scale)
             flat, beyond = (low, edge - low) if top else (high, high - edge)
             base, further = _nearest(flat * scale), _nearest(beyond * scale)
-            if smoothed and scale < ROUND_SCALE and beyond * scale < 1:
-                return base
             if beyond >= self.shift:
-                further = max(further, 1)
+                # The first pixels of high overshoots come early, but those as high as a zone have to fill them.
+                early = (1 - SHOWN if smoothed else 1) - beyond * level
+                further = floor(beyond * scale + max(early, 0))
             return base + further if top else base - further
         return None
 

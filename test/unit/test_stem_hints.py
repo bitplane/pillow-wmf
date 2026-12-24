@@ -227,6 +227,39 @@ def test_smoothed_overshoots_show_in_large_letters(stem, em, place):
     assert grid([stem], em, zones=ZONES, smoothed=True)(edge) == pytest.approx([place], abs=0.02)
 
 
+# How many pixels higher Windows draws tops that are so many units above the line of a zone of 40 units.
+@pytest.mark.parametrize("blue_scale", [0.03, 0.08])
+@pytest.mark.parametrize(
+    ("smoothed", "em", "expected"),
+    [
+        (False, 24, {0: 0, 7: 0, 36: 0}),
+        (False, 26, {0: 0, 6: 0, 7: 1, 36: 1}),
+        (False, 52, {7: 1, 36: 1}),
+        (False, 75, {18: 1, 20: 2}),
+        (False, 53, {7: 1, 30: 1, 36: 2}),
+        (False, 81, {5: 0, 6: 0, 16: 1, 18: 2, 30: 2, 36: 3}),
+        (False, 92, {5: 0, 6: 1, 14: 1, 15: 2, 26: 2, 30: 3}),
+        (True, 26, {0: 0, 36: 0}),
+        (True, 28, {30: 0, 36: 1}),
+        (True, 44, {18: 0, 20: 1, 36: 1}),
+        (True, 58, {11: 0, 12: 1, 30: 1, 36: 2}),
+        (True, 86, {5: 0, 6: 1, 20: 1, 23: 2, 30: 2, 36: 3}),
+    ],
+)
+def test_overshoots_grow_from_the_size_at_which_their_zone_fills_a_pixel(blue_scale, smoothed, em, expected):
+    zones = Zones(tops=((700, 740),), scale=blue_scale)
+
+    def top(beyond):
+        return grid([(520, 700 + beyond)], em, zones=zones, smoothed=smoothed)(700 + beyond)[0]
+
+    assert {beyond: round(top(beyond) - top(0)) for beyond in expected} == expected
+
+
+def test_overshoots_show_at_the_size_at_which_their_zone_fills_a_pixel():
+    zones = Zones(bottoms=((-40, 0),), scale=0.08)
+    assert [grid([(-beyond, 180)], 25, zones=zones)(-beyond) for beyond in (0, 5, 7, 36)] == [[0], [0], [-1], [-1]]
+
+
 @pytest.mark.parametrize("value", [None, [], [1], [float("inf"), 5], ["a", 3], [20, 10]])
 def test_zones_that_make_no_sense_are_left_out(value):
     zones = Zones.read(type("Private", (), {"BlueValues": value, "BlueScale": float("nan"), "StdVW": value}))
