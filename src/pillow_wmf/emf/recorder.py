@@ -68,7 +68,7 @@ from ..limits import (
 from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
 from ..mapping import fixed as to_fixed
 from ..numeric import float32, int32
-from ..objects import BitmapData, FontRequest, RegionGeometry
+from ..objects import BitmapData, FontRequest, PlayedSource, RegionGeometry
 from ..paint import uses_source
 from ..raster import RasterContext
 from ..raster_state import (
@@ -94,7 +94,6 @@ from . import bitmaps, fixed, text, variable
 from .dib import (
     BRUSH_MARKER,
     DEFAULT_MEMORY_BITMAP,
-    PlayedSource,
     UnsizedLines,
     device_bitmap,
     device_pattern,
@@ -442,9 +441,9 @@ class Recorder(TraceContext):
 
     def fail(self, call: Call) -> None:
         a = call.kwargs
-        if call.name in ("stretch_dib", "set_dib_to_device"):
+        if call.name in ("stretch_dib", "set_dib_to_device") or _from_wmf(a):
             try:
-                *_, faults = recorded_dib(a["source"], a["color_usage"])
+                *_, faults = recorded_dib(a["source"], a.get("color_usage", 0))
             except RejectedBitmap:
                 return
             if faults:  # Otherwise it is only the player that makes nothing of the bitmap.
@@ -1583,9 +1582,17 @@ class Recorder(TraceContext):
         pass  # Playback's per-record font scales; a recording DC derives its own.
 
     def _record_dib_bit_blt(self, a, state, records):
+        if _from_wmf(a):
+            self._record_dib_stretch_blt({**a, "src_width": a["width"], "src_height": a["height"]}, state, records)
+            return
         self._blit(bitmaps.BitBlt, a, state, records, extra={"rop": a["rop"]})
 
     def _record_dib_stretch_blt(self, a, state, records):
+        if _from_wmf(a):
+            # Windows plays it with StretchDIBits, which counts the rows from the bottom.
+            src_y = abs(dib_height(a["source"].data) or 0) - a["src_y"] - a["src_height"]
+            self._record_stretch_dib({**a, "src_y": src_y, "color_usage": 0}, state, records)
+            return
         if a["source"] is None or not uses_source(a["rop"]):
             self._record_pat_blt(a, state, records)
             return
@@ -1766,6 +1773,12 @@ _PATH_CALLS = frozenset(
 
 # The reference display's colour depth.
 REFERENCE_BITS = 32
+
+
+def _from_wmf(a) -> bool:
+    """Whether these are the arguments of a transfer that a WMF record with a DIB asks for."""
+    source = a.get("source")
+    return isinstance(source, PlayedSource) and not isinstance(source.record, bitmaps.BitmapRecord)
 
 
 def _legacy_source(bitmap: BitmapData) -> BitmapData | None:

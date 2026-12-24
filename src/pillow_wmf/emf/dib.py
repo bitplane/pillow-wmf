@@ -2,7 +2,7 @@
 
 import math
 import struct
-from dataclasses import dataclass, replace
+from dataclasses import replace
 
 from ..binary import FormatError, ResourceLimitError
 from ..bitmap import RejectedBitmap, RGBBitmap, encode_dib24, read_dib, read_pattern_dib
@@ -111,30 +111,6 @@ DEFAULT_MEMORY_BITMAP = BitmapData(
 )
 # The same for a transfer that reads no bitmap. It draws, which one that reads the default bitmap does not.
 UNREAD_BITMAP = replace(DEFAULT_MEMORY_BITMAP)
-
-
-@dataclass(frozen=True, eq=False)
-class PlayedSource(BitmapData):
-    """The source of a transfer that is played, whose call names pixels of the bitmap.
-
-    Windows has it in a device context with a transform, from which a recording DC writes ``bitmap`` with
-    the rectangle and the transform of the ``record``.
-    """
-
-    bitmap: BitmapData
-    record: object
-
-    @classmethod
-    def of(cls, record, bitmap: BitmapData, drawn: BitmapData | None = None) -> "PlayedSource":
-        """``drawn`` is what the call transfers, if it isn't the bitmap."""
-        drawn = drawn or bitmap
-        return cls(drawn.format, drawn.data, bitmap, record)
-
-    def __eq__(self, other):
-        """It stands for the bitmap that is transferred."""
-        return isinstance(other, BitmapData) and (self.format, self.data) == (other.format, other.data)
-
-    __hash__ = BitmapData.__hash__
 
 
 def source_rectangle(transform, x, y, width, height) -> tuple[int, int, int, int] | None:

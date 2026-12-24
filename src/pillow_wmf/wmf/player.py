@@ -8,6 +8,7 @@ from ..bitmap import RejectedBitmap, read_dib
 from ..constants import BS_PATTERN, ETO_PDY
 from ..execution import REFERENCES
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
+from ..objects import PlayedSource
 from ..paint import uses_source
 from ..playback import Omission as Omission
 from ..playback import Omissions, PlaybackError, Player, SaveLevels
@@ -191,6 +192,8 @@ class Playback(Player):
         """Without a usable bitmap nothing is drawn, whatever the operation, except by STRETCHDIB."""
         arguments = self.arguments(index, record)
         bitmap = arguments["source"]
+        if bitmap is not None and record.kind in (RecordType.DIBBITBLT, RecordType.DIBSTRETCHBLT):
+            arguments["source"] = PlayedSource.of(record, bitmap)
         fails = (
             bitmap is not None
             and (record.kind != RecordType.STRETCHDIB or uses_source(arguments["rop"]))
