@@ -17,17 +17,17 @@ from pillow_wmf.objects import GlyphIndices, UnicodeText
 
 FONTS = Path(__file__).parents[1] / "fonts"
 OUTLINE, RASTER, VECTOR = "Pillow WMF Test", "Pillow WMF Raster", "Pillow WMF Several"
-WHOLE = "Pillow WMF Test Whole"
+WHOLE, SUBSTITUTED = "Pillow WMF Test Whole", "Pillow WMF Kerning"
 ACROSS, DOWN = (80, 150), (150, 80)  # The window of a square viewport, stretched across or down.
 TA_RIGHT, TA_CENTER, TA_BASELINE = 2, 6, 24
 
 
-def _whole_advances():
-    """The layout face with the characters by which GDI finds that a face steps by whole device advances."""
-    with TTFont(FONTS / "layout.ttf") as font:
+def _whole_advances(name="layout", family=WHOLE):
+    """A face with the characters by which GDI finds that a face steps by whole device advances."""
+    with TTFont(FONTS / f"{name}.ttf") as font:
         for record in font["name"].names:
             if record.nameID in (1, 3, 4):
-                record.string = WHOLE
+                record.string = family
         for table in font["cmap"].tables:
             table.cmap |= {ord('"'): "B", ord("M"): "A", ord("d"): "B", ord("r"): "B"}
         stream = BytesIO()
@@ -262,10 +262,12 @@ def test_glyph_indices_step_like_their_characters(fonts):
 
 
 @pytest.mark.parametrize("turn", (0, UP))
-@pytest.mark.parametrize("family,same", (("Arial", True), ("MS Sans Serif", True), ("Liberation Sans", False)))
-def test_code_page_text_goes_by_the_substitutions_of_the_named_face_alone(family, same, turn):
-    # Liberation Sans draws all three. Only its own name tells that Windows' face has Latin substitutions.
+@pytest.mark.parametrize("whole", (True, False))
+def test_a_face_with_latin_substitutions_and_whole_advances_places_code_page_text_as_any_other(whole, turn):
+    # Windows' own text fonts are such faces: Arial, Times New Roman and Courier New.
+    face = _whole_advances("kerning", SUBSTITUTED) if whole else FontFace.from_path(FONTS / "kerning.ttf")
+    fonts = FontCollection([face])
     encoded, wide = (
-        _drawn(FontCollection([]), family, -9, turn, ACROSS, (20, 110), (0, 0), text) for text in (b"ABAB", "ABAB")
+        _drawn(fonts, SUBSTITUTED, -9, turn, ACROSS, (20, 110), (0, 0), text) for text in (b"ABAB", "ABAB")
     )
-    assert (encoded.tobytes() == wide.tobytes()) is same
+    assert (encoded.tobytes() == wide.tobytes()) is whole

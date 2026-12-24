@@ -134,8 +134,7 @@ class TextPreparation(LanguagePackText):
             alignment ^= 2
         characters, glyph_indices, advances, vertical_advances = self._text(args, request, face)
         explicit = bool(advances)
-        # The tables of a stand-in tell nothing about Windows' face.
-        coded = isinstance(args["text"], EncodedText) and self._named(request, face)
+        coded = isinstance(args["text"], EncodedText)
         language_pack, reversed_reading = self._language_pack(options, characters, face, coded)
         if language_pack and not self.measuring and not isinstance(face, BitmapFontFace):
             # It asks for the current position and starts there; GDI gives it whole logical units.
