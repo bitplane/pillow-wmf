@@ -81,6 +81,8 @@ class TextRun:
     advances: tuple[int, ...] = ()
     vertical_advances: tuple[int, ...] = ()
     options: int = 0
+    # Whether the text is of a WMF, in bytes of a code page. That of an EMF counts as Unicode text.
+    coded: bool = False
     # The quarter turns a raster run takes on the page, or None.
     turns: int | None = None
     # The runs the language pack finds in it, from left to right, unless they keep their order, and the

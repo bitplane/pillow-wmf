@@ -168,6 +168,8 @@ def language_flags(character):
             every = bytes(range(256))
             pages = [page for page, _ in SINGLE_BYTE_CHARSETS.values()] + list(CODECS)
             _code_page_characters = frozenset("".join(decode_single_byte(every, page) for page in pages))
+        if character == "\u2002":
+            return NEUTRAL
         if character not in _code_page_characters:
             return None
         if 0x0E00 <= codepoint < 0x0E80 or character in _COMPLEX_SYMBOLS or unicodedata.category(character) == "Cf":

@@ -203,7 +203,7 @@ class OutlineFont:
             grids = offset_grids(scale.turn, cleartype=self._cleartype())
         return self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
 
-    def _scan(self, index, max_pixels):
+    def _scan(self, index, max_pixels, across=True):
         """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""
         index, contours, closed = self._scan_contours(index)
         if not contours:
@@ -215,5 +215,5 @@ class OutlineFont:
         scale = self._glyph_scaler(index)
         if scale.diagonal and not self.postscript:
             contours = [[(x + 1, *rest) for x, *rest in contour] for contour in contours]
-        pixels = scan_outline(contours, closed=closed, **self._dropout_control(index))
+        pixels = scan_outline(contours, closed=closed, across=across, **self._dropout_control(index))
         return pixel_mask(self._finished(pixels, index), index, max_pixels)

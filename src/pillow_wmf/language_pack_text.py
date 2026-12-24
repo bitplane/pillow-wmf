@@ -45,6 +45,7 @@ def _reading_steps(advances, widths, backward):
 # The charsets of raster and vector faces whose text Uniscribe does not analyse.
 _UNANALYSED_CHARSETS = frozenset((2, 128, 129, 130, 134, 136, 255))
 _TOP_LEFT = TextAlignment()
+_WESTERN_SCRIPTS = {"CYRILLIC": "cyrl", "GREEK": "grek"}
 
 
 def _drawn_apart(face):
@@ -91,6 +92,12 @@ def with_blanks(characters, blanks):
     return "".join(" " if index in blanks else character for index, character in enumerate(characters))
 
 
+def _substitutes(face, script):
+    """Whether a face's GSUB table has a western script of its own; others count as Latin."""
+    tag = _WESTERN_SCRIPTS.get(script)
+    return tag is None or tag in face.substituted_scripts
+
+
 def script_runs(face, characters):
     """The runs of a script each that the language pack draws ``characters`` in, left to right, each in its own part."""
     apart, runs = _drawn_apart(face), []
@@ -101,7 +108,7 @@ def script_runs(face, characters):
             # Hangul and the complex scripts have shaping engines of their own, whatever tables the face has.
             shaped = script == HANGUL or any(language_flags(character) == COMPLEX for character in text)
             # A vertical face's characters get their glyphs from GDI, which knows its other forms.
-            glyphs = shaped or face.turned is None and not apart(text, False, control)
+            glyphs = shaped or face.turned is None and _substitutes(face, script) and not apart(text, False, control)
             runs.append(Run(False, tuple(indices), len(runs), glyphs=glyphs, control=control))
     return runs
 
@@ -268,8 +275,8 @@ class LanguagePackText(TextRuns):
         glyph's cell, the advance plus the font's overhang (the italic slant
         and the bold pixel), rounded, less the overhang rounded. Along the
         run, in reading order, it maps the running total of those widths to
-        whole device pixels and back to logical units, each by MulDiv; the
-        advances are the differences. The positions in ``blanks`` draw without
+        whole device pixels of the page and back to logical units, each by
+        MulDiv; the advances are the differences. The positions in ``blanks`` draw without
         an advance. GDI measures along the baseline, Uniscribe by the page's
         horizontal scale even where the run is turned.
 
@@ -301,7 +308,8 @@ class LanguagePackText(TextRuns):
             advanced=self.mapping.graphics_mode == GM_ADVANCED,
             aspect=self.font_aspect(request, face),
         )
-        scale = abs(Fraction(sx))
+        # Uniscribe knows nothing of a world transform, through which metafiles' records are played.
+        scale, page = abs(Fraction(sx)), abs(Fraction(self.mapping.page_scale[0]))
         along, _ = self.baseline_scales(request)
 
         def logical(device):
@@ -327,7 +335,7 @@ class LanguagePackText(TextRuns):
             for index in reversed(one.indices) if one.backward else one.indices:
                 if one.glyphs:
                     total += cached[index]
-                    end = round_away(round_away(total * scale) / scale)
+                    end = round_away(round_away(total * page) / page)
                 else:
                     total += advances[index] + Fraction(spaces[index], 16)
                     end = logical(total)
@@ -557,7 +565,10 @@ class LanguagePackText(TextRuns):
         position = None
         if alignment.updates:
             position = end if alignment.half_centered else tuple(map(add, origin, alignment.onward(end)))
-        return TextLayout(glyphs, space.background, position, space.decorations + decorations, parts=parts)
+        if general or run.turns or run.request.escapement % 3600:
+            # A level run's rules are those of its parts alone.
+            decorations = space.decorations + decorations
+        return TextLayout(glyphs, space.background, position, decorations, parts=parts)
 
     def _multi_part_vector_text(self, run, explicit):
         """Lay out a turned vector run that the language pack draws in parts (see ``visual_runs``).
