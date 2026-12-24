@@ -1,24 +1,28 @@
 """An EMF+ file played into a recorder gives a file that draws the same, and with ``as_windows`` the same file."""
 
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path as File
 
 import pytest
+from PIL import Image
 from test_emfplus_recorder import RECORDINGS, objects, read, recorded, without_slots
 
 from pillow_wmf import Metafile, UnsupportedOperation, emf, play
 from pillow_wmf.emf import fixed as gdi
+from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.transform import natural_size
 from pillow_wmf.emf.variable import Comment
-from pillow_wmf.emfplus import Graphics, Points, Recorder, UnknownRecord, Writer, fixed, replay, system
+from pillow_wmf.emfplus import Graphics, Points, Recorder, UnknownRecord, Writer, fixed, player, replay, system
 from pillow_wmf.emfplus.brushes import SolidBrush
-from pillow_wmf.emfplus.constants import VERSION_1, PixelFormat, SmoothingMode, UnitType
+from pillow_wmf.emfplus.constants import VERSION_1, CompositingMode, PixelFormat, SmoothingMode, UnitType
 from pillow_wmf.emfplus.drawing import DrawImagePoints, DrawString, FillRects
 from pillow_wmf.emfplus.effects import Blur
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
+from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.emfplus.validation import NO_OBJECT, file_header
 from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.mapping import ReferenceDevice
@@ -294,15 +298,129 @@ def test_a_wmf_goes_in_as_an_image(name):
     assert drawn(ours) == drawn(data, rect=(1, 2, 14, 15))
 
 
-def test_only_a_new_recorder_takes_the_records_of_a_file():
-    file = file_of(fill((0, 0, 4, 4)))
-    used = recorder_like(file)
-    used.fill_rectangle(RED, (0, 0, 5, 5))
-    for recorder, rect in ((used, None), (recorder_like(file), (0, 0, 8, 8))):
-        before = recorder.to_bytes()
-        with pytest.raises(UnsupportedOperation, match="a new emfplus.Recorder alone so far"):
-            play(file, recorder, rect=rect)
-        assert recorder.to_bytes() == before
+def one_to_one(file, monkeypatch, size):
+    """A made file drawn in the pixels that it was recorded in, where its frame would scale by a rounding."""
+    monkeypatch.setattr(player, "emf_plus_transform", lambda *_: Matrix())
+    try:
+        return drawn(file, size)
+    finally:
+        monkeypatch.undo()
+
+
+def disturbed(recorder):
+    """The recorder with something in it, and a state that must not get into a file that it plays."""
+    recorder.fill_rectangle(RED, (400, 400, 1, 1))
+    recorder.rotate_world_transform(20)
+    recorder.set_page_unit(UnitType.INCH)
+    recorder.set_page_scale(2)
+    recorder.set_smoothing_mode(SmoothingMode.ANTI_ALIAS_8X8)
+    recorder.set_compositing_mode(CompositingMode.SOURCE_COPY)
+    recorder.set_rendering_origin(3, 5)
+    return recorder
+
+
+@pytest.mark.parametrize("rect", [(5, 7, 150, 120), None])
+@pytest.mark.parametrize(
+    ("name", "whole"),
+    [
+        ("antialias-caps", False),
+        ("brushes-path-gradients", False),
+        ("brushes-textures", False),
+        ("clipping-containers", False),
+        ("coordinates-dpi", False),
+        ("coordinates-page-units-device", False),
+        ("get-dc-pens", True),
+        ("get-dc-saved", True),
+    ],
+)
+def test_a_file_is_a_part_of_a_recording(name, whole, rect, monkeypatch):
+    file = Metafile.from_bytes((SHEETS / f"emfplus-{name}.emf").read_bytes())
+    recorder = disturbed(recorder_like(file, frame=(0, 0, 20000, 20000)))
+    state = recorder._state
+    play(file, recorder, rect=rect)
+    assert recorder._state == state
+    assert not recorder._saved
+    ours, size = Metafile.from_bytes(recorder.to_bytes()), (160, 130)
+    assert (kinds(ours)[-3:-1] == ["Object", "DrawImagePoints"]) == whole
+    assert one_to_one(ours, monkeypatch, size) == drawn(file, size, rect=rect or (0, 0, *natural_size(file.header)))
+
+
+def test_the_clip_of_the_recording_holds_for_a_file_in_it(monkeypatch):
+    file = file_of(fixed.ResetClip(), fill((0, 0, 16, 16)))
+    recorder = recorder_like(file)
+    recorder.set_clip_rect((0, 0, 4, 16))
+    play(file, recorder, rect=(0, 0, 16, 16))
+    recorder.fill_rectangle(BLUE, (2, 0, 8, 16))
+    pixels = one_to_one(Metafile.from_bytes(recorder.to_bytes()), monkeypatch, (16, 16))[:48]
+    assert pixels == b"\xff\0\0" * 2 + b"\0\0\xff" * 2 + b"\xff" * 36
+
+
+@pytest.mark.parametrize("rect", [(5, 2, 5, 12), (12, 2, 5, 12), (5, 12, 12, 2)])
+def test_nothing_is_drawn_in_a_rectangle_without_an_area(rect):
+    plain = emf.Metafile.build((gdi.Rectangle(2, 2, 12, 12),), bounds=(0, 0, 15, 15), frame=FRAME, device=DEVICE)
+    placeable = (SHEETS.parent / "wmf/emfplus-rare-placeable.wmf").read_bytes()
+    for file in (file_of(fill((0, 0, 9, 9))), plain, placeable):
+        recorder = Recorder(frame=FRAME, device=DEVICE)
+        assert not play(file, recorder, rect=rect)
+        assert not kinds(Metafile.from_bytes(recorder.to_bytes()))
+        assert set(drawn(file, rect=rect)) == {255}
+
+
+def test_a_get_dc_for_nothing_makes_no_image():
+    private = Comment(b"another program")
+    writer = Writer()
+    writer.add(fill((0, 0, 4, 4)))
+    writer.get_dc(private)
+    writer.add(fill((4, 4, 4, 4)))
+    file = finish(writer)
+    recorder = recorder_like(file)
+    assert not play(file, recorder, rect=(1, 1, 9, 9))
+    ours = Metafile.from_bytes(recorder.to_bytes())
+    assert private in ours.records
+    assert kinds(ours).count("FillRects") == 2
+
+
+def test_an_image_is_placed_in_pixels_whatever_the_unit_of_the_device_is(monkeypatch):
+    file = emf.Metafile.build((gdi.Rectangle(2, 2, 12, 12),), bounds=(0, 0, 15, 15), frame=FRAME, device=DEVICE)
+    recorder = Recorder(frame=FRAME, device=DEVICE, display=False)
+    play(file, recorder, rect=(1, 2, 14, 15))
+    ours = Metafile.from_bytes(recorder.to_bytes())
+    assert one_to_one(ours, monkeypatch, (16, 16)) == drawn(file, rect=(1, 2, 14, 15))
+
+
+def test_a_dual_recorder_makes_gdi_records_of_a_file_in_it():
+    file = file_of(fill((2, 2, 4, 4)), fixed.TranslateWorldTransform(3, 5), fill((2, 2, 6, 4), color=BLUE))
+    recorder = recorder_like(file, dual=True)
+    recorder.fill_rectangle(RED, (0, 0, 1, 1))
+    play(file, recorder, rect=(1, 3, 17, 19))
+    made = recorder.to_bytes()
+    pictures = []
+    for playback in ("gdi", "gdi+"):
+        image = Image.open(BytesIO(made))
+        image.load(playback=playback, size=(15, 15))
+        pictures.append(image.convert("RGB"))
+    assert pictures[0].tobytes() == pictures[1].tobytes()
+    assert pictures[0].getpixel((3, 5)) == (255, 0, 0)
+    assert pictures[0].getpixel((6, 10)) == (0, 0, 255)
+
+
+def test_the_transform_of_a_rectangle_turns_nothing_for_a_dual_recorder():
+    """It is upright but for a rounding, which would make an image a turned one."""
+    file = Metafile.from_bytes((SHEETS / "emfplus-images-bmp-masks.emf").read_bytes())
+    recorder = recorder_like(file, dual=True)
+    play(file, recorder, rect=(5, 7, 132, 134))
+    ours = Metafile.from_bytes(recorder.to_bytes())
+    assert any(isinstance(record, StretchDIBits) for record in ours.records)
+
+
+def test_a_dual_recorder_refuses_a_file_that_it_takes_as_an_image():
+    writer = Writer()
+    writer.get_dc(gdi.Rectangle(2, 2, 12, 12))
+    file = finish(writer)
+    recorder = recorder_like(file, dual=True)
+    play(file, recorder, rect=(0, 0, 8, 8))
+    with pytest.raises(UnsupportedOperation, match="a metafile drawn as an image"):
+        recorder.to_bytes()
 
 
 def test_the_dc_must_be_back():
