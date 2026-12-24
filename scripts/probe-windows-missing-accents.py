@@ -1,0 +1,206 @@
+"""Ask which font draws a combining accent that a font lacks, and its letter, in level, turned and vertical text.
+
+Each of ``missing_accent_cases.cases`` is drawn, and recorded in a metafile. ``windows.json.gz`` has the names of the
+fonts and the texts recorded, and the bounds and sizes of the ink's parts and of the paper, with Windows' own font for
+the accents. No picture of it is kept. Then one of ``stand_ins`` is loaded by that font's name; where Windows takes it
+for the name, which its bytes tell, ``NAME.json.gz`` has the same and ``NAME.zip`` the pictures.
+"""
+
+import argparse
+import ctypes
+import importlib.util
+import re
+import tempfile
+import zipfile
+from io import BytesIO
+from pathlib import Path
+
+import missing_accent_cases as asked
+from PIL import Image
+from windows_wmf_render import bind, private_fonts, reference_surface
+
+
+def _script(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), Path(__file__).with_name(f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+faces, fallback = _script("probe-windows-vertical-faces"), _script("probe-windows-default-fallback")
+SIDE, CENTER, EM = 320, 160, 40
+TAGS = "GDEF", "GPOS", "GSUB", "kern", "morx"
+
+
+def parts(data):
+    """The bounds of each piece of ink and its number of pixels, and the same of all that is not white."""
+    ink = {found.start() for found in re.finditer(rb"[\x00-\x3f]", data)}
+    paper = [divmod(found.start(), SIDE) for found in re.finditer(rb"[^\xff]", data)]
+    found = []
+    while ink:
+        piece, edge = [], [ink.pop()]
+        while edge:
+            at = edge.pop()
+            piece.append(divmod(at, SIDE))
+            for near in (
+                at - SIDE - 1,
+                at - SIDE,
+                at - SIDE + 1,
+                at - 1,
+                at + 1,
+                at + SIDE - 1,
+                at + SIDE,
+                at + SIDE + 1,
+            ):
+                if near in ink:
+                    ink.remove(near)
+                    edge.append(near)
+        found.append(_bounds(piece))
+    return sorted(found), _bounds(paper) if paper else None
+
+
+def _bounds(places):
+    rows, columns = zip(*places, strict=True)
+    return [min(columns), min(rows), max(columns) + 1, max(rows) + 1, len(places)]
+
+
+class Asking:
+    def __init__(self, gdi, dc, bits):
+        self.gdi, self.dc, self.bits = gdi, dc, bits
+        self.fonts, self.api = faces.Fonts(gdi, dc), fallback.Gdi(gdi)
+        integer, pointer = ctypes.c_int, ctypes.c_void_p
+        self.graphics = bind(gdi, "SetGraphicsMode", integer, pointer, integer)
+        self.world = bind(gdi, "SetWorldTransform", integer, pointer, pointer)
+        self.modify = bind(gdi, "ModifyWorldTransform", integer, pointer, pointer, ctypes.c_uint32)
+
+    def bytes_of(self, family, charset):
+        """The bytes of the file of the font that Windows takes for a name."""
+        with self.fonts.chosen(family, EM, charset=charset) as face:
+            size = self.fonts.data(self.dc, 0, 0, None, 0)
+            if size in (0, 0xFFFFFFFF):
+                return face, b""
+            data = ctypes.create_string_buffer(size)
+            self.fonts.data(self.dc, 0, 0, data, size)
+            return face, data.raw
+
+    def numbers(self, family):
+        """The heights and widths of a font at an em of 2048, the sizes of its tables, and its letters' boxes."""
+        with self.fonts.chosen(family, 2048) as face:
+            metric = fallback.TextMetric()
+            self.api.GetTextMetricsW(self.dc, ctypes.byref(metric))
+            tables = {tag: self.fonts.data(self.dc, int.from_bytes(tag.encode(), "little"), 0, None, 0) for tag in TAGS}
+            letters = "ABe \u00e9\u0438\u0300\u0301\u0306\u0323\u304b\u3099"
+            indices = (ctypes.c_uint16 * len(letters))()
+            self.fonts.numbers(self.dc, letters, len(letters), indices, 1)
+            boxes = {letter: self.fonts.glyph_metrics(ord(letter)) for letter in letters}
+            return {
+                "face": face,
+                "metric": metric.describe(),
+                "tables": tables,
+                "missing": [letter for letter, index in zip(letters, indices, strict=True) if index == 0xFFFF],
+                "boxes": boxes,
+            }
+
+    def put(self, dc, case):
+        """Draw a text; the name of the font chosen for it."""
+        family, vertical, turn, text, alignment = case
+        mode, world, angle = asked.TURNS[turn]
+        text, widths = (asked.TEXTS | asked.KANA)[text]
+        self.graphics(dc, 2 if world else mode)
+        if world:
+            self.world(dc, (ctypes.c_float * 6)(*world, CENTER, CENTER))
+        at = 0 if world else CENTER
+        fonts = self.fonts
+        fonts.align(dc, alignment)
+        fonts.mode(dc, 2)
+        fonts.paper(dc, 0x808080)
+        height = 14 if family == asked.BITMAP else -EM
+        handle = fonts.create(
+            height,
+            0,
+            angle,
+            angle,
+            400,
+            0,
+            0,
+            0,
+            128 if vertical else 0,
+            0,
+            0,
+            3,
+            0,
+            ("@" if vertical else "") + family,
+        )
+        previous = fonts.select(dc, handle)
+        try:
+            name = ctypes.create_unicode_buffer(64)
+            fonts.face(dc, 64, name)
+            given = (ctypes.c_int * len(widths))(*widths) if widths else None
+            fonts.draw(dc, at, at, 0, None, text, len(text), given)
+            return name.value
+        finally:
+            fonts.select(dc, previous)
+            fonts.delete(handle)
+            if world:
+                self.modify(dc, None, 1)
+            self.graphics(dc, 1)
+
+    def recorded(self, case):
+        dc = self.api.CreateEnhMetaFileW(self.dc, None, None, None)
+        self.put(dc, case)
+        metafile = self.api.CloseEnhMetaFile(dc)
+        length = self.api.GetEnhMetaFileBits(metafile, 0, None)
+        buffer = ctypes.create_string_buffer(length)
+        self.api.GetEnhMetaFileBits(metafile, length, buffer)
+        self.api.DeleteEnhMetaFile(metafile)
+        return fallback.records(buffer.raw)
+
+    def answers(self, archive=None):
+        result = []
+        for number, case in enumerate(asked.cases()):
+            ctypes.memset(self.bits, 255, SIDE * SIDE * 4)
+            face = self.put(self.dc, case)
+            self.fonts.flush()
+            data = ctypes.string_at(self.bits, SIDE * SIDE * 4)[::4]
+            records = self.recorded(case)
+            result.append([*case, face.removeprefix("@") == case[0], records, *parts(data)])
+            own = {case[0], asked.WINDOWS}
+            names = {record[1].removeprefix("@") for record in records if record[0] == "font"}
+            if archive is not None and names <= own and "kana" not in case[3]:
+                stream = BytesIO()
+                Image.frombytes("L", (SIDE, SIDE), data).save(stream, "PNG")
+                archive.writestr(f"{number}.png", stream.getvalue())
+        return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    output = parser.parse_args().output
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, reference_surface(SIDE, SIDE) as native:
+        paths = []
+        for number, data in enumerate(asked.fonts().values()):
+            paths.append(Path(folder) / f"{number}.{'fon' if data[:2] == b'MZ' else 'ttf'}")
+            paths[-1].write_bytes(data)
+        with private_fonts(paths):
+            asking = Asking(*native)
+            numbers = asking.numbers(asked.WINDOWS)
+            faces.save(output / "windows.json.gz", {"font": numbers, "cases": asking.answers()})
+            for name, data in asked.stand_ins().items():
+                path = Path(folder) / f"{name}.ttf"
+                path.write_bytes(data)
+                with private_fonts([path]):
+                    asking = Asking(*native)
+                    taken = [asking.bytes_of(asked.WINDOWS, charset) for charset in (0, 1, 204)]
+                    ours = [found == data for _, found in taken]
+                    print(name, "taken for its name:", ours, [(face, len(found)) for face, found in taken], flush=True)
+                    if all(ours):
+                        with zipfile.ZipFile(output / f"{name}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+                            answers = asking.answers(archive)
+                        faces.save(output / f"{name}.json.gz", {"font": numbers, "cases": answers})
+    print(f"{len(asked.cases())} cases", flush=True)
+
+
+if __name__ == "__main__":
+    main()
