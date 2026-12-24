@@ -46,7 +46,7 @@ def style_cost(data: bytes, index: int, characters: int) -> StyleCost:
         for tag in ("avar", "GDEF", "MVAR", *(ADVANCES if "CFF2" in font else ())):
             table = font.getTableData(tag) if tag in font else b""
             if table and (at := variation_store(tag, table)):
-                sets.append(_stored_numbers(table, at, axes))
+                sets.append(stored_numbers(table, at, axes))
         if "cvar" in font:
             sets.append(_numbers(font.getTableData("cvar"), 4, 0, len(font.getTableData("cvt ")) // 2, axes))
         if "gvar" in font and "glyf" in font:
@@ -84,7 +84,7 @@ def _numbers(table: bytes, at: int, start: int, points: int, axes: int) -> int:
     return (count & CHANGES) * (points + AXIS_NUMBERS * axes)
 
 
-def _stored_numbers(table: bytes, at: int, axes: int) -> int:
+def stored_numbers(table: bytes, at: int, axes: int) -> int:
     """How many numbers a variation store has. Its parts may share their bytes."""
     places, count = struct.unpack_from(">IH", table, at + 2)
     total = AXIS_NUMBERS * prod(struct.unpack_from(">2H", table, at + places))

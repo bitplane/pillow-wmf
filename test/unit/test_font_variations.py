@@ -2,6 +2,7 @@
 
 import pickle
 import re
+import tracemalloc
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -400,3 +401,22 @@ def test_there_is_an_end_to_the_names_looked_at(build):
     with TTFont(BytesIO(data)) as font:
         assert compared(font) > COMPARED
         assert named_styles(font) == ()
+
+
+def test_there_is_an_end_to_the_places_that_names_share(build):
+    """Each name may be that of thousands of places, and all of them the same ones."""
+
+    def share(font):
+        names = pack(">4H", 4, 5000, 0, 2) + pack(">Hi", 0, 0) * 5000
+        axes = pack(">4s2H", b"wght", 256, 0)
+        table = DefaultTable("STAT")
+        table.data = pack(">4HIHIH", 1, 2, 8, 1, 20, 400, 20 + len(axes), 2) + axes + pack(">H", 800) * 400 + names
+        font["STAT"] = table
+
+    data = edited(build("stat"), share)
+    tracemalloc.start()
+    with TTFont(BytesIO(data)) as font:
+        assert named_styles(font) == ()
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 1 << 23

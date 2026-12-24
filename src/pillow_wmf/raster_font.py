@@ -218,7 +218,7 @@ class RasterFont(RealizedFont):
             # Other than the outlines, the advances are those of an em that is a whole number of pixels wide.
             units = self.font.units_per_EM
             scale = Fraction(rounded(scale * units), units)
-        return rounded(self.design_advances[index] * scale)
+        return rounded(self.design_advances.get(index, 0) * scale)
 
     def _advance(self, index):
         """A glyph's advance in pixels without simulated styles, and the transformed font that draws it unsmoothed,
@@ -493,7 +493,7 @@ class RasterFont(RealizedFont):
 
     def _instructed(self, index, advance) -> bool:
         """Whether instructions have moved anything in the glyph that was loaded last, with this advance."""
-        if advance != floor(self.design_advances[index] * self.plain_scale[0] / 64 + 0.5):
+        if advance != floor(self.design_advances.get(index, 0) * self.plain_scale[0] / 64 + 0.5):
             return True
         points = list(self.font.glyph.outline.points)
         self.font.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
@@ -510,7 +510,7 @@ class RasterFont(RealizedFont):
 
     def _outline(self, index, max_pixels, source):
         glyph = source.glyph(index, max_pixels)
-        units = self.design_advances[index]
+        units = self.design_advances.get(index, 0)
         if self.escapement % 900:
             advance = units * Fraction(self.advance_scale)
         elif self.escapement % 1800 and not self.postscript:

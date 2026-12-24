@@ -31,6 +31,7 @@ from pillow_wmf import (
     RecordingContext,
     SystemFontCollection,
     emfplus,
+    font_tables,
     play,
     render,
     wrapped,
@@ -721,24 +722,101 @@ def with_names(count, size):
     )
 
 
+def variants(selectors, ranges):
+    """A font with a map that has variants instead, the same characters for each selector."""
+    size = 10 + 11 * selectors
+    table = pack(">2H2HI", 0, 1, 3, 0, 12) + pack(">H2I", 14, size + 4 + 4 * ranges, selectors)
+    table += b"".join((0xFE00 + number).to_bytes(3) + pack(">2I", size, 0) for number in range(selectors))
+    return sfnt(tables(font("accent")) | {"cmap": table + pack(">I", ranges) + b"\0\0\x20\xff" * ranges})
+
+
+def postscript(change=lambda top: None):
+    """A variable font with PostScript outlines, its top dictionary changed. Also where the parts of that are."""
+    with TTFont(FONTS / "styles.otf") as source:
+        change(source["CFF2"].cff.topDictIndex[0])
+        file = BytesIO()
+        source.save(file)
+    with TTFont(file) as saved:
+        start = saved.reader.tables["CFF2"].offset
+        places = {key: start + place for key, place in saved["CFF2"].cff.topDictIndex[0].rawDict.items() if place}
+    return bytearray(file.getvalue()), start, places
+
+
+def many_subroutines():
+    data, start, _ = postscript()
+    header, top = unpack_from(">BH", data, start + 2)
+    data[start + header + top : start + header + top + 4] = pack(">I", 1 << 25)
+    return bytes(data)
+
+
+def many_parts():
+    data, _, places = postscript()
+    data[places["FDArray"] : places["FDArray"] + 4] = pack(">I", 1 << 25)
+    return bytes(data)
+
+
+def many_variations(times, items):
+    """The store of the variations has the same ones again and again."""
+
+    def change(top):
+        regions = pack(">2H3h", 1, 1, 0, 0x4000, 0x4000)
+        head = pack(">HIH", 1, 8 + 4 * times, times) + pack(">I", 8 + 4 * times + len(regions)) * times
+        top.VarStore.data = head + regions + pack(">4H", items, 0, 1, 0) + bytes(items)
+        top.VarStore.compile = lambda: None
+
+    return bytes(postscript(change)[0])
+
+
 HOSTILE = {
     "glyphs in glyphs": (lambda: nested(7, 30), "It has a glyph of too many components"),
     "characters": (lambda: mapped(*[(0, 0x10FFFF, 1)] * 1000), "Its characters are mapped more than once"),
+    "variants": (lambda: variants(5, 1024), "Its characters are mapped more than once"),
     "names": (lambda: with_names(1000, 0xFFFE), "Its names are too long"),
+    "subroutines": (many_subroutines, "Its outlines list more than they have"),
+    "parts": (many_parts, "Its outlines list more than they have"),
+    "variations": (lambda: many_variations(1000, 6000), "Its outlines vary in too many ways"),
 }
 
 
-@pytest.mark.parametrize("kind", HOSTILE)
-def test_a_font_that_never_ends_is_left_out(kind):
-    make, problem = HOSTILE[kind]
-    file = carried(make())
+def drawn_with_peak(data):
+    """A page with the font, and the most memory that it took."""
+    file = carried(data)
     drawn_without(carried(font("accent")))
     tracemalloc.start()
     image = render(file, (120, 40), fonts=FontCollection())
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()
+    return image, peak
+
+
+@pytest.mark.parametrize("kind", HOSTILE)
+def test_a_font_that_never_ends_is_left_out(kind):
+    make, problem = HOSTILE[kind]
+    image, peak = drawn_with_peak(make())
     assert image.info["wmf_font_substitutions"][0].reason == f"font in the file left out: {problem}"
     assert peak < 1 << 23
+
+
+def upright_forms(coverage, times=1):
+    """A font with so many lookups of so many parts for vertical text, all with the same glyphs."""
+    script = pack(">H4s5H", 1, b"DFLT", 8, 4, 0, 0, 0xFFFF) + pack(">2H", 1, 0)
+    feature = pack(f">H4s3H{times}H", 1, b"vert", 8, 0, times, *range(times))
+    lookups = pack(f">H{times}H", times, *[2 + 2 * times] * times)
+    lookups += pack(f">3H{times}H", 1, 0, times, *[6 + 2 * times] * times) + pack(">2Hh", 1, 6, 0) + coverage
+    head = pack(">5H", 1, 0, 10, 10 + len(script), 10 + len(script) + len(feature))
+    return changed("accent", "GSUB", head + script + feature + lookups)
+
+
+@pytest.mark.parametrize(
+    ("coverage", "times"),
+    [(pack(">2H", 2, 60) + pack(">3H", 0, 0xFFFF, 0) * 60, 1), (pack(">2H", 1, 0), 200)],
+    ids=["glyphs", "lists"],
+)
+def test_a_layout_that_never_ends_leaves_the_font_out(coverage, times, monkeypatch):
+    monkeypatch.setattr(font_tables, "MOST_NAMED", 1 << 20)
+    image, peak = drawn_with_peak(upright_forms(coverage, times))
+    assert "has a damaged GSUB table" in image.info["wmf_font_substitutions"][0].reason
+    assert peak < 1 << 26
 
 
 def test_an_outline_that_never_ends_is_an_error():
