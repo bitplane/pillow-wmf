@@ -112,6 +112,7 @@ on:
           - rare-forms
           - raster-reading
           - font-edges
+          - font-axes
           - font-links
           - font-links-large
           - clip-box

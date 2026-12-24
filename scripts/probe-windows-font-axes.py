@@ -1,0 +1,229 @@
+"""Observe which design of a variable font GDI draws, and whether an EMF font record's axis values choose it.
+
+For each request of ``axis_cases`` it prints what GDI realizes, asked directly (``CreateFontIndirectExW``) and while it
+plays an EMF with the record (``EnumEnhMetaFile``). The letters of the fonts measure their axes (see ``axis_font.py``),
+so their widths at an em of 1000 pixels give the weight and width drawn:
+
+    NAME direct|played face=F style=S bold=W ascent=N average=N A=(a,b,c) B=(a,b,c) weight=W width=W ink=[...]
+
+``ink`` is the box of what the EMF draws. It also prints what the fonts are enumerated as, with their axes, the font
+records GDI itself writes for the requests, and pictures by GDI+ of a few of the EMFs.
+"""
+
+import argparse
+import ctypes
+import hashlib
+import importlib.util
+import struct
+import sys
+from ctypes import wintypes
+from pathlib import Path
+
+from axis_cases import BARE, NAMED, POSTSCRIPT, logfont, metafile, requests
+from axis_font import BARE_PATH, FONT_PATH, variable_font
+from windows_wmf_render import bind, check, reference_surface, render_emf, render_emf_plus
+
+EM, SIZE, SMALL = 1000, (1800, 1200), 100
+EMR_SELECTOBJECT, EMR_EXTCREATEFONT = 37, 82
+FR_PRIVATE = 0x10
+
+spec = importlib.util.spec_from_file_location("raster_probe", Path(__file__).with_name("probe-windows-raster-fonts.py"))
+raster_probe = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(raster_probe)
+TextMetric = raster_probe.TextMetric
+PTR, INT, BOOL, DWORD, UINT = ctypes.c_void_p, ctypes.c_int, wintypes.BOOL, wintypes.DWORD, wintypes.UINT
+
+
+def text_of(data):
+    return data.decode("utf-16-le", "replace").split("\0")[0]
+
+
+class Gdi:
+    def __init__(self, gdi):
+        self.play_type = ctypes.WINFUNCTYPE(INT, PTR, PTR, PTR, INT, wintypes.LPARAM)
+        self.family_type = ctypes.WINFUNCTYPE(INT, PTR, PTR, DWORD, wintypes.LPARAM)
+        signatures = {
+            "CreateFontIndirectExW": (PTR, PTR),
+            "SelectObject": (PTR, PTR, PTR),
+            "DeleteObject": (BOOL, PTR),
+            "GetCurrentObject": (PTR, PTR, UINT),
+            "GetObjectW": (INT, PTR, INT, PTR),
+            "GetTextFaceW": (INT, PTR, INT, ctypes.c_wchar_p),
+            "GetTextMetricsW": (BOOL, PTR, ctypes.POINTER(TextMetric)),
+            "GetOutlineTextMetricsW": (UINT, PTR, UINT, PTR),
+            "GetCharABCWidthsW": (BOOL, PTR, UINT, UINT, PTR),
+            "SetEnhMetaFileBits": (PTR, UINT, PTR),
+            "PlayEnhMetaFileRecord": (BOOL, PTR, PTR, PTR, UINT),
+            "EnumEnhMetaFile": (BOOL, PTR, PTR, self.play_type, PTR, PTR),
+            "EnumFontFamiliesExW": (INT, PTR, PTR, self.family_type, wintypes.LPARAM, DWORD),
+            "CreateEnhMetaFileW": (PTR, PTR, ctypes.c_wchar_p, PTR, ctypes.c_wchar_p),
+            "CloseEnhMetaFile": (PTR, PTR),
+            "GetEnhMetaFileBits": (UINT, PTR, UINT, PTR),
+            "DeleteEnhMetaFile": (BOOL, PTR),
+            "ExtTextOutW": (BOOL, PTR, INT, INT, UINT, PTR, ctypes.c_wchar_p, UINT, PTR),
+        }
+        for name, (result, *arguments) in signatures.items():
+            setattr(self, name, bind(gdi, name, result, *arguments))
+
+
+def realized(api, dc):
+    """What the selected font is, in one line."""
+    name, metric = ctypes.create_unicode_buffer(64), TextMetric()
+    api.GetTextFaceW(dc, 64, name)
+    api.GetTextMetricsW(dc, ctypes.byref(metric))
+    style = "-"
+    if size := api.GetOutlineTextMetricsW(dc, 0, None):
+        buffer = ctypes.create_string_buffer(size)
+        api.GetOutlineTextMetricsW(dc, size, buffer)
+        names = struct.unpack_from("<4Q", buffer.raw, 200)
+        style = "/".join(text_of(buffer.raw[offset:]) for offset in names)
+    widths = (INT * 6)()
+    found = api.GetCharABCWidthsW(dc, 0x41, 0x42, widths)
+    line = f"face={name.value!r} names={style!r} bold={metric.weight} ascent={metric.ascent}"
+    line += f" average={metric.average_width}"
+    if found:
+        a, b = tuple(widths[:3]), tuple(widths[3:])
+        line += f" A={a} B={b} weight={(a[1] - 20) * 5} width={b[1] / 3:g}"
+        line += f" by-advance={(sum(a) - 200) * 2},{(sum(b) - 100) / 4:g}"
+    held = ctypes.create_string_buffer(420)
+    length = api.GetObjectW(api.GetCurrentObject(dc, 6), 420, held)
+    if length >= 356:
+        signature, count, *values = struct.unpack_from("<II4i", held.raw, 348)
+        line += f" held={length}:{signature:#x},{count},{values}"
+    else:
+        line += f" held={length}"
+    return line
+
+
+def direct(api, dc, fields, data):
+    """The font asked for by CreateFontIndirectExW, None where that refuses it."""
+    request = (logfont(fields, EM).to_bytes() + data).ljust(420, b"\0")[:420]
+    font = api.CreateFontIndirectExW(ctypes.create_string_buffer(request, 420))
+    if not font:
+        return None
+    previous = api.SelectObject(dc, font)
+    try:
+        return realized(api, dc)
+    finally:
+        api.SelectObject(dc, previous)
+        api.DeleteObject(font)
+
+
+def played(api, dc, source):
+    """What is realized after each font the EMF selects."""
+    result = []
+
+    @api.play_type
+    def visit(target, table, record, count, _):
+        kind, _, handle = struct.unpack("<III", ctypes.string_at(record, 12))
+        done = api.PlayEnhMetaFileRecord(target, table, record, count)
+        if kind == EMR_EXTCREATEFONT and not done:
+            result.append("REFUSED")
+        if kind == EMR_SELECTOBJECT and not handle & 0x80000000:
+            result.append(realized(api, target))
+        return 1
+
+    handle = check(api.SetEnhMetaFileBits(len(source), ctypes.create_string_buffer(source)), "SetEnhMetaFileBits")
+    try:
+        api.EnumEnhMetaFile(dc, handle, visit, None, ctypes.byref(wintypes.RECT(0, 0, *SIZE)))
+    finally:
+        api.DeleteEnhMetaFile(handle)
+    return result
+
+
+def ink(image):
+    return image.convert("L").point(lambda value: 255 if value < 128 else 0).getbbox()
+
+
+def written(api, dc, fields, data):
+    """The bytes after the LOGFONT that GDI writes to an EMF."""
+    meta = check(api.CreateEnhMetaFileW(dc, None, None, None), "CreateEnhMetaFileW")
+    request = (logfont(fields, EM).to_bytes() + data).ljust(420, b"\0")[:420]
+    font = api.CreateFontIndirectExW(ctypes.create_string_buffer(request, 420))
+    previous = api.SelectObject(meta, font) if font else None
+    api.ExtTextOutW(meta, 0, 0, 0, None, "AB", 2, None)
+    if previous:
+        api.SelectObject(meta, previous)
+    handle = check(api.CloseEnhMetaFile(meta), "CloseEnhMetaFile")
+    if font:
+        api.DeleteObject(font)
+    size = api.GetEnhMetaFileBits(handle, 0, None)
+    buffer = ctypes.create_string_buffer(size)
+    api.GetEnhMetaFileBits(handle, size, buffer)
+    api.DeleteEnhMetaFile(handle)
+    result, position = [], 0
+    while position + 8 <= size:
+        kind, length = struct.unpack_from("<II", buffer.raw, position)
+        if kind == EMR_EXTCREATEFONT:
+            body = buffer.raw[position + 104 : position + length]
+            result.append((length, text_of(body[:128]), text_of(body[128:192]), body[256:].hex()))
+        position += max(length, 8)
+    return result
+
+
+def enumerated(api, dc, face):
+    @api.family_type
+    def visit(font, metric, kind, _):
+        data, metrics = ctypes.string_at(font, 420), ctypes.string_at(metric, 748)
+        weight = struct.unpack_from("<i", data, 16)[0]
+        names = [text_of(data[start:end]) for start, end in ((28, 92), (92, 220), (220, 284), (284, 348))]
+        vector = struct.unpack_from("<II4i", data, 348)
+        flags = struct.unpack_from("<I", metrics, 60)[0]
+        reserved, count = struct.unpack_from("<II", metrics, 100)
+        axes = []
+        for index in range(min(count, 16) if reserved == 0x08007664 or count <= 16 else 0):
+            minimum, maximum = struct.unpack_from("<ii", metrics, 108 + 40 * index)
+            axes.append((minimum, maximum, text_of(metrics[116 + 40 * index : 148 + 40 * index])))
+        print(
+            f"enumerated {face!r}: {names} weight={weight} kind={kind} flags={flags:#x} vector={vector}"
+            f" axes={reserved:#x},{count},{axes}",
+            flush=True,
+        )
+        return 1
+
+    api.EnumFontFamiliesExW(
+        dc, ctypes.create_string_buffer(logfont({"face": face, "charset": 1}, 0).to_bytes()), visit, 0, 0
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True)
+    output = parser.parse_args().output
+    output.mkdir(parents=True, exist_ok=True)
+    postscript = output / "axes-postscript.otf"
+    postscript.write_bytes(variable_font(POSTSCRIPT, postscript=True))
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    add = bind(gdi, "AddFontResourceExW", INT, ctypes.c_wchar_p, DWORD, PTR)
+    for path in FONT_PATH, BARE_PATH, postscript:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        print(f"font {path.name}: loaded={add(str(path.resolve()), FR_PRIVATE, None)} sha256={digest}", flush=True)
+    cases = requests()
+    with reference_surface(*SIZE) as (gdi, dc, _):
+        api = Gdi(gdi)
+        for face in NAMED, BARE, POSTSCRIPT:
+            enumerated(api, dc, face)
+        for name, (fields, data) in cases.items():
+            print(f"{name} direct {direct(api, dc, fields, data) or 'REFUSED'}", flush=True)
+        for name, (fields, data) in cases.items():
+            source = metafile([(fields, data)], EM, SIZE)
+            for line in played(api, dc, source):
+                print(f"{name} played {line} ink={ink(render_emf(source, *SIZE))}", flush=True)
+        twice = ["named-values-700-100", "named-values-400-150", "named-plain", "named-values-700-100"]
+        source = metafile([cases[name] for name in twice], SMALL, (180, 480))
+        for name, line in zip(twice, played(api, dc, source), strict=False):
+            print(f"together {name} {line}", flush=True)
+        for name in ("named-plain", "named-weight-700", "named-values-700-100", "named-one-value", "named-signature"):
+            print(f"written {name} {written(api, dc, *cases[name])}", flush=True)
+    render_emf(source, 180, 480).save(output / "together.png")
+    for name in ("named-plain", "named-weight-700", "bare-weight-700", "named-values-700-100", "named-values-400-150"):
+        source = metafile([cases[name]], SMALL, (180, 120))
+        render_emf(source, 180, 120).save(output / f"{name}.png")
+        image = render_emf_plus(source, 180, 120)
+        image.save(output / f"{name}-gdiplus.png")
+        print(f"gdiplus {name} ink={ink(image)} gdi={ink(render_emf(source, 180, 120))}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
