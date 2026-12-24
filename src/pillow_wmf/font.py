@@ -16,7 +16,16 @@ import freetype as ft
 from .binary import FormatError
 from .face_metrics import DesignMetrics, ScaledWidths, UprightMetrics, implied_codepages
 from .font_queries import answering
-from .font_scaler import OBLIQUE, bold_reach, default_em_height, driver_matrix, postscript_slant, strike_em, whole_em
+from .font_scaler import (
+    OBLIQUE,
+    bold_reach,
+    default_em_height,
+    driver_matrix,
+    fix,
+    postscript_slant,
+    strike_em,
+    whole_em,
+)
 from .font_tables import (
     Extents,
     LaterTables,
@@ -80,11 +89,12 @@ class _Size:
 
     @cached_property
     def fitted_matrix(self) -> tuple:
-        """The matrix of a scale at the whole-pixel em: across too, where the em is square."""
+        """The matrix of a scale at the whole-pixel em: across too, where the em is square in the driver's 16.16."""
         if self.escapement:
             return self.matrix
-        width = self.whole if self.width == self.height else Fraction(self.width)
-        return Fraction(width) / self.units_per_em, 0, 0, -Fraction(self.whole) / self.units_per_em
+        across, _, _, down = self.matrix
+        whole = Fraction(self.whole) / self.units_per_em
+        return whole if fix(across) == -fix(down) else across, 0, 0, -whole
 
 
 class FontFace:

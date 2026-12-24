@@ -305,20 +305,16 @@ class _Run:
 
     @cached_property
     def aligned_x(self):
-        """Where the alignment starts the run, on the reference point's pixel."""
+        """Where the alignment starts the run, from the reference point's pixel.
+
+        A run whose precise reference point is known starts where ``rounded_pens`` puts it instead.
+        """
         width, horizontal = self.width, self.alignment.horizontal
         if horizontal == TA_RIGHT:
-            if self.precise_origin is not None and self.advances:
-                # Explicit advances: subtract them before rounding the aligned reference
-                # point. Without, the rounded point moves back by whole pixels.
-                return rounded(self.precise_origin[0] - width)
             if self.device_layout or self.placement is not None and _turns(self.transform):
                 return self.x - width  # The device point rounds, not the width.
             return self.x - rounded(width)
         if horizontal == TA_CENTER:
-            if self.precise_origin is not None and self.device_run:
-                # Half the 28.4 advance, toward zero, before rounding the reference point.
-                return rounded(self.precise_origin[0] - Fraction(int(width * 16) // 2, 16))
             if self.mirrored_layout or self.extra_pixel_after:
                 return self.x - rounded(width) // 2
             # Monochrome GDI places cached glyphs at integer origins. Centering an

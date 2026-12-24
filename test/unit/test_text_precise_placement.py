@@ -9,14 +9,19 @@ were the controlled ones here and renamed copies of Liberation Serif with
 chosen cmaps; the cases below rebuild those cmaps on the digit face.
 """
 
+from fractions import Fraction
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables._c_m_a_p import cmap_format_4
+from PIL import ImageOps
 
 from pillow_wmf import FontCollection, FontFace, Recorder, render
+from pillow_wmf.constants import TA_BASELINE, TA_CENTER
+from pillow_wmf.text_transform import mirrored_advances
 from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
@@ -231,3 +236,35 @@ def test_character_extra_adds_to_the_precise_reference_point(x, extra, precise, 
     image = render(recorder.to_bytes(), (128, 128), fonts=FontCollection([FontFace(mapping(CP1252))])).convert("RGB")
     columns, rows = range(precise + 17, precise + 31), range(0, 14)
     assert placement(image, columns, rows, (18, 0), (37, 0)) == {"precise": True, "whole": False}
+
+
+def test_a_centred_run_goes_back_by_half_its_device_length():
+    """Three advances of 5 pixels, where 36 logical units would be 15.36: half of 15, rounded up, as in text-centred."""
+    fonts = FontCollection([FontFace(mapping(CP1252))])
+
+    def start(alignment):
+        recorder = Recorder()
+        recorder.set_background_mode(1)
+        recorder.set_text_alignment(alignment)
+        recorder.set_window_extent(300, 300)
+        font = Font(height=-24, weight=400, quality=3, face_name=b"Pillow WMF Digits".ljust(32, b"\0"))
+        recorder.select_object(recorder.create_font(font))
+        recorder.ext_text_out(100, 150, b"111")
+        return ImageOps.invert(render(recorder.to_bytes(), (128, 128), fonts=fonts).convert("L")).getbbox()[0]
+
+    assert start(TA_BASELINE) - start(TA_BASELINE | TA_CENTER) == 8
+
+
+@pytest.mark.parametrize("whole,expected", [(False, ((12, 11), None)), (True, ((0, 0), [80, 80]))])
+def test_a_mirrored_run_goes_by_whole_device_advances_too(whole, expected):
+    """5 pixels are 12 logical units of 0.4267 pixels, but 5.12 pixels again."""
+    letters = [(SimpleNamespace(advance=lambda index: (80 << 32, 0)), 1)] * 2
+    assert mirrored_advances(letters, (0, 0), 128 / 300, whole) == expected
+
+
+@pytest.mark.parametrize("height,width,square", [(8.2286, 8.2184, True), (10.0396, 10.0247, False)])
+def test_an_em_whose_scales_the_driver_holds_alike_is_square(height, width, square):
+    """Both are 539/65536 pixels to a unit, but the others 658 and 657: as in emf-text-centred and emf-text-path."""
+    across, _, _, down = FontFace.from_path(FONTS / "layout.ttf").at_size(height, width=width).scan_masks.matrix
+    whole = Fraction(round(height), 1000)
+    assert -down == whole and (across == whole) is square
