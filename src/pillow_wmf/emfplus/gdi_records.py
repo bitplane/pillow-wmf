@@ -14,7 +14,6 @@ from ..constants import (
     BS_DIBPATTERN,
     BS_NULL,
     GM_ADVANCED,
-    MM_TEXT,
     PS_ALTERNATE,
     PS_DASHDOTDOT,
     PS_GEOMETRIC,
@@ -80,7 +79,8 @@ class GdiRecords(GdiPlusRecords, Playback):
             return False
         x, y = self.rect[:2]
         if self.parent is not None:
-            x, y = self._mapped(self.parent).device_point(x, y)
+            mapping = Mapping.pixels(graphics_mode=GM_ADVANCED, world=self.parent)
+            x, y = mapping.device_point(x, y)
         self.invoke(-1, RecordType.HEADER, "set_brush_origin", {"x": x, "y": y})
         self._select(-1, RecordType.HEADER, self._stock_font(-1, RecordType.HEADER, SYSTEM_FONT))
         return True
@@ -152,15 +152,9 @@ class GdiRecords(GdiPlusRecords, Playback):
         if 0 < record.object_index < len(self.slots):
             self.slots[record.object_index] = self.invoke(index, record.kind, name, arguments)[1]
 
-    @staticmethod
-    def _mapped(world) -> Mapping:
-        return Mapping(
-            mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=GM_ADVANCED, world=world
-        )
-
     @property
     def _mapping(self) -> Mapping:
-        return self._mapped(self.transform.device)
+        return Mapping.pixels(graphics_mode=GM_ADVANCED, world=self.transform.device)
 
     def cosmetic(self, width: int) -> bool:
         """Whether a pen is at most one pixel wide, measured over 128 pixels of a row.

@@ -15,7 +15,7 @@ extents from the header's millimetre size, not from a display's DPI.
 from copy import copy
 from fractions import Fraction
 
-from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT
+from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC
 from ..mapping import IDENTITY_TRANSFORM, Mapping, ReferenceDevice
 from ..numeric import float32
 from ..playback import PlaybackError
@@ -144,13 +144,7 @@ class PlaybackTransform:
         # Playback realizes a right-to-left layout in the hidden DC's page,
         # mirrored about the metafile's reference device width as a DC
         # mirrors its window origin; the target's own layout is unchanged.
-        self.page = MetafilePage(
-            mode=MM_TEXT,
-            window_extent=(1, 1),
-            viewport_extent=(1, 1),
-            device=device,
-            surface_width=header.device[0],
-        )
+        self.page = MetafilePage.pixels(device=device, surface_width=header.device[0])
         self.world: Transform = IDENTITY_TRANSFORM
         self.device: Transform = self.fit
 

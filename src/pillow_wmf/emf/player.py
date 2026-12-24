@@ -27,7 +27,6 @@ from ..constants import (
     ETO_OPAQUE,
     ETO_PDY,
     GM_ADVANCED,
-    MM_TEXT,
     OPAQUE,
     R2_COPYPEN,
     RGN_COPY,
@@ -704,9 +703,7 @@ def turned_region(rectangles, fit) -> RegionOutline | None:
     Each corner goes to a whole pixel first. None if GDI cannot create the region.
     """
     world = *fit[:4], *map(float, map(whole_pixels, fit[4:]))
-    mapping = Mapping(
-        mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=GM_ADVANCED, world=world
-    )
+    mapping = Mapping.pixels(graphics_mode=GM_ADVANCED, world=world)
     contours = tuple(
         [tuple(16 * value for value in mapping.device_point(*point)) for point in loop]
         for loop in region_outlines(rectangles)
