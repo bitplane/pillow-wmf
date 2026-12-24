@@ -1,4 +1,5 @@
 from itertools import product
+from random import Random
 
 import pytest
 
@@ -7,6 +8,7 @@ from pillow_wmf.bitmap import RGBBitmap, encode_dib, encode_dib24, read_dib
 from pillow_wmf.bitmap16 import encode_bitmap16
 from pillow_wmf.blit import BlitAxis, StretchAxis
 from pillow_wmf.constants import BLACKONWHITE, WHITEONBLACK
+from pillow_wmf.paint import rop3
 from pillow_wmf.raster_paint import RasterPainter
 from pillow_wmf.transfer import NOTHING, FailedTransfer, PatternTransfer, SourceTransfer
 from pillow_wmf.wmf.objects import BitmapData
@@ -306,6 +308,42 @@ def test_a_clip_moves_the_mask_of_a_brush_a_second_time():
     assert {x for x, _ in _masked_brush(world, bits, clip=(2, 0, 16, 12))} == {4}
     assert {x for x, _ in _masked_brush(world, bits, clip=(12, 0, 16, 12))} == set()
     assert {x for x, _ in _masked_brush(world, bits, clip=(8, 0, 16, 12))} == {11, 14}
+
+
+def test_a_null_brush_draws_through_a_mask_where_no_operation_reads_it():
+    context = RasterContext(2, 1)
+    context.pat_blt(0, 0, 2, 1, 0x42)
+    context.select_object(context.create_brush(1, 0, 0))
+    mask = encode_dib(2, 1, (0, 1), depth=1, colors=((0, 0, 0), (255, 255, 255)))
+    context.mask_blt(0, 0, 2, 1, 0, 0, 0xAAFF0062, None, mask, 0, 0)
+    assert list(context.image.get_flattened_data()) == [(0, 0, 0), (255, 255, 255)]
+
+
+@pytest.mark.parametrize("sourceless", (False, True))
+@pytest.mark.parametrize("top_down", (False, True))
+def test_each_bit_of_a_mask_picks_the_operation_of_its_pixel(sourceless, top_down):
+    """Under a clip with a hole, with the mask further in than the source, and with operations that read all there is."""
+    size = width, height = 23, 9
+    chance = Random(5)
+    page, picture, tile = (
+        RGBBitmap(across, down, chance.randbytes(3 * across * down)) for across, down in (size, (30, 12), (8, 8))
+    )
+    bits = [chance.randrange(2) for _ in range(30 * 14)]
+    mask = encode_dib(30, 14, bits, depth=1, colors=((0,) * 3, (255,) * 3), top_down=top_down)
+    foreground, background = (0x5A0000, 0xA50000) if sourceless else (0xB80000, 0x960000)
+    context = RasterContext(*size)
+    context.dib_bit_blt(0, 0, *size, 0, 0, SRCCOPY, encode_dib24(page))
+    context.select_object(context.create_dib_pattern_brush(5, 0, encode_dib24(tile)))
+    context.exclude_clip_rect(5, 3, 9, 6)
+    source = None if sourceless else encode_dib24(picture)
+    context.mask_blt(0, 0, *size, 2, 1, background << 8 | foreground, source, mask, 4, 3)
+    for x, y in product(range(width), range(height)):
+        expected = page.pixel(x, y)
+        if not (5 <= x < 9 and 3 <= y < 6):
+            operation = foreground if bits[(y + 3) * 30 + x + 4] else background
+            read = (0, 0, 0) if sourceless else picture.pixel(x + 2, y + 1)
+            expected = rop3(operation, tile.pixel(x % 8, y % 8), read, expected)
+        assert context.image.getpixel((x, y)) == expected, (x, y)
 
 
 def test_a_turned_two_colour_picture_keeps_thin_lines_of_the_winning_colour():

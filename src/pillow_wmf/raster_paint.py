@@ -3,7 +3,7 @@
 from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from functools import cached_property, lru_cache, partial, reduce
+from functools import cache, cached_property, lru_cache, partial, reduce
 from itertools import chain, islice, pairwise
 from operator import and_, attrgetter, itemgetter, or_
 from struct import iter_unpack
@@ -22,6 +22,7 @@ from .constants import (
     COLORONCOLOR,
     ETO_CLIPPED,
     ETO_OPAQUE,
+    FLOODFILLSURFACE,
     HALFTONE,
     PS_NULL,
     PS_USERSTYLE,
@@ -36,7 +37,7 @@ from .flood import flood_spans
 from .geometry import Box, DevicePath, Outlines, Point, Polygon, made, sides, spans_within, union
 from .gradient import triangle_rows
 from .halftone_alpha import alpha_image
-from .limits import FILTERED_PAINT, MAX_GATHERED_SAMPLES, MIXED_RUN, RUN_WORK, SOLID_RUN
+from .limits import FILTERED_PAINT, FLOOD_WORK, MAX_GATHERED_SAMPLES, MIXED_RUN, RUN_WORK, SOLID_RUN
 from .numeric import int32
 from .paint import pattern_rop2, rop2, rop2_row, rop3, rop3_row
 from .raster_state import Brush, DrawingState
@@ -48,7 +49,7 @@ from .stroke import (
     stroke_reach,
     widened_box,
 )
-from .surface import Surface
+from .surface import ZEROS, Surface
 from .transfer import AlphaTransfer, SourceTransfer
 from .turned_bits import parallelogram
 from .widen import CAP_FLAT, CAP_ROUND, CAP_SQUARE, JOIN_MITER, JOIN_ROUND, PenShape
@@ -67,6 +68,8 @@ BLENDED_PIXELS = 1 << 16
 # A band of rows that is computed at once has at most this many, and this many pixels more than twice those it paints.
 BAND_ROWS = 64
 BAND_PIXELS = 256
+# A flood fill looks for its colour in this many rows at once.
+SEARCHED_ROWS = 16
 # Up to this many pixels of a gradient are faster to paint one by one.
 SINGLE_PIXELS = 6
 
@@ -283,37 +286,38 @@ class RasterPainter:
         # Sample selection depends on one axis only; resolve each column once.
         columns = range(max(0, left), min(self._width, right))
         # Mask positions extrapolate past the source bitmap; sources are padded.
+        marks = background = None
         if mask is not None:
+            background = mask[1]
             mask_horizontal, mask_vertical = horizontal.unlimited(), vertical.unlimited()
-            raw_columns = [mask_horizontal.samples(x, mode) for x in columns]
+            read_mask = mask[0].row_reader(next(iter(mask_horizontal.samples(x, mode)), None) for x in columns)
         column_samples = [clipped_samples(horizontal.samples(x, mode), width) for x in columns]
         cost = len(columns) * (1 if bitmap.direct else FILTERED_PAINT)
         rows = None
-        if reducer is not None and mask is None and blend is None:
+        if reducer is not None and blend is None:
             rows = self._source_rows(
                 reducer, columns, column_samples, source_left, source_right, pad_bounds is not None
             )
         for y in range(max(0, top), min(self._height, bottom)):
             charge_painting(cost)
             if mask is not None:
-                raw_rows = mask_vertical.samples(y, mode)
+                marks = read_mask(next(iter(mask_vertical.samples(y, mode)), None))
             row_samples = clipped_samples(vertical.samples(y, mode), height)
             in_rows = source_top <= y < source_bottom
             if rows is not None:
                 line = rows(row_samples if in_rows and row_samples else None)
-                if line is None or self._combine_row(y, *line, operation, needs_pattern):
-                    continue
+                if line is not None:
+                    self._combine_row(y, *line, operation, marks and marks[line[0] - columns.start :], background)
+                continue
             shown = [coverage[sy * width : (sy + 1) * width] for sy in row_samples] if coverage is not None else ()
             for start, end in clip.spans(y, columns.start, columns.stop):
                 for x in range(start, end):
                     xs = column_samples[x - columns.start]
                     op, op_table = operation, table
                     # The mask covers the transfer rectangle; outside it, its bits are 0.
-                    if mask is not None:
-                        raw_xs = raw_columns[x - columns.start]
-                        if not (raw_rows and raw_xs and mask[0](raw_xs[0], raw_rows[0])):
-                            op = mask[1]
-                            op_table = (op >> 16) & 255
+                    if marks is not None and not marks[x - columns.start]:
+                        op = background
+                        op_table = (op >> 16) & 255
                     if len(xs) == 1 and len(row_samples) == 1:
                         sx, sy = xs[0], row_samples[0]
                         source = bitmap.pixel(sx, sy) if coverage is None or shown[0][sx] else None
@@ -387,24 +391,25 @@ class RasterPainter:
 
         return read
 
-    def _combine_row(self, y, left, source, operation, needs_pattern) -> bool:
-        """Transfer a row of RGB bytes through a ROP3. False if a pixel has no pattern, with nothing done."""
-        table = (operation >> 16) & 255
-        if table == 0xAA or not source:
-            return True  # The destination is unchanged.
-        spans = tuple(self.state.clip.spans(y, left, left + len(source) // 3))
-        patterns = []
-        for start, end in spans if table != 0xCC else ():
-            pattern = self._pattern_row(y, start, end) if needs_pattern else bytes(3 * (end - start))
-            if pattern is None:
-                return False
-            patterns.append(pattern)
-        for number, (start, end) in enumerate(spans):
-            data = source[3 * (start - left) : 3 * (end - left)]
-            if table != 0xCC:
-                data = rop3_row(operation, patterns[number], data, self.surface.row(y, start, end))
-            self.surface.put_row(y, start, data)
-        return True
+    def _combine_row(self, y, left, source, operation, marks=None, background=None) -> None:
+        """Transfer what the clip shows of a row of RGB bytes as ``rop_run`` does."""
+        if marks is None and (operation >> 16) & 255 == 0xAA or not source:
+            return  # The destination is unchanged.
+        for start, end in self.state.clip.spans(y, left, left + len(source) // 3):
+            part = marks and marks[start - left : end - left]
+            self.rop_run(y, start, source[3 * (start - left) : 3 * (end - left)], operation, part, background)
+
+    def rop_run(self, y, left, source, operation, marks=None, background=None) -> None:
+        """Transfer a run of RGB bytes through a ROP3, or a ``background`` one for the pixels whose ``marks`` are 0.
+
+        The brush is one that ``has_brush_for`` these, and other marks are 255.
+        """
+        data, mask = self.rop_row(y, left, source, operation), None
+        if marks is not None:
+            mask = Image.frombytes("L", (len(marks), 1), marks)
+            if (background >> 16) & 255 != 0xAA:
+                self.surface.put_row(y, left, self.rop_row(y, left, source, background))
+        self.surface.put_row(y, left, data, mask)
 
     def _copy_source(self, bitmap, horizontal, vertical, blend=None):
         left, right = horizontal.visible(bitmap.width, self._width)
@@ -509,16 +514,26 @@ class RasterPainter:
         if self.state.brush.style == BS_NULL:
             return
         self.surface.searched = True
-        pixels = self._pixels
+        width, height = self._width, self._height
 
-        def eligible(x, y):
-            return self.state.clip.contains(x, y) and ((pixels[x, y] == color) == (mode == 1))
+        @cache
+        def eligible(top):
+            found = self.surface.matches(top, min(top + SEARCHED_ROWS, height), color)
+            return found if mode == FLOODFILLSURFACE else found.translate(ZEROS)
+
+        def eligible_row(y):
+            top = y - y % SEARCHED_ROWS
+            start = (y - top) * width
+            found = eligible(top)[start : start + width]
+            row = bytearray(width + 1)
+            for left, right in self.state.clip.spans(y, 0, width, charged=False):
+                row[left:right] = found[left:right]
+            return row
 
         # Finish discovery before applying the brush/ROP: neither transparent
         # gaps nor a result equal to the source may affect connectivity.
-        spans = flood_spans(self._width, self._height, seed, eligible)
-        # Discovery looked at each pixel and its neighbours.
-        charge_painting(3 * sum(right - left for _, left, right in spans))
+        spans = flood_spans(height, seed, eligible_row)
+        charge_painting(sum(min(3 * (right - left), FLOOD_WORK) for _, left, right in spans))
         self.brush_spans(spans, self.state.brush)
 
     def text_contour(self, contour, color, rectangle, options):
@@ -816,13 +831,16 @@ class RasterPainter:
         pattern = self._pattern_row(y, left, right) if table >> 4 != table & 15 else bytes(len(source))
         return rop3_row(operation, pattern, source, self.surface.row(y, left, right))
 
-    def _pattern_row(self, y, start, end) -> bytes | None:
-        """The brush's colours for a row run, as RGB bytes. None if a pixel has none."""
+    def _pattern_row(self, y, start, end) -> bytes:
+        """The brush's colours for a row run, as RGB bytes."""
         brush = self.state.brush
         if (solid := self._solid_color(brush)) is not None:
             return bytes(channel & 255 for channel in solid) * (end - start)
-        colors = [self.brush_color_at(x, y, brush, opaque=True) for x in range(start, end)]
-        return None if None in colors else bytes(channel & 255 for color in colors for channel in color)
+        return self._opaque_brush_row(y, start, end)[0]
+
+    @cached_property
+    def _opaque_brush_row(self):
+        return self._brush_row_reader(self.state.brush, opaque=True)
 
     def gradient_rectangle(self, corners, *, vertical: bool) -> None:
         """Shade a device rectangle between two corner colours along one axis.
@@ -1148,37 +1166,29 @@ class RasterPainter:
         if solid:
             self.spans(runs, solid, operation=operation)
         else:
-            sample = self._brush_sampler(brush, opaque=opaque)
-            period = brush.pattern.width if brush.pattern is not None else 8
-            operation = self.state.rop2 if operation is None else operation
-            for y, start, end in runs:
-                start, end = max(0, start), min(self._width, end)
-                charge_painting(max(0, end - start))
-                self._brush_row(y, start, end, sample, period, operation)
+            pieces = []
+            try:
+                for y, start, end in runs:
+                    start, end = max(0, start), min(self._width, end)
+                    charge_painting(max(0, end - start))
+                    if 0 <= y < self._height:
+                        pieces += [(y, *part) for part in self.state.clip.spans(y, start, end)]
+            finally:
+                # What was charged is painted, even if the limit stops the rest.
+                read = self._brush_row_reader(brush, opaque=opaque)
+                self._paint_brush(pieces, read, self.state.rop2 if operation is None else operation)
 
-    def _brush_row(self, y: int, start: int, end: int, sample, period: int, operation: int) -> None:
-        """Paint ``[start, end)`` of a row with a brush that is not solid.
-
-        ``sample`` gives the colour at a pixel, or None where the brush leaves it, and repeats
-        every ``period`` pixels across.
-        """
-        if not 0 <= y < self._height:
-            return
-        colorref = self.state.palette.colorref
-        for left, right in self.state.clip.spans(y, start, end):
-            count = right - left
-            colors = [sample(x, y) for x in range(left, left + min(period, count))]
-            tile = b"".join(
-                bytes(channel & 255 for channel in colorref(color)) if color is not None else bytes(3)
-                for color in colors
-            )
-            shown = bytes(0 if color is None else 255 for color in colors)
-            data = (tile * (count // len(colors) + 1))[: 3 * count]
-            mask = (shown * (count // len(colors) + 1))[:count]
+    def _paint_brush(self, pieces, read, operation: int) -> None:
+        """Paint visible runs with a brush that is not solid, whose rows ``read`` gives."""
+        for box, runs in _bands(sorted(pieces, key=itemgetter(0))):
+            left, top, right, bottom = box
+            colors, shown = map(b"".join, zip(*(read(y, left, right) for y in range(top, bottom)), strict=True))
+            mask = _mask(runs, box)
+            if 0 in shown:
+                mask = ImageChops.darker(mask, Image.frombytes("L", mask.size, shown))
             if operation != R2_COPYPEN:
-                data = rop2_row(operation, data, self.surface.row(y, left, right))
-            whole = mask.count(255) == count
-            self.surface.put_row(y, left, data, None if whole else Image.frombytes("L", (count, 1), mask))
+                colors = rop2_row(operation, colors, self.surface.crop(box).tobytes())
+            self.surface.paste(Image.frombytes("RGB", mask.size, colors), box, mask)
 
     def _solid_color(self, brush: Brush | None) -> tuple[int, int, int] | None:
         """The constant colour of a solid brush; otherwise None."""
@@ -1186,17 +1196,27 @@ class RasterPainter:
             return self.state.palette.colorref(brush.color)
         return None
 
-    def _brush_sampler(self, brush, *, opaque=False):
-        """Reuse sampled tile colours within one fill, including transparent hatch gaps."""
+    def _brush_row_reader(self, brush, *, opaque=False):
+        """A function from a row run to the brush there: RGB bytes, and 255 for each pixel, or 0 in transparent gaps."""
         pattern = brush.pattern
         width, height = (pattern.width, pattern.height) if pattern is not None else (8, 8)
 
         @lru_cache(maxsize=256)
-        def sample(px, py):
-            return self.brush_color_at(px, py, brush, opaque=opaque)
+        def tile(x, y, count):
+            colors = [self.brush_color_at(x + column, y, brush, opaque=opaque) for column in range(count)]
+            return (
+                bytes(channel & 255 for color in colors for channel in color or (0, 0, 0)),
+                bytes(0 if color is None else 255 for color in colors),
+            )
 
-        # Device coordinates repeat at the tile period even with a nonzero origin.
-        return lambda x, y: sample(x % width, y % height)
+        def read(y, start, end):
+            # Device coordinates repeat at the tile period even with a nonzero origin.
+            count = end - start
+            colors, shown = tile(start % width, y % height, min(width, count))
+            times = count // len(shown) + 1
+            return (colors * times)[: 3 * count], (shown * times)[:count]
+
+        return read
 
     def brush_color_at(
         self, x: int, y: int, brush: Brush | None, *, opaque: bool = False

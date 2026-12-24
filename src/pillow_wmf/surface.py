@@ -10,6 +10,14 @@ from .bitmap import RGBBitmap
 type Box = tuple[int, int, int, int]
 # How many rows ``take`` compares at once. Few of them fit the processor's cache, which makes it several times faster.
 TAKEN_ROWS = 64
+# Marks the bytes that are 0, and those that are not if it is used on its own result.
+ZEROS = bytes((1, *(0,) * 255))
+
+
+def _largest(image: Image.Image) -> Image.Image:
+    """The largest channel of each pixel."""
+    red, green, blue = image.split()
+    return ImageChops.lighter(ImageChops.lighter(red, green), blue)
 
 
 class Pixels:
@@ -80,6 +88,12 @@ class Surface:
         """The RGB bytes of the half-open row run ``[start, end)``, within bounds."""
         return self._image.crop((start, y, end, y + 1)).tobytes()
 
+    def matches(self, top: int, bottom: int, color: tuple[int, int, int]) -> bytes:
+        """For each pixel of some rows, 1 if it has a colour or else 0."""
+        size = self.width, bottom - top
+        band, plain = self._image.crop((0, top, self.width, bottom)), Image.new("RGB", size, color)
+        return _largest(ImageChops.difference(band, plain)).tobytes().translate(ZEROS)
+
     def put_row(self, y: int, start: int, data: bytes, mask: Image.Image | None = None) -> None:
         """Set a row run to RGB bytes, within bounds."""
         self._changed[y] = 1
@@ -125,8 +139,7 @@ class Surface:
             difference = ImageChops.difference(band, blank)  # As large as the smaller one.
             if (found := difference.getbbox()) is None:
                 continue
-            red, green, blue = difference.crop(found).split()
-            differs = ImageChops.lighter(ImageChops.lighter(red, green), blue).point(lambda value: 255 if value else 0)
+            differs = _largest(difference.crop(found)).point(lambda value: 255 if value else 0)
             box = found[0], top + found[1], found[2], top + found[3]
             self._image.paste(self.background, box)
             yield box, band.crop(found), differs

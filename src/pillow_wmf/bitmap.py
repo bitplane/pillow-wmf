@@ -19,6 +19,9 @@ from .sources import Source
 
 ROW_BAND = 1 << 14  # Pixels of an indexed bitmap that are looked up at once.
 
+# For each bit of a byte from the left, 255 for the bytes that have it and 0 for the others.
+BIT_LEVELS = [bytes(255 * (value >> 7 - bit & 1) for value in range(256)) for bit in range(8)]
+
 
 class RejectedBitmap(FormatError):
     """A packed bitmap native GDI rejects: the call using it fails without effect."""
@@ -510,6 +513,17 @@ class DIBLayout:
         if offset >= len(self.data):
             raise RejectedBitmap("Truncated DIB pixel array")
         return (self.data[offset] >> (8 - self.depth - x * self.depth % 8)) & ((1 << self.depth) - 1)
+
+    def bit_row(self, y: int) -> bytes:
+        """The pixels of a row of a complete 1-bpp DIB, 0 or 255 each."""
+        start = self.offset + (y if self.top_down else self.height - 1 - y) * self.stride
+        packed = self.data[start : start + self.stride]
+        return Image.frombytes("1", (8 * len(packed), 1), packed).convert("L").tobytes()[: self.width]
+
+    def bit_column(self, x: int) -> bytes:
+        """The pixels of a column of a complete 1-bpp DIB from the top, 0 or 255 each."""
+        packed = self.data[self.offset + x // 8 : self.offset + self.height * self.stride : self.stride]
+        return (packed if self.top_down else packed[::-1]).translate(BIT_LEVELS[x % 8])
 
     def color(self, index):
         # Indexes past a short colour table realize as black.
