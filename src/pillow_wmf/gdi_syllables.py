@@ -9,8 +9,9 @@ stand on has a circle.
 
 from itertools import accumulate
 
-from .gdi_indic import CIRCLE, IGNORED, JOINERS, VARIATIONS, ZWJ, ZWNJ, kinds_of, placed_glyphs, walked
+from .gdi_indic import IGNORED, VARIATIONS, placed_glyphs, walked
 from .hangul import clusters as hangul_clusters
+from .indic import CIRCLE, JOINERS, ZWJ, ZWNJ, kinds_of
 from .opentype import Entry
 from .scripts import KHMER
 from .shaped_glyphs import ENGINES, EVERY, FORMATTING, Shown

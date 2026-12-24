@@ -640,6 +640,10 @@ def kerned():
     return FontFace.from_path(FONTS / "kerning.ttf")
 
 
+# The number of each script of India by its newer name.
+SCRIPT_OF = {tags[0]: number for number, tags in INDIC.items()}
+
+
 def characters_of(face):
     """The glyphs of single characters."""
     return lambda text: [face.cmap.get(ord(character), 0) for character in text]
@@ -1308,6 +1312,99 @@ def test_the_scripts_of_india_need_a_table_beside_gsub(load_script, script):
     assert shape(face, joined, script, characters).glyphs == characters(joined.replace("\u200d", " "))
 
 
+def forms_face(load_script, tag, features):
+    """A font with a few letters of a script of India and forms of a letter with the virama before it."""
+    fonts = load_script("indic_font.py")
+    block, before, _ = fonts["SIGNS"][tag]
+    box = (40, 0, 400, 400)
+    glyphs = {
+        ".notdef": (None, 500, box),
+        "space": (0x20, 300, None),
+        "circle": (0x25CC, 500, box),
+        "zwj": (0x200D, 160, box),
+        "ka": (block + 0x15, 500, box),
+        "ya": (block + 0x2F, 500, box),
+        "ra": (block + 0x30, 500, box),
+        "before": (before, 300, box),
+        "virama": (block + 0x4D, 200, box),
+        **{feature: (None, 300, box) for feature in ("pref", "blwf", "pstf")},
+    }
+    letters = {"pref": "ra", "blwf": "ra", "pstf": "ya"}
+    rules = f"languagesystem DFLT dflt; languagesystem {tag} dflt;"
+    for name in features.split():
+        rules += f"feature {name} {{ script {tag}; sub virama {letters[name]} by {name}; }} {name};"
+    marks = "[before virama pref blwf pstf]"
+    rules += f"table GDEF {{ GlyphClassDef [ka ya ra circle], , {marks}, ; }} GDEF;"
+    rules += "feature kern { pos space space -100; } kern;"
+    return FontFace(fonts["font_bytes"]("Forms", glyphs, rules, unicode=1, pages=1))
+
+
+@pytest.mark.parametrize(
+    ("tag", "features", "text", "names"),
+    [
+        # Telugu and Kannada have a form before the base in any font that has it, also instead of one below.
+        ("tel2", "pref", "kvr", "pref ka"),
+        ("knd2", "pref", "kvr", "pref ka"),
+        ("tel2", "pref blwf", "kvr", "pref ka"),
+        ("tel2", "blwf", "kvr", "ka blwf"),
+        # Elsewhere it takes a form below, which then goes before the base.
+        ("dev2", "pref", "kvr", "ka virama ra"),
+        ("dev2", "pref pstf", "kvr", "ka virama ra"),
+        ("dev2", "pref blwf", "kvr", "blwf ka"),
+        ("dev2", "blwf", "kvr", "ka blwf"),
+        ("tml2", "pref blwf", "kvr", "ka virama ra"),
+        # In Malayalam it takes any form below or after. A font without those has the virama after the letters.
+        ("mlm2", "pref", "kvr", "ka ra virama"),
+        ("mlm2", "pref", "kvyi", "before ka ya virama"),
+        ("mlm2", "pref blwf", "kvr", "pref ka"),
+        ("mlm2", "pref pstf", "kvr", "pref ka"),
+        ("mlm2", "pref pstf", "kvyi", "before ka pstf"),
+        ("mlm2", "blwf", "kvyi", "ka virama before ya"),
+        # A joiner alone makes no form.
+        ("mlm2", "pref pstf", "kJr", "ka space ra"),
+    ],
+)
+def test_forms_before_the_base(load_script, tag, features, text, names):
+    """Whether a ra goes before the base depends on the script and on the other forms that the font has."""
+    face = forms_face(load_script, tag, features)
+    order = face_order(face)
+    text = load_script("indic_font.py")["sign_texts"](text, tag)
+    run = Shaping().shape(face, text, SCRIPT_OF[tag], characters_of(face))
+    assert " ".join(order[glyph] for glyph in run.glyphs) == names
+
+
+@pytest.mark.parametrize("tag", SCRIPT_OF)
+def test_signs_letters_and_joiners_of_india(load_script, tag):
+    """Vowel signs and forms that are marks keep their widths. Oriya's wa is a consonant, an avagraha a letter that takes
+    no sign, and a joiner after a letter is blank."""
+    face, script = FontFace.from_path(FONTS / "indic-widths.ttf"), load_script("indic_font.py")
+    order = [name.partition(".")[2] or name for name in face_order(face)]
+    with TTFont(FONTS / "indic-widths.ttf") as font:
+        widths = [font["hmtx"][name][0] for name in font.getGlyphOrder()]
+
+    def shaped(text):
+        run = Shaping().shape(face, script["sign_texts"](text, tag), SCRIPT_OF[tag], characters_of(face))
+        count, wanted = len(run.glyphs), [widths[glyph] for glyph in run.glyphs]
+        assert run.positioned(0, count, wanted, 1000) == (
+            [0 if at in run.narrow else width for at, width in enumerate(wanted)],
+            [(0, 0)] * count,
+        )
+        return " ".join(order[glyph] for glyph in run.glyphs)
+
+    assert shaped("kak") == "ka aa ka"
+    south = tag in ("tel2", "knd2")
+    assert shaped("kik") == ("ka before ka" if south else "before ka ka")
+    orders = {"mlm2": "below ka aa ka", "tml2": "ka virama ra aa ka"}
+    assert shaped("kvrak") == orders.get(tag, "ka aa below ka" if south else "ka below aa ka")
+    assert shaped("kJk") == shaped("kjk") == "ka space ka"
+    assert shaped("kja") == "ka space aa"
+    if tag in script["AVAGRAHAS"]:
+        assert shaped("kgk") == "ka avagraha ka"
+        assert shaped("kgak") == "ka avagraha dottedcircle aa ka"
+    if tag == "ory2":
+        assert shaped("wak") == "0B71 aa ka"
+
+
 @pytest.mark.parametrize("missing", ["GDEF", "GPOS"])
 def test_khmer_needs_tables(missing):
     """Khmer is shaped only in a font with both tables, whatever scripts they are for. Myanmar needs neither."""
@@ -1406,7 +1503,7 @@ def test_no_letter_is_taken_for_a_joiner_that_the_font_merged(monkeypatch, load_
     class Recycled(Entry):
         """An entry that always begins where the last one was deleted, as memory may be used again at any time."""
 
-        def __new__(cls, *_):
+        def __new__(cls, *_, **__):
             return spare.pop() if spare else super().__new__(cls)
 
         def __del__(self):

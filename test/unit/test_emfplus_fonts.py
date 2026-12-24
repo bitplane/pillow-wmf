@@ -59,13 +59,13 @@ def registry(monkeypatch):
 def use_files(monkeypatch, find):
     @contextmanager
     def write():
-        yield SimpleNamespace(font_file=find)
+        yield SimpleNamespace(font_files=find)
 
     monkeypatch.setattr(emfplus_fonts, "DirectWrite", write)
 
 
 def test_fonts_are_listed_only_inside_the_block(registry, monkeypatch):
-    use_files(monkeypatch, lambda *place: Path(registry[f"{emfplus_fonts.PREFIX}layout (TrueType)"]))
+    use_files(monkeypatch, lambda family: [Path(registry[f"{emfplus_fonts.PREFIX}layout (TrueType)"])])
     with emfplus_fonts.installed_fonts([LAYOUT]) as families:
         assert families == {FAMILY}
         assert registry == {
@@ -75,9 +75,9 @@ def test_fonts_are_listed_only_inside_the_block(registry, monkeypatch):
     assert registry == {"Somebody's font (TrueType)": "somewhere.ttf"}
 
 
-@pytest.mark.parametrize("found", [None, ROOT / "test/fonts/encoding.ttf"])
+@pytest.mark.parametrize("found", [[], [ROOT / "test/fonts/encoding.ttf"]])
 def test_a_missing_or_other_file_is_an_error(registry, monkeypatch, found):
-    use_files(monkeypatch, lambda *place: found)
+    use_files(monkeypatch, lambda family: found)
     with pytest.raises(RuntimeError, match=LAYOUT.name), emfplus_fonts.installed_fonts([LAYOUT]):
         pytest.fail("the fonts are not the intended ones")
     assert registry == {"Somebody's font (TrueType)": "somewhere.ttf"}
@@ -86,13 +86,13 @@ def test_a_missing_or_other_file_is_an_error(registry, monkeypatch, found):
 def test_an_identical_file_elsewhere_will_do(registry, monkeypatch, tmp_path):
     copy = tmp_path / "copy.ttf"
     copy.write_bytes(LAYOUT.read_bytes())
-    use_files(monkeypatch, lambda *place: copy)
+    use_files(monkeypatch, lambda family: [copy])
     with emfplus_fonts.installed_fonts([LAYOUT]) as families:
         assert families == {FAMILY}
 
 
 def test_the_end_waits_until_gdi_has_lost_the_fonts(registry, monkeypatch, capsys):
-    use_files(monkeypatch, lambda *place: LAYOUT)
+    use_files(monkeypatch, lambda family: [LAYOUT])
     counts, now = iter((1, 3, 2, 1)), iter(range(100))
     monkeypatch.setattr(emfplus_fonts, "gdi_fonts", lambda family: next(counts))
     monkeypatch.setattr(emfplus_fonts, "time", SimpleNamespace(monotonic=lambda: next(now), sleep=lambda _: None))
@@ -186,8 +186,11 @@ def test_probe_draws_every_picture(load_script, monkeypatch, tmp_path, capsys):
     assert len(drawn) == count == capsys.readouterr().out.count("picture ")
     assert {path.suffix for path in tmp_path.iterdir()} == {".emf", ".png"}
     assert len(list(tmp_path.iterdir())) == 2 * count
-    assert {family for _, _, *families in drawn for family in families} == {
+    assert {family for _, _, *families in drawn for family in families} <= {
         FAMILY,
         *set().union(*map(emfplus_fonts.font_families, emfplus_fonts.STRING_FONTS)),
         "Liberation Sans",
     }
+    # No font is there that no picture needs, be it for the text of another one of its family.
+    sources = [path.read_bytes() for path in tmp_path.glob("*.emf")]
+    assert emfplus_fonts.fonts_for(sources, emfplus_fonts.STRING_FONTS) == emfplus_fonts.STRING_FONTS

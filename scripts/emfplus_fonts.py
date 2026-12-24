@@ -32,6 +32,7 @@ from pillow_wmf.binary import FormatError
 from pillow_wmf.emfplus import ObjectAssembler, payloads
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.system import Object
+from pillow_wmf.font_family import FontNames
 from pillow_wmf.font_variations import named_styles
 
 KEY = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"
@@ -116,6 +117,7 @@ STRING_FONTS = [
         "indic-positions.ttf",
         "indic-alternates.ttf",
         "indic-signs.ttf",
+        "indic-widths.ttf",
         "hangul-more.ttf",
         "upright-cff.otf",
         "styles.ttf",
@@ -134,6 +136,23 @@ STRING_FONTS = [
         "group-bold.ttf",
         "pair-light.otf",
         "pair-regular.otf",
+        "slope-regular.ttf",
+        "slope-oblique.ttf",
+        "slope-bold-italic.ttf",
+        "words-regular.ttf",
+        "words-oblique.ttf",
+        "words-black.ttf",
+        "near-regular.ttf",
+        "near-medium.ttf",
+        "width-regular.ttf",
+        "width-condensed.ttf",
+        "lean-regular.ttf",
+        "lean-italic.ttf",
+        "both-regular.ttf",
+        "both-bold-oblique.ttf",
+        "tilt-regular.ttf",
+        "tilt-italic.ttf",
+        "tilt-semibold-italic.ttf",
         "layout-rounded.ttf",
         "cff.otf",
     )
@@ -142,7 +161,6 @@ LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"
 PREFIX = "Pillow WMF reference: "
 IID_FACTORY = "b859ee5a-d838-4b5b-a2e8-1adc7d93db48"
 IID_LOCAL_LOADER = "b2d9f3ec-c9fe-4a11-a2ec-d86208f7c0a2"
-UPRIGHT, ITALIC = 0, 2
 PATIENCE = 10  # Seconds to wait for GDI.
 
 
@@ -173,19 +191,17 @@ def font_families(path: Path) -> set[str]:
     """That family and those that its named styles have, if it is a variable font."""
     from fontTools.ttLib import TTFont
 
-    family = font_place(path)[0]
     with TTFont(path, lazy=True) as font:
+        family = font["name"].getBestFamilyName()
         return {font_family(path), *(style.family(family) for style in named_styles(font))}
 
 
-def font_place(path: Path) -> tuple[str, int, int, int]:
-    """Where DirectWrite lists a font file: the family that its files say they make, the weight, width and slope."""
+def common_family(path: Path) -> str:
+    """The family that DirectWrite lists a font file in, which its files say they make."""
     from fontTools.ttLib import TTFont
 
     with TTFont(path, lazy=True) as font:
-        os2 = font["OS/2"]
-        slope = ITALIC if os2.fsSelection & 1 else UPRIGHT
-        return font["name"].getBestFamilyName(), os2.usWeightClass, os2.usWidthClass, slope
+        return FontNames.read(font).member().family
 
 
 def fonts_for(sources, paths) -> list[Path]:
@@ -195,8 +211,8 @@ def fonts_for(sources, paths) -> list[Path]:
     """
     needed = set().union(*map(metafile_families, sources))
     paths = [path for path in paths if path.suffix.lower() != ".fon"]
-    together = {font_place(path)[0] for path in paths if font_families(path) & needed}
-    return [path for path in paths if font_place(path)[0] in together]
+    together = {common_family(path) for path in paths if font_families(path) & needed}
+    return [path for path in paths if common_family(path) in together]
 
 
 class Com:
@@ -243,22 +259,26 @@ class DirectWrite(Com):
         self.call(3, ctypes.byref(result), True, types=(ctypes.POINTER(ctypes.c_void_p), wintypes.BOOL))
         return Com(result)
 
-    def font_file(self, family: str, weight: int, width: int, slope: int) -> Path | None:
-        """The file of the nearest face of a family, or None for a family that is not installed."""
+    def font_files(self, family: str) -> list[Path]:
+        """The files of a family's fonts, of which there are none if it is not installed."""
         with self.collection() as collection:
             index, exists = wintypes.UINT(), wintypes.BOOL()
             types = ctypes.c_wchar_p, ctypes.POINTER(wintypes.UINT), ctypes.POINTER(wintypes.BOOL)
             collection.call(5, family, ctypes.byref(index), ctypes.byref(exists), types=types)  # FindFamilyName
             if not exists:
-                return None
-            with (
-                collection.get(4, index, types=(wintypes.UINT,)) as found,  # GetFontFamily
-                found.get(7, weight, width, slope, types=(ctypes.c_int,) * 3) as font,  # GetFirstMatchingFont
-                font.get(13) as face,  # CreateFontFace
-            ):
-                count = wintypes.UINT(1)
-                with face.get(4, ctypes.byref(count), types=(ctypes.POINTER(wintypes.UINT),)) as file:  # GetFiles
-                    return self._path(file)
+                return []
+            with collection.get(4, index, types=(wintypes.UINT,)) as found:  # GetFontFamily
+                count = found.method(4, wintypes.UINT)(found.pointer)  # GetFontCount
+                return list(dict.fromkeys(self._file(found, number) for number in range(count)))
+
+    def _file(self, family, number: int) -> Path:
+        with (
+            family.get(5, number, types=(wintypes.UINT,)) as font,  # GetFont
+            font.get(13) as face,  # CreateFontFace
+        ):
+            count = wintypes.UINT(1)
+            with face.get(4, ctypes.byref(count), types=(ctypes.POINTER(wintypes.UINT),)) as file:  # GetFiles
+                return self._path(file)
 
     @staticmethod
     def _path(file) -> Path:
@@ -328,11 +348,13 @@ def _forget(key):
             winreg.DeleteValue(key, name)
 
 
-def wrong_files(paths, write) -> dict[str, Path | None]:
-    """The font files that DirectWrite does not list where they should be, with what it has there instead."""
-    found = {path: write.font_file(*font_place(path)) for path in paths}
+def wrong_files(paths, write) -> dict[str, list[Path]]:
+    """The font files that DirectWrite does not list in their families, with what it has there."""
+    listed = {path: write.font_files(common_family(path)) for path in paths}
     return {
-        path.name: other for path, other in found.items() if other is None or other.read_bytes() != path.read_bytes()
+        path.name: files
+        for path, files in listed.items()
+        if path.read_bytes() not in (file.read_bytes() for file in files)
     }
 
 

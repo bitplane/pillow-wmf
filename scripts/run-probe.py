@@ -193,6 +193,8 @@ PROBES = {
         {"shaped-text": (), "script-layouts": ("--only", "layouts", "needs")},
     ),
     "vertical-faces": Probe("probe-windows-vertical-faces.py", ("--output", "vertical-faces"), "vertical-faces"),
+    "vertical-places": Probe("probe-windows-vertical-places.py", ("--output", "vertical-places"), "vertical-places"),
+    "vertical-boxes": Probe("probe-windows-vertical-boxes.py", ("--output", "vertical-boxes"), "vertical-boxes"),
     "postscript-text": Probe("probe-windows-postscript-text.py", ("--output", "postscript-text"), "postscript-text"),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),

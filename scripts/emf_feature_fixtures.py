@@ -3394,6 +3394,25 @@ def indic_scripts(d):
     script_cells(d, [*(((*row,), (*row, SPACED)) for row in rows), ((second, mixed), (second, mixed, SPACED))])
 
 
+def indic_widths(d):
+    """The nine scripts of India in a font whose vowel signs, rephs and forms of consonants are marks with widths, with
+    an avagraha and joiners after the letter."""
+    letters = str.maketrans("kyravJj", "\x15\x2f\x30\x3e\x4d\u200d\u200c")
+    rows = []
+    for block, before in zip(range(0x900, 0xD80, 0x80), "\x3f\x3f\x3f\x3f\x47\x46\x3f\x3f\x46", strict=True):
+        # Gurmukhi and Tamil have no avagraha, and Oriya's row has its wa.
+        special = {0xA00: "kJk", 0xB00: "\x71ak", 0xB80: "kJk"}.get(block, "k\x3dak")
+        texts = f"kakki{special}kvrak", "kvyikrvkakJkjak"
+        texts = [text.replace("i", before).translate(letters) for text in texts]
+        rows.append(
+            [
+                ("Pillow WMF Indic Widths", "".join(chr(block + ord(at)) if ord(at) < 0x80 else at for at in text))
+                for text in texts
+            ]
+        )
+    script_cells(d, rows)
+
+
 def indic_layouts(d):
     """Indic scripts in fonts of the older layouts and of both, and Sinhala.
 
@@ -4255,6 +4274,7 @@ FEATURES = (
     ("devanagari", devanagari, (128, 51)),
     ("indic-scripts", indic_scripts, (128, 51)),
     ("indic-layouts", indic_layouts, (128,)),
+    ("indic-widths", indic_widths, (128,)),
     ("khmer", khmer, (128, 51)),
     ("myanmar", myanmar, (128, 51)),
     ("old-hangul", old_hangul, (128,)),

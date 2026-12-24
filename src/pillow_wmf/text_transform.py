@@ -373,7 +373,11 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
             # Leftward and along the y axis, the cell covers each glyph's bitmap where it lies.
             reaches = [own.mirrored_reach(i) if bx else own.ink_reach(i) for own, i in letters]
             ends = [end for _, end in reaches]
-            left = min(0, *(at + start for at, (start, _) in zip(lengths, reaches, strict=True)))
+            starts = [
+                -16 if own.blank_begins_before(i) else start
+                for (own, i), (start, _) in zip(letters, reaches, strict=True)
+            ]
+            left = min(0, *map(add, lengths, starts))
         else:
             ends = [max(16, own.drawn_end(i)) for own, i in letters]
             # Letters that step back behind the start widen the cell there.

@@ -1,7 +1,7 @@
 """Explicit font selection, encoding policy and linked glyph runs."""
 
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import copy
@@ -848,7 +848,7 @@ class FontCollection:
         faces = _listed(tuple(faces))
         carrying._faces = self._faces | faces
         families = {family for family, _, _ in faces}
-        for known in "_heaviest", "_alike":
+        for known in "_weights", "_alike":
             vars(carrying).pop(known, None)
         carrying.aliases = {name: target for name, target in self.aliases.items() if name not in families}
         return carrying
@@ -858,12 +858,11 @@ class FontCollection:
         return (face for face in self._faces.values() if face.outline and not getattr(face, "styles", ()))
 
     @cached_property
-    def _heaviest(self) -> dict[tuple, int]:
-        heaviest = {}
+    def _weights(self) -> dict[tuple, set[int]]:
+        weights = {}
         for face in self._listed_faces():
-            group = face.member.group
-            heaviest[group] = max(face.member.weight, heaviest.get(group, 0))
-        return heaviest
+            weights.setdefault(face.member.group, set()).add(face.member.weight)
+        return weights
 
     @cached_property
     def _alike(self) -> dict[tuple, dict[int, int]]:
@@ -876,7 +875,11 @@ class FontCollection:
 
     def heaviest(self, member: Member) -> int:
         """The greatest weight that a family has in the width and slope of one of its fonts."""
-        return max(member.weight, self._heaviest.get(member.group, 0))
+        return max(member.weight, *self.weights(member, member.slope))
+
+    def weights(self, member: Member, slope: int) -> Collection[int]:
+        """The weights that a family has in the width of one of its fonts and in a slope."""
+        return self._weights.get(replace(member, slope=slope).group, (0,))
 
     def alike(self, face: FontFace) -> dict[int, int]:
         """The weights in their family of the fonts that have the name, slant and width of one, and those in its tables."""
