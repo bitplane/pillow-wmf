@@ -1,19 +1,24 @@
 """Letters that need no layout beside those that do, digits of other scripts, and characters beyond U+FFFF.
 
 ``shaped_text.json.gz`` holds what Windows made of the texts of ``scripts/probe-windows-shaped-text.py`` in its fonts:
-the ink of ``latin`` and ``ends``, of those that it drew in the font asked for alone, and whether it took ``digits``
-from another.
+the ink of ``latin`` and ``ends``, of those that it drew in the font asked for alone, whether it took ``digits`` and
+the letters of one script (``fonts``) from another, the ``widths`` that it recorded of Thai and Myanmar in fonts that it
+kept, the glyphs of Thai (``forms``), the ink of ``syllables`` without and with explicit advances, and which
+``ordinary`` digits it took from another font. Left out are widths of Thai with a box for a form that the font lacks,
+where ours has the ordinary letter or mark, and of sara am after thanthakhat, which Windows leaves out.
 """
 
 import gzip
 import json
 import runpy
 from pathlib import Path
+from string import ascii_letters
 
 import pytest
 from kerning_font import font_bytes
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
+from pillow_wmf.complex_text import ComplexRun
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import FontRequest, UnicodeText
 
@@ -24,7 +29,20 @@ FACES = {
     for kind, fonts in (("latin", "latin_fonts"), ("ends", "end_fonts"), ("digits", "digit_fonts"))
 }
 FROM_THE_RIGHT = 0x80
+THAI = "thai: all, variants"
+
+
+def made(glyphs, features, options=()):
+    """A font of the probe, with what it asks for beside its glyphs and rules."""
+    options = {"unicode": 1, "pages": 1} | dict(options)
+    hollow = options.pop("hollow", False)
+    data = font_bytes("Ours", glyphs, features, **options)
+    return FontFace(SCRIPT["without_features"](data) if hollow else data)
+
+
+OF_SCRIPTS = {name: font for part in ("layout_fonts", "beside_fonts", "needs_fonts") for name, *font in SCRIPT[part]()}
 THUMB, SKIN, FACE = "\U0001f44d", "\U0001f3fd", "\U0001f600"
+KO, MAI_EK = "\u0e01\u0e48"
 
 
 def ink(image):
@@ -43,8 +61,8 @@ def ink(image):
     return " ".join(f"{first}-{last}:{top}-{bottom}" for first, last, (top, bottom) in runs)
 
 
-def written(context, face, text, *, advances=(), options=0):
-    request = FontRequest(height=-50, weight=400, charset=1, quality=3, face_name=face.family)
+def written(context, face, text, *, advances=(), options=0, height=-50):
+    request = FontRequest(height=height, weight=400, charset=1, quality=3, face_name=face.family)
     context.select_object(context.create_font(request))
     context.set_text_alignment(24)
     context.set_background_mode(1)
@@ -57,10 +75,10 @@ def drawn(face, text, **options):
     return ink(written(RasterContext(480, 96, fonts=fonts, background="white"), face, text, **options).image)
 
 
-def recorded(faces, text, **options):
+def recorded(faces, text, height=-50, **options):
     """The bounds and the widths in the record of a text in the first of the faces."""
     recorder = Recorder(fonts=FontCollection(faces), **options)
-    data = written(recorder, faces[0], text).to_bytes(frame=(0, 0, 1000, 1000))
+    data = written(recorder, faces[0], text, height=height).to_bytes(frame=(0, 0, 1000, 1000))
     ((bounds, _, widths),) = (record for record in SCRIPT["text_records"](data) if isinstance(record[0], list))
     return bounds, widths
 
@@ -122,3 +140,93 @@ def test_emoji_come_from_the_font_for_them(text, widths):
     fonts = FontCollection([face, emoji])
     picture = written(RasterContext(480, 96, fonts=fonts, background="white"), face, text)
     assert ink(picture.image) != drawn(face, text)
+
+
+@pytest.mark.parametrize("name", NATIVE["fonts"])
+def test_what_a_font_needs_for_a_script_is_what_windows_asks_for(name):
+    face, different = made(*OF_SCRIPTS[name]), []
+    for text, taken in NATIVE["fonts"][name].items():
+        fonts = FontCollection([face])
+        written(RasterContext(9, 9, fonts=fonts), face, text)
+        if any("layout" in one.reason for one in fonts.substitutions) != taken:
+            different.append(text)
+    assert not different
+
+
+@pytest.mark.parametrize("name", NATIVE["widths"])
+def test_thai_and_myanmar_have_their_widths_in_a_font_without_layout(name):
+    face = made(*OF_SCRIPTS[name])
+    native = NATIVE["widths"][name]
+    assert {text: recorded([face], text, -1000, as_windows=True)[1] for text in native} == native
+
+
+@pytest.mark.parametrize("name", NATIVE["syllables"])
+def test_syllables_keep_their_widths_under_explicit_advances_in_a_font_without_rules(name):
+    face, native = made(*OF_SCRIPTS[name]), NATIVE["syllables"][name]
+    ours = {text: [drawn(face, text), drawn(face, text, advances=(*range(30, 30 + len(text)),))] for text in native}
+    assert ours == native
+
+
+def thai_item(monkeypatch, face, text):
+    """The glyphs of a text of one item, as the characters that the font has them for, and their widths."""
+    runs, start = [], ComplexRun.__init__
+    with monkeypatch.context() as patch:
+        patch.setattr(ComplexRun, "__init__", lambda run, *args: runs.append(run) or start(run, *args))
+        recorded([face], text, -1000)
+    (item,) = runs[-1].items
+    characters = {glyph: chr(code) for code, glyph in face.cmap.items()}
+    return "".join(characters[glyph] for glyph in item.glyphs), item.advances
+
+
+def test_older_fonts_have_other_forms_of_thai_marks_by_the_letters_that_they_are_on(monkeypatch):
+    face = made(*OF_SCRIPTS[THAI])
+    items = {text: thai_item(monkeypatch, face, text) for text in NATIVE["forms"]}
+    assert {text: glyphs for text, (glyphs, _) in items.items()} == NATIVE["forms"]
+    assert items[KO + MAI_EK][1] == [600, 0]
+
+
+def test_a_form_of_a_thai_mark_that_a_font_lacks_is_the_ordinary_one(monkeypatch):
+    """Windows shows a box for it."""
+    assert thai_item(monkeypatch, made(*OF_SCRIPTS["thai: all"]), KO + MAI_EK)[0] == KO + MAI_EK
+
+
+@pytest.mark.parametrize("name", NATIVE["ordinary"])
+def test_ordinary_digits_come_from_another_font_where_one_with_rules_for_latin_lacks_some(name):
+    glyphs = {f"u{ord(one):X}": (ord(one), 4321, (0, 0, 900, 900)) for one in " .,0123456789"}
+    face, other = made(*OF_SCRIPTS[name]), FontFace(font_bytes("Microsoft Sans Serif", glyphs, "", unicode=1, pages=1))
+    own, taken = face.advances(), {}
+    for text in NATIVE["ordinary"][name]:
+        _, widths = recorded([face, other], text, -1000, as_windows=True)
+        places = [at for at, one in enumerate(text) if one in "0123456789" and widths[at] != own[face.cmap[ord(one)]]]
+        taken[text] = " ".join(map(str, places))
+    assert taken == NATIVE["ordinary"][name]
+
+
+def test_digits_that_no_font_has_all_of_are_drawn_as_they_are_and_reported():
+    face = made(*OF_SCRIPTS["latn, without '9'"])
+    fonts = FontCollection([face])
+    dc = written(RasterContext(480, 96, fonts=fonts, background="white"), face, "\u05d012")
+    assert "not all ordinary digits; Windows draws another font" in [one.reason for one in fonts.substitutions]
+    assert ink(dc.image)
+
+
+@pytest.mark.parametrize(("letters", "taken"), [("A", True), (ascii_letters, False)])
+def test_a_font_of_western_letters_keeps_its_own_symbols(letters, taken):
+    heart = {"heart": (0x2764, 700, (40, 0, 600, 600))}
+    glyphs = {".notdef": (None, 1000, (0, 0, 900, 900))}
+    glyphs |= {f"u{ord(one):X}": (ord(one), 620, (40, 0, 500, 700)) for one in letters}
+    face = FontFace(font_bytes("Ours", glyphs | heart, "", unicode=1, pages=1))
+    emoji = {".notdef": glyphs[".notdef"], "heart": (0x2764, 1373, (0, 0, 1300, 1000))}
+    emoji = FontFace(font_bytes("Segoe UI Emoji", emoji, "", unicode=1, pages=1))
+    fonts = FontCollection([face, emoji])
+    picture = written(RasterContext(480, 96, fonts=fonts, background="white"), face, "\u05d0\u05b8\u2764").image
+    assert (ink(picture) != drawn(face, "\u05d0\u05b8\u2764")) == taken
+
+
+def test_a_symbol_alone_that_a_font_lacks_comes_from_the_font_for_symbols():
+    face = FontFace(font_bytes("Ours", SCRIPT["BASIC"], "", unicode=1, pages=1))
+    emoji = {".notdef": (None, 1000, (0, 0, 900, 900)), "heart": (0x2764, 1373, (0, 0, 1300, 1000))}
+    emoji = FontFace(font_bytes("Segoe UI Emoji", emoji, "", unicode=1, pages=1))
+    fonts = FontCollection([face, emoji])
+    picture = written(RasterContext(480, 96, fonts=fonts, background="white"), face, "\u2764").image
+    assert ink(picture) != drawn(face, "\u2764")
