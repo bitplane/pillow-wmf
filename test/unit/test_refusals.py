@@ -30,6 +30,13 @@ UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Window
 
 REFUSALS = {
     ("wmf/recorder.py", "_check_binding", "A WMF has no record for {}"): NO_RECORD,
+    ("wmf/recorder.py", "_too_large", "A WMF has only 16 bits for a number, and one of this {} needs more"): NO_RECORD,
+    (
+        "wmf/conversion.py",
+        "_Target.frame",
+        "A WMF has no window as large as the frame of this EMF: {} x {}",
+    ): NO_RECORD,
+    ("wmf/conversion.py", "from_emf", "Record {}: {}"): WRAPPED,
     ("text_realization.py", "TextRealization._selected", "GDI cannot realize the font"): UNREALIZED,
     (
         "text_realization.py",
@@ -141,11 +148,6 @@ REFUSALS = {
     ): NO_RECORD,
     ("emfplus/replay.py", "Replay.draw_image", "version 1.0 has no effects"): NO_RECORD,
     ("emfplus/replay.py", "Replay.smoothing_record", "version 1.0 has only one kind of anti-aliasing"): NO_RECORD,
-    (
-        "emfplus/replay.py",
-        "play",
-        "An EMF+ file plays into a new emfplus.Recorder alone so far, and without a rect",
-    ): "#699",
     (
         "emfplus/object_table.py",
         "_Form._of_windows",

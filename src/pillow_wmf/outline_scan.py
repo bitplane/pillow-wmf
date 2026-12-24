@@ -554,11 +554,11 @@ def _touches(vertices, axis):
         yield corners[0], corners[-1], greater, clockwise
 
 
-def _spans(crossings):
+def _spans(crossings, alternate=False):
     out, winding, start = [], 0, None
     for position, direction in sorted(crossings):
         before = winding
-        winding += direction
+        winding = 1 - winding if alternate else winding + direction
         if not before and winding:
             start = position
         elif before and not winding:
@@ -612,7 +612,7 @@ def _by_orientation(contours, closed):
     return [([contours[number] for number in sorted(numbers)], way) for way, numbers in parts.items() if numbers]
 
 
-def _centres(segments, unit, *, closed):
+def _centres(segments, unit, *, closed, alternate=False):
     """The pixels whose centres are inside ``segments``, or on them if they are ``closed``."""
     half, whole = 32 * unit, 64 * unit
     covered = set()
@@ -620,7 +620,7 @@ def _centres(segments, unit, *, closed):
     # inside another contour. Record them independently of the winding spans.
     mark_edge = covered.add if closed else covered.discard
     for row, crossings in _crossings_by_line(segments, 1, unit).items():
-        for start, end in _spans(crossings):
+        for start, end in _spans(crossings, alternate):
             first = (start - half) // whole + 1
             stop = -((half - end) // whole)
             covered.update((column, row) for column in range(first, stop))
@@ -688,6 +688,7 @@ def scan_outline(
     postscript=False,
     touched=False,
     thin=False,
+    alternate=False,
     scale=(1, 1),
     points=(),
     halved=True,
@@ -713,7 +714,7 @@ def scan_outline(
     is the dropout control of the driver for such outlines, which is smart with exact
     middles, in a glyph bitmap of all pixels that the outline's extent reaches.
     ``scale`` multiplies the points across and down first. ``touched`` is for ``touched_runs`` instead.
-    ``thin`` leaves out what ``_without_edges`` does.
+    ``thin`` leaves out what ``_without_edges`` does. ``alternate`` goes by the even-odd rule instead.
     ``points`` are more that the glyph bitmap has room for: those off the outline's curves, which ``Contours`` bring.
     A glyph whose bitmap would have no column or no row keeps the stretches at its tips whatever ``stubs`` says.
     ``halved`` is whether ``smart`` finds the ends of stretches as ``_halved_crossing`` and ``_stepped_crossing`` do.
@@ -735,7 +736,7 @@ def scan_outline(
     charge_painting(len(rows) * len(segments) // 4)
     covered = set()
     for part, way in _by_orientation(contours, closed) if oriented else [(contours, closed)]:
-        covered |= _centres(segments if part is contours else _segments(part), unit, closed=way)
+        covered |= _centres(segments if part is contours else _segments(part), unit, closed=way, alternate=alternate)
     if thin:
         covered = _without_edges(covered, segments, unit)
     if not dropout:
@@ -829,7 +830,9 @@ def scan_outline(
         return sum(ends.get((line, end), (end + unit // 2) // unit) for end in (start, end)) - 128 * pixel
 
     for row in rows:
-        for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
+        for start, end in sorted(
+            _dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed, alternate=alternate)
+        ):
             first = after(start, end)
             if first is None or not stubs and stub(1, row, first):
                 continue
@@ -842,7 +845,9 @@ def scan_outline(
                 if chosen is not None:
                     covered.add((chosen, row))
     for column in columns:
-        for start, end in sorted(_dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed)):
+        for start, end in sorted(
+            _dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed, alternate=alternate)
+        ):
             first = after(start, end)
             if first is None or not stubs and stub(0, column, first):
                 continue
@@ -1053,16 +1058,16 @@ def device_contours(outline, slant=0, *, rows=None, gray=False):
     return scan_contours(raw, rows, gray=gray)
 
 
-def _dropout_spans(value, axis, crossings, crossings_below, vertices, line, *, closed):
+def _dropout_spans(value, axis, crossings, crossings_below, vertices, line, *, closed, alternate=False):
     """Interior stretches along the centre line ``value`` of ``axis``, pixel ``line``, with vertices and ``closed``
     edges that only touch it, from the line's crossings (``_crossings_by_line``) and vertices (``_vertices_by_line``).
 
     A vertex's stretch is empty.
     """
-    found = _spans(crossings.get(line, []))
+    found = _spans(crossings.get(line, []), alternate)
     if not closed:
         # What is on one side of the line only has an edge on it.
-        others = _spans(crossings_below.get(line, []))
+        others = _spans(crossings_below.get(line, []), alternate)
         if others != found:
             found = [
                 (max(start, first), min(end, last))

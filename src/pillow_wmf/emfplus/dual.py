@@ -965,7 +965,7 @@ class Fallback:
             self._font = request, gdi.create_font(request)
         gdi.select_object(self._font[1])
         world, last = state.coordinates.matrix, self._advance(text, text.glyphs[-1]) if string else 0
-        alone = world.m12 or world.m21
+        alone = not world.simple
         whole = [(rounded(x), rounded(y)) for x, y in points]
         starts = [0, *(i for i in range(1, len(points)) if alone or whole[i][1] != whole[i - 1][1]), len(points)]
         steps = [abs(rounded(x1 - x0)) for (x0, _), (x1, _) in pairwise(points)] + [last]

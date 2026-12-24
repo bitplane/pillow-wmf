@@ -158,7 +158,7 @@ def test_handle_ownership_and_type():
 
 def test_failed_recording_does_not_change_context():
     recorder = Recorder(trace_calls=True)
-    with pytest.raises(ValueError):
+    with pytest.raises(UnsupportedOperation):
         recorder.create_pen(0, 100_000, 0)
     assert recorder.records == []
     assert recorder.calls == []

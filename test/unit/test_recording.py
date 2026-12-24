@@ -17,6 +17,7 @@ from pillow_wmf import (
     RecordingContext,
     RegionGeometry,
     TraceContext,
+    UnsupportedOperation,
     play,
 )
 from pillow_wmf.binary import ResourceLimitError
@@ -106,7 +107,7 @@ def test_unrepresentable_wmf_command_does_not_draw():
     drawing, recorder = RasterContext(16, 16, trace_calls=True), Recorder()
     context = RecordingContext(drawing, recorder, trace_calls=True)
     before = context.image.tobytes()
-    with pytest.raises(ValueError):
+    with pytest.raises(UnsupportedOperation, match="16 bits"):
         context.line_to(100_000, 8)
     assert context.image.tobytes() == before
     assert not drawing.calls and not recorder.records and not context.calls
