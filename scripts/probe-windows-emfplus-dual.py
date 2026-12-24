@@ -14,12 +14,12 @@ from ctypes import wintypes
 from pathlib import Path
 
 from emfplus_dual_cases import CASES, SIGNATURES, floats
-from emfplus_fonts import FOLDER, installed_fonts
+from emfplus_fonts import STRING_FONTS, installed_fonts
 from windows_wmf_render import bind, module_versions
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = Path("emfplus-dual")
-FONTS = [ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf", FOLDER / "kerning.ttf"]
+FONTS = [ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf", *STRING_FONTS]
 KINDS = {"dual": 5, "only": 4}
 
 
@@ -62,7 +62,7 @@ def record_all(recording):
             path = OUTPUT / f"{name}-{suffix}.emf"
             try:
                 record(gp, dc, path, kind, draw)
-                print(f"{path.name}: {path.stat().st_size} bytes {getattr(draw, 'keywords', '')}")
+                print(f"{path.name}: {path.stat().st_size} bytes {getattr(draw, 'keywords', '')}", flush=True)
             except (OSError, AttributeError, ctypes.ArgumentError, KeyError) as error:
                 failed += 1
                 print(f"{path.name}: FAILED {error!r}")
