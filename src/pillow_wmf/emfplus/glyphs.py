@@ -29,7 +29,7 @@ from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
 from ..outline_scan import arc_lines, bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
-from ..postscript_outline import PlainOutline, paints_touched, reaches_a_row, stem_darkening
+from ..postscript_outline import PlainOutline, reaches_a_row, stem_darkening
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
 
@@ -298,8 +298,6 @@ class GlyphSource(OutlineFont):
             return False
         if self._tilted():
             return True
-        if self._sideways_cleartype():
-            return paints_touched(self._pixels_up(), self.smoothing.across)
         return self.fitted or self._placed_first()
 
     def _placed_first(self) -> bool:
@@ -313,17 +311,13 @@ class GlyphSource(OutlineFont):
         return bool((xx or yy) and (xy or yx))
 
     def _tilted(self) -> bool:
-        """Whether these are ClearType's bold PostScript letters with slanted stems, which have rules of their own."""
-        cleartype = self.postscript and self.embolden and self.smoothing is Smoothing.CLEAR_TYPE
-        return cleartype and (self.oblique or self._turned_oddly())
+        """Whether these are bold PostScript letters in ClearType that are slanted, turned or mirrored."""
+        return self.embolden and self.smoothing is Smoothing.CLEAR_TYPE and self._placed_first()
 
     def _em_across(self) -> float:
         """The pixels of the em along the baseline, where one down counts for as much as a sample across."""
         xx, xy, _, _ = self._leaned()
         return hypot(xx, xy / SIXTHS) / 65536
-
-    def _sideways_cleartype(self) -> bool:
-        return self.smoothing is Smoothing.CLEAR_TYPE and not (self.em[0] or self.em[3])
 
     def _bolder(self, contours):
         """Upright PostScript outlines get bolder by whole samples, not pixels, by half on each side."""
@@ -343,9 +337,7 @@ class GlyphSource(OutlineFont):
         """
         xx, xy, yx, yy = self.em
         pixels = self._pixels_up()
-        if self._sideways_cleartype():
-            right, up = Fraction(pixels * across, 100), 0
-        elif self._turned_oddly():
+        if self._turned_oddly():
             right, up = (Fraction(TURNED_PER_MILLE * pixels * samples, 1000) for samples in (across, down))
         else:
             right, up = bold_strength(pixels * across) + 1, max(0, bold_strength(pixels * down))
@@ -382,7 +374,7 @@ class GlyphSource(OutlineFont):
 
     def _tilted_strengths(self) -> tuple[Fraction, Fraction]:
         """How many samples tilted letters get wider and higher: whole ones along the axes of the device."""
-        if self._sideways_cleartype():
+        if not (self.em[0] or self.em[3]):
             return _repeated_samples(self._em_across(), SIXTHS), 0
         right, up = self._tilted_growth()
         if self._turned_oddly():
@@ -438,9 +430,9 @@ class GlyphSource(OutlineFont):
                 self._masks.store(key, mask)
         return mask
 
-    def _device_contours(self, index, *, arcs=False, bold=None, cubic=False):
+    def _device_contours(self, index, *, arcs=False, bold=None):
         try:
-            return super()._device_contours(index, arcs=arcs, bold=bold, cubic=cubic)
+            return super()._device_contours(index, arcs=arcs, bold=bold)
         except UnrealizedFont:
             return index, [], True  # GDI+ leaves out a glyph whose outline it cannot read.
 
@@ -453,10 +445,7 @@ class GlyphSource(OutlineFont):
         scale = self._scaler()
         if scale is None:
             return None
-        xx, xy, yx, yy = self._leaned()
-        width, height = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
-        if self.whole:
-            width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
+        width, height = self._em_size()
         flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
         grids = offset_grids(scale.turn, cleartype=self._cleartype())
         try:
@@ -469,6 +458,12 @@ class GlyphSource(OutlineFont):
         if plain is not None and len(plain.points) == len(outline.points):
             # As in GDI, nothing rounds these. Hints have moved them up and down alone.
             fitted = [(x, y) for (x, _), (_, y) in zip(plain.points, outline.points, strict=True)]
+            rise = Fraction(max(1, height >> 10), self.units_per_em)
+            if self._tilted() and all(
+                abs(y * rise - up) < 2 for (_, y), (_, up) in zip(plain.points, fitted, strict=True)
+            ):
+                # No hint has moved it, and FreeType's rounding to 64ths of pixels would only be less exact.
+                return advance, self._exact(index)
             plain = plain._replace(points=fitted)
             if bold:
                 # Its curves are lines before it gets bolder.
@@ -485,8 +480,31 @@ class GlyphSource(OutlineFont):
         _transform(outline, scale.turn)
         return advance, outline
 
-    def _placed(self, points, width: int, height: int, turn: Em) -> list[tuple[Fraction, Fraction]]:
+    def _em_size(self) -> tuple[int, int]:
+        """The pixels of the em along its axes, in 16.16."""
+        xx, xy, yx, yy = self._leaned()
+        size = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
+        return tuple(value + 0x8000 & ~0xFFFF for value in size) if self.whole else size
+
+    def _exact(self, index: int) -> PlainOutline | None:
+        """The outline of a PostScript glyph without its hints, in 26.6 pixels that are not rounded."""
+        scale = self._scaler()
+        if scale is None:
+            return None
+        width, height = self._em_size() if self.fitted else (0x10000, 0x10000)
+        turn = scale.turn if self.fitted else self._leaned()
+        try:
+            with self._lock:
+                index, _ = self._loaded_outline(index)
+                plain = PlainOutline.load(self._ft_face(), index)
+        except UnrealizedFont:
+            return None
+        return plain._replace(points=self._placed(plain.points, width, height, turn, hinted=False))
+
+    def _placed(self, points, width: int, height: int, turn: Em, *, hinted=True) -> list[tuple[Fraction, Fraction]]:
         """Points of PostScript outlines, across in font units and up in 26.6 pixels, through a turn or a slant.
+
+        Those that are not ``hinted`` have font units both ways.
 
         The entries of the matrix from font units to samples are rounded to 16.16. ``width`` and ``height`` are the
         em's in pixels, in 16.16 too.
@@ -500,7 +518,9 @@ class GlyphSource(OutlineFont):
         axes = [
             (
                 Fraction(entry(along, width, samples), samples << 10),
-                Fraction(entry(up, height, samples), max(1, entry(0x10000, height, samples))),
+                Fraction(
+                    entry(up, height, samples), max(1, entry(0x10000, height, samples)) if hinted else samples << 10
+                ),
             )
             for (along, up), samples in zip(((xx, yx), (xy, yy)), self.smoothing.samples, strict=True)
         ]
@@ -516,11 +536,12 @@ class GlyphSource(OutlineFont):
         if bold and not self._smeared() and self._placed_first():
             contours = self._sample_contours(index, across, down, bold=False)
             return self._bolder_on_device(index, contours, across, down) if contours else []
-        if self.hinted and self.fitted:
-            loaded = self._load(index, bold=bold)
-            contours = [] if loaded is None else raw_contours(loaded[1], 0 if cubic else self.pieces)
+        hinted = self.hinted and self.fitted
+        if hinted or self._tilted():
+            _, outline = (self._load(index, bold=bold) or (0, None)) if hinted else (0, self._exact(index))
+            contours = [] if outline is None else raw_contours(outline, 0 if cubic else self.pieces)
             return [[((x * across, -y * down), on) for (x, y), on in contour] for contour in contours]
-        _, contours, _ = self._device_contours(index, bold=bold, cubic=cubic)
+        _, contours, _ = self._device_contours(index, bold=bold)
         return [[((x * across, y * down), on) for (x, y), on in contour] for contour in contours]
 
     def _covered(self, index: int, contours) -> set[tuple[int, int]]:
