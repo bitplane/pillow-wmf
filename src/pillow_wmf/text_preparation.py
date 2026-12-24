@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import replace
 from fractions import Fraction
+from itertools import chain
 
 from .budget import charge_bitmap_work
 from .complex_text import ComplexRun, has_complex, lacking
@@ -408,21 +409,28 @@ class TextPreparation(LanguagePackText):
         """What a recording DC derives from text output.
 
         Returns the UTF-16 text, the logical advance of each character (the
-        explicit advances when given), the exclusive device box the run
-        covers, and the logical and 28.4 current position it leaves.
+        explicit advances when given, with ETO_PDY each followed by its rise),
+        the exclusive device box the run covers, and the logical and 28.4
+        current position it leaves.
         """
         # The covered box is the opaque cell.
         layout, _ = replace(self, measuring=True, state=replace(self.state, background_mode=OPAQUE)).prepare(args)
-        text = args["text"]
+        text, advances = args["text"], tuple(args.get("advances", ()))
         if isinstance(text, EncodedText):
             request = self._current_font()
-            characters = self.fonts.recorded_text(request, self._resolve_font(request), text.data)
+            face = self._resolve_font(request)
+            characters = self.fonts.recorded_text(request, face, text.data)
+            if advances:
+                _, _, advances, rises = self._text(args, request, face)
+                if rises:
+                    advances = tuple(chain.from_iterable(zip(advances, rises, strict=True)))
         elif isinstance(text, UnicodeText):
             characters = text.text
         else:
             characters = "".join(map(chr, text.indices))
-        extents = layout.extents
-        advances = tuple(b - a for a, b in zip((0, *extents), extents, strict=False))
+        if not advances:
+            extents = layout.extents
+            advances = tuple(b - a for a, b in zip((0, *extents), extents, strict=False))
         box = None
         if layout.background:
             xs = [x for x, _ in layout.background]

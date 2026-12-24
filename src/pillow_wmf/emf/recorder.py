@@ -952,8 +952,7 @@ class Recorder(TraceContext):
             return
         if options & ETO_PDY and not advances:
             return  # The call fails.
-        units, measured, box, position, fixed_position = self._text_context(state).measure_text(a)
-        recorded = advances or measured
+        units, advances, box, position, fixed_position = self._text_context(state).measure_text(a)
         bounds = None
         if box is not None:
             left, top = _pixel(box[:2])
@@ -965,7 +964,7 @@ class Recorder(TraceContext):
             bounds = _union(bounds, opaque)
         # Text in a path paints nothing and records no bounds.
         bounds = None if state.recording_path else self._clipped(state, bounds)
-        records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, recorded, bounds))
+        records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, advances, bounds))
         self._settle(state, bounds)
         state.text_ended(position, fixed_position)
 
