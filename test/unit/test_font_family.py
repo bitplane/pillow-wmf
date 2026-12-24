@@ -193,7 +193,7 @@ def member(family, style="Regular", weight=400, width=5, selection=0x40):
         (("Styles", "Text"), ("styles text", 400, 100, 0)),
         (("Styles SemiLight",), ("styles semilight", 400, 100, 0)),
         (("Styles", "Regular", 450, 3, 0x41), ("styles", 450, 75, 2)),
-        (("Styles", "Regular", 450, 12, 0x240), ("styles", 450, 100, 1)),
+        (("Styles", "Regular", 450, 10, 0x240), ("styles", 450, 200, 1)),
     ],
 )
 def test_what_names_say_of_a_font(names, expected):

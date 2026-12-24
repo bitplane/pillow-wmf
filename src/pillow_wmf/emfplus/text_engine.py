@@ -3,7 +3,7 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
-from math import cos, floor, isfinite, pi, sin, sqrt
+from math import cos, floor, hypot, isfinite, pi, sin, sqrt
 
 from ..budget import charge_bitmap_work, charge_painting
 from ..font import FontFace
@@ -51,6 +51,7 @@ NO_GLYPH = 0xFFFF
 GENERIC_FAMILIES = ("Microsoft Sans Serif", "Arial", "Tahoma")
 LIGHT = 350  # The least weight of a font that DirectWrite makes a bold one of.
 MEDIUM = 500  # The greatest weight of a font that is not one of the bold ones of its family.
+HEAVY = 550  # The greatest weight of a font that DirectWrite makes a bold one of.
 REACH = 2**30  # Pixels from the origin within which anything is drawn.
 SOURCES = 16  # Realized sizes that stay in memory.
 GLYPH_WORK = 1000  # Of a glyph in its place.
@@ -112,7 +113,8 @@ def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
         # The vertical faces are GDI's: to GDI+ their names are those of missing families.
         if face and face.outline and face.turned is None:
             named = replace(request, face_name=family)
-            return request, _slanted(fonts, named, _of_one_name(fonts, named, face))
+            face = _slanted(fonts, named, _of_one_name(fonts, named, face))
+            return request, _bold_italic(fonts, named, face)
     face = fonts.resolve(request)
     return request, face if face.turned is None else fonts.resolve(replace(request, face_name=GENERIC_FAMILIES[0]))
 
@@ -145,6 +147,42 @@ def _slanted(fonts: FontCollection, request: FontRequest, face: FontFace) -> Fon
     if upright.weight <= MEDIUM:
         return upright
     return face if face.default_design is None else face.default_design.in_line_with(face)
+
+
+def _bold_italic(fonts: FontCollection, request: FontRequest, face: FontFace) -> FontFace:
+    """The face for bold italic text that found an italic one, which is an upright one where that has a nearer font."""
+    if not (request.italic and request.weight > MEDIUM >= face.member.weight and face.member.slope):
+        return face
+    upright = fonts.supplied_face(replace(request, italic=False))
+    if upright.member.slope or upright.member.family != face.member.family:
+        return face
+    upright = _of_one_name(fonts, request, upright)
+    return min(face, upright, key=lambda face: _distance(*_nearest(fonts, face)))
+
+
+def _nearest(fonts: FontCollection, face: FontFace) -> tuple[int, int]:
+    """The weight and slope of what DirectWrite has nearest to bold italic by the name of a face, itself or made of it.
+
+    It makes a bold font of the heaviest in a slope, and oblique ones of the upright fonts that have none beside them, but
+    no bold oblique one where it made that of an oblique font.
+    """
+    own = face.member
+    made = [(own.weight, own.slope)]
+    bold = own.weight <= MEDIUM and _emboldened(fonts, face, True) is not None
+    if bold:
+        made.append((700, own.slope))
+    if not own.slope:
+        obliques = fonts.weights(own, 1)
+        if own.weight not in obliques:
+            made.append((own.weight, 1))
+        if bold and not LIGHT <= max(obliques) <= HEAVY:
+            made.append((700, 1))
+    return min(made, key=lambda place: _distance(*place))
+
+
+def _distance(weight: int, slope: int) -> float:
+    """How far a font is from bold italic, by the measure of the white paper "WPF Font Selection Model"."""
+    return hypot((700 - weight) / 20, 7 * (2 - slope))
 
 
 def _emboldened(fonts: FontCollection, face: FontFace, italic: bool) -> FontFace | None:
@@ -187,14 +225,20 @@ class Text:
         # A font that says it is bold is left alone, whatever its weight.
         italic = bool(font.style & FontStyle.ITALIC)
         self.bold = bool(font.style & FontStyle.BOLD) and face.member.weight <= MEDIUM and face.bold_from > 0
-        # Whether the thickening makes the advances wider.
+        # Whether the thickening makes the advances wider, in the design and in whole pixels.
         heavy = _emboldened(fonts, face, italic) if self.bold else None
-        self.wider = heavy is not None
-        # GDI+ takes the file where DirectWrite makes no bold font, and thickens its default design without slanting it.
-        whole = self.bold and not self.wider
+        self.wider = self.fitted_wider = heavy is not None
+        self.italic = italic and not face.member.slope
         # The face that the glyphs come from. Lines have the measures of the other.
-        self.drawn_face = heavy or whole and face.default_design or face
-        self.italic = italic and not face.member.slope and not whole
+        # GDI+ takes the file where DirectWrite makes no bold font, and thickens its default design.
+        self.drawn_face = heavy or self.bold and face.default_design or face
+        if self.bold and self.italic:
+            weight, slope = _nearest(fonts, face)
+            # Of a font that is one of the two but not both, GDI+ takes the file and does what that lacks.
+            self.italic = weight > MEDIUM or not slope
+            self.bold = weight <= MEDIUM or slope > 0
+            # The advances of whole pixels are still those of the font that was found.
+            self.wider = weight > MEDIUM and slope > 0
         # Glyphs become wider with it, but for the PostScript outlines of a default design in place of a style.
         self.drawn_wider = self.bold and (self.wider or self.drawn_face is face or face.truetype)
         self.unit = divide(self.size, float(face.units_per_em)) if self.size > 0 else 0.0
@@ -242,7 +286,7 @@ class Text:
         """The function from an upright glyph to its width, and the height and top of its cell, in font units."""
         face, bold, found = self.face, self.wider, None
         if compatible:
-            linear = sideways(self.em_linear(self.baseline))
+            linear, bold = sideways(self.em_linear(self.baseline)), self.fitted_wider
             found = CompatibleMeasures.create(face, self.size, linear, embolden=bold, natural=natural)
         if found is None:
             measure = lambda index: (  # noqa: E731

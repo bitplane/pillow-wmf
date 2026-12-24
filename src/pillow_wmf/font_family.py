@@ -6,7 +6,8 @@ from dataclasses import dataclass
 
 from .font_tables import NumberedFont
 
-ITALIC, OBLIQUE = 1, 0x200  # Flags in OS/2 fsSelection.
+ITALIC, SETTLED, OBLIQUE = 1, 0x100, 0x200  # Flags in OS/2 fsSelection.
+ENGLISH = 0x409
 SEPARATOR, SEPARATORS = r"[\s._-]", string.whitespace + "._-"
 
 
@@ -21,6 +22,7 @@ def _patterns(*rows: tuple[int, str], suffix: str = "") -> tuple[tuple[int, re.P
 
 
 # As the white paper "WPF Font Selection Model" has them, in the order in which one of a kind is looked for.
+# Of the first two kinds the last word counts, whichever it is.
 PLAIN = _patterns((0, "book, normal, regular, roman, upright"))
 SLOPES = _patterns(
     (2, "ita, ital, italic, cursive, kursiv"),
@@ -51,6 +53,8 @@ WEIGHTS = _patterns(
     (800, "ultra"),
     suffix="(?: face)?",
 )
+# Names of styles by letters, which count where all the font's names agree that they are that.
+LETTERS = {"EL": 200, "EB": 800, "SB": 600, "B": 700, "L": 300, "M": 500, "R": 400, "H": 900, "UH": 950, "U": 800}
 # The widths of the classes in OS/2 usWidthClass, in percent, which are the places on the axis of a variable font.
 PERCENT = {1: 50.0, 2: 62.5, 3: 75.0, 4: 87.5, 5: 100.0, 6: 112.5, 7: 125.0, 8: 150.0, 9: 200.0}
 
@@ -91,50 +95,92 @@ class FontNames:
     weight: int
     width: int
     selection: int
+    # Whether the names are those of a family that differs in nothing but weight, width and slope, and are left alone.
+    settled: bool = False
+    # Whether the names of GDI's family are the other two together.
+    whole: bool = False
 
     @classmethod
     def read(cls, font: NumberedFont) -> "FontNames":
-        names, os2 = font["name"], font["OS/2"]
-        there = {entry.nameID for entry in names.names}
-        for place in 21, 16, 1:
-            if place in there and (family := names.getDebugName(place)):
-                break
+        names, os2 = _primary(font["name"]), font["OS/2"]
+        english, flagged = names.pop(0), bool(os2.fsSelection & SETTLED)
+        first = names.get(1, "")
+        if names.get(21) and names.get(22):
+            place, settled = 21, True
         else:
-            place, family = 1, ""
-        style = place + 1 in there and names.getDebugName(place + 1) or names.getDebugName(2) or ""
-        return cls(family, style, os2.usWeightClass, os2.usWidthClass, os2.fsSelection)
+            place, settled = 16 if names.get(16) else 1, flagged or not english
+        family, style = names.get(place, ""), names.get(place + 1) or names.get(2, "")
+        whole = 2 in names and 17 in names and f"{names.get(16)} {names[17]}" == first
+        return cls(family, style, os2.usWeightClass, os2.usWidthClass, os2.fsSelection, settled, whole)
 
     def member(self) -> Member:
         """The place that the names give the font, or its classes where they say nothing or agree well enough."""
-        family, face = self.family.strip(), _taken(f" {self.style}", PLAIN)[0]
+        own = 1 if self.selection & OBLIQUE else 2 if self.selection & ITALIC else 0
+        weight, width = min(self.weight * 100 if self.weight < 10 else self.weight, 999), min(self.width, 9) or 5
+        family, face = self.family.strip(), self.style.strip()
+        if self.settled:
+            return Member(family.casefold(), weight, PERCENT[width], own)
+        number = re.match(rf"\d{{2,3}}(?={SEPARATOR}|\Z)", face)
+        face = _last(f" {face}", PLAIN)[0]
         # A family's name may have that of the style in it already.
         if face and not re.search(f"{SEPARATOR}{re.escape(face)}(?:{SEPARATOR}|\\Z)", family, re.I):
             family = f"{family} {face}"
-        family, slope = _taken(family, SLOPES)
-        family, width = _taken(family, WIDTHS)
-        family, weight = _taken(family, WEIGHTS)
-        own = 1 if self.selection & OBLIQUE else 2 if self.selection & ITALIC else 0
-        return Member(
-            family.casefold(),
-            _weight(self.weight, weight),
-            PERCENT.get(self.width if width is None or (width - 5) * (self.width - 5) > 0 else width, 100.0),
-            own if slope is None else slope,
-        )
+        family, slope = _last(family, SLOPES)
+        family, stretch = _taken(family, WIDTHS)
+        family, named = _taken(family, WEIGHTS)
+        if named is None and self.whole:
+            letters = _taken(_last(f" {face}", SLOPES)[0], WIDTHS)[0].rpartition(" ")[2]
+            named = _lettered(letters)
+            if named is None or abs(named - weight) > 100 or not family.endswith(f" {letters}"):
+                named = None
+            else:
+                family = family.removesuffix(letters).rstrip(SEPARATORS)
+        slope, weight = own if slope is None else slope, _weight(weight, named)
+        if stretch is not None and (stretch - 5) * (width - 5) <= 0:
+            width = stretch
+        if number and _numbered(int(number[0]), weight, width, slope):
+            family = _taken(family, _patterns((0, number[0])))[0]
+        return Member(family.casefold(), weight, PERCENT[width], slope)
+
+
+def _primary(table) -> dict[int, str]:
+    """The names in the language of the family's, and under 0 whether that is English."""
+    kinds = {}
+    for entry in table.names:
+        if entry.platformID == 3:
+            language = entry.langID
+        elif (entry.platformID, entry.platEncID, entry.langID) == (1, 0, 0):
+            language = ENGLISH
+        else:
+            continue
+        # Every language of Windows' names comes before Apple's.
+        kind = entry.platformID != 3, language & 0x3FF != ENGLISH & 0x3FF, language != ENGLISH, language
+        kinds.setdefault(kind, {}).setdefault(entry.nameID, entry.toUnicode(errors="replace"))
+    kind = min((kind for kind, names in kinds.items() if names.get(1)), default=None)
+    if kind is None:
+        return {0: True} | {number: name for number in (1, 2, 16, 17) if (name := table.getDebugName(number))}
+    return kinds[kind] | {0: not kind[1]}
 
 
 def _taken(name: str, known: tuple[tuple[int, re.Pattern], ...]) -> tuple[str, int | None]:
     """A name without the last of the first words of a kind that are in it, and what they say."""
-    for value, words in known:
-        if places := [found.span() for found in words.finditer(name)]:
-            start, end = places[-1]
-            return f"{name[:start].rstrip(SEPARATORS)} {name[end:].lstrip(SEPARATORS)}".strip(), value
+    for each in known:
+        if any(each[1].finditer(name)):
+            return _last(name, (each,))
     return name.strip(), None
+
+
+def _last(name: str, known: tuple[tuple[int, re.Pattern], ...]) -> tuple[str, int | None]:
+    """A name without the last word of a kind, and what that says."""
+    places = [(*found.span(), value) for value, words in known for found in words.finditer(name)]
+    if not places:
+        return name.strip(), None
+    start, end, value = max(places)
+    return f"{name[:start].rstrip(SEPARATORS)} {name[end:].lstrip(SEPARATORS)}".strip(), value
 
 
 def _weight(own: int, named: int | None) -> int:
     """The weight of a font whose names say another, which is right if its own is one that fonts have for want of it."""
-    if 0 < own < 10:
-        own *= 100
     if (
         named is None
         or max(own, named) < 400
@@ -144,3 +190,27 @@ def _weight(own: int, named: int | None) -> int:
     ):  # fmt: skip
         return own
     return named
+
+
+def _lettered(letters: str) -> int | None:
+    """The weight that letters stand for, as W3 or W300 does for 300."""
+    if found := re.fullmatch(r"W(\d{1,3})", letters, re.IGNORECASE | re.ASCII):
+        weight = int(found[1])
+        return weight * 100 if weight < 10 else weight
+    return LETTERS.get(letters.upper())
+
+
+def _numbered(number: int, weight: int, width: int, slope: int) -> bool:
+    """Whether a number is that of a style, as in Neue Helvetica 45 Light or in Univers 430 Basic Regular."""
+    side = (weight > 400) - (weight < 400)
+    tens, unit = divmod(number, 10)
+    normal = 400 <= weight <= 500
+    widths = {3: width > 5, 4: width > 5 and slope, 5: width == 5, 6: width == 5 and slope,
+              7: width < 5, 8: width < 5 and slope, 9: width < 3}  # fmt: skip
+    heavy = side < 0 if tens < 5 else normal if tens == 5 else side > 0
+    if 2 <= tens <= 10 and heavy and widths.get(unit):
+        return True
+    hundreds, tens = divmod(tens, 10)
+    if not hundreds or not (side < 0 if hundreds < 4 else normal if hundreds < 6 else side > 0):
+        return False
+    return {1: width < 5, 2: width < 5, 3: width == 5, 4: width > 5}.get(tens, False) and unit == bool(slope)
