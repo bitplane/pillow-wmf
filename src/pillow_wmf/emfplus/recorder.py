@@ -6,7 +6,6 @@ objects are those of this package, which hold what goes into the file.
 finds the bounds in its header.
 """
 
-import struct
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
@@ -356,9 +355,6 @@ class Recorder:
         if self._as_windows:
             description = None  # GDI+ takes one and forgets it.
         result = Metafile.build(records, bounds=self.bounds, frame=frame, device=self.device, description=description)
-        extra = bytearray(result.header.extra)
-        extra[12:20] = struct.pack("<2i", *self.device.micrometres)
-        result = replace(result, header=replace(result.header, extra=bytes(extra)))
         return with_fallback(result, fonts=self._fonts) if self._dual else result
 
     def to_bytes(self, *, description: str | None = None) -> bytes:
