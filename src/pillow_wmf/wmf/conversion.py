@@ -116,7 +116,8 @@ def from_emf(
     """Convert an EMF to a WMF, as GetWinMetaFileBits does.
 
     The WMF is in the units of the mapping ``mode`` on the reference ``device``. With ``embed`` its first comments hold
-    the EMF itself, which Windows and this library then read instead of the converted records.
+    the EMF itself, which Windows and this library then read instead of the converted records. Give the ``fonts`` that
+    the picture is to be drawn with, as some text is recorded with the places of its letters.
 
     What a WMF cannot hold raises ``UnsupportedOperation``, or, if there is a list of ``omissions``, goes into that and
     is left out. With ``as_windows`` the file is the one that Windows writes, without a word about what it loses.
