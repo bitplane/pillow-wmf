@@ -78,6 +78,7 @@ FAMILY, HEBREW = "Pillow WMF Kerning", "Pillow WMF Hebrew"
 FAMILY_WHOLE = "Pillow WMF Kerning Whole"
 ANY_MARKS = "Pillow WMF Any Marks"
 MARKS, PLAIN_MARKS = "Pillow WMF Marks", "Pillow WMF Plain Marks"
+LOOSE_ACCENTS = "Pillow WMF Loose Accents"
 UPRIGHT = "Pillow WMF Upright"
 UPRIGHT_CFF, UPRIGHT_POSITIONS = "Pillow WMF Upright CFF", "Pillow WMF Upright Positions"
 UPRIGHT_ANCHORS = "Pillow WMF Upright Anchors"
@@ -1037,6 +1038,44 @@ def plain_marks_font_bytes():
     return font_bytes(PLAIN_MARKS, glyphs, "", **HEBREW_BITS)
 
 
+# Two letters and a ligature of them in each of three scripts, all with rules that pass over accents.
+LOOSE_ACCENTS_GLYPHS = {name: MARKS_GLYPHS[name] for name in (".notdef", "space", "acute", "dottedcircle")} | {
+    "A": (0x41, 620, (20, 0, 560, 600)),
+    "V": (0x56, 600, (20, 100, 540, 600)),
+    "Alpha": (0x391, 640, (20, 0, 560, 300)),
+    "Upsilon": (0x3A5, 600, (20, 300, 540, 600)),
+    "Acyrillic": (0x410, 660, (20, 0, 260, 600)),
+    "Ucyrillic": (0x423, 600, (280, 0, 540, 600)),
+    "f": (0x66, 520, (40, 0, 440, 100)),
+    "i": (0x69, 260, (60, 0, 180, 400)),
+    "fi": (None, 700, (40, 0, 640, 200)),
+}
+LOOSE_ACCENTS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem grek dflt;
+languagesystem cyrl dflt;
+markClass acute <anchor 160 480> @ABOVE;
+feature liga { lookupflag IgnoreMarks; sub f i by fi; } liga;
+feature kern {
+    lookupflag IgnoreMarks;
+    pos A V -300;
+    pos Alpha Upsilon -300;
+    pos Acyrillic Ucyrillic -300;
+} kern;
+feature mark {
+    pos base [A V Alpha Upsilon Acyrillic Ucyrillic f i] <anchor 300 620> mark @ABOVE;
+    pos ligature fi <anchor 200 220> mark @ABOVE ligComponent <anchor 500 220> mark @ABOVE;
+} mark;
+feature mkmk { pos mark acute <anchor 130 760> mark @ABOVE; } mkmk;
+"""
+
+
+def loose_accents_font_bytes():
+    unicode = 0b11 | 1 << 6 | 1 << 7 | 1 << 9 | 1 << 31
+    return font_bytes(LOOSE_ACCENTS, LOOSE_ACCENTS_GLYPHS, LOOSE_ACCENTS_FEATURES, unicode=unicode, pages=0b1101)
+
+
 def upright_font_bytes():
     options = {"unicode": 0b1 | 1 << 31, "pages": 1 | 1 << 17, "typographic": (780, -240), "cells": UPRIGHT_CELLS}
     return font_bytes(UPRIGHT, UPRIGHT_GLYPHS, UPRIGHT_FEATURES, **options)
@@ -1698,6 +1737,7 @@ FILES = {
     "hebrew-instructed.ttf": lambda: fitted_font_bytes("Pillow WMF Hebrew Instructed", instructed=True),
     "marks.ttf": marks_font_bytes,
     "plain-marks.ttf": plain_marks_font_bytes,
+    "loose-accents.ttf": loose_accents_font_bytes,
     "any-marks.ttf": any_marks_font_bytes,
     "upright.ttf": upright_font_bytes,
     "upright-cff.otf": upright_cff_font_bytes,
