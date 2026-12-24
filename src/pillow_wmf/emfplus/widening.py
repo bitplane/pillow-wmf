@@ -10,10 +10,10 @@ Round joins and caps are Bezier curves, so the result still needs flattening.
 
 from array import array
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
 from functools import partial
 from itertools import chain, islice, pairwise
-from math import inf
+from math import inf, isnan
+from typing import NamedTuple
 
 from ..geometry import stretch
 from ..numeric import float32
@@ -56,8 +56,7 @@ def _change(first: PointF, second: PointF) -> tuple[float, float, float]:
     return x, y, add(f32(y * y), f32(x * x))
 
 
-@dataclass(frozen=True)
-class Corner:
+class Corner(NamedTuple):
     """One vertex, with the unit directions and the left normals of the lines before and after it."""
 
     point: PointF
@@ -82,14 +81,13 @@ def _angular_join(corner: Corner, left: float, right: float, limit: float, *, mi
     if abs(cross) <= EPSILON:
         cross = 0.0
     inner = [distance < 0 if cross > 0 else distance > 0 for distance in (left, right)]
-    extensions = [(0.0, 0.0), (0.0, 0.0)]
+    extensions = [0.0, 0.0]
     tip = None
     if miter and limit > 1 and cross:
         if sub(squared, f32(f32(cross * cross) * limit)) > 0:
             for side, distance in enumerate((left, right)):
                 if not inner[side]:
-                    reach = f32(root(sub(limit, 1)) * (distance if cross > 0 else -distance))
-                    extensions[side] = reach, reach
+                    extensions[side] = f32(root(sub(limit, 1)) * (distance if cross > 0 else -distance))
         else:
             tip = divide(across, cross), divide(down, cross)
             outer = 0 if cross > 0 else 1
@@ -99,15 +97,11 @@ def _angular_join(corner: Corner, left: float, right: float, limit: float, *, mi
         if tip and sharp[side]:
             result.append(([_along(point, tip, distance)], False))
             continue
-        ahead, back = extensions[side]
-        first = tuple(
-            add(add(f32(distance * normal), place), f32(ahead * direction))
-            for normal, place, direction in zip(corner.normal_before, point, before, strict=True)
-        )
-        second = tuple(
-            sub(add(f32(distance * normal), place), f32(back * direction))
-            for normal, place, direction in zip(corner.normal_after, point, after, strict=True)
-        )
+        first, second = _along(point, corner.normal_before, distance), _along(point, corner.normal_after, distance)
+        # Not even 0 times a direction that is not a number leaves a point where it is.
+        if (reach := extensions[side]) or isnan(squared):
+            first = _along(first, before, reach)
+            second = sub(second[0], f32(reach * after[0])), sub(second[1], f32(reach * after[1]))
         result.append(([first, second] if _apart(second, first) > TOLERANCE else [first], False))
     return result
 
@@ -344,6 +338,7 @@ class _Widener:
         self.inset = inset
         self.entry = self.exit = IDENTITY
         self.usable = True
+        self.limit = f32(pen.miter_limit * pen.miter_limit)
         least = LEAST_WIDTH * (1 if not inset else 4 if pen.dashed else 2)
         if pen.world:
             full = pen.transform @ matrix if pen.transform.kind else matrix
@@ -436,7 +431,7 @@ class _Widener:
         return tuple(tracks)
 
     def _join(self, corner: Corner, left: float, right: float, *, loops: bool) -> list[Side]:
-        kind, limit = self.pen.join, f32(self.pen.miter_limit * self.pen.miter_limit)
+        kind, limit = self.pen.join, self.limit
         if kind == LineJoin.ROUND:
             return _round_join(corner, left, right, loops=loops)
         miter = kind == LineJoin.MITER

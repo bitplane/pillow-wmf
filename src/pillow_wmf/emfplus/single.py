@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import cached_property
-from math import copysign, inf, isfinite, nan, nextafter, sqrt
+from math import copysign, inf, isfinite, nan, nextafter, sqrt, ulp
 from struct import Struct
 
 from ..numeric import float32
@@ -30,6 +30,8 @@ EPSILON = 2.0**-23
 TOLERANCE = 5000 * 2.0**-23  # GDI+ takes smaller differences of lengths and matrix elements for none.
 MIN_INT = -(2**31)
 LARGEST = (2 - 2.0**-23) * 2.0**127
+LEAST_NORMAL = 2.0**-126
+EXTRA = 2.0**29  # A double has 29 bits more than a single.
 
 
 def next_below(value: float) -> float:
@@ -48,6 +50,11 @@ def double_below(value: Fraction) -> float:
 
 def f32(value: float) -> float:
     """The largest single that is not above a value."""
+    if LEAST_NORMAL < value < LARGEST or -LARGEST < value < -LEAST_NORMAL:
+        # Dekker's way to the nearest single, which takes half the time of packing it.
+        scaled = value * (EXTRA + 1)
+        result = scaled - (scaled - value)
+        return result if result <= value else result - ulp(value) * EXTRA
     try:
         result = _unpack(_pack(value))[0]
     except OverflowError:

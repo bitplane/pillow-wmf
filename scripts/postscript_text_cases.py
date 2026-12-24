@@ -1,6 +1,8 @@
 """Text in a font with PostScript outlines, whose letters keep their exact outlines: smoothed or not, at many sizes."""
 
-from pillow_wmf import Font, Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
+from pillow_wmf import Font
 from pillow_wmf.constants import TA_BASELINE
 
 FAMILY = b"Pillow WMF CFF".ljust(32, b"\0")

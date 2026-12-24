@@ -34,7 +34,7 @@ from .constants import (
 )
 from .flood import flood_spans
 from .geometry import Box, DevicePath, Outlines, Point, Polygon, made, sides, spans_within, union
-from .gradient import triangle_spans
+from .gradient import triangle_rows
 from .halftone_alpha import alpha_image
 from .limits import FILTERED_PAINT, MAX_GATHERED_SAMPLES, MIXED_RUN, RUN_WORK, SOLID_RUN
 from .numeric import int32
@@ -64,6 +64,17 @@ BULK_GLYPH_PIXELS = 64
 BLENDED_PIXELS = 1 << 16
 
 
+# A band of rows that is computed at once has at most this many, and this many pixels more than twice those it paints.
+BAND_ROWS = 64
+BAND_PIXELS = 256
+# Up to this many pixels of a gradient are faster to paint one by one.
+SINGLE_PIXELS = 6
+
+
+def _area(box: Box) -> int:
+    return (box[2] - box[0]) * (box[3] - box[1])
+
+
 def _sampled(axis: BlitAxis | StretchAxis, limit: int, size: int) -> tuple[int, int, list[int]]:
     """How many pixels an axis covers before ``limit``, the first with a sample in the source, and those samples.
 
@@ -89,6 +100,34 @@ def _row_reader(run, columns: list[int], size: int):
         return bytes(gather(run(y, first, stop)))
 
     return read
+
+
+def _mask(runs, box: Box) -> Image.Image:
+    """The pixels of ``(y, start, end)`` runs in a box around them."""
+    left, top, right, bottom = box
+    width = right - left
+    mask = bytearray(width * (bottom - top))
+    for y, start, end in runs:
+        at = (y - top) * width - left
+        mask[at + start : at + end] = b"\xff" * (end - start)
+    return Image.frombytes("L", (width, bottom - top), bytes(mask))
+
+
+def _bands(runs):
+    """``(y, start, end)`` runs from top to bottom in groups that fill a good part of their boxes, after those boxes."""
+    band, box, filled = [], None, 0
+    for run in runs:
+        y, start, end = run
+        filled += end - start
+        larger = box and (min(box[0], start), box[1], max(box[2], end), y + 1)
+        if not box or y - box[1] >= BAND_ROWS or _area(larger) > 2 * filled + BAND_PIXELS:
+            if band:
+                yield box, band
+            band, larger, filled = [], (start, y, end, y + 1), end - start
+        band.append(run)
+        box = larger
+    if band:
+        yield box, band
 
 
 def _covered(coverage: Image.Image, under: Image.Image, foreground: int) -> Image.Image:
@@ -679,13 +718,8 @@ class RasterPainter:
                 for piece in band:
                     self.surface.fill_span(*piece, color)
                 continue
-            mask = bytearray(width * (bottom - top))
-            for y, start, end in band:
-                at = (y - top) * width - left
-                mask[at + start : at + end] = b"\xff" * (end - start)
             box = (left, top, right, bottom)
-            shown = Image.frombytes("L", (width, bottom - top), bytes(mask))
-            self.surface.paste(self.surface.crop(box).point(table) if table else color, box, shown)
+            self.surface.paste(self.surface.crop(box).point(table) if table else color, box, _mask(band, box))
 
     def hairline_rectangle(self, left, top, right, bottom):
         """Copy a solid one-pixel frame and optional fill inside half-open device bounds."""
@@ -807,24 +841,58 @@ class RasterPainter:
         if not (0 < right - left < 2**31 and 0 < bottom - top < 2**31):
             return
         steps = tuple(((second[2 + c] - first[2 + c]) << 40) // length for c in range(3))
+
+        def color(position):
+            return tuple((first[2 + c] << 40) + (position - start) * steps[c] >> 48 & 255 for c in range(3))
+
         rows = range(max(top, 0), min(bottom, self._height))
-        for position in rows if vertical else range(max(left, 0), min(right, self._width)):
-            offset = position - start
-            color = tuple((first[2 + c] << 40) + offset * steps[c] >> 48 & 255 for c in range(3))
-            if vertical:
-                self.spans(((position, left, right),), color, operation=R2_COPYPEN)
-            else:
-                charge_painting(len(rows))
-                for y in rows:
-                    self.pixel(position, y, color, operation=R2_COPYPEN)
+        if vertical:
+            for y in rows:
+                self.spans(((y, left, right),), color(y), operation=R2_COPYPEN)
+            return
+        left, right = max(left, 0), min(right, self._width)
+        if left >= right or not rows:
+            return
+        charge_painting((right - left) * len(rows))
+        row = bytes(chain.from_iterable([color(x) for x in range(left, right)]))
+
+        def pixels(boxes):
+            return (row[3 * (start - left) : 3 * (end - left)] * (below - above) for start, above, end, below in boxes)
+
+        shown = self.state.clip.rectangle_within((left, rows.start, right, rows.stop))
+        if shown is None:
+            self._paint_bands(((y, left, right) for y in rows), pixels)
+            return
+        start, above, end, below = shown
+        if start < end:
+            boxes = [(start, y, end, min(y + BAND_ROWS, below)) for y in range(above, below, BAND_ROWS)]
+            for box, data in zip(boxes, pixels(boxes), strict=True):
+                self.surface.paste(Image.frombytes("RGB", (end - start, box[3] - box[1]), data), box)
 
     def gradient_triangle(self, corners) -> None:
         """Shade a device triangle as native GradientFill does (see ``gradient.py``)."""
-        for y, left, right, colour in triangle_spans(corners, 0, self._height):
-            columns = range(max(left, 0), min(right, self._width))
-            charge_painting(len(columns))
-            for x in columns:
-                self.pixel(x, y, colour(x), operation=R2_COPYPEN)
+        rows, shading = triangle_rows(corners, 0, self._height)
+        rows = [(y, max(left, 0), min(right, self._width)) for y, left, right in rows]
+        size = sum([max(0, right - left) for _, left, right in rows])
+        charge_painting(size)
+        if size > SINGLE_PIXELS:
+            self._paint_bands(rows, shading.pixels)
+            return
+        for y, left, right in rows:
+            for x in range(left, right):
+                self.pixel(x, y, shading.color(x, y), operation=R2_COPYPEN)
+
+    def _paint_bands(self, rows, pixels) -> None:
+        """Copy what the clip shows of ``(y, left, right)`` rows from boxes, whose RGB bytes ``pixels`` gives for a list.
+
+        The caller has charged them, each of their pixels.
+        """
+        bands = list(_bands((y, *run) for y, *row in rows for run in self.state.clip.spans(y, *row, charged=False)))
+        if bands:
+            boxes, parts = zip(*bands, strict=True)
+            for box, runs, data in zip(boxes, parts, pixels(boxes), strict=True):
+                mask = _mask(runs, box)
+                self.surface.paste(Image.frombytes("RGB", mask.size, data), box, mask)
 
     def pen_spans(self, runs) -> None:
         """Paint row runs of a geometric pen's footprint, through its brush if any."""
