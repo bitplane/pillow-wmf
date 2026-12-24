@@ -678,16 +678,17 @@ ENGINES = {
 class ComplexRun:
     """One ExtTextOut call that ``has_complex`` picks; ``context`` is the ``TextPreparation`` laying it out."""
 
-    def __init__(self, context, request, face, characters, reversed_reading, origin, alignment, options, advances):
+    def __init__(self, context, run, reversed_reading):
+        request, characters = run.request, run.characters
         self.context = context
         self.characters = characters
         # A recording DC takes the two units of a character above U+FFFF for characters.
         self.whole = characters if context.measuring else _whole(characters)
-        self.origin = origin
-        self.alignment = alignment
-        self.opaque = bool(options & ETO_OPAQUE)
-        self.explicit = list(advances)
-        self.strike = _Strike(context, request, face)
+        self.origin = run.origin
+        self.alignment = run.alignment
+        self.opaque = bool(run.options & ETO_OPAQUE)
+        self.explicit = list(run.advances)
+        self.strike = _Strike(context, request, run.face)
         self._fallback = None
         # A recording DC measures letters that do not join as any others.
         self.engines = {script: one for script, one in ENGINES.items() if one.joins or not context.measuring}
