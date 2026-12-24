@@ -201,6 +201,7 @@ PROBES = {
             "shaped-text": (),
             "script-layouts": ("--only", "layouts", "needs"),
             "script-rules": ("--only", "rules", "least"),
+            "script-nested": ("--only", "joiners", "squeezed", "nested"),
         },
     ),
     "vertical-faces": Probe("probe-windows-vertical-faces.py", ("--output", "vertical-faces"), "vertical-faces"),
