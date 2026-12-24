@@ -217,20 +217,25 @@ class OpenTypeLayout:
                 return True
         return False
 
-    def _match(self, buffer, position, lookup, features, tests, end=inf):
-        """The positions after ``position`` matching ``tests`` in turn, passing over ignored glyphs, or None.
-
-        None may be at ``end`` or after it.
-        """
+    def _match(self, buffer, position, lookup, features, tests):
+        """The positions after ``position`` matching ``tests`` in turn, passing over ignored glyphs, or None."""
         matched, current = [], position
         for test in tests:
-            current = self._step(buffer, current, lookup, 1)
-            if current is None or current >= end or not test(buffer[current].glyph):
+            current = self._following(buffer, current, lookup)
+            if current is None or not test(buffer[current].glyph):
                 return None
             if features is not None and not features & buffer[current].features:
                 return None
             matched.append(current)
         return matched
+
+    def _following(self, buffer, position, lookup):
+        """The next glyph that a rule may take, or None.
+
+        A rule that another one calls for takes none behind those of that one. It may look at them, and at any before.
+        """
+        position = self._step(buffer, position, lookup, 1)
+        return None if position is None or position >= self._end else position
 
     def _step(self, buffer, position, lookup, direction):
         position += direction
@@ -264,8 +269,7 @@ class OpenTypeLayout:
         if not depth:
             self._applied, self._end = 0, inf
         for back, inputs, ahead, records in candidates:
-            # A rule that another one calls for takes no glyphs behind those of that one.
-            matched = self._match(buffer, position, lookup, features, map(tests[1], inputs), self._end)
+            matched = self._match(buffer, position, lookup, features, map(tests[1], inputs))
             if matched is None:
                 continue
             positions = [position, *matched]
