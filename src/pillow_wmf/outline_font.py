@@ -68,7 +68,9 @@ class OutlineFont:
         return self.turned.matrix(self.matrix) if self._sideways(index) else self.matrix
 
     def _dropout_control(self, index) -> dict[str, bool]:
-        """What the font's programs ask for one glyph."""
+        """What the font's programs ask for one glyph; PostScript outlines always have dropout control."""
+        if self.postscript:
+            return {"postscript": True}
         a, b, c, d = self._glyph_matrix(index)
         scale = self._glyph_scaler(index)
         # A simulated italic counts as both.
@@ -132,20 +134,24 @@ class OutlineFont:
                 self._face = Face.outlines(self.data, index=self.index)
         return self._face
 
+    def _loaded_outline(self, index):
+        """The glyph drawn, and its outline in font units, which the face holds until it loads another."""
+        face = self._ft_face()
+        if not 0 <= index < face.num_glyphs:
+            index = 0
+        try:
+            face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+        except ft.FT_Exception as error:
+            raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
+        return index, face.glyph.outline
+
     def _device_contours(self, index, *, arcs=False):
         """The glyph drawn, its contours of (point, on-curve) pairs in 26.6 device units, and whether they keep
         the font's orientation. With ``arcs`` they are to be filled as an outline, not scanned.
         """
         with self._lock:
-            face = self._ft_face()
-            if not 0 <= index < face.num_glyphs:
-                index = 0
+            index, outline = self._loaded_outline(index)
             scale = self._glyph_scaler(index)
-            try:
-                face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-            except ft.FT_Exception as error:
-                raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
-            outline = face.glyph.outline
             if scale is None or not outline.n_contours:
                 return index, [], True
             raw = list(raw_contours(outline, 64 if arcs else 8))
@@ -162,6 +168,11 @@ class OutlineFont:
         closed = a * d - b * c < 0
         return index, mapped, closed
 
+    def _scan_contours(self, index, *, cleartype=False):
+        """What ``_device_contours`` gives, with the contours as ``scan_outline`` takes them."""
+        index, contours, closed = self._device_contours(index)
+        return index, scan_contours(contours, cleartype=cleartype), closed
+
     def _component_offsets(self, index, scale):
         """For each contour of a composite glyph, its component's offset in font units and as the scaler places it;
         None for a simple glyph."""
@@ -175,8 +186,7 @@ class OutlineFont:
 
     def _scan(self, index, max_pixels):
         """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""
-        index, contours, closed = self._device_contours(index)
-        contours = scan_contours(contours, cleartype=False)
+        index, contours, closed = self._scan_contours(index)
         if not contours:
             return Glyph((0, 0), (0, 0), b"", 0, index, 1)
         xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
@@ -184,7 +194,7 @@ class OutlineFont:
             # The scan holds every pixel the glyph covers.
             raise ResourceLimitError("Glyph pixel limit exceeded")
         scale = self._glyph_scaler(index)
-        if scale.diagonal:
+        if scale.diagonal and not self.postscript:
             contours = [[(x + 1, *rest) for x, *rest in contour] for contour in contours]
         pixels = scan_outline(contours, closed=closed, **self._dropout_control(index))
         return pixel_mask(self._finished(pixels, index), index, max_pixels)

@@ -2,14 +2,14 @@
 
 from collections import defaultdict
 from fractions import Fraction
-from functools import cache, lru_cache
+from functools import cache, lru_cache, partial
 from itertools import chain, repeat
 from math import lcm, sqrt
 
 from .budget import charge_painting
 from .font_scaler import fix_mul
 from .geometry import flatten_cubic
-from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES, cleartype_levels, gray_levels
+from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES, cleartype_levels, gray_levels, smeared_samples
 
 
 def bold_strength(em) -> int:
@@ -49,13 +49,22 @@ def raw_contours(outline, pieces=8):
         raw = [(points[i], tags[i] & 3) for i in range(start, end + 1)]
         start = end + 1
         if any(tag == 2 for _, tag in raw):
-            raw = _cubic_lines(raw, pieces)
+            raw = cubic_lines(raw, partial(_even_steps, pieces))
         if raw:
             yield [(point, tag & 1) for point, tag in raw]
 
 
-def _cubic_lines(raw, pieces=8):
-    """A contour of (point, tag) with each cubic arc (tag 2 controls) replaced by ``pieces`` lines."""
+def _even_steps(pieces, p0, p1, p2, p3):
+    """The ends of that many lines, as far apart on the arc's parameter."""
+    for step in range(1, pieces + 1):
+        t = Fraction(step, pieces)
+        s = 1 - t
+        yield tuple(s**3 * p0[k] + 3 * s * s * t * p1[k] + 3 * s * t * t * p2[k] + t**3 * p3[k] for k in (0, 1))
+
+
+def cubic_lines(raw, divided):
+    """A contour of (point, tag) with each cubic arc (tag 2 controls) replaced by lines, to the points that
+    ``divided`` gives for its four."""
     first = next((i for i, (_, tag) in enumerate(raw) if tag == 1), None)
     if first is None:
         return []
@@ -65,18 +74,8 @@ def _cubic_lines(raw, pieces=8):
     while i <= len(raw):
         point, tag = raw[i % len(raw)]
         if tag == 2:
-            p0, p1, p2, p3 = contour[-1][0], point, raw[(i + 1) % len(raw)][0], raw[(i + 2) % len(raw)][0]
-            for step in range(1, pieces + 1):
-                t = Fraction(step, pieces)
-                s = 1 - t
-                contour.append(
-                    (
-                        tuple(
-                            s**3 * p0[k] + 3 * s * s * t * p1[k] + 3 * s * t * t * p2[k] + t**3 * p3[k] for k in (0, 1)
-                        ),
-                        1,
-                    )
-                )
+            arc = contour[-1][0], point, raw[(i + 1) % len(raw)][0], raw[(i + 2) % len(raw)][0]
+            contour += ((end, 1) for end in divided(*arc))
             i += 3
         else:
             contour.append((point, tag))
@@ -390,7 +389,7 @@ def _spans(crossings):
     return out
 
 
-def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, scale=(1, 1)):
+def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, postscript=False, scale=(1, 1)):
     """Pixels a TrueType outline of 26.6 device points covers, y down; its contours are as in ``turning_arcs``.
 
     A pixel is covered when its centre lies inside the outline by the nonzero
@@ -405,8 +404,10 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, sca
     top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
     stretches at a tip of the glyph (see ``dropout_control``). With ``smart`` the
     pixel is the one whose centre is nearer to the middle of the stretch; "rows"
-    leaves the columns' stretches as they are without it. ``scale`` multiplies
-    the points across and down first.
+    leaves the columns' stretches as they are without it. ``postscript``
+    is the dropout control of the driver for such outlines, which is smart with exact
+    middles, in a glyph bitmap of all pixels that the outline's extent reaches.
+    ``scale`` multiplies the points across and down first.
     """
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
@@ -449,6 +450,10 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, sca
     # frame): a choice outside it takes the other neighbour instead.
     left, bottom = (min(xs) + 31 * unit) // whole, (max(ys) + half) // whole - 1
     right, top = max(left, (max(xs) + half) // whole - 1), min(bottom, (min(ys) + 31 * unit) // whole)
+    if postscript:
+        smart = True
+        left, top = min(xs) // whole, min(ys) // whole
+        right, bottom = max(left, (max(xs) - 1) // whole), max(top, (max(ys) - 1) // whole)
     corners = [[point for point in contour if len(point) == 2] for contour in contours]
     lines = {
         axis: (
@@ -510,6 +515,8 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, sca
     def beyond(axis, start, end, pixel):
         """Twice how far the middle of a stretch is beyond the border of a pixel and the one before it, in 64ths. The
         ends are whole ones: the nearest to a line's, and the next to the left or above an arc's."""
+        if postscript:
+            return start + end - 2 * whole * pixel
         ends = (position + (0 if position in curved(axis) else unit // 2) for position in (start, end))
         return sum(end // unit for end in ends) - 128 * pixel
 
@@ -532,17 +539,31 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, sca
     return covered
 
 
-def smoothed_mask(contours, smoothing, *, closed, dropout, stubs=True, smart=False, rows=1, bold=(0, 0), window=None):
+def smoothed_mask(
+    contours,
+    smoothing,
+    *,
+    closed,
+    rows=1,
+    bold=(0, 0),
+    window=None,
+    covering=None,
+    repeats=0,
+    **control,
+):
     """An upright glyph's mask in "cleartype" or "gray" ``smoothing``, from its contours of 26.6 device points, y down:
     its size, the offset of its first pixel and its levels. GDI scans the outline more finely than the pixels (see
     ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down. Simulated bold smears it by
-    ``bold`` (see ``sampled_bold``), and it is cut to a ``window`` of columns (see ``cleartype_levels``)."""
+    ``bold`` (see ``sampled_bold``), that of PostScript outlines by ``repeats`` pixels to the right, and it is cut to
+    a ``window`` of columns (see ``cleartype_levels``). ``covering`` is for ``gray_levels``."""
     across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if smoothing == "gray" else (CLEARTYPE_SAMPLES, rows)
-    if smoothing == "cleartype" and smart:
-        smart = "rows"  # As the small ClearType text of real files has it.
-    runs = covered_runs(contours, closed=closed, dropout=dropout, stubs=stubs, smart=smart, scale=(across, down))
+    if smoothing == "cleartype" and control.get("smart"):
+        control["smart"] = "rows"  # As the small ClearType text of real files has it.
+    runs = covered_runs(contours, closed=closed, scale=(across, down), **control)
+    if repeats:
+        runs, window = smeared_samples(runs, repeats, window), None
     if smoothing == "gray":
-        return gray_levels(runs, bold, window)
+        return gray_levels(runs, bold, window, covering)
     return cleartype_levels(runs, rows, bold, window)
 
 
@@ -559,7 +580,7 @@ def rounded_over(extent, samples):
     return ((quotient >> 15) + 1) >> 1
 
 
-def covered_runs(contours, *, closed, dropout, stubs=True, smart=False, scale=(1, 1)):
+def covered_runs(contours, *, closed, dropout=True, scale=(1, 1), **control):
     """``scan_outline``'s pixels as runs along each row: (row, first column, column after the last).
 
     Without dropout control a closed outline's runs come straight from its
@@ -569,9 +590,7 @@ def covered_runs(contours, *, closed, dropout, stubs=True, smart=False, scale=(1
     if dropout or not closed:
         # Sorting the pixels themselves would take most of the time of a large glyph.
         columns = defaultdict(list)
-        for column, row in scan_outline(
-            contours, closed=closed, dropout=dropout, stubs=stubs, smart=smart, scale=scale
-        ):
+        for column, row in scan_outline(contours, closed=closed, dropout=dropout, scale=scale, **control):
             columns[row].append(column)
         runs = []
         for row in sorted(columns):

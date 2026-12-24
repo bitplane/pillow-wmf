@@ -9,6 +9,7 @@ of text need, are measured one by one.
 import struct
 import zlib
 from contextlib import contextmanager
+from dataclasses import dataclass
 from io import BytesIO
 from itertools import pairwise
 from threading import Lock
@@ -111,10 +112,52 @@ def post_header(font: TTFont) -> tuple[tuple[int, int], int]:
     return (position, thickness), fixed
 
 
+# The stem of a font that names none, as its smoothed text has it.
+STANDARD_STEM = 50
+
+
 def italic_angle(font: TTFont) -> float:
     """The angle that the font gives itself in degrees, negative if it leans to the right."""
     data = font.reader["post"]
     return struct.unpack_from(">i", data, 4)[0] / 0x10000 if len(data) >= 8 else font["post"].italicAngle
+
+
+@dataclass(frozen=True)
+class StandardStems:
+    """The widths in font units that a font with PostScript outlines gives its upright stems, by glyph."""
+
+    widths: tuple[int, ...] = (STANDARD_STEM,)
+    # The font dictionary that each glyph takes its width from, where there are several.
+    chosen: bytes | tuple[int, ...] = ()
+
+    def __getitem__(self, glyph: int) -> int:
+        chosen = self.chosen[glyph] if glyph < len(self.chosen) else 0
+        return self.widths[chosen] if chosen < len(self.widths) else STANDARD_STEM
+
+    @classmethod
+    def read(cls, font: TTFont, tag: str) -> "StandardStems":
+        """Those of the font's "CFF " or "CFF2" table. Nothing else needs its private dictionaries, so that a font
+        keeps its text where they cannot be read."""
+        try:
+            with reading_font():
+                top = font[tag].cff.topDictIndex[0]
+                if not hasattr(top, "FDArray"):
+                    return cls((_standard_stem(top.Private),))
+                chosen = tuple(top.FDSelect.gidArray) if getattr(top, "FDSelect", None) is not None else ()
+                return cls(tuple(_standard_stem(member.Private) for member in top.FDArray), chosen)
+        except FormatError:
+            return cls()
+
+
+def _standard_stem(private) -> int:
+    """A private dictionary's StdVW, or StdHW without it."""
+    for name in ("StdVW", "StdHW"):
+        width = getattr(private, name, None)
+        if isinstance(width, list):
+            width = width[0] if width else 0  # The default instance's, of a variable font.
+        if width and width > 0:
+            return min(width, 0x7FFF)  # A damaged one can be infinite.
+    return STANDARD_STEM
 
 
 def has_symbol_map(font: TTFont) -> bool:
