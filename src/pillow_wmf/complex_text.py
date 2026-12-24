@@ -809,8 +809,10 @@ class _Strike:
                 layout = self.context.plain_text((0, 0), GlyphIndices((glyph,)), self, BASELINE)
                 width = (layout.widths or layout.extents)[0]
                 if self.face.outline and not self.context.mapping.rotated and self.request.orientation % 1800 == 0:
-                    # Along the page it is one of whole pixels, converted as below.
-                    width = float(rounded(width * abs(self.scale[0]))) * self.context.pixel_units(self.request)
+                    # Along the page it is converted as below, one of whole pixels if the line runs along it too.
+                    width *= abs(self.scale[0])
+                    width = rounded(width) if self.request.escapement == self.request.orientation else width
+                    width = float(width) * self.context.pixel_units(self.request)
                 self._widths[glyph] = rounded(width) if self.nearest else math.trunc(float32(width))
             elif not self.face.outline:
                 # It has no ABC widths.
@@ -1406,9 +1408,14 @@ class ComplexRun:
         """An item read left to right, which GDI measures and draws as characters."""
         layout = self.context.plain_text((0, 0), UnicodeText(text), strike, BASELINE)
         extents = layout.extents
-        if layout.widths and all(width == rounded(width) for width in layout.widths):
-            # Upside down the glyphs have whole widths too, which GDI measures the item by.
-            extents = tuple(accumulate(map(rounded, layout.widths)))
+        level = not strike.request.escapement and not strike.request.orientation and not self.context.mapping.rotated
+        if layout.widths and level and abs(strike.scale[0]) == 1:
+            # On a page that is upside down the glyphs have whole widths too, which GDI measures the item by.
+            font = self.context.unjustified().plain_text((0, 0), UnicodeText(text), strike, BASELINE).extents
+            whole = accumulate(map(rounded, layout.widths))
+            extents = tuple(
+                at + with_breaks - without for at, with_breaks, without in zip(whole, extents, font, strict=True)
+            )
         widths = [after - before for before, after in zip((0, *extents), extents, strict=False)]
         count = len(text)
         clusters = []

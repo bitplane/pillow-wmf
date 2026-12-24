@@ -17,7 +17,7 @@ from PIL import Image
 from pillow_wmf import Font, FontCollection, FontFace, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.constants import OPAQUE
-from pillow_wmf.objects import UnicodeText
+from pillow_wmf.objects import FontRequest, UnicodeText
 
 NATIVE = json.loads(gzip.decompress((Path(__file__).parent / "missing_kana.json.gz").read_bytes()))
 LEVELS = {"#": b"\0", ".": b"\x80", " ": b"\xff"}
@@ -121,3 +121,15 @@ def test_a_bitmap_font_without_a_space_opens_with_nothing(name, fonts):
 def test_the_advances_are_those_of_the_font_that_draws_each_letter(stand_in, family, text, native, fonts):
     context = _context(fonts[stand_in], f"{cases.NAME} {family}")
     assert [*context.measure_text({"x": 0, "y": 0, "text": UnicodeText(text)})[1]] == native
+
+
+@pytest.mark.parametrize(("page", "turn"), [("level", 0), ("level", 900), ("level", 1800), ("down", 0)])
+def test_justification_widens_the_space_of_turned_text(fonts, page, turn):
+    context = _context(fonts["linked"], f"{cases.NAME} Bare", turn=page)
+    request = FontRequest(height=-40, escapement=turn, orientation=turn, face_name=f"{cases.NAME} Bare")
+    context.select_object(context.create_font(request))
+    widths = []
+    for justification in (0, 0), (1, 5):
+        context.set_text_justification(*justification)
+        widths.append(context.measure_text({"x": 99, "y": 99, "text": UnicodeText("\u304b\u3099B B"), "options": 0})[1])
+    assert [after - before for before, after in zip(*widths, strict=True)] == [0, 0, 0, 5, 0]
