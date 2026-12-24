@@ -39,7 +39,7 @@ from .bitmap_font import (
     font_codepage,
     pitch_family_cost,
 )
-from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT
+from .constants import TA_BASELINE, TA_BOTTOM
 from .font_weight import simulates_bold
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
@@ -777,7 +777,7 @@ class VectorStrike(CodedGlyphs):
                 pen += spacing[index]
         # A spaced run moves back by the sum of its steps, others by their length along the baseline.
         end = turn(pen) if spacing is not None else along(round_away(hypot(*turn(pen))))
-        back = {0: (0, 0), TA_RIGHT: end, TA_CENTER: (int(end[0] / 2), int(end[1] / 2))}[alignment.horizontal]
+        back = alignment.back(end)
         extent = round_away(hypot(*turn(max(pen, reach))))
         origins = tuple((lift[0] - back[0] + dx, lift[1] - back[1] + dy) for dx, dy in pens)
         run = along(extent + sum(self._driver_overhang()))
@@ -805,15 +805,13 @@ class VectorStrike(CodedGlyphs):
         ``placed`` holds the logical advances and ``unit``, the 28.4 device
         length of a logical unit along the glyph baseline; ``lift`` is the
         28.4 offset from the reference point to the run's start before
-        alignment. Each glyph's pen
-        is the logical sum of the advances before it times ``unit`` in single
-        precision, rounded half away from zero, and the glyph lies that far
-        along the baseline's unit vector, each axis rounded the same way.
-        The run's end vector moves the run back by itself for TA_RIGHT, or
-        by its half, each axis truncated, for TA_CENTER. Along the baseline
-        the box spans the glyphs' cells, each its advance plus the bold and
-        italic overhang from its pen, and the run's end; across it, the
-        ascent to the descent. Each corner sums its two terms along the
+        alignment. Each glyph's pen is the logical sum of the advances before
+        it times ``unit`` in single precision, rounded half away from zero, and
+        the glyph lies that far along the baseline's unit vector, each axis
+        rounded the same way. The end vector moves an aligned run back. Along
+        the baseline the box spans the glyphs' cells, each its advance plus the
+        bold and italic overhang from its pen, and the run's end; across it,
+        the ascent to the descent. Each corner sums its two terms along the
         unit vectors, each rounded half away from zero.
         """
         advances, unit = placed
@@ -827,7 +825,7 @@ class VectorStrike(CodedGlyphs):
             total += advance
             pens.append(round_away(float32(float32(total) * unit)))
         end = _turned(pens[-1], base)
-        shift = {0: (0, 0), TA_RIGHT: end, TA_CENTER: (int(end[0] / 2), int(end[1] / 2))}[alignment.horizontal]
+        shift = alignment.back(end)
         start = lift[0] - shift[0], lift[1] - shift[1]
         origins = []
         for pen in pens[:-1]:
@@ -945,11 +943,10 @@ class VectorStrike(CodedGlyphs):
         glyph; ``steps`` (explicit advances) and ``rises`` (paired y advances)
         are logical 28.4 lengths too. Returns each glyph's cell origin on its
         baseline, in 28.4 device units from the reference point under the
-        SetTextAlign ``alignment``, and the run's advance: its end vector;
-        under TA_RIGHT, the move back to the run's start, and under
-        TA_CENTER none. A ``frame`` list receives the run's 28.4 start from
-        the reference point and each glyph's centre (its 28.4 distance along
-        the escapement) and lift, for ``oriented_box``.
+        SetTextAlign ``alignment``, and how far the run takes the current
+        position. A ``frame`` list receives the run's 28.4 start from the
+        reference point and each glyph's centre (its 28.4 distance along the
+        escapement) and lift, for ``oriented_box``.
         """
         return self._driver_oriented(widths, alignment, spacing, steps, rises, frame)
 
@@ -1095,16 +1092,13 @@ class VectorStrike(CodedGlyphs):
             pens.append(pen)
         end = project(pen)
         end = end[0] + lifted(rise)[0], end[1] + lifted(rise)[1]
-        advance = end
-        horizontal = alignment.horizontal
-        if horizontal:
-            back = end if horizontal == TA_RIGHT else (int(end[0] / 2), int(end[1] / 2))
+        if alignment.horizontal:
+            back = alignment.back(end)
             origins = [(x - back[0], y - back[1]) for x, y in origins]
             start = start[0] - back[0], start[1] - back[1]
-            advance = (-back[0], -back[1]) if horizontal == TA_RIGHT else (0, 0)
         if frame is not None:
             frame.extend((start, tuple(centres), tuple(pens), unit))
-        return tuple(origins), advance
+        return tuple(origins), alignment.onward(end)
 
     def oriented_cells(self, widths, centres, escapement=None, *, bold=True):
         """Bound the cells of a run turned apart from its glyphs, in its glyphs' 28.4 frame.

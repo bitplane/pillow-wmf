@@ -368,15 +368,15 @@ class MappedBitmap(Source):
         self.bitmap, self.lookup = bitmap, lookup
         self.column, self.row_offset, self.step = column, row, step
         self.width, self.height = bitmap.width, bitmap.height
-        self.rows: dict[int, bytes] = {}
+        self.mapped: dict[int, bytes] = {}
 
     def row(self, y: int) -> bytes:
-        cached = self.rows.get(y)
+        cached = self.mapped.get(y)
         if cached is None:
             charge_bitmap_work((self.width + 4) * SAMPLED_PIXEL_WORK)
             source = max(0, min(self.height - 1, y))
-            pixels = self.bitmap.pixels[source * self.width * 3 : (source + 1) * self.width * 3]
-            cached = self.rows[y] = _map_row(
+            pixels = self.bitmap.run(source, 0, self.width)
+            cached = self.mapped[y] = _map_row(
                 pixels, self.lookup, _dither_row(self.row_offset + self.step * y), self.column
             )
         return cached

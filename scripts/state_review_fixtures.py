@@ -77,11 +77,11 @@ def cases():
     r = Recorder()
     r.set_window_extent(128, 128)
     unknown = (
-        *(("set_map_mode", mode) for mode in (0, 9, 99, 0x101, 0x108, 0xFFFF)),
+        *(("set_map_mode", mode) for mode in (0, 9, 99, 0x101, 0x108, -1)),
         *(("set_layout", layout) for layout in (0, 1, 2, 3, 4, 5, 8, 9, 0x10, 0x11, 0x8001, 0xFFFF)),
-        *(("set_rop2", mode) for mode in (0, 17, 0x107, 0xFFFF)),
-        *(("set_polygon_fill_mode", mode) for mode in (0, 3, 0x102, 0xFFFF)),
-        *(("set_background_mode", mode) for mode in (0, 3, 0x101, 0xFFFF)),
+        *(("set_rop2", mode) for mode in (0, 17, 0x107, -1)),
+        *(("set_polygon_fill_mode", mode) for mode in (0, 3, 0x102, -1)),
+        *(("set_background_mode", mode) for mode in (0, 3, 0x101, -1)),
     )
     for index, (name, value) in enumerate(unknown):
         r.save_dc()

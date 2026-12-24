@@ -7,20 +7,22 @@ import unicodedata
 from dataclasses import replace
 from fractions import Fraction
 from itertools import accumulate, compress, groupby, pairwise
+from operator import add, sub
 
 from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
 from .complex_text import HANGUL, itemize_letters
 from .constants import (
     GM_ADVANCED,
     TA_CENTER,
-    TA_RIGHT,
     TRANSPARENT,
 )
 from .font_weight import simulates_bold
-from .mapping import rounded
+from .mapping import round_half_away, rounded
 from .numeric import mul_div, round_away, unscaled
 from .text_encoding import COMPLEX, SEPARATORS, blank_control, language_flags
 from .text_layout import TextAlignment, TextLayout, carried_space
+from .text_math import glyph_spaces
+from .text_placement import break_places
 from .text_runs import TextRuns, substitutes_latin
 
 
@@ -190,7 +192,7 @@ class LanguagePackText(TextRuns):
         whose parts line up along its baseline. Where its advances are
         ``measured`` the glyphs advance by their own widths.
         """
-        font_widths = self._reading_widths(run)
+        font_widths = (self if measured else self.unjustified())._reading_widths(run)
         leftward = [False] * len(run.characters)
         for one in run.runs:
             for index in one.indices:
@@ -240,6 +242,17 @@ class LanguagePackText(TextRuns):
         steps = (b - a for a, b in pairwise((0, *extents)))
         return tuple(next(steps) if drawn else 0 for drawn in shown)
 
+    def _placed_widths(self, run, general):
+        """Each character's logical advance and the run's width, as the language pack places it by itself.
+
+        Its font's advances are whole pixels unless a ``general`` transform or a baseline off the axes turns it; a
+        metafile's record in GM_COMPATIBLE keeps them at right angles.
+        """
+        if general and (not self._compatible_text() or self.mapping.rotated or run.request.escapement % 900):
+            return self._transformed_widths(run)
+        widths = self._reading_widths(run)
+        return widths, sum(widths)
+
     def _reading_widths(self, run):
         """Each character's logical advance as Uniscribe places the language pack's runs, by visual position.
 
@@ -260,10 +273,26 @@ class LanguagePackText(TextRuns):
         advances are the differences. The positions in ``blanks`` draw without
         an advance. GDI measures along the baseline, Uniscribe by the page's
         horizontal scale even where the run is turned.
+
+        Justification widens the breaks: those that GDI measures by 28.4 units,
+        those that Uniscribe places by whole logical ones.
         """
         request, face, characters, blanks = run.request, run.face, run.characters, run.blanks
         if face.vector:
-            return self._vector_character_widths(run)
+            strike, scale = self._vector_strike(run)
+            advances = [
+                0 if index in blanks else Fraction(strike.advance(width))
+                for index, width in enumerate(strike.design_widths(characters))
+            ]
+            spaces = self._break_shares(strike, characters, [advance * 16 for advance in advances], scale * 16)
+            widths = self._vector_character_widths(run)
+            for one in run.runs:
+                if not one.glyphs:
+                    steps = accumulate(advances[index] + Fraction(spaces[index], 16) for index in one.indices)
+                    ends = (rounded(step / scale) for step in steps)
+                    for index, (before, after) in zip(one.indices, pairwise((0, *ends)), strict=True):
+                        widths[index] = after - before
+            return widths
         sx, sy = self.mapping.linear_scale
         font = self.fonts.layout_font(
             replace(request, escapement=0, orientation=0),
@@ -291,6 +320,8 @@ class LanguagePackText(TextRuns):
             ]
         else:
             cached = [math.trunc(unscaled(advance, scale)) for advance in advances]
+        shares = self._break_shares(font, characters, cached)
+        spaces = self._break_shares(font, characters, [advance * 16 for advance in advances], along * 16)
         widths = [0] * len(characters)
         for one in run.runs:
             total = placed = 0
@@ -299,32 +330,43 @@ class LanguagePackText(TextRuns):
                     total += cached[index]
                     end = round_away(round_away(total * scale) / scale)
                 else:
-                    total += advances[index]
+                    total += advances[index] + Fraction(spaces[index], 16)
                     end = logical(total)
-                widths[index], placed = end - placed, end
+                widths[index], placed = end - placed + (shares[index] if one.glyphs else 0), end
         return widths
 
-    def _vector_character_widths(self, run):
-        """Each character's logical width, as GetCharWidth reports it: the advance over the page scale.
+    def _break_shares(self, font, characters, widths, scale=1):
+        """What justification adds to each character's width, in whole units of ``scale`` to a logical one."""
+        count, justified = self.state.text_state.justification
+        breaks = break_places(font, characters, None)
+        return glyph_spaces(widths, breaks, 0, count, round_half_away(justified * Fraction(scale)))
 
-        That is the advance of the turned font where its glyphs turn with
-        the baseline, and of the upright one where they do not. GM_ADVANCED
-        realizes the font in logical units, whatever the world transform.
+    def _vector_strike(self, run):
+        """The vector font that measures a run's characters, and the device pixels of a logical unit there.
+
+        It is the turned font where its glyphs turn with the baseline, and
+        the upright one where they do not. GM_ADVANCED realizes the font in
+        logical units, whatever the world transform.
         """
         request, face, characters = run.request, run.face, run.characters
         upright = replace(request, escapement=0, orientation=0)
         if self._compatible_text():
             sx, sy = self.mapping.linear_scale
             measured = upright if (request.escapement - request.orientation) % 3600 else request
-            strike = self.fonts.layout_font(measured, face, (abs(sx), abs(sy)), characters=characters).primary
-            scale = abs(Fraction(sx))
-        else:
-            strike = self.fonts.layout_font(upright, face, (1, 1), characters=characters, advanced=(1, 0, 0, 1)).primary
-            scale = 1
-        return [
+            font = self.fonts.layout_font(measured, face, (abs(sx), abs(sy)), characters=characters)
+            return font.primary, abs(Fraction(sx))
+        font = self.fonts.layout_font(upright, face, (1, 1), characters=characters, advanced=(1, 0, 0, 1))
+        return font.primary, 1
+
+    def _vector_character_widths(self, run):
+        """Each character's logical width, as GetCharWidth reports it: the advance over the page scale."""
+        characters = run.characters
+        strike, scale = self._vector_strike(run)
+        widths = [
             0 if index in run.blanks else rounded(Fraction(strike.advance(width)) / scale)
             for index, width in enumerate(strike.design_widths(characters))
         ]
+        return list(map(add, widths, self._break_shares(strike, characters, widths)))
 
     def _transformed_widths(self, run):
         """Each character's logical advance, as ``_reading_widths`` gives it, in an outline font under a transform,
@@ -372,6 +414,9 @@ class LanguagePackText(TextRuns):
                     ends.append(round_away(round_away(total * scale) / scale))
                 if one.backward:
                     indices.reverse()
+                advances = [after - before for before, after in pairwise((0, *ends))]
+                spaces = self._break_shares(face, [characters[index] for index in indices], advances)
+                ends = [end + space for end, space in zip(ends, accumulate(spaces), strict=True)]
                 width += ends[-1]
             else:
                 text = "".join(characters[index] for index in indices)
@@ -381,7 +426,11 @@ class LanguagePackText(TextRuns):
                     width += measured.size[0]
                 else:
                     # Along the page, the whole pixels its glyphs advance by, as the run is drawn.
-                    pixels = accumulate(round(advance * scale) for advance in measured.widths)
+                    pixels = [round(advance * scale) for advance in measured.widths]
+                    spaces = self._break_shares(face, text, [advance * 16 for advance in pixels], scale * 16)
+                    pixels = accumulate(
+                        advance + Fraction(space, 16) for advance, space in zip(pixels, spaces, strict=True)
+                    )
                     ends = [round_away(unscaled(end, scale)) for end in pixels]
                     width += ends[-1]
             for index, (before, after) in zip(indices, pairwise((0, *ends)), strict=True):
@@ -457,6 +506,13 @@ class LanguagePackText(TextRuns):
         """The same call without a background, for the parts drawn over one that spans the run."""
         return replace(self, state=replace(self.state, background_mode=TRANSPARENT))
 
+    def unjustified(self):
+        """The same call without break extra, which explicit advances take none of."""
+        text_state = self.state.text_state
+        if not any(text_state.justification):
+            return self
+        return replace(self, state=replace(self.state, text_state=replace(text_state, justification=(0, 0))))
+
     def _multi_part_text(self, run, general):
         """Lay out a run that the language pack draws in parts.
 
@@ -464,12 +520,9 @@ class LanguagePackText(TextRuns):
         logical units: the mapping takes its space and each part alone.
         ``general`` draws an outline run through a transform, the run's
         ``turns`` a raster one by quarter turns; others lie along the page.
+        A centred run, too, leaves the current position in whole logical units.
         """
-        if general:
-            widths, total = self._transformed_widths(run)
-        else:
-            widths = self._reading_widths(run)
-            total = sum(widths)
+        widths, total = (self.unjustified() if run.advances else self)._placed_widths(run, general)
         cells = run.advances or tuple(widths)
         if run.advances:
             total = sum(run.advances)
@@ -495,19 +548,14 @@ class LanguagePackText(TextRuns):
         if not any(end):
             # GDI takes a vanishing end for a run along the x axis.
             end = total, 0
-        glyphs, parts, decorations, start = self._parts(
+        glyphs, parts, decorations = self._parts(
             draw, replace(run, alignment=alignment), cells, widths, total, end, mirrored=rtl
         )
         x, cell = carried_space(origin[0], total, widths, cells)
         space = draw(self, self._part(run, " ", (x, origin[1]), (cell,), run.alignment))
         position = None
         if alignment.updates:
-            if alignment.half_centered:
-                position = end
-            elif alignment.horizontal == 0:
-                position = start[0] + end[0], start[1] + end[1]
-            else:
-                position = start if alignment.horizontal == TA_RIGHT else origin
+            position = end if alignment.half_centered else tuple(map(add, origin, alignment.onward(end)))
         return TextLayout(glyphs, space.background, position, space.decorations + decorations, parts=parts)
 
     def _multi_part_vector_text(self, run, explicit):
@@ -526,7 +574,7 @@ class LanguagePackText(TextRuns):
         one see ``carried_space``.
         """
         total, widths = self._language_pack_width(run, explicit)
-        font_widths = self._vector_character_widths(run)
+        font_widths = self.unjustified()._vector_character_widths(run)
         end = self._language_pack_end(run, total)
         if not any(end):
             # GDI takes a vanishing end for a run along the x axis.
@@ -539,7 +587,7 @@ class LanguagePackText(TextRuns):
             if not run.alignment.updates:
                 space_origin = self.mapping.fixed_point(x, run.origin[1])
         space = self._oriented_vector_text(replace(run, characters=" ", advances=(cell,), fixed_origin=space_origin))
-        glyphs, parts, decorations, _ = self._parts(
+        glyphs, parts, decorations = self._parts(
             TextRuns._oriented_vector_text, run, widths, font_widths, total, end, explicit
         )
         position = None
@@ -548,24 +596,17 @@ class LanguagePackText(TextRuns):
         return TextLayout(glyphs, space.background, position, space.decorations + decorations, parts=parts)
 
     def _parts(self, draw, run, widths, font_widths, total, end, explicit=True, mirrored=False):
-        """The glyphs of a run's parts, drawn transparently by ``draw``, how many each has, their rules, and the
-        logical start of the run.
+        """The glyphs of a run's parts, drawn transparently by ``draw``, how many each has, and their rules.
 
         A run without a width draws every part at its start. ``mirrored``
         right aligns each part from the run's end, as on a mirrored DC.
         """
-        horizontal = 0 if run.alignment.half_centered else run.alignment.horizontal
         end_x, end_y = end
-        start_x, start_y = run.origin
-        if horizontal == TA_RIGHT:
-            start_x, start_y = start_x - end_x, start_y - end_y
-        elif horizontal == TA_CENTER:
-            start_x, start_y = start_x - int(end_x / 2), start_y - int(end_y / 2)
+        first_x, first_y = map(sub, run.origin, run.alignment.of_parts.back(end))
         transparent = self.transparent()
         glyphs, parts, decorations, offset = [], [], [], 0
-        first_x, first_y = start_x, start_y
         if mirrored:
-            first_x, first_y, end_x, end_y = start_x + end_x, start_y + end_y, -end_x, -end_y
+            first_x, first_y, end_x, end_y = first_x + end_x, first_y + end_y, -end_x, -end_y
         aligned = TextAlignment(vertical=run.alignment.vertical)
         for _, group in groupby(run.runs, key=lambda one: one.part):
             placed = [(index, one.far) for one in group for index in one.indices]
@@ -586,4 +627,4 @@ class LanguagePackText(TextRuns):
             parts.append(len(part.glyphs))
             decorations += part.decorations
             offset += across
-        return tuple(glyphs), tuple(parts), tuple(decorations), (start_x, start_y)
+        return tuple(glyphs), tuple(parts), tuple(decorations)

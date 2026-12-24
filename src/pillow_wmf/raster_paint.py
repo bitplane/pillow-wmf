@@ -10,7 +10,7 @@ from struct import iter_unpack
 
 from PIL import Image, ImageChops, ImageMath
 
-from .bitmap import DIBLayout, RGBBitmap
+from .bitmap import DIBLayout
 from .blit import BlitAxis, SampleReducer, StretchAxis, clipped_samples
 from .budget import charge_painting
 from .clip import PAINTED_END_WORK
@@ -23,7 +23,6 @@ from .constants import (
     ETO_CLIPPED,
     ETO_OPAQUE,
     HALFTONE,
-    OPAQUE,
     PS_NULL,
     PS_USERSTYLE,
     R2_BLACK,
@@ -86,16 +85,19 @@ def _sampled(axis: BlitAxis | StretchAxis, limit: int, size: int) -> tuple[int, 
     return len(positions), found[0][0] if found else 0, [sample for _, sample in found]
 
 
-def _row_reader(data: bytes, stride: int, columns: list[int], size: int):
-    """A function from a row of ``stride`` pixels of ``size`` bytes to the bytes of those in some columns."""
-    first = columns[0]
-    if columns == list(range(first, first + len(columns))):
-        return lambda y: data[(y * stride + first) * size : (y * stride + first + len(columns)) * size]
-    gather = itemgetter(*(size * column + part for column in columns for part in range(size)))
+def _row_reader(run, columns: list[int], size: int):
+    """A function from a row to the bytes of its pixels in some columns, of ``size`` each.
+
+    ``run`` gives those of a row from one column up to another.
+    """
+    first, stop = min(columns), max(columns) + 1
+    if columns == list(range(first, stop)):
+        return lambda y: run(y, first, stop)
+    gather = itemgetter(*(size * (column - first) + part for column in columns for part in range(size)))
 
     @lru_cache(maxsize=1)  # An enlargement repeats its rows.
     def read(y):
-        return bytes(gather(data[y * stride * size : (y + 1) * stride * size]))
+        return bytes(gather(run(y, first, stop)))
 
     return read
 
@@ -267,7 +269,7 @@ class RasterPainter:
         tables = (table, (mask[1] >> 16) & 255) if mask is not None else (table,)
         needs_pattern = any((t & 15) != (t >> 4) for t in tables)
         combine = and_ if self.state.stretch_mode == BLACKONWHITE else or_
-        reducer = SampleReducer(bitmap, combine) if coverage is None and type(bitmap) is RGBBitmap else None
+        reducer = SampleReducer(bitmap, combine) if coverage is None and bitmap.direct else None
         left, top, right, bottom = pad_bounds or (
             horizontal.destination,
             vertical.destination,
@@ -285,7 +287,7 @@ class RasterPainter:
             mask_horizontal, mask_vertical = horizontal.unlimited(), vertical.unlimited()
             raw_columns = [mask_horizontal.samples(x, mode) for x in columns]
         column_samples = [clipped_samples(horizontal.samples(x, mode), width) for x in columns]
-        cost = len(columns) * (1 if type(bitmap) is RGBBitmap else FILTERED_PAINT)
+        cost = len(columns) * (1 if bitmap.direct else FILTERED_PAINT)
         rows = None
         if reducer is not None and mask is None and blend is None:
             rows = self._source_rows(
@@ -301,6 +303,7 @@ class RasterPainter:
                 line = rows(row_samples if in_rows and row_samples else None)
                 if line is None or self._combine_row(y, *line, operation, needs_pattern):
                     continue
+            shown = [coverage[sy * width : (sy + 1) * width] for sy in row_samples] if coverage is not None else ()
             for start, end in clip.spans(y, columns.start, columns.stop):
                 for x in range(start, end):
                     xs = column_samples[x - columns.start]
@@ -313,15 +316,15 @@ class RasterPainter:
                             op_table = (op >> 16) & 255
                     if len(xs) == 1 and len(row_samples) == 1:
                         sx, sy = xs[0], row_samples[0]
-                        source = bitmap.pixel(sx, sy) if coverage is None or coverage[sy * width + sx] else None
+                        source = bitmap.pixel(sx, sy) if coverage is None or shown[0][sx] else None
                     elif reducer is not None:
                         source = reducer.pixel(xs, row_samples)
                     else:
                         samples = (
                             bitmap.pixel(sx, sy)
-                            for sy in row_samples
+                            for row, sy in enumerate(row_samples)
                             for sx in xs
-                            if coverage is None or coverage[sy * width + sx]
+                            if coverage is None or shown[row][sx]
                         )
                         source = next(samples, None)
                         for sample in samples:
@@ -358,7 +361,7 @@ class RasterPainter:
             return None
         near = inside[0] if inside else len(columns)
         before, after = bytes(3 * near), bytes(3 * (len(columns) - near - len(inside)))
-        stride, first = 3 * bitmap.width, chosen[0][0] if chosen else 0
+        first = chosen[0][0] if chosen else 0
         if most == 1 and all(xs[0] == first + number for number, xs in enumerate(chosen)):
             gather = [itemgetter(slice(3 * first, 3 * (first + len(chosen))))]
         else:
@@ -375,7 +378,7 @@ class RasterPainter:
             if len(rows) > 1 or most > 1:
                 data = reducer.combined_row(rows)
             else:
-                data = bitmap.pixels[rows[0] * stride : (rows[0] + 1) * stride]
+                data = bitmap.run(rows[0], 0, bitmap.width)
             lines = [bytes(part(data)) for part in gather]
             if most > 1:
                 joined = reduce(reducer.operation, (int.from_bytes(line) for line in lines))
@@ -419,7 +422,7 @@ class RasterPainter:
             axis.source_range(start, stop) for axis, start, stop in ((horizontal, left, right), (vertical, top, bottom))
         )
         reduced = bitmap.reduced_rows(columns, rows)
-        cost = max(0, right - left) * (1 if type(bitmap) is RGBBitmap else FILTERED_PAINT)
+        cost = max(0, right - left) * (1 if bitmap.direct else FILTERED_PAINT)
         for y in range(top, bottom):
             charge_painting(cost)
             sy = vertical.source + (y - vertical.destination) * vertical.step
@@ -437,9 +440,8 @@ class RasterPainter:
                         self._pixels[x, y] = blend(color, self._pixels[x, y], x, y)
                     continue
                 sx = horizontal.source + (start - horizontal.destination) * horizontal.step
-                if blend is None and type(bitmap) is RGBBitmap and horizontal.step == 1:
-                    at = 3 * (sy * bitmap.width + sx)
-                    self.surface.put_row(y, start, bitmap.pixels[at : at + 3 * (end - start)])
+                if blend is None and bitmap.direct and horizontal.step == 1:
+                    self.surface.put_row(y, start, bitmap.run(sy, sx, sx + end - start))
                     continue
                 columns = range(sx, sx + (end - start) * horizontal.step, horizontal.step)
                 for x, color in zip(range(start, end), bitmap.row_pixels(columns, sy), strict=True):
@@ -458,8 +460,9 @@ class RasterPainter:
             return
         left, right = min(ends[0] for _, _, ends in region.bands), max(ends[-1] for _, _, ends in region.bands)
         chosen = columns[left - x : right - x]
-        color_row = _row_reader(bitmap.pixels, stride, chosen, 3)
-        alpha_row = _row_reader(alpha, stride, chosen, 1) if alpha is not None else None
+        color_row, alpha_row = _row_reader(bitmap.run, chosen, 3), None
+        if alpha is not None:
+            alpha_row = _row_reader(lambda y, first, stop: alpha[y * stride + first : y * stride + stop], chosen, 1)
         height = max(1, BLENDED_PIXELS // (right - left))
         for top in range(region.bands[0][0], region.bands[-1][1], height):
             box = left, top, right, min(top + height, region.bands[-1][1])
@@ -906,7 +909,7 @@ class RasterPainter:
     @property
     def _opaque_gaps(self) -> bool:
         """Whether the gaps of a style get the background colour. Those of an ExtCreatePen pen never do."""
-        return self.state.background_mode == OPAQUE and not self.state.pen.cosmetic
+        return self.state.opaque_background and not self.state.pen.cosmetic
 
     def _cosmetic_fragments(self, path, position):
         """The pixels of a one-pixel line and whether each is in a dash, from ``position`` pixels along its style."""
@@ -1234,7 +1237,5 @@ class RasterPainter:
         if mark:
             return self.state.palette.colorref(brush.color)
         return (
-            self.state.palette.colorref(self.state.background_color)
-            if opaque or self.state.background_mode == OPAQUE
-            else None
+            self.state.palette.colorref(self.state.background_color) if opaque or self.state.opaque_background else None
         )

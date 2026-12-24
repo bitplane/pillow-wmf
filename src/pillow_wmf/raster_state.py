@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field, replace
 from itertools import islice
 
-from .bitmap import DIBLayout, RGBBitmap, read_pattern_dib
+from .bitmap import DIBLayout, IndexedBitmap, RGBBitmap, read_pattern_dib
 from .bitmap16 import read_bitmap16
 from .budget import hold_memory
 from .clip import ClipRegion, PolygonRegion, Region, RegionMask, too_far, too_tall
@@ -91,7 +91,7 @@ class Brush:
     color: tuple[int, int, int] | PaletteIndex
     style: int = BS_SOLID
     hatch: int = 0
-    pattern: RGBBitmap | DIBLayout | None = None
+    pattern: RGBBitmap | IndexedBitmap | DIBLayout | None = None
     monochrome: bool = False
     realizable: bool = True
 
@@ -227,7 +227,7 @@ def make_dib_pattern_brush(a, palette, max_pixels) -> Brush | None:
     if legacy:
         pattern = monochrome_pattern(layout)
         return Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern, monochrome=True) if pattern is not None else None
-    pattern = layout.decode(palette=palette.colors()) if accepts_pattern(layout) else None
+    pattern = layout.source(palette=palette.colors()) if accepts_pattern(layout) else None
     if pattern is not None and layout.color_usage == 1 and layout.depth <= 8:
         # Validate the packed samples now, but retain their palette
         # references. Pattern colours are realized against the drawing
@@ -456,6 +456,11 @@ class DrawingState:
     palette: LogicalPalette = field(default_factory=LogicalPalette.default)
     text_state: TextState = field(default_factory=TextState)
 
+    @property
+    def opaque_background(self):
+        """Whether text, hatches and the gaps of a pen's style get the background colour."""
+        return self.background_mode == OPAQUE
+
     def path_figures(self, *, close):
         """The recorded figures as device paths, explicitly closed when ``close``."""
         result = []
@@ -478,8 +483,7 @@ class DrawingState:
         if mapping.rotated:
             pen = realize_transformed_pen(self.pen.width, mapping, geometric=self.pen.geometric)
         else:
-            # A geometric pen is never a hairline, however thin it is across.
-            pen = realize_pen(self.pen.width, *mapping.linear_scale, hairline=not self.pen.geometric)
+            pen = realize_pen(self.pen.width, *mapping.linear_scale, hairline=self._hairline)
         # Geometric pens are widened even below the cosmetic hairline width.
         return replace(pen, cosmetic=False) if self.pen.geometric else pen
 
@@ -597,11 +601,14 @@ class DrawingState:
         return name in PATH_SHAPES
 
     @property
+    def _hairline(self) -> bool:
+        """Whether the pen draws one-pixel lines, which a geometric one never does, however thin it is across."""
+        return not self.pen.geometric and is_hairline(self.pen.width, self.mapping)
+
+    @property
     def wide_pen(self) -> bool:
         """Whether lines reach past their figure."""
-        if self.pen.style == PS_NULL:
-            return False
-        return self.pen.geometric or not is_hairline(self.pen.width, self.mapping.linear_scale[0])
+        return self.pen.style != PS_NULL and not self._hairline
 
     @property
     def plain_line(self) -> bool:

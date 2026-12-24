@@ -13,7 +13,7 @@ from math import floor, hypot
 from .budget import charge_geometry_points
 from .gdi_math import circle_control
 from .geometry import Point, flatten_cubic
-from .mapping import CONVERSION_LIMIT, fixed, round_half_away
+from .mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, fixed, round_half_away
 from .numeric import float32, int32
 
 # Native circular pen silhouettes, in half-pixel units. Only one half is
@@ -57,19 +57,27 @@ class PenGeometry:
     expanded: bool = False
 
 
-def is_hairline(width: int, scale_x) -> bool:
-    """Whether a CreatePen pen of this width draws one-pixel lines."""
-    return fixed(width * abs(scale_x)) < 24
+def is_hairline(width: int, mapping) -> bool:
+    """Whether a CreatePen pen of this width draws one-pixel lines.
+
+    It does below a pixel and a half along x, and with a world transform only
+    if it is as narrow along y. One too wide along x to convert does too.
+    """
+    across, down = (width * abs(scale) for scale in mapping.linear_scale)
+    if fixed(across) >= 24:
+        return False
+    return mapping.world == IDENTITY_TRANSFORM or fixed(down) < 24 or across * 16 >= CONVERSION_LIMIT
 
 
 def realize_pen(width: int, scale_x=1, scale_y=1, *, geometric=False, hairline=True) -> PenGeometry:
     """Realize CreatePen width in device space, including the hairline rule.
 
     Without ``hairline`` a pen is never cosmetic, as an ExtCreatePen geometric
-    one, but otherwise realized as a CreatePen one.
+    one or one that is wide along y in a world transform, but otherwise
+    realized as a CreatePen one.
     """
     diameters = tuple(fixed(width * abs(scale)) for scale in (scale_x, scale_y))
-    cosmetic = hairline and not geometric and is_hairline(width, scale_x)
+    cosmetic = hairline and not geometric and diameters[0] < 24
     circular = abs(scale_x) == abs(scale_y) if geometric else diameters[0] == diameters[1]
     # Hairline eligibility and small circular outlines use the 28.4 diameter;
     # rounding the original scale directly misses the half-sixteenth band
@@ -242,9 +250,9 @@ def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> 
     transform that does not keep circles round, are cubic ellipses on the
     transformed logical radius vectors, each component's full diameter
     rounded to 28.4 and halved outward. Under such a transform a CreatePen
-    pen is a hairline when its transformed x diameter is below 1.5 pixels;
-    a geometric pen never is. An ellipse a quarter pixel or less across is
-    thickened to half a pixel; see ``_thickened``.
+    pen can be a hairline, as ``is_hairline`` says; a geometric pen never is.
+    An ellipse a quarter pixel or less across is thickened to half a pixel;
+    see ``_thickened``.
     """
     m11, m12, m21, m22 = (float(value) for value in mapping.device_world[:4])
     if not width:
@@ -265,7 +273,7 @@ def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> 
         pen = realize_pen(width, *(scale or mapping.rotated_pen_scale(width)))
         if not pen.expanded:
             return pen
-    elif not geometric and fixed(width * hypot(m11, m12)) < 24:
+    elif not geometric and is_hairline(width, mapping):
         return realize_pen(1)
     elif (thickened := _thickened(across, [-down[0], -down[1]])) is not None:
         return thickened

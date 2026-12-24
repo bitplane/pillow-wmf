@@ -36,9 +36,6 @@ FONTS = FontCollection(
 )
 NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("state_calls.json.gz").read_bytes()))
 
-# What differs from Windows for reasons other than the state, by the number of the case.
-DRAWN = {419}  # One row of a rectangle whose page keeps a shear from GM_ADVANCED.
-
 
 def pairs(values):
     return list(zip(values[::2], values[1::2], strict=True))
@@ -187,7 +184,7 @@ def test_records_are_those_windows_writes():
 
 def test_pictures_are_those_windows_draws():
     different = {number for number, case in enumerate(CASES) if case in NATIVE and drawn(case) != NATIVE[case]["drawn"]}
-    assert different == DRAWN
+    assert not different
 
 
 def test_every_state_call_is_in_the_random_sequences():

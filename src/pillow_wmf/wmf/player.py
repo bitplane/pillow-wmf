@@ -235,8 +235,9 @@ class Playback(Player):
     def restore_level(self, index, record):
         level = record.saved_dc
         saved = self.levels.restore(level)
-        if saved is None:
-            return  # Native WMF ignores failed RestoreDC without popping.
+        if saved is None:  # Native WMF ignores failed RestoreDC without popping.
+            self.backend.fail(Call.unchecked("restore_dc", saved_dc=level))
+            return
         native_saved, _ = saved
         if native_saved is None:
             self.omissions.omit(index, record.function(), "Saved DC was unsupported")

@@ -63,12 +63,13 @@ from enum import Enum
 from fractions import Fraction
 from functools import cached_property
 from itertools import pairwise
+from operator import add, sub
 from typing import NamedTuple
 
 from .bidi import combining, level_runs, mirrored, zero_width
 from .bidi_classes import KINDS, LATIN, Shape, Trait, kind_of
 from .budget import charge_bitmap_work
-from .constants import ETO_OPAQUE, GM_ADVANCED, OPAQUE, TA_BASELINE, TA_CENTER, TA_RIGHT
+from .constants import ETO_OPAQUE, GM_ADVANCED, TA_BASELINE
 from .joining import joining_type
 from .mapping import rounded
 from .numeric import float32, mul_div
@@ -1000,28 +1001,20 @@ class ComplexRun:
         layouts = []
         request = self.strike.request
         fallen = any(item.strike is not self.strike for item in items)
-        transparent = context.state.background_mode != OPAQUE and not self.opaque
+        transparent = not (context.state.opaque_background or self.opaque)
         if not transparent or (fallen and (request.underline or request.strikeout)):
             widths = [width for item in self.items for width in item.advances]
             steps = [step for item in self.items for step in item.drawn]
             x, width = carried_space(self.origin[0], self.total, widths, steps)
             space = context.plain_text((x, self.origin[1]), UnicodeText(" "), self.strike, self.alignment, (width,))
             layouts.append(space)
-        half, mirrored = self.alignment.half_centered, context.mapping.rtl
-        horizontal = 0 if half else self.alignment.horizontal
+        placed, mirrored = self.alignment.of_parts, context.mapping.rtl
         end = self._end() if self.total else (0, 0)
-        start = self.origin
-        if horizontal == TA_RIGHT:
-            start = start[0] - end[0], start[1] - end[1]
-        elif horizontal == TA_CENTER:
-            start = start[0] - int(end[0] / 2), start[1] - int(end[1] / 2)
+        start = tuple(map(sub, self.origin, placed.back(end)))
         position = None
-        if self.alignment.updates and horizontal != TA_CENTER:
+        if placed.moves:
             # Drawing leaves the current position in logical units.
-            if half:
-                position = end
-            else:
-                position = start if horizontal == TA_RIGHT else (start[0] + end[0], start[1] + end[1])
+            position = end if self.alignment.half_centered else tuple(map(add, self.origin, placed.onward(end)))
         alignment = TextAlignment(vertical=self.alignment.vertical).mirrored(mirrored)
         if mirrored:
             # On a mirrored DC each item is right aligned from the run's end.

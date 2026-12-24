@@ -23,6 +23,7 @@ from ..execution import CREATED_KINDS
 from ..gdi import Call, Handle, UnsupportedOperation
 from ..objects import BitmapData, PlayedSource
 from ..paint import uses_source
+from ..playback import saved_index
 from ..raster_state import brush_created, pen_style
 from ..trace import TraceContext
 from ..transfer import accepts_pattern, monochrome_pattern
@@ -185,7 +186,7 @@ def _record(call: Call, slots: Mapping[Handle, int] | None = None) -> Record:
     arguments = wire_arguments(call.name, call.kwargs)
     for parameter in binding.signed_words:
         value = arguments[parameter]
-        if not -32768 <= value <= 32767:
+        if not -32768 <= value <= (0xFFFF if parameter == "mode" else 32767):
             raise ValueError(f"{parameter} must fit a signed WMF word")
         arguments[parameter] = value & 0xFFFF
     for parameter, field_name in binding.references:
@@ -243,7 +244,15 @@ class Recorder(TraceContext):
         return handle in self._null
 
     def fail(self, call: Call) -> None:
-        """Playback into a recording DC copies the record of a bitmap transfer, whatever is wrong with the bitmap."""
+        """Playback into a recording DC copies the record of a bitmap transfer, whatever is wrong with the bitmap.
+
+        A RestoreDC is written too, unless the file itself has a level that it would go back to.
+        """
+        if call.name == "restore_dc":
+            self._check_usable()
+            if saved_index(call.kwargs["saved_dc"], self._save_depth) is None:
+                self.records.append(_record(call))
+            return
         token = super().prepare(call)
         _check_binding(call)
         self.apply(self._played(token) or replace(token, payload=_Step([_record(call)])))

@@ -147,7 +147,7 @@ class FontFace:
             # DirectWrite's metrics; ``ascent`` and ``descent`` are GDI's.
             self.design_metrics = DesignMetrics.read(font)
             first = font["OS/2"].usFirstCharIndex
-            self.break_character = first + 2 if first <= 1 else 32
+            self.break_character = first + 2 if first <= 1 else first if first <= 0xFF else 32
             self.design_advances = {i: advance for i, (advance, _) in font["hmtx"].metrics.items()}
             # Glyphs with more points or contours than maxp allows; text with one draws nothing.
             self.overflowing = frozenset()
