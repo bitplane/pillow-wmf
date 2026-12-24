@@ -1,36 +1,30 @@
 """Four-connected scanline discovery, independent of brush realization."""
 
 
-def flood_spans(width, height, seed, eligible):
+def flood_spans(height, seed, eligible_row):
     """Return disjoint (y, left, right) spans; right is exclusive.
 
-    Mark whole runs when discovered, then search their vertical neighbours.
+    Take whole runs when discovered, then search their vertical neighbours.
     No recursion and no dependence on whether painting changes a pixel.
-    ``eligible`` must describe the unchanged source surface and clip.
+    ``eligible_row`` must describe the unchanged source surface and clip: it
+    gives a row as a new bytearray, 1 where the fill may go, with a 0 after
+    the last pixel. The rows also keep where the fill has been.
     """
-    visited = bytearray(width * height)
+    rows = {}
     spans = []
-    pending = [seed]
-
-    def available(x, y):
-        return 0 <= x < width and 0 <= y < height and not visited[y * width + x] and eligible(x, y)
-
+    x, y = seed
+    pending = [(y, x, x + 1)] if x >= 0 else []
     while pending:
-        x, y = pending.pop()
-        if not available(x, y):
+        y, start, end = pending.pop()
+        if not 0 <= y < height:
             continue
-        left, right = x, x + 1
-        while available(left - 1, y):
-            left -= 1
-        while available(right, y):
-            right += 1
-        visited[y * width + left : y * width + right] = b"\1" * (right - left)
-        spans.append((y, left, right))
-        for neighbour in (y - 1, y + 1):
-            in_run = False
-            for column in range(left, right):
-                match = available(column, neighbour)
-                if match and not in_run:
-                    pending.append((column, neighbour))
-                in_run = match
+        if y not in rows:
+            rows[y] = eligible_row(y)
+        row = rows[y]
+        while (found := row.find(1, start, end)) >= 0:
+            left, right = row.rfind(0, 0, found) + 1, row.find(0, found)
+            row[left:right] = bytes(right - left)
+            spans.append((y, left, right))
+            pending += (y - 1, left, right), (y + 1, left, right)
+            start = right
     return spans

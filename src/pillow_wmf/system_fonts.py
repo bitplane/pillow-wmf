@@ -18,8 +18,9 @@ from fontTools.ttLib.sfnt import readTTCHeader
 
 from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
-from .font import FontFace
-from .font_tables import NumberedFont, character_ranges, has_symbol_map, post_header, reading_font
+from .font import FontFace, StyledFace
+from .font_tables import NumberedFont, character_ranges, font_number, has_symbol_map, post_header, reading_font
+from .font_variations import named_styles
 from .font_weight import simulates_bold, weight_cost
 from .gdi import UnsupportedOperation
 from .objects import FontRequest, FormatFont
@@ -148,11 +149,15 @@ class InstalledFace:
     postscript: bool = False
     # What a face maps that has been read already, as raster faces are with their whole module.
     characters: Coverage | None = field(default=None, repr=False, compare=False)
+    # The entry of the variable font that a named style belongs to. They all map the same.
+    font: "InstalledFace | None" = field(default=None, repr=False, compare=False)
 
     @cached_property
     def _read_coverage(self) -> Coverage | None:
         if self.characters is not None:
             return self.characters
+        if self.font is not None:
+            return self.font._read_coverage
         try:
             # fontTools does not close a file that it opened itself and cannot read.
             with (
@@ -199,21 +204,21 @@ def _raster_faces(path):
         )
 
 
-def _outline_face(path, index, data=None) -> InstalledFace | None:
-    """The installed entry of an outline font, None without outlines or a family name."""
+def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
+    """The installed entry of an outline font and those of its named styles, none without outlines or a family name."""
     with reading_font(), data or path.open("rb") as file, NumberedFont(file, fontNumber=index, lazy=True) as font:
         if not any(tag in font for tag in ("glyf", "CFF ", "CFF2")):
-            return None
+            return ()
         family = font["name"].getBestFamilyName()
         if not family:
-            return None
+            return ()
         os2 = font["OS/2"]
         category = "sans"
         if post_header(font)[1]:
             category = "mono"
         elif 1 <= os2.sFamilyClass >> 8 <= 7:
             category = "serif"
-        return InstalledFace(
+        face = InstalledFace(
             path,
             index,
             family,
@@ -223,6 +228,19 @@ def _outline_face(path, index, data=None) -> InstalledFace | None:
             category,
             postscript="glyf" not in font,
         )
+        styles = {}
+        for style in named_styles(font):
+            entry = replace(
+                face,
+                index=index | style.number << 16,
+                family=style.family(family),
+                weight=style.weight,
+                italic=style.italic,
+                font=face,
+            )
+            styles.setdefault((entry.family, entry.weight, entry.italic), entry)
+        # Windows lists the styles alone. Here the default design stays if none of them is called what it is.
+        return tuple({(family, face.weight, face.italic): face, **styles}.values())
 
 
 def catalogue(paths):
@@ -245,11 +263,9 @@ def catalogue(paths):
                 continue
         for index in range(count):
             try:
-                face = _outline_face(path, index)
+                yield from _outline_faces(path, index)
             except FormatError:
                 continue
-            if face is not None:
-                yield face
 
 
 @lru_cache(maxsize=16)
@@ -400,16 +416,16 @@ class SystemFontCollection(FontCollection):
         carrying._loaded, carrying._rankings, carrying._chosen = dict(self._loaded), {}, {}
         entries = []
         # Of two that are otherwise the same, the later one in the file counts.
-        for number, face in enumerate(reversed(tuple(faces))):
+        for font in reversed(tuple(faces)):
             # No path, which sorts before those of the host's faces of the same style. Those have the missing glyphs.
-            entry = replace(
-                _outline_face(Path(), face.index, BytesIO(face.data)),
-                index=number,
-                family=face.family,
-                characters=Coverage(character for character, glyph in face.cmap.items() if glyph),
+            own = replace(
+                _outline_faces(Path(), font_number(font.index), BytesIO(font.data))[0],
+                characters=Coverage(character for character, glyph in font.cmap.items() if glyph),
             )
-            entries.append(entry)
-            carrying._loaded[entry] = copy(face)
+            for face in font.listed():
+                entry = replace(own, index=len(entries), family=face.family, weight=face.weight, italic=face.italic)
+                entries.append(entry)
+                carrying._loaded[entry] = copy(face) if isinstance(face, FontFace) else face
         carrying.inventory = (*entries, *self.inventory)
         vars(carrying).pop("_families", None)
         return carrying
@@ -468,7 +484,11 @@ class SystemFontCollection(FontCollection):
                 # A replaced file has another stamp, so is parsed again.
                 face = _parsed_face(*_stamped(entry.path), entry.index, entry.raster)
             # The copy holds no realized sizes: those keep FreeType handles.
-            self._loaded[entry] = face and copy(face)
+            face = self._loaded[entry] = face and copy(face)
+            if face and entry.font is not None:
+                face.family = entry.family
+        elif isinstance(self._loaded[entry], StyledFace):
+            self._loaded[entry] = copy(self._loaded[entry].face)
         return self._loaded[entry]
 
     def supplied_face(self, request, *, outline=False):

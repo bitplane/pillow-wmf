@@ -154,6 +154,8 @@ def height_cost(size, height):
 def _strike_cost(font, height, width, character, scaling):
     """GDI's mapper's cost of one strike and the factors it would scale by, or None to rule it out.
 
+    The height never rules out a font named System, whoever made it.
+
     A strike under four sevenths of the request's height is scaled. Without a
     requested width the factor across is the one down, or for a strike
     digitized for non-square pixels the one that best restores their aspect.
@@ -172,7 +174,7 @@ def _strike_cost(font, height, width, character, scaling):
             # As the mapper combines the two prices: bitwise.
             cost = (vertical - 1) * 5 | vertical * 20
     cost += height_cost(size, height)
-    if cost >= HEIGHT_LIMIT:
+    if cost >= HEIGHT_LIMIT and font.face.lower() != b"system":
         return None
     if width is not None:
         average = min(font.average_width, font.maximum_width)

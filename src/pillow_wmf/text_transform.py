@@ -20,7 +20,7 @@ and each origin then rounds to a pixel, ``(p + 8) >> 4``.
 
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import accumulate
+from itertools import accumulate, pairwise
 from math import floor, hypot, sqrt
 
 from .constants import TA_BOTTOM
@@ -506,21 +506,21 @@ def turned_advances(letters, spaces, scale):
     return tuple(logical)
 
 
-def mirrored_advances(letters, spaces, unit):
-    """The logical advances of a run that a mirroring scale draws and that is given none.
+def mirrored_advances(letters, spaces, unit, whole):
+    """The advances of a run that a mirroring scale draws and that is given none, in logical units and in 28.4 pixels.
 
     They follow GDI's scale-only path: the whole-pixel device advances and
     the ``spaces`` after them accumulate, and each origin rounds to a logical
-    unit, ``unit`` pixels long.
+    unit, ``unit`` pixels long, except in a face with ``whole`` advances
+    (``FontFace.whole_advances``).
     """
-    logical, previous, device = [], 0, 0
-    for (font, index), space in zip(letters, spaces, strict=True):
-        ax, ay = font.advance(index)
-        device += Fraction((round(hypot(ax, ay)) >> 32) + space, 16)
-        position = half_away(unscaled(device, unit))
-        logical.append(position - previous)
-        previous = position
-    return tuple(logical)
+    device = [
+        (round(hypot(*font.advance(index))) >> 32) + space for (font, index), space in zip(letters, spaces, strict=True)
+    ]
+    if whole:
+        return (0,) * len(device), device
+    logical = [half_away(unscaled(Fraction(end, 16), unit)) for end in accumulate(device)]
+    return tuple(end - start for start, end in pairwise([0, *logical])), None
 
 
 def logical_extents(letters, spacings, scale, *, em, rotating):

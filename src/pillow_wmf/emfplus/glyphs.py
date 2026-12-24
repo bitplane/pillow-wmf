@@ -105,7 +105,7 @@ def raster_em(size: float, linear: Linear, *, whole: bool) -> tuple[Em, int]:
 def _sampled(outline, index: int, max_pixels: int, control: dict[str, bool] | None = None):
     """What ``draw_outline`` gives, also for an outline that is too much for FreeType's rasterizer.
 
-    ``control`` is what the font asks of dropout control, of which FreeType follows only a part.
+    ``control`` is the dropout control of the font or its driver, of which FreeType follows only a part.
     """
     if control is None:
         try:
@@ -351,8 +351,9 @@ class GlyphSource(OutlineFont):
         box = slot.outline.get_cbox()
         if ((box.xMax + 63 >> 6) - (box.xMin >> 6)) * ((box.yMax + 63 >> 6) - (box.yMin >> 6)) > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
-        programs = smoothing is Smoothing.NONE and not self.postscript
-        control = self._dropout_control(index) if programs else None
+        control = None
+        if smoothing is Smoothing.NONE:
+            control = {"postscript": True} if self.postscript else self._dropout_control(index)
         (left, top), size, pixels = _sampled(slot.outline, index, max_pixels, control)
         if not pixels:
             return empty
@@ -401,12 +402,15 @@ def design_outline(source: GlyphSource, index: int, place) -> Outline:
     return builder.outline(winding=True)
 
 
-def compatible_advances(face: FontFace, size: float, linear: Linear, *, embolden: bool, natural: bool = False):
+def compatible_advances(
+    face: FontFace, size: float, linear: Linear, *, embolden: bool, natural: bool = False, drawn: bool = False
+):
     """The function from a glyph to its advance in font units, after rounding to pixels as GDI does.
 
-    ``natural`` gives the widths of ClearType, which do not come from the font's tables.
+    ``natural`` gives the widths of ClearType, which do not come from the font's tables, and ``drawn`` those of the
+    font that draws the glyphs, which differ from the ones for layout in variable fonts.
     """
-    measures = CompatibleMeasures.create(face, size, linear, embolden=embolden, natural=natural)
+    measures = CompatibleMeasures.create(face, size, linear, embolden=embolden, natural=natural, drawn=drawn)
     if measures is None:
         return lambda index: design_advance(face, index, embolden=embolden)
     return lambda index: face.units_per_em * measures.advance(index) + 0x8000 >> 16
@@ -425,7 +429,16 @@ class CompatibleMeasures:
     up: float
 
     @classmethod
-    def create(cls, face: FontFace, size: float, linear: Linear, *, embolden: bool, natural: bool = False):
+    def create(
+        cls,
+        face: FontFace,
+        size: float,
+        linear: Linear,
+        *,
+        embolden: bool,
+        natural: bool = False,
+        drawn: bool = False,
+    ):
         """None for text at an angle, which keeps the font's own measures."""
         em, whole = raster_em(size, linear, whole=True)
         if all(em):
@@ -439,6 +452,9 @@ class CompatibleMeasures:
             factor = float32(1 / determinant)
             across, up = float32(factor * yy), float32(-yx * factor)
         tabled = not natural and not em[1] and not em[2] and 0 < whole < 256
+        if face.variable and (drawn or face.truetype and not embolden):
+            # Exact halves are rounded up in a varied glyph's width.
+            tabled = False
         return cls(face, source, whole if tabled else 0, across, up)
 
     def advance(self, index: int) -> int:

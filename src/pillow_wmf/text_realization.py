@@ -258,8 +258,8 @@ class TextRealization:
                 if not face.raster:
                     return face, None
             else:
-                # Four are a run that its escapement turns back upright.
-                turns = turned + angle or None
+                # Four are a run that its escapement turns back upright, and none on an upward page is one that it reflects.
+                turns = turned + angle or (0 if self._upward_page() else None)
                 if turned:
                     scale = abs(m11 or m12), abs(m21 or m22)
                     turns = 0 if compatible else turns

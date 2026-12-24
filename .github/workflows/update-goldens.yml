@@ -41,6 +41,7 @@ on:
           - raster-default
           - raster-recorded
           - stock-fonts
+          - fixed-pitch
           - default-fallback
           - vector-fonts
           - text-quality
@@ -113,6 +114,7 @@ on:
           - raster-reading
           - font-edges
           - font-axes
+          - font-styles
           - font-links
           - font-links-large
           - clip-box

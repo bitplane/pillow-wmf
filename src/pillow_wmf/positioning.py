@@ -24,9 +24,16 @@ left the later one, takes their distance across as its width.
 """
 
 from bisect import bisect_right
+from contextlib import suppress
 from functools import cached_property
 
+from fontTools.varLib.varStore import VarStoreInstancer
+
+from .mapping import rounded
 from .opentype import MARK, OpenTypeLayout, check_places
+
+# The format of a device table that tells where in GDEF the changes of a variable font are.
+VARIATION_INDEX = 0x8000
 
 
 class Positions(OpenTypeLayout):
@@ -37,7 +44,12 @@ class Positions(OpenTypeLayout):
     UPRIGHT = False
 
     def __init__(self, font, scripts=None):
+        store = getattr(font["GDEF"].table, "VarStore", None) if "GDEF" in font else None
+        axes = font["fvar"].axes if "fvar" in font else ()
+        # What a variable font adds to values at the design that its data has.
+        self._deltas = VarStoreInstancer(store, axes, {}) if store else None
         super().__init__(font, scripts)
+        del self._deltas
         self.units_per_em = font["head"].unitsPerEm
 
     def _subtable(self, kind, table):
@@ -45,12 +57,12 @@ class Positions(OpenTypeLayout):
             return self._context_table(kind == 8, table)
         if kind == 1:
             values = table.Value if table.Format == 2 else [table.Value] * len(table.Coverage.glyphs)
-            return {glyph: _value(value) for glyph, value in zip(table.Coverage.glyphs, values, strict=False)}
+            return {glyph: self._value(value) for glyph, value in zip(table.Coverage.glyphs, values, strict=False)}
         if kind == 2:
             return self._pairs(table)
         if kind == 3:
             return {
-                glyph: (_anchor(record.EntryAnchor), _anchor(record.ExitAnchor))
+                glyph: (self._point(record.EntryAnchor), self._point(record.ExitAnchor))
                 for glyph, record in zip(table.Coverage.glyphs, table.EntryExitRecord, strict=False)
             }
         if kind not in (4, 5, 6):
@@ -73,14 +85,42 @@ class Positions(OpenTypeLayout):
         nested = kind == 5
         return (
             {
-                glyph: (record.Class, _anchor(record.MarkAnchor))
+                glyph: (record.Class, self._point(record.MarkAnchor))
                 for glyph, record in zip(marks.glyphs, mark_array.MarkRecord, strict=False)
             },
             {
-                glyph: [list(map(_anchor, part)) for part in anchors] if nested else list(map(_anchor, anchors))
+                glyph: [list(map(self._point, part)) for part in anchors] if nested else list(map(self._point, anchors))
                 for glyph, anchors in zip(targets.glyphs, bases, strict=False)
             },
         )
+
+    def _value(self, record):
+        """A value record's placement right and up and its advance, each with its device table."""
+        if record is None:
+            return None
+        return tuple(
+            self._corrected(getattr(record, name, 0) or 0, getattr(record, device, None))
+            for name, device in (
+                ("XPlacement", "XPlaDevice"),
+                ("YPlacement", "YPlaDevice"),
+                ("XAdvance", "XAdvDevice"),
+            )
+        )
+
+    def _point(self, anchor):
+        if anchor is None:
+            return None
+        return (
+            self._corrected(anchor.XCoordinate, getattr(anchor, "XDeviceTable", None)),
+            self._corrected(anchor.YCoordinate, getattr(anchor, "YDeviceTable", None)),
+        )
+
+    def _corrected(self, value, table):
+        """A value at the design of the face, with its device table."""
+        if table is not None and table.DeltaFormat == VARIATION_INDEX and self._deltas is not None:
+            with suppress(IndexError):  # For a place that the font does not have.
+                value += rounded(self._deltas[table.StartSize << 16 | table.EndSize])
+        return value, _device(table)
 
     def _pairs(self, table):
         covered = table.Coverage.glyphs
@@ -90,7 +130,7 @@ class Positions(OpenTypeLayout):
                 both,
                 {
                     first: {
-                        record.SecondGlyph: (_value(record.Value1), _value(record.Value2))
+                        record.SecondGlyph: (self._value(record.Value1), self._value(record.Value2))
                         for record in pairs.PairValueRecord
                     }
                     for first, pairs in zip(covered, table.PairSet, strict=False)
@@ -100,7 +140,7 @@ class Positions(OpenTypeLayout):
         firsts = dict(table.ClassDef1.classDefs)
         seconds = dict(table.ClassDef2.classDefs)
         rows = [
-            [(_value(record.Value1), _value(record.Value2)) for record in row.Class2Record]
+            [(self._value(record.Value1), self._value(record.Value2)) for record in row.Class2Record]
             for row in table.Class1Record
         ]
         # What has no second class is of class 0.
@@ -402,31 +442,8 @@ class _UprightRun(_Run):
         self.attached[mark] = base
 
 
-def _value(record):
-    """A value record's placement right and up and its advance, each with its device table."""
-    if record is None:
-        return None
-    return tuple(
-        (getattr(record, name, 0) or 0, _device(getattr(record, device, None)))
-        for name, device in (
-            ("XPlacement", "XPlaDevice"),
-            ("YPlacement", "YPlaDevice"),
-            ("XAdvance", "XAdvDevice"),
-        )
-    )
-
-
-def _anchor(anchor):
-    if anchor is None:
-        return None
-    return (
-        (anchor.XCoordinate, _device(getattr(anchor, "XDeviceTable", None))),
-        (anchor.YCoordinate, _device(getattr(anchor, "YDeviceTable", None))),
-    )
-
-
 def _device(table):
-    """A device table's smallest em in pixels and its corrections from there on; variation indices correct nothing."""
+    """A device table's smallest em in pixels and its corrections from there on; variation indices have none."""
     if table is None or table.DeltaFormat not in (1, 2, 3):
         return None
     return table.StartSize, tuple(table.DeltaValue)

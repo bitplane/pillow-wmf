@@ -135,6 +135,8 @@ SAMPLED_PIXEL_WORK = 64
 SOLID_RUN = 64
 MIXED_RUN = 16
 RUN_WORK = 12
+# A run that a flood fill finds, with its search for others next to it.
+FLOOD_WORK = 48
 # An edge of a polygon on each row that it passes.
 EDGE_WORK = 4
 # An edge on all the rows where the order of the edges is the same, to find what they cover.

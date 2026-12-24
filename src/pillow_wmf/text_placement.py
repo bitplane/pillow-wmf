@@ -19,6 +19,7 @@ from functools import cached_property
 from itertools import accumulate, pairwise
 from math import ceil, floor
 
+from .bitmap_font import BitmapRaster
 from .complex_text import itemize_letters
 from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT
 from .mapping import fixed, rounded
@@ -136,6 +137,8 @@ class _Run:
     device_run: bool = False
     # Whether a recording DC measures the run.
     measured: bool = False
+    # Whether the page and the world only scale, and reflect neither axis.
+    grows: bool = False
     # Whether the page or the transform reflects an axis.
     reflected: bool = False
     # Whether the font's own transform turns its cell upside down, and with it the way to the baseline.
@@ -305,20 +308,16 @@ class _Run:
 
     @cached_property
     def aligned_x(self):
-        """Where the alignment starts the run, on the reference point's pixel."""
+        """Where the alignment starts the run, from the reference point's pixel.
+
+        A run whose precise reference point is known starts where ``rounded_pens`` puts it instead.
+        """
         width, horizontal = self.width, self.alignment.horizontal
         if horizontal == TA_RIGHT:
-            if self.precise_origin is not None and self.advances:
-                # Explicit advances: subtract them before rounding the aligned reference
-                # point. Without, the rounded point moves back by whole pixels.
-                return rounded(self.precise_origin[0] - width)
             if self.device_layout or self.placement is not None and _turns(self.transform):
                 return self.x - width  # The device point rounds, not the width.
             return self.x - rounded(width)
         if horizontal == TA_CENTER:
-            if self.precise_origin is not None and self.device_run:
-                # Half the 28.4 advance, toward zero, before rounding the reference point.
-                return rounded(self.precise_origin[0] - Fraction(int(width * 16) // 2, 16))
             if self.mirrored_layout or self.extra_pixel_after:
                 return self.x - rounded(width) // 2
             # Monochrome GDI places cached glyphs at integer origins. Centering an
@@ -353,28 +352,20 @@ class _Run:
             offsets = exact if self.font.fractional_advances else [rounded(offset) for offset in exact]
         if precise is None:
             return self.aligned_x, offsets, rises
-        turned, level = self.quarters, self.raster and self.pens.spaced is not None
-        if not self.advances and not turned and not level:
-            # Without advances, each glyph rounds from the precise reference point: by its
-            # device advances and the extra between them if it has a glyph index, with character
-            # extra, or in a face that GDI finds maps a few test characters
-            # (``FontFace.whole_advances``), otherwise by the logical units they round to.
-            # On a reflected page the alignment moves that point before anything is rounded.
-            if (self.extra or self.whole_advances or self.glyph_indices is not None) and self.pens.spaced is not None:
-                exact = self.pens.spaced
-            start, x = precise[0], self.aligned_x
-            if self.reflected:
-                back, _ = self.alignment.back((_fixed_steps(exact)[-1], 0))
-                start -= Fraction(back, 16)
-                x = rounded(start)
-            return x, [rounded(start + offset) - rounded(start) for offset in exact], rises
+        turned = self.quarters
         if not self.advances:
-            exact = self.pens.spaced if level else self.turned_pens
+            # Without advances the glyphs go by their device advances and the extra between them if they have
+            # glyph indices or character extra, in a raster font, or in a face that GDI finds maps a few test
+            # characters (``FontFace.whole_advances``), otherwise by the logical units that they round to.
+            spaced = self.raster or self.extra or self.whole_advances or self.glyph_indices is not None
+            if turned:
+                exact = self.turned_pens
+            elif spaced and self.pens.spaced is not None:
+                exact = self.pens.spaced
             offsets = [rounded(pen) for pen in exact]
-        # Explicit advances, a turned run or a raster font: each glyph's pixel comes of the
-        # precise reference point and its 28.4 offset. Alignment moves the run back before the
-        # pixel is taken of a turned run or through a transform that reflects an axis, otherwise
-        # in whole pixels.
+        # Each glyph's pixel comes of the precise reference point and its 28.4 offset. Alignment moves the run back
+        # before the pixel is taken of a turned run or through a transform that reflects an axis, otherwise in whole
+        # pixels.
         steps, falls = _fixed_steps(exact), _fixed_steps(rises)
         back, up = self.alignment.back((steps[-1], falls[-1]))
         start, top = (floor(value * 16) + 8 for value in precise)
@@ -551,6 +542,8 @@ class _Run:
         """The logical partial extents, where the glyphs' own advances place them."""
         if self.advances:
             return ()
+        if self.measured and not self.part and isinstance(self.font.primary, BitmapRaster):
+            return self._bitmap_extents()
         if self.strike is not None and self.placement is not None and not self.vertical_advances:
             transform = self.transform
             if _turns(transform) or self.escapement % 900 and not _only_scales(transform):
@@ -560,6 +553,21 @@ class _Run:
                 unit = self.strike.baseline_unit(transform) * float(self.scale)
                 return self.strike.driver_extents(self.widths, self.escapement, spacing=spacing, unit=unit)
         return tuple(rounded(offset / self.scale) for offset in self.pens.exact[1:])
+
+    def _bitmap_extents(self):
+        """What GDI measures of text in a bitmap font, for a recording.
+
+        A fixed-pitch font counts its one rounded width for every letter, so
+        these can add up to less or more than the run's length.
+        """
+        spaced = self.extra or any(self.justification)
+        if self.grows and not spaced and not self.escapement and self.font.primary.cell_width:
+            return tuple(accumulate(rounded(glyph.advance / self.scale) for glyph in self.glyphs))
+        ends = self.pens.spaced[1:]
+        if self.grows and ends:
+            # The end of a whole run counts whole pixels alone, as an outline font's.
+            ends = [*map(rounded, ends[:-1]), floor(ends[-1])]
+        return tuple(rounded(end / self.scale) for end in ends)
 
     @cached_property
     def driver_spacing(self):
