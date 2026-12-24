@@ -1358,7 +1358,7 @@ def test_no_letter_is_taken_for_a_joiner_that_the_font_merged(monkeypatch, load_
     class Recycled(Entry):
         """An entry that always begins where the last one was deleted, as memory may be used again at any time."""
 
-        def __new__(cls, *_):
+        def __new__(cls, *_, **__):
             return spare.pop() if spare else super().__new__(cls)
 
         def __del__(self):

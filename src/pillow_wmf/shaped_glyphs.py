@@ -591,7 +591,7 @@ class Shaping:
             # circle, and the font's positions for the script are not applied either.
             return _generic(text, cmap, None, known, backward=backward)
         if script in INDIC:
-            return _indic(text, cmap, shaper, known, indic.SCRIPTS[INDIC[script][0]], backward=backward)
+            return _indic(text, cmap, shaper, known, INDIC[script][0], backward=backward)
         run_of = partial(_from_shown, cmap=cmap, shaper=shaper, known=known, backward=backward)
         if script == HEBREW and known.hidden is not None:
             return run_of(_hebrew(text), hidden=known.hidden)
@@ -858,10 +858,13 @@ def thai(text: str) -> list[Shown]:
     return [Shown(character, at, is_mark(character)) for character, at in shown]
 
 
-def _indic(text: str, cmap, shaper: ScriptShaper, known: _Face, script: indic.Script, *, backward: bool) -> ShapedRun:
-    """A syllable is one cluster. Positions find a mark's base in the order of the glyphs, as they are reordered."""
-    buffer, clusters, blanks = indic.shaped(text, cmap, shaper, known.kind, script)
-    return _run(buffer, clusters, blanks, cmap, shaper, known.kind, backward=backward, always=True)
+def _indic(text: str, cmap, shaper: ScriptShaper, known: _Face, tag: str, *, backward: bool) -> ShapedRun:
+    """A syllable is one cluster. Marks keep the width that the font gives them."""
+    buffer, shown, clusters = indic.shaped(text, cmap, shaper.substitutions, tag)
+    blanks = [at for at, one in enumerate(buffer) if len(one.members) == 1 and shown[one.members[0]] in indic.BLANK]
+    run = _run(buffer, clusters, blanks, cmap, shaper, known.kind, backward=backward, always=True)
+    run.narrow = frozenset(blanks)
+    return run
 
 
 def _hebrew(text: str) -> Iterator[Shown]:

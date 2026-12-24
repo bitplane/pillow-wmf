@@ -10,8 +10,9 @@ import unicodedata
 from bisect import bisect_right
 from functools import cache
 
-from .gdi_indic import CIRCLE, IGNORED, ZWJ, ZWNJ, kinds_of
+from .gdi_indic import IGNORED
 from .gdi_syllables import shaped
+from .indic import CIRCLE, ZWJ, ZWNJ, kinds_of
 from .joining import joining_type
 from .shaped_glyphs import FORMATTING, POSITIONAL, Shown
 
