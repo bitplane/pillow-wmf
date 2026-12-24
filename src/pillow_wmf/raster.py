@@ -2,21 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-from fractions import Fraction
+from dataclasses import replace
 
 from PIL import Image
 
-from .bitmap import RejectedBitmap, read_pattern_dib
-from .bitmap16 import read_bitmap16
+from .bitmap import RejectedBitmap
 from .budget import GeometryBudget, charge_bitmap_work, charge_geometry_points, charge_painting, recall
 from .clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines, too_tall
 from .constants import (
-    BS_DIBPATTERN,
-    BS_DIBPATTERNPT,
     BS_HATCHED,
     BS_NULL,
-    BS_PATTERN,
     BS_SOLID,
     DEVICE_DEFAULT_FONT,
     ETO_CLIPPED,
@@ -24,12 +19,8 @@ from .constants import (
     FLOODFILLBORDER,
     FLOODFILLSURFACE,
     GM_ADVANCED,
-    GM_COMPATIBLE,
-    PS_ALTERNATE,
-    PS_INSIDEFRAME,
     PS_NULL,
     PS_SOLID,
-    PS_USERSTYLE,
     R2_BLACK,
     R2_COPYPEN,
     R2_NOP,
@@ -41,44 +32,44 @@ from .constants import (
     WINDING,
 )
 from .ellipse import (
-    advanced_arc,
+    BoxFigures,
     angle_arc_figure,
-    arc_figure,
     box_corners,
-    corner_ellipse_cubics,
-    ellipse_cubics,
-    null_pen_corners,
-    round_rect_figure,
 )
 from .execution import CREATED_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from .geometry import DevicePath, Polygon
 from .gradient import mesh_triangles
 from .limits import DEFAULT_LIMITS, Limits
-from .mapping import IDENTITY_TRANSFORM, Mapping
+from .mapping import Mapping
 from .numeric import float32, int32
 from .objects import FontRequest, RegionOutline
-from .palette import DEFAULT_COLORS, LogicalPalette, logical_color
+from .palette import LogicalPalette, logical_color
 from .raster_paint import RasterPainter
-from .raster_state import STATE_CALLS, STOCK_PENS, TEXT_CALLS, DrawingState, RecordedPath
+from .raster_state import (
+    STATE_CALLS,
+    STOCK_PENS,
+    TEXT_CALLS,
+    DrawingState,
+    RecordedPath,
+    make_brush,
+    make_dib_pattern_brush,
+    make_ext_pen,
+    make_pattern_brush,
+    make_pen,
+)
 from .raster_state import Brush as Brush
 from .raster_state import Pen as Pen
 from .raster_state import TextState as TextState
 from .stroke import frame_footprint, wrapped_frame
 from .surface import Surface
 from .text import STOCK_FONTS, FontCollection
-from .text_preparation import TextPreparation, TurnedRectangle
+from .text_preparation import TextPreparation, TurnedRectangle, text_path_figures
 from .transfer import (
     TRANSFER_CALLS,
     FailedTransfer,
     TransferPreparation,
-    accepts_pattern,
-    monochrome_pattern,
 )
-
-# Geometric predefined styles, in multiples of the pen width.
-GEOMETRIC_DASHES = {1: (3, 1), 2: (1, 1), 3: (3, 1, 1, 1), 4: (3, 1, 1, 1, 1, 1)}
-
 
 # Escapes, printer operations and embedded metadata alike, have no effect on
 # the native RGB memory device: GDI fails the ones it does not support.
@@ -86,115 +77,6 @@ GEOMETRIC_DASHES = {1: (3, 1), 2: (1, 1), 3: (3, 1, 1, 1), 4: (3, 1, 1, 1, 1, 1)
 
 # A preparation for a call that fails natively without effect.
 NATIVE_FAILURE = object()
-
-
-@dataclass(frozen=True)
-class ShapeBox:
-    """The device box that a rectangle, an ellipse or an arc is drawn in, its pixel edges exclusive at the far side."""
-
-    left: int
-    top: int
-    right: int
-    bottom: int
-    # The 28.4 bounds under GM_ADVANCED.
-    advanced: tuple[int, int, int, int] | None = None
-    # The 28.4 corners that a figure is built on under GM_ADVANCED, and with a wide
-    # inside-frame pen; see ``Mapping.shape_corners``.
-    corners: tuple | None = None
-    # Whether wrapping 28.4 values turned the box over.
-    backward: bool = False
-
-    @property
-    def pixels(self) -> tuple[int, int, int, int]:
-        return self.left, self.top, self.right, self.bottom
-
-    @property
-    def empty(self) -> bool:
-        return self.right <= self.left or self.bottom <= self.top
-
-
-def ext_pen_created(a) -> bool:
-    """Whether ExtCreatePen makes a pen of these arguments; otherwise it returns NULL.
-
-    It needs known style bits, a user style exactly when one is given, and a
-    brush it can hold: a cosmetic pen a solid one (or none) and no inside
-    frame; a geometric pen no alternate style, and a positive width unless
-    solid. Whether a DIB pattern's bitmap makes a brush is decided apart.
-    """
-    style, entries = a["style"], tuple(a["entries"])
-    kind, line_style = style & 0x000F0000, style & 0x0F
-    cap, join = (style >> 8) & 0x0F, (style >> 12) & 0x0F
-    if style & ~0x000FFF0F or kind not in (0, 0x00010000) or cap > 2 or join > 2 or line_style > PS_ALTERNATE:
-        return False
-    if (line_style == PS_USERSTYLE) != bool(entries) or len(entries) > 16:
-        return False
-    if entries:
-        # Cosmetic entries are 1 to 0x3fff and sum below 0x4000; geometric
-        # ones may be zero, but not all of them.
-        least, total = (0 if kind else 1), int32(sum(entries))
-        if min(entries) < least or total <= 0 or not kind and total >= 0x4000:
-            return False
-    brush_style = a["brush_style"]
-    if brush_style not in (BS_SOLID, BS_NULL, BS_HATCHED, BS_DIBPATTERN, BS_DIBPATTERNPT):
-        return False  # Bitmap brushes need a handle a metafile cannot carry.
-    if brush_style in (BS_DIBPATTERN, BS_DIBPATTERNPT) and a["bitmap"] is None:
-        return False
-    if not kind:
-        return brush_style in (BS_SOLID, BS_NULL) and line_style != PS_INSIDEFRAME
-    return line_style != PS_ALTERNATE and (a["width"] > 0 or line_style == PS_SOLID)
-
-
-def brush_created(a) -> bool:
-    """Whether CreateBrushIndirect makes a brush of these arguments; otherwise it returns NULL.
-
-    Bitmap brushes need a bitmap handle a LOGBRUSH cannot carry here, other
-    styles are unknown, and GDI has twelve hatches: creation fails.
-    """
-    return a["style"] in (BS_SOLID, BS_NULL) or a["style"] == BS_HATCHED and a["hatch"] in range(12)
-
-
-def text_path_figures(layout, rectangle, options, *, outlines=True):
-    """The figures text adds to an open path, in 28.4 device units, in GDI's order.
-
-    The ETO_OPAQUE rectangle comes first, then in OPAQUE background mode the
-    run's background, each closed from its top-left corner clockwise; a
-    turned rectangle is its parallelogram, from its lower-left corner. Unless
-    ``outlines`` is false, as on a recording DC, each glyph follows from its
-    pixel origin: an outline font's closed contours, a vector font's open
-    strokes; then the underline and strikeout. None where the call fails:
-    clipped text, and a raster font's glyphs, which have no outlines.
-    Nothing is painted.
-    """
-
-    def polygon(points):
-        return DevicePath.polyline([(int(16 * x), int(16 * y)) for x, y in points], closed=True)
-
-    if options & ETO_CLIPPED:
-        return None
-    figures = []
-    if options & ETO_OPAQUE and isinstance(rectangle, TurnedRectangle):
-        figures.append(DevicePath.polyline(rectangle.corners, closed=True))
-    elif options & ETO_OPAQUE and rectangle is not None:
-        left, top, right, bottom = rectangle
-        figures.append(polygon(((left, top), (right, top), (right, bottom), (left, bottom))))
-    if layout.background is not None:
-        figures.append(polygon(layout.background))
-    if not outlines:
-        return figures
-    placed = set()
-    for left, top, glyph in layout.glyphs:
-        x, y = 16 * (left - glyph.bearing[0]), 16 * (top - glyph.bearing[1])
-        if (x, y, id(glyph)) in placed:
-            continue  # The copies of a glyph drawn in one place are one.
-        placed.add((x, y, id(glyph)))
-        if glyph.path_source is not None:
-            for (sx, sy), commands, closed in glyph.path_source.path_figures(glyph.index):
-                moved = tuple(tuple((px + x, py + y) for px, py in command) for command in commands)
-                figures.append(DevicePath(moved or (((sx + x, sy + y),) * 2,), closed=closed))
-        elif glyph.pixels.strip(b"\0") or glyph.outline:
-            return None  # A glyph without outlines fails the call.
-    figures += [polygon(contour) for contour in layout.decorations]
-    return figures
 
 
 def _overflows(paths) -> bool:
@@ -467,33 +349,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         self._state.palette.resize(a["count"])
 
-    @property
-    def _clockwise(self) -> bool:
-        """Whether figures run clockwise: with AD_CLOCKWISE, or on a page that its layout mirrors, but not with both."""
-        return self.mapping.rtl != (self._state.arc_direction == 2)
-
-    def _shape_arguments(self, a, *, twice=False) -> dict:
-        """A shape's arguments, with its box where ``shape_edges`` puts it."""
-        left, right = self.mapping.shape_edges(a["left"], a["right"], twice=twice)
-        return {**a, "left": left, "right": right}
-
-    def _advanced_arc(self, a, closure="open"):
-        """A GM_ADVANCED arc figure in world orientation; see ``advanced_arc``.
-
-        A wide inside-frame pen insets the box, and a box narrower than the
-        pen gives None.
-        """
-        return advanced_arc(
-            self.mapping,
-            (a["left"], a["top"], a["right"], a["bottom"]),
-            (a["start_x"], a["start_y"]),
-            (a["end_x"], a["end_y"]),
-            direction=1 + self._clockwise,
-            closure=closure,
-            null_pen=self._state.pen.style == PS_NULL,
-            inside_frame=self._inside_frame(self._painter().realized_pen),
-        )
-
     def stroke_from_position(self, path):
         """Stroke a line from the current position into ``path``; move to where it ends."""
         self._stroke_path(DevicePath(((self._start_point(), path.commands[0][0]), *path.commands)), extend=True)
@@ -510,20 +365,10 @@ class RasterContext(ExecutionContext[DrawingState]):
         return self._path_point(*logical) if logical is not None else (start[0] & ~15, start[1] & ~15)
 
     def _apply_arc_to(self, call, prepared, result):
-        a = call.kwargs
-        path = self._advanced_arc(self._shape_arguments(a)) if self._world_box else self.compatible_arc(a)
+        path = BoxFigures(self._state).arc_to_path(call.kwargs)
         if path is None:
             return  # A box narrower than an inside-frame pen: nothing happens.
         self.stroke_from_position(path)
-
-    def compatible_arc(self, a):
-        """The figure a GM_COMPATIBLE Arc of the same box and radials draws; None if it draws nothing."""
-        a = self._shape_arguments(a)
-        box = self._compatible_box("arc", a)
-        if box.empty:
-            return None
-        path = self._arc_path("arc", a, box)
-        return path if path and path.commands else None
 
     def _prepare_angle_arc(self, a):
         if not 0 <= a["radius"] < 1 << 31:
@@ -537,44 +382,12 @@ class RasterContext(ExecutionContext[DrawingState]):
         self.stroke_from_position(path)
 
     def _prepare_create_pen(self, a):
-        # CreatePenIndirect uses CreatePen, not ExtCreatePen: unrecognized
-        # styles become PS_SOLID, including styles with join/cap bits.
-        # Normalize the realized object only; preserve the requested call.
-        style = a["style"] if a["style"] in range(PS_SOLID, PS_INSIDEFRAME + 1) else PS_SOLID
-        return Pen(logical_color(a["color"]), abs(a["width"]), style)
+        return make_pen(a)
 
     _apply_create_pen = _store_object
 
     def _prepare_ext_create_pen(self, a):
-        if not ext_pen_created(a):
-            return None  # ExtCreatePen fails: a null object.
-        style = a["style"]
-        kind, line_style = style & 0x000F0000, style & 0x0F
-        cap, join = (style >> 8) & 0x0F, (style >> 12) & 0x0F
-        entries = tuple(a["entries"])
-        color = logical_color(a["color"])
-        brush = None
-        if a["brush_style"] == BS_HATCHED:
-            brush = self._prepare_create_brush({"style": BS_HATCHED, "color": a["color"], "hatch": a["hatch"]})
-        elif a["brush_style"] in (BS_DIBPATTERN, BS_DIBPATTERNPT):
-            # The LOGBRUSH colour of a DIB pattern pen is its colour usage.
-            arguments = {"style": BS_DIBPATTERN, "color_usage": a["color"], "bitmap": a["bitmap"]}
-            brush = self._prepare_create_dib_pattern_brush(arguments)
-            if brush is None:
-                return None  # As a DIB pattern brush, creation fails.
-        elif a["brush_style"] == BS_NULL:
-            # A hollow brush makes a pen that draws nothing.
-            return Pen(color, 0, PS_NULL)
-        if not kind:
-            # Cosmetic pens are one device pixel wide whatever their width.
-            # User style units are three pixels, like the predefined styles.
-            pattern = {PS_ALTERNATE: (1, 1), PS_USERSTYLE: tuple(3 * e for e in entries)}.get(line_style, ())
-            return Pen(color, 0, PS_SOLID if pattern else line_style, pattern=pattern, cosmetic=True)
-        if line_style == PS_USERSTYLE:
-            pattern = entries
-        else:
-            pattern = tuple(a["width"] * factor for factor in GEOMETRIC_DASHES.get(line_style, ()))
-        return Pen(color, a["width"], line_style, geometric=True, cap=cap, join=join, pattern=pattern, brush=brush)
+        return make_ext_pen(a, self._state.palette, self.max_bitmap_pixels)
 
     _apply_ext_create_pen = _store_object
 
@@ -602,11 +415,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_get_stock_object = _store_object
 
     def _prepare_create_brush(self, a):
-        if not brush_created(a):
-            return None
-        if a["style"] == BS_HATCHED and a["hatch"] in (6, 7):
-            return Brush(logical_color(a["color"]))  # GDI's internal solid and dithered hatches.
-        return Brush(logical_color(a["color"]), a["style"], a["hatch"])
+        return make_brush(a)
 
     _apply_create_brush = _store_object
 
@@ -616,44 +425,12 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_create_font = _store_object
 
     def _prepare_create_pattern_brush(self, a):
-        layout = read_bitmap16(a["bitmap"], native_pattern=True, max_pixels=self.max_bitmap_pixels)
-        if layout.device is None:
-            return None  # CreateBitmap fails, so no brush is created.
-        # A DDB keeps its device format. Only monochrome, the default
-        # indexed device palette, and matching RGB32 realize on this DC.
-        bitmap = layout.device_bitmap()
-        pattern = None
-        if bitmap.depth in (1, 8, 32):
-            colors = DEFAULT_COLORS[:10] + ((0, 0, 0),) * 236 + DEFAULT_COLORS[10:]
-            pattern = bitmap.decode(colors=colors if bitmap.depth == 8 else None)
-        return Brush(
-            (0, 0, 0),
-            style=BS_PATTERN,
-            pattern=pattern,
-            monochrome=bitmap.depth == 1,
-            realizable=pattern is not None,
-        )
+        return make_pattern_brush(a, self.max_bitmap_pixels)
 
     _apply_create_pattern_brush = _store_object
 
     def _prepare_create_dib_pattern_brush(self, a):
-        legacy = a["style"] == BS_PATTERN  # Made through a monochrome bitmap.
-        usage = 0 if legacy else a["color_usage"]
-        layout = read_pattern_dib(a["bitmap"], color_usage=usage, max_pixels=self.max_bitmap_pixels)
-        if legacy:
-            pattern = monochrome_pattern(layout)
-            return Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern, monochrome=True) if pattern is not None else None
-        pattern = layout.decode(palette=self._state.palette.colors()) if accepts_pattern(layout) else None
-        if pattern is not None and layout.color_usage == 1 and layout.depth <= 8:
-            # Validate the packed samples now, but retain their palette
-            # references. Pattern colours are realized against the drawing
-            # DC, including subsequent palette edits and selections.
-            pattern = layout
-        if pattern is None and layout.color_usage == 2 and accepts_pattern(replace(layout, color_usage=0)):
-            # Only a 32-bit DIB_PAL_INDICES pattern draws on the RGB device;
-            # one of any other depth is created as an RGB one would be, but paints nothing.
-            return Brush((0, 0, 0), style=BS_PATTERN, realizable=False)
-        return Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern) if pattern is not None else None
+        return make_dib_pattern_brush(a, self._state.palette, self.max_bitmap_pixels)
 
     _apply_create_dib_pattern_brush = _store_object
 
@@ -1076,48 +853,22 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _apply_rectangle(self, call, prepared, result):
         """Rectangle, and the calls that draw in a box as it does: ellipses, arcs, chords, pies and rounded boxes."""
-        name, a = call.name, call.kwargs
-        if name == "round_rect" and not (a["ellipse_width"] and a["ellipse_height"]):
-            name = "rectangle"
         painter = self._painter()
-        pen = painter.realized_pen
-        a = self._shape_arguments(a, twice=name == "rectangle" and not pen.cosmetic)
-        advanced = self._world_box
-        if self.mapping.graphics_mode == GM_COMPATIBLE and name == "rectangle" and not self.mapping.rotated:
-            advanced = advanced and self._state.pen.style != PS_NULL and not pen.cosmetic
-        width = self._inside_frame(pen)
-        covered = width > min(abs(a["right"] - a["left"]), abs(a["bottom"] - a["top"]))
-        box = self._advanced_box(name, a, 0 if covered else width) if advanced or width else None
-        if not advanced:
-            box = replace(self._compatible_box(name, a), corners=box and box.corners)
-        # In GM_COMPATIBLE an ExtCreatePen pen draws the far edges of an ellipse's box, and a
-        # geometric one those of a rectangle's, which CreatePen pens and paths leave out.
-        far = self._state.pen.geometric or (name == "ellipse" and self._state.pen.cosmetic)
-        if advanced or (far and name in ("rectangle", "ellipse") and not self._state.recording_path):
-            box = replace(box, right=box.right + 1, bottom=box.bottom + 1)
-        if box.empty:
+        figure = BoxFigures(self._state).figure(call.name, call.kwargs, painter.realized_pen)
+        if figure is None:
             return
-        if covered and name in {"arc", "chord", "pie"}:
+        name, box, path, plain = figure.name, figure.box, figure.path, figure.plain
+        recording = self._state.recording_path
+        if name == "rectangle" and not self.mapping.rotated and not recording and self._draw_wrapped(painter, box):
             return
-        plain = name == "rectangle"
-        if plain and not self.mapping.rotated and not self._state.recording_path and self._draw_wrapped(painter, box):
-            return
-        if plain:
-            path = self._rectangle_path(box, pen)
-        elif name == "ellipse":
-            path = self._ellipse_path(box)
-        elif name == "round_rect":
-            path, plain = self._round_rect_path(a, box)
-        else:
-            path = self._arc_path(name, a, box)
-        if self._state.recording_path:
+        if recording:
             # A path keeps the box an inside-frame pen would fill.
             self._record_figure(path if name == "arc" else replace(path, closed=True))
         elif _overflows((path,)):
             return
-        elif covered:
+        elif figure.covered:
             painter.pen_spans(painter.contour_spans((path.vertices,)))
-        elif name == "rectangle" and self._draws_hairline(box, pen):
+        elif name == "rectangle" and self._draws_hairline(box, painter.realized_pen):
             painter.hairline_rectangle(*box.pixels)
         elif name == "arc":
             painter.stroke_path(path)
@@ -1131,45 +882,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             # CreatePen frames are mitred; geometric pens keep their own joins.
             miter = plain and not self._state.pen.geometric
             painter.paint_polygons((path,), miter=miter, reserve_outline=plain, brush=brush)
-
-    def _inside_frame(self, pen) -> int:
-        """The width of a wide inside-frame pen, which draws within a figure's box; otherwise 0."""
-        return self._state.pen.width if self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic else 0
-
-    @property
-    def _world_box(self) -> bool:
-        """Whether shapes are drawn as in GM_ADVANCED, as they still are with a world transform it left behind."""
-        return self.mapping.graphics_mode == GM_ADVANCED or self.mapping.world != IDENTITY_TRANSFORM
-
-    def _advanced_box(self, name, a, inside_frame) -> ShapeBox:
-        """The box of a GM_ADVANCED call.
-
-        Its paths use the transformed 28.4 box itself, lower-right inclusive.
-        The integer box takes the ceiling of each edge.
-        """
-        box = self.mapping.shape_box(a["left"], a["top"], a["right"], a["bottom"], clockwise=self._clockwise)
-        corners = self.mapping.shape_corners(box, inside_frame=inside_frame)
-        if self._state.pen.style == PS_NULL and name != "rectangle":
-            corners = null_pen_corners(corners)
-        xs, ys = zip(*corners, strict=True)
-        bounds = min(xs), min(ys), max(xs), max(ys)
-        return ShapeBox(*((value + 15) // 16 for value in bounds), bounds, corners)
-
-    def _compatible_box(self, name, a) -> ShapeBox:
-        """The box of a GM_COMPATIBLE call."""
-        left, top = self._point(a["left"], a["top"])
-        right, bottom = self._point(a["right"], a["bottom"])
-        backward = False
-        if name != "rectangle":
-            # Curves are built from the 28.4 box, inclusive at the far
-            # edges, whose 32-bit values wrap.
-            left, top = (int32(value * 16) >> 4 for value in (left, top))
-            right, bottom = ((int32((value - 1) * 16) >> 4) + 1 for value in (right, bottom))
-            # A box the wrap reverses builds its curve reversed.
-            backward = right < left
-        left, right = sorted((left, right))
-        top, bottom = sorted((top, bottom))
-        return ShapeBox(left, top, right, bottom, backward=backward)
 
     def _draw_wrapped(self, painter, box) -> bool:
         """Draw a rectangle whose 28.4 box overflows, and whether it did.
@@ -1211,65 +923,6 @@ class RasterContext(ExecutionContext[DrawingState]):
             and state.brush.style in (BS_NULL, BS_SOLID)
             and box.right - box.left > 1
             and box.bottom - box.top > 1
-        )
-
-    def _rectangle_path(self, box, pen) -> DevicePath:
-        # Hairline rectangles use the integer box, except in paths.
-        if box.corners and (self.mapping.rotated or not pen.cosmetic or self._state.recording_path):
-            lt, rt, rb, lb = box.corners
-        else:
-            x0, y0, x1, y1 = box.left * 16, box.top * 16, (box.right - 1) * 16, (box.bottom - 1) * 16
-            if self._clockwise:
-                y0, y1 = y1, y0
-            lt, rt, rb, lb = (x0, y0), (x1, y0), (x1, y1), (x0, y1)
-        return DevicePath.polyline((rt, lt, lb, rb), closed=True)
-
-    def _ellipse_path(self, box) -> DevicePath:
-        if box.corners:
-            return DevicePath(corner_ellipse_cubics(box.corners), closed=True)
-        null_pen = self._state.pen.style == PS_NULL
-        commands = ellipse_cubics(*box.pixels, null_pen=null_pen, clockwise=self._clockwise)
-        if box.backward:
-            mirror = (box.left + box.right - 1) * 16
-            commands = tuple(tuple((mirror - x, y) for x, y in command) for command in commands)
-        return DevicePath(commands, closed=True)
-
-    def _round_rect_path(self, a, box) -> tuple[DevicePath, bool]:
-        """A rounded box, and whether it draws as a plain one."""
-        # Corner proportions are established before integer device
-        # mapping, just like arc radial directions.
-        # A box with no logical width or height draws as the plain box.
-        logical_width, logical_height = abs(a["right"] - a["left"]), abs(a["bottom"] - a["top"])
-        across, down = box.right - box.left, box.bottom - box.top
-        width = Fraction(abs(a["ellipse_width"]) * across, logical_width) if logical_width else 0
-        height = Fraction(abs(a["ellipse_height"]) * down, logical_height) if logical_height else 0
-        path = round_rect_figure(
-            *box.pixels,
-            width,
-            height,
-            null_pen=self._state.pen.style == PS_NULL,
-            clockwise=self._clockwise,
-            corners=box.corners,
-        )
-        return path, not width or not height
-
-    def _arc_path(self, name, a, box) -> DevicePath | None:
-        closure = "open" if name == "arc" else name
-        if self._world_box or self._inside_frame(self._painter().realized_pen):
-            return self._advanced_arc(a, closure)
-        # GM_COMPATIBLE arcs run counterclockwise in device space, so
-        # a mirroring mapping reflects the radials.
-        sx, sy = (1 if value >= 0 else -1 for value in self.mapping.linear_scale)
-        x0, x1 = sorted((sx * a["left"], sx * a["right"]))
-        y0, y1 = sorted((sy * a["top"], sy * a["bottom"]))
-        return arc_figure(
-            *box.pixels,
-            (sx * a["start_x"], sy * a["start_y"]),
-            (sx * a["end_x"], sy * a["end_y"]),
-            closure=closure,
-            null_pen=self._state.pen.style == PS_NULL,
-            radial_bounds=(x0, y0, x1, y1),
-            clockwise=self._clockwise,
         )
 
     _apply_ellipse = _apply_rectangle

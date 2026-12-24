@@ -45,8 +45,6 @@ from .stroke import (
     cosmetic_line,
     cosmetic_span,
     dash_is_foreground,
-    realize_pen,
-    realize_transformed_pen,
     stroke_reach,
     widened_box,
 )
@@ -831,14 +829,7 @@ class RasterPainter:
 
     @cached_property
     def realized_pen(self):
-        mapping = self.state.mapping
-        if mapping.rotated:
-            pen = realize_transformed_pen(self.state.pen.width, mapping, geometric=self.state.pen.geometric)
-        else:
-            # A geometric pen is never a hairline, however thin it is across.
-            pen = realize_pen(self.state.pen.width, *mapping.linear_scale, hairline=not self.state.pen.geometric)
-        # Geometric pens are widened even below the cosmetic hairline width.
-        return replace(pen, cosmetic=False) if self.state.pen.geometric else pen
+        return self.state.realize_pen()
 
     @property
     def _opaque_gaps(self) -> bool:

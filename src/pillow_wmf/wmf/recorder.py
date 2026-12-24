@@ -11,7 +11,7 @@ from ..execution import CREATED_KINDS
 from ..gdi import Call, Handle, UnsupportedOperation
 from ..objects import BitmapData
 from ..paint import uses_source
-from ..raster import brush_created
+from ..raster_state import brush_created
 from ..trace import TraceContext
 from ..transfer import accepts_pattern
 from .adapters import wire_arguments
