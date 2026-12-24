@@ -51,6 +51,23 @@ CHANGES = {
     ADVANCED: (TURN, "set_world_transform 1 0 0 1 7 3", "set_world_transform 2 0 0 1.5 0 0", "set_window_origin 3 5"),
 }
 CHANGE = {mode: changes[0] for mode, changes in CHANGES.items()}
+# Under these a pen is wide one way and not the other, or nearly.
+MATRICES = (
+    *("1 0 3 1", "1 3 0 1", "0.866 0.5 -1.5 2.598", "2.598 1.5 -0.5 0.866", "1 0.1 -0.5 1.38", "1 0.1 -0.5 1.42"),
+    *("0.5 0.2 -1.5 2", "-1 0 3 1", "0 1 -3 0", "0 3 -1 0", "1 0 0 3", "3 0 0 1"),
+)
+# A page may count upwards, and the layout makes it anisotropic.
+UPWARD = (
+    *("set_map_mode 4", "set_map_mode 4; set_layout 1", "set_layout 1; set_map_mode 4"),
+    *("set_map_mode 4; set_layout 1; set_layout 0", "set_layout 1; set_map_mode 4; set_layout 0"),
+    *(f"set_map_mode 4; set_layout 1; set_map_mode {mode}" for mode in (1, 7, 8, 99)),
+    *("set_map_mode 4; set_map_mode 8", "set_map_mode 4; set_map_mode 8; set_layout 1"),
+    "set_map_mode 4; set_layout 1; set_window_extent 100 100; set_viewport_extent 150 125",
+    "set_map_mode 4; set_layout 1; scale_viewport_extent 1 1 -1 1",
+    "set_map_mode 8; set_window_extent 100 100; set_viewport_extent 150 -125; set_layout 1",
+    "set_map_mode 4; set_layout 1; save_dc; set_map_mode 8; restore_dc -1",
+    "set_layout 1; save_dc; set_map_mode 4; restore_dc -1; set_map_mode 8",
+)
 LAST = tuple(use for name, use in USE.items() if name != "text")
 RANDOM = (
     *(use for use in (*LEAVE.values(), *USE.values()) if use),
@@ -168,6 +185,24 @@ CASES = list(
                 for use in (USE["line"], USE["arc"])
             ),
             *(join(shuffled(seed, 10), LAST[seed % len(LAST)]) for seed in range(300)),
+            # Pens under a transform that shears or turns.
+            *(
+                join(ADVANCED, f"set_viewport_origin 30 10; set_world_transform {matrix} 0 0", mode, pen)
+                + "; rectangle 3 5 20 15; polyline 5 18 20 22 8 26"
+                for matrix in MATRICES
+                for mode in ("", "set_graphics_mode 1")
+                for pen in ("pen 1", *(("pen 2",) if matrix == MATRICES[6] else ()))
+            ),
+            # Text on a page that counts upwards.
+            *(
+                join(mode, page, "set_viewport_origin 10 60; text 10 20", LEAVE["text"], "line_to 50 30")
+                for mode, pages in (
+                    (ADVANCED, UPWARD),
+                    (join(ADVANCED, TURN), UPWARD[:4]),
+                    ("", UPWARD[:4]),
+                )
+                for page in pages
+            ),
         ]
     )
 )

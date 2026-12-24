@@ -59,9 +59,14 @@ def perform(dc, calls):
         dc.set_background_mode(1)
         dc.ext_text_out(x, y, " " * len(advances), advances=advances)
 
+    def text(x, y):
+        text_font(dc)
+        dc.ext_text_out(x, y, "AB")
+
     special = {
         "pen": lambda width: dc.select_object(dc.create_pen(0, width, 0xFF)),
         "advance": advance,
+        "text": text,
         "fill_region": lambda *box: dc.fill_region(dc.create_region(RegionGeometry((box,))), dc.get_stock_object(4)),
         "poly_draw": lambda types, *points: dc.poly_draw(pairs(points), bytes(map(int, str(types)))),
     }
