@@ -85,6 +85,17 @@ def test_a_batch_of_records_ends_after_so_many_bytes():
     assert seen == [(0, 2), (1, 2), (2, 5), (3, 5), (4, 5), (5, 6)]
 
 
+def test_records_of_types_that_nothing_reads_are_passed_over():
+    built = emf.Metafile.build(RECORDS["emf"], **BOX["emf"])
+    for metafile in (built, Metafile.from_bytes(built.to_bytes())):
+        unwanted = {emf.RecordType.SAVEDC}
+        records = metafile.records_unless(unwanted.__contains__)
+        assert [next(records), next(records)] == [None, RECORDS["emf"][1]]
+        # What is passed over may change on the way.
+        unwanted.add(emf.RecordType.EOF)
+        assert list(records) == [RECORDS["emf"][2], None]
+
+
 @pytest.mark.parametrize("name", ("wmf", "emf"))
 def test_a_damaged_end_is_found_before_anything_is_drawn(name):
     data = Metafile.build(RECORDS[name]).to_bytes()

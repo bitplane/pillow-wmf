@@ -14,6 +14,7 @@ import struct
 from collections import deque
 from collections.abc import Callable
 from dataclasses import replace
+from functools import lru_cache
 
 from ..binary import FormatError, Limits, ResourceLimitError
 from ..clip import outline_region, region_outlines
@@ -721,6 +722,7 @@ def culled(record, box) -> bool:
     return right < box[0] or box[2] < left or bottom < box[1] or box[3] < top
 
 
+@lru_cache(maxsize=8)
 def _region_mapping(fit) -> tuple[Mapping, Callable]:
     """The mapping of ExtCreateRegion's transform, and what gives 28.4 positions. It rounds the translation first."""
     mapping = Mapping.pixels(graphics_mode=GM_ADVANCED, world=(*fit[:4], 0.0, 0.0))

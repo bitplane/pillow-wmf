@@ -129,15 +129,9 @@ class GeometryBudget:
         if at_once is not None:
             self.at_once += at_once * size // RECORD_SHARE
 
-    @contextmanager
-    def activate(self):
-        if _active_budget.get() is not self:
-            self._generated = 0
-        token = _active_budget.set(self)
-        try:
-            yield
-        finally:
-            _active_budget.reset(token)
+    def activate(self) -> "Activation":
+        """Charge what is done meanwhile to this budget, in a ``with`` statement."""
+        return Activation(self)
 
     def keep(self, clips: int, states: int = 0) -> None:
         """Check how many bytes so many saved states take, and the clips in them.
@@ -158,6 +152,23 @@ class GeometryBudget:
         if points > self.remaining or (self.at_once is not None and self._generated > self.at_once):
             raise ResourceLimitError("Generated geometry point limit exceeded")
         self.remaining -= points
+
+
+class Activation:
+    """``GeometryBudget.activate``: each call enters two or three of them, so it is no generator."""
+
+    __slots__ = ("_budget", "_token")
+
+    def __init__(self, budget: GeometryBudget):
+        self._budget = budget
+
+    def __enter__(self) -> None:
+        if _active_budget.get() is not self._budget:
+            self._budget._generated = 0
+        self._token = _active_budget.set(self._budget)
+
+    def __exit__(self, *error) -> None:
+        _active_budget.reset(self._token)
 
 
 def recall(key, make, size):

@@ -26,6 +26,47 @@ def test_native_translation_precision(layout, expected):
     assert [mapping.device_point(x, 32)[0] for x in (20006, 20007, 20008, 20500, 21000)] == expected
 
 
+MAPPING_CHANGES = (
+    ("window_origin", (5, -7)),
+    ("viewport_origin", (3, 11)),
+    ("window_extent", (300, 200)),
+    ("viewport_extent", (120, -90)),
+    ("layout", 1),
+    ("surface_width", 77),
+    ("graphics_mode", 2),
+    ("world", (1.5, 0.0, 0.0, 0.75, 4.0, 2.5)),
+    ("world", (0.0, 1.0, -1.0, 0.0, 0.0, 0.0)),
+    ("world", (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)),
+    ("mode", 7),
+    ("unsquared", True),
+    ("metric", True),
+    ("mode", 8),
+)
+
+
+def _derived(state):
+    mapping = state.mapping
+    points = [(13, 29), (-400, 1000)]
+    scales = mapping.page_scale, mapping.linear_scale, mapping.device_world, mapping.turn_and_scale
+    flags = mapping.rotated, mapping.identity, mapping.translation_only
+    pens = state.realize_pen(), state.wide_pen
+    return scales, flags, pens, mapping.fixed_points(points), [mapping.point(*point) for point in points]
+
+
+def test_what_was_worked_out_from_a_mapping_follows_each_change():
+    context = RasterContext(8, 8)
+    context.select_object(context.create_pen(0, 3, 0))
+    state = context._state
+    for name, value in MAPPING_CHANGES:
+        _derived(state)
+        kept = state.snapshot()
+        before = _derived(kept)
+        setattr(state.mapping, name, value)
+        # A mapping made anew has nothing worked out yet.
+        assert _derived(state) == _derived(replace(state, mapping=replace(state.mapping))), name
+        assert _derived(kept) == before
+
+
 @pytest.mark.parametrize(
     "viewport,layout,expected",
     (

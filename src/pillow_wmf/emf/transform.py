@@ -102,7 +102,7 @@ class MetafilePage(Mapping):
     """The metafile's own page state as playback emulates it."""
 
     def matrix(self) -> Transform:
-        (scale_x, origin_x), (scale_y, origin_y) = self._transform()
+        (scale_x, origin_x), (scale_y, origin_y) = self._transform
         return scale_x, 0.0, 0.0, scale_y, origin_x, origin_y
 
 
