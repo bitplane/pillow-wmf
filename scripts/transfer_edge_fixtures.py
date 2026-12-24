@@ -143,11 +143,17 @@ def sized(width, height):
     return info[:4] + struct.pack("<ii", width, height) + info[12:], bits
 
 
-def direct_dib(depth, word):
+def direct_dib(depth, word, masks=()):
     """A picture of 16 by 12 pixels of this many bits, which ``word(x, y)`` gives as they are."""
-    header = struct.pack("<IiiHHIIiiII", 40, 16, 12, 1, depth, 0, 24 * depth, 0, 0, 0, 0)
+    header = struct.pack("<IiiHHIIiiII", 40, 16, 12, 1, depth, 3 if masks else 0, 24 * depth, 0, 0, 0, 0)
+    header += struct.pack(f"<{len(masks)}I", *masks)
     pixels = (word(x, y).to_bytes(depth // 8, "little") for y in range(11, -1, -1) for x in range(16))
     return header, b"".join(pixels)
+
+
+def recoloured(d):
+    """Colours that a bitmap of two colours takes in a copy."""
+    d.add(fixed.SetTextColor(0x2020E0), fixed.SetBkColor(0xE0A020))
 
 
 def keys():
@@ -155,9 +161,6 @@ def keys():
 
     def keyed(source, key, **more):
         return transfer("TransparentBlt", source, transparent=key, **more)
-
-    def recoloured(d):
-        d.add(fixed.SetTextColor(0x2020E0), fixed.SetBkColor(0xE0A020))
 
     two = mono_dib(16, 12, bit, ((0, 0, 0), (255, 255, 255)))
     four = indexed_dib(16, 12, 4, sample, COLOURS)
@@ -168,6 +171,8 @@ def keys():
     # 0x7F20 is (248, 200, 0) or, with its high bits again as low ones, (255, 206, 0).
     five = direct_dib(16, lambda x, y: (0x7F20, 0xFF20, 0x001F, 0x03E0)[sample(x, y)])
     junk = direct_dib(32, lambda x, y: (0x00F0C828, 0x7FF0C828, 0xFFF0C829, 0x001E5AC8)[sample(x, y)])
+    # Two that differ in the lowest of the six bits of green, and in the lowest of blue.
+    six = direct_dib(16, lambda x, y: (0xCB26, 0xCB06, 0xCB27, 0x001F)[sample(x, y)], (0xF800, 0x07E0, 0x001F))
     three = direct_dib(24, lambda x, y: (0xF0C828, 0xF0C829, 0xF1C828, 0x1E5AC8)[sample(x, y)])
     return [
         keyed(two, 0x000000, brush=recoloured),
@@ -182,6 +187,9 @@ def keys():
         keyed(listed, 0x01000002),
         keyed(listed, 0x02000000 | TRANSPARENT),
         keyed(three, 0x02000000 | TRANSPARENT),
+        keyed(listed, 0x0100000D),
+        keyed(six, 0x3264C8),
+        transfer("AlphaBlend", two, blend=0x00C00000, brush=recoloured),
     ]
 
 
@@ -250,6 +258,16 @@ def refused_blends(d):
         (UPRIGHT, mask_blt(0xF0550009, **unread, place=(0, 0, 8, 6), src_m11=2.0, src_m22=2.0)),
     ]
     content += [(UPRIGHT, draw) for draw in keys()]
+    # Two colours and a mask that is not of the source's size, on a turned page.
+    two = mono_dib(16, 12, bit, ((0, 0, 0), (255, 255, 255)))
+    content += [
+        (TILTED, transfer(name, two, (0, 0, 9, 7), brush=recoloured, **more))
+        for name, more in (("TransparentBlt", {"transparent": 0x909090}), ("AlphaBlend", {"blend": 0x00C00000}))
+    ]
+    content += [
+        (TILTED, mask_blt(0xF0550009, **unread, place=(0, 0, 9, 7), src_m11=0.5, src_m22=0.5)),
+        (TILTED, mask_blt(0xF0550009, **unread, place=(0, 0, 8, 6), src_m11=2.0, src_m22=2.0)),
+    ]
     cells(d, content)
 
 
@@ -269,17 +287,6 @@ def regions(d, first):
     box = {"bounds": (0, 0, 127, 127)}
     green, blue = d.brush(BS_SOLID, 0x309020), d.brush(BS_SOLID, 0x4040FF)
 
-    def frame(edge, width):
-        framed = box | {"brush": blue, "width": width, "height": width}
-        return lambda x, y: [variable.FrameRgn(**framed, region=region(x, y, right(edge)))]
-
-    def moved(cls, brush, **more):
-        """On a page moved by the cell's place."""
-        return lambda x, y: [
-            fixed.SetWorldTransform(*UPRIGHT, float(x), float(y)),
-            cls(**box, brush=brush, **more, region=region(0, 0, right(FAR - 1))),
-        ]
-
     def doubled(far):
         """On a page of twice the size."""
         return lambda x, y: [
@@ -289,9 +296,12 @@ def regions(d, first):
 
     # Those whose far edge comes out on the left are rows across the sheet, which the others are drawn over.
     ways = {
-        12: moved(variable.FillRgn, green),
-        16: doubled(right(FAR // 2 - 1, 2, 3)),
-        17: doubled(right(FAR // 2, 4, 5)),
+        9: lambda x, y: [
+            fixed.SetWorldTransform(*UPRIGHT, float(x), float(y)),
+            variable.FillRgn(**box, brush=green, region=region(0, 0, right(FAR - 1))),
+        ],
+        10: doubled(right(FAR // 2 - 1, 2, 3)),
+        11: doubled(right(FAR // 2, 4, 5)),
     }
     fills = (right(FAR - 1), right(FAR), left(-FAR), left(-FAR - 1), lambda y: (300, y + 2, 310, FAR))
     for index, far in enumerate(fills):
@@ -305,8 +315,6 @@ def regions(d, first):
             variable.ExtSelectClipRgn(5, region(x, y, right(edge))),
             fixed.Rectangle(x, y, x + 13, y + 9),
         ]
-    ways |= {9: frame(FAR, 1), 10: frame(FAR - 1, 1), 11: frame(FAR - 2, 1), 13: frame(FAR - 2, 2)}
-    ways |= {14: frame(FAR - 3, 2), 15: moved(variable.FrameRgn, blue, width=1, height=1)}
     for index, way in ways.items():
         cell = first + index
         d.add(fixed.SaveDC(), *way(14 * (cell % 9) + 1, 12 * (cell // 9) + 1), fixed.RestoreDC(-1))
@@ -373,7 +381,45 @@ def refused_turned(d):
     cells(d, content, (16, 14))
 
 
+def far_frames(d):
+    """FrameRgn of regions that reach nearer and nearer to the last place a region can: a row for each kind of frame.
+
+    Each has a box in its place on the sheet, and another beyond the sheet that ends so far before that last place.
+    """
+    transfer_background(d)
+    box = {"bounds": (0, 0, 127, 127), "brush": d.brush(BS_SOLID, 0x4040FF)}
+
+    def near(width):
+        """Distances around ten times the width, as a mitred join reaches, below that and far above it."""
+        first = max(10 * width - 10, 1)
+        less = sorted({n for n in (1, 2, width, width + 1, 2 * width, 2 * width + 1, 4 * width) if n < first})
+        window = range(first, first + 27 - len(less))
+        return [*less, *window, first + 40, 256, 1 << 13, 1 << 20, 1 << 25]
+
+    ends = {
+        "right": lambda x, y, far: (300, y, FAR - far, y + 3),
+        "bottom": lambda x, y, far: (300, y, 310, FAR - far),
+        "left": lambda x, y, far: (far - FAR, y, -300, y + 3),
+        "top": lambda x, y, far: (300, far - FAR, 310, -300),
+    }
+    rows = [("right", (1, 1)), ("right", (2, 2)), ("right", (3, 3)), ("right", (8, 8))]
+    rows += [("bottom", (1, 1)), ("bottom", (2, 2)), ("left", (1, 1)), ("top", (1, 1)), ("right", (1, 4))]
+    rows += [("right", (4, 1)), ("moved", (1, 1)), ("moved", (2, 2))]
+    for row, (end, (width, height)) in enumerate(rows):
+        for index, far in enumerate(near(max(width, height))):
+            x, y = 4 * index, 10 * row + 1
+            page = []
+            if end == "moved":
+                page, y = [fixed.SetWorldTransform(*UPRIGHT, 0.0, float(y))], 0
+            away = ends.get(end, ends["right"])(x, y, far)
+            rectangles = sorted([(x, y, x + 3, y + 3), away], key=lambda r: (r[1], r[0]))
+            d.add(fixed.SaveDC(), *page)
+            d.add(variable.FrameRgn(**box, width=width, height=height, region=region_data(rectangles)))
+            d.add(fixed.RestoreDC(-1))
+
+
 SHEETS = {
+    "emf-far-frames": far_frames,
     "emf-transfer-refused-blends": refused_blends,
     "emf-transfer-refused-sources": refused_sources,
     "emf-turned-refused": refused_turned,
