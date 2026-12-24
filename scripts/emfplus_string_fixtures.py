@@ -96,7 +96,7 @@ from kerning_font import (
 )
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
-from style_font import CURVED, DRAWN, GROUPED, PAIRED, WEIGHTS
+from style_font import CURVED, DRAWN, GROUPED, MADE, PAIRED, WEIGHTS
 from test_font import FAMILY
 from thai_font import LAO, PLAIN_THAI, THAI
 
@@ -2599,6 +2599,31 @@ def contrary_lines(sheet):
         sheet.text("ABA", (50, 108 + 15 * row), size, options=CHARACTERS, step=(9, 0), **look)
 
 
+def contrary_ways(sheet):
+    """The same down the page, from right to left, with an ellipsis and by driver strings, at 1000 and 2048 units."""
+    look, hebrew, matrix = {"style": BOLD | ITALIC}, "\u05d0\u05d1\u05d0 \u05d1\u05d1\u05d0", turn(30)
+    for half, family in enumerate(MADE):
+        look["family"], y = family, 64 * half
+        for index, (hint, size) in enumerate(((FITTED, 7.4), (UNFITTED, 7.4), (UNFITTED, 9.7))):
+            sheet.hint(hint)
+            sheet.string(
+                "AB BA", (1 + 12 * index, y + 1, 11, 60), size, flags=VERTICAL, trimming=0, corners=False, **look
+            )
+            rect = (38, y + 1 + 12 * index, 46, 11)
+            sheet.string(hebrew, rect, size, flags=LEFTWARD, trimming=0, corners=False, **look)
+            for column, (text, flags) in enumerate((("ABBABAAB", 0), (hebrew.replace(" ", "") * 2, LEFTWARD))):
+                rect = (86 + 21 * column, y + 1 + 12 * index, 20, 11)
+                flags |= Flag.NO_WRAP
+                trimming = StringTrimming.ELLIPSIS_CHARACTER
+                sheet.string(text, rect, size - 1, flags=flags, trimming=trimming, corners=False, **look)
+        for index, (hint, size) in enumerate(((UNFITTED, 8.3), (UNFITTED, 11.6))):
+            sheet.hint(hint)
+            sheet.text("ABAB", (40, y + 47 + 13 * index), size, **look)
+            sheet.text("ABA", (82, y + 47 + 13 * index), size, options=CHARACTERS, step=(9, 0), **look)
+        sheet.text("AB", (113, y + 42), 8.3, options=CHARACTERS | ADVANCE | DriverStringOption.VERTICAL, **look)
+        sheet.text("AB", (117, y + 52), 9.6, matrix=matrix, **look)
+
+
 def _styles(sheet, families, styles):
     """Families in columns, styles in rows."""
     for column, family in enumerate(families):
@@ -2857,6 +2882,7 @@ SHEETS = {
     "separate-files": separate_files,
     "contrary-lines": contrary_lines,
     "contrary-names": contrary_names,
+    "contrary-ways": contrary_ways,
 }
 
 
