@@ -223,6 +223,22 @@ def test_a_triangle_cannot_go_back_up():
     assert triangle.extent(12) == (0, 4) == triangle.extent(2)
 
 
+def test_the_last_triangle_is_on_top():
+    chance = random.Random(625)
+    boundary = [(chance.uniform(-3, 35), chance.uniform(-3, 35)) for _ in range(9)]
+    brush = around([chance.getrandbits(32) for _ in boundary], boundary, center=(14.3, 17.8))
+    whole, single = path_gradient(brush, IDENTITY), path_gradient(brush, IDENTITY)
+    for y in range(32):
+        expected = [None] * 32
+        for triangle in single.triangles:
+            row = [None] * 32
+            if triangle.extent(y):
+                triangle.paint(row, y, 0, 32)
+            expected = [pixel or before for pixel, before in zip(row, expected, strict=True)]
+        found = colors(whole, y, 0, 32)
+        assert [each or 0 for each in found] == [int.from_bytes(pixel or b"", "little") for pixel in expected]
+
+
 def test_a_scaled_brush_moves_boundary_and_centre_only():
     brush = around(transform=(1.0, 0.0, 0.0, 1.0, 3.0, 4.0))
     scaled = scaled_brush(brush, Matrix(0.5, 0.0, 0.0, 0.25))

@@ -32,7 +32,8 @@ from .single import (
 )
 
 START, LINE, BEZIER = PathPointType.START, PathPointType.LINE, PathPointType.BEZIER
-CLOSE, DASH = PathPointFlag.CLOSE, PathPointFlag.DASH_MODE
+# Plain numbers, as it is slow to combine the flags of an enum with every point's type.
+CLOSE, DASH = int(PathPointFlag.CLOSE), int(PathPointFlag.DASH_MODE)
 KIND = 7
 
 # Constants in the code are the nearest singles; the last one is computed.
