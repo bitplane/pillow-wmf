@@ -281,9 +281,20 @@ class _Run:
         whole = self.glyph_indices is not None or self.keeps_pixels and not self.filtered
         return self.pens.device if whole and self.pens.device is not None and not self.quarters else self.pens.exact
 
+    @cached_property
+    def inverse_scale(self):
+        """Logical units per device pixel along the run, in the float32 steps whose error decides a half.
+
+        Level text on a page stretched one way inverts the page's whole matrix, other text its own scale.
+        """
+        along, across = float32(float(self.scale)), float32(float(self.vertical_scale))
+        if along == across or self.escapement % 3600:
+            return float32(1 / along)
+        return float32(across / float32(along * across))
+
     def _logical(self, pen, *, down=False):
-        """A device length in whole logical units, through the float32 inverse scale; a half rounds up, or ``down``."""
-        length = float32(pen * float32(1 / float32(float(self.scale))))
+        """A device length in whole logical units; a half rounds up, or ``down``."""
+        length = float32(pen * self.inverse_scale)
         return -rounded(-length) if down else rounded(length)
 
     @property
