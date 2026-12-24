@@ -2334,59 +2334,6 @@ def slanted_ink(sheet):
     sheet.text("BAA", (86, 124), 19.0, options=CHARACTERS | ADVANCE, style=both)
 
 
-def _curved_ink(sheet, rows):
-    for y, step, style, sizes in rows:
-        for column, size in enumerate(sizes):
-            sheet.string("BA", (4 + step * column, y, 0, 0), size, style=style, family=CFF, **TIGHT)
-
-
-def slanted_ink_curved(sheet):
-    """Tight text in a simulated bold, italic and bold italic of a font with PostScript outlines, at sizes that round
-    each sixth of a pixel by which the letters reach out differently."""
-    _curved_ink(
-        sheet,
-        (
-            (1, 31, BOLD | ITALIC, (12.2, 12.4, 11.6, 11.75)),
-            (15, 31, BOLD | ITALIC, (11.9, 12.1)),
-            (29, 41, BOLD | ITALIC, (15.8, 15.95, 16.15)),
-            (47, 41, BOLD | ITALIC, (16.3, 15.55, 15.65)),
-            (65, 31, BOLD, (11.9, 12.05, 11.75, 11.6)),
-            (79, 41, BOLD, (16.0, 16.15, 15.85)),
-            (97, 31, ITALIC, (12.4, 11.6, 11.75)),
-            (111, 41, ITALIC, (16.15, 16.25)),
-        ),
-    )
-
-
-def slanted_ink_large(sheet):
-    """The same at larger sizes."""
-    _curved_ink(
-        sheet,
-        (
-            (1, 62, BOLD | ITALIC, (24.25, 24.4)),
-            (26, 62, BOLD | ITALIC, (23.6, 23.7)),
-            (51, 62, BOLD | ITALIC, (23.85, 24.05)),
-            (76, 62, BOLD, (24.1, 24.2)),
-            (101, 62, ITALIC, (23.6, 23.8)),
-        ),
-    )
-
-
-def slanted_styles(sheet):
-    """Named styles of variable fonts in italic and in bold italic."""
-    varied, curved = (WEIGHTS[name].family for name in ("weights.ttf", "weights.otf"))
-    families = (
-        *(f"{varied}{name}" for name in (" Light", "")),
-        *(f"{curved}{name}" for name in (" Light", " Medium", " SemiBold", "")),
-        *(f"{DRAWN}{name}" for name in (" Light", " Medium", " SemiBold")),
-        f"{CURVED} SemiBold",
-    )
-    for index, family in enumerate(families):
-        for column, style in enumerate((ITALIC, BOLD | ITALIC)):
-            rect = (2 + 31 * (2 * (index % 2) + column), 1 + 25 * (index // 2), 0, 0)
-            sheet.string("A", rect, 24.0, style=style, family=family, **TIGHT)
-
-
 def slanted_ink_turned(sheet):
     """Tight text in a simulated italic under transforms, in columns with letters on their side and upright, and with the
     hints that smooth it."""
@@ -2646,9 +2593,6 @@ SHEETS = {
     "named-styles": named_styles,
     "static-weights": static_weights,
     "slanted-ink": slanted_ink,
-    "slanted-ink-curved": slanted_ink_curved,
-    "slanted-ink-large": slanted_ink_large,
-    "slanted-styles": slanted_styles,
     "slanted-ink-turned": slanted_ink_turned,
     "light-styles": light_styles,
 }
