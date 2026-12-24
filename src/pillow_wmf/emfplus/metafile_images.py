@@ -65,6 +65,13 @@ def own_extent(image: MetafileImage, metafile: emf.Metafile | wmf.Metafile) -> t
     return Extent(*map(float, window)), (float(inch if inch > 0 else DEFAULT_WMF_INCH),) * 2
 
 
+def whole_pixels(extent: Extent) -> Extent:
+    """The part of an EMF in whole pixels, which GDI+ takes for its size: at least two, unless it is just one."""
+    x, width, y, height = extent.x, extent.width, extent.y, extent.height
+    starts = (rounded(min(start, start + size - 1)) for start, size in ((x, width), (y, height)))
+    return Extent(*map(float, starts), *(float(abs(rounded(size - 1)) + 1) for size in (width, height)))
+
+
 def place(
     area: Extent, matrix: Matrix, bounds: Extent, outer: Coordinates, clip: Clipping, *, by_record: bool = False
 ) -> Placement | None:

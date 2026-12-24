@@ -39,6 +39,7 @@ from .constants import (
     DriverStringOption,
     FontStyle,
     InterpolationMode,
+    MetafileType,
     PixelOffsetMode,
     SmoothingMode,
     TextRenderingHint,
@@ -50,8 +51,8 @@ from .effects import Effect
 from .encodings import Points
 from .image_files import image_size
 from .image_geometry import Extent, source_to_world
-from .images import Bitmap, Image
-from .metafile_images import own_extent
+from .images import Bitmap, Image, MetafileImage
+from .metafile_images import own_extent, whole_pixels
 from .object_table import ObjectTable, short_or_float, written
 from .objects import Font, GraphicsObject, ImageAttributes, StringFormat
 from .paths import Path
@@ -637,16 +638,22 @@ class Recorder:
         """
         if effect is not None and self.version == VERSION_1:
             raise UnsupportedOperation("draw_image: version 1.0 has no effects")
+        matrix = None
         if source is None or len(place) == 2:
-            whole, dpi = self._extent_of(image)
+            extent, dpi = self._extent_of(image)
+            of_device = isinstance(image, MetafileImage) and image.metafile_type != MetafileType.WMF_PLACEABLE
             if source is None:
-                source, unit = tuple(whole), int(UnitType.PIXEL)
+                if of_device and len(place) != 4:
+                    extent = whole_pixels(extent)
+                source, unit = tuple(extent), UnitType.PIXEL
             if len(place) == 2:
-                place = (*place, *self._own_size(source, unit, dpi))
+                place = (*place, *self._own_size(source, unit, None if of_device else dpi))
+                extent, matrix = source_to_world(source, place, unit, dpi)
+                source, unit = tuple(extent), UnitType.PIXEL  # GDI+ records the part in pixels here.
         if effect is not None:
             corners = place if len(place) == 3 else _corners(place)  # GDI+ takes a matrix here, not a place.
         else:
-            to_world = source_to_world(source, place)[1].mapper()
+            to_world = (matrix or source_to_world(source, place)[1]).mapper()
             corners = tuple(to_world(*corner) for corner in _corners(source))
         if not all(isfinite(value) for corner in corners for value in corner):
             raise InvalidOperation("draw_image: place is too large")
@@ -665,13 +672,13 @@ class Recorder:
         except (FormatError, PlaybackError) as error:
             raise InvalidOperation(f"draw_image: this metafile has no size of its own: {error}") from None
 
-    def _own_size(self, source: Rect, unit: int, dpi: tuple[float, float]) -> tuple[float, float]:
-        """The size on the page of a part of an image."""
+    def _own_size(self, source: Rect, unit: int, dpi: tuple[float, float] | None) -> tuple[float, float]:
+        """The size on the page of a part of an image, whose pixels are those of the device without a ``dpi``."""
         where = self._state.coordinates
         device, page = (where.device.dpi_x, where.device.dpi_y), where.device.page(where.unit, where.scale)
-        per_inch = dpi if unit == UnitType.PIXEL else (PER_INCH[unit],) * 2
-        scales = map(divide, map(divide, device, per_inch), page)
-        return tuple(f32(size * scale) for size, scale in zip(source[2:], scales, strict=True))
+        per_inch = (dpi or device) if unit == UnitType.PIXEL else (PER_INCH[unit],) * 2
+        axes = zip(source[2:], device, per_inch, page, strict=True)
+        return tuple(divide(f32(size * dots), f32(inch * scale)) for size, dots, inch, scale in axes)
 
     # Text
 
