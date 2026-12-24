@@ -1,10 +1,9 @@
 import pytest
 
-from pillow_wmf.binary import FormatError, Limits, Reader
+from pillow_wmf.binary import FormatError, Reader
 from pillow_wmf.emfplus import ClipRects, PathTypes, PointEncoding, Points
 from pillow_wmf.emfplus.encodings import pack_delta, read_delta
 
-LIMITS = Limits()
 RELATIVE = 0x0800
 
 
@@ -39,7 +38,7 @@ def test_every_relative_integer_round_trips():
 
 def test_relative_points_keep_a_longer_encoding():
     data = bytes.fromhex("0001 81 80 0002")
-    points = Points.read(Reader(data + b"rest"), 2, RELATIVE, LIMITS)
+    points = Points.read(Reader(data + b"rest"), 2, RELATIVE)
     assert points == Points(PointEncoding.RELATIVE, 2, data)
     assert points.coordinates == ((1, 1), (1, 3))
     assert Points.relative(points.coordinates).data == bytes.fromhex("81 81 80 82")
@@ -54,7 +53,7 @@ def test_relative_points_add_up_in_16_bits():
 def test_truncated_relative_points_are_malformed():
     for data in (b"\x81", b"\x81\x01", b"\x81\x81\x81", b""):
         with pytest.raises(FormatError):
-            Points.read(Reader(data), 2, RELATIVE, LIMITS)
+            Points.read(Reader(data), 2, RELATIVE)
 
 
 def test_compact_chooses_the_smallest_exact_encoding():
@@ -69,9 +68,9 @@ def test_compact_chooses_the_smallest_exact_encoding():
 
 
 def test_the_count_of_points_must_fit_the_record():
-    assert len(Points.read(Reader(bytes(80)), 10, 0, Limits()).coordinates) == 10
+    assert len(Points.read(Reader(bytes(80)), 10, 0).coordinates) == 10
     with pytest.raises(FormatError):
-        Points.read(Reader(bytes(80)), 11, 0, Limits())
+        Points.read(Reader(bytes(80)), 11, 0)
 
 
 def test_run_length_types_by_hand():
@@ -105,11 +104,11 @@ def test_compressed_clip_rectangles_by_hand():
     # (12, 50, 33, 55), from left 10, bottom 60 and right 30.
     second = "82 f6 83 85"
     data = bytes.fromhex(first + second)
-    rects = ClipRects.read(Reader(data), 2, True, LIMITS)
+    rects = ClipRects.read(Reader(data), 2, True)
     assert rects.rectangles == ((10, 20, 30, 60), (12, 50, 33, 55))
     assert ClipRects.relative(rects.rectangles) == rects
     with pytest.raises(FormatError):
-        ClipRects.read(Reader(data[:-1]), 2, True, LIMITS)
+        ClipRects.read(Reader(data[:-1]), 2, True)
 
 
 def test_clip_rectangles_as_integers():

@@ -1,6 +1,7 @@
 """Device pixels, separate from the drawing state of the contexts that paint them."""
 
 from collections.abc import Iterator
+from functools import cached_property
 
 from PIL import Image, ImageChops
 
@@ -36,23 +37,34 @@ class Surface:
     With ``notes`` it keeps which rows its methods paint, so that ``take`` need
     not search the others. ``image`` is the live canvas rather than a copy, and
     whoever has it can paint anywhere at any time: once it has been asked for,
-    every row always counts as painted, as it does without notes.
+    every row always counts as painted, as it does without notes. A canvas with
+    notes has no pixels until something reads or paints them.
     """
 
     def __init__(self, width: int, height: int, background=(255, 255, 255), *, notes: bool = False):
         if width <= 0 or height <= 0:
             raise ValueError("Image dimensions must be positive")
         self.width, self.height, self.background = width, height, background
-        self._image = Image.new("RGB", (width, height), background)
         self._changed = bytearray(height)
         self._notes = notes
+        if not notes:
+            self._image = self._blank()
         # Whether drawing has looked for a colour in the pixels, as a flood fill does.
         self.searched = False
+
+    def _blank(self) -> Image.Image:
+        return Image.new("RGB", (self.width, self.height), self.background)
+
+    _image = cached_property(_blank)
 
     @property
     def image(self) -> Image.Image:
         self._notes = False
         return self._image
+
+    def forget(self) -> None:
+        """Free the pixels. The canvas is blank when it is next used."""
+        self.__dict__.pop("_image", None)
 
     def pixels(self):
         """Access by the pixel for one operation, straight to the canvas if no notes are kept."""

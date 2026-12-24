@@ -22,6 +22,7 @@ from .font_scaler import fix_mul
 
 ARGS_ARE_WORDS, ARGS_ARE_XY, ROUND_XY = 0x1, 0x2, 0x4
 SCALE, MORE, TWO_SCALES, MATRIX = 0x8, 0x20, 0x40, 0x80
+INSTRUCTIONS = 0x100
 SCALED_OFFSET = 0x800
 # Deeper composites than FreeType loads.
 DEPTH = 32
@@ -53,10 +54,10 @@ def _hypotenuse(a, b) -> int:
     return isqrt(a * a + b * b)
 
 
-def _components(data: bytes) -> tuple[Component, ...]:
-    """The components of a composite glyph's data; none for a simple glyph or damaged data."""
+def _components(data: bytes) -> tuple[tuple[Component, ...], int]:
+    """The components of a composite glyph's data, and where they end; none for a simple glyph or damaged data."""
     if len(data) < 10 or struct.unpack_from(">h", data)[0] >= 0:
-        return ()
+        return (), 0
     components, at, flags = [], 10, MORE
     try:
         while flags & MORE:
@@ -80,8 +81,21 @@ def _components(data: bytes) -> tuple[Component, ...]:
                 transform, at = tuple(value * 4 for value in struct.unpack_from(">4h", data, at)), at + 8
             components.append(Component(glyph, flags, arguments, transform))
     except struct.error:
-        return ()
-    return tuple(components)
+        return (), 0
+    return tuple(components), at
+
+
+def glyph_program(data: bytes) -> tuple[int, int]:
+    """Where the program in a glyph's data starts and ends. The two are the same if it has none."""
+    contours = struct.unpack_from(">h", data)[0] if len(data) >= 10 else 0
+    at = 10 + 2 * contours
+    if contours < 0:
+        components, at = _components(data)
+        if not components or not components[-1].flags & INSTRUCTIONS:
+            return 0, 0
+    if not contours or at + 2 > len(data):
+        return 0, 0
+    return at + 2, min(at + 2 + struct.unpack_from(">H", data, at)[0], len(data))
 
 
 class Composites:
@@ -98,7 +112,7 @@ class Composites:
     def components(self, index: int) -> tuple[Component, ...]:
         if index not in self._components:
             data = self._glyph(index) if 0 <= index < self.count else b""
-            self._components[index] = _components(data)
+            self._components[index], _ = _components(data)
         return self._components[index]
 
     def size(self, index: int, depth: int = 0) -> tuple[int, int]:

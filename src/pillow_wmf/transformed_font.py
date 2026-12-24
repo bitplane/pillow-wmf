@@ -14,7 +14,6 @@ from PIL import Image
 from .binary import ResourceLimitError
 from .embolden import postscript_repeats, repeated
 from .font_scaler import OBLIQUE, driver_matrix, fix, fix_mul, scaler, whole_em
-from .freetype_face import dropout_control
 from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start
 from .mapping import rounded
 from .numeric import efloat_sqrt, float32, half_away
@@ -321,7 +320,7 @@ class TransformedFont(OutlineFont):
             contours,
             self.smoothing,
             closed=closed,
-            **dropout_control(self.data, self.index, index, scale.pixels_across, scale.pixels_per_em),
+            **self._dropout_control(index),
             rows=rows,
             bold=bold,
             window=across,

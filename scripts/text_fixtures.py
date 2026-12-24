@@ -10,6 +10,7 @@ import dbcs_cases
 import environment_cases
 import raster_limit_cases
 import reading_cases
+import stroke_tip_fixtures
 import text_layout_cases
 import text_probe_cases
 import utf8_cases
@@ -86,6 +87,7 @@ def cases():
     yield "text-negative-justification", negative_justification()
     yield "text-aligned-extents", aligned_extent_fixtures.wmf()
     yield "text-stubs", stubs()
+    yield "text-smart-strokes", stroke_tip_fixtures.wmf()
 
     promoted = {
         "layout-cell21-PillowWMFTest": "text-cell-height",

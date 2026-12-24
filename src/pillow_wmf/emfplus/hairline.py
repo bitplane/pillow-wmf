@@ -8,11 +8,12 @@ a translucent pen does not blend a pixel twice (``outlines``).
 from collections.abc import Iterable, Iterator
 from itertools import pairwise
 
+from ..budget import charge_geometry_points
 from ..geometry import Point, Polygon
 from ..numeric import int32
 from .areas import Area
 from .outline import Outline
-from .scan import Clip, Span, polygons
+from .scan import Clip, Span, fixed_points, polygons, straight
 from .single import Matrix, add, divide, f32, floor_int, sub
 
 BATCH = 32
@@ -44,20 +45,25 @@ def lines(
     cut: bool = True,
     joined: bool = True,
 ) -> Iterator[Span]:
-    """The walked pixels of every line. A path that is not ``joined``, as for dashes, omits the last one.
+    """The walked pixels of every line of an outline without curves.
+
+    A path that is not ``joined``, as for dashes, omits the last one.
 
     Without ``cut`` the whole outline is known to lie within the clip,
     ``area``. That matters, because only a cut line stops at the row of its
     last point.
     """
-    figures = list(polygons(outline, matrix, area.box))
+    points = fixed_points(outline, matrix)
+    charge_geometry_points(sum(len(vertices) for vertices, _ in straight(points, outline)))
     if not cut:
         # The bounds of a path leave out coordinates that are not numbers, and those end up far away.
         left, top, right, bottom = (16 * edge for edge in area.box)
-        cut = not all(left <= x <= right and top <= y <= bottom for vertices, _ in figures for x, y in vertices)
+        cut = not all(
+            left <= x <= right and top <= y <= bottom for vertices, _ in straight(points, outline) for x, y in vertices
+        )
     return (
         span
-        for vertices, end in batches(figures)
+        for vertices, end in batches(straight(points, outline))
         for start, stop in pairwise(vertices)
         for span in _line(start, stop, area, cut=cut, last=joined or end == CLOSED)
     )
@@ -400,6 +406,6 @@ def _thin(vertices: Iterable[Point]) -> Polygon:
     return left + right[::-1]
 
 
-def outlines(outline: Outline, matrix: Matrix, clip: Clip) -> list[Polygon]:
-    """Outlines to fill with the winding rule, for a stroke that is one pixel wide."""
-    return [_thin(vertices) for vertices, _ in batches(polygons(outline, matrix, clip))]
+def outlines(outline: Outline, matrix: Matrix, clip: Clip) -> Iterator[Polygon]:
+    """Outlines to fill with the winding rule, for a stroke that is one pixel wide. Each is made when it is read."""
+    return (_thin(vertices) for vertices, _ in batches(polygons(outline, matrix, clip)))

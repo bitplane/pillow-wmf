@@ -90,7 +90,7 @@ class GdiRecords(GdiPlusRecords, Playback):
         if isinstance(record, UnknownRecord):
             if ENVELOPE_SIZE + len(record.data) < MINIMUM_SIZES.get(kind, 0):
                 return True
-            record = interpret_record(kind, record.data, self.limits) or record
+            record = interpret_record(kind, record.data) or record
         handler = HANDLERS.get(type(record))
         if handler is not None:
             record = handler(self, index, record)

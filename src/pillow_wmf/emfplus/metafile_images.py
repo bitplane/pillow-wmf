@@ -11,6 +11,7 @@ play in one of three ways:
   destination is mirrored, and for a WMF that is not upright.
 """
 
+from collections.abc import Generator
 from dataclasses import replace
 
 from .. import compressed
@@ -37,6 +38,8 @@ DEFAULT_WMF_INCH = 1440
 # Of a metafile that is read and played, whatever it draws.
 BYTE_WORK = 100
 RECORD_WORK = 2000
+# Plays a metafile, all but those that it has as images: it yields another of these for each.
+type Steps[T] = Generator[Steps[None], None, T]
 
 
 def resolution(header: Header) -> tuple[float, float]:
@@ -112,14 +115,16 @@ def play_metafile_image(
     limits: Limits,
     nesting: Nesting,
     state: State,
-) -> tuple[Omission, ...]:
-    """Play the metafile of an image record in the state of the file that has it. Returns what is missing."""
+) -> Steps[tuple[Omission, ...]]:
+    """Play the metafile of an image record in the state of the file that has it. Returns what is missing.
+
+    ``nesting`` is that of the metafile.
+    """
     # These play the files that have such records.
     from . import player, wmf_picture
 
     if compressed.accepts(image.data):
         return ()  # Windows draws none, not even those it would draw if they were not compressed.
-    nesting = nesting.deeper()
     window = None
     # A few records can play the same metafile over and over.
     graphics.charge(BYTE_WORK * len(image.data))
@@ -151,4 +156,6 @@ def play_metafile_image(
     if window is not None:
         # The window is the source rectangle, whichever part of the file that is.
         return wmf_picture.play_placeable(metafile, graphics, bounds=tuple(map(rounded, area)), **options)
-    return player.Player(metafile, graphics, nesting=nesting, **options).run()
+    within = player.Player(metafile, graphics, nesting=nesting, **options)
+    yield from within.steps()
+    return within.omissions.result()

@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 
-from ..binary import ResourceLimitError
 from ..objects import RegionGeometry
 from ..raster import RasterContext
 from .areas import Area
@@ -13,7 +12,6 @@ from .metafile_bitmap import MetafileBitmap
 from .placement import Rect
 from .single import Matrix
 
-MAX_NESTED_METAFILES = 8
 CLIP_WORK = 2500  # Of a rectangle of a clip that GDI gets.
 RGN_AND = 1
 
@@ -66,11 +64,13 @@ def confine(context: RasterContext, area: Area) -> None:
 
 @dataclass(frozen=True)
 class Nesting:
-    """How deep a metafile lies in a file."""
+    """The metafiles that one is an image in, and what they keep while they wait for it.
+
+    ``clips`` is the bytes of their clips, ``pixels`` how many their decoded images have, and ``kept`` the bytes of
+    everything else.
+    """
 
     depth: int = 0
-
-    def deeper(self) -> "Nesting":
-        if self.depth >= MAX_NESTED_METAFILES:
-            raise ResourceLimitError(f"More than {MAX_NESTED_METAFILES} metafiles within each other")
-        return Nesting(self.depth + 1)
+    kept: int = 0
+    clips: int = 0
+    pixels: int = 0
