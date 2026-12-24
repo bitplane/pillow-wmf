@@ -16,6 +16,7 @@ import far_clip_fixtures
 import swapped_box_fixtures
 import universal_font
 from emf_drawing import EXTENTS, Drawing
+from kerning_font import DELETED, VIRAMAS
 from verbatim_recorder import EagerRecorder as Recorder
 
 from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, system, text, variable
@@ -971,6 +972,29 @@ def blend_sources(d):
         d.add(
             bitmaps.PlgBlt(**fields | change | corners | {"src_width": src_width, "src_height": src_height}, data=data)
         )
+
+
+def blends_of_nothing(d):
+    """AlphaBlend whose source transform leaves no rows: first all of the bitmap, then from further right.
+
+    One row for each header and kind of table: a BITMAPINFOHEADER and a BITMAPCOREHEADER with palette
+    indexes, and the latter with colours. The last cell of a row blends the whole bitmap.
+    """
+    transfer_background(d)
+    indexed, bits = palette_dib(1, 16, 12, (13, 16), lambda x, y: (x // 4 + y // 4) % 2)
+    core = struct.pack("<IHHHH", 12, 16, 12, 1, 1)
+    sources = (
+        (DIB_PAL_COLORS, indexed),
+        (DIB_PAL_COLORS, core + indexed[40:]),
+        (DIB_RGB_COLORS, core + bytes((0, 0, 255, 255, 0, 0, 0, 0))),  # Two of padding: the blocks fill a record.
+    )
+    for row, (usage, info) in enumerate(sources):
+        fields, data = source_fields(bitmaps.AlphaBlend, (info, bits))
+        fields |= {"usage": usage, "width": 16, "height": 12, "src_width": 16, "src_height": 12, "blend": 0x00800000}
+        for column, src_x in enumerate((0, 8, 16, 17, 600, None)):
+            place = {"x": 4 + 20 * column, "y": 8 + 40 * row}
+            place |= {} if src_x is None else {"src_x": src_x, "src_m22": 0.01}
+            d.add(bitmaps.AlphaBlend(**fields | place, data=data))
 
 
 def scan_bands(d):
@@ -3121,6 +3145,53 @@ def script_cells(d, rows):
                 d.add(fixed.SetTextJustification(0, 0))
 
 
+def letter_forms(d):
+    """Letters that a face deletes in 13 scripts, and Syriac and Arabic in one face.
+
+    Of each script the first letter takes another form, and two of them join. The Syriac has Alaph after two letters
+    that do not join it, marks and letters of either script beside the other's, and letters of the Syriac Supplement.
+    The Arabic begins with marks, natural and spaced.
+    """
+    alaph, beth, dalath, waw = "\u0710\u0712\u0715\u0718"
+    beh, alef, tatweel, fatha, shadda = "\u0628\u0627\u0640\u064e\u0651"
+    nya, ja, ra = "\u0860\u0861\u0867"
+    deletions, joined = "Pillow WMF Deletions", "Pillow WMF Syriac Arabic"
+    texts = [
+        (deletions, first + second + first * 2 + second, ())
+        for tag, (first, second) in DELETED.items()
+        if tag not in VIRAMAS
+    ]
+    texts += [
+        (joined, waw + alaph * 2 + " " + dalath + alaph * 2, ()),
+        (joined, beth + beh + beth + beh * 2 + beth, ()),
+        (joined, beth + fatha + beth + tatweel + beth, ()),
+        (joined, nya * 3 + ra + ja, ()),
+        (joined, beth + nya * 2 + beth, ()),
+        (joined, beh + nya * 2 + alef, ()),
+        (joined, fatha + beh * 2, ()),
+        (joined, shadda + fatha + beh + " " + fatha, ()),
+        (joined, fatha + beh * 2, (5, 7, 6)),
+    ]
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
+    for index, (face, string, steps) in enumerate(texts):
+        text_font(d, -d.u(9 if face == deletions else 10), face)
+        x, y = d.u(3 + 42 * (index % 3)), d.u(9 + 11 * (index // 3))
+        d.add(ext_text_w(d, x, y, string, advances=tuple(map(d.u, steps))))
+
+
+def indic_deletions(d):
+    """Letters that a face deletes in Devanagari and Tamil, before and after others and beside the virama."""
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
+    text_font(d, -d.u(20), "Pillow WMF Deletions")
+    for column, (tag, virama) in enumerate(VIRAMAS.items()):
+        first, second = DELETED[tag]
+        joined = first + virama + first
+        for row, string in enumerate(
+            (first + second + first * 2 + second, second + first * 2, joined, joined + second)
+        ):
+            d.add(ext_text_w(d, d.u(3 + 64 * column), d.u(24 + 30 * row), string))
+
+
 SPACED, FROM_THE_RIGHT = {"spaced": True}, {"options": 0x80, "spaced": True}
 SPREAD, ON_A_SLOPE = {"spread": 9}, {"turn": 60}
 
@@ -4110,6 +4181,7 @@ FEATURES = (
     ("source-transforms", source_transforms, (128, 51)),
     ("palette-sources", palette_sources, (128,)),
     ("blend-sources", blend_sources, (128,)),
+    ("blends-of-nothing", blends_of_nothing, (128,)),
     ("scan-bands", scan_bands, (128, 51)),
     ("offset-ties", offset_ties, (128,)),
     ("tip-tie", runpy.run_path(str(Path(__file__).with_name("tip_tie_cases.py")))["plain"], (128,)),
@@ -4173,6 +4245,8 @@ FEATURES = (
     ("arabic-transform-styles", arabic_transform_styles, (128, 51)),
     ("arabic-numbers", arabic_numbers, (128, 51)),
     ("syriac", syriac, (128, 51)),
+    ("letter-forms", letter_forms, (128,)),
+    ("indic-deletions", indic_deletions, (128,)),
     ("hebrew", hebrew, (128, 51)),
     ("beside-scripts", beside_scripts, (128, 51)),
     ("fitted-hebrew", fitted_hebrew, (128,)),

@@ -93,7 +93,7 @@ CONTROLS = "Pillow WMF Controls"
 SPECIALS = "Pillow WMF Specials"
 TURNED_ARABIC = "Pillow WMF Turned Arabic"
 TURNED_DELETION, TURNED_ALTERNATE = "Pillow WMF Turned Deletion", "Pillow WMF Turned Alternate"
-DELETION = "Pillow WMF Deletion"
+DELETION, DELETIONS = "Pillow WMF Deletion", "Pillow WMF Deletions"
 GAPS = "Pillow WMF Gaps"
 RETURNS = "Pillow WMF Returns"
 SEPARATORS = "Pillow WMF Separators"
@@ -1377,6 +1377,75 @@ def deletion_font_bytes():
     return font_bytes(DELETION, DELETION_GLYPHS, DELETION_FEATURES, unicode=0b1, pages=0b1)
 
 
+# Two letters of each script by its tag. The composition gives the first another form and deletes the second, and two of
+# the first join.
+VIRAMAS = {"dev2": "\u094d", "tml2": "\u0bcd"}
+DELETED = {
+    "latn": "ao",
+    "grek": "\u03b1\u03b2",
+    "cyrl": "\u0431\u0432",
+    "hebr": "\u05d0\u05d1",
+    "thaa": "\u0780\u0781",
+    "dev2": "\u0915\u0924",
+    "tml2": "\u0b95\u0ba4",
+    "sinh": "\u0d9a\u0dad",
+    "thai": "\u0e01\u0e02",
+    "lao ": "\u0e81\u0e82",
+    "tibt": "\u0f40\u0f41",
+    "mym2": "\u1000\u1001",
+    "hang": "\uac00\ub098",
+    "khmr": "\u1780\u1781",
+    "mong": "\u1820\u1821",
+}
+DELETIONS_GLYPHS = {name: GLYPHS[name] for name in (".notdef", "space")} | {
+    name + tag.strip(): glyph
+    for tag, letters in DELETED.items()
+    for name, glyph in {
+        "kept.": (ord(letters[0]), 400, (40, 0, 340, 200)),
+        "formed.": (None, 460, (40, 300, 400, 700)),
+        "gone.": (ord(letters[1]), 300, (40, 0, 220, 600)),
+        "joined.": (None, 800, (40, -150, 740, 150)),
+    }.items()
+}
+DELETIONS_GLYPHS |= {f"virama.{tag}": (ord(sign), 0, (-300, -300, -80, -80)) for tag, sign in VIRAMAS.items()}
+DELETIONS_GLYPHS["half.dev2"] = None, 260, (40, 100, 220, 500)
+
+
+def _deletions_features():
+    """All in the scripts' own features. Without rules under GPOS and classes some engines leave a script alone."""
+    tags = [tag.strip() for tag in DELETED]
+    every = " ".join(f"{name}.{tag}" for name in ("kept", "formed", "gone") for tag in tags)
+    joined = " ".join(f"joined.{tag}" for tag in tags)
+    rules = {
+        "ccmp": "sub kept.{0} by formed.{0}; }} change_{0}; lookup delete_{0} {{ sub gone.{0} by NULL; }} delete_{0};",
+        "liga": "sub formed.{0} formed.{0} by joined.{0}; }} join_{0};",
+        "kern": "pos gone.{0} gone.{0} 40; }} space_{0};",
+    }
+    lookups = {"ccmp": "change", "liga": "join", "kern": "space"}
+    text = ["languagesystem DFLT dflt;", *(f"languagesystem {tag} dflt;" for tag in tags)]
+    for feature, rule in rules.items():
+        text.append(f"feature {feature} {{")
+        for tag in tags:
+            text.append(f"script {tag}; lookup {lookups[feature]}_{tag} {{ {rule.format(tag)}")
+        text.append(f"}} {feature};")
+    # Devanagari has a form of its engine's own too, and Tamil only the sign that would ask for one.
+    text.append(
+        "feature half { script dev2; sub kept.dev2 virama.dev2 by half.dev2; sub formed.dev2 virama.dev2 by half.dev2; } half;"
+    )
+    marks = " ".join(f"virama.{tag}" for tag in VIRAMAS)
+    text.append(f"table GDEF {{ GlyphClassDef [space {every} half.dev2], [{joined}], [{marks}], ; }} GDEF;")
+    return "\n".join(text)
+
+
+def deletions_font_bytes():
+    # Latin, Greek, Cyrillic, Hebrew, Devanagari, Tamil, Thai, Lao and Hangul, whose code pages are there too.
+    unicode = sum(1 << bit for bit in (0, 7, 9, 11, 15, 20, 24, 25, 28))
+    pages = sum(1 << bit for bit in (0, 2, 3, 5, 16, 19))
+    return font_bytes(
+        DELETIONS, DELETIONS_GLYPHS, _deletions_features(), unicode=unicode, pages=pages, more_unicode=1 << 24
+    )
+
+
 def turned_alternate_font_bytes():
     return font_bytes(
         TURNED_ALTERNATE, TURNED_ALTERNATE_GLYPHS, TURNED_ALTERNATE_FEATURES, unicode=0b11 | 1 << 13, pages=0b1000001
@@ -1614,6 +1683,7 @@ FILES = {
     "turned-deletion.ttf": turned_deletion_font_bytes,
     "turned-alternate.ttf": turned_alternate_font_bytes,
     "deletion.ttf": deletion_font_bytes,
+    "deletions.ttf": deletions_font_bytes,
     "hyphens.ttf": hyphens_font_bytes,
     "hyphens-large.ttf": hyphens_large_font_bytes,
     "hyphens-dash.ttf": hyphens_dash_font_bytes,

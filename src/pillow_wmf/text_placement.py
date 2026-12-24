@@ -952,7 +952,7 @@ class _ExplicitRun(_Run):
         dx, dy = self.strike.driver_drop(self.alignment.vertical)
         advances = [advance + self.extra for advance in self.advances]
         unit = self.strike.baseline_unit(self.transform) * float(self.scale)
-        return self.strike.placed_layout(self.widths, (advances, unit), self.alignment, self.escapement, (-dx, -dy))
+        return self.strike.placed_layout(self.widths, (advances, unit), self.alignment, (-dx, -dy))
 
     @property
     def advance_vector(self):

@@ -702,7 +702,8 @@ class SystemFontCollection(FontCollection):
         self._report(request, face, "missing glyph")
 
     def report_fallback(self, request, face):
-        self._report(request, face, "font fallback")
+        """Record another face that draws characters which the requested one lacks."""
+        self._report(request, face, "glyph coverage")
 
     def installed_face(self, family, request):
         """The installed outline face of a family, in the style nearest to a request, or None."""
@@ -789,7 +790,7 @@ class SystemFontCollection(FontCollection):
                     continue
                 faces.append(fallback)
                 missing.difference_update(c for c, glyph in fallback.cmap.items() if glyph)
-                self._report(request, fallback, "glyph coverage")
+                self.report_fallback(request, fallback)
         if missing or private:
             self._report(request, face, "missing glyph")
         return faces
