@@ -498,7 +498,8 @@ class GlyphSource(OutlineFont):
             return advance, outline, None
         if self._stems_move():
             moved, up = self._with_stems(index, plain, width, height), Fraction(height, self.units_per_em << 10)
-            # Letters that they leave alone need the rounding that FreeType gives them, or an edge on the centres of pixels paints them.
+            # Letters that they leave alone need the rounding that FreeType gives them, or an edge on the centres of
+            # pixels paints them.
             if moved.points != plain.points:
                 return advance, outline, moved._replace(points=[(x, y * up) for x, y in moved.points])
         # As in GDI, nothing rounds these. Hints have moved them up and down alone.
