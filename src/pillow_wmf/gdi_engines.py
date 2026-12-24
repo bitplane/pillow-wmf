@@ -16,7 +16,7 @@ from .characters import CIRCLE, JOINERS, ZERO_WIDTH_SPACE, ZWJ, ZWNJ
 from .marks import is_point, ordered_points
 from .opentype import Entry
 from .shaped_glyphs import ABOVE, EVERY, NIKHAHIT, SARA_AA, SARA_AM, Shown
-from .shaping import ShapedGlyph, clusters
+from .shaping import ShapedGlyph, clusters, divide_ligatures
 from .uniscribe import CHARACTER
 
 # The letters with points that fonts have as presentation forms, by the letter and its point.
@@ -91,11 +91,12 @@ def _entries(cmap, shaper, shown):
     ]
 
 
-def _shaped(shaper, shown, entries, stretches, wide=""):
+def _shaped(shaper, shown, entries, stretches, wide="", every=False):
     """The glyphs once the font has substituted them. ``stretches`` tells from a character's place whether explicit
-    advances widen it, and ``wide`` are characters that keep the width of a blank."""
+    advances widen it, ``every`` glyph of it or its first, and ``wide`` are characters that keep the width of a blank."""
     if shaper and shaper.substitutions:
         shaper.substitute(entries)
+        divide_ligatures(entries)
     starts = clusters(entries, [item.joined for item in shown])
     last = {item.source: at for at, item in enumerate(shown)}
     glyphs = [
@@ -106,7 +107,7 @@ def _shaped(shaper, shown, entries, stretches, wide=""):
             entry.mark_class,
             entry.members,
             advances=(character := shown[entry.cluster].character) in wide or not zero_width(character),
-            kind=CHARACTER if stretches(entry.cluster) else 0,
+            kind=CHARACTER if (every or entry.members) and stretches(entry.cluster) else 0,
         )
         for entry in entries
     ]
@@ -116,16 +117,27 @@ def _shaped(shaper, shown, entries, stretches, wide=""):
 def hebrew(strike, shaper, text):
     """Hebrew, whose points are reordered but never stand on dotted circles, and keep the widths that they have.
 
-    Only the first point after a letter belongs to it. Each other one is a cluster of its own. For a face without
-    layout the engine takes the presentation forms of letters with points and moves the point that belongs to a letter
-    back into its middle, where it has no width. There the point after a dagesh or the dot of a shin is a first one too.
+    Only the first point after a letter belongs to it, and each other one is a cluster of its own. In a font that both
+    substitutes and places glyphs all belong to it up to one that it has already, and the others stand on blanks.
+    For a face that doesn't place points the engine moves the one that belongs to a letter to its middle, where it has
+    no width. Without any layout it takes the presentation forms of letters with points too. In bitmap and vector fonts
+    the point after a dagesh or the dot of a shin is a first one as well.
     """
+    placed = shaper and shaper.substitutions and shaper.positions
     text, coded = ordered_points(text), not strike.face.outline
     forms = {} if shaper else _forms(strike, text)
-    shown, letter = [], False
+    shown, letter, points = [], False, ""
     for at, character in enumerate(text):
         joined = letter and is_point(character)
-        inside = shaper is None and character in _INSIDE and (joined or coded and text[at - 1 : at + 1] != _RAFE_DAGESH)
+        if placed and is_point(character):
+            joined = letter = letter and character not in points
+            points += character
+            if not joined:
+                shown.append(Shown(" ", at))
+            shown.append(Shown(character, at, True))
+            continue
+        points = ""
+        inside = coded and character in _INSIDE and (joined or text[at - 1 : at + 1] != _RAFE_DAGESH)
         letter = at in forms or inside or "\u05d0" <= character <= "\u05ea"
         if coded and at not in forms:
             # The dots of shin turn into a dagesh before one, and holam into the character after it.
@@ -139,8 +151,11 @@ def hebrew(strike, shaper, text):
             entries[-1].members += entry.members
         else:
             entries.append(entry)
-    glyphs, starts = _shaped(shaper, shown, entries, lambda at: not shown[at].joined)
-    if shaper is None:
+    last = _last_stretches(shown)
+    glyphs, starts = _shaped(shaper, shown, entries, lambda at: not shown[at].joined and (not placed or last(at)))
+    for glyph in glyphs if placed else ():
+        glyph.advances &= shown[glyph.cluster].character != " " or text[shown[glyph.cluster].source] == " "
+    if shaper is None or not shaper.positions:
         width = 0
         for glyph in glyphs:
             point = shown[glyph.cluster]
@@ -232,7 +247,7 @@ def _older_thai(strike, text):
 
 
 def _is_thai_mark(character):
-    return unicodedata.category(character) == "Mn"
+    return "\u0e00" < character < "\u0e80" and unicodedata.category(character) == "Mn"
 
 
 def _thai_forms(characters):
@@ -308,8 +323,10 @@ def _with_sara_am(strike, shaper, text, script):
         shown.append(Shown(character, at, True))
         above = above or not below
     wide = "" if ord(ZERO_WIDTH_SPACE) in strike.cmap else ZERO_WIDTH_SPACE
-    glyphs, starts = _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), _last_stretches(shown), wide)
-    glyphs[-1].kind = 0
+    glyphs, starts = _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), _last_stretches(shown), wide, True)
+    for glyph in glyphs:
+        if glyph.cluster == glyphs[-1].cluster:
+            glyph.kind = 0
     return glyphs, starts
 
 

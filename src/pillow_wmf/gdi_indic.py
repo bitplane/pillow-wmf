@@ -24,7 +24,7 @@ from .indic import shaped as indic_shaped
 from .opentype import Entry
 from .scripts import SINHALA
 from .shaped_glyphs import ENGINES, EVERY, INDIC, Shown, in_clusters
-from .shaping import ShapedGlyph, clusters
+from .shaping import ShapedGlyph, clusters, divide_ligatures
 from .uniscribe import BLANK
 
 # The variation selectors and the grapheme joiner.
@@ -226,6 +226,7 @@ def sinhala(strike, shaper, text):
         Entry(glyph, at, EVERY, layout.glyph_class(glyph) if layout else 0, (at,)) for at, glyph in enumerate(glyphs)
     ]
     entries, shown, _ = in_clusters(entries, shown, _SINHALA_ENGINE, substitute)
+    divide_ligatures(entries)
     starts = clusters(entries, [item.joined for item in shown])
     # Characters without a look are hidden by their glyphs, so if the font lacks one, all that it lacks are.
     hidden = {strike.cmap.get(ord(character), 0) for character in FORMATTING}

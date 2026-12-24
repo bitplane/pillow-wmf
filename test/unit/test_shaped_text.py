@@ -6,7 +6,7 @@ the letters of one script (``fonts``) from another, the ``widths`` that it recor
 kept, the glyphs of Thai (``forms``), the ink of ``syllables`` without and with explicit advances, which ``ordinary``
 digits it took from another font, the widths and both inks of Thai, Lao and Hangul in whole fonts (``laid out``), where
 each item of a text with Hangul starts (``items``), the ink of wide Hangul in narrow widths (``squeezed``) and
-where an alef after it ends (``squeezed before alef``), Thai and Lao with ``joiners`` as in ``laid out``, what rules
+where an alef after it ends (``squeezed before alef``), texts of ``clusters`` of several characters or glyphs, Thai and Lao with ``joiners`` as in ``laid out``, what rules
 do that others call (``called rules``) in GDI and DirectWrite, the ink of ``turned hebrew``, also in a
 font without rules, and the rules by which it kept a font for a script (``forms of india``). Left out are widths of Thai
 with a box for a form that the font lacks, where ours has the ordinary letter or mark, and of sara am after thanthakhat,
@@ -49,6 +49,9 @@ def made(glyphs, features, options=()):
     return FontFace(SCRIPT["without_features"](data) if hollow else data)
 
 
+CLUSTERS = {
+    f"{part}: {name}": font for part in ("marked", "several", "pointed") for name, *font in SCRIPT[f"{part}_fonts"]()
+}
 OF_SCRIPTS = {name: font for part in ("layout_fonts", "beside_fonts", "needs_fonts") for name, *font in SCRIPT[part]()}
 WHOLE = {name: font for part in ("whole_scripts", "hangul_fonts") for name, *font in SCRIPT[part]()}
 THUMB, SKIN, FACE = "\U0001f44d", "\U0001f3fd", "\U0001f600"
@@ -301,6 +304,17 @@ def test_joiners_have_the_place_and_the_width_that_windows_gives_them(name):
     for text in native:
         _, widths = recorded([face], text, -1000, as_windows=True)
         ours[text] = [widths, drawn(face, text), drawn(face, text, advances=tuple(range(30, 30 + len(text))))]
+    assert ours == native
+
+
+@pytest.mark.parametrize("name", NATIVE["clusters"])
+def test_characters_or_glyphs_of_one_cluster_share_its_width_as_windows_has_them(name):
+    """The widths of a record, and the ink without widths and with two sets of them."""
+    face, native, ours = made(*CLUSTERS[name]), NATIVE["clusters"][name], {}
+    for text in native:
+        _, widths = recorded([face], text, -1000, as_windows=True)
+        sets = (), range(30, 30 + len(text)), range(60, 60 + 3 * len(text), 3)
+        ours[text] = [widths, *(drawn(face, text, advances=tuple(advances)) for advances in sets)]
     assert ours == native
 
 

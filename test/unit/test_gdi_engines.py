@@ -88,8 +88,8 @@ def test_a_form_with_two_points_needs_no_form_with_one_in_the_font():
     ("text", "glyphs", "widths", "places"),
     [
         (BET + PATAH, PATAH + BET, [0, 560], [150, 0]),
-        # The point after a dagesh that has no form with its letter is a first one as well, any other keeps its width.
-        (BET + DAGESH + PATAH, PATAH + DAGESH + BET, [0, 0, 560], [150, 280, 0]),
+        # The point after another keeps its width, also after a dagesh that has no form with its letter.
+        (BET + DAGESH + PATAH, PATAH + DAGESH + BET, [260, 0, 560], [0, 280, 0]),
         (BET + HOLAM + PATAH, PATAH + HOLAM + BET, [260, 0, 560], [0, 210, 0]),
         (PATAH, PATAH, [260], [0]),
     ],

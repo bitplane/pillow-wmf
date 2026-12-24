@@ -25,6 +25,7 @@ from .indic import kinds_of
 from .opentype import Entry
 from .scripts import KHMER
 from .shaped_glyphs import ENGINES, EVERY, Shown
+from .shaping import divide_ligatures
 from .uniscribe import CHARACTER
 
 # Consonants C, other letters V, vowel signs before the consonant l, above t, below b and after it r, signs above m, x and k,
@@ -266,6 +267,7 @@ def shaped(strike, shaper, found, numbers, within=(), across=(), hides=(), wide=
         entries += cluster
     for stage in across:
         shaper.substitute(entries, stage)
+    divide_ligatures(entries)
     first, starts, start = {}, [], 0
     for at, entry in enumerate(entries):
         for member in entry.members:

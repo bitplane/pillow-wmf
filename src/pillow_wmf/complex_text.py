@@ -228,11 +228,25 @@ _WESTERN_SIGNS = "\ua92e\ua9cf"
 # The ganda and the rupee of Gujarati, which are apart from the letters of Bengali and Gujarati.
 _APART_SIGNS = "\u09fb\u0af1"
 _KHMER_DIGITS = "\u17d3\u17e0\u17e1\u17e2\u17e3\u17e4\u17e5\u17e6\u17e7\u17e8\u17e9"
+IDEOGRAPHIC = "IDEOGRAPHIC"
+# Where a mark after a letter doesn't make an item one that needs layout.
+_WITH_LOOSE_MARKS = frozenset((WESTERN, "CJK", "HIRAGANA", "KATAKANA", "KATAKANA-HIRAGANA", "BOPOMOFO", IDEOGRAPHIC))
+_WITH_FEW_MARKS = frozenset((WESTERN, "CYRILLIC", "HIRAGANA", IDEOGRAPHIC))
 # The scripts of which a letter with a mark makes an item of its own, shaped as if it were Latin.
 _MARKED_APART = frozenset(("GREEK", "CYRILLIC", "ARMENIAN", "GEORGIAN"))
 _WITH_VARIATIONS = frozenset((SINHALA, KHMER, MYANMAR, HANGUL, PLACEHOLDER, *_UNIVERSAL))
 _WITH_DANDAS = frozenset((*_INDIAN, "LIMBU", "SYLOTI NAGRI", "MEETEI MAYEK", "GRANTHA"))
 _DANDAS, _CARRIERS = "\u0964\u0965", " " + CIRCLE
+
+
+def _script_of_mark(character):
+    """The script of a combining mark that no script has for itself: most go with letters of all scripts."""
+    if character in "\u3099\u309a":
+        return "HIRAGANA"
+    if character == "\ufe2e":
+        return "CYRILLIC"
+    kind = KINDS[kind_of(ord(character))]
+    return COMMON if kind.shape == Shape.MARK and kind.direction == "ON" else WESTERN
 
 
 def _presentation_form(character):
@@ -278,7 +292,8 @@ def _script(character):
     if "0" <= character <= "9":
         return NUMBER
     if category[0] in "LM":
-        return unicodedata.name(character, "LATIN").split()[0]
+        name = unicodedata.name(character, "LATIN").split()[0]
+        return name if name != "COMBINING" else _script_of_mark(character)
     if category == "Nd" and (script := unicodedata.name(character).split()[0]) in (*_INDIAN, *_SARA_AM):
         return script + _OWN_DIGITS
     if 0x900 <= code < 0xD80 and category[0] in "NPS" and character not in _APART_SIGNS:
@@ -318,7 +333,11 @@ def _scripts_along(characters):
             script = _script(character)
         if character in _DANDAS:
             script = latest if latest in _WITH_DANDAS else "DEVANAGARI"
-        if character in VARIATION_SELECTORS and scripts and scripts[-1] in _WITH_VARIATIONS:
+        if (
+            character in VARIATION_SELECTORS
+            and scripts
+            and (scripts[-1] in _WITH_VARIATIONS or scripts[-1] in PLAIN_ENGINES)
+        ):
             script = scripts[-1]
         if character == GRAPHEME_JOINER and scripts and scripts[-1] in _UNIVERSAL:
             script = scripts[-1]
@@ -346,7 +365,7 @@ def has_complex(characters, face, spaced=False):
         engine = ENGINES.get(script)
         if script in _DIGITS or character > "\uffff" or _presentation_form(character) or (engine and engine.joins):
             return True
-        if script == NUMBER and _lacks_ordinary_digits(face):
+        if script == COMMON or (script == NUMBER and _lacks_ordinary_digits(face)):
             return True
         if engine:
             if _is_mark(character) or character in SARA_AM:
@@ -369,7 +388,9 @@ def has_complex(characters, face, spaced=False):
     )
     if spaced and (any(map(_is_jamo, characters)) or laid_out):
         return True
-    if spaced and "HEBREW" in others and any(_replaces(engine, face) for engine in (ENGINES["HEBREW"], WESTERN_ENGINE)):
+    # Beside Thai the letters of Hebrew lie at the near ends of their advances.
+    ordered = others & _SARA_AM or any(_replaces(engine, face) for engine in (ENGINES["HEBREW"], WESTERN_ENGINE))
+    if spaced and "HEBREW" in others and ordered:
         return True
     return any(ENGINES[script].changes(face, characters) for script in others)
 
@@ -382,12 +403,13 @@ def _replaces(engine, face):
 def _plain_engine(script, face, text):
     """What lays out an item of letters, digits or signs that need no layout, or None in a face without any for them.
 
-    A layout without substitutions still places marks after a letter.
+    A layout without substitutions still places marks after a letter, but not in items of Latin or East Asia.
     """
     if script == CONTROL or script in _DIGITS:
         return None
     engine = PLAIN_ENGINES.get(script, WESTERN_ENGINE)
-    used = engine.tag in face.substituted_scripts or any(zero_width(one) or _is_mark(one) for one in text[1:])
+    marked = any(zero_width(one) or (_is_mark(one) and script not in _WITH_LOOSE_MARKS) for one in text[1:])
+    used = engine.tag in face.substituted_scripts or marked
     return engine if used and engine.shaper(face) else None
 
 
@@ -589,12 +611,10 @@ def itemize_letters(characters, indices):
         apart = script in ENGINES and (
             ENGINES[script].syllables or (script in _SARA_AM and letters and letters[-1][0] != script)
         )
-        if letters and unicodedata.combining(characters[index]) and not apart:
-            owner, members = letters[-1]
-            if owner in _MARKED_APART:
-                del letters[-1]
-                letters += [(owner, members[:-1])] if members[1:] else []
-                letters.append((COMMON, members[-1:]))
+        if letters and script == COMMON:
+            _take_letters(characters, letters)
+            letters[-1][1].append(index)
+        elif letters and unicodedata.combining(characters[index]) and not (apart or script in _WITH_FEW_MARKS):
             letters[-1][1].append(index)
         else:
             letters.append((script, [index]))
@@ -606,6 +626,27 @@ def ends_of_hangul(characters):
     return {members[-1] for script, members in itemize_letters(characters, range(len(characters))) if script == HANGUL}
 
 
+def _take_letters(characters, letters):
+    """Give what stands directly before a mark to an item of marks: letters of one script, digits or signs.
+
+    With a space before it a mark is like a letter of Latin, which those behind it don't reach beyond.
+    """
+    owner, members = letters[-1]
+    if characters[members[0]].isspace():
+        letters[-1] = (WESTERN, members)
+        return
+    if owner not in (WESTERN, NUMBER, NEUTRAL, *_MARKED_APART):
+        return
+    for place in range(len(letters) - 1, -1, -1):
+        script, members = letters[place]
+        spaced = characters[members[0]].isspace()
+        if script != owner or (spaced and script == NEUTRAL):
+            break
+        letters[place] = (COMMON, members)
+        if spaced:
+            break
+
+
 def _join_items(characters, scripts):
     """Items out of pieces of text, each its script and its characters' indices; see ``itemize``."""
     tokens = []
@@ -614,6 +655,7 @@ def _join_items(characters, scripts):
             tokens[-1][1].extend(indices)
         else:
             tokens.append((script, list(indices)))
+    _divide_digits(characters, tokens)
     items = []
     for position, (script, members) in enumerate(tokens):
         after = tokens[position + 1][0] if position + 1 < len(tokens) else None
@@ -648,6 +690,27 @@ def _join_items(characters, scripts):
                 continue
         items.append((script, list(members)))
     return items
+
+
+def _divide_digits(characters, tokens):
+    """Give digits between two scripts, with the signs beside them, to these: the first has all up to the last space."""
+    weak, strong = (NEUTRAL, NUMBER), None
+    for place, (script, members) in enumerate(tokens):
+        if script in weak:
+            continue
+        between = tokens[strong + 1 : place] if strong is not None else ()
+        if any(one == NUMBER for one, _ in between):
+            before, owner = tokens[strong]
+            if before != script and _joined(before, NUMBER) and _joined(NUMBER, script):
+                indices = [index for _, part in between for index in part]
+                kept = max((at + 1 for at, index in enumerate(indices) if characters[index].isspace()), default=None)
+                if kept is not None:
+                    owner += indices[:kept]
+                    members[:0] = indices[kept:]
+                    for _, part in between:
+                        part.clear()
+        strong = place
+    tokens[:] = [token for token in tokens if token[1]]
 
 
 def _joined(before, after):
@@ -1058,7 +1121,7 @@ class ComplexRun:
         indices = [index for cluster in clusters for index in cluster.indices]
         scripts = {*_scripts_along(self.characters[index] for index in indices)}
         syllables = any(ENGINES[script].syllables for script in scripts & ENGINES.keys())
-        if syllables or (not backward and scripts & {*_SARA_AM, *PLAIN_ENGINES}):
+        if syllables or (not backward and scripts & {COMMON, IDEOGRAPHIC, *_SARA_AM, *PLAIN_ENGINES}):
             return itemize_letters(self.characters, indices)
         return itemize(self.characters, clusters)
 
@@ -1142,7 +1205,7 @@ class ComplexRun:
         )
         if shaper or enough:
             item = self._shape_with(engine, shaper, strike, text, indices, backward)
-            item.ruled = ruled
+            item.ruled = ruled or script in _SARA_AM
             return item
         if script == CONTROL:
             alone = not all(strike.cmap.get(ord(character)) for character in text)
@@ -1151,11 +1214,19 @@ class ComplexRun:
         elif (
             backward
             or script in (COMMON, *_DIGITS)
-            or ("latn" in strike.face.substituted_scripts and not any(_lacks(one, strike.face) for one in _whole(text)))
+            or (
+                "latn" in strike.face.substituted_scripts
+                and not any(_lacks(one, strike.face) for one in _whole(text))
+                and not (script in _WITH_LOOSE_MARKS - {WESTERN} and any(map(_is_mark, text)))
+            )
             or (script not in ENGINES or script in _UNIVERSAL)
-            and any(zero_width(character) or _is_mark(character) for character in text)
+            and any(
+                zero_width(character) or (_is_mark(character) and script not in _WITH_LOOSE_MARKS) for character in text
+            )
         ):
-            return self._shape_plain(strike, text, indices, backward)
+            item = self._shape_plain(strike, text, indices, backward)
+            item.ruled = script == COMMON
+            return item
         return self._shape_raw(strike, text, indices)
 
     @staticmethod
@@ -1177,8 +1248,15 @@ class ComplexRun:
                 offsets = [(glyph.right, 0) for glyph in shaped]
         kinds = [glyph.kind for glyph in shaped]
         marks = [glyph.mark for glyph in shaped]
+        openings = []
+        if engine.syllables or engine.tag in ("thai", "lao "):
+            for at, glyph in enumerate(shaped):
+                # What a rule makes of one glyph has the flags of that one.
+                if not glyph.members and at and (at - 1 in starts or openings[-1:] == [at - 1]):
+                    openings.append(at)
         if backward:
             last = len(shaped) - 1
+            openings = [last - at for at in openings]
             starts = [last - start for start in starts]
             for column in (glyphs, advances, kinds, marks, offsets or []):
                 column.reverse()
@@ -1195,6 +1273,7 @@ class ComplexRun:
             strike=strike,
             kashida=strike.kashida(shaper) if engine.joins else Kashida(),
             width=sum(advances),
+            openings=openings,
         )
 
     def _shape_plain(self, strike, text, indices, backward, control=False, alone=False):
@@ -1468,7 +1547,7 @@ class ComplexRun:
         widths = [0] * len(self.characters)
         for item in self.items:
             step, count = (-1 if item.backward else 1), len(item.glyphs)
-            heads = set(item.clusters)
+            heads = {*item.clusters, *item.openings}
             if item.arabic and not item.backward:
                 # A mark's letter follows it here, and starts a cluster no character has.
                 heads |= {glyph for glyph, mark in enumerate(item.marks) if not mark}
