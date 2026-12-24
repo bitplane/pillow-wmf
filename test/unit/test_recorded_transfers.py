@@ -217,6 +217,26 @@ def test_an_emf_recorder_clears_explicit_palette_entries_only_as_windows(draw):
         assert (_play(recorder, _page()).image.tobytes() == drawing.image.tobytes()) is not as_windows
 
 
+def test_an_emf_recorder_leaves_out_a_brush_of_palette_indices_only_as_windows():
+    draw = _patterned(lambda dc: dc.create_dib_pattern_brush(5, 2, BITMAPS["32-bit"]))
+    drawing = _page()
+    draw(drawing)
+    for as_windows in (False, True):
+        recorder = EmfRecorder(as_windows=as_windows)
+        draw(recorder)
+        assert (_play(recorder, _page()).image.tobytes() == drawing.image.tobytes()) is not as_windows
+
+
+def test_an_emf_recorder_gives_no_bounds_to_a_transfer_of_palette_indices_only_as_windows():
+    """One of 32 bits draws, whatever its usage."""
+    boxes = []
+    for as_windows in (False, True):
+        recorder = EmfRecorder(as_windows=as_windows)
+        recorder.stretch_dib(2, 3, 9, 7, 0, 0, 9, 7, 0xCC0020, 2, BITMAPS["32-bit"])
+        boxes.append(Metafile.from_bytes(recorder.to_bytes()).header.bounds)
+    assert boxes == [(2, 3, 10, 9), (0, 0, -1, -1)]
+
+
 def test_a_palette_without_entries_takes_no_slot():
     """As in Windows, which makes none: the pen after it is then the first object."""
     recorder = EmfRecorder()

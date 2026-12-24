@@ -98,6 +98,7 @@ from . import bitmaps, fixed, text, variable
 from .dib import (
     BRUSH_MARKER,
     DEFAULT_MEMORY_BITMAP,
+    DIB_PAL_INDICES,
     UnsizedLines,
     device_bitmap,
     device_pattern,
@@ -393,7 +394,8 @@ class Recorder(TraceContext):
 
     Explicit palette entries, which draw black, stay explicit. With
     ``as_windows`` they don't, as when Windows records, and a replay draws them
-    in their colours.
+    in their colours. It then also leaves out brushes of 16 and 32 bits with
+    DIB_PAL_INDICES, and the bounds of such a transfer of 32 bits.
     """
 
     scale_rounding = staticmethod(float32)
@@ -761,7 +763,7 @@ class Recorder(TraceContext):
             if pattern is None:
                 self._created(state, _Object("pen", null=True))
                 return
-            color = 2  # DIB_PAL_INDICES: the bits as they are.
+            color = DIB_PAL_INDICES  # The bits as they are.
             info, bits = device_pattern(monochrome_layout(pattern))
         elif a["bitmap"] is not None:
             if brush_style == BS_DIBPATTERN:
@@ -850,6 +852,9 @@ class Recorder(TraceContext):
             return
         usage = a["color_usage"]
         block = packed_bitmap(a["bitmap"], usage)
+        if self._as_windows and usage == DIB_PAL_INDICES and _depth(block[0]) in (16, 32):
+            self._created(state, _Object("brush"))  # Windows keeps no such brush.
+            return
         marker = pattern_marker(a["bitmap"], usage)
 
         def create(slot):
@@ -1749,6 +1754,8 @@ class Recorder(TraceContext):
             *block, faults = recorded_dib(a["source"], a["color_usage"])
             if not isinstance(a["source"], PlayedSource):
                 block = with_every_colour(a["source"], a["color_usage"], *block)
+            if self._as_windows and a["color_usage"] == DIB_PAL_INDICES and _depth(block[0]) in (1, 32):
+                faults ^= {"usage"}  # Windows gives bounds to the one that draws nothing, and none to the other.
         mirrored = not state.mapping.rotated
         bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"], mirrored=mirrored)
         self._transfer(
@@ -1907,6 +1914,11 @@ def _legacy_source(bitmap: BitmapData) -> BitmapData | None:
     if read_bitmap16(bitmap).device in (1, REFERENCE_BITS):
         return None
     return DEFAULT_MEMORY_BITMAP
+
+
+def _depth(info: bytes) -> int:
+    """The bits for each pixel of a bitmap with an information header."""
+    return int.from_bytes(info[14:16], "little")
 
 
 def _dword(value: int) -> int:
