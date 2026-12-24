@@ -70,7 +70,7 @@ class OutlineFont:
     def _dropout_control(self, index) -> dict[str, bool]:
         """What the font's programs ask for one glyph; PostScript outlines always have dropout control."""
         if self.postscript:
-            return {"postscript": True}
+            return {"postscript": True, "touched": self._touched()}
         a, b, c, d = self._glyph_matrix(index)
         scale = self._glyph_scaler(index)
         # A simulated italic counts as both.
@@ -85,6 +85,10 @@ class OutlineFont:
             stretched=self.oblique or not (a == -d > 0 and not b and not c),
             sized=self._grid_fitted(),
         )
+
+    def _touched(self) -> bool:
+        """Whether glyphs cover all that their outlines touch."""
+        return False
 
     def _shift(self, index) -> tuple:
         """Where the outline of a glyph on its side starts from the origin, in device pixels."""

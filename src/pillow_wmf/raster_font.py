@@ -20,7 +20,7 @@ from .glyph import Glyph, GlyphCache, RealizedFont, cleartype_end, cleartype_sta
 from .mapping import rounded
 from .numeric import float32, half_away
 from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
-from .postscript_outline import PlainOutline, covering_samples, postscript_contours
+from .postscript_outline import PlainOutline, covering_samples, paints_touched, postscript_contours
 from .smoothing import GRAY_SAMPLES
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
 from .transformed_font import most_pixels
@@ -364,7 +364,7 @@ class RasterFont(RealizedFont):
         source = self.path_outlines
         across, italic = self.font.size.x_ppem, self.synthetic_italic
         stretched = italic or not self.square_em
-        control = {"postscript": True}
+        control = {"postscript": True, "touched": self._touched(ppem)}
         if not self.postscript:
             control = dropout_control(
                 source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched
@@ -394,7 +394,13 @@ class RasterFont(RealizedFont):
         across, down = Fraction(self.advance_fixed), Fraction(ppem, self.font.units_per_EM)
         lean = Fraction(self.slant * self.synthetic_italic, 0x10000)
         samples = GRAY_SAMPLES if self.smoothing else 1
-        return postscript_contours(plain, (across, across * lean, 0, -down), samples, fitted=fitted)
+        return postscript_contours(
+            plain, (across, across * lean, 0, -down), samples, touched=self._touched(ppem), fitted=fitted
+        )
+
+    def _touched(self, ppem) -> bool:
+        """Whether glyphs with PostScript outlines cover all that they touch."""
+        return paints_touched(ppem, GRAY_SAMPLES if self.smoothing else 1)
 
     def _smoothed_window(self):
         """The columns that smoothed glyphs are cut to before they become levels."""

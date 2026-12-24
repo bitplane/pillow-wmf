@@ -28,7 +28,7 @@ from .outline_scan import (
     smoothed_mask,
     spread,
 )
-from .postscript_outline import covering_samples, postscript_contours
+from .postscript_outline import covering_samples, paints_touched, postscript_contours
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
 from .text_math import glyph_rotation
 
@@ -298,6 +298,12 @@ class TransformedFont(OutlineFont):
                 return replace(glyph, pixels=bytes(len(glyph.pixels)))
         return glyph
 
+    def _touched(self) -> bool:
+        if not self.postscript:
+            return False
+        em = pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
+        return paints_touched(em, GRAY_SAMPLES if self.smoothing else 1)
+
     def _scan_contours(self, index, *, cleartype=False):
         if not self.postscript:
             return super()._scan_contours(index, cleartype=cleartype)
@@ -309,7 +315,8 @@ class TransformedFont(OutlineFont):
         samples = GRAY_SAMPLES if self.smoothing else 1
         with self._lock:
             index, outline = self._loaded_outline(index)
-            return index, postscript_contours(outline, through, samples, shift=shift), a * d - b * c < 0
+            contours = postscript_contours(outline, through, samples, touched=self._touched(), shift=shift)
+            return index, contours, a * d - b * c < 0
 
     def _sampled(self, index, max_pixels):
         """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
@@ -685,6 +692,8 @@ class TransformedFont(OutlineFont):
         """The columns of pixels whose centres an outline spans, before simulated bold: the first, and past the last."""
         _, contours, _ = self._scan_contours(index)
         xs = [x for contour in contours for x, *_ in contour] or [0]
+        if self._touched():
+            return min(xs) // 64, -(-max(xs) // 64)
         return (min(xs) + 31) // 64, (max(xs) + 32) // 64
 
     def mirrored_reach(self, index: int) -> tuple[int, int]:

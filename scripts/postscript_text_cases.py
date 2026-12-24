@@ -3,7 +3,7 @@
 from pillow_wmf import Font, Recorder
 from pillow_wmf.constants import TA_BASELINE
 
-FAMILY = b"Pillow WMF CFF"
+FAMILY = b"Pillow WMF CFF".ljust(32, b"\0")
 SIDE = 128
 PAPER = 0xC0E0F0, 0xF0D0C0
 MONO, GRAY = 3, 4

@@ -3,7 +3,7 @@
 from collections import defaultdict
 from fractions import Fraction
 from functools import cache, lru_cache, partial
-from itertools import chain, repeat
+from itertools import chain, pairwise, repeat
 from math import lcm, sqrt
 
 from .budget import charge_painting
@@ -389,7 +389,9 @@ def _spans(crossings):
     return out
 
 
-def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, postscript=False, scale=(1, 1)):
+def scan_outline(
+    contours, *, closed, dropout=True, stubs=True, smart=False, postscript=False, touched=False, scale=(1, 1)
+):
     """Pixels a TrueType outline of 26.6 device points covers, y down; its contours are as in ``turning_arcs``.
 
     A pixel is covered when its centre lies inside the outline by the nonzero
@@ -407,8 +409,10 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, pos
     leaves the columns' stretches as they are without it. ``postscript``
     is the dropout control of the driver for such outlines, which is smart with exact
     middles, in a glyph bitmap of all pixels that the outline's extent reaches.
-    ``scale`` multiplies the points across and down first.
+    ``scale`` multiplies the points across and down first. ``touched`` is for ``touched_runs`` instead.
     """
+    if touched:
+        return {(column, row) for row, start, stop in touched_runs(contours, scale) for column in range(start, stop)}
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
     segments = _segments(contours)
@@ -580,13 +584,54 @@ def rounded_over(extent, samples):
     return ((quotient >> 15) + 1) >> 1
 
 
-def covered_runs(contours, *, closed, dropout=True, scale=(1, 1), **control):
+def touched_runs(contours, scale=(1, 1)):
+    """The pixels that any of an outline of lines lies in, as the runs of ``covered_runs``."""
+    contours, unit = _integral(contours, scale)
+    whole = 64 * unit
+    edges = [
+        (*start[::-1], *end[::-1], 1) if start[1] < end[1] else (*end[::-1], *start[::-1], -1)
+        for start, end in _segments(contours)
+        if start[1] != end[1]
+    ]
+    if not edges:
+        return []
+    top, bottom = min(edge[0] for edge in edges), max(edge[2] for edge in edges)
+    charge_painting((bottom - top) // whole * len(edges) // 4)
+    # Between two of these heights no edge starts or ends, and all of it is in one row.
+    heights = {height for edge in edges for height in (edge[0], edge[2])}
+    heights.update(range((top // whole + 1) * whole, bottom, whole))
+    edges.sort(reverse=True)
+    active, pieces = [], defaultdict(list)
+    for high, low in pairwise(sorted(heights)):
+        active = [edge for edge in active if edge[2] > high]
+        while edges and edges[-1][0] == high:
+            active.append(edges.pop())
+        crossings = []
+        for y, x, next_y, next_x, direction in active:
+            down = next_y - y
+            ends = [x * down + (next_x - x) * (height - y) for height in (high, low)]
+            crossings.append(
+                (sum(ends) / down, min(ends) // (down * whole), -(-max(ends) // (down * whole)), direction)
+            )
+        winding = 0
+        for _, first, stop, direction in sorted(crossings):
+            if not winding:
+                start = first
+            winding += direction
+            if not winding:
+                pieces[high // whole].append((start, stop))
+    return _merged(pieces)
+
+
+def covered_runs(contours, *, closed, dropout=True, touched=False, scale=(1, 1), **control):
     """``scan_outline``'s pixels as runs along each row: (row, first column, column after the last).
 
     Without dropout control a closed outline's runs come straight from its
     spans, its centres on edges and its centre-aligned horizontal edges, so
     that a large glyph costs its rows and not its pixels.
     """
+    if touched:
+        return touched_runs(contours, scale)
     if dropout or not closed:
         # Sorting the pixels themselves would take most of the time of a large glyph.
         columns = defaultdict(list)
@@ -620,6 +665,11 @@ def covered_runs(contours, *, closed, dropout=True, scale=(1, 1), **control):
         if remainder == 0:
             left, right = sorted((x, next_x)) if y == next_y else (x, x)
             pieces[row].append((-((half - left) // whole), (right - half) // whole + 1))
+    return _merged(pieces)
+
+
+def _merged(pieces):
+    """The runs of ``covered_runs`` from the pieces of them in each row, which can overlap or be empty."""
     runs = []
     for row in sorted(pieces):
         merged = []

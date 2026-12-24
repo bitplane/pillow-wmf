@@ -489,6 +489,14 @@ class FontFace:
             **options,
         )
 
+    def _fills_outlines(self, matrix, smoothing) -> bool:
+        """Whether GDI fills the glyphs as outlines. A font with PostScript outlines counts its Windows cell, where that
+        is larger than its box."""
+        left, bottom, right, top = self.bounds
+        if not self.truetype:
+            bottom, top = min(bottom, -self.descent), max(top, self.ascent)
+        return fills_outlines(device_box((left, bottom, right, top), matrix), smoothing)
+
     def _outlines(self, size, *, forced=False):
         """The font as filled outlines, at sizes where GDI makes no glyph bitmaps, or ``forced``; otherwise None.
 
@@ -496,7 +504,7 @@ class FontFace:
         driver slants the outline through its matrix, as it turns one, and smears the samples as upright (see
         ``sampled_bold``).
         """
-        outlined = forced or fills_outlines(device_box(self.bounds, size.matrix), size.smoothing)
+        outlined = forced or self._fills_outlines(size.matrix, size.smoothing)
         styled = size.bold and size.italic and size.smoothing and not self.hinted
         if not (outlined or size.escapement or styled):
             return None
@@ -684,7 +692,7 @@ class FontFace:
                 blank=blank,
                 # A quarter turn bounds its bitmaps by the Windows cell.
                 bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent) if quarter else self.bounds,
-                outlined=fills_outlines(device_box(self.bounds, matrix), smoothing),
+                outlined=self._fills_outlines(matrix, smoothing),
                 device_metrics=self.device_metrics if self.rounds_scales else None,
                 average_width=self.average_width,
                 composites=self.composites,
