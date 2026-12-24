@@ -6,7 +6,7 @@ bars from Windows. The terms are those of Adobe's Technical Note #5177 and of
 its book on Type 1 fonts.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from io import BytesIO
 from itertools import combinations
@@ -36,6 +36,8 @@ NARROW_SHARE = Fraction(2, 3)
 # A standard stem thinner than a pixel is drawn as wide as one, and tops that go to a zone of the font's family rise by
 # half of the difference, but by no more than this.
 MOST_RAISED = Fraction(3, 8)
+# In level EMF+ text in ClearType tops rise in every font, by what the least usual width lacks, but by no more than this.
+MOST_RAISED_LEVEL = Fraction(7, 20)
 # Edges of two stems that overlap are close where less than this share of the wider stem is between them. In Windows'
 # pictures 1/9 is close and 2/9 isn't.
 CLOSE = Fraction(1, 6)
@@ -48,6 +50,9 @@ WHOLE, WIDENED = 16, Fraction(3, 16)
 # With smoothing, flat and round letters are as high up to a scale larger by this many pixels a unit. From there an
 # overshoot shows from this part of a pixel on; without smoothing, from the least.
 LATER, SHOWN = Fraction(1, 800), Fraction(3, 8)
+# In letters that paint every pixel they touch, a stem is thinner than its whole pixels by this much at least, or its
+# curves would touch one more.
+SPARE = Fraction(1, 8)
 
 
 class Stems(NamedTuple):
@@ -73,6 +78,7 @@ class Zones:
     fuzz: float = 1
     family_bottoms: tuple = ()
     family_tops: tuple = ()
+    cleartype: bool = False
 
     @classmethod
     def read(cls, private) -> "Zones":
@@ -131,10 +137,13 @@ class Zones:
         near = Fraction(1, GRAY_SAMPLES if smoothed else 1)
         return family if abs(family[line] - zone[line]) * scale < near else zone
 
-    def _raised(self, scale):
-        """The part of a pixel that thin letters are higher by."""
-        standard = self.level_widths[0] if self.level_widths else 0
-        return min(max(0, (1 - standard * scale) / 2), MOST_RAISED)
+    def _raised(self, zone, scale):
+        """The part of a pixel that the tops of thin letters are higher by in a zone."""
+        if not self.cleartype and zone not in self.family_tops:
+            return 0
+        widths = self.level_widths or (0,)
+        width, most = (min(widths), MOST_RAISED_LEVEL) if self.cleartype else (widths[0], MOST_RAISED)
+        return min(max(0, (1 - width * scale) / 2), most)
 
     def aligned(self, edge, scale, *, top, smoothed):
         """The whole pixel that an edge goes to at ``scale`` pixels a unit; None for one outside of the zones."""
@@ -144,7 +153,7 @@ class Zones:
             level = self._level
             shared = self._shared((low, high), scale, top=top, smoothed=smoothed)
             if scale <= level + LATER if smoothed else scale < level:
-                return _nearest(shared[1] * scale + (self._raised(scale) if top and shared in self.family_tops else 0))
+                return _nearest(shared[1] * scale + (self._raised(shared, scale) if top else 0))
             flat, beyond = (shared[0], edge - low) if top else (shared[1], high - edge)
             base, further = _nearest(flat * scale), _nearest(beyond * scale)
             if beyond >= self.shift:
@@ -159,11 +168,11 @@ def _nearest(value) -> int:
     return floor(value + Fraction(1, 2))
 
 
-def _used_widths(widths, scale):
+def _used_widths(widths, scale, *, greatest=False):
     """Those of a font's usual widths, the standard one first, that stems are compared with at a scale.
 
     They are the standard width, the least, and then the middle one of those that aren't near either neighbour, until
-    there is none. A standard width of one pixel stands alone.
+    there is none. A standard width of one pixel stands alone. With ``greatest``, that one comes before the middle ones.
     """
     if not widths:
         return ()
@@ -173,6 +182,8 @@ def _used_widths(widths, scale):
         return used
     if (standard - listed[0]) * scale >= NARROWER:
         used.insert(0, listed[0])
+    if greatest and (listed[-1] - standard) * scale >= NARROWER:
+        used.append(listed[-1])
     place = 0
     while place <= len(used):
         low, high = used[place - 1] if place else -inf, used[place] if place < len(used) else inf
@@ -186,11 +197,11 @@ def _used_widths(widths, scale):
 
 class StemGrid:
     """Where the points of an outline go along one axis: ``scale`` is in 16.16 pixels a font unit, and a pixel begins
-    at the coordinate ``origin``."""
+    at the coordinate ``origin``. ``touched`` is for letters that paint every pixel they touch."""
 
-    def __init__(self, stems, scale, zones, widths, groups, smoothed, origin=0):
-        self._scale, self._smoothed = Fraction(scale, 0x10000), smoothed
-        self._widths = () if smoothed else _used_widths(widths, self._scale)
+    def __init__(self, stems, scale, zones, widths, groups, smoothed, origin=0, touched=False):
+        self._scale, self._smoothed, self._touched = Fraction(scale, 0x10000), smoothed, touched
+        self._widths = () if smoothed else _used_widths(widths, self._scale, greatest=touched)
         self._origin = origin
         self._stems = sorted(filter(None, (self._placed(low, high, zones) for low, high in stems)))
         for group in groups:
@@ -216,8 +227,8 @@ class StemGrid:
         if zones is not None:
             bottom = zones.aligned(low, scale, top=False, smoothed=self._smoothed)
             top = zones.aligned(high, scale, top=True, smoothed=self._smoothed)
-        width = (high - low) * scale
-        pixels = _nearest((high - low if self._smoothed else self._usual(high - low)) * scale)
+        width = (high - low if self._smoothed else self._usual(high - low)) * scale
+        pixels = _nearest(width)
         if not self._smoothed:
             pixels = max(1, pixels)
         if bottom is not None:
@@ -227,6 +238,13 @@ class StemGrid:
         else:
             start = self._nearest(((low + high) * scale - pixels) / 2)
         end = start + pixels
+        if self._touched:
+            # It keeps its width, from the edge that is in a zone, or else in the middle of its pixels. An edge in a zone
+            # is just beyond it and touches the next row, unless the stem fills its pixels.
+            way = (bottom is None and top is not None) - (bottom is not None)
+            beyond = Fraction(way, STEPS) if width <= pixels - SPARE else 0
+            middle, half = Fraction(start + end + way * (pixels - width)) / 2, min(width, pixels - SPARE) / 2
+            return low, high, middle - half + min(beyond, 0), middle + half + max(beyond, 0)
         if not self._smoothed:
             return low, high, Fraction(start), Fraction(end)
         if bottom is None and (top is not None or low - self._origin >= FAR):
@@ -273,7 +291,7 @@ class StemGrid:
             return value
         place = Fraction(floor(self._place(value) * STEPS), STEPS)
         # Without smoothing, a pixel whose centre is on the far edge isn't in the stem.
-        return (place if self._smoothed else place - LEAST) / self._scale
+        return (place if self._smoothed or self._touched else place - LEAST) / self._scale
 
     def _place(self, value):
         """Where a coordinate goes, in pixels. Close edges of two stems that overlap share a place if each stem alone
@@ -314,7 +332,7 @@ class StemGrid:
         low, high, start, end = stem
         way, off, place = (1, value - high, end) if value >= high else (-1, low - value, start)
         off = Fraction(off) * self._scale
-        if self._smoothed:
+        if self._smoothed or self._touched:
             return place + way * off
         if low == high:
             return place + Fraction(floor(way * off * WHOLE), WHOLE)
@@ -469,10 +487,11 @@ class StemHints:
             private = draw(names[index], pen)
             return pen.points, Zones.read(private)
 
-    def fitted(self, index, outline, across, down, *, smoothed, corner=None):
+    def fitted(self, index, outline, across, down, *, smoothed, corner=None, cleartype=False, touched=False):
         """The ``outline`` of a glyph in font units, its stems moved to where they belong at ``across`` and ``down``
         pixels a unit. One without hints, or with ones that cannot be read, is as it was. ``corner`` is the point of a
-        glyph on its side that lies where the glyph starts."""
+        glyph on its side that lies where the glyph starts. ``cleartype`` is for level EMF+ text, without smoothing, and
+        ``touched`` as in ``StemGrid``."""
         try:
             with reading_font():
                 drawn, zones = self._drawn(index)
@@ -481,6 +500,7 @@ class StemHints:
         across, down = fix(across), fix(down)
         if not across or not down:
             return outline
+        zones = replace(zones, cleartype=cleartype)
         grids, held, grid, at, points = {}, None, None, 0, []
         for x, y in outline.points:
             # FreeType leaves out the points of lines without a length, and parts of units.
@@ -494,17 +514,17 @@ class StemHints:
             if stems is not held:
                 held = stems
                 if held not in grids:
-                    grids[held] = self._grids(held, zones, across, down, smoothed, corner)
+                    grids[held] = self._grids(held, zones, across, down, smoothed, corner, touched)
                 grid = grids[held]
             points.append((grid[0](x), grid[1](y)))
         return PlainOutline(points, outline.tags, outline.contours)
 
     @staticmethod
-    def _grids(stems, zones, across, down, smoothed, corner):
+    def _grids(stems, zones, across, down, smoothed, corner, touched):
         """Where points go across and up while these stems hold."""
         right, up = corner or (0, 0)
         heights = None if corner else zones  # Glyphs on their side are not aligned with each other.
         return (
-            StemGrid(stems.upright, across, None, zones.upright_widths, stems.upright_groups, smoothed, right),
-            StemGrid(stems.level, down, heights, zones.level_widths, stems.level_groups, smoothed, up),
+            StemGrid(stems.upright, across, None, zones.upright_widths, stems.upright_groups, smoothed, right, touched),
+            StemGrid(stems.level, down, heights, zones.level_widths, stems.level_groups, smoothed, up, touched),
         )
