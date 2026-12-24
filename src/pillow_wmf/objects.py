@@ -83,6 +83,21 @@ class UnicodeText:
 
 
 @dataclass(frozen=True)
+class PolyText:
+    """One of the texts that PolyTextOut draws, with the arguments of ``ext_text_out``."""
+
+    x: int
+    y: int
+    text: EncodedText | UnicodeText | GlyphIndices | str | bytes
+    options: int = 0
+    rectangle: tuple[int, int, int, int] | None = None
+    advances: tuple[int, ...] = ()
+
+    def __post_init__(self):
+        freeze_fields(self)
+
+
+@dataclass(frozen=True)
 class EncodedFaceName:
     """A legacy face name decoded using the caller's ANSI environment."""
 

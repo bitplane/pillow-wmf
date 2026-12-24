@@ -150,3 +150,21 @@ class CommentIdentifier(IntEnum):
     EMFSPOOL = 0x00000000
     EMFPLUS = 0x2B464D45  # "EMF+"
     PUBLIC = 0x43494447  # "GDIC"
+
+
+class PublicComment(IntEnum):
+    """Second DWORD of a comment that starts with ``CommentIdentifier.PUBLIC``, MS-EMF 2.3.3.4."""
+
+    BEGINGROUP = 0x00000002
+    ENDGROUP = 0x00000003
+    UNICODE_STRING = 0x00000040
+    UNICODE_END = 0x00000080
+    MULTIFORMATS = 0x40000004
+    WINDOWS_METAFILE = 0x80000001
+
+
+def public_comment(data: bytes) -> int | None:
+    """Which public comment this is, a ``PublicComment`` if it is one of those; None if it isn't public."""
+    if len(data) < 8 or int.from_bytes(data[:4], "little") != CommentIdentifier.PUBLIC:
+        return None
+    return int.from_bytes(data[4:8], "little")

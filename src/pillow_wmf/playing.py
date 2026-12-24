@@ -55,6 +55,10 @@ def play(
     then plays in the mapping that the target has, as PlayMetaFile does, which in a
     new one covers all of its picture.
 
+    What a ``Recorder`` of an EMF has no call for, such as OpenGL and EMF+ records,
+    is returned as well when an EMF is played into it. As it draws nothing with
+    GDI, ``strict`` doesn't raise it.
+
     The ``limits`` of the target are for the file too. A ``Metafile``, which has
     been read already, may be of any size. A WMF that is given as a file and
     carries an intact embedded EMF plays as that, as ``render`` draws it; as a

@@ -1,5 +1,6 @@
 """Selected drawing objects and the state retained by SaveDC."""
 
+import struct
 from dataclasses import dataclass, field, replace
 from itertools import islice
 
@@ -100,6 +101,8 @@ class Brush:
 GEOMETRIC_DASHES = {1: (3, 1), 2: (1, 1), 3: (3, 1, 1, 1), 4: (3, 1, 1, 1, 1, 1)}
 
 
+LOGCOLORSPACEA_SIZE, LOGCOLORSPACEW_SIZE = 328, 588
+COLOR_SPACES = 0, 0x73524742, 0x57696E20  # LCS_CALIBRATED_RGB, LCS_sRGB, LCS_WINDOWS_COLOR_SPACE
 PATTERN_STYLES = BS_PATTERN, BS_DIBPATTERN, BS_DIBPATTERNPT
 
 
@@ -142,6 +145,17 @@ def brush_created(a) -> bool:
     styles are unknown, and GDI has twelve hatches: creation fails.
     """
     return a["style"] in (BS_SOLID, BS_NULL) or a["style"] == BS_HATCHED and a["hatch"] in range(12)
+
+
+def color_space_created(data: bytes) -> bool:
+    """Whether CreateColorSpace makes a colour space of this LOGCOLORSPACE; otherwise it returns NULL.
+
+    It fails too if the profile that a calibrated one can name isn't there, which is not known here.
+    """
+    if len(data) not in (LOGCOLORSPACEA_SIZE, LOGCOLORSPACEW_SIZE):
+        return False
+    signature, version, size, kind = struct.unpack_from("<4I", data)
+    return (signature, version, size) == (0x50534F43, 0x400, len(data)) and kind in COLOR_SPACES
 
 
 def pen_style(style: int) -> int:
