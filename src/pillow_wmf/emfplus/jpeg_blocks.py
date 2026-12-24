@@ -275,15 +275,20 @@ def blended_down(plane: Image.Image, size: tuple[int, int]) -> Image.Image:
 
 
 def read_on(data: bytes, tables: bytes, size: tuple[int, int]) -> bytes:
-    """A file of this ``size`` that ends in a scan, as Windows' decoder of TIFF reads it: zeros go on after the data, up
-    to the next restart, where libjpeg would leave the blocks grey.
+    """A file of this ``size`` without its end, as Windows' decoder of TIFF reads it: zeros go on after the data, in a
+    scan up to the next restart, where libjpeg would leave the blocks grey.
 
     ``tables`` is a file of those that are not in this one.
     """
     parts = parts_of(data)
-    marker, start, end = parts[-1] if parts else (None, 0, 0)
-    if marker != JPEG_SCAN or end < len(data) or start + 2 + int.from_bytes(data[start + 2 : start + 4]) > end:
+    if not parts:
         return data
+    marker, start, end = parts[-1]
+    # Of a table or a header that is cut.
+    data += bytes(max(start + 2 + int.from_bytes(data[start + 2 : start + 4].ljust(2, b"\0")) - end, 0))
+    parts[-1] = marker, start, len(data)
+    if marker != JPEG_SCAN:
+        return data + JPEG_END
     codes, interval, factors = {}, 0, []
     for part in (tables[start:end] for _, start, end in parts_of(tables)), (data[start:end] for _, start, end in parts):
         for each in part:

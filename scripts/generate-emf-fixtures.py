@@ -30,6 +30,7 @@ import emfplus_cap_fixtures
 import emfplus_clipping_fixtures
 import emfplus_compositing_fixtures
 import emfplus_coordinate_fixtures
+import emfplus_cut_jpeg_fixtures
 import emfplus_damaged_image_fixtures
 import emfplus_decoder_edge_fixtures
 import emfplus_degenerate_fixtures
@@ -423,6 +424,7 @@ def drawings():
     yield from emfplus_jpeg_kind_fixtures.cases()
     yield from emfplus_old_jpeg_fixtures.cases()
     yield from emfplus_jpeg_sampling_fixtures.cases()
+    yield from emfplus_cut_jpeg_fixtures.cases()
     yield from emfplus_image_header_fixtures.cases()
     yield from emfplus_other_format_fixtures.cases()
     yield from emfplus_effect_fixtures.cases()
