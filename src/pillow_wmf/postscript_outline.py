@@ -56,19 +56,14 @@ def reaches_a_row(heights, scale) -> bool:
     return ceil(min(heights) * scale - 0.5) < ceil(max(heights) * scale - 0.5)
 
 
-def postscript_contours(outline, matrix, samples=1, *, touched=False, shift=(0, 0), fitted=None):
+def postscript_contours(outline, matrix, samples=1, *, touched=False, shift=(0, 0)):
     """The contours of an outline in font units as ``scan_outline`` takes them, through a ``matrix`` as in
     ``OutlineFont`` and moved by ``shift`` pixels, for that many ``samples`` a pixel across and down. ``touched`` is
     ``paints_touched``.
-
-    ``fitted`` has the points as FreeType's hints leave them, in 26.6 and y up. Theirs is the height of a point that
-    they move, by more than its rounding.
     """
     a, b, c, d = (fix(value) / 1024 for value in matrix)
     right, down = (64 * float(pixels) for pixels in shift)
     points = [(a * u + b * v + right, c * u + d * v + down) for u, v in outline.points]
-    if fitted is not None and len(fitted) == len(points):
-        points = [(x, -high if abs(high + y) > 1 else y) for (x, y), (_, high) in zip(points, fitted, strict=True)]
     area = (64 / samples) ** 2 * (LARGE_FLAT if touched else FLAT)
     contours, start = [], 0
     for end in outline.contours:

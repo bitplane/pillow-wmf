@@ -1,0 +1,390 @@
+"""Where GDI's driver for PostScript outlines moves the stems that a glyph's hints name.
+
+A stem gets a whole number of pixels, as near its own place as they come, and the
+outline between two stems is stretched. All of it was measured on pictures of
+bars from Windows. The terms are those of Adobe's Technical Note #5177 and of
+its book on Type 1 fonts.
+"""
+
+from dataclasses import dataclass
+from fractions import Fraction
+from io import BytesIO
+from math import ceil, floor, trunc
+from threading import Lock
+from typing import NamedTuple
+
+from fontTools.ttLib import TTFont
+
+from .binary import FormatError
+from .font_scaler import fix
+from .font_tables import OutlineExtractor, font_number, reading_font, style_location
+from .postscript_outline import PlainOutline
+from .smoothing import GRAY_SAMPLES
+
+# The widths of hints for a single edge: the lower of something, or the upper.
+LOWER_EDGE, UPPER_EDGE = -21, -20
+# From this far up or to the right, smoothing keeps the far edge of a stem sharp and not the near one.
+FAR = 200
+# Where stems are moved, points lie on parts of a pixel; this many come closest to Windows' pictures.
+STEPS = 128
+# Without smoothing, stems that are wider than a usual width by less than this part of a pixel are drawn as wide.
+CLOSE = Fraction(27, 40)
+LEAST = Fraction(1, 1 << 20)
+# With smoothing, round letters are as high as flat ones from the first of these scales, in pixels a unit, until they
+# would be higher by a pixel or the second is reached, which is between 0.067 and 0.071.
+FLAT_SCALE, ROUND_SCALE = Fraction(41, 1000), Fraction(7, 100)
+
+
+class Stems(NamedTuple):
+    """The stems that hold for a point, as pairs of edges in font units: those that lie, and those that stand. Then the
+    groups of either that are to stay evenly spaced."""
+
+    level: tuple = ()
+    upright: tuple = ()
+    level_groups: tuple = ()
+    upright_groups: tuple = ()
+
+
+@dataclass(frozen=True)
+class Zones:
+    """The heights that a font aligns the tops and the bottoms of its glyphs to, and the usual widths of its stems."""
+
+    bottoms: tuple = ()
+    tops: tuple = ()
+    level_widths: tuple = ()
+    upright_widths: tuple = ()
+    scale: float = 0.039625
+    shift: float = 7
+    fuzz: float = 1
+
+    @classmethod
+    def read(cls, private) -> "Zones":
+        """Those of a private dictionary; in a variable font, of the default instance."""
+
+        def number(name, usual):
+            value = getattr(private, name, None)
+            value = value[0] if isinstance(value, list) and value else value
+            return value if usable(value) else usual
+
+        def usable(value):
+            return isinstance(value, int | float) and abs(value) < 0x8000
+
+        def listed(name):
+            values = getattr(private, name, None) or ()
+            values = [value[0] if isinstance(value, list) and value else value for value in values]
+            return values if all(map(usable, values)) else []
+
+        def widths(way):
+            usual = number(f"Std{way}W", 0)
+            return tuple(width for width in (usual, *listed(f"StemSnap{way}")) if width > 0)
+
+        def pairs(name):
+            values = listed(name)
+            return tuple(pair for pair in zip(values[::2], values[1::2], strict=False) if pair[0] <= pair[1])
+
+        blues = pairs("BlueValues")
+        return cls(
+            blues[:1] + pairs("OtherBlues"),
+            blues[1:],
+            widths("H"),
+            widths("V"),
+            number("BlueScale", cls.scale),
+            number("BlueShift", cls.shift),
+            number("BlueFuzz", cls.fuzz),
+        )
+
+    def aligned(self, edge, scale, *, top, smoothed):
+        """The whole pixel that an edge goes to at ``scale`` pixels a unit; None for one outside of the zones."""
+        for low, high in self.tops if top else self.bottoms:
+            if not low - self.fuzz <= edge <= high + self.fuzz:
+                continue
+            if scale < (FLAT_SCALE if smoothed else self.scale):
+                return _nearest(high * scale)
+            flat, beyond = (low, edge - low) if top else (high, high - edge)
+            base, further = _nearest(flat * scale), _nearest(beyond * scale)
+            if smoothed and scale < ROUND_SCALE and beyond * scale < 1:
+                return base
+            if beyond >= self.shift:
+                further = max(further, 1)
+            return base + further if top else base - further
+        return None
+
+
+def _nearest(value) -> int:
+    return floor(value + Fraction(1, 2))
+
+
+class StemGrid:
+    """Where the points of an outline go along one axis: ``scale`` is in 16.16 pixels a font unit."""
+
+    def __init__(self, stems, scale, zones, widths, groups, smoothed):
+        self._scale, self._widths, self._smoothed = Fraction(scale, 0x10000), widths, smoothed
+        self._stems = sorted(filter(None, (self._placed(low, high, zones) for low, high in stems)))
+        for group in groups:
+            self._space(sorted(group))
+
+    def _placed(self, low, high, zones):
+        """A stem's edges in font units, and where they go."""
+        scale, bottom, top = self._scale, None, None
+        if high - low in (LOWER_EDGE, UPPER_EDGE):
+            return self._lone(high, zones, top=False) if high - low == LOWER_EDGE else self._lone(low, zones, top=True)
+        if high <= low:
+            return None
+        if zones is not None:
+            bottom = zones.aligned(low, scale, top=False, smoothed=self._smoothed)
+            top = zones.aligned(high, scale, top=True, smoothed=self._smoothed)
+        width = (high - low) * scale
+        pixels = _nearest((high - low if self._smoothed else self._usual(high - low)) * scale)
+        if not self._smoothed:
+            pixels = max(1, pixels)
+        if bottom is not None:
+            start = bottom
+        elif top is not None:
+            start = top - pixels
+        else:
+            start = _nearest(((low + high) * scale - pixels) / 2)
+        end = start + pixels
+        if not self._smoothed:
+            return low, high, Fraction(start), Fraction(end)
+        if bottom is None and (top is not None or low >= FAR):
+            return low, high, end - width, Fraction(end)
+        return low, high, Fraction(start), start + width
+
+    def _lone(self, edge, zones, *, top):
+        """An edge without a stem goes to the nearest row of pixels, or of samples with smoothing."""
+        place = zones and zones.aligned(edge, self._scale, top=top, smoothed=self._smoothed)
+        if place is None:
+            finer = GRAY_SAMPLES if self._smoothed else 1
+            place = Fraction(_nearest(edge * self._scale * finer), finer)
+        return edge, edge, Fraction(place), Fraction(place)
+
+    def _usual(self, width):
+        """The usual width of the font's stems that a stem is wider than by less than a pixel or so, or its own."""
+        usual = max((usual for usual in self._widths if usual <= width), default=width)
+        return usual if (width - usual) * self._scale < CLOSE else width
+
+    def _space(self, group):
+        """Three stems of one width that are evenly spaced stay so, a whole number of pixels apart as far as may be."""
+        places = [i for i, stem in enumerate(self._stems) if stem[:2] in group]
+        if len(places) != 3 or len(group) != 3:
+            return
+        stems = [self._stems[i] for i in places]
+        lows, widths = [stem[0] for stem in stems], {stem[1] - stem[0] for stem in stems}
+        if len(widths) != 1 or lows[1] - lows[0] != lows[2] - lows[1]:
+            return
+        apart, start, across = (lows[1] - lows[0]) * self._scale, stems[0][2], stems[0][3] - stems[0][2]
+        step = Fraction(ceil(apart - Fraction(1, 2)))
+        if self._smoothed and abs(step - apart) > Fraction(1, 8):
+            step = stems[1][2] - start
+        for number, i in enumerate(places):
+            begin = start + number * step
+            self._stems[i] = (*self._stems[i][:2], begin, begin + across)
+
+    def __call__(self, value):
+        """Where a coordinate goes, in font units still."""
+        if not self._stems:
+            return value
+        place = Fraction(floor(self._place(value) * STEPS), STEPS)
+        # Without smoothing, a pixel whose centre is on the far edge isn't in the stem.
+        return (place if self._smoothed else place - LEAST) / self._scale
+
+    def _place(self, value):
+        before = after = None
+        for stem in self._stems:
+            low, high, start, end = stem
+            if low <= value < high:
+                return start + (value - low) * (end - start) / Fraction(high - low)
+            if high <= value and (before is None or high >= before[0]):
+                before = high, end
+            elif low > value and after is None:
+                after = low, start
+        if before is None or after is None:
+            edge, place = before or after
+            beyond = (Fraction(value) - edge) * self._scale
+            return place + (beyond if self._smoothed else Fraction(trunc(beyond * 16), 16))
+        (low, start), (high, end) = before, after
+        return start + (value - low) * (end - start) / Fraction(high - low)
+
+
+class _Hints(OutlineExtractor):
+    """Draws a PostScript outline and tells the pen which stems hold for each part of it."""
+
+    def reset(self):
+        super().reset()
+        self._level, self._upright, self._level_groups, self._upright_groups, self._held = [], [], (), (), None
+
+    def _count(self, stems):
+        before = self.hintCount
+        values = self.operandStack[-2 * (len(self.operandStack) // 2) :] if self.operandStack else []
+        self.countHints()
+        end = 0
+        for start, width in zip(values[::2], values[1::2], strict=True):
+            low = end + start
+            end = low + width
+            stems.append((before, low, end))
+            before += 1
+        self._hold(None)
+
+    def _named(self, mask):
+        """The stems, lying and standing, that a mask names; None names all."""
+        return (
+            tuple(
+                (low, high)
+                for number, low, high in stems
+                if mask is None or number // 8 < len(mask) and mask[number // 8] & 0x80 >> number % 8
+            )
+            for stems in (self._level, self._upright)
+        )
+
+    def _hold(self, mask):
+        self._held = mask
+        self.pen.stems = Stems(*self._named(mask), self._level_groups, self._upright_groups)
+
+    def op_hstem(self, index):
+        self._count(self._level)
+
+    def op_vstem(self, index):
+        self._count(self._upright)
+
+    op_hstemhm, op_vstemhm = op_hstem, op_vstem
+
+    def _mask(self, index):
+        if not self.hintMaskBytes:
+            self._count(self._upright)
+        return super().op_hintmask(index)
+
+    def op_hintmask(self, index):
+        mask, index = self._mask(index)
+        self._hold(mask)
+        return mask, index
+
+    def op_cntrmask(self, index):
+        mask, index = self._mask(index)
+        level, upright = self._named(mask)
+        self._level_groups += (level,) * bool(level)
+        self._upright_groups += (upright,) * bool(upright)
+        self._hold(self._held)
+        return mask, index
+
+
+class _Points:
+    """A pen that has the points of an outline, each with its stems."""
+
+    def __init__(self, draw):
+        self._draw, self._nested, self._moved, self._own = draw, False, (0, 0), None
+        self.points, self.stems = [], Stems()
+
+    def curveTo(self, *points):
+        right, up = self._moved
+        self.points += (((x + right, y + up), self.stems) for x, y in points)
+
+    moveTo = lineTo = curveTo
+
+    def closePath(self):
+        pass
+
+    def addComponent(self, name, transform):
+        """A letter or an accent that the end of a charstring adds, with stems of its own."""
+        if self._nested:
+            return
+        self._nested, self._moved = True, transform[4:]
+        start, self.stems = len(self.points), Stems()
+        self._draw(name, self)
+        right, up = self._moved
+        if self._own is None:
+            self._own = start
+        added = [
+            (
+                point,
+                Stems(
+                    _shifted(stems.level, up),
+                    _shifted(stems.upright, right),
+                    tuple(_shifted(group, up) for group in stems.level_groups),
+                    tuple(_shifted(group, right) for group in stems.upright_groups),
+                ),
+            )
+            for point, stems in self.points[start:]
+        ]
+        del self.points[start:]
+        self.points[self._own : self._own] = added  # FreeType draws the accent, which comes last, first.
+        self._nested, self._moved = False, (0, 0)
+
+
+def _shifted(stems, by):
+    return tuple((low + by, high + by) for low, high in stems)
+
+
+class StemHints:
+    """The stems of the glyphs of a font with PostScript outlines, which are read when a glyph is drawn."""
+
+    def __init__(self, data: bytes, index: int):
+        self._data, self._index = data, index
+        self._opened = None
+        self._lock = Lock()
+
+    def __getstate__(self):
+        return vars(self) | {"_opened": None, "_lock": None}
+
+    def __setstate__(self, state):
+        vars(self).update(state)
+        self._lock = Lock()
+
+    def _drawn(self, index):
+        """The points of a glyph with their stems, and the font's zones for it."""
+        with self._lock:  # Drawing an outline parses it in place.
+            if self._opened is None:
+                font = TTFont(BytesIO(self._data), fontNumber=font_number(self._index), lazy=True)
+                number = self._index >> 16
+                location = style_location(font, number) if number else None
+                for tag in ("vmtx", "VORG"):
+                    if tag in font:
+                        del font[tag]
+                self._opened = font.getGlyphOrder(), font.getGlyphSet(location=location)
+            names, glyphs = self._opened
+
+            def draw(name, pen):
+                outline = glyphs.charStrings[name]
+                outline.outlineExtractor = _Hints
+                outline.draw(pen, glyphs.blender)
+                return outline.private
+
+            pen = _Points(draw)
+            private = draw(names[index], pen)
+            return pen.points, Zones.read(private)
+
+    def fitted(self, index, outline, across, down, *, smoothed):
+        """The ``outline`` of a glyph in font units, its stems moved to where they belong at ``across`` and ``down``
+        pixels a unit. One without hints, or with ones that cannot be read, is as it was."""
+        try:
+            with reading_font():
+                drawn, zones = self._drawn(index)
+        except FormatError:
+            return outline
+        across, down = fix(across), fix(down)
+        if not across or not down:
+            return outline
+        grids, held, grid, at, points = {}, None, None, 0, []
+        for x, y in outline.points:
+            # FreeType leaves out the points of lines without a length, and parts of units.
+            for place in range(at, len(drawn)):
+                (u, v), stems = drawn[place]
+                if abs(u - x) < 1 and abs(v - y) < 1:
+                    at = place + 1
+                    break
+            else:
+                return outline  # Not the outline that the hints were written for, as with a matrix of the font's own.
+            if stems is not held:
+                held = stems
+                if held not in grids:
+                    grids[held] = self._grids(held, zones, across, down, smoothed)
+                grid = grids[held]
+            points.append((grid[0](x), grid[1](y)))
+        return PlainOutline(points, outline.tags, outline.contours)
+
+    @staticmethod
+    def _grids(stems, zones, across, down, smoothed):
+        """Where points go across and up while these stems hold."""
+        return (
+            StemGrid(stems.upright, across, None, zones.upright_widths, stems.upright_groups, smoothed),
+            StemGrid(stems.level, down, zones, zones.level_widths, stems.level_groups, smoothed),
+        )
