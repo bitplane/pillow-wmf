@@ -87,7 +87,9 @@ PROBES = {
         {"default-fallback": (), "letter-fallback": ("--letters",)},
     ),
     **_family(
-        "probe-windows-missing-accents.py", "missing-accents", {"missing-accents": (), "missing-kana": ("--kana",)}
+        "probe-windows-missing-accents.py",
+        "missing-accents",
+        {"missing-accents": (), "missing-kana": ("--kana",), "missing-controls": ("--controls",)},
     ),
     **_family("probe-windows-letter-sizes.py", "letter-sizes", {"letter-sizes": ()}),
     **_family("probe-windows-vector-fonts.py", "vector-fonts", {"vector-fonts": ()}),

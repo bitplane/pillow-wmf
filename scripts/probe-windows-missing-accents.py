@@ -6,7 +6,8 @@ the accents. No picture of it is kept. Then one of ``stand_ins`` is loaded by th
 for the name, which its bytes tell, ``NAME.json.gz`` has the same and ``NAME.zip`` the pictures.
 
 ``--kana`` asks about ``missing_kana_cases`` instead. Its marks and kana may come from a font that Windows links to
-its own, which ``windows.json.gz`` names. The last stand-in has a made-up font linked to it.
+its own, which ``windows.json.gz`` names. The last stand-in has a made-up font linked to it. ``--controls`` asks about
+``missing_control_cases``, with a second stand-in beside each.
 """
 
 import argparse
@@ -18,6 +19,7 @@ from io import BytesIO
 from pathlib import Path
 
 import missing_accent_cases as asked
+import missing_control_cases
 import missing_kana_cases
 from missing_accent_cases import SIDE, parts
 from PIL import Image
@@ -43,6 +45,7 @@ class Asking:
         integer, pointer = ctypes.c_int, ctypes.c_void_p
         self.graphics = bind(gdi, "SetGraphicsMode", integer, pointer, integer)
         self.world = bind(gdi, "SetWorldTransform", integer, pointer, pointer)
+        self.justify = bind(gdi, "SetTextJustification", integer, pointer, integer, integer)
         self.modify = bind(gdi, "ModifyWorldTransform", integer, pointer, pointer, ctypes.c_uint32)
 
     def bytes_of(self, family, charset):
@@ -76,8 +79,8 @@ class Asking:
     def put(self, dc, case):
         """Draw a text; the name of the font chosen for it."""
         family, vertical, turn, text, alignment = case
-        mode, world, angle = asked.TURNS[turn]
-        text, widths = (asked.TEXTS | asked.KANA)[text]
+        mode, world, angle, *orientation = asked.TURNS[turn]
+        text, widths, *breaks = (asked.TEXTS | asked.KANA)[text]
         self.graphics(dc, 2 if world else mode)
         if world:
             self.world(dc, (ctypes.c_float * 6)(*world, CENTER, CENTER))
@@ -91,7 +94,7 @@ class Asking:
             height,
             0,
             angle,
-            angle,
+            *(orientation or (angle,)),
             400,
             0,
             0,
@@ -107,10 +110,12 @@ class Asking:
         try:
             name = ctypes.create_unicode_buffer(64)
             fonts.face(dc, 64, name)
+            self.justify(dc, *(breaks[0][::-1] if breaks else (0, 0)))
             given = (ctypes.c_int * len(widths))(*widths) if widths else None
             fonts.draw(dc, at, at, 0, None, text, len(text), given)
             return name.value
         finally:
+            self.justify(dc, 0, 0)
             fonts.select(dc, previous)
             fonts.delete(handle)
             if world:
@@ -127,7 +132,7 @@ class Asking:
         self.api.DeleteEnhMetaFile(metafile)
         return fallback.records(buffer.raw)
 
-    def answers(self, archive=None, solid=False):
+    def answers(self, archive=None, solid=False, ours=()):
         """The answers to all cases, and pictures. ``solid`` says that no kana come from a font of Windows."""
         result = []
         for number, case in enumerate(asked.cases()):
@@ -137,7 +142,7 @@ class Asking:
             data = ctypes.string_at(self.bits, SIDE * SIDE * 4)[::4]
             records = self.recorded(case)
             result.append([*case, face.removeprefix("@") == case[0], records, *parts(data)])
-            own = {case[0], asked.WINDOWS}
+            own = {case[0], asked.WINDOWS, *ours}
             names = {record[1].removeprefix("@") for record in records if record[0] == "font"}
             if archive is not None and names <= own and (solid or case[3] in getattr(asked, "WEST", asked.TEXTS)):
                 stream = BytesIO()
@@ -148,7 +153,7 @@ class Asking:
     def solid(self):
         """Whether each letter of East Asia that Windows' own font draws is one full box, as only ours are."""
         result = []
-        for letter in "\u304b\u306f\u30ab\u4e00\u3105\uac00":
+        for letter in getattr(asked, "BOXES", "\u304b\u306f\u30ab\u4e00\u3105\uac00"):
             ctypes.memset(self.bits, 255, SIDE * SIDE * 4)
             with self.fonts.chosen(asked.WINDOWS, EM):
                 self.fonts.align(self.dc, 24)
@@ -194,10 +199,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--kana", action="store_true")
+    parser.add_argument("--controls", action="store_true")
     arguments = parser.parse_args()
-    output, kana = arguments.output, arguments.kana
+    output, kana = arguments.output, arguments.kana or arguments.controls
     if kana:
-        asked = missing_kana_cases
+        asked = missing_control_cases if arguments.controls else missing_kana_cases
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, reference_surface(SIDE, SIDE) as native:
         paths = []
@@ -213,11 +219,17 @@ def main():
             for name, data in asked.stand_ins().items():
                 path = Path(folder) / f"{name}.ttf"
                 path.write_bytes(data)
-                with private_fonts([path]):
+                others = asked.beside(name) if arguments.controls else {}
+                more = [Path(folder) / f"{name}{number}.ttf" for number in range(len(others))]
+                for other, data_beside in zip(more, others.values(), strict=True):
+                    other.write_bytes(data_beside)
+                with private_fonts([path, *more]):
                     asking = Asking(*native)
                     taken = [asking.bytes_of(asked.WINDOWS, charset) for charset in (0, 1, 204)]
                     ours = [found == data for _, found in taken]
                     print(name, "taken for its name:", ours, [(face, len(found)) for face, found in taken], flush=True)
+                    made = [family for family, other in others.items() if asking.bytes_of(family, 1)[1] == other]
+                    print(name, "beside it:", made, flush=True)
                     if name == "linked":
                         path = Path(folder) / "link.ttf"
                         path.write_bytes(asked.linked())
@@ -226,7 +238,7 @@ def main():
                     print(name, "draws boxes:", solid, flush=True)
                     if all(ours):
                         with zipfile.ZipFile(output / f"{name}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
-                            answers = asking.answers(archive, kana and all(solid))
+                            answers = asking.answers(archive, kana and all(solid), made)
                         faces.save(output / f"{name}.json.gz", {"font": numbers, "cases": answers})
     print(f"{len(asked.cases())} cases", flush=True)
 

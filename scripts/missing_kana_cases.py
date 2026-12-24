@@ -70,19 +70,23 @@ BACK = {
 }
 
 
+def outline(family, name):
+    """The bytes of one of ``OUTLINES`` under another name."""
+    more, rules = OUTLINES[name]
+    return font_bytes(
+        family,
+        LETTERS | more,
+        rules,
+        unicode=0b11 | 1 << 31,
+        more_unicode=1 << 17 | 1 << 18 | 1 << 19 | 1 << 24 | 1 << 27,
+        pages=accents.LATIN | accents.JAPANESE,
+    )
+
+
 @cache
 def fonts():
     """The family and bytes of each font."""
-    result = {}
-    for name, (more, rules) in OUTLINES.items():
-        result[f"{NAME} {name}"] = font_bytes(
-            f"{NAME} {name}",
-            LETTERS | more,
-            rules,
-            unicode=0b11 | 1 << 31,
-            more_unicode=1 << 17 | 1 << 18 | 1 << 19 | 1 << 24 | 1 << 27,
-            pages=accents.LATIN | accents.JAPANESE,
-        )
+    result = {f"{NAME} {name}": outline(f"{NAME} {name}", name) for name in OUTLINES}
     for name, default in BITMAPS.items():
         if name.endswith("Late"):
             # Without a space, which starts at a letter.
@@ -123,18 +127,23 @@ def stand_ins():
     }
 
 
-@cache
-def linked():
-    """A font to link to the last of ``stand_ins``, of another height."""
+def link_bytes(family, more):
+    """A font of kana and marks to link to another, of its own height."""
     return font_bytes(
-        f"{NAME} Link",
-        OTHERS | OTHERS_READY | MARKS,
+        family,
+        OTHERS | OTHERS_READY | MARKS | more,
         "",
         unicode=0b11 | 1 << 31,
         more_unicode=1 << 17 | 1 << 18 | 1 << 19 | 1 << 24 | 1 << 27,
         pages=accents.LATIN | accents.JAPANESE,
         windows=(860, 140),
     )
+
+
+@cache
+def linked():
+    """A font to link to the last of ``stand_ins``, of another height."""
+    return link_bytes(f"{NAME} Link", {})
 
 
 TURNS = accents.TURNS
