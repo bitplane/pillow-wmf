@@ -20,11 +20,12 @@ from emfplus_gdi_fixtures import (
     stock_rows,
 )
 from emfplus_gdi_fixtures import header as dib_header
+from verbatim_recorder import VerbatimRecorder
 
 from pillow_wmf import PlaceableHeader
 from pillow_wmf.objects import PaletteEntries
 from pillow_wmf.text import STOCK_FONTS
-from pillow_wmf.wmf import Recorder, UnknownRecord
+from pillow_wmf.wmf import UnknownRecord
 from pillow_wmf.wmf.objects import BitmapData, Font, Region, Scan
 
 RED, BLUE = 0x0000FF, 0xFF0000
@@ -33,7 +34,7 @@ PATPAINT = 0xFB0A09
 CANVAS = (0, 0, 128, 128)
 
 
-class Drawing(Recorder):
+class Drawing(VerbatimRecorder):
     """A recorder whose file has placeable bounds."""
 
     def __init__(self, bounds=None):

@@ -66,7 +66,7 @@ from .limits import DEFAULT_LIMITS, Limits
 from .mapping import IDENTITY_TRANSFORM, Mapping
 from .numeric import float32, int32
 from .objects import FontRequest, RegionOutline
-from .paint import pattern_rop2
+from .paint import pattern_rop2, uses_source
 from .palette import DEFAULT_COLORS, LogicalPalette, logical_color
 from .raster_paint import RasterPainter
 from .raster_state import STATE_CALLS, STOCK_PENS, TEXT_CALLS, DrawingState, RecordedPath
@@ -184,6 +184,11 @@ def _oriented(corners, rectangle):
         y, height = y + height, -height
         p0, p1, p2 = p2, (p1[0] + p2[0] - p0[0], p1[1] + p2[1] - p0[1]), p0
     return (p0, p1, p2), (x, y, width, height)
+
+
+def _without_unread(a) -> dict[str, object]:
+    """A transfer's arguments without a source that its raster operation does not read, which may be damaged."""
+    return a if uses_source(a["rop"]) else {**a, "source": None}
 
 
 def ext_pen_created(a) -> bool:
@@ -592,7 +597,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         return path if path and path.commands else None
 
     def _prepare_angle_arc(self, a):
-        if a["radius"] < 0:
+        if not 0 <= a["radius"] < 1 << 31:
             return NATIVE_FAILURE  # A radius past 2^31 fails natively.
 
     def _apply_angle_arc(self, call, prepared, result):
@@ -1005,17 +1010,17 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _prepare_dib_bit_blt(self, a):
         if self.mapping.rotated:
-            return self._prepare_rotated_transfer("dib_bit_blt", a)
+            return self._prepare_rotated_transfer("dib_bit_blt", _without_unread(a))
         return self._prepare_transfer("dib_bit_blt", a)
 
     def _prepare_dib_stretch_blt(self, a):
         if self.mapping.rotated:
-            return self._prepare_rotated_transfer("dib_stretch_blt", a)
+            return self._prepare_rotated_transfer("dib_stretch_blt", _without_unread(a))
         return self._prepare_transfer("dib_stretch_blt", a)
 
     def _prepare_stretch_dib(self, a):
         if self.mapping.rotated:
-            return self._prepare_rotated_transfer("stretch_dib", a)
+            return self._prepare_rotated_transfer("stretch_dib", _without_unread(a))
         return self._prepare_transfer("stretch_dib", a)
 
     def _prepare_set_dib_to_device(self, a):
@@ -1323,7 +1328,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         return replace(transfer, operation=foreground, mask=(sample, background))
 
     def _prepare_rotated_mask_blt(self, a, arguments, foreground, background):
-        transfer = self._prepare_rotated_transfer("dib_bit_blt", {**arguments, "rop": foreground})
+        arguments["rop"] = foreground
+        # With a mask the background may read a source that the foreground does not.
+        transfer = self._prepare_rotated_transfer(
+            "dib_bit_blt", _without_unread(arguments) if a["mask"] is None else arguments
+        )
         if a["mask"] is None or transfer is NATIVE_FAILURE:
             return transfer
         mask = self._transfer_mask(a)

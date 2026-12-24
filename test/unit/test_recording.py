@@ -401,22 +401,15 @@ class NotedFailures(RasterContext):
 
 @pytest.mark.parametrize("path", SHEETS, ids=lambda path: path.stem)
 def test_a_pair_draws_what_a_drawing_draws_and_records_what_a_recorder_records(path):
-    def played(target):
-        """What playing ends in, if it does not reach the end."""
-        try:
-            play(metafile, target, **options)
-        except Exception as error:
-            return repr(error)
-
     metafile = Metafile.from_bytes(path.read_bytes())
     emf = isinstance(metafile, EmfMetafile)
     options = {"rect": (0, 0, 128, 128)} if emf else {}
     alone, live = (NotedFailures(128, 128, fonts=sheet_fonts()) for _ in range(2))
     recorder, recording = (EmfRecorder(fonts=sheet_fonts()) if emf else Recorder() for _ in range(2))
-    assert played(alone) is None
-    refused, ended = played(recorder), played(RecordingContext(live, recording))
+    left_out = play(metafile, alone, **options)
+    assert play(metafile, recorder, **options) == left_out
+    assert play(metafile, RecordingContext(live, recording), **options) == left_out
     if not alone.failed:
-        assert ended == refused
         assert recording.to_bytes() == recorder.to_bytes()
-    if ended is None and path.stem not in CULLED:
+    if path.stem not in CULLED:
         assert live.image.tobytes() == alone.image.tobytes()

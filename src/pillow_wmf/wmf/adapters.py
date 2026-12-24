@@ -1,5 +1,7 @@
 """Translate logical GDI objects into representable WMF wire objects."""
 
+from dataclasses import replace
+
 from ..clip import RegionMask
 from ..constants import ETO_PDY
 from ..objects import EncodedFaceName, EncodedText, GlyphIndices, UnicodeText
@@ -70,4 +72,8 @@ def wire_arguments(name, arguments):
     elif name in ("set_palette_entries", "animate_palette"):
         update = arguments["palette"]
         arguments["palette"] = Palette(update.start, update.entries)
+    for name in ("source", "bitmap"):
+        bitmap = arguments.get(name)
+        if bitmap is not None and len(bitmap.data) % 2:
+            arguments[name] = replace(bitmap, data=bitmap.data + b"\0")  # A record is a whole number of words.
     return arguments

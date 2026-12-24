@@ -109,6 +109,8 @@ MIXED_RUN = 16
 RUN_WORK = 12
 # An edge of a polygon on each row that it passes.
 EDGE_WORK = 4
+# An edge on all the rows where the order of the edges is the same, to find what they cover.
+BOX_EDGE_WORK = 160
 # A filtered source pixel takes several times as much.
 FILTERED_PAINT = 8
 # Geometry points that each kashida filling a justified Arabic run counts as.
@@ -129,8 +131,8 @@ PLAYER_BYTES = 1 << 14
 SLOT_BYTES = 8
 # A region's outline is traced over the grid its edges form.
 MAX_OUTLINE_CELLS = 1 << 20
-# Pixel rows a recording DC scans to find the box of a clip path's region.
-MAX_CLIP_PATH_ROWS = 1 << 20
+# Pixel rows of polygons that become the rectangles of a region all at once.
+MAX_REGION_ROWS = 1 << 20
 # An outline in the clip that has no more rows than this becomes pixels, all of
 # them, once the clip moves. Taller ones are scanned again for each move.
 MOVED_OUTLINE_ROWS = 10_000

@@ -165,6 +165,12 @@ class GDI:
     def invoke(self, call: Call) -> Handle | int | None:
         raise UnsupportedOperation(call.name)
 
+    def fail(self, call: Call) -> None:
+        """Take a call that a player knows to fail, for the damaged bitmap in its record.
+
+        It draws nothing, so only a recorder has a use for it: Windows records some of these calls.
+        """
+
     def prepare(self, call: Call) -> PreparedCall:
         """Validate without drawing; backends must opt into staged execution."""
         raise UnsupportedOperation("Staged execution")
@@ -211,7 +217,7 @@ class GDI:
             )
         )
 
-    def angle_arc(self, x: int, y: int, radius: int, start: float, sweep: float) -> None:
+    def angle_arc(self, x: int, y: int, radius: int | DWORD, start: float, sweep: float) -> None:
         """A line from the current position, then a circular arc by angle in degrees."""
         return self.invoke(Call.make("angle_arc", x=x, y=y, radius=radius, start=start, sweep=sweep))
 
@@ -937,7 +943,8 @@ OPERATION_NAMES = frozenset(
     for name, method in vars(GDI).items()
     if callable(method)
     and not name.startswith("_")
-    and name not in {"invoke", "is_null_object", "prepare", "apply", "get_clip_box", "extend_limits", "charge_work"}
+    and name
+    not in {"invoke", "fail", "is_null_object", "prepare", "apply", "get_clip_box", "extend_limits", "charge_work"}
 )
 
 _INT, _DWORD, _WORD, _BYTE = integer(32, signed=True), integer(32), integer(16), integer(8)
@@ -946,6 +953,16 @@ _RECTANGLE = group(_INT, _INT, _INT, _INT)
 _COLORS = several(group(_BYTE, _BYTE, _BYTE, _BYTE))
 _BITMAP = instance({BitmapData: {}})
 _HANDLE = instance({Handle: {}})
+
+
+def _int_or_dword(value):
+    """A DWORD, or the same 32 bits with a sign."""
+    try:
+        return _INT(value)
+    except ValueError:
+        return _DWORD(value)
+
+
 _TEXTS = {EncodedText: {}, UnicodeText: {}, str: {}, bytes: {}, bytearray: {}, memoryview: {}}
 _FONT = dict.fromkeys(("height", "width", "escapement", "orientation", "weight"), _INT) | dict.fromkeys(
     ("italic", "underline", "strikeout", "charset", "out_precision", "clip_precision", "quality", "pitch_and_family"),
@@ -955,6 +972,7 @@ _FONT = dict.fromkeys(("height", "width", "escapement", "orientation", "weight")
 KINDS = {
     "int": _INT,
     "DWORD": _DWORD,
+    "int | DWORD": _int_or_dword,
     "WORD": _WORD,
     "SHORT": integer(16, signed=True),
     "float": number,

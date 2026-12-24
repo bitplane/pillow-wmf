@@ -62,7 +62,9 @@ from ..playback import Omission as Omission
 from . import bitmaps, fixed, system, text, variable
 from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, RecordType
 from .dib import (
+    DEFAULT_MEMORY_BITMAP,
     DIB_PAL_INDICES,
+    UNREAD_BITMAP,
     Fails,
     complete_dib,
     compression_of,
@@ -160,6 +162,10 @@ def _source_blit(record):
     source = _source_rectangle(record, record.src_x, record.src_y, width, height)
     if source is None:
         return
+    if not uses_source(record.rop):
+        # Whatever its bitmap holds, which may be nothing that GDI can realize.
+        yield from _pat_blt(record)
+        return
     arguments = {
         "x": record.x,
         "y": record.y,
@@ -254,6 +260,12 @@ def _mask_blt(record):
         source = _source_rectangle(record, *source)
         if source is None:
             return
+    if not record.bitmap_size:
+        bitmap = None
+    elif record.mask_size or uses_source(record.rop & 0xFFFFFF):
+        bitmap = source_dib(record)
+    else:
+        bitmap = UNREAD_BITMAP  # The record's own may be damaged.
     # The mask covers the mapped source rectangle and stretches with it.
     sized = {} if source[2:] == (record.width, record.height) else {"src_size": source[2:]}
     arguments = {
@@ -264,7 +276,7 @@ def _mask_blt(record):
         "src_x": source[0],
         "src_y": source[1],
         "rop": record.rop,
-        "source": source_dib(record) if record.bitmap_size else None,
+        "source": bitmap,
         "mask": mask_dib(record),
         "mask_x": record.mask_x,
         "mask_y": record.mask_y,
@@ -924,7 +936,9 @@ class Playback(Player):
 
     def make_calls(self, index, kind, record):
         for name, arguments in self.translate(record):
-            self.invoke(index, kind, name, arguments)
+            # Windows records a transfer from the bitmap that a DC has at first, but draws nothing.
+            fails = arguments.get("source") is DEFAULT_MEMORY_BITMAP
+            self.invoke(index, kind, name, arguments, fails=fails)
 
     def translate(self, record) -> list[tuple[str, dict[str, object]]]:
         """The calls that a record stands for. If its data is no good for one of them there are none."""
