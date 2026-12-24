@@ -272,6 +272,19 @@ def test_the_host_has_the_same_designs_for_gdi_plus():
     assert designs(fonts, family) == ["600 600", "600 600", "400/ 600", "600/ 600"]
 
 
+@pytest.mark.parametrize("postscript", [False, True])
+@pytest.mark.parametrize("weight, advance, ink", [(549, 475, (50, 180)), (599, 499, (50, 190))])
+def test_places_on_an_axis_have_16_bits(load_script, postscript, weight, advance, ink):
+    """Windows has these widths for the A. Rounded to 14 bits, as places are in the font, they are 474 and 500."""
+    script = load_script("style_font.py")
+    script["FONTS"]["fine"] = script["Styled"](
+        "Styles Fine", {"Fine": (weight,)}, {"wght": script["weights"](300, 400, 700)}, postscript=postscript
+    )
+    face = FontCollection([FontFace(script["style_font"]("fine"))]).resolve(request("Styles Fine"))
+    glyph = face.cmap[ord("A")]
+    assert (face.design_advances[glyph], face.ink_spans[glyph]) == (advance, ink)
+
+
 def test_a_font_of_one_design_is_thickened_and_slanted_as_it_is(build):
     fonts = FontCollection([FontFace(build("fvar")), FontFace.from_path(FONTS / "weight-500.ttf")])
     assert designs(fonts, "Styles Fvar") == ["400 400", "400++ 400", "400/ 400", "400++/ 400"]
