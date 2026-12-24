@@ -154,6 +154,9 @@ MASK = 0x00FF0000  # MaskBlt's operation that draws the mask: white where it is 
 
 
 # The one selected for a pen that no pen of a WMF can stand for. Its outlines are filled then.
+FLAT_CAP = 2  # PS_ENDCAP_FLAT, as a pen of the state numbers it.
+DASHED = range(PS_SOLID + 1, PS_NULL)  # The pen styles that have dashes.
+DRIFT = 1  # How many pixels too far a line may end before its letters are placed one by one.
 NO_PEN = fixed.CreatePenIndirect(PS_NULL, 0, 0, 0)
 PEN_RECORDS = (
     fixed.LineTo,
@@ -347,6 +350,8 @@ class _Target(RasterContext):
         self._fonts = {}  # The fonts of handles in logical units.
         self._first = {}  # The records that they were made with.
         self._shown = {}  # The records of the pen and the font that the WMF has selected.
+        self._drawing = None  # The name of the call.
+        self._flat = False  # The figure is a line.
         self._outlined = False  # The WMF can't have the pen that the last record needs, so it takes its outlines.
         self._position = None  # The current position that the records so far give the WMF.
 
@@ -355,7 +360,8 @@ class _Target(RasterContext):
         return self._page_box or LARGEST_CLIP
 
     def invoke(self, call):
-        self._outlined = False
+        self._outlined = self._flat = False
+        self._drawing = call.name
         before = None if self.as_windows or self._pen not in self._makers else self._state.snapshot()
         first = len(self.records)
         result = super().invoke(call)
@@ -376,6 +382,8 @@ class _Target(RasterContext):
                 state.path = RecordedPath((commands, True) for commands, _ in state.path)
         else:
             calls = Call("begin_path", ()), call, Call("end_path", ())
+        if self._flat:
+            state.pen = replace(state.pen, geometric=True, cap=FLAT_CAP)
         context = RasterContext.measuring(state, fonts=self.fonts)
         for each in (*calls, Call("widen_path", ())):
             context.invoke(each)
@@ -386,6 +394,8 @@ class _Target(RasterContext):
         self._write(fixed.SaveDC())
         self._write(fixed.SetPolyFillMode(WINDING))
         self._show(self._pen, self._pen_brush(self._pen))
+        if self._flat:
+            self._write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
         pen, self._pen = self._pen, None
         self._polygons(figures)
         self._pen = pen
@@ -619,7 +629,12 @@ class _Target(RasterContext):
                 not self.as_windows
                 and geometric
                 and style != PS_NULL
-                and not (solid and (self._widest(a["width"]) < 2 or round_ends and not self._warped))
+                and not (
+                    solid
+                    and (
+                        self._widest(a["width"]) < 2 or (round_ends or self._drawing == "ellipse") and not self._warped
+                    )
+                )
             ):
                 return NO_PEN
             return fixed.CreatePenIndirect(style, width, 0, color)
@@ -684,6 +699,7 @@ class _Target(RasterContext):
 
         It gives what a logical unit along the line of the text is in pixels, or None for text as it is upright.
         """
+        self._growth = 0  # How much wider a letter of the WMF is, as its size is a whole number.
         font = self._fonts.get(self._font) or self._stock_font(self._stock.get(self._font))
         first = self._first.get(self._font) or variable.CreateFontIndirect(self._stock_font())
         form, along = self._font_form(font)
@@ -707,10 +723,12 @@ class _Target(RasterContext):
             return replace(simple, **turned), self._along(font.escapement)
         across, up, along = em
         wide, high = hypot(*across), hypot(*up)
+        upright = self._along(0)[1] == 0 and self._along(0)[0] > 0
         if across[0] * up[1] > across[1] * up[0] or abs(across[0] * up[0] + across[1] * up[1]) > 0.02 * wide * high:
             self.lose(SLANTED)
             if not self.mapping.rotated:  # They stay upright, at the places that the EMF gives them.
-                across, along = self._along(font.escapement), (1.0, 0.0)
+                across, along = self._along(font.escapement), (abs(self.mapping.device_world[0]), 0.0)
+                upright = True
         angle = _angle(across)
         if abs((angle - _angle(along) + 1800) % 3600 - 1800) > 5:
             self.lose("The letters of a WMF's font are turned as its line is")
@@ -732,9 +750,10 @@ class _Target(RasterContext):
                 width = nearest
         elif width and average > 0:
             width = max(1, round_half_away(wide * average))
+        self._growth = (width / average if width else high) / wide - 1 if average > 0 and wide else 0
         turn = angle if angle or font.escapement else 0
         form = replace(simple, height=height, width=width, escapement=turn, orientation=turn)
-        return form, None if not angle and self._along(0)[1] == 0 else along
+        return form, None if not angle and upright else along
 
     def _along(self, escapement):
         """What a logical unit along a line of this angle is in pixels."""
@@ -1029,19 +1048,40 @@ class _Target(RasterContext):
         return {"left": left, "top": top, "right": right, "bottom": bottom}
 
     def _thin_box(self, name, a):
-        """The box of a rectangle with a pen of one pixel or of a figure without one, whose edges are rounded up."""
+        """The box of a figure whose edges are not simply the nearest pixels, or None.
+
+        They are rounded up with a pen of one pixel around a rectangle and without a pen. A pen that stays inside
+        the box draws the pixels whose middle its line reaches.
+        """
         pen = self._painter().realized_pen
+        inside = self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic
         thin = pen.cosmetic and (name == "rectangle" or self._state.pen.style == PS_NULL)
-        figure = BoxFigures(self._state).figure(name, a, pen) if thin and not self.as_windows else None
+        figure = BoxFigures(self._state).figure(name, a, pen) if (thin or inside) and not self.as_windows else None
         if figure is None:
             return None
-        return dict(zip(("left", "top", "right", "bottom"), self._unit_box(*figure.box.pixels), strict=True))
+        edges = figure.box.pixels
+        if inside:
+            if figure.covered or not figure.box.advanced:
+                return None
+            left, top, right, bottom = figure.box.advanced
+            across, down = (max(axis) for axis in zip(*pen.vertices, strict=True))
+            edges = -(across - left >> 4), -(down - top >> 4), (right + across >> 4) + 1, (bottom + down >> 4) + 1
+        return dict(zip(("left", "top", "right", "bottom"), self._unit_box(*edges), strict=True))
+
+    @property
+    def _clockwise(self):
+        m11, m12, m21, m22 = self.mapping.device_world[:4]
+        return (self._state.arc_direction == 2) != (m11 * m22 - m12 * m21 < 0)
+
+    def _lose_dashes(self):
+        if not self.as_windows and not self._outlined and self._state.pen.style in DASHED:
+            self.lose("A WMF's figures run counterclockwise, so the dashes around this one start elsewhere")
 
     def _radials(self, a):
         """The ends of an arc, which a WMF always draws counterclockwise."""
         ends = [self._place(a[f"{end}_x"], a[f"{end}_y"]) for end in ("start", "end")]
-        m11, m12, m21, m22 = self.mapping.device_world[:4]
-        if (self._state.arc_direction == 2) != (m11 * m22 - m12 * m21 < 0):
+        if self._clockwise:
+            self._lose_dashes()
             ends.reverse()
         (start_x, start_y), (end_x, end_y) = ends
         return {"start_x": start_x, "start_y": start_y, "end_x": end_x, "end_y": end_y}
@@ -1050,6 +1090,11 @@ class _Target(RasterContext):
         if self._recorded(call, prepared, result):
             return
         name, a = call.name, call.kwargs
+        pen, wide = self._state.pen, not self._painter().realized_pen.cosmetic
+        flat = name == "rectangle" and (a["left"] == a["right"]) != (a["top"] == a["bottom"])
+        if flat and wide and pen.style != PS_NULL and not self.as_windows and (self.mapping.rotated or self._outlined):
+            self._outlined = self._flat = True  # A line without the round ends that a pen of a WMF has.
+            return
         if self.mapping.rotated:
             self._state.recording_path = True  # A figure of a path is not cut to a pen's width.
             figure = BoxFigures(self._state).figure(name, a, self._painter().realized_pen)
@@ -1062,6 +1107,8 @@ class _Target(RasterContext):
                 self._polygons((self._figure(figure.path, close=True),))
             return
         fields = self._thin_box(name, a) or self._box(a)
+        if self._clockwise and name in ("rectangle", "round_rect", "ellipse"):
+            self._lose_dashes()
         if name == "round_rect":
             world = self.mapping.device_world
             scales = (Fraction(world[index]) * unit for index, unit in zip((0, 3), self._units, strict=True))
@@ -1618,8 +1665,12 @@ class _Target(RasterContext):
             steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
         data, steps = self._encoded(text, steps, options)
         along = self._fit_font()
-        if not steps and (any(state.justification) or state.character_extra or self.mapping.rotated or self._warped):
-            steps = [(advance, 0) for advance in self.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
+        if not steps:
+            measured = [(advance, 0) for advance in self.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
+            spaced = any(state.justification) or state.character_extra
+            drift = sum(self._lengths(measured, along or (self.mapping.device_world[0], 0), 0)) * self._growth
+            if spaced or self.mapping.rotated or self._warped or abs(drift) > DRIFT:
+                steps = measured
         x, y = a["x"], a["y"]
         moved = state.alignment & TA_UPDATECP
         if moved:

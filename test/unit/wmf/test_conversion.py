@@ -105,6 +105,47 @@ def test_the_picture_stays_where_a_wmf_can_hold_it(script, name):
     assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "clips-moved-in-unit", "color-engine-offset-top-down-unit", "color-engine-replicated-bottom-up-unit",
+        "core-dib-pattern-brushes", "extreme-transform-realize-thresholds", "extreme-transform-turned-axes",
+        "far-frames", "map-mode-again-up-2-5", "plgblt-up-2-5", "rare-headers", "record-culling-unit",
+        "record-culling-up-2-5", "rle-cut-short-unit", "rotated-frames-unit", "turned-odd-sources",
+        "turned-two-colours", "usage-pattern-brushes",
+    ],
+)  # fmt: skip
+def test_the_picture_of_a_committed_emf_stays(name):
+    metafile = Metafile.from_bytes((ROOT / f"test/compatibility/emf/emf-{name}.emf").read_bytes())
+    found = wmf.from_emf(metafile, embed=False)
+    extent = next(record for record in found.records if isinstance(record, wmf_fixed.SetWindowExt))
+    size = abs(extent.x), abs(extent.y)
+    assert drawn(found, size) == drawn(metafile, size)
+
+
+def test_a_line_of_text_takes_one_record_however_it_is_turned(make, script):
+    metafile = make(*script["font"](), fixed.SetWorldTransform(*TURN), script["words"]("Abc"))
+    assert kinds(wmf.from_emf(metafile, embed=False)).count(wmf_variable.ExtTextOut) == 1
+
+
+def test_letters_that_a_font_of_a_wmf_cannot_have_are_reported(make, script):
+    mirrored = make(
+        *script["font"](),
+        fixed.SetWorldTransform(-1.0, 0.0, 0.0, 1.0, 150.0, 0.0),
+        script["words"]("Abc"),
+    )
+    with pytest.raises(UnsupportedOperation, match="mirrored"):
+        wmf.from_emf(mirrored)
+
+
+@pytest.mark.parametrize("figure", [fixed.Rectangle, fixed.Ellipse])
+def test_dashes_that_run_clockwise_are_reported(make, script, figure):
+    records = *script["pen"](style=1), figure(10, 20, 110, 70)
+    wmf.from_emf(make(*records))
+    with pytest.raises(UnsupportedOperation, match="counterclockwise"):
+        wmf.from_emf(make(fixed.SetArcDirection(2), *records))
+
+
 def test_a_pen_takes_the_width_it_has_where_it_is_used(make, script):
     metafile = make(*script["pen"](width=4), fixed.SetWorldTransform(3.0, 0.0, 0.0, 3.0, 0.0, 0.0), *script["line"]())
     pens = {
@@ -129,7 +170,7 @@ def test_text_turns_with_the_transform(make, script):
         ]
         for as_windows in (False, True)
     )
-    assert turned[-1] == -369
+    assert turned[-1] == 3231
     assert upright == [0]
 
 
