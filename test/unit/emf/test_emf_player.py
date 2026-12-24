@@ -1064,6 +1064,27 @@ def test_text_before_any_font_is_selected_takes_the_default_font():
     assert drawn(words, **options) == drawn(*large, embedded, **options) == configured != system
 
 
+@pytest.mark.parametrize("values", [(700, 150), (700 << 16, 150 << 16), (1000, 300), (700,), (700, 150, *(5,) * 14)])
+def test_the_axis_values_of_a_font_record_change_nothing(values):
+    fonts = FontCollection([FontFace.from_path(Path(__file__).parents[2] / "fonts/axes.ttf")])
+    font = LogFont(height=-40, face_name="Pillow WMF Axes".encode("utf-16-le").ljust(64, b"\0"))
+    string = "AB".encode("utf-16-le")
+    words = text.ExtTextOutW((0, 0, -1, -1), 2, 0.0, 0.0, 2, 2, 2, 76, 0, (0, 0, -1, -1), 0, string)
+
+    def played(*values):
+        design = bytes(256) + struct.pack(f"<II{len(values)}i", 0x08007664, len(values), *values)
+        records = [variable.ExtCreateFontIndirectW(1, font, design), fixed.SelectObject(1), words]
+        metafile = Metafile.build(records, frame=UNIT_FRAME)
+        context, trace = RasterContext(64, 64, fonts=fonts), TraceContext()
+        for target in context, trace:
+            assert play(metafile, target, rect=(0, 0, 128, 128)) == ()
+        return trace.calls, context.image.tobytes()
+
+    calls, picture = played(*values)
+    assert (calls, picture) == played()
+    assert set(picture) > {0xFF}
+
+
 def test_comments_without_an_enhanced_metafile_format_do_not_play():
     inner = Metafile.build([fixed.Rectangle(0, 0, 100, 100)], frame=(0, 0, 2000, 2000)).to_bytes()
     trace = TraceContext()
