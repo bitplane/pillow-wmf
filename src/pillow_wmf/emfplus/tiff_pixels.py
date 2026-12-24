@@ -34,6 +34,7 @@ from .jpeg_files import (
     samples_of,
     samplings,
     scanned,
+    up_to_end,
     with_component,
 )
 from .light import COLOR_STEPS, GREY_STEPS
@@ -193,8 +194,7 @@ def _jpeg_strip(part: bytes, tables: bytes, kind: Samples, size: tuple[int, int]
         raise DamagedImage("a TIFF image in JPEG of another size")
     # The decoder needs no more rows than the strip has, but blends the last ones with those after them.
     part = first_rows(part, min(size[1] + 2, height))
-    tables = b"".join(tables[start:end] for _, start, end in parts_of(tables))
-    image, *others = _jpeg_pictures(part[:2] + tables + part[2:], kind)
+    image, *others = _jpeg_pictures(_with_tables(part, tables), kind)
     if kind.count in (1, 3, 4):
         return image.tobytes()
     planes = [*image.split(), *(plane for other in others for plane in other.split()[1:])]
@@ -256,23 +256,28 @@ def _in_size(pieces: Layout) -> bool:
 
 
 def _read_on(found: Directory, kind: Samples, pieces: Layout) -> Layout:
-    """With the JPEG files that end early as Windows reads them. It draws only the last strip or tile of these."""
+    """With the JPEG files that end early as Windows reads them. All are read into one buffer, where the bytes of those
+    before go on after a shorter one. If no end of the image is there either, it draws only the last strip or tile."""
     stored, tables = list(pieces.stored), _jpeg_tables(found, pieces)
-    sizes = [(pieces.width, -(-size // pieces.row)) for size in pieces.sizes]
-    changed = [
-        read_on(part, tables, size) if (frame_size(part) or (0,))[0] == size[0] else part
-        for part, size in zip(stored, sizes, strict=True)
-    ]
-    if changed == stored:
-        return pieces
-    for part, longer, (width, height) in zip(stored[:-1], changed, sizes, strict=False):
-        if longer == part:
+    changed, buffer = list(stored), bytearray()
+    for index, (part, size) in enumerate(zip(stored, pieces.sizes, strict=True)):
+        buffer[: len(part)] = part
+        if up_to_end(part)[1]:
             continue
-        # What Windows does if only the end is missing was not seen.
-        size = width, min(height, frame_size(part)[1])
-        if _jpeg_strip(part, tables, kind, size) != _jpeg_strip(longer, tables, kind, size):
+        charge_bitmap_work(len(buffer))
+        data, ended = up_to_end(bytes(buffer))
+        size = pieces.width, -(-size // pieces.row)
+        if (frame_size(data) or (0,))[0] != size[0]:
+            continue
+        if not ended and index < len(stored) - 1:
             raise DamagedImage("a TIFF image in JPEG with a strip that ends early before others")
-    return _with_stored(pieces, changed)
+        # In the middle of other data may be what is no code, and libjpeg passes fewer bits then than Windows.
+        changed[index] = with_scans_apart(_with_tables(data, tables), 1) if ended else read_on(data, tables, size)
+    return pieces if changed == stored else _with_stored(pieces, changed)
+
+
+def _with_tables(part: bytes, tables: bytes) -> bytes:
+    return part[:2] + b"".join(tables[start:end] for _, start, end in parts_of(tables)) + part[2:]
 
 
 def _with_stored(pieces: Layout, parts: list[bytes]) -> Layout:
