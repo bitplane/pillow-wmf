@@ -272,6 +272,24 @@ def test_the_host_has_the_same_designs_for_gdi_plus():
     assert designs(fonts, family) == ["600 600", "600 600", "400/ 600", "600/ 600"]
 
 
+@pytest.mark.parametrize(
+    "weights, expected",
+    [
+        # Upright bold text has the default design, though a style is bold already.
+        ((300, 500, 600), ["300* 300", "400+ 300", "300* 300", "600* 600"]),
+        ((400, 700), ["400* 400", "400+ 400", "400* 400", "700* 700"]),
+    ],
+)
+def test_a_variable_font_with_only_italic_styles(load_script, weights, expected):
+    script = load_script("style_font.py")
+    axes = script["WEIGHT"], script["ITALIC"]
+    places = {"wght": [{"nominalValue": 400, "rangeMinValue": 100, "rangeMaxValue": 900, "name": "Regular"}]}
+    places["ital"] = [script["plain"](0, "Roman"), {"value": 1, "name": "Italic"}]
+    instances = {f"W{weight}": (weight, 1) for weight in weights}
+    script["FONTS"]["sloped"] = script["Styled"]("Styles Sloped", instances, places, axes)
+    assert designs(FontCollection([FontFace(script["style_font"]("sloped"))]), "Styles Sloped") == expected
+
+
 @pytest.mark.parametrize("postscript", [False, True])
 @pytest.mark.parametrize("weight, advance, ink", [(549, 475, (50, 180)), (599, 499, (50, 190))])
 def test_places_on_an_axis_have_16_bits(load_script, postscript, weight, advance, ink):

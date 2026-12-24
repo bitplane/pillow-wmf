@@ -467,8 +467,8 @@ class SystemFontCollection(FontCollection):
     def _listed_faces(self):
         return (entry for entry in self.inventory if entry.member is not None)
 
-    def face_alike(self, face, weight):
-        found = face if weight == face.member.weight else self.alike(face)[weight]
+    def face_alike(self, face, kind):
+        found = face if kind == (face.member, face.italic) else self.alike(face)[kind]
         return self._load(found) or face if isinstance(found, InstalledFace) else found
 
     def slanted_alike(self, face, request):
@@ -522,6 +522,7 @@ class SystemFontCollection(FontCollection):
                 face.italic != italic,
                 weight_cost(face.weight, weight, bold_from=face.bold_from),
                 name,
+                (False, 0.0) if face.member is None else face.member.stretched,
                 str(face.path),
                 face.index,
             )
