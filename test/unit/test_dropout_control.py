@@ -8,7 +8,7 @@ import pytest
 from pillow_wmf import FontFace
 from pillow_wmf.font_queries import controls_scan, deciding
 from pillow_wmf.freetype_face import dropout_control
-from pillow_wmf.outline_scan import scan_outline, smoothed_mask
+from pillow_wmf.outline_scan import scan_contours, scan_outline, smoothed_mask
 from pillow_wmf.smoothing import GRAY_SAMPLES
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
@@ -25,6 +25,8 @@ SMART_TIPS, SMART_NO_TIPS = ({**control, "smart": True} for control in (TIPS, NO
 # Two squares that make a glyph wider and higher than its stroke.
 SQUARES = [[(at, at), (at + 64, at), (at + 64, at + 64), (at, at + 64)] for at in (0, 256)]
 SQUARE_PIXELS = {(0, 0), (4, 4)}
+# A point that gives a glyph's bitmap a row and a column of pixels, whatever its strokes miss.
+ROOM = [(100, 100)]
 
 
 def rows(glyph):
@@ -240,18 +242,12 @@ def test_cleartype_has_no_smart_dropout_control_down_the_columns(smoothing, move
     assert (plain != smart) == moves
 
 
-@pytest.mark.parametrize(
-    ("arcs", "column"),
-    # The strokes are 120.6 to 135.6: whole 64ths are 121 and 136 on lines, and 120 and 135 on arcs.
-    [(False, 2), (True, 1)],
-)
-def test_smart_dropout_control_takes_the_ends_on_arcs_down(arcs, column):
-    left, right = Fraction(1206, 10), Fraction(1356, 10)
-    # Arcs whose control points are on the straight line between their ends.
-    down, up = ([(left, 160, 0)], [(right, 160, 0)]) if arcs else ([], [])
-    stroke = [(left, 84), *down, (left, 236), (right, 236), *up, (right, 84)]
-    covered = scan_outline([stroke, *SQUARES], closed=True, smart=True)
-    assert covered == {(column, row) for row in (1, 2, 3)} | SQUARE_PIXELS
+@pytest.mark.parametrize(("halved", "column"), [(True, 1), (False, 2)])
+def test_smart_dropout_control_halves_arcs_in_whole_64ths(halved, column):
+    """The middle of the stroke is just right of the border between two pixels, and that of the points found left."""
+    left, right = [(100, 84), (112, 173, 0), (122, 236)], [(140, 236), (130, 173, 0), (118, 84)]
+    covered = scan_outline([left + right, *SQUARES], closed=True, smart=True, halved=halved)
+    assert covered == {(1, 1), (1, 2), (column, 3)} | SQUARE_PIXELS
 
 
 def test_smart_dropout_control_stays_in_the_glyph():
@@ -282,11 +278,28 @@ def test_a_stroke_that_reaches_the_next_line_has_no_tip_there():
 def test_an_edge_on_the_next_line_counts_where_the_outline_turns_clockwise():
     # The bar's top edge lies on the centres of row 1.
     bar = [(40, 96), (60, 96), (60, 300), (40, 300)]
-    assert scan_outline([bar], closed=True, stubs=False) == {(1, 2), (1, 3)}
-    assert scan_outline([bar[::-1]], closed=True, stubs=False) == {(1, 3)}
+    assert scan_outline([bar], closed=True, stubs=False, points=ROOM) == {(1, 2), (1, 3)}
+    assert scan_outline([bar[::-1]], closed=True, stubs=False, points=ROOM) == {(1, 3)}
 
 
 def test_a_stroke_without_any_width_loses_only_its_tips():
     down, across = [(40, 20), (40, 236)], [(20, 40), (236, 40)]
-    assert scan_outline([down], closed=True, stubs=False) == {(1, 1), (1, 2)}
-    assert scan_outline([across], closed=True, stubs=False) == {(1, 0), (2, 0)}
+    assert scan_outline([down], closed=True, stubs=False, points=ROOM) == {(1, 1), (1, 2)}
+    assert scan_outline([across], closed=True, stubs=False, points=ROOM) == {(1, 1), (2, 1)}
+
+
+def test_a_glyph_that_misses_the_centres_of_every_column_or_row_keeps_its_tips():
+    stem = [(40, 20), (60, 20), (60, 236), (40, 236)]
+    dash = [(y, x) for x, y in stem]
+    assert scan_outline([stem], closed=True, stubs=False) == {(1, row) for row in range(4)}
+    assert scan_outline([dash], closed=True, stubs=False) == {(column, 0) for column in range(4)}
+
+
+def test_control_points_off_an_outline_can_reach_a_column_that_its_curves_miss():
+    """A lens between 37 and 55 whose control points are at 28 and 64: it is in the first column and has tips."""
+    lens = [((46, 4), 1), ((28, 180), 0), ((46, 358), 1), ((64, 180), 0)]
+    contours = scan_contours([lens])
+    assert scan_outline(contours, closed=True, stubs=False) == {(0, row) for row in range(1, 5)}
+    assert scan_outline(list(contours), closed=True, stubs=False) == {(1, row) for row in range(6)}
+    moved = scan_outline(contours.moved(64), closed=True, stubs=False)
+    assert moved == {(1, row) for row in range(1, 5)}

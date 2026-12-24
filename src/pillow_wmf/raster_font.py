@@ -260,7 +260,7 @@ class RasterFont(RealizedFont):
             grids = offset_grids(scale.turn, cleartype=self.smoothing == "cleartype")
             offsets = self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
         rows = self.cleartype_rows if self.smoothing == "cleartype" else None
-        contours = scaled_contours(self.font.glyph.outline, scale, offsets, rows=rows)
+        contours = scaled_contours(self.font.glyph.outline, scale, offsets, rows=rows, gray=rows is None)
         return contours, sampled_bold(bold_strength(self.pixels_per_em)) if self.synthetic_bold else (0, 0)
 
     def _hinted_glyph(self, index, advance, masks, max_pixels):
@@ -295,7 +295,10 @@ class RasterFont(RealizedFont):
         if bold and self.smoothing and samples is None and not repeats:
             # Instructions have fitted the outline whose samples simulated bold smears.
             rows = self.cleartype_rows if cleartype else None
-            samples = device_contours(slot.outline, self.slant * italic, rows=rows), sampled_bold(bold_strength(ppem))
+            samples = (
+                device_contours(slot.outline, self.slant * italic, rows=rows, gray=not cleartype),
+                sampled_bold(bold_strength(ppem)),
+            )
         if bold and not repeats:
             ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
             advance += bool(self.widened and advance)  # An advance that rounds to nothing stays so.
@@ -389,7 +392,7 @@ class RasterFont(RealizedFont):
             return mask.size, mask.bearing, mask.pixels
         # Smoothed ink is sampled as GDI samples it.
         rows = self.cleartype_rows if self.smoothing == "cleartype" else None
-        contours, bold = samples or (device_contours(slot.outline, rows=rows), (0, 0))
+        contours, bold = samples or (device_contours(slot.outline, rows=rows, gray=rows is None), (0, 0))
         return smoothed_mask(
             contours,
             self.smoothing,

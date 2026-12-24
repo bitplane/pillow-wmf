@@ -338,7 +338,8 @@ class GlyphSource(OutlineFont):
         arcs = [contour for contour in map(whole_arcs, contours) if contour]
         if self._scaler().diagonal and not self.postscript:
             arcs = [[(x + 1, *rest) for x, *rest in contour] for contour in arcs]
-        return scan_outline(arcs, closed=self._closed(), points=points, **self._dropout_control(index))
+        # Two of GDI+'s own pictures have wide arcs whose crossings are not those that halving finds.
+        return scan_outline(arcs, closed=self._closed(), points=points, halved=False, **self._dropout_control(index))
 
     def _sampled(self, index: int, max_pixels: int) -> Glyph:
         """A glyph as a mask of samples, which its positions within a pixel share."""
