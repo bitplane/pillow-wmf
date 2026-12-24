@@ -14,7 +14,7 @@ from .constants import (
 from .face_metrics import character_glyph
 from .font_scaler import default_em_height, fix
 from .freetype_face import UnrealizedFont
-from .mapping import CONVERSION_LIMIT
+from .mapping import CONVERSION_LIMIT, rounded
 from .numeric import float32
 from .raster_state import DrawingState
 from .text import DEFAULT_FONT, FontCollection, StockFont
@@ -354,7 +354,7 @@ class TextRealization:
 
     def _logical_em(self, request, face):
         """The height and width of an outline font's em in logical units, under a transform."""
-        m11, _, m21, m22 = (Fraction(value) for value in self._linear_transform())
+        m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
         if request.height:
             em_height = Fraction(face.em_height(request.height))
         else:
@@ -369,6 +369,11 @@ class TextRealization:
                 # A compatible-mode font without a width is as wide as it is
                 # tall on the device, whatever the page's aspect.
                 em_width *= abs(m22 / m11)
+        if request.height > 0 and m22 > 0 and not (m12 or m21 or request.escapement % 3600) and face.rounds_scales:
+            # As for ``FontFace.realize``, whether or not the cell is mirrored from left to right.
+            whole, _ = face.em_for_cell(max(1, rounded(request.height * m22)))
+            em_width *= whole / m22 / em_height
+            em_height = whole / m22
         return em_height, em_width
 
     def _glyph_frame(self, request, face):

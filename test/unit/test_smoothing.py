@@ -15,7 +15,15 @@ from fontTools.ttLib import TTFont
 from pillow_wmf import FontCollection, FontRequest, RasterContext
 from pillow_wmf.font import FontFace
 from pillow_wmf.objects import EncodedText
-from pillow_wmf.outline_scan import flatten, sampled_arcs, scan_contours, scan_outline, smoothed_mask, turning_arcs
+from pillow_wmf.outline_scan import (
+    flatten,
+    sampled_arcs,
+    scan_contours,
+    scan_outline,
+    smoothed_mask,
+    turning_arcs,
+    whole_arcs,
+)
 from pillow_wmf.raster_font import _within_cell
 from pillow_wmf.smoothing import (
     cleartype_levels,
@@ -225,6 +233,13 @@ def test_cleartype_rounds_the_points_it_adds_to_an_outline_to_64ths_of_a_sample(
     assert contour[:4] == [(0, 100), (32, 67, 0), (64, 67), (128, 67, 0)]
 
 
+def test_samples_as_units_round_the_points_added_to_an_outline_too():
+    # The midpoint of 1 and 2 is 1.5, y down, and the arc turns at 66 2/3.
+    assert (1, 1) in whole_arcs([((0, 64), 1), ((0, 1), 0), ((2, 2), 0), ((64, 64), 1)])
+    contour = whole_arcs([((0, 100), 1), ((96, 0), 0), ((192, 200), 1)])
+    assert contour[:4] == [(0, 100), (32, 67, 0), (64, 67), (128, 67, 0)]
+
+
 def test_a_centre_on_an_arc_is_on_its_hollow_side():
     # The middle of the arc, (96, 32), is the centre of the pixel (1, 0).
     bowl = turning_arcs([((0, 0), 1), ((128, 0), 0), ((128, 128), 1), ((0, 128), 1)])
@@ -247,3 +262,9 @@ def test_dropout_control_can_leave_out_the_tips_of_a_glyph():
     bar = [[(40, 20), (60, 20), (60, 236), (40, 236)]]
     assert scan_outline(bar, closed=True) == {(1, row) for row in range(4)}
     assert scan_outline(bar, closed=True, stubs=False) == {(1, 1), (1, 2)}
+
+
+def test_points_off_the_curves_make_room_for_dropout_pixels():
+    # The bar lies right of the first column's centre, which only a point further left brings into the bitmap.
+    bar = [[(40, 20), (60, 20), (60, 236), (40, 236)]]
+    assert scan_outline(bar, closed=True, points=[(20, 100)]) == {(0, row) for row in range(4)}

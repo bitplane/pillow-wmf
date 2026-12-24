@@ -493,7 +493,7 @@ class FontFace:
         height = self.em_height(request.height, sy) if request.height else default_em_height(0, sy) * abs(sy)
         whole, device_scale = None, 1
         if request.height > 0 and self.rounds_scales and not request.escapement % 3600:
-            whole, listed = self._em_for_cell(max(1, rounded(request.height * sy)))
+            whole, listed = self.em_for_cell(max(1, rounded(request.height * sy)))
             if listed:
                 device_scale = Fraction(whole * (self.ascent + self.descent), self.units_per_em) / (request.height * sy)
                 height = whole
@@ -658,7 +658,7 @@ class FontFace:
             em = Fraction(int(em * Fraction(self.units_per_em, self.ascent + self.descent) * 65536), 65536)
         return em
 
-    def _em_for_cell(self, pixels) -> tuple[int, bool]:
+    def em_for_cell(self, pixels) -> tuple[int, bool]:
         """The whole-pixel em of an upright cell in a font with a VDMX table, and whether the table lists it.
 
         It is the first em whose cell is as high, or else the last before a
@@ -729,8 +729,11 @@ class FontFace:
         synthetic_bold=False,
         synthetic_italic=False,
         blank=False,
+        proportional=False,
     ) -> TransformedFont:
         """The face through a notional-to-device matrix: see ``TransformedFont`` for the arguments.
+
+        A ``proportional`` font leaves the face's device metrics (VDMX) out.
 
         Whoever asks for the same font gets the same object, so all that sets
         two apart has to be an argument here, or belong to the face.
@@ -762,7 +765,7 @@ class FontFace:
                 # A quarter turn bounds its bitmaps by the Windows cell.
                 bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent) if quarter else self.bounds,
                 outlined=self._fills_outlines(matrix, smoothing),
-                device_metrics=self.device_metrics if self.rounds_scales else None,
+                device_metrics=self.device_metrics if self.rounds_scales and not proportional else None,
                 average_width=self.average_width,
                 composites=self.composites,
                 postscript=not self.truetype,
@@ -774,7 +777,7 @@ class FontFace:
                 whole_pixels=self.scaled_widths.whole_pixels,
             )
 
-        styles = synthetic_bold, synthetic_italic, blank
+        styles = synthetic_bold, synthetic_italic, blank, proportional
         return self._kept((matrix, smoothing, advance_matrix, unit_matrix, reversed_escapement, *styles), realized)
 
     def _kept(self, key, realize):
