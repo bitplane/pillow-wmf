@@ -256,8 +256,12 @@ class RasterFont(RealizedFont):
         ``smoothing``), and scales the outline as for any bold: above 50 pixels per em, a little smaller.
         """
         units = self.font.units_per_EM
+        across, down = Fraction(self.advance_fixed), Fraction(self.pixels_per_em, units)
+        if self.smoothing == "cleartype" and self.square_em:
+            # Letters keep their proportions where the em was rounded. No picture tells for gray smoothing.
+            across = down
         scale = scaler(
-            (Fraction(self.advance_fixed), 0, 0, -Fraction(self.pixels_per_em, units)),
+            (across, 0, 0, -down),
             units,
             slant=self.slant * self.synthetic_italic,
             embolden=bool(self.synthetic_bold),
@@ -283,8 +287,9 @@ class RasterFont(RealizedFont):
         ppem = self.pixels_per_em or self.font.size.y_ppem
         sampled_end = samples = None
         if cleartype and not bold:
-            # Instructions that turn themselves off leave the plain outline.
-            sampled_end = self._sampled_end(index, self.hinted and (masks is None or masks is not self.plain_masks))
+            # Instructions that turn themselves off leave the plain outline, but not the ink of a stretched glyph.
+            off = masks is not None and masks is self.plain_masks and self.square_em
+            sampled_end = self._sampled_end(index, self.hinted and not off)
         if self.smoothing and not (bold and italic) and self.pixels_per_em and not self.hinted:
             samples = self._driver_samples(index)
         plain = PlainOutline.load(self.font, index) if self.postscript else None
