@@ -22,6 +22,7 @@ from .font_tables import (
     LaterTables,
     NumberedFont,
     OutlineBoxes,
+    StandardStems,
     TrueTypeBoxes,
     font_number,
     italic_angle,
@@ -168,7 +169,7 @@ class FontFace:
             self.design_advances = {i: advance for i, (advance, _) in font["hmtx"].metrics.items()}
             # Glyphs with more points or contours than maxp allows; text with one draws nothing.
             self.overflowing = frozenset()
-            self.composites = None
+            self.composites = self.standard_stems = None
             if outlines == "glyf":
                 boxes = TrueTypeBoxes(font)
                 self.hinted = "fpgm" in font or boxes.instructed()
@@ -178,6 +179,7 @@ class FontFace:
                     self.overflowing = boxes.exceeding(maxp.maxPoints, maxp.maxContours)
             else:
                 boxes = OutlineBoxes(self.data, self.index, self.family, outlines)
+                self.standard_stems = StandardStems.read(font, outlines)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
             # Black boxes along the baseline: the left side bearing to it plus the box width.
@@ -527,11 +529,20 @@ class FontFace:
             blank=size.blank,
             composites=self.composites,
             postscript=not self.truetype,
+            standard_stems=self.standard_stems,
             simulated_slant=self.simulated_slant,
             turned=self.turned,
             whole_pixels=self.scaled_widths.whole_pixels,
             **options,
         )
+
+    def _fills_outlines(self, matrix, smoothing) -> bool:
+        """Whether GDI fills the glyphs as outlines. A font with PostScript outlines counts its Windows cell, where that
+        is larger than its box."""
+        left, bottom, right, top = self.bounds
+        if not self.truetype:
+            bottom, top = min(bottom, -self.descent), max(top, self.ascent)
+        return fills_outlines(device_box((left, bottom, right, top), matrix), smoothing)
 
     def _outlines(self, size, *, forced=False):
         """The font as filled outlines, at sizes where GDI makes no glyph bitmaps, or ``forced``; otherwise None.
@@ -540,7 +551,7 @@ class FontFace:
         driver slants the outline through its matrix, as it turns one, and smears the samples as upright (see
         ``sampled_bold``).
         """
-        outlined = forced or fills_outlines(device_box(self.bounds, size.matrix), size.smoothing)
+        outlined = forced or self._fills_outlines(size.matrix, size.smoothing)
         styled = size.bold and size.italic and size.smoothing and not self.hinted
         if not (outlined or size.escapement or styled):
             return None
@@ -732,11 +743,12 @@ class FontFace:
                 blank=blank,
                 # A quarter turn bounds its bitmaps by the Windows cell.
                 bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent) if quarter else self.bounds,
-                outlined=fills_outlines(device_box(self.bounds, matrix), smoothing),
+                outlined=self._fills_outlines(matrix, smoothing),
                 device_metrics=self.device_metrics if self.rounds_scales else None,
                 average_width=self.average_width,
                 composites=self.composites,
                 postscript=not self.truetype,
+                standard_stems=self.standard_stems,
                 simulated_slant=self.simulated_slant,
                 turned=self.turned,
                 strike=self.strike(matrix, smoothing=smoothing, italic=synthetic_italic, bold=synthetic_bold),
@@ -829,6 +841,7 @@ class FontFace:
             synthetic_italic=size.italic,
             slant=slant,
             postscript=not self.truetype,
+            standard_stems=self.standard_stems,
             scan_masks=scan_masks,
             plain_masks=plain_masks,
             plain_scale=tuple(64 * float(pixels) / units for pixels in (plain_width, whole)),
@@ -838,6 +851,7 @@ class FontFace:
             outlines=outlines,
             turned_masks=turned_masks,
             ink_window=self._ink_window(size, mask_width),
+            gray_window=self._gray_window(across, italic=size.italic),
             overflowing=self.overflowing,
             # The same scaler as the glyphs'.
             path_outlines=outlines or self._transformed(size, fitted),
@@ -856,10 +870,13 @@ class FontFace:
         if not self.truetype:
             # The height is rounded as a whole. One part is rounded on its own and leaves the other the rest.
             scale = Fraction(size.height) / self.units_per_em
-            ascent, descent, height = (
-                rounded(units * scale) for units in (self.ascent, self.descent, self.ascent + self.descent)
-            )
-            return (ascent, height - ascent) if self.turned else (height - descent, descent)
+            height = rounded((self.ascent + self.descent) * scale)
+            if self.turned:
+                ascent = rounded(self.ascent * scale)
+                return ascent, height - ascent
+            # Below the baseline halves go up, but only those that single precision leaves exact.
+            descent = -rounded(Fraction(float32(-self.descent * float32(scale))))
+            return height - descent, descent
         ascent, bottom = self.device_metrics.get(size.whole, cell)
         return ascent, -bottom
 
@@ -899,6 +916,15 @@ class FontFace:
         start, end = (left >> 4) - 2, ((right + 15) >> 4) + 1
         bold = max(0, 2 * size.whole - 1) // 100 + 1 if size.bold else 0
         return start, end, max(10, ((end - start + bold + 7) & ~7) >> 2)
+
+    def _gray_window(self, across, *, italic):
+        """The columns that smoothed glyphs of upright PostScript outlines keep: whole pixels nearest to head's box,
+        which simulated italic slants."""
+        if self.truetype:
+            return None
+        lean = Fraction(self.simulated_slant * bool(italic), 0x10000)
+        left, bottom, right, top = self.bounds
+        return rounded((left + lean * bottom) * across), rounded((right + lean * top) * across), inf
 
     def _rules(self, size, underline, strikeout):
         """The position and thickness, in pixels, of each rule text is drawn with."""

@@ -49,7 +49,8 @@ Grayscale (ANTIALIASED_QUALITY)
     sum truncates. In a run that paints its own background the channels blend
     in a gamma instead (see ``opaque_gray_channel``). Simulated bold along the device axes adds the counts, up to
     16, of the pixels that it reaches from: across, then down. Where glyphs of a string overlap, their levels' bits are
-    ORed before they blend.
+    ORed before they blend. Of PostScript outlines a count is its own level, up to 15, and more than that where the
+    font's stems are thinner than a pixel.
 """
 
 from collections import defaultdict
@@ -343,11 +344,11 @@ def _added(lines, reach):
     }
 
 
-def gray_levels(runs, bold=(0, 0), window=None) -> tuple[tuple[int, int], tuple[int, int], bytes]:
+def gray_levels(runs, bold=(0, 0), window=None, covering=None) -> tuple[tuple[int, int], tuple[int, int], bytes]:
     """A grayscale glyph from the runs of samples an outline covers, as (row, start, stop) with four columns and
     four rows a pixel: its size, the offset of its first pixel and its levels, a byte a pixel. ``bold`` is how many
     pixels simulated bold smears it right and down (left and up if negative). It is cut to a ``window`` of columns as
-    ``cleartype_levels`` cuts them. See the module."""
+    ``cleartype_levels`` cuts them. ``covering`` is ``covering_samples`` for PostScript outlines. See the module."""
     runs = list(runs)
     if not runs:
         return (0, 0), (0, 0), b""
@@ -368,7 +369,29 @@ def gray_levels(runs, bold=(0, 0), window=None) -> tuple[tuple[int, int], tuple[
         return (0, 0), (0, 0), b""
     # A pixel that one sample covers is in the glyph's bitmap, at level 0: hold each count until the box is cut.
     size, (left, top), held = _box(counts, width, 1)
-    return size, (left + first, top), bytes(max(count - 1, 0) for count in held)
+    if covering is None:
+        levels = (max(count - 1, 0) for count in held)
+    else:
+        levels = (min((32 * count + covering) // (2 * covering), GRAY_LEVELS) for count in held)
+    return size, (left + first, top), bytes(levels)
+
+
+def smeared_samples(runs, pixels, window=None):
+    """``runs`` as ``gray_levels`` takes them, each reaching so many ``pixels`` further right once they are cut to the
+    ``window`` of columns: simulated bold of PostScript outlines."""
+    if window is not None and runs:
+        start, end, reach = window
+        first, last = min(start for _, start, _ in runs), max(stop for *_, stop in runs)
+        if start - first // GRAY_SAMPLES > reach or (last - 1) // GRAY_SAMPLES + 1 - end > reach:
+            return []
+        runs = [(row, max(a, GRAY_SAMPLES * start), min(b, GRAY_SAMPLES * end)) for row, a, b in runs]
+    smeared = []
+    for row, start, stop in sorted(run for run in runs if run[1] < run[2]):
+        stop += GRAY_SAMPLES * pixels
+        if smeared and smeared[-1][0] == row and smeared[-1][2] >= start:
+            start = smeared.pop()[1]
+        smeared.append((row, start, stop))
+    return smeared
 
 
 @lru_cache(maxsize=2)
