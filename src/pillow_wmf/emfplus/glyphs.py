@@ -29,7 +29,7 @@ from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
 from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, whole_arcs
-from ..postscript_outline import PlainOutline, reaches_a_row, stem_darkening
+from ..postscript_outline import PlainOutline, paints_touched, reaches_a_row, stem_darkening
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
 
@@ -152,6 +152,11 @@ def _extent(contours) -> tuple[tuple[int, int], tuple[int, int]]:
 # Parts of a 64th of a sample in which bold outlines are moved.
 FINER = 256
 
+# How much bolder PostScript letters get at an angle, and upwards if they are slanted, in thousandths of the em. Found by
+# measuring.
+TURNED_PER_MILLE = 21
+SLANTED_PER_MILLE = 22
+
 
 def _contours(outline) -> list[list[tuple[int, int, int]]]:
     """The points of a FreeType outline, and whether each is on its curves."""
@@ -240,7 +245,7 @@ class GlyphSource(OutlineFont):
 
     def _smeared(self) -> bool:
         """Up to 50 pixels per em, bold repeats the bitmap, but not in the gray text of TrueType outlines."""
-        if self._widens():
+        if self.postscript:
             return self.embolden and 0 < self._pixels_up() <= 50
         return self.embolden and 0 < self.pixels <= 50 and self.smoothing is not Smoothing.GRAY
 
@@ -275,7 +280,19 @@ class GlyphSource(OutlineFont):
 
     def _touched(self) -> bool:
         """Larger bold PostScript letters paint every sample that they touch."""
-        return self.postscript and self.fitted and self.embolden and not self._smeared()
+        if not self.postscript or not self.embolden or self._smeared():
+            return False
+        if self._sideways_cleartype():
+            return paints_touched(self._pixels_up(), self.smoothing.across)
+        return self.fitted or self._placed_first()
+
+    def _placed_first(self) -> bool:
+        """Whether PostScript letters are turned or slanted before they get bolder."""
+        xx, xy, yx, yy = self.em
+        return self.postscript and (self.oblique or not (xx > 0 and yy > 0 and not xy and not yx))
+
+    def _sideways_cleartype(self) -> bool:
+        return self.smoothing is Smoothing.CLEAR_TYPE and not (self.em[0] or self.em[3])
 
     def _bolder(self, contours):
         """Upright PostScript outlines get bolder by whole samples, not pixels, by half on each side."""
@@ -287,6 +304,31 @@ class GlyphSource(OutlineFont):
         turned = postscript_turned(contours)
         bold = embolden(contours, FINER * (right + 1), FINER * max(0, up), grid_fitted=False, turned=turned)
         return [[(Fraction(x, across), Fraction(y, down), on) for x, y, on in contour] for contour in bold]
+
+    def _bolder_on_device(self, index: int, contours, across: int, down: int):
+        """PostScript outlines get bolder to the right of the device and up, wherever the top of the letters is.
+
+        ``contours`` have so many samples a pixel ``across`` and ``down``. Which way they run is that of the letter as it is designed.
+        """
+        xx, xy, yx, yy = self.em
+        pixels = self._pixels_up()
+        if self._sideways_cleartype():
+            right, up = Fraction(pixels * across, 100), 0
+        elif (xx or yy) and (xy or yx):
+            right, up = (Fraction(TURNED_PER_MILLE * pixels * samples, 1000) for samples in (across, down))
+        else:
+            right, up = bold_strength(pixels * across) + 1, max(0, bold_strength(pixels * down))
+            if self.oblique and xx > 0 and yy > 0:
+                up = SLANTED_PER_MILLE * pixels * down // 1000
+        with self._lock:
+            design = raw_contours(PlainOutline.load(self._ft_face(), index), self.pieces)
+        against = postscript_turned([[(*point, on) for point, on in contour] for contour in design])[:1]
+        if xx * yy < xy * yx:
+            against = [not way for way in against]
+        finer = [[(round(x * FINER), round(-y * FINER), on) for (x, y), on in contour] for contour in contours]
+        strengths = round(FINER * right), round(FINER * up)
+        bold = embolden(finer, *strengths, grid_fitted=False, turned=against * len(finer))
+        return [[((Fraction(x, FINER), Fraction(-y, FINER)), on) for x, y, on in contour] for contour in bold]
 
     def _pixels_down(self) -> int:
         return max(abs(self.em[2]), abs(self.em[3])) + 0x8000 >> 16
@@ -407,6 +449,9 @@ class GlyphSource(OutlineFont):
 
     def _sample_contours(self, index: int, across: int, down: int, *, bold: bool):
         """A glyph's contours of (point, on-curve) pairs, y down, in 64ths of samples, so many a pixel."""
+        if bold and not self._smeared() and self._placed_first():
+            contours = self._sample_contours(index, across, down, bold=False)
+            return self._bolder_on_device(index, contours, across, down) if contours else []
         if self.hinted and self.fitted:
             loaded = self._load(index, bold=bold)
             contours = [] if loaded is None else raw_contours(loaded[1], self.pieces)
@@ -455,8 +500,8 @@ class GlyphSource(OutlineFont):
         (left, top), samples = mask.bearing, Image.frombytes("L", mask.size, mask.pixels)
         left, top = left + across, top + down
         if self._smeared() and not self._widens():
-            # It does so for a pixel along the baseline.
-            xx, xy, _, _ = self.em
+            # It does so for a pixel along the baseline, or to the right if the outline is PostScript.
+            xx, xy, _, _ = (1, 0, 0, 0) if self.postscript else self.em
             reach = sign(xx) * smoothing.across, -sign(xy) * smoothing.down
             samples, left, top = repeated(samples, *reach), left + min(0, reach[0]), top + min(0, reach[1])
         if smoothing is not Smoothing.NONE:
