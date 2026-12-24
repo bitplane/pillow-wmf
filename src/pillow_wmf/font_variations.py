@@ -18,6 +18,8 @@ from .font_tables import NumberedFont, font_number, reading_font, style_location
 # Names that a family's name goes without, as LOGFONT has members for them.
 MEMBERS = frozenset(("regular", "bold", "italic", "bold italic"))
 ELIDABLE = 0x2
+# The most instances times names that are looked at. Fonts have some hundreds of the one and tens of the other.
+COMPARED = 1 << 20
 LAYOUT = ("GDEF", "GSUB", "GPOS", "BASE", "JSTF")
 # The version of a layout table that has other features for some designs.
 VARIED = b"\0\1\0\1"
@@ -49,6 +51,8 @@ def named_styles(font: NumberedFont) -> tuple[NamedStyle, ...]:
         with reading_font():
             table, instances = font["STAT"].table, font["fvar"].instances
             if not table.DesignAxisRecord or not table.AxisValueArray:
+                return ()
+            if len(instances) * len(table.AxisValueArray.AxisValue) > COMPARED:
                 return ()
             styles = [_style(font, number, style_location(font, number)) for number in range(1, len(instances) + 1)]
             if all(style.suffix for style in styles):

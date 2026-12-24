@@ -177,7 +177,7 @@ def test_probe_draws_every_picture(load_script, monkeypatch, tmp_path, capsys):
 
     @contextmanager
     def installed(paths):
-        yield {emfplus_fonts.font_family(path) for path in paths}
+        yield set().union(*map(emfplus_fonts.font_families, paths))
 
     monkeypatch.setattr(names["native"], "render_emf_plus", render)
     monkeypatch.setattr(names["emfplus_fonts"], "installed_fonts", installed)
@@ -188,6 +188,6 @@ def test_probe_draws_every_picture(load_script, monkeypatch, tmp_path, capsys):
     assert len(list(tmp_path.iterdir())) == 2 * count
     assert {family for _, _, *families in drawn for family in families} == {
         FAMILY,
-        *(emfplus_fonts.font_family(path) for path in emfplus_fonts.STRING_FONTS),
+        *set().union(*map(emfplus_fonts.font_families, emfplus_fonts.STRING_FONTS)),
         "Liberation Sans",
     }

@@ -32,6 +32,7 @@ from pillow_wmf.binary import FormatError
 from pillow_wmf.emfplus import ObjectAssembler, payloads
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.system import Object
+from pillow_wmf.font_variations import named_styles
 
 KEY = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"
 FOLDER = Path(__file__).resolve().parents[1] / "test/fonts"
@@ -149,10 +150,19 @@ def font_family(path: Path) -> str:
         return font["name"].getDebugName(1)
 
 
+def font_families(path: Path) -> set[str]:
+    """That family and those that its named styles have, if it is a variable font."""
+    from fontTools.ttLib import TTFont
+
+    family = font_family(path)
+    with TTFont(path, lazy=True) as font:
+        return {family, *(style.family(family) for style in named_styles(font))}
+
+
 def fonts_for(sources, paths) -> list[Path]:
     """Those of the font files, rasters left out, whose families some EMF of ``sources`` names."""
     needed = set().union(*map(metafile_families, sources))
-    return [path for path in paths if path.suffix.lower() != ".fon" and font_family(path) in needed]
+    return [path for path in paths if path.suffix.lower() != ".fon" and font_families(path) & needed]
 
 
 class Com:
@@ -316,7 +326,7 @@ def installed_fonts(paths):
             with DirectWrite() as write:
                 if wrong := wrong_files(families, write):
                     raise RuntimeError(f"DirectWrite does not find these fonts where they are: {wrong}")
-                yield frozenset(families)
+                yield frozenset().union(*map(font_families, families.values()))
         finally:
             _forget(key)
             wait_for_gdi(before)

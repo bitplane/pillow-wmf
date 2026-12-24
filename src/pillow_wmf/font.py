@@ -901,8 +901,12 @@ class StyledFace:
 
     @cached_property
     def _made(self) -> FontFace:
-        face = FontFace(self._font.data, index=self._font.index | self._number << 16)
-        face.family = self.family
+        try:
+            face = FontFace(self._font.data, index=self._font.index | self._number << 16)
+        except FormatError:
+            # The design cannot be used, though the default one can.
+            face = copy(self._font)
+        face.family, face.weight, face.italic = self.family, self.weight, self.italic
         return face
 
     @property
