@@ -139,7 +139,7 @@ def program(
 ):
     """The text of a font and the part that is encrypted. Charstrings may be bytes instead of words.
 
-    With ``stroke`` its letters are lines of that width along the outlines.
+    With ``stroke`` its letters are lines of that width along the outlines. It does not say how wide where that is "".
     """
     if encoding is None:
         codes = "/Encoding StandardEncoding def"
@@ -147,6 +147,9 @@ def program(
         entries = "\n".join(f"dup {code} /{name} put" for code, name in encoding.items())
         codes = f"/Encoding 256 array\n0 1 255 {{1 index exch /.notdef put}} for\n{entries}\nreadonly def"
     name = family.replace(" ", "")
+    painted = "/PaintType 0 def" if stroke is None else "/PaintType 2 def"
+    if stroke not in (None, ""):
+        painted += f"\n/StrokeWidth {stroke} def"
     clear = f"""%!PS-AdobeFont-1.0: {name} 001.000
 11 dict begin
 /FontInfo 9 dict dup begin
@@ -160,7 +163,7 @@ def program(
 end readonly def
 /FontName /{name} def
 {codes}
-{"/PaintType 0 def" if stroke is None else f"/PaintType 2 def\n/StrokeWidth {stroke} def"}
+{painted}
 /FontType 1 def
 /FontMatrix [0.001 0 0 0.001 0 0] readonly def
 /FontBBox {{0 -10 700 920}} readonly def
