@@ -118,6 +118,8 @@ def test_rgb_to_mono_is_exact_colour_matching():
     values = bytes(channel for gray in range(256) for channel in (gray, gray, gray))
     result = RGBBitmap(256, 1, values).monochrome()
     assert result.pixels == bytes(255 * 3) + b"\xff\xff\xff"
+    almost = b"\xfe\xff\xff\xff\xfe\xff\xff\xff\xfe"
+    assert RGBBitmap(1, 4, almost + b"\xff" * 3).monochrome().pixels == bytes(9) + b"\xff" * 3
 
 
 def test_indexed_to_mono_makes_one_entry_white():

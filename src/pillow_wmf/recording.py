@@ -95,6 +95,11 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     def charge_work(self, units: int) -> None:
         self.drawing.charge_work(units)
 
+    def fail(self, call: Call) -> None:
+        self._check_usable()
+        self.recorder.fail(call)
+        self._backend_revisions = tuple(backend._revision for backend in self._backends)
+
     def is_null_object(self, handle: Handle) -> bool:
         known = handle.owner is self and handle in self._handles
         return known and self.drawing.is_null_object(self._handles[handle][0])
@@ -127,11 +132,11 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     def prepare(self, call: Call) -> PreparedCall:
         token = super().prepare(call)
         call = token.call
-        drawing = self.drawing.prepare(Call.make(call.name, **self._arguments(call, 0)))
+        drawing = self.drawing.prepare(Call.unchecked(call.name, **self._arguments(call, 0)))
         arguments = self._arguments(call, 1)
         recording = None
         if arguments is not None and not drawing.null_object:
-            recording = self.recorder.prepare(Call.make(call.name, **arguments))
+            recording = self.recorder.prepare(Call.unchecked(call.name, **arguments))
             if recording.null_object:
                 raise ValueError(f"The drawing and recording contexts disagree on whether {call.name} creates")
         return replace(token, payload=(drawing, recording))

@@ -10,6 +10,7 @@ from collections.abc import Iterable
 from copy import copy
 from dataclasses import dataclass, field, replace
 from functools import cached_property, lru_cache
+from io import BytesIO
 from itertools import takewhile
 from pathlib import Path
 
@@ -30,7 +31,7 @@ from .text import (
     keeps_family,
     symbol_substitute,
 )
-from .text_encoding import decode_codepage
+from .text_encoding import decode_codepage, private_use
 
 # Windows raster font modules and bare raster fonts.
 RASTER_SUFFIXES = {".fon", ".fnt"}
@@ -145,7 +146,7 @@ class InstalledFace:
     raster: bool = False
     # Whether the outlines are PostScript (CFF) ones.
     postscript: bool = False
-    # What a raster face maps, which its whole module has been read for.
+    # What a face maps that has been read already, as raster faces are with their whole module.
     characters: Coverage | None = field(default=None, repr=False, compare=False)
 
     @cached_property
@@ -153,7 +154,12 @@ class InstalledFace:
         if self.characters is not None:
             return self.characters
         try:
-            with reading_font(), NumberedFont(self.path, fontNumber=self.index, lazy=True) as font:
+            # fontTools does not close a file that it opened itself and cannot read.
+            with (
+                reading_font(),
+                self.path.open("rb") as file,
+                NumberedFont(file, fontNumber=self.index, lazy=True) as font,
+            ):
                 ranges = character_ranges(font)
                 return Coverage(font.getBestCmap() or ()) if ranges is None else Coverage.of_ranges(ranges)
         except FormatError:
@@ -193,9 +199,9 @@ def _raster_faces(path):
         )
 
 
-def _outline_face(path, index) -> InstalledFace | None:
+def _outline_face(path, index, data=None) -> InstalledFace | None:
     """The installed entry of an outline font, None without outlines or a family name."""
-    with reading_font(), NumberedFont(path, fontNumber=index, lazy=True) as font:
+    with reading_font(), data or path.open("rb") as file, NumberedFont(file, fontNumber=index, lazy=True) as font:
         if not any(tag in font for tag in ("glyf", "CFF ", "CFF2")):
             return None
         family = font["name"].getBestFamilyName()
@@ -315,7 +321,8 @@ class SystemFontCollection(FontCollection):
     is chosen only by its own name and substitutes for no other family; under
     outline-only precisions or transforms it gives way to an outline face, as
     in Windows' mapper; a vector face gives way only for those precisions. Missing
-    glyphs use .notdef after installed Unicode fallbacks have been exhausted.
+    glyphs use .notdef after installed Unicode fallbacks have been exhausted. Those of
+    characters for private use take no fallback, as each font gives them its own meaning.
 
     A missing font is never an error. Where no installed face can stand in,
     bundled ones do: Liberation Sans for text, Wingdings and Symbol fallbacks
@@ -332,6 +339,9 @@ class SystemFontCollection(FontCollection):
     clear_cache() after installing fonts, then construct a new collection.
     Existing jobs retain their inventory snapshot.
     """
+
+    # The characters they cover choose the faces that fill gaps.
+    named_links = False
 
     def __init__(
         self,
@@ -384,6 +394,25 @@ class SystemFontCollection(FontCollection):
         _host_paths.cache_clear()
         _catalogue_snapshot.cache_clear()
         _parsed_face.cache_clear()
+
+    def carrying(self, faces: Iterable[FontFace]) -> "SystemFontCollection":
+        carrying = copy(self)
+        carrying._loaded, carrying._rankings, carrying._chosen = dict(self._loaded), {}, {}
+        entries = []
+        # Of two that are otherwise the same, the later one in the file counts.
+        for number, face in enumerate(reversed(tuple(faces))):
+            # No path, which sorts before those of the host's faces of the same style. Those have the missing glyphs.
+            entry = replace(
+                _outline_face(Path(), face.index, BytesIO(face.data)),
+                index=number,
+                family=face.family,
+                characters=Coverage(character for character, glyph in face.cmap.items() if glyph),
+            )
+            entries.append(entry)
+            carrying._loaded[entry] = copy(face)
+        carrying.inventory = (*entries, *self.inventory)
+        vars(carrying).pop("_families", None)
+        return carrying
 
     def _name(self, request):
         """The family to look for: the requested one, or for the name of vertical faces the one that has them."""
@@ -621,7 +650,12 @@ class SystemFontCollection(FontCollection):
         return None
 
     def covering_face(self, request, codepoint):
-        """The best ranked installed face with a glyph for a character, as the host may differ from Windows."""
+        """The best ranked installed face with a glyph for a character, as the host may differ from Windows.
+
+        None has it for private use, where a glyph of the same code says nothing of what is meant.
+        """
+        if private_use(codepoint):
+            return None
         for entry in self._ranked(request):
             if entry.raster or entry.symbol or codepoint not in entry.coverage:
                 continue
@@ -668,8 +702,13 @@ class SystemFontCollection(FontCollection):
         return decode_codepage(data, self._encoding_for(charset)[0])
 
     def fallback_faces(self, request, face, characters):
-        """The installed faces that cover ``characters``, which ``face`` lacks, each reported, as are those none has."""
+        """The installed faces that cover ``characters``, which ``face`` lacks, each reported, as are those none has.
+
+        Characters for private use mean something else in each font, so none covers them.
+        """
         missing, faces = set(map(ord, characters)), []
+        private = set(filter(private_use, missing))
+        missing -= private
         if not face.symbol:
             for entry in self._ranked(request):
                 if not missing:
@@ -685,7 +724,7 @@ class SystemFontCollection(FontCollection):
                 faces.append(fallback)
                 missing.difference_update(c for c, glyph in fallback.cmap.items() if glyph)
                 self._report(request, fallback, "glyph coverage")
-        if missing:
+        if missing or private:
             self._report(request, face, "missing glyph")
         return faces
 
@@ -706,4 +745,4 @@ class SystemFontCollection(FontCollection):
             each.realize(request, scale, missing_glyph=self.missing_glyph, advanced=advanced, aspect=aspect)
             for each in (face, *self.fallback_faces(request, face, missing))
         )
-        return FontRun(primary, tuple(linked))
+        return FontRun(primary, tuple(linked), named_links=self.named_links)

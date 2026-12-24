@@ -4,6 +4,7 @@ import logging
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass, field, fields, replace
 from fractions import Fraction
 from itertools import groupby
@@ -41,6 +42,7 @@ from .text_encoding import (
     UTF8_CODEPAGE,
     blank_control,
     decode_codepage,
+    private_use,
 )
 from .wingdings import decode_wingdings
 
@@ -227,7 +229,10 @@ OUTLINE_PRECISIONS = {OUT_TT_ONLY_PRECIS, OUT_PS_ONLY_PRECIS}
 
 @dataclass(frozen=True)
 class FontSubstitution:
-    """A face drawn in place of the requested one, or a style or glyphs it lacked."""
+    """A face drawn in place of the requested one, or a style or glyphs it lacked.
+
+    Of a font in the file itself that cannot be used, ``selected`` is empty.
+    """
 
     requested: str
     selected: str
@@ -283,6 +288,10 @@ class FontCollection:
     DEVICE_DEFAULT_FONT, uses ``default_font``; without one it uses the
     System stock font, as a native DC does.
     """
+
+    # Whether whoever supplies the fonts names the faces that fill a face's gaps, so that
+    # characters for private use mean the same in them.
+    named_links = True
 
     def __init__(
         self,
@@ -678,14 +687,18 @@ class FontCollection:
             return self._text_face
 
     def _report(self, request, face, reason, *, requested=None):
+        self.record(FontSubstitution(self.face_name(request) if requested is None else requested, face.family, reason))
+
+    def record(self, record: FontSubstitution) -> None:
         """Record and log a substitution once, and list it with those of the picture being drawn."""
-        record = FontSubstitution(self.face_name(request) if requested is None else requested, face.family, reason)
         with self._lock:
             new = record not in self.substitutions
             if new:
                 self.substitutions.append(record)
-        if new:
+        if new and record.selected:
             logger.warning("Font substitution: %r drawn with %r (%s)", record.requested, record.selected, record.reason)
+        elif new:
+            logger.warning("Font %r: %s", record.requested, record.reason)
         drawn = _drawn_substitutions.get()
         if drawn is not None and record not in drawn:
             drawn.append(record)
@@ -808,6 +821,15 @@ class FontCollection:
             return self._first_charset(face)
         return charset
 
+    def carrying(self, faces: Iterable[FontFace]) -> "FontCollection":
+        """This collection with the faces that a file has, which come before those here. Both record substitutions."""
+        carrying = copy(self)
+        faces = {(face.family.casefold(), face.weight, face.italic): face for face in faces}
+        carrying._faces = self._faces | faces
+        families = {family for family, _, _ in faces}
+        carrying.aliases = {name: target for name, target in self.aliases.items() if name not in families}
+        return carrying
+
     def __getstate__(self):
         return {key: value for key, value in vars(self).items() if key != "_lock"}
 
@@ -927,6 +949,8 @@ class FontRun:
     # A raster or vector strike's language pack fallback for text: a call
     # giving its run, or None.
     missing_fallback: "Callable[[], FontRun | None] | None" = field(default=None, compare=False)
+    # As ``FontCollection.named_links``.
+    named_links: bool = True
 
     @property
     def ascent(self):
@@ -1062,7 +1086,7 @@ class FontRun:
     def _language_pack_fallback(self, character):
         """The run drawing a character the language pack does not find in a strike; None for the strike's own."""
         strike = self.primary
-        if not strike.scripted or is_control(character) or "\ue000" <= character < "\uf900":
+        if not strike.scripted or is_control(character) or private_use(ord(character)):
             return None
         if strike.finds(character):
             return None
@@ -1088,7 +1112,7 @@ class FontRun:
         codepoint = ord(character)
         if self.primary.cmap.get(codepoint):
             return self.primary.glyph(character, max_pixels)
-        for fallback in self.fallbacks:
+        for fallback in self.fallbacks if self.named_links or not private_use(codepoint) else ():
             if fallback.cmap.get(codepoint):
                 glyph = fallback.glyph(character, max_pixels)
                 # GDI's linked-font lookup rejects zero-advance candidates,

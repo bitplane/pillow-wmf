@@ -8,15 +8,15 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from functools import cached_property
-from itertools import pairwise
+from itertools import groupby, pairwise
 from math import ceil, floor
-from operator import and_, gt, or_, xor
+from operator import and_, gt, itemgetter, or_, xor
 
 from .binary import ResourceLimitError
 from .budget import charge_painting
 from .constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR
-from .geometry import Polygon, coverage_spans
-from .limits import MAX_CLIP_PATH_ROWS, MAX_OUTLINE_CELLS, MOVED_OUTLINE_ROWS
+from .geometry import Polygon, coverage_box, coverage_spans
+from .limits import MAX_OUTLINE_CELLS, MAX_REGION_ROWS, MOVED_OUTLINE_ROWS
 
 # What making a band of a region, making an end of a span in one, moving one through a
 # mapping, painting up to one, only visiting a band, scanning a row of polygons and
@@ -76,13 +76,13 @@ def _combined_row(first, second, keep) -> tuple[int, ...]:
     return tuple(endpoints)
 
 
-def _runs(region: "RegionMask | None", y: int, start: int, end: int):
+def _runs(region: "RegionMask | None", y: int, start: int, end: int, charged: bool = True):
     """The half-open runs of ``[start, end)`` in a region on one scan line, none of them empty."""
     if region is None:
         if start < end:
             yield start, end
         return
-    for left, right in region.spans(y, start, end):
+    for left, right in region.spans(y, start, end, charged=charged):
         left, right = max(left, start), min(right, end)
         if left < right:
             yield left, right
@@ -127,6 +127,19 @@ class RegionMask:
             previous = y
         return cls(tuple(bands))
 
+    @classmethod
+    def from_runs(cls, runs):
+        """The region of ``(y, start, end)`` runs that are in order and neither overlap nor touch in a row."""
+        bands = []
+        for y, row in groupby(runs, key=itemgetter(0)):
+            endpoints = tuple(x for run in row for x in run[1:])
+            charge_painting(BAND_WORK + len(endpoints))
+            if bands and bands[-1][1] == y and bands[-1][2] == endpoints:
+                bands[-1] = (bands[-1][0], y + 1, endpoints)
+            else:
+                bands.append((y, y + 1, endpoints))
+        return cls(tuple(bands))
+
     @cached_property
     def tops(self):
         return tuple(top for top, _, _ in self.bands)
@@ -164,7 +177,7 @@ class RegionMask:
         _, bottom, endpoints = self.bands[index]
         return y < bottom and bisect_right(endpoints, x) % 2 == 1
 
-    def spans(self, y, start=None, end=None):
+    def spans(self, y, start=None, end=None, *, charged=True):
         """Disjoint half-open intervals on a scan line, or only those that reach into ``[start, end)``."""
         index = bisect_right(self.tops, y) - 1
         if index >= 0:
@@ -172,7 +185,7 @@ class RegionMask:
             if y < bottom:
                 first = 0 if start is None else bisect_right(endpoints, start) & ~1
                 last = len(endpoints) if end is None else (bisect_left(endpoints, end) + 1) & ~1
-                if last - first > 2:  # The caller's own charge is for a whole run.
+                if charged and last - first > 2:  # The caller's own charge is for a whole run.
                     charge_painting(PAINTED_END_WORK * (last - first))
                 yield from zip(endpoints[first:last:2], endpoints[first + 1 : last : 2], strict=True)
 
@@ -385,15 +398,9 @@ class PolygonRegion:
         at the first row that is covered or that no edge reaches. A path of one
         figure counts only what it covers. With no coverage the region is empty.
         """
-        left, top, right, bottom = replace(self, moved=(0, 0)).bounds
-        if bottom - top > MAX_CLIP_PATH_ROWS:
-            raise ResourceLimitError("Clip path row limit exceeded")
-        charge_painting(self.work + ROW_WORK * (bottom - top))
-        spans = list(coverage_spans(self.contours, left, top, right, bottom, fill_mode=self.fill_mode))
-        if not spans:
+        (left, top, right, bottom), pixels = coverage_box(self.contours, fill_mode=self.fill_mode)
+        if not pixels:
             return 0, 0, 0, 0
-        left, right = min(start for _, start, _ in spans), max(end for _, _, end in spans)
-        top, bottom = min(y for y, _, _ in spans), max(y for y, _, _ in spans) + 1
         if self.loose and len(self.contours) > 1:
             # The rows whose centres each edge passes, its end exclusive.
             edges = sorted(
@@ -413,21 +420,20 @@ class PolygonRegion:
 
     def whole(self) -> RegionMask:
         """All the pixels, for uses that need them at once."""
-        if self.bounds[3] - self.bounds[1] > MAX_CLIP_PATH_ROWS:
+        if self.bounds[3] - self.bounds[1] > MAX_REGION_ROWS:
             raise ResourceLimitError("Clip region row limit exceeded")
         return self.clipped(self.bounds)
 
     @cached_property
     def rectangle(self) -> Rectangle | None:
         """The region if it is one rectangle, and none of the rows that GDI counts is empty."""
-        if self.bounds[3] - self.bounds[1] > MAX_CLIP_PATH_ROWS:
-            return None
-        rectangle = self.whole().rectangle
-        return rectangle if rectangle == self.box else None
+        left, top, right, bottom = self.box
+        _, pixels = coverage_box(self.contours, fill_mode=self.fill_mode)
+        return self.box if pixels and pixels == (right - left) * (bottom - top) else None
 
     def fits(self, rectangle: Rectangle) -> bool:
-        """Whether a rectangle holds the box. One that has too many rows to scan does not fit."""
-        return self.bounds[3] - self.bounds[1] <= MAX_CLIP_PATH_ROWS and _overlap(self.box, rectangle) == self.box
+        """Whether a rectangle holds the box."""
+        return _overlap(self.box, rectangle) == self.box
 
     @property
     def work(self) -> int:
@@ -445,7 +451,7 @@ class PolygonRegion:
         charge_painting(ROW_WORK * (bottom - top))
         window = left - dx, top - dy, right - dx, bottom - dy
         spans = coverage_spans(self.contours, *window, fill_mode=self.fill_mode)
-        return RegionMask.from_rectangles((start + dx, y + dy, end + dx, y + dy + 1) for y, start, end in spans)
+        return RegionMask.from_runs((y + dy, start + dx, end + dx) for y, start, end in spans)
 
 
 type Region = RegionMask | PolygonRegion
@@ -495,6 +501,15 @@ class ClipRegion:
         region = RegionMask.from_rectangles((bounds,)) if self.mask is None else self.mask.clipped(bounds)
         return region if self.meta is None else region.intersection(self.meta)
 
+    def rectangle_within(self, bounds: Rectangle) -> Rectangle | None:
+        """What ``within`` gives if all the regions are single rectangles, or else None. An empty one ends before it starts."""
+        for region in (self.mask, self.meta):
+            if region is not None:
+                if region.rectangle is None:
+                    return None
+                bounds = _overlap(bounds, region.rectangle)
+        return bounds
+
     def _whole_path(self, surface: Rectangle):
         """The path that the effective clip on the surface is, and what its box must fit into, or None."""
         if self.path and (self.meta is None or self.meta.rectangle):
@@ -537,11 +552,16 @@ class ClipRegion:
     def contains(self, x: int, y: int) -> bool:
         return all(region is None or region.contains(x, y) for region in (self.meta, self.mask))
 
-    def spans(self, y: int, start: int, end: int):
-        """Visible half-open runs of ``[start, end)`` on one scan line, none of them empty."""
+    def spans(self, y: int, start: int, end: int, *, charged: bool = True):
+        """Visible half-open runs of ``[start, end)`` on one scan line, none of them empty.
+
+        Not ``charged``, the caller pays for each pixel, hidden ones too, what
+        looking it up in the clip takes.
+        """
         if self.meta is None:
-            return _runs(self.mask, y, start, end)
-        return (run for within in _runs(self.meta, y, start, end) for run in _runs(self.mask, y, *within))
+            return _runs(self.mask, y, start, end, charged)
+        within = _runs(self.meta, y, start, end, charged)
+        return (run for part in within for run in _runs(self.mask, y, *part, charged))
 
     def select(self, region: RegionMask | None) -> "ClipRegion":
         """Replace the clip, keeping the meta region; None selects no clip."""

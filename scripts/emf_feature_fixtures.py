@@ -2862,6 +2862,58 @@ def text_transform_styles(d):
             d.add(fixed.ModifyWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1))
 
 
+def _float(bits):
+    return struct.unpack("<f", struct.pack("<I", bits))[0]
+
+
+def text_record_scales(d):
+    """The scales of GM_COMPATIBLE text records at the ends of what a float holds, and in GM_ADVANCED ones.
+
+    Some writers leave the frame's size there as whole numbers, 2540 by 4572,
+    which read as floats are far below the smallest normal one.
+    """
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1))
+    whole, least = (_float(2540), _float(4572)), _float(0x00800000)
+    nan, inf = math.nan, math.inf
+    cells = (
+        (1.0, 1.8),
+        whole,
+        (least, 1.5 * least),
+        (least / 2, 1.5 * least / 2),
+        (_float(10), _float(18)),
+        (_float(18), _float(10)),
+        (least / 2, 1.5 * least),
+        (1.5 * least / 2, least),
+        (least, 1.5 * least / 2),
+        (1.0, whole[1]),
+        (whole[0], 1.0),
+        (0.0, 1.8),
+        (1.8, 0.0),
+        (-0.0, 1.8),
+        (0.0, whole[1]),
+        (-1.0, 1.8),
+        (1.0, -1.8),
+        (-1.0, -1.8),
+        (-whole[0], whole[1]),
+        (whole[0], -whole[1]),
+        (1e30, 1.5e30),
+        (inf, 1.0),
+        (1.0, inf),
+        (inf, inf),
+        (nan, 1.0),
+        (1.0, nan),
+        (nan, nan),
+    )
+    rows = [({}, 1, scales) for scales in cells]
+    rows += [({"width": d.u(4)}, 1, whole), ({"width": d.u(4)}, 1, (1.0, 1.8))]
+    rows += [({"name": "Pillow WMF Several"}, 1, scales) for scales in ((1.0, 1.8), whole, (-whole[0], whole[1]))]
+    rows += [({}, 2, scales) for scales in (whole, (-1.0, 1.8), (inf, 1.0), (nan, nan))]
+    for index, (fields, mode, scales) in enumerate(rows):
+        row, column = divmod(index, 4)
+        text_font(d, -d.u(10), **fields)
+        d.add(ext_text_a(d, d.u(4 + 32 * column), d.u(2 + 14 * row), b"AB", mode=mode, scales=scales))
+
+
 ARABIC_FACE, ARABIC_MARKS_FACE = "Pillow WMF Arabic", "Pillow WMF Arabic Marks"
 BEH, HEH, LAM_ALEF, FATHA, SHADDA, KASRA = "\u0628", "\u0647", "\u0644\u0627", "\u064e", "\u0651", "\u0650"
 
@@ -3092,6 +3144,168 @@ def thai(d):
             ((face, lao), (face, lao, SPACED)),
             ((plain, lao), (plain, lao, SPACED)),
             ((face, lao_alone), (face, lao_alone, SPACED)),
+        ),
+    )
+
+
+def devanagari(d):
+    """Devanagari: the vowel sign i before its consonants, half forms, reph, ra below, conjuncts and marks.
+
+    With joiners, signs without a consonant, digits and Latin, in the font of indic_font.py for EMF+.
+    """
+    face = "Pillow WMF Devanagari"
+    ka, ga, ta, na, pa, ya, ra, ssa, a = "\u0915\u0917\u0924\u0928\u092a\u092f\u0930\u0937\u0905"
+    virama, nukta, anusvara, i, u, e, o = "\u094d\u093c\u0902\u093f\u0941\u0947\u094b"
+    zwnj, zwj = "\u200c\u200d"
+    signs = f"{ka}{i}{ka}{u}{ka}{e}{anusvara}{ka}{o}{a}{anusvara}"
+    reph = f"{ra}{virama}{ka}{i}{ra}{virama}{ka}{anusvara}{ra}{virama}{ra}"
+    half = f"{ka}{virama}{ta}{i}{ga}{virama}{na}{virama}{ya}{i}{ta}{virama}{ta}"
+    below = f"{ka}{virama}{ra}{pa}{virama}{ra}{i}{ka}{virama}{ssa}{e}"
+    joiners = f"{ka}{virama}{zwj}{ssa}{ka}{virama}{zwnj}{ssa}{ka}{virama}"
+    wrong = f"{virama}{ka} {i} {ka}{i}{i} {ka}{nukta}{i}"
+    mixed = f"A{ka}{i}3{ka}{u}{ra}{virama}{ka}A"
+    script_cells(
+        d,
+        (
+            ((face, signs), (face, signs, SPACED)),
+            ((face, reph), (face, reph, SPACED)),
+            ((face, half), (face, half, SPACED)),
+            ((face, below), (face, below, SPACED)),
+            ((face, joiners), (face, joiners, SPACED)),
+            ((face, wrong), (face, wrong, SPACED)),
+            ((face, mixed), (face, mixed, SPACED)),
+            ((face, f"{ka}{i} {ra}{virama}{ka} {ta}", SPREAD), (face, reph, ON_A_SLOPE)),
+            ((face, f"\u202e{ka}{i}{ra}{virama}{ka}A"), (face, mixed[:9], FROM_THE_RIGHT)),
+        ),
+    )
+
+
+def indic_scripts(d):
+    """The other scripts of India, a row for each: vowel signs before the consonant and of two parts, their rephs,
+    forms below, before and after the base, and conjuncts. The last row has several in one text."""
+    first, second = "Pillow WMF Indic", "Pillow WMF Indic More"
+    rows = (
+        (first, "\u0995\u09bf\u0995\u09cb\u09b0\u09cd\u0995\u0995\u09cd\u09af\u09bf\u0995\u09cd\u09b0\u09c7"),
+        (first, "\u0b95\u0bc6\u0b95\u0bca\u0b95\u0bcd\u0bb7\u0b95\u0bcd\u0b95 \u0bc6"),
+        (first, "\u0d15\u0d4a\u0d15\u0d4d\u0d30\u0d46\u0d28\u0d4d\u200d\u0d7b\u0d30\u0d4d\u0d15"),
+        (second, "\u0a15\u0a3f\u0a15\u0a4d\u0a30\u0a15\u0a4d\u0a2f\u0a3f\u0a15\u0a71\u0a15 \u0a3f"),
+        (second, "\u0ab0\u0acd\u0a95\u0abf\u0a95\u0acd\u0ab0\u0a95\u0acd\u0aa4\u0a95\u0acd\u0ab7"),
+        (second, "\u0b15\u0b48\u0b15\u0b4c\u0b30\u0b4d\u0b15\u0b15\u0b4d\u0b2f\u0b47 \u0b47"),
+        (second, "\u0c15\u0c48\u0c15\u0c4d\u0c15\u0c30\u0c4d\u0c15\u0c30\u0c4d\u200d\u0c15\u0c15\u0c4d\u0c37"),
+        (second, "\u0c95\u0cbf\u0c95\u0ccb\u0cb0\u0ccd\u0c95\u0c95\u0ccd\u0c95\u0c95\u0ccd\u0cb7"),
+    )
+    mixed = "\u0a95\u0abf\u0b15\u0b47A\u0cb0\u0ccd\u0c95\u0a15\u0a3f"
+    script_cells(d, [*(((*row,), (*row, SPACED)) for row in rows), ((second, mixed), (second, mixed, SPACED))])
+
+
+def indic_layouts(d):
+    """Indic scripts in fonts of the older layouts and of both, and Sinhala.
+
+    Forms below, before and after the base have another glyph for each order of the consonant and its virama.
+    """
+    one, more, both = (f"Pillow WMF {name}" for name in ("Old Indic", "Old Indic More", "Both Devanagari"))
+    sinhala = "\u0d9a\u0dd9\u0d9a\u0ddc\u0dbb\u0dca\u200d\u0d9a\u0d9a\u0dca\u200d\u0dba\u0dda"
+    vowels = "\u0d9a\u0dd9\u0d9a\u0ddc\u0d9a\u0dca\u0d9a\u0dcf A\u0dd9"
+    script_cells(
+        d,
+        (
+            ((one, "\u0915\u094d\u0930\u093f\u0930\u094d\u0915\u0915\u094d\u0924\u0915\u094d\u0937"),)
+            + ((one, "\u0915\u094d\u0930\u093f\u0930\u094d\u0915", SPACED),),
+            ((one, "\u0995\u09cd\u09af\u09cb\u09b0\u09cd\u0995\u0995\u09cd\u09b0"),)
+            + ((one, "\u0d15\u0d4d\u0d30\u0d46\u0b95\u0bca\u0b95\u0bcd\u0bb7"),),
+            ((more, "\u0a15\u0a4d\u0a30\u0a15\u0a4d\u0a2f\u0a3f\u0ab0\u0acd\u0a95\u0acd\u0ab0\u0abf"),)
+            + ((more, "\u0b15\u0b4d\u0b2f\u0b48\u0b30\u0b4d\u0b15 \u0b47"),),
+            ((more, "\u0c15\u0c4d\u0c15\u0c30\u0c4d\u200d\u0c15\u0c48"),)
+            + ((more, "\u0c95\u0ccd\u0c95\u0cb0\u0ccd\u0c95\u0ccb"),),
+            ((both, "\u0915\u094d\u0937\u0915\u094d\u0930\u093f"), (both, "\u0930\u094d\u0915\u094d\u0937", SPACED)),
+            ((more, "\u0a95\u0acd\u0a95\u0ab0\u0acd\u0a95\u0abf\u0a95\u0acd\u0ab7", SPACED),)
+            + ((more, "\u0a15\u0a4d\u0a30\u0a15\u0a4d\u0a2f\u0a3f", SPACED),),
+            (("Pillow WMF Universal", vowels), ("Pillow WMF Universal", vowels, SPACED)),
+            (("Pillow WMF Conjuncts", "\u0d9a\u0dca\u200d\u0dba\u0d9a\u0dca\u200d\u0dc2\u0d9a\u0dca\u0dbb"),)
+            + (("Pillow WMF Clusters", sinhala),),
+        ),
+    )
+
+
+def khmer(d):
+    """Khmer: letters below, after and before the letter that they follow, vowel signs before and around it, and marks.
+
+    With signs without a letter, several letters below one, joiners, digits and Latin.
+    """
+    face = "Pillow WMF Syllables"
+    ka, da, ro, coeng, e, oe, aa, i, u, au = "\u1780\u178a\u179a\u17d2\u17c1\u17be\u17b6\u17b7\u17bb\u17c5"
+    nikahit, reahmuk, triisap, robat = "\u17c6\u17c7\u17ca\u17cc"
+    zwnj, zwj = "\u200c\u200d"
+    signs = f"{da}{e}{ka}{e}{da}{oe}{ka}{aa}{da}{au}{ro}{i}"
+    subscripts = f"{da}{coeng}{ka}{da}{coeng}{ro}{da}{coeng}{da}{ro}{coeng}{ro}{e}"
+    stacked = f"{da}{coeng}{ka}{coeng}{ro}{oe}{ro}{coeng}{da}{coeng}{ka}{u}"
+    marks = f"{da}{u}{nikahit}{ro}{triisap}{i}{da}{robat}{e}{reahmuk}{ka}{u}{i}"
+    wrong = f"{coeng}{ka} {i} {da}{i}{i} {e}{aa} {da}{coeng}"
+    joiners = f"{da}{zwnj}{coeng}{ka}{da}{coeng}{zwj}{ro}{e}{zwnj}{aa}"
+    mixed = f"A{da}{e}3{da}{coeng}{ro}3{ka}{oe}A"
+    rows = signs, subscripts, stacked, marks, wrong, joiners, mixed
+    script_cells(
+        d,
+        (
+            *(((face, text), (face, text, SPACED)) for text in rows),
+            ((face, f"{da}{e} {ro}{coeng}{ro} {ka}", SPREAD), (face, stacked, ON_A_SLOPE)),
+            ((face, f"\u202e{da}{e}{ro}{coeng}{ro}A"), (face, mixed[:8], FROM_THE_RIGHT)),
+        ),
+    )
+
+
+def myanmar(d):
+    """Myanmar: kinzi, stacked letters, medials and vowel signs before, above and below, in fonts of either layout.
+
+    A font with both has stacked letters only in the older one.
+    """
+    face, older, both = (f"Pillow WMF {name}" for name in ("Syllables", "Old Myanmar", "Both Myanmar"))
+    ka, nga, ra, virama, asat = "\u1000\u1004\u101b\u1039\u103a"
+    medya, medra, medwa, medha = "\u103b\u103c\u103d\u103e"
+    e, aa, i, u, dot, visarga = "\u1031\u102c\u102d\u102f\u1037\u1038"
+    signs = f"{ra}{e}{ka}{e}{aa}{ra}{i}{u}{ka}{aa}{asat}{visarga}"
+    stacks = f"{nga}{asat}{virama}{ra}{ra}{virama}{ka}{e}{nga}{asat}{virama}{ka}{i}"
+    medials = f"{ra}{medra}{e}{ka}{medra}{ra}{medya}{medwa}{medha}{nga}{medha}{asat}"
+    wrong = f"{virama}{ka} {i} {e} {medra} {ka}{i}{i}{ka}{virama}"
+    mixed = f"A{ra}{e}3{ka}{dot}\u1041{ra}{medra}{e}A"
+    rows = signs, stacks, medials, wrong, mixed
+    script_cells(
+        d,
+        (
+            *(((face, text), (face, text, SPACED)) for text in rows),
+            ((older, signs), (older, stacks)),
+            ((older, medials), (older, wrong, SPACED)),
+            ((both, stacks), (both, medials)),
+            ((face, f"\u202e{ra}{e}{ra}{medra}A"), (older, mixed[:8], FROM_THE_RIGHT)),
+        ),
+    )
+
+
+def old_hangul(d):
+    """Hangul from jamos: syllables that Unicode has a letter for and old ones, fillers, tone marks and jamos alone,
+    and Sinhala's signs with an anusvara or a visarga after them."""
+    face, more, sinhala = (f"Pillow WMF {name}" for name in ("Hangul", "Hangul More", "Syllables"))
+    kiyeok, a, trailing, old, vowel, last = "\u1100\u1161\u11a8\u1113\u1176\u11c3"
+    leading_filler, vowel_filler, tone, tones = "\u115f\u1160\u302e\u302f"
+    modern = f"\uac00\ub098{kiyeok}{a}\uac00{trailing}"
+    ancient = f"{old}{vowel}{last}{old}{a}{kiyeok}{vowel}"
+    alone = f"{old}A{vowel} {last}{kiyeok}{kiyeok}{a}{a}"
+    marked = f"{old}{vowel}{tone}\uac00{tones}{old}{vowel}{last}{tones}"
+    ka, ra = "\u0d9a\u0dbb"
+    anusvara, visarga = "\u0d82\u0d83"
+    signs = f"{ka}\u0dd2{anusvara}{ra}\u0dcf{visarga}{ka}\u0dd9{anusvara}{ra}\u0ddc{visarga}"
+    more_signs = f"{ka}\u0dd4{visarga}{ka}{anusvara}{ra}\u0dca{visarga} {visarga}"
+    script_cells(
+        d,
+        (
+            ((face, modern), (face, modern, SPACED)),
+            ((face, ancient), (face, ancient, SPACED)),
+            ((face, alone), (face, alone, SPACED)),
+            ((more, marked), (more, marked, SPACED)),
+            ((more, f"{old}{vowel} {kiyeok}{a}A", SPREAD), (more, ancient, ON_A_SLOPE)),
+            ((sinhala, signs), (sinhala, signs, SPACED)),
+            ((sinhala, more_signs), (sinhala, more_signs, SPACED)),
+            ((face, "\uac00\ub098 \uac00A"), (more, f"\u202e{old}{vowel}{tone}\uac00{old}A")),
         ),
     )
 
@@ -3732,6 +3946,7 @@ FEATURES = (
     ("text-apart-boxes", text_apart_boxes, (128, 51)),
     ("text-apart-ink", text_apart_ink, (128,)),
     ("text-transforms", text_transforms, (128, 51)),
+    ("text-record-scales", text_record_scales, (128,)),
     ("text-records", text_records, (128, 51)),
     ("text-small-glyphs", text_small(True), (128, 51)),
     ("text-small-characters", text_small(False), (128, 51)),
@@ -3744,6 +3959,12 @@ FEATURES = (
     ("hebrew", hebrew, (128, 51)),
     ("thaana", thaana, (128,)),
     ("thai", thai, (128, 51)),
+    ("devanagari", devanagari, (128, 51)),
+    ("indic-scripts", indic_scripts, (128, 51)),
+    ("indic-layouts", indic_layouts, (128,)),
+    ("khmer", khmer, (128, 51)),
+    ("myanmar", myanmar, (128, 51)),
+    ("old-hangul", old_hangul, (128,)),
     ("text-minimum-em", text_minimum_em, (128,)),
     ("text-slants", text_slants, (128,)),
     ("text-stretched-ems", text_stretched_ems, (128,)),

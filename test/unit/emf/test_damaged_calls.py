@@ -1,0 +1,157 @@
+"""What is recorded of calls with damaged bitmaps, objects that could not be made and coordinates at the ends of their
+range: of ``scripts/damaged_recording_cases.py``.
+
+``damaged_calls.json.gz`` holds the records that Windows made of them, by the kind of the recording and the case.
+"""
+
+import gzip
+import json
+import runpy
+import struct
+from pathlib import Path
+
+import pytest
+from test_emf_recorder import FONTS, defined_bytes, text_font
+from test_state_calls import pairs, parse
+
+from pillow_wmf import RasterContext, RecordingContext, play
+from pillow_wmf.emf import Metafile, Recorder
+from pillow_wmf.emf.player import Playback
+from pillow_wmf.objects import BitmapData, RegionGeometry
+from pillow_wmf.wmf import Metafile as WmfMetafile
+from pillow_wmf.wmf import Recorder as WmfRecorder
+
+SCRIPT = runpy.run_path(str(Path(__file__).parents[3] / "scripts/damaged_recording_cases.py"))
+PLAYED = dict(SCRIPT["played"]())
+NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("damaged_calls.json.gz").read_bytes()))
+RECORDERS = {"emf": lambda: Recorder(fonts=FONTS), "wmf": WmfRecorder}
+DIB = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 4, 3, 1, 24, *[0] * 6) + bytes(36))
+DC = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 4, -3, 1, 32, *[0] * 6) + bytes(7 * i % 256 for i in range(48)))
+
+
+def defined(kind, records):
+    return defined_bytes(records) if kind == "emf" else records
+
+
+def play_records(data, target):
+    """Play a file's own records, as the probe does: without fitting an EMF's frame to a rectangle."""
+    if data[:4] != b"\1\0\0\0":
+        play(WmfMetafile.from_bytes(data), target)
+        return target
+    playback = Playback(Metafile.from_bytes(data), target)
+    for index, record in enumerate(playback.metafile.records):
+        if not playback.play_record(index, record):
+            break
+    return target
+
+
+def call(dc, function, head, bits, usage):
+    """Give a bitmap to a function, and use the object that it may make."""
+    name, _, variant = function.partition("-")
+    bitmap = BitmapData("dib", head + bits)
+    dc.select_object(dc.create_brush(0, 0xFF, 0))
+    if name == "stretch_dib":
+        dc.stretch_dib(10, 20, 18, 12, 0, 0, 6, 4, 0xF00021 if variant else 0xCC0020, usage, bitmap)
+    elif name == "set_dib_to_device":
+        dc.set_dib_to_device(10, 20, 6, 4, 0, 0, *((1, 2) if variant else (0, 4)), usage, bitmap)
+    else:
+        if name == "ext_create_pen":
+            made = dc.ext_create_pen(0x10000, 5, usage, 6, 0, (), bitmap)
+        else:
+            made = dc.create_dib_pattern_brush(6, usage, bitmap)
+        for handle in (made, dc.create_brush(0, 0xFF00, 0)):
+            dc.select_object(handle)
+            dc.rectangle(10, 20, 40, 50)
+        dc.delete_object(made)
+        dc.select_object(dc.create_brush(0, 0xFF00, 0))
+        dc.rectangle(10, 20, 40, 50)
+    return dc
+
+
+def perform(dc, case):
+    def gradient(left, top, right, bottom):
+        dc.gradient_fill(0, ((left, top, 0, 0, 0, 0), (right, bottom, 0xFF00, 0xFF00, 0xFF00, 0)), ((0, 1),))
+
+    def plg_blt(x, y, width, height):
+        across, down = ((value + 2**31) % 2**32 - 2**31 for value in (x + width, y + height))
+        dc.plg_blt(((x, y), (across, y), (x, down)), 0, 0, 4, 3, DC)
+
+    calls = {
+        "pen": lambda width: dc.select_object(dc.create_pen(0, width, 0xFF)),
+        "polygon": lambda *edges: dc.polygon(pairs(edges)),
+        "polyline_to": lambda *edges: dc.polyline_to(pairs(edges)),
+        "poly_bezier": lambda *edges: dc.poly_bezier(pairs(edges)),
+        "fill_region": lambda *box: dc.fill_region(dc.create_region(RegionGeometry((box,))), dc.get_stock_object(4)),
+        "gradient": gradient,
+        "text": lambda x, y: (text_font(dc), dc.ext_text_out(x, y, "AB")),
+        "stretch_dib": lambda *box: dc.stretch_dib(*box, 0, 0, 4, 3, 0xCC0020, 0, DIB),
+        "set_dib_to_device": lambda *box: dc.set_dib_to_device(*box, 0, 0, 0, 3, 0, DIB),
+        "bit_blt": lambda *box: dc.dib_bit_blt(*box, 0, 0, 0xCC0020, DC),
+        "stretch_blt": lambda *box: dc.dib_stretch_blt(*box, 0, 0, 4, 3, 0xCC0020, DC),
+        "alpha_blend": lambda *box: dc.alpha_blend(*box, 0, 0, 4, 3, 0xFF0000, DC),
+        "transparent_blt": lambda *box: dc.transparent_blt(*box, 0, 0, 4, 3, 0xFF, DC),
+        "mask_blt": lambda *box: dc.mask_blt(*box, 0, 0, 0xCC0020, DC),
+        "plg_blt": plg_blt,
+    }
+    for name, arguments in parse(case):
+        (calls.get(name) or getattr(dc, name))(*arguments)
+    return dc
+
+
+@pytest.mark.parametrize("kind", RECORDERS)
+def test_playing_damaged_records_records_what_windows_records(kind):
+    different = [
+        name
+        for name, records in NATIVE[kind].items()
+        if defined(kind, play_records(PLAYED[name], RECORDERS[kind]()).to_bytes()) != bytes.fromhex(records)
+    ]
+    assert not different
+
+
+def test_calls_far_out_are_recorded_as_windows_records_them():
+    different = [
+        name
+        for name, records in NATIVE["far"].items()
+        if defined("emf", perform(Recorder(fonts=FONTS), name).to_bytes()) != bytes.fromhex(records)
+    ]
+    assert not different
+
+
+def test_a_recording_can_be_saved_whatever_was_recorded():
+    """Also the cases that Windows records differently."""
+    for name in SCRIPT["FAR"]:
+        Metafile.from_bytes(perform(Recorder(fonts=FONTS), name).to_bytes())
+
+
+@pytest.mark.parametrize("kind", RECORDERS)
+def test_whatever_can_be_drawn_can_be_recorded(kind):
+    for data in PLAYED.values():
+        recording = RECORDERS[kind]()
+        play_records(data, RecordingContext(RasterContext(64, 64, fonts=FONTS), recording))
+        recording.to_bytes()
+
+
+@pytest.mark.parametrize("kind", RECORDERS)
+def test_calls_with_damaged_bitmaps_are_recorded_as_windows_records_them(kind):
+    made = {
+        name: defined(kind, call(RECORDERS[kind](), *given).to_bytes()).hex()
+        for name, *given in SCRIPT["CALLED"]
+        if kind == "emf" or given[0] != "ext_create_pen"  # A WMF has no such pens.
+    }
+    native = NATIVE[f"called {kind}"]
+    assert {name: made[name] for name in native} == native
+
+
+def test_masks_are_recorded_of_a_blit_without_a_width():
+    recorder = Recorder()
+    mask = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 4, 3, 1, 1, *[0] * 6) + bytes(8 + 12))
+    recorder.mask_blt(10, 20, 0, 5, 0, 0, 0xCC0020, DC, mask, src_size=(4, 3))
+    assert Metafile.from_bytes(recorder.to_bytes())
+
+
+@pytest.mark.parametrize("radius", [(1 << 31) - 1, 1 << 31, (1 << 32) - 1])
+def test_an_arc_of_any_radius_is_recorded(radius):
+    drawing, recorder = RasterContext(64, 64), Recorder()
+    RecordingContext(drawing, recorder).angle_arc(0, 0, radius, 0.0, 90.0)
+    assert any(type(record).__name__ == "AngleArc" for record in recorder.records)
+    Metafile.from_bytes(recorder.to_bytes())

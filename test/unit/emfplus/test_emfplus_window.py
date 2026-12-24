@@ -10,6 +10,7 @@ from pillow_wmf.emfplus.compositing import SOURCE_COPY, SOURCE_OVER, Compositing
 from pillow_wmf.emfplus.constants import CompositingMode
 from pillow_wmf.emfplus.drawing import FillRects
 from pillow_wmf.emfplus.graphics import UNTOUCHED
+from pillow_wmf.emfplus.inks import SolidInk
 from pillow_wmf.mapping import ReferenceDevice
 
 SIZE = 8
@@ -104,7 +105,7 @@ def test_runs_of_pixels_are_those_of_an_opaque_bitmap_over_black(way):
             graphics.image.putpixel((x, 1), (4 * x, 255 - 4 * x, 37 * x % 256))
         graphics.blend(2, 1, pixels, way)
         graphics.blend(2, 0, pixels[:8], way)
-        graphics.paint([(0, 10, 30, 7)], HALF_RED, EIGHT_BY_FOUR, way)
+        graphics.paint([(0, 10, 30, 7)], SolidInk(HALF_RED), EIGHT_BY_FOUR, way)
     bitmap, window = pictures
     assert window.alpha is None
     if way is SOURCE_COPY:

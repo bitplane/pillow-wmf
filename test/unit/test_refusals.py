@@ -29,7 +29,7 @@ NO_RECORD = "structural: the format has no such record, and only a caller that r
 UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Windows draws no text there"
 
 REFUSALS = {
-    ("wmf/recorder.py", "Recorder.prepare", "A WMF has no record for {}"): NO_RECORD,
+    ("wmf/recorder.py", "_check_binding", "A WMF has no record for {}"): NO_RECORD,
     ("text_realization.py", "TextRealization._selected", "GDI cannot realize the font"): UNREALIZED,
     (
         "text_realization.py",
@@ -59,7 +59,7 @@ REFUSALS = {
     ): "caller choice: Pillow without ImageCms cannot convert CMYK or CIELab colours",
     # The refusal an image's first decoding gave, kept with the image and raised again.
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
-    ("emfplus/inks.py", "Ink._image", "Texture brushes with {}"): WRAPPED,
+    ("emfplus/inks.py", "PatternInk._image", "Texture brushes with {}"): WRAPPED,
     (
         "emfplus/jpeg_files.py",
         "read_jpeg",

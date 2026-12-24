@@ -143,7 +143,7 @@ class TextPreparation(LanguagePackText):
             origin, fixed_origin = self.mapping.device_point(*logical_origin), self.mapping.fixed_point(*logical_origin)
         analysed = language_pack and self._analysed(face)
         # A recording DC measures letters that do not join as any others.
-        if analysed and has_complex(characters, None if self.measuring else face):
+        if analysed and has_complex(characters, None if self.measuring else face, explicit):
             return self._complex_text(args, face, characters, reversed_reading, logical_origin, advances)
         if oriented and language_pack and self.measuring:
             return self._recorded_language_pack_text(

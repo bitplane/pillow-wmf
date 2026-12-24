@@ -12,6 +12,7 @@ from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import LineStyle, PixelOffsetMode, SmoothingMode, UnitType
 from pillow_wmf.emfplus.coordinates import Coordinates, Device, rectangle_transform
 from pillow_wmf.emfplus.drawing import DrawEllipse, DrawLines, DrawRects, FillEllipse, FillPolygon, FillRects
+from pillow_wmf.emfplus.inks import SolidInk
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.saves import SavedStates
 from pillow_wmf.emfplus.single import GENERAL, IDENTITY, SCALES, TRANSLATES, Matrix, divide, f32
@@ -348,7 +349,7 @@ def test_pens_in_pixels_do_not_depend_on_the_transform(matrix, style):
 
     def stroke(points, matrix):
         record = DrawLines(Points.floats(points), pen=0)
-        spans = aliased.stroke(record, pen, aliased.Stage(matrix, Area(clip)), opaque=False)
+        spans = aliased.stroke(record, pen, aliased.Stage(matrix, Area(clip), SolidInk(0x800000FF)))
         return {(x, y) for y, start, end in spans for x in range(start, end)}
 
     turned, plain = stroke(points, matrix), stroke(matrix.transform(points), IDENTITY)

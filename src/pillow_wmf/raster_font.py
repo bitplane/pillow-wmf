@@ -19,7 +19,7 @@ from .mapping import rounded
 from .numeric import float32, half_away
 from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
-from .transformed_font import SLANT
+from .transformed_font import SLANT, most_pixels
 
 
 class Strike:
@@ -327,6 +327,10 @@ class RasterFont:
         if self.quality == 3 and masks is not None:
             styled = masks.glyph(index, max_pixels)
             return styled.size, styled.bearing, styled.pixels, None
+        box = slot.outline.get_bbox()
+        if (box.xMax - box.xMin) * (box.yMax - box.yMin) > min(max_pixels, most_pixels(self.quality)) << 12:
+            # The scan holds every pixel the glyph covers.
+            raise ResourceLimitError("Glyph pixel limit exceeded")
         source = self.path_outlines
         control = dropout_control(source.data, source.index, index, self.font.size.x_ppem, ppem)
         if self.quality == 3:

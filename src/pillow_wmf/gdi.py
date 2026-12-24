@@ -6,25 +6,40 @@ claim to implement rasterization or the complete Windows device-context state.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import inspect
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from ._values import freeze
+from .arguments import (
+    DWORD,
+    SHORT,
+    WORD,
+    group,
+    instance,
+    integer,
+    located,
+    number,
+    octets,
+    optional,
+    several,
+)
 from .constants import ETO_GLYPH_INDEX, ETO_PDY
 from .limits import DEFAULT_LIMITS, Limits
-from .objects import EncodedText, GlyphIndices, UnicodeText
+from .objects import (
+    BitmapData,
+    EncodedText,
+    FontRequest,
+    GlyphIndices,
+    PaletteEntries,
+    PaletteUpdate,
+    RegionGeometry,
+    RegionOutline,
+    UnicodeText,
+)
 
 if TYPE_CHECKING:
-    from .objects import (
-        BitmapData,
-        FontRequest,
-        FormatFont,
-        PaletteEntries,
-        PaletteUpdate,
-        RegionGeometry,
-        RegionOutline,
-    )
+    from .objects import FormatFont
 
 
 class UnsupportedOperation(NotImplementedError):
@@ -42,6 +57,11 @@ class Handle:
     owner: object = field(repr=False, compare=False)
 
 
+def _adapted(name: str, arguments: dict[str, object]) -> dict[str, object]:
+    """Legacy wire objects adapt themselves; backends only see GDI values."""
+    return {key: value.to_gdi(name) if hasattr(value, "to_gdi") else value for key, value in arguments.items()}
+
+
 @dataclass(frozen=True)
 class Call:
     name: str
@@ -49,9 +69,24 @@ class Call:
 
     @classmethod
     def make(cls, name: str, **arguments: object) -> Call:
-        # Legacy wire objects adapt themselves; backends only see GDI values.
-        arguments = {key: value.to_gdi(name) if hasattr(value, "to_gdi") else value for key, value in arguments.items()}
-        if name in ("text_out", "ext_text_out"):
+        """A call from outside: an argument that GDI cannot take is a TypeError or a ValueError here.
+
+        Names that GDI doesn't have are left to the context.
+        """
+        arguments = _adapted(name, arguments)
+        for parameter, check in CHECKS.get(name, {}).items():
+            if parameter in arguments:
+                try:
+                    arguments[parameter] = check(arguments[parameter])
+                except (TypeError, ValueError) as error:
+                    raise located(error, f"{name}: {parameter}") from None
+        return cls.unchecked(name, **arguments)
+
+    @classmethod
+    def unchecked(cls, name: str, **arguments: object) -> Call:
+        """A call from a file, which may be damaged and must not fail for it, or from the arguments of another call."""
+        arguments = _adapted(name, arguments)
+        if name in ("text_out", "ext_text_out") and "text" in arguments:
             text = arguments["text"]
             if isinstance(text, (bytes, bytearray, memoryview)):
                 text = bytes(text)
@@ -71,8 +106,6 @@ class Call:
                 if name != "ext_text_out":
                     raise InvalidOperation("Glyph indices require ext_text_out")
                 arguments["options"] = arguments.get("options", 0) | ETO_GLYPH_INDEX
-            elif not isinstance(text, (EncodedText, UnicodeText)):
-                raise TypeError("Text must be EncodedText, UnicodeText or GlyphIndices")
             elif arguments.get("options", 0) & ETO_GLYPH_INDEX:
                 raise InvalidOperation("Character text cannot be used with ETO_GLYPH_INDEX; use GlyphIndices")
         call = cls(name, tuple(sorted((name, freeze(value)) for name, value in arguments.items())))
@@ -132,6 +165,12 @@ class GDI:
     def invoke(self, call: Call) -> Handle | int | None:
         raise UnsupportedOperation(call.name)
 
+    def fail(self, call: Call) -> None:
+        """Take a call that a player knows to fail, for the damaged bitmap in its record.
+
+        It draws nothing, so only a recorder has a use for it: Windows records some of these calls.
+        """
+
     def prepare(self, call: Call) -> PreparedCall:
         """Validate without drawing; backends must opt into staged execution."""
         raise UnsupportedOperation("Staged execution")
@@ -178,7 +217,7 @@ class GDI:
             )
         )
 
-    def angle_arc(self, x: int, y: int, radius: int, start: float, sweep: float) -> None:
+    def angle_arc(self, x: int, y: int, radius: int | DWORD, start: float, sweep: float) -> None:
         """A line from the current position, then a circular arc by angle in degrees."""
         return self.invoke(Call.make("angle_arc", x=x, y=y, radius=radius, start=start, sweep=sweep))
 
@@ -214,32 +253,30 @@ class GDI:
         """Combine the clip with the path's interior: RGN_AND, OR, XOR, DIFF or COPY (1-5)."""
         return self.invoke(Call.make("select_clip_path", mode=mode))
 
-    def gradient_fill(self, mode: int, vertices: Iterable[Iterable[int]], meshes: Iterable[Iterable[int]]) -> None:
+    def gradient_fill(
+        self,
+        mode: DWORD,
+        vertices: tuple[tuple[int, int, WORD, WORD, WORD, WORD], ...],
+        meshes: tuple[tuple[DWORD, ...], ...],
+    ) -> None:
         """GradientFill: TRIVERTEX ``(x, y, red, green, blue, alpha)`` tuples with
         16-bit channels, and index pairs (rectangle modes 0 and 1) or triples
         (triangle mode 2)."""
-        return self.invoke(
-            Call.make(
-                "gradient_fill",
-                mode=mode,
-                vertices=tuple(tuple(vertex) for vertex in vertices),
-                meshes=tuple(tuple(mesh) for mesh in meshes),
-            )
-        )
+        return self.invoke(Call.make("gradient_fill", mode=mode, vertices=vertices, meshes=meshes))
 
     def set_color_adjustment(
         self,
-        flags: int = 0,
-        illuminant: int = 0,
-        red_gamma: int = 10000,
-        green_gamma: int = 10000,
-        blue_gamma: int = 10000,
-        black: int = 0,
-        white: int = 10000,
-        contrast: int = 0,
-        brightness: int = 0,
-        colorfulness: int = 0,
-        tint: int = 0,
+        flags: WORD = 0,
+        illuminant: WORD = 0,
+        red_gamma: WORD = 10000,
+        green_gamma: WORD = 10000,
+        blue_gamma: WORD = 10000,
+        black: WORD = 0,
+        white: WORD = 10000,
+        contrast: SHORT = 0,
+        brightness: SHORT = 0,
+        colorfulness: SHORT = 0,
+        tint: SHORT = 0,
     ) -> None:
         """SetColorAdjustment: the COLORADJUSTMENT fields HALFTONE stretching applies."""
         return self.invoke(
@@ -294,7 +331,7 @@ class GDI:
     def restore_dc(self, saved_dc: int) -> None:
         return self.invoke(Call.make("restore_dc", saved_dc=saved_dc))
 
-    def resize_palette(self, count: int) -> None:
+    def resize_palette(self, count: DWORD) -> None:
         return self.invoke(Call.make("resize_palette", count=count))
 
     def delete_object(self, handle: Handle) -> None:
@@ -337,16 +374,16 @@ class GDI:
     def invert_region(self, region: Handle) -> None:
         return self.invoke(Call.make("invert_region", region=region))
 
-    def set_text_alignment(self, alignment: int) -> None:
+    def set_text_alignment(self, alignment: DWORD) -> None:
         return self.invoke(Call.make("set_text_alignment", alignment=alignment))
 
-    def set_background_color(self, color: int) -> None:
+    def set_background_color(self, color: DWORD) -> None:
         return self.invoke(Call.make("set_background_color", color=color))
 
-    def set_text_color(self, color: int) -> None:
+    def set_text_color(self, color: DWORD) -> None:
         return self.invoke(Call.make("set_text_color", color=color))
 
-    def set_mapper_flags(self, flags: int) -> None:
+    def set_mapper_flags(self, flags: DWORD) -> None:
         return self.invoke(Call.make("set_mapper_flags", flags=flags))
 
     def set_font_xform(self, x_scale: float | None, y_scale: float | None) -> None:
@@ -483,16 +520,16 @@ class GDI:
             )
         )
 
-    def set_pixel(self, x: int, y: int, color: int) -> None:
+    def set_pixel(self, x: int, y: int, color: DWORD) -> None:
         return self.invoke(Call.make("set_pixel", x=x, y=y, color=color))
 
-    def flood_fill(self, x: int, y: int, color: int) -> None:
+    def flood_fill(self, x: int, y: int, color: DWORD) -> None:
         return self.invoke(Call.make("flood_fill", x=x, y=y, color=color))
 
-    def ext_flood_fill(self, x: int, y: int, color: int, mode: int) -> None:
+    def ext_flood_fill(self, x: int, y: int, color: DWORD, mode: DWORD) -> None:
         return self.invoke(Call.make("ext_flood_fill", x=x, y=y, mode=mode, color=color))
 
-    def pat_blt(self, x: int, y: int, width: int, height: int, rop: int) -> None:
+    def pat_blt(self, x: int, y: int, width: int, height: int, rop: DWORD) -> None:
         return self.invoke(Call.make("pat_blt", x=x, y=y, rop=rop, height=height, width=width))
 
     def fill_region(self, region: Handle, brush: Handle) -> None:
@@ -504,23 +541,23 @@ class GDI:
     def set_text_justification(self, break_count: int, break_extra: int) -> None:
         return self.invoke(Call.make("set_text_justification", break_count=break_count, break_extra=break_extra))
 
-    def set_layout(self, layout: int) -> None:
+    def set_layout(self, layout: DWORD) -> None:
         return self.invoke(Call.make("set_layout", layout=layout))
 
     def get_stock_object(self, index: int) -> Handle:
         """A stock brush, pen, font or palette (GetStockObject index, 0-19)."""
         return self.invoke(Call.make("get_stock_object", index=index))
 
-    def create_pen(self, style: int, width: int, color: int) -> Handle:
+    def create_pen(self, style: int, width: int, color: DWORD) -> Handle:
         return self.invoke(Call.make("create_pen", style=style, width=width, color=color))
 
     def ext_create_pen(
         self,
-        style: int,
-        width: int,
-        color: int,
-        brush_style: int = 0,
-        hatch: int = 0,
+        style: DWORD,
+        width: DWORD,
+        color: DWORD,
+        brush_style: DWORD = 0,
+        hatch: DWORD = 0,
         entries: tuple[int, ...] = (),
         bitmap: BitmapData | None = None,
     ) -> Handle:
@@ -536,12 +573,12 @@ class GDI:
                 color=color,
                 brush_style=brush_style,
                 hatch=hatch,
-                entries=tuple(entries),
+                entries=entries,
                 bitmap=bitmap,
             )
         )
 
-    def create_brush(self, style: int, color: int, hatch: int) -> Handle:
+    def create_brush(self, style: DWORD, color: DWORD, hatch: DWORD) -> Handle:
         return self.invoke(Call.make("create_brush", style=style, color=color, hatch=hatch))
 
     def polyline(self, points: tuple[tuple[int, int], ...]) -> None:
@@ -579,7 +616,7 @@ class GDI:
         x: int,
         y: int,
         text: EncodedText | UnicodeText | GlyphIndices | str | bytes,
-        options: int = 0,
+        options: DWORD = 0,
         rectangle: tuple[int, int, int, int] | None = None,
         advances: tuple[int, ...] = (),
     ) -> None:
@@ -605,7 +642,7 @@ class GDI:
     def create_pattern_brush(self, bitmap: BitmapData) -> Handle:
         return self.invoke(Call.make("create_pattern_brush", bitmap=bitmap))
 
-    def create_dib_pattern_brush(self, style: int, color_usage: int, bitmap: BitmapData) -> Handle:
+    def create_dib_pattern_brush(self, style: int, color_usage: DWORD, bitmap: BitmapData) -> Handle:
         return self.invoke(Call.make("create_dib_pattern_brush", style=style, color_usage=color_usage, bitmap=bitmap))
 
     def escape(self, escape_function: int, data: bytes = b"") -> None:
@@ -623,7 +660,7 @@ class GDI:
         height: int,
         src_x: int,
         src_y: int,
-        rop: int,
+        rop: DWORD,
         source: BitmapData | None = None,
     ) -> None:
         return self.invoke(
@@ -638,7 +675,7 @@ class GDI:
         height: int,
         src_x: int,
         src_y: int,
-        rop: int,
+        rop: DWORD,
         source: BitmapData | None = None,
     ) -> None:
         return self.invoke(
@@ -657,7 +694,7 @@ class GDI:
         src_y: int,
         src_width: int,
         src_height: int,
-        rop: int,
+        rop: DWORD,
         source: BitmapData | None = None,
     ) -> None:
         return self.invoke(
@@ -686,7 +723,7 @@ class GDI:
         src_y: int,
         src_width: int,
         src_height: int,
-        rop: int,
+        rop: DWORD,
         source: BitmapData | None = None,
     ) -> None:
         return self.invoke(
@@ -713,9 +750,9 @@ class GDI:
         height: int,
         src_x: int,
         src_y: int,
-        start_scan: int,
-        scan_count: int,
-        color_usage: int,
+        start_scan: DWORD,
+        scan_count: DWORD,
+        color_usage: DWORD,
         source: BitmapData,
     ) -> None:
         """Transfer a band from a complete packed DIB using logical coordinates."""
@@ -745,7 +782,7 @@ class GDI:
         src_y: int,
         src_width: int,
         src_height: int,
-        transparent: int,
+        transparent: DWORD,
         source: BitmapData,
     ) -> None:
         """Stretch a packed DIB, leaving pixels of the ``transparent`` COLORREF untouched."""
@@ -775,7 +812,7 @@ class GDI:
         src_y: int,
         src_width: int,
         src_height: int,
-        blend: int,
+        blend: DWORD,
         source: BitmapData,
     ) -> None:
         """AlphaBlend: ``blend`` packs BLENDFUNCTION (op, flags, constant alpha, AC_SRC_ALPHA)."""
@@ -806,7 +843,7 @@ class GDI:
         mask: BitmapData | None = None,
         mask_x: int = 0,
         mask_y: int = 0,
-        mask_usage: int = 0,
+        mask_usage: DWORD = 0,
     ) -> None:
         """PlgBlt: map the source rectangle onto the parallelogram whose upper-left,
         upper-right and lower-left corners are ``points``. Where a 1-bpp ``mask`` is
@@ -814,7 +851,7 @@ class GDI:
         return self.invoke(
             Call.make(
                 "plg_blt",
-                points=tuple(tuple(point) for point in points),
+                points=points,
                 src_x=src_x,
                 src_y=src_y,
                 src_width=src_width,
@@ -835,12 +872,12 @@ class GDI:
         height: int,
         src_x: int,
         src_y: int,
-        rop: int,
+        rop: DWORD,
         source: BitmapData | None,
         mask: BitmapData | None = None,
         mask_x: int = 0,
         mask_y: int = 0,
-        mask_usage: int = 0,
+        mask_usage: DWORD = 0,
         src_size: tuple[int, int] | None = None,
     ) -> None:
         """MaskBlt: ROP4's foreground ROP3 where the 1-bpp mask is 1, background elsewhere.
@@ -879,9 +916,9 @@ class GDI:
         src_y: int,
         src_width: int,
         src_height: int,
-        rop: int,
-        color_usage: int,
-        source: BitmapData,
+        rop: DWORD,
+        color_usage: DWORD,
+        source: BitmapData | None,
     ) -> None:
         return self.invoke(
             Call.make(
@@ -906,5 +943,69 @@ OPERATION_NAMES = frozenset(
     for name, method in vars(GDI).items()
     if callable(method)
     and not name.startswith("_")
-    and name not in {"invoke", "is_null_object", "prepare", "apply", "get_clip_box", "extend_limits", "charge_work"}
+    and name
+    not in {"invoke", "fail", "is_null_object", "prepare", "apply", "get_clip_box", "extend_limits", "charge_work"}
 )
+
+_INT, _DWORD, _WORD, _BYTE = integer(32, signed=True), integer(32), integer(16), integer(8)
+_POINTS = several(group(_INT, _INT))
+_RECTANGLE = group(_INT, _INT, _INT, _INT)
+_COLORS = several(group(_BYTE, _BYTE, _BYTE, _BYTE))
+_BITMAP = instance({BitmapData: {}})
+_HANDLE = instance({Handle: {}})
+
+
+def _int_or_dword(value):
+    """A DWORD, or the same 32 bits with a sign."""
+    try:
+        return _INT(value)
+    except ValueError:
+        return _DWORD(value)
+
+
+_TEXTS = {EncodedText: {}, UnicodeText: {}, str: {}, bytes: {}, bytearray: {}, memoryview: {}}
+_FONT = dict.fromkeys(("height", "width", "escapement", "orientation", "weight"), _INT) | dict.fromkeys(
+    ("italic", "underline", "strikeout", "charset", "out_precision", "clip_precision", "quality", "pitch_and_family"),
+    _BYTE,
+)
+# What an argument may be, by the type that the signature of a call declares for it.
+KINDS = {
+    "int": _INT,
+    "DWORD": _DWORD,
+    "int | DWORD": _int_or_dword,
+    "WORD": _WORD,
+    "SHORT": integer(16, signed=True),
+    "float": number,
+    "float | None": optional(number),
+    "bytes": octets,
+    "tuple[int, ...]": several(_INT),
+    "tuple[int, int] | None": optional(group(_INT, _INT)),
+    "tuple[int, int, int, int] | None": optional(_RECTANGLE),
+    "tuple[tuple[int, int], ...]": _POINTS,
+    "tuple[tuple[int, int], tuple[int, int], tuple[int, int]]": group(*[group(_INT, _INT)] * 3),
+    "tuple[tuple[tuple[int, int], ...], ...]": several(_POINTS),
+    "tuple[tuple[int, int, WORD, WORD, WORD, WORD], ...]": several(group(_INT, _INT, _WORD, _WORD, _WORD, _WORD)),
+    "tuple[tuple[DWORD, ...], ...]": several(several(_DWORD)),
+    "Handle": _HANDLE,
+    "Handle | None": optional(_HANDLE),
+    "BitmapData": _BITMAP,
+    "BitmapData | None": optional(_BITMAP),
+    "EncodedText | UnicodeText | str | bytes": instance(_TEXTS | {GlyphIndices: {}}),  # Refused with its own words.
+    "EncodedText | UnicodeText | GlyphIndices | str | bytes": instance(
+        _TEXTS | {GlyphIndices: {"indices": several(_WORD)}}
+    ),
+    "FontRequest | FormatFont": instance({FontRequest: _FONT}),
+    "PaletteEntries | None": optional(instance({PaletteEntries: {"entries": _COLORS}})),
+    "PaletteUpdate": instance({PaletteUpdate: {"start": _DWORD, "entries": _COLORS}}),
+    "RegionGeometry | RegionOutline | None": optional(
+        instance({RegionGeometry: {"rectangles": several(_RECTANGLE)}, RegionOutline: {}})
+    ),
+}
+# The check of each parameter: a call that declares none, or one that isn't above, fails here.
+CHECKS = {
+    name: {
+        parameter.name: KINDS[parameter.annotation]
+        for parameter in list(inspect.signature(getattr(GDI, name)).parameters.values())[1:]
+    }
+    for name in OPERATION_NAMES
+}

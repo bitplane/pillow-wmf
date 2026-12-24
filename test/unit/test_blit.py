@@ -7,7 +7,8 @@ from pillow_wmf.bitmap import RGBBitmap, encode_dib, encode_dib24, read_dib
 from pillow_wmf.bitmap16 import encode_bitmap16
 from pillow_wmf.blit import BlitAxis, StretchAxis
 from pillow_wmf.constants import BLACKONWHITE, WHITEONBLACK
-from pillow_wmf.raster import SourceTransfer, TransferAction
+from pillow_wmf.raster_paint import RasterPainter
+from pillow_wmf.transfer import NOTHING, PatternTransfer, SourceTransfer
 from pillow_wmf.wmf.objects import BitmapData
 
 
@@ -96,11 +97,11 @@ def test_missing_dib_is_patblt_not_a_self_copy():
 @pytest.mark.parametrize(
     "changes,expected",
     (
-        ({"source": None}, TransferAction.NOOP),
-        ({"source": None, "rop": 0xF00021}, TransferAction.PATTERN),
-        ({"rop": 0xF00021}, TransferAction.PATTERN),
-        ({"width": 0}, TransferAction.NOOP),
-        ({"src_x": 2}, TransferAction.NOOP),
+        ({"source": None}, NOTHING),
+        ({"source": None, "rop": 0xF00021}, PatternTransfer(0, 0, 1, 1, 0xF00021)),
+        ({"rop": 0xF00021}, PatternTransfer(0, 0, 1, 1, 0xF00021)),
+        ({"width": 0}, NOTHING),
+        ({"src_x": 2}, NOTHING),
     ),
 )
 def test_transfer_preparation_distinguishes_pattern_from_noop(changes, expected):
@@ -118,7 +119,7 @@ def test_transfer_preparation_distinguishes_pattern_from_noop(changes, expected)
         "rop": 0xCC0020,
         "source": encode_dib24(RGBBitmap(2, 2, bytes(12))),
     }
-    assert context._prepare_transfer("dib_stretch_blt", args | changes) is expected
+    assert context._transfer_preparation().dib_stretch_blt(args | changes) == expected
 
 
 def test_replication_prepares_a_source_transfer_not_a_noop():
@@ -136,7 +137,7 @@ def test_replication_prepares_a_source_transfer_not_a_noop():
         "rop": 0xCC0020,
         "source": encode_dib24(RGBBitmap(2, 2, bytes(12))),
     }
-    transfer = context._prepare_transfer("dib_stretch_blt", args)
+    transfer = context._transfer_preparation().dib_stretch_blt(args)
     assert isinstance(transfer, SourceTransfer)
     assert isinstance(transfer.bitmap, RGBBitmap)
     assert isinstance(transfer.horizontal, StretchAxis)
@@ -148,7 +149,7 @@ def test_source_noop_does_not_fall_through_to_pattern_renderer(monkeypatch):
     def unexpected_pattern(*args, **kwargs):
         pytest.fail("Source no-op dispatched to PatBlt")
 
-    monkeypatch.setattr(context, "_pat_blt", unexpected_pattern)
+    monkeypatch.setattr(RasterPainter, "pat_blt", unexpected_pattern)
     context.dib_bit_blt(0, 0, 1, 1, 0, 0, 0xCC0020)
     assert context.calls[-1].name == "dib_bit_blt"
 

@@ -5,8 +5,14 @@ import pytest
 
 from pillow_wmf import GDI, Call, Limits, Metafile, PlaybackError, Recorder, TraceContext, UnsupportedOperation, play
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
-from pillow_wmf.wmf import UnknownRecord, fixed, variable
+from pillow_wmf.bitmap16 import encode_bitmap16
+from pillow_wmf.wmf import RECORD_CLASSES, RecordType, UnknownRecord, bitmaps, fixed, variable
 from pillow_wmf.wmf.objects import BitmapData, Font, Palette, Region, Scan
+from pillow_wmf.wmf.player import HANDLERS
+
+
+def test_every_type_of_record_has_a_handler():
+    assert HANDLERS.keys() == RECORD_CLASSES.keys() - {RecordType.EOF}
 
 
 def test_utf8_extension_is_normalized_only_at_wmf_playback():
@@ -256,7 +262,7 @@ def test_backend_creation_must_return_a_handle():
 def test_bitmap_envelope_arguments_survive_playback():
     source = encode_dib24(RGBBitmap(1, 1, bytes(3)))
     recorder = Recorder(trace_calls=True)
-    recorder.create_pattern_brush(BitmapData("pattern16", bytes(34)))
+    recorder.create_pattern_brush(encode_bitmap16(1, 1, (1,), pattern=True, native_pattern=True))
     recorder.create_dib_pattern_brush(5, 0, source)
     legacy = BitmapData("bitmap16", bytes(12))
     recorder.bit_blt(1, 2, 3, 4, 5, 6, 0x00CC0020, legacy)
@@ -344,17 +350,22 @@ def damaged_dibs():
 
 
 @pytest.mark.parametrize("kind", damaged_dibs())
-def test_a_damaged_dib_leaves_its_record_without_one(kind):
-    """Playback drops the record, whatever its operation. Only a StretchDIBits is still called, with no bitmap."""
-    source, pattern = BitmapData("dib", damaged_dibs()[kind]), 0x00F00021
-    recorder = Recorder()
-    recorder.dib_bit_blt(0, 0, 2, 2, 0, 0, pattern, source)
-    recorder.dib_stretch_blt(0, 0, 2, 2, 0, 0, 2, 2, pattern, source)
-    recorder.set_dib_to_device(0, 0, 2, 2, 0, 0, 0, 2, 0, source)
-    recorder.stretch_dib(0, 0, 2, 2, 0, 0, 2, 2, pattern, 0, source)
-    trace = TraceContext()
-    assert play(recorder.metafile(), trace, strict=True) == ()
-    assert [(call.name, call.kwargs["source"]) for call in trace.calls] == [("stretch_dib", None)]
+def test_a_damaged_dib_fails_its_record(kind):
+    """Whatever the operation, except for a StretchDIBits that takes nothing from the bitmap. A copy keeps them all."""
+    source, copy, pattern = BitmapData("dib", damaged_dibs()[kind]), 0x00CC0020, 0x00F00021
+    metafile = Metafile.build(
+        [
+            bitmaps.DibBitBlt(0, 0, 2, 2, 0, 0, pattern, source),
+            bitmaps.DibStretchBlt(0, 0, 2, 2, 0, 0, pattern, source, src_width=2, src_height=2),
+            bitmaps.SetDibToDev(0, 0, 2, 2, 0, 0, 0, 2, 0, source),
+            bitmaps.StretchDib(0, 0, 2, 2, 0, 0, 2, 2, copy, 0, source),
+            bitmaps.StretchDib(0, 0, 2, 2, 0, 0, 2, 2, pattern, 0, source),
+        ]
+    )
+    trace, recorder = TraceContext(), Recorder()
+    assert play(metafile, trace, strict=True) == play(metafile, recorder, strict=True) == ()
+    assert [(call.name, call.kwargs["rop"]) for call in trace.calls] == [("stretch_dib", pattern)]
+    assert recorder.metafile().records == metafile.records
 
 
 @pytest.mark.parametrize("style", [3, 5])

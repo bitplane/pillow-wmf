@@ -43,6 +43,7 @@ import emfplus_image_fixtures
 import emfplus_image_header_fixtures
 import emfplus_image_rule_fixtures
 import emfplus_jpeg_kind_fixtures
+import emfplus_jpeg_sampling_fixtures
 import emfplus_old_jpeg_fixtures
 import emfplus_other_format_fixtures
 import emfplus_record_fixtures
@@ -71,6 +72,7 @@ import stock_font_cases
 import text_path_fixtures
 import text_width_fixtures
 import turned_cell_cases
+import turned_transfer_fixtures
 import upright_cell_fixtures
 import usage_feature_fixtures
 import vertical_face_cases
@@ -449,6 +451,7 @@ def drawings():
     yield from emfplus_tiff_layout_fixtures.cases()
     yield from emfplus_jpeg_kind_fixtures.cases()
     yield from emfplus_old_jpeg_fixtures.cases()
+    yield from emfplus_jpeg_sampling_fixtures.cases()
     yield from emfplus_image_header_fixtures.cases()
     yield from emfplus_other_format_fixtures.cases()
     yield from emfplus_effect_fixtures.cases()
@@ -465,6 +468,7 @@ def drawings():
     yield from upright_cell_fixtures.cases()
     yield from stock_font_cases.emf_cases()
     yield from turned_cell_cases.emf_cases()
+    yield from turned_transfer_fixtures.cases(Drawing)
     yield from cleartype_reach_fixtures.cases()
     yield from aligned_extent_fixtures.cases()
     yield from accent_fixtures.cases()

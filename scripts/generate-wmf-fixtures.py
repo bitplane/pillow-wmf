@@ -39,9 +39,11 @@ import vertical_face_cases
 import vertical_text_cases
 from emfplus_fixtures import with_windows
 from local_regressions import LOCAL_CASES
+from verbatim_recorder import VerbatimRecorder
 
 from pillow_wmf import Call, Metafile, Recorder, TraceContext, play, wmf
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
+from pillow_wmf.paint import uses_source
 from pillow_wmf.wmf.bindings import BY_KIND
 from pillow_wmf.wmf.fixed import PatBlt
 from pillow_wmf.wmf.objects import BitmapData, Region, Scan
@@ -189,7 +191,7 @@ def region_clip_cases():
     recorder.select_object(recorder.create_brush(0, 0x00CC8844, 0))
     recorder.rectangle(0, 0, 128, 128)
     yield "region-clip-slot-zero-object", recorder
-    recorder = mapped()
+    recorder = mapped(VerbatimRecorder)
     recorder.select_object(recorder.create_pen(5, 1, 0))
     handle = raw_region(recorder, Region((0, 0, 0, 0), ()))
     recorder.intersect_clip_rect(32, 32, 64, 64)
@@ -206,7 +208,7 @@ def region_clip_cases():
         ("bounds", Region((0, 0, 1, 1), ring.scans)),
     ):
         for scale in (128, 192):
-            recorder = mapped()
+            recorder = mapped(VerbatimRecorder)
             recorder.select_object(recorder.create_pen(5, 1, 0))
             recorder.set_viewport_extent(scale, scale)
             handle = raw_region(recorder, region)
@@ -486,8 +488,8 @@ def edge_cases():
             yield f"pen-support-tie-width-{width}-direction-{direction}", recorder
 
 
-def mapped():
-    recorder = Recorder()
+def mapped(recorder=Recorder):
+    recorder = recorder()
     recorder.set_map_mode(8)
     recorder.set_window_extent(128, 128)
     recorder.set_viewport_extent(128, 128)
@@ -2268,13 +2270,13 @@ def kept_calls():
     return patch.object(wmf.Recorder, "__init__", partialmethod(wmf.Recorder.__init__, trace_calls=True))
 
 
-def played_calls(calls):
+def played_calls(recorder):
     """Recorded calls as WMF playback makes them, or None where a creation fails.
 
     Its slot stays free, so the objects after it are not where the recorder put them.
     """
-    played = [(call, played_call(call)) for call in calls]
-    if any(
+    played = [(call, played_call(call)) for call in recorder.calls]
+    if getattr(recorder, "_null", None) or any(
         call.name.startswith("create_") and (result is None or call.kwargs.get("region", call) is None)
         for call, result in played
     ):
@@ -2287,8 +2289,11 @@ def played_call(call):
     field = DIB_CALLS.get(call.name)
     if field is not None and call.kwargs[field] is not None:
         usage = 0 if call.kwargs.get("style") == 3 else call.kwargs.get("color_usage", 0)
-        if not usable_dib(call.kwargs[field], usage, call.kwargs.get("scan_count")):
-            return Call.make(call.name, **call.kwargs | {field: None}) if call.name == "stretch_dib" else None
+        drawn = call.name != "create_dib_pattern_brush"
+        if not usable_dib(call.kwargs[field], usage, call.kwargs.get("scan_count"), drawn=drawn) and (
+            call.name != "stretch_dib" or uses_source(call.kwargs["rop"])
+        ):
+            return None
     if call.name == "create_font" and call.kwargs["font"].charset == 254:
         return Call.make("create_font", font=replace(call.kwargs["font"], charset=1))
     if call.name == "create_brush" and call.kwargs["style"] > 2:
@@ -2313,7 +2318,7 @@ def check_case_streams(first, second):
             raise ValueError(f"Lossy fixture round trip: {name}")
         trace = TraceContext()
         play(metafile, trace, strict=True)
-        expected = played_calls(recorder.calls)
+        expected = played_calls(recorder)
         if expected is not None and trace.calls != expected:
             raise ValueError(f"Changed playback calls: {name}")
     return seen

@@ -6,7 +6,7 @@ authors = [
     { name = "Gareth Davidson", email = "gaz@bitplane.net" }
 ]
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.12"
 license = "LicenseRef-WTFPL-With-Warranty AND LGPL-2.1-or-later AND OFL-1.1 AND CC0-1.0 AND Zlib AND Unicode-3.0 AND BSD-2-Clause"
 license-files = [
     "LICENSE.md",
@@ -56,7 +56,7 @@ Issues = "https://github.com/bitplane/pillow-wmf/issues"
 
 [tool.ruff]
 line-length = 120
-target-version = "py313"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "I", "B", "SIM", "UP"]

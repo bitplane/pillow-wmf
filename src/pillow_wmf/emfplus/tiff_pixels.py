@@ -3,7 +3,7 @@
 from array import array
 from dataclasses import replace
 from functools import partial
-from itertools import accumulate
+from itertools import accumulate, batched, chain
 
 from PIL import Image
 
@@ -24,7 +24,8 @@ from .decoding import (
     profiled,
     rgba,
 )
-from .jpeg_files import frame_marker, with_component
+from .jpeg_blocks import MOST_TOGETHER, with_samples, with_scans_apart
+from .jpeg_files import frame_marker, parts_of, samples_of, samplings, with_component
 from .light import COLOR_STEPS, GREY_STEPS
 from .pixels import UnreadableImage
 from .tiff_files import Directory, Layout
@@ -39,6 +40,7 @@ UNCHANGED = {
     4: (tiff_files.SEPARATED, None),
 }
 JPEG_BYTE_WORK = 2  # Of finding the scans of a sample.
+JPEG_FILE_WORK = 5000  # Of a strip or tile as a file of its own, whatever its size.
 TIFF_JPEG_FRAMES = (0xC0, 0xC1, 0xC2, None)  # Baseline, extended and progressive; the decoder fails without any.
 
 
@@ -89,7 +91,7 @@ def _decoded(found: Directory, kind: Samples, pieces: Layout, size: tuple[int, i
     if kind.space in PROFILED:
         check_convertible(PROFILED[kind.space], "TIFF")
     try:
-        planes = _planes(found, kind, pieces, size[0], tiff_files.strips(found, pieces))
+        planes = _planes(found, kind, pieces, size[0], _strips(found, kind, pieces))
     except DamagedImage:
         if found.value(pieces.data, tiff_files.COMPRESSION) == tiff_files.JPEG:
             # Pillow fails where the decoder refuses the header of a strip, and Windows draws nothing.
@@ -158,11 +160,68 @@ def _by_pillow(found: Directory, kind: Samples, pieces: Layout, plane: int, *, k
     return decoded(image).tobytes()
 
 
+def _strips(found: Directory, kind: Samples, pieces: Layout) -> list[bytes] | None:
+    """Each strip or tile decoded, or None where Pillow is to read them in the file."""
+    if found.value(pieces.data, tiff_files.COMPRESSION) != tiff_files.JPEG:
+        return tiff_files.strips(found, pieces)
+    if not _sampled_otherwise(found, kind, pieces):
+        return None
+    tables = _jpeg_tables(found, pieces)
+    charge_bitmap_work((len(pieces.counts) * JPEG_FILE_WORK + sum(pieces.counts) * JPEG_BYTE_WORK) * kind.count)
+    tables = b"".join(tables[start:end] for _, start, end in parts_of(tables))
+    strips = []
+    for part, size in zip(pieces.stored, pieces.sizes, strict=True):
+        image, *others = _jpeg_pictures(part[:2] + tables + part[2:], kind)
+        if image.width != pieces.width or image.height * pieces.row < size:
+            raise DamagedImage("a TIFF image in JPEG of another size")
+        strip = image.tobytes()
+        if kind.count not in (1, 3, 4):
+            planes = [*image.split(), *(plane for other in others for plane in other.split()[1:])]
+            strip = bytearray(len(planes[0].tobytes()) * kind.count)
+            for sample in range(kind.count):
+                strip[sample :: kind.count] = planes[sample].tobytes()
+        strips.append(bytes(strip[:size]))
+    return strips
+
+
+def _jpeg_pictures(file: bytes, kind: Samples) -> list[Image.Image]:
+    """The samples of a file, or if Pillow has no pictures of so many, the first ones of them and then others that each
+    come after the first sample again."""
+    if kind.count in (1, 3, 4):
+        return [samples_of(with_scans_apart(file), converted=kind.space == tiff_files.YCBCR)]
+    chosen = [(0, *others) for others in batched(range(1, kind.count), 3)]
+    return [samples_of(with_samples(file, samples), converted=False) for samples in chosen]
+
+
+def _sampled_otherwise(found: Directory, kind: Samples, pieces: Layout) -> bool:
+    """Whether JPEG has more blocks of the first sample than Pillow's decoder of TIFF takes: only in YCbCr, only as many
+    as a tag says or 1, 2 or 4 without it, and no more than libjpeg reads together."""
+    ycbcr = kind.space == tiff_files.YCBCR
+    declared = tuple(found.values(pieces.data, tiff_files.SUBSAMPLING, ()))
+    sampled = {samplings(part) for part in pieces.stored}
+    if kind.planar or ycbcr and kind.count != 3:
+        return False
+    if any(len(each) != kind.count or {*each[1:]} - {(1, 1)} for each in sampled):
+        return False  # Which Windows does not draw either.
+    firsts = {each[0] for each in sampled}
+    if not ycbcr:
+        taken = firsts == {(1, 1)}
+    elif declared:
+        taken = firsts == {declared}
+    else:
+        taken = len(firsts) == 1 and 3 not in chain(*firsts)
+    return not taken or any(across * down + kind.count - 1 > MOST_TOGETHER for across, down in firsts)
+
+
+def _jpeg_tables(found: Directory, pieces: Layout) -> bytes:
+    return bytes(found.values(pieces.data, tiff_files.JPEG_TABLES, b""))
+
+
 def _jpeg_apart(found: Directory, kind: Samples, pieces: Layout, width: int) -> list[bytes | array]:
     """As ``_planes``, of more samples than Pillow's decoder takes: each from a file with only its own, which is that of
     the last scan that has it, and grey where none has."""
     charge_bitmap_work(sum(pieces.counts) * kind.drawn * JPEG_BYTE_WORK)
-    stored, tables = list(pieces.stored), bytes(found.values(pieces.data, tiff_files.JPEG_TABLES, b""))
+    stored, tables = list(pieces.stored), _jpeg_tables(found, pieces)
     planes = []
     for sample in range(kind.drawn):
         parts = with_component(stored, tables, sample, kind.count)

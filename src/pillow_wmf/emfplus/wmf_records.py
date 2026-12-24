@@ -6,7 +6,6 @@ things about them. A WMF without placeable bounds becomes an EMF first; see
 ``wmf_picture``.
 """
 
-import heapq
 import struct
 from dataclasses import replace
 
@@ -200,12 +199,12 @@ class WmfRecords(GdiPlusRecords, Playback):
 
     def _create(self, index, record, name, arguments) -> None:
         """Fill the next slot with an object that another call than the record's makes."""
-        if not self.free:
+        slot = self.take_slot()
+        if slot is None:
             return
-        slot = heapq.heappop(self.free)
-        self.free_slots.remove(slot)
         ok, handle = self.invoke(index, record.kind, name, arguments)
-        self.slots[slot] = handle if ok else self.UNAVAILABLE
+        if ok:
+            self.slots[slot] = handle
 
     def create_brush(self, index, record):
         if record.style == BS_NULL:
@@ -291,7 +290,6 @@ HANDLERS = {
     fixed.SetPixel: WmfRecords.recolored,
     fixed.FloodFill: WmfRecords.recolored,
     fixed.ExtFloodFill: WmfRecords.recolored,
-    fixed.SaveDC: WmfRecords.save_dc,
     fixed.RestoreDC: WmfRecords.restore_dc,
     fixed.SetWindowOrg: WmfRecords.set_window_origin,
     fixed.SetWindowExt: WmfRecords.set_window_extent,

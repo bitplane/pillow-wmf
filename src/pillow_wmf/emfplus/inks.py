@@ -45,7 +45,7 @@ class Source(Protocol):
 
 
 class Painted(Protocol):
-    """What ``paint`` takes: an ``Ink``, or an image with smooth edges."""
+    """What ``paint`` takes: a ``PatternInk``, or an image with smooth edges."""
 
     source: Source
 
@@ -62,13 +62,33 @@ class Nothing:
 NOTHING = Nothing()
 
 
-class Ink:
-    """A brush in the state of a drawing.
+class SolidInk:
+    """One colour, 0xAARRGGBB. It is the same for every shape, and ``Graphics`` has faster ways to paint it."""
+
+    numbered = False  # Whether pixels depend on where GDI+ starts a run.
+    bounded = False  # Whether the bounds of a shape matter, also beyond the clip.
+
+    def __init__(self, color: int):
+        self.color = color
+
+    @property
+    def walks(self) -> bool:
+        """Whether GDI+ draws thin lines from pixel to pixel, and not as narrow shapes."""
+        return self.color >> 24 == 255
+
+    def begin(self, box: RectF | None, *, path: bool = False, whole: bool = False) -> None:
+        """There is nothing to prepare."""
+
+
+class PatternInk:
+    """Any other brush in the state of a drawing.
 
     ``aliased`` tells it what is about to be painted, as GDI+ prepares some
     brushes anew for each shape, for its bounds and the way it is drawn. The
     spans that follow are for ``source``.
     """
+
+    bounded, walks = True, False  # As in ``SolidInk``.
 
     def __init__(
         self,
@@ -155,6 +175,9 @@ class Ink:
         if image is None:
             raise InvisibleBrush
         return image
+
+
+type Ink = SolidInk | PatternInk
 
 
 def is_opaque(brush: Brush) -> bool:

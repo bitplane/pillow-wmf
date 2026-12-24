@@ -2,6 +2,8 @@
 
 from itertools import product
 
+from verbatim_recorder import VerbatimRecorder
+
 from pillow_wmf import Recorder
 from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.bitmap16 import encode_bitmap16
@@ -11,7 +13,7 @@ from pillow_wmf.wmf.objects import Font, Palette, Region, Scan
 
 def cases():
     for operation, failure in product(("fill_region", "frame_region"), ("short-pattern", "core-dib")):
-        r = Recorder()
+        r = VerbatimRecorder()
         r.select_object(r.create_brush(0, 0x0000FF, 0))
         region = r.create_region(Region((8, 8, 112, 112), (Scan(8, 112, (8, 112)),)))
         if failure == "short-pattern":

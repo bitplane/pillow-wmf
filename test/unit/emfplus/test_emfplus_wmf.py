@@ -212,13 +212,12 @@ def test_bitmaps_with_masks_that_they_do_not_have():
         assert calls(transfer(masks)).names == ["set_stretch_mode", "stretch_dib"]
 
 
-def test_a_transfer_without_a_header_ends_the_playback():
+def test_a_transfer_with_a_core_header_draws_nothing():
     core = BitmapData("dib", struct.pack("<IHHHH", 12, 8, 6, 1, 24) + bytes(144))
-    for record in (transfer(core), transfer(None)):
+    for record in (transfer(core), transfer(None)):  # These end the playback.
         assert calls(record, wmf.fixed.SaveDC()).names == []
-    # StretchDIBits goes to GDI instead.
     record = wmf.bitmaps.StretchDib(0, 0, 8, 6, 0, 0, 8, 6, SRCCOPY, 0, core)
-    assert calls(record, wmf.fixed.SaveDC()).names == ["stretch_dib", "save_dc"]
+    assert calls(record, wmf.fixed.SaveDC()).names == ["save_dc"]
 
 
 def test_black_and_white_bitmaps_go_to_gdi():

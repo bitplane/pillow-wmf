@@ -17,8 +17,10 @@ from .face_metrics import character_glyph
 from .font_scaler import default_em_height, fix
 from .freetype_face import UnrealizedFont
 from .mapping import CONVERSION_LIMIT
+from .numeric import float32
 from .raster_state import DrawingState
 from .text import DEFAULT_FONT, FontCollection, StockFont
+from .text_encoding import private_use
 from .text_math import glyph_rotation
 from .transformed_font import (
     font_transform,
@@ -50,14 +52,30 @@ class TextRealization:
     def mapping(self):
         return self.state.mapping
 
-    def font_aspect(self):
-        """A metafile text record's font transform stretches the width by its y over x scale."""
-        if self.font_xform is None:
+    def font_aspect(self, request, face):
+        """A metafile text record's font transform stretches the width by its y over x scale.
+
+        GDI multiplies a design unit's size by the one and divides by the other in single precision. Scales
+        below its normal range, as of writers that store whole numbers here, lose digits by it, down to a
+        width of 0. One past the range is 0 here too: neither draws text.
+        """
+        if self.font_xform is None or isinstance(face, BitmapFontFace):
             return 1
-        x_scale, y_scale = self.font_xform
+        x_scale, y_scale = map(abs, self.font_xform)
         if not x_scale or not y_scale:
             return 1
-        return Fraction(abs(y_scale)) / Fraction(abs(x_scale))
+        unit = self._unit_height(request, face)
+        stretched = float32(float32(unit * y_scale) / x_scale)
+        return Fraction(stretched) / Fraction(unit) if math.isfinite(stretched) else 0
+
+    def _unit_height(self, request, face) -> float:
+        """The height of an outline font's design unit in logical units."""
+        if request.height > 0:
+            return request.height / (face.ascent + face.descent)
+        if request.height < 0:
+            return -request.height / face.units_per_em
+        _, _, m21, m22 = self._linear_transform()
+        return float(default_em_height(m21, m22)) / face.units_per_em
 
     def _font_signs(self):
         """The signs of a metafile text record's font transform, which reflect its glyphs."""
@@ -289,16 +307,11 @@ class TextRealization:
             return max(abs(m11) * width, abs(m12) * width, abs(m21) * height, abs(m22) * height) < 2**15
         if not face.draws_text or request.width and not face.average_width:
             return False  # See ``FontFace``.
-        if request.height > 0:
-            height = request.height / (face.ascent + face.descent)
-        elif request.height < 0:
-            height = -request.height / face.units_per_em
-        else:
-            height = float(default_em_height(m21, m22)) / face.units_per_em
+        height = self._unit_height(request, face)
         if request.width and face.average_width > 0:
             width = abs(request.width) / face.average_width
         else:
-            aspect = self.font_aspect()
+            aspect = self.font_aspect(request, face)
             if not aspect:
                 return False
             width = float(min(aspect, CONVERSION_LIMIT)) * height
@@ -354,7 +367,7 @@ class TextRealization:
         if request.width and not self._ignores_width(request, face):
             em_width = Fraction(abs(request.width) * face.units_per_em, face.average_width)
         else:
-            em_width = em_height * self.font_aspect()
+            em_width = em_height * self.font_aspect(request, face)
             if self.mapping.graphics_mode != GM_ADVANCED and self._world_identity():
                 # A compatible-mode font without a width is as wide as it is
                 # tall on the device, whatever the page's aspect.
@@ -426,7 +439,10 @@ class TextRealization:
         """
         missing = {c for c in characters if not is_control(c) and not character_glyph(face, c, None)}
         found = {}
-        for fallback in self.fonts.fallback_faces(request, face, missing) if missing else ():
+        fallbacks = self.fonts.fallback_faces(request, face, missing) if missing else ()
+        if not self.fonts.named_links:
+            missing = {c for c in missing if not private_use(ord(c))}
+        for fallback in fallbacks:
             asked = request
             if isinstance(fallback, BitmapFontFace):
                 continue

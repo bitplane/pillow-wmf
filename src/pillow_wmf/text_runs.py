@@ -187,7 +187,7 @@ class TextRuns(TextRealization):
             characters=characters,
             advanced=transform
             or (self.mapping.graphics_mode == GM_ADVANCED and not (face.vector and self._compatible_text())),
-            aspect=self.font_aspect(),
+            aspect=self.font_aspect(request, face),
             compatible=compatible,
             reflect=reflection,
         )
@@ -217,6 +217,7 @@ class TextRuns(TextRealization):
             extra_pixel_after=turns == 0 and sx < 0,
             precise_origin=precise_origin,
             reflected=(sx < 0 or sy < 0) and not self._upward_page(),
+            upended=signs[1] < 0,
             reference=reference,
             device_run=(
                 self.mapping.graphics_mode == GM_ADVANCED
@@ -295,7 +296,7 @@ class TextRuns(TextRealization):
             scale,
             characters=characters,
             advanced=True,
-            aspect=self.font_aspect(),
+            aspect=self.font_aspect(request, face),
         )
         if vertical_advances:
             if glyph_indices is None:
@@ -372,7 +373,7 @@ class TextRuns(TextRealization):
             (abs(sx), abs(sy)),
             characters=characters,
             advanced=transform or False,
-            aspect=self.font_aspect(),
+            aspect=self.font_aspect(request, face),
             compatible=compatible,
         )
         strike = font.primary

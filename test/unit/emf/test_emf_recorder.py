@@ -1969,23 +1969,24 @@ def test_a_pattern_pen_widens_by_its_geometry_whatever_its_bitmap_holds():
         recorder.rectangle(0, 0, 60, 60)
         return recorder.bounds
 
-    # The recording DC creates the pen from a short bitmap, recording zeros
-    # for the missing samples; the drawing context cannot decode it.
-    assert clipped(BitmapData("dib", PACKED.data[:-6])) == clipped(PACKED) == (7, 10, 51, 41)
+    assert clipped(BitmapData("dib", PACKED.data[:-6] + bytes(6))) == clipped(PACKED) == (7, 10, 51, 41)
 
 
-@pytest.mark.parametrize("widen", [False, True])
-def test_a_huge_clip_path_is_refused_before_its_rows_are_scanned(widen):
-    from pillow_wmf.binary import ResourceLimitError
-
+@pytest.mark.parametrize("radius, pen", [(2**25, 0), (7_000_000, 100)])
+def test_a_huge_clip_path_is_measured_without_scanning_its_rows(radius, pen):
     recorder = Recorder()
     recorder.begin_path()
-    recorder.ellipse(-(2**26), -(2**26), 2**26, 2**26)
+    recorder.ellipse(-radius, -radius, radius, radius)
     recorder.end_path()
-    if widen:
+    if pen:
+        recorder.select_object(recorder.ext_create_pen(style=0x10000, width=pen, color=0))
         recorder.widen_path()
-    with pytest.raises(ResourceLimitError, match="Clip path"):
-        recorder.select_clip_path(1)
+    recorder.select_clip_path(1)
+    recorder.pat_blt(-radius - 200, 5, 2 * radius + 400, 1, 0xF00021)
+    left, top, right, bottom = recorder.bounds
+    assert (top, bottom) == (5, 5)
+    assert abs(left + radius + pen // 2) <= 2 and abs(right - radius - pen // 2) <= 2
+    assert Metafile.from_bytes(recorder.to_bytes()).header.bounds == recorder.bounds
 
 
 def test_text_in_a_missing_face_is_measured_in_the_one_standing_in():

@@ -9,7 +9,7 @@ decode, ``sampling`` and ``reduction`` filter, and the target blends.
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
 from functools import lru_cache, partial
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from ..binary import ResourceLimitError
 from ..geometry import coverage_spans
@@ -45,6 +45,7 @@ from .sampling import (
     BicubicSampler,
     BilinearSampler,
     CopySampler,
+    Kernel,
     NearestSampler,
     Sampler,
     StretchSampler,
@@ -70,7 +71,6 @@ SMALLEST_RATIO = float32(1 / LARGEST_REDUCTION)
 LARGEST_BITMAP = 0x7FFFF000  # Bytes.
 LARGEST_DIMENSION = 0x1FFFFFF
 LONGEST_RUN = 1 << 20
-PREFILTERED = (InterpolationMode.HIGH_QUALITY_BILINEAR, InterpolationMode.HIGH_QUALITY_BICUBIC)
 CENTERED = (PixelOffsetMode.HIGH_QUALITY, PixelOffsetMode.HALF)
 # How AnalyzeRotateFlip names them: the linear elements of a matrix, and whether
 # the image's axes are exchanged, then mirrored horizontally and vertically.
@@ -85,6 +85,28 @@ TURNS = {
 }
 
 Box = tuple[int, int, int, int]
+
+
+class Mode(NamedTuple):
+    """What GDI+ does to an image in one interpolation mode."""
+
+    sampler: type[NearestSampler | BilinearSampler | BicubicSampler]
+    kernel: Kernel | None = None  # Stretches an upright image, in place of the sampler.
+    margin: float = 0.0  # Source pixels that are needed beyond an edge.
+    detail: int = 0  # A large image is reduced first, to this many pixels for each that is drawn. Not at all if 0.
+    prefiltered: bool = False  # A turned image is scaled upright first. The margin grows as an image shrinks.
+
+
+MODES = {
+    InterpolationMode.DEFAULT: Mode(BilinearSampler, detail=1),
+    InterpolationMode.LOW_QUALITY: Mode(BilinearSampler, detail=1),
+    InterpolationMode.HIGH_QUALITY: Mode(BicubicSampler, SHARP_CUBIC, detail=1),
+    InterpolationMode.BILINEAR: Mode(BilinearSampler, margin=1.0, detail=1),
+    InterpolationMode.BICUBIC: Mode(BicubicSampler, margin=2.0, detail=2),
+    InterpolationMode.NEAREST_NEIGHBOR: Mode(NearestSampler),
+    InterpolationMode.HIGH_QUALITY_BILINEAR: Mode(BilinearSampler, TENT, margin=1.0, prefiltered=True),
+    InterpolationMode.HIGH_QUALITY_BICUBIC: Mode(BicubicSampler, SHARP_CUBIC, margin=2.0, prefiltered=True),
+}
 
 
 class Target(Protocol):
@@ -140,7 +162,9 @@ def draw_image(
     """
     area, matrix = source_to_world(source, destination, unit, image.dpi)
     clip = clip if clip is not None else Area((0, 0, target.width, target.height))
-    preparation = _Preparation(clip.box, world_to_device, interpolation, pixel_offset in CENTERED)
+    # GDI+ takes any number for the mode, and one that it doesn't know gets the bilinear filter.
+    mode = MODES.get(interpolation, MODES[InterpolationMode.DEFAULT])
+    preparation = _Preparation(clip.box, world_to_device, mode, pixel_offset in CENTERED)
     if effect is not None:
         # GDI+ draws the changed part as if it were the image. It finds out twice whether that can be seen.
         area, matrix = preparation.centered(area, matrix)
@@ -176,7 +200,7 @@ def _border(attributes: ImageAttributes | None) -> tuple[int, bytes]:
 class _Drawing:
     """An image ready to draw: which device pixels it covers, and how it is sampled."""
 
-    def __init__(self, image, area: Extent, points: Corners, context: Matrix, mode: int, wrap: int, border: bytes):
+    def __init__(self, image, area: Extent, points: Corners, context: Matrix, mode: Mode, wrap: int, border: bytes):
         self._area = area
         self._matrix = onto(area, points) @ context
         (x0, y0), _, (x1, y1), _ = self._matrix.transform(area.corners)
@@ -213,7 +237,7 @@ class _SmoothImage:
 class _Preparation:
     """The state of one drawing, and GDI+'s steps in their order."""
 
-    def __init__(self, clip: Box, world_to_device: Matrix, mode: int, centered: bool):
+    def __init__(self, clip: Box, world_to_device: Matrix, mode: Mode, centered: bool):
         self._clip, self._world_to_device = clip, world_to_device
         self._mode, self._centered = mode, centered
 
@@ -250,7 +274,7 @@ class _Preparation:
         if not whole_translation(matrix) and (turn := _turn(matrix)):
             image, area, matrix = self._turned(image, area, matrix, turn)
             context, points = matrix, _three(area.corners)
-        if turned(matrix) and self._mode in PREFILTERED:
+        if turned(matrix) and self._mode.prefiltered:
             sizes = _prefiltered_sizes(context, points)
             if all(abs(sub(f32(size), old)) > 1 + EPSILON for size, old in zip(sizes, area[2:], strict=True)):
                 return self._prefiltered(image, area, points, sizes, attributes)
@@ -339,32 +363,25 @@ def _three(corners) -> Corners:
 
 
 def create_sampler(
-    image: PixelSource, area: Extent, matrix: Matrix, destination: Extent, mode: int, wrap: int, border: bytes
+    image: PixelSource, area: Extent, matrix: Matrix, destination: Extent, mode: Mode, wrap: int, border: bytes
 ) -> Sampler:
     """The filter that GDI+ uses for an image with this transform to device pixels.
 
     ``destination`` is the device rectangle of ``area``, which only upright
     drawings need. ``matrix`` must be invertible.
     """
-    Mode = InterpolationMode
     tiles = Tiles(image, wrap, border)
     inverse = matrix.inverse() or matrix
     if whole_translation(matrix):
         if wrap in (WrapMode.TILE, WrapMode.CLAMP):
             return CopySampler(image, matrix, wrap == WrapMode.TILE, border)
         return BilinearSampler(tiles, inverse)
-    if mode == Mode.NEAREST_NEIGHBOR:
-        return NearestSampler(tiles, inverse)
-    if mode == Mode.BICUBIC:
-        return BicubicSampler(tiles, inverse)
-    kernel = {Mode.HIGH_QUALITY: SHARP_CUBIC, Mode.HIGH_QUALITY_BICUBIC: SHARP_CUBIC, Mode.HIGH_QUALITY_BILINEAR: TENT}
-    if mode in kernel:
-        if turned(matrix):
-            return BilinearSampler(tiles, inverse) if kernel[mode] is TENT else BicubicSampler(tiles, inverse)
-        if StretchSampler.accepts(wrap, area, destination):
-            sampler = StretchSampler(tiles, area, destination, kernel[mode])
-            if sampler.valid:
-                return sampler
+    if mode.kernel is None or turned(matrix):
+        return mode.sampler(tiles, inverse)
+    if StretchSampler.accepts(wrap, area, destination):
+        sampler = StretchSampler(tiles, area, destination, mode.kernel)
+        if sampler.valid:
+            return sampler
     return BilinearSampler(tiles, inverse)
 
 
@@ -391,16 +408,9 @@ def _prefiltered_sizes(context: Matrix, points: Corners) -> tuple[int, int]:
     return width, height
 
 
-def _margin(mode: int, scale: float) -> float:
+def _margin(mode: Mode, scale: float) -> float:
     """Source pixels that a filter needs beyond an edge, at a scale in device pixels."""
-    Mode = InterpolationMode
-    margin = {
-        Mode.BILINEAR: 1.0,
-        Mode.BICUBIC: 2.0,
-        Mode.HIGH_QUALITY_BILINEAR: 1.0,
-        Mode.HIGH_QUALITY_BICUBIC: 2.0,
-    }.get(mode, 0.0)
-    return divide(margin, scale) if mode in PREFILTERED and scale < 1 else margin
+    return divide(mode.margin, scale) if mode.prefiltered and scale < 1 else mode.margin
 
 
 def _world_bounds(context: Matrix, to_world: Matrix, rect: Extent) -> Extent:
@@ -416,7 +426,7 @@ def _world_bounds(context: Matrix, to_world: Matrix, rect: Extent) -> Extent:
     return Extent(min(xs), min(ys), sub(max(xs), min(xs)), sub(max(ys), min(ys)))
 
 
-def _loaded_rows(image, area: Extent, matrix: Matrix, mode: int, wrap: int) -> tuple[PixelSource, Extent]:
+def _loaded_rows(image, area: Extent, matrix: Matrix, mode: Mode, wrap: int) -> tuple[PixelSource, Extent]:
     """The lines of the image that GDI+ loads to draw ``area``, reduced first if it is large.
 
     A tiled image repeats these lines alone, not the whole image.
@@ -425,9 +435,8 @@ def _loaded_rows(image, area: Extent, matrix: Matrix, mode: int, wrap: int) -> t
     bounds = bounding_box(matrix, area)
     across, down = sub(bounds.right, bounds.x), sub(bounds.bottom, bounds.y)
     sizes = None
-    if mode not in (InterpolationMode.NEAREST_NEIGHBOR, *PREFILTERED) and _shrinks(matrix):
-        detail = 2 if mode == InterpolationMode.BICUBIC else 1
-        reduced = min(width, across * detail), min(height, down * detail)
+    if mode.detail and _shrinks(matrix):
+        reduced = min(width, across * mode.detail), min(height, down * mode.detail)
         if max(width, height) >= REDUCED_FROM and not (
             width <= add(reduced[0], EPSILON) and height <= add(reduced[1], EPSILON)
         ):

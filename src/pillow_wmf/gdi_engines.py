@@ -38,7 +38,12 @@ def changes(face, shaper, text):
         shaper.substitute(entries)
         if [entry.glyph for entry in entries] != glyphs:
             return True
-    if not shaper.touches(set(glyphs)):
+    return moves(face, shaper, entries)
+
+
+def moves(face, shaper, entries):
+    """Whether the layout of a face changes the place or the width of any glyph."""
+    if not shaper.touches({entry.glyph for entry in entries}):
         return False
     advances, offsets = shaper.positions.position(entries, [0] * len(entries), (face.units_per_em,) * 2)
     return any(advances) or any(map(any, offsets))

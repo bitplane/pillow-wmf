@@ -3,6 +3,8 @@
 from itertools import product
 from struct import pack
 
+from verbatim_recorder import VerbatimRecorder
+
 from pillow_wmf import Metafile
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.wmf import Recorder
@@ -198,7 +200,7 @@ def malformed_cases():
                 r.stretch_blt(x, y, 12, 12, 0, 0, 5, 3, 0xF00021, bitmap)
         yield f"bitmap16-malformed-{operation}", r
 
-    r = Recorder()
+    r = VerbatimRecorder()
     r.set_text_color(0xFF0000)
     r.set_background_color(0x00FFFF)
     grey = r.create_brush(0, 0x808080, 0)

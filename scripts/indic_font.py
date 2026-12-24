@@ -32,14 +32,24 @@ Two more have the Devanagari font's glyphs and only its positions in ``dev2``, m
 above and below and kerning between ka and the next consonant, but none of its
 substitutions: the first has no GSUB, the second one with a stylistic alternate only.
 
+Two have the scripts of the first three in the older layouts, ``deva`` to ``knda``, and one has Devanagari in both
+``dev2`` and ``deva``. There a form below, before or after the base has a glyph for each order that a consonant and
+its virama can be in, as the older layouts are written for the virama after it.
+
+The last one has a letter for each feature, in ``dev2``, ``beng`` and ``sinh``, that only this feature changes.
+
 FontTools is a development dependency; native probes use the committed TTFs.
 """
+
+import re
 
 from kerning_font import FONTS, KHMER_MYANMAR_GLYPHS, font_bytes
 
 DEVANAGARI, INDIC, INDIC_MORE = "Pillow WMF Devanagari", "Pillow WMF Indic", "Pillow WMF Indic More"
 PLAIN_SCRIPTS, OLD_DEVANAGARI = "Pillow WMF Plain Scripts", "Pillow WMF Old Devanagari"
 INDIC_POSITIONS, INDIC_ALTERNATES = "Pillow WMF Indic Positions", "Pillow WMF Indic Alternates"
+OLD_INDIC, OLD_INDIC_MORE = "Pillow WMF Old Indic", "Pillow WMF Old Indic More"
+BOTH_DEVANAGARI, INDIC_FEATURES_FAMILY = "Pillow WMF Both Devanagari", "Pillow WMF Indic Features"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box.
 GLYPHS = {
@@ -75,6 +85,9 @@ GLYPHS = {
     "eMatra": (0x947, 0, (-340, 700, -100, 920)),
     "aiMatra": (0x948, 0, (-380, 700, -60, 980)),
     "oMatra": (0x94B, 300, (40, 0, 280, 800)),
+    # A digit of its own and a European one.
+    "dev.one": (0x967, 480, (40, 0, 440, 300)),
+    "three": (0x33, 520, (160, 0, 380, 650)),
 }
 FORMS = {
     "ka.half": (None, 380, (40, 0, 340, 400)),
@@ -362,6 +375,18 @@ feature abvm { script dev2; pos base @CONSONANTS <anchor 300 640> mark @ABOVE; }
 feature blwm { script dev2; pos base @CONSONANTS <anchor 280 -20> mark @BELOW; } blwm;
 """
 ALTERNATES_FEATURES = POSITIONS_FEATURES + "feature salt { script dev2; sub ka by ka.half; } salt;\n"
+# The newer and the older name of each script.
+TAGS = {
+    "dev2": "deva",
+    "bng2": "beng",
+    "tml2": "taml",
+    "mlm2": "mlym",
+    "gur2": "guru",
+    "gjr2": "gujr",
+    "ory2": "orya",
+    "tel2": "telu",
+    "knd2": "knda",
+}
 # Devanagari and Basic Latin; no code page has Devanagari.
 BITS = {"unicode": 0b1 | 1 << 15, "pages": 0b1}
 
@@ -408,6 +433,97 @@ def indic_alternates_font_bytes():
     return font_bytes(INDIC_ALTERNATES, GLYPHS | {"ka.half": FORMS["ka.half"]}, ALTERNATES_FEATURES, **BITS)
 
 
+def _turned(glyphs, features):
+    """The glyphs and features with a glyph for each form that a virama makes with the consonant after it, for the
+    virama after the consonant."""
+    more = {}
+
+    def rule(match):
+        virama, consonant, form = match.groups()
+        code, advance, (left, bottom, right, top) = glyphs[form]
+        more[f"{form}.old"] = code, advance, (left, bottom - 240, right, top - 240)
+        return f"{match[0]} sub {consonant} {virama} by {form}.old;"
+
+    features = re.sub(r"sub (\w*virama) (\w+) by ([\w.]+);", rule, features)
+    anchored = "".join(f" {name}" for name, (_, advance, _) in more.items() if not advance)
+    names = "|".join(re.escape(name[:-4]) for name in more)
+    features = re.sub(rf"(?<=[\[ ])({names})(?=[\] ][^;]*> @)", r"\1 \1.old", features)
+    assert all(name in features for name in anchored.split())
+    return glyphs | more, features
+
+
+def _older(features):
+    for new, old in TAGS.items():
+        features = features.replace(new, old)
+    return features
+
+
+def _together(*texts):
+    """Features for one font, whose language systems have to come first, and what several define only once."""
+    lines = dict.fromkeys(line for text in texts for line in text.split("\n") if line.startswith("languagesystem"))
+    rest = [line for text in texts for line in text.split("\n") if not line.startswith("languagesystem")]
+    defined = dict.fromkeys(line for line in rest if line.startswith(("@", "markClass")))
+    return "\n".join([*lines, *defined, *(line for line in rest if line not in defined)])
+
+
+def old_indic_font_bytes():
+    """Devanagari, Bengali, Tamil and Malayalam in their older layouts."""
+    glyphs, features = _turned(GLYPHS | FORMS, _older(FEATURES))
+    more, others = _turned(INDIC_GLYPHS, _older(INDIC_FEATURES))
+    bits = 0b1 | 1 << 15 | 1 << 16 | 1 << 20 | 1 << 23
+    return font_bytes(OLD_INDIC, glyphs | more, _together(features, others), unicode=bits, pages=0b1)
+
+
+def old_indic_more_font_bytes():
+    """Gurmukhi, Gujarati, Oriya, Telugu and Kannada in their older layouts."""
+    bits = 0b1 | 1 << 17 | 1 << 18 | 1 << 19 | 1 << 21 | 1 << 22
+    return font_bytes(OLD_INDIC_MORE, *_turned(MORE_GLYPHS, _older(MORE_FEATURES)), unicode=bits, pages=0b1)
+
+
+def both_devanagari_font_bytes():
+    """Devanagari with ``dev2`` and ``deva``, only the second of which joins ka and ssa."""
+    glyphs, features = _turned(GLYPHS | FORMS, FEATURES)
+    newer = features.replace("feature akhn { script dev2; sub ka virama ssa by k_ssa; } akhn;\n", "")
+    return font_bytes(BOTH_DEVANAGARI, glyphs, _together(newer, _older(features)), **BITS)
+
+
+# A letter of each of these scripts, the ones after it, its virama and what stands for the letter that a feature
+# changes.
+# fmt: off
+STAGES = (
+    "nukt", "akhn", "rphf", "rkrf", "pref", "blwf", "abvf", "half", "pstf", "vatu", "cjct", "init", "pres", "abvs",
+    "blws", "psts", "haln", "calt", "clig", "liga", "rlig", "locl", "ccmp", "rclt", "isol", "fina", "medi", "rvrn",
+    "salt",
+)
+# fmt: on
+
+
+def indic_features_font_bytes():
+    """A letter for each feature that becomes a box above the line with it, in Devanagari, Bengali and Sinhala."""
+    glyphs = {
+        ".notdef": (None, 500, (50, 0, 400, 500)),
+        "space": (0x20, 300, None),
+        "zwnj": (0x200C, 0, None),
+        "zwj": (0x200D, 0, None),
+        "dottedcircle": (0x25CC, 600, (100, 200, 500, 420)),
+    }
+    rules = {}
+    for tag, first, virama, letters in (
+        ("dev2", 0x915, 0x94D, [*range(0x916, 0x929), *range(0x92A, 0x930), *range(0x932, 0x934), 0x935, 0x936, 0x937]),
+        ("beng", 0x995, 0x9CD, [*range(0x996, 0x9A9), *range(0x9AA, 0x9B0), 0x9B2, 0x9B6, 0x9B7, 0x9B8]),
+        ("sinh", 0xD9A, 0xDCA, [*range(0xD9B, 0xDB2), *range(0xDB3, 0xDBB), 0xDBD, 0xDC0]),
+    ):
+        glyphs[f"{tag}.first"] = (first, 500, (40, 0, 460, 600))
+        glyphs[f"{tag}.virama"] = (virama, 0, (-300, -300, -80, -80))
+        for feature, letter in zip(STAGES, letters, strict=False):
+            glyphs[f"{tag}.{feature}"] = (letter, 500, (40, 0, 460, 240))
+            glyphs[f"{tag}.{feature}.new"] = (None, 500, (40, 360, 460, 600))
+            rules.setdefault(feature, []).append(f"script {tag}; sub {tag}.{feature} by {tag}.{feature}.new;")
+    features = "".join(f"languagesystem {tag} dflt;\n" for tag in ("DFLT", "dev2", "beng", "sinh"))
+    features += "".join(f"feature {name} {{ {' '.join(found)} }} {name};\n" for name, found in rules.items())
+    return font_bytes(INDIC_FEATURES_FAMILY, glyphs, features, unicode=0b1 | 1 << 15 | 1 << 16, pages=0b1)
+
+
 def devanagari_font_bytes():
     return font_bytes(DEVANAGARI, GLYPHS | FORMS, FEATURES, **BITS)
 
@@ -431,6 +547,10 @@ FILES = {
     "old-devanagari.ttf": old_devanagari_font_bytes,
     "indic-positions.ttf": indic_positions_font_bytes,
     "indic-alternates.ttf": indic_alternates_font_bytes,
+    "old-indic.ttf": old_indic_font_bytes,
+    "old-indic-more.ttf": old_indic_more_font_bytes,
+    "both-devanagari.ttf": both_devanagari_font_bytes,
+    "indic-features.ttf": indic_features_font_bytes,
 }
 
 
