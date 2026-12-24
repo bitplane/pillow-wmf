@@ -5,7 +5,7 @@ import struct
 from dataclasses import replace
 
 from ..binary import FormatError, ResourceLimitError
-from ..bitmap import RejectedBitmap, RGBBitmap, encode_dib24, read_dib, read_pattern_dib
+from ..bitmap import IndexedBitmap, RejectedBitmap, RGBBitmap, encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import encode_bitmap16, monochrome_layout
 from ..dib_rle import truncate_rle
 from ..gdi import UnsupportedOperation
@@ -256,7 +256,7 @@ def scan_band(record) -> tuple[BitmapData, int, int] | None:
     return kind("dib", header + band), rows, record.start_scan + count
 
 
-def _monochrome(info: bytes, bits: bytes, usage: int, limit: int) -> RGBBitmap:
+def _monochrome(info: bytes, bits: bytes, usage: int, limit: int) -> RGBBitmap | IndexedBitmap:
     """A record's DIB in black and white, as playback copies it to the monochrome bitmap of a brush, a pen or a mask.
 
     The bits are at their own offset, whatever the size of the BitmapInfo.
@@ -292,7 +292,7 @@ def mono_pattern(record, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> BitmapData:
     if max(bitmap.width, bitmap.height) > MOST_BITMAP16:
         size = f"{bitmap.width}x{bitmap.height}"
         raise ResourceLimitError(f"A pattern of {size} pixels, which may have {MOST_BITMAP16} each way")
-    samples = (value & 1 for value in bitmap.pixels[::3])
+    samples = (value & 1 for y in range(bitmap.height) for value in bitmap.run(y, 0, bitmap.width)[::3])
     return encode_bitmap16(bitmap.width, bitmap.height, samples, pattern=True, native_pattern=True)
 
 

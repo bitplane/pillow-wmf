@@ -12,10 +12,10 @@ import pytest
 from pillow_wmf import geometry, render, widener
 from pillow_wmf.constants import ALTERNATE, PS_DOT, PS_GEOMETRIC, PS_NULL, PS_SOLID, WINDING
 from pillow_wmf.emf import Recorder
-from pillow_wmf.emfplus import Points, aliased, antialias, drawing
+from pillow_wmf.emfplus import Points, aliased, antialias, drawing, widening
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import SolidBrush
-from pillow_wmf.emfplus.constants import LineJoin, LineStyle
+from pillow_wmf.emfplus.constants import LineCap, LineJoin, LineStyle
 from pillow_wmf.emfplus.inks import SolidInk
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.single import Matrix
@@ -41,6 +41,7 @@ PENS = {
 SIZES = {
     geometry: ("SHORT_PATH", "FEW_POINTS", "MANY_FIGURES"),
     widener: ("PIECE_POINTS",),
+    widening: ("PIECE_POINTS",),
     antialias: ("FEW_EDGES",),
 }
 
@@ -115,22 +116,22 @@ def spans(record, width=1.0, *, box=(0, 0, *SIZE), smooth=False, walks=True, **f
 )
 def test_a_point_of_gdiplus_takes_little_memory(shape, width, dashes, smooth, monkeypatch):
     sizes(monkeypatch, 200)
-    count = 3_001
+    count = 9_001
     record = GDIPLUS[shape](points=Points.integers(POINTS[:count]))
     draw = partial(spans, record, width, smooth=smooth, line_style=dashes)
-    assert bytes_a_point(lambda: deque(draw(), 0), count) < 500
+    assert bytes_a_point(lambda: deque(draw(), 0), count) < (120 if shape == "spline" else 60)
 
 
 @pytest.mark.parametrize("smooth", [False, True])
 @pytest.mark.parametrize("shape", FILLS)
 def test_a_point_of_an_area_of_gdiplus_takes_little_memory(shape, smooth, monkeypatch):
     sizes(monkeypatch, 200)
-    count = 3_001
+    count = 9_001
     record = FILLS[shape](points=Points.integers(POINTS[:count]))
-    assert bytes_a_point(lambda: deque(spans(record, smooth=smooth), 0), count) < 300
+    assert bytes_a_point(lambda: deque(spans(record, smooth=smooth), 0), count) < (120 if shape == "spline" else 60)
 
 
-@pytest.mark.parametrize("seed", range(60))
+@pytest.mark.parametrize("seed", range(100))
 def test_large_shapes_of_gdiplus_are_drawn_as_small_ones(seed, monkeypatch):
     chance = random.Random(seed)
     points = Points.integers([(chance.randint(-20, 50), chance.randint(-20, 40)) for _ in range(3 * 7 + 1)])
@@ -143,11 +144,14 @@ def test_large_shapes_of_gdiplus_are_drawn_as_small_ones(seed, monkeypatch):
         smooth=chance.random() < 0.6,
         walks=chance.random() < 0.5,
         join=chance.choice(list(LineJoin)),
+        start_cap=chance.choice((LineCap.FLAT, LineCap.ROUND, LineCap.ARROW_ANCHOR)),
+        end_cap=chance.choice((LineCap.FLAT, LineCap.SQUARE, LineCap.TRIANGLE)),
         line_style=chance.choice((LineStyle.SOLID, LineStyle.DASH, LineStyle.DOT)),
     )
     small = list(draw())
     sizes(monkeypatch, 4)
     monkeypatch.setattr(geometry, "_EDGE_BYTES", 1 << 20)
+    monkeypatch.setattr(antialias, "EDGE_BYTES", 1 << 20)
     assert list(draw()) == small and small
 
 

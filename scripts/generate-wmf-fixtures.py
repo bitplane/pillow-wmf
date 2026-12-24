@@ -28,10 +28,12 @@ import real_text_cases
 import saved_image_fixtures
 import state_review_fixtures
 import stock_font_cases
+import swapped_box_fixtures
 import text_encoding_cases
 import text_fixtures
 import text_layout_cases
 import text_option_cases
+import text_spacing_cases
 import turned_cell_cases
 import unknown_function_cases
 import usage_feature_fixtures
@@ -73,6 +75,7 @@ def all_cases():
     yield from vector_page_cases.cases()
     yield from stock_font_cases.wmf_cases()
     yield from turned_cell_cases.wmf_cases()
+    yield from text_spacing_cases.cases()
     yield from vertical_face_cases.wmf_cases()
     yield from vertical_text_cases.cases()
     yield from pen_integration_fixtures.cases()
@@ -174,6 +177,7 @@ def all_cases():
     yield from round_rect_cases()
     yield from inside_frame_cases()
     yield from mirrored_shape_cases()
+    yield from swapped_box_fixtures.wmf_cases(Recorder())
     yield from edge_cases()
     yield from region_clip_cases()
 

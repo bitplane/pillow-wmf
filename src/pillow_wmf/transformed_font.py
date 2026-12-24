@@ -609,7 +609,7 @@ class TransformedFont(OutlineFont):
         Along the device's axes they are the bitmap's, as it is before any
         reflection, or the pixels that ClearType samples of the outline's
         box. At other angles the box is rounded out. Simulated italic shears
-        it and bold widens it by a pixel, except turned by a quarter. An
+        the box and bold widens it by a pixel, except turned by a quarter. An
         empty glyph's ink is one pixel, as the driver has it.
         """
         span = self.ink_spans.get(index)
@@ -620,7 +620,7 @@ class TransformedFont(OutlineFont):
         along_axis = quarter or not b and not c
         if along_axis and not self._cleartype():
             if quarter:
-                glyph = self._unstyled().glyph(index, 1 << 30)
+                glyph = self.glyph(index, 1 << 30)
                 start, size = glyph.bearing[1], glyph.size[1]
                 backward = c < 0
             else:

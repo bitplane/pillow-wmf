@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from itertools import chain
 
-from .budget import charge_bitmap_work
+from .budget import charge_bitmap_work, hold_memory
 from .complex_text import ComplexRun, has_complex, lacking
 from .constants import (
     ETO_CLIPPED,
@@ -23,6 +24,7 @@ from .freetype_face import UnrealizedFont
 from .gdi import InvalidOperation
 from .geometry import DevicePath
 from .language_pack_text import LanguagePackText, blank_positions, script_runs, with_blanks, without_blanks
+from .limits import CHARACTER_BYTES
 from .mapping import rounded
 from .objects import EncodedText, GlyphIndices, UnicodeText
 from .position import CurrentPosition
@@ -155,6 +157,7 @@ class TextPreparation(LanguagePackText):
         """Lay out a call's run; ``UnrealizedFont`` where GDI cannot realize its font."""
         if not args["text"]:
             return TextLayout()
+        hold_memory(CHARACTER_BYTES * len(args["text"]))
         options = args.get("options", 0)
         request, face, turns = self._selected()
         vector = face.vector
@@ -164,8 +167,7 @@ class TextPreparation(LanguagePackText):
         if self.plain_face is None:  # Else this is a part of a text.
             charge_bitmap_work(CHARACTER_WORK * len(characters or glyph_indices or ()))
         explicit = bool(advances)
-        coded = isinstance(args["text"], EncodedText)
-        language_pack, reversed_reading = self._language_pack(options, characters, face, coded)
+        language_pack, reversed_reading = self._language_pack(options, characters, face)
         if language_pack and not self.measuring and face.outline:
             # It asks for the current position and starts there; GDI gives it whole logical units.
             # A recording DC goes on from the exact one.
@@ -202,13 +204,13 @@ class TextPreparation(LanguagePackText):
                 return TextLayout()
         if parted and oriented:
             return self._multi_part_vector_text(run, explicit)
+        # GDI places outline text off the axes in one way, in either graphics mode.
+        general = turns is None and not vector and bool(self.general_text(request) or request.escapement % 900)
         if parted:
-            return self._multi_part_text(
-                run, turns is None and not vector and (self.mapping.rotated or self.general_text(request))
-            )
+            return self._multi_part_text(run, general)
         if not vector and not run.advances and (run.blanks or any(one.glyphs for one in run.runs)):
             # Uniscribe places the runs it passes as glyphs by its own advances.
-            run = replace(run, advances=tuple(self._reading_widths(run)))
+            run = replace(run, advances=tuple(self._placed_widths(run, general)[0]))
         if run.blanks and vector and not oriented and not run.advances:
             # Placed by its glyphs' own advances, the run goes without its blanks.
             run = without_blanks(run)
@@ -222,8 +224,6 @@ class TextPreparation(LanguagePackText):
             layout = self._turned_raster_text(run, shaped_run)
             # The current position is the turned run's end on the page.
             return self._moved(run, layout, exact=bool(vertical_advances))
-        # GDI places outline text off the axes in one way, in either graphics mode.
-        general = turns is None and not vector and bool(self.general_text(request) or request.escapement % 900)
         parted = general or request.escapement % 3600 or face.turned is not None
         # Level text of a raster face goes by the same widths either way.
         measured = parted or face.outline and not run.advances
@@ -235,8 +235,7 @@ class TextPreparation(LanguagePackText):
             if len(runs) > 1:
                 return self._multi_part_text(run, general)
             if not run.advances and (blanks or any(one.glyphs for one in runs)):
-                widths = self._transformed_widths(run)[0] if general else self._reading_widths(run)
-                run = replace(run, advances=tuple(widths))
+                run = replace(run, advances=tuple(self._placed_widths(run, general)[0]))
         if general:
             return self._transformed_text(run)
         layout = self._upright_text(run, self.plain_face is not None, shaped_run)
@@ -269,6 +268,8 @@ class TextPreparation(LanguagePackText):
         if args.get("options", 0) & ETO_PDY:
             advances, rises = advances[::2], advances[1::2]
         if isinstance(text, GlyphIndices):
+            if any(values and len(values) != len(text.indices) for values in (advances, rises)):
+                raise InvalidOperation("Text advance count must match the glyph count")
             return None, text.indices, advances, rises
         if isinstance(text, UnicodeText):
             # Unicode text has one advance per code unit.
@@ -318,21 +319,28 @@ class TextPreparation(LanguagePackText):
         """What a recording DC derives from text output.
 
         Returns the UTF-16 text, the logical advance of each character (the
-        explicit advances when given), the exclusive device box the run
-        covers, and the logical and 28.4 current position it leaves.
+        explicit advances when given, with ETO_PDY each followed by its rise),
+        the exclusive device box the run covers, and the logical and 28.4
+        current position it leaves.
         """
         # The covered box is the opaque cell.
         layout, _ = replace(self, measuring=True, state=replace(self.state, background_mode=OPAQUE)).prepare(args)
-        text = args["text"]
+        text, advances = args["text"], tuple(args.get("advances", ()))
         if isinstance(text, EncodedText):
             request = self._current_font()
-            characters = self.fonts.recorded_text(request, self._resolve_font(request), text.data)
+            face = self._resolve_font(request)
+            characters = self.fonts.recorded_text(request, face, text.data)
+            if advances:
+                _, _, advances, rises = self._text(args, request, face)
+                if rises:
+                    advances = tuple(chain.from_iterable(zip(advances, rises, strict=True)))
         elif isinstance(text, UnicodeText):
             characters = text.text
         else:
             characters = "".join(map(chr, text.indices))
-        extents = layout.extents
-        advances = tuple(b - a for a, b in zip((0, *extents), extents, strict=False))
+        if not advances:
+            extents = layout.extents
+            advances = tuple(b - a for a, b in zip((0, *extents), extents, strict=False))
         box = None
         if layout.background:
             xs = [x for x, _ in layout.background]

@@ -5,8 +5,9 @@ from collections.abc import Callable, Iterator, Sequence
 from itertools import chain, islice
 from math import ceil, isfinite, sqrt
 
-from ..budget import charge_geometry_points
+from ..budget import charge_geometry_points, hold_memory
 from ..geometry import kept, stretch
+from ..limits import DASH_POINT_BYTES
 from ..numeric import float32
 from ..points import PointArray
 from .constants import DashCap
@@ -209,6 +210,7 @@ def dashed(
             if shown:
                 points.extend(chain.from_iterable(dash))
                 types += bytes((DASH, *(LINE | DASH,) * (len(dash) - 1)))
+        hold_memory(DASH_POINT_BYTES * len(types))
         if first is None:
             continue
         drawn = True

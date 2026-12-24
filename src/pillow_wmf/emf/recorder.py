@@ -69,7 +69,6 @@ from ..limits import (
     DEFAULT_MAX_PAINTED_PIXELS,
 )
 from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
-from ..mapping import fixed as to_fixed
 from ..numeric import float32, int32
 from ..objects import BitmapData, FontRequest, PlayedSource, RegionGeometry
 from ..paint import uses_source
@@ -89,7 +88,7 @@ from ..raster_state import (
     make_pen,
     pen_style,
 )
-from ..stroke import frame_pen, realize_pen, stroke_reach, widened_box
+from ..stroke import frame_pen, is_hairline, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
 from ..text_preparation import text_path_figures
 from ..trace import TraceContext
@@ -325,14 +324,12 @@ class _File:
     free: tuple[int, ...] = ()
     capacity: int = 1
     bounds: Rect | None = None
+    # What was drawn since by calls whose records have no bounds of their own.
+    pending: Rect | None = None
     # Every colour written to a palette record, for the EOF palette, in order.
     colours: dict = field(default_factory=dict)
     # The arc direction the file last recorded.
     arc_direction: int = 1
-    # Whether the DC has ever held a non-identity world transform. From then
-    # on GM_COMPATIBLE curved shapes keep their far edges in their bounds,
-    # whatever transform follows.
-    world_transformed: bool = False
 
 
 @dataclass
@@ -349,6 +346,10 @@ class _State(DrawingState):
     clip_box: Rect | None = None
     # The meta region's, which clips as well and which nothing but RestoreDC widens.
     meta_box: Rect | None = None
+    # Whether the DC has held a non-identity world transform. From then on
+    # GM_COMPATIBLE curved shapes keep their far edges in their bounds,
+    # whatever transform follows, until RestoreDC.
+    world_transformed: bool = False
 
     transform_changed: bool = False
     recording = True
@@ -375,9 +376,10 @@ class _State(DrawingState):
         pen = self.pen_object
         geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
         geometric = geometric and bool(pen.realize[1]["style"] & 0x00010000)
-        width = abs(pen.width * self.mapping.linear_scale[0])
-        # A plain pen narrower than a pixel and a half draws a one-pixel line.
-        thin = 0 < width <= 1 if geometric else to_fixed(width) < 24
+        if geometric:
+            thin = 0 < abs(pen.width * self.mapping.linear_scale[0]) <= 1
+        else:
+            thin = is_hairline(pen.width, self.mapping)
         if pen.style == PS_NULL or thin:
             return (0, 0)
         miter_limit = self.miter_limit if pen.miter or (frame and not geometric) else None
@@ -520,19 +522,21 @@ class Recorder(TraceContext):
         one pixel; in GM_ADVANCED the mapped edges are used as they are. Once
         the DC has held a non-identity world transform, a ``curved`` shape's
         box keeps its GM_COMPATIBLE edges. Under rotation or shear the box
-        spans the pixels its four corners' exact positions lie across; the far
-        edges are exclusive except for a ``closed`` box (a GM_ADVANCED
-        rectangle includes its lower-right edges).
+        spans the pixels its four corners' exact positions lie across, the
+        last corner completed from the other three; the far edges are exclusive
+        except for a ``closed`` box (a GM_ADVANCED rectangle includes its
+        lower-right edges).
         """
         if state.mapping.rotated:
-            corners = ((left, top), (right, top), (right, bottom), (left, bottom))
-            exact = [_wrapped(state.mapping.figure_point(x, y)) for x, y in corners]
+            corners = ((left, top), (right, top), (left, bottom))
+            exact = first, across, down = [_wrapped(state.mapping.figure_point(x, y)) for x, y in corners]
+            exact.append(tuple(a + b - c for a, b, c in zip(across, down, first, strict=True)))
             xs, ys = [x for x, _ in exact], [y for _, y in exact]
             inset = 0 if closed else 1
             return min(xs) >> 4, min(ys) >> 4, ((max(xs) + 15) >> 4) - inset, ((max(ys) + 15) >> 4) - inset
         place = state.mapping.region_point if closed else state.mapping.device_point
         x0, y0, x1, y1 = _box((_pixel(place(left, top)), _pixel(place(right, bottom))))
-        if state.mapping.graphics_mode == GM_COMPATIBLE and not (curved and state.file.world_transformed):
+        if state.mapping.graphics_mode == GM_COMPATIBLE and not (curved and state.world_transformed):
             x1, y1 = x1 - 1, y1 - 1
             if x1 < x0 or y1 < y0:
                 return None
@@ -552,17 +556,18 @@ class Recorder(TraceContext):
     def _shape_box(self, state: _State, a) -> tuple[Rect, Rect | None]:
         """A shape's logical box, and the box its record holds.
 
-        In GM_COMPATIBLE both have their edges in device order. The record's
-        go to 28.4 device units and back, the far ones moved in by a pixel. A
-        shape less than a pixel wide or high has no record. It still counts
-        in the bounds if it is drawn.
+        In GM_COMPATIBLE both have their edges in device order, but under
+        rotation or shear only the record's. Those go to 28.4 device units and
+        back, the far ones moved in by a pixel. A shape less than a pixel wide
+        or high has no record. It still counts in the bounds if it is drawn.
         """
         left, top, right, bottom = (a[key] for key in ("left", "top", "right", "bottom"))
         if state.mapping.graphics_mode != GM_COMPATIBLE:
             return (left, top, right, bottom), (left, top, right, bottom)
-        across, down = self._reversed(state)
-        left, right = sorted((left, right), reverse=across)
-        top, bottom = sorted((top, bottom), reverse=down)
+        if not state.mapping.rotated:
+            across, down = self._reversed(state)
+            left, right = sorted((left, right), reverse=across)
+            top, bottom = sorted((top, bottom), reverse=down)
         near, far = (_wrapped(point) for point in state.mapping.fixed_points(((left, top), (right, bottom))))
         x0, y0, x1, y1 = _box((near, far))  # They are out of order if they wrapped.
         near, far = (x0, y0), (x1 - 16, y1 - 16)
@@ -639,10 +644,20 @@ class Recorder(TraceContext):
         return box and tuple(map(int32, box))
 
     def _draw(self, state: _State, box: Rect | None) -> None:
-        """Account a drawn device box in the header bounds, which only count what the clip region lets through."""
-        box = self._clipped(state, box)
-        if box is not None:
-            state.file = replace(state.file, bounds=_union(state.file.bounds, box))
+        """Account the device box of a figure whose record has no bounds."""
+        state.file = replace(state.file, pending=_union(state.file.pending, box))
+
+    def _bounds(self, state: _State) -> Rect | None:
+        """The header's bounds, which only count what the clip region lets through.
+
+        GDI clips the box around all pending figures, not each of them. One
+        that lies outside the clip region can so widen that box within it.
+        """
+        return _union(state.file.bounds, self._clipped(state, state.file.pending))
+
+    def _settle(self, state: _State, bounds: Rect | None = None) -> None:
+        """Account a record's own ``bounds``, already clipped, after what is pending."""
+        state.file = replace(state.file, bounds=_union(self._bounds(state), bounds), pending=None)
 
     # Translation -------------------------------------------------------------
 
@@ -664,6 +679,8 @@ class Recorder(TraceContext):
         clip_region = name in ("select_clip_region", "ext_select_clip_region") and a["region"] is not None
         if clip_region and self._object(state, a["region"]).null:
             a = a | {"region": None}  # As NULL: RGN_COPY resets the clip.
+        if name in _CLIP_CALLS:
+            self._settle(state)
         state.use_transform(name)
         if name in TEXT_CALLS:
             state.realize_font()
@@ -680,8 +697,7 @@ class Recorder(TraceContext):
         if name == "set_map_mode" and a["mode"] == state.mapping.mode != MM_ISOTROPIC:
             return []  # Nothing changes, and only MM_ISOTROPIC is written again.
         getattr(state, name)(**a)
-        if state.mapping.world != IDENTITY_TRANSFORM and not state.file.world_transformed:
-            state.file = replace(state.file, world_transformed=True)
+        state.world_transformed |= state.mapping.world != IDENTITY_TRANSFORM
         record = _STATE_RECORDS.get(name)
         return record(a, state) if record is not None else []
 
@@ -935,12 +951,11 @@ class Recorder(TraceContext):
                 records.append(
                     self._text_record(state, a["x"], a["y"], "", options | ETO_GLYPH_INDEX, rectangle, (), bounds)
                 )
-                self._draw(state, bounds)  # The rectangle is painted, even inside a path bracket.
+                self._settle(state, bounds)  # The rectangle is painted, even inside a path bracket.
             return
         if options & ETO_PDY and not advances:
             return  # The call fails.
-        units, measured, box, position, fixed_position = self._text_context(state).measure_text(a)
-        recorded = advances or measured
+        units, advances, box, position, fixed_position = self._text_context(state).measure_text(a)
         bounds = None
         if box is not None:
             left, top = _pixel(box[:2])
@@ -952,8 +967,8 @@ class Recorder(TraceContext):
             bounds = _union(bounds, opaque)
         # Text in a path paints nothing and records no bounds.
         bounds = None if state.recording_path else self._clipped(state, bounds)
-        records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, recorded, bounds))
-        self._draw(state, bounds)
+        records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, advances, bounds))
+        self._settle(state, bounds)
         state.text_ended(position, fixed_position)
 
     def _record_select_palette(self, a, state, records):
@@ -1023,8 +1038,8 @@ class Recorder(TraceContext):
     def _box_figures(state: _State) -> BoxFigures:
         """The figures of the recording DC as they are drawn, by its transform and arc direction."""
         drawn = DrawingState(replace(state.mapping), arc_direction=state.arc_direction, recording_path=True)
-        if state.pen_object.style == PS_NULL and _world_left(state.mapping):
-            drawn.pen = replace(drawn.pen, style=PS_NULL)  # The shape is then a little larger.
+        if state.pen_object.style == PS_NULL and state.mapping.graphics_mode != GM_ADVANCED:
+            drawn.pen = replace(drawn.pen, style=PS_NULL)  # It makes the shape a little larger.
         elif state.pen_object.style == PS_INSIDEFRAME:
             drawn.pen = _raster_pen(state.pen_object)
         return BoxFigures(drawn)
@@ -1047,7 +1062,7 @@ class Recorder(TraceContext):
         style = state.pen_object.style
         wide = state.extent() != (0, 0)
         if (style == PS_INSIDEFRAME and wide) or (
-            not rectangle and (_world_left(state.mapping) and not state.brush_null if style == PS_NULL else advanced)
+            not rectangle and (not advanced and not state.brush_null if style == PS_NULL else advanced)
         ):
             curved = "ellipse" if record_type is fixed.Ellipse else "round_rect"
             self._draw_figure(state, "rectangle" if rectangle else curved, a)
@@ -1110,10 +1125,10 @@ class Recorder(TraceContext):
         width, pen = 0, state.pen_object
         if pen.style == PS_INSIDEFRAME:
             geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
-            if not realize_pen(pen.width, *state.mapping.linear_scale, geometric=geometric).cosmetic:
+            if geometric or not is_hairline(pen.width, state.mapping):
                 width, inner = pen.width, box
         if state.mapping.graphics_mode == GM_COMPATIBLE and not width:
-            if not state.file.world_transformed:
+            if not state.world_transformed:
                 return self._box_figures(state).compatible_arc(a)
             inner = box
         box, inner = (
@@ -1178,7 +1193,7 @@ class Recorder(TraceContext):
         record_type = narrow if _fits16(points) else wide
         extra = (a["types"],) if "types" in a else ()
         records.append(record_type(bounds or EMPTY_BOX, points, *extra))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
         if to and points:
             if "types" not in a:
                 state.drawn_to(*points[-1])
@@ -1213,7 +1228,7 @@ class Recorder(TraceContext):
         bounds = self._clipped(state, self._line_box(state, flat)) if drawn else None
         record_type = narrow if _fits16(flat) else wide
         records.append(record_type(bounds or EMPTY_BOX, figures))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     def _record_poly_polygon(self, a, state, records):
         if not a["polygons"]:
@@ -1340,7 +1355,7 @@ class Recorder(TraceContext):
             bounds = self._clipped(state, box and _across((box[:2], box[2:])))
             state.path = None
         records.append(record_type(*(bounds or EMPTY_BOX)))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     def _record_fill_path(self, a, state, records):
         self._consume_path(state, records, fixed.FillPath, stroke=False)
@@ -1472,7 +1487,7 @@ class Recorder(TraceContext):
         brush = self._written(state, a["brush"], records)[0]
         bounds = self._clipped(state, self._drawn_region(state, geometry))
         records.append(variable.FillRgn(bounds=bounds or EMPTY_BOX, brush=brush, region=geometry.data))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     def _record_frame_region(self, a, state, records):
         geometry = self._region(state, a["region"])
@@ -1488,19 +1503,19 @@ class Recorder(TraceContext):
                 region=geometry.data,
             )
         )
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     def _record_paint_region(self, a, state, records):
         geometry = self._region(state, a["region"])
         bounds = self._clipped(state, self._drawn_region(state, geometry))
         records.append(variable.PaintRgn(bounds=bounds or EMPTY_BOX, region=geometry.data))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     def _record_invert_region(self, a, state, records):
         geometry = self._region(state, a["region"])
         bounds = self._clipped(state, self._drawn_region(state, geometry))
         records.append(variable.InvertRgn(bounds=bounds or EMPTY_BOX, region=geometry.data))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     # Transfers
 
@@ -1532,7 +1547,7 @@ class Recorder(TraceContext):
         bounds = self._clipped(state, bounds)
         values |= zip(bitmaps.BOUNDS, bounds or EMPTY_BOX, strict=True)
         records.append(_offset_record(cls, values, *blocks))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     @staticmethod
     def _source(a, sizes, transform, state) -> tuple[dict, tuple[bytes, bytes] | None]:
@@ -1741,14 +1756,14 @@ class Recorder(TraceContext):
         bounds = self._clipped(state, (box[0], box[1], box[2] - 1, box[3] - 1) if box else None)
         meshes = tuple(tuple(mesh) for mesh in a["meshes"])
         records.append(variable.GradientFill(bounds or EMPTY_BOX, a["mode"], vertices, meshes))
-        self._draw(state, bounds)
+        self._settle(state, bounds)
 
     # Output ------------------------------------------------------------------
 
     @property
     def bounds(self) -> Rect:
         """The inclusive device bounds of everything recorded, or (0, 0, -1, -1)."""
-        return self._state.file.bounds or EMPTY_BOX
+        return self._bounds(self._state) or EMPTY_BOX
 
     def frame(self, box: Rect | None = None) -> Rect:
         """The picture frame of an inclusive box of pixels, in 0.01 mm. Native recording derives it from the bounds.
@@ -1792,6 +1807,19 @@ _NULL_FAILS = {
     "paint_region": ("region",),
     "invert_region": ("region",),
 }
+# Calls that can change the clip region.
+_CLIP_CALLS = frozenset(
+    (
+        "intersect_clip_rect",
+        "exclude_clip_rect",
+        "offset_clip_region",
+        "select_clip_region",
+        "ext_select_clip_region",
+        "select_clip_path",
+        "set_meta_region",
+        "restore_dc",
+    )
+)
 # Calls that build the open path.
 _PATH_CALLS = frozenset(
     (

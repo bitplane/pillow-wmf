@@ -11,6 +11,7 @@ import runpy
 import struct
 from pathlib import Path
 
+import swapped_box_fixtures
 import universal_font
 from verbatim_recorder import EagerRecorder as Recorder
 
@@ -4143,6 +4144,7 @@ FEATURES = (
     ("state-calls", state_calls, (128,)),
     ("layout-turns", layout_turns, (128,)),
     ("mirrored-shapes", mirrored_shapes, (128,)),
+    ("swapped-boxes", swapped_box_fixtures.swapped_boxes, (128,)),
     ("stroke-bounds", stroke_bounds, (128,)),
     ("low-gammas", low_gammas, (128,)),
     ("color-adjustment-combos", color_adjustment_combos, (128,)),

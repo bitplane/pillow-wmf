@@ -10,6 +10,8 @@ class Source:
     coverage: bytes | None = None
     # Whether it has any pixels to give. An invalid one draws nothing.
     valid = True
+    # Whether it holds its pixels, and gives them in ``rows``, ``run``, ``column`` and ``gather``.
+    direct = False
     # Whether ``scan`` gives rows above and below the picture, instead of its edge rows again.
     virtual_rows = False
 
@@ -28,3 +30,20 @@ class Source:
     def reduced_rows(self, columns: range, rows: range):
         """A function from one of ``rows`` to the RGB bytes of ``columns``, or None where ``pixel`` is to be used."""
         return None
+
+    def rows(self, top: int, stop: int) -> bytes:
+        """The RGB bytes of whole rows."""
+        raise NotImplementedError
+
+    def run(self, y: int, left: int, stop: int) -> bytes:
+        """The RGB bytes of some columns of a row."""
+        raise NotImplementedError
+
+    def column(self, x: int, top: int, stop: int) -> list[bytes]:
+        """The reds, the greens and the blues of some rows of a column."""
+        raise NotImplementedError
+
+    def gather(self, places, outside: bytes) -> bytes:
+        """The RGB bytes of the pixels at some (column, row), with ``outside`` for each that is beside the picture."""
+        width, height = self.width, self.height
+        return b"".join([bytes(self.pixel(x, y)) if 0 <= x < width and 0 <= y < height else outside for x, y in places])

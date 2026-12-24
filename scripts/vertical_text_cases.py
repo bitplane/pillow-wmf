@@ -70,6 +70,8 @@ class Run:
     length: int = 0
     # The pixel near which it has its reference point, if not in a column.
     at: tuple = ()
+    # Whether it goes on where the mark after the run before it ends, on the same page.
+    follows: bool = False
     font: dict = field(default_factory=dict)
 
     @property
@@ -126,10 +128,12 @@ def wmf(runs, rows=4):
     r = Recorder()
     r.set_map_mode(MM_ANISOTROPIC)
     for cell, run in enumerate(runs):
-        r.set_layout(run.layout)
-        r.set_window_extent(*run.window)
-        r.set_viewport_extent(*(SIDE * sign for sign in run.signs))
-        r.set_viewport_origin(*run.origin(cell, rows))
+        x, y = points(cell)
+        if not run.follows:
+            r.set_layout(run.layout)
+            r.set_window_extent(*run.window)
+            r.set_viewport_extent(*(SIDE * sign for sign in run.signs))
+            r.set_viewport_origin(*run.origin(cell, rows))
         r.select_object(r.create_font(Font(face_name=run.family.encode().ljust(32, b"\0"), **run.fields)))
         r.set_background_mode(OPAQUE if run.opaque else TRANSPARENT)
         r.set_background_color(PAPER)
@@ -137,8 +141,8 @@ def wmf(runs, rows=4):
         r.set_text_alignment(run.alignment)
         r.set_text_character_extra(run.extra)
         r.set_text_justification(*run.justification)
-        x, y = points(cell)
-        r.move_to(x, y)
+        if not run.follows:
+            r.move_to(x, y)
         text = run.text.encode(CODECS.get(run.font.get("charset"), "cp1252"))
         if run.plain:
             r.text_out(x, y, text)
@@ -158,11 +162,14 @@ def emf(runs, rows=4):
         x, y = points(cell)
         # The recording page's scales, in hundredths of a millimetre to a logical unit.
         recorded = {"mode": run.mode, "scales": tuple(a * b for a, b in zip(TEXT_SCALES, run.scales, strict=True))}
+        if not run.follows:
+            records += [
+                fixed.SetWindowExtEx(*run.window),
+                fixed.SetViewportExtEx(*(SIDE * sign for sign in run.signs)),
+                fixed.SetViewportOrgEx(*run.origin(cell, rows)),
+                fixed.SetWorldTransform(*run.world, 0, 0),
+            ]
         records += [
-            fixed.SetWindowExtEx(*run.window),
-            fixed.SetViewportExtEx(*(SIDE * sign for sign in run.signs)),
-            fixed.SetViewportOrgEx(*run.origin(cell, rows)),
-            fixed.SetWorldTransform(*run.world, 0, 0),
             variable.ExtCreateFontIndirectW(cell + 1, logfont, bytes(256) + struct.pack("<II", 0x08007664, 0)),
             fixed.SelectObject(cell + 1),
             fixed.SetBkMode(OPAQUE if run.opaque else TRANSPARENT),
@@ -173,10 +180,9 @@ def emf(runs, rows=4):
             count, extra = run.justification
             records.append(fixed.SetTextJustification(extra, count))
         options = run.options | ETO_PDY * bool(run.rises)
-        records += [
-            fixed.MoveToEx(x, y),
-            ext_text_w(None, x, y, run.text, advances=run.steps, options=options, **recorded),
-        ]
+        if not run.follows:
+            records.append(fixed.MoveToEx(x, y))
+        records.append(ext_text_w(None, x, y, run.text, advances=run.steps, options=options, **recorded))
         if run.alignment & UPDATE:
             # Another letter shows the current position that the run leaves.
             records += [fixed.SetTextColor(MARK), ext_text_w(None, 0, 0, "A", **recorded)]

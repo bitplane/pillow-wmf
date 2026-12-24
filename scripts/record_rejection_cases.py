@@ -35,7 +35,7 @@ def cases():
 
 
 def corpus_cases():
-    for mode in (0, 65535):
+    for word, mode in ((0, 0), (65535, -1)):
         r = Recorder()
         r.set_background_color(0x00FF00)
         r.set_background_mode(2)
@@ -43,7 +43,7 @@ def corpus_cases():
         r.select_object(r.create_brush(2, 0x0000FF, 0))
         r.pat_blt(10, 10, 30, 30, 0x00F00021)
         r.set_pixel(120, 120, 255)
-        yield f"background-{mode}", r.metafile()
+        yield f"background-{word}", r.metafile()
     for width in (-1, -3, -32768):
         r = Recorder()
         r.select_object(r.create_pen(0, width, 255))
@@ -88,14 +88,14 @@ def header_cases():
     m = r.metafile()
     for size in (0, 9, 10, m.header.size - 1):
         yield f"understated-size-{size}", replace(m, header=replace(m.header, size=size))
-    for mode in (0, 65535):
+    for word, mode in ((0, 0), (65535, -1)):
         r = Recorder()
         r.set_background_mode(1)
         r.set_background_mode(mode)
         r.set_background_color(0x00FF00)
         r.select_object(r.create_brush(2, 255, 0))
         r.pat_blt(10, 10, 30, 30, 0x00F00021)
-        yield f"background-transparent-{mode}", r.metafile()
+        yield f"background-transparent-{word}", r.metafile()
 
 
 def palette_cases():

@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, fields, replace
 from math import copysign, frexp, hypot, inf, isfinite, ldexp, nan
 
-from ..budget import charge_bitmap_work, charge_geometry_points
+from ..budget import charge_bitmap_work, charge_geometry_points, hold_memory
 from .brushes import PathGradientBrush
 from .constants import WrapMode
 from .encodings import Points
@@ -45,6 +45,7 @@ BLACK = 0xFF000000
 SIDE_WORK, PIXEL_WORK = 300, 100
 # The same for a pixel of several colours with a blend or gamma correction.
 BLENDED_WORK = 400
+TRIANGLE_BYTES = 1 << 11  # With its edges.
 PREPARED = 4  # How many points it takes as long to generate as to prepare a side.
 # From this many pixels on, a run is worth preparing for double precision.
 QUICK_RUN = 4
@@ -539,6 +540,7 @@ class ManyColorsPathGradient:
         blend, gamma = reversed_blend(brush), brush.gamma_corrected
         center = light(brush.center_color, gamma)
         colors = {color: light(color, gamma) for color in set(boundary.colors)}
+        hold_memory(TRIANGLE_BYTES * len(boundary.points))
         self.triangles = [
             Triangle(
                 (boundary.center, boundary.points[start], boundary.points[end]),

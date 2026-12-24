@@ -8,18 +8,19 @@ Unlike a file played by GDI, the EMF+ in it is never ignored in silence: what
 cannot be drawn exactly is an omission, as in ``emf.player``.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import astuple, replace
 from functools import partial
 
 from ..binary import FormatError, Limits, ResourceLimitError
+from ..budget import hold_memory
 from ..emf import RecordType as EmfRecordType
 from ..emf.file import Metafile
 from ..emf.records import ENVELOPE_SIZE
 from ..emf.records import record_type as emf_record_type
 from ..emf.variable import Comment
 from ..gdi import UnsupportedOperation
-from ..limits import IMAGE_COPIES, IMAGE_PLAYER_BYTES, SLOT_BYTES
+from ..limits import CHARACTER_BYTES, GLYPH_BYTES, IMAGE_COPIES, IMAGE_PLAYER_BYTES, SLOT_BYTES
 from ..playback import Omission, PlaybackError
 from . import aliased, drawing, fixed, system
 from .antialias import grid_of
@@ -115,7 +116,7 @@ class Player:
             interpolation=outer.interpolation,
         )
         self.omissions = self.gdi.omissions
-        self.objects = ObjectTable(self.limits)
+        self.objects = ObjectTable(self.limits, self.graphics.geometry)
         self.images = ImagePainter(graphics)
         self.effect = WaitingEffect()
         self.state = replace(outer, clip=placement.clip)
@@ -183,12 +184,22 @@ class Player:
 
     # EMF+ records
 
+    def within_budget(self, records: Iterable) -> Iterator:
+        """The records, each of which is read when it is asked for."""
+        records = iter(records)
+        while True:
+            with self.graphics.geometry.activate():
+                record = next(records, None)
+            if record is None:
+                return
+            yield record
+
     def play_comment(self, index: int, data: bytes) -> Steps[bool]:
         """Play the records of a comment. Returns False where the playback ends."""
         self.release_dc()
         self.lent = False
         payload = Payload.from_bytes(data, limits=self.limits)
-        for record in payload.records:
+        for record in self.within_budget(payload.records):
             record_kind = record_type(record)
             if self.choosing:
                 # This one counts before it plays.
@@ -245,7 +256,7 @@ class Player:
 
     def save(self, index: int, *, container: bool) -> None:
         clips = self.clip_bytes
-        self.graphics.geometry.keep(clips)
+        self.graphics.geometry.keep(clips, len(self.saved))
         self.saved.save(index, self.state, container=container)
         self.state = replace(self.state, saved_clips=clips)
 
@@ -298,10 +309,12 @@ class Player:
                 if isinstance(record, drawing.DrawString):
                     from .strings import string_layers  # Most files have none to lay out.
 
+                    hold_memory(CHARACTER_BYTES * len(record.text))
                     format = self.objects.get(record.format, StringFormat)
                     how["clipped"] = self.area_within
                     layers = string_layers(engine, record, format, font, stage, mode, **how)
                 else:
+                    hold_memory(GLYPH_BYTES * len(record.glyphs))
                     layers = driver_string_layers(engine, record, font, stage, mode, **how)
             except UnsupportedOperation as error:
                 return str(error)
