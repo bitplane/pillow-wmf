@@ -6,7 +6,7 @@ same support-vertex sweep, independent of its slope or the mapping scale.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from math import floor, hypot
 
@@ -292,6 +292,26 @@ def realize_transformed_pen(width: int, mapping, *, geometric: bool = False) -> 
 def wrapped_frame(width, height):
     """The frame sizes GDI draws: it doubles them in 32 bits, where the largest wrap to small ones."""
     return tuple(abs(int32(2 * abs(size))) // 2 for size in (width, height))
+
+
+def frame_pen(mapping, width, height):
+    """The width of the pen that FrameRgn widens a region's outline with, and the mapping it does that in.
+
+    A geometric pen with mitred joins and the DC's miter limit, twice the
+    larger frame size wide, whose world transform squeezes the smaller axis by
+    the sizes' ratio: an ellipse of twice the frame sizes in logical units.
+    None for an empty size.
+    """
+    width, height = wrapped_frame(width, height)
+    if width < 1 or height < 1:
+        return None
+    m11, m12, m21, m22, dx, dy = mapping.device_world
+    ratio = float32(float32(2 * min(width, height)) / float32(2 * max(width, height)))
+    if width < height:
+        m11, m12 = float32(ratio * m11), float32(ratio * m12)
+    else:
+        m21, m22 = float32(ratio * m21), float32(ratio * m22)
+    return 2 * max(width, height), replace(mapping, world=(m11, m12, m21, m22, dx, dy))
 
 
 def frame_footprint(width, height, scale_x, scale_y):

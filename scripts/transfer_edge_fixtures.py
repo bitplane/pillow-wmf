@@ -385,6 +385,7 @@ def far_frames(d):
     """FrameRgn of regions that reach nearer and nearer to the last place a region can: a row for each kind of frame.
 
     Each has a box in its place on the sheet, and another beyond the sheet that ends so far before that last place.
+    Windows draws none of them, as a stroke must end within half that distance.
     """
     transfer_background(d)
     box = {"bounds": (0, 0, 127, 127), "brush": d.brush(BS_SOLID, 0x4040FF)}

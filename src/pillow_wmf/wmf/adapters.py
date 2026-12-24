@@ -25,12 +25,10 @@ def region_record(geometry):
     if geometry is None:
         return Region((0, 0, 0, 0), ())
     rectangles = geometry.rectangles
-    # Validate before converting the unsigned scan fields to their wire form.
-    if any(not -32768 <= value <= 32767 for rectangle in rectangles for value in rectangle):
-        raise ValueError("Region coordinates must fit a signed WMF word")
     bands = RegionMask.from_rectangles(rectangles).bands
     if not bands:
         return Region((0, 0, 0, 0), (Scan(0, 0, (0, 0)),))
+    # GDI keeps the low words of coordinates that don't fit.
     bounds = (
         min(endpoints[0] for _, _, endpoints in bands),
         bands[0][0],
@@ -40,7 +38,7 @@ def region_record(geometry):
     scans = tuple(
         Scan(top & 0xFFFF, bottom & 0xFFFF, tuple(x & 0xFFFF for x in endpoints)) for top, bottom, endpoints in bands
     )
-    return Region(bounds, scans)
+    return Region(tuple(((edge + 0x8000) & 0xFFFF) - 0x8000 for edge in bounds), scans)
 
 
 def wire_arguments(name, arguments):

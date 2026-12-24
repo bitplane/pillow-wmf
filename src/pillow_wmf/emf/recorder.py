@@ -32,7 +32,7 @@ from math import isfinite
 from ..bitmap import RejectedBitmap, read_dib, read_pattern_dib
 from ..bitmap16 import monochrome_layout, read_bitmap16
 from ..budget import GeometryBudget
-from ..clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines, too_tall
+from ..clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines, too_far, too_tall
 from ..constants import (
     BS_DIBPATTERN,
     BS_DIBPATTERNPT,
@@ -84,7 +84,7 @@ from ..raster_state import (
     make_ext_pen,
     make_pen,
 )
-from ..stroke import realize_pen, stroke_reach, widened_box
+from ..stroke import frame_pen, realize_pen, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
 from ..text_preparation import text_path_figures
 from ..trace import TraceContext
@@ -815,10 +815,11 @@ class Recorder(TraceContext):
         self._created(state, _Object("palette", lambda slot: variable.CreatePalette(slot, entries, 0x300)))
 
     def _record_create_region(self, a, state, records):
-        if a["region"] is None:
+        region = a["region"]
+        if region is None or isinstance(region, RegionGeometry) and any(map(too_far, region.rectangles)):
             self._created(state, _Object("region", null=True))  # A failed creation.
             return
-        self._created(state, _Object("region", region=a["region"]))
+        self._created(state, _Object("region", region=region))
 
     def _record_select_object(self, a, state, records):
         handle = a["handle"]
@@ -1348,6 +1349,15 @@ class Recorder(TraceContext):
                 box = _union(box, (x0, y0, x1 - 1, y1 - 1))
         return box
 
+    def _has_frame(self, state, geometry: RegionGeometry, width: int, height: int) -> bool:
+        """Whether GDI can stroke the outline of a region with the pen of this frame."""
+        pen = frame_pen(state.mapping, width, height)
+        if pen is None or not geometry.rectangles:
+            return True
+        reach = stroke_reach(*pen, miter_limit=state.miter_limit)
+        ends = (((left, top), (right, bottom)) for left, top, right, bottom in geometry.rectangles)
+        return widened_box(_box(state.mapping.figure_point(*end) for pair in ends for end in pair), reach) is not None
+
     def _combine_clip(self, state, region: Region, mode: int) -> None:
         """Change the clip region in one of ExtSelectClipRgn's modes.
 
@@ -1434,7 +1444,8 @@ class Recorder(TraceContext):
     def _record_frame_region(self, a, state, records):
         geometry = self._region(state, a["region"])
         brush = self._written(state, a["brush"], records)[0]
-        bounds = self._clipped(state, self._drawn_region(state, geometry))
+        framed = self._has_frame(state, geometry, a["width"], a["height"])
+        bounds = self._clipped(state, self._drawn_region(state, geometry) if framed else None)
         records.append(
             variable.FrameRgn(
                 bounds=bounds or EMPTY_BOX,

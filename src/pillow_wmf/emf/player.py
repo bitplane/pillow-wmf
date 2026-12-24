@@ -699,7 +699,9 @@ def fitted_rectangles(rectangles, fit):
     scale_x, _, _, scale_y, origin_x, origin_y = fit
 
     def edge(value, scale, origin):
-        return (to_fixed(float32(value * scale)) + 16 * whole_pixels(origin) + 8) // 16
+        # A unit scale is a translation, which is exact.
+        scaled = 16 * value if scale == 1 else to_fixed(float32(value * scale))
+        return (scaled + 16 * whole_pixels(origin) + 8) // 16
 
     result = []
     for left, top, right, bottom in rectangles:
@@ -1045,10 +1047,7 @@ class Playback(Player):
         else:
             geometry = RegionGeometry(fitted_rectangles(rectangles, fit))
         # ExtSelectClipRgn copies the region, so a temporary one suffices.
-        ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
-        if ok:
-            self.invoke(index, kind, "ext_select_clip_region", {"region": region, "mode": record.mode})
-            self.invoke(index, kind, "delete_object", {"handle": region})
+        self.with_region(index, kind, geometry, "ext_select_clip_region", {"mode": record.mode})
 
     def paint_region(self, index, kind, record):
         """Region painting records carry their region; the brush is a file slot."""
@@ -1064,9 +1063,14 @@ class Playback(Player):
             arguments["brush"] = brush
         if isinstance(record, variable.FrameRgn):
             arguments |= {"width": record.width, "height": record.height}
+        self.with_region(index, kind, geometry, REGION_CALLS[type(record)], arguments)
+
+    def with_region(self, index, kind, geometry, name, arguments):
+        """Make a call with a region, unless GDI cannot create that."""
         ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
         if ok:
-            self.invoke(index, kind, REGION_CALLS[type(record)], {"region": region, **arguments})
+            if not self.backend.is_null_object(region):
+                self.invoke(index, kind, name, {"region": region, **arguments})
             self.invoke(index, kind, "delete_object", {"handle": region})
 
     def flood_fill(self, index, kind, record):
