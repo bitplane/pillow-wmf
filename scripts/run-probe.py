@@ -188,6 +188,7 @@ PROBES = {
     "installed-fonts": Probe("probe-windows-installed-fonts.py", ("--output", "installed-fonts"), "installed-fonts"),
     "shaped-text": Probe("probe-windows-shaped-text.py", ("--output", "shaped-text"), "shaped-text"),
     "vertical-faces": Probe("probe-windows-vertical-faces.py", ("--output", "vertical-faces"), "vertical-faces"),
+    "vertical-places": Probe("probe-windows-vertical-places.py", ("--output", "vertical-places"), "vertical-places"),
     "postscript-text": Probe("probe-windows-postscript-text.py", ("--output", "postscript-text"), "postscript-text"),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
