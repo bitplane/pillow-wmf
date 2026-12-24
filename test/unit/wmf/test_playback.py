@@ -355,6 +355,31 @@ def test_absolute_restore_is_relative_to_the_files_own_save_stack():
     assert backend._save_depth == 1
 
 
+def test_a_failed_restore_is_written_unless_the_file_has_its_level():
+    levels = 0, 2, -2, 1
+    file = Metafile.build([fixed.RestoreDC(-1), fixed.SaveDC(), *map(fixed.RestoreDC, levels), fixed.RestoreDC(1)])
+    recorder = Recorder()
+    play(file, recorder, strict=True)
+    assert [record for record in recorder.records if record.kind != RecordType.EOF] == list(file.records)[:7]
+    within = Recorder()
+    within.save_dc()
+    play(file, within, strict=True)
+    assert [record.saved_dc for record in within.records if record.kind == RecordType.RESTOREDC] == [0, 2]
+
+
+@pytest.mark.parametrize("record", [fixed.SetMapMode, fixed.SetBkMode, fixed.SetROP2, fixed.SetPolyFillMode])
+def test_the_sign_of_a_mode_is_extended(record):
+    trace = TraceContext()
+    file = Metafile.build([record(0xFFFF), record(0x8001), record(0x7FFF)])
+    play(file, trace, strict=True)
+    assert [call.kwargs["mode"] for call in trace.calls] == [-1, -0x7FFF, 0x7FFF]
+    recorder = Recorder()
+    play(file, recorder, strict=True)
+    assert [record.mode for record in recorder.records] == [0xFFFF, 0x8001, 0x7FFF]
+    recorder.invoke(Call.make(trace.calls[0].name, mode=0xFFFF))
+    assert recorder.records[-1] == recorder.records[0]
+
+
 def damaged_dibs():
     data = encode_dib24(RGBBitmap(2, 2, bytes(12))).data
     core = struct.pack("<IHHHH", 12, 2, 2, 1, 24) + bytes(16)
