@@ -119,9 +119,9 @@ def hebrew(strike, shaper, text):
 
     Only the first point after a letter belongs to it, and each other one is a cluster of its own. In a font that both
     substitutes and places glyphs all belong to it up to one that it has already, and the others stand on blanks.
-    For a face that doesn't place points the engine moves the one that belongs to a letter to its middle, where it has
-    no width. Without any layout it takes the presentation forms of letters with points too. In bitmap and vector fonts
-    the point after a dagesh or the dot of a shin is a first one as well.
+    For a face that doesn't place points the engine substitutes nothing, and moves the one that belongs to a letter to
+    its middle, where it has no width. Without any layout it takes the presentation forms of letters with points too.
+    In bitmap and vector fonts the point after a dagesh or the dot of a shin is a first one as well.
     """
     placed = shaper and shaper.substitutions and shaper.positions
     text, coded = ordered_points(text), not strike.face.outline
@@ -152,7 +152,8 @@ def hebrew(strike, shaper, text):
         else:
             entries.append(entry)
     last = _last_stretches(shown)
-    glyphs, starts = _shaped(shaper, shown, entries, lambda at: not shown[at].joined and (not placed or last(at)))
+    stretches = lambda at: not shown[at].joined and (not placed or last(at))  # noqa: E731
+    glyphs, starts = _shaped(placed and shaper, shown, entries, stretches)
     for glyph in glyphs if placed else ():
         glyph.advances &= shown[glyph.cluster].character != " " or text[shown[glyph.cluster].source] == " "
     if shaper is None or not shaper.positions:

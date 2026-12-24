@@ -126,7 +126,7 @@ _FIRST_SIGN = "\u2190"
 # The spaces of a width of their own that stay with a font without them.
 _WIDE_SPACES = frozenset(map(chr, range(0x2000, 0x200B)))
 _ORDINARY_DIGITS = range(ord("0"), ord("9") + 1)
-# The letters that a font without substitutions for a script needs both of, or Windows draws it in another.
+# The letters that a font needs both of, or Windows draws a script in another, unless it has substitutions for Thai.
 _BOTH_LETTERS = {"THAI": (0xE01, 0xE02), "HEBREW": (0x5D0, 0x5D1)}
 # The scripts that any layout in a font is enough for, even one that does nothing.
 _ANY_LAYOUT = frozenset(("SINHALA", "TIBETAN", "MONGOLIAN", "PHAGS-PA"))
@@ -433,7 +433,8 @@ def _lack(script, face):
     """What a face lacks for Windows to draw the letters of a script in it, None if nothing."""
     engine = ENGINES.get(script)
     if script in _BOTH_LETTERS:
-        enough = engine.tag in face.substituted_scripts or all(map(face.cmap.get, _BOTH_LETTERS[script]))
+        ruled = script == "THAI" and engine.tag in face.substituted_scripts
+        enough = ruled or all(map(face.cmap.get, _BOTH_LETTERS[script]))
     elif script in _ANY_LAYOUT:
         enough = engine.tag in face.layout_scripts
     elif script == "THAANA":

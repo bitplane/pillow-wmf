@@ -50,6 +50,7 @@ def made(glyphs, features, options=()):
     return FontFace(SCRIPT["without_features"](data) if hollow else data)
 
 
+FIRST = {name: font for name, *font in SCRIPT["first_fonts"]()}
 CLUSTERS = {
     f"{part}: {name}": font for part in ("marked", "several", "pointed") for name, *font in SCRIPT[f"{part}_fonts"]()
 }
@@ -316,6 +317,15 @@ def test_characters_or_glyphs_of_one_cluster_share_its_width_as_windows_has_them
         _, widths = recorded([face], text, -1000, as_windows=True)
         sets = (), range(30, 30 + len(text)), range(60, 60 + 3 * len(text), 3)
         ours[text] = [widths, *(drawn(face, text, advances=tuple(advances)) for advances in sets)]
+    assert ours == native
+
+
+@pytest.mark.parametrize("name", NATIVE["first letters"])
+def test_windows_takes_hebrew_and_thai_from_another_font_without_the_first_letters(name):
+    """The widths of a record for each text of letters that the font has, or None for text of another font."""
+    face, native, ours = made(*FIRST[name]), NATIVE["first letters"][name], {}
+    for text in native:
+        ours[text] = None if lacking(text, face) else recorded([face], text, -1000, as_windows=True)[1]
     assert ours == native
 
 
