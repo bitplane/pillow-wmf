@@ -132,14 +132,19 @@ class OutlineFont:
         turned = (postscript_turned if self.postscript else turned_contours)(contours)
         return embolden(contours, strength + 1, max(0, strength), grid_fitted=self._grid_fitted(), turned=turned)
 
+    def _smears(self, index) -> list:
+        """The ways that simulated bold smears a finished bitmap, as (x, y) signs, each with its pixels."""
+        if not self._smeared():
+            return []
+        a, b, c, d = map(sign, self._glyph_matrix(index))
+        strength = self._strength()
+        return [(way, pixels) for way, pixels in (((a, c), strength + 1), ((b, d), strength)) if pixels > 0]
+
     def _finished(self, pixels, index):
         """The pixels a scanned glyph is drawn with, more of them where simulated bold widens the bitmap."""
-        if not self._smeared():
-            return pixels
-        a, b, c, d = self._glyph_matrix(index)
-        strength = self._strength()
-        pixels = spread(pixels, (sign(a), sign(c)), strength + 1)
-        return spread(pixels, (sign(b), sign(d)), strength)
+        for way, distance in self._smears(index):
+            pixels = spread(pixels, way, distance)
+        return pixels
 
     def _instructed(self, index, scale, contours):
         """An outline as the font's instructions fit it, between the two steps of its scaling."""
@@ -213,7 +218,7 @@ class OutlineFont:
             grids = offset_grids(scale.turn, cleartype=self._cleartype())
         return self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
 
-    def _scan(self, index, max_pixels, across=True):
+    def _scan(self, index, max_pixels):
         """A monochrome mask by the native TrueType scan rules; see ``scan_outline``."""
         index, contours, closed = self._scan_contours(index)
         if not contours:
@@ -226,8 +231,6 @@ class OutlineFont:
         if scale.diagonal and not self.postscript:
             contours = contours.moved(1)
         control = self._dropout_control(index)
-        widened = self._smeared() and self._glyph_matrix(index)[0] > 0
-        pixels = scan_outline(
-            contours, closed=closed, oriented=not self.postscript, across=across, widened=widened, **control
-        )
+        room = tuple(map(sum, zip(*(step for step, _ in self._smears(index)), strict=True))) or (0, 0)
+        pixels = scan_outline(contours, closed=closed, oriented=not self.postscript, room=room, **control)
         return pixel_mask(self._finished(pixels, index), index, max_pixels)

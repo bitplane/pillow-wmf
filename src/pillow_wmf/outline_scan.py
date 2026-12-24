@@ -636,7 +636,6 @@ def scan_outline(
     closed,
     oriented=False,
     dropout=True,
-    across=True,
     stubs=True,
     smart=False,
     postscript=False,
@@ -644,7 +643,7 @@ def scan_outline(
     scale=(1, 1),
     points=(),
     halved=True,
-    widened=False,
+    room=(0, 0),
 ):
     """Pixels a TrueType outline of 26.6 device points covers, y down; its contours are as in ``turning_arcs``.
 
@@ -659,8 +658,7 @@ def scan_outline(
     the other neighbour when that one lies outside the
     glyph bitmap. A stretch beside a pixel
     already covered is left alone; rows go first, then each column from the
-    top. ``dropout`` false skips that step, ``across`` false that of the rows,
-    and ``stubs`` false leaves out the
+    top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
     stretches at a tip of the glyph (see ``dropout_control``). With ``smart`` the
     pixel is the one whose centre is nearer to the middle of the stretch; "rows"
     leaves the columns' stretches as they are without it. ``postscript``
@@ -670,8 +668,8 @@ def scan_outline(
     ``points`` are more that the glyph bitmap has room for: those off the outline's curves, which ``Contours`` bring.
     A glyph whose bitmap would have no column or no row keeps the stretches at its tips whatever ``stubs`` says.
     ``halved`` is whether ``smart`` finds the ends of stretches as ``_halved_crossing`` and ``_stepped_crossing`` do.
-    ``widened`` is for a glyph that simulated bold widens to the right: its bitmap has room for that, but a pixel
-    that ``smart`` puts there is lost.
+    ``room`` is which way along each axis simulated bold widens the finished glyph, as signs: its bitmap has room there,
+    but a pixel that dropout control puts in it is lost.
     """
     points = points or getattr(contours, "points", ())
     if touched:
@@ -779,25 +777,32 @@ def scan_outline(
         ends = whole_crossings(axis)
         return sum(ends.get((line, end), (end + unit // 2) // unit) for end in (start, end)) - 128 * pixel
 
-    for row in rows if across else ():
+    for row in rows:
         for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
             first = after(start, end)
             if first is None or not stubs and stub(1, row, first):
                 continue
             if not covered & {(first - 1, row), (first, row)}:
-                nearer = smart and beyond(1, row, start, end, first) > 0
-                if first - 1 < left or nearer and first <= right:
-                    covered.add((first, row))
-                elif not (widened and nearer):
-                    covered.add((first - 1, row))
+                chosen = first if smart and beyond(1, row, start, end, first) > 0 else first - 1
+                if chosen < left:
+                    chosen = first if room[0] >= 0 else None
+                elif chosen > right:
+                    chosen = first - 1 if room[0] <= 0 else None
+                if chosen is not None:
+                    covered.add((chosen, row))
     for column in columns:
         for start, end in sorted(_dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed)):
             first = after(start, end)
             if first is None or not stubs and stub(0, column, first):
                 continue
             if not covered & {(column, first - 1), (column, first)}:
-                nearer = smart is True and beyond(0, column, start, end, first) < 0
-                covered.add((column, first - 1 if first > bottom or nearer and first - 1 >= top else first))
+                chosen = first - 1 if smart is True and beyond(0, column, start, end, first) < 0 else first
+                if chosen < top:
+                    chosen = first if room[1] >= 0 else None
+                elif chosen > bottom:
+                    chosen = first - 1 if room[1] <= 0 else None
+                if chosen is not None:
+                    covered.add((column, chosen))
     return covered
 
 

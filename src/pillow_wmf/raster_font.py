@@ -250,6 +250,28 @@ class RasterFont(RealizedFont):
             instructed, masks = self._scaled_advance(index), self.plain_masks
         return instructed if advance is None else advance, masks
 
+    def _driver_scaler(self, *, whole=False):
+        """The driver's scaler with simulated styles, None where nothing is left; ``whole`` is as for ``em_scaler``."""
+        units = self.font.units_per_EM
+        return scaler(
+            (Fraction(self.advance_fixed), 0, 0, -Fraction(self.pixels_per_em, units)),
+            units,
+            slant=self.slant * self.synthetic_italic,
+            embolden=bool(self.synthetic_bold),
+            whole=whole,
+        )
+
+    def _load_reduced(self, index, scale, design) -> None:
+        """Load a glyph as instructions fit it at the em that the driver's ``scale`` makes a little smaller for bold."""
+        size, units = self.font.size, self.font.units_per_EM
+        usual = size.x_scale, size.y_scale
+        self.font.scale(*(half_away(Fraction(em * 64, units)) for em in scale.per_em))
+        try:
+            self._load_placed(index, self._target)
+            halves_up(self.font.glyph.outline, design, self.font.size)
+        finally:
+            self.font.scale(*usual)
+
     def _driver_samples(self, index):
         """The contours that the driver smooths an unhinted glyph from, and how far simulated bold smears its samples.
 
@@ -257,13 +279,7 @@ class RasterFont(RealizedFont):
         italic is the driver's shear. Simulated bold smears the samples, not the outline (see
         ``smoothing``), and scales the outline as for any bold: above 50 pixels per em, a little smaller.
         """
-        units = self.font.units_per_EM
-        scale = scaler(
-            (Fraction(self.advance_fixed), 0, 0, -Fraction(self.pixels_per_em, units)),
-            units,
-            slant=self.slant * self.synthetic_italic,
-            embolden=bool(self.synthetic_bold),
-        )
+        scale = self._driver_scaler()
         if scale is None:
             return None
         load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
@@ -291,13 +307,21 @@ class RasterFont(RealizedFont):
             samples = self._driver_samples(index)
         plain = PlainOutline.load(self.font, index) if self.postscript else None
         design = self._design_points(index) if cleartype and self.hinted else ()
-        self._load_placed(index, self._target)
-        slot = self.font.glyph
-        halves_up(slot.outline, design, self.font.size)
+        slot, slant, scale = self.font.glyph, self.slant, None
+        if bold and self.hinted and not self.postscript and self.pixels_per_em:
+            scale = self._driver_scaler(whole=self.scaled_widths is not None and self.scaled_widths.whole_pixels)
+        if scale is not None:
+            # The driver's shear, which follows what each axis lost.
+            slant = scale.turn[2]
+        if scale is not None and ppem > 50:
+            self._load_reduced(index, scale, design)
+        else:
+            self._load_placed(index, self._target)
+            halves_up(slot.outline, design, self.font.size)
         if plain is not None:
             samples = self._postscript_samples(plain, index, ppem), (0, 0)
         # The pixels that the glyph touches before bold is simulated.
-        slope = self.slant / 0x10000 * italic
+        slope = slant / 0x10000 * italic
         xs = [x + slope * y for x, y in slot.outline.points] or [0]
         plain_start, plain_end = floor(min(xs) / 64), ceil(max(xs) / 64)
         if bold and cleartype:
@@ -309,7 +333,7 @@ class RasterFont(RealizedFont):
             # Instructions have fitted the outline whose samples or pixels simulated bold smears.
             rows = self.cleartype_rows if cleartype else None
             samples = (
-                device_contours(slot.outline, self.slant * italic, rows=rows, gray=self.smoothing == "gray"),
+                device_contours(slot.outline, slant * italic, rows=rows, gray=self.smoothing == "gray"),
                 sampled_bold(bold_strength(ppem)),
             )
         if bold and not repeats:
@@ -318,7 +342,7 @@ class RasterFont(RealizedFont):
         if italic:
             # Measured native outline shear, distinct from FreeType's
             # default oblique angle. Real-font masks remain approximate.
-            shear = ft.Matrix(65536, self.slant, 0, 65536)
+            shear = ft.Matrix(65536, slant, 0, 65536)
             ft.FT_Outline_Transform(byref(slot.outline._FT_Outline), byref(shear))
         ink_bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS)
         bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_PIXELS)
@@ -401,7 +425,9 @@ class RasterFont(RealizedFont):
             )
         if not self.smoothing:
             contours, (right, down) = samples or (device_contours(slot.outline), (0, 0))
-            pixels = scan_outline(contours, closed=True, oriented=not self.postscript, widened=right > 0, **control)
+            pixels = scan_outline(
+                contours, closed=True, oriented=not self.postscript, room=(sign(right), sign(down)), **control
+            )
             # Bold widens the finished bitmap.
             mask = pixel_mask(spread(spread(pixels, (1, 0), right), (0, sign(down)), abs(down)), index, max_pixels)
             return mask.size, mask.bearing, mask.pixels
