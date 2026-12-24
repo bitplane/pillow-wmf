@@ -1036,8 +1036,8 @@ class Recorder(TraceContext):
     def _box_figures(state: _State) -> BoxFigures:
         """The figures of the recording DC as they are drawn, by its transform and arc direction."""
         drawn = DrawingState(replace(state.mapping), arc_direction=state.arc_direction, recording_path=True)
-        if state.pen_object.style == PS_NULL and _world_left(state.mapping):
-            drawn.pen = replace(drawn.pen, style=PS_NULL)  # The shape is then a little larger.
+        if state.pen_object.style == PS_NULL and state.mapping.graphics_mode != GM_ADVANCED:
+            drawn.pen = replace(drawn.pen, style=PS_NULL)  # It makes the shape a little larger.
         elif state.pen_object.style == PS_INSIDEFRAME:
             drawn.pen = _raster_pen(state.pen_object)
         return BoxFigures(drawn)
@@ -1060,7 +1060,7 @@ class Recorder(TraceContext):
         style = state.pen_object.style
         wide = state.extent() != (0, 0)
         if (style == PS_INSIDEFRAME and wide) or (
-            not rectangle and (_world_left(state.mapping) and not state.brush_null if style == PS_NULL else advanced)
+            not rectangle and (not advanced and not state.brush_null if style == PS_NULL else advanced)
         ):
             curved = "ellipse" if record_type is fixed.Ellipse else "round_rect"
             self._draw_figure(state, "rectangle" if rectangle else curved, a)
