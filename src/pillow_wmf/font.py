@@ -144,6 +144,8 @@ class FontFace:
             self.underline_metrics, _ = post_header(font)
             self.simulated_slant = OBLIQUE if self.truetype else postscript_slant(italic_angle(font))
             self.strikeout_metrics = font["OS/2"].yStrikeoutPosition, font["OS/2"].yStrikeoutSize
+            # DirectWrite's metrics; ``ascent`` and ``descent`` are GDI's.
+            self.design_metrics = DesignMetrics.read(font)
             first = font["OS/2"].usFirstCharIndex
             self.break_character = first + 2 if first <= 1 else 32
             self.design_advances = {i: advance for i, (advance, _) in font["hmtx"].metrics.items()}
@@ -334,12 +336,6 @@ class FontFace:
                 data = None
             self._answered[stretched] = data
         return self._answered[stretched]
-
-    @cached_property
-    def design_metrics(self) -> "DesignMetrics":
-        """DirectWrite's metrics, read on first use. ``ascent`` and ``descent`` are GDI's."""
-        with self.tables() as font:
-            return DesignMetrics.read(font)
 
     def advances(self, *, bold=False) -> dict[int, int]:
         """The notional advances, which simulated bold of PostScript outlines makes wider, whatever the em has."""

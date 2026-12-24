@@ -186,7 +186,6 @@ def _named(data: bytes, index: int) -> list[FontFace]:
                 face.grayscale_ranges,
                 face.layout_scripts,
                 face.scaled_widths,
-                face.design_metrics,
                 face.upright_metrics,
             )
         with FREETYPE:
