@@ -37,6 +37,7 @@ import emfplus_coordinate_fixtures
 import emfplus_damaged_image_fixtures
 import emfplus_decoder_edge_fixtures
 import emfplus_degenerate_fixtures
+import emfplus_edge_fixtures
 import emfplus_effect_fixtures
 import emfplus_fixtures
 import emfplus_gdi_fixtures
@@ -490,6 +491,7 @@ def drawings():
     yield from centred_text_cases.emf_cases()
     yield from composite_fixtures.cases()
     yield from samples_fixtures.cases()
+    yield from emfplus_edge_fixtures.cases()
     yield from direction_fixtures.cases()
     yield from text_path_fixtures.cases(Drawing)
     yield from axis_cases.cases()
