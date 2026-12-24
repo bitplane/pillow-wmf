@@ -192,7 +192,7 @@ def has_complex(characters, face, spaced=False):
     syllables = [ENGINES[script] for script in others if ENGINES[script].syllables]
     if syllables and any(joiner in characters for joiner in JOINERS):
         return True
-    if spaced and (any(map(_is_jamo, characters)) or any(engine.shaper(face) for engine in syllables)):
+    if spaced and face and (any(map(_is_jamo, characters)) or any(engine.shaper(face) for engine in syllables)):
         return True
     return any(ENGINES[script].changes(face, characters) for script in others)
 
@@ -692,7 +692,8 @@ class ComplexRun:
             backward
             or script in (COMMON, *_DIGITS)
             or "latn" in strike.face.substituted_scripts
-            or any(zero_width(character) or _is_mark(character) for character in text)
+            or script not in ENGINES
+            and any(zero_width(character) or _is_mark(character) for character in text)
         ):
             return self._shape_plain(strike, text, indices, backward)
         return self._shape_raw(strike, text, indices)
