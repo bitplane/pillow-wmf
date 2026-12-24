@@ -34,7 +34,7 @@ from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures, compatible_advances
 from pillow_wmf.emfplus.line_breaking import Paragraphs
 from pillow_wmf.emfplus.objects import Font, StringFormat
-from pillow_wmf.emfplus.scripts import SURROGATE, code_units
+from pillow_wmf.emfplus.scripts import SURROGATE, code_units, runs
 from pillow_wmf.emfplus.strings import THAI_AND_LAO
 from pillow_wmf.emfplus.taken_glyphs import before_missing, taken
 from pillow_wmf.emfplus.validation import NO_OBJECT
@@ -49,6 +49,7 @@ from pillow_wmf.scripts import (
     LATIN,
     MYANMAR,
     SINHALA,
+    SYRIAC,
     THAANA,
     THAI,
     TIBETAN,
@@ -646,7 +647,7 @@ def characters_of(face):
 
 def test_kerning_fonts_are_reproducible(load_script):
     files = load_script("kerning_font.py")["FILES"]
-    assert len(files) == 67
+    assert len(files) == 68
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
 
@@ -678,6 +679,35 @@ def test_thai_and_lao(family, text, names):
     script = THAI if text[0] < "\u0e80" or text[0] > "\u0eff" else LAO
     run = Shaping().shape(face, text, script, characters_of(face))
     assert [order[index] for index in run.glyphs] == names
+
+
+@pytest.mark.parametrize(
+    ("text", "script", "names"),
+    [
+        # The font's composition changes the first letter and deletes the second.
+        ("\u0e81\u0e82\u0e81\u0e81", LAO, ["formed.lao", "gone.lao", "joined.lao"]),
+        ("\u0e01\u0e02\u0e01\u0e01", THAI, ["formed.thai", "gone.thai", "joined.thai"]),
+        # Windows doesn't compose the scripts of India.
+        ("\u0915\u0924\u0915\u0915", DEVANAGARI, ["kept.dev2", "gone.dev2", "kept.dev2", "kept.dev2"]),
+    ],
+)
+def test_composition_by_the_font(text, script, names):
+    face = FontFace.from_path(FONTS / "deletions.ttf")
+    order = face_order(face)
+    run = Shaping().shape(face, text, script, characters_of(face))
+    assert [order[index] for index in run.glyphs] == names
+
+
+def test_an_abbreviation_mark_by_itself_keeps_its_width():
+    face = FontFace.from_path(FONTS / "syriac-arabic.ttf")
+    for text, narrow in (("\u070f", set()), ("\u070f\u0712", {0})):
+        assert Shaping().shape(face, text, SYRIAC, characters_of(face)).narrow == narrow
+
+
+def test_syriac_takes_the_vowel_marks_of_arabic():
+    beth, fatha, beh = "\u0712\u064e\u0628"
+    assert list(runs(beth + fatha + beth)) == [(0, 3, SYRIAC)]
+    assert list(runs(beth + beh + beth)) == [(0, 1, SYRIAC), (1, 2, ARABIC), (2, 3, SYRIAC)]
 
 
 def test_a_thai_font_can_split_a_glyph(load_script):

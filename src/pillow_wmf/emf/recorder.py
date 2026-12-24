@@ -32,7 +32,7 @@ from math import isfinite
 from ..bitmap import RejectedBitmap, read_dib, read_pattern_dib
 from ..bitmap16 import monochrome_layout, read_bitmap16
 from ..budget import GeometryBudget
-from ..clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines, too_far, too_tall
+from ..clip import ClipRegion, PolygonRegion, Region, RegionMask, outline_region, region_outlines, too_far
 from ..constants import (
     BS_DIBPATTERN,
     BS_DIBPATTERNPT,
@@ -1408,8 +1408,9 @@ class Recorder(TraceContext):
         if state.path is not None:
             contours = tuple(list(path.flattened().vertices) for path in state.path_figures(close=True))
             # A path without figures makes no region and keeps the clip. For a very tall one the call fails.
-            if contours and not too_tall(contours):
-                self._combine_clip(state, PolygonRegion(contours, state.polygon_fill_mode), a["mode"])
+            region = outline_region(contours, state.polygon_fill_mode) if contours else None
+            if region is not None:
+                self._combine_clip(state, region, a["mode"])
         state.path = None
 
     # Regions and clipping

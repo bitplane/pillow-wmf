@@ -22,7 +22,7 @@ from .shaping import CIRCLE
 CONSONANT, RA, VIRAMA, NUKTA, PRE_MATRA, MATRA, SIGN, VOWEL, JOINER, NON_JOINER, OTHER = range(11)
 # The basic features, each for its own glyphs and one after the other, and those for all after.
 BASIC = ("nukt", "akhn", "rphf", "rkrf", "pref", "blwf", "abvf", "half", "pstf", "vatu", "cjct")
-PRESENTATION = ("init", "pres", "abvs", "blws", "psts", "haln", "calt", "clig", "liga", "rlig", "locl", "ccmp")
+PRESENTATION = ("init", "pres", "abvs", "blws", "psts", "haln", "calt", "clig", "liga", "rlig", "locl")
 EVERYWHERE = frozenset(("nukt", "akhn", "rkrf", "pref", "abvf", "pstf", "vatu", "cjct") + PRESENTATION)
 TAIL = (MATRA, PRE_MATRA, SIGN, NUKTA)
 

@@ -32,7 +32,9 @@ from emfplus_refused_tiff_fixtures import (
     STRIP_OFFSETS,
     SUBFILE,
     SUBSAMPLING,
+    TILE_COUNTS,
     TILE_LENGTH,
+    TILE_OFFSETS,
     TILE_WIDTH,
     UNKNOWN,
     WHITE_IS_ZERO,
@@ -644,6 +646,27 @@ def tile_heights_sheet():
     return sheet.finished()
 
 
+def tile_places_sheet():
+    """Greys of 12 and 16 bits, and some of 8, with extra samples in planes, of which only the tiles of the first plane
+    have places: first tiles as wide as the picture, whose strips have half its rows, then wider ones."""
+    sheet = Sheet()
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+    kinds = [(GREY, bits, 2, first) for bits in (12, 16) for first in FIRST_EXTRA]
+    kinds += [(kind, bits, 2, UNSPECIFIED) for bits in (8, 12, 16) for kind in (WHITE_IS_ZERO, None)]
+    kinds += [(GREY, bits, channels, UNSPECIFIED) for bits in (8, 16) for channels in (3, 4)]
+    files = [(tiff([page(1, 8, GREY)]), WIDTH, HEIGHT)]
+    for kind, bits, channels, first in kinds:
+        size, half = (TILE, TILE), {ROWS_PER_STRIP: (SHORT, [HEIGHT])}
+        files.append((beside(kind, bits, channels, first, planes=True, tiled=True, size=size, entries=half), *size))
+    for kind, bits, channels, first in kinds:
+        places = {TILE_OFFSETS: (LONG, [8]), TILE_COUNTS: (LONG, [TILE * TILE * bits // 8])}
+        files.append((beside(kind, bits, channels, first, planes=True, tiled=True, entries=places), WIDTH, HEIGHT))
+    for index, (data, width, height) in enumerate(files):
+        place = index % 7 * (TILE + 1), index // 7 * (TILE + 1), width, height
+        sheet.image(sheet.define(Bitmap.from_file(data)), (0, 0, width, height), place)
+    return sheet.finished()
+
+
 def jpeg_tiles(width, height, entries=()):
     """Greys with alpha, in a JPEG file for each tile."""
     source = random.Random(f"{width} {height}")
@@ -731,3 +754,4 @@ def cases():
     yield "emfplus-images-tiff-planes", planes_sheet()
     yield "emfplus-images-tiff-tile-heights", tile_heights_sheet()
     yield "emfplus-images-tiff-tile-rows", tile_rows_sheet()
+    yield "emfplus-images-tiff-tile-places", tile_places_sheet()

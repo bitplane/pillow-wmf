@@ -320,9 +320,11 @@ def layout(data: bytes, found: Directory) -> Layout:
     if any(found.ignored.get(tag, IFD) not in COUNTED_AS_MISSING for tag in (STRIP_COUNTS, TILE_COUNTS)):
         raise UnreadableImage("Windows does not open a TIFF image whose strips' sizes are in a type it does not read")
     grey = found.value(data, PHOTOMETRIC) in (GREY, WHITE_IS_ZERO, None)
-    no_alpha = bits < 4 or samples < 4 and found.values(data, EXTRA_SAMPLES, [])[:1] == [0]
-    # Windows does not look for the tiles of samples that it takes neither for a grey nor for alpha.
-    required = each if tile_width and planes > 1 and grey and no_alpha else needed
+    no_alpha = bits < 4 or found.values(data, EXTRA_SAMPLES, [])[:1] == [0]
+    required = needed
+    if tile_width and planes > 1 and grey and no_alpha:
+        # Windows counts the tiles by their own length where it takes no sample for alpha.
+        required = min(needed, columns * -(-height // tile_length) * planes)
     if found.count(places) < required:
         raise UnreadableImage("Windows does not open a TIFF image with fewer strips or tiles than it needs")
     if sizes_tag in found.entries and found.count(sizes_tag) < required:
@@ -330,8 +332,12 @@ def layout(data: bytes, found: Directory) -> Layout:
     charge_bitmap_work(needed * STRIP_WORK)
     offsets, counts = (found.values(data, tag, most=needed) for tag in (places, sizes_tag))
     one_place = by_strips and planes > 1 and found.value(data, ROWS_PER_STRIP) in (None, 0, 2**32 - 1)
-    if one_place or len(offsets) < needed or counts and len(counts) < needed:
+    if one_place:
         offsets, counts = offsets[:each] * planes, counts and counts[:each] * planes
+    elif len(offsets) < needed or counts and len(counts) < needed:
+        # Nothing that is drawn comes from the planes without places.
+        offsets = (offsets + offsets[:each] * planes)[:needed]
+        counts = counts and (counts + counts[:each] * planes)[:needed]
     # Listed only now: a few bytes can declare billions of strips.
     if by_strips:
         sizes = [row * min(rows, height - rows * strip) for strip in range(each)] * planes

@@ -12,7 +12,13 @@ if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
 from composite_fixtures import EQUAL, NONANTIALIASED, SQUARE, ink
-from direction_font import CHARACTERS, POSTSCRIPT_FAMILY, TRUETYPE_FAMILY
+from direction_font import (
+    CHARACTERS,
+    CURVED_CHARACTERS,
+    CURVED_TRUETYPE_FAMILY,
+    POSTSCRIPT_FAMILY,
+    TRUETYPE_FAMILY,
+)
 from emf_feature_fixtures import ext_text_w
 from emfplus_fixtures import picture
 from emfplus_text_fixtures import BOLD, CLEAR, FITTED, UNFITTED, Sheet
@@ -52,6 +58,17 @@ def turned():
     return ink(*records)
 
 
+def curves():
+    """Curved holes and holes that touch the edge around them or stick out, which runs of the letters show."""
+    records, y = [], 12
+    for slot, (height, count, step) in enumerate(((60, 7, 14), (40, 10, 11)), 1):
+        records += font(slot, CURVED_TRUETYPE_FAMILY, height, escapement=30)
+        for letters in rows(CURVED_CHARACTERS[10:] if height == 60 else CURVED_CHARACTERS, count):
+            y += step
+            records.append(text(2, y, letters))
+    return ink(*records)
+
+
 def paths():
     """GDI doesn't simulate bold for PostScript text in a path. Its letters are placed one by one."""
     records, y = [fixed.SelectObject(BLACK_BRUSH)], 0
@@ -83,7 +100,7 @@ def emfplus_bilevel():
 
 
 def cases():
-    sheets = {"turned": turned, "path": paths}
+    sheets = {"turned": turned, "path": paths, "curves": curves}
     for name, records in sheets.items():
         yield f"emf-direction-{name}", Metafile.build(records(), frame=(0, 0, 3200, 3200), device=SQUARE)
     yield "emfplus-direction", emfplus_bilevel()

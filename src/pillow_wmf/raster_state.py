@@ -6,7 +6,7 @@ from itertools import islice
 from .bitmap import DIBLayout, IndexedBitmap, RGBBitmap, read_pattern_dib
 from .bitmap16 import read_bitmap16
 from .budget import hold_memory
-from .clip import ClipRegion, PolygonRegion, Region, RegionMask, too_far, too_tall
+from .clip import ClipRegion, Region, RegionMask, outline_region, too_far
 from .color_adjustment import NEUTRAL, ColorAdjustment
 from .constants import (
     AD_CLOCKWISE,
@@ -494,7 +494,8 @@ class DrawingState:
         """What IntersectClipRect or ExcludeClipRect changes the clip by, or None if the call fails."""
         mapping = self.mapping
         if not mapping.rotated:
-            edges = *mapping.clip_point(left, top), *mapping.clip_point(right, bottom)
+            first, second = mapping.clip_points(((left, top), (right, bottom)))
+            edges = *first, *second
             return None if too_far(edges) else RegionMask.from_rectangles((edges,))
         if too_far((left, top, right, bottom)):
             return None
@@ -503,16 +504,17 @@ class DrawingState:
         # ExcludeClipRect keeps them in 28.4.
         corners = ((left, top), (right, top), (right, bottom), (left, bottom))
         if name == "intersect_clip_rect":
-            polygon = [tuple(16 * value for value in mapping.device_point(*point)) for point in corners]
+            polygon = [(16 * x, 16 * y) for x, y in mapping.clip_points(corners)]
         else:
-            polygon = [mapping.fixed_point(*point) for point in corners]
-        if too_tall((polygon,)):
+            polygon = [(int32(x), int32(y)) for x, y in mapping.fixed_points(corners)]
+        region = outline_region((tuple(polygon),))
+        if region is None:
             return None
         sides = zip(polygon, polygon[1:] + polygon[:1], strict=True)
         if name == "intersect_clip_rect" and all((x0 == x1) != (y0 == y1) for (x0, y0), (x1, y1) in sides):
             xs, ys = ({value // 16 for value in values} for values in zip(*polygon, strict=True))
             return RegionMask.from_rectangles(((min(xs), min(ys), max(xs), max(ys)),))  # Turned by a right angle.
-        return PolygonRegion((tuple(polygon),))
+        return region
 
     # The current position
 

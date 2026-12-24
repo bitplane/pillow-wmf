@@ -46,7 +46,7 @@ from indic_font import (
     SIGNS,
     sign_texts,
 )
-from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
+from joining_fonts import NKO_FAMILY, SYRIAC_ARABIC_FAMILY, SYRIAC_FAMILY
 from kerning_font import (
     ASTRAL,
     CLUSTERS,
@@ -54,7 +54,9 @@ from kerning_font import (
     CLUSTERS_PAIRS,
     CONJUNCTS,
     CONTROLS,
+    DELETED,
     DELETION,
+    DELETIONS,
     FALLBACK,
     GAPS,
     HANGUL_MORE,
@@ -1654,6 +1656,38 @@ def deletion(sheet):
             sheet.string(text, rect, 9.3, family=DELETION, style=style, flags=flags)
 
 
+def letter_forms(sheet):
+    """Letters that the font deletes in 15 scripts, and Syriac and Arabic in one font.
+
+    Of each script the first letter takes another form, and two of them join. The Syriac has Alaph after two letters
+    that do not join it and by itself, the abbreviation mark first, marks and letters of either script beside the
+    other's, and letters of the Syriac Supplement.
+    """
+    alaph, beth, dalath, waw, abbreviation = "\u0710\u0712\u0715\u0718\u070f"
+    beh, alef, tatweel, fatha = "\u0628\u0627\u0640\u064e"
+    nya, ja, ra = "\u0860\u0861\u0867"
+    texts = [(DELETIONS, first + second + first * 2 + second) for first, second in DELETED.values()]
+    texts += [
+        (SYRIAC_ARABIC_FAMILY, text)
+        for text in (
+            waw + alaph * 2 + " " + dalath + alaph * 2,
+            alaph * 2,
+            abbreviation + beth + alaph,
+            beth + beh + beth + beh * 2 + beth,
+            beth + fatha + beth + tatweel + beth,
+            nya * 3 + ra + ja,
+            beth + nya * 2 + beth,
+            beh + nya * 2 + alef,
+            abbreviation + alaph,
+        )
+    ]
+    flags = Flag.NO_FONT_FALLBACK | Flag.NO_WRAP | Flag.NO_CLIP
+    for index, (family, text) in enumerate(texts):
+        sheet.hint(HINTS[index % 2])
+        rect = (2 + 42 * (index % 3), 2 + 11 * (index // 3), 39, 9)
+        sheet.string(text, rect, 8.3 if family == DELETIONS else 10.0, family=family, flags=flags, trimming=0)
+
+
 def turned_alternate(sheet):
     """The same in a font whose composition replaces noon by a glyph of its own, which takes no joining forms."""
     for row, text in enumerate(TURNED_TEXTS):
@@ -2704,6 +2738,7 @@ SHEETS = {
     "turned-deletion": turned_deletion,
     "leftward-deletion": leftward_deletion,
     "deletion": deletion,
+    "letter-forms": letter_forms,
     "turned-alternate": turned_alternate,
     "backward-paths": backward_paths,
     "hangul": hangul,
