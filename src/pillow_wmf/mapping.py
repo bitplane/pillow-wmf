@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import repeat, starmap
+from itertools import chain, repeat, starmap
 from math import floor, hypot, isfinite
 from typing import Self
 
@@ -21,7 +21,7 @@ from .constants import (
     MM_TEXT,
     MM_TWIPS,
 )
-from .numeric import float32, half_away, int32, trunc_div
+from .numeric import float32, half_away, int32, trunc_div, wrapped_pixel
 
 # GDI converts single-precision results to integers only below this magnitude.
 CONVERSION_LIMIT = 2**32
@@ -45,6 +45,11 @@ def fixed(value: float) -> int:
         return 0
     magnitude = floor(magnitude + 0.5)
     return -magnitude if value < 0 else magnitude
+
+
+def fixed_translation(value: float) -> int:
+    """``fixed`` for a translation. GDI takes the pixels of one that is too large for sixteenths of them."""
+    return fixed(value) if abs(value) * 16 < CONVERSION_LIMIT else fixed(value / 16)
 
 
 def _sixteenths(value) -> int:
@@ -308,9 +313,13 @@ class Mapping:
         scale_x, scale_y = self.linear_scale
         return rounded(x * scale_x), rounded(y * scale_y)
 
-    def clip_point(self, x: int, y: int) -> tuple[int, int]:
-        """Rectangular clip edges use the driver's fixed-point transform."""
-        return self.edge_point(x, y)
+    def clip_points(self, points) -> list[tuple[int, int]]:
+        """The pixels of a clip's corners. Their 28.4 positions wrap in 32 bits, but only where something scales them."""
+        if self.translation_only and not self.rotated:
+            (_, dx), (_, dy) = self._transform()
+            dx, dy = (wrapped_pixel(fixed_translation(offset)) for offset in (dx, dy))
+            return [(x + dx + self.rtl, y + dy) for x, y in points]
+        return [(wrapped_pixel(x) + self.rtl, wrapped_pixel(y)) for x, y in self.fixed_points(points)]
 
     def edge_point(self, x: int, y: int) -> tuple[int, int]:
         """Map half-open device edges, rather than inclusive pixel centres."""
@@ -338,15 +347,17 @@ class Mapping:
         """
         if self.rotated:
             m11, m12, m21, m22, dx, dy = self.device_world
+            x, y = float32(x), float32(y)
             return (
-                fixed(float32(float32(x * m11) + float32(y * m21))) + fixed(dx),
-                fixed(float32(float32(x * m12) + float32(y * m22))) + fixed(dy),
+                fixed(float32(float32(x * m11) + float32(y * m21))) + fixed_translation(dx),
+                fixed(float32(float32(x * m12) + float32(y * m22))) + fixed_translation(dy),
             )
         (scale_x, origin_x), (scale_y, origin_y) = self._transform()
         if scale_x == scale_y == 1:
             # A unit scale is a translation, applied to integers exactly.
-            return _sixteenths(x) + fixed(origin_x), _sixteenths(y) + fixed(origin_y)
-        return fixed(float32(x * scale_x)) + fixed(origin_x), fixed(float32(y * scale_y)) + fixed(origin_y)
+            return _sixteenths(x) + fixed_translation(origin_x), _sixteenths(y) + fixed_translation(origin_y)
+        x, y = fixed(float32(float32(x) * scale_x)), fixed(float32(float32(y) * scale_y))
+        return x + fixed_translation(origin_x), y + fixed_translation(origin_y)
 
     def shape_edges(self, left: int, right: int, *, twice=False) -> tuple[int, int]:
         """The logical edges that GDI maps for those of a shape.
@@ -376,52 +387,68 @@ class Mapping:
         """Map a figure's points together, as GDI converts them in one call."""
         return list(self.each_fixed_point(tuple(points)))
 
-    def each_fixed_point(self, points) -> Iterable[tuple[int, int]]:
+    def converts(self, points) -> bool:
+        """Whether the points are so near that all their products can be converted."""
+        world = self.device_world
+        if not self.rotated and world[0] == world[3] == 1:
+            return True
+        reach = max((abs(value) for point in points for value in point), default=0)
+        return reach * max(map(abs, world[:4])) * 32 < CONVERSION_LIMIT
+
+    def each_fixed_point(self, points, *, opened=False) -> Iterable[tuple[int, int]]:
         """``fixed_points`` one after the other, for a sequence of any length.
 
         A coordinate whose product is too large to convert keeps the last one
         converted on its axis, zero at first; only the translation is added.
         Under a rotating or shearing transform y converts before x, and x is
-        not converted where y cannot be, unless it is a quarter turn; a sum
-        that overflows float32 leaves every point at the translation.
+        not converted where y cannot be, unless it is a quarter turn or x does
+        not depend on y; a sum that overflows float32 leaves every point at the
+        translation. With ``opened`` the first point is converted by itself, as
+        for a figure that opens with a move.
         """
-        world = self.device_world
-        reach = max((abs(value) for point in points for value in point), default=0)
-        if reach * max(map(abs, world[:4])) * 32 < CONVERSION_LIMIT or not self.rotated and world[0] == world[3] == 1:
+        if self.converts(points):
             if self.rotated:
                 return starmap(self.fixed_point, points)
             # ``fixed_point`` for each point, with the transform realized once.
             (scale_x, origin_x), (scale_y, origin_y) = self._transform()
-            origin_x, origin_y = fixed(origin_x), fixed(origin_y)
+            origin_x, origin_y = fixed_translation(origin_x), fixed_translation(origin_y)
             if scale_x == scale_y == 1:
                 return ((_sixteenths(x) + origin_x, _sixteenths(y) + origin_y) for x, y in points)
-            return ((fixed(float32(x * scale_x)) + origin_x, fixed(float32(y * scale_y)) + origin_y) for x, y in points)
+            return (
+                (fixed(float32(float32(x) * scale_x)) + origin_x, fixed(float32(float32(y) * scale_y)) + origin_y)
+                for x, y in points
+            )
+        if opened:
+            return chain(self._each_converted(points[:1]), self._each_converted(points[1:]))
         return self._each_converted(points)
 
     def _each_converted(self, points):
         """Points of which some may be too large to convert."""
         m11, m12, m21, m22, dx, dy = self.device_world
+        points = [(float32(x), float32(y)) for x, y in points]
         if self.rotated:
             sums = (float32(float32(x * a) + float32(y * b)) for x, y in points for a, b in ((m11, m21), (m12, m22)))
             if not all(map(isfinite, sums)):
-                yield from repeat((fixed(dx), fixed(dy)), len(points))
+                yield from repeat((fixed_translation(dx), fixed_translation(dy)), len(points))
                 return
         last, quarter = [0, 0], self.rotated and m11 == m22 == 0
         for x, y in points:
             if self.rotated and not quarter:
                 down = float32(float32(x * m12) + float32(y * m22))
-                if abs(down) * 16 < CONVERSION_LIMIT:
+                size = abs(down) * 16
+                if size < CONVERSION_LIMIT:
                     last[1] = fixed(down)
+                if size <= CONVERSION_LIMIT or m21 == 0 and size < 2**63:
                     across = float32(float32(x * m11) + float32(y * m21))
                     if abs(across) * 16 < CONVERSION_LIMIT:
                         last[0] = fixed(across)
-                yield last[0] + fixed(dx), last[1] + fixed(dy)
+                yield last[0] + fixed_translation(dx), last[1] + fixed_translation(dy)
                 continue
             for axis, product in enumerate((y * m21, x * m12) if quarter else (x * m11, y * m22)):
                 product = float32(product)
                 if abs(product) * 16 < CONVERSION_LIMIT:
                     last[axis] = fixed(product)
-            yield last[0] + fixed(dx), last[1] + fixed(dy)
+            yield last[0] + fixed_translation(dx), last[1] + fixed_translation(dy)
 
     def _linear(self):
         """The linear part of the logical-to-device transform: m11, m12, m21, m22."""
@@ -554,7 +581,9 @@ class Mapping:
         """OffsetClipRgn rounds transformed distances symmetrically at ties."""
         if self.rotated:
             m11, m12, m21, m22 = self.device_world[:4]
-            return round_half_away(x * m11 + y * m21), round_half_away(x * m12 + y * m22)
+            x, y = float32(x), float32(y)
+            across, down = (float32(float32(x * a) + float32(y * b)) for a, b in ((m11, m21), (m12, m22)))
+            return round_half_away(across), round_half_away(down)
         if self.world != IDENTITY_TRANSFORM:
             return tuple(half_away(value * scale) for value, scale in zip((x, y), self.linear_scale, strict=True))
         result = []

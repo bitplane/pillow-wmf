@@ -319,9 +319,9 @@ class TransformedFont(OutlineFont):
         em = pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
         return paints_touched(em, GRAY_SAMPLES if self.smoothing else 1)
 
-    def _scan_contours(self, index, rows=None):
+    def _scan_contours(self, index, rows=None, *, gray=False):
         if not self.postscript:
-            return super()._scan_contours(index, rows)
+            return super()._scan_contours(index, rows, gray=gray)
         a, b, c, d = map(Fraction, self._device_matrix())
         lean = Fraction(self.slant, 0x10000)
         through, shift = (a, b + a * lean, c, d + c * lean), (0, 0)
@@ -337,7 +337,7 @@ class TransformedFont(OutlineFont):
         """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
         gray = self.smoothing == "gray"
         samples, rows = (GRAY_SAMPLES, GRAY_SAMPLES) if gray else (CLEARTYPE_SAMPLES, self.cleartype_rows)
-        index, contours, closed = self._scan_contours(index, None if gray else rows)
+        index, contours, closed = self._scan_contours(index, None if gray else rows, gray=gray)
         empty = Glyph((0, 0), (0, 0), b"", 0, index, 1 if gray else 3, smoothing=self.smoothing)
         if not contours:
             return empty
@@ -348,8 +348,7 @@ class TransformedFont(OutlineFont):
         scale = self._glyph_scaler(index)
         if scale.diagonal and not self.postscript:
             # ClearType's scan moves the overscaled outline, so by a 64th of a sample; gray moves by a pixel's.
-            shift = 1 if gray else Fraction(1, samples)
-            contours = [[(x + shift, *rest) for x, *rest in contour] for contour in contours]
+            contours = contours.moved(1 if gray else Fraction(1, samples))
         bold = (0, 0)
         if self._smeared() and not self.postscript:
             bold = sampled_bold(self._strength(), self._glyph_matrix(index))
@@ -517,15 +516,11 @@ class TransformedFont(OutlineFont):
                 plain, fitted = self._fitted_contours(index, scale)
             except (ft.FT_Exception, UnsupportedOperation):
                 return contours
-        finer = self._stripes_along(index)
 
         def place(own, before, after):
             """FreeType rounds other than the driver: a point that stays, or moves by whole pixels, keeps the driver's
             place."""
-            if (after - before) % 64:
-                # Rounded up a glyph, where its pixels have parts, it stays close to its place.
-                return own if finer else after
-            return own + after - before
+            return after if (after - before) % 64 else own + after - before
 
         return [
             [(place(x, u, p), place(y, v, q), on) for (x, y, on), ((u, v), _), ((p, q), _) in zip(*points, strict=True)]
@@ -551,7 +546,8 @@ class TransformedFont(OutlineFont):
         }
         key = tuple(kind.values())
         if key not in self._fitted:
-            data = self.programs(smoothing=self.smoothing, symmetric=self.cleartype_rows > 1, **kind)
+            bold = self.embolden and self.smoothing == "cleartype"
+            data = self.programs(smoothing=self.smoothing, symmetric=self.cleartype_rows > 1, bold=bold, **kind)
             with FREETYPE:
                 self._fitted[key] = Face.outlines(self.data, index=self.index) if data is None else Face.outlines(data)
         face = self._fitted[key]

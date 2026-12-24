@@ -247,8 +247,8 @@ class GlyphSource(OutlineFont):
         Upright and vertical text has one box for all of an outline, other text one for each row of
         its samples, from the top. GDI+ counts these only to the begin of the last one.
         """
-        # A simulated italic counts as turned too, but not that of ordinary letters with TrueType outlines.
-        xx, xy, yx, yy = self._leaned() if self.upright or self.postscript else self.em
+        # A simulated italic counts as turned too, but not that of ordinary letters.
+        xx, xy, yx, yy = self._leaned() if self.upright else self.em
         smeared = self._smeared() and xx > 0 and yy > 0 and not xy and not yx
         contours = self._sample_contours(index, SIXTHS, 1, bold=self.embolden and not smeared)
         if not contours:
@@ -297,7 +297,7 @@ class GlyphSource(OutlineFont):
             width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
         flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
         grids = offset_grids(scale.turn, cleartype=self._cleartype())
-        exact = self.postscript and self.oblique and not bold
+        exact = self.postscript and not bold
         try:
             plain = PlainOutline.load(face, index) if exact else None
             face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
@@ -309,13 +309,31 @@ class GlyphSource(OutlineFont):
             _redraw(outline, self._bolder(_contours(outline)))
         if plain is not None and len(plain.points) == len(outline.points):
             # As in GDI, nothing rounds these. Hints have moved them up and down alone.
-            across = Fraction(width, self.units_per_em << 10)
-            fitted = zip((x for x, _ in plain.points), (y for _, y in outline.points), strict=True)
-            xx, xy, yx, yy = (Fraction(value, 0x10000) for value in scale.turn)
-            points = [(x * across, y) for x, y in fitted]
-            return advance, plain._replace(points=[(xx * x + yx * y, xy * x + yy * y) for x, y in points])
+            fitted = [(x, y) for (x, _), (_, y) in zip(plain.points, outline.points, strict=True)]
+            return advance, plain._replace(points=self._placed(fitted, width, height, scale.turn))
         _transform(outline, scale.turn)
         return advance, outline
+
+    def _placed(self, points, width: int, height: int, turn: Em) -> list[tuple[Fraction, Fraction]]:
+        """Points of PostScript outlines, across in font units and up in 26.6 pixels, through a turn or a slant.
+
+        The entries of the matrix from font units to samples are rounded to 16.16. ``width`` and ``height`` are the
+        em's in pixels, in 16.16 too.
+        """
+        xx, xy, yx, yy = turn
+        units = self.units_per_em << 16
+
+        def entry(part: int, em: int, samples: int) -> int:
+            return (2 * part * em * samples // units + 1) // 2
+
+        axes = [
+            (
+                Fraction(entry(along, width, samples), samples << 10),
+                Fraction(entry(up, height, samples), max(1, entry(0x10000, height, samples))),
+            )
+            for (along, up), samples in zip(((xx, yx), (xy, yy)), self.smoothing.samples, strict=True)
+        ]
+        return [tuple(across * x + up * y for across, up in axes) for x, y in points]
 
     def _sample_contours(self, index: int, across: int, down: int, *, bold: bool):
         """A glyph's contours of (point, on-curve) pairs, y down, in 64ths of samples, so many a pixel."""
@@ -338,7 +356,8 @@ class GlyphSource(OutlineFont):
         arcs = [contour for contour in map(whole_arcs, contours) if contour]
         if self._scaler().diagonal and not self.postscript:
             arcs = [[(x + 1, *rest) for x, *rest in contour] for contour in arcs]
-        return scan_outline(arcs, closed=self._closed(), points=points, **self._dropout_control(index))
+        # Two of GDI+'s own pictures have wide arcs whose crossings are not those that halving finds.
+        return scan_outline(arcs, closed=self._closed(), points=points, halved=False, **self._dropout_control(index))
 
     def _sampled(self, index: int, max_pixels: int) -> Glyph:
         """A glyph as a mask of samples, which its positions within a pixel share."""
@@ -447,7 +466,9 @@ class CompatibleMeasures:
         oblique: bool = False,
         upright: bool = False,
     ):
-        """None for text at an angle, which keeps the font's own measures."""
+        """None for text at an angle and for PostScript outlines, which keep the font's own measures."""
+        if not face.truetype:
+            return None
         em, whole = raster_em(size, linear, whole=True)
         if all(em):
             return None
@@ -475,10 +496,6 @@ class CompatibleMeasures:
         if not across and not up:
             return 0
         width, em = source.design_advances.get(index, 0), abs(xx)
-        if source.embolden and not self.face.truetype:
-            # The thickening of PostScript outlines is a part of the width that is rounded.
-            pixels = source._scaler().across(design_advance(self.face, index, embolden=True)) + 32 >> 6
-            return floor(float32(pixels * abs(across if em > abs(xy) else up)) * 65536 + 0.5)
         if self.tabled and (pixels := _scaled_width(self.face, index, self.tabled, em)) is not None:
             pixels += bool(source.embolden and pixels)
             return fix_div(pixels << 16, em)

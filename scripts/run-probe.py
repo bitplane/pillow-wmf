@@ -173,6 +173,7 @@ PROBES = {
     "clip-box": Probe("probe-windows-clip-box.py", output="clip-box"),
     "recorded-clips": Probe("probe-windows-recorded-clips.py", output="recorded-clips"),
     "tall-clips": Probe("probe-windows-tall-clips.py", output="tall-clips"),
+    "far-clips": Probe("probe-windows-tall-clips.py", ("--far",), "far-clips"),
     "arabic": Probe("probe-windows-arabic.py", ("--output", "arabic"), "arabic"),
     **_family(
         "probe-windows-arabic-layout.py",
@@ -194,6 +195,7 @@ PROBES = {
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
     "emfplus-codecs": Probe("probe-windows-emfplus-codecs.py", output="emfplus-codecs"),
     "emfplus-dc-target": Probe("probe-windows-emfplus-dc-target.py", output="emfplus-dc-target"),
+    "emfplus-indic": Probe("probe-windows-emfplus-indic.py", ("--output", "emfplus-indic"), "emfplus-indic"),
     "damaged-recording": Probe(
         "probe-windows-damaged-recording.py", ("--output", "damaged-recording"), "damaged-recording"
     ),

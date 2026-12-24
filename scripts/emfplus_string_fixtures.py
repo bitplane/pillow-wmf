@@ -40,8 +40,11 @@ from indic_font import (
     INDIC_ALTERNATES,
     INDIC_MORE,
     INDIC_POSITIONS,
+    INDIC_SIGNS,
     OLD_DEVANAGARI,
     PLAIN_SCRIPTS,
+    SIGNS,
+    sign_texts,
 )
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
 from kerning_font import (
@@ -2373,6 +2376,91 @@ def slanted_ink_turned(sheet):
             sheet.string("BA", (4 + 30 * column, 82 + 20 * row, 0, 0), 18.0, style=style, **TIGHT)
 
 
+def _curved_ink(sheet, rows):
+    for y, step, style, sizes in rows:
+        for column, size in enumerate(sizes):
+            sheet.string("BA", (4 + step * column, y, 0, 0), size, style=style, family=CFF, **TIGHT)
+
+
+def slanted_ink_curved(sheet):
+    """Tight text in a simulated bold, italic and bold italic of a font with PostScript outlines, at sizes that round
+    each sixth of a pixel by which the letters reach out differently."""
+    _curved_ink(
+        sheet,
+        (
+            (1, 31, BOLD | ITALIC, (12.2, 12.4, 11.6, 11.75)),
+            (15, 31, BOLD | ITALIC, (11.9, 12.1)),
+            (29, 41, BOLD | ITALIC, (15.8, 15.95, 16.15)),
+            (47, 41, BOLD | ITALIC, (16.3, 15.55, 15.65)),
+            (65, 31, BOLD, (11.9, 12.05, 11.75, 11.6)),
+            (79, 41, BOLD, (16.0, 16.15, 15.85)),
+            (97, 31, ITALIC, (12.4, 11.6, 11.75)),
+            (111, 41, ITALIC, (16.15, 16.25)),
+        ),
+    )
+
+
+def slanted_ink_large(sheet):
+    """The same at larger sizes."""
+    _curved_ink(
+        sheet,
+        (
+            (1, 62, BOLD | ITALIC, (24.25, 24.4)),
+            (26, 62, BOLD | ITALIC, (23.6, 23.7)),
+            (51, 62, BOLD | ITALIC, (23.85, 24.05)),
+            (76, 62, BOLD, (24.1, 24.2)),
+            (101, 62, ITALIC, (23.6, 23.8)),
+        ),
+    )
+
+
+def _curved_rows(sheet, text, sizes, draw):
+    """A text at each of some sizes, in as many rows as they need."""
+    x, y, high = 0, 0, 0
+    for size in sizes:
+        wide, tall = int(len(text) * size * 0.68 + size * 0.5 + 8), int(size * 1.35 + 3)
+        if x + wide > 128:
+            x, y, high = 0, y + high, 0
+        draw(sheet, text, x + 4, y + 1, size)
+        x, high = x + wide, max(high, tall)
+
+
+def _curved(style, **options):
+    def draw(sheet, text, x, y, size):
+        sheet.hint(FITTED)
+        sheet.string(text, (x, y, 0, 0), size, style=style, family=CFF, **TIGHT, **options)
+
+    return draw
+
+
+def curved_advances(sheet):
+    """Text in a font with PostScript outlines, whose advances are not rounded to pixels at any size."""
+    sizes = (7.21, 7.42, 7.63, 7.84, 8.05, 8.26, 8.47, 8.68, 8.89, 9.1, 9.31, 9.52, 9.73, 9.94, 10.0)
+    sizes += (10.23, 10.46, 10.69, 10.92, 11.15, 11.38, 11.61, 11.84, 12.07, 12.3, 12.53, 12.76, 12.99, 13.22, 13.45)
+    _curved_rows(sheet, "BA", sizes, _curved(0))
+
+
+def curved_beyond_box(sheet):
+    """The same in a simulated bold italic that may reach out of its box."""
+    _curved_rows(
+        sheet,
+        "BBA",
+        (14.83, 15.75, 16.67, 17.59, 18.51, 19.43, 20.35, 21.27),
+        _curved(BOLD | ITALIC, flags=Flag.NO_FIT_BLACK_BOX),
+    )
+
+
+def curved_driver_text(sheet):
+    """The same in text of advances by characters, in a simulated bold italic."""
+
+    def draw(sheet, text, x, y, size):
+        sheet.hint(FITTED)
+        sheet.text(text, (x, y + int(size)), size, options=CHARACTERS | ADVANCE, style=BOLD | ITALIC, family=CFF)
+
+    sizes = (7.0, 7.63, 8.26, 8.89, 9.52, 10.0, 10.69, 11.38, 12.07, 12.76, 13.45, 14.14, 14.83, 15.52)
+    _curved_rows(sheet, "BABA", sizes, draw)
+
+
 def light_styles(sheet):
     """Bold text in Light and in the default style, fitted to the grid and not, whose advances differ."""
     families = (WEIGHTS[name].family for name in ("weights.ttf", "weights.otf"))
@@ -2526,6 +2614,15 @@ def soft_hyphens_4(sheet):
             x = round(x + width + 3)
 
 
+def indic_gsub_only(sheet):
+    """The nine scripts of India in a font with their substitutions but without GDEF and GPOS, where GDI+ shapes nothing:
+    no half form, form below or dotted circle. The font has glyphs for the joiners, which are not drawn."""
+    options = {"family": INDIC_SIGNS, "flags": Flag.NO_WRAP | Flag.NO_CLIP, **TIGHT}
+    for row, tag in enumerate(SIGNS):
+        text = sign_texts("kvJ kvj kvJk kvjk kJ kaj kvrvJ", tag)
+        sheet.string(text, (2, 1 + 14 * row, 0, 0), 10.0, **options)
+
+
 SHEETS = {
     "soft-hyphens": soft_hyphens,
     "soft-hyphens-4": soft_hyphens_4,
@@ -2619,6 +2716,7 @@ SHEETS = {
     "devanagari": devanagari,
     "indic": indic,
     "indic-more": indic_more,
+    "indic-gsub-only": indic_gsub_only,
     "indic-positions": indic_positions,
     "specials": specials,
     "scripts-without-layout": scripts_without_layout,
@@ -2627,6 +2725,11 @@ SHEETS = {
     "static-weights": static_weights,
     "slanted-ink": slanted_ink,
     "slanted-ink-turned": slanted_ink_turned,
+    "slanted-ink-curved": slanted_ink_curved,
+    "slanted-ink-large": slanted_ink_large,
+    "curved-advances": curved_advances,
+    "curved-beyond-box": curved_beyond_box,
+    "curved-driver-text": curved_driver_text,
     "light-styles": light_styles,
     "slanted-styles": slanted_styles,
     "italic-styles": italic_styles,
