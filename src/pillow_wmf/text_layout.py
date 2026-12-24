@@ -7,6 +7,7 @@ from math import ceil, floor
 
 from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT, TA_RTLREADING, TA_UPDATECP
 from .glyph import Glyph
+from .objects import FontRequest
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,39 @@ class TextAlignment:
     def mirrored(self, rtl):
         """The alignment with its left and right edges swapped in a layout that is ``rtl``, which undoes itself."""
         return replace(self, horizontal=self.horizontal ^ TA_RIGHT) if rtl and self.horizontal != TA_CENTER else self
+
+
+@dataclass(frozen=True)
+class TextRun:
+    """A run of characters or of glyph indices in a realized font, as each way to lay it out takes it."""
+
+    request: FontRequest
+    face: object
+    characters: str | None
+    glyph_indices: tuple[int, ...] | None = None
+    alignment: TextAlignment = TextAlignment()
+    # The reference point, in logical units and in sixteenths of a device pixel.
+    origin: tuple[int, int] = (0, 0)
+    fixed_origin: tuple[int, int] = (0, 0)
+    advances: tuple[int, ...] = ()
+    vertical_advances: tuple[int, ...] = ()
+    options: int = 0
+    # The quarter turns a raster run takes on the page, or None.
+    turns: int | None = None
+    # The runs the language pack finds in it, from left to right, unless they keep their order, and the
+    # positions of the characters that draw the font's blank glyph.
+    runs: tuple = ()
+    blanks: frozenset[int] = frozenset()
+
+    @property
+    def pixel(self):
+        """The device pixel of the reference point."""
+        return tuple((value + 8) >> 4 for value in self.fixed_origin)
+
+    @property
+    def precise_origin(self):
+        """The reference point in device pixels, not rounded to a whole one."""
+        return tuple(Fraction(value, 16) for value in self.fixed_origin)
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,7 @@ from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.complex_text import ARABIC, SYRIAC, ComplexRun, itemize
 from pillow_wmf.objects import FontRequest
 from pillow_wmf.raster import RasterContext
+from pillow_wmf.text_layout import TextRun
 
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
 SHAPED, LETTERS = "Pillow WMF Syriac", "Pillow WMF Plain Scripts"
@@ -26,7 +27,7 @@ def run(text, face=SHAPED, fonts=None, height=-1000, advances=()):
     fonts = fonts or collection("syriac.ttf", "plain-scripts.ttf", "arabic-marks.ttf")
     dc = RasterContext(1, 1, fonts=fonts)
     request = FontRequest(height=height, charset=1, quality=3, face_name=face)
-    return ComplexRun(dc._text_preparation(), request, fonts.resolve(request), text, False, (0, 0), 24, 0, advances)
+    return ComplexRun(dc._text_preparation(), TextRun(request, fonts.resolve(request), text, advances=advances), False)
 
 
 def test_the_face_asked_for_shapes_its_own_letters():

@@ -143,26 +143,14 @@ class TextRuns(TextRealization):
         )
         return None if signs == (1, 1) else signs
 
-    def _upright_text(
-        self,
-        request,
-        face,
-        characters,
-        glyph_indices,
-        origin,
-        alignment,
-        advances,
-        vertical_advances,
-        turns,
-        precise_origin,
-        parts=False,
-        language_pack=True,
-    ):
+    def _upright_text(self, run, part=False, language_pack=True):
         """Lay out a run as mapped: no turn, or upright on a reflected page (``turns`` zero).
 
-        ``parts`` marks a part of a run, which the language pack does not
+        ``part`` marks a part of a run, which the language pack does not
         open with a space as it does a whole one.
         """
+        request, face, characters = run.request, run.face, run.characters
+        origin, precise_origin = run.pixel, run.precise_origin
         sx, sy = self.mapping.linear_scale
         # A GM_ADVANCED vector run is laid out in logical units and placed
         # through the world-to-device transform, but in device pixels where
@@ -200,20 +188,20 @@ class TextRuns(TextRealization):
             font,
             x=origin[0],
             y=origin[1],
-            alignment=alignment,
+            alignment=run.alignment,
             opaque=self.state.background_mode == OPAQUE or bounded,
             max_pixels=self.max_bitmap_pixels,
             scale=along,
-            extra=self._character_extra(face, advances),
+            extra=self._character_extra(face, run.advances),
             justification=self.state.text_state.justification,
             escapement=request.escapement,
-            vertical_advances=vertical_advances,
+            vertical_advances=run.vertical_advances,
             vertical_scale=across,
             language_pack=language_pack,
             mirrored_layout=self.mapping.rtl,
             # An upright raster run on a horizontally reflected page centres
             # an odd width with its extra pixel after the reference point.
-            extra_pixel_after=turns == 0 and sx < 0,
+            extra_pixel_after=run.turns == 0 and sx < 0,
             precise_origin=precise_origin,
             reflected=(sx < 0 or sy < 0) and not self._upward_page(),
             upended=signs[1] < 0,
@@ -225,7 +213,7 @@ class TextRuns(TextRealization):
                 and abs(sx) != abs(sy)
             ),
             measured=self.measuring,
-            part=parts,
+            part=part,
             whole_advances=face.whole_advances,
             # GDI rounds the logical extent of a run of glyph indices, or of characters
             # that the ANSI code page holds, and floors any other's.
@@ -235,12 +223,12 @@ class TextRuns(TextRealization):
         )
         layout = lay(
             characters=characters,
-            advances=advances,
-            glyph_indices=glyph_indices,
+            advances=run.advances,
+            glyph_indices=run.glyph_indices,
         )
-        if language_pack and not parts and glyph_indices is None:
-            layout = _opened_by_space(layout, lay, font, characters, advances, along)
-        if turns == 0:
+        if language_pack and not part and run.glyph_indices is None:
+            layout = _opened_by_space(layout, lay, font, characters, run.advances, along)
+        if run.turns == 0:
             # A reflected page draws raster text upright, but its cell as a turned run's.
             layout = transformed_run(layout, font.primary.bold, 0, *origin)
             if reflection is not None:
@@ -270,22 +258,11 @@ class TextRuns(TextRealization):
             background=layout.background if self.state.background_mode == OPAQUE else None,
         )
 
-    def _turned_raster_text(
-        self,
-        request,
-        face,
-        characters,
-        glyph_indices,
-        origin,
-        fixed_origin,
-        turns,
-        alignment,
-        advances,
-        vertical_advances,
-        language_pack,
-    ):
+    def _turned_raster_text(self, run, language_pack=True):
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""
-        turns %= 4
+        request, face, characters, glyph_indices = run.request, run.face, run.characters, run.glyph_indices
+        advances, vertical_advances, alignment = run.advances, run.vertical_advances, run.alignment
+        origin, fixed_origin, turns = run.pixel, run.fixed_origin, run.turns % 4
         m11, m12, m21, m22 = (Fraction(value) for value in self._linear_transform())
         scale = (abs(m11 or m12), abs(m21 or m22))
         # The run advances along its escapement, but the strike is that of upright text.
@@ -336,7 +313,7 @@ class TextRuns(TextRealization):
             reflected=True,
             max_pixels=self.max_bitmap_pixels,
             scale=along,
-            extra=self._character_extra(face, advances),
+            extra=self._character_extra(face, run.advances),
             justification=self.state.text_state.justification,
             language_pack=language_pack,
             # So does a run turned to read down the device.
@@ -351,9 +328,7 @@ class TextRuns(TextRealization):
             layout = _opened_by_space(layout, lay, font, characters, advances, along)
         return transformed_run(layout, font.primary.bold, turns, *origin)
 
-    def _oriented_vector_text(
-        self, request, face, characters, glyph_indices, fixed_origin, alignment, advances, vertical_advances=()
-    ):
+    def _oriented_vector_text(self, run):
         """Lay out a vector run whose glyphs turn by the orientation as it advances along the escapement.
 
         Each glyph sits at a whole pixel: its 28.4 cell origin from the
@@ -361,6 +336,8 @@ class TextRuns(TextRealization):
         the 28.4 position by the run's advance; the logical current position
         is the device pixel it lies in.
         """
+        request, face, characters, glyph_indices = run.request, run.face, run.characters, run.glyph_indices
+        advances, vertical_advances, alignment = run.advances, run.vertical_advances, run.alignment
         text_state = self.state.text_state
         opaque = self.state.background_mode == OPAQUE
         # A centred run leaves the current position where it is.
@@ -418,7 +395,7 @@ class TextRuns(TextRealization):
         # along the escapement in logical units.
         inverse = float32(1 / float32(unit * float(scale)))
         extents = tuple(round_away(float32(pen * inverse)) for pen in pens)
-        box = strike.oriented_box(widths, centres, (fixed_origin[0] + dx, fixed_origin[1] + dy))
+        box = strike.oriented_box(widths, centres, (run.fixed_origin[0] + dx, run.fixed_origin[1] + dy))
         # GetTextExtentExPoint reports the cells' spans in logical units:
         # over a logical unit's device length along the glyph baseline and
         # along its vertical, whatever transform or stretch maps the run.
@@ -430,7 +407,7 @@ class TextRuns(TextRealization):
         background = box if opaque else None
         # Glyphs turned by right angles draw only within the run's whole-pixel box.
         clip = box[0] + box[2] if all(isinstance(value, int) for corner in box for value in corner) else None
-        x, y = fixed_origin
+        x, y = run.fixed_origin
         placed, decorations, clipped = [], [], {}
         rules = strike.oriented_rules(widths) if strike.rules else ()
         for index, (glyph, (dx, dy)) in enumerate(zip(glyphs, origins, strict=True)):
@@ -459,13 +436,13 @@ class TextRuns(TextRealization):
             size=size,
         )
 
-    def _transformed_text(
-        self, request, face, characters, glyph_indices, fixed_origin, alignment, advances, options, vertical_advances
-    ):
+    def _transformed_text(self, run):
         """Realize and place a run from its 28.4 origin through its full notional-to-device matrix.
 
         See ``text_transform``.
         """
+        request, face, characters, glyph_indices = run.request, run.face, run.characters, run.glyph_indices
+        advances, vertical_advances, alignment = run.advances, run.vertical_advances, run.alignment
         text_state = self.state.text_state
         explicit_advances = bool(advances)
         compatible = self._compatible_text()
@@ -548,10 +525,10 @@ class TextRuns(TextRealization):
         whole = not advances and not rotating
         if whole:
             advances, apart = mirrored_advances(letters, spaces, math.hypot(*world_baseline)), None
-        run = place_run(
+        placed = place_run(
             font,
             letters,
-            fixed_origin,
+            run.fixed_origin,
             alignment,
             advances=advances,
             vertical_advances=vertical_advances,
@@ -566,14 +543,14 @@ class TextRuns(TextRealization):
 
         protruding = characters is not None and (
             set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage))
-            or self._language_pack(options, characters, face)[0]
+            or self._language_pack(run.options, characters, face)[0]
             or face.turned is not None
             and not face.truetype
         )
-        glyphs = run.glyphs
+        glyphs = placed.glyphs
         # The glyphs show only within the run's box.
         spacing = sum(spaces)
-        cell = pixels(opaque_area(font, run, letters, explicit=True, drawn=True, spacing=spacing))
+        cell = pixels(opaque_area(font, placed, letters, explicit=True, drawn=True, spacing=spacing))
         a, b, c, d = matrix
         baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
         # Another face's glyphs may be taller than the run's cell, and show whole, as upright.
@@ -583,7 +560,7 @@ class TextRuns(TextRealization):
             pixels(
                 opaque_area(
                     font,
-                    run,
+                    placed,
                     letters,
                     # As upright, the cell widens over protruding ink with explicit advances, for characters that the
                     # ANSI code page holds or the language pack draws, and in vertical faces of PostScript outlines.
@@ -602,12 +579,16 @@ class TextRuns(TextRealization):
             if on
         ]
         paired = letters if vertical_advances else ()
-        decorations = tuple(pixels(area) for area in decoration_areas(font, run, metrics, whole=whole, paired=paired))
+        decorations = tuple(
+            pixels(area) for area in decoration_areas(font, placed, metrics, whole=whole, paired=paired)
+        )
         position = fixed_position = None
         if alignment.updates and alignment.horizontal != TA_CENTER:
             # The current position moves by the run's advance, back for TA_RIGHT.
             sign = -1 if alignment.horizontal == TA_RIGHT else 1
-            fixed_position = tuple(start + sign * step for start, step in zip(fixed_origin, run.advance, strict=True))
+            fixed_position = tuple(
+                start + sign * step for start, step in zip(run.fixed_origin, placed.advance, strict=True)
+            )
             position = self.mapping.text_end(fixed_position)
         reaches = length = None
         if advance_matrix is not None:
