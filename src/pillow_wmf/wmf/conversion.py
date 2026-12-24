@@ -1,7 +1,7 @@
 """An EMF converted to a WMF, as GetWinMetaFileBits does it.
 
 The EMF plays into a DC whose drawing calls write WMF records, with every point
-in the pixels of the reference device. So the WMF has no transforms, paths or
+in pixels of the reference device or fractions of them. So the WMF has no transforms, paths or
 curves: they are worked out here as they are for drawing.
 """
 
