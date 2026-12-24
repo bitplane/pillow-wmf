@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from pillow_wmf import play
+from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.emf import Metafile, Recorder
 from pillow_wmf.font import FontFace
 from pillow_wmf.mapping import ReferenceDevice
@@ -2125,6 +2126,28 @@ def test_a_transfer_that_needs_no_bitmap_is_recorded_without_one():
         r.stretch_dib(20, 0, 9, 9, 0, 0, 9, 9, 0x00F00021, 0, None)
 
     assert recorded(draw) == (["BitBlt", "StretchDIBits"], (0, 0, 28, 8))
+
+
+def test_a_pen_of_a_monochrome_bitmap_is_recorded_with_its_bits():
+    source = encode_dib(8, 2, [0, 1, 1, 0, 1, 0, 0, 1] * 2, depth=1, colors=((255, 255, 255), (9, 9, 9)))
+
+    def draw(dc):
+        dc.select_object(dc.ext_create_pen(0x10000, 6, 0, 3, 0, (), source))
+        dc.set_text_color(0x0000FF)
+        dc.set_background_color(0xFF0000)
+        dc.move_to(2, 6)
+        dc.line_to(30, 6)
+
+    recorder, live, played = Recorder(), RasterContext(32, 12), RasterContext(32, 12)
+    draw(recorder)
+    draw(live)
+    metafile = Metafile.from_bytes(recorder.to_bytes(frame=(0, 0, 3388, 3383)))
+    pen = metafile.records[0]
+    assert (pen.brush_style, pen.color, len(pen.bitmap_info)) == (3, 2, 40)
+    assert pen.bits == bytes((0b10010110, 0, 0, 0)) * 2  # White, the first colour, becomes 1.
+    play(metafile, played, rect=(0, 0, 128, 128))
+    assert played.image.tobytes() == live.image.tobytes()
+    assert len(live.image.getcolors()) == 3  # The page and the two colours of the DC.
 
 
 @pytest.mark.parametrize("height, kinds", [(-4, ["CreateMonoBrush", "SelectObject"]), (4, [])])

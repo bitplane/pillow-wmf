@@ -564,6 +564,7 @@ class GDI:
         """ExtCreatePen: type, style, end cap and join bits, with its LOGBRUSH and user style.
 
         A DIB pattern pen carries its packed DIB; ``color`` is then its colour usage.
+        A BS_PATTERN pen carries one too, which becomes a monochrome bitmap as that of such a brush does.
         """
         return self.invoke(
             Call.make(
