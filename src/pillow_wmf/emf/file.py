@@ -1,17 +1,21 @@
 """EMF file framing and preserving/canonical serialization."""
 
 import struct
-from collections.abc import Iterable, Iterator
+from array import array
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 
-from ..binary import FormatError, Limits, Reader, ResourceLimitError, check_size, pack
+from ..binary import FormatError, Limits, Reader, check_size, pack
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
+from ..stored_records import StoredRecords
 from .constants import CREATION_TYPES, SIGNATURE, RecordType
-from .records import Record, UnknownRecord, decode_record, envelope, record_type
+from .records import ENVELOPE_SIZE, Record, UnknownRecord, decode_record, envelope, record_type
 from .variable import Eof
 
 HEADER_LAYOUT = "4i4iIIIIHHIII2i2i"
 HEADER_SIZE = 8 + struct.calcsize("<" + HEADER_LAYOUT)  # 88: the base Header object
+ENVELOPE = struct.Struct("<II")  # The type and the size.
 EXTENSION1_SIZE = HEADER_SIZE + 12  # cbPixelFormat, offPixelFormat, bOpenGL
 EXTENSION2_SIZE = EXTENSION1_SIZE + 8  # MicrometersX, MicrometersY
 VERSION = 0x00010000
@@ -209,16 +213,23 @@ def palette_count(eof: Record | UnknownRecord) -> int:
     return len(eof.entries)
 
 
+def record_at(data: bytes, offset: int, limits: Limits) -> Record | UnknownRecord:
+    kind, size = ENVELOPE.unpack_from(data, offset)
+    return decode_record(kind, data[offset + ENVELOPE_SIZE : offset + size], limits)
+
+
 @dataclass(frozen=True)
 class Metafile:
     """A header and its records; ``stopped_at`` is the byte offset of an
     invalid record size where a playback read ended, without EOF.
 
     ``byte_count`` is how many bytes they were read from, or were built to take.
+    The ``records`` of a file are ``StoredRecords``, which read each when it is
+    used, and those of a metafile that was built are a tuple.
     """
 
     header: Header
-    records: tuple[Record | UnknownRecord, ...]
+    records: Sequence[Record | UnknownRecord]
     trailing: bytes = b""
     stopped_at: int | None = None
     byte_count: int = field(default=0, compare=False, repr=False)
@@ -249,9 +260,11 @@ class Metafile:
     def _encoded_records(self, canonical: bool) -> Iterator[bytes]:
         if not self.records or record_type(self.records[-1]) != RecordType.EOF:
             raise ValueError("EMF must end with EOF")
-        if any(record_type(record) in (RecordType.EOF, RecordType.HEADER) for record in self.records[:-1]):
-            raise ValueError("EOF must be the last record and HEADER the first")
-        return (record.to_bytes(canonical=canonical) for record in self.records)
+        last = len(self.records) - 1
+        for index, record in enumerate(self.records):
+            if index < last and record_type(record) in (RecordType.EOF, RecordType.HEADER):
+                raise ValueError("EOF must be the last record and HEADER the first")
+            yield record.to_bytes(canonical=canonical)
 
     def _canonical_header(self, encoded: Iterable[bytes] | None = None) -> Header:
         # One record at a time, as many of them can share the bytes of one region.
@@ -277,7 +290,7 @@ class Metafile:
 
     @classmethod
     def from_bytes(cls, data: bytes, *, limits: Limits | None = None, stop_at_invalid_size: bool = False) -> "Metafile":
-        """Decode a stream; every record must be well formed.
+        """Read a stream; the size of every record must be right.
 
         With ``stop_at_invalid_size``, as native playback does, an invalid
         record size ends the records instead, and ``stopped_at`` names it.
@@ -291,26 +304,19 @@ class Metafile:
         header = Header.read(reader, limits)
         # Like WMF, records are walked to EOF within the supplied buffer. The
         # header's byte and record counts are preserved, never trusted.
-        end = len(data)
-        records = []
-        while reader.position < end:
-            offset = reader.position
-            if end - offset < 8:
+        offset, end = reader.position, len(data)
+        offsets = array("Q")
+        records = StoredRecords(data, offsets, partial(record_at, limits=limits))
+        while offset < end:
+            if end - offset < ENVELOPE_SIZE:
                 raise FormatError(f"Truncated record header at byte {offset}")
-            kind, size = reader.unpack("II")
-            if size < 8 or size % 4 or size > end - offset:
+            kind, size = ENVELOPE.unpack_from(data, offset)
+            if size < ENVELOPE_SIZE or size % 4 or size > end - offset:
                 if stop_at_invalid_size:
-                    return cls(
-                        header, tuple(records), data[offset:], stopped_at=offset, byte_count=limits.stored(offset)
-                    )
+                    return cls(header, records, data[offset:], stopped_at=offset, byte_count=limits.stored(offset))
                 raise FormatError(f"Invalid record size at byte {offset}")
-            payload = reader.take(size - 8)
-            try:
-                record = decode_record(kind, payload, limits)
-            except ResourceLimitError as error:
-                raise ResourceLimitError(f"Record at byte {offset}: {error}") from error
-            records.append(record)
+            offsets.append(offset)
+            offset += size
             if kind == RecordType.EOF:
-                size = limits.stored(reader.position)
-                return cls(header, tuple(records), reader.rest(), byte_count=size)
+                return cls(header, records, data[offset:], byte_count=limits.stored(offset))
         raise FormatError("Missing EOF record")

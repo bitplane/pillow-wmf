@@ -9,7 +9,6 @@ GDI+ has two ways to draw a WMF:
   of the WMF's records by GDI on the display's device context.
 """
 
-import struct
 from dataclasses import replace
 
 from ..binary import FormatError, Limits
@@ -21,7 +20,7 @@ from ..mapping import REFERENCE_DEVICE
 from ..playback import Omission
 from ..wmf import Metafile, RecordType
 from ..wmf import loader as wmf_loader
-from ..wmf.embedded import ENHANCED_METAFILE, HEADER, IDENTIFIER
+from ..wmf.embedded import ENHANCED_METAFILE, HEADER, IDENTIFIER, word_sum
 from ..wmf.page import DRAWING_KINDS
 from ..wmf.player import play as play_records
 from ..wmf.records import UnknownRecord
@@ -47,14 +46,13 @@ USES_WINDOW = DRAWING_KINDS | {
 }
 
 
-def embedded_emf(source: bytes, metafile: Metafile) -> bytes | None:
+def embedded_emf(source: bytes | memoryview, metafile: Metafile) -> bytes | None:
     """The EMF in the comments that start a WMF, as GDI+ puts it together.
 
     The sum of the file's words must be zero, as for SetWinMetaFileBits, and
     the first comment must have no flags. The comments need only add up to
     the size that the first one gives.
     """
-    words = struct.unpack_from(f"<{len(source) // 2}H", source)
     pieces, total = [], None
     for record in metafile.records:
         data = getattr(record, "data", b"")
@@ -68,7 +66,7 @@ def embedded_emf(source: bytes, metafile: Metafile) -> bytes | None:
         if identifier != IDENTIFIER or kind != ENHANCED_METAFILE:
             break
         if total is None:
-            if flags or not whole or sum(words) & 0xFFFF:
+            if flags or not whole or word_sum(source):
                 return None
             total = whole
         if len(data) < HEADER.size + size:
@@ -220,7 +218,7 @@ def play_wmf(
         return play_placeable(
             metafile, graphics, bounds=bounds, placement=Placement.whole(graphics, rect), strict=strict, limits=limits
         )
-    source = data[wmf_loader.PLACEABLE_SIZE :] if data.startswith(wmf_loader.PLACEABLE_KEY) else data
+    source = memoryview(data)[wmf_loader.PLACEABLE_SIZE if data.startswith(wmf_loader.PLACEABLE_KEY) else 0 :]
     omissions = ()
     picture = _embedded(source, metafile, limits)
     if picture is None:

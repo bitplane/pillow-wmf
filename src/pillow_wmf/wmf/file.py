@@ -1,16 +1,20 @@
 """WMF file framing and preserving/canonical serialization."""
 
 import heapq
-from collections.abc import Iterable
+import struct
+from array import array
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
-from functools import reduce
+from functools import partial, reduce
 from operator import xor
 
-from ..binary import FormatError, Limits, Reader, ResourceLimitError, check_size, pack
+from ..binary import FormatError, Limits, Reader, check_size, pack
+from ..stored_records import StoredRecords
 from .constants import RecordType
 from .fixed import Eof
 from .records import Record, UnknownRecord, decode_record
 
+ENVELOPE = struct.Struct("<IH")  # The size in words, and the function.
 CREATION_TYPES = frozenset(
     {
         RecordType.CREATEPENINDIRECT,
@@ -106,7 +110,7 @@ class PlaceableHeader:
         return header
 
 
-def object_capacity(records: tuple[Record | UnknownRecord, ...]) -> int:
+def object_capacity(records: Iterable[Record | UnknownRecord]) -> int:
     free = []
     live = set()
     capacity = 0
@@ -126,12 +130,21 @@ def object_capacity(records: tuple[Record | UnknownRecord, ...]) -> int:
     return capacity
 
 
+def record_at(data: bytes, offset: int, limits: Limits) -> Record | UnknownRecord:
+    size, function = ENVELOPE.unpack_from(data, offset)
+    return decode_record(function, data[offset + ENVELOPE.size : offset + 2 * size], limits)
+
+
 @dataclass(frozen=True)
 class Metafile:
-    """Headers and records; ``byte_count`` is how many bytes they were read from, or were built to take."""
+    """Headers and records; ``byte_count`` is how many bytes they were read from, or were built to take.
+
+    The ``records`` of a file are ``StoredRecords``, which read each when it is
+    used, and those of a metafile that was built are a tuple.
+    """
 
     header: Header
-    records: tuple[Record | UnknownRecord, ...]
+    records: Sequence[Record | UnknownRecord]
     placeable: PlaceableHeader | None = None
     trailing: bytes = b""
     byte_count: int = field(default=0, compare=False, repr=False)
@@ -158,15 +171,17 @@ class Metafile:
         header = result._canonical_header()
         return replace(result, header=header, byte_count=2 * header.size)
 
-    def _encoded_records(self, canonical: bool) -> tuple[bytes, ...]:
+    def _encoded_records(self, canonical: bool) -> Iterator[bytes]:
         if not self.records or not isinstance(self.records[-1], Eof):
             raise ValueError("WMF must end with EOF")
-        if any(isinstance(record, Eof) for record in self.records[:-1]):
-            raise ValueError("EOF must be the last record")
-        return tuple(record.to_bytes(canonical=canonical) for record in self.records)
+        last = len(self.records) - 1
+        for index, record in enumerate(self.records):
+            if index < last and isinstance(record, Eof):
+                raise ValueError("EOF must be the last record")
+            yield record.to_bytes(canonical=canonical)
 
     def _canonical_header(self, encoded: tuple[bytes, ...] | None = None) -> Header:
-        encoded = self._encoded_records(True) if encoded is None else encoded
+        encoded = tuple(self._encoded_records(True)) if encoded is None else encoded
         return replace(
             self.header,
             header_size=9,
@@ -181,7 +196,7 @@ class Metafile:
         Trailing file bytes are retained but excluded from canonical stream size.
         Reserved/padding bytes in records remain explicit data in either mode.
         """
-        encoded = self._encoded_records(canonical)
+        encoded = tuple(self._encoded_records(canonical))
         header = self._canonical_header(encoded) if canonical else self.header
         prefix = self.placeable.to_bytes(canonical=canonical) if self.placeable else b""
         return prefix + header.to_bytes() + b"".join(encoded) + self.trailing
@@ -198,22 +213,17 @@ class Metafile:
         # Native playback walks records to EOF using the supplied buffer, not
         # mtSize. Preserve that advisory value for round trips, but never use
         # it for allocation or to override actual record and buffer bounds.
-        end = len(data)
-        records = []
-        while reader.position < end:
-            offset = reader.position
-            if end - offset < 6:
+        offset, end = reader.position, len(data)
+        offsets = array("Q")
+        records = StoredRecords(data, offsets, partial(record_at, limits=limits))
+        while offset < end:
+            if end - offset < ENVELOPE.size:
                 raise FormatError(f"Truncated record header at byte {offset}")
-            size, function = reader.unpack("IH")
+            size, function = ENVELOPE.unpack_from(data, offset)
             if size < 3 or size * 2 > end - offset:
                 raise FormatError(f"Invalid record size at byte {offset}")
-            payload = reader.take(size * 2 - 6)
-            try:
-                record = decode_record(function, payload, limits)
-            except ResourceLimitError as error:
-                raise ResourceLimitError(f"Record at byte {offset}: {error}") from error
-            records.append(record)
-            if isinstance(record, Eof):
-                size = limits.stored(reader.position)
-                return cls(header, tuple(records), placeable, reader.rest(), size)
+            offsets.append(offset)
+            offset += size * 2
+            if function == RecordType.EOF:
+                return cls(header, records, placeable, data[offset:], limits.stored(offset))
         raise FormatError("Missing EOF record")

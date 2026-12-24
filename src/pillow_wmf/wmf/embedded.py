@@ -18,6 +18,7 @@ PlayMetaFile always plays the records and ignores the comments.
 """
 
 import struct
+from itertools import islice
 
 from ..constants import MFCOMMENT
 from .constants import RecordType
@@ -29,20 +30,21 @@ HEADER = struct.Struct("<4sIIHIIIII")
 MAX_CHUNK = 8192
 
 
-def enhanced_metafile(source: bytes, metafile: Metafile) -> bytes | None:
+def enhanced_metafile(source: bytes | memoryview, metafile: Metafile) -> bytes | None:
     """The embedded EMF bytes SetWinMetaFileBits would use, or None.
 
     ``source`` is the WMF that ``metafile`` was read from, without a
     placeable header. The EMF itself is not validated here.
     """
     records = metafile.records
-    if not records or not _comment(records[0]):
+    first = records[0] if records else None
+    if not _comment(first):
         return None
-    count, total = HEADER.unpack_from(records[0].data)[5::3]
+    count, total = HEADER.unpack_from(first.data)[5::3]
     if not count or count > len(records) or total > len(source):
         return None
     pieces, remaining = [], total
-    for record in records[:count]:
+    for record in islice(records, count):
         if not _comment(record):
             return None
         *_, chunk_count, size, left, chunk_total = HEADER.unpack_from(record.data)
@@ -53,14 +55,16 @@ def enhanced_metafile(source: bytes, metafile: Metafile) -> bytes | None:
         if remaining < 0 or left != remaining:
             return None
         pieces.append(data)
-    if remaining:
-        return None
-    # Sum the low and high bytes of complete little-endian words separately.
-    # The strided views avoid allocating a Python integer for every word.
-    words = memoryview(source)[: len(source) // 2 * 2]
-    if (sum(words[::2]) + (sum(words[1::2]) << 8)) & 0xFFFF:
+    if remaining or word_sum(source):
         return None
     return b"".join(pieces)
+
+
+def word_sum(source: bytes | memoryview) -> int:
+    """The 16-bit sum of all complete words."""
+    # The low and the high bytes separately: such views need no Python integer for every word.
+    words = memoryview(source)[: len(source) // 2 * 2]
+    return (sum(words[::2]) + (sum(words[1::2]) << 8)) & 0xFFFF
 
 
 def first_chunk(record) -> bytes | None:
