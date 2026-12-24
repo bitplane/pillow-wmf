@@ -184,6 +184,7 @@ PROBES = {
     "universal": Probe("probe-windows-universal.py", ("--output", "universal"), "universal"),
     "universal-more": Probe("probe-windows-universal-more.py", ("--output", "universal-more"), "universal-more"),
     "western": Probe("probe-windows-western.py", ("--output", "western"), "western"),
+    "installed-fonts": Probe("probe-windows-installed-fonts.py", ("--output", "installed-fonts"), "installed-fonts"),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
     "emfplus-codecs": Probe("probe-windows-emfplus-codecs.py", output="emfplus-codecs"),
