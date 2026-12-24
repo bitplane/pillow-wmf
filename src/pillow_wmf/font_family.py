@@ -13,11 +13,10 @@ SEPARATOR, SEPARATORS = r"[\s._-]", string.whitespace + "._-"
 
 def _patterns(*rows: tuple[int, str], suffix: str = "") -> tuple[tuple[int, re.Pattern], ...]:
     """Words that say something in a name, wherever they are but at its beginning. A space may be any separators."""
-    form = f"(?<={SEPARATOR}){{}}{suffix}(?={SEPARATOR}|\\Z)"
+    form = f"(?<={SEPARATOR})(?:{{}}){suffix}(?={SEPARATOR}|\\Z)"
     return tuple(
-        (value, re.compile(form.format(word).replace(" ", f"{SEPARATOR}*"), re.IGNORECASE))
+        (value, re.compile(form.format(words.replace(", ", "|")).replace(" ", f"{SEPARATOR}*"), re.IGNORECASE))
         for value, words in rows
-        for word in words.split(", ")
     )
 
 

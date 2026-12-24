@@ -242,7 +242,7 @@ class SizedFace:
         value = rounded(f32(float32(width * self.ideal_unit) * self.tracking))
         # GDI+ itself makes the glyphs of simulated bold wider, by the same number whatever the size, unless
         # the font has as many units as a block.
-        bold = self.text.wider and self.units != IDEAL and not upright
+        bold = self.text.bold and self.text.wider and self.units != IDEAL and not upright
         wider = (2 * self.units - 1) // 100 if bold else 0
         return value + wider if value else 0
 
@@ -254,7 +254,7 @@ class SizedFace:
 
     def compatible_advance(self, linear: Linear) -> Callable[[int], int]:
         """Advances of whole pixels as font units."""
-        return compatible_advances(self.face, self.size, linear, embolden=self.text.fitted_wider, natural=self.natural)
+        return compatible_advances(self.face, self.size, linear, embolden=self.text.wider, natural=self.natural)
 
     @cached_property
     def realized_advance(self) -> Callable[[int], int]:
@@ -288,10 +288,10 @@ class SizedFace:
         advance = self.compatible_advance(linear)
         if upright:
             found = CompatibleMeasures.create(
-                self.face, self.size, sideways(linear), embolden=self.text.fitted_wider, natural=self.natural
+                self.face, self.size, sideways(linear), embolden=self.text.wider, natural=self.natural
             )
             if found is None:
-                advance = lambda index: upright_cell(self.face, index, embolden=self.text.fitted_wider)[0]  # noqa: E731
+                advance = lambda index: upright_cell(self.face, index, embolden=self.text.wider)[0]  # noqa: E731
             else:
                 advance = lambda index: self.units * found.cell(index)[0] + 0x8000 >> 16  # noqa: E731
         return (
@@ -394,7 +394,7 @@ class SizedFace:
             self.face,
             self.size,
             sideways(linear) if upright else linear,
-            embolden=self.text.fitted_wider,
+            embolden=self.text.wider,
             natural=self.natural,
             oblique=self.text.italic,
             upright=upright,
