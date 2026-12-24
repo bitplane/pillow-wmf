@@ -817,6 +817,11 @@ class FontFace:
 
         def realized():
             face = self._drawn_by_gdi(matrix, smoothing)
+            turned, ink_spans, advances = face.turned, face.ink_spans, face.advances(bold=synthetic_bold)
+            if turned is not None and face.truetype and not (upright or quarter):
+                turned = turned.slanted
+                ink_spans = TurnedExtents(turned, 0)
+                advances = DerivedAdvances(turned.level.design_advances, turned.advance)
             return TransformedFont(
                 face.data,
                 face.index,
@@ -825,9 +830,9 @@ class FontFace:
                 # Vertical alignment takes the Windows cell along the device axes,
                 # and the font-wide outline bounds off them.
                 *((face.ascent, face.descent) if upright or quarter or not face.truetype else face.outline_cell),
-                face.advances(bold=synthetic_bold),
+                advances,
                 smoothing=smoothing,
-                ink_spans=face.ink_spans,
+                ink_spans=ink_spans,
                 ink_heights=face.ink_heights,
                 advance_matrix=advance_matrix,
                 unit_matrix=unit_matrix,
@@ -844,7 +849,7 @@ class FontFace:
                 standard_stems=face.standard_stems,
                 stem_hints=face.stem_hints,
                 simulated_slant=face.simulated_slant,
-                turned=face.turned,
+                turned=turned,
                 strike=face.strike(matrix, smoothing=smoothing, italic=synthetic_italic, bold=synthetic_bold),
                 cleartype_rows=face.cleartype_rows(down, square=across == down),
                 whole_pixels=face.scaled_widths.whole_pixels,

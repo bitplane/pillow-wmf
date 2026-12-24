@@ -573,6 +573,12 @@ class RasterFont(RealizedFont):
         units = self.design_advances.get(index, 0)
         if self.escapement % 900:
             advance = units * Fraction(self.advance_scale)
+        elif not self.postscript and source.turned is not None and index in source.turned:
+            # A glyph on its side is turned in a level run too, and advances there as at an em of whole pixels.
+            em, scale = self.font.units_per_EM, Fraction(self.advance_scale)
+            if not self.escapement % 1800:
+                scale = Fraction(rounded(scale * em), em)
+            advance = rounded(units * Fraction(rounded(scale * 0x10000), 0x10000))
         elif self.escapement % 1800 and not self.postscript:
             # A quarter turn takes whole pixels of the advance in 28.4, as ``TransformedFont.glyph_advance`` does.
             advance = (half_away(float32(units * float32(16 * self.advance_scale))) + 8) >> 4
