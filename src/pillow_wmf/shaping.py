@@ -201,6 +201,16 @@ def clusters(shaped, attached):
     return result
 
 
+def divide_ligatures(entries):
+    """Give the characters of a ligature that a later rule makes several glyphs of to one of these each."""
+    for at, entry in enumerate(entries):
+        for copy in entries[at + 1 :] if len(entry.members) > 1 else ():
+            if copy.members or len(entry.members) < 2:
+                break
+            entry.members, copy.members = entry.members[:1], entry.members[1:]
+            entry, copy.cluster = copy, copy.members[0]
+
+
 class ArabicShaper(Substitutions):
     """The face's Arabic substitutions.
 
@@ -232,6 +242,8 @@ class ArabicShaper(Substitutions):
         text = ordered_text(text)
         forms = forms(text)
         glyphs = [blank if zero_width(character) else cmap.get(ord(character), 0) for character in text]
+        entries = self.substituted(text, glyphs, forms)
+        divide_ligatures(entries)
         return [
             ShapedGlyph(
                 entry.glyph,
@@ -242,7 +254,7 @@ class ArabicShaper(Substitutions):
                 advances=entry.mark_class != MARK and not zero_width(text[entry.cluster]),
                 kind=self._kind(entry, text, forms),
             )
-            for entry in self.substituted(text, glyphs, forms)
+            for entry in entries
         ]
 
     def substituted(self, text, glyphs, forms):

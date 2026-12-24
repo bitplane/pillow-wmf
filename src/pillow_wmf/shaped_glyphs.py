@@ -32,7 +32,7 @@ from functools import cached_property, partial
 from itertools import chain, pairwise
 from typing import NamedTuple
 
-from . import hangul, indic
+from . import hangul, indic, khmer
 from .bidi import ZERO_WIDTH
 from .characters import CIRCLE, FORMATTING, JOINERS, ZWJ, is_mark
 from .font import FontFace
@@ -119,8 +119,6 @@ class _Engine:
     # Vowel signs that go before the letter, and others that go there after them.
     pre_base: str = ""
     moved: tuple[str, ...] = ()
-    # A feature that only what follows those others in the cluster has.
-    after_moved: str | None = None
     # What goes after the letter that follows it, and the feature that has to make one glyph of it for this, if any.
     reph: str = ""
     reph_feature: str = ""
@@ -152,7 +150,6 @@ _USE_STAGES = {
 _SINHALA_SIGNS = (
     "\u0dca\u0dcf\u0dd0\u0dd1\u0dd2\u0dd3\u0dd4\u0dd6\u0dd8\u0dd9\u0dda\u0ddb\u0ddc\u0ddd\u0dde\u0ddf\u0df2\u0df3"
 )
-_KHMER_VOWELS = "\u17b6\u17b7\u17b8\u17b9\u17ba\u17bb\u17bc\u17bd\u17be\u17bf\u17c0\u17c1\u17c2\u17c3\u17c4\u17c5"
 # Myanmar's medials in their order, and what comes after them, but for the vowel sign aa that medial ha may follow.
 _MEDIALS, _AA = "\u103b\u103c\u103d\u103e", "\u102b\u102c"
 _AFTER_MEDIALS = "\u102d\u102e\u102f\u1030\u1031\u1032\u1033\u1034\u1035\u1036\u1037\u1038"
@@ -182,12 +179,6 @@ ENGINES = {
             ("locl", "ccmp", "pref", "blwf", "abvf", "pstf", "cfar"),
             ("pres", "abvs", "blws", "psts", "clig", "rclt"),
         ),
-        pre_base="\u17c1\u17c2\u17c3",
-        moved=("\u17d2\u179a",),
-        after_moved="cfar",
-        split={vowel: "\u17c1" + vowel for vowel in "\u17be\u17bf\u17c0\u17c4\u17c5"},
-        joiners=("\u17d2",),
-        never_after=dict.fromkeys(_KHMER_VOWELS, _KHMER_VOWELS),
         needs=_BESIDE,
         hides_glyphs=True,
     ),
@@ -612,13 +603,14 @@ class Shaping:
         if script == LAO and shaper is not None and shaper.substitutions and shaper.substitutions.script == "lao ":
             return run_of(_lao(text, circled=cmap(CIRCLE)[0] != 0))
         if script == HANGUL:
-            return run_of(_hangul(text), hidden=frozenset())
+            return run_of(_of_clusters(hangul.clusters(text)), hidden=frozenset())
         if script in ENGINES and not upright and shaper is not None:
             engine = ENGINES[script]
             if not engine.needs <= known.tables:
                 return _generic(text, cmap, None, known, backward=backward)
             hidden = frozenset(cmap(FORMATTING)) if engine.hides_glyphs else None
-            return run_of(_clustered(text, engine), engine=engine, hidden=hidden)
+            shown = _of_clusters(khmer.clusters(text)) if script == KHMER else _clustered(text, engine)
+            return run_of(shown, engine=engine, hidden=hidden)
         return _generic(text, cmap, shaper, known, backward=backward)
 
 
@@ -715,10 +707,10 @@ def _from_shown(
     return run
 
 
-def _hangul(text: str) -> Iterator[Shown]:
-    """Clusters and dotted circles of the engine for Hangul, which composes nothing. Its features for jamo apply
-    only to the jamo that it gives them to."""
-    for character, source, begins, feature in hangul.clusters(text):
+def _of_clusters(clusters: Iterable[tuple[str, int, bool, str | None]]) -> Iterator[Shown]:
+    """What the engine for Khmer or Hangul has made of a text. A feature that it gives to some characters, such as those
+    for jamo, applies only to them."""
+    for character, source, begins, feature in clusters:
         yield Shown(character, source, not begins, feature)
 
 
@@ -731,14 +723,11 @@ def _clustered(text: str, engine: _Engine) -> Iterator[Shown]:
             yield Shown(CIRCLE, start)
         # A reph that a feature makes is not known yet, and no different from other letters.
         known = engine.reph and not engine.reph_feature and text.startswith(engine.reph, start, end)
-        moved = [sequence for sequence in engine.moved if engine.after_moved and sequence in text[start:end]]
-        follows = min((text.index(sequence, start) + len(sequence) for sequence in moved), default=end)
         for at in range(start, end):
             if known and at == start + len(engine.reph) and is_mark(text[at]):
                 yield Shown(CIRCLE, at, True)
-            feature = engine.after_moved if at >= follows else forms[at]
             for part in engine.split.get(text[at], text[at]):
-                yield Shown(part, at, circle or at > start, feature if part == text[at] else None)
+                yield Shown(part, at, circle or at > start, forms[at] if part == text[at] else None)
 
 
 def in_clusters(

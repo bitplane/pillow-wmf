@@ -19,12 +19,12 @@ from .characters import (
     is_mark,
 )
 from .gdi_engines import moves
-from .indic import OTHERS, SCRIPTS, apply, in_order, kinds_of
+from .indic import OTHERS, SCRIPTS, apply, in_order, kinds_of, walked
 from .indic import shaped as indic_shaped
 from .opentype import Entry
 from .scripts import SINHALA
 from .shaped_glyphs import ENGINES, EVERY, INDIC, Shown, in_clusters
-from .shaping import ShapedGlyph, clusters
+from .shaping import ShapedGlyph, clusters, divide_ligatures
 from .uniscribe import BLANK
 
 # The variation selectors and the grapheme joiner.
@@ -183,27 +183,6 @@ def _sinhala_kind(character):
     return "-" if unicodedata.category(character) == "Nd" else ""
 
 
-def walked(kinds, states, starts, other="end", never=()):
-    """Go through the ``kinds`` of characters in a table of states, and give the states of each one's cluster before and
-    after it, of which the first is None where the character begins one. A state of the table has the kinds that may
-    follow, * for any other, and the state that each leads to, None for the same. ~ joins everywhere and changes nothing,
-    and = the same but at an end. Places in ``never`` begin a cluster anyway."""
-    state = None
-    for at, kind in enumerate(kinds):
-        before, after = state, states[state] if state else {}
-        if state and kind == "~":
-            pass
-        elif kind in after and at not in never:
-            state = after[kind] or state
-        elif state and kind == "=" and state != "end":
-            pass
-        elif "*" in after:
-            state = after["*"]
-        else:
-            before, state = None, starts.get(kind, other)
-        yield before, state
-
-
 def sinhala(strike, shaper, text):
     """An item of Sinhala, which has the engine of GDI+ but for its clusters and the parts of some vowel signs."""
     shown, last = [], []
@@ -226,6 +205,7 @@ def sinhala(strike, shaper, text):
         Entry(glyph, at, EVERY, layout.glyph_class(glyph) if layout else 0, (at,)) for at, glyph in enumerate(glyphs)
     ]
     entries, shown, _ = in_clusters(entries, shown, _SINHALA_ENGINE, substitute)
+    divide_ligatures(entries)
     starts = clusters(entries, [item.joined for item in shown])
     # Characters without a look are hidden by their glyphs, so if the font lacks one, all that it lacks are.
     hidden = {strike.cmap.get(ord(character), 0) for character in FORMATTING}
