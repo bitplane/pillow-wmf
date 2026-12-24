@@ -390,7 +390,7 @@ def _spans(crossings):
     return out
 
 
-def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
+def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, scale=(1, 1)):
     """Pixels a TrueType outline of 26.6 device points covers, y down; its contours are as in ``turning_arcs``.
 
     A pixel is covered when its centre lies inside the outline by the nonzero
@@ -403,8 +403,9 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
     glyph bitmap. A stretch beside a pixel
     already covered is left alone; rows go first, then each column from the
     top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
-    stretches at a tip of the glyph (see ``dropout_control``). ``scale`` multiplies
-    the points across and down first.
+    stretches at a tip of the glyph (see ``dropout_control``). With ``smart`` the
+    pixel is the one whose centre is nearer to the middle of the stretch. ``scale``
+    multiplies the points across and down first.
     """
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
@@ -446,6 +447,7 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
     # within the outline's extent (rounded half up in the rasterizer's y-up
     # frame): a choice outside it takes the other neighbour instead.
     left, bottom = (min(xs) + 31 * unit) // whole, (max(ys) + half) // whole - 1
+    right, top = max(left, (max(xs) + half) // whole - 1), min(bottom, (min(ys) + 31 * unit) // whole)
     corners = [[point for point in contour if len(point) == 2] for contour in contours]
     lines = {
         axis: (
@@ -504,24 +506,26 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, scale=(1, 1)):
             if first is None or not stubs and stub(1, row, first):
                 continue
             if not covered & {(first - 1, row), (first, row)}:
-                covered.add((first - 1 if first - 1 >= left else first, row))  # the pixel to the left
+                nearer = smart and start + end > 2 * whole * first
+                covered.add((first if first - 1 < left or nearer and first <= right else first - 1, row))
     for column in columns:
         for start, end in sorted(_dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed)):
             first = after(start, end)
             if first is None or not stubs and stub(0, column, first):
                 continue
             if not covered & {(column, first - 1), (column, first)}:
-                covered.add((column, first if first <= bottom else first - 1))  # the pixel below
+                nearer = smart and start + end < 2 * whole * first
+                covered.add((column, first - 1 if first > bottom or nearer and first - 1 >= top else first))
     return covered
 
 
-def smoothed_mask(contours, quality, *, closed, dropout, stubs=True, rows=1, bold=(0, 0), window=None):
+def smoothed_mask(contours, quality, *, closed, dropout, stubs=True, smart=False, rows=1, bold=(0, 0), window=None):
     """An upright glyph's ClearType or grayscale mask, from its contours of 26.6 device points, y down: its size,
     the offset of its first pixel, its levels and their kind. GDI scans the outline more finely than the pixels
     (see ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down. Simulated bold smears it by
     ``bold`` (see ``sampled_bold``), and it is cut to a ``window`` of columns (see ``cleartype_levels``)."""
     across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if quality == 4 else (CLEARTYPE_SAMPLES, rows)
-    runs = covered_runs(contours, closed=closed, dropout=dropout, stubs=stubs, scale=(across, down))
+    runs = covered_runs(contours, closed=closed, dropout=dropout, stubs=stubs, smart=smart, scale=(across, down))
     if quality == 4:
         return (*gray_levels(runs, bold, window), "gray")
     return (*cleartype_levels(runs, rows, bold, window), "cleartype")
@@ -540,7 +544,7 @@ def rounded_over(extent, samples):
     return ((quotient >> 15) + 1) >> 1
 
 
-def covered_runs(contours, *, closed, dropout, stubs=True, scale=(1, 1)):
+def covered_runs(contours, *, closed, dropout, stubs=True, smart=False, scale=(1, 1)):
     """``scan_outline``'s pixels as runs along each row: (row, first column, column after the last).
 
     Without dropout control a closed outline's runs come straight from its
@@ -550,7 +554,9 @@ def covered_runs(contours, *, closed, dropout, stubs=True, scale=(1, 1)):
     if dropout or not closed:
         # Sorting the pixels themselves would take most of the time of a large glyph.
         columns = defaultdict(list)
-        for column, row in scan_outline(contours, closed=closed, dropout=dropout, stubs=stubs, scale=scale):
+        for column, row in scan_outline(
+            contours, closed=closed, dropout=dropout, stubs=stubs, smart=smart, scale=scale
+        ):
             columns[row].append(column)
         runs = []
         for row in sorted(columns):

@@ -11,10 +11,13 @@ from pillow_wmf.freetype_face import dropout_control
 from pillow_wmf.outline_scan import scan_outline
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
-PLAIN, SIZED = ((FONTS / name).read_bytes() for name in ("stubs.ttf", "stubs-sized.ttf"))
+PLAIN, SIZED, SMART = ((FONTS / name).read_bytes() for name in ("stubs.ttf", "stubs-sized.ttf", "stubs-smart.ttf"))
 # Glyphs of both: .notdef and a space come first.
 A, E, F, G, H = (2 + "ABCDEFGH".index(letter) for letter in "AEFGH")
-TIPS, NO_TIPS, OFF = ({"dropout": drop, "stubs": stubs} for drop, stubs in ((True, True), (True, False), (False, True)))
+TIPS, NO_TIPS, OFF = (
+    {"dropout": drop, "stubs": stubs, "smart": False} for drop, stubs in ((True, True), (True, False), (False, True))
+)
+SMART_TIPS, SMART_NO_TIPS = ({**control, "smart": True} for control in (TIPS, NO_TIPS))
 
 
 def rows(glyph):

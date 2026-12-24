@@ -143,13 +143,13 @@ def _rounded_across(face, index, flags, composites, scales, plain) -> bool:
 
 @lru_cache(maxsize=4096)
 def dropout_control(data, index, glyph, across, down) -> dict[str, bool]:
-    """Whether a glyph has dropout control, and whether that fills the tips of its strokes: the arguments of
-    ``scan_outline`` and ``smoothed_mask``.
+    """Whether a glyph has dropout control, whether that fills the tips of its strokes, and whether it is "smart":
+    the arguments of ``scan_outline`` and ``smoothed_mask``.
 
     The face's programs and the glyph's own decide, by the pixels per em ``across`` and ``down``. Where they leave it
     to the rasterizer, glyphs have it up to 32 pixels per em, tips included.
     """
-    unasked = {"dropout": down <= 32, "stubs": True}
+    unasked = {"dropout": down <= 32, "stubs": True, "smart": False}
     try:
         with FREETYPE:
             face = _unsized(data, index)
@@ -165,8 +165,9 @@ def dropout_control(data, index, glyph, across, down) -> dict[str, bool]:
         return unasked
     if flags & ft.FT_OUTLINE_IGNORE_DROPOUTS:
         # FreeType's default, too, where no program asks.
-        return {"dropout": False, "stubs": True} if _controls_scan(data, index) else unasked
-    return {"dropout": True, "stubs": bool(flags & ft.FT_OUTLINE_INCLUDE_STUBS)}
+        return {**unasked, "dropout": False} if _controls_scan(data, index) else unasked
+    stubs, smart = (bool(flags & flag) for flag in (ft.FT_OUTLINE_INCLUDE_STUBS, ft.FT_OUTLINE_SMART_DROPOUTS))
+    return {"dropout": True, "stubs": stubs, "smart": smart}
 
 
 @lru_cache(maxsize=8)
