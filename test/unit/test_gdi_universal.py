@@ -157,10 +157,12 @@ def test_only_text_that_the_font_changes_is_shaped(text, expected):
 
 
 def test_a_recording_dc_measures_these_letters_as_they_are_beside_arabic_too():
-    measured = run("Universal Syllables", "\u0628" + KA + SIGN_E, measuring=True)
+    """A sign shares the width of its letter, and the two units of a character above U+FFFF are measured apart."""
+    measured = run("Universal Syllables", "\u0628" + KA + SIGN_E + "\ud804\udf16", measuring=True)
     cmap = measured.strike.cmap
-    drawn = [glyph for item in measured.items if 0 not in item.characters for glyph in item.glyphs]
-    assert drawn == [cmap[ord(KA)], cmap[ord(SIGN_E)]]
+    items = {item.characters[0]: item for item in measured.items}
+    assert (items[1].glyphs, items[1].clusters) == ([cmap[ord(KA)], cmap[ord(SIGN_E)]], [0, 0])
+    assert (items[3].characters, items[3].glyphs) == ([3, 4], [0, 0])
 
 
 def test_the_engine_loads_only_for_its_scripts():

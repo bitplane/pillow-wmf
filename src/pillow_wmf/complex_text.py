@@ -672,7 +672,8 @@ class ComplexRun:
     def __init__(self, context, request, face, characters, reversed_reading, origin, alignment, options, advances):
         self.context = context
         self.characters = characters
-        self.whole = _whole(characters)
+        # A recording DC takes the two units of a character above U+FFFF for characters.
+        self.whole = characters if context.measuring else _whole(characters)
         self.origin = origin
         # The reading order is spent; the rest goes to GDI.
         self.alignment = alignment & ~TA_RTLREADING
@@ -802,7 +803,7 @@ class ComplexRun:
             backward
             or script in (COMMON, *_DIGITS)
             or "latn" in strike.face.substituted_scripts
-            or script not in ENGINES
+            or (script not in ENGINES or script in _UNIVERSAL)
             and any(zero_width(character) or _is_mark(character) for character in text)
         ):
             return self._shape_plain(strike, text, indices, backward)
