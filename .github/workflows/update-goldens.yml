@@ -117,6 +117,7 @@ on:
           - font-styles
           - font-links
           - font-links-large
+          - emf-fonts
           - clip-box
           - recorded-clips
           - tall-clips
