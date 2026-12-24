@@ -20,11 +20,11 @@ from itertools import accumulate, pairwise
 from math import ceil, floor
 
 from .complex_text import itemize_letters
-from .constants import TA_BASELINE, TA_CENTER
+from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT
 from .gdi import InvalidOperation
 from .mapping import fixed, rounded
 from .numeric import float32, unscaled
-from .text_layout import TextLayout
+from .text_layout import TextAlignment, TextLayout
 from .text_math import glyph_spaces, text_rotation
 from .vector_font import VectorStrike, similarity
 
@@ -111,7 +111,7 @@ class _Run:
     # The reference point.
     x: int
     y: int
-    alignment: int
+    alignment: TextAlignment
     advances: tuple
     vertical_advances: tuple
     opaque: bool
@@ -214,14 +214,6 @@ class _Run:
         """How many right angles the run turns by; 0 off the device axes too."""
         return 0 if self.escapement % 900 else self.escapement // 900 % 4
 
-    @property
-    def horizontal(self):
-        return self.alignment & TA_CENTER
-
-    @property
-    def vertical(self):
-        return self.alignment & TA_BASELINE
-
     @cached_property
     def pens(self):
         if self.advances:
@@ -295,7 +287,7 @@ class _Run:
         total, scale = self.pens.total, self.scale
         if self.advances:
             return total * scale
-        if self.device_run and self.horizontal == 6:
+        if self.device_run and self.alignment.horizontal == TA_CENTER:
             # A non-uniform GM_ADVANCED scale centres by the device advance,
             # without logical rounding.
             return Fraction(total // 65536)
@@ -314,8 +306,8 @@ class _Run:
     @cached_property
     def aligned_x(self):
         """Where the alignment starts the run, on the reference point's pixel."""
-        width, horizontal = self.width, self.horizontal
-        if horizontal == 2:
+        width, horizontal = self.width, self.alignment.horizontal
+        if horizontal == TA_RIGHT:
             if self.precise_origin is not None and self.advances:
                 # Explicit advances: subtract them before rounding the aligned reference
                 # point. Without, the rounded point moves back by whole pixels.
@@ -323,7 +315,7 @@ class _Run:
             if self.device_layout or self.placement is not None and _turns(self.transform):
                 return self.x - width  # The device point rounds, not the width.
             return self.x - rounded(width)
-        if horizontal == 6:
+        if horizontal == TA_CENTER:
             if self.precise_origin is not None and self.device_run:
                 # Half the 28.4 advance, toward zero, before rounding the reference point.
                 return rounded(self.precise_origin[0] - Fraction(int(width * 16) // 2, 16))
@@ -418,7 +410,8 @@ class _Run:
 
     def _moved_back(self, total):
         """How far the alignment moves a run of a 28.4 length back."""
-        return total if self.horizontal == 2 else int(total / 2) if self.horizontal == 6 else 0
+        horizontal = self.alignment.horizontal
+        return total if horizontal == TA_RIGHT else int(total / 2) if horizontal == TA_CENTER else 0
 
     @property
     def start_x(self):
@@ -427,13 +420,13 @@ class _Run:
     @cached_property
     def baseline(self):
         ascent, descent = self.font.alignment_cell or (self.font.ascent, self.font.descent)
-        offset = ascent if self.vertical == 0 else -descent if self.vertical == 8 else 0
+        offset = {0: ascent, TA_BOTTOM: -descent, TA_BASELINE: 0}[self.alignment.vertical]
         baseline = self.y + (-offset if self.upended else offset)
-        if self.mirrored_layout and self.horizontal:
+        if self.mirrored_layout and self.alignment.horizontal:
             # Mirroring the run's reference edge translates both components of
             # paired spacing, while glyph order and individual offsets stay LTR.
             height = rounded(self.rises[-1])
-            baseline -= height if self.horizontal == 2 else height // 2
+            baseline -= height if self.alignment.horizontal == TA_RIGHT else height // 2
         return baseline
 
     # From layout units to the device.
@@ -480,7 +473,7 @@ class _Run:
         It moves back along its device baseline by half the mapped run
         length, truncated to 28.4.
         """
-        if self.placement is None or not self.escapement % 900 or self.horizontal != 6:
+        if self.placement is None or not self.escapement % 900 or self.alignment.horizontal != TA_CENTER:
             return None
         rx, ry = self.device_reference
         x, y = self._transformed(self.aligned_x, self.y)
@@ -515,15 +508,15 @@ class _Run:
     @property
     def position(self):
         """The current position that TA_UPDATECP leaves; a centred run leaves it as it was."""
-        if not self.alignment & 1 or self.horizontal == 6:
+        if not self.alignment.updates or self.alignment.horizontal == TA_CENTER:
             return None
         if (end := self.advance_vector) is not None:
-            sign = -1 if self.horizontal else 1
+            sign = -1 if self.alignment.horizontal else 1
             return tuple(x + sign * Fraction(step, 16) for x, step in zip(self.device_reference, end, strict=True))
         width, height = self.travel, self.rises[-1]
         if self.turned_outline:
             height = Fraction(_fixed_steps((height,))[0], 16)
-        if self.horizontal:
+        if self.alignment.horizontal:
             width, height = -width, -height if self.mirrored_layout or self.turned_outline else height
         return self._project(self.x + width, self.y + height, snap=False)
 
@@ -853,14 +846,14 @@ class _DriverRun(_Run):
     @cached_property
     def start(self):
         start = [int(x * 16) - drop for x, drop in zip(self.device_reference, self._drop(), strict=True)]
-        if self.horizontal == 2:
+        if self.alignment.horizontal == TA_RIGHT:
             return [x - total for x, total in zip(start, self.total, strict=True)]
-        if self.horizontal:
+        if self.alignment.horizontal:
             return [x - int(total / 2) for x, total in zip(start, self.total, strict=True)]
         return start
 
     def _drop(self):
-        return self.strike.driver_drop(self.vertical)
+        return self.strike.driver_drop(self.alignment.vertical)
 
     @cached_property
     def origins(self):
@@ -908,7 +901,7 @@ class _ExplicitRun(_Run):
     @cached_property
     def placed(self):
         """The glyphs' origins and the box's corners, in 28.4 from the reference point, and the run's advance."""
-        dx, dy = self.strike.driver_drop(self.vertical)
+        dx, dy = self.strike.driver_drop(self.alignment.vertical)
         advances = [advance + self.extra for advance in self.advances]
         unit = self.strike.baseline_unit(self.transform) * float(self.scale)
         return self.strike.placed_layout(self.widths, (advances, unit), self.alignment, self.escapement, (-dx, -dy))

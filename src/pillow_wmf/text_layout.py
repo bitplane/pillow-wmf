@@ -5,7 +5,42 @@ from fractions import Fraction
 from itertools import accumulate
 from math import ceil, floor
 
+from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT, TA_RTLREADING, TA_UPDATECP
 from .glyph import Glyph
+
+
+@dataclass(frozen=True)
+class TextAlignment:
+    """Which point of a run lies at its reference point, and whether that is the current position."""
+
+    horizontal: int = 0  # TA_LEFT, TA_RIGHT or TA_CENTER.
+    vertical: int = 0  # TA_TOP, TA_BOTTOM or TA_BASELINE.
+    updates: bool = False
+    # Whether the run reads right to left.
+    reading: bool = False
+    # Whether it is TA_CENTER without the bit it shares with TA_RIGHT. The language pack knows no such alignment. It
+    # places the parts of a run as for TA_LEFT, over the box GDI draws by its own reading, and TA_UPDATECP leaves the
+    # current position where it measured the run: at the end of one that starts from the logical origin.
+    half_centered: bool = False
+
+    @classmethod
+    def read(cls, flags, rtl=False):
+        """The alignment that SetTextAlign's ``flags`` give, in a layout that is ``rtl``.
+
+        TA_CENTER and TA_BASELINE are two bits each. Without the one it shares with TA_BOTTOM, TA_BASELINE stays what
+        it is; without the one it shares with TA_RIGHT, TA_CENTER becomes TA_RIGHT, except in an RTL layout.
+        """
+        horizontal, vertical = flags & TA_CENTER, flags & TA_BASELINE
+        half = horizontal == TA_CENTER ^ TA_RIGHT
+        if half:
+            horizontal = TA_CENTER if rtl else TA_RIGHT
+        if vertical == TA_BASELINE ^ TA_BOTTOM:
+            vertical = TA_BASELINE
+        return cls(horizontal, vertical, bool(flags & TA_UPDATECP), bool(flags & TA_RTLREADING), half)
+
+    def mirrored(self, rtl):
+        """The alignment with its left and right edges swapped in a layout that is ``rtl``, which undoes itself."""
+        return replace(self, horizontal=self.horizontal ^ TA_RIGHT) if rtl and self.horizontal != TA_CENTER else self
 
 
 @dataclass(frozen=True)
