@@ -176,7 +176,8 @@ def render(
     that was to be printed, counted from 0 as Pillow counts frames. Without such
     a page, ``EOFError`` is raised, as ``seek`` does. If the file ends within a
     page, that one is left out, and the ``info["wmf_warning"]`` of the one before
-    it says so.
+    it says so. A spool file of Windows 95 or 98 only names the EMF file of each
+    page. Give the path of such a file, or open it from there, with those beside it.
 
     ``size`` is the output canvas in pixels, of which there may be no more than the
     ``max_painted_pixels`` of ``limits``. ``dpi``, one number or a pair, asks

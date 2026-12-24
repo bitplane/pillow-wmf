@@ -58,7 +58,8 @@ class Metafile(_Either):
         Of a clipboard file (.clp) or a metafile that still has its clipboard
         or OLE header, only the metafile is kept. The size and the mapping mode
         in such a header are lost, which ``render`` and ``Image.open`` use. Of
-        a spool file (.spl) it is the first page, with its fonts as comments.
+        a spool file (.spl) it is the first page, with its fonts as comments, but
+        not of one from Windows 95 or 98, which has its pages in other files.
 
         A wrong checksum in the placeable header of a WMF doesn't affect the
         picture, so it is kept as it is and shows in ``placeable.checksum_valid``.
