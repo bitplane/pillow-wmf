@@ -5,7 +5,8 @@
 classes, ``effects`` the image effects, ``encodings`` the encoded points and
 path types, and ``validation`` what GDI+ accepts. ``Recorder`` makes files with
 the calls of a ``Graphics``, ``Writer`` builds them of records, and
-``pillow_wmf.play`` draws one on a ``Graphics`` as GDI+ does.
+``pillow_wmf.play`` draws one on a ``Graphics`` as GDI+ does, or plays it into a
+``Recorder``.
 """
 
 from ..binary import FormatError, Limits, ResourceLimitError

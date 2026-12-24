@@ -7,12 +7,14 @@ finds the bounds in its header.
 """
 
 import struct
+from bisect import bisect_left
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 from functools import wraps
 from inspect import signature
 from math import ceil, floor, isfinite
+from operator import attrgetter
 
 from ..arguments import Check, group, instance, integer, located, number, octets, optional, several
 from ..binary import FormatError
@@ -29,6 +31,7 @@ from ..playback import PlaybackError
 from ..text import FontCollection
 from . import drawing, fixed
 from .brushes import Brush, SolidBrush
+from .clipping import UnknownNode
 from .constants import (
     PER_INCH,
     VERSION_1,
@@ -226,8 +229,7 @@ def _call(**checks: Check) -> Callable:
                         bound.arguments[name] = check(bound.arguments[name])
                     except (TypeError, ValueError) as error:
                         raise located(error, f"{method.__name__}: {name}") from None
-            if self._lent:
-                raise InvalidOperation(f"{method.__name__}: the GDI recorder of get_dc is still in use")
+            self._ready(method.__name__)
             return method(*bound.args, **bound.kwargs)
 
         return checked
@@ -373,6 +375,8 @@ class Recorder:
         if self._as_windows:
             description = None  # GDI+ takes one and forgets it.
         result = Metafile.build(records, bounds=self.bounds, frame=frame, device=self.device, description=description)
+        if self.device.micrometres is None:
+            return result
         extra = bytearray(result.header.extra)
         extra[12:20] = struct.pack("<2i", *self.device.micrometres)
         return replace(result, header=replace(result.header, extra=bytes(extra)))
@@ -400,6 +404,10 @@ class Recorder:
         }
         transfer = gdi_bitmaps.BitBlt(**values, data=b"")
         return gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(1), transfer, gdi_fixed.RestoreDC(-1)
+
+    def _ready(self, call: str = "play") -> None:
+        if self._lent:
+            raise InvalidOperation(f"{call}: the GDI recorder of get_dc is still in use")
 
     # Records and objects
 
@@ -594,10 +602,16 @@ class Recorder:
 
     @_call(brush=_brush, region=_region)
     def fill_region(self, brush: int | Brush, region: Region) -> None:
-        box = region_bounds(region, self._state.coordinates, self._area)
-        if self._as_windows and not (box[0] < box[2] and box[1] < box[3]):
+        self._fill_region(fixed.FillRegion(0, region=0), brush, region)
+
+    def _fill_region(self, record: fixed.FillRegion, brush: int | Brush, region: Region) -> None:
+        try:
+            box = region_bounds(region, self._state.coordinates, self._area)
+        except UnknownNode:
+            box = None  # GDI+ fills nothing.
+        if self._as_windows and box is not None and not (box[0] < box[2] and box[1] < box[3]):
             return
-        self._draw(fixed.FillRegion(0, region=0), box, brush=brush, region=region)
+        self._draw(record, box, brush=brush, region=region)
 
     @property
     def _area(self) -> Box:
@@ -874,7 +888,8 @@ class Recorder:
 
     def _restore(self, token: int, kind: type[Record]) -> None:
         """Nothing happens for what is restored already, by itself or with something saved before it."""
-        found = next((index for index, saved in enumerate(self._saved) if saved.token == token), None)
+        found = bisect_left(self._saved, token, key=attrgetter("token"))
+        found = found if found < len(self._saved) and self._saved[found].token == token else None
         if found is None and token <= self._token:
             return
         if found is None or self._saved[found].container != (kind is fixed.EndContainer):
@@ -938,8 +953,7 @@ class Recorder:
         try:
             yield self._gdi
         finally:
-            self._lent = False
-            self._writer.get_dc(*self._gdi.records[begin:])
+            self._end_gdi(self._gdi.records[begin:])
 
     @_call()
     def _begin_gdi(self) -> None:
@@ -947,3 +961,7 @@ class Recorder:
             self._gdi = GdiRecorder(device=self.device, as_windows=self._as_windows)
         self._gdi.fonts = self.fonts
         self._lent = True
+
+    def _end_gdi(self, records: list) -> None:
+        self._lent = False
+        self._writer.get_dc(*records)
