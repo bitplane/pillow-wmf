@@ -26,7 +26,7 @@ from operator import attrgetter
 from ..budget import charge_bitmap_work, charge_painting
 from ..font import FontFace
 from ..font_scaler import OBLIQUE
-from ..numeric import float32
+from ..numeric import float32, trunc_div
 from ..scripts import ARABIC, DEVANAGARI, LATIN, SYRIAC, THAANA
 from ..shaped_glyphs import ShapedRun, Shaping
 from . import aliased
@@ -88,11 +88,6 @@ def _fallback_factor(original: FontFace, face: FontFace) -> float:
         return 1.0
     ratio = float32(float32(float32(own.descent / theirs) + float32(own.ascent / theirs)) / float32(below + above))
     return 1.0 if ratio <= 1 else float32(1.1) if ratio >= 1.1 else ratio
-
-
-def _quotient(value: int, by: int) -> int:
-    """A quotient without its fraction, as the processor has it."""
-    return -(-value // by) if (value < 0) != (by < 0) else value // by
 
 
 def _fixed(value: float) -> int:
@@ -768,7 +763,7 @@ class _Line(_Layout):
         spaces, count = sum(blanks), len(glyphs)
         in_blanks = [sum(width for width, one in zip(all_, blanks, strict=True) if one) for all_ in (ideal, pixels)]
         total, actual = sum(ideal), 16 * sum(pixels)
-        missing = _quotient(total * scale // 0x1000 - actual + 8, 16)
+        missing = trunc_div(total * scale // 0x1000 - actual + 8, 16)
         # The room beside the text takes the difference first.
         moved = max(missing, -self.slack) if missing < 0 else min(missing, self.font.units * scale >> 16)
         if moved:
@@ -780,11 +775,11 @@ class _Line(_Layout):
         missing -= moved
         if not missing or count < 2:
             return first, offset, pixels
-        room = _quotient(in_blanks[0] * scale + 0x8000, WHOLE)
-        least = _quotient(self.font.units * scale + 0x50000, 0x60000)
-        if spaces and max(least * spaces, _quotient(room, 2)) - room <= missing <= room:
+        room = trunc_div(in_blanks[0] * scale + 0x8000, WHOLE)
+        least = trunc_div(self.font.units * scale + 0x50000, 0x60000)
+        if spaces and max(least * spaces, trunc_div(room, 2)) - room <= missing <= room:
             # Blanks become wider or narrower, down to a half.
-            width = _quotient((16 * in_blanks[1] + missing * 16) * 16, spaces)
+            width = trunc_div((16 * in_blanks[1] + missing * 16) * 16, spaces)
             edges = accumulate(
                 (width if one else 256 * pixel for one, pixel in zip(blanks, pixels, strict=True)), initial=0
             )
@@ -792,16 +787,16 @@ class _Line(_Layout):
         # Then blanks stay at a limit, and the rest goes between letters.
         space = 0
         if spaces:
-            space = _quotient(2 * room, spaces) if missing >= 0 else least
+            space = trunc_div(2 * room, spaces) if missing >= 0 else least
             missing += in_blanks[1] - space * spaces
         groups = sum(one and not before for before, one in zip([False, *blanks], blanks, strict=False))
         gaps = count - spaces - groups - 1
         each = extra = start = 0
         if gaps < 1:
             if spaces:
-                space += _quotient(missing, spaces)
+                space += trunc_div(missing, spaces)
         else:
-            each = _quotient(missing, gaps)
+            each = trunc_div(missing, gaps)
             rest = missing - each * gaps
             if rest:
                 extra = 1 if rest > 0 else -1
@@ -1406,7 +1401,7 @@ class _Block(_Layout):
         if alignment:
             left = max(width, 0) - (self.trailing + length + self.leading)
             if alignment == StringAlignment.CENTER:
-                left = _quotient(left, 2)
+                left = trunc_div(left, 2)
         pieces = list(self._pieces(line.start, line.measured))
         return _Placed(line, left + self.leading, length, pieces, trimmed, ellipsis, guessed)
 
@@ -1460,7 +1455,7 @@ class _Block(_Layout):
             if limit < 1:
                 # In the middle then, with as much before it as after it.
                 found = self._boundary(line, count // 2, 1)
-                size, limit = places[found], _quotient(free, 2)
+                size, limit = places[found], trunc_div(free, 2)
                 after = placed.length - size
                 while found < count and (limit < after or taken < len(mark)):
                     following = self._boundary(line, found + 1, 1)
@@ -1541,7 +1536,7 @@ class _Block(_Layout):
         room, top, down = rounded(f32(self.down * self.scale)), 0, 0
         match self.format.line_alignment if self.format is not None else StringAlignment.NEAR:
             case StringAlignment.CENTER:
-                down, top = _quotient(free, 2), _quotient(-free, 2)
+                down, top = trunc_div(free, 2), trunc_div(-free, 2)
             case StringAlignment.FAR:
                 down, top = free, -free
         if room <= 0:
@@ -1941,7 +1936,7 @@ class _Block(_Layout):
         letters = sum(not one and at not in span.marks for at, one in zip(places, blanks, strict=True))
         if spaces + letters < 2:
             # A letter with its marks stays together in the middle.
-            half = _quotient(missing, 2)
+            half = trunc_div(missing, 2)
             span.moved += half
             widths[stop - 1] += missing - half
             if last:
@@ -1964,7 +1959,7 @@ class _Block(_Layout):
         elif alignment == StringAlignment.CENTER and first and last:
             room = min(span.leading, span.trailing)
             if -2 * room <= missing:
-                half = _quotient(missing, 2)
+                half = trunc_div(missing, 2)
                 span.moved += half
                 widths[stop - 1] += missing - half
                 span.short = -(missing - half)
@@ -1994,7 +1989,7 @@ class _Block(_Layout):
         elif spaces and (
             max(least * spaces, blank_ideal // 2) - blank_ideal <= missing <= blank_ideal or arabic and missing > 0
         ):
-            space = _quotient(spaces // 2 + missing + blank_now, spaces)
+            space = trunc_div(spaces // 2 + missing + blank_now, spaces)
             for at, one in zip(places, blanks, strict=True):
                 if one:
                     widths[at] = space
@@ -2021,7 +2016,7 @@ class _Block(_Layout):
         spaces, widths = sum(blanks), span.advances
         space = 0
         if spaces:
-            space = _quotient(ideal * 2, spaces) if missing >= 0 else least
+            space = trunc_div(ideal * 2, spaces) if missing >= 0 else least
             missing += now - spaces * space
         groups = sum(one and not before for before, one in zip([False, *blanks], blanks, strict=False))
         letters = [at not in span.marks for at in places]
@@ -2031,13 +2026,13 @@ class _Block(_Layout):
         each, wider = 0, 0
         if gaps < 1:
             if spaces:
-                space += _quotient(spaces // 2 + missing, spaces)
+                space += trunc_div(spaces // 2 + missing, spaces)
         elif pixel < 1:
-            each = _quotient(missing, gaps)
+            each = trunc_div(missing, gaps)
         else:
-            each = _quotient(_quotient(missing, pixel), gaps)
-            missing += _quotient(pixel, -2) - pixel * each * gaps
-            wider = _quotient(missing, pixel)
+            each = trunc_div(trunc_div(missing, pixel), gaps)
+            missing += trunc_div(pixel, -2) - pixel * each * gaps
+            wider = trunc_div(missing, pixel)
             if wider < 0:
                 each = rounded(f32((each - 1) * per_pixel))
                 wider += gaps
