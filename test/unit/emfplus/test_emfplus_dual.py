@@ -16,13 +16,17 @@ from pillow_wmf import Metafile, emf
 from pillow_wmf.emf.variable import Comment
 from pillow_wmf.emfplus import Recorder, dual
 from pillow_wmf.emfplus.brushes import HatchBrush
-from pillow_wmf.emfplus.constants import PixelFormat
+from pillow_wmf.emfplus.constants import ObjectType, PixelFormat, UnitType
+from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
 from pillow_wmf.emfplus.dual import NOTHING, Fallback
 from pillow_wmf.emfplus.dual_bitmaps import color_bitmap, masked_bitmaps
+from pillow_wmf.emfplus.dual_images import cut_axis
+from pillow_wmf.emfplus.dual_objects import ObjectPlaces
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.player import comment_data
 from pillow_wmf.emfplus.stream import Payload
+from pillow_wmf.emfplus.system import Object
 from pillow_wmf.emfplus.validation import file_header
 from pillow_wmf.font import FontFace
 from pillow_wmf.gdi import UnsupportedOperation
@@ -136,6 +140,50 @@ def test_bitmaps_have_a_palette_for_few_colours(colors, bits):
     assert struct.unpack_from("<H", bitmap.data, 14) == (bits,)
 
 
+@pytest.mark.parametrize(
+    ("length", "first", "last", "size", "expected"),
+    (
+        (30, 0, 10, 10, (0, 30)),
+        (30, 0, 20, 10, (0, 15)),  # Half of it has an end in binary,
+        (30, 0, 15, 10, (0, 19)),  # and two thirds have none.
+        (-30, 0, 15, 10, (0, -19)),
+        (-30, -5, 10, 10, (-10, -20)),
+        (31, -4, 12, 10, (7, 19)),
+    ),
+)
+def test_a_destination_is_cut_with_its_source(length, first, last, size, expected):
+    assert cut_axis(length, first, last, size) == expected
+
+
+def test_the_objects_of_a_turned_image_take_the_places_that_were_not_used_for_longest():
+    recorder = Recorder(dual=True)
+    matrix = 0.0, 1.0, -1.0, 0.0, 50.0, 0.0
+    for left in range(40):
+        recorder.set_world_transform((*matrix[:4], 50.0 + left, 0.0))
+        recorder.draw_image(BITMAP, (left, 0, 20, 20), (0, 0, 2, 1))
+    objects, drawn = {}, []
+    payloads = (comment_data(record) or b"" for record in recorder.metafile().records)
+    for record in (r for data in payloads if data[:4] == b"EMF+" for r in Payload.from_bytes(data).records):
+        if isinstance(record, Object):
+            objects[record.object_id] = record.object_type
+        elif isinstance(record, (DrawImage, DrawImagePoints)):
+            drawn.append(objects[record.image])
+    assert len(objects) > 40
+    assert drawn == [ObjectType.IMAGE] * 40
+
+
+def test_an_object_is_stored_again_after_others_took_its_place():
+    places = ObjectPlaces()
+    first = Object.create(0, BITMAP)
+    assert places.store(first, more=False) is first
+    for left in range(64):
+        slot, records = places.add(Font(20.0, 2, 0, f"Font {left}"), once=False)
+        assert [record.object_id for record in records] == [slot]
+    again, changed = places.use(DrawImage(0xFFFFFFFF, UnitType.PIXEL, (0, 0, 2, 1), (0, 0, 9, 9), image=0))
+    assert again.object_id == changed.image
+    assert again.data == first.data
+
+
 def test_a_mask_paints_what_is_opaque_enough():
     mask, colors = masked_bitmaps(row(0xFF0000FF, 0, 0xFF000000, 0))
     assert mask.data[-4:] == bytes((0b10100000, 0, 0, 0))
@@ -143,19 +191,18 @@ def test_a_mask_paints_what_is_opaque_enough():
 
 
 BITMAP = Bitmap.create(2, 1, PixelFormat.ARGB_32BPP, struct.pack("<2I", RED, RED))
-TURN = 0.0, 1.0, -1.0, 0.0, 50.0, 0.0
 
 
-def turned_image(recorder):
-    recorder.set_world_transform(TURN)
+def turned_image(recorder, matrix=(0.0, 1.0, -1.0, 0.0, 50.0, 0.0)):
+    recorder.set_world_transform(matrix)
     recorder.draw_image(BITMAP, (0, 0, 20, 20), (0, 0, 2, 1))
 
 
 @pytest.mark.parametrize(
     ("draw", "message"),
     (
-        (turned_image, "a turned image"),
-        (lambda recorder: recorder.draw_image(BITMAP, (0, 0, 20, 20), (0.25, 0, 1, 1)), "parts of pixels"),
+        (lambda recorder: turned_image(recorder, (1.0, 2.0, -2.0, 1.0, 50.0, 0.0)), "turned by 45 to 90 degrees"),
+        (lambda recorder: recorder.draw_image(BITMAP, (0, 0, 21, 20), (-1, 0, 3, 1)), "starts before its first pixel"),
         (
             lambda recorder: recorder.draw_string(
                 "A", Font(20.0, 2, 0, "Arial"), (0, 0, 50, 50), RED, StringFormat(flags=2)

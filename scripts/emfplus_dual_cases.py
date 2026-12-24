@@ -1,11 +1,15 @@
 """Drawings for probe-windows-emfplus-dual.py, a call or a few of a kind in each."""
 
 import ctypes
+import math
 from functools import partial
+from pathlib import Path
 
 SIGNATURES = {
     "DrawPolygon": "pppi",
     "SetImageAttributesColorKeys": "piiuu",
+    "SetImageAttributesGamma": "piif",
+    "SetImageAttributesRemapTable": "piiup",
     "StringFormatGetGenericTypographic": "p",
 }
 WORLD, PIXEL, POINT = 0, 2, 3
@@ -518,3 +522,215 @@ def image(
         more["attributes"] = gp.make("CreateImageAttributes")
         gp("SetImageAttributesColorKeys", more["attributes"], 0, 1, 0xFF000000, 0xFF404040)
     placed(gp, g, picture(gp, kind), target, **more)
+
+
+# A picture of the pixel (x, y) in the colour (20 x, 20 y, 64), to see which pixels are drawn where.
+def grid(gp, glass=False):
+    return gp.bitmap(10, 12, lambda x, y: (25 * x if glass else 255) << 24 | 20 * x << 16 | 20 * y << 8 | 64)
+
+
+def corners(matrix, width=10.0, height=12.0):
+    """The first three corners of a rectangle at the origin."""
+    m11, m12, m21, m22, dx, dy = matrix
+    return dx, dy, dx + width * m11, dy + width * m12, dx + height * m21, dy + height * m22
+
+
+def turn(angle, scale=3.0, x=50.0, y=50.0):
+    cosine, sine = scale * math.cos(math.radians(angle)), scale * math.sin(math.radians(angle))
+    return cosine, sine, -sine, cosine, x, y
+
+
+OUTSIDE = (-4.0, -5.0, 21.0, 23.0)
+TILT = turn(20)
+SMALL = turn(20, 1.5, 25.0, 25.0)
+CLIP = "SetClipRect", 30.0, 45.0, 40.0, 30.0, 0
+OFFSETS = (), [("SetPixelOffsetMode", 2)], [("SetPixelOffsetMode", 4)]
+
+
+@case(
+    "drawn",
+    # Turned and skewed
+    *({"at": turn(angle, scale)} for scale in (3.0, 1.0, 0.5) for angle in (20, 45, 90, 180, 200, 270, 330)),
+    *({"at": at} for at in ((3, 0, 1.5, 3, 30, 30), (3, 1.5, 0, 3, 30, 30), (-3, 0.5, 0.5, 3, 70, 30))),
+    *({"at": at} for at in ((3, 1, 3, 1, 30, 30), (0.02, 0, 0, 3, 30, 30), (3, 0.01, 0, 3, 30, 30))),
+    *({"at": TILT, "glass": True, "before": [("SetInterpolationMode", mode)]} for mode in range(1, 8)),
+    *({"at": TILT, "before": [("SetPixelOffsetMode", mode)]} for mode in (2, 4)),
+    {"at": TILT, "glass": True, "before": [("SetCompositingMode", 1)]},
+    {"at": TILT, "before": [("SetSmoothingMode", 4)]},
+    {"at": turn(90), "before": [("SetInterpolationMode", 5)]},
+    {"at": turn(90, 3.0, 50.4, 50.7)},
+    {"before": [("TranslateWorldTransform", 50.0, 50.0, 0), ("RotateWorldTransform", 30.0, 0)]},
+    {"before": [("SetPageUnit", POINT), ("RotateWorldTransform", 30.0, 0), ("TranslateWorldTransform", 40.0, 0.0, 0)]},
+    {"at": TILT, "source": (2.0, 3.0, 5.0, 4.0)},
+    {"at": TILT, "source": (2.25, 3.5, 5.0, 4.75)},
+    {"at": TILT, "source": (-0.5, -0.5, 10.0, 12.0)},
+    {"at": TILT, "source": (-3.0, -3.0, 10.0, 12.0)},
+    {"at": TILT, "source": (20.0, 20.0, 10.0, 12.0)},
+    {"at": TILT, "times": 2},
+    {"at": TILT, "times": 2, "before": [("SetClipRect", 30.0, 45.0, 40.0, 30.0, 0)]},
+    {"at": TILT, "before": [("SetClipRect", 50.0, 60.0, 5.0, 5.0, 0)]},
+    {"at": TILT, "before": [("SetClipRect", 100.0, 100.0, 5.0, 5.0, 0)]},
+    {"at": TILT, "ellipse": True},
+    {"at": turn(20, 3.0, 5.0, 100.0)},
+    {"at": turn(20, 3.0, 300.0, 100.0)},
+    # From parts of pixels
+    *({"source": (part, part, 8.0, 8.0)} for part in (0.25, 0.49, 0.5, 0.51, 0.75)),
+    *({"source": (2.0, 2.0, size, size)} for size in (5.25, 5.5, 5.75, 0.25)),
+    {"source": (1.5, 2.0, 5.0, 6.0), "at": (3, 0, 0, 3, 20, 20)},
+    {"source": (1.5, 2.0, 5.5, 6.0), "at": (3, 0, 0, 3, 20, 20), "before": [("SetPixelOffsetMode", 4)]},
+    {"source": (-0.5, -0.5, 5.0, 6.0), "at": (3, 0, 0, 3, 20, 20)},
+    {"source": (1.5, 2.5, 5.0, 6.0), "at": (0.5, 0, 0, 0.5, 20, 20), "glass": True},
+    {"source": (0.5, 0.5, 5.0, 6.0), "unit": POINT},
+    {"source": (0.5, 0.5, 9.0, 11.0), "at": (3, 0, 0, 3, 20.5, 20.5)},
+    {"source": (0.7, 0.7, 20.0, 20.0), "at": (2, 0, 0, 2, 20, 20)},
+    # That repeat, and with attributes
+    *({"source": OUTSIDE, "wrap": wrap} for wrap in range(5)),
+    *({"source": OUTSIDE, "wrap": wrap, "at": (2, 0, 0, 2.5, 20, 20)} for wrap in range(5)),
+    *({"source": OUTSIDE, "wrap": wrap, "at": turn(20, 2.0)} for wrap in range(5)),
+    {"source": (0.0, 0.0, 14.0, 12.0), "wrap": 0},
+    {"source": (12.0, 14.0, 10.0, 12.0), "wrap": 0},
+    {"source": (-0.5, -0.5, 14.0, 12.0), "wrap": 0},
+    {"source": OUTSIDE, "wrap": 0, "glass": True},
+    {"source": OUTSIDE, "wrap": 0, "at": (2, 0, 0, 2, 20, 20), "before": [("SetClipRect", 30.0, 30.0, 9.0, 9.0, 0)]},
+    {"source": OUTSIDE, "wrap": 0, "at": (-2, 0, 0, 2, 60, 20), "before": [("SetInterpolationMode", 5)]},
+    {"source": OUTSIDE, "wrap": 0, "at": (0.5, 0, 0, 0.5, 60, 20)},
+    *({"adjust": name, "at": at} for name in ("gray", "gamma", "key", "remap") for at in ((1, 0, 0, 1, 9, 9), TILT)),
+    # With an effect
+    *({"effect": name} for name in ("blur", "blur-grown", "sharpen", "contrast", "tint")),
+    {"effect": "contrast", "at": TILT},
+    {"effect": "blur-grown", "at": TILT},
+    {"effect": "contrast", "source": (2.0, 3.0, 5.0, 4.0)},
+    {"effect": "blur", "source": (2.0, 3.0, 5.0, 4.0)},
+    {"effect": "contrast", "source": (1.5, 2.0, 5.0, 6.0)},
+    {"effect": "contrast", "source": OUTSIDE},
+    {"effect": "contrast", "adjust": "gray"},
+    {"effect": "contrast", "times": 2, "glass": True, "before": [("SetClipRect", 14.0, 14.0, 6.0, 6.0, 0)]},
+    # From an area of which only some lies on the image
+    *({"source": (0.0, 0.0, float(size), size + 14.0)} for size in range(11, 41)),
+    *({"source": (-4.0, -5.0, float(size), size + 15.0), "at": (2, 0, 0, 1.5, 20, 20)} for size in range(15, 31)),
+    *({"source": (-size, -size, 21.0, 23.0), "at": (0.7, 0, 0, 1.3, 20, 20)} for size in (1.0, 2.0, 3.0, 5.0, 7.0)),
+    *(
+        {"source": (-3.0, -4.0, float(size), size + 2.0), "at": (across, 0, 0, down, 90, 90)}
+        for size in (16, 17, 19)
+        for across, down in ((-2, -1), (-1.5, -2.5), (-0.7, 1.3), (1.3, -0.7))
+    ),
+    *({"source": OUTSIDE, "at": (2, 0, 0, 2, 20, 20), "before": [("SetInterpolationMode", mode)]} for mode in (5, 7)),
+    *({"source": OUTSIDE, "at": (2, 0, 0, 2, 20, 20), "before": [("SetPixelOffsetMode", mode)]} for mode in (2, 4)),
+    {"source": (0.0, 0.0, 16.0, 32.0), "at": (-1.5, 0, 0, -1.5, 90, 90)},
+    {"source": (3.0, 4.0, 14.0, 9.0), "at": (-2, 0, 0, -2, 90, 90)},
+    # Turned, with a world or a page of its own, and a clip that is older than the world or is no single shape
+    *({"at": SMALL, "before": [("ScaleWorldTransform", 2.0, 2.0, 0), *mode]} for mode in OFFSETS),
+    *({"before": [("RotateWorldTransform", 30.0, 0), *mode]} for mode in OFFSETS),
+    *({"at": SMALL, "before": [("SetPageUnit", POINT), *mode]} for mode in OFFSETS),
+    *({"at": SMALL, "before": [CLIP, ("ScaleWorldTransform", 2.0, 2.0, 0), *mode]} for mode in OFFSETS),
+    *({"at": SMALL, "before": [("ScaleWorldTransform", 2.0, 2.0, 0), CLIP, *mode]} for mode in OFFSETS),
+    {"at": SMALL, "before": [CLIP, ("RotateWorldTransform", 10.0, 0)]},
+    {"at": SMALL, "before": [("RotateWorldTransform", 10.0, 0), CLIP]},
+    {"at": SMALL, "before": [("RotateWorldTransform", 10.0, 0), CLIP, ("ResetWorldTransform",)]},
+    {"at": SMALL, "before": [CLIP, ("SetPageUnit", POINT)]},
+    {"at": SMALL, "before": [("SetPageUnit", POINT), CLIP]},
+    {"at": SMALL, "ellipse": True, "after": [("ScaleWorldTransform", 0.5, 2.0, 0)]},
+    {"at": SMALL, "ellipse": True, "after": [("RotateWorldTransform", 10.0, 0)]},
+    {"at": SMALL, "ellipse": True, "before": [("RotateWorldTransform", 10.0, 0)]},
+    {"at": SMALL, "ellipse": True, "after": [("TranslateClip", 5.0, 7.0)]},
+    {"at": TILT, "ellipse": True, "before": [("SetPixelOffsetMode", 4)]},
+    *({"at": TILT, "before": [CLIP, ("SetClipRect", 40.0, 40.0, 30.0, 30.0, mode)]} for mode in range(1, 6)),
+    {"at": TILT, "before": [("SetClipRect", 40.0, 40.0, 30.0, 30.0, 4)]},
+    {"at": TILT, "before": [CLIP, ("SetClipRect", 40.0, 40.0, 30.0, 30.0, 3), ("ScaleWorldTransform", 1.0, 0.5, 0)]},
+    {"at": TILT, "ellipse": True, "after": [("SetClipRect", 40.0, 40.0, 30.0, 30.0, 2)]},
+    {"at": TILT, "times": 2, "before": [("SetClipRect", 100.0, 100.0, 5.0, 5.0, 0)], "after": [CLIP]},
+    {"at": TILT, "wrap": 4, "before": [CLIP]},
+)
+def drawn(
+    gp,
+    g,
+    at=(1.0, 0.0, 0.0, 1.0, 12.0, 14.0),
+    source=(0.0, 0.0, 10.0, 12.0),
+    unit=PIXEL,
+    glass=False,
+    wrap=None,
+    adjust=None,
+    effect=None,
+    before=(),
+    ellipse=False,
+    after=(),
+    times=1,
+):
+    for call, *values in before:
+        gp(call, g, *values)
+    if ellipse:
+        path = gp.make("CreatePath", 0)
+        gp("AddPathEllipse", path, 30.0, 45.0, 40.0, 30.0)
+        gp("SetClipPath", g, path, 0)
+    for call, *values in after:
+        gp(call, g, *values)
+    image = grid(gp, glass)
+    attributes = None
+    if wrap is not None or adjust:
+        attributes = gp.make("CreateImageAttributes")
+    if wrap is not None:
+        gp("SetImageAttributesWrapMode", attributes, wrap, GREEN, 0)
+    if adjust:
+        ADJUSTMENTS[adjust](gp, attributes)
+    for _ in range(times):
+        if effect:
+            identifier, parameters = EFFECTS[effect]
+            matrix = gp.matrix(*at)
+            gp("DrawImageFX", g, image, floats(source), matrix, gp.effect(identifier, parameters), attributes, unit)
+        else:
+            points = floats(corners(at, *source[2:]))
+            gp("DrawImagePointsRect", g, image, points, 3, *source, unit, attributes, None, None)
+
+
+GRAY = (0.3, 0.3, 0.3, 0, 0, 0.6, 0.6, 0.6, 0, 0, 0.1, 0.1, 0.1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1)
+ADJUSTMENTS = {
+    "gray": lambda gp, to: gp("SetImageAttributesColorMatrix", to, 0, 1, floats(GRAY), None, 0),
+    "gamma": lambda gp, to: gp("SetImageAttributesGamma", to, 0, 1, 2.0),
+    "key": lambda gp, to: gp("SetImageAttributesColorKeys", to, 0, 1, 0xFF000000, 0xFF404040),
+    "remap": lambda gp, to: gp("SetImageAttributesRemapTable", to, 0, 1, 1, colors((0xFF3C5040, RED))),
+}
+BLUR, SHARPEN = "633c80a4-1843-482b-9ef2-be2834c5fdd4", "63cbf3ee-c526-402c-8f71-62c540bf5142"
+EFFECTS = {
+    "blur": (BLUR, floats((2.0, 0.0))),
+    "blur-grown": (BLUR, (ctypes.c_uint32 * 2)(0x40000000, 1)),  # The radius 2, and room for the edges.
+    "sharpen": (SHARPEN, floats((2.0, 50.0))),
+    "contrast": ("d3a1dbe1-8ec4-4c17-9f4c-ea97ad1c343d", (ctypes.c_int * 2)(40, 20)),
+    "tint": ("1077af00-2848-4441-9489-44ad4c2d7a2c", (ctypes.c_int * 2)(30, 50)),
+}
+
+
+# Metafiles, each drawn from a file: those above, and pictures of the compatibility tests
+REFERENCES = Path(__file__).resolve().parents[1] / "test/compatibility"
+METAFILES = {
+    "dual": "emfplus-dual/brush-texture-polygon-dual.emf",
+    "only": "emfplus-dual/solid-ff000000-ellipse-only.emf",
+    "turned": "emfplus-dual/drawn-0-dual.emf",
+    "emf": REFERENCES / "emf/emf-shapes-unit.emf",
+    "emf-brushes": REFERENCES / "emf/emf-brushes-unit.emf",
+    "emf-dib": REFERENCES / "emf/emf-dib-unit.emf",
+    "emf-clips": REFERENCES / "emf/emf-clips-moved-in-unit.emf",
+    "wmf": REFERENCES / "wmf/emfplus-wmf-embedded-placeable.wmf",
+    "empty": REFERENCES / "wmf/emfplus-placeable-empty.wmf",
+}
+
+
+@case(
+    "metafile",
+    *({"kind": kind} for kind in METAFILES),
+    *({"kind": kind, "at": turn(20, 0.4, 30.0, 20.0)} for kind in ("dual", "only", "emf")),
+    *({"kind": kind, "source": (20.0, 10.0, 50.0, 60.0)} for kind in ("only", "emf")),
+    *({"kind": kind, "before": [("SetClipRect", 14.0, 14.0, 20.0, 20.0, 0)]} for kind in ("only", "emf")),
+    {"kind": "only", "times": 2},
+    {"kind": "emf", "before": [("SetSmoothingMode", 4)], "times": 2},
+    {"kind": "only", "at": (0.5, 0, 0, 0.5, 300, 300)},
+    {"kind": "only", "before": [("SetPageUnit", POINT)]},
+)
+def metafile(gp, g, kind, at=(0.5, 0.0, 0.0, 0.5, 10.0, 12.0), source=(0.0, 0.0, 128.0, 128.0), before=(), times=1):
+    for call, *values in before:
+        gp(call, g, *values)
+    image = gp.make("LoadImageFromFile", str(METAFILES[kind]))
+    points = floats(corners(at, *source[2:]))
+    for _ in range(times):
+        gp("DrawImagePointsRect", g, image, points, 3, *source, PIXEL, None, None, None)
+    gp("FillRectangle", g, gp.solid(RED), 100.0, 100.0, 10.0, 10.0)
+    gp("DisposeImage", image)

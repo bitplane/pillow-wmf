@@ -141,10 +141,10 @@ def polyline(points: Iterable[PointF], *, closed: bool = False, winding: bool = 
     return Outline(points, bytes(types), winding)
 
 
-def rectangle(rect: RectF) -> Outline:
+def rectangle(rect: RectF, *, closed: bool = True) -> Outline:
     x, y, width, height = rect
     right, bottom = add(x, width), add(y, height)
-    return polyline(((x, y), (right, y), (right, bottom), (x, bottom)), closed=True)
+    return polyline(((x, y), (right, y), (right, bottom), (x, bottom)), closed=closed)
 
 
 def beziers(points: Iterable[PointF]) -> Outline:

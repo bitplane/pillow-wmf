@@ -33,7 +33,7 @@ def opaque(rows: Rows) -> bool:
 
 
 @lru_cache(maxsize=65536)
-def _straight(pixel: int) -> int:
+def straight(pixel: int) -> int:
     blue, green, red, _ = unpremultiplied(pixel.to_bytes(4, "little"))
     return red << 16 | green << 8 | blue
 
@@ -44,7 +44,7 @@ def _color(pixel: int) -> int:
 
 def color_bitmap(rows: Rows, *, image: bool = False) -> BitmapData:
     """The colours of pixels, with a palette if there are few of them."""
-    color = _color if image else _straight
+    color = _color if image else straight
     return _bitmap([[color(pixel) for pixel in row] for row in rows], image)
 
 
@@ -54,7 +54,7 @@ def masked_bitmaps(rows: Rows, *, image: bool = False) -> tuple[BitmapData, Bitm
         [pixel >> 24 > limits[x % 16] or pixel >= 0xFF000000 for x, pixel in enumerate(row)]
         for limits, row in ((FINE_DITHER[y % 16], row) for y, row in enumerate(rows))
     ]
-    color = _color if image else _straight
+    color = _color if image else straight
     colors = [
         [color(pixel) if kept else WHITE for pixel, kept in zip(row, places, strict=True)]
         for row, places in zip(rows, painted, strict=True)
