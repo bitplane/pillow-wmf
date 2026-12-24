@@ -7,6 +7,7 @@ where clusters end, the circles nor the order of all glyphs.
 """
 
 import unicodedata
+from bisect import bisect_right
 from functools import cache
 
 from .gdi_indic import CIRCLE, IGNORED, ZWJ, ZWNJ, kinds_of
@@ -91,8 +92,8 @@ _WHOLE = "\u0f75"
 # A vowel sign that makes another vowel of the letter before it does not join that.
 _APART = frozenset(("\U00011005\U00011038", "\U0001100b\U0001103e", "\U0001100f\U00011042"))
 _UNJOINED = "\u200b\u2060\ufeff\U0001e94b"
-# In the order of their places, the last in front.
-_BEFORE = ".mli"
+# In the order of their places.
+_BEFORE = "ilm."
 # What a letter with a form above, as ra has at the start of a syllable, does not go past.
 _PAST = frozenset(_SIGNS.replace("x", "") + "HKJj")
 _REPHA, _PREF = ("rphf",), ("pref",)
@@ -218,17 +219,18 @@ def _ordered(entries, kinds, above, before):
     start, at, ranks = 0, 0, []
     while at < len(entries):
         end = at + 1
-        rank = 0 if entries[at] is pre else _BEFORE.find(kind(entries[at]) or "-")
+        rank = _BEFORE.find("." if entries[at] is pre else kind(entries[at]) or "-")
         if kind(entries[at]) == "H":
             start, ranks = end, []
         elif rank >= 0:
             while end < len(entries) and kind(entries[end]) == "=":
                 end += 1
-            place = next((place for place, other in enumerate(ranks) if other < rank), len(ranks))
-            moved = entries[at:end]
-            del entries[at:end]
-            entries[start + place : start + place] = moved
-            ranks[place:place] = [rank] * len(moved)
+            place = bisect_right(ranks, rank)
+            if start + place < at:
+                moved = entries[at:end]
+                del entries[at:end]
+                entries[start + place : start + place] = moved
+            ranks[place:place] = [rank] * (end - at)
         at = end
     return entries
 

@@ -99,9 +99,10 @@ def drawing(name, escapement=0, spread=False, **limits):
         ("arabic-marks", lambda count: "\u0628" * count),
         ("arabic-marks", lambda count: "\u0628\u064e " * (count // 3)),
         ("devanagari", lambda count: "\u0915\u094d\u0937\u093f " * (count // 5)),
+        ("universal-syllables", lambda count: "\u1a00" + "\u1a19" * count),
         ("layout", lambda count: "A B " * (count // 4)),
     ],
-    ids=["marks", "letters", "Arabic words", "Devanagari", "words"],
+    ids=["marks", "letters", "Arabic words", "Devanagari", "signs before a letter", "words"],
 )
 @pytest.mark.parametrize("escapement", [0, 900])
 def test_long_text(name, text, escapement):
