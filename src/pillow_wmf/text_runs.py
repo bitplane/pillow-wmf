@@ -536,7 +536,7 @@ class TextRuns(TextRealization):
             set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage))
             or self._language_pack(run.options, characters, face)[0]
             or face.turned is not None
-            and not face.truetype
+            and (not face.truetype or any(drawn.slanted_ink(index) for drawn, index in letters))
         )
         glyphs = placed.glyphs
         # The glyphs show only within the run's box.

@@ -177,7 +177,7 @@ def test_stems_are_wider_than_the_usual_width_by_whole_pixels():
     [
         ((130,), 115, 3),  # 2.3 pixels, and 2.6 for the usual width.
         ((130,), 110, 2),  # 0.4 less than usual
-        ((130, 115), 115, 3),  # Usual widths less than a pixel apart count as the first of them.
+        ((130, 115), 115, 3),  # The standard width counts, not another near it.
         ((130, 60), 90, 1),
         ((130, 60, 80), 90, 1),
     ],
@@ -185,6 +185,58 @@ def test_stems_are_wider_than_the_usual_width_by_whole_pixels():
 def test_stems_near_a_usual_width_are_as_wide(widths, stem, expected):
     assert grid([(0, stem)], 20, widths=widths)(stem) == [expected]
     assert grid([(0, stem)], 20, widths=widths, smoothed=True)(stem) == [stem / 50]
+
+
+# What fonts of the Nimbus families list, the standard width first. The widths expected are Windows'.
+SANS_LYING = 81, 43, 46, 53, 57, 61, 68, 73, 78, 81, 91, 101, 104
+BOLD_LYING = 124, 61, 68, 73, 76, 80, 95, 106, 113, 118, 121, 124, 128
+ROMAN_STANDING = 138, 43, 61, 68, 93, 101, 126, 138, 148, 157, 161, 166, 178
+ITALIC_LYING = 33, 23, 29, 33, 37, 41, 45, 49, 56, 63, 67, 72, 77
+
+
+@pytest.mark.parametrize(
+    ("widths", "em", "stem", "expected"),
+    [
+        (SANS_LYING, 23, 68, 1),  # Near 43 and 81, and two thirds of the way.
+        (SANS_LYING, 23, 70, 2),
+        (BOLD_LYING, 25, 90, 2),  # Compared with 106, not with 95.
+        (BOLD_LYING, 25, 93, 3),
+        (BOLD_LYING, 23, 118, 2),
+        (BOLD_LYING, 23, 119, 3),
+        (ROMAN_STANDING, 12, 119, 1),
+        (ROMAN_STANDING, 25, 94, 3),  # 101, not 93
+        (ROMAN_STANDING, 17, 169, 3),  # 178
+        (ITALIC_LYING, 26, 98, 3),  # The standard width is one pixel.
+        (ITALIC_LYING, 22, 64, 1),
+    ],
+)
+def test_stems_are_compared_with_few_of_the_widths_that_a_font_lists(widths, em, stem, expected):
+    assert grid([(0, stem)], em, widths=widths)(stem) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("other", "em", "smoothed", "expected"),
+    [
+        ((20, 80), 28, False, [0, 5, 0, 2.22]),
+        ((20, 140), 24, False, [0, 4, 0, 3.11]),
+        ((100, 160), 24, False, [0, 4, 2.22, 4]),
+        ((20, 80), 28, True, [0, 5.04, 0, 2.24]),
+        ((20, 200), 21, True, [0, 3.36, 0, 3.78]),
+        ((20, 260), 21, True, [0, 3.36, 0.42, 5.04]),  # The second stem is wider.
+        ((60, 120), 10, True, [0, 1.8, 0.6, 1.2]),  # The edges aren't close.
+    ],
+)
+def test_close_edges_of_stems_that_overlap_share_a_place(other, em, smoothed, expected):
+    """As the edges of bars are in Windows' pictures."""
+    assert grid([(0, 180), other], em, smoothed=smoothed)(0, 180, *other) == pytest.approx(expected, abs=0.02)
+
+
+def test_very_many_stems_are_not_compared_with_each_other():
+    """A damaged font may have thousands of them, and each pair would count for each point."""
+    stems = [(place, 20000 - place) for place in range(3000)]
+    many, few = (StemGrid(some, UNIT, None, (), (), False) for some in (stems, stems[:4]))
+    assert not many._overlaps
+    assert len(few._overlaps) == 6
 
 
 def test_three_equal_stems_stay_evenly_spaced():
@@ -223,8 +275,35 @@ def test_edges_in_zones_go_to_the_line_of_the_zone_in_small_letters(stem, em, ex
     ],
 )
 def test_styles_of_a_family_are_as_high(em, smoothed, place):
-    zones = Zones(tops=((496, 508),), scale=0.0625, family_tops=((486, 498), (712, 724)))
+    zones = Zones(tops=((496, 508),), scale=0.0625, family_tops=((486, 498), (712, 724)), level_widths=(125,))
     assert grid([(372, 496)], em, zones=zones, smoothed=smoothed)(496) == pytest.approx([place], abs=0.02)
+
+
+@pytest.mark.parametrize("smoothed", [False, True])
+@pytest.mark.parametrize(
+    ("widths", "em", "expected"),
+    [
+        ((73,), 8, [4, 5, 6]),
+        ((73,), 9, [5, 6, 6]),
+        ((73,), 10, [5, 7, 7]),
+        ((73,), 14, [7, 9, 9]),
+        ((45,), 11, [6, 7, 8]),
+        ((20,), 14, [7, 9, 10]),
+        ((), 14, [7, 9, 10]),
+        ((125,), 9, [4, 6, 6]),
+    ],
+)
+def test_thin_letters_are_higher_in_fonts_with_zones_of_a_family(widths, em, expected, smoothed):
+    """As the tops of bars are in Windows' pictures."""
+    tops, tall = ((486, 498), (638, 650), (656, 668)), (498, 650, 668)
+    zones = Zones(((-12, 0),), tops, widths, scale=0.0625, family_bottoms=((-12, 0),), family_tops=tops)
+    assert [round(grid([(0, 73), (top - 73, top)], em, zones=zones, smoothed=smoothed)(top)[0]) for top in tall] == (
+        expected
+    )
+    alone = Zones(zones.bottoms, tops, widths, scale=0.0625)
+    assert [alone.aligned(top, em / 1000, top=True, smoothed=smoothed) for top in tall] == [
+        int(top * em / 1000 + 0.5) for top in tall
+    ]
 
 
 @pytest.mark.parametrize(("ghost", "place"), [((21, 0), 0), ((700, 680), 14), ((715, 695), 14)])

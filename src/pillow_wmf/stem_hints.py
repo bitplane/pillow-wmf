@@ -9,7 +9,8 @@ its book on Type 1 fonts.
 from dataclasses import dataclass
 from fractions import Fraction
 from io import BytesIO
-from math import ceil, floor
+from itertools import combinations
+from math import ceil, floor, inf
 from threading import Lock
 from typing import NamedTuple
 
@@ -30,6 +31,16 @@ STEPS = 128
 # Without smoothing, stems that are wider or narrower than a usual width by less than these parts of a pixel are drawn
 # as wide.
 WIDER, NARROWER = Fraction(27, 40), Fraction(9, 25)
+# Between two usual widths that are both near enough, it is the narrower up to this share of the way to the other.
+NARROW_SHARE = Fraction(2, 3)
+# A standard stem thinner than a pixel is drawn as wide as one, and tops that go to a zone of the font's family rise by
+# half of the difference, but by no more than this.
+MOST_RAISED = Fraction(3, 8)
+# Edges of two stems that overlap are close where less than this share of the wider stem is between them. In Windows'
+# pictures 1/9 is close and 2/9 isn't.
+CLOSE = Fraction(1, 6)
+# As many stems as a Type 2 glyph may have. Those of a damaged font with more are not compared with each other.
+MOST_STEMS = 96
 LEAST = Fraction(1, 1 << 20)
 # Without smoothing, what lies outside of all stems is whole parts of a pixel away from the nearest: so many to a pixel.
 # It gives up this share of what that stem was made wider by. Any from 3/16 to 19/96 does.
@@ -120,6 +131,11 @@ class Zones:
         near = Fraction(1, GRAY_SAMPLES if smoothed else 1)
         return family if abs(family[line] - zone[line]) * scale < near else zone
 
+    def _raised(self, scale):
+        """The part of a pixel that thin letters are higher by."""
+        standard = self.level_widths[0] if self.level_widths else 0
+        return min(max(0, (1 - standard * scale) / 2), MOST_RAISED)
+
     def aligned(self, edge, scale, *, top, smoothed):
         """The whole pixel that an edge goes to at ``scale`` pixels a unit; None for one outside of the zones."""
         for low, high in self.tops if top else self.bottoms:
@@ -128,7 +144,7 @@ class Zones:
             level = self._level
             shared = self._shared((low, high), scale, top=top, smoothed=smoothed)
             if scale <= level + LATER if smoothed else scale < level:
-                return _nearest(shared[1] * scale)
+                return _nearest(shared[1] * scale + (self._raised(scale) if top and shared in self.family_tops else 0))
             flat, beyond = (shared[0], edge - low) if top else (shared[1], high - edge)
             base, further = _nearest(flat * scale), _nearest(beyond * scale)
             if beyond >= self.shift:
@@ -143,21 +159,47 @@ def _nearest(value) -> int:
     return floor(value + Fraction(1, 2))
 
 
+def _used_widths(widths, scale):
+    """Those of a font's usual widths, the standard one first, that stems are compared with at a scale.
+
+    They are the standard width, the least, and then the middle one of those that aren't near either neighbour, until
+    there is none. A standard width of one pixel stands alone.
+    """
+    if not widths:
+        return ()
+    standard, listed = widths[0], sorted(set(widths))
+    used = [standard]
+    if _nearest(standard * scale) <= 1:
+        return used
+    if (standard - listed[0]) * scale >= NARROWER:
+        used.insert(0, listed[0])
+    place = 0
+    while place <= len(used):
+        low, high = used[place - 1] if place else -inf, used[place] if place < len(used) else inf
+        between = [w for w in listed if (w - low) * scale >= WIDER and (high - w) * scale >= NARROWER]
+        if between:
+            used.insert(place, between[len(between) // 2])
+        else:
+            place += 1
+    return used
+
+
 class StemGrid:
     """Where the points of an outline go along one axis: ``scale`` is in 16.16 pixels a font unit, and a pixel begins
     at the coordinate ``origin``."""
 
     def __init__(self, stems, scale, zones, widths, groups, smoothed, origin=0):
         self._scale, self._smoothed = Fraction(scale, 0x10000), smoothed
-        # Usual widths less than a pixel from another count as one, and the standard width comes first.
-        self._widths = []
-        for width in (*widths[:1], *sorted(widths[1:])):
-            if all(abs(width - other) * self._scale >= 1 for other in self._widths):
-                self._widths.append(width)
+        self._widths = () if smoothed else _used_widths(widths, self._scale)
         self._origin = origin
         self._stems = sorted(filter(None, (self._placed(low, high, zones) for low, high in stems)))
         for group in groups:
             self._space(sorted(group))
+        self._overlaps = [
+            (stem, other)
+            for stem, other in combinations(self._stems if len(self._stems) <= MOST_STEMS else (), 2)
+            if stem[0] < other[0] < min(stem[1], other[1]) and other[1] - other[0] <= stem[1] - stem[0]
+        ]
 
     def _nearest(self, place, parts=1):
         """The edge of a pixel, or of one of the ``parts`` of it, that is nearest to a place."""
@@ -200,8 +242,13 @@ class StemGrid:
 
     def _usual(self, width):
         """The usual width that a stem is wider or narrower than by little enough, or its own."""
-        near = (usual for usual in self._widths if -NARROWER < (width - usual) * self._scale < WIDER)
-        return next(near, width)
+        below = max((usual for usual in self._widths if usual <= width), default=-inf)
+        above = min((usual for usual in self._widths if usual > width), default=inf)
+        wider = (width - below) * self._scale < WIDER
+        narrower = (above - width) * self._scale < NARROWER
+        if wider and narrower:
+            return below if width - below <= (above - below) * NARROW_SHARE else above
+        return below if wider else above if narrower else width
 
     def _space(self, group):
         """Three stems of one width that are evenly spaced stay so, a whole number of pixels apart as far as may be."""
@@ -229,6 +276,25 @@ class StemGrid:
         return (place if self._smoothed else place - LEAST) / self._scale
 
     def _place(self, value):
+        """Where a coordinate goes, in pixels. Close edges of two stems that overlap share a place if each stem alone
+        would have its edge there and the later isn't wider."""
+        for (low, high, start, end), (inner, until, inner_start, inner_end) in self._overlaps:
+            close = (high - low) * CLOSE
+            upper = min(high, until)
+            starts = start == inner_start and inner - low < close
+            ends = end == inner_end and 0 <= high - until < close
+            if starts and low <= value <= inner:
+                return start
+            if ends and until <= value <= high:
+                return end
+            if (starts or ends) and inner < value < upper:
+                begin = start if starts else self._placed_in_first(inner)
+                stop = end if ends else self._placed_in_first(upper)
+                return begin + (value - inner) * (stop - begin) / Fraction(upper - inner)
+        return self._placed_in_first(value)
+
+    def _placed_in_first(self, value):
+        """Where the first of the stems that has a coordinate takes it, or those nearest to it."""
         before = after = None
         for stem in self._stems:
             low, high, start, end = stem

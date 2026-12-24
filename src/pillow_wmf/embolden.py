@@ -15,10 +15,12 @@ three points stay as they are, and consecutive coincident points move
 together. All arithmetic is the rasterizer's integer arithmetic.
 """
 
+from fractions import Fraction
+
 from PIL import Image, ImageChops
 
 from .numeric import trunc_div
-from .outline_scan import flatten
+from .outline_scan import flatten, sign
 
 
 def _div(divisor: int, value: int) -> int:
@@ -190,6 +192,62 @@ def postscript_turned(contours) -> list[bool]:
         for extreme in (min, max)
     )
     return [not clockwise] * len(contours)
+
+
+def turned_clockwise(contours) -> bool:
+    """Whether GDI+ takes a PostScript glyph for clockwise, y up, by its outline as it is turned on the device.
+
+    It is if three or all of the contours of its lowest, highest, leftmost and rightmost points are. ``postscript_turned``
+    says the same of all the letters it was found with. Windows' choice for one letter changes with the angle.
+    """
+    outlines = [contour for contour in contours if contour]
+    ends = (
+        extreme(outlines, key=lambda contour: extreme((point[axis], point[1 - axis]) for point in contour))
+        for axis in (0, 1)
+        for extreme in (min, max)
+    )
+    return bool(outlines) and sum(_area(contour) < 0 for contour in ends) > 2
+
+
+def thicken(contours, right: int, up: int, *, clockwise: bool):
+    """Make contours of (x, y, on) points, y up, so much wider to the right and higher, as GDI+ does ClearType's.
+
+    Each edge moves to where a box of that size reaches whose centre runs along it, and each point to where its two
+    edges meet, but no further than the box reaches. The control points of curves count as any others.
+    """
+    wide, high = Fraction(right, 2), Fraction(up, 2)
+    result = []
+    for contour in contours:
+        # A point and its repeats move together.
+        corners = [at for at, point in enumerate(contour) if point[:2] != contour[at - 1][:2]]
+        if len(corners) < 3:
+            result.append(list(contour))
+            continue
+        moved = []
+        for before, at, after in zip(corners[-1:] + corners, corners, corners[1:] + corners[:1], strict=False):
+            (ax, ay, *_), (x, y, *_), (bx, by, *_) = contour[before], contour[at], contour[after]
+            first, second = (y - ay, ax - x), (by - y, x - bx)
+            if clockwise:
+                first, second = ((-nx, -ny) for nx, ny in (first, second))
+            dx, dy = _box_corner(first, second, wide, high)
+            place = round(x + dx + wide), round(y + dy + high)
+            count = (after - at) % len(contour)
+            moved += ((*place, contour[(at + k) % len(contour)][2]) for k in range(count))
+        # Start where the contour did.
+        start = -corners[0] % len(contour)
+        result.append(moved[start:] + moved[:start])
+    return result
+
+
+def _box_corner(first, second, wide: Fraction, high: Fraction) -> tuple[Fraction, Fraction]:
+    """How far a point moves between two edges with these outward normals."""
+    (ax, ay), (bx, by) = first, second
+    cross = ax * by - ay * bx
+    if not cross:
+        return sign(ax) * wide, sign(ay) * high
+    a, b = (abs(nx) * wide + abs(ny) * high for nx, ny in (first, second))
+    x, y = (a * by - b * ay) / cross, (ax * b - bx * a) / cross
+    return max(-wide, min(wide, x)), max(-high, min(high, y))
 
 
 def postscript_repeats(em: int) -> int:

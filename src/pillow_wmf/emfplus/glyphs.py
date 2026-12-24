@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from fractions import Fraction
 from itertools import accumulate, chain, pairwise
-from math import ceil, floor, isfinite, isqrt
+from math import ceil, floor, hypot, isfinite, isqrt
 
 import freetype as ft
 from PIL import Image
@@ -19,7 +19,7 @@ from PIL import Image
 from ..binary import ResourceLimitError
 from ..budget import charge_bitmap_work, charge_painting
 from ..components import offset_grids
-from ..embolden import embolden, postscript_turned, repeated
+from ..embolden import embolden, postscript_turned, repeated, thicken, turned_clockwise
 from ..font import FontFace
 from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
 from ..font_tables import StandardStems
@@ -28,8 +28,8 @@ from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
-from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
-from ..postscript_outline import PlainOutline, paints_touched, reaches_a_row, stem_darkening
+from ..outline_scan import arc_lines, bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
+from ..postscript_outline import PlainOutline, reaches_a_row, stem_darkening
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
 
@@ -122,6 +122,11 @@ def _widened(mask: Glyph, down: int, parts: int) -> Glyph:
     return replace(mask, size=widened.size, pixels=widened.tobytes())
 
 
+def _repeated_samples(pixels: float, samples: int) -> int:
+    """How many samples of so many a pixel smaller PostScript letters get wider in bold, by their pixels per em."""
+    return ceil(Fraction(min(max(pixels, 8) + 4, 24)) / 24 * samples - Fraction(1, 2))
+
+
 def _reduced(samples: Image.Image, left: int, top: int, smoothing: Smoothing, index: int) -> Glyph:
     """How much of each pixel is covered, from 0 to 255, from samples that begin at ``left`` and ``top``.
 
@@ -156,6 +161,11 @@ FINER = 256
 # measuring.
 TURNED_PER_MILLE = 21
 SLANTED_PER_MILLE = 22
+
+# How much bolder those of ClearType get along the axis of an em, of which it has six samples a pixel across and one
+# down, and by how much of a sample a pixel along the other axis. Found by measuring, too.
+AXIS_STRENGTH = Fraction(6, 50)
+CROSS_STRENGTH = Fraction(1, 150)
 
 
 def _contours(outline) -> list[list[tuple[int, int, int]]]:
@@ -245,6 +255,10 @@ class GlyphSource(OutlineFont):
 
     def _smeared(self) -> bool:
         """Up to 50 pixels per em, bold repeats the bitmap, but not in the gray text of TrueType outlines."""
+        if self._grows_by_axes():
+            right, up = self._axis_growth()
+            # Measured between 7.92 and 7.9993 rows, so Windows seems to round to 64ths.
+            return right <= SIXTHS and round(up * 64) < 8 * 64
         if self.postscript:
             return self.embolden and 0 < self._pixels_up() <= 50
         return self.embolden and 0 < self.pixels <= 50 and self.smoothing is not Smoothing.GRAY
@@ -260,7 +274,7 @@ class GlyphSource(OutlineFont):
         smoothing, pixels = self.smoothing, self._pixels_up()
         samples = smoothing.across * smoothing.down
         if self._smeared():
-            return ceil(Fraction(min(max(pixels, 8) + 4, 24), 24) * samples - Fraction(1, 2))
+            return _repeated_samples(self._em_across() if self._grows_by_axes() else pixels, samples)
         if smoothing is Smoothing.GRAY and not self.embolden:
             darkening = stem_darkening(self.standard_stems[index], self.units_per_em, pixels)
             return floor(darkening * samples + Fraction(1, 2))
@@ -282,21 +296,30 @@ class GlyphSource(OutlineFont):
         """Larger bold PostScript letters paint every sample that they touch."""
         if not self.postscript or not self.embolden or self._smeared():
             return False
-        if self._sideways_cleartype():
-            return paints_touched(self._pixels_up(), self.smoothing.across)
+        if self._grows_by_axes():
+            return True
         return self.fitted or self._placed_first()
 
     def _placed_first(self) -> bool:
-        """Whether PostScript letters are turned or slanted before they get bolder.
-
-        Those of ClearType that are only slanted are nearer to Windows' the other way round.
-        """
+        """Whether PostScript letters are turned or slanted before they get bolder."""
         xx, xy, yx, yy = self.em
-        slanted = self.oblique and self.smoothing is not Smoothing.CLEAR_TYPE
-        return self.postscript and (slanted or not (xx > 0 and yy > 0 and not xy and not yx))
+        return self.postscript and (self.oblique or not (xx > 0 and yy > 0 and not xy and not yx))
 
-    def _sideways_cleartype(self) -> bool:
-        return self.smoothing is Smoothing.CLEAR_TYPE and not (self.em[0] or self.em[3])
+    def _turned_oddly(self) -> bool:
+        """Whether the em's axes are not the device's."""
+        xx, xy, yx, yy = self.em
+        return bool((xx or yy) and (xy or yx))
+
+    def _grows_by_axes(self) -> bool:
+        """Whether each axis of the em says how much bolder letters get: PostScript ones in ClearType, but not level ones
+        that are stretched, of which there is no picture from Windows."""
+        cleartype = self.postscript and self.embolden and self.smoothing is Smoothing.CLEAR_TYPE
+        return cleartype and (self._placed_first() or self.em[0] == self.em[3])
+
+    def _em_across(self) -> float:
+        """The pixels of the em along the baseline, where one down counts for as much as a sample across."""
+        xx, xy, _, _ = self._leaned()
+        return hypot(xx, xy / SIXTHS) / 65536
 
     def _bolder(self, contours):
         """Upright PostScript outlines get bolder by whole samples, not pixels, by half on each side."""
@@ -316,9 +339,7 @@ class GlyphSource(OutlineFont):
         """
         xx, xy, yx, yy = self.em
         pixels = self._pixels_up()
-        if self._sideways_cleartype():
-            right, up = Fraction(pixels * across, 100), 0
-        elif (xx or yy) and (xy or yx):
+        if self._turned_oddly():
             right, up = (Fraction(TURNED_PER_MILLE * pixels * samples, 1000) for samples in (across, down))
         else:
             right, up = bold_strength(pixels * across) + 1, max(0, bold_strength(pixels * down))
@@ -333,6 +354,34 @@ class GlyphSource(OutlineFont):
         strengths = round(FINER * right), round(FINER * up)
         bold = embolden(finer, *strengths, grid_fitted=False, turned=against * len(finer))
         return [[((Fraction(x, FINER), Fraction(-y, FINER)), on) for x, y, on in contour] for contour in bold]
+
+    def _thickened(self, index: int, across: int, down: int):
+        """The ``_sample_contours`` of letters that grow by their axes, whose curves get bolder by their control points."""
+        contours = [
+            [(round(x * FINER), round(-y * FINER), on) for (x, y), on in contour]
+            for contour in self._sample_contours(index, across, down, bold=False, cubic=True)
+        ]
+        strengths = (round(64 * FINER * strength) for strength in self._axis_strengths())
+        clockwise = turned_clockwise(contours)
+        return [
+            arc_lines([((Fraction(x, FINER), Fraction(-y, FINER)), on) for x, y, on in contour], self.pieces)
+            for contour in thicken(contours, *strengths, clockwise=clockwise)
+        ]
+
+    def _axis_growth(self) -> tuple[Fraction, Fraction]:
+        """How many samples wider and higher the em asks for, at least a fiftieth of its height."""
+        xx, xy, yx, yy = (Fraction(abs(value), 65536) for value in self._leaned())
+        higher = max(AXIS_STRENGTH * yx + CROSS_STRENGTH * yy, yy / 50)
+        return AXIS_STRENGTH * xx + CROSS_STRENGTH * xy, higher
+
+    def _axis_strengths(self) -> tuple[Fraction, Fraction]:
+        """How many samples these letters get wider and higher: whole ones along the axes of the device."""
+        if not (self.em[0] or self.em[3]):
+            return _repeated_samples(self._em_across(), SIXTHS), 0
+        right, up = self._axis_growth()
+        if self._turned_oddly():
+            return right, up
+        return bold_strength(round(self._em_across()) * SIXTHS) + 1, floor(up)
 
     def _pixels_down(self) -> int:
         return max(abs(self.em[2]), abs(self.em[3])) + 0x8000 >> 16
@@ -394,27 +443,18 @@ class GlyphSource(OutlineFont):
 
         GDI+ leaves out a glyph whose outline it cannot read, and keeps its advance.
         """
-        face = self._ft_face()
         scale = self._scaler()
         if scale is None:
             return None
-        xx, xy, yx, yy = self._leaned()
-        width, height = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
-        if self.whole:
-            width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
-        flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
-        grids = offset_grids(scale.turn, cleartype=self._cleartype())
+        width, height = self._em_size()
         try:
-            plain = PlainOutline.load(face, index) if self.postscript else None
-            face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
-            load_placed(face, index, flags, self.composites, grids)
+            advance, outline, plain, moved = self._hinted_outline(index, width, height, scale.turn)
         except ft.FT_Exception:
             return None
-        advance, outline = face.glyph.advance.x, face.glyph.outline
-        if plain is not None and len(plain.points) == len(outline.points):
-            # As in GDI, nothing rounds these. Hints have moved them up and down alone.
-            fitted = [(x, y) for (x, _), (_, y) in zip(plain.points, outline.points, strict=True)]
-            plain = plain._replace(points=fitted)
+        if plain is not None:
+            if self._grows_by_axes() and not moved:
+                # FreeType's rounding to 64ths of pixels would only be less exact.
+                return advance, self._exact(index)
             if bold:
                 # Its curves are lines before it gets bolder.
                 pixels = Fraction(max(1, width >> 10), self.units_per_em)
@@ -430,8 +470,57 @@ class GlyphSource(OutlineFont):
         _transform(outline, scale.turn)
         return advance, outline
 
-    def _placed(self, points, width: int, height: int, turn: Em) -> list[tuple[Fraction, Fraction]]:
+    def _hinted_outline(self, index: int, width: int, height: int, turn: Em):
+        """A glyph's advance and outline from FreeType, its PostScript outline and whether hints have moved that."""
+        face = self._ft_face()
+        flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
+        grids = offset_grids(turn, cleartype=self._cleartype())
+        plain = PlainOutline.load(face, index) if self.postscript else None
+        face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
+        load_placed(face, index, flags, self.composites, grids)
+        advance, outline = face.glyph.advance.x, face.glyph.outline
+        if plain is None or len(plain.points) != len(outline.points):
+            return advance, outline, None, True
+        # As in GDI, nothing rounds these. Hints have moved them up and down alone.
+        fitted = [(x, y) for (x, _), (_, y) in zip(plain.points, outline.points, strict=True)]
+        rise = Fraction(max(1, height >> 10), self.units_per_em)
+        moved = any(abs(y * rise - up) >= 2 for (_, y), (_, up) in zip(plain.points, fitted, strict=True))
+        return advance, outline, plain._replace(points=fitted), moved
+
+    def _keeps_hints(self, index: int) -> bool:
+        """Whether a level letter gets bolder as its hints have moved it, of which there is no picture from Windows."""
+        if self._placed_first() or not self.hinted or (scale := self._scaler()) is None:
+            return False
+        try:
+            return self._hinted_outline(index, *self._em_size(), scale.turn)[-1]
+        except ft.FT_Exception:
+            return False
+
+    def _em_size(self) -> tuple[int, int]:
+        """The pixels of the em along its axes, in 16.16."""
+        xx, xy, yx, yy = self._leaned()
+        size = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
+        return tuple(value + 0x8000 & ~0xFFFF for value in size) if self.whole else size
+
+    def _exact(self, index: int) -> PlainOutline | None:
+        """The outline of a PostScript glyph without its hints, in 26.6 pixels that are not rounded."""
+        scale = self._scaler()
+        if scale is None:
+            return None
+        width, height = self._em_size() if self.fitted else (0x10000, 0x10000)
+        turn = scale.turn if self.fitted else self._leaned()
+        try:
+            with self._lock:
+                index, _ = self._loaded_outline(index)
+                plain = PlainOutline.load(self._ft_face(), index)
+        except UnrealizedFont:
+            return None
+        return plain._replace(points=self._placed(plain.points, width, height, turn, hinted=False))
+
+    def _placed(self, points, width: int, height: int, turn: Em, *, hinted=True) -> list[tuple[Fraction, Fraction]]:
         """Points of PostScript outlines, across in font units and up in 26.6 pixels, through a turn or a slant.
+
+        Those that are not ``hinted`` have font units both ways.
 
         The entries of the matrix from font units to samples are rounded to 16.16. ``width`` and ``height`` are the
         em's in pixels, in 16.16 too.
@@ -445,20 +534,28 @@ class GlyphSource(OutlineFont):
         axes = [
             (
                 Fraction(entry(along, width, samples), samples << 10),
-                Fraction(entry(up, height, samples), max(1, entry(0x10000, height, samples))),
+                Fraction(
+                    entry(up, height, samples), max(1, entry(0x10000, height, samples)) if hinted else samples << 10
+                ),
             )
             for (along, up), samples in zip(((xx, yx), (xy, yy)), self.smoothing.samples, strict=True)
         ]
         return [tuple(across * x + up * y for across, up in axes) for x, y in points]
 
-    def _sample_contours(self, index: int, across: int, down: int, *, bold: bool):
-        """A glyph's contours of (point, on-curve) pairs, y down, in 64ths of samples, so many a pixel."""
+    def _sample_contours(self, index: int, across: int, down: int, *, bold: bool, cubic: bool = False):
+        """A glyph's contours of (point, on-curve) pairs, y down, in 64ths of samples, so many a pixel.
+
+        ``cubic`` arcs keep their control points.
+        """
+        if bold and self._grows_by_axes() and not self._smeared() and not self._keeps_hints(index):
+            return self._thickened(index, across, down)
         if bold and not self._smeared() and self._placed_first():
             contours = self._sample_contours(index, across, down, bold=False)
             return self._bolder_on_device(index, contours, across, down) if contours else []
-        if self.hinted and self.fitted:
-            loaded = self._load(index, bold=bold)
-            contours = [] if loaded is None else raw_contours(loaded[1], self.pieces)
+        hinted = self.hinted and self.fitted
+        if hinted or self._grows_by_axes():
+            _, outline = (self._load(index, bold=bold) or (0, None)) if hinted else (0, self._exact(index))
+            contours = [] if outline is None else raw_contours(outline, 0 if cubic else self.pieces)
             return [[((x * across, -y * down), on) for (x, y), on in contour] for contour in contours]
         _, contours, _ = self._device_contours(index, bold=bold)
         return [[((x * across, y * down), on) for (x, y), on in contour] for contour in contours]

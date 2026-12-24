@@ -10,7 +10,14 @@ from fontTools.ttLib import TTFont
 from PIL import Image
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
-from pillow_wmf.embolden import embolden, postscript_repeats, postscript_turned, repeated, turned_contours
+from pillow_wmf.embolden import (
+    embolden,
+    postscript_repeats,
+    postscript_turned,
+    repeated,
+    turned_clockwise,
+    turned_contours,
+)
 from pillow_wmf.emfplus.glyphs import GlyphSource, Smoothing
 from pillow_wmf.wmf.objects import Font
 
@@ -96,6 +103,7 @@ def test_postscript_letters_run_as_windows_has_them(name, letters, clockwise):
                     contours.append([])
                 contours[-1] += [(x, y, 1) for x, y in points]
             (turned[letter],) = set(postscript_turned(contours))
+            assert turned_clockwise(contours) != turned[letter]
     assert "".join(letter for letter in letters if not turned[letter]) == clockwise
 
 
@@ -210,10 +218,9 @@ def test_small_letters_of_disagreeing_contours_get_bold(face, letter, smoothing,
 
 
 @pytest.mark.parametrize("smoothing", [Smoothing.GRAY, Smoothing.CLEAR_TYPE])
-def test_smoothed_letters_get_bold_before_they_slant(face, smoothing):
-    """Else rows of slanted letters would get wider by more than those of upright ones do."""
+def test_smoothed_letters_get_as_bold_when_they_slant(face, smoothing):
+    """Rows of slanted letters get no wider than those of upright ones do."""
     if smoothing is Smoothing.GRAY and not face.truetype:
-        pytest.skip("In gray text PostScript letters slant first")
+        pytest.skip("In gray text PostScript letters slant first, and get wider")
     upright, slanted = (covered(emfplus(face, "a", 400, smoothing, italic=italic)) for italic in (False, True))
-    # Large bold PostScript letters paint every sample that a slanted edge touches.
-    assert mean(slanted) == pytest.approx(mean(upright), abs=0.05 if face.truetype else 0.2)
+    assert mean(slanted) == pytest.approx(mean(upright), abs=0.05)
