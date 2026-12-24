@@ -3187,6 +3187,33 @@ def beside_scripts(d):
     d.add(fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0))
 
 
+def fitted_hebrew(d):
+    """Hebrew with explicit advances, level and turned, in faces with other widths on the device than their outlines have.
+
+    Letters read from the right lie at the far ends of their cells, which shows the widths that Uniscribe has for them:
+    in a face with rules for Latin, which it always lays out, and in one without.
+    """
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
+    alef, both = "\u05d0", "\u05d0\u05d1"
+    for column, face in enumerate(("Pillow WMF Hebrew Fitted", "Pillow WMF Hebrew Fitted Plain")):
+        left = 64 * column
+        # The place, the turn in tenths of a degree, the text and its advances.
+        cells = (
+            (4, 14, 0, alef, (22,)),
+            (30, 14, 0, both, (16, 14)),
+            (14, 62, 900, both, (22, 20)),
+            (30, 62, 900, alef, (30,)),
+            (36, 22, 2700, both, (20, 20)),
+            (52, 22, 2700, alef, ()),
+            (4, 98, 300, both, (24, 20)),
+            (60, 76, 1800, both, (24, 20)),
+            (4, 122, 60, both, (24, 20)),
+        )
+        for x, y, turn, string, advances in cells:
+            text_font(d, -d.u(14), face, escapement=turn, orientation=turn)
+            d.add(ext_text_w(d, d.u(left + x), d.u(y), string, advances=tuple(map(d.u, advances))))
+
+
 def thaana(d):
     """Thaana with its vowel signs, also without a letter, among other scripts and with joiners."""
     face = "Pillow WMF Thaana"
@@ -4146,6 +4173,7 @@ FEATURES = (
     ("syriac", syriac, (128, 51)),
     ("hebrew", hebrew, (128, 51)),
     ("beside-scripts", beside_scripts, (128, 51)),
+    ("fitted-hebrew", fitted_hebrew, (128,)),
     ("thaana", thaana, (128,)),
     ("thai", thai, (128, 51)),
     ("devanagari", devanagari, (128, 51)),
