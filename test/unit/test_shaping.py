@@ -9,7 +9,7 @@ from fontTools.ttLib import TTFont
 from pillow_wmf import FontFace
 from pillow_wmf.joining import joining_type
 from pillow_wmf.opentype import Entry
-from pillow_wmf.positioning import _UprightRun
+from pillow_wmf.positioning import _Run, _UprightRun
 from pillow_wmf.shaping import attaches, clusters, joining_forms, ordered_text
 
 FONT = Path(__file__).resolve().parents[1] / "fonts/arabic.ttf"
@@ -249,6 +249,20 @@ def test_upright_glyphs_move_as_they_stand():
     run = _UprightRun(entries, [8, 8], (8, 8), 1000)
     run.adjust(1, ((250, None), (-80, None), (500, None)))
     assert run.settled() == ([8, 8], [(0, 0), (1, 2)])
+
+
+@pytest.mark.parametrize(
+    ("backward", "wide", "advances"),
+    [(False, False, [5, 0, 8]), (False, True, [2, 3, 8]), (True, False, [8, 0, -5]), (True, True, [8, 3, -8])],
+)
+def test_cursive_joins_and_marks_with_widths(backward, wide, advances):
+    """A join gives the glyph further left the width that makes them meet, less that of a mark between them, which
+    has none unless the engine keeps it."""
+    entries = [Entry(at, at, frozenset(), 3 if at == 1 else 1, (at,)) for at in range(3)]
+    run = _Run(entries, [8, 3, 8], (8, 8), 1000, backward=backward, wide_marks=wide)
+    point = lambda x: ((x, None), (0, None))  # noqa: E731
+    run.join(0, 2, point(750), point(125), 2)
+    assert list(run.settled()[0]) == advances
 
 
 def test_upright_marks_and_cursive_joins():

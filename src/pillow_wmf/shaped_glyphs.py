@@ -232,6 +232,7 @@ class _IndicSubstitutions(Substitutions):
 
 class _IndicPositions(Positions):
     FEATURES = frozenset(("kern", "dist", "abvm", "blwm", "mark", "mkmk"))
+    WIDE_MARKS = True
 
 
 class _UprightSubstitutions(Substitutions):

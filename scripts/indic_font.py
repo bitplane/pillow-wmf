@@ -544,11 +544,11 @@ SIGNS = {
 
 def sign_texts(texts, tag):
     """Texts of a script: k is its ka, y its ya, r its ra, v its virama, a its vowel sign aa, i the one before the
-    consonant, g its avagraha or a hyphen, w Oriya's wa or its ka, and J and j joiner and non-joiner."""
+    consonant, g its avagraha or its ka, w Oriya's wa or its ka, and J and j joiner and non-joiner."""
     block, before, _ = SIGNS[tag]
     letters = {"k": 0x15, "y": 0x2F, "r": 0x30, "v": 0x4D, "a": 0x3E, "w": 0x71 if tag == "ory2" else 0x15}
     names = {name: chr(block + place) for name, place in letters.items()}
-    names |= {"i": chr(before), "g": AVAGRAHAS.get(tag, "-")}
+    names |= {"i": chr(before), "g": AVAGRAHAS.get(tag, names["k"])}
     return texts.translate(str.maketrans(names | {"J": "\u200d", "j": "\u200c"}))
 
 

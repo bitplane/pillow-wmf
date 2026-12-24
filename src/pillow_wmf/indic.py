@@ -63,7 +63,7 @@ _KINDS = {
     "dev2": "C15-39 C58-5f C78-7f V04-14 V60-61 V72-77 N3c a00-02 a51-54 e03 l3f l4e t3a t45-48 t55 b41-44 b56-57 b62-63"
     " r3b r3e r40 r49-4c r4f",
     "bng2": "R70 C15-39 C4e C5c-5f C71 V00 V05-14 V60-61 N3c a01 m7e e02-03 l3f l47-48 b41-44 b62-63 r3e r40 r57 x4b-4c",
-    "tml2": "C05-39 a02 l46-48 t40 b41-42 r3e-3f r57 x4a-4c",
+    "tml2": "V05-14 C15-39 a02 l46-48 t40 b41-42 r3e-3f r57 x4a-4c",
     "mlm2": "C15-3a C54-56 C7a-7f V05-14 V5f-61 a00-01 e02-03 l46-48 t3b-3c b62-63 r3e-44 r57 x4a-4c F4e",
     "gur2": "C15-39 C59-5e V05-14 V72-73 N3c a01-02 n51 a70-71 n75 e03 l3f t47-4c b41-42 r3e r40",
     "gjr2": "C15-39 C79 V05-14 V60-61 N3c N7d-7f a01-02 m7a-7c e03 l3f t45-48 b41-44 b62-63 r3e r40 r49-4c",
@@ -74,7 +74,7 @@ _KINDS = {
 # The states of a syllable: which kinds of characters may follow, and the state that each leads to. R is ra, J the
 # joiner, j the non-joiner and D what takes signs like a consonant. n is a nukta only right after a consonant, and m
 # goes after all others. A state of vowel signs is the signs so far.
-_SIGNS = {"a": "above", "e": "after", "m": "end"}
+_SIGNS = {"a": "above", "e": "after", "m": "last"}
 _VOWEL_SIGNS = {sign: sign for sign in "ltbwxyzr"}
 _LETTERS = dict.fromkeys("CRD", "consonant")
 _JOINERS = {"J": "joined", "P": "joined", "j": "apart"}
@@ -90,7 +90,7 @@ _STATES = {
         "j": "end",
         "a": "virama above",
         "e": "after",
-        "m": "end",
+        "m": "last",
     },
     "virama nukta": {**_LETTERS, "J": "half", "P": "half", "j": "end", "a": "virama above", "e": "after"},
     "virama above": {"N": "above", "e": "after", "j": "end"},
@@ -103,8 +103,8 @@ _STATES = {
     "vowel nukta": {"N": "vowel nuktas", "H": "virama", **dict.fromkeys("JPj", "vowel joined"), **_SIGNS},
     "vowel nuktas": _SIGNS,
     "vowel joined": {**dict.fromkeys("CRD", "vowel"), "H": "joined virama"},
-    "above": {"e": "after", "m": "end", "j": "end"},
-    "after": {"e": "after", "m": "end", "j": "end"},
+    "above": {"e": "after", "m": "last", "j": "end"},
+    "after": {"e": "after", "m": "last", "j": "end"},
     # A ra at the start may become a reph, also on a vowel letter, or with a joiner stand like a consonant.
     "ra": {"N": "nukta", "n": "nukta", "H": "ra virama", **_JOINERS, **_SIGNS, **_VOWEL_SIGNS},
     "ra virama": {**_LETTERS, "V": "vowel", "N": "virama nukta", "J": "ra half", "P": "half", "j": "end", **_SIGNS},
@@ -113,6 +113,7 @@ _STATES = {
     "reph": _LETTERS,
     "joiner": {"H": "joined virama", **dict.fromkeys("Naeltbwrxyz", "end")},
     "space": dict.fromkeys("HNaeltbwrxyz", "end"),
+    "last": {"j": "end"},
     "end": {},
 }
 _STARTS = {**_LETTERS, "R": "ra", "V": "vowel", "J": "joiner", "P": "space", "F": "reph"}
@@ -162,20 +163,18 @@ _ALONE = ("\u0a51", "\u0a75")
 _NEVER = frozenset(
     vowel + sign
     for vowel, signs in {
-        "\u0905": "\u093a\u093b\u093e\u0945\u0946\u0949\u094a\u094b\u094c\u094f\u0956\u0957",
-        "\u0906": "\u093a\u0945\u0946\u0947\u0948",
-        "\u0909": "\u0941",
+        "\u0905": "\u093e\u0946\u0949\u094a\u094b\u094c",
+        "\u0906": "\u0945\u0946\u0947\u0948",
         "\u090f": "\u0945\u0946\u0947",
         "\u0985": "\u09be",
         "\u098b": "\u09c3",
         "\u098c": "\u09e2",
         "\u0a05": "\u0a3e\u0a48\u0a4c",
         "\u0a72": "\u0a3f\u0a40\u0a47",
-        "\u0a73": "\u0a41\u0a42\u0a4b",
+        "\u0a73": "\u0a41\u0a42",
         "\u0a85": "\u0abe\u0ac5\u0ac7\u0ac8\u0ac9\u0acb\u0acc",
+        "\u0a86": "\u0ac5\u0ac7\u0ac8",
         "\u0b05": "\u0b3e",
-        "\u0b0f": "\u0b57",
-        "\u0b13": "\u0b57",
         "\u0c0b": "\u0c3e",
         "\u0c0c": "\u0c3e",
         "\u0c12": "\u0c4c\u0c55",
@@ -216,6 +215,9 @@ _FORMS = {
     "knd2": (("blwf", "pstf", "pref"), ()),
     "mlm2": (("blwf", "pstf", "pref"), ()),
 }
+# When a consonant with the feature ``pref`` goes before the base: in some scripts always, in Malayalam if the font has
+# any forms below or after, and elsewhere if it has one for the same consonant.
+_AHEAD = {"tel2": "always", "knd2": "always", "mlm2": "font"}
 # Consonants that never are the base after a virama, whatever the font has.
 _AFTER = "\u0930\u0ab0\u0d2f\u0d30\u0d32\u0d35"
 # Consonants after which a ra without a form is the base.
@@ -377,7 +379,7 @@ def _arranged(characters, kinds, script):
     items = list(zip(characters, kinds, strict=True))
     for start in range(1, len(items)):
         # A nukta goes before a virama, and a joiner before signs.
-        passed = {"N": "H", "J": "ae", "j": "ae"}.get(items[start][1], "")
+        passed = {"N": "H", "J": "ae", "j": "aem"}.get(items[start][1], "")
         at = start
         while at and items[at - 1][1] and items[at - 1][1] in passed:
             items[at - 1 : at + 1] = items[at], items[at - 1]
@@ -460,9 +462,15 @@ class _Syllable:
             if substitutes(self.layout, self.cmap, self.kind, feature, characters)
         ]
         forms = [one for one in found if one[0] != "pref"]
-        # A font without forms below or after has none before either.
-        if ("pref", before) in found and not self.old and {"blwf", "pstf"} & set(self.layout.features):
-            forms = found[:1]
+        others = {"blwf", "pstf"} & set(self.layout.features)
+        ahead = {"always": True, "font": others}.get(_AHEAD.get(self.script.tag), forms)
+        if (
+            ahead
+            and not self.old
+            and kinds[at - 1] == "H"
+            and substitutes(self.layout, self.cmap, self.kind, "pref", before)
+        ):
+            forms = [("pref", before)]
         if forms:
             feature, characters = forms[0]
             # Of a row of ras only the first goes before the base, and none does if what precedes it has a half form.
@@ -481,8 +489,10 @@ class _Syllable:
             return None
         if found and not self.old and self.items[at - 2][0] in _KEEPS:
             return None
-        if self.old or found:
+        if self.old or found or (self.moving and not others):
             self.moved.add(at)
+        elif self.moving:
+            return None
         return "always"
 
     def _entries(self):
@@ -522,7 +532,7 @@ class _Syllable:
     def glyphs(self):
         entries, first = self._entries()
         entries[self.reph : self.reph] = first
-        if self.script.tag in ("tel2", "knd2"):
+        if self.script.tag in ("ory2", "tel2", "knd2"):
             base = next(at for at, entry in enumerate(entries) if self.base in entry.members) + 1
             entries = entries[:base] + self._ordered(entries[base:])
         for stage in BASIC:
