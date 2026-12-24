@@ -43,6 +43,7 @@ on:
           - stock-fonts
           - fixed-pitch
           - default-fallback
+          - letter-fallback
           - vector-fonts
           - text-quality
           - wingdings

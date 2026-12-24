@@ -16,6 +16,9 @@ for each request and run logs:
   baseline, has its advance and covers its cell's pixels exactly;
 - the ink and cell boxes of a WMF drawing each run, through ANSI records.
 
+With ``--letters`` it does this for characters that outline faces lack; "own"
+is then the face's glyph for them.
+
 Only names and numbers are printed; no surface is kept.
 """
 
@@ -26,7 +29,7 @@ import struct
 from ctypes import wintypes
 from pathlib import Path
 
-from default_fallback_cases import FACES, modules, requests, texts
+from default_fallback_cases import FACES, LETTER_FACES, letter_modules, letter_texts, modules, requests, texts
 from windows_wmf_render import bind, check, reference_surface, render_wmf
 
 spec = importlib.util.spec_from_file_location("raster_probe", Path(__file__).with_name("probe-windows-raster-fonts.py"))
@@ -304,13 +307,14 @@ def region(pixels, left, right):
 
 
 def run_face(name, data_path):
-    family, charset, default, kind = FACES[name]
+    family, charset, default, kind = (FACES | LETTER_FACES)[name]
+    letters = name in LETTER_FACES
     with reference_surface(*SIZE) as (gdi, dc, _):
         raster_probe.enumerate_strikes(gdi, dc, family)
     for request, extra in requests(kind).items():
         fields = {"face": family, "charset": charset, **extra}
         full = request == next(iter(requests(kind)))
-        for key, text in texts(default).items():
+        for key, text in (letter_texts if letters else texts)(default).items():
             case = f"{data_path.stem}-{request}-{key}"
             data = encoded(text, charset)
             with reference_surface(*SIZE) as (gdi, dc, bits):
@@ -326,7 +330,7 @@ def run_face(name, data_path):
                     measured = measure(api, dc, fields, text, data)
                     print(f"{case}: measured={measured}", flush=True)
                     for variant in VARIANTS if full else ("text", "transparent"):
-                        if variant == "ansi" and data is None:
+                        if variant == "ansi" and data is None or letters and variant == "indices":
                             continue
                         api.PatBlt(dc, 0, 0, *SIZE, 0x00FF0062)
                         returned = output(api, dc, variant, text, data)
@@ -335,7 +339,7 @@ def run_face(name, data_path):
                         runs, box = ink_runs(pixels, *SIZE)
                         print(f"{case}: {variant} returned={returned} ink={runs} cells={box}", flush=True)
                         if variant == "transparent":
-                            fallback(api, dc, bits, case, text, measured["partial"], metric.ascent, pixels)
+                            fallback(api, dc, bits, case, text, measured, metric.ascent, pixels, letters)
                         with reference_surface(*SIZE) as (_, reference, _):
                             print(
                                 f"{case}: {variant} records={recorded(api, reference, fields, variant, text, data)}",
@@ -346,15 +350,27 @@ def run_face(name, data_path):
                     api.DeleteObject(font)
 
 
-def fallback(api, dc, bits, case, text, partial, ascent, pixels):
+def draws_missing(api, dc, bits, left, right, target):
+    """Whether the selected face's glyph 0 has a cell's advance and pixels."""
+    api.PatBlt(dc, 0, 0, *SIZE, 0x00FF0062)
+    api.ExtTextOutW(dc, left, ORIGIN[1], ETO_GLYPH_INDEX, None, (wintypes.WORD * 1)(0), 1, None)
+    api.GdiFlush()
+    return region(capture(bits, *SIZE), left, right) == target
+
+
+def fallback(api, dc, bits, case, text, measured, ascent, pixels, letters):
     """Name the faces whose glyph matches each cell the face may not draw itself."""
     x, y = ORIGIN
+    partial = measured["partial"]
     for index, character in enumerate(text):
-        if character in "B \x01":
+        if (measured["indices_1"][index] != 0xFFFF) if letters else character in "B \x01":
             continue
         left = x + (partial[index - 1] if index else 0)
         right = x + partial[index]
         if right <= left:
+            continue
+        if letters and draws_missing(api, dc, bits, left, right, region(pixels, left, right)):
+            print(f"{case}: cell {index} {character!a} [{left},{right}) matches=own", flush=True)
             continue
         matches = identify(api, dc, bits, character, left, right, y + ascent, region(pixels, left, right))
         print(f"{case}: cell {index} {character!a} [{left},{right}) matches={matches}", flush=True)
@@ -364,11 +380,11 @@ def metafiles(name):
     """WMF drawings (ANSI records) of each run with the face."""
     from pillow_wmf import Font, Recorder
 
-    family, charset, default, kind = FACES[name]
+    family, charset, default, kind = (FACES | LETTER_FACES)[name]
     height = next(iter(requests(kind).values()))["height"]
     face = family.encode("latin-1").ljust(32, b"\0")
     result = {}
-    for key, text in texts(default).items():
+    for key, text in (letter_texts if name in LETTER_FACES else texts)(default).items():
         data = encoded(text, charset)
         if data is not None:
             recorder = Recorder()
@@ -384,9 +400,10 @@ def metafiles(name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--letters", action="store_true", help="Only characters that outline faces lack")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    for name, data in modules().items():
+    for name, data in (letter_modules if args.letters else modules)().items():
         path = args.output / name
         path.write_bytes(data)
         with optional_fonts([path]) as loaded:
