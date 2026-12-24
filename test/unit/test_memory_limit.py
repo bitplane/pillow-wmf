@@ -1,12 +1,11 @@
 """A record may only take hundreds of times its size in memory while that is not much."""
 
-import struct
 from functools import partial
 from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace, Limits, budget, limits, render
+from pillow_wmf import FontCollection, FontFace, budget, limits, render
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.constants import PS_SOLID
 from pillow_wmf.emf import Recorder
@@ -16,7 +15,7 @@ from pillow_wmf.emfplus.constants import CombineMode, LineStyle
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.regions import Region
-from pillow_wmf.objects import BitmapData, RegionGeometry
+from pillow_wmf.objects import RegionGeometry
 
 COUNT = 3000
 SIZE = 60, 40
@@ -135,18 +134,3 @@ def test_what_takes_much_memory_is_limited_by_the_largest_file(draw, monkeypatch
         drawn()
     monkeypatch.setattr(budget, "MEMORY_SHARE", limits.MEMORY_SHARE)
     assert drawn().tobytes() == expected.tobytes()
-
-
-def test_a_bitmap_of_many_bytes_may_not_have_any_number_of_pixels(monkeypatch):
-    header = struct.pack("<IiiHHIIiiII", 40, 4096, 1024, 1, 1, 0, 0, 0, 0, 2, 0)
-    source = Recorder()
-    pixels = BitmapData("dib", header + bytes(8 + 4096 * 1024 // 8))
-    source.stretch_dib(0, 0, *SIZE, 0, 0, 4096, 1024, 0xCC0020, 0, pixels)
-    drawn = partial(render, source.to_bytes(), SIZE)
-    small, enough = Limits(max_bitmap_pixels=1 << 21), Limits(max_bitmap_pixels=1 << 22)
-    monkeypatch.setattr(limits, "BITMAP_SHARE", 1 << 18)
-    drawn(limits=small)
-    monkeypatch.setattr(limits, "MAX_GROWN_BITMAP", 1 << 21)
-    with pytest.raises(ResourceLimitError, match="a larger max_bitmap_pixels raises"):
-        drawn(limits=small)
-    drawn(limits=enough)

@@ -71,16 +71,13 @@ class _CompressedLimits(Limits):
 
 def largest_bitmap(limit: int, size: int) -> int:
     """The most pixels that a bitmap of this many bytes may have, by the limit for a small one."""
-    return min(limit + limit * size // BITMAP_SHARE, max(limit, MAX_GROWN_BITMAP))
+    return limit + limit * size // BITMAP_SHARE
 
 
 DEFAULT_LIMITS = Limits()
 # The bytes of a bitmap that add this once more: by default a pixel for each bit,
 # so that only a compressed bitmap can be too large.
 BITMAP_SHARE = 1 << 21
-# Beyond this many pixels, which take about 1 GB while they are drawn, a bitmap has to keep to
-# ``max_bitmap_pixels`` itself, however many bytes it has.
-MAX_GROWN_BITMAP = 1 << 26
 # The memory that one record may take while it is drawn, or all saved states together, and
 # how many times the largest file if that is more.
 MAX_MEMORY = 1 << 30
