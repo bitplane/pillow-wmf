@@ -30,17 +30,16 @@ NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("position_calls.jso
 SIZES = ((128, 128), (90, 77))
 FRAME = (0, 0, 3388, 3383)  # 128 pixels of the display Windows had.
 
-# What differs from Windows, by the number of the case.
-DIFFERENT = {
-    "position": set(),
-    "drawn": set(),
-    "path": set(),
-    "recording position": set(),
-    "records": {1104},  # Text on a page whose mirroring leaves it anisotropic.
-    "played": set(),
-    "played path 128": set(),
-    "played path 90": set(),
-}
+FIELDS = (
+    "position",
+    "drawn",
+    "path",
+    "recording position",
+    "records",
+    "played",
+    "played path 128",
+    "played path 90",
+)
 
 
 class Drawing(RasterContext):
@@ -135,7 +134,7 @@ def test_the_cases_are_those_windows_ran():
     assert list(NATIVE) == CASES
 
 
-@pytest.mark.parametrize("field", DIFFERENT)
+@pytest.mark.parametrize("field", FIELDS)
 def test_the_position_is_where_windows_has_it(results, field):
     different = set()
     for number, case in enumerate(CASES):
@@ -144,4 +143,4 @@ def test_the_position_is_where_windows_has_it(results, field):
             native, ours = defined_bytes(bytes.fromhex(native)), bytes.fromhex(ours)
         if native is not None and ours != native:
             different.add(number)
-    assert different == DIFFERENT[field]
+    assert not different
