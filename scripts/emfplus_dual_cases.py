@@ -542,6 +542,9 @@ def turn(angle, scale=3.0, x=50.0, y=50.0):
 
 OUTSIDE = (-4.0, -5.0, 21.0, 23.0)
 TILT = turn(20)
+SMALL = turn(20, 1.5, 25.0, 25.0)
+CLIP = "SetClipRect", 30.0, 45.0, 40.0, 30.0, 0
+OFFSETS = (), [("SetPixelOffsetMode", 2)], [("SetPixelOffsetMode", 4)]
 
 
 @case(
@@ -602,6 +605,41 @@ TILT = turn(20)
     {"effect": "contrast", "source": OUTSIDE},
     {"effect": "contrast", "adjust": "gray"},
     {"effect": "contrast", "times": 2, "glass": True, "before": [("SetClipRect", 14.0, 14.0, 6.0, 6.0, 0)]},
+    # From an area of which only some lies on the image
+    *({"source": (0.0, 0.0, float(size), size + 14.0)} for size in range(11, 41)),
+    *({"source": (-4.0, -5.0, float(size), size + 15.0), "at": (2, 0, 0, 1.5, 20, 20)} for size in range(15, 31)),
+    *({"source": (-size, -size, 21.0, 23.0), "at": (0.7, 0, 0, 1.3, 20, 20)} for size in (1.0, 2.0, 3.0, 5.0, 7.0)),
+    *(
+        {"source": (-3.0, -4.0, float(size), size + 2.0), "at": (across, 0, 0, down, 90, 90)}
+        for size in (16, 17, 19)
+        for across, down in ((-2, -1), (-1.5, -2.5), (-0.7, 1.3), (1.3, -0.7))
+    ),
+    *({"source": OUTSIDE, "at": (2, 0, 0, 2, 20, 20), "before": [("SetInterpolationMode", mode)]} for mode in (5, 7)),
+    *({"source": OUTSIDE, "at": (2, 0, 0, 2, 20, 20), "before": [("SetPixelOffsetMode", mode)]} for mode in (2, 4)),
+    {"source": (0.0, 0.0, 16.0, 32.0), "at": (-1.5, 0, 0, -1.5, 90, 90)},
+    {"source": (3.0, 4.0, 14.0, 9.0), "at": (-2, 0, 0, -2, 90, 90)},
+    # Turned, with a world or a page of its own, and a clip that is older than the world or is no single shape
+    *({"at": SMALL, "before": [("ScaleWorldTransform", 2.0, 2.0, 0), *mode]} for mode in OFFSETS),
+    *({"before": [("RotateWorldTransform", 30.0, 0), *mode]} for mode in OFFSETS),
+    *({"at": SMALL, "before": [("SetPageUnit", POINT), *mode]} for mode in OFFSETS),
+    *({"at": SMALL, "before": [CLIP, ("ScaleWorldTransform", 2.0, 2.0, 0), *mode]} for mode in OFFSETS),
+    *({"at": SMALL, "before": [("ScaleWorldTransform", 2.0, 2.0, 0), CLIP, *mode]} for mode in OFFSETS),
+    {"at": SMALL, "before": [CLIP, ("RotateWorldTransform", 10.0, 0)]},
+    {"at": SMALL, "before": [("RotateWorldTransform", 10.0, 0), CLIP]},
+    {"at": SMALL, "before": [("RotateWorldTransform", 10.0, 0), CLIP, ("ResetWorldTransform",)]},
+    {"at": SMALL, "before": [CLIP, ("SetPageUnit", POINT)]},
+    {"at": SMALL, "before": [("SetPageUnit", POINT), CLIP]},
+    {"at": SMALL, "ellipse": True, "after": [("ScaleWorldTransform", 0.5, 2.0, 0)]},
+    {"at": SMALL, "ellipse": True, "after": [("RotateWorldTransform", 10.0, 0)]},
+    {"at": SMALL, "ellipse": True, "before": [("RotateWorldTransform", 10.0, 0)]},
+    {"at": SMALL, "ellipse": True, "after": [("TranslateClip", 5.0, 7.0)]},
+    {"at": TILT, "ellipse": True, "before": [("SetPixelOffsetMode", 4)]},
+    *({"at": TILT, "before": [CLIP, ("SetClipRect", 40.0, 40.0, 30.0, 30.0, mode)]} for mode in range(1, 6)),
+    {"at": TILT, "before": [("SetClipRect", 40.0, 40.0, 30.0, 30.0, 4)]},
+    {"at": TILT, "before": [CLIP, ("SetClipRect", 40.0, 40.0, 30.0, 30.0, 3), ("ScaleWorldTransform", 1.0, 0.5, 0)]},
+    {"at": TILT, "ellipse": True, "after": [("SetClipRect", 40.0, 40.0, 30.0, 30.0, 2)]},
+    {"at": TILT, "times": 2, "before": [("SetClipRect", 100.0, 100.0, 5.0, 5.0, 0)], "after": [CLIP]},
+    {"at": TILT, "wrap": 4, "before": [CLIP]},
 )
 def drawn(
     gp,
@@ -615,6 +653,7 @@ def drawn(
     effect=None,
     before=(),
     ellipse=False,
+    after=(),
     times=1,
 ):
     for call, *values in before:
@@ -623,6 +662,8 @@ def drawn(
         path = gp.make("CreatePath", 0)
         gp("AddPathEllipse", path, 30.0, 45.0, 40.0, 30.0)
         gp("SetClipPath", g, path, 0)
+    for call, *values in after:
+        gp(call, g, *values)
     image = grid(gp, glass)
     attributes = None
     if wrap is not None or adjust:
