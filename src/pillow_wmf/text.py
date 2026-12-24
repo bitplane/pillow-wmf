@@ -25,6 +25,7 @@ from .bitmap_font import (
     height_cost,
     is_control,
 )
+from .characters import WORD_JOINER
 from .constants import DEVICE_DEFAULT_FONT
 from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
@@ -1102,6 +1103,11 @@ class FontRun:
     def is_break(self, index):
         return self.primary.is_break(index)
 
+    def breaks(self, character):
+        if not self.primary.breaks(character) or ord(character) == self.break_character:
+            return ord(character) == self.break_character
+        return not self.fallbacks and self._language_pack_fallback(character) is None
+
     def glyph(self, character, max_pixels):
         return self.shape(character, max_pixels)[0]
 
@@ -1180,7 +1186,7 @@ class FontRun:
     def _language_pack_fallback(self, character):
         """The run drawing a character the language pack does not find in a strike; None for the strike's own."""
         strike = self.primary
-        if not strike.scripted or is_control(character) or private_use(ord(character)):
+        if not strike.scripted or is_control(character) or private_use(ord(character)) or character == WORD_JOINER:
             return None
         if strike.finds(character):
             return None

@@ -71,7 +71,7 @@ from .bidi import VARIATIONS, combining, level_runs, mirrored, zero_width
 from .bidi_classes import KINDS, LATIN, Shape, Trait, kind_of
 from .bitmap_font import is_control
 from .budget import charge_bitmap_work
-from .characters import CIRCLE, GRAPHEME_JOINER, JOINERS, VARIATION_SELECTORS, ZERO_WIDTH_SPACE
+from .characters import CIRCLE, GRAPHEME_JOINER, JOINERS, VARIATION_SELECTORS, WORD_JOINER, ZERO_WIDTH_SPACE
 from .constants import ETO_OPAQUE, GM_ADVANCED, TA_BASELINE
 from .joining import joining_type
 from .mapping import rounded
@@ -375,7 +375,7 @@ def has_complex(characters, face, spaced=False):
             return True
         if character in _EASTERN_MARKS and (face.turned is not None or not face.cmap.get(ord(character))):
             return True
-        if not face.outline and zero_width(character) and character != ZERO_WIDTH_SPACE:
+        if not face.outline and (zero_width(character) or character == WORD_JOINER):
             return True
         if engine:
             if _is_mark(character) or character in SARA_AM:
@@ -812,7 +812,7 @@ class Strike:
         """A glyph's cached logical width."""
         if glyph not in self._widths:
             if self.context.general_text(self.request):
-                layout = self.context.plain_text((0, 0), GlyphIndices((glyph,)), self, BASELINE)
+                layout = self.context.unjustified().plain_text((0, 0), GlyphIndices((glyph,)), self, BASELINE)
                 width = (layout.widths or layout.extents)[0]
                 if self.face.outline and not self.context.mapping.rotated and self.request.orientation % 1800 == 0:
                     # Along the page it is converted as below, one of whole pixels if the line runs along it too.
@@ -1207,6 +1207,8 @@ class ComplexRun:
             return self._digits
         if self.strike.face.turned and script in (*_EASTERN, HANGUL):
             return None if character in _EASTERN_MARKS else False
+        if character == WORD_JOINER and not self.strike.face.outline:
+            return None
         letter = script not in ENGINES and character < "\U00010000" and self.strike.face.outline
         lacked = letter and _lacks(character, self.strike.face)
         if not lacked and (joining_type(character) == "T" or zero_width(character) or character in VARIATIONS):
@@ -1310,6 +1312,15 @@ class ComplexRun:
             )
         ):
             item = self._shape_plain(strike, text, indices, backward)
+            if not (backward or strike.face.outline) and any(map(zero_width, text)):
+                # GDI measures such an item as it does other text, without the characters that have no width.
+                shown = [index for index, one in enumerate(text) if not zero_width(one)]
+                if shown:
+                    whole = self._shape_raw(strike, "".join(text[index] for index in shown), shown)
+                    item.advances = [0] * len(text)
+                    for index, width in zip(shown, whole.advances, strict=True):
+                        item.advances[index] = width
+                    item.width = sum(item.advances)
             item.ruled = script == COMMON
             return item
         return self._shape_raw(strike, text, indices)
@@ -1558,9 +1569,14 @@ class ComplexRun:
     def _draw(self, context, items, point, alignment):
         """Lay out the items of one call at a logical point, as ``context`` draws it."""
         item, strike = items[0], items[0].strike
-        if not strike.face.outline and all(zero_width(self.characters[index]) for index in item.characters):
-            # The space of such a font can have ink.
-            return TextLayout()
+        if item.alone and not strike.face.outline and all(zero_width(self.characters[one]) for one in item.characters):
+            # The space of such a font can have ink. Only a turned one is drawn, and only where nothing else is.
+            turned = context.mapping.rotated or strike.request.escapement or strike.request.orientation
+            if len(self.items) > 1:
+                return TextLayout()
+            if not turned:
+                space = context.plain_text(point, UnicodeText(" "), self.fallback or strike, alignment, (0,))
+                return replace(space, glyphs=())
         if item.text is not None:
             return context.plain_text(point, UnicodeText(item.text), strike, alignment, item.drawn)
         glyphs, advances, offsets = [], [], []

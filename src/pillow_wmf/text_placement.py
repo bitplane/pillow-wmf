@@ -50,7 +50,7 @@ def break_places(font, characters, glyph_indices):
     """Whether justification widens each glyph of a run, of characters or else of glyph indices."""
     if glyph_indices is not None:
         return [font.is_break(index) for index in glyph_indices]
-    return [ord(character) == font.break_character for character in characters]
+    return [font.breaks(character) for character in characters]
 
 
 def _kind(font, escapement, advances, vertical_advances):

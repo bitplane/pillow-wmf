@@ -508,6 +508,13 @@ class CodedGlyphs(RealizedFont):
         """A glyph index is a byte code; one that stands for no character draws the default character."""
         return index if index - self.font.first_char + 1 in self._slots else self.default_code
 
+    def breaks(self, character):
+        """Whether justification widens a character: also one that the font lacks, if its space stands in for that."""
+        if super().breaks(character):
+            return True
+        lacked = self.character_code(character) is None and not is_control(character)
+        return lacked and self.default_code == self.character_code(chr(self.break_character))
+
     def is_break(self, index):
         """Whether a glyph index is the break character's."""
         return index - self.font.first_char + 1 == self.cmap.get(self.break_character)
