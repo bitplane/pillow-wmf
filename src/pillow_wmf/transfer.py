@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
-from functools import reduce
+from functools import cache, reduce
 from typing import TYPE_CHECKING, Protocol
 
 from PIL import Image, ImageChops
@@ -34,7 +34,7 @@ from .palette import LogicalPalette, PaletteIndex, logical_color
 from .sources import Source
 from .surface import Surface
 from .turned_bits import TurnedBits, parallelogram
-from .turned_transfer import Placement, SmoothedPicture, TurnedColors, TurnedPicture, TurnedTransfer
+from .turned_transfer import SHOWN, Placement, SmoothedPicture, TurnedColors, TurnedPicture, TurnedTransfer
 
 if TYPE_CHECKING:
     from .raster_paint import RasterPainter
@@ -101,8 +101,8 @@ class SourceTransfer:
     operation: int
     # A rectangle to draw in where it is outside the source too, as if that were black there.
     pad_bounds: tuple[int, int, int, int] | None = None
-    # A test of source positions, and the ROP3 where it fails.
-    mask: tuple[Callable[[int, int], bool], int] | None = None
+    # A mask that is read at source positions, and the ROP3 where it is 0.
+    mask: tuple[TransferMask, int] | None = None
     # A stretch mode, if not the DC's.
     mode: int | None = None
     # ``blend(source, destination, x, y)`` gives each pixel that a copy writes.
@@ -138,10 +138,31 @@ class TransferMask:
     bitmap: DIBLayout
     left: int
     top: int
+    # Which way it goes along x and y from there: 1, or -1 if it is mirrored.
+    steps: tuple[int, int] = (1, 1)
+
+    def row_reader(self, columns: Iterable[int | None]) -> Callable[[int | None], bytes]:
+        """A function from a row of the transfer to a byte for each of these columns of it: 255 if the mask is 1.
+
+        It is 0 all around, and for None.
+        """
+        width, height = self.bitmap.width, self.bitmap.height
+        places = [width if x is None else self.left + x * self.steps[0] for x in columns]
+        places = [x if 0 <= x < width else width for x in places]
+
+        @cache  # Enlargements and patterns repeat rows, which may be far wider than what is read of them.
+        def read(y):
+            y = height if y is None else self.top + y * self.steps[1]
+            if not 0 <= y < height:
+                return bytes(len(places))
+            row = self.bitmap.bit_row(y) + b"\0"
+            return bytes([row[x] for x in places])
+
+        return read
 
     def selects(self, x, y) -> bool:
         """Whether the mask is 1 for a pixel this far into the transfer; it is 0 all around."""
-        x, y = x + self.left, y + self.top
+        x, y = self.left + x * self.steps[0], self.top + y * self.steps[1]
         return 0 <= x < self.bitmap.width and 0 <= y < self.bitmap.height and self.bitmap.index(x, y) == 1
 
     def opacity(self, left, top):
@@ -200,18 +221,17 @@ class MaskedPattern:
             return
         window = left, top, right, bottom = clip.bounds
         offset_x, offset_y = offset_x + left - box[0], offset_y + top - box[1]
-        bits = turned.rows(window, (offset_x, offset_y)) if turned is not None else None
-        operations = pattern_rop2(self.background), pattern_rop2(self.foreground)
+        if turned is not None:
+            bits = turned.rows(window, (offset_x, offset_y))
+        else:
+            columns = range(left - box[0], right - box[0])
+            read = TransferMask(mask.bitmap, 0, 0).row_reader((x + offset_x) % across for x in columns)
         for y in range(top, bottom):
             charge_painting(right - left)
+            marks = bits[y - top].translate(SHOWN) if turned is not None else read((y - box[1] + offset_y) % down)
             for start, end in clip.spans(y):
-                for x in range(start, end):
-                    if bits is not None:
-                        bit = bits[y - top][x - left]
-                    else:
-                        bit = mask.bitmap.index((x - box[0] + offset_x) % across, (y - box[1] + offset_y) % down)
-                    color = painter.brush_color_at(x, y, state.brush, opaque=True)
-                    painter.pixel(x, y, color, operation=operations[bit])
+                part = marks[start - left : end - left]
+                painter.rop_run(y, start, bytes(3 * len(part)), self.foreground, part, self.background)
 
 
 def device_indexes(layout) -> bool:
@@ -632,17 +652,13 @@ class TransferPreparation:
         if a["mask"] is None:
             return transfer
         mask = self._mask(a, (sw, sh))
-        flip_x, flip_y = width < 0, height < 0
-
-        def sample(u, v):
-            u, v = u - a["src_x"], v - a["src_y"]
-            if flip_x:
-                u = sw - 1 - u
-            if flip_y:
-                v = sh - 1 - v
-            return mask.selects(u, v)
-
-        return replace(transfer, mask=(sample, 0x00AA0029))
+        left, top = mask.left - a["src_x"], mask.top - a["src_y"]
+        steps = 1, 1
+        if width < 0:
+            left, steps = mask.left + sw - 1 + a["src_x"], (-1, 1)
+        if height < 0:
+            top, steps = mask.top + sh - 1 + a["src_y"], (steps[0], -1)
+        return replace(transfer, mask=(TransferMask(mask.bitmap, left, top, steps), 0x00AA0029))
 
     def mask_blt(self, a) -> Transfer:
         """MAKEROP4 packs the background ROP3's table in the high byte."""
@@ -679,10 +695,8 @@ class TransferPreparation:
             bounds += (bounds[0] + horizontal.length, bounds[1] + vertical.length)
             transfer = replace(transfer, pad_bounds=bounds)
 
-        def sample(x, y):
-            return mask.selects(x - a["src_x"], y - a["src_y"])
-
-        return replace(transfer, operation=foreground, mask=(sample, background))
+        mask = replace(mask, left=mask.left - a["src_x"], top=mask.top - a["src_y"])
+        return replace(transfer, operation=foreground, mask=(mask, background))
 
     def _masked_pattern(self, a, foreground, background) -> Transfer:
         """A MaskBlt that reads no source, which may be a damaged one or none."""
