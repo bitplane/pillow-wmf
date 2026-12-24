@@ -7,6 +7,7 @@ more of kerning_font.py. Most cells show their layout rectangle by its corners.
 """
 
 from functools import partial
+from itertools import product
 
 from arabic_font import FAMILY as ARABIC
 from arabic_font import LEGACY_FAMILY as LEGACY
@@ -14,6 +15,7 @@ from arabic_font import MARKS_FAMILY as JOINED
 from arabic_font import NUMBERS_FAMILY
 from bidi_font import FAMILY as BIDI
 from cff_font import FAMILY as CFF
+from cff_font import STEMS_FAMILY as CFF_STEMS
 from dbcs_cases import EXTENDED_FAMILY as EASTERN
 from emfplus_fixtures import picture
 from emfplus_text_fixtures import (
@@ -1898,6 +1900,28 @@ def lao(sheet):
             sheet.string(text, (2 + 21 * column, 1 + 21 * row, 0, 0), 10.0, family=LAO, **TIGHT)
 
 
+def postscript_smooth(sheet):
+    """Smoothed letters with PostScript outlines, plain and bold, which Windows makes wider at small sizes.
+
+    The lower lines have a font that gives the width of its stems. The last letters are bold in ClearType.
+    """
+    lines = (
+        (CFF, SMOOTH, (7, 8, 10, 12), (0, FontStyle.BOLD)),
+        (CFF, SMOOTH, (18, 22, 14), (0, FontStyle.BOLD)),
+        (CFF_STEMS, SMOOTH_FITTED, (7, 9, 11, 13), (0, FontStyle.BOLD)),
+        (CFF_STEMS, SMOOTH_FITTED, (17, 20, 15), (0, FontStyle.BOLD)),
+        (CFF, CLEAR, (8, 11, 13, 16, 19, 26), (FontStyle.BOLD,)),
+    )
+    y = 1
+    for family, hint, sizes, styles in lines:
+        sheet.hint(hint)
+        x = 1
+        for size, style in product(sizes, styles):
+            sheet.string("BA", (x + size // 20 + 1, y, 0, 0), float(size), style=style, family=family, **TIGHT)
+            x += size * 21 // 20 + 4
+        y += max(sizes) * 6 // 5 + 1
+
+
 def devanagari(sheet):
     """Devanagari: the vowel sign i moved before its consonants, half forms, reph, ra below, conjuncts and marks.
 
@@ -2808,6 +2832,7 @@ SHEETS = {
     "arabic-numbers": arabic_numbers,
     "thai": thai,
     "lao": lao,
+    "postscript-smooth": postscript_smooth,
     "devanagari": devanagari,
     "indic": indic,
     "indic-more": indic_more,

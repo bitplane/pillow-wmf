@@ -156,6 +156,7 @@ STRING_FONTS = [
         "tilt-semibold-italic.ttf",
         "layout-rounded.ttf",
         "cff.otf",
+        "cff-stems.otf",
     )
 ]
 LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"

@@ -5,6 +5,8 @@ A and B repeat the layout font's shapes (``test_font.py``) as unhinted CFF
 charstrings, C is a ring of four cubic arcs around a square hole, and D, E
 and F are thin diagonal strokes, a hairline frame and a narrow wedge, so
 PostScript-outline faces can be tested against the TrueType face.
+A second font gives the width of its stems, which a rasterizer can go by when
+it makes letters of small sizes heavier, and wants gray text at all sizes.
 FontTools is a development dependency; tests use the committed OTF.
 """
 
@@ -12,6 +14,7 @@ from io import BytesIO
 from pathlib import Path
 
 FAMILY = "Pillow WMF CFF"
+STEMS_FAMILY = "Pillow WMF CFF Stems"
 FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/cff.otf"
 # Counterclockwise outer contours fill CFF outlines (the reverse of TrueType).
 POLYGONS = {
@@ -49,9 +52,10 @@ def _ring(pen):
     pen.closePath()
 
 
-def font_bytes():
+def font_bytes(family=FAMILY, private=None):
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.t2CharStringPen import T2CharStringPen
+    from fontTools.ttLib import newTable
 
     order = [".notdef", "space", "A", "B", "C", "D", "E", "F"]
     builder = FontBuilder(1000, isTTF=False)
@@ -75,17 +79,20 @@ def font_bytes():
         xs = [x for points in polygons for x, _ in points] or ([20] if name == "C" else [0])
         bearings[name] = min(xs)
     builder.setupCFF(
-        "PillowWMFCFF-Regular", {"FullName": FAMILY, "FamilyName": FAMILY, "Weight": "Regular"}, charstrings, {}
+        f"{family.replace(' ', '')}-Regular",
+        {"FullName": family, "FamilyName": family, "Weight": "Regular"},
+        charstrings,
+        private or {},
     )
     builder.setupHorizontalMetrics({name: (ADVANCES[name], bearings[name]) for name in order})
     builder.setupHorizontalHeader(ascent=800, descent=-200, lineGap=100)
     builder.setupNameTable(
         {
-            "familyName": FAMILY,
+            "familyName": family,
             "styleName": "Regular",
-            "uniqueFontIdentifier": "PillowWMFCFF-Regular-1",
-            "fullName": FAMILY,
-            "psName": "PillowWMFCFF-Regular",
+            "uniqueFontIdentifier": f"{family.replace(' ', '')}-Regular-1",
+            "fullName": family,
+            "psName": f"{family.replace(' ', '')}-Regular",
             "version": "Version 1.000",
             "licenseDescription": "Original test geometry dedicated to the public domain under CC0 1.0.",
             "licenseInfoURL": "https://creativecommons.org/publicdomain/zero/1.0/",
@@ -103,12 +110,20 @@ def font_bytes():
         ulCodePageRange2=0,
     )
     builder.setupPost()
+    if private:
+        builder.font["gasp"] = gasp = newTable("gasp")
+        gasp.version, gasp.gaspRange = 1, {0xFFFF: 0xF}
     builder.font["head"].created = builder.font["head"].modified = 3786912000
     stream = BytesIO()
     builder.save(stream)
     return stream.getvalue()
 
 
+def stems_font_bytes():
+    return font_bytes(STEMS_FAMILY, {"StdVW": 150})
+
+
 if __name__ == "__main__":
     FONT_PATH.write_bytes(font_bytes())
     print(FONT_PATH)
+    FONT_PATH.with_name("cff-stems.otf").write_bytes(stems_font_bytes())
