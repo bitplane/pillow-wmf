@@ -22,7 +22,8 @@ have none, though explicit advances space them. Uniscribe keeps a
 font's widths for as long as the process lives and for every DC where its
 text metrics and the page extents agree, so a file that draws one size of a
 font under several world transforms takes there the widths of whichever came
-first, perhaps in another file. Here each transform has its own.
+first, perhaps in another file. So it does with the scale of the places that
+the font's rules give, by the size in pixels. Here each transform has its own.
 
 An item the face cannot draw falls back to Microsoft Sans Serif, scaled so
 that neither its ascent nor its descent falls short of the face's: the same
@@ -30,25 +31,24 @@ ratio that brings either to the face's, the smaller one, at least three
 quarters, and only when it differs from one by more than about a fortieth.
 A face without OpenType Arabic layout, or without all ten digits of an
 Arabic script, cannot draw its items. One without layout for a script whose
-engine is of ``Without.OWN``, or without all ten of the digits that Uniscribe
-keeps apart from their letters (``_DIGITS_APART``), draws its own here and
-reports that Windows takes another of its fonts. Windows did so too for the
-digits of India and of Khmer in each font that it was asked about, which are
-drawn with the face's own without a report.
+engine is of ``Without.OWN``, or without all ten of a script's digits
+(``_ALL_TEN``), draws its own here and reports that Windows takes another of
+its fonts. Emoji and characters beyond U+FFFF are drawn with the font that
+Windows has for them.
 
-Explicit advances fit each item to its characters' (``uniscribe``). A run of
-one item is drawn in one call under the run's own alignment. Otherwise the
-language pack draws a space as wide as the run where the background is
-opaque, then each item transparently. It measures the run's end vector as
-the current position that space leaves from the logical origin, rounded to
-logical units, and draws each item left aligned from the run's start by
-MulDiv(offset, end, width), where offset is the advance of the items before
-it and width the run's. Neighbouring items drawn by glyph index that are not
-Arabic, nor control characters the face lacks, go to GDI in one call, in which
-one decides for others whether a glyph lies at the start of its cell or, read
-right to left, at the end (``_join_generic``). Right alignment
-starts the run its end before the reference point and centring half of it,
-truncated.
+Explicit advances fit each item to its characters' (``uniscribe``). A run that
+takes one call of GDI is drawn under the run's own alignment. Otherwise the
+language pack draws a space as wide as the run where the background is opaque,
+then each item transparently. It measures the run's end vector as the current
+position that space leaves from the logical origin, rounded to logical units,
+and draws each item left aligned from the run's start by MulDiv(offset, end,
+width), where offset is the advance of the items before it and width the run's.
+Neighbouring items drawn by glyph index that are not Arabic, nor control
+characters the face lacks, go to GDI in one call if they are read in the order
+in which they stand (``_calls``). There one decides for others whether a glyph
+lies at the start of its cell or, read right to left, at the end
+(``_join_generic``). Right alignment starts the run its end before the
+reference point and centring half of it, truncated.
 
 Every glyph goes to GDI by index with explicit steps, so any transform the
 text of an ordinary run follows serves here too.
@@ -66,7 +66,7 @@ from itertools import pairwise
 from operator import add, itemgetter, sub
 from typing import NamedTuple
 
-from .bidi import combining, level_runs, mirrored, zero_width
+from .bidi import VARIATIONS, combining, level_runs, mirrored, zero_width
 from .bidi_classes import KINDS, LATIN, Shape, Trait, kind_of
 from .budget import charge_bitmap_work
 from .constants import ETO_OPAQUE, GM_ADVANCED, TA_BASELINE
@@ -87,6 +87,18 @@ ITEM_WORK = 60_000
 BASELINE = TextAlignment(vertical=TA_BASELINE)
 FALLBACK_FACE = LANGUAGE_PACK_FACE
 ARABIC_CHARSET = 178
+# The fonts that Windows draws emoji and characters beyond U+FFFF with in one without them: the first that has it.
+_BEYOND = (
+    "Segoe UI Emoji",
+    "Segoe UI Historic",
+    "Segoe UI Symbol",
+    "Ebrima",
+    "Gadugi",
+    "Nirmala UI",
+    "SimSun-ExtB",
+    "SimSun-ExtG",
+)
+_WITH_EMOJI = frozenset(("segoe ui emoji", "segoe ui symbol"))
 # The scripts items are told apart by; others go by their Unicode names.
 ARABIC, SYRIAC, NUMBER, NEUTRAL, COMMON = "ARABIC", "SYRIAC", "number", "neutral", "common"
 PLACEHOLDER = "dotted circle"
@@ -125,6 +137,7 @@ _UNIVERSAL = {
     "TAGBANWA": ("tagb", (0x1760, 0x1780)),
     "MONGOLIAN": ("mong", (0x1800, 0x18B0), (0x11660, 0x11680)),
     "LIMBU": ("limb", (0x1900, 0x1950)),
+    "TAI LE": ("tale", (0x1950, 0x1980)),
     "BUGINESE": ("bugi", (0x1A00, 0x1A20)),
     "TAI THAM": ("lana", (0x1A20, 0x1AB0)),
     "BALINESE": ("bali", (0x1B00, 0x1B80)),
@@ -167,9 +180,22 @@ _DIGITS_APART = {
         ("KAYAH LI", 0xA900),
     )
 }
+# The digits that Windows takes from another font unless a font has all ten, by the first of them. It takes only those
+# that are missing for Sinhala, Tibetan, Myanmar, N'Ko and Balinese.
+_ALL_TEN = {zero: script for script, zero in _DIGITS_APART.items()} | {
+    zero: script + _OWN_DIGITS
+    for script, zero in (
+        *zip(_INDIAN, range(0x966, 0xDE6, 0x80), strict=True),
+        ("THAI", 0xE50),
+        ("LAO", 0xED0),
+        (KHMER, 0x17E0),
+    )
+}
 _WESTERN_SIGNS = "\ua92e\ua9cf"
 _KHMER_DIGITS = "\u17d3\u17e0\u17e1\u17e2\u17e3\u17e4\u17e5\u17e6\u17e7\u17e8\u17e9"
 _CIRCLE, _GRAPHEME_JOINER = "\u25cc\u034f"
+# The scripts of which a letter with a mark makes an item of its own, shaped as if it were Latin.
+_MARKED_APART = frozenset(("GREEK", "CYRILLIC", "ARMENIAN", "GEORGIAN"))
 _WITH_VARIATIONS = frozenset((SINHALA, KHMER, MYANMAR, HANGUL, PLACEHOLDER, *_UNIVERSAL))
 _WITH_DANDAS = frozenset((*_INDIAN, "LIMBU", "SYLOTI NAGRI", "MEETEI MAYEK", "GRANTHA"))
 _DANDAS, _CARRIERS = "\u0964\u0965", " " + _CIRCLE
@@ -218,15 +244,13 @@ def _script(character):
 
 
 def _whole(characters):
-    """The characters of a text, each surrogate of one that ``gdi_universal`` shapes as the whole character."""
+    """The characters of a text, each surrogate of one beyond U+FFFF as the whole character."""
     result = list(characters)
     if max(result, default="") < "\ud800":
         return result
     for index, (high, low) in enumerate(pairwise(result)):
         if "\ud800" <= high < "\udc00" <= low < "\ue000":
-            code = 0x10000 + (ord(high) - 0xD800 << 10) + ord(low) - 0xDC00
-            if code >> 4 in _BY_ROW:
-                result[index : index + 2] = [chr(code)] * 2
+            result[index : index + 2] = [chr(0x10000 + (ord(high) - 0xD800 << 10) + ord(low) - 0xDC00)] * 2
     return result
 
 
@@ -258,16 +282,18 @@ def _scripts_along(characters):
 def has_complex(characters, face, spaced=False):
     """Whether a run is laid out here: one with letters that join, with marks, or that the layout of ``face`` changes.
 
+    So is one with a character beyond U+FFFF, which is one glyph and may come from another font.
+
     Letters of the other scripts in ``ENGINES`` are drawn like any others without these. But explicit advances
     (``spaced``) don't part the letters of India in a face that has layout for them, nor the jamo of Hangul in any.
     """
-    others = set()
-    for character, script in zip(_whole(characters), _scripts_along(characters), strict=True):
+    others, along = set(), _scripts_along(characters)
+    for character, script in zip(_whole(characters), along, strict=True):
         engine = ENGINES.get(script)
-        if script in _DIGITS or _presentation_form(character) or (engine and engine.joins):
+        if script in _DIGITS or character > "\uffff" or _presentation_form(character) or (engine and engine.joins):
             return True
         if engine:
-            if _is_mark(character) or character in SARA_AM or character > "\uffff":
+            if _is_mark(character) or character in SARA_AM:
                 return True
             others.add(script)
     if "THAI" in others and ZERO_WIDTH_SPACE in characters:
@@ -276,25 +302,61 @@ def has_complex(characters, face, spaced=False):
     syllables = [ENGINES[script] for script in others if ENGINES[script].syllables]
     if syllables and any(joiner in characters for joiner in JOINERS):
         return True
+    plain = {_plain_engine(script, face, characters) for script in {*along} - ENGINES.keys()} if face.outline else ()
+    if any(engine and engine.changes(face, characters) for engine in plain):
+        return True
     if spaced and (any(map(_is_jamo, characters)) or any(engine.shaper(face) for engine in syllables)):
+        return True
+    if spaced and "HEBREW" in others and any(_replaces(engine, face) for engine in (ENGINES["HEBREW"], WESTERN_ENGINE)):
         return True
     return any(ENGINES[script].changes(face, characters) for script in others)
 
 
+def _replaces(engine, face):
+    """Whether a face has substitutions for a script, and its engine uses the layout."""
+    return engine.tag in face.substituted_scripts and engine.shaper(face) is not None
+
+
+def _plain_engine(script, face, text):
+    """What lays out an item of letters, digits or signs that need no layout, or None in a face without any for them.
+
+    A layout without substitutions still places marks after a letter.
+    """
+    if script == CONTROL or script in _DIGITS:
+        return None
+    engine = PLAIN_ENGINES.get(script, WESTERN_ENGINE)
+    used = engine.tag in face.substituted_scripts or any(zero_width(one) or _is_mark(one) for one in text[1:])
+    return engine if used and engine.shaper(face) else None
+
+
 def lacking(characters, face):
-    """What an outline face lacks, for which Windows takes letters or digits of a text from another, though it has them."""
+    """What a face lacks, for which Windows takes letters or digits of a text from another, though it has them."""
+    if not face.outline:
+        return []
     along = zip(_whole(characters), _scripts_along(characters), strict=True)
-    scripts = dict.fromkeys(script for character, script in along if ord(character) in face.cmap)
-    return [lack for lack in (_lack(script, face) for script in scripts) if lack]
+    own = [(character, script) for character, script in along if ord(character) in face.cmap]
+    # The digits of Myanmar need no layout, and those of Sinhala do, though they are items apart from the letters.
+    scripts = dict.fromkeys(
+        SINHALA if "\u0de6" <= character <= "\u0def" else script
+        for character, script in own
+        if script != MYANMAR or not character.isdecimal()
+    )
+    lacks = [_lack(script, face) for script in scripts] + [_lacking_digits(character, face) for character, _ in own]
+    return [*dict.fromkeys(filter(None, lacks))]
 
 
 def _lack(script, face):
-    engine, zero = ENGINES.get(script), _DIGITS_APART.get(script)
+    engine = ENGINES.get(script)
     if engine and engine.without == Without.OWN and engine.shaper(face) is None:
         return f"no {script.title()} layout"
-    if zero and not all(face.cmap.get(digit) for digit in range(zero, zero + 10)):
-        return f"not all {script.title()}"
     return None
+
+
+def _lacking_digits(character, face):
+    zero = ord(character) - unicodedata.digit(character, 0)
+    if zero not in _ALL_TEN or all(face.cmap.get(digit) for digit in range(zero, zero + 10)):
+        return None
+    return f"not all {_ALL_TEN[zero].title()}"
 
 
 def _is_jamo(character):
@@ -357,6 +419,11 @@ def itemize_letters(characters, indices):
     for index, script in zip(indices, _scripts_along(characters[index] for index in indices), strict=True):
         apart = script in ENGINES and ENGINES[script].syllables
         if letters and unicodedata.combining(characters[index]) and not apart:
+            owner, members = letters[-1]
+            if owner in _MARKED_APART:
+                del letters[-1]
+                letters += [(owner, members[:-1])] if members[1:] else []
+                letters.append((COMMON, members[-1:]))
             letters[-1][1].append(index)
         else:
             letters.append((script, [index]))
@@ -501,8 +568,10 @@ class _Strike:
         """The em in pixels that GPOS values scale to, from the logical TEXTMETRIC height and widths."""
         context, font, request = self.context, self.font.primary, self.request
         sy = abs(Fraction(context.mapping.linear_scale[1]))
-        pixels = font.ascent + font.descent
-        height, leading = (rounded(value / sy) for value in (pixels, pixels - font.pixels_per_em))
+        pixels, em = font.ascent + font.descent, font.pixels_per_em
+        if self.face.outline and request.height:
+            em = self.face.em_height(request.height, sy)  # Between two whole ones, unlike the glyphs'.
+        height, leading = (rounded(value / sy) for value in (pixels, pixels - em))
         window, viewport = context.mapping.extents
         if context.general_text(request) and request.height:
             # A turned or sheared cell's leading leaves the em as requested.
@@ -680,6 +749,31 @@ ENGINES = {
         for script, (tag, *_) in _UNIVERSAL.items()
     },
 }
+# What a face's layout does for letters that stand as they are without one, by the script of an item. Windows doesn't
+# apply what a face has for Coptic, Vai, Gothic or Deseret: they get its rules for Latin, like all others.
+PLAIN_ENGINES = {
+    script: _Engine(tag, _apart("latin"), Without.ENGINE)
+    for script, tag in {
+        "GREEK": "grek",
+        "CYRILLIC": "cyrl",
+        "ARMENIAN": "armn",
+        "GEORGIAN": "geor",
+        "CJK": "hani",
+        "HIRAGANA": "kana",
+        "KATAKANA": "kana",
+        "KATAKANA-HIRAGANA": "kana",
+        "BOPOMOFO": "bopo",
+        "ETHIOPIC": "ethi",
+        "CHEROKEE": "cher",
+        "CANADIAN": "cans",
+        "OGHAM": "ogam",
+        "RUNIC": "runr",
+        "YI": "yi  ",
+        "LISU": "lisu",
+        "NEW": "talu",
+    }.items()
+}
+WESTERN_ENGINE = _Engine("latn", _apart("latin"), Without.ENGINE)
 
 
 class ComplexRun:
@@ -695,7 +789,7 @@ class ComplexRun:
         self.opaque = bool(run.options & ETO_OPAQUE)
         self.explicit = list(run.advances)
         self.strike = _Strike(context, request, run.face)
-        self._fallback = None
+        self._fallback, self._others = None, {}
         runs = level_runs(characters, reversed_reading)
         self.items = [item for backward, clusters, control in runs for item in self._items(backward, clusters, control)]
         if self.explicit:
@@ -714,23 +808,25 @@ class ComplexRun:
         Beside scripts of ``gdi_universal`` those with letters take it too: from
         an item on their right if that is read from the right or lies at the
         far ends. One that is right of the item before it lies at the near ends.
+        So do letters beside an item of others for which the face has rules.
         """
         order = sorted(range(len(self.items)), key=lambda place: self.items[place].characters[0])
         universal = any(ord(character) >> 4 in _BY_ROW for character in self.whole)
-        before = None
+        before, after_letters = None, False
         for place in order:
             item = self.items[place]
             letters = any(unicodedata.bidirectional(self.characters[index]) in ("L", "R") for index in item.characters)
-            apart = item.arabic or item.alone or item.text is not None or item.strike is not self.strike
-            if apart or (letters and not universal):
+            earlier = None if before is None else self.items[before]
+            if self._apart(item):
                 before = None
                 continue
-            earlier = None if before is None else self.items[before]
-            if earlier and universal and place == before + 1:
-                item.trailing = False
-            elif earlier and abs(before - place) == 1 and (not universal or earlier.backward or earlier.trailing):
-                item.trailing = earlier.trailing
-            before = place
+            beside = universal or item.ruled or (earlier is not None and earlier.ruled)
+            if earlier and (beside or not (letters or after_letters)):
+                if beside and place == before + 1:
+                    item.trailing = False
+                elif abs(before - place) == 1 and (not beside or earlier.backward or earlier.trailing):
+                    item.trailing = earlier.trailing
+            before, after_letters = place, letters
 
     def _items(self, backward, clusters, control):
         """The items of one level, in visual order."""
@@ -754,31 +850,36 @@ class ComplexRun:
                 if pieces and missing in (None, pieces[-1][0]):
                     pieces[-1][1].append(index)
                 else:
-                    pieces.append((bool(missing), [index]))
+                    pieces.append((missing or False, [index]))
             items += [self._shape(backward, script, *piece) for piece in pieces]
         return items[::-1] if backward else items
 
     def _scripts(self, backward, clusters):
         """The items of one level; see ``itemize``. The letters of some scripts are of the same kind as western ones."""
         indices = [index for cluster in clusters for index in cluster.indices]
-        scripts = ENGINES.keys() & _scripts_along(self.characters[index] for index in indices)
-        syllables = any(ENGINES[script].syllables for script in scripts)
-        if syllables or (not backward and scripts & {"THAI", "LAO"}):
+        scripts = {*_scripts_along(self.characters[index] for index in indices)}
+        syllables = any(ENGINES[script].syllables for script in scripts & ENGINES.keys())
+        if syllables or (not backward and scripts & {"THAI", "LAO", *PLAIN_ENGINES}):
             return itemize_letters(self.characters, indices)
         return itemize(self.characters, clusters)
 
     def _missing(self, script, index):
-        """Whether the fallback face draws a character; None where it goes with the one before it."""
+        """Whether the fallback face draws a character, or the strike of another that does.
+
+        None where it goes with the one before it.
+        """
         character = self.whole[index]
         if character > "\uffff" and self.characters[index] >= "\udc00":
             return None
         if script in _DIGITS:
             return not all(self.strike.cmap.get(ord(digit)) for digit in _DIGITS[script])
-        if joining_type(character) == "T" or zero_width(character):
+        if joining_type(character) == "T" or zero_width(character) or character in VARIATIONS:
             return None
         if script in ENGINES and ENGINES[script].syllables and _is_mark(character):
             return None
-        return not self.strike.cmap.get(ord(character))
+        if (character > "\uffff" or unicodedata.category(character) == "So") and (other := self._other(character)):
+            return other
+        return not self.strike.cmap.get(ord(character)) and (character < "\U00010000" or script in ENGINES)
 
     def _only_fallback_has(self, script, index):
         """Whether a mark of a script whose letters do not join is in the fallback face and not in the run's."""
@@ -794,10 +895,10 @@ class ComplexRun:
         shaper = engine and engine.shaper(strike.face)
         if engine and shaper is None and not missing:
             missing = engine.without == Without.FALLBACK
-        if not missing and (lack := _lack(script, strike.face)):
+        for lack in () if missing else lacking(text, strike.face):
             self.context.fonts.report_unshaped(strike.request, strike.face, lack)
         if missing:
-            fallback = self.fallback
+            fallback = self.fallback if missing is True else missing
             strike = fallback or strike
             shaper = engine and fallback and engine.shaper(fallback.face)
         if backward and script == HANGUL:
@@ -806,8 +907,17 @@ class ComplexRun:
             backward = True  # Signs without a letter are of no direction, but its engine shows them from right to left.
         if backward:
             text = "".join(map(mirrored, text))
+        ruled = False
+        if engine is None and strike.face.outline:
+            engine = _plain_engine(script, strike.face, text)
+            shaper = engine and engine.shaper(strike.face)
+            ruled = shaper is not None
+            if engine is None and max(_whole(text)) > "\uffff":
+                engine = WESTERN_ENGINE
         if shaper or (engine and engine.without == Without.ENGINE):
-            return self._shape_with(engine, shaper, strike, text, indices, backward)
+            item = self._shape_with(engine, shaper, strike, text, indices, backward)
+            item.ruled = ruled
+            return item
         if script == CONTROL:
             alone = not all(strike.cmap.get(ord(character)) for character in text)
             if backward or not alone or all(map(zero_width, text)):
@@ -928,21 +1038,48 @@ class ComplexRun:
                 request, face_name=FALLBACK_FACE, charset=ARABIC_CHARSET, underline=False, strikeout=False
             )
             face = self.context.fonts.arabic_fallback(request, self.characters, self.strike.face)
-            if face is None:
-                self._fallback = ()
-            else:
-                strike = _Strike(self.context, request, face)
-                ratio = self._fallback_ratio(strike)
-                if ratio != 1024:
-                    # A stock font's logical size may be a fraction of a unit.
-                    height, width = (
-                        int(size * ratio / 1024) if size.denominator == 1 else size * ratio / 1024
-                        for size in (request.height, request.width)
-                    )
-                    request = replace(request, height=height, width=width)
-                    strike = _Strike(self.context, request, face)
-                self._fallback = strike
+            self._fallback = () if face is None else self._scaled(request, face)
         return self._fallback or None
+
+    def _other(self, character):
+        """The strike of the face that draws a symbol or a character beyond U+FFFF; None where the run's own does.
+
+        Windows takes emoji from their font even if the run's has them, unless that is one of its own two for symbols.
+        """
+        if character not in self._others:
+            self._others[character] = self._found(character)
+        return self._others[character]
+
+    def _found(self, character):
+        fonts, own, code = self.context.fonts, self.strike, ord(character)
+        emoji = unicodedata.category(character) == "So" and own.face.family.casefold() not in _WITH_EMOJI
+        has = own.cmap.get(code)
+        request = replace(own.request, charset=1, underline=False, strikeout=False)
+        for family in _BEYOND[: 1 if emoji else 0] if has else _BEYOND:
+            face = fonts.installed_face(family, request)
+            if face and face.cmap.get(code):
+                return self._scaled(replace(request, face_name=family), face)
+        if has:
+            return None
+        face = fonts.covering_face(request, code)
+        if face is None:
+            fonts.report_missing(own.request, own.face)
+            return None
+        fonts.report_fallback(own.request, face)
+        return self._scaled(replace(request, face_name=face.family), face)
+
+    def _scaled(self, request, face):
+        """The strike of a face that Uniscribe falls back to, scaled to the run's."""
+        strike = _Strike(self.context, request, face)
+        ratio = self._fallback_ratio(strike)
+        if ratio == 1024:
+            return strike
+        # A stock font's logical size may be a fraction of a unit.
+        height, width = (
+            int(size * ratio / 1024) if size.denominator == 1 else size * ratio / 1024
+            for size in (request.height, request.width)
+        )
+        return _Strike(self.context, replace(request, height=height, width=width), face)
 
     def _fallback_ratio(self, strike):
         """The fallback's size over the face's, in 1024ths."""
@@ -960,20 +1097,44 @@ class ComplexRun:
             return 1024
         return max(ratio, 768)
 
-    def _draw(self, context, item, point, alignment):
-        """Lay out one item at a logical point, as ``context`` draws it."""
-        strike = item.strike
+    def _apart(self, item):
+        """Whether an item goes to GDI in a call of its own."""
+        return item.arabic or item.alone or item.text is not None or item.strike is not self.strike
+
+    def _calls(self):
+        """The items in visual order, those that GDI draws in one call together: neighbours that are read in that order."""
+        calls = []
+        for before, item in zip((None, *self.items), self.items, strict=False):
+            if before is None or self._apart(before) or self._apart(item) or item.characters[0] < before.characters[0]:
+                calls.append([])
+            calls[-1].append(item)
+        return calls
+
+    def _draw(self, context, items, point, alignment):
+        """Lay out the items of one call at a logical point, as ``context`` draws it."""
+        item, strike = items[0], items[0].strike
         if item.text is not None:
             return context.plain_text(point, UnicodeText(item.text), strike, alignment, item.drawn)
-        glyphs, widths, advances = item.glyphs, item.advances, item.drawn
-        offsets = item.offsets or [(0, 0)] * len(glyphs)
-        backward = item.trailing
+        glyphs, advances, offsets = [], [], []
+        for parts in map(self._placed, items):
+            for whole, part in zip((glyphs, advances, offsets), parts, strict=True):
+                whole += part
+        glyphs, steps, rises = glyph_output(glyphs, advances, advances, offsets, False, strike.blank)
+        return self._glyphs(context, point, glyphs, steps, rises, strike, alignment)
+
+    @staticmethod
+    def _placed(item):
+        """The glyphs of an item, their cells and how far each stands from the start of its own."""
+        offsets = item.offsets or [(0, 0)] * len(item.glyphs)
         if item.arabic and item.justified is not None:
             # Kashidas fill the space before the glyphs, which stay at the start of their cells.
-            glyphs, advances, offsets = insert_kashidas(item, strike.blank)
-            widths, backward = advances, False
-        glyphs, steps, rises = glyph_output(glyphs, widths, advances, offsets, backward, strike.blank)
-        return self._glyphs(context, point, glyphs, steps, rises, strike, alignment)
+            return insert_kashidas(item, item.strike.blank)
+        if item.trailing:
+            offsets = [
+                (across + cell - width, up)
+                for (across, up), width, cell in zip(offsets, item.advances, item.drawn, strict=True)
+            ]
+        return item.glyphs, item.drawn, offsets
 
     def _glyphs(self, context, point, glyphs, steps, rises, strike, alignment):
         request, layouts = strike.request, []
@@ -990,20 +1151,20 @@ class ComplexRun:
         layout = self.context.plain_text(
             (0, 0), UnicodeText(" "), self.strike, TextAlignment(updates=True), (self.total,)
         )
-        end = self.context.mapping.device_logical_point(*(value >> 4 for value in layout.fixed_position))
+        end = self.context.measured_end(layout.fixed_position)
         return (self.total, 0) if end == (0, 0) else end
 
     def layout(self):
         """The run's glyphs, background, rules and the current position it leaves."""
-        context, items = self.context, self.items
-        charge_bitmap_work(ITEM_WORK * len(items))
+        context, calls = self.context, self._calls()
+        charge_bitmap_work(ITEM_WORK * len(self.items))
         base = self.strike.cell[0]
-        if len(items) == 1 and items[0].strike.cell[0] == base:
-            layout = self._draw(context, items[0], self.origin, self.alignment)
+        if len(calls) == 1 and calls[0][0].strike.cell[0] == base:
+            layout = self._draw(context, calls[0], self.origin, self.alignment)
             return layout if self.alignment.updates else replace(layout, position=None, fixed_position=None)
         layouts = []
         request = self.strike.request
-        fallen = any(item.strike is not self.strike for item in items)
+        fallen = any(item.strike is not self.strike for item in self.items)
         transparent = not (context.state.opaque_background or self.opaque)
         if not transparent or (fallen and (request.underline or request.strikeout)):
             widths = [width for item in self.items for width in item.advances]
@@ -1023,7 +1184,8 @@ class ComplexRun:
             # On a mirrored DC each item is right aligned from the run's end.
             start, end = (start[0] + end[0], start[1] + end[1]), (-end[0], -end[1])
         offset, over, drawn = 0, context.transparent(), []
-        for item in items:
+        for group in calls:
+            item = group[0]
             x, y = start
             if self.total:
                 x += mul_div(offset, end[0], self.total)
@@ -1037,8 +1199,8 @@ class ComplexRun:
                         drop = -drop
                     y += mul_div(drop, -end[0] if mirrored else end[0], self.total)
                     x += mul_div(drop, -end[1], self.total)
-            drawn.append((item.characters[0], self._draw(over, item, (x, y), alignment)))
-            offset += sum(item.drawn)
+            drawn.append((item.characters[0], self._draw(over, group, (x, y), alignment)))
+            offset += sum(sum(item.drawn) for item in group)
         # Windows draws them in the order they are read, which a path shows.
         layouts += [layout for _, layout in sorted(drawn, key=itemgetter(0))]
         return replace(_merged(layouts), position=position, fixed_position=None)
@@ -1056,6 +1218,8 @@ class ComplexRun:
         for width in self._logical_widths():
             total += width
             extents.append(total)
+        if any(item.strike is not self.strike for item in self.items):
+            layout = replace(layout, background=None)  # Text that another face draws records no bounds.
         if not self.alignment.updates:
             layout = replace(layout, position=None, fixed_position=None)
         return replace(layout, extents=tuple(extents))

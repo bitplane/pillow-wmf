@@ -206,7 +206,7 @@ class TextPreparation(LanguagePackText):
         # A recording DC records the run in its logical order.
         analysed, parted = analysed and not self.measuring, False
         if analysed:
-            for lack in lacking(characters, face) if face.outline else ():
+            for lack in lacking(characters, face):
                 self.fonts.report_unshaped(request, face, lack)
             run, parted = self._read(run, reversed_reading, fitted=explicit or not oriented)
             if not run.characters:
