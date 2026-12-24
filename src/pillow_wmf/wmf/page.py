@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT
 from ..mapping import REFERENCE_DEVICE, UNITS_PER_INCH, Mapping
 from ..placement import Placement
+from ..playback import saved_index
 from .binary import Limits
 from .constants import RecordType
 from .fixed import (
@@ -227,10 +228,10 @@ def find_page(source: bytes, map_mode: int | None = None) -> Page | None:
         if isinstance(record, SaveDC):
             levels.append(state.saved())
         elif isinstance(record, RestoreDC):
-            level = record.saved_dc if record.saved_dc > 0 else len(levels) + record.saved_dc + 1
-            if record.saved_dc and 1 <= level <= len(levels):
-                state = levels[level - 1]
-                del levels[level - 1 :]
+            index = saved_index(record.saved_dc, len(levels))
+            if index is not None:
+                state = levels[index]
+                del levels[index:]
                 if outermost is not None and outermost > len(levels):
                     outermost = None
         else:

@@ -152,14 +152,12 @@ def test_world_transform_modes():
 
 def test_save_and_restore_the_emulated_state():
     transform = played([fixed.SetMapMode(8), fixed.SetWindowExtEx(2, 2)])
-    saved = transform.matrix()
-    transform.save()
+    matrix, state = transform.matrix(), transform.state()
     transform.apply(fixed.SetWindowExtEx(4, 4))
     transform.apply(fixed.SetWorldTransform(3.0, 0.0, 0.0, 3.0, 0.0, 0.0))
-    transform.restore(-2)  # Beyond the saved levels: unchanged.
-    assert transform.matrix() != saved
-    transform.restore(-1)
-    assert transform.matrix() == saved
+    assert transform.matrix() != matrix
+    transform.restore(state)
+    assert transform.matrix() == matrix
 
 
 def test_products_sum_offsets_in_native_order():
