@@ -1,7 +1,9 @@
 """Logical-to-device coordinate state; the default device is the Windows reference bitmap."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
+from itertools import repeat, starmap
 from math import floor, hypot, isfinite
 from typing import Self
 
@@ -364,7 +366,11 @@ class Mapping:
         return x * 16, y * 16
 
     def fixed_points(self, points) -> list[tuple[int, int]]:
-        """Map a figure's points together, as GDI converts them in one call.
+        """Map a figure's points together, as GDI converts them in one call."""
+        return list(self.each_fixed_point(tuple(points)))
+
+    def each_fixed_point(self, points) -> Iterable[tuple[int, int]]:
+        """``fixed_points`` one after the other, for a sequence of any length.
 
         A coordinate whose product is too large to convert keeps the last one
         converted on its axis, zero at first; only the translation is added.
@@ -372,24 +378,28 @@ class Mapping:
         not converted where y cannot be; a sum that overflows float32 leaves
         every point at the translation.
         """
-        points = list(points)
         world = self.device_world
         reach = max((abs(value) for point in points for value in point), default=0)
         if reach * max(map(abs, world[:4])) * 32 < CONVERSION_LIMIT or not self.rotated and world[0] == world[3] == 1:
             if self.rotated:
-                return [self.fixed_point(x, y) for x, y in points]
+                return starmap(self.fixed_point, points)
             # ``fixed_point`` for each point, with the transform realized once.
             (scale_x, origin_x), (scale_y, origin_y) = self._transform()
             origin_x, origin_y = fixed(origin_x), fixed(origin_y)
             if scale_x == scale_y == 1:
-                return [(_sixteenths(x) + origin_x, _sixteenths(y) + origin_y) for x, y in points]
-            return [(fixed(float32(x * scale_x)) + origin_x, fixed(float32(y * scale_y)) + origin_y) for x, y in points]
-        m11, m12, m21, m22, dx, dy = world
+                return ((_sixteenths(x) + origin_x, _sixteenths(y) + origin_y) for x, y in points)
+            return ((fixed(float32(x * scale_x)) + origin_x, fixed(float32(y * scale_y)) + origin_y) for x, y in points)
+        return self._each_converted(points)
+
+    def _each_converted(self, points):
+        """Points of which some may be too large to convert."""
+        m11, m12, m21, m22, dx, dy = self.device_world
         if self.rotated:
-            sums = [float32(float32(x * a) + float32(y * b)) for x, y in points for a, b in ((m11, m21), (m12, m22))]
+            sums = (float32(float32(x * a) + float32(y * b)) for x, y in points for a, b in ((m11, m21), (m12, m22)))
             if not all(map(isfinite, sums)):
-                return [(fixed(dx), fixed(dy))] * len(points)
-        result, last = [], [0, 0]
+                yield from repeat((fixed(dx), fixed(dy)), len(points))
+                return
+        last = [0, 0]
         for x, y in points:
             if self.rotated:
                 down = float32(float32(x * m12) + float32(y * m22))
@@ -398,13 +408,12 @@ class Mapping:
                     across = float32(float32(x * m11) + float32(y * m21))
                     if abs(across) * 16 < CONVERSION_LIMIT:
                         last[0] = fixed(across)
-                result.append((last[0] + fixed(dx), last[1] + fixed(dy)))
+                yield last[0] + fixed(dx), last[1] + fixed(dy)
                 continue
             for axis, product in enumerate((float32(x * m11), float32(y * m22))):
                 if abs(product) * 16 < CONVERSION_LIMIT:
                     last[axis] = fixed(product)
-            result.append((last[0] + fixed(dx), last[1] + fixed(dy)))
-        return result
+            yield last[0] + fixed(dx), last[1] + fixed(dy)
 
     def _linear(self):
         """The linear part of the logical-to-device transform: m11, m12, m21, m22."""

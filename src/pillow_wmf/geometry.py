@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+from array import array
 from bisect import bisect_left
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cached_property
-from itertools import pairwise
-from operator import attrgetter
+from itertools import chain, islice, pairwise
+from operator import attrgetter, itemgetter
 
 from .binary import ResourceLimitError
 from .budget import charge_geometry_points, charge_painting, recall
-from .limits import BOX_EDGE_WORK, EDGE_WORK, MAX_CURVE_POINTS
+from .limits import BOX_EDGE_WORK, EDGE_WORK, KEPT_POINTS, MAX_CURVE_POINTS
+from .points import PointArray
 
 type Point = tuple[int, int]
-type Polygon = list[Point]
+type Polygon = Sequence[Point]
 type Cubic = tuple[Point, Point, Point, Point]
 # Left, top, right and bottom, inclusive, in 28.4: beyond them nothing can change a pixel.
 type Box = tuple[int, int, int, int]
@@ -22,7 +25,7 @@ type Box = tuple[int, int, int, int]
 type Pixels = tuple[int, int, int, int]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StrokeSegment:
     start: Point
     end: Point
@@ -37,57 +40,183 @@ class StrokeSegment:
         return cls(start, end, (end[0] - start[0], end[1] - start[1]))
 
 
+def extent(points: Iterable[Point]) -> Box:
+    """The box of one or more points, which are gone through four times."""
+    x, y = itemgetter(0), itemgetter(1)
+    return min(map(x, points)), min(map(y, points)), max(map(x, points)), max(map(y, points))
+
+
+def stretch(points: Polygon, first: int, end: int) -> Polygon:
+    """A slice of the points, which stays an array if they are one."""
+    return points.part(first, end) if isinstance(points, PointArray) else points[first:end]
+
+
+def union(boxes: Iterable[Box | None]) -> Box | None:
+    """The box of all boxes that there are."""
+    result = None
+    for box in boxes:
+        if result is None:
+            result = box
+        elif box is not None:
+            left, top, right, bottom = result
+            result = min(left, box[0]), min(top, box[1]), max(right, box[2]), max(bottom, box[3])
+    return result
+
+
+class _Made(Sequence):
+    """What a function makes of each item, made anew each time it is read."""
+
+    __slots__ = ("_make", "_items")
+
+    def __init__(self, make: Callable, items: Sequence):
+        self._make, self._items = make, items
+
+    def __len__(self):
+        return len(self._items)
+
+    def __iter__(self):
+        return map(self._make, self._items)
+
+    def __getitem__(self, index):
+        made = self._items[index]
+        return tuple(map(self._make, made)) if isinstance(index, slice) else self._make(made)
+
+
+def made(make: Callable, items: Sequence) -> Sequence:
+    """What a function without side effects makes of each item. If they are many, only the items are kept."""
+    return _Made(make, items) if len(items) > MANY_FIGURES else tuple(map(make, items))
+
+
+# So many paths with a few points each take some megabytes.
+MANY_FIGURES = 4096
+
+
+class Lines(Sequence):
+    """The lines from each point to the next as pairs, which are only made when they are read."""
+
+    __slots__ = ("points", "closed")
+
+    def __init__(self, points: Polygon, closed: bool = False):
+        """With ``closed``, a last line goes back to the first point."""
+        self.points = points
+        self.closed = closed
+
+    def __len__(self):
+        return max(0, len(self.points) - (not self.closed))
+
+    def __iter__(self):
+        ends = islice(self.points, 1, None)
+        return zip(self.points, chain(ends, self.points[:1]) if self.closed else ends, strict=False)
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return tuple(self[at] for at in range(len(self))[index])
+        at = range(len(self))[index]
+        return self.points[at], self.points[(at + 1) % len(self.points)]
+
+    def __eq__(self, other):
+        return tuple(self) == tuple(other) if isinstance(other, Lines | tuple) else NotImplemented
+
+    def __hash__(self):
+        return hash(tuple(self))
+
+    def __repr__(self):
+        return repr(tuple(self))
+
+
+class Curves(Lines):
+    """The cubics that join where one ends, each from every third point on."""
+
+    __slots__ = ()
+
+    def __len__(self):
+        return max(0, len(self.points) - 1) // 3
+
+    def __iter__(self):
+        points = iter(self.points)
+        start = next(points, None)
+        for first, second, end in zip(points, points, points, strict=False):
+            yield start, first, second, end
+            start = end
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return super().__getitem__(index)
+        at = 3 * range(len(self))[index]
+        return tuple(self.points[at : at + 4])
+
+
 @dataclass(frozen=True)
 class DevicePath:
     """Connected line/cubic commands, retained until the stroke is realized."""
 
-    commands: tuple[tuple[Point, Point] | Cubic, ...]
+    commands: Sequence[tuple[Point, Point] | Cubic]
     closed: bool = False
     # Where the path is drawn on a surface: its curves are flattened only near this box.
     visible: Box | None = field(default=None, compare=False)
 
     @classmethod
     def polyline(cls, points, *, closed=False):
-        points = tuple(points)
-        return cls(tuple(zip(points, points[1:] + (points[:1] if closed else ()), strict=False)), closed)
+        return cls(Lines(points if isinstance(points, PointArray) else tuple(points), closed), closed)
 
     @classmethod
     def rectangle(cls, left: int, top: int, right: int, bottom: int):
         """A closed rectangle in fixed device coordinates, starting top-right."""
         return cls.polyline(((right, top), (left, top), (left, bottom), (right, bottom)), closed=True)
 
+    @property
+    def straight(self) -> bool:
+        """Whether the path is known to have no curves."""
+        return type(self.commands) is Lines
+
     @cached_property
-    def segments(self) -> tuple[StrokeSegment, ...]:
-        segments = []
-        for command in self.commands:
-            points = [command[0]] + (
-                flatten_cubic(command, visible=self.visible) if len(command) == 4 else [command[1]]
-            )
-            for start, end in pairwise(points):
-                segments.append(StrokeSegment.line(start, end))
-            if len(command) == 4 and len(points) > 2:
-                # A subdivided cubic retains its endpoint tangents for pen
-                # support; a cubic reduced to one chord has no tangent joins.
-                start = command[0]
-                after = next((point for point in command[1:] if point != start), start)
-                first = len(segments) - len(points) + 1
-                segments[first] = StrokeSegment(start, segments[first].end, (after[0] - start[0], after[1] - start[1]))
-                end = command[-1]
-                before = next((point for point in reversed(command[:-1]) if point != end), end)
-                segments[-1] = StrokeSegment(segments[-1].start, end, (end[0] - before[0], end[1] - before[1]))
-        # Repeated vertices do not interrupt a join or choose an end-cap
-        # direction. Retain one segment for a wholly zero-length stroke.
-        nonzero = tuple(segment for segment in segments if segment.start != segment.end)
-        return nonzero or tuple(segments[:1])
+    def extent(self) -> Box | None:
+        """The box of all points, those that control a curve included."""
+        if not self.commands:
+            return None
+        joined = isinstance(self.commands, Lines)
+        return extent(self.commands.points if joined else [point for command in self.commands for point in command])
 
     @cached_property
     def vertices(self) -> Polygon:
-        return [self.segments[0].start, *(segment.end for segment in self.segments)] if self.segments else []
+        """The points between which the path has lines once its curves are flattened."""
+        return PointArray(self._vertices(), "q") if len(self.commands) > SHORT_PATH else list(self._vertices())
+
+    def _vertices(self):
+        moved = False
+        for command in self.commands:
+            start, points = command[0], command[1:]
+            if len(command) == 4:
+                points = flatten_cubic(command, visible=self.visible)
+                if len(points) > 1:
+                    points[-1] = command[-1]  # The walk along a large curve may end beside it.
+            for point in points:
+                # Repeated vertices do not interrupt a join or choose an end-cap direction.
+                if point != start:
+                    if not moved:
+                        yield start
+                        moved = True
+                    yield point
+                start = point
+        if self.commands and not moved:
+            yield from (self.commands[0][0],) * 2  # One line is left of a stroke without any length.
 
     def flattened(self) -> DevicePath:
-        points = self.vertices[:-1] if self.closed else self.vertices
+        points = self.vertices
+        if self.closed:
+            if self.straight and len(points) == len(self.commands.points) + 1:
+                return self  # No point repeats the one before.
+            points = stretch(points, 0, len(points) - 1)
         return DevicePath.polyline(points, closed=self.closed)
 
+
+# The points of a longer path are kept as an array of numbers. A list is faster for those with some tens of points, as
+# most are.
+SHORT_PATH = 256
+# So few edges take no more than some megabytes, and ``recall`` keeps no larger shapes.
+FEW_POINTS = KEPT_POINTS // 2
+# About what an edge of a polygon takes while its rows are found, in bytes.
+_EDGE_BYTES = 256
 
 _INITIAL_CURVE_PRECISION = 10
 _CURVE_PRECISION = 13
@@ -325,21 +454,114 @@ def coverage_spans(
     """
     if left >= right or top >= bottom:
         return []
-    polygons = tuple(map(tuple, polygons))
     points = sum(map(len, polygons))
+    if many_edges(points, (left, top, right, bottom)):
+        winding = Winding((left, top, right, bottom))
+        for polygon, count in zip(polygons, counts or (1,) * len(polygons), strict=True):
+            winding.add(polygon, count)
+        return list(winding.runs(fill_mode))
     charge_painting(points)
+    polygons = tuple(map(tuple, polygons))
     return recall(
         (polygons, left, top, right, bottom, fill_mode, counts),
-        lambda: list(_scanned(polygons, left, top, right, bottom, fill_mode, counts)),
+        lambda: list(_runs(_scanned(polygons, top, bottom, counts), left, right, fill_mode)),
         lambda runs: points + len(runs),
     )
 
 
-def _scanned(polygons, left, top, right, bottom, fill_mode, counts):
+def many_edges(points: int, box: Pixels) -> bool:
+    """Whether a ``Winding`` takes less memory than this many edges."""
+    left, top, right, bottom = box
+    return points > FEW_POINTS and points * _EDGE_BYTES > 8 * (right - left + 1) * (bottom - top)
+
+
+class Winding:
+    """How often outlines wind around each pixel of a box, which takes 8 bytes a pixel however many edges they have."""
+
+    def __init__(self, box: Pixels):
+        self._left, self._top, self._right, self._bottom = box
+        # What the winding changes by at the pixels of each row that an edge crosses, from its left end on.
+        self._rows: dict[int, array] = {}
+
+    def add(self, outline: Polygon, count: int = 1) -> None:
+        """Add a closed outline ``count`` times."""
+        charge_painting(len(outline))
+        left, right, rows = self._left, self._right, self._rows
+        for (x1, y1), (x2, y2) in Lines(outline, True):
+            low, high, direction = (y1, y2, count) if y1 < y2 else (y2, y1, -count)
+            first, end = max(self._top, -(-low // 16)), min(self._bottom, -(-high // 16))
+            if first >= end:
+                continue
+            charge_painting(EDGE_WORK * (end - first))
+            rise = high - low
+            run = x2 - x1 if y1 < y2 else x1 - x2
+            place, step, scale = x1 * rise - y1 * run + 16 * first * run, 16 * run, 16 * rise
+            for y in range(first, end):
+                row = rows.get(y)
+                if row is None:
+                    charge_painting(2 * EDGE_WORK)
+                    row = rows[y] = array("q", bytes(8 * (right - left + 1)))
+                cutoff = -(-place // scale)
+                if cutoff > left:
+                    row[min(cutoff, right) - left] += direction
+                place += step
+
+    def runs(self, fill_mode: int):
+        """The ``(y, start, end)`` runs of ``coverage_spans``."""
+        left = self._left
+        rows = (
+            (y, [(left + at, change) for at, change in enumerate(row) if change])
+            for y, row in sorted(self._rows.items())
+        )
+        return _runs(rows, left, self._right, fill_mode)
+
+
+def spans_within(polygons: Sequence[Polygon], width: int, height: int, *, fill_mode: int = 1, counts=None):
+    """``coverage_spans`` of a surface of this size, of which only the box of the polygons is looked at."""
+    box = union(extent(polygon) for polygon in polygons if polygon)
+    if box is None:
+        return []
+    left, top = max(0, box[0] // 16), max(0, box[1] // 16)
+    right, bottom = min(width, box[2] // 16 + 1), min(height, box[3] // 16 + 1)
+    return coverage_spans(polygons, left, top, right, bottom, fill_mode=fill_mode, counts=counts)
+
+
+class Outlines:
+    """Closed outlines that fill a surface by winding, of which only a ``Winding`` is kept if they are many."""
+
+    def __init__(self, width: int, height: int):
+        self._size = width, height
+        self._polygons: list[Polygon] = []
+        self._counts: list[int] = []
+        self._points = 0
+        self._winding: Winding | None = None
+
+    def add(self, outline: Polygon, count: int = 1) -> None:
+        """Add an outline ``count`` times."""
+        if self._winding is not None:
+            self._winding.add(outline, count)
+            return
+        self._polygons.append(outline)
+        self._counts.append(count)
+        self._points += len(outline)
+        if many_edges(self._points, (0, 0, *self._size)):
+            self._winding = Winding((0, 0, *self._size))
+            for polygon, times in zip(self._polygons, self._counts, strict=True):
+                self._winding.add(polygon, times)
+            self._polygons, self._counts = [], []
+
+    def runs(self) -> list[tuple[int, int, int]]:
+        if self._winding is not None:
+            return list(self._winding.runs(2))
+        return spans_within(self._polygons, *self._size, fill_mode=2, counts=tuple(self._counts))
+
+
+def _scanned(polygons, top, bottom, counts):
+    """For each row, the first pixel right of each edge and what the winding is less by from there."""
     first_sample, last_sample = 16 * top, 16 * (bottom - 1)
     edges = []
     for polygon, count in zip(polygons, counts or (1,) * len(polygons), strict=True):
-        for (x1, y1), (x2, y2) in zip(polygon, polygon[1:] + polygon[:1], strict=False):
+        for (x1, y1), (x2, y2) in Lines(polygon, True):
             if y1 == y2:
                 continue
             low, high = (y1, y2) if y1 < y2 else (y2, y1)
@@ -363,7 +585,11 @@ def _scanned(polygons, left, top, right, bottom, fill_mode, counts):
                 return
             continue
         charge_painting(EDGE_WORK * (len(active) + 2))
-        cutoffs = sorted((-((-(base + py * run)) // scale), direction) for _, _, base, run, scale, direction in active)
+        yield y, sorted((-((-(base + py * run)) // scale), direction) for _, _, base, run, scale, direction in active)
+
+
+def _runs(rows, left, right, fill_mode):
+    for y, cutoffs in rows:
         winding = sum(direction for _, direction in cutoffs)
         start = None
         position = left
@@ -523,7 +749,4 @@ def _measured(polygons, fill_mode: int) -> tuple[Pixels, int]:
                 if gap := _gap(*pair, top, bottom):
                     boxes.append(gap[0])
                     area += gap[1]
-    if not boxes:
-        return (0, 0, 0, 0), 0
-    lefts, tops, rights, bottoms = zip(*boxes, strict=True)
-    return (min(lefts), min(tops), max(rights), max(bottoms)), area
+    return union(boxes) or (0, 0, 0, 0), area

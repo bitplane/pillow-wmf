@@ -756,7 +756,7 @@ def test_dashes_off_the_surface_are_not_widened(monkeypatch):
     monkeypatch.setattr(
         raster_paint,
         "widen_dashes",
-        lambda shape, dashes, *boxes: widened.extend(dashes) or widen(shape, dashes, *boxes),
+        lambda shape, dashes, *boxes: widened.extend(dashes) or widen(shape, widened, *boxes),
     )
     dc = RasterContext(32, 32, trace_calls=False)
     dc.select_object(dc.ext_create_pen(0x10207, 2, 0, entries=(2, 2)))

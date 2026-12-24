@@ -34,9 +34,7 @@ def figure(*points):
 
 def outline(shape, segments, closed=False):
     """The points of all contours of a figure's outline."""
-    widener = _Widener(shape)
-    widener.figure(segments, closed)
-    return [point for points, _ in widener.figures for point in points]
+    return [point for points, _ in _Widener(shape).figure(segments, closed) for point in points]
 
 
 def line(pen, start, end):
