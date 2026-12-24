@@ -375,11 +375,11 @@ def test_outlines_agree_with_bitmaps_on_either_side_of_the_size_that_chooses(nam
         polygons = [[(px - 16 * x, py - 16 * y) for px, py in polygon] for polygon in outline.outline]
         area = sum(end - start for _, start, end in coverage_spans(polygons, 0, 0, *outline.size, fill_mode=2))
         growth = area * 0.09 / sum(map(bool, bitmap.pixels))
-        # The outline driver emboldens by a share of the em, bitmaps of hinted faces by a pixel.
+        # The outline driver emboldens by a share of the em, and bitmaps by whole pixels, a little more.
         if repeats:
             assert 0.8 < growth < 0.97
         else:
-            assert (0.97 < growth < 1.25) if font.get("synthetic_bold") else growth == pytest.approx(1, abs=0.01)
+            assert (0.9 < growth < 1) if font.get("synthetic_bold") else growth == pytest.approx(1, abs=0.01)
 
 
 def test_stacked_copies_of_a_large_glyph_draw_once(fonts, monkeypatch):

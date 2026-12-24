@@ -30,7 +30,16 @@ from .gdi import UnsupportedOperation
 from .glyph import Glyph, GlyphCache, RealizedFont, cleartype_end, cleartype_start, pixel_mask
 from .mapping import rounded
 from .numeric import float32, half_away
-from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
+from .outline_scan import (
+    bold_strength,
+    device_contours,
+    sampled_bold,
+    scaled_contours,
+    scan_outline,
+    sign,
+    smoothed_mask,
+    spread,
+)
 from .postscript_outline import PlainOutline, covering_samples, paints_touched, postscript_contours
 from .smoothing import GRAY_SAMPLES
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
@@ -296,11 +305,11 @@ class RasterFont(RealizedFont):
             plain_end = cleartype_end(Fraction(max(xs)) / 64)
         # Of PostScript outlines, simulated bold repeats the finished bitmap.
         repeats = postscript_repeats(ppem) if bold and self.postscript else 0
-        if bold and self.smoothing and samples is None and not repeats:
-            # Instructions have fitted the outline whose samples simulated bold smears.
+        if bold and samples is None and not repeats:
+            # Instructions have fitted the outline whose samples or pixels simulated bold smears.
             rows = self.cleartype_rows if cleartype else None
             samples = (
-                device_contours(slot.outline, self.slant * italic, rows=rows, gray=not cleartype),
+                device_contours(slot.outline, self.slant * italic, rows=rows, gray=self.smoothing == "gray"),
                 sampled_bold(bold_strength(ppem)),
             )
         if bold and not repeats:
@@ -391,10 +400,10 @@ class RasterFont(RealizedFont):
                 source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched
             )
         if not self.smoothing:
-            contours = device_contours(slot.outline) if samples is None else samples[0]
-            mask = pixel_mask(
-                scan_outline(contours, closed=True, oriented=not self.postscript, **control), index, max_pixels
-            )
+            contours, (right, down) = samples or (device_contours(slot.outline), (0, 0))
+            pixels = scan_outline(contours, closed=True, oriented=not self.postscript, widened=right > 0, **control)
+            # Bold widens the finished bitmap.
+            mask = pixel_mask(spread(spread(pixels, (1, 0), right), (0, sign(down)), abs(down)), index, max_pixels)
             return mask.size, mask.bearing, mask.pixels
         # Smoothed ink is sampled as GDI samples it.
         rows = self.cleartype_rows if self.smoothing == "cleartype" else None

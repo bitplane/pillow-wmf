@@ -226,5 +226,8 @@ class OutlineFont:
         if scale.diagonal and not self.postscript:
             contours = contours.moved(1)
         control = self._dropout_control(index)
-        pixels = scan_outline(contours, closed=closed, oriented=not self.postscript, across=across, **control)
+        widened = self._smeared() and self._glyph_matrix(index)[0] > 0
+        pixels = scan_outline(
+            contours, closed=closed, oriented=not self.postscript, across=across, widened=widened, **control
+        )
         return pixel_mask(self._finished(pixels, index), index, max_pixels)

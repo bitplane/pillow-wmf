@@ -425,6 +425,19 @@ def _halved_crossing(arc, axis, unit, line):
     return across * (end if centre == end[0] else start)[1]
 
 
+def _stepped_crossing(line, axis, unit, centre):
+    """Where a straight ``line`` of ``_integral`` points crosses the ``centre`` line of ``axis``, in whole 64ths.
+
+    Windows steps from the line's start: a half goes away from it.
+    """
+    start, end = ([(2 * value + unit) // (2 * unit) for value in point] for point in line)
+    rise, run = end[axis] - start[axis], end[1 - axis] - start[1 - axis]
+    if not rise:
+        return start[1 - axis]
+    steps = 2 * abs(run * (64 * centre + 32 - start[axis])) + abs(rise)
+    return start[1 - axis] + sign(run) * (steps // (2 * abs(rise)))
+
+
 def _coarse_crossings(arc, axis, unit, lines, grain):
     """``_arc_crossings`` where Windows rounds the arc and the pixel centres to the nearest ``grain`` from the arc's
     start, a half away from it. A centre that is then on the arc is on its outer side, as without."""
@@ -631,6 +644,7 @@ def scan_outline(
     scale=(1, 1),
     points=(),
     halved=True,
+    widened=False,
 ):
     """Pixels a TrueType outline of 26.6 device points covers, y down; its contours are as in ``turning_arcs``.
 
@@ -655,7 +669,9 @@ def scan_outline(
     ``scale`` multiplies the points across and down first. ``touched`` is for ``touched_runs`` instead.
     ``points`` are more that the glyph bitmap has room for: those off the outline's curves, which ``Contours`` bring.
     A glyph whose bitmap would have no column or no row keeps the stretches at its tips whatever ``stubs`` says.
-    ``halved`` is whether ``smart`` finds the ends of stretches on arcs as ``_halved_crossing`` does.
+    ``halved`` is whether ``smart`` finds the ends of stretches as ``_halved_crossing`` and ``_stepped_crossing`` do.
+    ``widened`` is for a glyph that simulated bold widens to the right: its bitmap has room for that, but a pixel
+    that ``smart`` puts there is lost.
     """
     points = points or getattr(contours, "points", ())
     if touched:
@@ -741,23 +757,27 @@ def scan_outline(
         )
 
     @cache
-    def curved(axis):
-        """Where arcs cross centre lines of ``axis``, with the whole 64ths that smart dropout control has for each."""
+    def whole_crossings(axis):
+        """Where segments cross centre lines of ``axis``, by the line and the position, in the whole 64ths that smart
+        dropout control has for it."""
         found = {}
         for segment in segments:
-            if len(segment) == 3:
-                for line, crossings in _crossings_by_line([segment], axis, unit).items():
-                    for position, _ in crossings:
-                        found[position] = _halved_crossing(segment, axis, unit, line) if halved else position // unit
+            for line, crossings in _crossings_by_line([segment], axis, unit).items():
+                for position, _ in crossings:
+                    if halved:
+                        crossing = _halved_crossing if len(segment) == 3 else _stepped_crossing
+                        found[line, position] = crossing(segment, axis, unit, line)
+                    else:
+                        found[line, position] = (position + (unit // 2 if len(segment) == 2 else 0)) // unit
         return found
 
-    def beyond(axis, start, end, pixel):
-        """Twice how far the middle of a stretch is beyond the border of a pixel and the one before it, in 64ths. The
-        ends are whole ones: the nearest to a line's, and an arc's as ``curved`` has them."""
+    def beyond(axis, line, start, end, pixel):
+        """Twice how far the middle of a stretch on ``line`` is beyond the border of a pixel and the one before it, in
+        64ths. The ends are whole ones, as ``whole_crossings`` has them."""
         if postscript:
             return start + end - 2 * whole * pixel
-        arcs = curved(axis)
-        return sum(arcs.get(end, (end + unit // 2) // unit) for end in (start, end)) - 128 * pixel
+        ends = whole_crossings(axis)
+        return sum(ends.get((line, end), (end + unit // 2) // unit) for end in (start, end)) - 128 * pixel
 
     for row in rows if across else ():
         for start, end in sorted(_dropout_spans(whole * row + half, 1, *lines[1], row, closed=closed)):
@@ -765,15 +785,18 @@ def scan_outline(
             if first is None or not stubs and stub(1, row, first):
                 continue
             if not covered & {(first - 1, row), (first, row)}:
-                nearer = smart and beyond(1, start, end, first) > 0
-                covered.add((first if first - 1 < left or nearer and first <= right else first - 1, row))
+                nearer = smart and beyond(1, row, start, end, first) > 0
+                if first - 1 < left or nearer and first <= right:
+                    covered.add((first, row))
+                elif not (widened and nearer):
+                    covered.add((first - 1, row))
     for column in columns:
         for start, end in sorted(_dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed)):
             first = after(start, end)
             if first is None or not stubs and stub(0, column, first):
                 continue
             if not covered & {(column, first - 1), (column, first)}:
-                nearer = smart is True and beyond(0, start, end, first) < 0
+                nearer = smart is True and beyond(0, column, start, end, first) < 0
                 covered.add((column, first - 1 if first > bottom or nearer and first - 1 >= top else first))
     return covered
 
