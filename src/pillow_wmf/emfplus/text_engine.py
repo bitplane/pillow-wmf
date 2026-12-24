@@ -233,7 +233,8 @@ class Text:
             bold, sloped = _made(fonts, face)
             # Of a font that is one of the two but not both, GDI+ takes the file and does what that lacks.
             self.bold, self.italic = sloped or not bold, bold or not sloped
-        # Glyphs become wider with it, but for the PostScript outlines of a default design in place of a style.
+        # Glyphs become wider with it, but in whole pixels not the PostScript outlines of a default design in place of a
+        # style.
         self.drawn_wider = self.bold and (self.wider or self.drawn_face is face or face.truetype)
         self.unit = divide(self.size, float(face.units_per_em)) if self.size > 0 else 0.0
 
@@ -275,6 +276,10 @@ class Text:
         face = self.drawn_face
         drawn = face is not self.face and face.truetype
         return compatible_advances(face, self.size, linear, embolden=self.drawn_wider, natural=natural, drawn=drawn)
+
+    def drawn_design_advance(self, index: int) -> int:
+        """The same from the design itself, which is wider with any simulated bold."""
+        return design_advance(self.drawn_face, index, embolden=self.bold)
 
     def cells(self, *, compatible: bool, natural: bool = False) -> Callable[[int], tuple[int, int, int]]:
         """The function from an upright glyph to its width, and the height and top of its cell, in font units."""

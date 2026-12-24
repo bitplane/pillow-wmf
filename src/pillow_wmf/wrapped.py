@@ -1,9 +1,10 @@
-"""Metafiles that still have around them what the clipboard, a document, a printer's queue or gzip puts there.
+"""Metafiles that still have around them what the clipboard, a document, a printer's queue or a packer puts there.
 
 ``Image.open``, ``render``, ``play`` and ``Metafile.from_bytes`` read files through
 this module, and get the metafile inside. Most of the wrappers have no signature,
 so one counts only if its values are possible and a complete metafile header
 is where it says. How much is read has a limit whatever sizes a wrapper gives.
+A file with any of them may be packed, by gzip or COMPRESS.EXE, once.
 A file in which no metafile is found stays as it is, for the reader of its
 format to refuse.
 """
@@ -16,12 +17,13 @@ from dataclasses import dataclass
 from io import BytesIO, UnsupportedOperation
 from typing import NamedTuple
 
-from . import compressed
+from . import unpacking
 from .binary import FormatError, Limits
 from .constants import MM_ANISOTROPIC, MM_TEXT
 from .embedded_fonts import NO_FONTS, CarriedFonts
 from .emf import loader as emf_loader
 from .emf import spool, spool_list
+from .limits import DEFAULT_LIMITS
 from .wmf import loader as wmf_loader
 from .wmf.page import MetafilePict
 
@@ -30,6 +32,9 @@ CF_DSPMETAFILEPICT, CF_DSPENHMETAFILE = 0x83, 0x8E
 # In the order of preference: an EMF says more than the WMF that Windows has made from it.
 ENHANCED_FORMATS = (CF_ENHMETAFILE, CF_DSPENHMETAFILE)
 CLIPBOARD_FORMATS = (*ENHANCED_FORMATS, CF_METAFILEPICT, CF_DSPMETAFILEPICT)
+# Those that a program numbers itself, or gives a name and gets a number for: CF_PRIVATEFIRST to CF_PRIVATELAST, and
+# what RegisterClipboardFormat returns.
+OWN_FORMATS = (range(0x200, 0x300), range(0xC000, 0x10000))
 
 # METAFILEPICT in 16 and in 32 bits: the mapping mode, the width, the height and a handle, which means nothing here.
 METAFILE_PICTS = (struct.Struct("<3hH"), struct.Struct("<3iI"))
@@ -87,7 +92,7 @@ def _may_be_text(length: int, start: bytes) -> bool:
 
 def accepts(prefix: bytes) -> bool:
     """Whether the first 16 bytes of a file may be those of a wrapper; only ``read`` finds out what is inside."""
-    if compressed.accepts(prefix) or prefix.startswith(wmf_loader.PLACEABLE_KEY):
+    if unpacking.accepts(prefix) or prefix.startswith(wmf_loader.PLACEABLE_KEY):
         return True
     if spool.accepts(prefix) or spool_list.accepts(prefix):
         return True
@@ -153,17 +158,24 @@ def _in_clipboard_file(source: _Source) -> _Found | None:
     if kind not in CLIPBOARD_FILES:
         return None
     layout, step = CLIPBOARD_FILES[kind]
-    entries = []
+    entries, own = [], []
     for index in range(count):
         entry = source.fields(layout, 4 + index * step)
         if entry is None:
             break
         if entry[0] in CLIPBOARD_FORMATS:
             entries.append(entry)
+        elif any(entry[0] in formats for formats in OWN_FORMATS):
+            own.append(entry[1:])
     for format, size, offset in sorted(entries, key=lambda entry: CLIPBOARD_FORMATS.index(entry[0])):
         find = _emf if format in ENHANCED_FORMATS else _wmf_with_pict
         if found := find(source, offset, size):
             return found
+    # Only the data tells what the others are.
+    for find in _emf, _wmf_with_pict:
+        for size, offset in own:
+            if found := find(source, offset, size):
+                return found
     return None
 
 
@@ -250,18 +262,29 @@ def _find(stream) -> _Found:
     )
 
 
-def read(stream, size: int) -> tuple[bytes, int | None, MetafilePict | None]:
+class Start(NamedTuple):
+    """The first bytes of a metafile, and METAFILEPICT if it has one that counts."""
+
+    data: bytes
+    pict: MetafilePict | None
+    # How many bytes what was read of the file takes, if it is packed.
+    stored: int | None
+    # Whether the metafile itself is gzip data, without anything else around it.
+    gzip: bool
+
+
+def read(stream, size: int, limits: Limits = DEFAULT_LIMITS) -> Start:
     """Up to ``size`` bytes of a metafile that a stream has at its start or in a wrapper there.
 
-    Then how many bytes it is stored in if it is compressed, and METAFILEPICT
-    if it has one that counts.
+    Raises ``ResourceLimitError`` if more of a packed file has to be unpacked for them than the limits allow.
     """
-    stream.seek(0)
-    if compressed.accepts(stream.read(compressed.HEADER_SIZE)):
-        return *compressed.read(stream, size), None
-    found = _find(stream)
-    stream.seek(found.offset)
-    return stream.read(min(size, found.size)), None, found.pict
+    source = unpacking.unpacked(stream, limits)
+    found = _find(source)
+    source.seek(found.offset)
+    data = source.read(min(size, found.size))
+    if isinstance(source, unpacking.Unpacked):
+        return Start(data, found.pict, source.stored, source.gzip and found.offset == 0)
+    return Start(data, found.pict, None, False)
 
 
 class File(NamedTuple):
@@ -278,10 +301,15 @@ class File(NamedTuple):
 Pages = spool.SpoolFile | spool_list.SpoolList
 
 
-def spooled(stream) -> Pages | None:
-    """The pages of a spool file of any Windows, or None if a stream is none."""
-    pages = spool.SpoolFile.opened(stream)
-    return spool_list.SpoolList.opened(stream) if pages is None else pages
+def spooled(stream, limits: Limits = DEFAULT_LIMITS) -> Pages | None:
+    """The pages of a spool file of any Windows, or None if a stream is none.
+
+    If it is packed, the limits are for all that is unpacked of it, until ``read_page`` gets others.
+    """
+    source = unpacking.unpacked(stream, limits)
+    pages = spool.SpoolFile.opened(source)
+    # The files that a list names are beside it, also if it is packed.
+    return spool_list.SpoolList.opened(source, stream) if pages is None else pages
 
 
 def read_file(stream, limits: Limits, page: int = 0) -> File:
@@ -290,16 +318,26 @@ def read_file(stream, limits: Limits, page: int = 0) -> File:
     If it is longer than the limits allow, that is a byte more, for reading to
     refuse. Raises ``EOFError`` without such a page.
     """
-    if pages := spooled(stream):
+    if pages := spooled(stream, limits):
         return read_page(pages, limits, page)
     only_page(page)
-    data, stored, pict = read(stream, limits.max_bytes + 1)
+    data, pict, stored, _ = read(stream, limits.max_bytes + 1, limits)
     return File(data, limits if stored is None else limits.compressed(stored), pict)
 
 
 def read_page(pages: Pages, limits: Limits, page: int) -> File:
+    data, drawing = _page_data(pages, limits, page)
+    return File(data, drawing, fonts=pages.fonts(page, limits), warning=pages.warning(page))
+
+
+def _page_data(pages: Pages, limits: Limits, page: int) -> tuple[bytes, Limits]:
+    """The bytes of a page, and the limits to draw it with."""
+    source = pages.stream
+    if not isinstance(source, unpacking.Unpacked):
+        return pages.read(page, limits.max_bytes + 1), limits
+    source.limits = limits
     data = pages.read(page, limits.max_bytes + 1)
-    return File(data, limits, fonts=pages.fonts(page, limits), warning=pages.warning(page))
+    return data, limits.compressed(source.stored)
 
 
 def only_page(page: int) -> None:
@@ -333,6 +371,6 @@ def unwrapped(data: bytes, limits: Limits) -> tuple[bytes, Limits]:
         # For the reader of the format to refuse.
         return data, limits
     stream = BytesIO(data)
-    if pages := spooled(stream):
-        return pages.read(0, limits.max_bytes + 1), limits
+    if pages := spooled(stream, limits):
+        return _page_data(pages, limits, 0)
     return read_file(stream, limits)[:2]

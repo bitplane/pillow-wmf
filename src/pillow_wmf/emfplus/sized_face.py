@@ -220,12 +220,23 @@ class SizedFace:
         under, thickness = self.metrics.underline
         return rounded(f32(-under * self.unit)), rounded(f32(thickness * self.unit))
 
-    def nominal_width(self, glyph: int, script: int) -> int:
+    def nominal_width(self, glyph: int, script: int, *, upright: bool = False) -> int:
         """The width of a character by itself. GDI+ takes Arabic ones for narrower, as they join."""
         factor = f32(self.unit * self.tracking)
         if script == ARABIC:
             factor *= 0.4
-        return rounded(f32(self.face.design_advances.get(glyph, 0) * factor))
+        width = upright_cell(self.face, glyph)[0] if upright else self.face.design_advances.get(glyph, 0)
+        return rounded(f32(width * factor))
+
+    @property
+    def thickened(self) -> bool:
+        """Whether simulated bold makes glyphs wider in a block."""
+        return self.text.bold and self.text.wider
+
+    @property
+    def thickened_design(self) -> bool:
+        """Whether it does so in font units. GDI+ measures other fonts without it."""
+        return self.thickened and self.units == IDEAL
 
     @cached_property
     def ideal_unit(self) -> float:
@@ -240,15 +251,14 @@ class SizedFace:
     def ideal_units(self, width: int, *, upright: bool = False) -> int:
         """An advance in units of the font as one in those of the block, with the tracking."""
         value = rounded(f32(float32(width * self.ideal_unit) * self.tracking))
-        # GDI+ itself makes the glyphs of simulated bold wider, by the same number whatever the size, unless
-        # the font has as many units as a block.
-        bold = self.text.bold and self.text.wider and self.units != IDEAL and not upright
+        # GDI+ itself makes the glyphs of simulated bold wider, by the same number whatever the size.
+        bold = self.thickened and not self.thickened_design and not upright
         wider = (2 * self.units - 1) // 100 if bold else 0
         return value + wider if value else 0
 
     def ideal_width(self, index: int, *, upright: bool = False) -> int:
         if (index, upright) not in self._known:
-            width = self.design_width(index, bold=self.text.wider and self.units == IDEAL, upright=upright)
+            width = self.design_width(index, bold=self.thickened_design, upright=upright)
             self._known[index, upright] = self.ideal_units(width, upright=upright)
         return self._known[index, upright]
 
@@ -263,7 +273,7 @@ class SizedFace:
         if self.text.realization.compatible:
             linear = self.text.em_linear(self.text.turned)
             return compatible_advances(face, self.size, linear, embolden=bold, natural=self.natural, drawn=True)
-        return lambda index: design_advance(face, index, embolden=bold)
+        return self.text.drawn_design_advance
 
     def _pixel_advance(self, upright: bool) -> tuple[Callable[[int], int], float, float]:
         """Advances in font units, the pixels to such a unit, and back to world units."""
