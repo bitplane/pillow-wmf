@@ -1,5 +1,5 @@
 """Turned text: runs of glyph indexes, raster letters that both the page and their font turn, text on mirrored and
-sheared pages, and the paper of spaced and of upward runs.
+sheared pages, and the paper of spaced and of upward runs, and of a face that goes by whole pixels.
 
 Programs record rotated labels as glyph indexes. The language pack leaves such runs alone, so without advances they
 don't go by whole logical units as characters do. The windows are those on which the two ways differ.
@@ -313,6 +313,92 @@ def _upward():
             yield replace(base, justification=(1, 3) if text == "A B" else (0, 0))
 
 
+# What runs of a face that goes by whole pixels have besides their letters, by turns.
+WHOLE_STYLES = (
+    {},
+    {"alignment": RIGHT | BASELINE, "font": RULED},
+    {"alignment": CENTER | BOTTOM},
+    {"alignment": BASELINE, "font": CROSSED},
+    {"text": "! !", "justification": (1, 3)},
+)
+# The windows and signs of their pages: of runs downward, upside down and level, and slanted, with their angles, the
+# last of which have letters that don't turn as far as the run.
+WHOLE_STRAIGHT = (
+    ((110, 100), (1, 1)),
+    ((60, 140), (1, 1)),
+    ((80, 140), (1, -1)),
+    ((60, 150), (1, 1)),
+    ((110, 60), (1, 1)),
+    ((60, 100), (1, -1)),
+    ((90, 140), (-1, -1)),
+    ((80, 90), (-1, -1)),
+    ((70, 100), (-1, -1)),
+    ((70, 100), (1, 1)),
+    ((60, 110), (-1, -1)),
+    ((70, 100), (1, 1)),
+    ((140, 60), (1, 1)),
+    ((80, 150), (-1, -1)),
+    ((60, 60), (1, -1)),
+    ((60, 60), (1, -1)),
+    ((60, 60), (1, -1)),
+    ((70, 100), (1, 1)),
+    ((60, 80), (-1, 1)),
+    ((80, 80), (-1, 1)),
+    ((110, 140), (1, -1)),
+    ((70, 100), (1, 1)),
+    ((90, 80), (1, -1)),
+    ((60, 110), (1, 1)),
+    ((100, 60), (1, 1)),
+    ((110, 90), (1, 1)),
+    ((110, 120), (-1, 1)),
+    ((120, 110), (1, -1)),
+)
+WHOLE_SLANTED = (
+    (3300, 3300, (60, 90)),
+    (1500, 1500, (90, 90)),
+    (3300, 3300, (70, 120)),
+    (600, 600, (90, 90)),
+    (2450, 2450, (60, 80)),
+    (600, 600, (150, 130)),
+    (300, 300, (80, 90)),
+    (2000, 2000, (120, 120)),
+    (2000, 2000, (60, 130)),
+    (2000, 2000, (90, 90)),
+    (3300, 2700, (80, 130)),
+    (3300, 2700, (60, 140)),
+    (2000, 2700, (80, 140)),
+    (600, 2700, (60, 130)),
+    (2000, 1200, (60, 120)),
+    (300, 900, (110, 60)),
+    (600, 1200, (70, 110)),
+    (2450, 2700, (100, 130)),
+)
+
+
+def _whole(number, window, **fields):
+    style = WHOLE_STYLES[number % 5]
+    base = Run("!!!", family=WHOLE, size=10, length=15, window=window, opaque=True, mode=1 + number % 2)
+    return replace(base, **fields | style | {"font": fields.get("font", {}) | style.get("font", {})})
+
+
+def _whole_straight(turn, start, stop):
+    for number, (window, signs) in enumerate(WHOLE_STRAIGHT[start:stop]):
+        yield _whole(number, window, signs=signs, turn=turn)
+
+
+def _whole_slanted():
+    for number, (turn, orientation, window) in enumerate(WHOLE_SLANTED):
+        # Only GM_ADVANCED has letters that turn otherwise than their run.
+        apart = {"mode": ADVANCED, "font": {"orientation": orientation}} if turn != orientation else {}
+        yield _whole(number, window, turn=turn, **apart)
+
+
+def _whole_paper():
+    yield from _rows(_whole_straight(DOWN, 0, 10), 10, 0, 0, 12.8, 64 / 3)
+    yield from _rows((*_whole_straight(OVER, 10, 19), *_whole_straight(0, 19, 28)), 6, 0, 64 / 3, 64 / 3, 128 / 9)
+    yield from _rows(_whole_slanted(), 6, 0, 64, 64 / 3, 64 / 3)
+
+
 def cases():
     yield "text-turned-spacing", wmf(_rows(_spaced(), 6, 0, 0, 64 / 3, 64 / 3))
 
@@ -322,3 +408,4 @@ def emf_cases():
     yield "emf-text-raster-turned-twice", emf(_rows(_raster(), 6, 0, 0, 64 / 3, 64 / 3))
     yield "emf-text-mirrored-edges", emf(_mirrored())
     yield "emf-text-upward-paper", emf(_rows(_upward(), 10, 0, 0, 12.8, 64 / 3))
+    yield "emf-text-whole-paper", emf(_whole_paper())
