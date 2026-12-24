@@ -66,7 +66,7 @@ _KINDS = {
     "tml2": "V05-14 C15-39 a02 l46-48 t40 b41-42 r3e-3f r57 x4a-4c",
     "mlm2": "C15-3a C54-56 C7a-7f V05-14 V5f-61 a00-01 e02-03 l46-48 t3b-3c b62-63 r3e-44 r57 x4a-4c F4e",
     "gur2": "C15-39 C59-5e V05-14 V72-73 N3c a01-02 n51 a70-71 n75 e03 l3f t47-4c b41-42 r3e r40",
-    "gjr2": "C15-39 C79 V05-14 V60-61 N3c N7d-7f a01-02 m7a-7c e03 l3f t45-48 b41-44 b62-63 r3e r40 r49-4c",
+    "gjr2": "C15-39 C79 V05-14 V60-61 N3c N7d-7f a01-02 m7a a7b m7c e03 l3f t45-48 b41-44 b62-63 r3e r40 r49-4c",
     "ory2": "C15-39 C5c-5f C71 V05-14 V60-61 N3c a01 e02-03 l47 t3f t56 b41-44 b62-63 w48 r3e r40 r55 x4b y57 z4c",
     "tel2": "C15-39 C58-5d V05-14 V60-61 N3c a00 a04 e01-03 t3e-40 t46-47 t4a-4c t55 b56 b62-63 w48 r41-44",
     "knd2": "C15-39 C5d-5e V05-14 V60-61 N3c a01 e02-03 e73 t3f t46 t4c b62-63 r3e r41-44 r55-56 y40 y47-48 y4a-4b",
@@ -79,9 +79,11 @@ _VOWEL_SIGNS = {sign: sign for sign in "ltbwxyzr"}
 _LETTERS = dict.fromkeys("CRD", "consonant")
 _JOINERS = {"J": "joined", "P": "joined", "j": "apart"}
 _STATES = {
-    "consonant": {"N": "nukta", "n": "nukta", "H": "virama", **_JOINERS, **_SIGNS, **_VOWEL_SIGNS},
-    "nukta": {"N": "nuktas", "n": "nuktas", "H": "virama", **_JOINERS, **_SIGNS, **_VOWEL_SIGNS},
+    "consonant": {"N": "nukta", "n": "own", "H": "virama", **_JOINERS, **_SIGNS, **_VOWEL_SIGNS},
+    "nukta": {"N": "nuktas", "n": "own", "H": "virama", **_JOINERS, **_SIGNS, **_VOWEL_SIGNS},
     "nuktas": {"H": "virama", **_JOINERS, **_SIGNS, **_VOWEL_SIGNS},
+    "own": {"H": "own virama", **_SIGNS, **_VOWEL_SIGNS},
+    "own virama": _SIGNS,
     "virama": {
         **_LETTERS,
         "N": "virama nukta",
@@ -97,17 +99,26 @@ _STATES = {
     "half": {**_LETTERS, "V": "vowel", "N": "joined", **_SIGNS},
     "joined": {**_LETTERS, "V": "vowel", "H": "joined virama", "N": "nukta", **_SIGNS, **_VOWEL_SIGNS},
     "joined virama": _LETTERS,
-    "apart": {"H": "apart virama", "N": "nuktas", "J": "joined", "P": "joined", "j": "apart", **_SIGNS, **_VOWEL_SIGNS},
+    "apart": {
+        "H": "apart virama",
+        "N": "nuktas",
+        "n": "own",
+        "J": "joined",
+        "P": "joined",
+        "j": "apart",
+        **_SIGNS,
+        **_VOWEL_SIGNS,
+    },
     "apart virama": {**_LETTERS, "N": "virama nukta", "J": "end", "j": "end", **_SIGNS},
     "vowel": {"N": "vowel nukta", "H": "virama", **dict.fromkeys("JPj", "vowel joined"), **_SIGNS},
     "vowel nukta": {"N": "vowel nuktas", "H": "virama", **dict.fromkeys("JPj", "vowel joined"), **_SIGNS},
     "vowel nuktas": _SIGNS,
     "vowel joined": {**dict.fromkeys("CRD", "vowel"), "H": "open virama"},
-    "open virama": {**_LETTERS, "e": "after"},
+    "open virama": {**_LETTERS, "N": "virama nukta", "e": "after"},
     "above": {"e": "after", "m": "last", "j": "end"},
     "after": {"e": "after", "m": "last", "j": "end"},
     # A ra at the start may become a reph, also on a vowel letter, or with a joiner stand like a consonant.
-    "ra": {"N": "nukta", "n": "nukta", "H": "ra virama", **_JOINERS, **_SIGNS, **_VOWEL_SIGNS},
+    "ra": {"N": "nukta", "n": "own", "H": "ra virama", **_JOINERS, **_SIGNS, **_VOWEL_SIGNS},
     "ra virama": {**_LETTERS, "V": "vowel", "N": "virama nukta", "J": "ra half", "P": "half", "j": "end", **_SIGNS},
     "ra half": {**_LETTERS, "V": "vowel", "H": "joined virama", "N": "nukta", **_SIGNS, **_VOWEL_SIGNS},
     # A dot reph, which stands before its consonant, and joiners at the start.
@@ -117,6 +128,11 @@ _STATES = {
     "hyphen": dict.fromkeys("aeltbwrxyz", "end"),
     "last": {"j": "end"},
     "end": {},
+}
+# What starts a syllable after a state in some scripts, although it joins in the others.
+_APART = {
+    ("virama above", "J"): SCRIPTS.keys() - {"dev2"},
+    ("virama above", "N"): {"gur2", "gjr2"},
 }
 _STARTS = {**_LETTERS, "R": "ra", "V": "vowel", "J": "joiner", "P": "space", "-": "hyphen", "F": "reph"}
 
@@ -188,6 +204,10 @@ _NEVER = frozenset(
     }.items()
     for sign in signs
 )
+# Those that don't join it either behind a ra that has a form below.
+_NEVER_BELOW = frozenset(
+    ("\u0a72\u0a3f", "\u0c0b\u0c3e", "\u0c0c\u0c3e", "\u0c12\u0c4c", "\u0c12\u0c55", "\u0c92\u0ccc")
+)
 OTHERS = {ZWNJ: "j", ZWJ: "J", NBSP: "P", CIRCLE: "D"}
 _BASES = frozenset("CRVDP-")
 _MATRAS = frozenset("ltbwxyzr")
@@ -203,6 +223,7 @@ _JOINER_KINDS = frozenset("Jj")
 _STILL = ("bng2", "gur2", "ory2")
 # Characters that are spaces without a width where the font does not merge them.
 BLANK = (*JOINERS, ZERO_WIDTH_SPACE)
+_STRESS = ("\u0951", "\u0952")
 # Kannada's signs of length.
 _LENGTHS = ("\u0cd5", "\u0cd6")
 # The features for forms of consonants around the base that each script has. The later ones only keep a consonant from
@@ -276,18 +297,21 @@ def _kind(character, script):
 _CONJUNCTS = "\u0b95\u0bcd\u0bb7", "\u0bb8\u0bcd\u0bb0\u0bc0"
 
 
-def syllables(text, script, reph=True):
+def syllables(text, script, reph=True, below=False):
     """The place at which each syllable of a text starts, and the kinds of its characters. ``reph`` is whether the font
-    has one, without which ra and a virama don't join a vowel."""
-    found, state, vowel = [], None, ""
+    has one, without which ra and a virama don't join a vowel, and ``below`` whether it has a ra below a vowel, which in
+    some scripts then still doesn't take the signs that never join it."""
+    found, state, vowel, never = [], None, "", _NEVER
     kinds = [_kind(character, script) for character in text]
     for at, kind in enumerate(kinds):
         if kind in _LETTERS and kinds[at - 1] not in _JOINER_KINDS:
-            vowel = ""
-        joins = state and kind and vowel + text[at] not in _NEVER
+            vowel, never = (vowel, _NEVER_BELOW) if below and kind == "R" else ("", _NEVER)
+        joins = state and kind and vowel + text[at] not in never
         before, state = state, _next(state, kind) if joins else None
         if before == "virama above" and kind in ("C", "R", "D") and script.tag == "dev2":
             state = "consonant"
+        elif before == "above" and text[at] in _STRESS and kinds[at - 2] in _BASES and text[at - 1] == "\u0902":
+            state = "above"
         elif (
             before == "ra virama"
             and kind == "V"
@@ -295,17 +319,17 @@ def syllables(text, script, reph=True):
             or before == "half"
             and kind == "V"
             and vowel
-            or before == "virama above"
-            and kind == "J"
-            and script.tag != "dev2"
+            or script.tag in _APART.get((before, kind), ())
             or state
             and kinds[at - 1] == "H"
             and not _joins(text, at, kind, script)
         ):
             state = None
+        elif state == "ra half" and not reph:
+            state = "half"
         if state is None:
             found.append(at)
-            state, vowel = _STARTS.get(kind, "end"), text[at] if kind == "V" else ""
+            state, vowel, never = _STARTS.get(kind, "end"), text[at] if kind == "V" else "", _NEVER
     return found, kinds
 
 
@@ -345,23 +369,31 @@ def substitutes(layout, cmap, kind, feature: str, characters: str) -> bool:
     return [entry.glyph for entry in entries] != glyphs
 
 
-def shaped(text, cmap, layout, tag):
+def shaped(text, cmap, layout, tag, gdi=False):
     """The glyphs of a text in their order, the characters that they are of, and the first glyph of each character's
     syllable. ``tag`` is the newer name of the script.
+
+    GDI draws the glyph that the font has for a space without a width, and no circle for a joiner after digits.
 
     A font's older layout, such as ``deva``, has a virama after the consonants
     that it changes the form of.
     """
     old, script = layout.script != tag, SCRIPTS[tag]
     reph = substitutes(layout, cmap, layout.glyph_class, "rphf", script.ra + script.virama)
-    starts, letters = syllables(text, script, reph)
+    blank = JOINERS if gdi and cmap(ZERO_WIDTH_SPACE)[0] else BLANK
+    below = substitutes(layout, cmap, layout.glyph_class, "blwf", script.virama + script.ra)
+    starts, letters = syllables(text, script, reph, below)
     glyphs, heads, shown = [], [], ""
     for start, end in pairwise([*starts, len(text)]):
         characters = list(split(text[start:end], script))
         kinds = [_kind(character, script) for character in characters]
         first = letters[start]
         # Signs that stand alone have no circle, and neither has a joiner before other text.
-        alone = first in ("", "j") or text[start] in _ALONE or (first == "J" and end == start + 1 < len(text))
+        alone = (
+            first in ("", "j")
+            or text[start] in _ALONE
+            or (first == "J" and end == start + 1 and (end < len(text) or (gdi and _digits_end(text[:start], script))))
+        )
         if not alone and first not in _BASES and not (first == "F" and end > start + 1):
             characters.insert(0, CIRCLE)
             kinds.insert(0, "D")
@@ -371,9 +403,15 @@ def shaped(text, cmap, layout, tag):
         inside = frozenset({"init"} if start and not text[start - 1].isspace() else ())
         syllable = _Syllable(items, cmap, script, layout, old, reph, inside)
         places = range(len(shown), len(shown) + len(items))
-        glyphs += [entry.renumbered(places.__getitem__) for entry in syllable.glyphs()]
+        glyphs += [entry.renumbered(places.__getitem__) for entry in syllable.glyphs(blank)]
         shown += "".join(letter for letter, _ in items)
     return *in_order(glyphs, shown), heads
+
+
+def _digits_end(text, script):
+    """Whether a text ends with a digit of a script or one of two signs that count as such, joiners aside."""
+    last = text.rstrip("".join(JOINERS))[-1:]
+    return last in ("\u09fb", "\u0af1") or (last and 0x66 <= ord(last) - script.block < 0x70)
 
 
 def in_order(entries, shown):
@@ -392,7 +430,7 @@ def _arranged(characters, kinds, script):
     signs = [at for at, (_, kind) in enumerate(items) if kind in _MATRAS]
     last = items[-1]
     lost = items[signs[0] + 1] if signs and signs[0] + 1 < len(items) - 1 else None
-    if last[1] == "j" and lost and lost[1] != "m" and lost[0] not in "\u0951\u0952":
+    if last[1] == "j" and lost and lost[1] != "m" and lost[0] not in _STRESS:
         # A non-joiner after other signs also takes the place of what follows the first vowel sign.
         del items[signs[0] + 1]
         behind = max(at for at, (_, kind) in enumerate(items) if kind in _MATRAS)
@@ -401,7 +439,7 @@ def _arranged(characters, kinds, script):
         # A nukta goes before a virama, and a joiner before signs.
         passed = {"N": "H", "J": "ae", "j": "em" if script.tag in _STILL else "aem"}.get(items[start][1], "")
         at = start
-        if script.tag == "dev2" and [kind for _, kind in items[: start + 1]][-4:] == ["C", "H", "a", "j"]:
+        if script.tag == "dev2" and [kind for _, kind in items[:start]][-3:] == ["C", "H", "a"]:
             continue
         while at and items[at - 1][1] and items[at - 1][1] in passed:
             items[at - 1 : at + 1] = items[at], items[at - 1]
@@ -480,7 +518,7 @@ class _Syllable:
             if value in _BASES and at >= self.reph and (value != "P" or not at or kinds[at - 1] in "HJj")
         ]
         for at in reversed(bases):
-            joined = at > 1 and (kinds[at - 1] == "H" or (kinds[at - 1] == "J" and kinds[at - 2] != "H"))
+            joined = at > 1 and (kinds[at - 1] == "H" or (kinds[at - 1] == "J" and kinds[at - 2] not in "HV"))
             form = self._form(at) if at > bases[0] and joined else None
             # Nothing goes after the base but before a form below it.
             if form is None or (form == "pstf" and below):
@@ -571,7 +609,7 @@ class _Syllable:
             (first if pre else entries).append(entry)
         return entries, first
 
-    def glyphs(self):
+    def glyphs(self, blanks):
         entries, first = self._entries()
         entries[self.reph : self.reph] = first
         if self.script.tag in ("ory2", "tel2", "knd2"):
@@ -584,13 +622,13 @@ class _Syllable:
             apply(self.layout, entries, stage)
         blank = self.cmap(" ")[0]
         for entry in entries:
-            if len(entry.members) == 1 and self.items[entry.members[0]][0] in BLANK:
+            if len(entry.members) == 1 and self.items[entry.members[0]][0] in blanks:
                 entry.glyph = blank
         return entries
 
     def _finished(self, entries, first):
         """The glyphs once the basic features have applied, each in its last place."""
-        tag = self.script.tag
+        tag, kinds = self.script.tag, [kind for _, kind in self.items]
         first = [entry for entry in entries if any(entry is one for one in first)]
         rest = [entry for entry in entries if not any(entry is one for one in first)]
         reph = [rest.pop(0)] if self.reph else []
@@ -601,14 +639,18 @@ class _Syllable:
         # The places after the viramas before the base that have remained, and after a joiner after them.
         stops = []
         for at, entry in enumerate(head[:-1], 1):
+            joined = head[at].role in _JOINER_KINDS
             if entry.role == "H" and len(entry.members) == 1:
-                stops.append(at + (head[at].role in _JOINER_KINDS))
-            elif (
-                tag in ("mlm2", "tml2")
-                and entry.role in _BASES
-                and (head[at].role in _JOINER_KINDS or any(self.items[member][1] == "H" for member in entry.members))
+                behind = tag != "mlm2" and at > 2 and head[at - 2].role in _JOINER_KINDS and head[at - 3].role != "D"
+                if not (behind or (tag == "ory2" and joined)):
+                    stops.append(at + joined)
+            elif entry.role in _BASES and (
+                (tag == "mlm2" and joined and entry.role != "V")
+                or (tag in ("mlm2", "tml2") and any(self.items[member][1] == "H" for member in entry.members))
             ):
                 stops.append(at)
+        if tag == "mlm2" and before and "pstf" in self.layout.features and kinds[self.base + 1] in _JOINER_KINDS:
+            stops.append(len(head))
         if reph and stops and reph[0].role != "F":
             head[stops[0] : stops[0]] = reph
             stops = [stop + 1 if stop > stops[0] else stop for stop in stops]
@@ -621,7 +663,8 @@ class _Syllable:
     def _ordered(self, tail):
         ranks, block = _RANKS[self.script.tag], self.script.block
         ranked, rank, last, least, form = [], 0, 0, 0, False
-        for entry in tail:
+        kinds = [kind for _, kind in self.items]
+        for at, entry in enumerate(tail):
             letter = self._letter(entry)
             place = ord(letter) - block if letter else None
             role = {"below": "<", "post": ">", "reph": "^"}.get(entry.role, entry.role)
@@ -631,11 +674,18 @@ class _Syllable:
                 rank = ranks.get(role, ranks["*"])
             elif role == "H":
                 rank = last
+            elif (
+                role in _JOINER_KINDS
+                and self.script.tag in ("tel2", "knd2")
+                and any(one.role == "below" and kinds[one.members[0]] == "H" for one in tail[at + 1 : at + 2])
+                and kinds[:2] != ["D", "J"]
+            ):
+                rank = ranks["<"]
             elif role == "N" and form:
                 least = rank
             rank = max(rank, least)
             last = max(rank, last)
-            form = role in ("<", ">")
+            form = role in ("<", ">") or (form and role in _JOINER_KINDS)
             ranked.append((rank, entry))
         return [entry for _, entry in sorted(ranked, key=lambda item: item[0])]
 
