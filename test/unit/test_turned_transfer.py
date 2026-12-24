@@ -163,3 +163,27 @@ def test_a_copy_leaves_alone_what_lies_beyond_the_picture(source):
         call(partly, *source)
         full, part = (dc.image.convert("L").histogram()[0] for dc in (inside, partly))
         assert 0 < part < full
+
+
+def blank(context):
+    return set(context.image.tobytes()) == {255}
+
+
+BLENDS = {
+    "alpha": lambda dc, *places: dc.alpha_blend(*places, 0x800000, COLORS),
+    "transparent": lambda dc, *places: dc.transparent_blt(*places, 0xFFFFFF, COLORS),
+}
+
+
+@pytest.mark.parametrize("blend", BLENDS.values(), ids=BLENDS)
+def test_a_blend_needs_all_of_its_source_and_no_negative_size(blend):
+    context = turned()
+    for source in BEYOND.values():
+        blend(context, 0, 0, 10, 10, *source)
+    for place in ((10, 0, -10, 10, 0, 0, 5, 5), (0, 10, 10, -10, 0, 0, 5, 5)):
+        blend(context, *place)
+    for source in ((5, 0, -5, 5), (0, 5, 5, -5)):
+        blend(context, 0, 0, 10, 10, *source)
+    assert blank(context)
+    blend(context, 0, 0, 10, 10, 7, 7, 5, 5)
+    assert not blank(context)

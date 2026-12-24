@@ -14,6 +14,8 @@ from emf_feature_fixtures import (
     SRCAND,
     SRCCOPY,
     SRCINVERT,
+    argb_dib,
+    indexed_dib,
     mono_dib,
     palette_dib,
     source_fields,
@@ -35,6 +37,15 @@ def bit(x, y):
     return (73 * x + 41 * y * y + 29 * x * y ^ x * x) % 7 < 3
 
 
+KEY = (240, 200, 40)
+KEYED = indexed_dib(
+    16, 12, 4, lambda x, y: 0 if bit(x, y) else (x + y) % 5, (KEY, *((40 * n, 90, 200 - 30 * n) for n in range(1, 5)))
+)
+BLENDS = (
+    ("TransparentBlt", KEYED, {"transparent": KEY[0] | KEY[1] << 8 | KEY[2] << 16}),
+    ("AlphaBlend", SOURCE, {"blend": 0x00800000}),
+    ("AlphaBlend", argb_dib(16, 12), {"blend": 0x01C00000}),
+)
 # A part of a picture of 16 by 12 that goes beyond three of its edges.
 BEYOND = (-3, 2, 20, 12)
 
@@ -189,7 +200,23 @@ def pictures(d):
         d.add(fixed.RestoreDC(-1))
 
 
-SHEETS = (palette_bits, two_colours, pictures)
+def blends(d):
+    """TransparentBlts and AlphaBlends that are sheared, mirrored, clipped or smaller, or take a part of the picture."""
+    content = []
+    for name, source, more in BLENDS:
+        content += [
+            (TILTED, transfer(name, source, **more)),
+            (SHEARED, transfer(name, source, **more)),
+            (MIRRORED, transfer(name, source, **more)),
+            (TILTED, transfer(name, source, **more), True),
+            (TILTED, transfer(name, source, (0, 0, 7, 5), **more)),
+            (TILTED, transfer(name, source, crop=(3, 2, 9, 7), mode=HALFTONE, **more)),
+        ]
+    content += [(TILTED, transfer(name, source, (12, 0, -12, 9), **more)) for name, source, more in BLENDS]
+    cells(d, content)
+
+
+SHEETS = (palette_bits, two_colours, pictures, blends)
 
 
 def cases(drawing_class):

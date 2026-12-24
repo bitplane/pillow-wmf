@@ -238,6 +238,14 @@ def monochrome_pattern(layout):
     return layout.monochrome() if accepts_pattern(layout) and not layout.top_down else None
 
 
+def _check_blend(a, bitmap) -> None:
+    """Refuse a blend that has a negative size or reads beyond the bitmap."""
+    x, y, width, height = (a[key] for key in ("src_x", "src_y", "src_width", "src_height"))
+    inside = x >= 0 and y >= 0 and x + width <= bitmap.width and y + height <= bitmap.height
+    if min(a["width"], a["height"], width, height) < 0 or not inside:
+        raise FailedTransfer
+
+
 @dataclass(frozen=True)
 class TransferPreparation:
     """Inputs from the current DC, valid during one preparation operation.
@@ -443,6 +451,7 @@ class TransferPreparation:
         transfer = replace(self, stretch_mode=COLORONCOLOR).dib_stretch_blt({**a, "rop": SRCCOPY})
         key = self.palette.colorref(logical_color(a["transparent"]))
         if isinstance(transfer, TurnedTransfer):
+            _check_blend(a, transfer.source.bitmap)
 
             def opacity(places, colors):
                 return bytes([255 * (colors[i : i + 3] != bytes(key)) for i in range(0, len(colors), 3)])
@@ -472,13 +481,12 @@ class TransferPreparation:
             alpha = b"".join(rows if layout.top_down else reversed(rows))
         transfer = replace(self, stretch_mode=COLORONCOLOR).dib_stretch_blt({**a, "rop": SRCCOPY})
         if isinstance(transfer, TurnedTransfer):
+            _check_blend(a, layout)
             if alpha is None:
                 return replace(transfer, constant=constant)
 
             def opacity(places, colors):
-                # Nothing shows where the rectangle runs past the source.
-                width, height = layout.width, layout.height
-                return bytes([alpha[v * width + u] if 0 <= u < width and 0 <= v < height else 0 for u, v in places])
+                return bytes([alpha[v * layout.width + u] for u, v in places])
 
             return replace(transfer, source=replace(transfer.source, opacity=opacity), constant=constant)
         if not isinstance(transfer, SourceTransfer):
@@ -505,10 +513,8 @@ class TransferPreparation:
         Both rectangles are ordered, so a right-to-left layout does not mirror
         the source. Under a partial constant the source's own alpha is ignored.
         """
-        x, y, width, height = source = tuple(a[key] for key in ("src_x", "src_y", "src_width", "src_height"))
-        inside = x >= 0 and y >= 0 and x + width <= layout.width and y + height <= layout.height
-        if min(a["width"], a["height"], width, height) < 0 or not inside:
-            raise FailedTransfer
+        _check_blend(a, layout)
+        source = tuple(a[key] for key in ("src_x", "src_y", "src_width", "src_height"))
         per_pixel = alpha is not None and constant == 255
         bitmap = a["source"]
         if per_pixel:
