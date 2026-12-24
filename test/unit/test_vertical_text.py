@@ -18,7 +18,7 @@ from pillow_wmf.objects import GlyphIndices, UnicodeText
 
 FONTS = Path(__file__).parents[1] / "fonts"
 OUTLINE, RASTER, VECTOR = "Pillow WMF Test", "Pillow WMF Raster", "Pillow WMF Several"
-WHOLE, SUBSTITUTED = "Pillow WMF Test Whole", "Pillow WMF Kerning"
+WHOLE, SUBSTITUTED, ACCENTED = "Pillow WMF Test Whole", "Pillow WMF Kerning", "Pillow WMF Accent Whole"
 ACROSS, DOWN = (80, 150), (150, 80)  # The window of a square viewport, stretched across or down.
 TA_RIGHT, TA_CENTER, TA_BASELINE = 2, 6, 24
 
@@ -339,3 +339,19 @@ def test_the_language_pack_draws_a_face_with_latin_substitutions_unless_its_adva
     assert encoded.tobytes() == wide.tobytes()
     # The language pack takes no glyph indices.
     assert (encoded.tobytes() == glyphs.tobytes()) is whole
+
+
+@pytest.mark.parametrize(
+    "run,settings,box",
+    [
+        ((ACCENTED, -5, BACK, (110, 80), (64, 64), (1, 1), "A!iB"), {"advances": (4, 2, 3, 2)}, (63, 48, 71, 70)),
+        ((ACCENTED, -5, OVER, (150, 80), (64, 64), (1, 0), "A!iB"), {"advances": (7, 4, 6, 5)}, (62, 63, 86, 68)),
+        ((ACCENTED, -8, OVER, (110, 120), (64, 64), (1, 1), "A!iB"), {"extra": 1}, (52, 64, 78, 69)),
+    ],
+)
+def test_the_paper_of_turned_cleartype_text_holds_the_samples_of_its_letters(run, settings, box):
+    # Without paired advances too. The accent of the "i" lies far from where the letter starts.
+    fonts = FontCollection([FontFace.from_path(FONTS / "accent-whole.ttf")])
+    alignment = TA_CENTER if "extra" in settings else TA_RIGHT
+    image = _drawn(fonts, *run, font={"quality": 5}, alignment=alignment, opaque=True, **settings)
+    assert _marks(image).getbbox() == box

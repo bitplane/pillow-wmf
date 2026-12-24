@@ -697,9 +697,17 @@ class _Run:
         return ceil((Fraction(total, 65536) // scale) * scale)
 
     def _reach(self, glyph):
-        """Where a glyph with paired advances starts and ends along the baseline, from its origin."""
-        if not self.outline or not glyph.covered or glyph.source is None:
+        """Where a glyph with paired advances starts and ends along the baseline, from its origin.
+
+        A turned run without them starts, and with ClearType ends, by the same places.
+        """
+        source = glyph.source
+        if not self.outline or not glyph.covered or source is None:
             return glyph.background_ink_span
+        if source.turned_samples() and glyph.size[0]:
+            # Upside down, the filter's column past the end counts, though not the one before the start.
+            start, end = self._ink(glyph)
+            return (source.sampled_start(glyph.index) if self.quarters == 2 else start), end
         return tuple(Fraction(edge, 16) for edge in glyph.source.ink_reach(glyph.index))
 
     def _ink(self, glyph):
@@ -723,6 +731,8 @@ class _Run:
             elif not glyph.size[0]:
                 # A blank glyph's bitmap is a pixel wide.
                 reaches.append(ceil(start + pen) + 1)
+            elif self.filtered and self.quarters:
+                reaches.append(ceil(start + pen + self._reach(glyph)[1]))
             elif self.filtered:
                 # ClearType ink counts from the glyph's logical offset in 28.4.
                 reaches.append(ceil(start + Fraction(rounded(pen * 16), 16) + glyph.last_column))
@@ -753,7 +763,7 @@ class _Run:
         if self.raster or not widened:
             return start
         inks = [
-            start + rounded(pen) + (self._ink(glyph)[0] if self.quarters else glyph.first_column)
+            start + rounded(pen) + (self._reach(glyph)[0] if self.quarters else glyph.first_column)
             for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True)
             if glyph.size[0] and glyph.covered
         ]
@@ -789,11 +799,10 @@ class _Run:
             whole = self.raster and self.advances and self.reflected and self.precise_origin is not None
             return [(start, self.baseline, offsets[-1] if whole else rounded(self.width))]
         overhang = self.font.background_overhang[0] if self.raster else 0
+        inks = [self._reach(glyph) if self.quarters else glyph.ink_span for glyph in self.glyphs]
         return [
             (start + dx + left, self.baseline + rounded(dy), right - left + overhang)
-            for (left, right), dx, dy in zip(
-                (glyph.ink_span for glyph in self.glyphs), offsets[:-1], rises[:-1], strict=True
-            )
+            for (left, right), dx, dy in zip(inks, offsets[:-1], rises[:-1], strict=True)
         ]
 
     @property
