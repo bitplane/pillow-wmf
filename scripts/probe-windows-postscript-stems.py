@@ -25,6 +25,21 @@ FONTS = {
     "Places": {"private": {}, "drawn": stem_font.places_programs},
     "Places 2000": {"private": {}, "drawn": stem_font.places_programs, "units": 2000},
     "Edges": {"private": stem_font.ZONES, "drawn": stem_font.edges_programs},
+    "Thin": {"private": {**stem_font.ZONES, "StdHW": 60, "StdVW": 60}},
+    "Sideways": {"private": stem_font.ZONES, "sideways": True},
+    "Thin Sideways": {"private": {**stem_font.ZONES, "StdHW": 60, "StdVW": 60}, "sideways": True},
+    "Overlaps": {"private": {}, "drawn": stem_font.overlaps_programs},
+    **{
+        f"Over{name}": {"private": {**stem_font.WIDE_ZONES, **more}, "drawn": stem_font.overshoots_programs, **options}
+        for name, more, options in (
+            ("", {}, {}),
+            (" 2000", {}, {"units": 2000}),
+            (" 3", {"BlueScale": 0.03}, {}),
+            (" 6", {"BlueScale": 0.06}, {}),
+            (" 8", {"BlueScale": 0.08}, {}),
+            (" 1", {"BlueShift": 1}, {}),
+        )
+    },
 }
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567"
 # (Average width, angle, weight, italic) as a share of the em and otherwise as in CreateFont.
@@ -38,6 +53,11 @@ STYLES = (
     (0, 1800, 400, 0),
     (0, 300, 400, 0),
 )
+
+
+# At other angles, and on the side.
+TURNED = ((100, 400, 0), (300, 700, 0), (300, 400, 1), (450, 400, 0), (890, 400, 0), (900, 400, 0), (2700, 400, 0))
+SIDEWAYS = ((0, 400, 0), (0, 700, 0), (0, 400, 1), (300, 400, 0), (900, 400, 0), (2700, 400, 0))
 
 
 def fonts():
@@ -73,12 +93,35 @@ def cells():
             else:
                 for letter in "ACFGHI":
                     yield "Edges", em, 0, 0, 400, 0, quality, letter
+    for em in (10, 13, 17, 22, 29, 37):
+        for quality in (3, 4):
+            for angle, *style in TURNED:
+                for name in ("Standard", "Thin"):
+                    yield name, em, 0, angle, *style, quality, LETTERS
+            for angle, *style in SIDEWAYS:
+                for name in ("@Sideways", "@Thin Sideways"):
+                    yield name, em, 0, angle, *style, quality, LETTERS
+        yield "@Sideways", em, 0, 0, 400, 0, 5, LETTERS
+        yield "@Sideways", em, 0, 2700, 400, 0, 5, LETTERS
+    for em in range(8, 32):
+        for quality in (3, 4):
+            yield "Overlaps", em, 0, 0, 400, 0, quality, ascii_letters[26:][: len(stem_font.OVERLAPS)]
+            yield "Overlaps", em, 0, 0, 400, 0, quality, ascii_letters[: len(stem_font.OVERLAPS)]
+    count = len(stem_font.OVERSHOOTS)
+    for name in FONTS:
+        if name.startswith("Over") and name != "Overlaps":
+            for em in range(24, 97) if name == "Over" else range(24, 97, 3):
+                for quality in (3, 4):
+                    for letters in (ascii_letters[26:], ascii_letters):
+                        yield name, em * (1 + name.endswith("2000")), 0, 0, 400, 0, quality, letters[:count]
 
 
-def places(text):
-    """Where each letter of a text starts."""
+def places(text, far=False):
+    """Where each letter of a text starts. Those of large letters are ``far`` from each other."""
     if len(text) == 1:
         return [(100, 240)]
+    if far:
+        return [(6 + 62 * (i % 8), 90 + 100 * (i // 8)) for i in range(len(text))]
     return [(6 + 39 * (i % 13), 50 + 62 * (i // 13)) for i in range(len(text))]
 
 
@@ -96,14 +139,16 @@ def draw(native, output, files):
     with private_fonts(files), zipfile.ZipFile(output / "cells.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         for number, (name, em, width, angle, weight, italic, quality, text) in enumerate(cells()):
             ctypes.memset(bits, 255, SIDE_X * SIDE_Y * 4)
-            family = NAME + name
+            sideways, name = name.startswith("@"), name.removeprefix("@")
+            family = "@" * sideways + NAME + name
             handle = create(-em, width, angle, angle, weight, italic, 0, 0, 1, 0, 0, quality, 0, family)
             previous, got = select(dc, handle), ctypes.create_unicode_buffer(64)
             face(dc, 64, got)
             if got.value != family:
                 raise RuntimeError(f"Windows chose {got.value} for {family}")
-            for letter, place in zip(text, places(text), strict=True):
-                text_out(dc, *place, letter, 1)
+            far = name.startswith("Over") and name != "Overlaps"
+            for letter, place in zip(text, places(text, far), strict=True):
+                text_out(dc, *place, chr(ord(letter) + stem_font.IDEOGRAPHS * sideways), 1)
             flush()
             select(dc, previous)
             delete(handle)
