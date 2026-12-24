@@ -2,7 +2,8 @@
 
 ``wmf_conversions.json.gz`` holds what Windows made of the cases in ``scripts/wmf_to_emf_cases.py``: the EMF, the
 start of its SHA-256 for a sheet, or nothing if it refused. The cases that still differ are not there: mostly the bounds
-of text and what is recorded of right-to-left strings, and a few damaged files.
+of text, what is recorded of right-to-left strings and texts that Windows measures with fonts of its own, and a few
+damaged files.
 """
 
 import gzip
@@ -17,6 +18,8 @@ from PIL import ImageOps
 
 from pillow_wmf import Font
 from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.borrowed_fonts import system_cell
+from pillow_wmf.complex_text import FALLBACK_FACE
 from pillow_wmf.emf import Metafile, from_wmf
 from pillow_wmf.emf.recorder import RECORDING_DEVICE
 from pillow_wmf.font import FontFace
@@ -221,6 +224,36 @@ def test_windows_leaves_out_a_polypolygon_of_a_bare_zero_count_only():
         return [type(record).__name__ for record in from_wmf(metafile, as_windows=True).records].count("PolyPolygon16")
 
     assert (polygons(b""), polygons(bytes(4))) == (0, 1)
+
+
+def font_records(source, **options):
+    records = [type(one).__name__ for one in from_wmf(source, fonts=FONTS, **options).records]
+    return [records.count(name) for name in ("ExtCreateFontIndirectW", "SelectObject", "DeleteObject")]
+
+
+def test_the_fonts_of_missing_characters_are_kept_only_as_windows_does():
+    def draw(recorder, text=b"A\tB"):
+        recorder.select_object(recorder.create_font(Font(face_name=b"Pillow WMF Encoding", height=-16)))
+        recorder.text_out(5, 5, text)
+
+    plain, lacking = drawing(lambda r: draw(r, b"AB")), drawing(draw)
+    assert font_records(lacking) == font_records(plain)
+    before, after = (font_records(source, as_windows=True) for source in (plain, lacking))
+    # One of the size asked for, which is deleted, and one scaled to the text's own. Then its own again.
+    assert [more - less for less, more in zip(before, after, strict=True)] == [2, 3, 2]
+
+
+def test_windows_leaves_out_glyphs_that_a_string_of_bytes_names():
+    source = drawing(lambda r: r.ext_text_out(5, 5, b"\x24\x00\x25\x00", 0x10))
+    ours, native = from_wmf(source, fonts=FONTS), from_wmf(source, fonts=FONTS, as_windows=True)
+    texts = [[type(one).__name__ for one in result.records].count("ExtTextOutW") for result in (ours, native)]
+    assert texts == [1, 0]
+    assert native.header.bounds[2] > 5
+
+
+def test_the_cell_of_microsoft_sans_serif_is_the_one_windows_gives():
+    heights = {-13: (13, 3), -24: (23, 6), 0: (16, 4), 17: (14, 3), 29: (23, 6), 288: (234, 54)}
+    assert {height: system_cell(FALLBACK_FACE, height) for height in heights} == heights
 
 
 def test_an_unknown_mapping_mode_is_refused():
