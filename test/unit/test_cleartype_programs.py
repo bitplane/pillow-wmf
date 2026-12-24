@@ -1,4 +1,5 @@
-"""What instructions do across ClearType's stripes, where ``scripts/across_font.py``'s sheets do not show it."""
+"""What instructions do across ClearType's stripes, where the sheets of ``across_font.py`` and ``advance_font.py`` do
+not show it."""
 
 from io import BytesIO
 from pathlib import Path
@@ -13,13 +14,11 @@ from pillow_wmf.cleartype_programs import FREE
 from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
-CLEARTYPE, NATURAL = 5, 6
+CLEARTYPE = 5
 # The left below, left above, right above and right below of a box whose sides are 20/64 and 217/64 across.
 CORNERS = (20, 0), (20, 128), (217, 128), (217, 0)
-ADVANCE = 5  # The point after the origin's, which follows the glyph's own.
 # At 16 pixels to the em, by an eighth of a pixel.
 DELTA = 0x78
-FOLLOWS = f"PUSH[] {ADVANCE} SRP0[] PUSH[] 0 MDRP[00000]"
 
 
 def assembled(text):
@@ -50,32 +49,40 @@ def font_with(text, *, name="across"):
     return font
 
 
-def sides(font, quality=CLEARTYPE):
+def sides(font):
     """How far each point of the H goes across, in 64ths of a pixel, at 16 pixels to the em."""
     stream = BytesIO()
     font.save(stream)
-    realized = FontFace(stream.getvalue()).realize(Font(height=-16, quality=quality), (1, 1))
+    realized = FontFace(stream.getvalue()).realize(Font(height=-16, quality=CLEARTYPE), (1, 1))
     realized.glyph("H", 10000)
     points = [x for x, _ in realized.font.glyph.outline.points]
     return [x - at for x, (at, _) in zip(points, CORNERS * 2, strict=False)]
 
 
-@pytest.mark.parametrize(("quality", "moved"), [(CLEARTYPE, 8), (NATURAL, 0)])
-def test_corrections_of_the_advance_move_letters_of_compatible_widths(quality, moved):
-    font = font_with(f"SVTCA[1] PUSH[] {DELTA} {ADVANCE} 1 DELTAP1[] {FOLLOWS}")
-    assert sides(font, quality) == [moved, 0, 0, 0]
-
-
 @pytest.mark.parametrize(("name", "moved"), [("across", 0), ("across-native", 8)])
-def test_corrections_of_other_points_are_for_fonts_that_ask(name, moved):
+def test_corrections_are_for_fonts_that_ask(name, moved):
     font = font_with(f"SVTCA[1] PUSH[] {DELTA} 0 1 DELTAP1[]", name=name)
     assert sides(font) == [moved, 0, 0, 0]
 
 
+@pytest.mark.parametrize(
+    ("flags", "count", "moved"), [(0b11, 1, 0), *((0b10011, count, 8) for count in (1, 7, 8, 9, 100))]
+)
+def test_corrections_of_the_advance_are_for_fonts_that_say_so(flags, count, moved):
+    """The box follows the advance, which is the second point after its own."""
+    pairs = f"{DELTA} 5 " + f"{DELTA} 1 " * (count - 1)
+    font = font_with(f"SVTCA[1] PUSH[] {pairs} {count} DELTAP1[] PUSH[] 5 SRP0[] PUSH[] 0 MDRP[00000]")
+    font["head"].flags = flags
+    font["maxp"].maxStackElements = 2 * count + 8
+    assert sides(font) == [moved, 0, 0, 0]
+
+
 @pytest.mark.parametrize("count", [7, 8, 9, 100])
-def test_every_pair_of_a_long_correction_counts(count):
-    pairs = f"{DELTA} {ADVANCE} " + f"{DELTA} 1 " * (count - 1)
-    font = font_with(f"SVTCA[1] PUSH[] {pairs} {count} DELTAP1[] {FOLLOWS}")
+def test_a_long_correction_that_is_left_out_leaves_the_numbers_below_it(count):
+    font = font_with("SVTCA[1] PUSH[] 0 1 MIAP[0]")
+    pairs = f"{DELTA} 0 " * count
+    text = f"SVTCA[1] PUSH[] 1 {CORNERS[0][0] + 8} {pairs} {count} DELTAP1[] WCVTP[]"
+    font["prep"].program.fromBytecode(font["prep"].program.getBytecode() + assembled(text).getBytecode())
     font["maxp"].maxStackElements = 2 * count + 8
     assert sides(font) == [8, 0, 0, 0]
 

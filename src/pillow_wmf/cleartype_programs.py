@@ -2,8 +2,8 @@
 
 FreeType moves nothing across, or for a font that asks for it everything by whole pixels. Windows rounds across to
 sixteenths of a pixel. For fonts that do not ask for it, it leaves out just the instructions that such fonts use for
-corrections at single sizes, but for those of the advance. ``adapted`` has FreeType move everything, and gives other
-opcodes to the instructions that Windows has other ways for.
+corrections at single sizes. ``adapted`` has FreeType move everything, and gives other opcodes to the instructions that
+Windows has other ways for.
 """
 
 import re
@@ -29,6 +29,7 @@ SLOTS = (
     *("ZONE0", "ZONE1", "ZONE2", "FREEDOM_X", "FREEDOM_Y", "POINTS"),
 )
 STACK = 24  # What the replacements need at most.
+SIXTEENTH = "PUSHW[] 1024 MUL[] ROUND[00] PUSHW[] 1024 DIV[]"  # Round to one, where ROUND goes to whole pixels.
 
 
 def opcodes(program: bytes):
@@ -86,15 +87,14 @@ def _definitions(vertical, corrected) -> dict[int, str]:
     # Any slant counts, so the part of the direction across is the condition.
     across = "GPV[] SWAP[] POP[]" if vertical else "GPV[] POP[]"
     fine = f"PUSH[] GLYPH RS[] {across} AND[] PUSH[] WHOLE RS[] NOT[] AND[]"
-    sixteenth = "PUSHW[] 1024 MUL[] ROUND[00] PUSHW[] 1024 DIV[]"
-    rounds = f"PUSH[] GLYPH RS[] PUSH[] WHOLE RS[] NOT[] AND[] IF[] {sixteenth} ELSE[] ROUND[00] EIF[]"
+    rounds = f"PUSH[] GLYPH RS[] PUSH[] WHOLE RS[] NOT[] AND[] IF[] {SIXTEENTH} ELSE[] ROUND[00] EIF[]"
     # A point goes to a place, or in the twilight zone, where that would change its original place, by the difference.
     settles = """PUSH[] ZONE0 RS[] SZP2[] {} PUSH[] ZONE0 RS[]
         IF[] SCFS[] ELSE[] PUSH[] 2 CINDEX[] GC[0] SUB[] SHPIX[] EIF[] PUSH[] ZONE2 RS[] SZP2[]""".format
-    settle = settles(f"DUP[] GC[0] {sixteenth}")
+    settle = settles(f"DUP[] GC[0] {SIXTEENTH}")
     # The control value above the point on the stack, or the point's own place if that is too far from it.
     near = f"""PUSH[] 2 CINDEX[] GC[0] DUP[] PUSH[] 3 CINDEX[] SUB[] ABS[] PUSH[] CUTIN RS[] GT[]
-        IF[] SWAP[] EIF[] POP[] {sixteenth}"""
+        IF[] SWAP[] EIF[] POP[] {SIXTEENTH}"""
     # A point's distance from reference point 0, by one of the twilight zone that is put there.
     measure = """PUSH[] 0 SZP1[] PUSH[] SCRATCH 0 MSIRP[0] PUSH[] 1 SZP0[] PUSH[] SCRATCH MD[0]
         PUSH[] ZONE0 RS[] SZP0[] PUSH[] 1 SZP1[]"""
@@ -123,7 +123,7 @@ def _definitions(vertical, corrected) -> dict[int, str]:
     drops = _of_pairs("SWAP[] POP[] SWAP[] POP[]")
 
     def deltas(instruction):
-        """The points after the glyph's own are its origin and its advance, and fonts put a letter between those."""
+        """The points after the glyph's own are its origin and its advance."""
         if not corrected:
             return corrects(instruction, "ZONE0", drops, leaves(instruction))
         one = f"PUSH[] 1 {instruction}"
@@ -136,7 +136,7 @@ def _definitions(vertical, corrected) -> dict[int, str]:
         0x3F: f"""{fine} IF[] PUSH[] ZONE0 RS[] IF[]
             RCVT[] SWAP[] DUP[] MDAP[0] SWAP[] {settles(near)}
             ELSE[] PUSH[] 2 CINDEX[] SWAP[] MIAP[0] {settle} EIF[] ELSE[] MIAP[1] EIF[]""",
-        0x68: f"{fine} IF[] {sixteenth} ELSE[] ROUND[00] EIF[]",
+        0x68: f"{fine} IF[] {SIXTEENTH} ELSE[] ROUND[00] EIF[]",
         IUP: f"{obeyed} IF[] IUP[0] ELSE[] {compatible('IUP[0]')} EIF[]",
         IUP + 1: f"{obeyed} IF[] IUP[1] ELSE[] {compatible('IUP[1]')} EIF[]",
         SHPIX: corrects("SHPIX[]", "ZONE2", "POP[] POP[]", leaves("SHPIX[]")),
@@ -190,8 +190,7 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
     ``vertical`` is whether the stripes lie up the glyph. ``storage`` and ``twilight`` are how many places and
     points of the twilight zone the font has. One more point is needed. ``None`` if the font leaves no room.
 
-    ``corrected`` is whether instructions may correct the advance at single sizes. Letters are where that puts them in
-    text of compatible widths, but not with natural ones.
+    ``corrected`` is whether a letter's advance is a whole number of pixels that instructions correct at single sizes.
     """
     fpgm = programs.get("fpgm", b"")
     used = {opcode for code in (*programs.values(), *(code for code, _ in glyphs)) for _, opcode in opcodes(code)}
@@ -226,8 +225,13 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
         definitions.append(assembled(f"PUSH[] {opcode} IDEF[] {text} ENDF[]"))
         return opcode
 
+    # The second point after the glyph's own, the end of its advance, starts from a sixteenth, too. FreeType puts it on
+    # a whole pixel, and there it stays where the advance is not across.
+    ends = f"""PUSH[] GLYPH RS[] IF[] PUSH[] POINTS RS[] PUSH[] 1 ADD[]
+        DUP[] DUP[] GC[1] {SIXTEENTH} SWAP[] GC[0] SUB[] SHPIX[] EIF[]"""
     starts = define(
-        """PUSH[] POINTS SWAP[] WS[] PUSH[] LEAST PUSH[] FIRST_LEAST RS[] WS[] PUSH[] CUTIN PUSH[] FIRST_CUTIN RS[] WS[]
+        f"""PUSH[] POINTS SWAP[] WS[] {"" if vertical or corrected else ends}
+        PUSH[] LEAST PUSH[] FIRST_LEAST RS[] WS[] PUSH[] CUTIN PUSH[] FIRST_CUTIN RS[] WS[]
         PUSH[] WHOLE 0 WS[] PUSH[] ZONE0 1 WS[] PUSH[] ZONE1 1 WS[] PUSH[] ZONE2 1 WS[]"""
     )
     corrects = define(texts[SHPIX]) if known else SHPIX

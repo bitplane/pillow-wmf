@@ -129,10 +129,11 @@ def answering(
         if smoothing == "gray":
             changed["prep"] = changed.get("prep", b"") + bytes((PUSHB + 1, 4, 3, INSTCTRL))
             font["maxp"].maxStackElements += 2
-        # Letters that are made bold and don't lie on their side stay as FreeType fits them. The end of one is all that
-        # Windows shows of them so far, and that is right this way only.
-        if smoothing == "cleartype" and "glyf" in font and (vertical or not bold):
-            changed = _across(font, changed, vertical=vertical, corrected=compatible)
+        if smoothing == "cleartype" and "glyf" in font:
+            # Fonts say whether their instructions change advances. Text with the widths that come of it has its letters
+            # fitted to those, but not if it is made bold, which widens them.
+            corrected = compatible and not bold and bool(font["head"].flags & 0x14)
+            changed = _across(font, changed, vertical=vertical, corrected=corrected)
         if changed == codes:
             return None
         for tag, code in changed.items():
