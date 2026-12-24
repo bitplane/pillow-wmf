@@ -31,7 +31,14 @@ from .glyph import Glyph, GlyphCache, RealizedFont, cleartype_end, cleartype_sta
 from .mapping import rounded
 from .numeric import float32, half_away
 from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
-from .postscript_outline import PlainOutline, covering_samples, paints_touched, postscript_contours
+from .postscript_outline import (
+    PlainOutline,
+    covering_samples,
+    loses_edges,
+    paints_touched,
+    postscript_contours,
+    whole_advance,
+)
 from .smoothing import GRAY_SAMPLES
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
 from .transformed_font import most_pixels
@@ -141,7 +148,7 @@ class RasterFont(RealizedFont):
     # Upright glyphs keep only the columns from the origin of the font-wide bitmap that head's box sizes: the first
     # and the one past the last, and how far beyond them a glyph may reach before it is dropped instead.
     ink_window: tuple[int, int, int] | None = None
-    # The same for the smoothed glyphs of PostScript outlines.
+    # The same for the glyphs of PostScript outlines.
     gray_window: tuple[int, int, int] | None = None
     # The same for only the glyphs that lie on their side, in an upright font of a vertical face.
     turned_masks: object = None
@@ -216,12 +223,12 @@ class RasterFont(RealizedFont):
         return hinting_target(self.smoothing)
 
     def _scaled_advance(self, index) -> int:
-        scale = self.advance_fixed
+        scale, units = self.advance_fixed, self.design_advances.get(index, 0)
         if self.postscript:
             # Other than the outlines, the advances are those of an em that is a whole number of pixels wide.
-            units = self.font.units_per_EM
-            scale = Fraction(rounded(scale * units), units)
-        return rounded(self.design_advances.get(index, 0) * scale)
+            em = self.font.units_per_EM
+            return whole_advance(units, rounded(scale * em), em)
+        return rounded(units * scale)
 
     def _advance(self, index):
         """A glyph's advance in pixels without simulated styles, and the transformed font that draws it unsmoothed,
@@ -391,10 +398,14 @@ class RasterFont(RealizedFont):
                 source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched
             )
         if not self.smoothing:
+            if self.postscript:
+                control["thin"] = loses_edges(self.standard_stems.widest(index), self.advance_fixed)
             contours = device_contours(slot.outline) if samples is None else samples[0]
-            mask = pixel_mask(
-                scan_outline(contours, closed=True, oriented=not self.postscript, **control), index, max_pixels
-            )
+            covered = scan_outline(contours, closed=True, oriented=not self.postscript, **control)
+            if self.postscript:
+                start, end, _ = self.gray_window
+                covered = {(column, row) for column, row in covered if start <= column < end}
+            mask = pixel_mask(covered, index, max_pixels)
             return mask.size, mask.bearing, mask.pixels
         # Smoothed ink is sampled as GDI samples it.
         rows = self.cleartype_rows if self.smoothing == "cleartype" else None

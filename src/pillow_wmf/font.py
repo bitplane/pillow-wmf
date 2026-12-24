@@ -1009,7 +1009,7 @@ class FontFace:
         return start, end, max(10, ((end - start + bold + 7) & ~7) >> 2)
 
     def _gray_window(self, across, *, italic):
-        """The columns that smoothed glyphs of upright PostScript outlines keep: whole pixels nearest to head's box,
+        """The columns that glyphs of upright PostScript outlines keep: whole pixels nearest to head's box,
         which simulated italic slants."""
         if self.truetype:
             return None
