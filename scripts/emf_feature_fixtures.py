@@ -3227,6 +3227,89 @@ def indic_layouts(d):
     )
 
 
+def khmer(d):
+    """Khmer: letters below, after and before the letter that they follow, vowel signs before and around it, and marks.
+
+    With signs without a letter, several letters below one, joiners, digits and Latin.
+    """
+    face = "Pillow WMF Syllables"
+    ka, da, ro, coeng, e, oe, aa, i, u, au = "\u1780\u178a\u179a\u17d2\u17c1\u17be\u17b6\u17b7\u17bb\u17c5"
+    nikahit, reahmuk, triisap, robat = "\u17c6\u17c7\u17ca\u17cc"
+    zwnj, zwj = "\u200c\u200d"
+    signs = f"{da}{e}{ka}{e}{da}{oe}{ka}{aa}{da}{au}{ro}{i}"
+    subscripts = f"{da}{coeng}{ka}{da}{coeng}{ro}{da}{coeng}{da}{ro}{coeng}{ro}{e}"
+    stacked = f"{da}{coeng}{ka}{coeng}{ro}{oe}{ro}{coeng}{da}{coeng}{ka}{u}"
+    marks = f"{da}{u}{nikahit}{ro}{triisap}{i}{da}{robat}{e}{reahmuk}{ka}{u}{i}"
+    wrong = f"{coeng}{ka} {i} {da}{i}{i} {e}{aa} {da}{coeng}"
+    joiners = f"{da}{zwnj}{coeng}{ka}{da}{coeng}{zwj}{ro}{e}{zwnj}{aa}"
+    mixed = f"A{da}{e}3{da}{coeng}{ro}3{ka}{oe}A"
+    rows = signs, subscripts, stacked, marks, wrong, joiners, mixed
+    script_cells(
+        d,
+        (
+            *(((face, text), (face, text, SPACED)) for text in rows),
+            ((face, f"{da}{e} {ro}{coeng}{ro} {ka}", SPREAD), (face, stacked, ON_A_SLOPE)),
+            ((face, f"\u202e{da}{e}{ro}{coeng}{ro}A"), (face, mixed[:8], FROM_THE_RIGHT)),
+        ),
+    )
+
+
+def myanmar(d):
+    """Myanmar: kinzi, stacked letters, medials and vowel signs before, above and below, in fonts of either layout.
+
+    A font with both has stacked letters only in the older one.
+    """
+    face, older, both = (f"Pillow WMF {name}" for name in ("Syllables", "Old Myanmar", "Both Myanmar"))
+    ka, nga, ra, virama, asat = "\u1000\u1004\u101b\u1039\u103a"
+    medya, medra, medwa, medha = "\u103b\u103c\u103d\u103e"
+    e, aa, i, u, dot, visarga = "\u1031\u102c\u102d\u102f\u1037\u1038"
+    signs = f"{ra}{e}{ka}{e}{aa}{ra}{i}{u}{ka}{aa}{asat}{visarga}"
+    stacks = f"{nga}{asat}{virama}{ra}{ra}{virama}{ka}{e}{nga}{asat}{virama}{ka}{i}"
+    medials = f"{ra}{medra}{e}{ka}{medra}{ra}{medya}{medwa}{medha}{nga}{medha}{asat}"
+    wrong = f"{virama}{ka} {i} {e} {medra} {ka}{i}{i}{ka}{virama}"
+    mixed = f"A{ra}{e}3{ka}{dot}\u1041{ra}{medra}{e}A"
+    rows = signs, stacks, medials, wrong, mixed
+    script_cells(
+        d,
+        (
+            *(((face, text), (face, text, SPACED)) for text in rows),
+            ((older, signs), (older, stacks)),
+            ((older, medials), (older, wrong, SPACED)),
+            ((both, stacks), (both, medials)),
+            ((face, f"\u202e{ra}{e}{ra}{medra}A"), (older, mixed[:8], FROM_THE_RIGHT)),
+        ),
+    )
+
+
+def old_hangul(d):
+    """Hangul from jamos: syllables that Unicode has a letter for and old ones, fillers, tone marks and jamos alone,
+    and Sinhala's signs with an anusvara or a visarga after them."""
+    face, more, sinhala = (f"Pillow WMF {name}" for name in ("Hangul", "Hangul More", "Syllables"))
+    kiyeok, a, trailing, old, vowel, last = "\u1100\u1161\u11a8\u1113\u1176\u11c3"
+    leading_filler, vowel_filler, tone, tones = "\u115f\u1160\u302e\u302f"
+    modern = f"\uac00\ub098{kiyeok}{a}\uac00{trailing}"
+    ancient = f"{old}{vowel}{last}{old}{a}{kiyeok}{vowel}"
+    alone = f"{old}A{vowel} {last}{kiyeok}{kiyeok}{a}{a}"
+    marked = f"{old}{vowel}{tone}\uac00{tones}{old}{vowel}{last}{tones}"
+    ka, ra = "\u0d9a\u0dbb"
+    anusvara, visarga = "\u0d82\u0d83"
+    signs = f"{ka}\u0dd2{anusvara}{ra}\u0dcf{visarga}{ka}\u0dd9{anusvara}{ra}\u0ddc{visarga}"
+    more_signs = f"{ka}\u0dd4{visarga}{ka}{anusvara}{ra}\u0dca{visarga} {visarga}"
+    script_cells(
+        d,
+        (
+            ((face, modern), (face, modern, SPACED)),
+            ((face, ancient), (face, ancient, SPACED)),
+            ((face, alone), (face, alone, SPACED)),
+            ((more, marked), (more, marked, SPACED)),
+            ((more, f"{old}{vowel} {kiyeok}{a}A", SPREAD), (more, ancient, ON_A_SLOPE)),
+            ((sinhala, signs), (sinhala, signs, SPACED)),
+            ((sinhala, more_signs), (sinhala, more_signs, SPACED)),
+            ((face, "\uac00\ub098 \uac00A"), (more, f"\u202e{old}{vowel}{tone}\uac00{old}A")),
+        ),
+    )
+
+
 def text_minimum_em(d):
     """Text a transform squashes below the font driver's 2 pixel em, and to glyphs too narrow to draw."""
     d.add(fixed.SetTextColor(0x802000), fixed.SetBkColor(0xC0E0F0))
@@ -3879,6 +3962,9 @@ FEATURES = (
     ("devanagari", devanagari, (128, 51)),
     ("indic-scripts", indic_scripts, (128, 51)),
     ("indic-layouts", indic_layouts, (128,)),
+    ("khmer", khmer, (128, 51)),
+    ("myanmar", myanmar, (128, 51)),
+    ("old-hangul", old_hangul, (128,)),
     ("text-minimum-em", text_minimum_em, (128,)),
     ("text-slants", text_slants, (128,)),
     ("text-stretched-ems", text_stretched_ems, (128,)),

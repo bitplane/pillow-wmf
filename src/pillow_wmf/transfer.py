@@ -362,7 +362,11 @@ class TransferPreparation:
         )
 
     def _dib(self, name, a) -> Transfer:
-        return self._turned(name, a) if self.mapping.rotated else self._upright(name, a)
+        if not self.mapping.rotated:
+            return self._upright(name, a)
+        if a["source"] is None or pattern_rop2(a["rop"]) is not None:
+            return self._pattern(a, a["rop"])  # A source that the operation does not read may be damaged.
+        return self._turned(name, a)
 
     def _upright(self, name, a) -> Transfer:
         if a.get("color_usage", 0) not in (0, 1, 2):
@@ -590,10 +594,10 @@ class TransferPreparation:
         if (source_width, source_height) != (a["width"], a["height"]):
             name = "dib_stretch_blt"
             arguments |= {"src_width": source_width, "src_height": source_height}
-        if self.mapping.rotated:
-            return self._turned_mask_blt(a, arguments, foreground, background)
         if a["mask"] is None:
             return self._dib(name, {**arguments, "rop": foreground})
+        if self.mapping.rotated:
+            return self._turned_mask_blt(a, arguments, foreground, background)
         # Realize the source as for a copy; each pixel's ROP3 is chosen later.
         transfer = self._dib(name, {**arguments, "rop": SRCCOPY})
         if not isinstance(transfer, SourceTransfer):
@@ -634,8 +638,6 @@ class TransferPreparation:
 
     def _turned(self, name, a, *, smoothed=True) -> Transfer:
         """A rotating or shearing transform maps a destination rectangle to a parallelogram."""
-        if a["source"] is None:
-            return self._pattern(a, a["rop"])  # Without a source the brush fills the parallelogram.
         layout = read_dib(a["source"], color_usage=a.get("color_usage", 0), max_pixels=self.max_bitmap_pixels)
         source = picture = self._turned_picture(layout)
         width, height = a.get("src_width", a["width"]), a.get("src_height", a["height"])
@@ -670,11 +672,10 @@ class TransferPreparation:
         return TurnedPicture(layout.decode(palette=self.palette.colors(), gap_color=(0, 0, 0)))
 
     def _turned_mask_blt(self, a, arguments, foreground, background) -> Transfer:
+        # The background may read a source that the foreground does not.
         tables = foreground >> 16 & 255, background >> 16 & 255
-        masked = a["mask"] is not None and tables[0] != tables[1]
+        masked = tables[0] != tables[1]
         transfer = self._turned("dib_bit_blt", {**arguments, "rop": foreground}, smoothed=not masked)
-        if a["mask"] is None:
-            return transfer
         mask = self._mask(a)
         if not masked:
             return transfer

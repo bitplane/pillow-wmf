@@ -3,6 +3,8 @@
 from itertools import product
 from struct import pack_into
 
+from verbatim_recorder import VerbatimRecorder
+
 from pillow_wmf import Recorder
 from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.wmf.objects import BitmapData
@@ -200,7 +202,7 @@ def conversion_cases():
     # Select a coloured brush first: failed creations must preserve it, not
     # silently realize a white/null brush. Also covers the legacy style path.
     for style in (3, 5):
-        r = Recorder()
+        r = VerbatimRecorder()
         r.select_object(r.create_brush(0, 0x731951, 0))
         profiles = (
             (12, 4, None, False),

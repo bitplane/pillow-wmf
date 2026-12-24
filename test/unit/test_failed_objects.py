@@ -2,9 +2,11 @@
 
 import pytest
 
-from pillow_wmf import RasterContext, Recorder, play
+from pillow_wmf import RasterContext, play
 from pillow_wmf.bitmap16 import encode_bitmap16
+from pillow_wmf.wmf import Metafile
 from pillow_wmf.wmf.objects import Palette, Region, Scan
+from pillow_wmf.wmf.variable import CreateRegion
 
 
 @pytest.mark.parametrize("kind", ("region", "brush", "palette"))
@@ -30,11 +32,9 @@ def test_repeated_failed_creations_keep_no_objects(kind):
 
 
 def test_playback_reuses_failed_slots_without_leaking_backend_objects():
-    recorder = Recorder()
-    for _ in range(20):
-        recorder.create_region(Region((0, 0, 0, 0), ()))
+    metafile = Metafile.build([CreateRegion(Region((0, 0, 0, 0), ()))] * 20)
     dc = RasterContext(8, 8)
-    assert play(recorder.metafile(), dc, strict=True) == ()
+    assert play(metafile, dc, strict=True) == ()
     assert len(dc._objects) == 1
     dc.create_brush(0, 255, 0)
 

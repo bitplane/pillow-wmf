@@ -122,12 +122,12 @@ class Player:
     # Distinguishes an object the backend could not create from an empty slot.
     UNAVAILABLE = object()
 
-    def invoke(self, index, kind, name, arguments):
+    def invoke(self, index, kind, name, arguments, *, fails: bool = False):
         """Whether the call took effect, and its result or the slot value that replaces it."""
         # A call that cannot be made is a mistake of the player's, which must not pass for one that fails in GDI.
         call = Call.unchecked(name, **arguments)
         try:
-            return True, self.backend.invoke(call)
+            return True, (self.backend.fail if fails else self.backend.invoke)(call)
         except InvalidOperation:
             return False, None  # GDI fails the call, and playback continues.
         except UnsupportedOperation as error:

@@ -9,7 +9,8 @@ header field, table, mask or RLE stream of a valid 8-bit source at a time.
 import struct
 from struct import pack
 
-from pillow_wmf import Recorder
+from verbatim_recorder import VerbatimRecorder
+
 from pillow_wmf.emf import Metafile, bitmaps, fixed
 from pillow_wmf.mapping import REFERENCE_DEVICE
 from pillow_wmf.wmf.objects import BitmapData
@@ -198,7 +199,7 @@ def operations():
 
 
 def _wmf_grid(draw, cases, *, halftone=False):
-    dc = Recorder()
+    dc = VerbatimRecorder()
     if halftone:
         dc.set_stretch_mode(4)
     grey = dc.create_brush(0, 0x808080, 0)

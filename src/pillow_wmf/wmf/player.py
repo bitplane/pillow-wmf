@@ -3,14 +3,15 @@
 import heapq
 from collections.abc import Callable
 from dataclasses import replace
-from functools import partial
 
 from ..bitmap import RejectedBitmap, read_dib
 from ..constants import BS_PATTERN, ETO_PDY
 from ..execution import REFERENCES
 from ..gdi import GDI, Call, Handle, InvalidOperation, UnsupportedOperation
+from ..paint import uses_source
 from ..playback import Omission as Omission
 from ..playback import Omissions, PlaybackError, Player, SaveLevels
+from ..transfer import accepts_dib
 from .binary import Limits, ResourceLimitError
 from .bindings import BY_KIND
 from .constants import RecordType
@@ -27,10 +28,11 @@ DIB_USES = {
 }
 
 
-def usable_dib(bitmap, color_usage: int, scans: int | None = None) -> bool:
+def usable_dib(bitmap, color_usage: int, scans: int | None = None, *, drawn: bool = False) -> bool:
     """Whether playback uses a record's DIB: one with a core header, or that its record cuts short, is not used.
 
     The bits of a scan band must be there for ``scans`` lines as well as for the height in the header.
+    With ``drawn``, the display must also take its format.
     """
     try:
         layout = read_dib(bitmap, color_usage=color_usage)
@@ -38,7 +40,7 @@ def usable_dib(bitmap, color_usage: int, scans: int | None = None) -> bool:
         return False
     except ResourceLimitError:
         return True  # The backend has the limit that counts.
-    if layout.header_size < 40 or not layout.complete:
+    if layout.header_size < 40 or not layout.complete or drawn and not accepts_dib(layout):
         return False
     return scans is None or replace(layout, height=scans).complete
 
@@ -73,26 +75,17 @@ def _brush(arguments):
     return arguments
 
 
-def _dib(arguments, field):
-    """Without a usable bitmap nothing is drawn, whatever the operation, and nothing created."""
-    bitmap = arguments[field]
-    # Bit blocks and monochrome patterns always have RGB colours.
-    usage = 0 if arguments.get("style") == BS_PATTERN else arguments.get("color_usage", 0)
-    if bitmap is None or usable_dib(bitmap, usage, arguments.get("scan_count")):
-        return arguments
-    return None
-
-
-def _stretch_dib(arguments):
-    return _dib(arguments, "source") or arguments | {"source": None}
+def _pattern(arguments):
+    # Monochrome patterns always have RGB colours.
+    usage = 0 if arguments["style"] == BS_PATTERN else arguments["color_usage"]
+    return arguments if usable_dib(arguments["bitmap"], usage) else None
 
 
 CHANGES: dict[int, Callable] = {
     RecordType.CREATEFONTINDIRECT: _font,
     RecordType.EXTTEXTOUT: _text,
     RecordType.CREATEBRUSHINDIRECT: _brush,
-    **{kind: partial(_dib, field=field) for kind, field in DIB_USES.items()},
-    RecordType.STRETCHDIB: _stretch_dib,
+    RecordType.DIBCREATEPATTERNBRUSH: _pattern,
 }
 REGION_PAINTING = (RecordType.FILLREGION, RecordType.FRAMEREGION, RecordType.INVERTREGION, RecordType.PAINTREGION)
 
@@ -172,11 +165,12 @@ class Playback(Player):
         change = CHANGES.get(record.kind)
         return arguments if change is None else change(arguments)
 
-    def call(self, index, record, arguments) -> tuple[bool, object]:
+    def call(self, index, record, arguments, *, fails: bool = False) -> tuple[bool, object]:
         """Whether a record's call took effect, and its result. One that GDI refuses is an omission here."""
         name, _ = BY_KIND[record.kind]
+        run = self.backend.fail if fails else self.backend.invoke
         try:
-            return True, self.backend.invoke(Call.unchecked(name, **arguments))
+            return True, run(Call.unchecked(name, **arguments))
         except (UnsupportedOperation, InvalidOperation) as error:
             if self.strict and isinstance(error, InvalidOperation):
                 raise PlaybackError(f"Record {index}: {error}") from error
@@ -192,6 +186,17 @@ class Playback(Player):
         arguments = self.arguments(index, record)
         if arguments is not None:
             self.call(index, record, arguments)
+
+    def transfer(self, index, record):
+        """Without a usable bitmap nothing is drawn, whatever the operation, except by STRETCHDIB."""
+        arguments = self.arguments(index, record)
+        bitmap = arguments["source"]
+        fails = (
+            bitmap is not None
+            and (record.kind != RecordType.STRETCHDIB or uses_source(arguments["rop"]))
+            and not usable_dib(bitmap, arguments.get("color_usage", 0), arguments.get("scan_count"), drawn=True)
+        )
+        self.call(index, record, arguments, fails=fails)
 
     def create_object(self, index, record):
         arguments = self.arguments(index, record)
@@ -248,6 +253,7 @@ class Playback(Player):
 # What plays each type of record, all but EOF.
 HANDLERS: dict[int, Callable] = {
     **dict.fromkeys(BY_KIND, Playback.make_call),
+    **dict.fromkeys(DIB_USES, Playback.transfer),
     **dict.fromkeys(CREATION_TYPES, Playback.create_object),
     RecordType.SETRELABS: Playback.ignore,  # Required-ignore, even in strict mode.
     RecordType.DELETEOBJECT: Playback.free_object,

@@ -2,9 +2,7 @@
 
 from dataclasses import replace
 
-from ..bitmap import RejectedBitmap
-from ..emf.recorder import Recorder, _Object
-from ..execution import CREATED_KINDS
+from ..emf.recorder import Recorder
 from ..gdi import Call
 from ..numeric import float32_down
 from ..objects import BitmapData
@@ -25,12 +23,3 @@ class DisplayRecorder(Recorder):
             padded = replace(source, data=source.data + bytes(-len(source.data) % 4))
             call = Call.unchecked(call.name, **call.kwargs | {"source": padded})
         return super().prepare(call)
-
-    def _record(self, call: Call, state):
-        try:
-            return super()._record(call, state)
-        except RejectedBitmap:
-            # GDI refuses the bitmap: a creation fails, and any other call has no effect.
-            if call.name in CREATED_KINDS:
-                self._created(state, _Object(CREATED_KINDS[call.name], null=True))
-            return []

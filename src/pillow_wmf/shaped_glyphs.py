@@ -265,6 +265,12 @@ class _UniversalSubstitutions(Substitutions):
     FEATURES = frozenset(chain(*(stage for engine in ENGINES.values() for stage in engine.stages)))
 
 
+class _MyanmarSubstitutions(_UniversalSubstitutions):
+    """What GDI's engine for Myanmar applies."""
+
+    FEATURES = _UniversalSubstitutions.FEATURES | {"rvrn"}
+
+
 class _UniversalPositions(Positions):
     FEATURES = frozenset(("kern", "mark", "mkmk", "dist", "abvm", "blwm"))
 
@@ -332,7 +338,12 @@ LAYOUTS |= {script: _Script(tags, (_IndicSubstitutions, _IndicPositions), None) 
 OTHERS = _Script(("DFLT", "latn"))  # Scripts without an entry.
 # For GDI, by the newest name of a script: its names, and the tables to read, where those are not as for most.
 _ITEMS = {tags[0]: (tags, LAYOUTS[script].layouts) for script, tags in INDIC.items()}
-_ITEMS["sinh"] = ("sinh",), LAYOUTS[SINHALA].layouts
+_ITEMS |= {
+    "sinh": (("sinh",), LAYOUTS[SINHALA].layouts),
+    "khmr": (("khmr",), LAYOUTS[KHMER].layouts),
+    "mym2": (("mym2", "mymr"), (_MyanmarSubstitutions, _UniversalPositions)),
+    "hang": (("hang",), (_HangulSubstitutions, None)),
+}
 
 
 @dataclass
@@ -434,13 +445,22 @@ class ScriptShaper:
     def for_item(cls, face: FontFace, tag: str) -> "ScriptShaper | None":
         """As ``create``, for text of GDI in the script that fonts call ``tag``, or some also by an older name.
 
-        The engines for India and Sinhala shape nothing in a font without substitutions for the script.
+        The engines for syllables, but for that of Sinhala, shape nothing in a font without substitutions for the
+        script, and that of Khmer nothing in one that lacks some tables.
         """
         tags, layouts = _ITEMS.get(tag, ((tag,), None))
         if layouts is None:
             return cls.read(face, tags)
         shaper = cls.read(face, tags, layouts)
-        return shaper if shaper and shaper.substitutions else None
+        if shaper is None or tag == "sinh":
+            return shaper
+        if shaper.substitutions is None:
+            return None
+        if tag == "khmr":
+            with face.tables() as font:
+                return shaper if ENGINES[KHMER].needs.issubset(font.keys()) else None
+        # The older layout of Myanmar places nothing.
+        return replace(shaper, positions=None) if shaper.substitutions.script == "mymr" else shaper
 
     @classmethod
     def read(cls, face: FontFace, tags: tuple[str, ...], layouts=(_Substitutions, _Positions)) -> "ScriptShaper | None":
@@ -673,10 +693,8 @@ def _from_shown(
 def _hangul(text: str) -> Iterator[Shown]:
     """Clusters and dotted circles of the engine for Hangul, which composes nothing. Its features for jamo apply
     only to the jamo that it gives them to."""
-    at = 0
-    for character, feature, begins in hangul.clusters(text):
-        yield Shown(character, at, not begins, feature)
-        at += character == text[at]  # A dotted circle comes from the mark after it.
+    for character, source, begins, feature in hangul.clusters(text):
+        yield Shown(character, source, not begins, feature)
 
 
 def _clustered(text: str, engine: _Engine) -> Iterator[Shown]:

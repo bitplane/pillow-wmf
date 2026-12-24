@@ -190,27 +190,24 @@ class StretchDib(Record):
     src_height: int
     rop: int
     color_usage: int
-    source: BitmapData
+    source: BitmapData | None  # None for a raster operation that takes nothing from it.
 
     def payload(self) -> bytes:
-        if self.source is None or self.source.format != "dib":
+        if self.source is not None and self.source.format != "dib":
             raise ValueError("DIB data required")
-        return (
-            pack(
-                "IH8h",
-                self.rop,
-                self.color_usage,
-                self.src_height,
-                self.src_width,
-                self.src_y,
-                self.src_x,
-                self.height,
-                self.width,
-                self.y,
-                self.x,
-            )
-            + self.source.data
-        )
+        return pack(
+            "IH8h",
+            self.rop,
+            self.color_usage,
+            self.src_height,
+            self.src_width,
+            self.src_y,
+            self.src_x,
+            self.height,
+            self.width,
+            self.y,
+            self.x,
+        ) + (b"" if self.source is None else self.source.data)
 
     @classmethod
     def read(cls, reader: Reader, function: int, limits: Limits):

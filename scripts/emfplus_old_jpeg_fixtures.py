@@ -75,7 +75,7 @@ def entropy(units, restart=0):
     """The data of units of blocks, each block (sample, level, slope across, slope down), with a marker after each
     ``restart`` units."""
     pieces = []
-    for piece in batched(units, restart or len(units), strict=False):
+    for piece in batched(units, restart or len(units)):
         bits, before = "", {}
         for sample, level, *slopes in (block for unit in piece for block in unit):
             bits += code(level - before.get(sample, 0)) + "".join(map(code, slopes)) + "0000"
@@ -221,7 +221,7 @@ def counted(rows, restart, spare=0):
     strips, number = [], 0
     for row in rows:
         data = b""
-        for piece in batched(row, restart, strict=False):
+        for piece in batched(row, restart):
             data += (MARKERS[(number - 1) % 8] if number else b"") + entropy(piece)
             number += 1
         strips.append(data)

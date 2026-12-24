@@ -166,7 +166,7 @@ def test_stock_palette_is_not_mutated():
     assert palette.entries == original
 
 
-def test_unallocated_palette_selection_is_noop_but_not_recordable():
+def test_unallocated_palette_selection_is_noop_and_has_no_record():
     dc = RasterContext(8, 8)
     palette = dc.create_palette(Palette(entries=((13, 19, 29, 0),)))
     dc.select_palette(palette)
@@ -174,8 +174,9 @@ def test_unallocated_palette_selection_is_noop_but_not_recordable():
     dc.select_palette(None)
     dc.set_pixel(1, 0, 0x01000000)
     assert dc.image.getpixel((0, 0)) == dc.image.getpixel((1, 0)) == (13, 19, 29)
-    with pytest.raises(ValueError, match="portable"):
-        Recorder().select_palette(None)
+    recorder = Recorder()
+    recorder.select_palette(None)
+    assert not recorder.records
 
 
 @pytest.mark.parametrize("usage", (1, 2))

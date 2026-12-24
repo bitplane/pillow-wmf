@@ -526,7 +526,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         return path if path and path.commands else None
 
     def _prepare_angle_arc(self, a):
-        if a["radius"] < 0:
+        if not 0 <= a["radius"] < 1 << 31:
             return NATIVE_FAILURE  # A radius past 2^31 fails natively.
 
     def _apply_angle_arc(self, call, prepared, result):

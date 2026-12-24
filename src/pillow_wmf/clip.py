@@ -15,8 +15,8 @@ from operator import and_, gt, itemgetter, or_, xor
 from .binary import ResourceLimitError
 from .budget import charge_painting
 from .constants import ALTERNATE, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR
-from .geometry import Polygon, coverage_spans
-from .limits import MAX_CLIP_PATH_ROWS, MAX_OUTLINE_CELLS, MOVED_OUTLINE_ROWS
+from .geometry import Polygon, coverage_box, coverage_spans
+from .limits import MAX_OUTLINE_CELLS, MAX_REGION_ROWS, MOVED_OUTLINE_ROWS
 
 # What making a band of a region, making an end of a span in one, moving one through a
 # mapping, painting up to one, only visiting a band, scanning a row of polygons and
@@ -398,15 +398,9 @@ class PolygonRegion:
         at the first row that is covered or that no edge reaches. A path of one
         figure counts only what it covers. With no coverage the region is empty.
         """
-        left, top, right, bottom = replace(self, moved=(0, 0)).bounds
-        if bottom - top > MAX_CLIP_PATH_ROWS:
-            raise ResourceLimitError("Clip path row limit exceeded")
-        charge_painting(self.work + ROW_WORK * (bottom - top))
-        spans = list(coverage_spans(self.contours, left, top, right, bottom, fill_mode=self.fill_mode))
-        if not spans:
+        (left, top, right, bottom), pixels = coverage_box(self.contours, fill_mode=self.fill_mode)
+        if not pixels:
             return 0, 0, 0, 0
-        left, right = min(start for _, start, _ in spans), max(end for _, _, end in spans)
-        top, bottom = min(y for y, _, _ in spans), max(y for y, _, _ in spans) + 1
         if self.loose and len(self.contours) > 1:
             # The rows whose centres each edge passes, its end exclusive.
             edges = sorted(
@@ -426,21 +420,20 @@ class PolygonRegion:
 
     def whole(self) -> RegionMask:
         """All the pixels, for uses that need them at once."""
-        if self.bounds[3] - self.bounds[1] > MAX_CLIP_PATH_ROWS:
+        if self.bounds[3] - self.bounds[1] > MAX_REGION_ROWS:
             raise ResourceLimitError("Clip region row limit exceeded")
         return self.clipped(self.bounds)
 
     @cached_property
     def rectangle(self) -> Rectangle | None:
         """The region if it is one rectangle, and none of the rows that GDI counts is empty."""
-        if self.bounds[3] - self.bounds[1] > MAX_CLIP_PATH_ROWS:
-            return None
-        rectangle = self.whole().rectangle
-        return rectangle if rectangle == self.box else None
+        left, top, right, bottom = self.box
+        _, pixels = coverage_box(self.contours, fill_mode=self.fill_mode)
+        return self.box if pixels and pixels == (right - left) * (bottom - top) else None
 
     def fits(self, rectangle: Rectangle) -> bool:
-        """Whether a rectangle holds the box. One that has too many rows to scan does not fit."""
-        return self.bounds[3] - self.bounds[1] <= MAX_CLIP_PATH_ROWS and _overlap(self.box, rectangle) == self.box
+        """Whether a rectangle holds the box."""
+        return _overlap(self.box, rectangle) == self.box
 
     @property
     def work(self) -> int:

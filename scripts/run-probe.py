@@ -180,10 +180,14 @@ PROBES = {
     ),
     "bidi": Probe("probe-windows-bidi.py", output="bidi"),
     "indic": Probe("probe-windows-indic.py", ("--output", "indic"), "indic"),
+    "syllables": Probe("probe-windows-syllables.py", ("--output", "syllables"), "syllables"),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
     "emfplus-codecs": Probe("probe-windows-emfplus-codecs.py", output="emfplus-codecs"),
     "emfplus-dc-target": Probe("probe-windows-emfplus-dc-target.py", output="emfplus-dc-target"),
+    "damaged-recording": Probe(
+        "probe-windows-damaged-recording.py", ("--output", "damaged-recording"), "damaged-recording"
+    ),
     "opengl": Probe("probe-windows-opengl.py", ("--output", "opengl"), "opengl"),
     "missing-styles": Probe("probe-windows-missing-styles.py", ("--output", "missing-styles"), "missing-styles"),
 }
