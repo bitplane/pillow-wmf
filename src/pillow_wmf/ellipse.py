@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import astuple, dataclass, replace
 from fractions import Fraction
-from itertools import pairwise
+from itertools import pairwise, starmap
 from math import floor
 from typing import TYPE_CHECKING, Literal
 
@@ -56,11 +56,11 @@ def _half(vector, *, up=False):
 
 
 def _sub(a, b):
-    return (a[0] - b[0], a[1] - b[1])
+    return int32(a[0] - b[0]), int32(a[1] - b[1])
 
 
 def _add(a, b):
-    return (a[0] + b[0], a[1] + b[1])
+    return int32(a[0] + b[0]), int32(a[1] + b[1])
 
 
 def _corner_middles(corners):
@@ -81,6 +81,24 @@ def corner_axes(corners):
     _, _, right = _corner_middles(corners)
     horizontal = _half(_sub(rt, lt), up=True)
     return _sub(right, _half(_sub(rt, lt))), horizontal, tuple(-value for value in _half(_sub(lb, lt)))
+
+
+def _wrapped_edges(near, far) -> tuple[int, int, bool]:
+    """Two pixel edges in 28.4 as 32 bits hold them, the greater a pixel further in, and whether they are as they were.
+
+    A difference that wraps as well takes the lesser edge for the greater.
+    """
+    first, last = int32(near * 16), int32(far * 16)
+    if int32(last - first) < 0:
+        first = int32(first - 16)
+    else:
+        last = int32(last - 16)
+    return first, last, 0 <= last - first < 1 << 31
+
+
+def _wrapped_corners(corners):
+    """The 28.4 corners of a round shape's box as 32 bits hold them."""
+    return tuple((int32(x), int32(y)) for x, y in corners)
 
 
 def null_pen_corners(corners):
@@ -436,7 +454,7 @@ def advanced_arc(
         box = mapping.shape_box(*box, clockwise=clockwise)
     elif clockwise:
         box = box[0], box[3], box[2], box[1]
-    corners = mapping.shape_corners(box, inside_frame=inside_frame)
+    corners = _wrapped_corners(mapping.shape_corners(box, inside_frame=inside_frame))
     if null_pen and sweep is None:
         corners = null_pen_corners(corners)
     return arc_figure(
@@ -449,6 +467,12 @@ def advanced_arc(
         corners=corners,
         sweep=sweep,
     )
+
+
+def circle_box(x: int, y: int, radius: int) -> tuple[int, int, int, int] | None:
+    """The logical box of AngleArc's circle, or None if it leaves the 32-bit coordinates, where the call fails."""
+    box = x - radius, y - radius, x + radius, y + radius
+    return box if radius >= 0 and all(int32(edge) == edge for edge in (radius, *box)) else None
 
 
 def angle_arc_figure(mapping, box, start, sweep, *, null_pen=False) -> DevicePath:
@@ -485,11 +509,9 @@ class ShapeBox:
     bottom: int
     # The 28.4 bounds under GM_ADVANCED.
     advanced: tuple[int, int, int, int] | None = None
-    # The 28.4 corners that a figure is built on under GM_ADVANCED, and with a wide
-    # inside-frame pen; see ``Mapping.shape_corners``.
+    # The 28.4 corners that a figure is built on under GM_ADVANCED, with a wide
+    # inside-frame pen (see ``Mapping.shape_corners``), and where 32 bits don't hold its edges.
     corners: tuple | None = None
-    # Whether wrapping 28.4 values turned the box over.
-    backward: bool = False
 
     @property
     def pixels(self) -> tuple[int, int, int, int]:
@@ -535,7 +557,8 @@ class BoxFigures:
         covered = width > min(abs(a["right"] - a["left"]), abs(a["bottom"] - a["top"]))
         box = self._advanced_box(name, a, 0 if covered else width) if advanced or width else None
         if not advanced:
-            box = replace(self._compatible_box(name, a), corners=box and box.corners)
+            inset, box = box, self.compatible_box(name, a)
+            box = replace(box, corners=inset.corners) if inset else box
         # In GM_COMPATIBLE an ExtCreatePen pen draws the far edges of an ellipse's box, and a
         # geometric one those of a rectangle's, which CreatePen pens and paths leave out.
         far = self.state.pen.geometric or (name == "ellipse" and self.state.pen.cosmetic)
@@ -571,28 +594,35 @@ class BoxFigures:
         """
         box = self.mapping.shape_box(a["left"], a["top"], a["right"], a["bottom"], clockwise=self._clockwise)
         corners = self.mapping.shape_corners(box, inside_frame=inside_frame)
-        if self.state.pen.style == PS_NULL and name != "rectangle":
-            corners = null_pen_corners(corners)
+        if name != "rectangle":
+            corners = _wrapped_corners(corners)
+            if self.state.pen.style == PS_NULL:
+                corners = null_pen_corners(corners)
         xs, ys = zip(*corners, strict=True)
         bounds = min(xs), min(ys), max(xs), max(ys)
         return ShapeBox(*((value + 15) // 16 for value in bounds), bounds, corners)
 
-    def _compatible_box(self, name, a) -> ShapeBox:
+    def compatible_box(self, name, a) -> ShapeBox:
         """The box of a GM_COMPATIBLE call."""
-        x0, y0 = self.mapping.device_point(a["left"], a["top"])
-        x1, y1 = self.mapping.device_point(a["right"], a["bottom"])
-        (left, right), (top, bottom) = sorted((x0, x1)), sorted((y0, y1))
-        backward = False
-        if name != "rectangle":
-            # Curves are built from the 28.4 box, inclusive at the far
-            # edges, whose 32-bit values wrap.
-            left, top = (int32(value * 16) >> 4 for value in (left, top))
-            right, bottom = ((int32((value - 1) * 16) >> 4) + 1 for value in (right, bottom))
-            # A box the wrap reverses builds its curve reversed.
-            backward = right < left
-        left, right = sorted((left, right))
-        top, bottom = sorted((top, bottom))
-        return ShapeBox(left, top, right, bottom, backward=backward)
+        corners = (a["left"], a["top"]), (a["right"], a["bottom"])
+        if name == "rectangle":
+            corners = starmap(self.mapping.device_point, corners)
+        else:
+            corners = ((x + 8 >> 4, y + 8 >> 4) for x, y in self.mapping.fixed_points(corners))
+        (left, right), (top, bottom) = map(sorted, zip(*corners, strict=True))
+        if name == "rectangle" or left == right or top == bottom:
+            return ShapeBox(left, top, right, bottom)
+        # Curves are built from the 28.4 box, inclusive at the far edges, whose
+        # 32-bit values wrap. That can turn the box over, or make it too wide.
+        (x0, x1, across), (y0, y1, down) = _wrapped_edges(left, right), _wrapped_edges(top, bottom)
+        corners = None
+        if not (across and down):
+            upper, lower = (y1, y0) if self._clockwise else (y0, y1)
+            corners = (x0, upper), (x1, upper), (x1, lower), (x0, lower)
+            if self.state.pen.style == PS_NULL:
+                corners = null_pen_corners(corners)
+        (left, right), (top, bottom) = sorted((x0 >> 4, x1 >> 4)), sorted((y0 >> 4, y1 >> 4))
+        return ShapeBox(left, top, right + 1, bottom + 1, corners=corners)
 
     def arc_to_path(self, a) -> DevicePath | None:
         """The arc that ArcTo draws a line to; None if it draws nothing."""
@@ -601,7 +631,7 @@ class BoxFigures:
     def compatible_arc(self, a):
         """The figure a GM_COMPATIBLE Arc of the same box and radials draws; None if it draws nothing."""
         a = self._shape_arguments(a)
-        box = self._compatible_box("arc", a)
+        box = self.compatible_box("arc", a)
         if box.empty:
             return None
         path = self._arc_path("arc", a, box)
@@ -650,9 +680,6 @@ class BoxFigures:
             return DevicePath(corner_ellipse_cubics(box.corners), closed=True)
         null_pen = self.state.pen.style == PS_NULL
         commands = ellipse_cubics(*box.pixels, null_pen=null_pen, clockwise=self._clockwise)
-        if box.backward:
-            mirror = (box.left + box.right - 1) * 16
-            commands = tuple(tuple((mirror - x, y) for x, y in command) for command in commands)
         return DevicePath(commands, closed=True)
 
     def _round_rect_path(self, a, box) -> tuple[DevicePath, bool]:
@@ -691,4 +718,5 @@ class BoxFigures:
             null_pen=self.state.pen.style == PS_NULL,
             radial_bounds=(x0, y0, x1, y1),
             clockwise=self._clockwise,
+            corners=box.corners,
         )

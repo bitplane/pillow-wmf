@@ -45,6 +45,7 @@ from .ellipse import (
     BoxFigures,
     angle_arc_figure,
     box_corners,
+    circle_box,
 )
 from .execution import CREATED_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
@@ -395,14 +396,13 @@ class RasterContext(ExecutionContext[DrawingState]):
         self.stroke_from_position(path)
 
     def _prepare_angle_arc(self, a):
-        if not 0 <= a["radius"] < 1 << 31:
-            return NATIVE_FAILURE  # A radius past 2^31 fails natively.
+        return circle_box(a["x"], a["y"], a["radius"]) or NATIVE_FAILURE
 
     def _apply_angle_arc(self, call, prepared, result):
         a = call.kwargs
-        x, y, radius = a["x"], a["y"], a["radius"]
-        box = (x - radius, y - radius, x + radius, y + radius)
-        path = angle_arc_figure(self.mapping, box, a["start"], a["sweep"], null_pen=self._state.pen.style == PS_NULL)
+        path = angle_arc_figure(
+            self.mapping, prepared, a["start"], a["sweep"], null_pen=self._state.pen.style == PS_NULL
+        )
         self.stroke_from_position(path)
 
     def _prepare_create_pen(self, a):

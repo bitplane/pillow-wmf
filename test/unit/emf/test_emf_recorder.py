@@ -1867,6 +1867,11 @@ def defined_bytes(data: bytes) -> bytes:
     return bytes(data)
 
 
+def without_frame(data: bytes) -> bytes:
+    """A recording with zeros for the picture frame of its header."""
+    return data[:24] + bytes(16) + data[40:]
+
+
 def test_every_native_recording_has_a_scenario():
     assert {name for name, _, _ in SCENARIOS} == set(NATIVE)
 
