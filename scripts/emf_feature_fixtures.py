@@ -3196,6 +3196,29 @@ SPACED, FROM_THE_RIGHT = {"spaced": True}, {"options": 0x80, "spaced": True}
 SPREAD, ON_A_SLOPE = {"spread": 9}, {"turn": 60}
 
 
+def hebrew_bitmaps(d):
+    """Hebrew with points in a bitmap font and in one of strokes, of the Hebrew code page.
+
+    Dagesh and the dots of shin stand beside the letter, or a character for both stands in their place, that the fonts
+    may lack. Other points lie on what is before them. The last row of each font has advances.
+    """
+    alef, bet, yod, vav, shin = "\u05d0\u05d1\u05d9\u05d5\u05e9"
+    patah, holam, dagesh, rafe, shin_dot, sin_dot = "\u05b7\u05b9\u05bc\u05bf\u05c1\u05c2"
+    rows = (
+        (bet + dagesh, shin + shin_dot, alef + dagesh, alef + dagesh + patah, bet + shin_dot),
+        (shin + sin_dot + dagesh + patah, "A" + dagesh, vav + holam, bet + rafe + dagesh, alef + shin_dot + dagesh),
+        (alef + patah + bet + dagesh, shin + shin_dot + yod + holam),
+    )
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
+    for at, (face, height) in enumerate((("Pillow WMF Hebrew Raster", 24), ("Pillow WMF Hebrew Vector", -20))):
+        text_font(d, height, face, charset=177)
+        for row, strings in enumerate(rows):
+            for column, string in enumerate(strings):
+                x, y = 2 + 127 * column // len(strings), 20 + 64 * at + 21 * row
+                advances = tuple(9 + index for index in range(len(string))) if row == 2 else ()
+                d.add(ext_text_w(d, x, y, string, advances=advances))
+
+
 def hebrew(d):
     """Hebrew with points, in faces that place them, for the script or for any, and in one without layout.
 
@@ -4267,6 +4290,7 @@ FEATURES = (
     ("letter-forms", letter_forms, (128,)),
     ("indic-deletions", indic_deletions, (128,)),
     ("hebrew", hebrew, (128, 51)),
+    ("hebrew-bitmaps", hebrew_bitmaps, (128,)),
     ("beside-scripts", beside_scripts, (128, 51)),
     ("fitted-hebrew", fitted_hebrew, (128,)),
     ("thaana", thaana, (128,)),

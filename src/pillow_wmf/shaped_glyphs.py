@@ -212,6 +212,11 @@ EVERY = frozenset(("any",))
 # Sara am of Thai, its nikhahit and sara aa, and the marks above that the nikhahit goes before. That of Lao stays.
 SARA_AM, NIKHAHIT, SARA_AA = "\u0e33\u0e4d\u0e32"
 ABOVE = frozenset("\u0e31\u0e34\u0e35\u0e36\u0e37\u0e47\u0e48\u0e49\u0e4a\u0e4b\u0e4c\u0e4d\u0e4e")
+# Those of Lao, and the marks below a letter, the virama and what these can follow.
+_LAO_AM, _LAO_NIKHAHIT, _LAO_AA = "\u0eb3\u0ecd\u0eb2"
+_LAO_BELOW, _LAO_VIRAMA = "\u0eb8\u0eb9\u0ebc", "\u0eba"
+_LAO_NEXT = {None: (), 0: (1, 2, 3), 1: (1, 2, 3), 2: (1, 3), 3: (3,)}  # The kinds of marks that can follow one.
+_LAO_LETTERS = frozenset((*map(chr, (*range(0xE81, 0xEAF), 0xEBD, *range(0xEDC, 0xEE0))), CIRCLE, "\u00a0", "-"))
 # What the engines of Arabic and Syriac draw without a width, whatever the font says: the Syriac abbreviation mark.
 UNADVANCED = frozenset("\u070f")
 
@@ -222,14 +227,6 @@ class _Substitutions(Substitutions):
 
 class _Positions(Positions):
     FEATURES = frozenset(("kern", "mark", "mkmk", "dist"))
-
-
-class _LaoPositions(_Positions):
-    """In a font without substitutions for the script Windows leaves the marks of Lao where they are."""
-
-    @classmethod
-    def supports(cls, font, scripts=None):
-        return super().supports(font, scripts) and _Substitutions.supports(font, scripts)
 
 
 class _IndicSubstitutions(Substitutions):
@@ -333,7 +330,7 @@ LAYOUTS = {
     }.items()
 }
 LAYOUTS |= {
-    LAO: _Script(("lao ", "latn", "DFLT"), (_Substitutions, _LaoPositions)),
+    LAO: _Script(("lao ", "latn", "DFLT")),
     ARABIC: _Script(("arab", "DFLT"), (ArabicShaper, ArabicPositioner), None),
     SYRIAC: _Script(("syrc", "DFLT"), (ArabicShaper, ArabicPositioner), None),
     HANGUL: _Script(
@@ -450,8 +447,10 @@ class ScriptShaper:
     @classmethod
     def create(cls, face: FontFace, script: int, *, upright: bool = False) -> "ScriptShaper | None":
         """None for a face without any features for the script."""
-        script = LAYOUTS.get(script, OTHERS)
-        return cls.read(face, script.tags, upright and script.upright or script.layouts)
+        layout = LAYOUTS.get(script, OTHERS)
+        # Without substitutions for Lao its positions do not count either.
+        tags = layout.tags[1:] if script == LAO and "lao " not in face.substituted_scripts else layout.tags
+        return cls.read(face, tags, upright and layout.upright or layout.layouts)
 
     @classmethod
     def for_item(cls, face: FontFace, tag: str) -> "ScriptShaper | None":
@@ -610,6 +609,8 @@ class Shaping:
             return run_of(_thaana(text), hidden=frozenset(cmap(FORMATTING)))
         if script == THAI and shaper is not None:
             return run_of(thai(text))
+        if script == LAO and shaper is not None and shaper.substitutions and shaper.substitutions.script == "lao ":
+            return run_of(_lao(text))
         if script == HANGUL:
             return run_of(_hangul(text), hidden=frozenset())
         if script in ENGINES and not upright and shaper is not None:
@@ -666,6 +667,7 @@ class Shown(NamedTuple):
     source: int  # The character of the text that it comes from.
     joined: bool = False  # Whether it belongs to the one before.
     feature: str | None = None  # One that it has besides those for all.
+    blank: bool = False  # Whether a blank stands for it, which is still a mark to those after it.
 
 
 def _from_shown(
@@ -700,7 +702,11 @@ def _from_shown(
         blanks = [at for at, entry in enumerate(buffer) if shown[entry.cluster].character in ZERO_WIDTH]
     else:
         blanks = [at for at, entry in enumerate(buffer) if entry.glyph in hidden]
-    run = _finished(buffer, [item.joined for item in shown], blanks, cmap, shaper, known.kind, backward=backward)
+    unadvanced = frozenset(at for at, entry in enumerate(buffer) if shown[entry.cluster].blank)
+    for at in unadvanced:
+        buffer[at].glyph = cmap(" ")[0]
+    joined = [item.joined for item in shown]
+    run = _finished(buffer, joined, blanks, cmap, shaper, known.kind, backward=backward, unadvanced=unadvanced)
     last = {item.source: at for at, item in enumerate(shown)}
     run.clusters = [run.clusters[last[at]] for at in range(len(last))]
     if not substituted and run.shaper is None and len(shown) == len(last):
@@ -866,6 +872,48 @@ def thai(text: str) -> list[Shown]:
             character = SARA_AA
         shown.append((character, at))
     return [Shown(character, at, is_mark(character)) for character, at in shown]
+
+
+def _lao(text: str) -> list[Shown]:
+    """Clusters of a letter, the marks below it, a virama and the marks above, in which a sara am comes apart as in
+    Thai. A mark that has no letter, or comes after one of a later kind, stands on a dotted circle.
+
+    A text that starts with a character of no script, such as a digit, has blanks for the nikhahits of its sara ams.
+    """
+    blank = not "\u0e80" <= text[:1] <= "\u0eff"
+    shown: list[Shown] = []
+    last = None  # The kind of the last mark in a cluster, 0 after its letter, or None where no mark can follow.
+    for at, character in enumerate(text):
+        if character in JOINERS and shown:
+            shown.append(Shown(character, at, True))
+            continue
+        if not is_mark(character) and character != _LAO_AM:
+            shown.append(Shown(character, at))
+            last = 0 if character in _LAO_LETTERS else None
+            continue
+        kind = _lao_kind(character)
+        if kind == 2 and last is None and shown and unicodedata.category(shown[-1].character) in ("Lo", "Cf"):
+            shown.append(Shown(character, at, True))
+            continue
+        if alone := kind not in _LAO_NEXT[last]:
+            shown.append(Shown(CIRCLE, at))
+            last = 0
+        place = len(shown)
+        if character == _LAO_AM:
+            while (mark := shown[place - 1].character) in JOINERS or is_mark(mark) and _lao_kind(mark) == 3:
+                place -= 1
+            shown.insert(place, Shown(_LAO_NIKHAHIT, at, True, blank=blank))
+            shown.append(Shown(_LAO_AA, at, True))
+            last = None
+        else:
+            # A mark below goes before a virama, but nothing else changes places.
+            shown.insert(place - (last > kind), Shown(character, at, True))
+            last = None if alone else max(last, kind)
+    return shown
+
+
+def _lao_kind(mark: str) -> int:
+    return 1 if mark in _LAO_BELOW else 2 if mark == _LAO_VIRAMA else 3
 
 
 def _indic(text: str, cmap, shaper: ScriptShaper, known: _Face, tag: str, *, backward: bool) -> ShapedRun:

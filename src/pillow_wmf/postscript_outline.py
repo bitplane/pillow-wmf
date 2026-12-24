@@ -5,6 +5,7 @@ smoothing makes up for stems thinner than a pixel.
 """
 
 from fractions import Fraction
+from itertools import pairwise
 from math import ceil, floor
 from typing import NamedTuple
 
@@ -19,6 +20,9 @@ FLAT = 2.4  # Found by measuring; see ``_halved``.
 # From this many samples an em, outlines paint every sample that they touch, and their curves have fewer lines.
 LARGE = 400
 LARGE_FLAT = 40
+# Thousandths of a pixel that a stem is wide, and the part of a pixel that DirectWrite's gray text adds. Found by
+# measuring too.
+DARKENING = (0, Fraction(1, 2)), (500, Fraction(1, 2)), (1000, Fraction(5, 16)), (1750, Fraction(5, 16)), (2250, 0)
 
 
 def _middle(a, b):
@@ -79,6 +83,15 @@ def covering_samples(stem, across) -> int:
     """How many of a pixel's samples make it as good as covered: as many as the font's standard ``stem`` covers, at
     ``across`` pixels per font unit. See ``gray_levels``."""
     return max(1, min(GRAY_SAMPLES**2, floor(GRAY_SAMPLES**2 * stem * Fraction(fix(across), 65536))))
+
+
+def stem_darkening(stem, units_per_em: int, pixels: int) -> Fraction:
+    """The part of a pixel by which DirectWrite makes letters wider in gray text, by the font's standard ``stem``."""
+    width = Fraction(stem) * pixels * 1000 / units_per_em
+    for (start, high), (end, low) in pairwise(DARKENING):
+        if width <= end:
+            return high + (low - high) * max(width - start, 0) / (end - start)
+    return Fraction(0)
 
 
 class PlainOutline(NamedTuple):

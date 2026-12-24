@@ -7,6 +7,7 @@ more of kerning_font.py. Most cells show their layout rectangle by its corners.
 """
 
 from functools import partial
+from itertools import product
 
 from arabic_font import FAMILY as ARABIC
 from arabic_font import LEGACY_FAMILY as LEGACY
@@ -14,6 +15,7 @@ from arabic_font import MARKS_FAMILY as JOINED
 from arabic_font import NUMBERS_FAMILY
 from bidi_font import FAMILY as BIDI
 from cff_font import FAMILY as CFF
+from cff_font import STEMS_FAMILY as CFF_STEMS
 from dbcs_cases import EXTENDED_FAMILY as EASTERN
 from emfplus_fixtures import picture
 from emfplus_text_fixtures import (
@@ -96,7 +98,7 @@ from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
 from style_font import CURVED, DRAWN, GROUPED, PAIRED, WEIGHTS
 from test_font import FAMILY
-from thai_font import PLAIN_THAI, THAI
+from thai_font import LAO, PLAIN_THAI, THAI
 
 from pillow_wmf.emfplus.constants import (
     DriverStringOption,
@@ -1881,6 +1883,45 @@ def thai(sheet):
         sheet.string(text, (30 + 64 * column, 101, 32, 26), 7.5, family=family, alignment=CENTER)
 
 
+def lao(sheet):
+    """Lao in a font with substitutions for it: the order of its marks, and those that stand on a dotted circle."""
+    ko, kho, nyo, aa, am, e = "\u0e81\u0e82\u0e8d\u0eb2\u0eb3\u0ec0"
+    i, u, virama, lo, ek, tho, kan = "\u0eb4\u0eb8\u0eba\u0ebc\u0ec8\u0ec9\u0eb1"
+    texts = (
+        (ko + am, ko + ek + am, ko + i + tho + am, ko + u + am, am, am + ek),
+        (kho + u + ek, kho + lo + aa, kho + virama + ko, ko + i + ek, ko + ek + i, ko + kan + ek),
+        (i, ek, u + ek, "A" + i, "A" + u, virama),
+        (e + i, e + ko + i + tho, ko + aa + ek, ko + " " + i, ko + i + i, ko + ek + tho),
+        (ko + i + u, ko + ek + u, ko + virama + u, ko + i + virama, e + virama, aa + virama),
+        (nyo + tho + am + ko, kho + am + i, ko + lo + virama + ek, ko + am + am, i + ek + nyo, e + am),
+    )
+    for row, line in enumerate(texts):
+        for column, text in enumerate(line):
+            sheet.string(text, (2 + 21 * column, 1 + 21 * row, 0, 0), 10.0, family=LAO, **TIGHT)
+
+
+def postscript_smooth(sheet):
+    """Smoothed letters with PostScript outlines, plain and bold, which Windows makes wider at small sizes.
+
+    The lower lines have a font that gives the width of its stems. The last letters are bold in ClearType.
+    """
+    lines = (
+        (CFF, SMOOTH, (7, 8, 10, 12), (0, FontStyle.BOLD)),
+        (CFF, SMOOTH, (18, 22, 14), (0, FontStyle.BOLD)),
+        (CFF_STEMS, SMOOTH_FITTED, (7, 9, 11, 13), (0, FontStyle.BOLD)),
+        (CFF_STEMS, SMOOTH_FITTED, (17, 20, 15), (0, FontStyle.BOLD)),
+        (CFF, CLEAR, (8, 11, 13, 16, 19, 26), (FontStyle.BOLD,)),
+    )
+    y = 1
+    for family, hint, sizes, styles in lines:
+        sheet.hint(hint)
+        x = 1
+        for size, style in product(sizes, styles):
+            sheet.string("BA", (x + size // 20 + 1, y, 0, 0), float(size), style=style, family=family, **TIGHT)
+            x += size * 21 // 20 + 4
+        y += max(sizes) * 6 // 5 + 1
+
+
 def devanagari(sheet):
     """Devanagari: the vowel sign i moved before its consonants, half forms, reph, ra below, conjuncts and marks.
 
@@ -2790,6 +2831,8 @@ SHEETS = {
     "syriac-nko": syriac_nko,
     "arabic-numbers": arabic_numbers,
     "thai": thai,
+    "lao": lao,
+    "postscript-smooth": postscript_smooth,
     "devanagari": devanagari,
     "indic": indic,
     "indic-more": indic_more,

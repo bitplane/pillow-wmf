@@ -140,8 +140,8 @@ def post_header(font: TTFont) -> tuple[tuple[int, int], int]:
     return (position, thickness), fixed
 
 
-# The stem of a font that names none, as its smoothed text has it.
-STANDARD_STEM = 50
+# The stem of a font that names none, as its smoothed text has it. It is a little more than 50, by GDI+'s text.
+STANDARD_STEM = 50.001
 
 
 def italic_angle(font: TTFont) -> float:

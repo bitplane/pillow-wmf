@@ -104,6 +104,7 @@ STRING_FONTS = [
         "astral.ttf",
         "thai.ttf",
         "plain-thai.ttf",
+        "lao.ttf",
         "devanagari.ttf",
         "indic.ttf",
         "indic-more.ttf",
@@ -155,6 +156,7 @@ STRING_FONTS = [
         "tilt-semibold-italic.ttf",
         "layout-rounded.ttf",
         "cff.otf",
+        "cff-stems.otf",
     )
 ]
 LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"

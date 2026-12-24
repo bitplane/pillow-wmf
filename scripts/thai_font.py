@@ -1,4 +1,4 @@
-"""Two small fonts with Thai and Lao letters, for the engine that GDI+ shapes them with.
+"""Three small fonts with Thai and Lao letters, for the engine that GDI+ shapes them with.
 
 Every glyph is a box of its own height and width, so that pixels show which one
 was drawn and where. The geometry is original and dedicated to the public domain
@@ -13,12 +13,15 @@ second has none, but has the glyphs for private use (U+F700 to U+F71A) that
 Windows' older Thai fonts have for marks moved down or to the left and letters
 without their descender. Each of those is a thin bar of its own height.
 
+The third has only Lao, with substitutions for its script as well as positions.
+Windows then also puts marks that have no letter on a dotted circle.
+
 FontTools is a development dependency; native probes use the committed TTFs.
 """
 
 from kerning_font import FONTS, font_bytes
 
-THAI, PLAIN_THAI = "Pillow WMF Thai", "Pillow WMF Plain Thai"
+THAI, PLAIN_THAI, LAO = "Pillow WMF Thai", "Pillow WMF Plain Thai", "Pillow WMF Lao"
 
 # Glyph name: code point or None, advance, and left, bottom, right and top of its box.
 GLYPHS = {
@@ -111,6 +114,42 @@ feature mkmk {
     pos mark [laoMaiKan laoSaraI laoNiggahita] <anchor -230 780> mark @LAO_TONE;
 } mkmk;
 """
+# Boxes and places on whole pixels at 10 pixels to the em.
+LAO_GLYPHS = {
+    ".notdef": (None, 500, (0, 0, 400, 500)),
+    "space": (0x20, 300, None),
+    "A": (0x41, 600, (0, 0, 500, 200)),
+    "dottedcircle": (0x25CC, 600, (100, 200, 500, 400)),
+    "ko": (0xE81, 600, (0, 0, 500, 500)),
+    "kho": (0xE82, 500, (0, -200, 400, 400)),
+    "nyo": (0xE8D, 600, (0, 0, 500, 300)),
+    "saraA": (0xEB0, 400, (0, 100, 300, 400)),
+    "saraAa": (0xEB2, 400, (0, 0, 300, 400)),
+    "saraAm": (0xEB3, 500, (0, 0, 400, 700)),
+    "saraE": (0xEC0, 300, (0, 0, 200, 400)),
+    "maiKan": (0xEB1, 0, (-400, 500, -100, 700)),
+    "saraI": (0xEB4, 0, (-500, 500, -100, 700)),
+    "saraU": (0xEB8, 0, (-300, -300, -100, 0)),
+    "virama": (0xEBA, 0, (-500, -200, -100, 0)),
+    "lo": (0xEBC, 0, (-400, -200, -100, 0)),
+    "maiEk": (0xEC8, 0, (-300, 800, -100, 1000)),
+    "maiTho": (0xEC9, 0, (-500, 800, -100, 1000)),
+    "niggahita": (0xECD, 0, (-300, 500, -100, 700)),
+    "kho.short": (None, 500, (0, 0, 400, 400)),
+}
+LAO_FEATURES = """
+languagesystem lao dflt;
+markClass [maiKan saraI niggahita] <anchor -200 500> @ABOVE;
+markClass [maiEk maiTho] <anchor -200 800> @TONE;
+markClass [saraU virama lo] <anchor -200 0> @BELOW;
+feature ccmp { sub kho' [saraU virama lo] by kho.short; } ccmp;
+feature mark {
+    pos base [ko kho kho.short nyo saraA dottedcircle]
+        <anchor 300 600> mark @ABOVE <anchor 400 700> mark @TONE <anchor 200 -100> mark @BELOW;
+} mark;
+feature mkmk { pos mark [maiKan saraI niggahita] <anchor -200 800> mark @TONE; } mkmk;
+table GDEF { GlyphClassDef [ko kho kho.short nyo saraA], , [maiKan saraI saraU virama lo maiEk maiTho niggahita], ; } GDEF;
+"""
 # Thai, Lao and Basic Latin, and the Thai code page.
 BITS = {"unicode": 0b1 | 1 << 24 | 1 << 25, "pages": 0b1 | 1 << 16}
 
@@ -123,7 +162,11 @@ def plain_thai_font_bytes():
     return font_bytes(PLAIN_THAI, GLYPHS | PRIVATE | DIGIT, "", **BITS)
 
 
-FILES = {"thai.ttf": thai_font_bytes, "plain-thai.ttf": plain_thai_font_bytes}
+def lao_font_bytes():
+    return font_bytes(LAO, LAO_GLYPHS, LAO_FEATURES, unicode=0b1 | 1 << 25, pages=1, windows=(1100, 300))
+
+
+FILES = {"thai.ttf": thai_font_bytes, "plain-thai.ttf": plain_thai_font_bytes, "lao.ttf": lao_font_bytes}
 
 
 if __name__ == "__main__":

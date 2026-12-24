@@ -191,8 +191,10 @@ class VectorFontFace(BitmapFontFace):
             # GDI takes the height's logical scale by the page's, in single precision.
             page = float32(float(sx))
             single = float32(float32(float(across / sx)) * page)
-            # For the advances, one double-precision scaling by the font's aspect.
-            advance_scale = Fraction(float32(single * font.vertical_resolution / font.horizontal_resolution))
+            # The advances take the font's aspect exactly, and in single precision where the page scales too.
+            advance_scale = Fraction(single) * font.vertical_resolution / font.horizontal_resolution
+            if page != 1:
+                advance_scale = Fraction(float32(float(advance_scale)))
             # For the font transform's x scale, a single-precision one, which the
             # page's scale then divides out of and multiplies back into.
             stroke_scale = float32(float32(single * font.vertical_resolution) / font.horizontal_resolution)
