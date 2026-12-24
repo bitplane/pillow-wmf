@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field, replace
 from itertools import islice
 
-from .bitmap import DIBLayout, RGBBitmap, read_pattern_dib
+from .bitmap import DIBLayout, IndexedBitmap, RGBBitmap, read_pattern_dib
 from .bitmap16 import read_bitmap16
 from .budget import hold_memory
 from .clip import ClipRegion, PolygonRegion, Region, RegionMask, too_far, too_tall
@@ -91,7 +91,7 @@ class Brush:
     color: tuple[int, int, int] | PaletteIndex
     style: int = BS_SOLID
     hatch: int = 0
-    pattern: RGBBitmap | DIBLayout | None = None
+    pattern: RGBBitmap | IndexedBitmap | DIBLayout | None = None
     monochrome: bool = False
     realizable: bool = True
 
@@ -227,7 +227,7 @@ def make_dib_pattern_brush(a, palette, max_pixels) -> Brush | None:
     if legacy:
         pattern = monochrome_pattern(layout)
         return Brush((0, 0, 0), style=BS_PATTERN, pattern=pattern, monochrome=True) if pattern is not None else None
-    pattern = layout.decode(palette=palette.colors()) if accepts_pattern(layout) else None
+    pattern = layout.source(palette=palette.colors()) if accepts_pattern(layout) else None
     if pattern is not None and layout.color_usage == 1 and layout.depth <= 8:
         # Validate the packed samples now, but retain their palette
         # references. Pattern colours are realized against the drawing

@@ -123,6 +123,8 @@ BITMAP_WORK_FACTOR = 64
 # bitmaps have to be, so that drawing all of a large one a few times is never too much.
 CANVAS_WORK = 1024
 FILTERED_PIXEL_WORK = 4
+# Pixels up to which a bitmap with a colour table becomes RGB at once. A larger one stays as it is stored.
+LARGE_BITMAP = 1 << 20
 # What a painted pixel and a generated point take besides, in the same units, where
 # a ``WorkClock`` counts all of them: their time, measured on files that do nothing else.
 PAINTED_PIXEL_WORK = 4

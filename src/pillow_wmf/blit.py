@@ -5,6 +5,8 @@ from functools import reduce
 
 from .budget import charge_bitmap_work
 
+COMBINED_BYTES = 1 << 20  # Of the rows that are combined at once.
+
 
 @dataclass(frozen=True)
 class BlitAxis:
@@ -76,14 +78,19 @@ class SampleReducer:
         self.reduced = {}
 
     def combined_row(self, rows):
-        pixels, stride = self.bitmap.pixels, 3 * self.bitmap.width
+        bitmap, stride = self.bitmap, 3 * self.bitmap.width
         first, last = min(rows[0], rows[-1]), max(rows[0], rows[-1])
-        charge_bitmap_work(len(rows) * self.bitmap.width)
-        if len(rows) > stride:
-            block = pixels[first * stride : (last + 1) * stride]
-            return bytes(reduce(self.operation, set(block[offset::stride])) for offset in range(stride))
-        lines = (int.from_bytes(pixels[y * stride : (y + 1) * stride], "little") for y in range(first, last + 1))
-        return reduce(self.operation, lines).to_bytes(stride, "little")
+        charge_bitmap_work(len(rows) * bitmap.width)
+        if len(rows) <= stride:
+            lines = (bitmap.run(y, 0, bitmap.width) for y in range(first, last + 1))
+        else:
+            height = max(stride, COMBINED_BYTES // stride)
+            blocks = (bitmap.rows(top, min(top + height, last + 1)) for top in range(first, last + 1, height))
+            lines = (
+                bytes(reduce(self.operation, set(block[offset::stride])) for offset in range(stride))
+                for block in blocks
+            )
+        return reduce(self.operation, (int.from_bytes(line, "little") for line in lines)).to_bytes(stride, "little")
 
     def pixel(self, columns, rows):
         if not columns or not rows:
