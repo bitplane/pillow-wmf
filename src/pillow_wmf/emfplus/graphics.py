@@ -8,7 +8,7 @@ from functools import partial
 from PIL import Image
 
 from ..budget import GeometryBudget, WorkClock, charge_bitmap_work, charge_painting
-from ..limits import DEFAULT_LIMITS, Limits
+from ..limits import DEFAULT_LIMITS, IMAGE_SHARE, MAX_EMBEDDED_BYTES, Limits
 from ..playback import checked_gdiplus_version
 from ..raster import RasterContext
 from ..surface import Surface
@@ -84,9 +84,12 @@ class Graphics:
         self.geometry.clock = WorkClock(self.geometry.bitmap_work)
         # What all contexts for GDI share.
         self._gdi_geometry = replace(self.geometry)
+        # The memory for metafiles that wait while one within them plays.
+        self.waiting_bytes = MAX_EMBEDDED_BYTES
 
     def extend_limits(self, size: int) -> None:
         """Allow what a file of this many bytes may cost, which is about to play."""
+        self.waiting_bytes += IMAGE_SHARE * size
         for allowance in (self.geometry, self._gdi_geometry, self.geometry.clock):
             allowance.grow(size)
 
@@ -148,11 +151,11 @@ class Graphics:
 
     @staticmethod
     def release(context: RasterContext) -> None:
-        """Free the bitmap of a ``gdi_context`` that has played all its records.
+        """Free the bitmap of a ``gdi_context`` that has played all its records, or those before another metafile.
 
         Its handles refer to it, so that it would stay until Python looks for cycles.
         """
-        context.image.close()
+        context.surface.forget()
 
     def snapshot(self) -> tuple[Image.Image, Image.Image | None]:
         """The pixels, for ``restore``."""
