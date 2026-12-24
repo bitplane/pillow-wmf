@@ -2,6 +2,7 @@
 
 import struct
 import zlib
+from collections.abc import Generator, Iterator
 
 SIGNATURE = b"\x1f\x8b\x08"  # Of gzip, with deflate as the method. There is no other.
 HEADER_SIZE = 10
@@ -12,6 +13,10 @@ CHECKSUM, EXTRA, NAME, COMMENT = 2, 4, 8, 16
 PLAIN_HEADER = SIGNATURE + bytes(6) + b"\xff"
 # How much is read at a time: little, as the file may turn out to hold something else.
 PIECE = 1 << 12
+# How much of what it unpacks to is made at a time, unless it is damaged.
+STEP = 1 << 14
+# More than a piece can unpack to: 258 bytes for each 2 bits.
+MOST = PIECE << 11
 
 
 def accepts(prefix: bytes) -> bool:
@@ -40,13 +45,14 @@ def inflate(inflater, piece: bytes, size: int) -> tuple[bytes, bool]:
     return bytes(out), True
 
 
-class _Source:
+class Source:
     """The bytes of a stream in pieces, the end of which can be given back."""
 
     def __init__(self, stream):
         self._stream = stream
         self._ahead = b""
         self.position = 0
+        self.stored = 0  # The position after the last bytes that belong to the content.
 
     def piece(self) -> bytes:
         """The next bytes, as many as are at hand; none at the end."""
@@ -54,6 +60,12 @@ class _Source:
         self._ahead = b""
         self.position += len(piece)
         return piece
+
+    def pieces(self) -> Iterator[bytes]:
+        """All that follows, of which each piece counts as stored content."""
+        while piece := self.piece():
+            self.stored = self.position
+            yield piece
 
     def give_back(self, rest: bytes) -> None:
         self._ahead = rest
@@ -84,7 +96,7 @@ class _Source:
                 return
 
 
-def _skip_header(source: _Source) -> bool:
+def _skip_header(source: Source) -> bool:
     """Go past the header of a member, if one begins here."""
     header = source.take(HEADER_SIZE)
     if len(header) < HEADER_SIZE or not accepts(header):
@@ -100,39 +112,42 @@ def _skip_header(source: _Source) -> bool:
     return True
 
 
-def _unpack(stream, size: int) -> tuple[bytes, int]:
-    """Up to ``size`` bytes of what gzip data holds, and how many bytes that was stored in.
+def inflated(inflater, piece: bytes) -> Generator[bytes, None, bool]:
+    """All that a piece of a stream adds, little by little. Returns whether the stream is damaged in it."""
+    while True:
+        before = inflater.copy()
+        try:
+            content = inflater.decompress(piece, STEP)
+        except zlib.error:
+            yield inflate(before, piece, MOST)[0]
+            return True
+        yield content
+        piece = inflater.unconsumed_tail
+        # What it has made of all of the piece may still be more than it gave.
+        if inflater.eof or not piece and len(content) < STEP:
+            return False
+
+
+def unpack(source: Source) -> Iterator[bytes]:
+    """What gzip data holds, piece by piece.
 
     Members follow one another, with or without zeros between them, up to the
     end or to something else. Checksums are not compared, and data that is cut
     off or damaged ends there: as in a file that isn't compressed, it is for
     the records to show whether enough is left for a picture.
     """
-    source = _Source(stream)
-    out, stored = [], 0
-    while size and _skip_header(source):
+    while _skip_header(source):
         inflater = zlib.decompressobj(-zlib.MAX_WBITS)
-        damaged = False
-        while size and not damaged and not inflater.eof and (piece := source.piece()):
-            content, damaged = inflate(inflater, piece, size)
-            out.append(content)
-            size -= len(content)
+        for piece in source.pieces():
+            damaged = yield from inflated(inflater, piece)
+            if damaged or inflater.eof:
+                break
         if not inflater.eof:
-            stored = source.position
-            break
+            return
         source.give_back(inflater.unused_data)
         source.take(TRAILER_SIZE)
-        stored = source.position
+        source.stored = source.position
         source.skip_zeros()
-    return b"".join(out), stored
-
-
-def read(stream, size: int) -> tuple[bytes, int | None]:
-    """Up to ``size`` bytes of a metafile from the start of a stream, and how many they are stored in if compressed."""
-    stream.seek(0)
-    prefix = stream.read(HEADER_SIZE)
-    stream.seek(0)
-    return _unpack(stream, size) if accepts(prefix) else (stream.read(size), None)
 
 
 def packed(data: bytes) -> bytes:

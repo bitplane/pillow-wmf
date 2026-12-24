@@ -4,7 +4,8 @@ GDI+ asks three places in turn, depending on the script of the run and the
 character:
 
 - for scripts other than those of East Asia, a family named for the script, or
-  else the generic sans serif one: Microsoft Sans Serif, Arial or Tahoma;
+  else, and for a no-break space, the generic sans serif one: Microsoft Sans
+  Serif, Arial or Tahoma;
 - font linking: the families that the font's family links to, in order, and
   then those of the default family, the substitute for "MS Shell Dlg" and its
   links, or else a family for the ANSI code page of East Asia;
@@ -17,6 +18,7 @@ its links in ``fallbacks``, and the substitute for "MS Shell Dlg" in
 Without such a face the character keeps the font's own glyph 0.
 """
 
+from ..characters import NO_BREAK_SPACE
 from ..font import FontFace
 from ..objects import FontRequest
 from ..scripts import (
@@ -105,7 +107,8 @@ class Fallback:
         elif private_use(codepoint):
             found = None if codepoint in END_USER else self._linked(codepoint)
         else:
-            names = (SCRIPT_FAMILIES[script],) if script in SCRIPT_FAMILIES else GENERIC_FAMILIES
+            by_script = script in SCRIPT_FAMILIES and codepoint != ord(NO_BREAK_SPACE)
+            names = (SCRIPT_FAMILIES[script],) if by_script else GENERIC_FAMILIES
             named = next((face for face in map(self._named, names) if face is not None), None)
             found = named if has(named, codepoint) else self._linked(codepoint)
         if found is None:

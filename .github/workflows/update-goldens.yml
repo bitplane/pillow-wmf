@@ -141,6 +141,7 @@ on:
           - vertical-boxes
           - postscript-text
           - postscript-stems
+          - postscript-faces
           - emfplus-recording
           - emfplus-text
           - emfplus-codecs

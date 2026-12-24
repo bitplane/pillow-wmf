@@ -147,6 +147,8 @@ class _Run:
     upended: bool = False
     # Whether the run is of glyph indices, or the ANSI code page holds all of its characters.
     ansi_run: bool = False
+    # Whether the ANSI code page holds some of its characters, but not all.
+    mixed_run: bool = False
     # Whether the paper of the run begins where its ink does if that is before the run.
     covers_ink: bool = False
     # Whether the run is a part of one that holds Arabic, see ``TextPreparation.plain_text``.
@@ -196,12 +198,9 @@ class _Run:
 
     @property
     def keeps_pixels(self):
-        """Whether a level run goes by its letters' whole pixels, not by the logical units they round to.
-
-        Whether a WMF's text does too isn't known.
-        """
+        """Whether a level run goes by its letters' whole pixels, not by the logical units they round to."""
         level = not self.escapement % 3600 and self.strike is None and self.placement is None
-        return level and self.whole_advances and self.outline and not self.advances and not self.coded
+        return level and self.whole_advances and self.outline and not self.advances
 
     @property
     def raw(self):
@@ -275,15 +274,26 @@ class _Run:
     @property
     def box_pens(self):
         """Where the opaque cell takes each glyph to be: of characters, by logical units however they are drawn,
-        unless spaced or by whole pixels without ClearType."""
+        unless spaced or by whole pixels."""
         if self.spaced:
             return self.pens.spaced
-        whole = self.glyph_indices is not None or self.keeps_pixels and not self.filtered
+        whole = self.glyph_indices is not None or self.keeps_pixels
         return self.pens.device if whole and self.pens.device is not None and not self.quarters else self.pens.exact
 
+    @cached_property
+    def inverse_scale(self):
+        """Logical units per device pixel along the run, in the float32 steps whose error decides a half.
+
+        Level text on a page stretched one way inverts the page's whole matrix, other text its own scale.
+        """
+        along, across = float32(float(self.scale)), float32(float(self.vertical_scale))
+        if along == across or self.escapement % 3600:
+            return float32(1 / along)
+        return float32(across / float32(along * across))
+
     def _logical(self, pen, *, down=False):
-        """A device length in whole logical units, through the float32 inverse scale; a half rounds up, or ``down``."""
-        length = float32(pen * float32(1 / float32(float(self.scale))))
+        """A device length in whole logical units; a half rounds up, or ``down``."""
+        length = float32(pen * self.inverse_scale)
         return -rounded(-length) if down else rounded(length)
 
     @property
@@ -702,12 +712,11 @@ class _Run:
         if self.whole_advances:
             # A face that goes by whole pixels keeps the letters' own length.
             return -(-total // 65536)
-        if self.device_run or self.ansi_run:
-            # The cell takes the rounded logical extent, in 28.4: under a
-            # non-uniform GM_ADVANCED scale, or for a run of characters that the
-            # ANSI code page holds.
+        if self.device_run or not self.mixed_run:
+            # The cell takes the rounded logical extent, in 28.4.
             return ceil(Fraction(rounded(rounded(unscaled(Fraction(total // 65536), scale)) * scale * 16), 16))
-        # Other runs floor it.
+        # A run of characters of the ANSI code page and of others floors it, unless a non-uniform GM_ADVANCED scale
+        # draws the run.
         return ceil((Fraction(total, 65536) // scale) * scale)
 
     def _reach(self, glyph):

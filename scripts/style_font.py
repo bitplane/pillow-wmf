@@ -73,6 +73,9 @@ class Styled:
     moved: dict = field(default_factory=dict)
     # Whether it has what the sheets draw besides A and B.
     drawn: bool = False
+    # Characters that have the glyphs of others, and the size of the em, to which the measures here are scaled.
+    alike: dict = field(default_factory=dict)
+    units: int = 1000
 
 
 FONTS = {
@@ -207,6 +210,13 @@ FONTS = {
         {"wght": weights(300, 400), "slnt": UPRIGHT},
         (WEIGHT, SLANT),
     ),
+    # The default design is upright, whatever its name says.
+    "slanted": Styled(
+        "Styles Slanted",
+        {"Regular": (400, 0), "SemiBold": (600, 0)},
+        {"wght": weights(400, 600), "slnt": UPRIGHT},
+        (WEIGHT, SLANT),
+    ),
     "step": Styled(
         "Styles Step",
         {"Regular": (400,), "Step": (510,)},
@@ -325,8 +335,17 @@ CONTRARY = {
     "tilt-italic.ttf": Styled("Pillow WMF Tilt", {}, axes=(), names={2: "Italic"}, selection=1),
     "tilt-semibold-italic.ttf": Styled("Pillow WMF Tilt SemiBold Italic", {}, axes=()),
 }
-FONTS |= WEIGHTS | SEPARATE | CONTRARY
-SHEETS = "styles.ttf", "styles.otf", *WEIGHTS, *SEPARATE, *CONTRARY
+# Two whose bold italic is slanted alone, as that of Pillow WMF Slope is, with letters for all directions and an ellipsis.
+MADE = "Pillow WMF Made", "Pillow WMF Fine"
+SLANTED = {
+    f"{family.rpartition(' ')[2]}-{style or 'regular'}.ttf".lower().replace(" ", "-"): Styled(
+        f"{family} {style}".strip(), {}, axes=(), alike={0x5D0: "A", 0x5D1: "B", 0x2026: "B"}, units=units
+    )
+    for family, units in zip(MADE, (1000, 2048), strict=True)
+    for style in ("", "Oblique", "Bold Italic")
+}
+FONTS |= WEIGHTS | SEPARATE | CONTRARY | SLANTED
+SHEETS = "styles.ttf", "styles.otf", *WEIGHTS, *SEPARATE, *CONTRARY, *SLANTED
 FOLDER = Path(__file__).resolve().parents[1] / "test/fonts"
 DRAWN, CURVED = (FONTS[name].family for name in SHEETS[:2])
 KERNING = """
@@ -339,6 +358,8 @@ table GDEF { GlyphClassDef [A B C space], , , ; } GDEF;
 
 
 def _master(styled, place):
+    from fontTools.ttLib.scaleUpem import scale_upem
+
     measures = dict.fromkeys(("wght", "other"), 100) | {"wght": styled.weight}
     for (_, tag, (least, default, _)), value in zip(styled.axes, place, strict=True):
         if tag == "wght":
@@ -359,6 +380,12 @@ def _master(styled, place):
         font["OS/2"].ulCodePageRange1 = 1 << 0 | 1 << 6  # Latin 1 and Arabic.
         for table in font["cmap"].tables:
             table.cmap |= {0x627: "A", 0x62F: "B"}
+    if styled.alike:
+        font["OS/2"].ulCodePageRange1 = 1 << 0 | 1 << 5  # Latin 1 and Hebrew.
+        for table in font["cmap"].tables:
+            table.cmap |= styled.alike
+    if styled.units != font["head"].unitsPerEm:
+        scale_upem(font, styled.units)
     return font
 
 

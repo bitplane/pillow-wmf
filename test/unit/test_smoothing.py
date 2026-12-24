@@ -22,7 +22,6 @@ from pillow_wmf.outline_scan import (
     scan_outline,
     smoothed_mask,
     turning_arcs,
-    whole_arcs,
 )
 from pillow_wmf.raster_font import _within_cell
 from pillow_wmf.smoothing import (
@@ -221,28 +220,27 @@ def test_arcs_are_cut_where_they_turn():
     assert contour[5:] == [(192, 148, 0), (144, 148), (96, 148, 0)]
 
 
-def test_the_points_between_two_arcs_are_whole_64ths_without_smoothing():
-    # The midpoint of the control points is 1.5 across and 2.5 down.
-    raw = [((0, 64), 1), ((1, 1), 0), ((2, 4), 0), ((64, 64), 1)]
-    assert (2, 2) in turning_arcs(raw)
-    assert (Fraction(3, 2), Fraction(5, 2)) in turning_arcs(raw, gray=True)
+def test_gray_smoothing_rounds_the_points_it_adds_to_an_outline_to_64ths_of_a_sample():
+    # The arc turns a third of the way along, at 64 across and 66 2/3 down, or 267 quarters.
+    contour = sampled_arcs([((0, 100), 1), ((96, 0), 0), ((192, 200), 1)], 4, 4)
+    assert contour[:4] == [(0, 100), (32, Fraction(267, 4), 0), (64, Fraction(267, 4)), (128, Fraction(267, 4), 0)]
 
 
 def test_cleartype_rounds_the_points_it_adds_to_an_outline_to_64ths_of_a_sample():
     # The midpoint of 1 and 2 is 7.5 of the rows' units, y down, and that of 0 and 1 is 3 of the columns'.
-    contour = sampled_arcs([((0, 64), 1), ((0, 1), 0), ((1, 2), 0), ((64, 64), 1)], 5)
+    contour = sampled_arcs([((0, 64), 1), ((0, 1), 0), ((1, 2), 0), ((64, 64), 1)], 6, 5)
     assert (Fraction(1, 2), Fraction(7, 5)) in contour
     # With one row a pixel it is 1.5.
-    contour = sampled_arcs([((0, 64), 1), ((0, 1), 0), ((1, 2), 0), ((64, 64), 1)], 1)
+    contour = sampled_arcs([((0, 64), 1), ((0, 1), 0), ((1, 2), 0), ((64, 64), 1)], 6, 1)
     assert (Fraction(1, 2), 1) in contour
     # The arc turns a third of the way along, at 66 2/3.
-    contour = sampled_arcs([((0, 100), 1), ((96, 0), 0), ((192, 200), 1)], 1)
+    contour = sampled_arcs([((0, 100), 1), ((96, 0), 0), ((192, 200), 1)], 6, 1)
     assert contour[:4] == [(0, 100), (32, 67, 0), (64, 67), (128, 67, 0)]
 
 
 def test_cleartype_halves_long_arcs():
     def scanned(length):
-        contour = sampled_arcs([((0, 0), 1), ((501, 0), 0), ((501, length), 1)], 1)
+        contour = sampled_arcs([((0, 0), 1), ((501, 0), 0), ((501, length), 1)], 6, 1)
         return [(6 * x, y) for x, y, *_ in contour]
 
     assert scanned(3200) == [(0, 0), (3006, 0), (3006, 3200)]
@@ -253,17 +251,17 @@ def test_cleartype_halves_long_arcs():
 @pytest.mark.parametrize(("across", "down", "grain"), [(85, 513, 0), (100, 450, 2), (150, 1100, 2), (171, 1023, 4)])
 def test_cleartype_scans_large_arcs_coarsely(across, down, grain):
     # Twice the area of the arc's triangle and its longer side have 28, 29, 31 and 32 bits together.
-    contour = sampled_arcs([((0, 0), 1), ((across, 0), 0), ((across, down), 1)], 1)
+    contour = sampled_arcs([((0, 0), 1), ((across, 0), 0), ((across, down), 1)], 6, 1)
     assert contour[1] == (across, 0, grain)
 
 
-def test_samples_as_units_round_the_points_added_to_an_outline_too():
-    # The midpoint of 1 and 2 is 1.5, y down, and the arc turns at 66 2/3.
-    assert (1, 1) in whole_arcs([((0, 64), 1), ((0, 1), 0), ((2, 2), 0), ((64, 64), 1)])
-    contour = whole_arcs([((0, 100), 1), ((96, 0), 0), ((192, 200), 1)])
+def test_the_points_added_to_an_outline_are_whole_units():
+    # The midpoint is at 1.5 both ways, y down, and the arc turns at 66 2/3.
+    assert (2, 1) in turning_arcs([((0, 64), 1), ((0, 1), 0), ((3, 2), 0), ((64, 64), 1)])
+    contour = turning_arcs([((0, 100), 1), ((96, 0), 0), ((192, 200), 1)])
     assert contour[:4] == [(0, 100), (32, 67, 0), (64, 67), (128, 67, 0)]
     # An arc that turns halfway is cut from 1/2 to 5/2 across, at 1/2 down.
-    contour = whole_arcs([((0, 1), 1), ((1, 0), 0), ((4, 1), 1)])
+    contour = turning_arcs([((0, 1), 1), ((1, 0), 0), ((4, 1), 1)])
     assert contour[:4] == [(0, 1), (1, 0, 0), (2, 0), (3, 0, 0)]
 
 

@@ -95,6 +95,11 @@ TURNED_ARABIC = "Pillow WMF Turned Arabic"
 TURNED_DELETION, TURNED_ALTERNATE = "Pillow WMF Turned Deletion", "Pillow WMF Turned Alternate"
 DELETION, DELETIONS = "Pillow WMF Deletion", "Pillow WMF Deletions"
 GAPS = "Pillow WMF Gaps"
+SPACED = SPACED_INKED, SPACED_LACKING, SPACED_LAO = (
+    "Pillow WMF Spaced Inked",
+    "Pillow WMF Spaced Lacking",
+    "Pillow WMF Spaced Lao",
+)
 RETURNS = "Pillow WMF Returns"
 SEPARATORS = "Pillow WMF Separators"
 UNIVERSAL, KHMER_MYANMAR = "Pillow WMF Universal", "Pillow WMF Khmer Myanmar"
@@ -1315,6 +1320,22 @@ def whole_font_bytes():
     return font_bytes(FAMILY_WHOLE, GLYPHS | WHOLE_GLYPHS)
 
 
+# Boxes of two alphabets and the spaces that no code page has, without kerning, which draws them another way.
+SPACES = "Pillow WMF Spaces"
+SPACES_GLYPHS = {name: GLYPHS[name] for name in (".notdef", "space", "A", "B", "Ghe", "De")} | {
+    f"uni{character:04X}": (character, width, None)
+    for character, width in zip(
+        (*range(0x2000, 0x200B), 0x202F, 0x205F),
+        (480, 960, 500, 1000, 340, 260, 180, 560, 220, 200, 100, 210, 230),
+        strict=True,
+    )
+}
+
+
+def spaces_font_bytes():
+    return font_bytes(SPACES, SPACES_GLYPHS, "", unicode=0b11 | 1 << 9 | 1 << 31, pages=0b101)
+
+
 def fallback_font_bytes():
     return font_bytes(FALLBACK, FALLBACK_GLYPHS, "", unicode=0b1, pages=0b1)
 
@@ -1542,6 +1563,36 @@ def gaps_font_bytes():
     return font_bytes(GAPS, GAPS_GLYPHS, GAPS_FEATURES, unicode=0b1, pages=0b1)
 
 
+# Spaces of many widths, each with a line at a height of its own, among letters of several scripts.
+SPACED_WIDTHS = {
+    "\u00a0": 570,
+    "\u2002": 460,
+    "\u2003": 900,
+    "\u2007": 640,
+    "\u2009": 210,
+    "\u202f": 130,
+    "\u2060": 440,
+    "\u3000": 810,
+}
+SPACED_LETTERS = "AB12\u2011\u2013\u2014\u05d0\u05d1\u0627\u062f\u0e01\u4e00\u0e81"
+
+
+def spaced_font_bytes(family):
+    glyphs = {".notdef": (None, 500, (50, 0, 400, 500)), "space": (0x20, 300, None)}
+    for index, (character, advance) in enumerate(SPACED_WIDTHS.items()):
+        if character != "\u00a0" or family != SPACED_LACKING:
+            box = None if family == SPACED_LACKING else (0, 90 * index, advance - 40, 90 * index + 60)
+            glyphs[f"uni{ord(character):04X}"] = ord(character), advance, box
+    for index, character in enumerate(SPACED_LETTERS):
+        glyphs[f"uni{ord(character):04X}"] = ord(character), 500 + 10 * index, (40, 0, 440, 300 + 40 * index)
+    glyphs["uni0EB4"] = 0xEB4, 0, (-300, 760, -80, 900)
+    # Without a feature for Lao, GDI+ does not lay it out.
+    lao = "feature ccmp { script lao; sub uni0EB4 uni0EB4 by uni0EB4; } ccmp;" if family == SPACED_LAO else ""
+    # Basic Latin, Hebrew, Arabic, Thai and Lao.
+    unicode = 0b1 | 1 << 11 | 1 << 13 | 1 << 24 | 1 << 25
+    return font_bytes(family, glyphs, lao, unicode=unicode, pages=0b100001)
+
+
 # Carriage returns and line feeds with boxes and advances of their own, as many fonts map them to a glyph.
 RETURNS_GLYPHS = {name: CONTROLS_GLYPHS[name] for name in (".notdef", "space", "A", "B", "alef", "bet", "gimel")} | {
     "return": (0x0D, 480, (40, 300, 440, 400)),
@@ -1659,11 +1710,13 @@ FILES = {
     "upright-mark-shapes.ttf": upright_shapes_font_bytes,
     **{name: partial(vert_font_bytes, name) for name in VERT_FONTS},
     "kerning-whole.ttf": whole_font_bytes,
+    "spaces.ttf": spaces_font_bytes,
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,
     "specials.ttf": specials_font_bytes,
     "gaps.ttf": gaps_font_bytes,
+    **{f"{family[11:].lower().replace(' ', '-')}.ttf": partial(spaced_font_bytes, family) for family in SPACED},
     "returns.ttf": returns_font_bytes,
     "separators.ttf": separators_font_bytes,
     "hangul.ttf": hangul_font_bytes,

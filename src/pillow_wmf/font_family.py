@@ -87,7 +87,7 @@ class Member:
 
 @dataclass(frozen=True)
 class FontNames:
-    """The names and classes that place a font without named styles."""
+    """The names and classes that place a font in a family."""
 
     family: str
     style: str
@@ -100,14 +100,15 @@ class FontNames:
     whole: bool = False
 
     @classmethod
-    def read(cls, font: NumberedFont) -> "FontNames":
+    def read(cls, font: NumberedFont, *, styled: bool = False) -> "FontNames":
+        """The names of a font, whose family DirectWrite leaves alone where the font names its styles itself."""
         names, os2 = _primary(font["name"]), font["OS/2"]
         english, flagged = names.pop(0), bool(os2.fsSelection & SETTLED)
         first = names.get(1, "")
         if names.get(21) and names.get(22):
             place, settled = 21, True
         else:
-            place, settled = 16 if names.get(16) else 1, flagged or not english
+            place, settled = 16 if names.get(16) else 1, styled or flagged or not english
         family, style = names.get(place, ""), names.get(place + 1) or names.get(2, "")
         whole = 2 in names and 17 in names and f"{names.get(16)} {names[17]}" == first
         return cls(family, style, os2.usWeightClass, os2.usWidthClass, os2.fsSelection, settled, whole)

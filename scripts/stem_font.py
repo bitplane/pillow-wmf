@@ -10,6 +10,8 @@ from string import ascii_letters
 FAMILY = "Pillow WMF Bars"
 FONT_PATH = Path(__file__).resolve().parents[1] / "test/fonts/bars.otf"
 ADVANCE = 700
+# Where the letters are once more in a font for Japanese.
+IDEOGRAPHS = 0x4E00
 ZONES = {"BlueValues": [-15, 0, 500, 515, 700, 715]}
 STANDARD = {**ZONES, "StdHW": 180, "StdVW": 180, "StemSnapH": [60, 180], "StemSnapV": [60, 180]}
 # The stems of each letter, from its lower to its upper edge. Each has a bar of its own, side by side.
@@ -57,6 +59,19 @@ EDGES = {
     "H": ([(-12, 168), (532, 712)], [(-12, 168), (532, 712)]),
     "I": ([(332, 512)], [(332, 512)]),
 }
+# Zones that are as high as the overshoots in them, of so many units.
+WIDE_ZONES = {"BlueValues": [-40, 0, 500, 540, 700, 740]}
+OVERSHOOTS = (0, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 23, 26, 30, 36)
+# Pairs of stems that overlap or touch: from 0 to 180, and these.
+OVERLAPS = [(low, width) for low in (20, 60, 100, 140, 180, 200) for width in (60, 120, 180, 240)]
+SIDEWAYS_FEATURES = """
+languagesystem DFLT dflt;
+languagesystem latn dflt;
+languagesystem hani dflt;
+feature vert { sub seven by six; } vert;
+feature vrt2 { sub seven by six; } vrt2;
+"""
+ADVANCES = (50, 125, 150, 250, 300, 333, 350, 450, 500, 550, 580, 650, 700, 750, 850, 950, 1150, 1250)
 TALL = "DEF"  # These have a bar without a stem beside the other, as high as the capitals.
 
 
@@ -132,7 +147,29 @@ def edges_programs():
         yield name.lower(), _program(_swapped(_bars(bars)), upright=stems)
 
 
-def font_bytes(family=FAMILY, private=STANDARD, drawn=_programs, units=1000):
+def overshoots_programs():
+    """The capitals have the overshoot at the top, the small letters at the bottom."""
+    for name, beyond in zip(ascii_letters[26:], OVERSHOOTS, strict=False):
+        yield name, _program(_bars([(520 + beyond, 700 + beyond)]), level=[(520 + beyond, 700 + beyond)])
+        yield name.lower(), _program(_bars([(-beyond, 180 - beyond)]), level=[(-beyond, 180 - beyond)])
+
+
+def overlaps_programs():
+    for name, (low, width) in zip(ascii_letters[26:], OVERLAPS, strict=False):
+        pair = [(0, 180), (low, low + width)]
+        yield name, _program(_bars(pair), level=pair)
+        yield name.lower(), _program(_swapped(_bars(pair)), upright=pair)
+
+
+def advances_programs():
+    """Letters without ink that advance by many widths, and one with a bar, since a font has a box."""
+    yield "Z", _program(_bars([(0, 700)]))
+    for name, advance in zip(ascii_letters, ADVANCES, strict=False):
+        yield name, [advance, "endchar"]
+
+
+def font_bytes(family=FAMILY, private=STANDARD, drawn=_programs, units=1000, sideways=False):
+    """The font. With ``sideways`` it is one for Japanese, whose letters are ideographs too."""
     from fontTools.fontBuilder import FontBuilder
     from fontTools.misc.psCharStrings import T2CharString
 
@@ -141,11 +178,14 @@ def font_bytes(family=FAMILY, private=STANDARD, drawn=_programs, units=1000):
     codes = {digits.get(name) or ord(name): name for name in list(programs)[2:]}
     builder = FontBuilder(units, isTTF=False)
     builder.setupGlyphOrder(list(programs))
+    if sideways:
+        codes |= {IDEOGRAPHS + code: name for code, name in codes.items()}
     builder.setupCharacterMap({32: "space", **codes})
     name = family.replace(" ", "")
     shapes = {glyph: T2CharString(program=program) for glyph, program in programs.items()}
     builder.setupCFF(name, {"FullName": family, "FamilyName": family, "Weight": "Regular"}, shapes, private or {})
-    builder.setupHorizontalMetrics({glyph: (ADVANCE, 0) for glyph in programs})
+    advances = drawn is advances_programs
+    builder.setupHorizontalMetrics({g: (program[0] if advances else ADVANCE, 0) for g, program in programs.items()})
     builder.setupHorizontalHeader(ascent=800, descent=-200, lineGap=100)
     builder.setupNameTable(
         {
@@ -167,9 +207,17 @@ def font_bytes(family=FAMILY, private=STANDARD, drawn=_programs, units=1000):
         usWinDescent=300,
         fsType=0,
         fsSelection=0x40,
-        ulCodePageRange1=1,
+        ulUnicodeRange1=0x80000003 if sideways else 1,
+        ulUnicodeRange2=0x28010000 if sideways else 0,
+        ulCodePageRange1=1 | sideways << 17,
         ulCodePageRange2=0,
     )
+    if sideways:
+        # Windows only offers a font with PostScript outlines under its name with an @ if it has the feature vrt2.
+        builder.addOpenTypeFeatures(SIDEWAYS_FEATURES)
+        builder.setupVerticalMetrics({glyph: (1000, 100) for glyph in programs})
+        builder.setupVerticalHeader(ascent=500, descent=-500, lineGap=0)
+        builder.setupVerticalOrigins({}, 800)
     builder.setupPost()
     builder.font["head"].created = builder.font["head"].modified = 3786912000
     stream = BytesIO()

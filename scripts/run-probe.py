@@ -205,6 +205,9 @@ PROBES = {
     "postscript-stems": Probe(
         "probe-windows-postscript-stems.py", ("--output", "postscript-stems"), "postscript-stems"
     ),
+    "postscript-faces": Probe(
+        "probe-windows-postscript-faces.py", ("--output", "postscript-faces"), "postscript-faces"
+    ),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
     "emfplus-codecs": Probe("probe-windows-emfplus-codecs.py", output="emfplus-codecs"),

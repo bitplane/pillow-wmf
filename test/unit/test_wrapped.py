@@ -347,6 +347,27 @@ def test_the_best_format_of_a_clipboard_file_counts(kind):
             assert Metafile.from_bytes(data) == Metafile.from_bytes({"EMF": EMF, "WMF": WMF}[format])
 
 
+PRIVATE, REGISTERED = (0x200, 0x2FF), (0xC000, 0xC00B, 0xFFFF)
+
+
+@pytest.mark.parametrize("kind", [W3, NT, CLIPBOOK])
+@pytest.mark.parametrize("format", [*PRIVATE, *REGISTERED])
+def test_a_clipboard_file_may_have_a_metafile_in_a_format_of_a_program(kind, format):
+    other = drawing(window=(9, 9))
+    for file, data in FILES.items():
+        for wrap in (bytes,) if file == "EMF" else (bytes, pict16, pict32):
+            clipboard = clp(kind, (1, b"text\0"), (format, b"abc"), (format, wrap(data)), name=b"A program's own")
+            with Image.open(BytesIO(clipboard)) as image:
+                assert image.format == file[-3:]
+            assert Metafile.from_bytes(clipboard) == Metafile.from_bytes(data)
+    # Any that Windows knows counts more, also if it is a worse one, and among the others an EMF does.
+    for standard in (METAFILEPICT, 0x83):
+        clipboard = clp(kind, (format, EMF), (standard, pict16(WMF)))
+        assert Metafile.from_bytes(clipboard) == Metafile.from_bytes(WMF)
+    clipboard = clp(kind, (format, pict16(other)), (format, EMF))
+    assert Metafile.from_bytes(clipboard) == Metafile.from_bytes(EMF)
+
+
 def test_a_clipboard_file_may_have_a_short_name():
     """The Encyclopedia of Graphics File Formats has names that end after their zero, in a file with one format."""
     content = pict16(WMF)
@@ -386,6 +407,10 @@ OTHERS = {
     "a clipboard file with a picture of another kind": clp(W3, (8, bytes(60)), (1, b"text\0")),
     "a clipboard file with nothing": clp(NT),
     "a clipboard file with formats that lie": clp(NT, (ENHMETAFILE, WMF), (METAFILEPICT, pict16(EMF))),
+    "a clipboard file with a program's own data": clp(
+        NT, (0xC00B, WMF[:17]), (0x200, EMF[:87]), (0xC00C, b"abc" + WMF)
+    ),
+    "a clipboard file with a metafile as another standard format": clp(NT, (1, EMF), (0x80, WMF), (0x300, EMF)),
     "a mode that doesn't exist": pict16(WMF, 9),
     "no mode": pict32(WMF, 0),
     "a metafile after METAFILEPICT twice": pict16(pict16(WMF)),
@@ -414,7 +439,6 @@ OTHERS = {
     "OLE 1 with a format that lies": ole1_format(WMF, ENHMETAFILE),
     "OLE 2 with a bitmap": ole2(bytes(60), 8),
     "OLE 2 without a size for the device": pack("<3I", 0xFFFFFFFF, METAFILEPICT, 0) + ole2(WMF)[12:],
-    "a wrapped file that is compressed": gzip.compress(pict16(WMF)),
     "a compressed file that is wrapped": pict16(gzip.compress(WMF)),
 }
 

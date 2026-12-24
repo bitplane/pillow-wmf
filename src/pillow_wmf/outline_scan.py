@@ -11,6 +11,11 @@ from .font_scaler import fix_mul
 from .geometry import flatten_cubic
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES, cleartype_levels, gray_levels, smeared_samples
 
+# Parts of a pixel; see ``_without_edges``.
+EDGE_UPRIGHT, EDGE_MOST = Fraction(9, 100), Fraction(35, 100)
+# In pixels, what is higher than strokes are thick where they lie or lean.
+UPRIGHT = 3
+
 
 def bold_strength(em) -> int:
     """The whole pixels an em emboldens by vertically; it does by one more horizontally."""
@@ -121,14 +126,16 @@ class Contours(list):
 
 
 def scan_contours(raw, rows=None, *, gray=False):
-    """The ``Contours`` of 26.6 (point, on-curve) pairs, without the empty ones; for ``gray`` smoothing as for none (see
-    ``turning_arcs``), and for ClearType of ``rows`` of samples a pixel, as ``sampled_arcs`` gives them.
+    """The ``Contours`` of 26.6 (point, on-curve) pairs, without the empty ones; as ``sampled_arcs`` gives them for ``gray``
+    smoothing and for ClearType of ``rows`` of samples a pixel, and as ``turning_arcs`` does without either.
     """
     raw = [list(contour) for contour in raw]
-    if rows is None:
-        contours = (turning_arcs(contour, gray=gray) for contour in raw)
+    if gray:
+        contours = (sampled_arcs(contour, GRAY_SAMPLES, GRAY_SAMPLES) for contour in raw)
+    elif rows is None:
+        contours = map(turning_arcs, raw)
     else:
-        contours = (sampled_arcs(contour, rows) for contour in raw)
+        contours = (sampled_arcs(contour, CLEARTYPE_SAMPLES, rows) for contour in raw)
     points = [point for contour in raw for point, _ in contour]
     return Contours((contour for contour in contours if contour is not None), points)
 
@@ -171,42 +178,22 @@ def _arc_weights(count):
     return tuple(((count - step) ** 2, 2 * (count - step) * step, step * step) for step in range(1, count))
 
 
-def turning_arcs(raw, *, gray=False):
-    """A contour of 26.6 (point, on-curve) pairs for ``scan_outline``: its corners as (x, y), and between two of them
-    the control point (x, y, 0) of an arc. Arcs are cut where they turn along an axis.
+def _half_right(value):
+    """Half of a whole coordinate, rounded to the right."""
+    return (value + 1) // 2
+
+
+def turning_arcs(raw, *, sampled=False):
+    """A contour of 64ths of a pixel or of a sample, as (point, on-curve) pairs, y down, for ``scan_outline``: its
+    corners as (x, y), and between two of them the control point (x, y, 0) of an arc. Arcs are cut where they turn along
+    an axis.
 
     Another number than 0 is the grain of an arc that is scanned coarsely; see ``_coarse_crossings``.
 
-    The midpoints between two points off the curve are whole 64ths, a half to the right and up. For ``gray`` smoothing
-    they stay halves, as those are whole in the samples' 64ths.
+    The points it adds are whole 64ths too: the midpoints between two points off the curve, a half to the right and up,
+    and the points where it cuts an arc, to the nearest. ``sampled`` is for ``sampled_arcs``.
     """
-    halves = (lambda value: Fraction(value, 2),) if gray else (lambda value: (value + 1) // 2, lambda value: value // 2)
-    return _cut_arcs(from_on_curve(raw, *halves), _fine if gray else _nearest)
-
-
-def whole_arcs(raw):
-    """``turning_arcs`` for points in 64ths of a sample, y down, as the scan of samples has them.
-
-    What it derives from the points is rounded to whole ones too: up the midpoints between two off the curve, to the
-    nearest the points where it cuts an arc.
-    """
-    return _cut_arcs(from_on_curve(raw, _half_up), _nearest)
-
-
-def sampled_arcs(raw, rows):
-    """``whole_arcs`` for ClearType of ``rows`` of samples a pixel, in 64ths of a pixel.
-
-    Windows keeps the numbers in its scan of these small: it halves arcs longer than ``LONG_ARC``, and scans coarsely
-    those that are still large.
-    """
-    scaled = [((x * CLEARTYPE_SAMPLES, y * rows), on) for (x, y), on in raw]
-    contour = _cut_arcs(from_on_curve(scaled, _half_up), _nearest, sampled=True)
-    return contour and [(Fraction(x, CLEARTYPE_SAMPLES), Fraction(y, rows), *arc) for x, y, *arc in contour]
-
-
-def _cut_arcs(expanded, rounding, *, sampled=False):
-    """The contour of ``turning_arcs`` from that of ``from_on_curve``, with ``rounding`` for the points it adds; or of
-    ``sampled_arcs``."""
+    expanded = from_on_curve(raw, _half_right, _half_up)
     if expanded is None:
         return None
     contour = []
@@ -216,7 +203,7 @@ def _cut_arcs(expanded, rounding, *, sampled=False):
             continue
         arcs = [(expanded[i - 1][0], point, expanded[(i + 1) % len(expanded)][0])]
         for axis in (1, 0):
-            arcs = [piece for arc in arcs for piece in _cut_at_turn(arc, axis, rounding)]
+            arcs = [piece for arc in arcs for piece in _cut_at_turn(arc, axis)]
         if sampled:
             arcs = [piece for arc in arcs for piece in _halved(arc)]
         for j, arc in enumerate(arcs):
@@ -226,6 +213,16 @@ def _cut_arcs(expanded, rounding, *, sampled=False):
             if area := _area(arc):
                 contour.append((*control, _grain(area, _length(arc)) if sampled else 0))
     return contour
+
+
+def sampled_arcs(raw, columns, rows):
+    """``turning_arcs`` in 64ths of a sample, of which a pixel has ``columns`` by ``rows``, from and to 64ths of a pixel.
+
+    Windows keeps the numbers in its scan of these small: it halves arcs longer than ``LONG_ARC``, and scans coarsely
+    those that are still large.
+    """
+    contour = turning_arcs([((x * columns, y * rows), on) for (x, y), on in raw], sampled=True)
+    return contour and [(Fraction(x, columns), Fraction(y, rows), *arc) for x, y, *arc in contour]
 
 
 def _area(arc):
@@ -264,7 +261,7 @@ def _grain(area, length):
     return 1 << -(-excess // 3) if excess > 0 else 0
 
 
-def _cut_at_turn(arc, axis, rounding):
+def _cut_at_turn(arc, axis):
     """A quadratic arc as one or two that do not turn along an axis."""
     start, control, end = arc
     first, last = control[axis] - start[axis], end[axis] - control[axis]
@@ -272,20 +269,15 @@ def _cut_at_turn(arc, axis, rounding):
         return [arc]
     other = 1 - axis
     t = Fraction(first, first - last)
-    turn = rounding(start[axis] + first * t, axis)
-    before = rounding(start[other] + (control[other] - start[other]) * t, other)
-    after = rounding(control[other] + (end[other] - control[other]) * t, other)
+    turn = _nearest(start[axis] + first * t, axis)
+    before = _nearest(start[other] + (control[other] - start[other]) * t, other)
+    after = _nearest(control[other] + (end[other] - control[other]) * t, other)
     points = (
         (turn, value) if axis == 0 else (value, turn)
-        for value in (before, rounding(before + (after - before) * t, other), after)
+        for value in (before, _nearest(before + (after - before) * t, other), after)
     )
     before, corner, after = points
     return [(start, before, corner), (corner, after, end)]
-
-
-def _fine(value, _axis):
-    """A coordinate rounded to a 1024th of a unit."""
-    return Fraction(round(value * 1024), 1024)
 
 
 def _half_up(value):
@@ -630,6 +622,43 @@ def _centres(segments, unit, *, closed):
     return covered
 
 
+def _without_edges(covered, segments, unit):
+    """The ``covered`` pixels without those whose centres are only just inside lines, as unsmoothed text in thin
+    PostScript outlines has it. A stretch of a row that would lose all of them keeps the one at its middle, and so does
+    one of a column unless it runs along an upright edge.
+
+    An edge takes more the further it leans. What it takes is fitted to Windows' pictures of circles and slanted
+    strokes of 8 to 48 pixels; round letters come out a pixel or two off.
+    """
+    half, whole = 32 * unit, 64 * unit
+    rows = _crossings_by_line(segments, 1, unit)
+    takes = {}
+    for segment in segments:
+        (x, y, *_), *_, (next_x, next_y, *_) = segment
+        if y != next_y:
+            take = min(EDGE_UPRIGHT + Fraction(abs(next_x - x), abs(next_y - y)), EDGE_MOST)
+            for row, ((position, _),) in _crossings_by_line([segment], 1, unit).items():
+                takes[row, position] = max(take, takes.get((row, position), 0))
+    before, covered = covered, set(covered)
+    for row, crossings in rows.items():
+        for start, end in _spans(crossings):
+            first, stop = (start - half) // whole + 1, -((half - end) // whole)
+            held = {(column, row) for column in range(first - 1, stop + 1)} & covered
+            left, right = start + takes[row, start] * whole, end - takes[row, end] * whole
+            kept = {(column, row) for column, _ in held if left <= column * whole + half < right}
+            if held and not kept:
+                kept = {(floor((left + right) / (2 * whole)), row)}
+            covered -= held
+            covered |= kept
+    for column, crossings in _crossings_by_line(segments, 0, unit).items():
+        for start, end in _spans(crossings):
+            first, stop = (start - half) // whole + 1, -((half - end) // whole)
+            held = {(column, row) for row in range(first - 1, stop + 1)} & before
+            if end - start < UPRIGHT * whole and held and not held & covered:
+                covered.add((column, floor((start + end) / (2 * whole))))
+    return covered
+
+
 def scan_outline(
     contours,
     *,
@@ -641,6 +670,7 @@ def scan_outline(
     smart=False,
     postscript=False,
     touched=False,
+    thin=False,
     scale=(1, 1),
     points=(),
     halved=True,
@@ -666,6 +696,7 @@ def scan_outline(
     is the dropout control of the driver for such outlines, which is smart with exact
     middles, in a glyph bitmap of all pixels that the outline's extent reaches.
     ``scale`` multiplies the points across and down first. ``touched`` is for ``touched_runs`` instead.
+    ``thin`` leaves out what ``_without_edges`` does.
     ``points`` are more that the glyph bitmap has room for: those off the outline's curves, which ``Contours`` bring.
     A glyph whose bitmap would have no column or no row keeps the stretches at its tips whatever ``stubs`` says.
     ``halved`` is whether ``smart`` finds the ends of stretches on arcs as ``_halved_crossing`` does.
@@ -686,6 +717,8 @@ def scan_outline(
     covered = set()
     for part, way in _by_orientation(contours, closed) if oriented else [(contours, closed)]:
         covered |= _centres(segments if part is contours else _segments(part), unit, closed=way)
+    if thin:
+        covered = _without_edges(covered, segments, unit)
     if not dropout:
         return covered
     # Dropout pixels stay inside the glyph bitmap, whose pixels have centres
