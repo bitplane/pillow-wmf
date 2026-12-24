@@ -49,22 +49,24 @@ SIMPLE = re.compile(
     "\u1e00-\u200a\u2010-\u2028\u202f-\u2069\u2070-\u20a9\u20ab-\u20cf\u2100-\u24e9\u24eb-\u2aff\ufb00-\ufb1c"
     "\uff10-\uff19\ufff0-\ufff8\ufffc\ufffd]*"
 )
-# Letters, digits and signs that are read from right to left.
-_HEBREW = "\u05be\u05c0\u05c3\u05c5-\u05ff\ufb1d\ufb1f-\ufb28\ufb2a-\ufb4f"
-_ARABIC = "\u0600-\u060b\u060e\u060f\u0616-\u064a\u0659-\u0669\u066b-\u066f\u0671-\u06d5\u06dd\u06e5\u06e6\u06ee-\u06ff"
+# Letters and signs that are read from right to left.
+HEBREW_LETTERS = "\u05be\u05c0\u05c3\u05c5-\u05ff\ufb1d\ufb1f-\ufb28\ufb2a-\ufb4f"
+_ARABIC = "\u0600-\u060b\u060e\u060f\u0616-\u064a\u0659-\u065f\u066d-\u066f\u0671-\u06d5\u06dd\u06e5\u06e6\u06ee\u06ef\u06fa-\u06ff"
 # These are Latin to GDI+, which only draws them.
 _ARABIC_FORMS = "\ufb50-\ufd3d\ufd40-\ufdcf\ufdf0-\ufdff\ufe70-\ufefe"
 _SYRIAC = "\u0700-\u070e\u0710\u0712-\u072f\u074b-\u074f"
+ARABIC_LETTERS = _ARABIC + _ARABIC_FORMS + _SYRIAC
+ARABIC_DIGITS, _PERSIAN_DIGITS = "\u0660-\u0669\u066b\u066c", "\u06f0-\u06f9"
 # Thaana's vowel signs.
 _THAANA_MARKS = "\u07a6-\u07b0"
 # GDI+ looks for the directions of text only with these, or from the right. It does not with Thaana.
-RIGHT_TO_LEFT = re.compile(f"[{_HEBREW}{_ARABIC}{_ARABIC_FORMS}{_SYRIAC}]")
+RIGHT_TO_LEFT = re.compile(f"[{HEBREW_LETTERS}{ARABIC_LETTERS}{ARABIC_DIGITS}{_PERSIAN_DIGITS}]")
 # The vowels and tone marks above and below of Thai and Lao.
 _THAI_MARKS = "\u0e31\u0e34-\u0e3e\u0e47-\u0e4e"
 _LAO_MARKS = "\u0eb1\u0eb4-\u0ebc\u0ec8-\u0ecf"
 # The vowel signs, viramas and other marks of Devanagari, Bengali, Tamil and Malayalam.
 _DEVANAGARI_MARKS = (
-    "\u0900-\u0903\u093a-\u093c\u093e-\u094f\u0951-\u0957\u0962\u0963\u0981-\u0983\u09bc\u09be-\u09cd\u09d1-\u09d7"
+    "\u0901-\u0903\u093c\u093e-\u094d\u0951-\u0957\u0962\u0963\u0981-\u0983\u09bc\u09be-\u09cd\u09d1-\u09d7"
     "\u09e2\u09e3\u0b81-\u0b83\u0bbc\u0bbe-\u0bcd\u0bd1-\u0bd7\u0be2\u0be3\u0d01-\u0d03\u0d3c\u0d3e-\u0d4d"
     "\u0d51-\u0d57\u0d62\u0d63"
 )
@@ -77,16 +79,25 @@ _MORE_INDIC_MARKS = (
     "\u0c81-\u0c83\u0cbc\u0cbe-\u0ccd\u0cd1-\u0cd7\u0ce2\u0ce3"
     "\u0a70\u0a71"
 )
+# Marks that Devanagari got later. The directions of text have them as letters from left to right.
+_LATER_MARKS = "\u0900\u093a\u093b\u094e\u094f"
+# The marks and signs of Sinhala, Tibetan, Mongolian, Khmer and Myanmar, whose engines shape clusters. The runs of
+# scripts do not count them as marks.
+UNIVERSAL_MARKS = (
+    "\u102c-\u103f\u1056-\u1059\u17b4-\u17d3\u0dca\u0dcf-\u0ddf\u0df2\u0df3\u0f0c\u0f18\u0f19\u0f35\u0f37\u0f39\u0f3e\u0f3f"
+    "\u0f71-\u0fbd\u0fc0-\u0fc3\u0fc6\u18a9"
+)
 # Marks of any script, and those that begin a run where the text before is of another one than theirs.
-_MARKS = "\u0300-\u0362\u20d0-\u20ff\ufe20-\ufe2f"
-OWN_MARKS = (
+MARKS = "\u0300-\u0362\u20d0-\u20ff\ufe20-\ufe2f"
+SCRIPT_MARKS = (
     "\u0483-\u0489\u0590-\u05bd\u05bf\u05c1\u05c2\u05c4\ufb1e"
     "\u0610-\u0615\u064b-\u0658\u0670\u06d6-\u06dc\u06de-\u06e4\u06e7\u06e8\u06ea-\u06ed\u0711\u0730-\u074a"
     f"{_THAI_MARKS}{_LAO_MARKS}"
     f"{_DEVANAGARI_MARKS}{_MORE_INDIC_MARKS}{_THAANA_MARKS}"
 )
+OWN_MARKS = SCRIPT_MARKS + _LATER_MARKS
 # Formatting characters with a run of their own, and those that join the one before them.
-_FORMATTING, _JOINERS = "\u200e\u200f\u202a-\u202e\u206a-\u206f", "\u200b-\u200d\ufeff"
+_FORMATTING, JOINERS = "\u200e\u200f\u202a-\u202e\u206a-\u206f", "\u200b-\u200d\ufeff"
 # The halves of characters beyond U+FFFF, which strings have as code units of UTF-16, as GDI+ does.
 SURROGATES, LOW_SURROGATES = "\ud800-\udfff", "\udc00-\udfff"
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
@@ -153,7 +164,7 @@ NEUTRAL = re.compile(
 )
 _STAYING, _OWN, _ENDING, _JOINING = (
     re.compile(f"[{characters}]")
-    for characters in (_MARKS, OWN_MARKS + east_asia.MARKS, "\t\r\n" + _FORMATTING, _JOINERS + "\uffff")
+    for characters in (MARKS, OWN_MARKS + east_asia.MARKS, "\t\r\n" + _FORMATTING, JOINERS + "\uffff")
 )
 # Characters that are runs of their own where they are read from right to left, as they change sides there.
 PAIRED = re.compile(
@@ -164,14 +175,16 @@ PAIRED = re.compile(
 )
 # Digits with signs beside them, and separators between two of them. They are runs of their own where the format
 # asks for the digits of another script.
-_DIGITS = "0-9\u00b2\u00b3\u00b9\u06f0-\u06f9\u2070\u2074-\u2079\u2080-\u2089\u2460-\u249b\u24ea\uff10-\uff19"
-_SIGNS = (
-    "#-%+\\-\u00a2-\u00a5\u00b0\u00b1\u066a\u2030-\u2034\u207a\u207b\u208a\u208b\u20a0-\u20b1\u212e\u2212\u2213\ufb29"
+DIGITS = f"0-9\u00b2\u00b3\u00b9{_PERSIAN_DIGITS}\u2070\u2074-\u2079\u2080-\u2089\u2460-\u249b\u24ea\uff10-\uff19"
+PLUS_MINUS = "+\\-"
+TERMINATORS = (
+    "#-%\u00a2-\u00a5\u00b0\u00b1\u066a\u2030-\u2034\u207a\u207b\u208a\u208b\u20a0-\u20b1\u212e\u2212\u2213\ufb29"
     "\ufe5f\ufe62\ufe63\ufe69\ufe6a\uff03-\uff05\uff0b\uff0d\uffe0\uffe1\uffe5\uffe6"
 )
+_SIGNS = PLUS_MINUS + TERMINATORS
 _SIGN = re.compile(f"[{_SIGNS}]")
-_SEPARATORS = ",.:\u00a0\u060c\ufe50\ufe52\ufe55\uff0c\uff0e\uff1a"
-NUMBERS = re.compile(f"[{_SIGNS}]*[{_DIGITS}](?:[{_DIGITS}{_SIGNS}]|[{_SEPARATORS}](?=[{_DIGITS}]))*")
+SEPARATORS = ",.:\u00a0\u060c\ufe50\ufe52\ufe55\uff0c\uff0e\uff1a"
+NUMBERS = re.compile(f"[{_SIGNS}]*[{DIGITS}](?:[{DIGITS}{_SIGNS}]|[{SEPARATORS}](?=[{DIGITS}]))*")
 HIDDEN = "\uffff"  # What GDI+ puts in the place of a hotkey's ampersand. It has no width.
 
 
@@ -226,7 +239,7 @@ def _numbers(text: str) -> Iterator[tuple[int, int]]:
         start, end = found.span()
         if start and _SIGN.match(text, start):
             # GDI+ loses one sign after a bracket, or after a separator that has ended a number.
-            start += bool(PAIRED.match(text[start - 1]) or (last == start - 1 and text[last] in _SEPARATORS))
+            start += bool(PAIRED.match(text[start - 1]) or (last == start - 1 and text[last] in SEPARATORS))
         yield start, end
         last = end
 

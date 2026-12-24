@@ -58,7 +58,7 @@ CLASSES = {
     ),
     11: "\u3100-\u312f\u31a0-\u31bf",
     16: "\u1100-\u11ff\u3130-\u318f\u3200-\u321f\u3260-\u327f\uac00-\ud7ff\uffa0-\uffdc",
-    20: "\u302a-\u302f\u3099\u309a",
+    20: MARKS,
 }
 # In fonts of East Asia a line can end at either side of these, and quotation marks are brackets.
 WIDE = {

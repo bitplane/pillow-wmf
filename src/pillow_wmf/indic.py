@@ -16,8 +16,8 @@ import unicodedata
 from dataclasses import dataclass
 from itertools import chain, dropwhile, pairwise, takewhile
 
+from .characters import CIRCLE, JOINERS, ZERO_WIDTH_SPACE, ZWJ, ZWNJ
 from .opentype import Entry
-from .shaping import CIRCLE
 
 # The basic features, each for its own glyphs and one after the other, and those for all after.
 BASIC = ("nukt", "akhn", "rphf", "rkrf", "pref", "blwf", "abvf", "half", "pstf", "vatu", "cjct")
@@ -55,7 +55,7 @@ SCRIPTS = {
         "mlm2": 0xD00,
     }.items()
 }
-ZWNJ, ZWJ, NBSP = "\u200c", "\u200d", "\xa0"
+NBSP = "\xa0"
 # The kinds of characters by script, as places in its block: consonants C, vowels V, nuktas N, signs above a and after
 # e, and vowel signs before the consonants l, above t, below b, both above and below or before w, before and after x,
 # above and after y, all three z, and after r. All others stand alone.
@@ -197,9 +197,8 @@ _VIRAMA = {
     "gur2": (_MATRAS, _MATRAS_N | {"a"}),
 }
 _JOINER_KINDS = frozenset("Jj")
-JOINERS = (ZWNJ, ZWJ)
 # Characters that are spaces without a width where the font does not merge them.
-BLANK = (*JOINERS, "\u200b")
+BLANK = (*JOINERS, ZERO_WIDTH_SPACE)
 # Kannada's signs of length.
 _LENGTHS = ("\u0cd5", "\u0cd6")
 # The features for forms of consonants around the base that each script has. The later ones only keep a consonant from

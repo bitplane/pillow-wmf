@@ -1154,9 +1154,6 @@ class FontRun:
 
 
 def _text_run_kind(character):
-    codepoint = ord(character)
     if character in "\t\n\v\r\x1c\x1d\x1e\x1f\x85":
         return character
-    if (codepoint < 32 and character != "\f") or 0x7F <= codepoint <= 0x9F:
-        return "control"
-    return "text"
+    return "control" if is_control(character) else "text"

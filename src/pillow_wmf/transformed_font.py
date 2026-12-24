@@ -16,7 +16,7 @@ import freetype as ft
 from .binary import ResourceLimitError
 from .components import offset_grids
 from .embolden import postscript_repeats
-from .font_scaler import OBLIQUE, driver_matrix, fix, fix_mul, hypotenuse, scaler, whole_em
+from .font_scaler import OBLIQUE, driver_matrix, equal_scales, fix, fix_mul, hypotenuse, scaler, whole_em
 from .freetype_face import FREETYPE, Face, hinting_target, load_placed
 from .gdi import UnsupportedOperation
 from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start
@@ -280,7 +280,7 @@ class TransformedFont(OutlineFont):
             return (a, b, c, d * whole / em)
         down, across = _fixed(abs(Fraction(d))), _fixed(abs(Fraction(a)))
         vertical = _fixed(Fraction(whole, self.units_per_em))
-        if across == down or not half_away((across - vertical) * self.average_width):
+        if equal_scales(across, down, vertical, self.average_width, half_away):
             across = vertical
         else:
             across = _fixed(across * vertical / down)

@@ -69,6 +69,7 @@ from typing import NamedTuple
 from .bidi import VARIATIONS, combining, level_runs, mirrored, zero_width
 from .bidi_classes import KINDS, LATIN, Shape, Trait, kind_of
 from .budget import charge_bitmap_work
+from .characters import CIRCLE, GRAPHEME_JOINER, JOINERS, VARIATION_SELECTORS, ZERO_WIDTH_SPACE
 from .constants import ETO_OPAQUE, GM_ADVANCED, TA_BASELINE
 from .joining import joining_type
 from .mapping import rounded
@@ -105,7 +106,7 @@ PLACEHOLDER = "dotted circle"
 SUPPLEMENT = "Syriac supplement"
 CONTROL, WESTERN = "control", "LATIN"
 HANGUL, SINHALA, KHMER, MYANMAR, MANDAIC = "HANGUL", "SINHALA", "KHMER", "MYANMAR", "MANDAIC"
-SARA_AM, ZERO_WIDTH_SPACE, JOINERS = "\u0e33\u0eb3", "\u200b", "\u200c\u200d"
+SARA_AM = "\u0e33\u0eb3"  # Of Thai and Lao.
 _DIGITS = {
     name: "".join(map(chr, range(zero, zero + 10))) for name, zero in (("arabic-indic", 0x660), ("extended", 0x6F0))
 }
@@ -194,12 +195,11 @@ _ALL_TEN = {zero: script for script, zero in _DIGITS_APART.items()} | {
 }
 _WESTERN_SIGNS = "\ua92e\ua9cf"
 _KHMER_DIGITS = "\u17d3\u17e0\u17e1\u17e2\u17e3\u17e4\u17e5\u17e6\u17e7\u17e8\u17e9"
-_CIRCLE, _GRAPHEME_JOINER = "\u25cc\u034f"
 # The scripts of which a letter with a mark makes an item of its own, shaped as if it were Latin.
 _MARKED_APART = frozenset(("GREEK", "CYRILLIC", "ARMENIAN", "GEORGIAN"))
 _WITH_VARIATIONS = frozenset((SINHALA, KHMER, MYANMAR, HANGUL, PLACEHOLDER, *_UNIVERSAL))
 _WITH_DANDAS = frozenset((*_INDIAN, "LIMBU", "SYLOTI NAGRI", "MEETEI MAYEK", "GRANTHA"))
-_DANDAS, _CARRIERS = "\u0964\u0965", " " + _CIRCLE
+_DANDAS, _CARRIERS = "\u0964\u0965", " " + CIRCLE
 
 
 def _presentation_form(character):
@@ -228,7 +228,7 @@ def _script(character):
     if _presentation_form(character):
         # Uniscribe draws these as they stand, like western letters.
         return WESTERN
-    if character == _CIRCLE:
+    if character == CIRCLE:
         return PLACEHOLDER
     if character in _KHMER_DIGITS:
         return KHMER + _OWN_DIGITS
@@ -277,9 +277,9 @@ def _scripts_along(characters):
             script = _script(character)
         if character in _DANDAS:
             script = latest if latest in _WITH_DANDAS else "DEVANAGARI"
-        if "\ufe00" <= character <= "\ufe0f" and scripts and scripts[-1] in _WITH_VARIATIONS:
+        if character in VARIATION_SELECTORS and scripts and scripts[-1] in _WITH_VARIATIONS:
             script = scripts[-1]
-        if character == _GRAPHEME_JOINER and scripts and scripts[-1] in _UNIVERSAL:
+        if character == GRAPHEME_JOINER and scripts and scripts[-1] in _UNIVERSAL:
             script = scripts[-1]
         if script not in (NEUTRAL, NUMBER):
             latest = script
@@ -375,6 +375,7 @@ def _is_jamo(character):
 
 
 def _is_mark(character):
+    """Whether a character is a mark, but not one around its letter as ``characters.is_mark`` has it."""
     return unicodedata.category(character) in ("Mn", "Mc")
 
 
