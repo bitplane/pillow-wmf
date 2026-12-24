@@ -435,6 +435,8 @@ class Recorder(TraceContext):
                 return
             if faults:  # Otherwise it is only the player that makes nothing of the bitmap.
                 self.invoke(call)
+        elif a.get("source") is DEFAULT_MEMORY_BITMAP:
+            self.invoke(call)
 
     def is_null_object(self, handle: Handle) -> bool:
         entry = self._state.file.objects.get(handle.serial)

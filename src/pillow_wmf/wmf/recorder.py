@@ -58,6 +58,11 @@ def _widened(bitmap: BitmapData, info: bytes, bits: bytes, usage: int) -> Bitmap
     return BitmapData("dib", info_header(info, usage) + bits)
 
 
+def _check_binding(call: Call) -> None:
+    if call.name not in BINDINGS:
+        raise UnsupportedOperation(f"A WMF has no record for {call.name}")
+
+
 class Recorder(TraceContext):
     """A checked command recorder, not a rendering device-context emulator.
 
@@ -82,7 +87,9 @@ class Recorder(TraceContext):
 
     def fail(self, call: Call) -> None:
         """Playback into a recording DC copies the record of a bitmap transfer, whatever is wrong with the bitmap."""
-        self.apply(self._recorded(super().prepare(call)))
+        token = super().prepare(call)
+        _check_binding(call)
+        self.apply(self._recorded(token))
 
     def prepare(self, call: Call):
         if call.name == "gdi_comment":
@@ -90,8 +97,7 @@ class Recorder(TraceContext):
             call = Call.make("escape", escape_function=MFCOMMENT, data=call.kwargs["data"])
         token = super().prepare(call)
         call = token.call
-        if call.name not in BINDINGS:
-            raise UnsupportedOperation(f"A WMF has no record for {call.name}")
+        _check_binding(call)
         try:
             arguments = _recorded_arguments(call.name, call.kwargs)
         except RejectedBitmap:

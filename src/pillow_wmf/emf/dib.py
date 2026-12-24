@@ -100,6 +100,8 @@ DEFAULT_MEMORY_BITMAP = BitmapData(
     "dib",
     struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 1, 0, 4, 0, 0, 0, 0) + bytes((0, 0, 0, 0, 255, 255, 255, 0, 0, 0, 0, 0)),
 )
+# The same for a transfer that reads no bitmap. It draws, which one that reads the default bitmap does not.
+UNREAD_BITMAP = replace(DEFAULT_MEMORY_BITMAP)
 
 
 def source_dib(record) -> BitmapData:

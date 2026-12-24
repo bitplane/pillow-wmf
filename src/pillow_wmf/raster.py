@@ -186,6 +186,11 @@ def _oriented(corners, rectangle):
     return (p0, p1, p2), (x, y, width, height)
 
 
+def _without_unread(a) -> dict[str, object]:
+    """A transfer's arguments without a source that its raster operation does not read, which may be damaged."""
+    return a if uses_source(a["rop"]) else {**a, "source": None}
+
+
 def ext_pen_created(a) -> bool:
     """Whether ExtCreatePen makes a pen of these arguments; otherwise it returns NULL.
 
@@ -1005,17 +1010,17 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _prepare_dib_bit_blt(self, a):
         if self.mapping.rotated:
-            return self._prepare_rotated_transfer("dib_bit_blt", a)
+            return self._prepare_rotated_transfer("dib_bit_blt", _without_unread(a))
         return self._prepare_transfer("dib_bit_blt", a)
 
     def _prepare_dib_stretch_blt(self, a):
         if self.mapping.rotated:
-            return self._prepare_rotated_transfer("dib_stretch_blt", a)
+            return self._prepare_rotated_transfer("dib_stretch_blt", _without_unread(a))
         return self._prepare_transfer("dib_stretch_blt", a)
 
     def _prepare_stretch_dib(self, a):
         if self.mapping.rotated:
-            return self._prepare_rotated_transfer("stretch_dib", a)
+            return self._prepare_rotated_transfer("stretch_dib", _without_unread(a))
         return self._prepare_transfer("stretch_dib", a)
 
     def _prepare_set_dib_to_device(self, a):
@@ -1252,7 +1257,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         parallelogram; see ``RasterPainter.transform_blt``."""
         x, y = a["x"], a["y"]
         corners = tuple(self.mapping.fixed_points(((x, y), (x + a["width"], y), (x, y + a["height"]))))
-        if a["source"] is None or not uses_source(a["rop"]):
+        if a["source"] is None:
             # Without a source the brush fills the parallelogram.
             return ParallelogramTransfer(None, corners, (0, 0, 0, 0), rop=a["rop"])
         source = self._parallelogram_source(a["source"], a.get("color_usage", 0))
@@ -1323,7 +1328,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         return replace(transfer, operation=foreground, mask=(sample, background))
 
     def _prepare_rotated_mask_blt(self, a, arguments, foreground, background):
-        transfer = self._prepare_rotated_transfer("dib_bit_blt", {**arguments, "rop": foreground})
+        arguments["rop"] = foreground
+        # With a mask the background may read a source that the foreground does not.
+        transfer = self._prepare_rotated_transfer(
+            "dib_bit_blt", _without_unread(arguments) if a["mask"] is None else arguments
+        )
         if a["mask"] is None or transfer is NATIVE_FAILURE:
             return transfer
         mask = self._transfer_mask(a)

@@ -64,6 +64,7 @@ from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, RecordType
 from .dib import (
     DEFAULT_MEMORY_BITMAP,
     DIB_PAL_INDICES,
+    UNREAD_BITMAP,
     Fails,
     complete_dib,
     compression_of,
@@ -264,7 +265,7 @@ def _mask_blt(record):
     elif record.mask_size or uses_source(record.rop & 0xFFFFFF):
         bitmap = source_dib(record)
     else:
-        bitmap = DEFAULT_MEMORY_BITMAP  # Nothing reads it, so the record's own may be damaged.
+        bitmap = UNREAD_BITMAP  # The record's own may be damaged.
     # The mask covers the mapped source rectangle and stretches with it.
     sized = {} if source[2:] == (record.width, record.height) else {"src_size": source[2:]}
     arguments = {
@@ -935,7 +936,9 @@ class Playback(Player):
 
     def make_calls(self, index, kind, record):
         for name, arguments in self.translate(record):
-            self.invoke(index, kind, name, arguments)
+            # Windows records a transfer from the bitmap that a DC has at first, but draws nothing.
+            fails = arguments.get("source") is DEFAULT_MEMORY_BITMAP
+            self.invoke(index, kind, name, arguments, fails=fails)
 
     def translate(self, record) -> list[tuple[str, dict[str, object]]]:
         """The calls that a record stands for. If its data is no good for one of them there are none."""
