@@ -24,6 +24,7 @@ if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
 import strike_fonts
+from emf_drawing import Drawing
 from emf_feature_fixtures import ext_text_w
 
 from pillow_wmf.emf import fixed, variable
@@ -670,46 +671,46 @@ SHEETS = {
 }
 
 
-def cases(drawing):
+def cases():
     for name, draw in SHEETS.items():
         family, _ = BROKEN[name]
-        d = drawing(128)
+        d = Drawing(128)
         draw(d, family)
         yield f"emf-font-broken-{name.removesuffix('.ttf')}", d.metafile()
-    d = drawing(128)
+    d = Drawing(128)
     extremes_sheet(d)
     yield "emf-font-broken-extremes", d.metafile()
-    d = drawing(128)
+    d = Drawing(128)
     huge_em_sheet(d)
     yield "emf-font-huge-ems", d.metafile()
-    d = drawing(128)
+    d = Drawing(128)
     huge_em_sheet(d, (HUGER_EMS,) * 3)
     yield "emf-font-huger-ems", d.metafile()
-    d = drawing(128)
+    d = Drawing(128)
     huge_em_sheet(d, ADVANCE_EMS)
     yield "emf-font-huge-advances", d.metafile()
-    d = drawing(128)
+    d = Drawing(128)
     advance_sheet(d)
     yield "emf-font-advance-ends", d.metafile()
-    d = drawing(128)
+    d = Drawing(128)
     turned_box_sheet(d)
     yield "emf-font-broken-turned-box", d.metafile()
-    d = drawing(128)
+    d = Drawing(128)
     squeezed_sheet(d)
     yield "emf-font-broken-squeezed", d.metafile()
     for name, (family, _) in CLIPS.items():
         for suffix, draw in (("", clip_sheet), ("-turned", turned_clip_sheet)):
-            d = drawing(128)
+            d = Drawing(128)
             draw(d, family)
             yield f"emf-font-broken-{name.removesuffix('.ttf')}{suffix}", d.metafile()
-    yield from strike_fonts.cases(drawing)
-    d = drawing(128)
+    yield from strike_fonts.cases()
+    d = Drawing(128)
     strike_fonts.draw(d, strike_fonts.bold_cleartype_sheet())
     yield "emf-font-bold-cleartype", d.metafile()
-    d = drawing(128)
+    d = Drawing(128)
     strike_fonts.draw(d, strike_fonts.bold_cleartype_five_sheet())
     yield "emf-font-bold-cleartype-five", d.metafile()
-    d = drawing(128)
+    d = Drawing(128)
     strike_fonts.draw(d, strike_fonts.bold_cleartype_turns_sheet())
     yield "emf-font-bold-cleartype-turns", d.metafile()
 

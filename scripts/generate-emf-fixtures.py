@@ -1,11 +1,7 @@
 """Generate the EMF compatibility fixtures.
 
-Each drawing is laid out on a 128-unit design grid and scaled to a logical
-picture of ``extent`` reference-device pixels. The header frame covers that
-picture, so native playback onto the 128-pixel canvas scales it by
-128 / ``extent``: 1:1 (where the frame fit snaps to an exact unit scale),
-up, down, and up by a non-integer factor. The ``emfplus-`` fixtures, which
-GDI+ draws, come from the emfplus_*_fixtures.py scripts.
+The ``emfplus-`` fixtures, which GDI+ draws, come from the emfplus_*_fixtures.py
+scripts. A script with WMF fixtures too calls those for EMF ``emf_cases``.
 """
 
 import argparse
@@ -85,14 +81,13 @@ import upright_cell_fixtures
 import usage_feature_fixtures
 import vertical_face_cases
 import vertical_text_cases
+from emf_drawing import EXTENTS, Drawing
 from emfplus_fixtures import with_windows
 
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
-from pillow_wmf.emf import Metafile, bitmaps, fixed, variable
-from pillow_wmf.mapping import REFERENCE_DEVICE
+from pillow_wmf.emf import bitmaps, fixed, variable
 
 FIXTURES = Path(__file__).resolve().parents[1] / "test" / "compatibility" / "emf"
-EXTENTS = {"unit": 128, "up": 96, "down": 171, "up-2-5": 51}
 
 PS_SOLID, PS_DASH, PS_DOT, PS_NULL = 0, 1, 2, 5
 BS_SOLID, BS_HATCHED = 0, 2
@@ -109,46 +104,6 @@ SRCINVERT, SRCAND, SRCPAINT, NOTSRCCOPY, MERGECOPY, SRCERASE = (
 )
 COLORONCOLOR, HALFTONE = 3, 4
 RGN_COPY = 5
-
-
-def frame(extent, device=REFERENCE_DEVICE):
-    """A frame covering ``extent`` pixels of ``device`` on both axes."""
-    (pixels_x, pixels_y), (mm_x, mm_y) = device.pixels, device.millimetres
-    return 0, 0, round(extent * mm_x * 100 / pixels_x), round(extent * mm_y * 100 / pixels_y)
-
-
-class Drawing:
-    """Records with explicit object slots, scaled from the 128-unit design grid."""
-
-    def __init__(self, extent):
-        self.extent = extent
-        self.records = []
-        self.slot = 0
-        # The header's reference device; drawings may choose a denser one.
-        self.device = REFERENCE_DEVICE
-
-    def u(self, value):
-        return round(value * self.extent / 128)
-
-    def rect(self, left, top, right, bottom):
-        return self.u(left), self.u(top), self.u(right), self.u(bottom)
-
-    def add(self, *records):
-        self.records.extend(records)
-
-    def select(self, creation):
-        self.slot += 1
-        self.add(creation(self.slot), fixed.SelectObject(self.slot))
-        return self.slot
-
-    def pen(self, style, width, color):
-        return self.select(lambda slot: fixed.CreatePen(slot, style, width, 0, color))
-
-    def brush(self, style, color, hatch=0):
-        return self.select(lambda slot: fixed.CreateBrushIndirect(slot, style, color, hatch))
-
-    def metafile(self):
-        return Metafile.build(self.records, frame=frame(self.extent, self.device), device=self.device)
 
 
 def shapes(d):
@@ -420,20 +375,20 @@ def drawings():
             draw(drawing)
             yield f"emf-{content}-{scale}", drawing.metafile()
     yield from page_cases()
-    yield from emf_feature_fixtures.cases(Drawing)
+    yield from emf_feature_fixtures.cases()
     yield from dib_malformed_cases.emf_cases()
     yield from core_dib_pattern_cases.emf_cases()
     yield from usage_feature_fixtures.emf_cases()
-    yield from rare_form_fixtures.emf_cases(Drawing)
+    yield from rare_form_fixtures.emf_cases()
     yield from saved_image_fixtures.emf_cases()
-    yield from pal_indices_pattern_cases.emf_cases()
-    yield from alpha_flag_cases.emf_cases()
+    yield from pal_indices_pattern_cases.cases()
+    yield from alpha_flag_cases.cases()
     yield from alpha_bitfields_cases.cases()
     yield from malformed_emf_cases.cases()
-    yield from font_edge_fixtures.cases(Drawing)
-    yield from broken_fonts.cases(Drawing)
-    yield from text_width_fixtures.cases(Drawing)
-    yield from colour_space_fixtures.cases(Drawing)
+    yield from font_edge_fixtures.cases()
+    yield from broken_fonts.cases()
+    yield from text_width_fixtures.cases()
+    yield from colour_space_fixtures.cases()
     yield from emfplus_fixtures.cases()
     yield from extreme_emf_cases.cases()
     yield from emfplus_gdi_fixtures.cases()
@@ -478,8 +433,8 @@ def drawings():
     yield from upright_cell_fixtures.cases()
     yield from stock_font_cases.emf_cases()
     yield from turned_cell_cases.emf_cases()
-    yield from turned_transfer_fixtures.cases(Drawing)
-    yield from transfer_edge_fixtures.cases(Drawing)
+    yield from turned_transfer_fixtures.cases()
+    yield from transfer_edge_fixtures.cases()
     yield from cleartype_reach_fixtures.cases()
     yield from aligned_extent_fixtures.cases()
     yield from accent_fixtures.cases()
@@ -491,7 +446,7 @@ def drawings():
     yield from composite_fixtures.cases()
     yield from samples_fixtures.cases()
     yield from direction_fixtures.cases()
-    yield from text_path_fixtures.cases(Drawing)
+    yield from text_path_fixtures.cases()
     yield from axis_cases.cases()
 
 

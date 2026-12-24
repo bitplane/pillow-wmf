@@ -18,6 +18,7 @@ from pathlib import Path
 if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
+from emf_drawing import Drawing
 from emf_feature_fixtures import ext_text_a, ext_text_w
 from font_edge_cases import CODE_HEIGHT, code_font, strike
 from raster_font import DEFAULT_FAMILIES, FAMILY, STRIKES, default_fnt, fon_bytes
@@ -152,9 +153,9 @@ def parts(d):
         d.add(ext_text_w(d, x, y, "AB! C|", options=ETO_RTLREADING, advances=advances))
 
 
-def cases(drawing):
+def cases():
     for draw in (strikes, tall, oem, defaults, paired, vectors, parts):
-        d = drawing(128)
+        d = Drawing(128)
         draw(d)
         yield f"emf-font-{draw.__name__}", d.metafile()
 

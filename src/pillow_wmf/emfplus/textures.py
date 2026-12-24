@@ -15,7 +15,7 @@ from .brushes import PathGradientBrush, TextureBrush
 from .compositing import premultiplied, unpremultiplied
 from .constants import WrapMode
 from .gradients import InvisibleBrush, brush_matrix
-from .image_geometry import Extent, between, onto, translated_first, whole_translation
+from .image_geometry import Extent, between, onto, whole_translation
 from .images import INDEXED
 from .path_gradients import brush_bounds, path_gradient
 from .pixels import REFERENCE_DPI, PixelSource
@@ -34,7 +34,7 @@ class Texture:
             self.sampler = CopySampler(image, matrix, wrap == WrapMode.TILE, BORDER)
             return
         if centered:
-            matrix = translated_first(matrix, 0.5, 0.5)
+            matrix = matrix.translated(0.5, 0.5, append=False)
         self.sampler = BilinearSampler(Tiles(image, wrap, BORDER), matrix.inverse() or IDENTITY)
 
     def run(self, y: int, left: int, right: int) -> tuple[int, bytes]:

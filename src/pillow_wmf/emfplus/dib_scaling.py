@@ -4,6 +4,7 @@ import struct
 from functools import partial
 
 from ..budget import charge_painting
+from ..dib_header import Compression, DIBHeader, dib_header, row_bytes
 from ..dib_rle import decode_rle, rle_commands
 from .areas import Box
 from .constants import InterpolationMode, PixelFormat, WrapMode
@@ -11,7 +12,6 @@ from .image_drawing import draw_image
 from .objects import ImageAttributes
 from .pixels import MASKED_FORMATS, ROWS, StoredPixels, check_size, indexed_rows, turned_over
 
-BI_RGB, BI_RLE8, BI_BITFIELDS = 0, 1, 3
 PLAIN_FORMATS = {16: PixelFormat.RGB555_16BPP, 24: PixelFormat.RGB_24BPP, 32: PixelFormat.RGB_32BPP}
 CENSUS_SIZE, CENSUS_STEP, CENSUS_COLORS = 128 * 128, 6, 20  # Of ``halftone.classify_content``.
 COARSE = bytes(value & 252 for value in range(256))
@@ -21,15 +21,16 @@ HEADERS_WITH_TABLE = (40, 108, 124)
 
 def _converter(header: bytes, table: bytes):
     """What converts a row of the bitmap, or None for a format that GDI+ leaves to GDI."""
-    depth, compression = struct.unpack_from("<HI", header, 14)
-    if compression not in (BI_RGB, BI_RLE8, BI_BITFIELDS):
+    fields = DIBHeader.read(header)
+    depth, compression = fields.depth, fields.compression
+    if compression not in (Compression.RGB, Compression.RLE8, Compression.BITFIELDS):
         return None
     if depth in (1, 4, 8):
         if len(header) not in HEADERS_WITH_TABLE:
             return None
         colors = [0xFF000000 | color for (color,) in struct.iter_unpack("<I", table[: len(table) // 4 * 4])]
         return indexed_rows(depth, colors)
-    if compression == BI_RGB or depth == 24:
+    if compression == Compression.RGB or depth == 24:
         pixel_format = PLAIN_FORMATS.get(depth)
     else:
         # A longer header has the masks in it, at the place where they follow a short one.
@@ -46,10 +47,9 @@ def read(header: bytes, table: bytes, bits: bytes, limit: int) -> StoredPixels |
     convert = _converter(header, table)
     if convert is None:
         return None
-    width, height = struct.unpack_from("<ii", header, 4)
-    depth, compression = struct.unpack_from("<HI", header, 14)
-    stride, rows = (width * depth + 31) // 32 * 4, abs(height)
-    if compression == BI_RLE8:
+    _, width, height, _, depth, compression, *_ = DIBHeader.read(header)
+    stride, rows = row_bytes(width, depth), abs(height)
+    if compression == Compression.RLE8:
         check_size(width, rows, limit)
         unpacked = _unpacked_runs(bits, width, height)
         if unpacked is None:
@@ -95,7 +95,7 @@ class _Rows:
 
     def __init__(self, width: int, height: int):
         self.width, self.height = width, height
-        self.stride = (width * 3 + 3) // 4 * 4
+        self.stride = row_bytes(width, 24)
         self.bits = bytearray(self.stride * height)
 
     def blend(self, x: int, y: int, pixels: bytes) -> None:
@@ -154,7 +154,7 @@ def scaled(
         shown = None
     if shown is None or not target.colorful(shown):
         draw()
-    header = struct.pack("<IiiHHIIiiII", 40, size[0], -size[1], 1, 24, BI_RGB, 0, 0, 0, 0, 0)
+    header = dib_header(size[0], -size[1], 24)
     return header, bytes(target.bits)
 
 

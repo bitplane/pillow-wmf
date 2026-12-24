@@ -11,7 +11,7 @@ functions below, which correct for what the double has already lost.
 """
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cached_property
 from math import copysign, inf, isfinite, nan, nextafter, sqrt, ulp
@@ -191,6 +191,15 @@ class Matrix:
         """Every element multiplied, as GDI+ does for fixed-point output."""
         return Matrix(*(f32(value * factor) for value in (self.m11, self.m12, self.m21, self.m22, self.dx, self.dy)))
 
+    def translated(self, across: float, down: float, *, append: bool) -> "Matrix":
+        """With a translation before this transform, or after it."""
+        if not append:
+            across, down = (
+                add(f32(across * self.m11), f32(down * self.m21)),
+                add(f32(across * self.m12), f32(down * self.m22)),
+            )
+        return replace(self, dx=add(across, self.dx), dy=add(down, self.dy))
+
     def scaled(self, across: float, down: float, *, append: bool) -> "Matrix":
         """With a scale before this transform, or after it."""
         m11, m12, m21, m22, dx, dy = self.m11, self.m12, self.m21, self.m22, self.dx, self.dy
@@ -230,10 +239,14 @@ class Matrix:
     def linear(self) -> "Matrix":
         return Matrix(self.m11, self.m12, self.m21, self.m22)
 
+    @property
+    def determinant(self) -> float:
+        return sub(f32(self.m11 * self.m22), f32(self.m12 * self.m21))
+
     def inverse(self) -> "Matrix | None":
         if not self.kind:
             return self
-        determinant = sub(f32(self.m11 * self.m22), f32(self.m12 * self.m21))
+        determinant = self.determinant
         if not determinant:
             return None
         scale = divide(1.0, determinant)

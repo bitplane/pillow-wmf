@@ -1,6 +1,6 @@
 """EMF fixtures for every remaining drawing, state and transfer feature.
 
-Each drawing uses the 128-unit design grid of generate-emf-fixtures.py. Features
+Each drawing uses the 128-unit design grid of emf_drawing.py. Features
 whose output depends on the playback transform are also recorded at a
 non-integer frame scale.
 """
@@ -13,6 +13,7 @@ from pathlib import Path
 
 import swapped_box_fixtures
 import universal_font
+from emf_drawing import EXTENTS, Drawing
 from verbatim_recorder import EagerRecorder as Recorder
 
 from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, system, text, variable
@@ -4163,7 +4164,7 @@ FEATURES = (
     *((f"state-{name}", state_record(*records), (128,)) for name, records in STATE_RECORDS.items()),
     *runpy.run_path(str(Path(__file__).with_name("bidi_cases.py")))["emf_features"](ext_text_w, text_font),
 )
-SCALE_NAMES = {128: "unit", 51: "up-2-5", 171: "down"}
+SCALE_NAMES = {extent: name for name, extent in EXTENTS.items()}
 
 
 NOP, PATAND, SRCAND, SRCPAINT = 0x00AA0029, 0x00A000C9, 0x008800C6, 0x00EE0086
@@ -4250,12 +4251,12 @@ def corpus_options(d):
         d.add(ext_text_w(d, d.u(8 + 60 * column), d.u(124), "AB BA"))
 
 
-def cases(drawing_class):
+def cases():
     for name, draw, extents in FEATURES:
         for extent in extents:
-            drawing = drawing_class(extent)
+            drawing = Drawing(extent)
             draw(drawing)
             yield f"emf-{name}-{SCALE_NAMES[extent]}", drawing.metafile()
-    drawing = drawing_class(128)
+    drawing = Drawing(128)
     corpus_options(drawing)
     yield "emf-corpus-options", drawing.metafile()
