@@ -51,8 +51,9 @@ def test_hairline_transition_depends_on_rounded_x_width(scale_x, scale_y, cosmet
 def test_diameter_rounding_and_collapsed_axis(width, scale_x, scale_y, radii, x_sign, y_sign):
     pen = realize_pen(width, scale_x * x_sign, scale_y * y_sign)
     assert not pen.cosmetic
-    assert pen.vertices[0] == (radii[0] * x_sign, 0)
-    assert (0, -radii[1] * x_sign) in pen.vertices
+    side = 1 if 8 in radii else x_sign  # A thin pen's diamond is not mirrored.
+    assert pen.vertices[0] == (radii[0] * side, 0)
+    assert (0, -radii[1] * side) in pen.vertices
     assert max(abs(x) for x, _ in pen.vertices) == radii[0]
     assert max(abs(y) for _, y in pen.vertices) == radii[1]
 
@@ -64,7 +65,7 @@ def test_a_thin_pen_is_a_diamond_that_starts_on_the_x_axis(radii, sign):
         Fraction(2 * radius if radius > 8 else thin, 16) for radius, thin in zip(radii, (1, 2), strict=True)
     )
     pen = realize_pen(1, sign * scale_x, scale_y, hairline=False)
-    x, y = (sign * radius for radius in radii)
+    x, y = radii  # Also in a mirrored picture.
     assert pen.vertices == ((x, 0), (0, -y), (-x, 0), (-x, 0), (0, y), (x, 0))
 
 

@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 
 from .geometry import Point
-from .numeric import float32, round_away
+from .numeric import float32, int32, round_away
 from .stroke import PenGeometry
 
 CAP_ROUND, CAP_SQUARE, CAP_FLAT = 0, 1, 2
@@ -46,7 +46,9 @@ def world_vector(shape: PenShape, vector: Point) -> tuple[int, int]:
     """A 28.4 device vector taken back through the pen's world transform, in whole world units.
 
     An identity transform converts the 28.4 components directly, rounding
-    down; others round the transformed components half away from zero.
+    down; others round the transformed components half away from zero. One
+    too large to convert keeps the device's sixteenths, as it is converted in
+    place, and one that only an unsigned integer holds wraps.
     """
     if shape.transform is None and shape.scale == (1.0, 1.0):
         return (vector[0] >> 4, vector[1] >> 4)
@@ -59,7 +61,9 @@ def world_vector(shape: PenShape, vector: Point) -> tuple[int, int]:
     if not determinant or not math.isfinite(determinant):
         return (0, 0)  # GDI cannot invert the transform.
     components = ((vx * m22 - vy * m21) / determinant, (vy * m11 - vx * m12) / determinant)
-    return tuple(round_away(value) if abs(value) < 2**31 else 0 for value in components)
+    return tuple(
+        int32(round_away(value)) if abs(value) < 2**32 else kept for value, kept in zip(components, vector, strict=True)
+    )
 
 
 def square_vector(shape: PenShape, direction: Point) -> Point:

@@ -381,7 +381,16 @@ def test_dashes_are_logical_lengths_with_round_cap_ends_pulled_back():
     assert rounded[0][-1].end == (190, 115)
     # Dots with extending caps become zero-length dashes.
     dots = dashes(pen, figure((6, 6), (46, 6)), (0, 6))
-    assert dots[1] == ((StrokeSegment((192, 96), (192, 96), (640, 0), chord=(640, 0)),), False, 0, True, 1)
+    assert dots[1] == ((StrokeSegment((192, 96), (192, 96), (640, 0), chord=(640, 0)),), False, 0, 1)
+
+
+def test_a_dash_joins_the_lines_it_covers_even_where_it_has_no_length_on_the_first():
+    pen = shape(3, CAP_FLAT, JOIN_MITER)
+    # The second dash starts so near the corner that both ends of its first part round to it.
+    dash = dashes(pen, figure((0, 0), (12, 0), (12, 12)), (8, 3.98))[1]
+    assert [(piece.start == piece.end, piece.direction) for piece in dash[0]] == [(True, (192, 0)), (False, (0, 192))]
+    # It has the corner's outside, which a dash along the second line alone has not.
+    assert (216, -24) in outline(pen, dash[0]) and (216, -24) not in outline(pen, dash[0][1:])
 
 
 def test_a_figure_without_length_has_no_dashes():
@@ -392,9 +401,10 @@ def test_a_figure_without_length_has_no_dashes():
 @pytest.mark.parametrize(
     "transform,vector,expected",
     [
-        # World components too large to convert to whole units are none.
-        ((1.0, 0.0, 1e30, 1.0), (0, 160), (0, 10)),
+        # World components too large to convert keep the device's sixteenths, and those past 2^31 wrap.
+        ((1.0, 0.0, 1e30, 1.0), (32, 160), (32, 10)),
         ((1.0, 1e30, 0.0, 1.0), (160, 0), (10, 0)),
+        ((1.0, 0.0, 3e8, 1.0), (32, 160), (2 - 3 * 10**9 + 2**32, 10)),
         # A transform GDI cannot invert takes every vector to none.
         ((2.0, 0.0, float("inf"), 2.0), (160, 16), (0, 0)),
         ((2.0, 0.0, float("nan"), float("nan")), (160, 16), (0, 0)),
@@ -409,10 +419,10 @@ def test_closed_dashes_run_on_across_the_closing_vertex():
     square = figure((0, 0), (10, 0), (10, 10), (0, 10), (0, 0))
     figures = dashes(shape(3, CAP_FLAT, JOIN_MITER), square, (7, 2), closed=True)
     # The dash drawing at the close joins the first; its seam is that joint.
-    merged, _, seam, _, _ = figures[0]
+    merged, _, seam, _ = figures[0]
     assert seam == 1
     assert (merged[0].start, merged[0].end, merged[1].start) == ((0, 64), (0, 0), (0, 0))
-    assert all(seam == 0 for _, _, seam, _, _ in figures[1:])
+    assert all(seam == 0 for _, _, seam, _ in figures[1:])
 
 
 def test_axis_symmetric_pens_mirror_their_perpendiculars():
