@@ -14,7 +14,9 @@ digits of many scripts in fonts with ten and with nine of them, ``latin.json.gz`
 beside others, also as they are drawn, and ``ends.json.gz`` texts of two directions drawn with explicit widths.
 
 ``--only layouts`` asks something else, ``layouts.json.gz``: which font draws a script in a font that has its letters,
-but not all that makes a layout of it, and digits and old symbols beside other scripts.
+but not all that makes a layout of it, and digits and old symbols beside other scripts. ``--only rules`` asks about Thai
+and Lao in fonts with all their letters and rules, Hangul beside signs, and the least that a font has to have for a script
+of India and for symbols: ``rules.json.gz`` has that and every font that was tried for it.
 """
 
 import argparse
@@ -23,6 +25,7 @@ import functools
 import gzip
 import json
 import random
+import re
 import runpy
 import struct
 import subprocess
@@ -820,7 +823,257 @@ def needs():
     return in_fonts(needs_fonts(), SYSTEM, ask)
 
 
-LAYOUTS = {"layouts": layouts, "needs": needs}
+def whole_scripts():
+    """Fonts with all of Thai and Lao, with rules that do nothing for the texts, and with less than a script takes."""
+    letters = {
+        name: "".join(chr(code) for code in range(start, start + 0x60) if unicodedata.category(chr(code)) != "Cn")
+        for name, start in (("thai", 0xE00), ("lao", 0xE80))
+    }
+    for name, tag in (("thai", "thai"), ("lao", "lao ")):
+        glyphs = with_characters(letters[name] + "1.\u25cc\u200b\u200c\u200d")
+        marks = " ".join(key for key, (code, *_) in glyphs.items() if code and unicodedata.category(chr(code)) == "Mn")
+        classes = f"table GDEF {{ GlyphClassDef [A],,[{marks}],; }} GDEF;"
+        system = f"languagesystem {tag} dflt;\n"
+        yield name, glyphs, system + RULES + PLACES + classes
+        yield f"{name}: substitutions", glyphs, system + RULES
+        yield f"{name}: no features", glyphs, system + RULES + PLACES, {"hollow": True}
+        nikhahit = "u0E4D" if name == "thai" else "u0ECD"
+        few = {key: value for key, value in glyphs.items() if key not in (nikhahit, "u25CC")}
+        yield f"{name}: few", few, system + RULES + PLACES
+
+
+def whole_texts(name):
+    """Each character alone and beside others, marks in all orders, and texts by chance."""
+    thai = "\u0e01\u0e34\u0e38\u0e48\u0e4d\u0e32\u0e33\u0e40"
+    start = 0xE00 if name.startswith("thai") else 0xE80
+    alphabet = "".join(chr(ord(character) - 0xE00 + start) for character in thai)
+    letter, tone = alphabet[0], alphabet[3]
+    every = [chr(code) for code in range(start, start + 0x60) if unicodedata.category(chr(code)) != "Cn"]
+    found = [text for one in every for text in (one, letter + one, letter + one + tone, "A" + one, one + letter)]
+    found += ["".join(text) for length in (2, 3) for text in product(alphabet, repeat=length)]
+    chance = random.Random(491)
+    more = alphabet * 3 + every[0] + chr(start + 0x51) + "A1. \u25cc\u200b\u200c\u200d"
+    found += ["".join(chance.choices(more, k=chance.randint(3, 8))) for _ in range(300)]
+    return list(dict.fromkeys(found))
+
+
+def hangul_fonts():
+    glyphs = with_characters("\uac00\ub098\u1100\u1161\u11a8\u05d0\u0e01\u4e00\u3042" + "123().,-/%")
+    yield "hangul", glyphs, ""
+    yield "hangul: rules", glyphs, "languagesystem hang dflt;\n" + RULES + PLACES
+
+
+def hangul_texts():
+    signs = ("", " ", "  ", "(", ")", "-", ".", ",", "%", " (", ") ", ", ", " - ", " .", "((", "(-")
+    sides = ("\uac00", "\uac00\ub098", "\u1100\u1161", "A", "12", "\u4e00", "\u05d0", "")
+    found = [before + sign + after for before in sides for sign in signs for after in sides]
+    found += ["\uac00(12)\ub098", "\uac00 (12) \ub098", "\uac00 1 \ub098", "\uac00.1.\ub098", "\uac00 \ub098 \uac00"]
+    return [text for text in dict.fromkeys(found) if text]
+
+
+# The start of each script of India's block, and what fonts call its older layout.
+OLDER = {
+    "dev2": (0x900, "deva"),
+    "bng2": (0x980, "beng"),
+    "gur2": (0xA00, "guru"),
+    "gjr2": (0xA80, "gujr"),
+    "ory2": (0xB00, "orya"),
+    "tml2": (0xB80, "taml"),
+    "tel2": (0xC00, "telu"),
+    "knd2": (0xC80, "knda"),
+    "mlm2": (0xD00, "mlym"),
+}
+
+
+def indian_font(tag, parts):
+    """A font with a script of India, of ``parts``: characters, features, tables, and what they are changed to."""
+    block, old = OLDER[tag]
+    called = old if "older" in parts else tag
+    names = {"ka": 0x15, "ya": 0x2F, "ra": 0x30, "aa": 0x3E, "virama": 0x4D}
+    glyphs = {".notdef": BASIC[".notdef"]} | {
+        name: (block + place if name in parts else None, 0 if name == "virama" else 500, (40, 0, 440, 600))
+        for name, place in names.items()
+    }
+    for name, code in (("space", 0x20), ("A", 0x41), ("circle", 0x25CC), ("joiner", 0x200D), ("apart", 0x200C)):
+        if name in parts:
+            glyphs[name] = code, 400, (40, 0, 300, 300)
+    glyphs |= {name: (None, 0, (-300, 700, -100, 900)) for name in ("reph", "below")}
+    glyphs |= {name: (None, 300, (40, 0, 240, 300)) for name in ("half", "after")}
+    rules = {
+        "rphf": "sub ra virama by reph;",
+        "half": "sub ka virama by half;",
+        "blwf": "sub virama ra by below; sub ra ra by below;",
+        "pstf": "sub virama ya by after;",
+        "liga": "sub ya ya by after;",
+        "kern": "pos ya ya -100;",
+        "blwm": "pos ka ka -100;",
+    }
+    features = f"languagesystem DFLT dflt;\nlanguagesystem {called} dflt;\n"
+    features += "".join(f"feature {name} {{ {rule} }} {name};\n" for name, rule in rules.items() if name in parts)
+    if "classes" in parts:
+        features += "table GDEF { GlyphClassDef [ka ya ra],,[virama reph below],; } GDEF;"
+    elif "other classes" in parts:
+        features += "table GDEF { GlyphClassDef [ya],,,; } GDEF;"
+    bits = {"unicode": 1 | 1 << 15 + list(OLDER).index(tag) if "block" in parts else 1, "pages": 1}
+    return glyphs, features, bits
+
+
+SUBSTITUTIONS, POSITIONS = ("rphf", "half", "blwf", "pstf", "liga"), ("kern", "blwm")
+LETTERS_ALONE = ("ka", "ya", "ra", "aa", "virama", "space", "A", "circle", "joiner", "apart")
+INDIAN = [*LETTERS_ALONE, "block", "classes", *SUBSTITUTIONS, *POSITIONS]
+
+
+class Kept:
+    """Whether Windows draws a text in a font that has it, for fonts made one after the other."""
+
+    def __init__(self, native, folder):
+        self.native, self.folder, self.tried = native, folder, []
+
+    def __call__(self, text, glyphs, features="", bits=None, note=None):
+        family = f"Pillow WMF Kept {len(self.tried)}"
+        path = Path(self.folder) / f"{len(self.tried)}.ttf"
+        path.write_bytes(font_bytes(family, glyphs, features, **(bits or {"unicode": 1, "pages": 1})))
+        kept = None
+        with private_fonts([path]), INDIC["selected"](self.native, family, -1000) as (surface, _):
+            records = of_text(WESTERN["Calls"](*self.native, surface), surface, text)
+            kept = not any(isinstance(record[0], int) for record in records)
+        self.tried.append([note, text, kept])
+        return kept
+
+
+def fewest(kept, parts):
+    """The parts that are left once none can be taken away any more, halves first and then single ones."""
+    size = max(1, len(parts) // 2)
+    while True:
+        at = 0
+        while at < len(parts):
+            rest = parts[:at] + parts[at + size :]
+            if kept(rest):
+                parts = rest
+            else:
+                at += size
+        if size == 1:
+            return parts
+        size //= 2
+
+
+ORDINARY = [*range(ord("A"), ord("Z") + 1), *range(ord("a"), ord("z") + 1)]
+
+
+def drawn_before(kept):
+    """The least of the Devanagari font of ``indic_font.py``, which Windows has drawn its letters with."""
+    from indic_font import BITS, FEATURES, FORMS, GLYPHS
+
+    pieces = re.split(r"(?<=;\n)(?=feature )", FEATURES)
+    named = {re.match(r"feature (\w+)", piece)[1]: piece for piece in pieces[1:]}
+    characters = [name for name, (code, *_) in GLYPHS.items() if code]
+
+    def of(parts):
+        glyphs = {name: (code if name in parts else None, *rest) for name, (code, *rest) in (GLYPHS | FORMS).items()}
+        features = pieces[0] + "".join(piece for name, piece in named.items() if name in parts)
+        bits = BITS if "block" in parts else {"unicode": 1, "pages": 1}
+        return kept("\u0915", glyphs, features, bits, note=["drawn before", sorted(parts)])
+
+    parts = [*characters, *named, "block"]
+    found = {f"without {part}": of([one for one in parts if one != part]) for part in parts if part != "ka"}
+    return found | {"all": of(parts), "least": fewest(lambda some: "ka" in some and of(some), parts)}
+
+
+def signs_font(characters):
+    glyphs = {".notdef": BASIC[".notdef"]}
+    for at, character in enumerate(dict.fromkeys(characters)):
+        glyphs[f"u{ord(character):04X}"] = ord(character), 600 + at, (40, 0, 400, 300)
+    return glyphs
+
+
+def western_characters():
+    found = "".join(map(chr, range(0x20, 0x7F)))
+    found += "".join(bytes(range(128, 256)).decode(f"cp{page}", "ignore") for page in (437, 850, 1250, 1251, 1252))
+    return "".join(dict.fromkeys(character for character in found if character.isprintable()))
+
+
+def least():
+    """The least that a font has to have, for the scripts of India and for symbols."""
+    result = {}
+    size = INDIC["WIDTH"], INDIC["HEIGHT"]
+    with tempfile.TemporaryDirectory() as folder, reference_surface(*size) as native:
+        kept = Kept(native, folder)
+        for tag, (block, _) in OLDER.items():
+            letter = chr(block + 0x15)
+
+            def of(parts, tag=tag, text=letter):
+                return kept(text, *indian_font(tag, parts), note=[tag, sorted(parts)])
+
+            found = {"all": of(INDIAN), "older": of([*INDIAN, "older"])}
+            for part in INDIAN:
+                if part != "ka":
+                    found[f"without {part}"] = of([one for one in INDIAN if one != part])
+            if found["all"]:
+                least = fewest(lambda parts, of=of: "ka" in parts and of(parts), INDIAN)
+                found["least"] = least
+                found["least, older"] = of([*least, "older"])
+                for names in (SUBSTITUTIONS, POSITIONS):
+                    bare = [part for part in least if part not in names]
+                    for name in names:
+                        found[f"least with {name}"] = of([*bare, name])
+                other = [part for part in least if part != "classes"]
+                found["least with other classes"] = of([*other, "other classes"])
+            result[tag] = found
+            print(tag, found, flush=True)
+        result["drawn before"] = drawn_before(kept)
+        print(result["drawn before"], flush=True)
+
+        def western(characters, sign=SYMBOLS[0]):
+            return kept(sign, signs_font([*characters, *SYMBOLS]), note="".join(characters))
+
+        everything, found = list(western_characters()), []
+        starts = {"ascii": list(map(chr, range(0x20, 0x7F))), "letters": [*map(chr, ORDINARY)], "none": []}
+        starts |= {
+            f"cp{page}": [*starts["ascii"], *bytes(range(128, 256)).decode(f"cp{page}", "ignore")]
+            for page in (437, 850, 1250, 1251, 1252)
+        }
+        result["signs in"] = {
+            name: western([one for one in characters if one.isprintable()]) for name, characters in starts.items()
+        }
+        rest = everything
+        while len(found) < 4 and western(rest):
+            found.append("".join(fewest(western, rest)))
+            rest = [character for character in rest if character not in found[-1]]
+        result["signs"] = found
+        result["each sign"] = [[sign, western(least, sign)] for least in found for sign in SYMBOLS]
+        print(result["signs in"], found, result["each sign"], flush=True)
+        result["tried"] = kept.tried
+    return result
+
+
+def rules():
+    """Thai, Lao and Hangul as they are laid out, and what fonts need."""
+
+    def ask(calls, surface, name, height):
+        texts, result = hangul_texts() if name.startswith("hangul") else whole_texts(name), []
+        shaper = INDIC["Uniscribe"](surface.dc)
+        for text in texts:
+            records = of_text(calls, surface, text)
+            own = not any(isinstance(record[0], int) for record in records)
+            if height == -50:
+                result.append([text, calls.some(text) if own else None])
+                continue
+            # Narrower and wider than the letters.
+            steps = [[start + 10 * at for at in range(len(text))] for start in (300, 2000)]
+            stepped = [of_text(calls, surface, text, widths) for widths in steps]
+            result.append([text, records, stepped, shaper.items(text)])
+        shaper.close()
+        return result
+
+    result = in_fonts([*whole_scripts(), *hangul_fonts()], (), ask)
+    try:
+        return result | {"least": least()}
+    except (RuntimeError, OSError) as problem:
+        print(problem, flush=True)
+        return result
+
+
+LAYOUTS = {"layouts": layouts, "needs": needs, "rules": rules}
 PARTS = {"beyond": beyond, "digits": digits, "latin": latin, "ends": ends}
 
 
