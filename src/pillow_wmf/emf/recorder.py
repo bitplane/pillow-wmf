@@ -522,13 +522,15 @@ class Recorder(TraceContext):
         one pixel; in GM_ADVANCED the mapped edges are used as they are. Once
         the DC has held a non-identity world transform, a ``curved`` shape's
         box keeps its GM_COMPATIBLE edges. Under rotation or shear the box
-        spans the pixels its four corners' exact positions lie across; the far
-        edges are exclusive except for a ``closed`` box (a GM_ADVANCED
-        rectangle includes its lower-right edges).
+        spans the pixels its four corners' exact positions lie across, the
+        last corner completed from the other three; the far edges are exclusive
+        except for a ``closed`` box (a GM_ADVANCED rectangle includes its
+        lower-right edges).
         """
         if state.mapping.rotated:
-            corners = ((left, top), (right, top), (right, bottom), (left, bottom))
-            exact = [_wrapped(state.mapping.figure_point(x, y)) for x, y in corners]
+            corners = ((left, top), (right, top), (left, bottom))
+            exact = first, across, down = [_wrapped(state.mapping.figure_point(x, y)) for x, y in corners]
+            exact.append(tuple(a + b - c for a, b, c in zip(across, down, first, strict=True)))
             xs, ys = [x for x, _ in exact], [y for _, y in exact]
             inset = 0 if closed else 1
             return min(xs) >> 4, min(ys) >> 4, ((max(xs) + 15) >> 4) - inset, ((max(ys) + 15) >> 4) - inset
@@ -554,17 +556,18 @@ class Recorder(TraceContext):
     def _shape_box(self, state: _State, a) -> tuple[Rect, Rect | None]:
         """A shape's logical box, and the box its record holds.
 
-        In GM_COMPATIBLE both have their edges in device order. The record's
-        go to 28.4 device units and back, the far ones moved in by a pixel. A
-        shape less than a pixel wide or high has no record. It still counts
-        in the bounds if it is drawn.
+        In GM_COMPATIBLE both have their edges in device order, but under
+        rotation or shear only the record's. Those go to 28.4 device units and
+        back, the far ones moved in by a pixel. A shape less than a pixel wide
+        or high has no record. It still counts in the bounds if it is drawn.
         """
         left, top, right, bottom = (a[key] for key in ("left", "top", "right", "bottom"))
         if state.mapping.graphics_mode != GM_COMPATIBLE:
             return (left, top, right, bottom), (left, top, right, bottom)
-        across, down = self._reversed(state)
-        left, right = sorted((left, right), reverse=across)
-        top, bottom = sorted((top, bottom), reverse=down)
+        if not state.mapping.rotated:
+            across, down = self._reversed(state)
+            left, right = sorted((left, right), reverse=across)
+            top, bottom = sorted((top, bottom), reverse=down)
         near, far = (_wrapped(point) for point in state.mapping.fixed_points(((left, top), (right, bottom))))
         x0, y0, x1, y1 = _box((near, far))  # They are out of order if they wrapped.
         near, far = (x0, y0), (x1 - 16, y1 - 16)
