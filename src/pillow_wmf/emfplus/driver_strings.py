@@ -153,19 +153,30 @@ def driver_string_layers(
     """
     if copy and mode.smoothing is Smoothing.CLEAR_TYPE:
         return []  # GDI+ refuses the record, whatever the font.
+    return [
+        layer
+        for text, realization in placed_driver_string(engine, record, font, stage, mode, page)
+        for layer in engine.draw(text, realization, mode.contrast, copy=copy)
+    ]
+
+
+def placed_driver_string(
+    engine: TextEngine, record: DrawDriverString, font: Font, stage: aliased.Stage, mode: TextMode, page: float
+) -> Iterator[tuple[Text, Realization]]:
+    """The glyphs of a record in their places. Only vertical text has several parts."""
     if font.style & (FontStyle.UNDERLINE | FontStyle.STRIKEOUT):
-        return []  # GDI+ refuses the record.
+        return  # GDI+ refuses the record.
     left, top, right, bottom = stage.clip
     if left >= right or top >= bottom:
-        return []
+        return
     request, face = resolve(engine.fonts, font)
     glyphs = _glyphs(engine, record, request, face)
     make = lambda glyphs: _DriverText(  # noqa: E731
         record, font, face, glyphs, stage, font_scale(font.unit, stage.dpi, page), engine.fonts
     )
     if not (text := make(glyphs)).drawn():
-        return []
-    spans, layers, begin = _upright_spans(engine.fonts, record, face), [], None
+        return
+    spans, begin = _upright_spans(engine.fonts, record, face), None
     for start, end in pairwise(sorted({0, len(glyphs), *chain(*spans)})) if spans else ((0, len(glyphs)),):
         if spans:
             text = make(glyphs[start:end])
@@ -175,11 +186,10 @@ def driver_string_layers(
                 text.glyphs = tuple(variants.get(index, index) for index in text.glyphs)
         realization = engine.realize(text, mode)
         if realization is None:
-            return layers
-        layers += engine.draw(text, realization, mode.contrast, copy=copy)
+            return
+        yield text, realization
         if spans and record.options & DriverStringOption.REALIZED_ADVANCE:
             begin = text.following(realization)
-    return layers
 
 
 def _whole_text(engine: TextEngine, record: DrawDriverString, font: Font, stage: aliased.Stage, page: float):

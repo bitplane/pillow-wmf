@@ -158,6 +158,9 @@ with open("drawing.emf", "wb") as file:
     file.write(recorder.to_bytes())
 ```
 
+`Recorder(dual=True)` also writes GDI records of the drawing, for programs that
+don't know EMF+, and `emfplus.dual` adds them to a file that has none.
+
 What isn't supported yet is tracked in the
 [issues](https://github.com/bitplane/pillow-wmf/issues).
 

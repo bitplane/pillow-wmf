@@ -5,7 +5,7 @@ DC is emulated: Windows rewrites some calls as it records them, and the
 header summarizes the drawing.
 
 - Objects are written lazily. A created pen, brush, font or palette gets its
-  creation record and the lowest free 1-based slot when it is first
+  creation record and the 1-based slot freed last, or a new one, when it is first
   selected; an object that is never selected never appears, nor does its
   deletion. Stock objects are selected as ``0x80000000 | index``.
 - In GM_COMPATIBLE, box shapes become lower-right inclusive: the right and
@@ -406,7 +406,7 @@ class _State(DrawingState):
         geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
         geometric = geometric and bool(pen.realize[1]["style"] & 0x00010000)
         if geometric:
-            thin = 0 < abs(pen.width * self.mapping.linear_scale[0]) <= 1
+            thin = abs(pen.width * self.mapping.linear_scale[0]) == 1 == abs(pen.width)
         else:
             thin = is_hairline(pen.width, self.mapping)
         if pen.style == PS_NULL or thin:
