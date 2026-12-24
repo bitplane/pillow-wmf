@@ -1,7 +1,6 @@
 """Record GDI commands into WMF with deterministic file-handle allocation."""
 
 import heapq
-import struct
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
@@ -9,11 +8,11 @@ from ..bitmap import RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import Bitmap16Layout, monochrome_layout, read_bitmap16
 from ..clip import too_far
 from ..constants import BS_DIBPATTERN, BS_NULL, BS_PATTERN, BS_SOLID, ETO_PDY, HS_API_MAX, MFCOMMENT, PS_NULL
+from ..dib_header import INFO_SIZE, Compression, DIBHeader, dib_header, with_fields
 from ..emf.bitmaps import StretchDIBits
 from ..emf.dib import (
     UnsizedLines,
     device_pattern,
-    dib_header,
     dib_height,
     packed_bitmap,
     recorded_dib,
@@ -159,10 +158,10 @@ def _transferred(name: str, a: dict, as_windows: bool) -> dict | None:
         return None
     if not isinstance(a["source"], PlayedSource):
         info, bits = with_every_colour(a["source"], a["color_usage"], info, bits)
-    height, _, depth = struct.unpack_from("<iHH", info, 8)
-    if name == "stretch_dib" and height < 0 and depth in (16, 32) and as_windows:
+    header = DIBHeader.read(info)
+    if name == "stretch_dib" and header.height < 0 and header.depth in (16, 32) and as_windows:
         return None
-    if a["color_usage"] == 2 and depth == 32 and not as_windows:
+    if a["color_usage"] == 2 and header.depth == 32 and not as_windows:
         # Palette indices draw as colours in 32 bits, but not at all in the 24 that are written.
         a |= {"color_usage": 0}
     info, bits = _in_24_bits(info, bits, lines)
@@ -171,13 +170,14 @@ def _transferred(name: str, a: dict, as_windows: bool) -> dict | None:
 
 def _in_24_bits(info: bytes, bits: bytes, lines: int | None) -> tuple[bytes, bytes]:
     """A bitmap as GDI writes it: one of more than 8 bits without its masks, if it is all there or has ``lines``."""
-    size, width, height, _, depth, compression = struct.unpack_from("<IiiHHI", info)
+    size, width, height, _, depth, compression, *_ = DIBHeader.read(info)
     lines = abs(height) if lines is None else lines
-    if size != 40 or depth not in (16, 32) or compression not in (0, 3) or not lines:
+    direct = depth in (16, 32) and compression in (Compression.RGB, Compression.BITFIELDS)
+    if size != INFO_SIZE or not direct or not lines:
         return info, bits
-    cut = info[:8] + struct.pack("<i", lines if height > 0 else -lines) + info[12:]
+    cut = with_fields(info, height=lines if height > 0 else -lines)
     encoded = encode_dib24(read_dib(BitmapData("dib", cut + bits)).decode(), top_down=height < 0).data
-    return dib_header(width, height, 24, 0, len(encoded[40:]) // lines * abs(height)), encoded[40:]
+    return dib_header(width, height, 24, image_size=len(encoded[40:]) // lines * abs(height)), encoded[40:]
 
 
 def _record(call: Call, slots: Mapping[Handle, int] | None = None) -> Record:

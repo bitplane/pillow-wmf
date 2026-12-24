@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import cos, floor, radians, sin
 
+from emf_drawing import Drawing
 from emf_feature_fixtures import ext_text_w
 
 from pillow_wmf.emf import fixed, variable
@@ -841,8 +842,8 @@ SHEETS = {
 }
 
 
-def cases(drawing):
+def cases():
     for name, runs in SHEETS.items():
-        d = drawing(128)
+        d = Drawing(128)
         draw(d, runs())
         yield f"emf-font-strike-{name}", d.metafile()

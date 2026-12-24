@@ -6,6 +6,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import fields, replace
 
 from ..constants import COLORONCOLOR, HALFTONE, SRCCOPY
+from ..dib_header import Compression, with_fields
 from ..numeric import float32 as single
 from ..objects import FontRequest
 from ..palette import DEFAULT_COLORS
@@ -13,7 +14,7 @@ from ..text import OUT_TT_ONLY_PRECIS, STOCK_FONTS
 from . import dib_scaling
 from .areas import Box
 from .constants import InterpolationMode
-from .dib import Dib, table_size
+from .dib import CMYK, CMYK_RLE4, CMYK_RLE8, Dib, table_size
 
 PALETTEINDEX = 1  # The high byte of a COLORREF that names a palette entry.
 # GDI stretches bitmaps that become larger.
@@ -102,17 +103,15 @@ class GdiPlusRecords:
         """A bitmap with palette-index colours as one with RGB colours, and any other as it is."""
         if dib.usage != 1:
             return dib
-        compression = struct.unpack_from("<I", dib.header, 16)[0]
-        if dib.depth > 8 or compression == 3:
+        depth, compression = dib.fields.depth, dib.fields.compression
+        if depth > 8 or compression == Compression.BITFIELDS:
             return replace(dib, usage=0)
-        if compression in (10, 11, 12):
+        if compression in (CMYK, CMYK_RLE8, CMYK_RLE4):
             return dib
-        count = table_size(dib.depth, compression, struct.unpack_from("<I", dib.header, 32)[0], len(dib.header))
-        header = bytearray(dib.header)
-        struct.pack_into("<I", header, 32, count)
+        count = table_size(depth, compression, dib.fields.colors, len(dib.header))
         colors = (self.color(PALETTEINDEX << 24 | entry) for entry in struct.unpack_from(f"<{count}H", dib.table))
         table = b"".join(color.to_bytes(3, "big") + b"\0" for color in colors)
-        return Dib(bytes(header), table, dib.bits, 0)
+        return Dib(with_fields(dib.header, colors=count), table, dib.bits, 0)
 
     # State and objects
 
@@ -171,21 +170,21 @@ class GdiPlusRecords:
         kind, rop = record.kind, record.rop
         x, y, width, height = source
         resolved = self.resolve_palette(dib)
-        declared = struct.unpack_from("<I", dib.header, 20)[0]
-        if resolved is not dib and dib.depth <= 8 and 0 < declared < len(dib.bits):
+        fields = dib.fields
+        if resolved is not dib and fields.depth <= 8 and 0 < fields.image_size < len(dib.bits):
             return
-        if dib.depth == 1 and rop != SRCCOPY:
+        if fields.depth == 1 and rop != SRCCOPY:
             with self.recorded_colors(index, kind):
                 self._stretch_dib(index, record, resolved, source)
             self.invoke(index, kind, "set_stretch_mode", {"mode": COLORONCOLOR})
             return
-        rows = abs(dib.height)
+        rows = abs(fields.height)
         size = abs(width), abs(height)
         if 0 in size:
             return
         extent = self._device_extent(record)
         if extent is not None:
-            x, width = _clamp(x, width, dib.width)
+            x, width = _clamp(x, width, fields.width)
             y, height = _clamp(y, height, rows)
         if (
             extent not in (None, size)

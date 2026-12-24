@@ -14,7 +14,16 @@ from .components import offset_grids, scaled_offsets
 from .embolden import postscript_repeats, repeated
 from .face_metrics import ScaledWidths, character_glyph
 from .font_scaler import OBLIQUE, scaler
-from .freetype_face import FREETYPE, Face, UnrealizedFont, dropout_control, load_glyph, load_placed, unpack_bitmap
+from .freetype_face import (
+    FREETYPE,
+    Face,
+    UnrealizedFont,
+    dropout_control,
+    halves_up,
+    load_glyph,
+    load_placed,
+    unpack_bitmap,
+)
 from .gdi import UnsupportedOperation
 from .glyph import Glyph, GlyphCache, RealizedFont, cleartype_end, cleartype_start, pixel_mask
 from .mapping import rounded
@@ -250,7 +259,8 @@ class RasterFont(RealizedFont):
         if self.composites is not None:
             grids = offset_grids(scale.turn, cleartype=self.smoothing == "cleartype")
             offsets = self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
-        contours = scaled_contours(self.font.glyph.outline, scale, offsets, cleartype=self.smoothing == "cleartype")
+        rows = self.cleartype_rows if self.smoothing == "cleartype" else None
+        contours = scaled_contours(self.font.glyph.outline, scale, offsets, rows=rows)
         return contours, sampled_bold(bold_strength(self.pixels_per_em)) if self.synthetic_bold else (0, 0)
 
     def _hinted_glyph(self, index, advance, masks, max_pixels):
@@ -270,8 +280,10 @@ class RasterFont(RealizedFont):
         if self.postscript:
             load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
             plain = PlainOutline.of(self.font.glyph.outline)
+        design = self._design_points(index) if cleartype and self.hinted else ()
         self._load_placed(index, self._target)
         slot = self.font.glyph
+        halves_up(slot.outline, design, self.font.size)
         if plain is not None:
             samples = self._postscript_samples(plain, slot.outline.points, ppem), (0, 0)
         # The pixels that the glyph touches before bold is simulated.
@@ -283,12 +295,10 @@ class RasterFont(RealizedFont):
             plain_end = cleartype_end(Fraction(max(xs)) / 64)
         # Of PostScript outlines, simulated bold repeats the finished bitmap.
         repeats = postscript_repeats(ppem) if bold and self.postscript else 0
-        if bold and self.smoothing == "gray" and samples is None and not repeats:
+        if bold and self.smoothing and samples is None and not repeats:
             # Instructions have fitted the outline whose samples simulated bold smears.
-            samples = (
-                device_contours(slot.outline, self.slant * italic, cleartype=False),
-                sampled_bold(bold_strength(ppem)),
-            )
+            rows = self.cleartype_rows if cleartype else None
+            samples = device_contours(slot.outline, self.slant * italic, rows=rows), sampled_bold(bold_strength(ppem))
         if bold and not repeats:
             ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
             advance += bool(self.widened and advance)  # An advance that rounds to nothing stays so.
@@ -348,6 +358,13 @@ class RasterFont(RealizedFont):
             smoothing=self.smoothing,
         )
 
+    def _design_points(self, index):
+        """The points in font units of a glyph with a TrueType outline of its own; none of others."""
+        if self.postscript or self.composites is not None and self.composites.components(index):
+            return ()
+        load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+        return self.font.glyph.outline.points
+
     def _mask(self, index, samples, masks, ppem, max_pixels, repeats):
         """The size, bearing and pixels of the glyph in the slot; ``samples`` stand in for its outline. Smoothed ones
         have the ``repeats`` of simulated bold."""
@@ -370,12 +387,12 @@ class RasterFont(RealizedFont):
                 source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched
             )
         if not self.smoothing:
-            contours = device_contours(slot.outline, cleartype=False) if samples is None else samples[0]
+            contours = device_contours(slot.outline) if samples is None else samples[0]
             mask = pixel_mask(scan_outline(contours, closed=True, **control), index, max_pixels)
             return mask.size, mask.bearing, mask.pixels
         # Smoothed ink is sampled as GDI samples it.
-        cleartype = self.smoothing == "cleartype"
-        contours, bold = samples or (device_contours(slot.outline, cleartype=cleartype), (0, 0))
+        rows = self.cleartype_rows if self.smoothing == "cleartype" else None
+        contours, bold = samples or (device_contours(slot.outline, rows=rows), (0, 0))
         return smoothed_mask(
             contours,
             self.smoothing,

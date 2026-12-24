@@ -8,42 +8,42 @@ from PIL import Image
 
 from ..bitmap import bitfield_planes, scan_lines
 from ..budget import charge_bitmap_work
+from ..dib_header import CORE_SIZE, INFO_SIZE, RUNS, Compression, DIBHeader, dib_header, row_bytes
 from ..dib_rle import decode_rle
 from .constants import PixelFormat
 from .decoding import RUN_BYTE_WORK, EncodedImage, Rows, per_metre, stored
 from .pixels import MASKED_FORMATS, ROWS, UnreadableImage, indexed_rows, turned_over
 from .png_files import PNG, png_chunk, read_png
 
-BMP_RUNS, BMP_MASKS = {1: 8, 2: 4}, 3  # Bits per index by compression.
+BMP_RUNS = {Compression.RLE8: 8, Compression.RLE4: 4}  # Bits per index.
 BMP_LONG_HEADERS = 56, 108, 124
-BMP_CORE = 12  # BITMAPCOREHEADER.
 BMP_ALPHA_HEADERS = 108, 124
 # What Windows opens; not the headers of 52 bytes and of OS/2's 64, 2 and 64 bits, JPEG, PNG and masks with alpha,
 # for instance. A BITMAPCOREHEADER is rewritten as one of 40 bytes before.
-BMP_HEADERS, BMP_BITS, BMP_COMPRESSIONS = (40, 56, 108, 124), (1, 4, 8, 16, 24, 32), range(4)
+BMP_HEADERS, BMP_BITS = (INFO_SIZE, *BMP_LONG_HEADERS), (1, 4, 8, 16, 24, 32)
+BMP_COMPRESSIONS = Compression.RGB, *RUNS, Compression.BITFIELDS
 BMP_MASKS_END = 70  # Of the masks after a header of 40 bytes, and the first pixels.
 BGRA = 0xFF, 0xFF00, 0xFF0000, 0xFF000000
 ICON = b"\0\0\1\0"
 ICON_ENTRY = struct.Struct("<BBBBHHII")
 # What Windows draws in icons: DIBs with a header of 40 bytes, of these depths and compressions, and PNG files.
-ICON_HEADER, ICON_BITS, ICON_PNG_ALPHA = 40, (1, 4, 8, 16, 24, 32), (4, 6)
-ICON_COMPRESSIONS = {0: ICON_BITS, 1: (8,), 2: (4,), BMP_MASKS: (16, 32)}
+ICON_BITS, ICON_PNG_ALPHA = (1, 4, 8, 16, 24, 32), (4, 6)
+ICON_COMPRESSIONS = {
+    Compression.RGB: ICON_BITS,
+    Compression.RLE8: (8,),
+    Compression.RLE4: (4,),
+    Compression.BITFIELDS: (16, 32),
+}
 BLACK = b"\0\0\0\xff"
 
 
 def read_bmp(data: bytes, limit: int) -> EncodedImage:
-    try:
-        (size,) = struct.unpack_from("<I", data, 14)
-    except struct.error:
-        raise UnreadableImage("Truncated BMP header") from None
-    if size == BMP_CORE:
+    if DIBHeader.read(data, 14).size == CORE_SIZE:
         data = _from_core(data)
-    try:
-        offset, size, width, height, _, bits, compression, image_size, across, down, used = struct.unpack_from(
-            "<10xIIiiHHIIiiI", data
-        )
-    except struct.error:
-        raise UnreadableImage("Truncated BMP header") from None
+    if len(data) < 50:  # Up to the number of colours.
+        raise UnreadableImage("Truncated BMP header")
+    offset = int.from_bytes(data[10:14], "little")
+    size, width, height, _, bits, compression, image_size, across, down, used, _ = DIBHeader.read(data, 14)
     if size not in BMP_HEADERS or bits not in BMP_BITS or compression not in BMP_COMPRESSIONS:
         raise UnreadableImage(
             f"Windows does not open BMP images with {bits} bits, compression {compression} and header size {size}"
@@ -52,9 +52,9 @@ def read_bmp(data: bytes, limit: int) -> EncodedImage:
         raise UnreadableImage(f"Windows does not open BMP images of {bits} bits with runs of other indexes")
     pixel_format = {16: PixelFormat.RGB555_16BPP, 24: PixelFormat.RGB_24BPP, 32: PixelFormat.RGB_32BPP}.get(bits)
     masks = None
-    if compression == BMP_MASKS and bits not in (16, 32):
-        compression = 0  # Windows ignores the masks; with indexes, their place is the palette's.
-    elif compression == BMP_MASKS:
+    if compression == Compression.BITFIELDS and bits not in (16, 32):
+        compression = Compression.RGB  # Windows ignores the masks; with indexes, their place is the palette's.
+    elif compression == Compression.BITFIELDS:
         if len(data) < BMP_MASKS_END:
             raise UnreadableImage("Windows does not open a truncated BMP image")
         masks = (
@@ -65,7 +65,7 @@ def read_bmp(data: bytes, limit: int) -> EncodedImage:
             raise UnreadableImage("Windows does not open BMP images with a bit field of a colour that is empty")
         if not masks[3] and (bits, masks[:3]) in MASKED_FORMATS:
             pixel_format, masks = MASKED_FORMATS[bits, masks[:3]], None  # Read as before, without bit fields.
-            compression = 0
+            compression = Compression.RGB
     if width < 1 or not height:
         raise UnreadableImage(f"A BMP image of {width}x{abs(height)} pixels")
 
@@ -82,7 +82,7 @@ def read_bmp(data: bytes, limit: int) -> EncodedImage:
             pixels = bmp_run_pixels(runs, width, abs(height), bits, palette)
             found = stored(width, pixels, PixelFormat.RGB_32BPP)
         else:
-            stride = (width * bits + 31) // 32 * 4
+            stride = row_bytes(width, bits)
             pixels = data[start : start + stride * abs(height)]
             if len(pixels) < stride * abs(height):
                 raise UnreadableImage("Windows does not open a truncated BMP image")
@@ -107,7 +107,7 @@ def _bmp_pixels_start(offset: int, size: int, bits: int, compression: int, used:
     needed = hints = 0
     if bits <= 8:
         needed = used = used if 0 < used <= 1 << bits else 1 << bits
-    elif compression == BMP_MASKS:
+    elif compression == Compression.BITFIELDS:
         needed = 3
     else:
         hints = min(used, 256)
@@ -121,16 +121,15 @@ def _bmp_pixels_start(offset: int, size: int, bits: int, compression: int, used:
 
 def _from_core(data: bytes) -> bytes:
     """A file with a BITMAPCOREHEADER, rewritten with the header of 40 bytes that has the same meaning."""
-    try:
-        offset, _, width, height, _, bits = struct.unpack_from("<10xIIHHHH", data)
-    except struct.error:
-        raise UnreadableImage("Truncated BMP header") from None
-    count = 1 << bits if bits <= 8 else 0
-    table = data[14 + BMP_CORE : 14 + BMP_CORE + 3 * count]
+    if len(data) < 14 + CORE_SIZE:
+        raise UnreadableImage("Truncated BMP header")
+    header = DIBHeader.read(data, 14)
+    count = 1 << header.depth if header.depth <= 8 else 0
+    table = data[14 + CORE_SIZE : 14 + CORE_SIZE + 3 * count]
     count = len(table) // 3
     colors = b"".join(table[at : at + 3] + b"\0" for at in range(0, 3 * count, 3))
-    offset = max(offset, 14 + BMP_CORE + 3 * count)
-    info = struct.pack("<IiiHHIIiiII", 40, width, height, 1, bits, 0, 0, 0, 0, count, 0)
+    offset = max(int.from_bytes(data[10:14], "little"), 14 + CORE_SIZE + 3 * count)
+    info = dib_header(header.width, header.height, header.depth, colors=count)
     start = 14 + len(info) + len(colors)
     pixels = data[offset:]  # None where they would begin beyond the end.
     return b"BM" + struct.pack("<IHHI", start + len(pixels), 0, 0, start) + info + colors + pixels
@@ -208,25 +207,26 @@ def _icon_dib(picture: bytes, width: int, height: int, limit: int) -> EncodedIma
     The mask is there also where that is not after the pixels: in a picture
     that ends early, or that has more bytes than it needs.
     """
-    try:
-        size, own_width, own_height, _, bits, compression, _, _, _, used = struct.unpack_from("<IiiHHIIiiI", picture)
-    except struct.error:
-        raise UnreadableImage("A truncated icon picture") from None
-    if size != ICON_HEADER or bits not in ICON_BITS:
+    if len(picture) < 36:  # Up to the number of colours.
+        raise UnreadableImage("A truncated icon picture")
+    size, own_width, own_height, _, bits, compression, _, _, _, used, _ = DIBHeader.read(picture)
+    if size != INFO_SIZE or bits not in ICON_BITS:
         raise UnreadableImage(f"Windows does not draw icons of {bits}-bit pictures with a header of {size} bytes")
-    if compression == BMP_MASKS and bits not in (16, 32):
-        compression = 0  # The masks are ignored, and their place is the palette's or the pixels'.
+    if compression == Compression.BITFIELDS and bits not in (16, 32):
+        compression = Compression.RGB  # The masks are ignored, and their place is the palette's or the pixels'.
     if bits not in ICON_COMPRESSIONS.get(compression, ()):
         raise UnreadableImage(f"Windows does not draw icons of {bits}-bit pictures with compression {compression}")
     width, height = max(width, own_width), max(height, own_height // 2)
-    masks = struct.unpack_from("<III", picture, size) if compression == BMP_MASKS and len(picture) >= size + 12 else ()
+    masks = ()
+    if compression == Compression.BITFIELDS and len(picture) >= size + 12:
+        masks = struct.unpack_from("<III", picture, size)
     if 0 in masks:
         raise UnreadableImage("Windows does not draw icons of bit fields with an empty colour")
 
     def rows() -> Rows:
         colors = min(used or 1 << bits, 1 << bits) if bits <= 8 else 0
         start = size + 4 * colors + 4 * len(masks)
-        stride, mask_stride = (width * bits + 31) // 32 * 4, (width + 31) // 32 * 4
+        stride, mask_stride = row_bytes(width, bits), row_bytes(width, 1)
         end = len(picture) - mask_stride * height
         if compression in BMP_RUNS:
             if end < start:
@@ -242,7 +242,7 @@ def _icon_dib(picture: bytes, width: int, height: int, limit: int) -> EncodedIma
             if any(colours[3::4]):
                 # Alpha, and without the AND mask.
                 return stored(width, turned_over(colours, stride, height))
-        head = struct.pack("<IiiHHIIiiII", size, width, height, 1, bits, compression, 0, 0, 0, used, 0)
+        head = dib_header(width, height, bits, compression, colors=used)
         file = b"BM" + struct.pack("<IHHI", 14 + len(pixels), 0, 0, 14 + start) + head + pixels[size:]
         found = read_bmp(file, limit).decode()
         convert = found.straight or found.convert

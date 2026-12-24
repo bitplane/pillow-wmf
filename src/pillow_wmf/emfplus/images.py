@@ -6,6 +6,7 @@ from typing import ClassVar
 from .. import emf, wmf
 from .._values import freeze_fields
 from ..binary import Limits, Reader, pack
+from ..dib_header import row_bytes
 from .constants import BitmapType, ImageType, MetafileType, ObjectType, PixelFormat
 from .encodings import check_count, pack_padding, read_padding
 from .objects import GraphicsObject, register
@@ -104,7 +105,7 @@ class Bitmap(Image):
 
 
 def row_size(width: int, pixel_format: int) -> int:
-    return (width * (pixel_format >> 8 & 0xFF) + 31) // 32 * 4
+    return row_bytes(width, pixel_format >> 8 & 0xFF)
 
 
 @register

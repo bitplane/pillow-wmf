@@ -227,7 +227,7 @@ def _rejected_cases():
     yield "rejected", records
 
 
-def emf_cases():
+def cases():
     pixel = dib32(SIZE, SIZE, premultiplied)
     solid = dib32(SIZE, SIZE, opaque)
     records = [_background(), _blend(*pixel, 0, 0, SIZE, 64, 0, SIZE, 64, 255, True)]

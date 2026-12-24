@@ -70,9 +70,9 @@ from ..limits import (
 )
 from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
 from ..numeric import float32, int32
-from ..objects import BitmapData, FontRequest, PlayedSource, RegionGeometry
+from ..objects import BitmapData, EncodedText, FontRequest, PlayedSource, RegionGeometry
 from ..paint import uses_source
-from ..palette import PC_EXPLICIT, PaletteIndex
+from ..palette import PC_EXPLICIT, LogicalPalette
 from ..raster import RasterContext
 from ..raster_state import (
     BOX_SHAPES,
@@ -98,6 +98,7 @@ from . import bitmaps, fixed, text, variable
 from .dib import (
     BRUSH_MARKER,
     DEFAULT_MEMORY_BITMAP,
+    DIB_PAL_INDICES,
     UnsizedLines,
     device_bitmap,
     device_pattern,
@@ -294,6 +295,8 @@ class _Object:
     raster: Pen | None = None
     # Regions: the pixels, once a clip needs them.
     mask: RegionMask | None = None
+    # Palettes: the colours, which change with every edit of the palette.
+    palette: LogicalPalette | None = None
 
 
 def _raster_pen(entry: _Object) -> Pen:
@@ -391,7 +394,8 @@ class Recorder(TraceContext):
 
     Explicit palette entries, which draw black, stay explicit. With
     ``as_windows`` they don't, as when Windows records, and a replay draws them
-    in their colours.
+    in their colours. It then also leaves out brushes of 16 and 32 bits with
+    DIB_PAL_INDICES, and the bounds of such a transfer of 32 bits.
     """
 
     scale_rounding = staticmethod(float32)
@@ -445,7 +449,16 @@ class Recorder(TraceContext):
         result = self._commit(prepared.call)
         self._state = state
         self.records.extend(records)
+        self._edit_palette(prepared.call)
         return result
+
+    def _edit_palette(self, call: Call) -> None:
+        """Change the colours of the selected palette, which RestoreDC does not take back."""
+        if call.name in ("set_palette_entries", "animate_palette"):
+            update = call.kwargs["palette"]
+            self._state.palette.update(update.start, update.entries, animate=call.name == "animate_palette")
+        elif call.name == "resize_palette" and 1 <= call.kwargs["count"] <= 1024:
+            self._state.palette.resize(call.kwargs["count"])
 
     def _capture_saved_state(self):
         return self._state  # Calls change a copy of the state, so it stays as it is.
@@ -750,7 +763,7 @@ class Recorder(TraceContext):
             if pattern is None:
                 self._created(state, _Object("pen", null=True))
                 return
-            color = 2  # DIB_PAL_INDICES: the bits as they are.
+            color = DIB_PAL_INDICES  # The bits as they are.
             info, bits = device_pattern(monochrome_layout(pattern))
         elif a["bitmap"] is not None:
             if brush_style == BS_DIBPATTERN:
@@ -839,6 +852,9 @@ class Recorder(TraceContext):
             return
         usage = a["color_usage"]
         block = packed_bitmap(a["bitmap"], usage)
+        if self._as_windows and usage == DIB_PAL_INDICES and _depth(block[0]) in (16, 32):
+            self._created(state, _Object("brush"))  # Windows keeps no such brush.
+            return
         marker = pattern_marker(a["bitmap"], usage)
 
         def create(slot):
@@ -858,7 +874,10 @@ class Recorder(TraceContext):
             self._created(state, _Object("palette", null=True))  # A failed creation.
             return
         entries = self._entries(palette)
-        self._created(state, _Object("palette", lambda slot: variable.CreatePalette(slot, entries, 0x300)))
+        colours = LogicalPalette(palette.entries)
+        self._created(
+            state, _Object("palette", lambda slot: variable.CreatePalette(slot, entries, 0x300), palette=colours)
+        )
 
     def _record_create_region(self, a, state, records):
         region = a["region"]
@@ -945,12 +964,12 @@ class Recorder(TraceContext):
         opaque = self._text_rectangle(state, rectangle) if rectangle is not None and options & ETO_OPAQUE else None
         if not content:
             if opaque is not None:
-                # GDI records the empty call, then fills the rectangle as glyph output.
-                records.append(self._text_record(state, a["x"], a["y"], "", options, rectangle, (), None))
                 bounds = self._clipped(state, opaque)
-                records.append(
-                    self._text_record(state, a["x"], a["y"], "", options | ETO_GLYPH_INDEX, rectangle, (), bounds)
-                )
+                if not isinstance(content, EncodedText):
+                    # GDI records the empty call of a wide string, then fills the rectangle as glyph output.
+                    records.append(self._text_record(state, a["x"], a["y"], "", options, rectangle, (), None))
+                    options |= ETO_GLYPH_INDEX
+                records.append(self._text_record(state, a["x"], a["y"], "", options, rectangle, (), bounds))
                 self._settle(state, bounds)  # The rectangle is painted, even inside a path bracket.
             return
         if options & ETO_PDY and not advances:
@@ -976,6 +995,8 @@ class Recorder(TraceContext):
         if handle is None:
             return  # As a null object selection.
         index, state.palette_object = self._written(state, handle, records)
+        if not state.palette_object.null:
+            state.palette = state.palette_object.palette or LogicalPalette.default()
         records.append(fixed.SelectPalette(index))
 
     def _selected_palette_slot(self, state) -> int | None:
@@ -1733,6 +1754,8 @@ class Recorder(TraceContext):
             *block, faults = recorded_dib(a["source"], a["color_usage"])
             if not isinstance(a["source"], PlayedSource):
                 block = with_every_colour(a["source"], a["color_usage"], *block)
+            if self._as_windows and a["color_usage"] == DIB_PAL_INDICES and _depth(block[0]) in (1, 32):
+                faults ^= {"usage"}  # Windows gives bounds to the one that draws nothing, and none to the other.
         mirrored = not state.mapping.rotated
         bounds = self._transfer_bounds(state, a["x"], a["y"], a["width"], a["height"], mirrored=mirrored)
         self._transfer(
@@ -1860,8 +1883,7 @@ def _from_wmf(a) -> bool:
 def _monochrome_blit(a, state) -> dict:
     """The arguments of a transfer, with the bitmap that playback makes of a DIB with a black and white table.
 
-    It takes the colours of the text and the background. Those of a palette aren't
-    known here, but black and white stand for both of them when it is played again.
+    It takes the colours of the text and the background.
     """
     if not _from_wmf(a):
         return a
@@ -1872,11 +1894,10 @@ def _monochrome_blit(a, state) -> dict:
     if not is_monochrome(layout):
         return a
     data = a["source"].bitmap.data
-    colours = state.text_color, state.background_color
-    if not any(isinstance(colour, PaletteIndex) for colour in colours):
-        entry = "3B" if layout.header_size == 12 else "3Bx"
-        table = b"".join(struct.pack(entry, *reversed(colour)) for colour in colours)
-        data = data[: layout.header_size] + table + data[layout.header_size + len(table) :]
+    colours = map(state.palette.colorref, (state.text_color, state.background_color))
+    entry = "3B" if layout.header_size == 12 else "3Bx"
+    table = b"".join(struct.pack(entry, *reversed(colour)) for colour in colours)
+    data = data[: layout.header_size] + table + data[layout.header_size + len(table) :]
     if layout.top_down and a["rop"] >> 16 & 255 != SRCCOPY >> 16:  # Playback counts its rows from the bottom.
         a = {**a, "src_y": layout.height - a["src_y"] - a.get("src_height", a["height"])}
     return {**a, "source": BitmapData("dib", data), "source_background": 0xFFFFFF}
@@ -1893,6 +1914,11 @@ def _legacy_source(bitmap: BitmapData) -> BitmapData | None:
     if read_bitmap16(bitmap).device in (1, REFERENCE_BITS):
         return None
     return DEFAULT_MEMORY_BITMAP
+
+
+def _depth(info: bytes) -> int:
+    """The bits for each pixel of a bitmap with an information header."""
+    return int.from_bytes(info[14:16], "little")
 
 
 def _dword(value: int) -> int:
