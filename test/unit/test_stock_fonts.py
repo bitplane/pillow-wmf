@@ -47,8 +47,11 @@ def test_a_stock_font_s_strike_at_a_page_s_scale_is_windows_(stock):
         assert STOCK_FONTS[stock].strike((scale, scale)) == strikes[bisect_right(starts, scale) - 1], scale
 
 
-def picture(fonts, font, *, page=(1, 1), world=None, advanced=False):
-    """Text on a page about the middle of the picture; ``font`` is a stock font's number, a Font or None."""
+def picture(fonts, font, *, page=(1, 1), world=None, advanced=False, left=False, background=0xFFFF00):
+    """Text on a page about the middle of the picture; ``font`` is a stock font's number, a Font or None.
+
+    ``left`` goes back to GM_COMPATIBLE, which keeps the world transform.
+    """
     dc = RasterContext(256, 256, fonts=fonts)
     dc.set_map_mode(8)
     dc.set_window_extent(100, 100)
@@ -58,9 +61,11 @@ def picture(fonts, font, *, page=(1, 1), world=None, advanced=False):
         dc.set_graphics_mode(2)
     if world:
         dc.set_world_transform(*world, 0, 0)
+    if left:
+        dc.set_graphics_mode(1)
     if font is not None:
         dc.select_object(dc.get_stock_object(font) if isinstance(font, int) else dc.create_font(font))
-    dc.set_background_color(0xFFFF00)
+    dc.set_background_color(background)
     dc.text_out(0, 0, b"AB")
     return dc.image
 
@@ -145,6 +150,53 @@ def test_an_outline_font_of_a_stock_font_s_name_scales_as_any_font(stock, setup)
     assert drawn(fonts, stock, **setup) == drawn(fonts, copy_of(stock), **setup)
     if stock == 13:
         assert drawn(fonts, None, **setup) == drawn(fonts, stock, **setup)
+
+
+# Where Windows draws "AB" in the test font named Courier in GM_COMPATIBLE under a world transform set in GM_ADVANCED:
+# the ink and the opaque cell, from the reference point.
+LEFT = {
+    (3, 0, 0, 3): ((1, 9, 53, 33), (-1, 0, 55, 36)),
+    (0, 3, -3, 0): ((-33, 0, -11, 54), (-39, 0, 1, 55)),
+    (-3, 0, 0, 3): ((-53, 9, -1, 33), (-55, 0, 2, 36)),
+    (3, 0, 0, -3): ((1, -33, 53, -9), (-1, -36, 56, 0)),
+    (0.8660254, 0.5, -0.5, 0.8660254): ((-1, 2, 13, 15), (-4, 1, 16, 18)),
+    (3, 0, 3, 3): ((2, 1, 78, 25), (0, 0, 80, 27)),
+    (2, 1, -0.5, 3): ((-1, 2, 34, 42), (-4, 1, 37, 44)),
+}
+
+
+def ink_and_cell(image):
+    ink = image.convert("L").point(lambda value: 255 * (value == 0))
+    background = ImageChops.difference(image, Image.new("RGB", image.size, "white"))
+    return tuple(tuple(edge - 128 for edge in box.getbbox()) for box in (ink, background))
+
+
+@pytest.mark.parametrize("world", LEFT)
+def test_compatible_text_follows_a_world_transform_left_from_advanced_mode(world):
+    fonts = FontCollection([FontFace.from_path(FONTS / "courier.ttf")])
+    assert ink_and_cell(picture(fonts, 11, world=world, left=True, background=0xC0C0C0)) == LEFT[world]
+
+
+def test_a_left_world_transform_keeps_the_page_s_reflection_from_mirroring_the_text():
+    fonts = FontCollection([FontFace.from_path(FONTS / "courier.ttf")])
+    slant = 0.8660254, 0.5, -0.5, 0.8660254
+    image = picture(fonts, 11, page=(-3, 3), world=slant, left=True, background=0xC0C0C0)
+    # Windows' picture.
+    assert ink_and_cell(image) == ((3, -13, 59, 8), (0, -26, 60, 23))
+
+
+@pytest.mark.parametrize("world", [(0, 1, -1, 0), (0.8660254, 0.5, -0.5, 0.8660254), (1, 0, 1, 1)])
+@pytest.mark.parametrize("stock", [11, 13])
+def test_compatible_raster_text_stays_upright_under_a_world_transform(load_script, stand_in, stock, world):
+    font = STOCK_FONTS[stock]
+    raster = FontCollection([raster_face(load_script, stock, font.height, (font.width,) * 11)])
+    for fonts in (raster, stand_in):
+        upright, left = picture(fonts, stock), picture(fonts, stock, world=world, left=True)
+        ink, (start, top, end, bottom) = ink_and_cell(upright)
+        # Windows makes the cell a pixel wider.
+        assert ink_and_cell(left) == (ink, (start, top, end + 1, bottom))
+        letters = 0, 0, 128 + end, 256
+        assert left.crop(letters).tobytes() == upright.crop(letters).tobytes()
 
 
 @pytest.mark.parametrize("setup", [{}, {"page": (3, 3)}, {"world": (2, 0, 0, 2)}, {"world": (1.6, 1.2, -1.2, 1.6)}])

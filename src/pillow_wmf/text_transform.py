@@ -453,22 +453,32 @@ def opaque_area(
     )
 
 
-def decoration_areas(font: TransformedFont, run: TransformedRun, metrics, *, whole=False):
+def decoration_areas(font: TransformedFont, run: TransformedRun, metrics, *, whole=False, paired=()):
     """28.4 parallelograms for each (position, thickness) decoration, from the pixel origin along the run.
 
-    ``whole`` ends them on whole pixels.
+    ``whole`` ends them on whole pixels. The ``paired`` letters of a run with
+    paired advances each have their own, as wide as their ink.
     """
-    ox, oy = ((value + 8) & ~15 for value in run.origin)
-    ax, ay = run.advance
-    if whole:
-        ax, ay = (ax + 8) & ~15, (ay + 8) & ~15
+    if paired:
+        ux, uy = font.frame().base
+        spans = []
+        for (drawn, index), (left, top, glyph) in zip(paired, run.glyphs, strict=True):
+            ox, oy = (left - glyph.bearing[0]) * 16, (top - glyph.bearing[1]) * 16
+            start, end = drawn.ink_reach(index)
+            sx, sy = _round_product(start, ux), _round_product(start, uy)
+            spans.append((ox + sx, oy + sy, _round_product(end, ux) - sx, _round_product(end, uy) - sy))
+    else:
+        ax, ay = run.advance
+        if whole:
+            ax, ay = (ax + 8) & ~15, (ay + 8) & ~15
+        spans = [(*((value + 8) & ~15 for value in run.origin), ax, ay)]
     areas = []
     for position, thickness in metrics:
         px, py = font.offset(position)
-        tx, ty = font.thickness(thickness)
-        x, y = ox + px * 16, oy + py * 16
-        tx, ty = tx * 16, ty * 16
-        areas.append(((x, y), (x + ax, y + ay), (x + ax + tx, y + ay + ty), (x + tx, y + ty)))
+        tx, ty = (value * 16 for value in font.thickness(thickness))
+        for ox, oy, ax, ay in spans:
+            x, y = ox + px * 16, oy + py * 16
+            areas.append(((x, y), (x + ax, y + ay), (x + ax + tx, y + ay + ty), (x + tx, y + ty)))
     return tuple(areas)
 
 
@@ -499,16 +509,17 @@ def turned_advances(letters, spaces, scale):
     return tuple(logical)
 
 
-def mirrored_advances(letters, unit):
+def mirrored_advances(letters, spaces, unit):
     """The logical advances of a run that a mirroring scale draws and that is given none.
 
-    They follow GDI's scale-only path: the whole-pixel device advances
-    accumulate and each origin rounds to a logical unit, ``unit`` pixels long.
+    They follow GDI's scale-only path: the whole-pixel device advances and
+    the ``spaces`` after them accumulate, and each origin rounds to a logical
+    unit, ``unit`` pixels long.
     """
     logical, previous, device = [], 0, 0
-    for font, index in letters:
+    for (font, index), space in zip(letters, spaces, strict=True):
         ax, ay = font.advance(index)
-        device += Fraction(round(hypot(ax, ay)) >> 32, 16)
+        device += Fraction((round(hypot(ax, ay)) >> 32) + space, 16)
         position = half_away(unscaled(device, unit))
         logical.append(position - previous)
         previous = position

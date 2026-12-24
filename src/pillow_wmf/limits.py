@@ -20,8 +20,9 @@ class Limits:
     """What a file may cost to read and to draw, so that a caller who takes files from anyone need not think of it.
 
     ``max_bytes`` is how large the file may be, once it is unpacked if it is
-    compressed. Reading one takes up to about thirty times its size in memory.
-    Give a larger number to read a larger file. Of a spool file it is how large
+    compressed. Give a larger number to read a larger file. Its records are read
+    as they are drawn, so the largest of them says how much memory it takes: a
+    line of a million points takes about 600 MB. Of a spool file it is how large
     each page may be, and how much memory its fonts may take together.
 
     The others are what a small file may use on a small picture, and grow with

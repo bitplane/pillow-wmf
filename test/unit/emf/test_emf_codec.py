@@ -97,6 +97,7 @@ def examples():
         3, LogFont(height=-12, face_name="Arial".encode("utf-16-le").ljust(64, b"\0"))
     )
     yield variable.ExtCreateFontIndirectW(4, LogFont(), bytes(228))
+    yield variable.ExtCreateFontIndirectW(5, LogFont(), bytes(256) + struct.pack("<II2i", 0x08007664, 2, 700, 150))
     yield text.ExtTextOutW(
         (0, 0, 9, 9), 1, 1.5, 2.0, 3, 4, 2, 76, 6, (1, 2, 3, 4), 80, "hi".encode("utf-16-le") + bytes(8)
     )

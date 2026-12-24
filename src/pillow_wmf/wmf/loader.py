@@ -99,7 +99,7 @@ def picture(data: bytes, limits: Limits | None = None) -> tuple[Metafile, Enhanc
     """
     limits = limits if limits is not None else Limits()
     metafile = read(data, limits)
-    source = data[PLACEABLE_SIZE:] if data.startswith(PLACEABLE_KEY) else data
+    source = memoryview(data)[PLACEABLE_SIZE if data.startswith(PLACEABLE_KEY) else 0 :]
     embedded = enhanced_metafile(source, metafile)
     if embedded is None or not emf_loader.accepts(embedded[: emf_loader.HEADER_BYTES]):
         return metafile, None

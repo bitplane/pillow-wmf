@@ -16,7 +16,7 @@ each is a class here:
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import cached_property
-from itertools import accumulate
+from itertools import accumulate, pairwise
 from math import ceil, floor
 
 from .complex_text import itemize_letters
@@ -518,12 +518,30 @@ class _Run:
         if (end := self.advance_vector) is not None:
             sign = -1 if self.horizontal else 1
             return tuple(x + sign * Fraction(step, 16) for x, step in zip(self.device_reference, end, strict=True))
-        width, height = self.width, self.rises[-1]
+        width, height = self.travel, self.rises[-1]
         if self.turned_outline:
-            width, height = self.turned_end, Fraction(_fixed_steps((height,))[0], 16)
+            height = Fraction(_fixed_steps((height,))[0], 16)
         if self.horizontal:
             width, height = -width, -height if self.mirrored_layout or self.turned_outline else height
         return self._project(self.x + width, self.y + height, snap=False)
+
+    @property
+    def travel(self):
+        """How far the run takes the current position, and the rules of a turned outline font.
+
+        An outline run placed by its own advances sums its words, each with the space after it and rounded to
+        logical units alone. Its opaque cell and its alignment go by the whole run.
+        """
+        spaced = self.advances or self.spaced or self.whole_advances
+        if spaced or self.pens.device is None or self.strike is not None or self.placement is not None:
+            return self.turned_end if self.turned_outline else self.width
+        pens = self.pens.device
+        words = {end for end, character in enumerate(self.characters or "", 1) if character == " "}
+        steps = pairwise(sorted({0, *words, len(pens) - 1}))
+        length = self.scale * sum(
+            self._logical(pens[end] - pens[start], down=self.quarters == 2) for start, end in steps
+        )
+        return Fraction(_fixed_steps((length,))[0], 16) if self.turned_outline else length
 
     @property
     def advance_vector(self):
@@ -745,9 +763,11 @@ class _Run:
         if not self.vertical_advances:
             if self.turned_outline:
                 # An edge between pixels rounds up on the page, whichever way the run goes.
-                length = ceil(self.turned_end) if self.quarters == 3 else floor(self.turned_end)
+                length = ceil(self.travel) if self.quarters == 3 else floor(self.travel)
                 return [(start, self.baseline, length)]
-            return [(start, self.baseline, rounded(self.width))]
+            # A turned raster run with explicit advances has its rules end at the pixel where it does.
+            whole = self.raster and self.advances and self.reflected and self.precise_origin is not None
+            return [(start, self.baseline, offsets[-1] if whole else rounded(self.width))]
         overhang = self.font.background_overhang[0] if self.raster else 0
         return [
             (start + dx + left, self.baseline + rounded(dy), right - left + overhang)

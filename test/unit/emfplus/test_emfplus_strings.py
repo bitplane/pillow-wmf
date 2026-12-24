@@ -469,7 +469,7 @@ def test_words_that_the_font_lacks_are_not_shaped_again_for_each_other(linked, m
 
 def test_shaping_again_counts_as_work(monkeypatch):
     """The features of a font can depend on all that is left of the run."""
-    monkeypatch.setattr("pillow_wmf.emfplus.strings.RESHAPED_WORK", 1_000_000)
+    monkeypatch.setattr("pillow_wmf.emfplus.shaped_lines.RESHAPED_WORK", 1_000_000)
     options = {"family": "Pillow WMF Arabic Marks", **PLAIN}
     fonts = FontCollection([FontFace.from_path(FONTS / "arabic-marks.ttf")])
     drawn(fonts, "\u0645 " * 5, (2, 2, 120, 120), **options)

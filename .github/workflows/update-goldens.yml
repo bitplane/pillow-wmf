@@ -112,6 +112,7 @@ on:
           - rare-forms
           - raster-reading
           - font-edges
+          - font-axes
           - font-links
           - font-links-large
           - clip-box
@@ -123,6 +124,10 @@ on:
           - bidi
           - indic
           - syllables
+          - universal
+          - universal-more
+          - western
+          - installed-fonts
           - emfplus-recording
           - emfplus-text
           - emfplus-codecs

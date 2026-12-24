@@ -21,6 +21,8 @@ from ..constants import (
     ALTERNATE,
     BLACKONWHITE,
     BS_DIBPATTERN,
+    BS_DIBPATTERNPT,
+    BS_PATTERN,
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
     ETO_NO_RECT,
@@ -64,6 +66,7 @@ from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, RecordType
 from .dib import (
     DEFAULT_MEMORY_BITMAP,
     DIB_PAL_INDICES,
+    DIB_RGB_COLORS,
     UNREAD_BITMAP,
     Fails,
     complete_dib,
@@ -75,12 +78,13 @@ from .dib import (
     is_device_header,
     mask_dib,
     mono_pattern,
+    mono_pen_dib,
     pen_dib,
     record_dib,
     scan_band,
     source_dib,
 )
-from .file import Metafile
+from .file import VERSION, Metafile
 from .objects import region_rectangles
 from .records import UnknownRecord, interpret_record, record_type
 from .transform import PlaybackTransform, frame_pixels, natural_size
@@ -189,13 +193,13 @@ def _source_rectangle(record, x, y, width, height):
 
     Playback selects the bitmap into a DC with that world transform. Scales
     and mirrors give a bitmap-pixel rectangle with each edge rounded half up,
-    stretching the transfer; GDI refuses a rotated or sheared source DC, so
-    the record draws nothing and this returns None.
+    stretching the transfer; GDI refuses a rotated or sheared source DC and a
+    scale of 0, so the record draws nothing and this returns None.
     """
     m11, m12, m21, m22, dx, dy = (getattr(record, name) for name in bitmaps.SOURCE_XFORM)
     if (m11, m12, m21, m22, dx, dy) == IDENTITY:
         return x, y, width, height
-    if m12 or m21:
+    if m12 or m21 or not (m11 and m22):
         return None
     left, top = _source_edge(m11, x, dx), _source_edge(m22, y, dy)
     right, bottom = _source_edge(m11, x + width, dx), _source_edge(m22, y + height, dy)
@@ -263,7 +267,7 @@ def _alpha_blend(record):
     yield "alpha_blend", arguments
 
 
-def _mask_blt(record):
+def _mask_blt(record, limit):
     source = (record.src_x, record.src_y, record.width, record.height)
     if record.bitmap_size:
         source = _source_rectangle(record, *source)
@@ -286,10 +290,9 @@ def _mask_blt(record):
         "src_y": source[1],
         "rop": record.rop,
         "source": bitmap,
-        "mask": mask_dib(record),
+        **mask_dib(record, limit),
         "mask_x": record.mask_x,
         "mask_y": record.mask_y,
-        "mask_usage": record.mask_usage,
         **sized,
     }
     yield "mask_blt", arguments
@@ -314,7 +317,7 @@ def _color_adjustment(record):
     yield "set_color_adjustment", arguments
 
 
-def _plg_blt(record):
+def _plg_blt(record, limit):
     if not record.bitmap_size:
         raise Fails
     rectangle = (record.src_x, record.src_y, record.src_width, record.src_height)
@@ -325,10 +328,9 @@ def _plg_blt(record):
         "points": ((record.x0, record.y0), (record.x1, record.y1), (record.x2, record.y2)),
         **dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)),
         "source": source_dib(record),
-        "mask": mask_dib(record),
+        **mask_dib(record, limit),
         "mask_x": record.mask_x,
         "mask_y": record.mask_y,
-        "mask_usage": record.mask_usage,
     }
     yield "plg_blt", arguments
 
@@ -407,22 +409,26 @@ def _set_dib_to_device(record):
     yield "stretch_dib", arguments
 
 
-def _ext_create_pen(record):
-    """A pen with its LOGBRUSH; DIB pattern pens carry the record's bitmap.
+def _ext_create_pen(record, limit):
+    """A pen with its LOGBRUSH; pattern pens carry the record's bitmap, whose colour usage is the LOGBRUSH colour.
 
-    Playback creates no DIB_PAL_INDICES pattern pen, whatever its depth.
+    Playback creates no DIB pattern pen with DIB_PAL_INDICES, whatever its depth.
     """
-    pattern = record.brush_style in (BS_DIBPATTERN, BS_DIBPATTERN + 1)
-    if pattern and record.color == DIB_PAL_INDICES:
-        raise Fails
+    color, bitmap = record.color, None
+    if record.brush_style in (BS_DIBPATTERN, BS_DIBPATTERNPT):
+        if color == DIB_PAL_INDICES:
+            raise Fails
+        bitmap = pen_dib(record) if record.bitmap_size else None
+    elif record.brush_style == BS_PATTERN and record.bitmap_size:
+        color, bitmap = DIB_RGB_COLORS, mono_pen_dib(record, limit)
     arguments = {
         "style": record.style,
         "width": record.width,
-        "color": record.color,
+        "color": color,
         "brush_style": record.brush_style,
         "hatch": record.hatch,
         "entries": tuple(record.style_entries),
-        "bitmap": pen_dib(record) if pattern and record.bitmap_size else None,
+        "bitmap": bitmap,
     }
     yield "ext_create_pen", arguments
 
@@ -617,7 +623,13 @@ TRANSLATIONS: dict[type, Callable] = {
     text.SmallTextOut: _small_text_out,
 }
 # Those whose translations make a bitmap of the size that the record declares, and take the pixels it may have.
-SIZED_RECORDS = (bitmaps.StretchDIBits, bitmaps.CreateMonoBrush)
+SIZED_RECORDS = (
+    bitmaps.StretchDIBits,
+    bitmaps.CreateMonoBrush,
+    bitmaps.ExtCreatePen,
+    bitmaps.MaskBlt,
+    bitmaps.PlgBlt,
+)
 
 
 # The records that paint a region of their own.
@@ -752,8 +764,8 @@ EMBEDDED = "Embedded metafile: "
 def embedded_metafile(record: variable.Comment):
     """The output rectangle and EMF bytes of a GDIC multi-format comment, or None.
 
-    The first format with the enhanced-metafile signature is used; offsets
-    count from the start of the comment data.
+    The first format with the enhanced-metafile signature is used that needs
+    no later version than 0x10000; offsets count from the start of the comment data.
     """
     data = record.data
     if len(data) < 28:
@@ -762,8 +774,8 @@ def embedded_metafile(record: variable.Comment):
     if identifier != CommentIdentifier.PUBLIC or kind != GDICOMMENT_MULTIFORMATS:
         return None
     for index in range(min(count, (len(data) - 28) // 16)):
-        signature, _version, size, offset = struct.unpack_from("<4I", data, 28 + 16 * index)
-        if signature == SIGNATURE and offset + size <= len(data):
+        signature, version, size, offset = struct.unpack_from("<4I", data, 28 + 16 * index)
+        if signature == SIGNATURE and version <= VERSION and offset + size <= len(data):
             return tuple(output), data[offset : offset + size]
     return None
 
@@ -862,7 +874,7 @@ class Playback(Player):
         if player is None:
             return
         del data
-        self.backend.charge_work(METAFILE_RECORD_WORK * len(player.records))
+        self.backend.charge_work(METAFILE_RECORD_WORK * len(player.metafile.records))
         ok, saved = self.invoke(index, kind, "save_dc", {})
         if not ok:
             return
@@ -1159,9 +1171,6 @@ class EmbeddedPlayback(Playback):
         super().__init__(metafile, backend, **options)
         self.kept_bytes = kept_bytes
         self.waiting = None
-        # A comment has a copy of all that lies within it, so none is kept once it has been read.
-        self.records = deque(metafile.records)
-        self.metafile = replace(metafile, records=())
 
     def play_embedded(self, index, kind, output, data):
         self.waiting = self.embedded(index, kind, output, data)
@@ -1170,9 +1179,12 @@ class EmbeddedPlayback(Playback):
         """Play as ``run`` does, but yield each embedded metafile, to be played before the next record."""
         if not self.begin():
             return
-        count = len(self.records)
+        # A comment has a copy of all that lies within it, so the bytes of none are kept once it has been read.
+        read, pieces = self.metafile.records.read, deque(self.metafile.records.pieces())
+        self.metafile = replace(self.metafile, records=())
+        count = len(pieces)
         for index in range(count):
-            if not self.play_record(index, self.records.popleft()):
+            if not self.play_record(index, read(pieces.popleft(), 0)):
                 return
             if self.waiting is not None:
                 waiting, self.waiting = self.waiting, None

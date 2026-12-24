@@ -14,7 +14,7 @@ from ..objects import BitmapData
 from ..paint import uses_source
 from ..raster_state import brush_created
 from ..trace import TraceContext
-from ..transfer import accepts_pattern
+from ..transfer import accepts_dib, accepts_pattern
 from .adapters import wire_arguments
 from .bindings import BINDINGS
 from .file import Metafile, PlaceableHeader
@@ -37,7 +37,8 @@ def _recorded_arguments(name: str, a: dict) -> dict | None:
         layout = read_pattern_dib(a["bitmap"], color_usage=usage)
         a |= {"bitmap": _widened(a["bitmap"], layout.data[: layout.offset], layout.data[layout.offset :], usage)}
         layout = replace(read_pattern_dib(a["bitmap"], color_usage=usage), color_usage=0)
-        made = layout.complete and accepts_pattern(layout) and not (legacy and layout.top_down)
+        accepted = accepts_dib(layout) and not layout.top_down if legacy else accepts_pattern(layout)
+        made = layout.complete and accepted
     elif name == "stretch_dib" and not uses_source(a["rop"]):
         made = True
         a |= {"color_usage": a["color_usage"] & 0xFFFF}

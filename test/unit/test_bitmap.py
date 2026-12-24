@@ -114,18 +114,46 @@ def test_unknown_palette_usage_is_rejected_and_legacy_bitmap_is_a_caller_error()
         decode_dib(BitmapData("bitmap16", bytes(20)))
 
 
+def in_monochrome(source, usage=0):
+    return [value // 255 for value in read_dib(source, color_usage=usage).monochrome().pixels[::3]]
+
+
 def test_rgb_to_mono_is_exact_colour_matching():
-    values = bytes(channel for gray in range(256) for channel in (gray, gray, gray))
-    result = RGBBitmap(256, 1, values).monochrome()
-    assert result.pixels == bytes(255 * 3) + b"\xff\xff\xff"
+    grays = bytes(channel for gray in range(256) for channel in (gray, gray, gray))
+    assert in_monochrome(encode_dib24(RGBBitmap(256, 1, grays))) == [0] * 255 + [1]
     almost = b"\xfe\xff\xff\xff\xfe\xff\xff\xff\xfe"
-    assert RGBBitmap(1, 4, almost + b"\xff" * 3).monochrome().pixels == bytes(9) + b"\xff" * 3
+    assert in_monochrome(encode_dib24(RGBBitmap(1, 4, almost + b"\xff" * 3))) == [0, 0, 0, 1]
+
+
+@pytest.mark.parametrize(
+    "depth, masks, samples, expected",
+    [
+        (16, None, (0x7FFF, 0xFFFF, 0x7FFE, 0), [1, 0, 0, 0]),
+        (16, (0xF800, 0x07E0, 0x001F), (0xFFFF, 0x7FFF, 0xFFDF, 0), [1, 0, 0, 0]),
+        (32, None, (0xFFFFFF, 0xFFFFFFFF, 0x1FFFFFF, 0), [1, 0, 0, 0]),
+    ],
+)
+def test_a_pixel_with_bits_outside_its_channels_is_not_white(depth, masks, samples, expected):
+    source = encode_dib(4, 1, samples, depth=depth, masks=masks)
+    assert in_monochrome(source) == expected
+    assert in_monochrome(source, 2) == [0] * 4
+
+
+def test_palette_indices_to_mono():
+    # Those of the default palette that are nearer to white than to black. 12 is the gray 0x808080.
+    light = {7, 8, 9, 10, 11, 12, 15, 17, 18, 19}
+    for first in range(0, 256, 16):
+        table = range(first, first + 16)
+        source = encode_dib(16, 1, range(16), depth=4, colors=table, color_usage=1)
+        assert in_monochrome(source, 1) == [index % 20 in light for index in table]
+    # Without a table a monochrome image keeps its bits, and others have no white.
+    assert in_monochrome(encode_dib(4, 1, (0, 1, 1, 0), depth=1, color_usage=2), 2) == [0, 1, 1, 0]
+    assert in_monochrome(encode_dib(4, 1, (0, 1, 15, 7), depth=4, color_usage=2), 2) == [0] * 4
 
 
 def test_indexed_to_mono_makes_one_entry_white():
     def converted(*colors, depth=4):
-        source = encode_dib(len(colors), 1, range(len(colors)), depth=depth, colors=colors)
-        return [value // 255 for value in read_dib(source).monochrome().pixels[::3]]
+        return in_monochrome(encode_dib(len(colors), 1, range(len(colors)), depth=depth, colors=colors))
 
     white, black, red, cyan = (255, 255, 255), (0, 0, 0), (255, 0, 0), (0, 255, 255)
     assert converted(white, black, depth=1) == [1, 0]
@@ -177,6 +205,26 @@ def test_decoder_does_not_allocate_from_untrusted_size_image():
     data = bytearray(encode_dib24(RGBBitmap(1, 1, bytes(3))).data)
     pack_into("<I", data, 20, 0xFFFFFFFF)
     assert decode_dib(BitmapData("dib", bytes(data))).pixels == bytes(3)
+
+
+@pytest.mark.parametrize(
+    "depth, white, masks, columns",
+    [
+        (16, 0x7FFF, None, (2, 3)),  # Read from 12 bytes on, six pixels.
+        (32, 0xFFFFFF, None, (5, 6)),  # Three pixels.
+        (24, 0xFFFFFF, None, (0, 1)),
+        (16, 0xFFFF, (0xF800, 0x07E0, 0x001F), (0, 1)),
+    ],
+)
+def test_monochrome_brushes_of_a_wmf_skip_the_place_of_the_channel_masks(depth, white, masks, columns):
+    source = encode_dib(8, 8, ([white] * 2 + [0] * 6) * 8, depth=depth, masks=masks)
+    context = RasterContext(8, 8, background=(255, 0, 0))
+    context.select_object(context.create_dib_pattern_brush(3, 0, source))
+    context.pat_blt(0, 0, 8, 8, 0xF00021)
+    rows = [[context.image.getpixel((x, y))[2] // 255 for x in range(8)] for y in range(8)]
+    marked = [int(x in columns) for x in range(8)]
+    # The row that is last in the file is the top one, and ends after the bits.
+    assert rows == [[0] * 8 if depth != 24 and not masks else marked] + [marked] * 7
 
 
 def test_giant_dimensions_rejected_before_missing_pixel_check():

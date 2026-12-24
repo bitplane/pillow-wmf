@@ -706,9 +706,9 @@ class FontCollection:
     def report_missing(self, request, face):
         """A face lacks characters that are drawn with its glyph 0. That is no substitution in supplied fonts."""
 
-    def report_unshaped(self, request, face, script):
-        """Record that a face draws its own letters of a script it has no layout for, where Windows takes another's."""
-        self._report(request, face, f"no {script} layout; Windows draws another font")
+    def report_unshaped(self, request, face, lack):
+        """Record that a face draws its own letters or digits of a script, where Windows takes another's for its lack."""
+        self._report(request, face, f"{lack}; Windows draws another font")
 
     def report_fallback(self, request, face):
         """Another face draws characters that the requested one lacks. Supplied fonts choose that themselves."""

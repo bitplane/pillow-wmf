@@ -33,7 +33,7 @@ FRAME = (0, 0, 3388, 3383)  # 128 pixels of the display Windows had.
 # where the header's bounds are off by one after an arc.
 DIFFERENT = {
     "position": set(),
-    "drawn": {1096},
+    "drawn": set(),
     "path": set(),
     "recording position": set(),
     "records": {1050, 1079, 1104},

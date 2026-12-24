@@ -719,7 +719,14 @@ class Recorder(TraceContext):
         offset = 8 + struct.calcsize("<" + bitmaps.ExtCreatePen.wire_layout) + 4 + 4 * max(1, len(entries))
         padding = b"" if entries else bytes(4)
         info = bits = b""
-        if a["bitmap"] is not None:
+        if brush_style == BS_PATTERN:
+            pattern = monochrome_pattern(read_pattern_dib(a["bitmap"]))
+            if pattern is None:
+                self._created(state, _Object("pen", null=True))
+                return
+            color = 2  # DIB_PAL_INDICES: the bits as they are.
+            info, bits = device_pattern(monochrome_layout(pattern))
+        elif a["bitmap"] is not None:
             if brush_style == BS_DIBPATTERN:
                 brush_style = BS_DIBPATTERNPT
             info, bits = packed_bitmap(a["bitmap"], color)

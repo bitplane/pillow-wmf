@@ -17,17 +17,17 @@ from pillow_wmf.objects import GlyphIndices, UnicodeText
 
 FONTS = Path(__file__).parents[1] / "fonts"
 OUTLINE, RASTER, VECTOR = "Pillow WMF Test", "Pillow WMF Raster", "Pillow WMF Several"
-WHOLE = "Pillow WMF Test Whole"
+WHOLE, SUBSTITUTED = "Pillow WMF Test Whole", "Pillow WMF Kerning"
 ACROSS, DOWN = (80, 150), (150, 80)  # The window of a square viewport, stretched across or down.
 TA_RIGHT, TA_CENTER, TA_BASELINE = 2, 6, 24
 
 
-def _whole_advances():
-    """The layout face with the characters by which GDI finds that a face steps by whole device advances."""
-    with TTFont(FONTS / "layout.ttf") as font:
+def _whole_advances(name="layout", family=WHOLE):
+    """A face with the characters by which GDI finds that a face steps by whole device advances."""
+    with TTFont(FONTS / f"{name}.ttf") as font:
         for record in font["name"].names:
             if record.nameID in (1, 3, 4):
-                record.string = WHOLE
+                record.string = family
         for table in font["cmap"].tables:
             table.cmap |= {ord('"'): "B", ord("M"): "A", ord("d"): "B", ord("r"): "B"}
         stream = BytesIO()
@@ -61,7 +61,8 @@ def _drawn(fonts, family, height, turn, window, origin, point, text, **settings)
     context.set_text_character_extra(settings.get("extra", 0))
     context.set_text_justification(*settings.get("justification", (0, 0)))
     options = settings.get("options", 0)
-    text = GlyphIndices(text) if options & ETO_GLYPH_INDEX else UnicodeText(text)
+    if not isinstance(text, bytes):
+        text = GlyphIndices(text) if options & ETO_GLYPH_INDEX else UnicodeText(text)
     context.ext_text_out(*point, text, options=options, advances=settings.get("advances", ()))
     return context.image
 
@@ -148,6 +149,16 @@ HEBREW, THAI = {"charset": 177}, {"charset": 222}
             [(3, 8), (12, 19), (25, 30)],
         ),
         ((VECTOR, -6, UP, ACROSS, (8, 26), (-1, -2), "ABAB"), {"extra": -9}, [(14, 16), (17, 19), (20, 24)]),
+        (
+            (VECTOR, -6, UP, ACROSS, (72, 29), (-1, -1), "ABAB"),
+            {"font": {"width": 5}, "advances": STEPS},
+            [(0, 6), (7, 19), (21, 28)],
+        ),
+        (
+            (VECTOR, -6, BACK, ACROSS, (44, 38), (0, -1), "ABAB"),
+            {"font": {"width": 5}},
+            [(38, 45), (46, 52), (53, 60), (61, 67)],
+        ),
         ((VECTOR, -6, UP, ACROSS, (40, 26), (-1, 1), "A B A"), {"justification": (2, -5)}, [(20, 24), (25, 27)]),
         (
             (RASTER, -9, UP, ACROSS, (3, 8), (-1, -2), "ABAB"),
@@ -217,6 +228,20 @@ def test_a_transform_spaces_a_run_like_its_font_turned(fonts, family, height, tu
     assert turned.tobytes() == level.tobytes()
 
 
+@pytest.mark.parametrize("settings", ({}, {"advances": (9, 14, 11)}, {"alignment": 2}))
+@pytest.mark.parametrize(
+    "world, turn, point",
+    (((0, -1, 1, 0), 2700, (-60, 50)), ((-1, 0, 0, -1), 1800, (-50, -60)), ((0, 1, -1, 0), 900, (60, -50))),
+)
+def test_a_raster_run_that_its_escapement_turns_back_is_level(fonts, world, turn, point, settings):
+    common = {"mode": GM_ADVANCED} | settings
+    level = _drawn(fonts, RASTER, 16, 0, (128, 128), (0, 0), (50, 60), "ABC", **common)
+    turned = _drawn(fonts, RASTER, 16, turn, (128, 128), (0, 0), point, "ABC", world=world, **common)
+
+    assert level.convert("L").getextrema()[0] < 255
+    assert turned.tobytes() == level.tobytes()
+
+
 @pytest.mark.parametrize("window", (ACROSS, DOWN))
 def test_a_control_character_takes_its_glyph_s_room(fonts, window):
     # A control character opens the run with a space of the run's measured width.
@@ -234,3 +259,15 @@ def test_glyph_indices_step_like_their_characters(fonts):
     )
     assert _spans(letters, "y") == _spans(glyphs, "y") != []
     assert letters.tobytes() == glyphs.tobytes()
+
+
+@pytest.mark.parametrize("turn", (0, UP))
+@pytest.mark.parametrize("whole", (True, False))
+def test_a_face_with_latin_substitutions_and_whole_advances_places_code_page_text_as_any_other(whole, turn):
+    # Windows' own text fonts are such faces: Arial, Times New Roman and Courier New.
+    face = _whole_advances("kerning", SUBSTITUTED) if whole else FontFace.from_path(FONTS / "kerning.ttf")
+    fonts = FontCollection([face])
+    encoded, wide = (
+        _drawn(fonts, SUBSTITUTED, -9, turn, ACROSS, (20, 110), (0, 0), text) for text in (b"ABAB", "ABAB")
+    )
+    assert (encoded.tobytes() == wide.tobytes()) is whole

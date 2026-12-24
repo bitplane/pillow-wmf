@@ -126,6 +126,8 @@ text-vertical-cells
 text-vertical-mirrored
 text-vertical-reading
 text-vertical-arabic
+text-vertical-ruled
+text-vertical-charsets
 text-upside-down-spaced
 vector-vertical-spaced
 vector-vertical-cells
@@ -420,6 +422,8 @@ usage-records
 usage-header-version100
 usage-header-disk
 usage-header-version100-disk
+rare-forms
+emfplus-rare-placeable
 """
 
 # Images that the package saved as metafiles.
