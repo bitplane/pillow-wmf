@@ -166,7 +166,7 @@ class GDI:
         raise UnsupportedOperation(call.name)
 
     def fail(self, call: Call) -> None:
-        """Take a call that a player knows to fail, for the damaged bitmap in its record.
+        """Take a call that a player knows to fail: for the damaged bitmap in its record, or a RestoreDC without its save.
 
         It draws nothing, so only a recorder has a use for it: Windows records some of these calls.
         """

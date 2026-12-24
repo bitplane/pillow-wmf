@@ -478,8 +478,7 @@ class DrawingState:
         if mapping.rotated:
             pen = realize_transformed_pen(self.pen.width, mapping, geometric=self.pen.geometric)
         else:
-            # A geometric pen is never a hairline, however thin it is across.
-            pen = realize_pen(self.pen.width, *mapping.linear_scale, hairline=not self.pen.geometric)
+            pen = realize_pen(self.pen.width, *mapping.linear_scale, hairline=self._hairline)
         # Geometric pens are widened even below the cosmetic hairline width.
         return replace(pen, cosmetic=False) if self.pen.geometric else pen
 
@@ -597,11 +596,14 @@ class DrawingState:
         return name in PATH_SHAPES
 
     @property
+    def _hairline(self) -> bool:
+        """Whether the pen draws one-pixel lines, which a geometric one never does, however thin it is across."""
+        return not self.pen.geometric and is_hairline(self.pen.width, self.mapping)
+
+    @property
     def wide_pen(self) -> bool:
         """Whether lines reach past their figure."""
-        if self.pen.style == PS_NULL:
-            return False
-        return self.pen.geometric or not is_hairline(self.pen.width, self.mapping.linear_scale[0])
+        return self.pen.style != PS_NULL and not self._hairline
 
     @property
     def plain_line(self) -> bool:

@@ -19,6 +19,7 @@ from test_state_calls import pairs, parse, rows
 
 from pillow_wmf import play
 from pillow_wmf.emf import Metafile, Recorder
+from pillow_wmf.emf.player import Playback
 from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.objects import RegionGeometry
 from pillow_wmf.raster import RasterContext
@@ -29,18 +30,16 @@ NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("position_calls.jso
 SIZES = ((128, 128), (90, 77))
 FRAME = (0, 0, 3388, 3383)  # 128 pixels of the display Windows had.
 
-# What differs from Windows, by the number of the case. All have a mirrored page but for 1050 and 1079,
-# where the header's bounds are off by one after an arc.
-DIFFERENT = {
-    "position": set(),
-    "drawn": set(),
-    "path": set(),
-    "recording position": set(),
-    "records": {1050, 1079, 1104},
-    "played": set(),
-    "played path 128": set(),
-    "played path 90": {941, 1007, 1019, 1049, 1076, 1106, 1145, 1230},
-}
+FIELDS = (
+    "position",
+    "drawn",
+    "path",
+    "recording position",
+    "records",
+    "played",
+    "played path 128",
+    "played path 90",
+)
 
 
 class Drawing(RasterContext):
@@ -59,9 +58,14 @@ def perform(dc, calls):
         dc.set_background_mode(1)
         dc.ext_text_out(x, y, " " * len(advances), advances=advances)
 
+    def text(x, y):
+        text_font(dc)
+        dc.ext_text_out(x, y, "AB")
+
     special = {
         "pen": lambda width: dc.select_object(dc.create_pen(0, width, 0xFF)),
         "advance": advance,
+        "text": text,
         "fill_region": lambda *box: dc.fill_region(dc.create_region(RegionGeometry((box,))), dc.get_stock_object(4)),
         "poly_draw": lambda types, *points: dc.poly_draw(pairs(points), bytes(map(int, str(types)))),
     }
@@ -78,8 +82,11 @@ def checksum(dc):
     return zlib.crc32(rows(dc.image).encode())
 
 
-def points(path):
-    """A path as GetPath gives it: the type of each point, and where it is."""
+def points(path, *, text):
+    """A path as GetPath gives it: the type of each point, and where it is.
+
+    There the contours of ``text`` end in a line to their first point, and other closed figures don't.
+    """
     result = []
     for commands, closed in path or ():
         figure = [[6, *commands[0][0]]]
@@ -88,6 +95,8 @@ def points(path):
         if closed:
             if len(commands) > 1 and len(commands[-1]) == 2 and commands[-1][1] == commands[0][0]:
                 figure.pop()
+            elif text:
+                figure.append([2, *figure[0][1:]])
             figure[-1][0] |= 1
         result += figure
     return result
@@ -106,18 +115,23 @@ def results():
     result = {}
     for case, native in NATIVE.items():
         calls = list(parse(case))
+        text = calls[-1][0] == "text"
         drawing, recorder = perform(new(Drawing), calls), perform(new(Recorder), calls)
         ours = {"position": list(drawing._state.position), "drawn": checksum(drawing)}
-        ours["path"] = points(perform(new(Drawing), bracketed(calls))._state.path)
+        ours["path"] = points(perform(new(Drawing), bracketed(calls))._state.path, text=text)
         ours |= {"recording position": list(recorder._state.position), "records": recorder.to_bytes(frame=FRAME).hex()}
         played = new(Drawing)
         play(Metafile.from_bytes(bytes.fromhex(native["records"])), played, rect=(0, 0, 128, 128))
         ours["played"] = checksum(played)
         records = Metafile.from_bytes(perform(new(Recorder), bracketed(calls)).to_bytes(frame=FRAME))
+        layout = 0  # Windows played one handle twice, and its hidden page has the layout of the first time still.
         for width, height in SIZES:
             dc = new(Drawing)
-            play(records, dc, rect=(0, 0, width, height))
-            ours[f"played path {width}"] = points(dc.ended)
+            playback = Playback(records, dc, rect=(0, 0, width, height))
+            playback.transform.page.set_layout(layout)
+            playback.run()
+            layout = playback.transform.page.layout
+            ours[f"played path {width}"] = points(dc.ended, text=text)
         result[case] = ours
     return result
 
@@ -126,7 +140,7 @@ def test_the_cases_are_those_windows_ran():
     assert list(NATIVE) == CASES
 
 
-@pytest.mark.parametrize("field", DIFFERENT)
+@pytest.mark.parametrize("field", FIELDS)
 def test_the_position_is_where_windows_has_it(results, field):
     different = set()
     for number, case in enumerate(CASES):
@@ -135,4 +149,4 @@ def test_the_position_is_where_windows_has_it(results, field):
             native, ours = defined_bytes(bytes.fromhex(native)), bytes.fromhex(ours)
         if native is not None and ours != native:
             different.add(number)
-    assert different == DIFFERENT[field]
+    assert not different
