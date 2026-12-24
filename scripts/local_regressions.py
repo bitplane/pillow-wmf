@@ -146,6 +146,7 @@ text-spacing
 text-centred
 text-turned-smoothed
 text-turned-spacing
+text-fitted-turned
 vector-slanted-spaced
 bidi-vector-turned-dx
 reading-scaled-parts-dx

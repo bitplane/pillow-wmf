@@ -142,6 +142,9 @@ COMPLEX, DIGIT, NEUTRAL = 1, 2, 4
 # Symbols outside Latin-1 that GDI treats as complex though Unicode calls them
 # neutral: those the East Asian character sets share.
 _COMPLEX_SYMBOLS = frozenset("ˆ˜΄΅·―†‡⁄∞∩≡■─│┌┐└┘├┤┬┴┼")
+# Outside every code page and yet neutral: the en, em and thin spaces and the
+# non-breaking hyphen.
+_NEUTRAL_SPACES = frozenset("\u2002\u2003\u2009\u2011")
 _code_page_characters = None
 
 
@@ -168,7 +171,7 @@ def language_flags(character):
             every = bytes(range(256))
             pages = [page for page, _ in SINGLE_BYTE_CHARSETS.values()] + list(CODECS)
             _code_page_characters = frozenset("".join(decode_single_byte(every, page) for page in pages))
-        if character == "\u2002":
+        if character in _NEUTRAL_SPACES:
             return NEUTRAL
         if character not in _code_page_characters:
             return None

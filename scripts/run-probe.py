@@ -189,6 +189,8 @@ PROBES = {
     "installed-fonts": Probe("probe-windows-installed-fonts.py", ("--output", "installed-fonts"), "installed-fonts"),
     "shaped-text": Probe("probe-windows-shaped-text.py", ("--output", "shaped-text"), "shaped-text"),
     "vertical-faces": Probe("probe-windows-vertical-faces.py", ("--output", "vertical-faces"), "vertical-faces"),
+    "vertical-places": Probe("probe-windows-vertical-places.py", ("--output", "vertical-places"), "vertical-places"),
+    "vertical-boxes": Probe("probe-windows-vertical-boxes.py", ("--output", "vertical-boxes"), "vertical-boxes"),
     "postscript-text": Probe("probe-windows-postscript-text.py", ("--output", "postscript-text"), "postscript-text"),
     "postscript-stems": Probe(
         "probe-windows-postscript-stems.py", ("--output", "postscript-stems"), "postscript-stems"

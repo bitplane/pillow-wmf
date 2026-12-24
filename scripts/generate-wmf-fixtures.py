@@ -20,6 +20,7 @@ import emfplus_version2_fixtures
 import emfplus_wmf_fixtures
 import escape_cases
 import far_box_fixtures
+import fitted_text_cases
 import layout_fixtures
 import palette_fixtures
 import path_boundary_fixtures
@@ -84,6 +85,7 @@ def all_cases():
     yield from turned_text_cases.cases()
     yield from vertical_face_cases.wmf_cases()
     yield from vertical_text_cases.cases()
+    yield from fitted_text_cases.wmf_cases()
     yield from postscript_text_cases.cases()
     yield from pen_integration_fixtures.cases()
     short = Recorder()

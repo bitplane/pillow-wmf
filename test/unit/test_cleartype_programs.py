@@ -65,14 +65,13 @@ def test_corrections_are_for_fonts_that_ask(name, moved):
     assert sides(font) == [moved, 0, 0, 0]
 
 
-@pytest.mark.parametrize(
-    ("flags", "count", "moved"),
-    [*((flags, 1, 0) for flags in (0b11, 0b111, 0b1011, 0b10011)), *((0b11011, n, 8) for n in (1, 7, 8, 9, 100))],
-)
-def test_corrections_of_the_advance_are_for_fonts_as_liberation(flags, count, moved):
-    """The box follows the advance, which is the second point after its own."""
+@pytest.mark.parametrize("flags", [0b11, 0b111, 0b1011, 0b10011, 0b11011])
+@pytest.mark.parametrize("count", [1, 7, 8, 9, 100])
+@pytest.mark.parametrize(("reads", "moved"), [("", 8), ("PUSH[] 0 RCVT[] POP[]", 8), ("PUSH[] 5 GC[0] POP[]", 0)])
+def test_corrections_of_the_advance_are_for_letters_that_do_not_read_places(flags, count, reads, moved):
+    """The box follows the advance, which is the second point after its own. The font's flags don't matter."""
     pairs = f"{DELTA} 5 " + f"{DELTA} 1 " * (count - 1)
-    font = font_with(f"SVTCA[1] PUSH[] {pairs} {count} DELTAP1[] PUSH[] 5 SRP0[] PUSH[] 0 MDRP[00000]")
+    font = font_with(f"SVTCA[1] PUSH[] {pairs} {count} DELTAP1[] PUSH[] 5 SRP0[] PUSH[] 0 MDRP[00000] {reads}")
     font["head"].flags = flags
     font["maxp"].maxStackElements = 2 * count + 8
     assert sides(font) == [moved, 0, 0, 0]

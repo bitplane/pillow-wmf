@@ -1,6 +1,7 @@
 """Font faces: their bytes, what GDI reads from their tables, and their realization at a size."""
 
 import os
+from collections.abc import Mapping
 from copy import copy
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -28,8 +29,10 @@ from .font_scaler import (
     whole_em,
 )
 from .font_tables import (
+    DerivedAdvances,
     Extents,
     LaterTables,
+    LeanedBoxes,
     NumberedFont,
     OutlineBoxes,
     StandardStems,
@@ -194,7 +197,7 @@ class FontFace:
                 boxes = OutlineBoxes(self.data, self.index, self.family, outlines)
                 self.standard_stems = StandardStems.read(font, outlines)
                 self.stem_hints = StemHints(self.data, self.index)
-                self.leaned_spans = Extents(boxes, 2)
+                self.leaned_spans = Extents(LeanedBoxes(boxes), 0)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
             # Black boxes along the baseline: the left side bearing to it plus the box width.
@@ -424,13 +427,17 @@ class FontFace:
         """``answered`` for glyphs that instructions fit after ``TransformedFont`` scales them; None without any."""
         return self.answered if self.hinted and self.truetype else None
 
-    def advances(self, *, bold=False) -> dict[int, int]:
+    def advances(self, *, bold=False) -> Mapping[int, int]:
         """The notional advances, which simulated bold of PostScript outlines makes wider, whatever the em has."""
         return self._bold_advances if bold and not self.truetype else self.design_advances
 
     @cached_property
     def _bold_advances(self):
-        return {index: advance and advance + POSTSCRIPT_BOLD for index, advance in self.design_advances.items()}
+        return DerivedAdvances(self.design_advances, self._bold_advance)
+
+    @staticmethod
+    def _bold_advance(index, advance):
+        return advance and advance + POSTSCRIPT_BOLD
 
     @property
     def vertical_face(self) -> "FontFace | None":
@@ -449,7 +456,7 @@ class FontFace:
                 face.cmap = face.turned.cmap
                 if not self.truetype:
                     face.ascent, face.descent = face.turned.em
-                face.design_advances = face.turned.advances()
+                face.design_advances = DerivedAdvances(self.design_advances, face.turned.advance)
                 vars(face).pop("_bold_advances", None)  # Those of the level face.
                 face.ink_spans, face.ink_heights = (TurnedExtents(face.turned, axis) for axis in (0, 1))
                 self._vertical = face
@@ -605,8 +612,7 @@ class FontFace:
             smoothing=size.smoothing,
             ink_spans=self.ink_spans,
             ink_heights=self.ink_heights,
-            # A quarter turn bounds its bitmaps by the Windows cell.
-            bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent) if quarter else self.bounds,
+            bounds=self._bitmap_bounds(quarter),
             outlined=outlined,
             compatible_widths=not size.natural_widths,
             programs=self._programs,
@@ -614,6 +620,16 @@ class FontFace:
                 size.whole, square=whole_em(size.width, self.units_per_em) == size.whole
             ),
         )
+
+    def _bitmap_bounds(self, quarter):
+        """The box that bounds the bitmaps of a run, turned by a ``quarter`` or not."""
+        if self._typographic:
+            # Glyphs on their side have an em of room at least, from the box's start.
+            left, bottom, right, top = self.bounds
+            return left, bottom, max(right, left + self.units_per_em), top
+        if not quarter:
+            return self.bounds
+        return self.bounds[0], -self.descent, self.bounds[2], self.ascent  # The Windows cell.
 
     def strike(self, matrix, *, smoothing, italic, bold=False) -> Strike | None:
         """The strike drawn through ``matrix``, a notional-to-device matrix as ``TransformedFont`` has it, where it
@@ -786,8 +802,7 @@ class FontFace:
                 oblique=synthetic_italic,
                 embolden=synthetic_bold,
                 blank=blank,
-                # A quarter turn bounds its bitmaps by the Windows cell.
-                bounds=(self.bounds[0], -self.descent, self.bounds[2], self.ascent) if quarter else self.bounds,
+                bounds=self._bitmap_bounds(quarter),
                 outlined=self._fills_outlines(matrix, smoothing),
                 device_metrics=self.device_metrics if self.rounds_scales and not proportional else None,
                 average_width=self.average_width,
@@ -915,7 +930,7 @@ class FontFace:
 
     @property
     def _typographic(self) -> bool:
-        """Whether the cell is an em high, in whole pixels: a vertical face's of PostScript outlines."""
+        """Whether this is a vertical face of PostScript outlines, whose cell is measured from its em and its box."""
         return self.turned is not None and not self.truetype
 
     def _cell(self, size):
@@ -923,12 +938,10 @@ class FontFace:
         vertical = self._per_unit(size.height)
         cell = rounded(self.ascent * vertical), -rounded(self.descent * vertical)
         if not self.truetype:
-            # The height is rounded as a whole. One part is rounded on its own and leaves the other the rest.
-            scale = Fraction(size.height) / self.units_per_em
+            # The height is rounded as a whole, at an em of whole pixels. What is below the baseline is rounded on its
+            # own and leaves the ascent the rest.
+            scale = Fraction(size.whole, self.units_per_em)
             height = rounded((self.ascent + self.descent) * scale)
-            if self.turned:
-                ascent = rounded(self.ascent * scale)
-                return ascent, height - ascent
             # Below the baseline halves go up, but only those that single precision leaves exact.
             descent = -rounded(Fraction(float32(-self.descent * float32(scale))))
             return height - descent, descent

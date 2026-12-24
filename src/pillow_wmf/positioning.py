@@ -42,6 +42,8 @@ class Positions(OpenTypeLayout):
     TAG, EXTENSION, RULE, RECORD = "GPOS", 9, "Pos", "PosLookupRecord"
     # Whether the glyphs stand upright in vertical text.
     UPRIGHT = False
+    # Whether marks keep their advances, unless whoever asks says so.
+    WIDE_MARKS = False
 
     def __init__(self, font, scripts=None):
         store = getattr(font["GDEF"].table, "VarStore", None) if "GDEF" in font else None
@@ -161,7 +163,7 @@ class Positions(OpenTypeLayout):
         font units, under "widths" of ``found``.
         """
         run = (_UprightRun if self.UPRIGHT else _Run)(
-            entries, advances, size, self.units_per_em, backward=backward, wide_marks=wide_marks
+            entries, advances, size, self.units_per_em, backward=backward, wide_marks=wide_marks or self.WIDE_MARKS
         )
         for index in sorted(self.enabled() if lookups is None else lookups):
             lookup, position = self.lookups[index], 0
@@ -348,10 +350,10 @@ class _Run(list):
         leaving, entering = self._anchor(leaving), self._anchor(entering)
         still = later if moving == earlier else earlier
         between = self.advances.between(earlier + 1, later)
-        advance = (
-            entering[0] - leaving[0] - between + (self.places[still][0] if still == later else -self.places[still][0])
-        )
-        self.advances.add(later, advance - self.advances[later])
+        width = entering[0] - leaving[0] + (self.places[still][0] if still == later else -self.places[still][0])
+        # The glyph that is further left makes room for the other.
+        changing, width = (later, width) if self.backward else (earlier, -width)
+        self.advances.add(changing, width - between - self.advances[changing])
         level = leaving[1] - entering[1]
         self._join(earlier, later, moving, self.places[still][1] + (level if moving == later else -level))
 

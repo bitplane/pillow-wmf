@@ -65,6 +65,7 @@ import emfplus_turned_fixtures
 import emfplus_version2_fixtures
 import escapement_fixtures
 import extreme_emf_cases
+import fitted_text_cases
 import font_edge_fixtures
 import frame_micrometre_fixtures
 import half_pixel_fixtures
@@ -74,6 +75,7 @@ import malformed_emf_cases
 import moves_fixtures
 import overlap_fixtures
 import pal_indices_pattern_cases
+import parts_fixtures
 import rare_form_fixtures
 import samples_fixtures
 import saved_image_fixtures
@@ -456,12 +458,14 @@ def drawings():
     yield from centred_text_cases.emf_cases()
     yield from turned_text_cases.emf_cases()
     yield from level_text_cases.emf_cases()
+    yield from fitted_text_cases.emf_cases()
     yield from large_arc_fixtures.cases()
     yield from composite_fixtures.cases()
     yield from samples_fixtures.cases()
     yield from moves_fixtures.cases()
     yield from across_fixtures.cases()
     yield from advance_fixtures.cases()
+    yield from parts_fixtures.cases()
     yield from overlap_fixtures.cases()
     yield from emfplus_overlap_fixtures.cases()
     yield from emfplus_edge_fixtures.cases()

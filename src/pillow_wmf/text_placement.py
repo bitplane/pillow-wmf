@@ -781,6 +781,12 @@ class _Run:
             for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True)
             if glyph.size[0] and glyph.covered
         ]
+        # A blank glyph is one pixel after the start; where the text goes back over the page, some have it before.
+        inks += [
+            start + rounded(pen) - 1
+            for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True)
+            if self.quarters and glyph.source is not None and glyph.source.blank_begins_before(glyph.index)
+        ]
         return min([start, *inks])
 
     # Underline and strikeout.
@@ -946,7 +952,7 @@ class _ExplicitRun(_Run):
         dx, dy = self.strike.driver_drop(self.alignment.vertical)
         advances = [advance + self.extra for advance in self.advances]
         unit = self.strike.baseline_unit(self.transform) * float(self.scale)
-        return self.strike.placed_layout(self.widths, (advances, unit), self.alignment, self.escapement, (-dx, -dy))
+        return self.strike.placed_layout(self.widths, (advances, unit), self.alignment, (-dx, -dy))
 
     @property
     def advance_vector(self):
