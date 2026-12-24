@@ -54,23 +54,30 @@ class Omissions:
         return tuple(self._omissions)
 
 
+def saved_index(level: int, count: int) -> int | None:
+    """Which of ``count`` saved states a RestoreDC names: from the first if positive, else from the last."""
+    index = level - 1 if level > 0 else count + level
+    return index if level and 0 <= index < count else None
+
+
 class SaveLevels:
-    """A file's save levels beside the backend's own identifiers.
+    """A file's save levels beside the backend's own identifiers, each with the player's state at the time.
 
     File levels count every save record, including those the backend omitted.
     Backend levels do not, and can also retain frames left by a restore the
     backend rejected. Restores are addressed by file level and translated.
     """
 
-    MISSING = object()
-
     def __init__(self):
-        self._file: list[int | None] = []
+        self._file: list[tuple[int | None, object]] = []
         self._backend: dict[int, int] = {}  # The position of each identifier, from the outermost level.
 
-    def save(self) -> None:
+    def __len__(self) -> int:
+        return len(self._file)
+
+    def save(self, state: object = None) -> None:
         """Open a file level; it stays unsupported until ``saved`` records a result."""
-        self._file.append(None)
+        self._file.append((None, state))
 
     def saved(self, identifier) -> bool:
         """Record the backend's identifier for the newest level, if it is valid."""
@@ -81,23 +88,23 @@ class SaveLevels:
             or identifier in self._backend
         ):
             return False
-        self._file[-1] = identifier
+        self._file[-1] = identifier, self._file[-1][1]
         self._backend[identifier] = len(self._backend)
         return True
 
-    def restore(self, level: int):
+    def restore(self, level: int) -> tuple[int | None, object] | None:
         """Pop file levels down to ``level``: absolute if positive, else relative.
 
-        Returns ``MISSING`` for a level the file never reached, leaving the
-        levels untouched; otherwise the backend identifier, or ``None`` when
-        that save was unsupported.
+        Returns the backend identifier, or ``None`` when that save was
+        unsupported, and the state it was saved with. For a level the file
+        never reached it returns ``None`` alone, leaving the levels untouched.
         """
-        target = level if level > 0 else len(self._file) + level + 1
-        if level == 0 or target < 1 or target > len(self._file):
-            return self.MISSING
-        identifier = self._file[target - 1]
-        del self._file[target - 1 :]
-        return identifier
+        index = saved_index(level, len(self._file))
+        if index is None:
+            return None
+        saved = self._file[index]
+        del self._file[index:]
+        return saved
 
     def backend_level(self, identifier: int, level: int) -> int:
         """The backend's reference for a restore the file addressed as ``level``."""

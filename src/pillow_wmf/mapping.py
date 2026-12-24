@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from fractions import Fraction
 from math import floor, hypot, isfinite
+from typing import Self
 
 from .constants import (
     GM_ADVANCED,
@@ -149,6 +150,11 @@ class Mapping:
     # Whether MM_ISOTROPIC extents were set since the page was last used,
     # which is when GDI makes its units square.
     unsquared: bool = False
+
+    @classmethod
+    def pixels(cls, **options) -> Self:
+        """A page whose units are the pixels of the device, as MM_TEXT's are."""
+        return cls(mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), **options)
 
     @property
     def rtl(self):

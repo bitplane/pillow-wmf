@@ -15,7 +15,7 @@ extents from the header's millimetre size, not from a display's DPI.
 from copy import copy
 from fractions import Fraction
 
-from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT
+from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC
 from ..mapping import IDENTITY_TRANSFORM, Mapping, ReferenceDevice
 from ..numeric import float32
 from ..playback import PlaybackError
@@ -144,16 +144,9 @@ class PlaybackTransform:
         # Playback realizes a right-to-left layout in the hidden DC's page,
         # mirrored about the metafile's reference device width as a DC
         # mirrors its window origin; the target's own layout is unchanged.
-        self.page = MetafilePage(
-            mode=MM_TEXT,
-            window_extent=(1, 1),
-            viewport_extent=(1, 1),
-            device=device,
-            surface_width=header.device[0],
-        )
+        self.page = MetafilePage.pixels(device=device, surface_width=header.device[0])
         self.world: Transform = IDENTITY_TRANSFORM
         self.device: Transform = self.fit
-        self._saved: list[tuple[MetafilePage, Transform, Transform]] = []
 
     def matrix(self) -> Transform | None:
         """The hidden DC's world-to-device transform times the fit; None when that overflows.
@@ -173,15 +166,12 @@ class PlaybackTransform:
         page.world = self.world
         return page.device_point(x, y)
 
-    def save(self) -> None:
-        self._saved.append((copy(self.page), self.world, self.device))
+    def state(self) -> tuple[MetafilePage, Transform, Transform]:
+        """What a save level keeps, for ``restore`` to return to once."""
+        return copy(self.page), self.world, self.device
 
-    def restore(self, level: int) -> None:
-        """Restore a relative level the file reached; others leave the state unchanged."""
-        if level >= 0 or -level > len(self._saved):
-            return
-        self.page, self.world, self.device = self._saved[level]
-        del self._saved[level:]
+    def restore(self, state: tuple[MetafilePage, Transform, Transform]) -> None:
+        self.page, self.world, self.device = state
 
     def apply(self, record) -> bool:
         """Follow a mapping record; whether playback sets the target's transform, be it to what it was."""

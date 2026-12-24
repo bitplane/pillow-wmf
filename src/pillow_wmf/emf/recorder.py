@@ -374,7 +374,7 @@ class Recorder(TraceContext):
         self.device = device
         self.micrometres = device.micrometres
         self.records: list = []
-        mapping = Mapping(mode=MM_TEXT, window_extent=(1, 1), viewport_extent=(1, 1), device=device)
+        mapping = Mapping.pixels(device=device)
         mapping.surface_width = device.pixels[0]
         self._state = _State(mapping)
         # What changing the clip region may cost.

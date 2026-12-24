@@ -21,8 +21,18 @@ from pillow_wmf import (
     render,
 )
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.emf import FormatError, LogFont, Metafile, UnknownRecord, bitmaps, fixed, text, variable
-from pillow_wmf.emf.player import embedded_metafile, fitted_rectangles, play, turned_region
+from pillow_wmf.emf import (
+    RECORD_CLASSES,
+    FormatError,
+    LogFont,
+    Metafile,
+    UnknownRecord,
+    bitmaps,
+    fixed,
+    text,
+    variable,
+)
+from pillow_wmf.emf.player import HANDLERS, embedded_metafile, fitted_rectangles, play, turned_region
 from pillow_wmf.numeric import float32
 from pillow_wmf.objects import (
     BitmapData,
@@ -88,6 +98,10 @@ def run(records, **options):
     omissions = play(Metafile.build(records, frame=UNIT_FRAME), trace, rect=(0, 0, 128, 128), **options)
     assert trace.calls[:2] == PREAMBLE
     return after_reset(trace.calls[2:]), omissions
+
+
+def test_every_type_of_record_has_a_handler():
+    assert HANDLERS.keys() == set(RECORD_CLASSES.values()) - {variable.Eof}
 
 
 def test_state_and_drawing_records_translate_to_gdi_calls():
