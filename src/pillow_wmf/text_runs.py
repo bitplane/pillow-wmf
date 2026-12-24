@@ -21,7 +21,6 @@ from .constants import (
 )
 from .face_metrics import character_glyph
 from .font_scaler import driver_matrix, fix
-from .font_weight import simulates_bold
 from .freetype_face import UnrealizedFont
 from .mapping import round_half_away, rounded
 from .numeric import float32, round_away
@@ -210,6 +209,7 @@ class TextRuns(TextRealization):
                 and abs(sx) != abs(sy)
             ),
             measured=self.measuring,
+            grows=not self.mapping.rotated and min(self.mapping.linear_scale) > 0,
             part=part,
             whole_advances=face.whole_advances,
             # GDI rounds the logical extent of a run of glyph indices, or of characters
@@ -500,7 +500,7 @@ class TextRuns(TextRealization):
         # A run that only scales, by its own widths, is decorated to a whole pixel.
         whole = not advances and not rotating
         if whole:
-            advances, apart = mirrored_advances(letters, spaces, math.hypot(*world_baseline)), None
+            advances, apart = mirrored_advances(letters, spaces, math.hypot(*world_baseline), face.whole_advances)
         placed = place_run(
             font,
             letters,
@@ -638,7 +638,7 @@ class TextRuns(TextRealization):
             advance_matrix=advance_matrix,
             unit_matrix=unit_matrix,
             reversed_escapement=advance_matrix is not None and (request.escapement - orientation) % 3600 == 1800,
-            synthetic_bold=simulates_bold(face.weight, request.weight),
+            synthetic_bold=face.emboldened(request.weight),
             synthetic_italic=bool(request.italic) and not face.italic,
             blank=blank,
         )

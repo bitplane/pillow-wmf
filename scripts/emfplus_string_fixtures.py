@@ -87,6 +87,7 @@ from kerning_font import (
 )
 from kerning_font import FAMILY as KERNED
 from kerning_font import HANGUL as HANGUL_FAMILY
+from style_font import CURVED, DRAWN
 from test_font import FAMILY
 from thai_font import PLAIN_THAI, THAI
 
@@ -2258,6 +2259,25 @@ def fallback_lines(sheet):
             sheet.string(text, (2 + 64 * column, 74 + 17 * row, 60, 15), 11.0, family=FALLBACK, **options)
 
 
+def named_styles(sheet):
+    """Styles of variable fonts, with the line's height and, in Arabic, letters that GPOS brings nearer by weight.
+
+    The bold one with lines has no Arabic, whose lines Windows draws a pixel longer than the letters' widths tell.
+    """
+    lines = UNDERLINE | STRIKEOUT
+    cells = (
+        *((DRAWN, style) for style in (0, BOLD, ITALIC, BOLD | ITALIC, lines, BOLD | lines)),
+        *((f"{DRAWN} {name}", style) for name, style in (("Light", 0), ("Light", BOLD), ("Medium", BOLD))),
+        *((f"{DRAWN} {name}", style) for name, style in (("SemiBold", BOLD), ("Condensed", 0), ("Condensed", BOLD))),
+        *((CURVED, style) for style in (0, BOLD, BOLD | ITALIC, BOLD | lines)),
+        *((f"{CURVED} SemiBold", style) for style in (0, BOLD)),
+    )
+    for index, (family, style) in enumerate(cells):
+        rect = (1 + 21 * (index % 6), 1 + 42 * (index // 6), 0, 0)
+        text = "BA" if (family, style) == (DRAWN, BOLD | lines) else "BA\n\u0627\u062f"
+        sheet.string(text, rect, 19.0, style=style, family=family, **TIGHT)
+
+
 def gaps(sheet):
     """Code points unassigned after Thaana's letters, U+0000 and U+FFFF, between letters, from either side."""
     haa, naa, abafili = "\u0780\u07b1\u07a6"
@@ -2465,6 +2485,7 @@ SHEETS = {
     "specials": specials,
     "scripts-without-layout": scripts_without_layout,
     "gaps": gaps,
+    "named-styles": named_styles,
 }
 
 

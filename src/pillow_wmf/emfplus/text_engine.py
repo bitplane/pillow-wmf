@@ -127,6 +127,8 @@ class Text:
         self.face, self.glyphs, self.stage, self.font, self.scale = face, glyphs, stage, font, scale
         self.size = f32(scale * font.em_size) if scale != 1 else font.em_size
         self.bold = bool(font.style & FontStyle.BOLD) and face.weight <= 500
+        # The face that the glyphs come from. Lines have the measures of the other.
+        self.drawn_face = face.thickened if self.bold else face
         self.italic = bool(font.style & FontStyle.ITALIC) and not face.italic
         self.unit = divide(self.size, float(face.units_per_em)) if self.size > 0 else 0.0
 
@@ -293,7 +295,7 @@ class TextEngine:
     def realize(self, text: Text, mode: TextMode) -> Realization | None:
         """How the glyphs of a text are drawn, or None if not at all."""
         realization = realize(
-            text.face,
+            text.drawn_face,
             text.size,
             text.turned,
             mode.smoothing,
@@ -422,7 +424,7 @@ class TextEngine:
 
         A simulated italic slants those of upright characters as any others: across the column, unlike their bitmaps.
         """
-        face = text.face
+        face = text.drawn_face
         key = id(face.data), face.index, text.bold, text.italic
         if key not in self._designs:
             whole = fix(face.units_per_em)

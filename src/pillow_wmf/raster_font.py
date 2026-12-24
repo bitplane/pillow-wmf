@@ -20,6 +20,8 @@ from .glyph import Glyph, GlyphCache, RealizedFont, cleartype_end, cleartype_sta
 from .mapping import rounded
 from .numeric import float32, half_away
 from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
+from .postscript_outline import PlainOutline, covering_samples, paints_touched, postscript_contours
+from .smoothing import GRAY_SAMPLES
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
 from .transformed_font import most_pixels
 
@@ -94,6 +96,8 @@ class RasterFont(RealizedFont):
     # The 16.16 share of y that a simulated italic shears x by.
     slant: int = OBLIQUE
     postscript: bool = False
+    # The stems of a face with PostScript outlines, by glyph; see ``StandardStems``.
+    standard_stems: object = None
     decorations: tuple[tuple[int, int], ...] = ()
     background_cell: tuple[int, int] = (0, 0)
     # What TA_TOP and TA_BOTTOM move a quarter-turned run by.
@@ -124,6 +128,8 @@ class RasterFont(RealizedFont):
     # Upright glyphs keep only the columns from the origin of the font-wide bitmap that head's box sizes: the first
     # and the one past the last, and how far beyond them a glyph may reach before it is dropped instead.
     ink_window: tuple[int, int, int] | None = None
+    # The same for the smoothed glyphs of PostScript outlines.
+    gray_window: tuple[int, int, int] | None = None
     # The same for only the glyphs that lie on their side, in an upright font of a vertical face.
     turned_masks: object = None
     # The transformed font whose outlines text adds to a path.
@@ -198,7 +204,12 @@ class RasterFont(RealizedFont):
         return targets[self.smoothing]
 
     def _scaled_advance(self, index) -> int:
-        return rounded(self.design_advances[index] * self.advance_fixed)
+        scale = self.advance_fixed
+        if self.postscript:
+            # Other than the outlines, the advances are those of an em that is a whole number of pixels wide.
+            units = self.font.units_per_EM
+            scale = Fraction(rounded(scale * units), units)
+        return rounded(self.design_advances[index] * scale)
 
     def _advance(self, index):
         """A glyph's advance in pixels without simulated styles, and the transformed font that draws it unsmoothed,
@@ -255,8 +266,14 @@ class RasterFont(RealizedFont):
             sampled_end = self._sampled_end(index, self.hinted and (masks is None or masks is not self.plain_masks))
         if self.smoothing and not (bold and italic) and self.pixels_per_em and not self.hinted:
             samples = self._driver_samples(index)
+        plain = None
+        if self.postscript:
+            load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+            plain = PlainOutline.of(self.font.glyph.outline)
         self._load_placed(index, self._target)
         slot = self.font.glyph
+        if plain is not None:
+            samples = self._postscript_samples(plain, slot.outline.points, ppem), (0, 0)
         # The pixels that the glyph touches before bold is simulated.
         slope = self.slant / 0x10000 * italic
         xs = [x + slope * y for x, y in slot.outline.points] or [0]
@@ -286,8 +303,8 @@ class RasterFont(RealizedFont):
         if (max(1, bounds.xMax - bounds.xMin) + padding) * max(1, bounds.yMax - bounds.yMin) > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         channels = 3 if cleartype else 1
-        size, bearing, pixels = self._mask(index, samples, masks, ppem, max_pixels)
-        if repeats and pixels:
+        size, bearing, pixels = self._mask(index, samples, masks, ppem, max_pixels, repeats)
+        if repeats and pixels and not self.smoothing:
             image = repeated(Image.frombytes("L", size, pixels), repeats)
             size, pixels = image.size, image.tobytes()
         size, bearing, pixels = _within_cell(size, bearing, pixels, channels, self.ascent, self.descent, ppem)
@@ -331,8 +348,9 @@ class RasterFont(RealizedFont):
             smoothing=self.smoothing,
         )
 
-    def _mask(self, index, samples, masks, ppem, max_pixels):
-        """The size, bearing and pixels of the glyph in the slot; ``samples`` stand in for its outline."""
+    def _mask(self, index, samples, masks, ppem, max_pixels, repeats):
+        """The size, bearing and pixels of the glyph in the slot; ``samples`` stand in for its outline. Smoothed ones
+        have the ``repeats`` of simulated bold."""
         if self.blank:
             return (0, 0), (0, 0), b""
         slot = self.font.glyph
@@ -346,9 +364,13 @@ class RasterFont(RealizedFont):
         source = self.path_outlines
         across, italic = self.font.size.x_ppem, self.synthetic_italic
         stretched = italic or not self.square_em
-        control = dropout_control(source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched)
+        control = {"postscript": True, "touched": self._touched(ppem)}
+        if not self.postscript:
+            control = dropout_control(
+                source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched
+            )
         if not self.smoothing:
-            contours = device_contours(slot.outline, cleartype=False)
+            contours = device_contours(slot.outline, cleartype=False) if samples is None else samples[0]
             mask = pixel_mask(scan_outline(contours, closed=True, **control), index, max_pixels)
             return mask.size, mask.bearing, mask.pixels
         # Smoothed ink is sampled as GDI samples it.
@@ -361,9 +383,31 @@ class RasterFont(RealizedFont):
             **control,
             rows=self.cleartype_rows,
             bold=bold,
-            # ClearType's columns are cut before they are filtered.
-            window=self.ink_window if cleartype else None,
+            window=self._smoothed_window(),
+            covering=covering_samples(self.standard_stems[index], self.advance_fixed) if self.postscript else None,
+            repeats=repeats,
         )
+
+    def _postscript_samples(self, plain, fitted, ppem):
+        """The contours that a glyph with a PostScript outline is scanned from, whose points FreeType's hints moved to
+        ``fitted``."""
+        across, down = Fraction(self.advance_fixed), Fraction(ppem, self.font.units_per_EM)
+        lean = Fraction(self.slant * self.synthetic_italic, 0x10000)
+        samples = GRAY_SAMPLES if self.smoothing else 1
+        return postscript_contours(
+            plain, (across, down * lean, 0, -down), samples, touched=self._touched(ppem), fitted=fitted
+        )
+
+    def _touched(self, ppem) -> bool:
+        """Whether glyphs with PostScript outlines cover all that they touch."""
+        return paints_touched(ppem, GRAY_SAMPLES if self.smoothing else 1)
+
+    def _smoothed_window(self):
+        """The columns that smoothed glyphs are cut to before they become levels."""
+        if self.postscript:
+            return self.gray_window
+        # ClearType's columns are cut before they are filtered.
+        return self.ink_window if self.smoothing == "cleartype" else None
 
     def _strike_glyph(self, index, advance, max_pixels) -> Glyph | None:
         """The glyph as the strike has it, advancing by ``advance``; None where the font has no strike or the
@@ -452,11 +496,11 @@ class RasterFont(RealizedFont):
         units = self.design_advances[index]
         if self.escapement % 900:
             advance = units * Fraction(self.advance_scale)
-        elif self.escapement % 1800:
+        elif self.escapement % 1800 and not self.postscript:
             # A quarter turn takes whole pixels of the advance in 28.4, as ``TransformedFont.glyph_advance`` does.
             advance = (half_away(float32(units * float32(16 * self.advance_scale))) + 8) >> 4
         else:
-            advance = rounded(units * self.advance_fixed)
+            advance = self._scaled_advance(index)
         start, end = (Fraction(self.advance_scale) * value for value in source.ink_spans.get(index, (0, 0)))
         ink_span = rounded(start), rounded(end)
         return replace(

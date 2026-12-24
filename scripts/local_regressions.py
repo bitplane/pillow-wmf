@@ -121,6 +121,8 @@ text-lone-alignment
 text-turned-cell-heights
 text-turned-cell-alignment
 text-slanted-cell-sizes
+text-postscript-outlines
+text-postscript-sizes
 text-vertical-faces
 text-vertical-aligned
 text-vertical-spaced
@@ -139,6 +141,7 @@ vector-vertical-bidi
 vector-vertical-apart-bidi
 text-slanted-spaced
 text-spacing
+text-centred
 vector-slanted-spaced
 bidi-vector-turned-dx
 reading-scaled-parts-dx

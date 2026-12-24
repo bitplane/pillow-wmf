@@ -9,6 +9,7 @@ of text need, are measured one by one.
 import struct
 import zlib
 from contextlib import contextmanager
+from dataclasses import dataclass
 from io import BytesIO
 from itertools import pairwise
 from threading import Lock
@@ -46,6 +47,19 @@ def reading_font():
         raise
     except (*FONT_ERRORS, AttributeError, TypeError, OverflowError, EOFError, zlib.error) as error:
         raise FormatError(f"The font cannot be read: {error!r}") from error
+
+
+def font_number(index: int) -> int:
+    """A font's place in its file. As in FreeType, the bits above it are the number of a named style, from 1."""
+    return index & 0xFFFF
+
+
+def style_location(font: TTFont, number: int) -> dict[str, float]:
+    """Where a named style of a variable font is on each of its axes, which it cannot leave."""
+    coordinates = font["fvar"].instances[number - 1].coordinates
+    return {
+        axis.axisTag: min(max(coordinates[axis.axisTag], axis.minValue), axis.maxValue) for axis in font["fvar"].axes
+    }
 
 
 class NumberedFont(TTFont):
@@ -111,10 +125,52 @@ def post_header(font: TTFont) -> tuple[tuple[int, int], int]:
     return (position, thickness), fixed
 
 
+# The stem of a font that names none, as its smoothed text has it.
+STANDARD_STEM = 50
+
+
 def italic_angle(font: TTFont) -> float:
     """The angle that the font gives itself in degrees, negative if it leans to the right."""
     data = font.reader["post"]
     return struct.unpack_from(">i", data, 4)[0] / 0x10000 if len(data) >= 8 else font["post"].italicAngle
+
+
+@dataclass(frozen=True)
+class StandardStems:
+    """The widths in font units that a font with PostScript outlines gives its upright stems, by glyph."""
+
+    widths: tuple[int, ...] = (STANDARD_STEM,)
+    # The font dictionary that each glyph takes its width from, where there are several.
+    chosen: bytes | tuple[int, ...] = ()
+
+    def __getitem__(self, glyph: int) -> int:
+        chosen = self.chosen[glyph] if glyph < len(self.chosen) else 0
+        return self.widths[chosen] if chosen < len(self.widths) else STANDARD_STEM
+
+    @classmethod
+    def read(cls, font: TTFont, tag: str) -> "StandardStems":
+        """Those of the font's "CFF " or "CFF2" table. Nothing else needs its private dictionaries, so that a font
+        keeps its text where they cannot be read."""
+        try:
+            with reading_font():
+                top = font[tag].cff.topDictIndex[0]
+                if not hasattr(top, "FDArray"):
+                    return cls((_standard_stem(top.Private),))
+                chosen = tuple(top.FDSelect.gidArray) if getattr(top, "FDSelect", None) is not None else ()
+                return cls(tuple(_standard_stem(member.Private) for member in top.FDArray), chosen)
+        except FormatError:
+            return cls()
+
+
+def _standard_stem(private) -> int:
+    """A private dictionary's StdVW, or StdHW without it."""
+    for name in ("StdVW", "StdHW"):
+        width = getattr(private, name, None)
+        if isinstance(width, list):
+            width = width[0] if width else 0  # The default instance's, of a variable font.
+        if width and width > 0:
+            return min(width, 0x7FFF)  # A damaged one can be infinite.
+    return STANDARD_STEM
 
 
 def has_symbol_map(font: TTFont) -> bool:
@@ -337,17 +393,19 @@ class OutlineBoxes(_Boxes):
         """The left side bearing and the bounds of a glyph; None without ink."""
         with self._lock:  # Drawing an outline parses it in place.
             if self._opened is None:
-                font = TTFont(BytesIO(self._file), fontNumber=self._index, lazy=True)
+                font = TTFont(BytesIO(self._file), fontNumber=font_number(self._index), lazy=True)
+                number = self._index >> 16
+                location = style_location(font, number) if number else None
                 if "vmtx" in font:
                     del font["vmtx"]  # fontTools would read it along, but these boxes need nothing of it.
-                self._opened = font.getGlyphOrder(), font.getGlyphSet(), font["hmtx"]
+                self._opened = font.getGlyphOrder(), font.getGlyphSet(location=location), font["hmtx"]
             names, glyphs, metrics = self._opened
             if not 0 <= index < len(names):
                 return None
             name, pen = names[index], BoundsPen(glyphs)
             outline = glyphs.charStrings[name]
             outline.outlineExtractor = _Outline
-            outline.draw(pen)
+            outline.draw(pen, glyphs.blender)
             return None if pen.bounds is None else (metrics[name][1], tuple(round(value) for value in pen.bounds))
 
 

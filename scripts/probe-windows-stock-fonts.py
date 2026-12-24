@@ -10,6 +10,10 @@ the names of the stock fonts installed. A picture is written only where the
 font file that GDI selected is one of those, byte for byte.
 
 ``record`` lines hold whole EMF recordings of "Hello World" in each font.
+
+``--fixed-pitch`` instead prints the widths of a run in fixed-pitch fonts, as
+GDI measures and records them, and the strikes of bitmap fonts asked for by
+name at up to twelve times their size.
 """
 
 import argparse
@@ -33,6 +37,7 @@ COMPATIBLE, ADVANCED = 1, 2
 MM_LOMETRIC, MM_ANISOTROPIC = 2, 8
 GGO_METRICS, GGO_NATIVE, GGO_UNHINTED = 0, 2, 0x100
 GDI_ERROR = 0xFFFFFFFF
+EMR_EXTTEXTOUTW = 84
 COSINE, SINE = 0.8660254, 0.5
 BYTE = ctypes.c_ubyte
 
@@ -327,6 +332,113 @@ def widths(font):
         return list(values)
 
 
+def recorded_widths(data):
+    """The advances of the one text record of an EMF."""
+    at = 0
+    while at < len(data):
+        kind, size = struct.unpack_from("<2I", data, at)
+        if kind == EMR_EXTTEXTOUTW:
+            count = struct.unpack_from("<I", data, at + 44)[0]
+            return struct.unpack_from(f"<{count}i", data, at + struct.unpack_from("<I", data, at + 72)[0])
+        at += size
+    raise ValueError("The recording holds no text")
+
+
+def fixed_pitch(font, page, extra, justification):
+    """How GDI measures "Hello World" in a font on a page, and the widths that it records."""
+    text, request = "Hello World", LogFont(charset=1, **font)
+    with reference_surface(128, 128) as (gdi, dc, _):
+        native = Native(gdi)
+        set_extra = bind(gdi, "SetTextCharacterExtra", integer, ptr, integer)
+        justify = bind(gdi, "SetTextJustification", boolean, ptr, integer, integer)
+        handle = check(native.create_font(ctypes.byref(request)), "CreateFontIndirectW")
+        recorder = check(native.create_emf(dc, None, None, None), "CreateEnhMetaFileW")
+        for target in (dc, recorder):
+            check(native.select(target, handle), "SelectObject")
+            native.set_page(target, page)
+            set_extra(target, extra)
+            check(justify(target, *justification), "SetTextJustification")
+        metric, partial, size = TextMetric(), (integer * len(text))(), wintypes.SIZE()
+        check(native.metrics(dc, ctypes.byref(metric)), "GetTextMetricsW")
+        check(native.extent(dc, text, len(text), 0, None, partial, ctypes.byref(size)), "GetTextExtentExPointW")
+        check(native.text_out(recorder, 0, 0, text, len(text)), "TextOutW")
+        metafile = check(native.close_emf(recorder), "CloseEnhMetaFile")
+        buffer = ctypes.create_string_buffer(native.get_bits(metafile, 0, None))
+        native.get_bits(metafile, len(buffer), buffer)
+        native.delete_emf(metafile)
+        native.select(dc, native.stock(13))
+        native.delete(handle)
+    metrics = (metric.height, metric.average, metric.maximum, metric.pitch_and_family)
+    return {"metrics": metrics, "extent": size.cx, "partial": list(partial), "recorded": recorded_widths(buffer.raw)}
+
+
+def named_strikes(face, quality, wide, weight):
+    """The face, cell height and average width of a font asked for by name, at each half of a scale up to 12."""
+    found = []
+    with reference_surface(8, 8) as (gdi, dc, _):
+        native = Native(gdi)
+        for halves in range(1, 25):
+            request = LogFont(height=8 * halves, width=4 * halves if wide else 0, weight=weight, quality=quality)
+            request.charset, request.face = 1, face
+            handle = check(native.create_font(ctypes.byref(request)), "CreateFontIndirectW")
+            previous, metric, name = native.select(dc, handle), TextMetric(), ctypes.create_unicode_buffer(64)
+            check(native.metrics(dc, ctypes.byref(metric)), "GetTextMetricsW")
+            check(native.face(dc, len(name), name), "GetTextFaceW")
+            native.select(dc, previous)
+            native.delete(handle)
+            found.append((8 * halves, name.value, metric.height, metric.average))
+    return found
+
+
+def main_fixed_pitch(output, report):
+    from raster_font import FIXED_FAMILY, STRIKES, fnt_bytes, fon_bytes, strike_glyphs, variant_modules
+
+    for face in ("System", "Fixedsys", "Terminal", "Courier", "MS Sans Serif", "MS Serif", "Small Fonts"):
+        for quality in (0, 2):
+            for wide in (False, True):
+                report(
+                    "named", {"case": f"{face}-{quality}-{wide}", "strikes": named_strikes(face, quality, wide, 400)}
+                )
+    height, ascent, leading = STRIKES[0]
+    glyphs = strike_glyphs(height, ascent, leading)
+    paths = [output / "variants.fon", output / "system.fon"]
+    paths[0].write_bytes(variant_modules()["variants.fon"])
+    paths[1].write_bytes(
+        fon_bytes([fnt_bytes(glyphs, face="System", ascent=ascent, internal_leading=leading)], module="System")
+    )
+    with private_fonts(paths[1:]):
+        for quality in (0, 2):
+            report("named", {"case": f"own-System-{quality}", "strikes": named_strikes("System", quality, False, 400)})
+    fonts = {
+        "raster": {"face": FIXED_FAMILY, "height": 14},
+        "raster-bold": {"face": FIXED_FAMILY, "height": 14, "weight": 700},
+        "raster-italic": {"face": FIXED_FAMILY, "height": 14, "italic": 1},
+        "raster-proof": {"face": FIXED_FAMILY, "height": 14, "quality": 2},
+        "outline": {"face": "Terminal", "height": -17, "out_precision": 7},
+        "outline-bold": {"face": "Terminal", "height": -17, "weight": 700, "out_precision": 7},
+        "courier-new": {"face": "Courier New", "height": -17},
+        "consolas": {"face": "Consolas", "height": -11},
+        "modern": {"face": "Modern", "height": 14},
+    }
+    shapes = {
+        name: page
+        for name, page in pages().items()
+        if name.removeprefix("a-world-") in ("3", "half", "3-2", "quarter-3", "round-3", "mirror-3", "flip-3")
+    }
+    for mode, letter in ((COMPATIBLE, "c"), (ADVANCED, "a")):
+        for scale in (1, 1.25, 1.5, 1.75, 2.5, 3, 7, 0.75, 0.5, (3, 2), (2, 3), (-3, 3), (3, -3), (-3, -3)):
+            across = scale if isinstance(scale, tuple) else (scale, scale)
+            shapes[f"{letter}-page{across}"] = (mode, across, None, False)
+        shapes[f"{letter}-lometric"] = (mode, MM_LOMETRIC, None, False)
+    with private_fonts([paths[0], FONT_DIR / "terminal.ttf"]):
+        for name, font in fonts.items():
+            for page, setup in shapes.items():
+                spacings = ((0, (0, 0)), (1, (0, 0)), (0, (5, 1))) if name in ("raster", "outline") else ((0, (0, 0)),)
+                for extra, justification in spacings:
+                    case = f"{name}-{page}-{extra}-{justification[0]}"
+                    report("fixed", {"case": case} | fixed_pitch(font, setup, extra, justification))
+
+
 def strikes(font):
     """The cell height and average width that a stock font's copy gets at each quarter of a scale up to 8."""
     found = []
@@ -390,13 +502,17 @@ def wmf_cases():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    output = parser.parse_args().output
+    parser.add_argument("--fixed-pitch", action="store_true", help="measure and record fixed-pitch fonts alone")
+    args = parser.parse_args()
+    output = args.output
     output.mkdir(parents=True, exist_ok=True)
     own = {path.read_bytes() for path in NAMED}
 
     def report(kind, values):
         print(f"{kind} {json.dumps(values)}", flush=True)
 
+    if args.fixed_pitch:
+        return main_fixed_pitch(output, report)
     for font in (10, 11, 12, 13, 16):
         report("strikes", {"case": f"windows-{font}", "strikes": strikes(font)})
     for fonts, context in (("windows", nullcontext()), ("named", private_fonts(NAMED))):
