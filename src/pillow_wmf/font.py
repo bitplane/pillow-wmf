@@ -244,16 +244,13 @@ class FontFace:
         self._lock = Lock()
 
     def listed(self) -> "tuple[FontFace | StyledFace, ...]":
-        """The faces that Windows lists for the font, each family, weight and slant once.
+        """The faces that Windows lists for the font. Of styles with one family, weight and slant GDI takes the first.
 
         A variable font has its named styles in place of the default design. That stays where its family would
         otherwise not be found at all.
         """
-        styles = {}
-        for style in self.styles:
-            styles.setdefault((style.suffix, style.weight, style.italic), StyledFace(self, style))
-        whole = any(not suffix for suffix, _, _ in styles)
-        return tuple(styles.values()) if whole else (self, *styles.values())
+        styles = tuple(StyledFace(self, style) for style in self.styles)
+        return styles if any(not style.suffix for style in self.styles) else (self, *styles)
 
     def design(self, number: int) -> "FontFace":
         """The font at the design of a named style, or its default one if that one cannot be used."""

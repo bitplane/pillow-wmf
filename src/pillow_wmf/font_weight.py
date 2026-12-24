@@ -23,3 +23,8 @@ def weight_cost(weight, requested, *, bold_from=inf) -> int:
 def mapper_weight_cost(weight, requested, *, bold_from=inf) -> int:
     """The mapper's penalty for a face's weight: 73/256 of ``weight_cost``, rounded down."""
     return weight_cost(weight, requested, bold_from=bold_from) * 73 >> 8
+
+
+def mapper_slant_cost(italic, requested) -> int:
+    """The mapper's penalty for a face's slant: little, so that an upright face of the right weight is slanted instead."""
+    return 0 if italic == requested else 1 if requested else 4
