@@ -8,7 +8,8 @@ import pytest
 from pillow_wmf import FontFace
 from pillow_wmf.font_queries import controls_scan, deciding
 from pillow_wmf.freetype_face import dropout_control
-from pillow_wmf.outline_scan import scan_outline
+from pillow_wmf.outline_scan import scan_outline, smoothed_mask
+from pillow_wmf.smoothing import GRAY_SAMPLES
 
 FONTS = Path(__file__).resolve().parents[2] / "test/fonts"
 PLAIN, SIZED, SMART = ((FONTS / name).read_bytes() for name in ("stubs.ttf", "stubs-sized.ttf", "stubs-smart.ttf"))
@@ -223,6 +224,20 @@ def test_smart_dropout_control_takes_the_pixel_nearer_the_middle(left, right, co
     bar = [(y, 320 - x) for x, y in stem]
     nearer = scan_outline([bar, *SQUARES], closed=True, smart=True)
     assert nearer == {(row, 4 - column) for row in (1, 2, 3)} | SQUARE_PIXELS
+
+
+@pytest.mark.parametrize(("smoothing", "moves"), [("gray", True), ("cleartype", False)])
+def test_cleartype_has_no_smart_dropout_control_down_the_columns(smoothing, moves):
+    """A bar between two rows of samples, nearer to the upper one, beside a stem that makes room for both."""
+    samples = 1 if smoothing == "cleartype" else GRAY_SAMPLES
+    boxes = (0, 229, 320, 278), (512, 0, 768, 512)
+
+    def corners(left, top, right, bottom):
+        return (left, top), (right, top), (right, bottom), (left, bottom)
+
+    shape = [[(x, Fraction(y, samples)) for x, y in corners(*box)] for box in boxes]
+    plain, smart = (smoothed_mask(shape, smoothing, closed=True, dropout=True, smart=smart) for smart in (False, True))
+    assert (plain != smart) == moves
 
 
 @pytest.mark.parametrize(

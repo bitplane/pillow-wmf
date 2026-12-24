@@ -404,8 +404,9 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, sca
     already covered is left alone; rows go first, then each column from the
     top. ``dropout`` false skips that step, and ``stubs`` false leaves out the
     stretches at a tip of the glyph (see ``dropout_control``). With ``smart`` the
-    pixel is the one whose centre is nearer to the middle of the stretch. ``scale``
-    multiplies the points across and down first.
+    pixel is the one whose centre is nearer to the middle of the stretch; "rows"
+    leaves the columns' stretches as they are without it. ``scale`` multiplies
+    the points across and down first.
     """
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
@@ -526,7 +527,7 @@ def scan_outline(contours, *, closed, dropout=True, stubs=True, smart=False, sca
             if first is None or not stubs and stub(0, column, first):
                 continue
             if not covered & {(column, first - 1), (column, first)}:
-                nearer = smart and beyond(0, start, end, first) < 0
+                nearer = smart is True and beyond(0, start, end, first) < 0
                 covered.add((column, first - 1 if first > bottom or nearer and first - 1 >= top else first))
     return covered
 
@@ -537,6 +538,8 @@ def smoothed_mask(contours, smoothing, *, closed, dropout, stubs=True, smart=Fal
     ``smoothing``), by the rules of ``scan_outline``; ClearType ``rows`` times a pixel down. Simulated bold smears it by
     ``bold`` (see ``sampled_bold``), and it is cut to a ``window`` of columns (see ``cleartype_levels``)."""
     across, down = (GRAY_SAMPLES, GRAY_SAMPLES) if smoothing == "gray" else (CLEARTYPE_SAMPLES, rows)
+    if smoothing == "cleartype" and smart:
+        smart = "rows"  # As the small ClearType text of real files has it.
     runs = covered_runs(contours, closed=closed, dropout=dropout, stubs=stubs, smart=smart, scale=(across, down))
     if smoothing == "gray":
         return gray_levels(runs, bold, window)
