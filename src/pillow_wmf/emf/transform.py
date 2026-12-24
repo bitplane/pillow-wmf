@@ -63,13 +63,18 @@ def frame_fit(
             raise PlaybackError("EMF picture frame is reversed")
         ratio = f(target + 1) if high == low else divide(target, high - low)
         scale = f(divide(f(f(header.millimetres[axis]) * 100), header.device[axis]) * ratio)
-        origin = f(Fraction(f(rect[axis])) - Fraction(f(f(low) * ratio)))
+        distance = Fraction(f(rect[axis])) - Fraction(f(f(low) * ratio))
+        # What cancels out is a negative zero when rounding goes down, and a file keeps it.
+        origin = f(distance) if distance or rounded is float32 else -0.0
         axes.append((scale, origin))
     (sx, ox), (sy, oy) = axes
     p11, p12, p21, p22, pdx, pdy = parent
     f = float32  # The transforms are combined in the kernel, which always rounds to nearest.
-    fit = [f(p11 * sx), f(p12 * sx), f(p21 * sy), f(p22 * sy)]
-    fit += [f(f(f(p21 * oy) + f(p11 * ox)) + pdx), f(f(f(p22 * oy) + f(p12 * ox)) + pdy)]
+    if parent == IDENTITY_TRANSFORM:
+        fit = [sx, 0.0, 0.0, sy, ox, oy]
+    else:
+        fit = [f(p11 * sx), f(p12 * sx), f(p21 * sy), f(p22 * sy)]
+        fit += [f(f(f(p21 * oy) + f(p11 * ox)) + pdx), f(f(f(p22 * oy) + f(p12 * ox)) + pdy)]
     low, high = UNIT_SCALE_BOUNDS
     if not (p12 or p21 or fit[1] or fit[2]) and low <= fit[0] <= high and low <= fit[3] <= high:
         fit[0] = fit[3] = 1.0
