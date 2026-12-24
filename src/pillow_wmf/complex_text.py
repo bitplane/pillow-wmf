@@ -1393,7 +1393,10 @@ class ComplexRun:
                 else cluster
             )
             whole = whole if len(whole) == 1 and strike.cmap.get(ord(whole)) else cluster
-            starts += [len(letters)] * len(cluster)
+            # Such a mark is in the cluster of a letter of Latin, but not in that of one of East Asia.
+            apart = _script(cluster[0]) in _EASTERN and len(whole) == len(cluster)
+            for at, character in enumerate(cluster):
+                starts.append(len(letters) + (at if apart and "\u0300" <= character <= "\u036f" else 0))
             letters += whole
         item = self._shape_plain(strike, "".join(letters), indices, backward)
         item.clusters = [len(letters) - 1 - start for start in starts] if backward else starts
@@ -1408,6 +1411,9 @@ class ComplexRun:
             extents = tuple(accumulate(map(rounded, layout.widths)))
         widths = [after - before for before, after in zip((0, *extents), extents, strict=False)]
         count = len(text)
+        clusters = []
+        for index, character in enumerate(text):
+            clusters.append(clusters[-1] if index and character in _EASTERN_MARKS else index)
         return Item(
             False,
             indices,
@@ -1415,7 +1421,7 @@ class ComplexRun:
             widths,
             [BLANK if character == " " else CHARACTER for character in text],
             [False] * count,
-            list(range(count)),
+            clusters,
             text=text,
             strike=strike,
             width=extents[-1] if layout.size is None else layout.size[0],

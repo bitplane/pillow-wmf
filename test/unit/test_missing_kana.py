@@ -109,13 +109,15 @@ def test_a_bitmap_font_without_a_space_opens_with_nothing(name, fonts):
 
 
 @pytest.mark.parametrize(
-    ("family", "text", "native"),
+    ("stand_in", "family", "text", "native"),
     [
-        ("Bare", "\u304b\u3099B", [16, 16, 22]),
-        ("Bitmap A", "BA\u200eCD", [10, 8, 0, 11, 12]),
-        ("Bitmap Space", "BA\u200eCD", [10, 12, 0, 11, 12]),
+        ("ready", "Bare", "\u304b\u0301B", [32, 18, 22]),
+        ("ready", "Bare", "\u4e00\u0301B", [33, 18, 22]),
+        ("linked", "Bare", "\u304b\u3099B", [16, 16, 22]),
+        ("linked", "Bitmap A", "BA\u200eCD", [10, 8, 0, 11, 12]),
+        ("linked", "Bitmap Space", "BA\u200eCD", [10, 12, 0, 11, 12]),
     ],
 )
-def test_the_advances_are_those_of_the_font_that_draws_each_letter(family, text, native, fonts):
-    context = _context(fonts["linked"], f"{cases.NAME} {family}")
+def test_the_advances_are_those_of_the_font_that_draws_each_letter(stand_in, family, text, native, fonts):
+    context = _context(fonts[stand_in], f"{cases.NAME} {family}")
     assert [*context.measure_text({"x": 0, "y": 0, "text": UnicodeText(text)})[1]] == native
