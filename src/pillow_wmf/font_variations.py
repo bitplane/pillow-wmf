@@ -3,12 +3,16 @@
 What reads a font finds the style's outlines, widths and metrics where those of any other font are.
 """
 
+import struct
 from dataclasses import dataclass, replace
 from io import BytesIO
+from math import inf
 
 from fontTools.misc.roundTools import otRound
 from fontTools.ttLib import newTable
 from fontTools.ttLib.tables.DefaultTable import DefaultTable
+from fontTools.ttLib.tables.otBase import OTTableReader, OTTableWriter
+from fontTools.ttLib.tables.otTables import VarStore
 from fontTools.varLib.builder import buildVarData, buildVarRegionList, buildVarStore
 from fontTools.varLib.varStore import VarStoreInstancer
 
@@ -18,9 +22,14 @@ from .font_tables import NumberedFont, font_number, reading_font, style_location
 # Names that a family's name goes without, as LOGFONT has members for them.
 MEMBERS = frozenset(("regular", "bold", "italic", "bold italic"))
 ELIDABLE = 0x2
-# The most instances times names that are looked at. Fonts have some hundreds of the one and tens of the other.
+# The most that is looked at to name the styles: for each on each axis, all that the font names. Fonts have some
+# thousands.
 COMPARED = 1 << 20
 LAYOUT = ("GDEF", "GSUB", "GPOS", "BASE", "JSTF")
+# What nothing here reads, and fontTools would vary too. Tables in capitals come before their usual ones to it.
+UNUSED = ("STAT", "COLR", "VARC", "GLYF", "GVAR", "LOCA", "MAXP", "HHEA", "HMTX", "VHEA", "VMTX")
+# How the advances vary, which the outlines of a TrueType font say themselves.
+ADVANCES = ("HVAR", "VVAR")
 # The version of a layout table that has other features for some designs.
 VARIED = b"\0\1\0\1"
 
@@ -40,6 +49,10 @@ class NamedStyle:
         """The family of the style in a font whose family has a name."""
         return f"{name} {self.suffix}" if self.suffix else name
 
+    def bold_from(self, truetype: bool) -> float:
+        """The weight from which GDI does not embolden the style."""
+        return 500 if truetype else inf
+
 
 def named_styles(font: NumberedFont) -> tuple[NamedStyle, ...]:
     """The styles that Windows lists for a variable font instead of its default design; none if it lists that alone.
@@ -54,7 +67,7 @@ def named_styles(font: NumberedFont) -> tuple[NamedStyle, ...]:
             table, instances = font["STAT"].table, font["fvar"].instances
             if not table.DesignAxisRecord or not table.AxisValueArray:
                 return ()
-            if len(instances) * len(table.AxisValueArray.AxisValue) > COMPARED:
+            if compared(font) > COMPARED:
                 return ()
             styles = [_style(font, number, style_location(font, number)) for number in range(1, len(instances) + 1)]
             if all(style.suffix for style in styles):
@@ -64,6 +77,13 @@ def named_styles(font: NumberedFont) -> tuple[NamedStyle, ...]:
             return tuple(styles)
     except FormatError:
         return ()
+
+
+def compared(font: NumberedFont) -> int:
+    """How much there is to look at to name the styles of a variable font."""
+    table = font["STAT"].table
+    named = len(table.AxisValueArray.AxisValue) + len(font["name"].names)
+    return len(font["fvar"].instances) * len(table.DesignAxisRecord.Axis) * named
 
 
 def _style(font: NumberedFont, number: int, location: dict[str, float]) -> NamedStyle:
@@ -110,11 +130,10 @@ def _distance(value, place: float) -> float:
     return abs(value.Value - place)
 
 
-def styled(data: bytes, index: int, weight: float | None = None) -> tuple[bytes, int, NamedStyle | None]:
+def styled(data: bytes, index: int) -> tuple[bytes, int, NamedStyle | None]:
     """A font at the design of the style that an index asks for, as plain font data, the index in those, and the style.
 
-    A font without such a style, or that cannot be varied, keeps its default design. ``weight`` moves TrueType
-    outlines along their axis of that.
+    A font without such a style, or that cannot be varied, keeps its default design.
     """
     index, number = font_number(index), index >> 16
     if not number:
@@ -129,9 +148,6 @@ def styled(data: bytes, index: int, weight: float | None = None) -> tuple[bytes,
         try:
             with reading_font():
                 location = style_location(font, number)
-                axis = next((axis for axis in font["fvar"].axes if axis.axisTag == "wght"), None)
-                if weight is not None and axis is not None and "glyf" in font:
-                    location["wght"] = min(max(weight, axis.minValue), axis.maxValue)
                 if all(location[axis.axisTag] == axis.defaultValue for axis in font["fvar"].axes):
                     return data, index, style
                 return *_instance(font, location, number), style
@@ -149,11 +165,11 @@ def _instance(font: NumberedFont, location: dict[str, float], number: int) -> tu
     # Another format would list the names of the glyphs, which have none here.
     post.decompile(b"\0\3\0\0" + font.getTableData("post")[4:32], font)
     font["post"] = post
-    _fix_layout(font, normalized)
     # To take the layout tables apart takes longer than all the others.
     kept = {tag: font.getTableData(tag) for tag in (*LAYOUT, *outlines) if tag in font}
-    for tag in kept:
-        if tag not in ("fvar", "avar"):
+    kept |= _fixed_layout(kept, font, normalized.pinnedLocation())
+    for tag in (*kept, *UNUSED, *(() if outlines else ADVANCES)):
+        if tag in font and tag not in ("fvar", "avar"):
             del font[tag]
     instancer.instantiateVariableFont(
         font, location, inplace=True, overlap=instancer.OverlapMode.KEEP_AND_DONT_SET_FLAGS
@@ -166,20 +182,92 @@ def _instance(font: NumberedFont, location: dict[str, float], number: int) -> tu
     return stream.getvalue(), number << 16 if outlines else 0
 
 
-def _fix_layout(font: NumberedFont, normalized) -> None:
-    """Have the layout tables' variations say the same for every design as they do for one."""
-    if any(tag in font and font.getTableData(tag)[:4] == VARIED for tag in ("GSUB", "GPOS")):
-        from fontTools.varLib.instancer.featureVars import instantiateFeatureVariations
+def _fixed_layout(tables: dict[str, bytes], font: NumberedFont, location: dict[str, float]) -> dict[str, bytes]:
+    """The layout tables whose variations change the design, saying the same for every design as they do for one."""
+    axes = font["fvar"].axes
+    fixed = {
+        tag: _fixed_features(tables[tag], [location[axis.axisTag] for axis in axes])
+        for tag in ("GSUB", "GPOS")
+        if tables.get(tag, b"")[:4] == VARIED
+    }
+    if at := variation_store("GDEF", tables.get("GDEF", b"")):
+        fixed["GDEF"] = _fixed_store(tables["GDEF"], at, font, location)
+    return fixed
 
-        instantiateFeatureVariations(font, normalized)
-    store = getattr(font["GDEF"].table, "VarStore", None) if "GDEF" in font else None
-    if store is None:
-        return
-    deltas = VarStoreInstancer(store, font["fvar"].axes, normalized.pinnedLocation())
-    # GPOS refers to them by their places. The one region does without all of the axes, so it is everywhere.
+
+def _fixed_features(data: bytes, places: list[float]) -> bytes:
+    """A layout table with the features that it has at a place on the axes, and no others."""
+    scripts, features, lookups, varied = struct.unpack_from(">3HI", data, 4)
+    (count,) = struct.unpack_from(">H", data, features)
+    records = [struct.unpack_from(">4sH", data, features + 2 + 6 * index) for index in range(count)]
+    found = {index: features + offset for index, (_, offset) in enumerate(records)}
+    if varied:
+        found |= _alternates(data, varied, places)
+    tables, offsets, end = [], {}, 2 + 6 * count
+    for at in dict.fromkeys(found[index] for index in range(count)):
+        size = 2 * struct.unpack_from(">H", data, at + 2)[0]
+        offsets[at] = end
+        # Without its parameters, which are for people to choose it by.
+        tables.append(b"\0\0" + data[at + 2 : at + 4 + size])
+        end += len(tables[-1])
+        if end > 0xFFFF:
+            raise FormatError("The font has too many features")
+    entries = (struct.pack(">4sH", tag, offsets[found[index]]) for index, (tag, _) in enumerate(records))
+    added = b"".join((struct.pack(">H", count), *entries, *tables))
+    # They go before all else, as an offset to them has 16 bits. Tables count from where they start themselves.
+    header = struct.pack(">2H3H", 1, 0, scripts and scripts + len(added), 14, lookups and lookups + len(added))
+    return header + data[10:14] + added + data[14:]
+
+
+def _alternates(data: bytes, varied: int, places: list[float]) -> dict[int, int]:
+    """Where the features are that others have in their stead at a place on the axes, by the numbers of those."""
+    (records,) = struct.unpack_from(">I", data, varied + 4)
+    for conditions, instead in struct.iter_unpack(">2I", data[varied + 8 : varied + 8 + 8 * records]):
+        if not conditions or _met(data, varied + conditions, places):
+            at = varied + instead
+            (count,) = struct.unpack_from(">H", data, at + 4)
+            each = struct.iter_unpack(">HI", data[at + 6 : at + 6 + 6 * count])
+            return {index: at + offset for index, offset in each} if instead else {}
+    return {}
+
+
+def _met(data: bytes, at: int, places: list[float]) -> bool:
+    """Whether a place on the axes is within all the ranges of a set. One of a kind not known here is not met."""
+    (count,) = struct.unpack_from(">H", data, at)
+    for offset in struct.unpack_from(f">{count}I", data, at + 2):
+        kind, axis, least, most = struct.unpack_from(">2H2h", data, at + offset)
+        if kind != 1 or axis >= len(places) or not least <= round(places[axis] * 0x4000) <= most:
+            return False
+    return True
+
+
+def variation_store(tag: str, data: bytes) -> int:
+    """Where a table has the store of what varies in it, 0 for none."""
+    if tag == "GDEF":
+        return struct.unpack_from(">I", data, 14)[0] if data[:4] == b"\0\1\0\3" else 0
+    if tag == "MVAR":
+        return struct.unpack_from(">H", data, 10)[0]
+    if tag != "avar":
+        return struct.unpack_from(">I", data, 4)[0]
+    if data[:2] < b"\0\2":
+        return 0
+    at = 8
+    for _ in range(struct.unpack_from(">H", data, 6)[0]):
+        at += 2 + 4 * struct.unpack_from(">H", data, at)[0]
+    return struct.unpack_from(">I", data, at + 4)[0]
+
+
+def _fixed_store(data: bytes, at: int, font: NumberedFont, location: dict[str, float]) -> bytes:
+    """A table with another store at its end, that GPOS refers to by the same places."""
+    store = VarStore()
+    store.decompile(OTTableReader(data, offset=at), font)
+    deltas = VarStoreInstancer(store, font["fvar"].axes, location)
+    # The one region does without all of the axes, so it is everywhere.
     fixed = [
-        buildVarData([0], [[otRound(deltas[outer << 16 | inner])] for inner in range(len(data.Item))], optimize=False)
-        for outer, data in enumerate(store.VarData)
+        buildVarData([0], [[otRound(deltas[outer << 16 | inner])] for inner in range(len(part.Item))], optimize=False)
+        for outer, part in enumerate(store.VarData)
     ]
+    writer = OTTableWriter()
     axes = [axis.axisTag for axis in font["fvar"].axes]
-    font["GDEF"].table.VarStore = buildVarStore(buildVarRegionList([{}], axes), fixed)
+    buildVarStore(buildVarRegionList([{}], axes), fixed).compile(writer, font)
+    return data[:14] + struct.pack(">I", len(data)) + data[18:] + writer.getAllData()

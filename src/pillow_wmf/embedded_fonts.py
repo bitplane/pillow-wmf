@@ -16,13 +16,16 @@ from io import BytesIO
 from fontTools.ttLib.sfnt import SFNTReader, readTTCHeader
 
 from .binary import FormatError, Limits, ResourceLimitError
+from .budget import WorkClock
 from .components import DEPTH, Composites
 from .font import FontFace
 from .font_subset import PartialFont
 from .font_tables import NumberedFont, reading_font
 from .freetype_face import FREETYPE, Face
 from .gdi import UnsupportedOperation
+from .limits import POINT_WORK
 from .playback import PlaybackError
+from .style_cost import StyleCost, style_cost
 from .text import FontCollection, FontSubstitution
 
 COLLECTION = b"ttcf"
@@ -105,6 +108,10 @@ class _Read:
     # The parts put together, unless it is a whole font.
     font: PartialFont | None = None
     cost: int = 0
+    # Of the variable fonts among them, by their numbers, how many styles they have and what each takes.
+    styles: dict[int, tuple[int, StyleCost]] = field(default_factory=dict)
+    # Those whose styles are damaged, with the reason.
+    unstyled: dict[int, str] = field(default_factory=dict)
 
 
 def _mapped(table: bytes) -> tuple[int, int]:
@@ -177,8 +184,6 @@ def _named(data: bytes, index: int) -> list[FontFace]:
     """A face, once for each family that text may ask for it by."""
     _check(data, index)
     face = FontFace(data, index=index)
-    # To vary a font can take far longer than its size tells, so one from a file has its default design alone.
-    face.styles = ()
     if face.composites is not None:
         _check_glyphs(face.composites)
     try:
@@ -200,6 +205,41 @@ def _named(data: bytes, index: int) -> list[FontFace]:
         named.family = family
         faces.append(named)
     return faces
+
+
+class _StyleAllowance:
+    """What the named styles of a page's fonts may take: as long as drawing it, and as much memory as one record.
+
+    To vary a font can take far longer than its size tells. One whose styles would all together take more than there is
+    left has its default design alone, whichever of them the page asks for.
+    """
+
+    def __init__(self, limits: Limits, size: int):
+        self._clock = WorkClock(limits.max_geometry_points * POINT_WORK)
+        self._clock.grow(limits.stored(size))
+        self._memory = limits.memory
+
+    def _allows(self, count: int, cost: StyleCost) -> bool:
+        if (count - 1) * cost.kept + cost.peak > self._memory:
+            return False
+        try:
+            self._clock.spend(count * cost.work)
+        except ResourceLimitError:
+            return False
+        self._memory -= count * cost.kept
+        return True
+
+    def unstyled(self, read: _Read) -> dict[int, str]:
+        """The fonts, by their numbers, that cannot have their styles here, with the reason."""
+        slow = (number for number, styles in read.styles.items() if not self._allows(*styles))
+        return read.unstyled | dict.fromkeys(slow, "they would take too long to make")
+
+
+def _plain(face: FontFace) -> FontFace:
+    """A variable font with its default design alone."""
+    face = copy(face)
+    face.styles = ()
+    return face
 
 
 def _checked(font: CarriedFont) -> bytes:
@@ -237,13 +277,18 @@ class FontReader:
             if not font.adds:
                 whole.pop(key, None)  # A font that has been there starts anew.
             whole.setdefault(key, []).append((number, font))
+        allowance = _StyleAllowance(limits, sum(len(font.data) for parts in whole.values() for _, font in parts))
         cost, faces, left_out, known = 0, [], [], {}
         for parts in whole.values():
             key = tuple(font for _, font in parts)
             read = known[key] = self._read.get(key) or self._faces(key, limits)
             cost += read.cost
             _check_cost(cost, limits)
-            faces += read.faces
+            unstyled = allowance.unstyled(read)
+            faces += (_plain(face) if face.index in unstyled else face for face in read.faces)
+            for index, problem in unstyled.items():
+                family = next(face.family for face in read.faces if face.index == index)
+                left_out.append(FontSubstitution(family, family, f"styles of a font in the file left out: {problem}"))
             for place, problem in read.problems.items():
                 number, font = parts[place]
                 left_out.append(FontSubstitution(_name(font, number), "", f"font in the file left out: {problem}"))
@@ -269,6 +314,11 @@ class FontReader:
                 read.cost += FACE * len(faces) + ENTRY * (len(faces[0].design_advances) + len(faces[0].cmap))
                 _check_cost(read.cost, limits)
                 read.faces += faces
+                if count := len({style.number for style in faces[0].styles}):
+                    try:
+                        read.styles[index] = count, style_cost(data, index, len(faces[0].cmap))
+                    except FormatError as error:  # Its default design does without what varies it.
+                        read.unstyled[index] = str(error)
         except ResourceLimitError:
             raise
         except FormatError as error:

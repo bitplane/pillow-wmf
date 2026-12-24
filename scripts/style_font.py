@@ -4,7 +4,7 @@ The letters measure the axes as those of ``axis_font.py`` do: A the weight, B wh
 were a width of 50, 100 and 200 at its least, default and greatest value. The geometry is original and dedicated to
 the public domain under CC0 1.0.
 
-``test/fonts/styles.ttf`` and ``styles.otf`` are the ones that sheets draw. Their lines for underlined and struck out
+``SHEETS`` are the ones in ``test/fonts`` that sheets draw. Their lines for underlined and struck out
 text move and grow with the weight. Alef and dal are the A and the B again, nearer to each other the heavier they are.
 """
 
@@ -64,6 +64,8 @@ class Styled:
     # Other entries for the ``name`` table, and changes to ``OS/2``.
     names: dict = field(default_factory=dict)
     selection: int = 0x40
+    # Whether ``head`` calls it bold, as ``OS/2`` does unless told.
+    bold: bool | None = None
     weight: int = 400
     postscript: bool = False
     # Places to give the instances after the font is built, outside of their axes.
@@ -167,9 +169,56 @@ FONTS = {
         postscript=True,
         drawn=True,
     ),
+    "curved-weights": Styled(
+        "Styles Curved Weights",
+        {"Regular": (400,), "Light": (300,), "Medium": (500,), "SemiBold": (600,), "Bold": (700,)},
+        {"wght": weights(300, 400, 500, 600, 700)},
+        postscript=True,
+    ),
+    "carried": Styled(
+        "Styles Carried",
+        {NAMES[weight]: (weight,) for weight in (400, 300, 600, 700, 900)},
+        {"wght": weights(300, 400, 600, 700, 900)},
+    ),
 }
+BOLD_FLAG = 0x20
+# Fonts of one weight, without axes. In some the flag for bold contradicts the weight.
+STATIC = {
+    f"static-{kind}-{weight}{'-flag' * flagged}".lower(): Styled(
+        f"Styles {kind} {weight}{' Flag' * flagged}",
+        {},
+        axes=(),
+        names={2: "Bold"} if flagged else {},
+        selection=BOLD_FLAG if flagged else 0x40,
+        weight=weight,
+        postscript=kind == "PostScript",
+    )
+    for kind in ("TrueType", "PostScript")
+    for weight, flagged in (
+        *((weight, False) for weight in (400, 450, 500, 550, 600, 650, 700, 800)),
+        *((weight, True) for weight in (400, 550)),
+    )
+}
+# Those of the sheets that show which weights are thickened. The last two are bold by one of the two flags.
+WEIGHTS = {
+    "weight-500.ttf": Styled("Pillow WMF Weight 500", {}, axes=(), weight=500),
+    "weight-600.otf": Styled("Pillow WMF Weight 600", {}, axes=(), weight=600, postscript=True),
+    "weight-700.ttf": Styled("Pillow WMF Weight 700", {}, axes=(), weight=700),
+    "weight-flag-os2.ttf": Styled("Pillow WMF Flag OS2", {}, axes=(), selection=BOLD_FLAG, bold=False),
+    "weight-flag-head.ttf": Styled("Pillow WMF Flag Head", {}, axes=(), bold=True),
+    # Variable ones without a bold style.
+    "weights.ttf": Styled("Pillow WMF Varied", {"Regular": (400,), "Light": (300,)}, {"wght": weights(300, 400)}),
+    "weights.otf": Styled(
+        "Pillow WMF Curved",
+        {"Regular": (400,), "Light": (300,), "Medium": (500,), "SemiBold": (600,)},
+        {"wght": weights(300, 400, 500, 600)},
+        postscript=True,
+    ),
+}
+FONTS |= WEIGHTS
+SHEETS = "styles.ttf", "styles.otf", *WEIGHTS
 FOLDER = Path(__file__).resolve().parents[1] / "test/fonts"
-DRAWN, CURVED = (FONTS[name].family for name in ("styles.ttf", "styles.otf"))
+DRAWN, CURVED = (FONTS[name].family for name in SHEETS[:2])
 KERNING = """
 languagesystem DFLT dflt;
 languagesystem arab dflt;
@@ -190,7 +239,8 @@ def _master(styled, place):
     for number, text in styled.names.items():
         font["name"].setName(text, number, 3, 1, 0x409)
     font["OS/2"].usWeightClass, font["OS/2"].fsSelection = styled.weight, styled.selection
-    font["head"].macStyle = 2 if styled.selection & 1 else 0
+    bold = styled.selection & BOLD_FLAG if styled.bold is None else styled.bold
+    font["head"].macStyle = 2 * bool(styled.selection & 1) | bool(bold)
     if styled.drawn:
         heavier = (measures["wght"] - 400) // 10
         font["post"].underlinePosition, font["post"].underlineThickness = -100 - heavier, 50 + heavier
@@ -201,14 +251,23 @@ def _master(styled, place):
     return font
 
 
+def _bytes(font):
+    stream = BytesIO()
+    font.recalcTimestamp = False
+    font.save(stream)
+    return stream.getvalue()
+
+
 def style_font(key):
-    """The bytes of one of ``FONTS``."""
+    """The bytes of one of ``FONTS`` or ``STATIC``."""
     from fontTools import varLib
     from fontTools.designspaceLib import AxisDescriptor, DesignSpaceDocument, InstanceDescriptor, SourceDescriptor
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.otlLib.builder import buildStatTable
 
-    styled, document = FONTS[key], DesignSpaceDocument()
+    styled, document = (FONTS | STATIC)[key], DesignSpaceDocument()
+    if not styled.axes:
+        return _bytes(_master(styled, ()))
     defaults = tuple(axis[2][1] for axis in styled.axes)
     places = {defaults: None}
     for index, (name, tag, (least, default, most)) in enumerate(styled.axes):
@@ -235,14 +294,11 @@ def style_font(key):
     for instance in font["fvar"].instances:
         if moved := styled.moved.get(font["name"].getDebugName(instance.subfamilyNameID)):
             instance.coordinates = dict(zip((axis[1] for axis in styled.axes), moved, strict=True))
-    stream = BytesIO()
-    font.recalcTimestamp = False
-    font.save(stream)
-    return stream.getvalue()
+    return _bytes(font)
 
 
 def main():
-    for name in ("styles.ttf", "styles.otf"):
+    for name in SHEETS:
         (FOLDER / name).write_bytes(style_font(name))
 
 

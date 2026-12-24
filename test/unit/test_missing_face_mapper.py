@@ -89,9 +89,9 @@ def realized(collection, font):
     face = collection.resolve(font, scale=SCALE)
     if isinstance(face, BitmapFontFace):
         strike = face.choose(font, SCALE)[0]
-        return face.family, strike.pixel_height, simulates_bold(face.weight, font.weight, outline=False)
+        return face.family, strike.pixel_height, simulates_bold(face.weight, font.weight)
     style = " ".join(word for word, used in (("Bold", face.weight >= 700), ("Italic", face.italic)) if used)
-    bold = "+bold" if simulates_bold(face.weight, font.weight) else ""
+    bold = "+bold" if face.emboldened(font.weight) else ""
     return face.family, (style or "Regular") + bold
 
 
@@ -218,7 +218,7 @@ def test_ps_only_realizes_the_system_stock_font(collection, quality):
                     face = collection.resolve(font, scale=SCALE)
                     strike = face.choose(font, SCALE)[0]
                     assert (face.family, strike.pixel_height) == (system["face"], system["height"])
-                    assert simulates_bold(face.weight, font.weight, outline=False) is False
+                    assert simulates_bold(face.weight, font.weight) is False
                     assert (face.weight, bool(font.italic)) == (system["weight"], bool(system["italic"]))
 
 
