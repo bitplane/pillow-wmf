@@ -459,7 +459,7 @@ class SystemFontCollection(FontCollection):
                 entries.append(entry)
                 carrying._loaded[entry] = copy(face) if isinstance(face, FontFace) else face
         carrying.inventory = (*entries, *self.inventory)
-        for known in "_families", "_heaviest", "_alike":
+        for known in "_families", "_weights", "_alike":
             vars(carrying).pop(known, None)
         return carrying
 

@@ -91,7 +91,7 @@ class Probe:
         with emfplus_fonts.installed_fonts(FONTS):
             for family in self.families:
                 with emfplus_fonts.DirectWrite() as write:
-                    print(f"installed {family!r}: {found(family)} file={write.font_file(family)}")
+                    print(f"installed {family!r}: {found(family)} files={write.font_files(family)}")
             self.gdi("during")
         self.gdi("after")
 

@@ -51,6 +51,7 @@ NO_GLYPH = 0xFFFF
 GENERIC_FAMILIES = ("Microsoft Sans Serif", "Arial", "Tahoma")
 LIGHT = 350  # The least weight of a font that DirectWrite makes a bold one of.
 MEDIUM = 500  # The greatest weight of a font that is not one of the bold ones of its family.
+HEAVY = 550  # The greatest weight of a font that DirectWrite makes a bold one of.
 REACH = 2**30  # Pixels from the origin within which anything is drawn.
 SOURCES = 16  # Realized sizes that stay in memory.
 GLYPH_WORK = 1000  # Of a glyph in its place.
@@ -112,7 +113,8 @@ def resolve(fonts: FontCollection, font: Font) -> tuple[FontRequest, FontFace]:
         # The vertical faces are GDI's: to GDI+ their names are those of missing families.
         if face and face.outline and face.turned is None:
             named = replace(request, face_name=family)
-            return request, _slanted(fonts, named, _of_one_name(fonts, named, face))
+            face = _slanted(fonts, named, _of_one_name(fonts, named, face))
+            return request, _bold_italic(fonts, named, face)
     face = fonts.resolve(request)
     return request, face if face.turned is None else fonts.resolve(replace(request, face_name=GENERIC_FAMILIES[0]))
 
@@ -145,6 +147,39 @@ def _slanted(fonts: FontCollection, request: FontRequest, face: FontFace) -> Fon
     if upright.weight <= MEDIUM:
         return upright
     return face if face.default_design is None else face.default_design.in_line_with(face)
+
+
+def _bold_italic(fonts: FontCollection, request: FontRequest, face: FontFace) -> FontFace:
+    """The face for bold italic text that found an italic one, which is an upright one where that comes before it."""
+    if not (request.italic and request.weight > MEDIUM >= face.member.weight and face.member.slope):
+        return face
+    upright = fonts.supplied_face(replace(request, italic=False))
+    if upright.member.slope or upright.member.family != face.member.family:
+        return face
+    upright = _of_one_name(fonts, request, upright)
+    return max(face, upright, key=lambda face: _made(fonts, face))
+
+
+def _made(fonts: FontCollection, face: FontFace) -> tuple[bool, bool]:
+    """Whether what GDI+ takes for bold italic by the name of a face is bold, and whether it is sloped.
+
+    That is a font with both, else a bold one, else a sloped one. Besides the face there are those that DirectWrite makes
+    of it: a bold one of the heaviest in a slope, and oblique ones of the upright fonts that have none beside them, but no
+    bold oblique one where it made that of an oblique font.
+    """
+    own = face.member
+    bold, sloped = own.weight > MEDIUM, own.slope > 0
+    made = [(bold, sloped)]
+    thickened = not bold and _emboldened(fonts, face, True) is not None
+    if thickened:
+        made.append((True, sloped))
+    if not sloped:
+        obliques = fonts.weights(own, 1)
+        if own.weight not in obliques:
+            made.append((bold, True))
+        if thickened and not LIGHT <= max(obliques) <= HEAVY:
+            made.append((True, True))
+    return max(made)
 
 
 def _emboldened(fonts: FontCollection, face: FontFace, italic: bool) -> FontFace | None:
@@ -187,14 +222,17 @@ class Text:
         # A font that says it is bold is left alone, whatever its weight.
         italic = bool(font.style & FontStyle.ITALIC)
         self.bold = bool(font.style & FontStyle.BOLD) and face.member.weight <= MEDIUM and face.bold_from > 0
-        # Whether the thickening makes the advances wider.
+        # Whether the font that lines are measured with is one that DirectWrite made bold.
         heavy = _emboldened(fonts, face, italic) if self.bold else None
         self.wider = heavy is not None
-        # GDI+ takes the file where DirectWrite makes no bold font, and thickens its default design without slanting it.
-        whole = self.bold and not self.wider
+        self.italic = italic and not face.member.slope
+        # GDI+ takes the file where DirectWrite makes no bold font, and thickens its default design.
         # The face that the glyphs come from. Lines have the measures of the other.
-        self.drawn_face = heavy or whole and face.default_design or face
-        self.italic = italic and not face.member.slope and not whole
+        self.drawn_face = heavy or self.bold and face.default_design or face
+        if self.bold and self.italic:
+            bold, sloped = _made(fonts, face)
+            # Of a font that is one of the two but not both, GDI+ takes the file and does what that lacks.
+            self.bold, self.italic = sloped or not bold, bold or not sloped
         # Glyphs become wider with it, but for the PostScript outlines of a default design in place of a style.
         self.drawn_wider = self.bold and (self.wider or self.drawn_face is face or face.truetype)
         self.unit = divide(self.size, float(face.units_per_em)) if self.size > 0 else 0.0
