@@ -154,6 +154,12 @@ def in_one_scan(data: bytes) -> bool:
     return JPEG_PROGRESSIVE not in parts and len(counts) < 2
 
 
+def scanned(data: bytes) -> set[int]:
+    """The names of the components that any scan has."""
+    scans = (data[start:end] for marker, start, end in parts_of(data) if marker == JPEG_SCAN)
+    return {name for scan in scans for name, _ in components_of(scan)}
+
+
 def in_ycbcr(data: bytes) -> bytes:
     """The file with its three samples in YCbCr, whatever it says they mean."""
     headers = b"".join(data[start:end] for marker, start, end in header_segments(data) if marker != JPEG_ADOBE)

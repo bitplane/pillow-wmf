@@ -281,7 +281,8 @@ def read_on(data: bytes, tables: bytes, size: tuple[int, int]) -> bytes:
     ``tables`` is a file of those that are not in this one.
     """
     parts = parts_of(data)
-    if not parts or parts[-1][0] != JPEG_SCAN or parts[-1][2] < len(data):
+    marker, start, end = parts[-1] if parts else (None, 0, 0)
+    if marker != JPEG_SCAN or end < len(data) or start + 2 + int.from_bytes(data[start + 2 : start + 4]) > end:
         return data
     codes, interval, factors = {}, 0, []
     for part in (tables[start:end] for _, start, end in parts_of(tables)), (data[start:end] for _, start, end in parts):

@@ -33,6 +33,7 @@ from .jpeg_files import (
     parts_of,
     samples_of,
     samplings,
+    scanned,
     with_component,
 )
 from .light import COLOR_STEPS, GREY_STEPS
@@ -214,7 +215,8 @@ def _jpeg_pictures(file: bytes, kind: Samples) -> list[Image.Image]:
 
 def _jpeg_picture(file: bytes, *, ycbcr: bool) -> Image.Image:
     sampled = samplings(file)
-    if len(sampled) < 2 or sampled[0] != HALF_HEIGHT:
+    # Without a scan of the others, as in a file that ends early, they are grey, and there is nothing to blend.
+    if len(sampled) < 2 or sampled[0] != HALF_HEIGHT or len(scanned(file)) < 2:
         return samples_of(file, converted=ycbcr)
     first = first_sample(file)
     charge_bitmap_work(first.width * first.height * (len(sampled) - 1) * FILTERED_PIXEL_WORK)

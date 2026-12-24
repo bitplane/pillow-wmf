@@ -274,6 +274,23 @@ def test_zeros_go_on_to_the_next_restart(files):
         assert [block_colour(drawn, block) for block in (3, 4, 5)] == [colour, "808080", "808080"]
 
 
+@pytest.mark.parametrize("refined", [None, ALL])
+def test_strips_that_end_in_the_header_of_a_scan(files, refined):
+    """Which zeros would complete. Windows was not asked."""
+    data = files["jpeg"](FULL, size=SMALL, refined=refined)
+    header = data.index(b"\xff\xda")
+    assert undrawn(files["strip"](data[: header + 10], size=SMALL))
+
+
+def test_strips_that_end_early_before_the_colours(files):
+    """In scans of their own. Without one, colours are grey in any size."""
+    greys = [
+        rows(files["strip"](cut(files["jpeg"](files["by"](1, down), ALONE, SMALL), 0.5), size=SMALL)) for down in (1, 2)
+    ]
+    assert all(pixel[at] == pixel[at + 1] == pixel[at + 2] for row in greys for pixel in row for at in range(0, 96, 4))
+    assert block_colour(greys[0], 5) == block_colour(greys[1], 5)
+
+
 def test_strips_that_end_early_before_others(files):
     """Windows draws nothing of two strips if the first ends early."""
     whole = files["jpeg"](FULL, size=(24, 8))
