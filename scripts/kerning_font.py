@@ -1315,6 +1315,22 @@ def whole_font_bytes():
     return font_bytes(FAMILY_WHOLE, GLYPHS | WHOLE_GLYPHS)
 
 
+# Boxes of two alphabets and the spaces that no code page has, without kerning, which draws them another way.
+SPACES = "Pillow WMF Spaces"
+SPACES_GLYPHS = {name: GLYPHS[name] for name in (".notdef", "space", "A", "B", "Ghe", "De")} | {
+    f"uni{character:04X}": (character, width, None)
+    for character, width in zip(
+        (*range(0x2000, 0x200B), 0x202F, 0x205F),
+        (480, 960, 500, 1000, 340, 260, 180, 560, 220, 200, 100, 210, 230),
+        strict=True,
+    )
+}
+
+
+def spaces_font_bytes():
+    return font_bytes(SPACES, SPACES_GLYPHS, "", unicode=0b11 | 1 << 9 | 1 << 31, pages=0b101)
+
+
 def fallback_font_bytes():
     return font_bytes(FALLBACK, FALLBACK_GLYPHS, "", unicode=0b1, pages=0b1)
 
@@ -1659,6 +1675,7 @@ FILES = {
     "upright-mark-shapes.ttf": upright_shapes_font_bytes,
     **{name: partial(vert_font_bytes, name) for name in VERT_FONTS},
     "kerning-whole.ttf": whole_font_bytes,
+    "spaces.ttf": spaces_font_bytes,
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,

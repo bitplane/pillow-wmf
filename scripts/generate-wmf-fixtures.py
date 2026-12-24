@@ -32,6 +32,7 @@ import real_text_cases
 import saved_image_fixtures
 import state_review_fixtures
 import stock_font_cases
+import stretched_text_cases
 import swapped_box_fixtures
 import text_encoding_cases
 import text_fixtures
@@ -83,6 +84,7 @@ def all_cases():
     yield from text_spacing_cases.cases()
     yield from centred_text_cases.cases()
     yield from turned_text_cases.cases()
+    yield from stretched_text_cases.cases()
     yield from vertical_face_cases.wmf_cases()
     yield from vertical_text_cases.cases()
     yield from fitted_text_cases.wmf_cases()
