@@ -9,10 +9,11 @@ import freetype as ft
 from fontTools.ttLib import TTFont
 from PIL import Image
 
+from .binary import FormatError
 from .components import UNROUNDED, WHOLE, shift_outline, sized_offsets
 from .font_queries import controls_scan, deciding
 from .font_scaler import fix_div, fix_mul
-from .font_tables import FONT_ERRORS
+from .font_tables import FONT_ERRORS, reading_font
 from .gdi import UnsupportedOperation
 
 # freetype-py shares one FT_Library, whose face list is not thread-safe:
@@ -47,7 +48,11 @@ class Face(ft.Face):
 
     def scale_across(self, scale) -> None:
         """Set the 16.16 scale of design units to 26.6 pixels across, which a size in 26.6 pixels per em rounds."""
-        error = ft.FT_Request_Size(self._FT_Face, byref(_SizeRequest(_SCALES, scale, self.size.y_scale, 0, 0)))
+        self.scale(scale, self.size.y_scale)
+
+    def scale(self, across, up) -> None:
+        """Set both of those scales."""
+        error = ft.FT_Request_Size(self._FT_Face, byref(_SizeRequest(_SCALES, across, up, 0, 0)))
         if error:
             raise ft.FT_Exception(error)
 
@@ -66,6 +71,13 @@ class Face(ft.Face):
         if face.is_scalable:
             return face
         return cls.from_bytes(_without_strikes(data, index))
+
+
+def hinting_target(smoothing) -> int:
+    """FreeType's way of hinting for a smoothing: None, "gray" or "cleartype"."""
+    return {None: ft.FT_LOAD_TARGET_MONO, "gray": ft.FT_LOAD_TARGET_NORMAL, "cleartype": ft.FT_LOAD_TARGET_LCD}[
+        smoothing
+    ]
 
 
 def load_glyph(face, index, flags) -> int:
@@ -202,12 +214,13 @@ def dropout_control(data, index, glyph, across, down, *, rotated=False, stretche
     return {"dropout": True, "stubs": stubs, "smart": smart}
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=32)  # One for each font of a document, most often.
 def _deciding(data, index, rotated, stretched, sized):
     """A face for ``dropout_control`` alone, whose lock guards it, or None if no program asks for dropout control."""
     try:
-        copy = deciding(data, index, rotated=rotated, stretched=stretched, sized=sized)
-    except FONT_ERRORS:
+        with reading_font():
+            copy = deciding(data, index, rotated=rotated, stretched=stretched, sized=sized)
+    except FormatError:
         return Face.outlines(data, index)
     return None if copy is None else Face.outlines(copy)
 

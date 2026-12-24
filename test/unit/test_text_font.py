@@ -2,6 +2,7 @@
 
 from io import BytesIO
 
+import pytest
 from fontTools.pens.areaPen import AreaPen
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.ttLib import TTFont
@@ -183,8 +184,9 @@ def test_committed_direction_fonts_are_reproducible(load_script):
     assert [drawn[0][letter] < 0 for letter in "abcdefg"] == [True, False, True, False, False, True, False]
 
 
-def test_committed_samples_fonts_are_reproducible(load_script):
-    factory = load_script("samples_font.py")
+@pytest.mark.parametrize("script", ["samples_font.py", "moves_font.py"])
+def test_committed_fonts_with_and_without_instructions_are_reproducible(load_script, script):
+    factory = load_script(script)
     for name in factory["FACES"]:
         data = factory["font_bytes"](name)
         assert data == factory["font_bytes"](name) == (factory["FONT_DIRECTORY"] / name).read_bytes()
