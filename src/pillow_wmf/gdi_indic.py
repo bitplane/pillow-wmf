@@ -122,8 +122,9 @@ _NEWER = {older: newer for newer, older in INDIC.values()}
 # Gurmukhi's signs that have no circle.
 _ALONE = ("\u0a51", "\u0a75")
 _OTHERS = {ZWNJ: "j", ZWJ: "J", NBSP: "P", CIRCLE: "D"}
-# The variation selector and the grapheme joiner.
-IGNORED = {"\ufe00": "~", "\u034f": "="}
+VARIATIONS = frozenset(map(chr, range(0xFE00, 0xFE10)))
+# The variation selectors and the grapheme joiner.
+IGNORED = {**dict.fromkeys(VARIATIONS, "~"), "\u034f": "="}
 _BASES = frozenset("CRVDP")
 _MATRAS = frozenset("ltbwxyzr")
 _JOINER_KINDS = frozenset("Jj")
@@ -174,7 +175,7 @@ def _joins(text, kind, script):
 
 def glyphs(strike, shaper, text):
     """The glyphs of an item, and the one that each character's cluster starts at, both in logical order."""
-    script = (shaper.substitutions or shaper.positions).script
+    script = (shaper.substitutions or shaper.positions).script if shaper else "hang"
     if script == "sinh":
         return sinhala(strike, shaper, text)
     if script in ("khmr", "mym2", "mymr", "hang"):
@@ -462,7 +463,16 @@ _SINHALA_SIGNS = frozenset("HeEsiurna")
 _SINHALA_KINDS = kinds_of("n81 a82-83 Hca id2-d3 ud4 ud6 ed9 Eda edb sdc-de")
 # Vowel signs that make another letter of the vowel before them don't join it.
 _SINHALA_NEVER = frozenset(
-    ("\u0d85\u0dcf", "\u0d8b\u0ddf", "\u0d8f\u0ddf", "\u0d91\u0dd9", "\u0d91\u0ddc", "\u0d94\u0ddf")
+    letter + sign
+    for letter, signs in {
+        "\u0d85": "\u0dcf\u0dd0\u0dd1",
+        "\u0d8b": "\u0ddf",
+        "\u0d8d": "\u0dd8",
+        "\u0d8f": "\u0ddf",
+        "\u0d91": "\u0dd9\u0dda\u0ddc\u0ddd\u0dde",
+        "\u0d94": "\u0ddf",
+    }.items()
+    for sign in signs
 )
 _SINHALA_ENGINE = replace(
     ENGINES[SINHALA],

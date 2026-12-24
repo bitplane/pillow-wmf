@@ -1,4 +1,4 @@
-"""The scripts of India and Sinhala in GDI text: glyphs, places and widths as Uniscribe gives them, in font units."""
+"""The scripts of India, Sinhala, Khmer, Myanmar and old Hangul in GDI text, as Uniscribe shapes them, in font units."""
 
 from dataclasses import replace
 from pathlib import Path
@@ -23,9 +23,17 @@ FILES = {
     "Old Indic More": "old-indic-more.ttf",
     "Clusters": "clusters.ttf",
     "Whole Clusters": "whole-clusters.ttf",
+    "Syllables": "syllables.ttf",
+    "Old Myanmar": "old-myanmar.ttf",
+    "Both Myanmar": "both-myanmar.ttf",
+    "Hangul": "hangul.ttf",
+    "Other Scripts": "other-scripts.ttf",
 }
 KA, RA, SSA, VIRAMA, SIGN_I, ANUSVARA, DANDA = "\u0915\u0930\u0937\u094d\u093f\u0902\u0964"
 SINHALA_KA, SINHALA_RA, SIGN_E, SIGN_O, SIGN_OO, SIGN_AU, LAKUNA = "\u0d9a\u0dbb\u0dd9\u0ddc\u0ddd\u0ddb\u0dca"
+KHMER_KA, KHMER_DA, KHMER_RO, COENG, KHMER_E, KHMER_OE, KHMER_I = "\u1780\u178a\u179a\u17d2\u17c1\u17be\u17b7"
+MYANMAR_KA, KINZI, STACKER, MYANMAR_E, MEDIAL_RA = "\u1000", "\u1004\u103a\u1039", "\u1039", "\u1031", "\u103c"
+OLD, GA, TONE = "\u1113\u1176\u11c3", "\uac00", "\u302e"
 CIRCLE, ZWNJ, ZWJ, RLO = "\u25cc\u200c\u200d\u202e"
 
 
@@ -150,6 +158,148 @@ def test_joined_and_missing_sinhala_letters(text, glyphs, widths):
 
 
 @pytest.mark.parametrize(
+    ("text", "glyphs"),
+    [
+        (SINHALA_KA + SIGN_E + "\u0d82", "kombuva sika sianusvara"),
+        (SINHALA_KA + SIGN_O + "\u0d82", "kombuva sika aela sianusvara"),
+        (SINHALA_KA + "\u0dcf\u0d83", "sika aela sivisarga"),
+        (SINHALA_KA + "\u0dd2\u0dd4", "sika ispilla papilla"),
+        (SINHALA_KA + LAKUNA + "\u0dcf", "sika lakuna circle aela"),
+        ("\u0d82", "circle sianusvara"),
+    ],
+)
+def test_the_signs_that_a_sinhala_letter_can_have(text, glyphs):
+    assert [drawn for drawn, _, _ in shown("Syllables", text)] == [glyphs]
+
+
+@pytest.mark.parametrize(
+    ("text", "glyphs", "widths", "offsets"),
+    [
+        (KHMER_KA + KHMER_E, "e_ka", [900], places(0)),
+        (KHMER_KA + KHMER_OE, "e_ka oe", [900, 320], places(0, 0)),
+        (KHMER_KA + COENG + KHMER_RO, "ro.pre ka", [260, 600], places(0, 0)),
+        (KHMER_KA + COENG + KHMER_DA, "ka da.post", [600, 300], places(0, 0)),
+        (KHMER_KA + KHMER_I, "ka i", [600, 0], places(0, (-140, -20))),
+        (
+            KHMER_KA + COENG + KHMER_DA + COENG + KHMER_RO + KHMER_OE,
+            "e ro.pre ka da.post oe",
+            [300, 260, 600, 300, 320],
+            places(0, 0, 0, 0, 0),
+        ),
+        # A third letter below, a second vowel sign and a vowel sign before the letter after another have circles.
+        (
+            KHMER_KA + 3 * (COENG + KHMER_DA),
+            "ka da.post da.post circle da.post",
+            [600, 300, 300, 500, 300],
+            places(0, 0, 0, 0, 0),
+        ),
+        (KHMER_KA + 2 * KHMER_I, "ka i circle i", [600, 0, 500, 0], places(0, (-140, -20), 0, (-40, -20))),
+        (KHMER_KA + KHMER_I + KHMER_E, "ka i e circle", [600, 0, 300, 500], places(0, (-140, -20), 0, 0)),
+        (COENG + KHMER_KA, "circle ka.below", [500, 0], places(0, (-40, 20))),
+        (KHMER_KA + ZWNJ + KHMER_E, "e_ka space", [900, 0], places(0, 0)),
+        (KHMER_KA + "\u200b" + KHMER_KA, "ka space ka", [600, 300, 600], places(0, 0, 0)),
+    ],
+)
+def test_khmer_syllables(text, glyphs, widths, offsets):
+    assert shown("Syllables", text) == [(glyphs, widths, offsets)]
+
+
+@pytest.mark.parametrize(
+    ("text", "glyphs", "widths", "offsets"),
+    [
+        (MYANMAR_KA + MYANMAR_E, "me_mka", [900], places(0)),
+        (MYANMAR_KA + MEDIAL_RA, "medra_mka", [860], places(0)),
+        (MYANMAR_KA + STACKER + MYANMAR_KA, "mka mka.below", [600, 0], places(0, (-140, 20))),
+        (KINZI + MYANMAR_KA, "mka kinzi", [600, 0], places(0, (-120, -20))),
+        (KINZI + MYANMAR_KA + MYANMAR_E, "me_mka kinzi", [900, 0], places(0, 0)),
+        (KINZI, "circle kinzi", [500, 0], places(0, (-20, -20))),
+        (MYANMAR_E, "me circle", [300, 500], places(0, 0)),
+        # The anusvara goes before a vowel sign below.
+        (MYANMAR_KA + "\u102f\u1036", "mka mam mu.sign", [600, 0, 0], places(0, (-120, -20), (-140, 20))),
+        # Signs out of their order begin anew, with a circle.
+        (MYANMAR_KA + "\u1032" + MYANMAR_E, "mka mai me circle", [600, 0, 300, 500], places(0, (-120, -20), 0, 0)),
+        (MYANMAR_KA + "\u103e\u103d", "mka medha circle medwa", [600, 0, 500, 0], places(0, (-140, 20), 0, (-40, 20))),
+        (
+            MYANMAR_KA + "\u1037\u103a\u102c",
+            "mka mdot asat maa",
+            [600, 0, 0, 280],
+            places(0, (-140, 20), (-120, -20), 0),
+        ),
+        (MYANMAR_KA + ZWNJ + MYANMAR_E, "mka space me circle", [600, 0, 300, 500], places(0, 0, 0, 0)),
+    ],
+)
+def test_myanmar_syllables(text, glyphs, widths, offsets):
+    assert shown("Syllables", text) == [(glyphs, widths, offsets)]
+
+
+@pytest.mark.parametrize(
+    ("face", "text", "glyphs"),
+    [
+        # The older layout leaves characters in their order, and has no circles.
+        ("Old Myanmar", MYANMAR_KA + MYANMAR_E, "mka me"),
+        ("Old Myanmar", MYANMAR_E, "me"),
+        ("Old Myanmar", MYANMAR_KA + STACKER + MYANMAR_KA, "mka mka.below"),
+        ("Old Myanmar", KINZI + MYANMAR_KA, "kinzi mka"),
+        # This face has both. The older would join the letters.
+        ("Both Myanmar", MYANMAR_KA + MYANMAR_E, "me_mka"),
+        ("Both Myanmar", MYANMAR_KA + STACKER + MYANMAR_KA, "mka virama mka"),
+        ("Both Myanmar", MYANMAR_E, "me circle"),
+    ],
+)
+def test_the_older_layout_of_myanmar(face, text, glyphs):
+    assert [drawn for drawn, _, _ in shown(face, text)] == [glyphs]
+
+
+@pytest.mark.parametrize(
+    ("text", "glyphs", "widths"),
+    [
+        (OLD, ["old.ljmo oldvowel.vjmo oldtrailing.tjmo"], [480, 300, 440]),
+        # The face has no tone marks, so that they show as missing.
+        (OLD + TONE, [".notdef old.ljmo oldvowel.vjmo oldtrailing.tjmo"], [500, 480, 300, 440]),
+        (GA + TONE, [".notdef ga.kor"], [500, 920]),
+        (TONE, [".notdef circle"], [500, 700]),
+        (GA + "\u0301", ["ga.kor circle acute"], [920, 700, 0]),
+        (GA + "\ufe00" + GA, ["ga.kor ga.kor"], [920, 920]),
+        # From right to left it stays as it is.
+        (RLO + OLD + GA, ["space", "old.ljmo oldvowel.vjmo oldtrailing.tjmo ga.kor"], [480, 300, 440, 920]),
+    ],
+)
+def test_old_hangul(text, glyphs, widths):
+    found = shown("Hangul", text)
+    assert ([drawn for drawn, _, _ in found], found[-1][1]) == (glyphs, widths)
+
+
+def test_old_hangul_with_a_face_that_does_not_know_it():
+    """Tone marks still go before their syllable. A typed circle is an item of its own."""
+    face, syllable = FontFace.from_path(FONTS / FILES["Other Scripts"]), OLD[:2]
+    assert has_complex(syllable, face, spaced=True)
+    assert not has_complex(GA, face, spaced=True)
+    assert [glyphs for glyphs, _, _ in shown("Other Scripts", syllable + TONE + CIRCLE + syllable)] == [
+        "u302E u1113 u1176",
+        "circle",
+        "u1113 u1176",
+    ]
+
+
+@pytest.mark.parametrize("letter", (SINHALA_KA, KHMER_KA, MYANMAR_KA))
+def test_variation_selectors_go_with_the_letter(letter):
+    ((glyph, _, _),) = shown("Syllables", letter)
+    assert [glyphs for glyphs, _, _ in shown("Syllables", letter + "\ufe01" + letter)] == [f"{glyph} {glyph}"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("A" + ZWJ + "A", [("A space A", [620, 0, 620])]),
+        ("A\u0301A", [("A .notdef A", [620, 500, 620])]),
+        ("A" + ZWJ + KHMER_KA, [("A space", [620, 0]), ("ka", [600])]),
+    ],
+)
+def test_joiners_and_marks_beside_western_letters(text, expected):
+    assert [(glyphs, widths) for glyphs, widths, _ in shown("Syllables", text)] == expected
+
+
+@pytest.mark.parametrize(
     ("face", "text", "glyphs"),
     [
         ("Devanagari", KA + "A" + KA, ["ka", "A", "ka"]),
@@ -197,6 +347,20 @@ def test_explicit_widths_do_not_part_the_letters(text, advances, expected):
     assert (shown("Devanagari", text, advances)[0][0], item.justified) == expected
 
 
+@pytest.mark.parametrize(
+    ("face", "text", "advances", "expected"),
+    [
+        ("Syllables", KHMER_KA + COENG + KHMER_DA + KHMER_KA, [700, 200, 300, 900], [600, 300, 1200]),
+        ("Syllables", KHMER_KA + KHMER_E + KHMER_KA, [700, 200, 900], [900, 900]),
+        ("Syllables", MYANMAR_KA + MYANMAR_E + MYANMAR_KA, [700, 200, 900], [900, 900]),
+        ("Hangul", 2 * OLD[:2], [500, 400, 500, 400], [480, 420, 480, 420]),
+    ],
+)
+def test_explicit_widths_go_to_the_end_of_a_cluster(face, text, advances, expected):
+    (item,) = run(face, text, advances).items
+    assert item.justified == expected
+
+
 def test_spaces_among_sinhala_letters_keep_their_width():
     (item,) = run("Clusters", SINHALA_KA + " " + SINHALA_KA, [600, 400, 700]).items
     assert item.justified == [560, 300, 840]
@@ -215,6 +379,8 @@ def test_spaces_among_sinhala_letters_keep_their_width():
         ("Kannada", "\u0c95", "Indic More"),
         ("Malayalam", "\u0d15", "Indic"),
         ("Sinhala", SINHALA_KA, "Clusters"),
+        ("Khmer", KHMER_KA + KHMER_E, "Syllables"),
+        ("Myanmar", MYANMAR_KA + MYANMAR_E, "Syllables"),
     ],
 )
 def test_a_font_without_layout_draws_its_own_letters_and_that_is_reported(tmp_path, script, letter, face):
@@ -243,6 +409,10 @@ def test_a_font_without_layout_draws_its_own_letters_and_that_is_reported(tmp_pa
         ("Devanagari", "A" + ZWJ, False),
         ("Clusters", SINHALA_KA + SINHALA_RA, False),
         ("Clusters", SINHALA_KA + LAKUNA, True),
+        ("Syllables", 2 * KHMER_KA + 2 * MYANMAR_KA, False),
+        ("Syllables", KHMER_KA + KHMER_E, True),
+        ("Syllables", MYANMAR_KA + MYANMAR_E, True),
+        ("Hangul", OLD, True),
     ],
 )
 def test_only_text_that_the_font_changes_is_shaped(name, text, expected):
@@ -267,3 +437,8 @@ def test_a_recording_dc_measures_these_letters_as_they_are_beside_arabic_too():
     drawn = [glyph for item in measured.items if 0 not in item.characters for glyph in item.glyphs]
     cmap = measured.strike.cmap
     assert drawn == [cmap[ord(KA)], cmap[ord(SIGN_I)]]
+
+
+def test_the_fonts_are_reproducible(load_script):
+    for name, data in load_script("syllable_font.py")["FILES"].items():
+        assert data() == (FONTS / name).read_bytes()

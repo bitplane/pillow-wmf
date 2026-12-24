@@ -9,14 +9,14 @@ stand on has a circle.
 
 from itertools import accumulate
 
-from .gdi_indic import CIRCLE, IGNORED, JOINERS, ZWJ, ZWNJ, kinds_of, placed_glyphs, walked
+from .gdi_indic import CIRCLE, IGNORED, JOINERS, VARIATIONS, ZWJ, ZWNJ, kinds_of, placed_glyphs, walked
 from .hangul import clusters as hangul_clusters
 from .opentype import Entry
 from .scripts import KHMER
 from .shaped_glyphs import ENGINES, EVERY, FORMATTING, Shown
 from .uniscribe import CHARACTER
 
-_ZERO_WIDTH_SPACE, _VARIATION = "\u200b", "\ufe00"
+_ZERO_WIDTH_SPACE = "\u200b"
 
 # Consonants C, other letters V, vowel signs before the consonant l, above t, below b and after it r, signs above m, x and k,
 # after v and any others o, and the coeng H, which puts the next letter below the one before.
@@ -108,14 +108,14 @@ _MYANMAR_STATES = {
     "below": _without(_SIGNS, "t"),
     "anusvara": _without(_SIGNS, "tbg"),
     "aa": {"A": "aa asat", "q": "karen", **_AFTER_AA, "h": "aa ha", "k": "aa ha"},
-    "aa ha": {"A": "aa asat", **_AFTER_AA, "h": "aa ha", "k": "aa ha"},
+    "aa ha": {"A": "aa asat", **_AFTER_AA},
     "aa asat": {"A": "aa asat", **_without(_AFTER_AA, "d")},
     "aa above": _AFTER_AA,
     "aa anusvara": _without(_AFTER_AA, "rt"),
-    "aa late": _without(_AFTER_AA, "hkrt"),
+    "aa late": _without(_AFTER_AA, "rt"),
     "karen": {"A": "karen", "q": "karen", "m": "anusvara", **_LAST},
     "dot": {"A": "dot asat", **_AA, "q": "karen", "v": "tone", **_BROKEN},
-    "dot asat": {"v": "tone", **_BROKEN},
+    "dot asat": {**_AA, "v": "tone", **_BROKEN},
     "tone": {"v": "tone", **_BROKEN},
     "end": {},
 }
@@ -182,9 +182,12 @@ def myanmar(strike, shaper, text):
 
 
 def hangul(strike, shaper, text):
-    """As ``khmer``, for Hangul: old syllables of jamo, and tone marks, which are shown before their syllable."""
+    """As ``khmer``, for Hangul: old syllables of jamo, and tone marks, which are shown before their syllable.
+
+    It does so with the glyphs of a font without layout too, for which there is no ``shaper``.
+    """
     # A variation selector goes with the character before it, and nothing else notices it.
-    kept = [at for at, character in enumerate(text) if not at or character != _VARIATION]
+    kept = [at for at, character in enumerate(text) if not at or character not in VARIATIONS]
     found, cluster_of = [], {}
     for character, source, begins, feature in hangul_clusters("".join(text[at] for at in kept)):
         if begins:
@@ -192,7 +195,8 @@ def hangul(strike, shaper, text):
         cluster_of[kept[source]] = len(found) - 1
         found[-1].append(Shown(character, kept[source], feature=feature))
     numbers = [cluster_of[at] for at in accumulate(range(len(text)), lambda last, at: at if at in cluster_of else last)]
-    glyphs, starts = _shaped(strike, shaper, found, numbers, across=(shaper.substitutions.FEATURES,), wide=False)
+    across = (shaper.substitutions.FEATURES,) if shaper else ()
+    glyphs, starts = _shaped(strike, shaper, found, numbers, across=across, wide=False)
     return _wide_ends(glyphs, found), starts
 
 
@@ -211,7 +215,8 @@ def _in_order(cluster):
         rest[end:end] = kinzi
     for at in range(1, len(rest)):
         if (rest[at - 1][0], rest[at][0]) == ("b", "m"):
-            rest[at - 1 : at + 1] = rest[at], rest[at - 1]
+            first = next(start for start in range(at) if all(kind == "b" for kind, _ in rest[start:at]))
+            rest.insert(first, rest.pop(at))
             break
     return early + rest
 
@@ -229,13 +234,14 @@ def _shaped(strike, shaper, found, numbers, within=(), across=(), hides=(), wide
 
     A zero-width space is a blank, as ``wide`` as a space or without a width.
     """
-    layout, entries, shown = shaper.substitutions, [], []
+    entries, shown = [], []
     for items in found:
         cluster = []
         for item in items:
             glyph = strike.cmap.get(ord(item.character), 0)
             features = EVERY | {item.feature or "isol"}
-            cluster.append(Entry(glyph, len(shown), features, layout.glyph_class(glyph), (len(shown),)))
+            glyph_class = shaper.substitutions.glyph_class(glyph) if shaper else 0
+            cluster.append(Entry(glyph, len(shown), features, glyph_class, (len(shown),)))
             shown.append(item)
         for stage in within:
             shaper.substitute(cluster, stage)

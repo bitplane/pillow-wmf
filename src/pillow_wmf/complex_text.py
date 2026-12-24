@@ -79,6 +79,7 @@ FALLBACK_FACE = LANGUAGE_PACK_FACE
 ARABIC_CHARSET = 178
 # The scripts items are told apart by; others go by their Unicode names.
 ARABIC, SYRIAC, NUMBER, NEUTRAL, COMMON = "ARABIC", "SYRIAC", "number", "neutral", "common"
+PLACEHOLDER = "dotted circle"
 CONTROL, WESTERN = "control", "LATIN"
 HANGUL, SINHALA, KHMER, MYANMAR = "HANGUL", "SINHALA", "KHMER", "MYANMAR"
 SARA_AM, ZERO_WIDTH_SPACE, JOINERS = "\u0e33\u0eb3", "\u200b", "\u200c\u200d"
@@ -104,7 +105,9 @@ _BLOCKS = {
     MYANMAR: ((0x1000, 0x10A0), (0xA9E0, 0xA9FF), (0xAA60, 0xAA80)),
 }
 _KHMER_DIGITS = "\u17d3\u17e0\u17e1\u17e2\u17e3\u17e4\u17e5\u17e6\u17e7\u17e8\u17e9"
-_DANDAS, _CARRIERS = "\u0964\u0965", " \u25cc"
+_CIRCLE = "\u25cc"
+_WITH_VARIATIONS = frozenset((SINHALA, KHMER, MYANMAR, HANGUL, PLACEHOLDER))
+_DANDAS, _CARRIERS = "\u0964\u0965", " " + _CIRCLE
 
 
 def _presentation_form(character):
@@ -126,6 +129,8 @@ def _script(character):
     if _presentation_form(character):
         # Uniscribe draws these as they stand, like western letters.
         return WESTERN
+    if character == _CIRCLE:
+        return PLACEHOLDER
     if character in _KHMER_DIGITS:
         return KHMER + _OWN_DIGITS
     for name, blocks in _BLOCKS.items():
@@ -145,7 +150,8 @@ def _script(character):
 def _scripts_along(characters):
     """The scripts of a text's characters. A danda is of the script of India before it, else Devanagari.
 
-    A space or a dotted circle is of the script of the sign that it carries.
+    A variation selector after a syllable is of the script of that, and a space or a dotted circle of the script of the
+    sign that it carries.
     """
     characters = list(characters)
     scripts, latest = [], None
@@ -156,6 +162,8 @@ def _scripts_along(characters):
             script = _script(character)
         if character in _DANDAS:
             script = latest if latest in _INDIAN else "DEVANAGARI"
+        if "\ufe00" <= character <= "\ufe0f" and scripts and scripts[-1] in _WITH_VARIATIONS:
+            script = scripts[-1]
         if script not in (NEUTRAL, NUMBER):
             latest = script
         scripts.append(script)
@@ -166,7 +174,8 @@ def has_complex(characters, face, spaced=False):
     """Whether a run is laid out here: one with letters that join, with marks, or that the layout of ``face`` changes.
 
     Letters of the other scripts in ``ENGINES`` are drawn like any others without these, and always where ``face`` is
-    None. But explicit advances (``spaced``) don't part the letters of India in a face that has layout for them.
+    None. But explicit advances (``spaced``) don't part the letters of India in a face that has layout for them, nor
+    the jamo of Hangul in any.
     """
     others = set()
     for character, script in zip(characters, _scripts_along(characters), strict=True):
@@ -183,7 +192,7 @@ def has_complex(characters, face, spaced=False):
     syllables = [ENGINES[script] for script in others if ENGINES[script].syllables]
     if syllables and any(joiner in characters for joiner in JOINERS):
         return True
-    if spaced and any(engine.shaper(face) for engine in syllables):
+    if spaced and (any(map(_is_jamo, characters)) or any(engine.shaper(face) for engine in syllables)):
         return True
     return any(ENGINES[script].changes(face, characters) for script in others)
 
@@ -194,6 +203,12 @@ def unshaped_scripts(characters, face):
     scripts = dict.fromkeys(script for character, script in along if ord(character) in face.cmap)
     engines = ((script, ENGINES[script]) for script in scripts if script in ENGINES)
     return [script for script, engine in engines if engine.without == Without.OWN and engine.shaper(face) is None]
+
+
+def _is_jamo(character):
+    """Whether it is a part of a syllable of Hangul, which may join others."""
+    code = ord(character)
+    return 0x1100 <= code < 0x1200 or 0xA960 <= code < 0xA980 or 0xD7B0 <= code < 0xD800
 
 
 def _is_mark(character):
@@ -299,7 +314,9 @@ def _joined(before, after):
     if CONTROL in (before, after):
         return None
     weak = (NEUTRAL, NUMBER)
-    if NUMBER in (before, after) and any(one in _DIGITS or one.endswith(_OWN_DIGITS) for one in (before, after)):
+    if NUMBER in (before, after) and any(
+        one in _DIGITS or one == HANGUL or one.endswith(_OWN_DIGITS) for one in (before, after)
+    ):
         return None
     if before in weak:
         return after if before == NEUTRAL or after not in weak else before
@@ -494,7 +511,7 @@ def _apart(name):
 
 
 def _syllable_glyphs(strike, shaper, text, backward):
-    """The glyphs of a script of India, Sinhala, Khmer or Myanmar."""
+    """The glyphs of a script of India, Sinhala, Khmer, Myanmar or Hangul."""
     from . import gdi_indic
 
     return gdi_indic.glyphs(strike, shaper, text)
@@ -547,8 +564,9 @@ ENGINES = {
     "LAO": _Engine("lao ", _apart("lao"), Without.ENGINE),
     **{
         script: _Engine(tag, _syllable_glyphs, Without.OWN, syllables=True)
-        for script, tag in (*_INDIAN.items(), (SINHALA, "sinh"), (KHMER, "khmr"), (MYANMAR, "mym2"), (HANGUL, "hang"))
+        for script, tag in (*_INDIAN.items(), (SINHALA, "sinh"), (KHMER, "khmr"), (MYANMAR, "mym2"))
     },
+    HANGUL: _Engine("hang", _syllable_glyphs, Without.ENGINE, syllables=True),
 }
 
 
@@ -660,7 +678,7 @@ class ComplexRun:
             fallback = self.fallback
             strike = fallback or strike
             shaper = engine and fallback and engine.shaper(fallback.face)
-        if backward and script == HANGUL and shaper:
+        if backward and script == HANGUL:
             backward = False  # Its engine shows the item from left to right all the same.
         if backward:
             text = "".join(map(mirrored, text))
