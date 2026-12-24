@@ -44,6 +44,7 @@ MODES = tuple(
     for name in ("SETBKMODE", "SETPOLYFILLMODE", "SETROP2", "SETSTRETCHBLTMODE", "SETTEXTALIGN")
 )
 PALETTE_CHANGES = ("animate_palette", "resize_palette", "set_palette_entries")
+SLOTS = 0xFFFF  # The header counts them in 16 bits.
 
 
 @dataclass(eq=False)
@@ -61,7 +62,8 @@ class _Step:
     records: list[Record]
     written: list[_Object] = field(default_factory=list)  # These take the lowest free slots.
     selected: _Object | None = None
-    freed: int | None = None
+    freed: tuple[int, ...] = ()
+    spare: tuple[_Object, ...] = ()  # Those of ``Recorder._kept`` that are deleted first after all.
 
 
 def _created_object(name: str, a: dict, as_windows: bool) -> _Object | None:
@@ -160,9 +162,8 @@ def _transferred(name: str, a: dict, as_windows: bool) -> dict | None:
     if name == "stretch_dib" and height < 0 and depth in (16, 32) and as_windows:
         return None
     if a["color_usage"] == 2 and depth == 32 and not as_windows:
-        a |= {
-            "color_usage": 0
-        }  # Palette indices draw as colours in 32 bits, but not at all in the 24 that are written.
+        # Palette indices draw as colours in 32 bits, but not at all in the 24 that are written.
+        a |= {"color_usage": 0}
     info, bits = _in_24_bits(info, bits, lines)
     return a | {"source": BitmapData("dib", info + bits)}
 
@@ -233,6 +234,7 @@ class Recorder(TraceContext):
         self._objects: dict[Handle, _Object] = {}
         self._stock: dict[str, _Object] = {}
         self._selected: dict[str, _Object] = {}  # GDI knows the last one of each kind, whatever RestoreDC selects.
+        self._kept: list[_Object] = []  # Deleted, but not in the file.
         self._free: list[int] = []
         self._capacity = 0
         self._null: set[Handle] = set()
@@ -296,11 +298,11 @@ class Recorder(TraceContext):
         return token if self._as_windows and not isinstance(source.record, StretchDIBits) else None
 
     def _deleted(self, token, handle):
-        """GDI doesn't write that the last selected object is deleted, nor uses its slot again."""
+        """GDI doesn't write that the last selected object is deleted, nor uses its slot again. We do once none is left."""
         made = self._objects.get(handle)
         if made is None or made.index is None or made.stock or made is self._selected.get(made.kind):
             return token
-        return replace(token, payload=_Step([fixed.DeleteObject(made.index)], freed=made.index))
+        return replace(token, payload=_Step([fixed.DeleteObject(made.index)], freed=(made.index,)))
 
     def _using(self, token):
         """The token of a call that names objects, with the records of those that aren't written yet."""
@@ -313,21 +315,25 @@ class Recorder(TraceContext):
         if any(made.creation is None for made in used):
             return token
         written = [made for made in dict.fromkeys(used) if made.index is None]
-        free = [*heapq.nsmallest(len(written), self._free), *range(self._capacity, self._capacity + len(written))]
+        spare = ()
+        if self._capacity + len(written) - len(self._free) > SLOTS:
+            spare = tuple(made for made in self._kept if made is not self._selected.get(made.kind))
+        free = heapq.nsmallest(len(written), [*self._free, *(made.index for made in spare)])
+        free += range(self._capacity, self._capacity + len(written))
         slots = dict(zip(written, free, strict=False))
         indexes = [slots.get(made, made.index) for made in used]
-        records = [made.creation for made in written]
+        records = [*(fixed.DeleteObject(made.index) for made in spare), *(made.creation for made in written)]
         selects = name in ("select_object", "select_palette", "select_clip_region")
         if name == "select_clip_region":
             records.append(fixed.SelectObject(indexes[0]))
         else:
             records.append(_record(token.call, dict(zip(handles, indexes, strict=True))))
-        freed = None
+        freed = ()
         if used[0].kind == "region":  # GDI writes a region for each use.
-            freed = indexes[0]
-            records.append(fixed.DeleteObject(freed))
-        selected = used[0] if selects and freed is None else None
-        return replace(token, payload=_Step(records, written, selected, freed))
+            freed = indexes[:1]
+            records.append(fixed.DeleteObject(*freed))
+        selected = used[0] if selects and not freed else None
+        return replace(token, payload=_Step(records, written, selected, tuple(freed), spare))
 
     def _execute(self, prepared):
         call, step = prepared.call, prepared.payload
@@ -339,9 +345,15 @@ class Recorder(TraceContext):
                 self._objects[result] = self._stock.setdefault(step.kind, step) if step.stock else step
             return result
         if call.name == "delete_object":
-            self._objects.pop(call.kwargs["handle"], None)
+            made = self._objects.pop(call.kwargs["handle"], None)
+            if step is None and made is not None and made.index is not None and not made.stock:
+                self._kept.append(made)
         if step is None:
             return result
+        if step.spare:
+            self._kept = [made for made in self._kept if made is self._selected.get(made.kind)]
+            for made in step.spare:
+                heapq.heappush(self._free, made.index)
         for made in step.written:
             if self._free:
                 index = heapq.heappop(self._free)
@@ -350,8 +362,8 @@ class Recorder(TraceContext):
                 self._capacity += 1
             if made.kind != "region":
                 made.index = index
-        if step.freed is not None:
-            heapq.heappush(self._free, step.freed)
+        for index in step.freed:
+            heapq.heappush(self._free, index)
         if step.selected is not None:
             self._selected[step.selected.kind] = step.selected
         self.records.extend(step.records)

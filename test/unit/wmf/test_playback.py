@@ -4,7 +4,18 @@ from dataclasses import replace
 import pytest
 from verbatim_recorder import VerbatimRecorder
 
-from pillow_wmf import GDI, Call, Limits, Metafile, PlaybackError, Recorder, TraceContext, UnsupportedOperation, play
+from pillow_wmf import (
+    GDI,
+    Call,
+    Limits,
+    Metafile,
+    PlaybackError,
+    RasterContext,
+    Recorder,
+    TraceContext,
+    UnsupportedOperation,
+    play,
+)
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
 from pillow_wmf.bitmap16 import encode_bitmap16
 from pillow_wmf.wmf import RECORD_CLASSES, RecordType, UnknownRecord, bitmaps, fixed, variable
@@ -440,6 +451,30 @@ def test_deleted_file_slot_uses_lowest_available_index():
     selections = [record for record in recorder.records if isinstance(record, fixed.SelectObject)]
     assert [record.object_index for record in selections[-2:]] == [0, 2]
     assert recorder.metafile().header.object_count == 4
+
+
+def test_slots_of_objects_deleted_while_selected_are_used_when_no_other_is_left(monkeypatch):
+    """GDI never uses them again, so that a file with 65,536 such pens would fail."""
+    monkeypatch.setattr("pillow_wmf.wmf.recorder.SLOTS", 5)
+    drawing, recorder = RasterContext(40, 40), Recorder()
+    for target in (drawing, recorder):
+        kept = target.create_pen(0, 3, 0xFF)
+        for row in range(20):
+            brush = target.create_brush(0, 0x3000 * row, 0)
+            pen = target.create_pen(0, 1, 9 * row) if row % 7 else kept
+            target.select_object(brush)
+            target.select_object(pen)
+            target.rectangle(row, 2 * row, 40 - row, 2 * row + 9)
+            target.delete_object(brush)
+            if pen is not kept:
+                target.delete_object(pen)
+    slots = [record.object_index for record in recorder.records if isinstance(record, fixed.SelectObject)]
+    assert slots[:5] == [0, 1, 2, 3, 4]  # As GDI takes them until then.
+    metafile = Metafile.from_bytes(recorder.to_bytes())
+    assert metafile.header.object_count == 5
+    replay = RasterContext(40, 40)
+    play(metafile, replay)
+    assert replay.image.tobytes() == drawing.image.tobytes()
 
 
 def test_a_call_that_wmf_has_no_record_for_is_unsupported():

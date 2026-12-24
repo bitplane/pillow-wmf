@@ -1547,9 +1547,9 @@ class Recorder(TraceContext):
             record, source = source.record, source.bitmap
             x, y, width, height = (getattr(record, name) for name in place)
             transform = tuple(getattr(record, name) for name in bitmaps.SOURCE_XFORM)
-        part = None
-        if played or all(abs(edge) * 16 < CONVERSION_LIMIT for edge in (x, y, x + width, y + height)):
-            part = transferred_part(source, *source_rectangle(transform, x, y, width, height))
+        part, read = None, source_rectangle(transform, x, y, width, height)  # None for a source without a size.
+        if read and (played or all(abs(edge) * 16 < CONVERSION_LIMIT for edge in (x, y, x + width, y + height))):
+            part = transferred_part(source, *read)
         # Beside its bitmap a source is black, which some operations draw with. Those keep all of it.
         code = a.get("rop", SRCCOPY) >> 16 & 255
         draws = code & 0x33 != 0x22 and code != SRCCOPY >> 16

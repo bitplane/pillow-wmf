@@ -221,3 +221,13 @@ def test_a_palette_without_entries_takes_no_slot():
     """As in Windows, which makes none: the pen after it is then the first object."""
     recorder = EmfRecorder()
     assert recorder.is_null_object(recorder.create_palette(PaletteEntries(())))
+
+
+@pytest.mark.parametrize("size", [(0, 7), (9, 0), (0, 0)])
+def test_a_mask_blit_of_a_source_without_a_size_is_recorded(size):
+    drawing, recorder = RasterContext(80, 80), EmfRecorder()
+    for target in (drawing, recorder):
+        for column, rop in enumerate((0xAACC0020, 0xAA660046)):
+            place = 5 + 20 * column, 5, 9, 7, 0, 0
+            target.mask_blt(*place, rop, BITMAPS["8-bit"], BITMAPS["black-and-white"], src_size=size)
+    assert _play(recorder, RasterContext(80, 80)).image.tobytes() == drawing.image.tobytes()
