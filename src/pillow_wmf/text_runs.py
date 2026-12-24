@@ -488,8 +488,9 @@ class TextRuns(TextRealization):
 
         apart, steps = spaces, baseline
         indexed = glyph_indices is not None and not advances
-        # Glyph indexes and character extra go by the letters' own device advances, not whole logical units.
-        measured = rotating and not advances and bool(extra or indexed)
+        # Glyph indexes, character extra and faces that go by whole pixels when level go by the letters' own device
+        # advances, not whole logical units.
+        measured = rotating and not advances and bool(extra or indexed or face.whole_advances)
         if measured:
             steps = *baseline[:2], 1.0
         if not advances and rotating and advance_matrix is None:

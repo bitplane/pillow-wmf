@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from itertools import accumulate, pairwise
 from math import floor, hypot, sqrt
+from operator import add
 
 from .constants import TA_BOTTOM
 from .freetype_face import UnrealizedFont
@@ -63,7 +64,7 @@ class TransformedRun:
     """Glyph pixel origins, the 28.4 total advance and aligned origin, and
     the glyphs' 28.4 baseline offsets. ``length`` is the 28.4 total along the
     baseline that explicit advances reach, before it is split across x and y;
-    where the run is ``measured``, by the letters' own device advances, it need not be whole.
+    ``starts`` are the 28.4 lengths at which the letters of a run by their own device advances start.
     ``bounds`` is the 28.4 cell, along the glyphs' own baseline and across it, of
     a run placed by its glyphs' centres: left, right, top and bottom."""
 
@@ -71,9 +72,9 @@ class TransformedRun:
     advance: tuple[int, int]
     origin: tuple[int, int] = (0, 0)
     offsets: tuple = ()
-    length: float | None = None
+    length: int | None = None
     bounds: tuple[int, int, int, int] | None = None
-    measured: bool = False
+    starts: tuple[int, ...] = ()
 
 
 def place_run(
@@ -107,7 +108,7 @@ def place_run(
     elif vertical == TA_BOTTOM:
         down = frame.descent_vector
         origin_x, origin_y = origin_x - down[0], origin_y - down[1]
-    positions = [(0, 0)]
+    positions, starts = [(0, 0)], [0]
     length = bounds = None
     if font.advance_matrix is not None or vertical_advances:
         # Paired advances, too, place each glyph by its centre.
@@ -122,7 +123,8 @@ def place_run(
             x = half_away(float32(ux * float32(along)))
             y = half_away(float32(uy * float32(along)))
             positions.append((x, y))
-        length = along
+            starts.append(half_away(along))
+        length = None if measured else along
     else:
         sx = sy = 0
         base = font.frame().base
@@ -139,9 +141,9 @@ def place_run(
         x = (origin_x + px - shift[0] + 8) >> 4
         y = (origin_y + py - shift[1] + 8) >> 4
         glyphs.append((x + glyph.bearing[0], y + glyph.bearing[1], glyph))
-    return TransformedRun(
-        tuple(glyphs), total, (origin_x - shift[0], origin_y - shift[1]), tuple(positions), length, bounds, measured
-    )
+    start = origin_x - shift[0], origin_y - shift[1]
+    starts = tuple(starts[:-1]) if measured else ()
+    return TransformedRun(tuple(glyphs), total, start, tuple(positions), length, bounds, starts)
 
 
 def _gen_widths(alpha, beta, width, top, bottom, height):
@@ -321,7 +323,7 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
         left, right = min(left, position + start), max(right, position + end)
         position += half_away(float32(own.design_advances.get(index, 0) * base_length))
 
-    def along(vector, whole=half_away):
+    def along(vector):
         x, y = vector
         length = float32(
             sqrt(
@@ -331,15 +333,14 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
                 )
             )
         )
-        return whole(float32(length * 16))
+        return half_away(float32(length * 16))
 
     def ahead(vector):
         """The length from the run's start to a glyph, negative where the glyph lies behind it."""
-        length = along(vector, int if run.measured else half_away)
-        return length if vector[0] * frame.base[0] + vector[1] * frame.base[1] >= 0 else -length
+        return along(vector) if vector[0] * frame.base[0] + vector[1] * frame.base[1] >= 0 else -along(vector)
 
     # Explicit advances reach a length along the baseline, which GDI keeps.
-    length = along(run.advance) if run.length is None else half_away(run.length)
+    length = along(run.advance) if run.length is None else run.length
     if recorded_scale:
         # A recorded run without explicit advances spans its whole logical
         # length: the run's notional width through the matrix's x column,
@@ -356,30 +357,31 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
         length = half_away(float32(logical * recorded_scale))
     sampled = drawn and bool(run.offsets) and font.turned_samples()
     if drawn and run.offsets:
-        offsets = run.offsets
+        offsets, lengths = run.offsets, run.starts
         bx, by = frame.base
         if not by and bx > 0 and font.smoothing != "cleartype":
             # Rightward, glyphs without ClearType lie at whole pixels: their
             # ink ends from there, not from their exact origins.
             ox = run.origin[0]
-            offsets = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets]
+            offsets, lengths = [((((ox + x + 8) >> 4) - ((ox + 8) >> 4)) * 16, y) for x, y in offsets], ()
+        lengths = lengths or [ahead(offset) for offset in offsets]
         if sampled:
             ends = [16 * max(1, own.sampled_end(i)) for own, i in letters]
             starts = [16 * own.sampled_start(i) for own, i in letters]
-            left = min(0, *(ahead(o) + start for o, start in zip(offsets, starts, strict=True)))
+            left = min(0, *map(add, lengths, starts))
         elif not by and bx < 0 or not bx and by < 0 and font.smoothing != "cleartype":
             # Leftward and upward, the cell covers each glyph's bitmap where it lies.
             reaches = [own.mirrored_reach(i) if bx else own.ink_reach(i) for own, i in letters]
             ends = [end for _, end in reaches]
-            left = min(0, *(ahead(o) + start for o, (start, _) in zip(offsets, reaches, strict=True)))
+            left = min(0, *(at + start for at, (start, _) in zip(lengths, reaches, strict=True)))
         else:
             ends = [max(16, own.drawn_end(i)) for own, i in letters]
             # Letters that step back behind the start widen the cell there.
-            for (own, index), reach in zip(letters, map(ahead, offsets), strict=True):
+            for (own, index), reach in zip(letters, lengths, strict=True):
                 if reach < 0:
                     ink = own.ink(index)[0] if own.smoothing != "cleartype" else 16 * own.sampled_start(index)
                     left = min(left, reach + ink)
-        length = max(length, *(ahead(o) + end for o, end in zip(offsets, ends, strict=True)))
+        length = max(length, *map(add, lengths, ends))
     if sampled:
         # The cell covers the pixels of the glyphs' ClearType samples, which hold all their ink.
         right = length
