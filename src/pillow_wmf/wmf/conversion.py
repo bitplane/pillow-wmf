@@ -19,6 +19,7 @@ from ..bitmap16 import read_bitmap16
 from ..bitmap_font import SYMBOL_CHARSET, font_codepage
 from ..budget import GeometryBudget
 from ..clip import ClipRegion, PolygonRegion, RegionMask
+from ..color_adjustment import NEUTRAL
 from ..constants import (
     BS_DIBPATTERN,
     BS_HATCHED,
@@ -30,6 +31,7 @@ from ..constants import (
     ETO_OPAQUE,
     ETO_PDY,
     GM_ADVANCED,
+    HALFTONE,
     MM_ANISOTROPIC,
     MM_ISOTROPIC,
     MM_TEXT,
@@ -136,6 +138,8 @@ def from_emf(
     return Metafile.build(records)
 
 
+SRCAND = 0x008800C6
+SRCPAINT = 0x00EE0086
 MASK = 0x00FF0000  # MaskBlt's operation that draws the mask: white where it is set, black elsewhere.
 
 
@@ -153,11 +157,21 @@ PEN_RECORDS = (
     fixed.Chord,
     fixed.Pie,
 )
+FILL_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo, variable.Polyline, fixed.Arc}) + (
+    fixed.PaintRegion,
+    fixed.FillRegion,
+)
 
 
 def _halves(rop):
     """Two operations that together do another: what it does where the source is white, and where it is black."""
     return (rop & 0xCC | 0x22) << 16, (rop & 0x33 | 0x88) << 16
+
+
+def _around(corners):
+    """The box in pixels around points of 1/16 of one."""
+    places = [tuple(value + 8 >> 4 for value in corner) for corner in corners]
+    return [edge(axis) for edge in (min, max) for axis in zip(*places, strict=True)]
 
 
 class _Records:
@@ -219,6 +233,10 @@ class _Records:
             self.backend._free_slot(slot)
 
     def flood_fill(self, index, kind, record):
+        if not self.backend.as_windows:
+            super().flood_fill(index, kind, record)
+            return
+        # Windows doesn't keep it within the frame.
         fields = ("x", "y", "color", "mode")
         self.invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
 
@@ -303,7 +321,6 @@ class _Target(RasterContext):
         self.records = []
         self._slots = {}  # Those of the objects by their handles, and of stock objects by their indexes.
         self._stock = {}
-        self._saves = 0
         self._free = []
         self._capacity = 0
         self._pen = None  # The handle of the pen that is selected.
@@ -322,7 +339,12 @@ class _Target(RasterContext):
     def invoke(self, call):
         self._outlined = False
         before = None if self.as_windows or self._pen not in self._makers else self._state.snapshot()
+        first = len(self.records)
         result = super().invoke(call)
+        patterned = any(self._state.brush_origin) and self._state.brush.style not in (BS_SOLID, BS_NULL)
+        filled = patterned and any(isinstance(record, FILL_RECORDS) for record in self.records[first:])
+        if filled and not self.as_windows:
+            self.lose("A WMF has no origin for the pattern of a brush")
         if self._outlined:
             self._outlined = False
             self._outline(call, before)
@@ -576,7 +598,8 @@ class _Target(RasterContext):
     def _apply_create_brush(self, call, prepared, result):
         a = call.kwargs
         style, hatch = a["style"], a["hatch"]
-        if style == BS_HATCHED and hatch > 5:
+        # Those from 8 on take the colour of the text or of the background when they are used.
+        if style == BS_HATCHED and (hatch in (6, 7) or self.as_windows and hatch > 7):
             style = BS_SOLID
         self._made(result, prepared, fixed.CreateBrushIndirect(style, a["color"], hatch & 0xFFFF))
 
@@ -746,12 +769,11 @@ class _Target(RasterContext):
 
     def _apply_save_dc(self, call, prepared, result):
         self._write(fixed.SaveDC())
-        self._saves = result
 
     def _apply_restore_dc(self, call, prepared, result):
         level = call.kwargs["saved_dc"]
         # From the last one, as the DC of whoever plays the WMF can have saved states already.
-        level, self._saves = (level - self._saves - 1, level - 1) if level > 0 else (level, self._saves + level)
+        level -= len(self._saved) + 1 if level > 0 else 0
         if self._ended:
             level = -1
         self._ended = False
@@ -1102,7 +1124,11 @@ class _Target(RasterContext):
         handler = getattr(self, f"_transfer_{name}", None)
         if handler is None and name != "plg_blt":
             if not self.as_windows:
-                self.lose(f"A WMF has no record for {name}")
+                self._stamp(call, self._transfer_corners(a))
+            return
+        adjusted = self._state.color_adjustment != NEUTRAL and self._state.stretch_mode == HALFTONE
+        if adjusted and not self.as_windows and a.get("rop", SRCCOPY) == SRCCOPY and a.get("source"):
+            self._stamp(call, self._transfer_corners(a))  # In its final colours, which a WMF can't adjust.
             return
         try:
             if self.mapping.rotated or call.name == "plg_blt":
@@ -1111,6 +1137,50 @@ class _Target(RasterContext):
                 handler(a)
         except RejectedBitmap:
             pass
+
+    def _transfer_corners(self, a):
+        x, y, width, height = a["x"], a["y"], a["width"], a["height"]
+        return self._mapped_path(((x, y), (x + width, y), (x + width, y + height), (x, y + height)))
+
+    def _apply_gradient_fill(self, call, prepared, result):
+        if not self.as_windows and call.kwargs["meshes"]:
+            self._stamp(call, self._mapped_path(tuple(vertex[:2] for vertex in call.kwargs["vertices"])))
+
+    def _stamp(self, call, corners):
+        """Write what a call without a record of a WMF draws as a picture, if that doesn't depend on what is below."""
+        clip = self._state.clip.within(LARGEST_CLIP).bounds
+        if clip is None:
+            return
+        left, top, right, bottom = _around(corners)
+        # A turned one can reach a pixel further.
+        left, top = max(left - 1, clip[0]), max(top - 1, clip[1])
+        width, height = min(right + 1, clip[2]) - left, min(bottom + 1, clip[3]) - top
+        if width <= 0 or height <= 0:
+            return
+        if width * height > self.max_bitmap_pixels:
+            self.lose(f"A WMF has no record for {call.name}, and it is too large for a picture")
+            return
+        dark, light = (self._drawn(call, (left, top), width, height, paper=paper) for paper in (0, 255))
+        if dark == light:
+            passes = [(SRCCOPY, dark)]
+        else:
+            # White where the call leaves the paper, black where it draws.
+            seen = bytearray(len(dark))
+            for at in range(0, len(dark), 3):
+                if dark[at : at + 3] != light[at : at + 3]:
+                    if any(dark[at : at + 3]) or light[at : at + 3] != b"\xff\xff\xff":
+                        self.lose(f"A WMF has no record for {call.name}, which mixes colours with those below")
+                        return
+                    seen[at : at + 3] = b"\xff\xff\xff"
+            if all(seen):
+                return
+            passes = [(SRCAND, bytes(seen)), (SRCPAINT, dark)]
+        x, y = self._unit(left, top)
+        far = self._unit(left + width, top + height)
+        place = {"x": x, "y": y, "width": far[0] - x, "height": far[1] - y}
+        for rop, pixels in passes:
+            picture = encode_dib24(RGBBitmap(width, height, pixels))
+            self._pass(place, rop, picture, src_width=width, src_height=height)
 
     def _turned(self, call):
         """A turned picture is written as one of the box around it, clipped to its outline."""
@@ -1122,10 +1192,8 @@ class _Target(RasterContext):
             lower_right = tuple(b + c - o for o, b, c in zip(*a["points"], strict=True))
             corners = self._mapped_path((upper_left, upper_right, lower_right, lower_left))
         else:
-            x, y, width, height = a["x"], a["y"], a["width"], a["height"]
-            corners = self._mapped_path(((x, y), (x + width, y), (x + width, y + height), (x, y + height)))
-        places = [tuple(value + 8 >> 4 for value in corner) for corner in corners]
-        left, top, right, bottom = (edge(axis) for edge in (min, max) for axis in zip(*places, strict=True))
+            corners = self._transfer_corners(a)
+        left, top, right, bottom = _around(corners)
         if max(-left, -top, right, bottom) > 0x7FFF:
             self.lose(f"The place of this {call.name} is too far away for a WMF")
             return
@@ -1192,8 +1260,11 @@ class _Target(RasterContext):
             ]
         return passes if self.as_windows else [each for each in passes if each[0] != 0xAA0000]
 
-    def _picture(self, call, origin, width, height, *, rop=SRCCOPY, paper=0):
-        """What a transfer draws in a box, as a bitmap."""
+    def _picture(self, call, origin, width, height, **drawing):
+        return encode_dib24(RGBBitmap(width, height, self._drawn(call, origin, width, height, **drawing)))
+
+    def _drawn(self, call, origin, width, height, *, rop=SRCCOPY, paper=0):
+        """The pixels of a box when only this call draws there."""
         surface = Surface(width, height, (paper, paper, paper))
         context = RasterContext.lent(surface, limits=self.limits, geometry=self._geometry_budget)
         x, y = self.mapping.viewport_origin
@@ -1201,7 +1272,7 @@ class _Target(RasterContext):
         context._state = replace(self._state, mapping=mapping, clip=ClipRegion())
         arguments = call.kwargs | ({"rop": rop} if "rop" in call.kwargs else {})
         context.invoke(Call(call.name, tuple(arguments.items())))
-        return encode_dib24(RGBBitmap(width, height, context.image.convert("RGB").tobytes()))
+        return context.image.convert("RGB").tobytes()
 
     def _masks(self, a):
         """Whether a mask is one that the EMF draws with: it has a bit for all of the picture."""
@@ -1261,7 +1332,7 @@ class _Target(RasterContext):
         if not uses_source(a["rop"]):
             self._transfer_pat_blt(a)
             return
-        if a["source"] is None or self.as_windows and usage > 1:
+        if a["source"] is None or usage > 1:
             return
         source, height = self._bitmap(a["source"], usage)
         src_y = height - a["src_y"] - a["src_height"] if bottom_up else a["src_y"]
