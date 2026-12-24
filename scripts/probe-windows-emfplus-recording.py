@@ -2,8 +2,10 @@
 
 Each scenario is drawn into a 128x128 metafile twice, as a dual file and as an
 EMF+-only one, and kept as SCENARIO-dual.emf and SCENARIO-only.emf in the
-output directory. Nothing is rendered and no reference image is written. Read
-the files with scripts/survey-emfplus.py, which lists every record and object
+output directory. The cases of emfplus_recording_cases.py follow, those for the
+frame and the bounds as EMF+-only files alone, and then some scenarios in a
+second process with version 1 of GDI+. Nothing is rendered and no reference
+image is written. Read the files with scripts/survey-emfplus.py, which lists every record and object
 that the record layer does not read in full:
 
     python -I scripts/survey-emfplus.py emfplus-recording
@@ -11,15 +13,17 @@ that the record layer does not read in full:
 
 import ctypes
 import platform
+import struct
+import subprocess
 import sys
 from ctypes import wintypes
-from pathlib import Path
 from uuid import UUID
 
+from emfplus_recording_cases import BOUNDS, FRAMES, OUTPUT, RECORDS, colors, floats, integers
+from emfplus_recording_cases import SIGNATURES as MORE_SIGNATURES
 from PIL import Image
 from windows_wmf_render import bind, module_versions
 
-OUTPUT = Path("emfplus-recording")
 SIZE = 128
 WORLD, PIXEL, POINT, MILLIMETER = 0, 2, 3, 6
 ARGB_32BPP, INDEXED_8BPP = 0x0026200A, 0x00030803
@@ -82,7 +86,7 @@ SIGNATURES_TEXT = """
     SetStringFormatTrimming:pi SetTextContrast:pu SetTextRenderingHint:pi SetTextureTransform:pp
     SetWorldTransform:pp StartPathFigure:p TranslateClip:pff TranslateWorldTransform:pffi
 """
-SIGNATURES = dict(item.split(":") for item in SIGNATURES_TEXT.split())
+SIGNATURES = dict(item.split(":") for item in SIGNATURES_TEXT.split()) | MORE_SIGNATURES
 
 
 def status_name(status):
@@ -97,11 +101,15 @@ class Gdiplus:
         self.library = library
         self.kept = []
 
-    def __call__(self, name, *args):
+    def attempt(self, name, *args):
+        """Call a function that may fail, and return the name of its status."""
         function = bind(self.library, "Gdip" + name, ctypes.c_int, *(TYPES[code] for code in SIGNATURES[name]))
-        status = function(*args)
-        if status:
-            raise OSError(f"Gdip{name}: {status_name(status)}")
+        return status_name(function(*args))
+
+    def __call__(self, name, *args):
+        status = self.attempt(name, *args)
+        if status != "Ok":
+            raise OSError(f"Gdip{name}: {status}")
 
     def make(self, name, *args):
         """Call a function whose last parameter returns an object, and return that."""
@@ -141,17 +149,10 @@ class Gdiplus:
         buffer = self.keep(ctypes.create_string_buffer(data, len(data)))
         return self.make("CreateBitmapFromScan0", width, height, 4 * width, ARGB_32BPP, buffer)
 
-
-def floats(values):
-    return (ctypes.c_float * len(values))(*values)
-
-
-def integers(values):
-    return (ctypes.c_int32 * len(values))(*values)
-
-
-def colors(values):
-    return (ctypes.c_uint32 * len(values))(*values)
+    def effect(self, identifier, parameters):
+        effect = self.make("CreateEffect", Guid.from_buffer_copy(UUID(identifier).bytes_le))
+        self("SetEffectParameters", effect, parameters, ctypes.sizeof(parameters))
+        return effect
 
 
 TRIANGLE = (20.0, 20.0, 110.0, 40.0, 50.0, 100.0)
@@ -441,8 +442,7 @@ def effects(gp, g):
         ("633c80a4-1843-482b-9ef2-be2834c5fdd4", floats((3.0, 0.0)), 10.0),  # Blur
         ("d3a1dbe1-8ec4-4c17-9f4c-ea97ad1c343d", integers((40, 20)), 60.0),  # Brightness and contrast
     ):
-        effect = gp.make("CreateEffect", Guid.from_buffer_copy(UUID(identifier).bytes_le))
-        gp("SetEffectParameters", effect, parameters, ctypes.sizeof(parameters))
+        effect = gp.effect(identifier, parameters)
         source = floats((0.0, 0.0, 24.0, 24.0))
         gp("DrawImageFX", g, image, source, gp.matrix(1.5, 0.0, 0.0, 1.5, x, 20.0), effect, None, PIXEL)
 
@@ -466,11 +466,49 @@ SCENARIOS = {
     "gdi": gdi_drawing,
     "effects": effects,
 }
+FRAME = (0.0, 0.0, float(SIZE), float(SIZE)), PIXEL, None
+VERSION_1 = [
+    "fills",
+    "strokes",
+    "pens",
+    "line-caps",
+    "paths",
+    "regions",
+    "clips",
+    "states",
+    "modes",
+    "brushes",
+    "images",
+    "split-image",
+    "text",
+    "gdi",
+    "object-table",
+    "object-overflow",
+    "repeated-states",
+    "saved-states",
+    "shape-calls",
+    "image-calls",
+    "clip-rects",
+    "long-records",
+    "nothing",
+]
 
 
-def record(gp, dc, path, kind, draw):
-    frame = floats((0.0, 0.0, float(SIZE), float(SIZE)))
-    metafile = gp.make("RecordMetafileFileName", str(path), dc, kind, frame, PIXEL, None)
+def recordings(version):
+    """What to record: the name of each file, its kind, what to draw, and the frame, its unit and the description."""
+    if version == 1:
+        scenarios = SCENARIOS | RECORDS
+        yield from ((f"version-1-{name}-only", KINDS["only"], scenarios[name], *FRAME) for name in VERSION_1)
+        return
+    for name, draw in (SCENARIOS | RECORDS).items():
+        yield from ((f"{name}-{suffix}", kind, draw, *FRAME) for suffix, kind in KINDS.items())
+    yield from ((name, KINDS["only"], *values) for name, values in FRAMES.items())
+    yield from ((f"bounds-{name}", KINDS["only"], draw, *FRAME) for name, draw in BOUNDS.items())
+
+
+def record(gp, dc, path, kind, draw, frame, unit, description):
+    frame = frame and floats(frame)
+    metafile = gp.make("RecordMetafileFileName", str(path), dc, kind, frame, unit, description)
     graphics = None
     try:
         graphics = gp.make("GetImageGraphicsContext", metafile)
@@ -490,7 +528,7 @@ def sample_images(output):
     image.quantize(16).save(output / "picture.gif")
 
 
-def main():
+def main(version=2):
     OUTPUT.mkdir(parents=True, exist_ok=True)
     print(f"GDI+ recording probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
@@ -498,32 +536,36 @@ def main():
     start = bind(library, "GdiplusStartup", ctypes.c_int, *(ctypes.c_void_p,) * 3)
     stop = bind(library, "GdiplusShutdown", None, ctypes.c_size_t)
     token = ctypes.c_size_t()
-    for version in (2, 1):  # Version 2 is GDI+ 1.1, which has the effects.
-        status = start(ctypes.byref(token), ctypes.byref(StartupInput(version, None, False, False)), None)
-        if not status:
-            break
-    else:
+    status = start(ctypes.byref(token), ctypes.byref(StartupInput(version, None, False, False)), None)
+    if status:
         raise OSError(f"GdiplusStartup: {status_name(status)}")
     print(f"Started GDI+ with version {version}")
 
     gdi = ctypes.WinDLL("gdi32", use_last_error=True)
     dc = bind(gdi, "CreateCompatibleDC", ctypes.c_void_p, ctypes.c_void_p)(None)
-    sample_images(OUTPUT)
+    if version != 1:
+        # The first process may still have loaded images open.
+        sample_images(OUTPUT)
     failed = 0
     gp = Gdiplus(library)
-    for name, draw in SCENARIOS.items():
-        for suffix, kind in KINDS.items():
-            path = OUTPUT / f"{name}-{suffix}.emf"
-            try:
-                record(gp, dc, path, kind, draw)
-                print(f"{path.name}: {path.stat().st_size} bytes")
-            except (OSError, AttributeError, ctypes.ArgumentError) as error:
-                failed += 1
-                print(f"{path.name}: FAILED {error}")
+    for name, *how in recordings(version):
+        path = OUTPUT / f"{name}.emf"
+        try:
+            record(gp, dc, path, *how)
+            header = path.read_bytes()[8:40]
+            bounds, frame = (struct.unpack("<4i", header[start : start + 16]) for start in (0, 16))
+            print(f"{path.name}: {path.stat().st_size} bytes, bounds {bounds}, frame {frame}")
+        except (OSError, AttributeError, ctypes.ArgumentError, struct.error) as error:
+            failed += 1
+            print(f"{path.name}: FAILED {error}")
     bind(gdi, "DeleteDC", wintypes.BOOL, ctypes.c_void_p)(dc)
     stop(token)
     return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if sys.argv[1:] == ["1"]:
+        sys.exit(main(1))
+    failed = main()
+    sys.stdout.flush()
+    sys.exit(subprocess.run([sys.executable, __file__, "1"]).returncode or failed)

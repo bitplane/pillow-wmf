@@ -30,6 +30,13 @@ UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Window
 
 REFUSALS = {
     ("wmf/recorder.py", "_check_binding", "A WMF has no record for {}"): NO_RECORD,
+    ("wmf/recorder.py", "_too_large", "A WMF has only 16 bits for a number, and one of this {} needs more"): NO_RECORD,
+    (
+        "wmf/conversion.py",
+        "_Target.frame",
+        "A WMF has no window as large as the frame of this EMF: {} x {}",
+    ): NO_RECORD,
+    ("wmf/conversion.py", "from_emf", "Record {}: {}"): WRAPPED,
     ("text_realization.py", "TextRealization._selected", "GDI cannot realize the font"): UNREALIZED,
     (
         "text_realization.py",
@@ -54,6 +61,89 @@ REFUSALS = {
     ): "caller choice: Pillow without ImageCms cannot convert CMYK or CIELab colours",
     # The refusal an image's first decoding gave, kept with the image and raised again.
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
+    (
+        "emfplus/dual.py",
+        "Fallback._characters",
+        "No GDI records for a dual file yet: glyphs that are not those of single characters",
+    ): "#699",
+    ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: a metafile drawn as an image"): "#699",
+    ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: an image with an effect"): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._upright_image",
+        "No GDI records for a dual file yet: an image that starts before its first pixel and ends on an edge",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._turned_image",
+        "No GDI records for a dual file yet: a turned image that touches its clip",
+    ): "#699",
+    (
+        "emfplus/dual_images.py",
+        "_enlarged",
+        "No GDI records for a dual file yet: an enlarged image turned by 45 to 90 degrees",
+    ): "#699",
+    (
+        "emfplus/dual_objects.py",
+        "ObjectPlaces.use",
+        "No GDI records for a dual file yet: an object that the file lacks",
+    ): "#699",
+    ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: mirrored text"): "#699",
+    ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: text from right to left"): "#699",
+    ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: vertical text"): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._stroke_area",
+        "No GDI records for a dual file yet: a pen that covers nothing",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._stroke_area",
+        "No GDI records for a dual file yet: an inset pen with dashes or several lines",
+    ): "#699",
+    ("emfplus/dual.py", "_Conversion._play", "No GDI records for a dual file yet: EMF+ {}"): "#699",
+    (
+        "emfplus/dual.py",
+        "_Conversion._play",
+        "No GDI records for a dual file yet: an EMF+ record {} that GDI+ refuses",
+    ): "#699",
+    ("emfplus/dual.py", "_text_color", "No GDI records for a dual file yet: text with a {}"): "#699",
+    ("emfplus/dual.py", "Fallback._fill_region", "No GDI records for a dual file yet: an empty region"): "#699",
+    ("emfplus/dual.py", "Fallback._paint", "No GDI records for a dual file yet: a brush that paints nothing"): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._path_clip",
+        "No GDI records for a dual file yet: a clip of one path with curves or the winding rule",
+    ): "#699",
+    ("emfplus/dual.py", "Fallback.draw", "No GDI records for a dual file yet: EMF+ {}"): "#699",
+    (
+        "emfplus/recorder.py",
+        "Recorder.__init__",
+        "Windows writes version 1.1 alone, also for a program that asks for 1.0",
+    ): NO_RECORD,
+    ("emfplus/recorder.py", "Recorder.draw_image", "draw_image: version 1.0 has no effects"): NO_RECORD,
+    (
+        "emfplus/recorder.py",
+        "Recorder.set_smoothing_mode",
+        "set_smoothing_mode: version 1.0 has only one kind of anti-aliasing",
+    ): NO_RECORD,
+    ("emfplus/replay.py", "Replay.draw_image", "version 1.0 has no effects"): NO_RECORD,
+    ("emfplus/replay.py", "Replay.smoothing_record", "version 1.0 has only one kind of anti-aliasing"): NO_RECORD,
+    (
+        "emfplus/replay.py",
+        "play",
+        "An EMF+ file plays into a new emfplus.Recorder alone so far, and without a rect",
+    ): "#699",
+    (
+        "emfplus/object_table.py",
+        "_Form._of_windows",
+        "Windows writes the pixels of a bitmap as a PNG file of its own encoder; give the file with Bitmap.from_file",
+    ): "#699",
+    (
+        "emfplus/object_table.py",
+        "_of_emf_plus_only",
+        "It is not known what Windows keeps of a dual metafile as an image if a program drew with GDI in it",
+    ): "#699",
     ("emfplus/inks.py", "PatternInk._image", "Texture brushes with {}"): WRAPPED,
     (
         "emfplus/jpeg_files.py",

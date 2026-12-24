@@ -266,16 +266,58 @@ def test_oblique_fonts_of_one_name_are_as_italic_ones(stretched):
     assert kinds(collected(stretched(-300, -600, selection=0x200))) == ["300", "300+", "300", "600"]
 
 
-def test_gdi_takes_the_normal_width_of_a_weight(stretched, tmp_path):
+def test_gdi_takes_the_first_width_of_a_weight(stretched, tmp_path):
     data = stretched((400, 7), (400, 3), 400)
+    for order in (0, 1, 2), (1, 2, 0), (2, 0, 1):
+        face = collected([data[number] for number in order]).resolve(FontRequest(height=-20, face_name=NAME))
+        assert face.design_advances[3] == 100 * (7, 3, 5)[order[0]]
+    # Which of the host's fonts was installed first is unknown. The normal width is taken, then a narrower one.
     paths = [tmp_path / f"{number}.ttf" for number in range(3)]
     for path, each in zip(paths, data, strict=True):
         path.write_bytes(each)
     for count, width in (3, 5), (2, 3):
-        for fonts in collected(data[:count]), SystemFontCollection(paths=paths[:count]):
-            assert fonts.resolve(FontRequest(height=-20, face_name=NAME)).design_advances[3] == 100 * width
+        fonts = SystemFontCollection(paths=paths[:count])
+        assert fonts.resolve(FontRequest(height=-20, face_name=NAME)).design_advances[3] == 100 * width
     with pytest.raises(ValueError, match="Ambiguous"):
         collected([data[0], *stretched((400, 7))])
+
+
+@pytest.mark.parametrize(
+    "weights, asked",
+    [
+        # Those as far from the weight, or as far but for a fraction of the mapper's units.
+        ((-600, -800), 700),
+        ((600, 800), 700),
+        ((300, 500), 400),
+        ((-300, -500, -700), 400),
+        ((300, 500, 700), 600),
+        ((599, 800), 700),
+    ],
+)
+def test_gdi_takes_the_first_of_fonts_as_near(stretched, weights, asked):
+    near = sorted(weights, key=lambda weight: abs(abs(weight) - asked))[:2]
+    for order in weights, weights[::-1]:
+        fonts = collected(stretched(*order))
+        first = next(weight for weight in order if weight in near)
+        for italic in False, True:
+            face = fonts.resolve(FontRequest(height=-20, weight=asked, italic=italic, face_name=NAME))
+            assert (face.weight, face.italic) == (abs(first), first < 0)
+
+
+def test_gdi_lists_the_usual_fonts_in_one_order(files, tmp_path):
+    """At 550 a regular and a bold font are as near. Windows' own fonts are listed as regular, bold, bold italic and
+    italic ones."""
+    data = files(400, 700, -400, -700)
+    names = "d", "c", "a", "b"
+    paths = [tmp_path / f"{name}.ttf" for name in names]
+    for path, each in zip(paths, data, strict=True):
+        path.write_bytes(each)
+    for fonts in collected(data), collected(data[::-1]), SystemFontCollection(paths=paths):
+        drawn = [
+            fonts.resolve(FontRequest(height=-20, weight=550, italic=italic, face_name=NAME))
+            for italic in (False, True)
+        ]
+        assert [(face.weight, face.italic) for face in drawn] == [(400, False), (700, True)]
 
 
 @pytest.mark.parametrize("weight, wider", [(349, False), (350, True)])

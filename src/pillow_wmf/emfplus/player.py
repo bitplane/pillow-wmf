@@ -8,7 +8,6 @@ Unlike a file played by GDI, the EMF+ in it is never ignored in silence: what
 cannot be drawn exactly is an omission, as in ``emf.player``.
 """
 
-from collections.abc import Callable, Iterable, Iterator
 from dataclasses import astuple, replace
 from functools import partial
 
@@ -16,9 +15,7 @@ from ..binary import FormatError, Limits, ResourceLimitError
 from ..budget import hold_memory
 from ..emf import RecordType as EmfRecordType
 from ..emf.file import Metafile
-from ..emf.records import ENVELOPE_SIZE
 from ..emf.records import record_type as emf_record_type
-from ..emf.variable import Comment
 from ..gdi import UnsupportedOperation
 from ..limits import CHARACTER_BYTES, GLYPH_BYTES, IMAGE_COPIES, IMAGE_PLAYER_BYTES, SLOT_BYTES
 from ..playback import Omission, PlaybackError
@@ -27,51 +24,29 @@ from .antialias import grid_of
 from .areas import Area
 from .brushes import Brush, SolidBrush
 from .compositing import SOURCE_COPY, Compositing
-from .constants import CombineMode, RecordType, SmoothingMode
+from .constants import CombineMode
 from .coordinates import SHIFTED, Coordinates, Device
 from .driver_strings import driver_string_layers
-from .encodings import ClipRects
 from .gdi_records import GdiRecords
 from .graphics import Graphics
 from .image_records import ImagePainter
 from .images import Image, MetafileImage
 from .inks import Ink, PatternInk, SolidInk
+from .interpreter import STATE_CHANGES, Interpreter, comment_data
 from .metafile_images import Steps, play_metafile_image
 from .nesting import Nesting, Placement
 from .objects import Font, ImageAttributes, StringFormat
-from .paths import Path
 from .pens import Pen
 from .placement import Rect, emf_plus_transform, gdi_rectangle
-from .records import Record, UnknownRecord, interpret_record, record_type
-from .regions import Region
+from .records import Record
 from .saves import SavedStates
-from .single import IDENTITY, Matrix, RectF
+from .single import RectF
 from .state import State
-from .stream import IDENTIFIER, Payload
-from .table import ObjectTable
-from .text_engine import TextMode
-from .validation import accepted, file_header
-from .waiting_effect import WaitingEffect
 
-VERSION_1_1_REVISION = 0xDBC01002  # Older files store whether to anti-alias, not the mode.
-NOTHING = system.SetTSClip(ClipRects.integers(()))  # What GDI+ makes of one with too little data.
 IN_METAFILE = "in its metafile, "
 
 
-def comment_data(record) -> bytes | None:
-    """The EMF+ records in a record of the file, none if its size is wrong. None if it is no EMF+ comment."""
-    if isinstance(record, Comment) and record.emf_plus:
-        return record.data
-    if emf_record_type(record) != EmfRecordType.COMMENT:
-        return None
-    body = record.to_bytes()[ENVELOPE_SIZE:]
-    size, data = int.from_bytes(body[:4], "little"), body[4:]
-    if data[:4] != IDENTIFIER:
-        return None
-    return data[:size] if 4 < size <= len(data) else IDENTIFIER
-
-
-class Player:
+class Player(Interpreter):
     """One metafile playing on a ``Graphics``."""
 
     def __init__(
@@ -91,11 +66,9 @@ class Player:
         The rectangle for GDI and the clip can differ then.
         """
         outer = outer if outer is not None else State()
-        self.limits = limits if limits is not None else Limits()
-        self.metafile = metafile
+        super().__init__(metafile, limits if limits is not None else Limits(), graphics.geometry)
         self.graphics = graphics
         self.nesting = nesting if nesting is not None else Nesting()
-        self.header = file_header(metafile)
         if placement is None:
             rect = rect if rect is not None else (0, 0, graphics.surface.width, graphics.surface.height)
             coordinates = Coordinates()
@@ -116,20 +89,15 @@ class Player:
             interpolation=outer.interpolation,
         )
         self.omissions = self.gdi.omissions
-        self.objects = ObjectTable(self.limits, self.graphics.geometry)
         self.images = ImagePainter(graphics)
-        self.effect = WaitingEffect()
         self.state = replace(outer, clip=placement.clip)
         if self.header is not None:
             coordinates = replace(placement.coordinates, device=Device.of(self.header))
             self.state = State(coordinates, clip=placement.clip.contain())
         self.saved: SavedStates[State] = SavedStates()
-        # Whether GDI records play, and whether one has since the last copy.
-        self.lent = self.header is None
-        # A bitmap is drawn even if it stays empty, unless EMF+ records choose when.
+        # Whether a GDI record has played since the last copy. A bitmap is drawn even if it stays empty, unless EMF+
+        # records choose when.
         self.drawn = self.lent and self.bitmap is not None
-        # GDI+ ignores all records after the start of a choice of formats, also those that would choose one.
-        self.choosing = False
         # A metafile that the record just played draws, which is to play before the next one.
         self.waiting: MetafileImage | None = None
 
@@ -190,45 +158,15 @@ class Player:
 
     # EMF+ records
 
-    def within_budget(self, records: Iterable) -> Iterator:
-        """The records, each of which is read when it is asked for."""
-        records = iter(records)
-        while True:
-            with self.graphics.geometry.activate():
-                record = next(records, None)
-            if record is None:
-                return
-            yield record
-
     def play_comment(self, index: int, data: bytes) -> Steps[bool]:
         """Play the records of a comment. Returns False where the playback ends."""
         self.release_dc()
-        self.lent = False
-        payload = Payload.from_bytes(data, limits=self.limits)
-        for record in self.within_budget(payload.records):
-            record_kind = record_type(record)
-            if self.choosing:
-                # This one counts before it plays.
-                self.lent |= record_kind == RecordType.GETDC
-                continue
-            if record_kind == RecordType.OBJECT:
-                self.objects.add(record)
-                continue
-            read = record
-            if isinstance(record, UnknownRecord):
-                read = interpret_record(record.type, record.flags, record.data)
-                if read is None and record_kind == RecordType.SETTSCLIP:
-                    read = NOTHING
-            if accepted(read):
-                self.play_emf_plus(index, read)
-                if self.waiting is not None:
-                    image, self.waiting = self.waiting, None
-                    yield self.draw_metafile(index, read, image)
-            else:
-                self.effect.refused(record)
-        if not payload.valid:
-            self.omissions.omit(index, EmfRecordType.COMMENT, "Invalid EMF+ record size; playback stops")
-        return payload.valid
+        for record in self.effective(index, data):
+            self.play_emf_plus(index, record)
+            if self.waiting is not None:
+                image, self.waiting = self.waiting, None
+                yield self.draw_metafile(index, record, image)
+        return self.intact
 
     def play_emf_plus(self, index: int, record: Record) -> None:
         if isinstance(record, (fixed.Save, fixed.BeginContainer, fixed.BeginContainerNoParams)):
@@ -240,7 +178,7 @@ class Player:
             container = isinstance(record, fixed.EndContainer)
             self.state = self.saved.restore(record.stack_index, container=container) or self.state
         elif (change := STATE_CHANGES.get(type(record))) is not None:
-            with self.graphics.geometry.activate():
+            with self.geometry.activate():
                 self.state = replace(self.state, **change(self, record))
         elif isinstance(record, system.SerializableObject):
             self.effect.set(record.guid, record.effect())
@@ -251,9 +189,6 @@ class Player:
         elif (draw := DRAWINGS.get(type(record))) is not None and (reason := draw(self, record)):
             self.omit(index, record, reason)
 
-    def omit(self, index: int, record: Record, reason: str) -> None:
-        self.omissions.omit(index, EmfRecordType.COMMENT, f"EMF+ {record.kind.name}: {reason}")
-
     @property
     def clip_bytes(self) -> int:
         """How many bytes the clip takes, with those of the saved states."""
@@ -262,7 +197,7 @@ class Player:
 
     def save(self, index: int, *, container: bool) -> None:
         clips = self.clip_bytes
-        self.graphics.geometry.keep(clips, len(self.saved))
+        self.geometry.keep(clips, len(self.saved))
         self.saved.save(index, self.state, container=container)
         self.state = replace(self.state, saved_clips=clips)
 
@@ -276,7 +211,7 @@ class Player:
             self.saved.forget(record.stack_index)
             return
         self.save(record.stack_index, container=True)
-        with self.graphics.geometry.activate():
+        with self.geometry.activate():
             clip = self.state.clip.contain()
         self.state = State(inner, clip=clip, origin=self.state.origin, saved_clips=self.state.saved_clips)
 
@@ -307,7 +242,7 @@ class Player:
         mode = self.state.text
         coordinates = self.state.coordinates
         page, _ = coordinates.device.page(coordinates.unit, coordinates.scale)
-        with self.graphics.geometry.activate():
+        with self.geometry.activate():
             engine, stage = self.graphics.text, self.stage(brush)
             how = {"page": page, "copy": compositing.copy}
             try:
@@ -326,11 +261,6 @@ class Player:
                 return str(error)
             self.graphics.paint_text(layers, compositing)
         return None
-
-    def brush(self, record: Record) -> Brush | None:
-        if getattr(record, "color_brush", False):
-            return SolidBrush(record.brush)
-        return self.objects.get(record.brush, Brush)
 
     def draw_image(self, record: Record) -> str | None:
         effect = None
@@ -402,7 +332,7 @@ class Player:
         if kept > self.graphics.waiting_bytes:
             raise ResourceLimitError("Metafiles nest too deeply for the memory they may take")
         clips = outer.clips + self.clip_bytes + self.context.clip_bytes
-        self.graphics.geometry.keep(clips)
+        self.geometry.keep(clips)
         pixels = outer.pixels + self.images.trim(self.limits.max_bitmap_pixels - outer.pixels)
         return Nesting(outer.depth + 1, kept, clips, pixels)
 
@@ -428,7 +358,7 @@ class Player:
         left, top, right, bottom = self.state.clip.area.box
         if left >= right or top >= bottom:
             return None
-        with self.graphics.geometry.activate():
+        with self.geometry.activate():
             try:
                 painted = [(pixels(stage), stage) for pixels, stage in work]
                 for spans, stage in painted:
@@ -450,84 +380,7 @@ class Player:
             load=self.images.pixels,
         )
 
-    def smoothing(self, record: fixed.SetAntiAliasMode) -> dict:
-        old = self.header.version < VERSION_1_1_REVISION
-        mode = SmoothingMode.NONE + record.anti_alias if old else record.mode
-        return {"smoothing": mode}
 
-    def clip_rectangle(self, record: fixed.SetClipRect) -> dict:
-        state = self.state
-        return {"clip": state.clip.set_rectangle(record.rect, record.combine, state.coordinates.matrix)}
-
-    def clip_path(self, record: fixed.SetClipPath) -> dict:
-        if (path := self.objects.get(record.path, Path)) is None:
-            return {}
-        matrix = IDENTITY if record.device_units else self.state.coordinates.matrix
-        return {"clip": self.state.clip.set_path(path, record.combine, matrix)}
-
-    def clip_region(self, record: fixed.SetClipRegion) -> dict:
-        if (region := self.objects.get(record.region, Region)) is None:
-            return {}
-        return {"clip": self.state.clip.set_region(region, record.combine, self.state.coordinates.matrix)}
-
-    def terminal_graphics(self, record: system.SetTSGraphics) -> dict:
-        """Modes, and a matrix straight to pixels. The palette is for targets that have one.
-
-        GDI+ stores all values without the checks of the records for one mode.
-        """
-        matrix = Matrix(*record.matrix)
-        return {
-            "origin": record.origin,
-            "interpolation": record.filter_type,
-            "coordinates": replace(self.state.coordinates, pixel_offset=record.pixel_offset_mode, direct=matrix),
-            "smoothing": record.smoothing_mode,
-            "compositing": record.compositing_mode,
-            "quality": record.compositing_quality,
-            "text": TextMode(record.text_rendering_hint, record.text_contrast),
-        }
-
-    def terminal_clip(self, record: system.SetTSClip) -> dict:
-        return {"clip": self.state.clip.limit(Area.rectangles(record.rects.rectangles))}
-
-    def offset_clip(self, record: fixed.OffsetClip) -> dict:
-        return {"clip": self.state.clip.offset(record.dx, record.dy, self.state.coordinates.matrix)}
-
-
-def _coordinates(change: Callable[[Coordinates, Record], Coordinates]) -> Callable[[Player, Record], dict]:
-    return lambda player, record: {"coordinates": change(player.state.coordinates, record)}
-
-
-# Records that change the state, besides those that save and restore it.
-STATE_CHANGES = {
-    fixed.SetAntiAliasMode: Player.smoothing,
-    fixed.SetInterpolationMode: lambda player, record: {"interpolation": record.mode},
-    fixed.SetRenderingOrigin: lambda player, record: {"origin": (record.x, record.y)},
-    fixed.SetCompositingMode: lambda player, record: {"compositing": record.mode},
-    fixed.SetCompositingQuality: lambda player, record: {"quality": record.quality},
-    fixed.SetPixelOffsetMode: _coordinates(lambda old, record: old.with_pixel_offset(record.mode)),
-    fixed.SetPageTransform: _coordinates(lambda old, record: old.with_page(record.unit, record.scale)),
-    fixed.SetWorldTransform: _coordinates(lambda old, record: old.with_world(Matrix(*record.matrix))),
-    fixed.ResetWorldTransform: _coordinates(lambda old, record: old.with_world(Matrix())),
-    fixed.MultiplyWorldTransform: _coordinates(
-        lambda old, record: old.multiply(Matrix(*record.matrix), append=record.append)
-    ),
-    fixed.TranslateWorldTransform: _coordinates(
-        lambda old, record: old.translate(record.dx, record.dy, append=record.append)
-    ),
-    fixed.ScaleWorldTransform: _coordinates(
-        lambda old, record: old.scale_world(record.sx, record.sy, append=record.append)
-    ),
-    fixed.RotateWorldTransform: _coordinates(lambda old, record: old.rotate(record.angle, append=record.append)),
-    fixed.ResetClip: lambda player, record: {"clip": player.state.clip.reset()},
-    fixed.SetClipRect: Player.clip_rectangle,
-    fixed.SetClipPath: Player.clip_path,
-    fixed.SetClipRegion: Player.clip_region,
-    fixed.OffsetClip: Player.offset_clip,
-    fixed.SetTextRenderingHint: lambda player, record: {"text": replace(player.state.text, hint=record.hint)},
-    fixed.SetTextContrast: lambda player, record: {"text": player.state.text.with_contrast(record.contrast)},
-    system.SetTSGraphics: Player.terminal_graphics,
-    system.SetTSClip: Player.terminal_clip,
-}
 DRAWINGS = {
     fixed.Clear: Player.clear,
     **dict.fromkeys(aliased.SHAPES, Player.draw_shape),

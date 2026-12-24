@@ -56,6 +56,13 @@ MINIMUM_SIZES = {
 }
 
 
+def too_short(record) -> bool:
+    """Whether GDI+ passes over a record that would end the playback of GDI."""
+    if not isinstance(record, UnknownRecord):
+        return False
+    return ENVELOPE_SIZE + len(record.data) < MINIMUM_SIZES.get(record_type(record), 0)
+
+
 class GdiRecords(GdiPlusRecords, Playback):
     """Plays the records that GDI+ leaves to GDI, fitting the frame onto ``rect`` under ``parent``.
 
@@ -86,11 +93,10 @@ class GdiRecords(GdiPlusRecords, Playback):
         return True
 
     def play_record(self, index: int, record) -> bool:
-        kind = record_type(record)
+        if too_short(record):
+            return True
         if isinstance(record, UnknownRecord):
-            if ENVELOPE_SIZE + len(record.data) < MINIMUM_SIZES.get(kind, 0):
-                return True
-            record = interpret_record(kind, record.data) or record
+            record = interpret_record(record_type(record), record.data) or record
         handler = HANDLERS.get(type(record))
         if handler is not None:
             record = handler(self, index, record)

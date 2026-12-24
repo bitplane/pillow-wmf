@@ -86,7 +86,9 @@ def test_what_is_no_file_is_a_type_error(source):
 
 @pytest.mark.parametrize("target", [None, (4, 4), Image.new("RGB", (4, 4)), RasterContext])
 def test_what_nothing_plays_into_is_a_type_error(target):
-    with pytest.raises(TypeError, match=r"Expected a GDI context or an emfplus\.Graphics to play into, not"):
+    with pytest.raises(
+        TypeError, match=r"Expected a GDI context, an emfplus\.Graphics or an emfplus\.Recorder to play into, not"
+    ):
         play(FILES["EMF"], target)
 
 

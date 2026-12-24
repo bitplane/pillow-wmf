@@ -195,6 +195,7 @@ class LinearGradient:
         if inverse is None:
             raise InvisibleBrush
         self.across, self.down, self.offset = rounded(inverse.m11), rounded(inverse.m21), saturated(inverse.dx)
+        self.place = inverse.m11, inverse.m21, inverse.dx
         self.mask = (size << 8) - 1
 
         entries = self._entries(brush, blend, size // 2)
@@ -204,6 +205,28 @@ class LinearGradient:
         else:
             self.colors = _Colors(first * 2, following * 2)
         self._row: tuple[tuple[int, int], bytes] = (0, 0), b""
+
+    def rows(self, box: tuple[int, int, int, int]) -> list[list[int]]:
+        """The colours in the middle of the pixels of a box, in whole steps from its corner."""
+        left, top, right, bottom = box
+        across, down, offset = self.place
+        corner = rounded((left + 0.5) * across + (top + 0.5) * down + offset)
+        columns = range(right - left)
+        return [
+            [self.colors[corner + x * self.across + y * self.down >> 8 & self.mask] for x in columns]
+            for y in range(bottom - top)
+        ]
+
+    def color(self, x: float, y: float, *, ended: bool = False) -> int:
+        """The colour of a point.
+
+        If ``ended``, it is the last colour and not the first where a repetition starts.
+        """
+        across, down, offset = self.place
+        at = rounded(x * across + y * down + offset)
+        if ended and at % (self.mask + 1 << 7) == 0:
+            at -= 1
+        return self.colors[at >> 8 & self.mask]
 
     @staticmethod
     def _entries(brush: LinearGradientBrush, blend: Blend, half: int) -> list[int]:

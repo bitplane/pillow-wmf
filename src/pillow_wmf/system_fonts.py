@@ -23,7 +23,14 @@ from .font import FontFace, StyledFace
 from .font_family import FontNames, Member, family_name
 from .font_tables import NumberedFont, character_ranges, font_number, has_symbol_map, post_header, reading_font
 from .font_variations import NamedStyle, named_styles
-from .font_weight import font_bold_from, mapper_slant_cost, mapper_weight_cost, simulates_bold, weight_cost
+from .font_weight import (
+    font_bold_from,
+    mapper_slant_cost,
+    mapper_weight_cost,
+    simulates_bold,
+    usual_place,
+    weight_cost,
+)
 from .gdi import UnsupportedOperation
 from .objects import FontRequest, FormatFont
 from .text import (
@@ -520,6 +527,7 @@ class SystemFontCollection(FontCollection):
                 mapper_weight_cost(face.weight, weight, bold_from=face.bold_from)
                 + mapper_slant_cost(face.italic, italic),
                 face.italic != italic,
+                usual_place(face) if face.style is None else 0,
                 weight_cost(face.weight, weight, bold_from=face.bold_from),
                 name,
                 (False, 0.0) if face.member is None else face.member.stretched,

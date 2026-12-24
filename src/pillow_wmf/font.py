@@ -285,6 +285,10 @@ class FontFace:
         """The face that has the outlines for a notional-to-device matrix: this one, unless they depend on it."""
         return self if self.lines is None else self.lines.at(self, matrix)
 
+    def touching(self, matrix, samples: int) -> "FontFace":
+        """The same for letters that have all samples, so many a pixel, that their outlines touch."""
+        return self if self.lines is None else self.lines.touching(self, matrix, samples)
+
     def _drawn_by_gdi(self, matrix, smoothing) -> "FontFace":
         return self if self.lines is None else self.lines.for_gdi(self, matrix, smoothing)
 

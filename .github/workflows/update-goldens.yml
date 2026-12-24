@@ -150,6 +150,7 @@ on:
           - postscript-stems
           - postscript-faces
           - emfplus-recording
+          - emfplus-dual
           - emfplus-text
           - emfplus-codecs
           - emfplus-dc-target
@@ -159,6 +160,8 @@ on:
           - emf-system
           - opengl
           - face-metrics
+          - wmf-conversion
+          - wmf-to-emf
   push:
     branches: [master]
     paths:

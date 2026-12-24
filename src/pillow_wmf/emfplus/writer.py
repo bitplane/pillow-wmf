@@ -3,7 +3,7 @@
 from ..emf import Metafile
 from ..emf.variable import Comment
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
-from .constants import RecordType
+from .constants import VERSION_1_1, RecordType
 from .fixed import EndOfFile, GetDC
 from .objects import GraphicsObject, UnknownObject
 from .records import Record, UnknownRecord, record_type
@@ -29,11 +29,19 @@ class Writer:
     out; give ``metafile`` the bounds.
     """
 
-    def __init__(self, *, dual: bool = False, dpi: tuple[int, int] = (96, 96), display: bool = True):
+    def __init__(
+        self,
+        *,
+        dual: bool = False,
+        dpi: tuple[int, int] = (96, 96),
+        display: bool = True,
+        version: int = VERSION_1_1,
+    ):
         self.dual = dual
-        self._records = [self._encode(Header(device_flags=int(display), dpi_x=dpi[0], dpi_y=dpi[1], dual=dual))]
+        self._records = [self._encode(Header(version, int(display), *dpi, dual=dual))]
         self._pending: list[Record | UnknownRecord] = []
         self._size = 0
+        self.written = 0  # Bytes of all EMF+ records after the header
 
     def _encode(self, *records):
         return Comment(Payload(records).to_bytes())
@@ -58,9 +66,15 @@ class Writer:
             self._flush()
         self._pending.append(record)
         self._size += size
+        self.written += size
         kind = record_type(record)
         if self._size == MAX_RECORD_SIZE or kind == RecordType.GETDC or (self.dual and kind in DRAWING):
             self._flush()
+
+    @property
+    def empty(self) -> bool:
+        """Whether there is nothing after the header."""
+        return not self.written and len(self._records) == 1
 
     def define(self, object_id: int, value: GraphicsObject | UnknownObject) -> int:
         """Append an object and return its identifier, for the records that use it."""
@@ -77,6 +91,11 @@ class Writer:
         self.add(GetDC())
         self.gdi(*records)
 
+    def records(self, closing: tuple = ()) -> tuple:
+        """The EMF records so far, completed, with those of ``closing`` before the end-of-file record of EMF+."""
+        self._flush()
+        return *self._records, *closing, self._encode(EndOfFile())
+
     def metafile(
         self,
         *,
@@ -86,6 +105,4 @@ class Writer:
         description: str | None = None,
     ):
         """The file so far, completed. Its parameters are those of ``emf.Metafile.build``."""
-        self._flush()
-        records = (*self._records, self._encode(EndOfFile()))
-        return Metafile.build(records, bounds=bounds, frame=frame, device=device, description=description)
+        return Metafile.build(self.records(), bounds=bounds, frame=frame, device=device, description=description)

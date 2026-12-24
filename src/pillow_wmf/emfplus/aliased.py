@@ -106,7 +106,8 @@ class Stage:
         return spans if self.area.bands is None else self.area.clip(spans)
 
 
-def _within(box: RectF) -> bool:
+def drawable(box: RectF) -> bool:
+    """Whether GDI+ draws something with these bounds at all, wherever it is."""
     x, y, width, height = box
     return -LIMIT <= x <= LIMIT and -LIMIT <= y <= LIMIT and 0 <= width <= LIMIT and 0 <= height <= LIMIT
 
@@ -114,7 +115,7 @@ def _within(box: RectF) -> bool:
 def _visible(box: RectF, stage: Stage) -> bool:
     """Whether GDI+ draws something with these bounds at all."""
     x, y, width, height = box
-    if width < EPSILON or height < EPSILON or not _within(box):
+    if width < EPSILON or height < EPSILON or not drawable(box):
         return False
     left, top, right, bottom = stage.clip
     return (
@@ -160,19 +161,29 @@ def _pixels(corners: tuple[PointF, PointF], stage: Stage) -> Iterator[Span]:
             yield y, start, end
 
 
+def rectangles_box(rects: Iterable[RectF], matrix: Matrix, edge: float = 0.0) -> RectF:
+    """The bounds on the device of all rectangles together, each with an ``edge`` around it."""
+    return transformed_box(
+        sub(min(x for x, _, _, _ in rects), edge),
+        sub(min(y for _, y, _, _ in rects), edge),
+        add(max(add(x, width) for x, _, width, _ in rects), edge),
+        add(max(add(y, height) for _, y, _, height in rects), edge),
+        matrix,
+    )
+
+
+def forward(rects: Iterable[RectF]) -> list[RectF]:
+    """The rectangles that GDI+ fills: not those whose edges are in the wrong order."""
+    return [(x, y, width, height) for x, y, width, height in rects if x <= add(x, width) and y <= add(y, height)]
+
+
 def fill_rectangles(rects: Iterable[RectF], stage: Stage) -> Iterator[Drawn]:
-    boxes = [(x, y, width, height) for x, y, width, height in rects if x <= add(x, width) and y <= add(y, height)]
+    boxes = forward(rects)
     if not boxes:
         return
-    area = transformed_box(
-        min(x for x, _, _, _ in boxes),
-        min(y for _, y, _, _ in boxes),
-        max(add(x, width) for x, _, width, _ in boxes),
-        max(add(y, height) for _, y, _, height in boxes),
-        stage.matrix,
-    )
+    area = rectangles_box(boxes, stage.matrix)
     if stage.matrix.simple and stage.grid is None:
-        if _within(area):
+        if drawable(area):
             stage.ink.begin(area, whole=True)
             for x, y, width, height in boxes:
                 if width > 0 and height > 0:
@@ -221,7 +232,7 @@ def _near(pen: PenStyle, stage: Stage, *, inset: bool) -> Clip | None:
     return left - grown, top - grown, right + grown, bottom + grown
 
 
-def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = False) -> Iterator[Outline] | None:
+def stroke_area(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = False) -> Iterator[Outline] | None:
     """The area of a wide stroke on the device, in pieces to fill together, or None where GDI+ fails and draws nothing."""
     matrix = stage.matrix
     inverse = matrix.inverse()
@@ -285,20 +296,30 @@ def _inner_pixels(figures: Outline, area: Iterable[Outline], stage: Stage) -> li
     return [[(16 * x, 16 * y) for x, y in outline] for outline in outlines]
 
 
-def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
-    """An inset pen draws the inner half of twice its width, but only along closed figures."""
+def inset_area(figures: Outline, pen: PenStyle, stage: Stage) -> list[Polygon] | None:
+    """What an inset pen covers, as polygons in sixteenths to fill together. None where GDI+ fails.
+
+    It draws the inner half of twice its width, but only along closed figures.
+    """
     centered = replace(pen, inset=False, centered=True)
     doubled = replace(centered, width=f32(pen.width * 2))
     # All parts are one path for the winding rule, so that those which turn in opposite ways can cancel out.
     parts: list[Polygon] = []
     for part in figures.figures():
-        area = _widened(figures.figure(part), doubled if part.closed else centered, stage, inset=part.closed)
+        area = stroke_area(figures.figure(part), doubled if part.closed else centered, stage, inset=part.closed)
         if area is None:
-            return ()
+            return None
         if part.closed:
             parts += _inner_pixels(figures, area, stage)
         else:
             parts += _filled(area, stage.clip)
+    return parts
+
+
+def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
+    parts = inset_area(figures, pen, stage)
+    if parts is None:
+        return ()
     stage.ink.begin(bounds([(f32(x) / 16, f32(y) / 16) for part in parts for x, y in part], IDENTITY))
     return _fill_figures(parts, True, stage)
 
@@ -306,7 +327,7 @@ def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
 def _wide(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
     if pen.inset:
         return _inset(figures, pen, stage)
-    area = _widened(figures, pen, stage)
+    area = stroke_area(figures, pen, stage)
     if area is None:
         return ()
     corners: list[PointF] = []  # Of all points so far, for the brushes that depend on them.
@@ -344,29 +365,30 @@ def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF) -> Iterab
     return _fill_figures(hairline.outlines(figures, matrix, clip), True, stage)
 
 
+def stroke_box(figures: Outline, pen: PenStyle, matrix: Matrix, dpi: float) -> RectF:
+    return _grown(bounds(figures.points, matrix), pen.reach(matrix, dpi, len(figures.points)))
+
+
 def stroke_shape(figures: Outline, pen: PenStyle, stage: Stage) -> Iterator[Drawn]:
-    count = len(figures.points)
-    box = _grown(bounds(figures.points, stage.matrix), pen.reach(stage.matrix, stage.dpi, count))
-    if not count or not _visible(box, stage):
+    box = stroke_box(figures, pen, stage.matrix, stage.dpi)
+    if not figures.points or not _visible(box, stage):
         return iter(())
     with bounded_geometry():
         return iter(_stroke(figures, pen, stage, box))
+
+
+def stroked_rectangles_box(rects: tuple[RectF, ...], pen: PenStyle, matrix: Matrix, dpi: float) -> RectF:
+    """The bounds of drawn rectangles. Those of pens in physical units depend on the larger resolution."""
+    x, y, width, height = rectangles_box(rects, matrix, pen.width if pen.world else 0.0)
+    edge = 0.0 if pen.world else device_length(pen.width, pen.unit, dpi)
+    return sub(x, edge), sub(y, edge), add(add(width, edge), edge), add(add(height, edge), edge)
 
 
 def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage) -> Iterator[Drawn]:
     rects = tuple(rects)
     if not rects:
         return
-    edge = pen.width if pen.world else 0.0
-    x, y, width, height = transformed_box(
-        sub(min(x for x, _, _, _ in rects), edge),
-        sub(min(y for _, y, _, _ in rects), edge),
-        add(max(add(x, width) for x, _, width, _ in rects), edge),
-        add(max(add(y, height) for _, y, _, height in rects), edge),
-        stage.matrix,
-    )
-    edge = 0.0 if pen.world else device_length(pen.width, pen.unit, max(stage.dpi, stage.dpi_y))
-    x, y, width, height = sub(x, edge), sub(y, edge), add(add(width, edge), edge), add(add(height, edge), edge)
+    x, y, width, height = stroked_rectangles_box(rects, pen, stage.matrix, max(stage.dpi, stage.dpi_y))
     edge = RECTANGLE_MARGIN
     box = sub(x, edge), sub(y, edge), add(width, 2 * edge), add(height, 2 * edge)
     if not _visible(box, stage):
@@ -392,7 +414,7 @@ def fill_region(region: Region, stage: Stage) -> Iterator[Drawn]:
         box = bounds(path_outline(root.value).points, stage.matrix)
     else:
         box = 0.0, 0.0, 0.0, 0.0  # GDI+ measures the pixels of the others, which are always within its limits.
-    if not _within(box):
+    if not drawable(box):
         return iter(())
     with bounded_geometry():
         try:

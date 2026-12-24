@@ -18,11 +18,13 @@ PlayMetaFile always plays the records and ignores the comments.
 """
 
 import struct
+from dataclasses import replace
 from itertools import islice
 
 from ..constants import MFCOMMENT
 from .constants import RecordType
 from .file import Metafile
+from .variable import Escape
 
 IDENTIFIER = b"WMFC"
 ENHANCED_METAFILE = 1
@@ -38,14 +40,14 @@ def enhanced_metafile(source: bytes | memoryview, metafile: Metafile) -> bytes |
     """
     records = metafile.records
     first = records[0] if records else None
-    if not _comment(first):
+    if not is_chunk(first):
         return None
     count, total = HEADER.unpack_from(first.data)[5::3]
     if not count or count > len(records) or total > len(source):
         return None
     pieces, remaining = [], total
     for record in islice(records, count):
-        if not _comment(record):
+        if not is_chunk(record):
             return None
         *_, chunk_count, size, left, chunk_total = HEADER.unpack_from(record.data)
         data = memoryview(record.data)[HEADER.size : HEADER.size + size]
@@ -60,6 +62,24 @@ def enhanced_metafile(source: bytes | memoryview, metafile: Metafile) -> bytes |
     return b"".join(pieces)
 
 
+def comments(source: bytes, records) -> Metafile:
+    """A WMF of these records after comments that hold an EMF, as GetWinMetaFileBits writes them."""
+    pieces = [source[start : start + MAX_CHUNK] for start in range(0, len(source), MAX_CHUNK)]
+
+    def chunks(checksum):
+        left = len(source)
+        for index, piece in enumerate(pieces):
+            left -= len(piece)
+            check = 0 if index else checksum
+            fields = ENHANCED_METAFILE, 0x10000, check, 0, len(pieces), len(piece), left, len(source)
+            yield Escape(MFCOMMENT, HEADER.pack(IDENTIFIER, *fields) + piece)
+
+    metafile = Metafile.build((*chunks(0), *records))
+    return replace(
+        metafile, records=(*chunks(-word_sum(metafile.to_bytes()) & 0xFFFF), *metafile.records[len(pieces) :])
+    )
+
+
 def word_sum(source: bytes | memoryview) -> int:
     """The 16-bit sum of all complete words."""
     # The low and the high bytes separately: such views need no Python integer for every word.
@@ -72,14 +92,15 @@ def first_chunk(record) -> bytes | None:
 
     Whether the wrapper is intact takes the whole file to tell.
     """
-    if not _comment(record):
+    if not is_chunk(record):
         return None
     *_, count, size, left, total = HEADER.unpack_from(record.data)
     data = record.data[HEADER.size : HEADER.size + size]
     return data if count and len(data) == size <= MAX_CHUNK and size + left == total else None
 
 
-def _comment(record) -> bool:
+def is_chunk(record) -> bool:
+    """Whether a WMF record is a comment with a part of an embedded EMF, usable or not."""
     return (
         getattr(record, "kind", None) == RecordType.ESCAPE
         and record.escape_function == MFCOMMENT

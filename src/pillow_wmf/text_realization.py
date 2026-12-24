@@ -15,6 +15,7 @@ from .constants import (
 from .face_metrics import character_glyph
 from .font_scaler import default_em_height, fix
 from .freetype_face import UnrealizedFont
+from .gdi_math import sincos_degrees
 from .mapping import CONVERSION_LIMIT, rounded
 from .numeric import float32
 from .raster_state import DrawingState
@@ -44,8 +45,8 @@ class TextRealization:
     font_xform: tuple[float, float] | None = None
     # Whether a recording DC measures the text.
     measuring: bool = False
-    # Whether text that another font draws has no bounds in a recording, as Windows leaves them out.
-    unbounded_fallback: bool = False
+    # Whether to find the fonts that the language pack makes for the text too, as Windows records them.
+    borrowing: bool = False
     # The face of a part of a run the language pack has laid out.
     plain_face: object = None
 
@@ -464,6 +465,20 @@ class TextRealization:
             em = em * face.units_per_em / (face.ascent + face.descent)
         scale = Fraction(math.hypot(m21, m22)) or 1
         return replace(request, height=-Fraction(max(1, rounded(em * scale))) / scale)
+
+    def device_em(self):
+        """The selected font's request and face, and in device pixels an em across, an em up and a logical unit along
+        the baseline: None for a font that is no outline one."""
+        request, face, _ = self._selected()
+        if not face.outline:
+            return request, face, None
+        request, (m11, m12, m21, m22), _, notional_matrix = self._glyph_frame(request, face)
+        angle = request.escapement if self._compatible_text() else request.orientation
+        rows = notional_matrix(angle)
+        across, up = ([float(row) * face.units_per_em for row in rows[at::2]] for at in (0, 1))
+        sine, cosine = sincos_degrees(request.escapement % 3600 / 10)
+        along = float(m11) * cosine - float(m21) * sine, float(m12) * cosine - float(m22) * sine
+        return request, face, (across, up, along)
 
     def _stand_ins(self, request, face, characters):
         """The face drawing each character that an outline ``face`` lacks under a transform, and its font request.
