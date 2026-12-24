@@ -333,6 +333,55 @@ def test_glyphs_off_the_axes_start_no_sooner_than_the_box_of_the_font(face, text
     assert all(abs(edge - expected) <= smooth for edge, expected in zip(found, ink, strict=True))
 
 
+@pytest.mark.parametrize(
+    "name, text, height, turn, ink, paper",
+    [
+        (NAME, IDEOGRAPH, 14, 600, (6, -5, 16, 7), (0, -12, 20, 7)),
+        (NAME, IDEOGRAPH, 40, 450, (15, -7, 48, 25), (0, -28, 55, 27)),
+        (NAME, IDEOGRAPH, 100, 1200, (2, -109, 77, -28), (-50, -133, 80, 0)),
+        # A glyph goes to the box by a single pixel as well.
+        (NAME, IDEOGRAPH, 14, 3300, (-6, 6, 6, 16), (-6, 1, 11, 19)),
+        (NAME, IDEOGRAPH, 40, 100, (7, 13, 37, 37), (0, -6, 44, 37)),
+        (NAME, IDEOGRAPH, 40, 2100, (-44, -30, -11, -1), (-51, -31, 0, 19)),
+        # A font without heights for its cells has those of the Windows cell.
+        (f"{NAME} Bare", IDEOGRAPH, 14, 100, (2, 6, 12, 14), (0, -2, 18, 14)),
+        (f"{NAME} Bare", IDEOGRAPH, 40, 2100, (-44, -30, -11, -1), (-56, -31, 0, 22)),
+    ],
+)
+def test_paper_off_the_axes_goes_as_far_as_the_bitmap(name, text, height, turn, ink, paper):
+    fonts = FontCollection([FontFace.from_path(FONTS / f"vertical{kind}.ttf") for kind in ("", "-bare")])
+    context = RasterContext(400, 400, fonts=fonts)
+    font = Font(
+        height=-height,
+        escapement=turn,
+        orientation=turn,
+        weight=400,
+        quality=3,
+        charset=1,
+        face_name=f"@{name}".encode(),
+    )
+    context.select_object(context.create_font(font))
+    context.set_background_mode(2)
+    context.set_background_color(0x808080)
+    context.ext_text_out(200, 200, UnicodeText(text))
+    for below, expected in ((64, ink), (255, paper)):
+        assert tuple(edge - 200 for edge in box(context.image, below=below)) == expected
+
+
+@pytest.mark.parametrize("matrix", [(1, 0, 0.5, 1), (0, 1, 1, 0.5), (0, 1, -1, 0.5), (1, 0.5, 0, 1)])
+def test_glyphs_through_a_skew_have_paper(face, matrix):
+    # One of the axes may take nothing from the direction of the run.
+    context = RasterContext(128, 128, fonts=FontCollection([face]))
+    context.set_graphics_mode(2)
+    context.set_world_transform(*map(float, matrix), 50.0, 50.0)
+    context.select_object(context.create_font(Font(height=-20, weight=400, charset=1, face_name=f"@{NAME}".encode())))
+    context.set_background_mode(2)
+    context.set_background_color(0x808080)
+    context.ext_text_out(0, 0, UnicodeText(IDEOGRAPH))
+    ink, paper = (box(context.image, below=below) for below in (64, 255))
+    assert paper[0] <= ink[0] and paper[1] <= ink[1] and paper[2] >= ink[2] and paper[3] >= ink[3]
+
+
 @pytest.fixture(scope="module")
 def overhanging():
     return FontCollection([FontFace.from_path(FONTS / f"vertical-over.{kind}") for kind in ("ttf", "otf")])
@@ -351,6 +400,15 @@ def overhanging():
         ("Curved Over", IDEOGRAPH, 48, 0, (7, 15, 39, 48), (0, 0, 45, 48)),
         ("Curved Over", "\uff0c", 30, 900, (21, -27, 30, -21), (0, -27, 30, 1)),
         ("Curved Over", "\uff0c", 30, 1800, (-27, -30, -21, -21), (-27, -30, 1, 0)),
+        # Edges between two pixels go to the side that a scale of 16.16 says.
+        ("Over", IDEOGRAPH, 30, 0, (-2, 12, 14, 33), (-2, 0, 28, 33)),
+        ("Over", IDEOGRAPH, 30, 900, (13, -18, 34, -3), (0, -28, 35, 1)),
+        ("Over", IDEOGRAPH, 30, 2700, (-34, -2, -13, 13), (-35, -2, 0, 29)),
+        ("Curved Over", f"{IDEOGRAPH}A", 30, 0, (4, 10, 53, 30), (0, 0, 58, 30)),
+        ("Curved Over", "A", 30, 2700, (-30, 4, -14, 25), (-30, 0, 0, 31)),
+        # Upside down too the box of the font has two columns to spare on the left.
+        ("Over", IDEOGRAPH, 30, 1800, (-18, -33, -1, -12), (-28, -33, 1, 0)),
+        ("Over", "\uff0c", 30, 1800, (-5, -33, -4, -23), (-21, -33, 1, 0)),
     ],
 )
 def test_glyphs_that_begin_before_their_cells(overhanging, name, text, height, turn, ink, paper):
@@ -361,6 +419,39 @@ def test_glyphs_that_begin_before_their_cells(overhanging, name, text, height, t
     for below, expected in ((64, ink), (255, paper)):
         found = box(context.image, below=below)
         assert (found and tuple(edge - 50 for edge in found)) == expected
+
+
+@pytest.mark.parametrize(
+    "name, text, height, turn, ink, paper",
+    [
+        # Edges that fall between two pixels.
+        ("Vertical", IDEOGRAPH, -25, 0, (5, 12, 22, 25), (0, 0, 23, 27)),
+        ("Vertical", "\uff0c", -25, 900, (22, -21, 28, -15), (0, -25, 29, 1)),
+        ("Vertical Outlines", IDEOGRAPH, -25, 0, (1, 9, 17, 22), (0, 0, 24, 25)),
+        ("Vertical Outlines", "\uff0c", -25, 900, (3, -4, 8, 1), (0, -18, 25, 2)),
+        ("Curved Over", "\u3042", -25, 1800, (-21, -22, -9, -14), (-25, -25, 1, 0)),
+        ("Inside Box", IDEOGRAPH, -25, 2700, (-25, 1, -13, 18), (-25, 0, 0, 25)),
+        # At a quarter turn the glyph's top is at a scale of 16.16, the font's ascent is not.
+        ("Over", "\uff0c", -25, 2700, None, (-29, 0, 0, 18)),
+        ("Over", IDEOGRAPH, -25, 1800, (-15, -27, 0, -10), (-23, -27, 1, 0)),
+        # Fonts by the height of their cell, whose em is no whole number of pixels.
+        ("Vertical", IDEOGRAPH, 25, 0, (5, 12, 20, 23), (0, 0, 22, 25)),
+        ("Over", IDEOGRAPH, 30, 1800, (-16, -30, -1, -12), (-25, -30, 1, 0)),
+        ("Curved Over", IDEOGRAPH, 30, 0, (4, 10, 24, 30), (0, 0, 28, 30)),
+        # Paper off the axes, behind a font without heights for its cells.
+        ("Vertical Bare", IDEOGRAPH, -20, 300, (6, 1, 22, 16), (0, -10, 29, 17)),
+        ("Vertical Bare", IDEOGRAPH, -20, 2100, (-22, -16, -6, -1), (-28, -16, 0, 11)),
+    ],
+)
+def test_single_glyphs_on_paper(name, text, height, turn, ink, paper):
+    fonts = FontCollection([FontFace.from_path(path) for path in sorted(FONTS.glob("vertical*.[ot]tf"))])
+    context = select(fonts, f"@Pillow WMF {name}", height=height, escapement=turn, orientation=turn)
+    context.set_background_mode(2)
+    context.set_background_color(0x808080)
+    context.ext_text_out(64, 64, UnicodeText(text))
+    for below, expected in ((64, ink), (255, paper)):
+        found = box(context.image, below=below)
+        assert (found and tuple(edge - 64 for edge in found)) == expected
 
 
 @pytest.fixture(scope="module")
