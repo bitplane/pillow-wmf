@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass, field
+from fractions import Fraction
 from functools import cached_property
 from itertools import pairwise
+from operator import attrgetter
 
 from .binary import ResourceLimitError
 from .budget import charge_geometry_points, charge_painting, recall
-from .limits import EDGE_WORK, MAX_CURVE_POINTS
+from .limits import BOX_EDGE_WORK, EDGE_WORK, MAX_CURVE_POINTS
 
 type Point = tuple[int, int]
 type Polygon = list[Point]
 type Cubic = tuple[Point, Point, Point, Point]
 # Left, top, right and bottom, inclusive, in 28.4: beyond them nothing can change a pixel.
 type Box = tuple[int, int, int, int]
+# The same in whole pixels, right and bottom exclusive.
+type Pixels = tuple[int, int, int, int]
 
 
 @dataclass(frozen=True)
@@ -377,3 +382,148 @@ def _scanned(polygons, left, top, right, bottom, fill_mode, counts):
             winding -= direction
         if start is not None:
             yield y, start, position
+
+
+# So few rows are looked at one by one, which takes less than comparing the order of the edges.
+_FEW_ROWS = 16
+
+
+def _floor_sum(count: int, divisor: int, slope: int, start: int) -> int:
+    """The sum of ``(slope * i + start) // divisor`` for each ``i`` in ``range(count)``."""
+    total = 0
+    while True:
+        whole, slope = divmod(slope, divisor)
+        total += whole * (count * (count - 1) // 2)
+        whole, start = divmod(start, divisor)
+        total += whole * count
+        count, start = divmod(slope * count + start, divisor)
+        if not count:
+            return total
+        divisor, slope = slope, divisor
+
+
+@dataclass(frozen=True, slots=True)
+class _Edge:
+    """An edge of a polygon, by the rows of pixels whose centres it passes."""
+
+    top: int
+    bottom: int  # Exclusive.
+    base: int
+    run: int
+    rise: int
+    direction: int
+
+    def cutoff(self, y: int) -> int:
+        """The first pixel of a row that is not left of the edge."""
+        return -((-self.base - y * self.run) // self.rise)
+
+    def cutoffs(self, top: int, count: int) -> int:
+        """The sum of the cutoffs of ``count`` rows."""
+        return -_floor_sum(count, self.rise, -self.run, -self.base - top * self.run)
+
+    def place(self, y: int) -> Fraction:
+        return Fraction(self.base + y * self.run, self.rise)
+
+
+def _edges(polygons) -> list[_Edge]:
+    edges = []
+    for polygon in polygons:
+        for (x1, y1), (x2, y2) in zip(polygon, polygon[1:] + polygon[:1], strict=True):
+            direction = 1 if y2 > y1 else -1
+            top, bottom = sorted((-(-y1 // 16), -(-y2 // 16)))
+            if top < bottom:
+                run, rise = (x2 - x1) * direction, abs(y2 - y1)
+                edges.append(_Edge(top, bottom, x1 * rise - y1 * run, 16 * run, 16 * rise, direction))
+    return sorted(edges, key=attrgetter("top"))
+
+
+def _inside(edges, fill_mode: int):
+    """The neighbours among edges, in their order from the left, that have the inside between them."""
+    winding = 0
+    for first, second in pairwise(edges):
+        winding += first.direction
+        if winding if fill_mode == 2 else winding % 2:
+            yield first, second
+
+
+def _common_order(edges, first: int, last: int) -> list[_Edge] | None:
+    """The edges from left to right if that is the same on two rows, and so on all rows between them."""
+    places = [(edge.place(first), edge.place(last)) for edge in edges]
+    order = sorted(range(len(edges)), key=places.__getitem__)
+    ends = [places[i][1] for i in order]
+    return [edges[i] for i in order] if all(a <= b for a, b in pairwise(ends)) else None
+
+
+def _gap(left: _Edge, right: _Edge, top: int, bottom: int) -> tuple[Pixels, int] | None:
+    """The box of the pixels between two edges that don't cross, and how many there are."""
+
+    def pixels(rows):
+        return right.cutoffs(top, rows) - left.cutoffs(top, rows)
+
+    count = pixels(bottom - top)
+    if not count:
+        return None
+    first, last = top, bottom - 1
+    if left.cutoff(first) == right.cutoff(first):
+        first = top + bisect_left(range(bottom - top), 1, key=pixels) - 1
+    if left.cutoff(last) == right.cutoff(last):
+        last = top + bisect_left(range(bottom - top), count, key=pixels) - 1
+    # An edge is straight, so it is farthest out on one of the two rows.
+    x0 = min(left.cutoff(first), left.cutoff(last))
+    x1 = max(right.cutoff(first), right.cutoff(last))
+    return (x0, first, x1, last + 1), count
+
+
+def coverage_box(polygons: tuple[Polygon, ...], *, fill_mode: int = 1) -> tuple[Pixels, int]:
+    """The box of all the pixels where ``contains`` holds, and how many there are.
+
+    This doesn't go through the rows, of which there may be a hundred million.
+    Between two rows where edges start or end, edges that have the same order
+    on the first and the last row never cross. What lies between neighbours
+    is then a matter of arithmetic. Otherwise the rows are halved.
+    """
+    polygons = tuple(map(tuple, polygons))
+    points = sum(map(len, polygons))
+    charge_painting(points)
+    return recall(
+        (coverage_box, polygons, fill_mode), lambda: _measured(polygons, fill_mode), lambda measured: points + 1
+    )
+
+
+def _measured(polygons, fill_mode: int) -> tuple[Pixels, int]:
+    edges = _edges(polygons)
+    boxes, area = [], 0
+    active, pending = [], 0
+    for stretch in pairwise(sorted({row for edge in edges for row in (edge.top, edge.bottom)})):
+        active = [edge for edge in active if edge.bottom > stretch[0]]
+        while pending < len(edges) and edges[pending].top == stretch[0]:
+            active.append(edges[pending])
+            pending += 1
+        parts = [stretch] if active else []
+        while parts:
+            top, bottom = parts.pop()
+            if bottom - top <= _FEW_ROWS:
+                charge_painting(EDGE_WORK * (len(active) + 2) * (bottom - top))
+                for y in range(top, bottom):
+                    order = sorted([(edge.cutoff(y), edge.direction) for edge in active])
+                    winding = 0
+                    for (start, direction), (end, _) in pairwise(order):
+                        winding += direction
+                        if start < end and (winding if fill_mode == 2 else winding % 2):
+                            boxes.append((start, y, end, y + 1))
+                            area += end - start
+                continue
+            charge_painting(BOX_EDGE_WORK * len(active))
+            order = _common_order(active, top, bottom - 1)
+            if order is None:
+                middle = (top + bottom) // 2
+                parts += (top, middle), (middle, bottom)
+                continue
+            for pair in _inside(order, fill_mode):
+                if gap := _gap(*pair, top, bottom):
+                    boxes.append(gap[0])
+                    area += gap[1]
+    if not boxes:
+        return (0, 0, 0, 0), 0
+    lefts, tops, rights, bottoms = zip(*boxes, strict=True)
+    return (min(lefts), min(tops), max(rights), max(bottoms)), area

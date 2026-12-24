@@ -30,11 +30,10 @@ from functools import lru_cache
 from itertools import batched
 from math import isfinite
 
-from ..binary import ResourceLimitError
 from ..bitmap import RejectedBitmap, read_dib, read_pattern_dib
 from ..bitmap16 import monochrome_layout, read_bitmap16
 from ..budget import GeometryBudget
-from ..clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines
+from ..clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines, too_tall
 from ..constants import (
     BS_DIBPATTERN,
     BS_DIBPATTERNPT,
@@ -173,6 +172,17 @@ def _world_left(mapping) -> bool:
     return mapping.graphics_mode == GM_COMPATIBLE and mapping.world != IDENTITY_TRANSFORM
 
 
+def _wrapped(point) -> tuple[int, int]:
+    x, y = point
+    return int32(x), int32(y)
+
+
+def _pixel(point) -> tuple[int, int]:
+    """A pixel as its 28.4 position gives it, which has 32 bits."""
+    x, y = _wrapped((point[0] * 16, point[1] * 16))
+    return x >> 4, y >> 4
+
+
 def _across(points) -> Rect | None:
     """The pixels that 28.4 points lie across."""
     box = _box(points)
@@ -206,10 +216,7 @@ def _log_font(request: FontRequest) -> LogFont:
 
 def _turned_box(contours) -> Rect | None:
     """The box of the pixels that filling a rotated region's 28.4 contours covers."""
-    try:
-        box = _kept_box(PolygonRegion(tuple(contours))) if contours else EMPTY_BOX
-    except ResourceLimitError:  # Too tall to scan: a pixel more is far out of sight.
-        return _spanned(point for points in contours for point in points)
+    box = _kept_box(PolygonRegion(tuple(contours))) if contours else EMPTY_BOX
     return box if box != EMPTY_BOX else None
 
 
@@ -463,19 +470,19 @@ class Recorder(TraceContext):
     # Geometry ----------------------------------------------------------------
 
     def _device(self, state: _State, x: int, y: int) -> tuple[int, int]:
-        return state.mapping.device_point(x, y)
+        return _pixel(state.mapping.device_point(x, y))
 
     def _device_box(self, state: _State, points) -> Rect | None:
         """The device pixels points cover; under rotation or shear in
         GM_ADVANCED, the pixels their exact 28.4 positions lie across."""
         if state.mapping.rotated and state.mapping.graphics_mode == GM_ADVANCED:
-            return _across(state.mapping.fixed_point(x, y) for x, y in points)
+            return _across(_wrapped(state.mapping.fixed_point(x, y)) for x, y in points)
         return _box(self._device(state, x, y) for x, y in points)
 
     def _path_box(self, state: _State, points) -> Rect | None:
         """The pixels of lines through logical points, which GM_ADVANCED never rounds to whole ones."""
         if state.mapping.graphics_mode == GM_ADVANCED:
-            return _across(state.mapping.fixed_point(x, y) for x, y in points)
+            return _across(_wrapped(state.mapping.fixed_point(x, y)) for x, y in points)
         return self._device_box(state, points)
 
     def _device_rect(
@@ -493,17 +500,17 @@ class Recorder(TraceContext):
         """
         if state.mapping.rotated:
             corners = ((left, top), (right, top), (right, bottom), (left, bottom))
-            exact = [state.mapping.figure_point(x, y) for x, y in corners]
+            exact = [_wrapped(state.mapping.figure_point(x, y)) for x, y in corners]
             xs, ys = [x for x, _ in exact], [y for _, y in exact]
             inset = 0 if closed else 1
             return min(xs) >> 4, min(ys) >> 4, ((max(xs) + 15) >> 4) - inset, ((max(ys) + 15) >> 4) - inset
         place = state.mapping.region_point if closed else state.mapping.device_point
-        (x0, y0), (x1, y1) = place(left, top), place(right, bottom)
+        x0, y0, x1, y1 = _box((_pixel(place(left, top)), _pixel(place(right, bottom))))
         if state.mapping.graphics_mode == GM_COMPATIBLE and not (curved and state.file.world_transformed):
             x1, y1 = x1 - 1, y1 - 1
             if x1 < x0 or y1 < y0:
                 return None
-        return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        return x0, y0, x1, y1
 
     @staticmethod
     def _mirrored(state: _State) -> tuple[bool, bool]:
@@ -530,8 +537,9 @@ class Recorder(TraceContext):
         across, down = self._reversed(state)
         left, right = sorted((left, right), reverse=across)
         top, bottom = sorted((top, bottom), reverse=down)
-        near, far = state.mapping.fixed_points(((left, top), (right, bottom)))
-        far = far[0] - 16, far[1] - 16
+        near, far = (_wrapped(point) for point in state.mapping.fixed_points(((left, top), (right, bottom))))
+        x0, y0, x1, y1 = _box((near, far))  # They are out of order if they wrapped.
+        near, far = (x0, y0), (x1 - 16, y1 - 16)
         if far[0] < near[0] or far[1] < near[1]:
             return (left, top, right, bottom), None
         logical = state.mapping.fixed_logical_point
@@ -588,7 +596,8 @@ class Recorder(TraceContext):
         logical, exact, pixels = start
         points = (*logical, *points)
         if self._wide(state) and state.mapping.graphics_mode == GM_ADVANCED:
-            return self._stroked(state, _box(pixels), fixed_points=(*exact, *state.mapping.fixed_points(points)))
+            exact += tuple(_wrapped(point) for point in state.mapping.fixed_points(points))
+            return self._stroked(state, _box(pixels), fixed_points=exact)
         box = self._path_box(state, points)
         if pixels:
             box = _union(box, _box(pixels))
@@ -599,7 +608,7 @@ class Recorder(TraceContext):
         for clip in (state.clip_box, state.meta_box):
             if box is not None and clip is not None:
                 box = _intersection(box, clip)
-        return box
+        return box and tuple(map(int32, box))
 
     def _draw(self, state: _State, box: Rect | None) -> None:
         """Account a drawn device box in the header bounds, which only count what the clip region lets through."""
@@ -886,7 +895,8 @@ class Recorder(TraceContext):
             state.invert_transform()  # The widths measured on the device are recorded in logical units.
         bounds = None
         if box is not None:
-            bounds = (box[0], box[1], box[2] - 1, box[3] - 1)
+            left, top = _pixel(box[:2])
+            bounds = (left, top, left + box[2] - box[0] - 1, top + box[3] - box[1] - 1)
         if options & ETO_CLIPPED and rectangle is not None:
             clip = self._text_rectangle(state, rectangle)
             bounds = _intersection(bounds, clip) if bounds is not None and clip is not None else None
@@ -1183,8 +1193,8 @@ class Recorder(TraceContext):
     def _record_angle_arc(self, a, state, records):
         x, y, radius = a["x"], a["y"], a["radius"]
         records.append(fixed.AngleArc(x, y, radius & 0xFFFFFFFF, a["start"], a["sweep"]))
-        if radius < 0:
-            return  # A radius past 2^31 fails natively.
+        if not 0 <= radius < 1 << 31:
+            return  # The call fails.
         box = (x - radius, y - radius, x + radius, y + radius)
         path = angle_arc_figure(state.mapping, box, a["start"], a["sweep"])
         self._stroke_from_position(state, path)
@@ -1312,7 +1322,8 @@ class Recorder(TraceContext):
             return  # An open path cannot clip: the call fails and keeps it.
         if state.path is not None:
             contours = tuple(list(path.flattened().vertices) for path in state.path_figures(close=True))
-            if contours:  # A path without figures makes no region and keeps the clip.
+            # A path without figures makes no region and keeps the clip. For a very tall one the call fails.
+            if contours and not too_tall(contours):
                 self._combine_clip(state, PolygonRegion(contours, state.polygon_fill_mode), a["mode"])
         state.path = None
 
@@ -1326,10 +1337,12 @@ class Recorder(TraceContext):
         mapping = state.mapping
         if mapping.rotated:
             loops = region_outlines(geometry.rectangles)
-            return _turned_box([[mapping.figure_point(*point) for point in loop] for loop in loops])
+            with self._budget.activate():
+                return _turned_box([[mapping.figure_point(*point) for point in loop] for loop in loops])
         box = None
         for left, top, right, bottom in geometry.rectangles:
-            x0, y0, x1, y1 = _box((mapping.region_point(left, top), mapping.region_point(right, bottom)))
+            corners = mapping.region_point(left, top), mapping.region_point(right, bottom)
+            x0, y0, x1, y1 = _box(map(_pixel, corners))
             if x0 < x1 and y0 < y1:
                 box = _union(box, (x0, y0, x1 - 1, y1 - 1))
         return box
@@ -1342,12 +1355,12 @@ class Recorder(TraceContext):
         """
         if mode not in range(1, 6):
             return
-        box = _kept_box(region)
         clip, clip_box = state.clip.mask, state.clip_box
         if clip is None and mode not in (RGN_AND, RGN_COPY):  # The surface is what changes.
             clip = RegionMask.from_rectangles(((0, 0, *self.device.pixels),))
             clip_box = _kept_box(clip)
         with self._budget.activate():
+            box = _kept_box(region)
             if mode == RGN_COPY or clip is None or (mode == RGN_AND and _outlives(region, box, clip, clip_box)):
                 state.clip, state.clip_box = state.clip.select(region), box
             elif mode != RGN_AND or not _outlives(clip, clip_box, region, box):
@@ -1453,7 +1466,7 @@ class Recorder(TraceContext):
         which a page that runs backward has on the left or at the top.
         """
         place = state.mapping.device_point if mirrored else state.mapping.edge_point
-        first, last = place(x, y), place(x + width, y + height)
+        first, last = _wrapped(place(x, y)), _wrapped(place(x + width, y + height))
         left, top, right, bottom = _box((first, last))
         if left == right or top == bottom:
             return None
@@ -1574,7 +1587,7 @@ class Recorder(TraceContext):
             return
         values = {key: a[key] for key in ("x", "y", "src_x", "src_y", "start_scan", "scan_count")}
         values |= {"src_width": a["width"], "src_height": a["height"], "usage": usage}
-        x, y = self._device(state, a["x"], a["y"])  # Its size is in pixels.
+        x, y = _wrapped(state.mapping.device_point(a["x"], a["y"]))  # Its size is in pixels.
         bounds = (x, y, x + a["width"] - 1, y + a["height"] - 1)
         self._transfer(
             bitmaps.SetDIBitsToDevice,
@@ -1606,7 +1619,13 @@ class Recorder(TraceContext):
 
     def _record_gradient_fill(self, a, state, records):
         vertices = tuple(tuple(vertex) for vertex in a["vertices"])
-        box = self._device_box(state, ((x, y) for x, y, *_ in vertices))
+        corners = [state.mapping.device_point(x, y) for x, y, *_ in vertices]
+        if not all(abs(value) <= 1 << 27 for corner in corners for value in corner):
+            box = None  # The call fails so far out, and is recorded all the same.
+        elif state.mapping.rotated and state.mapping.graphics_mode == GM_ADVANCED:
+            box = self._device_box(state, ((x, y) for x, y, *_ in vertices))
+        else:
+            box = _box(corners)
         bounds = self._clipped(state, (box[0], box[1], box[2] - 1, box[3] - 1) if box else None)
         meshes = tuple(tuple(mesh) for mesh in a["meshes"])
         records.append(variable.GradientFill(bounds or EMPTY_BOX, a["mode"], vertices, meshes))

@@ -6,7 +6,7 @@ import tracemalloc
 import pytest
 
 from pillow_wmf import RasterContext
-from pillow_wmf.geometry import contains, coverage_spans
+from pillow_wmf.geometry import contains, coverage_box, coverage_spans
 
 
 def _pixels(polygons, bounds, fill_mode):
@@ -79,3 +79,32 @@ def test_large_fill_does_not_materialize_pixel_sets():
     assert context.image.getpixel((256, 256)) == (255, 255, 255)
     assert context.image.getpixel((0, 0)) == (0, 0, 0)
     assert peak < 4 * 1024 * 1024
+
+
+@pytest.mark.parametrize("fill_mode", [1, 2])
+def test_the_box_of_a_polygon_is_that_of_its_spans(fill_mode):
+    generator = random.Random(fill_mode)
+    for _ in range(600):
+        size = generator.choice((3, 20, 200, 1000))
+        polygons = tuple(
+            tuple(
+                tuple(generator.randint(-16 * size, 16 * size) for _ in range(2))
+                for _ in range(generator.randint(1, 7))
+            )
+            for _ in range(generator.randint(0, 3))
+        )
+        spans = list(coverage_spans(polygons, -size, -size, size + 1, size + 1, fill_mode=fill_mode))
+        rows, starts, ends = zip(*spans, strict=True) if spans else ((0, -1), (0,), (0,))
+        box = min(starts), min(rows), max(ends), max(rows) + 1
+        if not spans:
+            box = 0, 0, 0, 0
+        area = sum(end - start for _, start, end in spans)
+        assert coverage_box(polygons, fill_mode=fill_mode) == (box, area)
+
+
+def test_the_box_of_a_polygon_with_very_many_rows_is_measured_at_once():
+    edge = 1 << 26
+    triangle = ((0, -16 * edge), (32 * edge, 16 * edge), (-32 * edge, 16 * edge))
+    box, area = coverage_box((triangle,))
+    assert box == (1 - 2 * edge, 1 - edge, 2 * edge - 1, edge)
+    assert area == 4 * edge**2 - 2 * edge

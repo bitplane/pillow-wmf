@@ -98,6 +98,7 @@ CHARACTERS = Kind(b"ab", (bytearray(b"ab"), EncodedText(b"ab")), (5, None, ["a"]
 KINDS = {
     "int": INT,
     "DWORD": DWORD,
+    "int | DWORD": integer(-(1 << 31), (1 << 32) - 1),
     "WORD": WORD,
     "SHORT": integer(-(1 << 15), (1 << 15) - 1),
     "float": FLOAT,
