@@ -290,7 +290,6 @@ HANDLERS = {
     fixed.SetPixel: WmfRecords.recolored,
     fixed.FloodFill: WmfRecords.recolored,
     fixed.ExtFloodFill: WmfRecords.recolored,
-    fixed.SaveDC: WmfRecords.save_dc,
     fixed.RestoreDC: WmfRecords.restore_dc,
     fixed.SetWindowOrg: WmfRecords.set_window_origin,
     fixed.SetWindowExt: WmfRecords.set_window_extent,

@@ -4,7 +4,7 @@ import inspect
 
 from .binary import ResourceLimitError
 from .gdi import GDI, OPERATION_NAMES, Call, Handle, InvalidOperation, PreparedCall, UnsupportedOperation
-from .playback import DrawingError
+from .playback import DrawingError, saved_index
 
 CREATED_KINDS = {
     "create_pen": "pen",
@@ -69,8 +69,8 @@ class ExecutionContext[SavedState](GDI):
         return len(self._saved)
 
     def _saved_index(self, level):
-        index = level - 1 if level > 0 else len(self._saved) + level
-        if level == 0 or not 0 <= index < len(self._saved):
+        index = saved_index(level, len(self._saved))
+        if index is None:
             raise InvalidOperation("Invalid saved DC reference")
         return index
 

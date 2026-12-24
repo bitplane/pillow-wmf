@@ -784,7 +784,6 @@ class Playback(Player):
             rounded=self.fit_rounding,
         )
         self.selected_palette = None  # None is the stock default palette the DC starts with.
-        self.saved_palettes = []  # The palette selected at each save level.
         self.cull = None  # The culling box, once ``begin`` knows the clip.
         self.max_bitmap_pixels = backend.limits.max_bitmap_pixels
 
@@ -991,9 +990,7 @@ class Playback(Player):
             self.invoke(index, kind, "delete_object", {"handle": handle})
 
     def save_level(self, index, kind, record):
-        self.levels.save()
-        self.transform.save()
-        self.saved_palettes.append(self.selected_palette)
+        self.levels.save((self.transform.state(), self.selected_palette))
         ok, result = self.invoke(index, kind, "save_dc", {})
         if ok and not self.levels.saved(result):
             raise PlaybackError(f"Record {index}: save did not return a valid saved DC identifier")
@@ -1002,12 +999,11 @@ class Playback(Player):
         level = record.saved_dc
         if level >= 0:
             return  # Native playback ignores absolute levels.
-        native_saved = self.levels.restore(level)
-        if native_saved is SaveLevels.MISSING:
+        saved = self.levels.restore(level)
+        if saved is None:
             return  # A failed native restore leaves the DC unchanged.
-        self.transform.restore(level)
-        palette = self.saved_palettes[level]
-        del self.saved_palettes[level:]
+        native_saved, (transform, palette) = saved
+        self.transform.restore(transform)
         if native_saved is None:
             self.omissions.omit(index, kind, "Saved DC was unsupported")
             return

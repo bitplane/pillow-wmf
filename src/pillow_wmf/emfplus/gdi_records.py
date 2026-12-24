@@ -291,7 +291,6 @@ HANDLERS = {
     fixed.SetBkColor: GdiRecords.background_color,
     fixed.SetPixelV: GdiRecords.recolored,
     fixed.ExtFloodFill: GdiRecords.recolored,
-    fixed.SaveDC: GdiRecords.save_dc,
     fixed.RestoreDC: GdiRecords.restore_dc,
     fixed.SelectObject: GdiRecords.select_object,
     fixed.DeleteObject: GdiRecords.delete_object,
