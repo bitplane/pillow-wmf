@@ -300,13 +300,20 @@ class GlyphSource(OutlineFont):
         if self.postscript and not self.embolden:
             xx, xy, yx, yy = (abs(value) for value in self._leaned())
             across, down = self.smoothing.samples
-            # Not yet the size where GDI's letters start to.
-            return max(across * xx + down * xy, across * yx + down * yy) > LARGE << 16
+            samples = max(across * xx + down * xy, across * yx + down * yy)
+            # Not yet at the size where GDI's letters start to, which turned text may miss by the last bits of its matrix.
+            return samples + 0x200 >> 10 > LARGE << 6
         if not self.postscript or self._smeared():
             return False
         if self._grows_by_axes():
             return True
         return self.fitted or self._placed_first()
+
+    @property
+    def touched_samples(self) -> int:
+        """The samples a pixel, both ways, of letters that paint all that they touch at their own weight; else 0."""
+        across, down = self.smoothing.samples
+        return across if across == down and self._touched() and not self.embolden else 0
 
     def _placed_first(self) -> bool:
         """Whether PostScript letters are turned or slanted before they get bolder."""

@@ -28,6 +28,7 @@ def fonts():
     [
         # Level letters are as smaller ones up to 400 samples an em.
         (STEMS, "E", 0, GRAY, 100, 0, (215, 231, 266, 292), 385191),
+        (STEMS, "E", 0, GRAY, 100, 90, (221, 215, 282, 266), 385761),
         (STEMS, "E", 0, GRAY, 101, 0, (214, 231, 266, 292), 429525),
         (STEMS, "E", 0, PLAIN, 400, 0, (92, 156, 292, 396), 6426000),
         (STEMS, "E", 0, FITTED, 400, 0, (92, 156, 292, 396), 6426000),
