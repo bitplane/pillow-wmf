@@ -14,9 +14,9 @@ jobs:
 
     runs-on: ubuntu-latest
     strategy:
-      # Pull requests test one Python and master two. The oldest, 3.12, has the job below.
+      # Pull requests test the oldest supported Python; master tests the newest too.
       matrix:
-        python-version: ${{ github.event_name == 'push' && fromJSON('["3.13", "3.14"]') || fromJSON('["3.13"]') }}
+        python-version: ${{ github.event_name == 'push' && fromJSON('["3.12", "3.14"]') || fromJSON('["3.12"]') }}
 
     steps:
       - uses: actions/checkout@v7
