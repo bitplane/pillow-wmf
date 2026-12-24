@@ -17,11 +17,12 @@ pixels are found as the spans are read.
 
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
+from itertools import chain
 from operator import attrgetter
 from typing import NamedTuple
 
 from ..budget import bounded_geometry, charge_geometry_points
-from ..geometry import Polygon
+from ..geometry import Polygon, extent
 from ..numeric import float32
 from . import drawing, fixed, hairline, outline
 from .anchors import capped
@@ -64,7 +65,7 @@ from .single import (
     pixels_around,
     sub,
 )
-from .widening import widen
+from .widening import widened
 
 DISPLAY_DPI = 96.0  # Of the reference. Files for a much finer device get smaller anchors.
 LIMIT = 2.0**30  # GDI+ draws nothing that reaches further, in pixels.
@@ -220,8 +221,8 @@ def _near(pen: PenStyle, stage: Stage, *, inset: bool) -> Clip | None:
     return left - grown, top - grown, right + grown, bottom + grown
 
 
-def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = False) -> Outline | None:
-    """The area of a wide stroke on the device, or None where GDI+ fails and draws nothing."""
+def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = False) -> Iterator[Outline] | None:
+    """The area of a wide stroke on the device, in pieces to fill together, or None where GDI+ fails and draws nothing."""
     matrix = stage.matrix
     inverse = matrix.inverse()
     if inverse is None:
@@ -249,14 +250,18 @@ def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = Fal
             # GDI+ passes no resolution, as in ``widen``.
             dashes = dashed(line, pen, matrix, 0.0, inset=inset, keep=keep)
             line = line if dashes is None else dashes
-        area = widen(line, pen, matrix, inset=inset) if line.points else Outline(winding=True)
+        area = widened(line, pen, matrix, inset=inset) if line.points else ()
         if area is None:
             return None
-        caps = area + caps
-    return caps.transformed(matrix)
+        return (piece.transformed(matrix) for piece in chain(area, (caps,)))
+    return iter((caps.transformed(matrix),))
 
 
-def _inner_pixels(figures: Outline, area: Outline, stage: Stage) -> list[Polygon]:
+def _filled(area: Iterable[Outline], clip: Clip | None = None) -> Iterator[Polygon]:
+    return (vertices for piece in area for vertices, _ in polygons(piece, IDENTITY, clip))
+
+
+def _inner_pixels(figures: Outline, area: Iterable[Outline], stage: Stage) -> list[Polygon]:
     """The pixels of a wide stroke inside its figures, as outlines in sixteenths.
 
     They depend on all pixels of the stroke, also on those outside the clip, which
@@ -264,15 +269,16 @@ def _inner_pixels(figures: Outline, area: Outline, stage: Stage) -> list[Polygon
     """
     matrix, clip = stage.matrix, stage.clip
     inside = [vertices for vertices, _ in polygons(figures, matrix)]
-    stroked = [vertices for vertices, _ in polygons(area, IDENTITY)]
-    if not inside or not stroked:
+    stroked = _filled(area)
+    first = next(stroked, None)
+    if not inside or first is None:
         return []
     xs, ys = zip(*(point for vertices in inside for point in vertices), strict=True)
     box = min(xs) >> 4, min(ys) >> 4, (max(xs) >> 4) + 1, (max(ys) >> 4) + 1
     visible = max(min(box[3], clip[3]) - max(box[1], clip[1]), 0)
     charge_geometry_points(8 * (box[3] - box[1] - visible))  # About what a row takes.
     rows = Area.rows(whole_pixels(inside, figures.winding, box))
-    outlines = pixel_outlines(rows.clip(whole_pixels(stroked, area.winding, box)))
+    outlines = pixel_outlines(rows.clip(whole_pixels(chain((first,), stroked), True, box)))
     return [[(16 * x, 16 * y) for x, y in outline] for outline in outlines]
 
 
@@ -289,7 +295,7 @@ def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
         if part.closed:
             parts += _inner_pixels(figures, area, stage)
         else:
-            parts += [vertices for vertices, _ in polygons(area, IDENTITY, stage.clip)]
+            parts += _filled(area, stage.clip)
     stage.ink.begin(bounds([(f32(x) / 16, f32(y) / 16) for part in parts for x, y in part], IDENTITY))
     return _fill_figures(parts, True, stage)
 
@@ -300,8 +306,18 @@ def _wide(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
     area = _widened(figures, pen, stage)
     if area is None:
         return ()
-    stage.ink.begin(bounds(area.points, IDENTITY))
-    return _fill_outline(area, IDENTITY, stage)
+    corners: list[PointF] = []  # Of all points so far, for the brushes that depend on them.
+
+    def measured() -> Iterator[Outline]:
+        for piece in area:
+            if stage.ink.bounded and piece.points:
+                left, top, right, bottom = extent((*corners, *piece.points) if corners else piece.points)
+                corners[:] = (left, top), (right, bottom)
+            yield piece
+
+    spans = _fill_figures(_filled(measured(), stage.clip), True, stage)
+    stage.ink.begin(bounds(corners, IDENTITY))
+    return spans
 
 
 def _stroke(figures: Outline, pen: PenStyle, stage: Stage, box: RectF) -> Iterable[Drawn]:
