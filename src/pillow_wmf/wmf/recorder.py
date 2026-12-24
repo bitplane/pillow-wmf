@@ -7,7 +7,7 @@ from ..bitmap import RejectedBitmap, read_pattern_dib
 from ..bitmap16 import read_bitmap16
 from ..clip import too_far
 from ..constants import BS_PATTERN, MFCOMMENT
-from ..emf.dib import info_header, recorded_dib
+from ..emf.dib import UnsizedLines, info_header, recorded_dib
 from ..execution import CREATED_KINDS
 from ..gdi import Call, Handle, UnsupportedOperation
 from ..objects import BitmapData
@@ -42,7 +42,7 @@ def _recorded_arguments(name: str, a: dict) -> dict | None:
         made = True
         a |= {"color_usage": a["color_usage"] & 0xFFFF}
     elif name in ("stretch_dib", "set_dib_to_device"):
-        if a["source"] is None:
+        if a["source"] is None or isinstance(a["source"], UnsizedLines):
             return None
         info, bits, faults = recorded_dib(a["source"], a["color_usage"])
         made = not faults & {"planes", "masks", "usage"}
