@@ -37,7 +37,7 @@ from pillow_wmf.emf.transform import PlaybackTransform
 from pillow_wmf.font_scaler import scaler
 from pillow_wmf.gdi_math import ArcEnd, angle_arc
 from pillow_wmf.geometry import coverage_spans
-from pillow_wmf.gradient import triangle_spans
+from pillow_wmf.gradient import triangle_rows
 from pillow_wmf.halftone import HalftoneReduction
 from pillow_wmf.mapping import Mapping, rounded
 from pillow_wmf.mapping import fixed as to_fixed
@@ -831,8 +831,9 @@ def test_gradient_rows_above_the_surface_are_skipped_exactly():
         corners = [(*point, *(rng.randrange(65536) for _ in range(3))) for point in corners]
 
         def rows(top, corners=corners):
-            spans = triangle_spans(corners, top, 40)
-            return [(y, left, right, colour(left), colour(right - 1)) for y, left, right, colour in spans if y >= 0]
+            spans, shading = triangle_rows(corners, top, 40)
+            color = shading and shading.color
+            return [(y, left, right, color(left, y), color(right - 1, y)) for y, left, right in spans if y >= 0]
 
         assert rows(0) == rows(-4000)
 

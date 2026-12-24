@@ -480,13 +480,13 @@ class Triangle:
         self.ends = start, end, left.weights(start, y), right.weights(end, y)
         return start, end
 
-    def paint(self, pixels: list[bytes], y: int, left: int, right: int) -> None:
-        """Put the pixels of the row that ``extent`` was called for into those from ``left`` to ``right``."""
+    def paint(self, pixels: list[bytes | None], y: int, left: int, right: int) -> None:
+        """Put the pixels of the row that ``extent`` was called for where there is none yet from ``left`` to ``right``."""
         start, end, (first, second), (first_end, second_end) = self.ends
         if start == end or left > self.right or self.left > right:
             return
         begin, stop = max(left, start), min(right, end)
-        if begin >= stop:
+        if begin >= stop or None not in pixels[begin - left : stop - left]:
             return
         width = f32(end - start)
         across, along = first, second
@@ -502,7 +502,8 @@ class Triangle:
         step_across, step_along = divide(sub(first_end, across), count), divide(sub(second_end, along), count)
         quick = self.plain and all(abs(end) < 2 for end in (across, along, first_end, second_end))
         for index in range(begin - left, stop - left):
-            pixels[index] = (quick and self.quick_pixel(across, along)) or self.pixel(across, along)
+            if pixels[index] is None:
+                pixels[index] = (quick and self.quick_pixel(across, along)) or self.pixel(across, along)
             across, along = add(across, step_across), add(along, step_along)
 
     def quick_pixel(self, across: float, along: float) -> bytes | None:
@@ -566,12 +567,12 @@ class ManyColorsPathGradient:
         end = min(max((end for _, (_, end) in triangles), default=left), right)
         if start >= end:
             return None
-        pixels = [bytes(4)] * (end - start)
-        for triangle, (first, last) in triangles:
+        pixels: list[bytes | None] = [None] * (end - start)
+        for triangle, (first, last) in reversed(triangles):  # The last one is on top, and hides the others.
             work = PIXEL_WORK if triangle.plain else BLENDED_WORK
             charge_bitmap_work(work * max(min(last, end) - max(first, start), 0))
             triangle.paint(pixels, y, start, end)
-        return start, b"".join(pixels)
+        return start, b"".join(pixel or bytes(4) for pixel in pixels)
 
 
 def scaled_brush(brush: PathGradientBrush, scale: Matrix) -> ScaledBrush:
