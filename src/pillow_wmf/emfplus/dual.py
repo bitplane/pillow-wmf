@@ -19,6 +19,7 @@ from ..binary import Limits
 from ..budget import charge_bitmap_work
 from ..constants import (
     ALTERNATE,
+    COLORONCOLOR,
     ETO_RTLREADING,
     GM_ADVANCED,
     GM_COMPATIBLE,
@@ -46,29 +47,34 @@ from .areas import UNLIMITED, Area, Box
 from .brushes import Brush, HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
 from .clipping import Clipping, Figures, region_area
 from .constants import (
+    CombineMode,
     DriverStringOption,
     FontStyle,
     LineCap,
     LineJoin,
     RecordType,
+    RegionNodeType,
     TextRenderingHint,
     UnitType,
-    WrapMode,
 )
-from .coordinates import Coordinates, Device
+from .coordinates import SHIFTED, Coordinates, Device
 from .driver_strings import placed_driver_string
 from .dual_bitmaps import DITHER, Rows, color_bitmap, masked_bitmaps, opaque
+from .dual_images import Uncertain, cut_axis, parallelogram, shape_region, turned_rows
+from .dual_objects import ObjectPlaces
 from .gradients import LinearGradient
 from .graphics import Graphics
 from .hatches import PATTERNS
 from .image_files import load_image
-from .image_geometry import source_to_world
+from .image_geometry import Extent, source_to_world
 from .image_records import destination
 from .images import Bitmap, Image
 from .inks import NOTHING as NO_PIXELS
 from .inks import PatternInk, SolidInk
+from .object_table import written
 from .objects import Font, ImageAttributes, StringFormat
 from .outline import BEZIER, KIND, Outline, bounds, polyline
+from .paths import Path
 from .pens import Pen
 from .penstyle import PenStyle
 from .pixel_outlines import pixel_outlines
@@ -236,6 +242,8 @@ class Fallback:
         self.engine = engine
         self._load = load
         self.started = False
+        # The path to which the last drawing was clipped, if GDI+ records that, and the clip before.
+        self.clipped: tuple[Path, Region] | None = None
         self._brush: tuple[int, Handle] | None = None
         self._pattern: tuple[int, Handle] | None = None
         self._patterns, self._moving = 0, True
@@ -277,11 +285,11 @@ class Fallback:
             self.started = True
 
     @contextmanager
-    def _clip(self, state: State, box: Box) -> Iterator[None]:
+    def _clip(self, state: State, box: Box, *, always: bool = False) -> Iterator[None]:
         """Clip what is drawn in a box, which some of the clip must overlap."""
         self._start()
         clip = state.clip
-        if clip.area.encloses(box):
+        if not always and clip.area.encloses(box):
             yield
             return
         self.gdi.save_dc()
@@ -960,36 +968,86 @@ class Fallback:
         source = self._load(image)
         if source is None:
             return
+        attributes = objects.get(record.attributes, ImageAttributes)
         area, matrix = source_to_world(record.source, destination(record), record.unit, source.dpi)
         matrix = matrix @ state.coordinates.matrix
-        if matrix.m12 or matrix.m21:
-            raise UnsupportedOperation("No GDI records for a dual file yet: a turned image")
-        if area == (-0.5, -0.5, source.width, source.height):
-            # Programs shift the whole image so for the middle of its pixels.
-            area, matrix = area._replace(x=0.0, y=0.0), matrix.translated(-0.5, -0.5, append=False)
-        if any(edge % 1 for edge in area):
-            raise UnsupportedOperation("No GDI records for a dual file yet: an image from parts of pixels")
-        left, top, right, bottom = map(int, (area.x, area.y, area.x + area.width, area.y + area.height))
-        inside = max(left, 0), max(top, 0), min(right, source.width), min(bottom, source.height)
-        if inside != (left, top, right, bottom):
-            attributes = objects.get(record.attributes, ImageAttributes)
-            if attributes is not None and attributes.wrap_mode != WrapMode.CLAMP:
-                raise UnsupportedOperation("No GDI records for a dual file yet: an image that repeats")
-        left, top, right, bottom = inside
-        if left >= right or top >= bottom:
+        if matrix.simple:
+            self._upright_image(source, area, matrix, state)
+        else:
+            self._turned_image(source, record, area, matrix, state, attributes)
+
+    def _upright_image(self, source: PixelSource, area: Extent, matrix: Matrix, state: State) -> None:
+        (x, y), _, (right, bottom), _ = (
+            (pixel_edge(across), pixel_edge(down)) for across, down in matrix.transform(area.corners)
+        )
+        left, top = rounded(area.x), rounded(area.y)
+        columns, lines = (left, left + rounded(area.width)), (top, top + rounded(area.height))
+        (left, last), (top, end) = (
+            (max(edges[0], 0), min(edges[1], size)) for edges, size in ((columns, source.width), (lines, source.height))
+        )
+        if left >= last or top >= end:
+            if (
+                columns[0] < columns[1]
+                and lines[0] < lines[1]
+                and state.clip.area.overlaps((min(x, right), min(y, bottom), max(x, right), max(y, bottom)))
+            ):
+                self._start()
+                self.gdi.set_stretch_mode(COLORONCOLOR)  # All that Windows does then.
             return
-        x, y = pixel_edge(left * matrix.m11 + matrix.dx), pixel_edge(top * matrix.m22 + matrix.dy)
-        width = pixel_edge(right * matrix.m11 + matrix.dx) - x
-        height = pixel_edge(bottom * matrix.m22 + matrix.dy) - y
+        try:
+            across, width = cut_axis(right - x, *columns, source.width)
+            down, height = cut_axis(bottom - y, *lines, source.height)
+        except Uncertain:
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: an image that starts before its first pixel and ends on an edge"
+            ) from None
+        x, y = x + across, y + down
         box = min(x, x + width), min(y, y + height), max(x, x + width), max(y, y + height)
         if not width or not height or not state.clip.area.overlaps(box):
             return
-        charge_bitmap_work((right - left) * (bottom - top))
-        cells = slice(4 * left, 4 * right)
-        rows = [unpack(f"<{right - left}I", source.straight_row(line)[cells]) for line in range(top, bottom)]
+        charge_bitmap_work((last - left) * (end - top))
+        cells = slice(4 * left, 4 * last)
+        rows = [unpack(f"<{last - left}I", source.straight_row(line)[cells]) for line in range(top, end)]
         if any(map(any, rows)):
             with self._clip(state, box):
                 self._stretch_pixels(rows, (x, y, width, height), image=True)
+
+    def _turned_image(
+        self,
+        source: PixelSource,
+        record: drawing.DrawImage | drawing.DrawImagePoints,
+        area: Extent,
+        matrix: Matrix,
+        state: State,
+        attributes: ImageAttributes | None,
+    ) -> None:
+        """GDI only has to stretch the turned image, to which GDI+ clips.
+
+        GDI+ does that with the methods that programs use, which it records, too.
+        """
+        coordinates = state.coordinates
+        corners = matrix.transform(area.corners)
+        (left, right), (top, bottom) = (
+            (pixel_edge(min(axis)), pixel_edge(max(axis))) for axis in zip(*corners, strict=True)
+        )
+        box = left, top, right, bottom
+        if not matrix.determinant:
+            return
+        limits, shape = state.clip.area, state.clip.shape
+        if not limits.meets(box):
+            if not isinstance(shape, tuple | RegionNodeType) and limits.meets(
+                (left - 1, top - 1, right + 1, bottom + 1)
+            ):
+                raise UnsupportedOperation("No GDI records for a dual file yet: a turned image that touches its clip")
+            return
+        rows = turned_rows(
+            source, record.source, record.unit, area, matrix, attributes, pixel_offset=coordinates.pixel_offset
+        )
+        path = parallelogram(destination(record), coordinates.matrix, shifted=coordinates.pixel_offset in SHIFTED)
+        clip = state.clip.set_path(path, CombineMode.INTERSECT, coordinates.matrix)
+        with self._clip(replace(state, clip=clip), box, always=True):
+            self._stretch_pixels(rows, (left, top, right - left, bottom - top), image=True)
+        self.clipped = path, shape_region(shape, coordinates.matrix.inverse() or IDENTITY)
 
     _DRAW = {
         fixed.Clear: _clear,
@@ -1107,6 +1165,7 @@ class _Conversion:
         self.program = _Program(self.fallback)
         self.player.state = State(Coordinates(device=Device.of(header)), clip=Clipping.within(UNLIMITED))
         self.writer = Writer(dual=True)
+        self.places = ObjectPlaces()
 
     def run(self) -> Metafile:
         records, box = self._records()
@@ -1141,12 +1200,18 @@ class _Conversion:
             return
         if kind == RecordType.GETDC and (waiting := self.fallback.lend()):
             self.writer.gdi(*waiting)
-        self.writer.add(record)
         player.lent = False
         if kind == RecordType.OBJECT:
+            more = player.objects.pending
             player.objects.add(record)
+            self.writer.add(self.places.store(record, more=more) if isinstance(record, system.Object) else record)
             return
         read = interpret_record(record.type, record.flags, record.data) if isinstance(record, UnknownRecord) else record
+        if isinstance(read, UnknownRecord):
+            self.writer.add(record)
+        else:
+            *again, changed = self.places.use(read)
+            self.writer.add(*again, record if changed is read else changed)
         if not accepted(read):
             if kind in DRAWING:
                 raise UnsupportedOperation(
@@ -1157,8 +1222,20 @@ class _Conversion:
         elif kind in DRAWING:
             with player.graphics.geometry.activate():
                 self.writer.gdi(*self.fallback.draw(read, player.state, player.objects))
+                self._record_clip()
         else:
             player.play_emf_plus(0, read)
+
+    def _record_clip(self) -> None:
+        """Clip to a path, and undo that, which has no effect on what follows."""
+        if self.fallback.clipped is None:
+            return
+        path, region = (written(value, self.header.version, as_windows=True) for value in self.fallback.clipped)
+        self.fallback.clipped = None
+        slot, objects = self.places.add(path, once=False)
+        self.writer.add(*objects, fixed.SetClipPath(path=slot, combine=CombineMode.INTERSECT))
+        slot, objects = self.places.add(region, once=True)
+        self.writer.add(*objects, fixed.SetClipRegion(region=slot, combine=CombineMode.REPLACE))
 
     def _file(self, rest: tuple) -> Metafile:
         drawn, source = self.recorder.bounds, self.source.header

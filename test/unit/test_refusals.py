@@ -60,9 +60,27 @@ REFUSALS = {
         "No GDI records for a dual file yet: glyphs that are not those of single characters",
     ): "#699",
     ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: a metafile drawn as an image"): "#699",
-    ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: a turned image"): "#699",
-    ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: an image from parts of pixels"): "#699",
     ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: an image with an effect"): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._upright_image",
+        "No GDI records for a dual file yet: an image that starts before its first pixel and ends on an edge",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._turned_image",
+        "No GDI records for a dual file yet: a turned image that touches its clip",
+    ): "#699",
+    (
+        "emfplus/dual_images.py",
+        "_enlarged",
+        "No GDI records for a dual file yet: an enlarged image turned by 45 to 90 degrees",
+    ): "#699",
+    (
+        "emfplus/dual_objects.py",
+        "ObjectPlaces.use",
+        "No GDI records for a dual file yet: an object that the file lacks",
+    ): "#699",
     ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: mirrored text"): "#699",
     ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: text from right to left"): "#699",
     ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: vertical text"): "#699",
@@ -84,7 +102,6 @@ REFUSALS = {
     ): "#699",
     ("emfplus/dual.py", "_text_color", "No GDI records for a dual file yet: text with a {}"): "#699",
     ("emfplus/dual.py", "Fallback._fill_region", "No GDI records for a dual file yet: an empty region"): "#699",
-    ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: an image that repeats"): "#699",
     ("emfplus/dual.py", "Fallback._paint", "No GDI records for a dual file yet: a brush that paints nothing"): "#699",
     (
         "emfplus/dual.py",

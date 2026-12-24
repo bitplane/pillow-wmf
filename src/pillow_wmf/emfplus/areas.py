@@ -211,7 +211,7 @@ class Area:
             return self
         if self.unlimited or self._covers(other.box):
             return other
-        if not self._meets(other.box):
+        if not self.meets(other.box):
             return EMPTY
         return self._merged(CombineMode.INTERSECT, other)
 
@@ -219,7 +219,7 @@ class Area:
         left, top, right, bottom = self.box
         return self.bands is None and left <= box[0] and top <= box[1] and box[2] <= right and box[3] <= bottom
 
-    def _meets(self, box: Box) -> bool:
+    def meets(self, box: Box) -> bool:
         left, top, right, bottom = self.box
         return left < box[2] and box[0] < right and top < box[3] and box[1] < bottom
 
@@ -285,7 +285,7 @@ class Area:
 
     def overlaps(self, box: Box) -> bool:
         """Whether any pixel of a box is inside."""
-        if not self._meets(box):
+        if not self.meets(box):
             return False
         for top, _, spans in self.bands_from(max(box[1], self.box[1])):
             if top >= box[3]:
