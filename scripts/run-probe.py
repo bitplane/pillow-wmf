@@ -215,6 +215,7 @@ PROBES = {
         "probe-windows-postscript-faces.py", ("--output", "postscript-faces"), "postscript-faces"
     ),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
+    "emfplus-dual": Probe("probe-windows-emfplus-dual.py", output="emfplus-dual"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
     "emfplus-codecs": Probe("probe-windows-emfplus-codecs.py", output="emfplus-codecs"),
     "emfplus-dc-target": Probe("probe-windows-emfplus-dc-target.py", output="emfplus-dc-target"),
