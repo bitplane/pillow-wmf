@@ -204,14 +204,14 @@ def test_a_recorder_keeps_the_end_of_text_through_a_transform_change(fonts):
     (
         ("raster", ("compatible", "advanced", "scaled", "quarter")),
         ("vector", ("compatible", "advanced", "scaled", "quarter", "slanted", "escapement", "apart")),
-        ("outline", ("compatible", "advanced", "scaled", "quarter", "slanted", "escapement", "apart")),
+        ("outline", ("compatible", "advanced", "scaled", "quarter", "escapement", "apart-compatible")),
     ),
 )
 def test_justification_widens_the_break_among_glyph_indices(fonts, cases, face, placements):
     """Native GDI widens each of these runs by as much as the same run of characters.
 
     Positions are compared with one another here, since it may leave an outline run a pixel from where it ends
-    here, and turned glyph indices a pixel from the characters, justified or not.
+    here. Slanted outline glyph indices end a pixel from the characters: ``positions`` has where.
     """
     for placement in placements:
         name = f"spacing-{face}-{placement}-justified"

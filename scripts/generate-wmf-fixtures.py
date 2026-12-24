@@ -37,6 +37,7 @@ import text_layout_cases
 import text_option_cases
 import text_spacing_cases
 import turned_cell_cases
+import turned_text_cases
 import unknown_function_cases
 import usage_feature_fixtures
 import vector_page_cases
@@ -79,6 +80,7 @@ def all_cases():
     yield from turned_cell_cases.wmf_cases()
     yield from text_spacing_cases.cases()
     yield from centred_text_cases.cases()
+    yield from turned_text_cases.cases()
     yield from vertical_face_cases.wmf_cases()
     yield from vertical_text_cases.cases()
     yield from postscript_text_cases.cases()

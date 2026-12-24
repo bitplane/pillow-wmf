@@ -190,8 +190,10 @@ def test_a_left_world_transform_keeps_the_page_s_reflection_from_mirroring_the_t
 def test_compatible_raster_text_stays_upright_under_a_world_transform(load_script, stand_in, stock, world):
     font = STOCK_FONTS[stock]
     raster = FontCollection([raster_face(load_script, stock, font.height, (font.width,) * 11)])
-    for fonts in (raster, stand_in):
-        upright, left = picture(fonts, stock), picture(fonts, stock, world=world, left=True)
+    # Windows draws an outline font on scaled pages that GM_ADVANCED drew on with this font before, which it remembers.
+    pages = (1, 1), (3, 3), (-3, 3), (3, 2), (1, 3), (0.5, 0.5)
+    for fonts, page in (*((raster, page) for page in pages), (stand_in, (1, 1))):
+        upright, left = picture(fonts, stock), picture(fonts, stock, page=page, world=world, left=True)
         ink, (start, top, end, bottom) = ink_and_cell(upright)
         # Windows makes the cell a pixel wider.
         assert ink_and_cell(left) == (ink, (start, top, end + 1, bottom))

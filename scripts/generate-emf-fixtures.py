@@ -77,6 +77,7 @@ import text_spacing_cases
 import text_width_fixtures
 import transfer_edge_fixtures
 import turned_cell_cases
+import turned_text_cases
 import turned_transfer_fixtures
 import upright_cell_fixtures
 import usage_feature_fixtures
@@ -444,6 +445,7 @@ def drawings():
     yield from vertical_text_cases.emf_cases()
     yield from text_spacing_cases.emf_cases()
     yield from centred_text_cases.emf_cases()
+    yield from turned_text_cases.emf_cases()
     yield from composite_fixtures.cases()
     yield from samples_fixtures.cases()
     yield from emfplus_edge_fixtures.cases()
