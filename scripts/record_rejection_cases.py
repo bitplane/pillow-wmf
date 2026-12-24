@@ -3,7 +3,9 @@
 from dataclasses import replace
 from struct import pack
 
-from pillow_wmf import Metafile, Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
+from pillow_wmf import Metafile
 from pillow_wmf.wmf import fixed, variable
 from pillow_wmf.wmf.records import UnknownRecord
 

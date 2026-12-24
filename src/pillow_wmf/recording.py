@@ -69,6 +69,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
         super().__init__(trace_calls=trace_calls)
         self.drawing = drawing
         self.recorder = recorder
+        recorder._beside_drawing = True
         self._backends = (drawing, recorder)
         self._backend_revisions = tuple(backend._revision for backend in self._backends)
         self._handles = {}

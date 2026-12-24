@@ -412,7 +412,7 @@ def transferred_part(bitmap, transform, x, y, width, height) -> tuple[int, int, 
     return max(0, left - 1), max(0, top - 1), min(layout.width, right + 2), min(layout.height, bottom + 2)
 
 
-def device_bitmap(bitmap, part: tuple[int, int, int, int] | None = None) -> tuple[bytes, bytes]:
+def device_bitmap(bitmap, part: tuple[int, int, int, int] | None = None, *, played=False) -> tuple[bytes, bytes]:
     """The (BitmapInfo, bits) a recording DC writes for a source DC's bitmap, or a part of it.
 
     GetDIBits re-encodes it bottom-up with zero padding and its image size.
@@ -433,10 +433,11 @@ def device_bitmap(bitmap, part: tuple[int, int, int, int] | None = None) -> tupl
         count = 1 << layout.depth
         colours = list(layout.colors[:count])
         padded = colours + [(0, 0, 0)] * (count - len(colours))
-        if layout.depth == 4:
+        if layout.depth == 4 and not played:
             # 4-bpp sources are re-matched by colour: indices past a short
             # table read as black, and each colour takes the first nearest
-            # entry of the zero-padded table. 1- and 8-bpp indices are kept.
+            # entry of the zero-padded table. 1- and 8-bpp indices are kept, and
+            # those of a played bitmap, whose table Windows fills up first.
             def nearest(colour):
                 return min(
                     range(count), key=lambda i: sum((a - b) ** 2 for a, b in zip(padded[i], colour, strict=True))

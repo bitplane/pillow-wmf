@@ -44,9 +44,11 @@ from ..constants import (
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
     ETO_OPAQUE,
+    ETO_PDY,
     FLOODFILLBORDER,
     GM_ADVANCED,
     GM_COMPATIBLE,
+    HS_API_MAX,
     MM_ANISOTROPIC,
     MM_ISOTROPIC,
     MM_TEXT,
@@ -83,6 +85,7 @@ from ..raster_state import (
     ext_pen_created,
     make_ext_pen,
     make_pen,
+    pen_style,
 )
 from ..stroke import frame_pen, realize_pen, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
@@ -115,8 +118,6 @@ BLACK_PEN = 7
 # then a design vector with no axes.
 FONT_EXTENSION = bytes(256) + struct.pack("<II", 0x08007664, 0)
 NULL_BRUSH = 5
-# Hatches from here on are GDI's internal solid ones.
-HS_API_MAX = 6
 PT_MOVETO = 6
 # Native recordings on the reference display carry its size at 96 DPI in the
 # header's micrometre extension rather than the rounded millimetres.
@@ -696,7 +697,7 @@ class Recorder(TraceContext):
             state,
             _Object(
                 "pen",
-                lambda slot: fixed.CreatePen(slot, style, width, 0, color),
+                lambda slot: fixed.CreatePen(slot, pen_style(style), width, 0, color),
                 width=width,
                 style=style & 15,
                 realize=("create_pen", dict(a)),
@@ -828,7 +829,12 @@ class Recorder(TraceContext):
         if region is None or isinstance(region, RegionGeometry) and any(map(too_far, region.rectangles)):
             self._created(state, _Object("region", null=True))  # A failed creation.
             return
-        self._created(state, _Object("region", region=region))
+        mask = None
+        if isinstance(region, RegionGeometry):
+            with self._budget.activate():
+                mask = RegionMask.from_rectangles(region.rectangles)
+            region = RegionGeometry(tuple(mask.rectangles()))  # As GDI keeps it, whatever it is given.
+        self._created(state, _Object("region", region=region, mask=mask))
 
     def _record_select_object(self, a, state, records):
         handle = a["handle"]
@@ -911,6 +917,8 @@ class Recorder(TraceContext):
                 )
                 self._draw(state, bounds)  # The rectangle is painted, even inside a path bracket.
             return
+        if options & ETO_PDY and not advances:
+            return  # The call fails.
         units, measured, box, position, fixed_position = self._text_context(state).measure_text(a)
         recorded = advances or measured
         if not advances:
@@ -949,7 +957,8 @@ class Recorder(TraceContext):
         slot = self._selected_palette_slot(state)
         if slot is not None:
             update = a["palette"]
-            records.append(variable.SetPaletteEntries(slot, update.start, tuple(update.entries)))
+            colors = tuple((*entry[:3], 0) for entry in update.entries)
+            records.append(variable.SetPaletteEntries(slot, update.start, colors))
             self._collect(state, update.entries)
 
     def _record_resize_palette(self, a, state, records):
@@ -1196,6 +1205,9 @@ class Recorder(TraceContext):
         self._draw(state, bounds)
 
     def _record_poly_polygon(self, a, state, records):
+        if not a["polygons"]:
+            records.append(variable.PolyPolygon16(EMPTY_BOX, ()))  # The call fails.
+            return
         self._figures(a["polygons"], state, records, variable.PolyPolygon, variable.PolyPolygon16)
 
     def _record_poly_polyline(self, a, state, records):
@@ -1515,7 +1527,8 @@ class Recorder(TraceContext):
         """
         source, place = a["source"], ("src_x", "src_y", *sizes)
         x, y, width, height = (a[name] for name in place)
-        if isinstance(source, PlayedSource):
+        played = isinstance(source, PlayedSource)
+        if played:
             record, source = source.record, source.bitmap
             x, y, width, height = (getattr(record, name) for name in place)
             transform = tuple(getattr(record, name) for name in bitmaps.SOURCE_XFORM)
@@ -1524,7 +1537,7 @@ class Recorder(TraceContext):
         values = dict(zip(bitmaps.SOURCE_XFORM, (*scales, dx - part[0], dy - part[1]), strict=True))
         values |= dict(zip(place, (x, y, width, height), strict=True))
         values["background"] = _source_background(source, state)
-        return values, device_bitmap(source, part)
+        return values, device_bitmap(source, part, played=played)
 
     def _blit(
         self, cls, a, state, records, *, extra, sizes=("width", "height"), transform=IDENTITY_TRANSFORM, mask=None

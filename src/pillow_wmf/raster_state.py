@@ -142,13 +142,15 @@ def brush_created(a) -> bool:
     return a["style"] in (BS_SOLID, BS_NULL) or a["style"] == BS_HATCHED and a["hatch"] in range(12)
 
 
+def pen_style(style: int) -> int:
+    """The style that CreatePen gives a pen: a solid one for those that it doesn't know, as with join or cap bits."""
+    return style if style in range(PS_SOLID, PS_INSIDEFRAME + 1) else PS_SOLID
+
+
 def make_pen(a) -> Pen:
     """The pen CreatePenIndirect makes of these arguments."""
-    # CreatePenIndirect uses CreatePen, not ExtCreatePen: unrecognized
-    # styles become PS_SOLID, including styles with join/cap bits.
     # Normalize the realized object only; preserve the requested call.
-    style = a["style"] if a["style"] in range(PS_SOLID, PS_INSIDEFRAME + 1) else PS_SOLID
-    return Pen(logical_color(a["color"]), abs(a["width"]), style)
+    return Pen(logical_color(a["color"]), abs(a["width"]), pen_style(a["style"]))
 
 
 def make_ext_pen(a, palette, max_pixels) -> Pen | None:

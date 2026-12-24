@@ -12,12 +12,13 @@ has no picture of its own, so that playback is seen to continue.
 import struct
 from dataclasses import replace
 
+from verbatim_recorder import EagerRecorder as Recorder
+
 from pillow_wmf import Metafile
 from pillow_wmf.bitmap import encode_dib
 from pillow_wmf.emf import Metafile as EnhancedMetafile
 from pillow_wmf.emf import bitmaps, fixed, variable
 from pillow_wmf.mapping import REFERENCE_DEVICE
-from pillow_wmf.wmf import Recorder
 from pillow_wmf.wmf import fixed as wmf_fixed
 from pillow_wmf.wmf.objects import Palette
 

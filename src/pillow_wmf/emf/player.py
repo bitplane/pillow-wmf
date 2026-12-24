@@ -70,6 +70,7 @@ from .dib import (
     DIB_RGB_COLORS,
     UNREAD_BITMAP,
     Fails,
+    UnsizedLines,
     complete_dib,
     compression_of,
     dib_header,
@@ -172,7 +173,12 @@ def _source_blit(record):
         return
     if not uses_source(record.rop):
         # Whatever its bitmap holds, which may be nothing that GDI can realize.
-        yield from _pat_blt(record)
+        if stretch:
+            names = ("x", "y", "width", "height", "rop")
+            sizes = zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)
+            yield "dib_stretch_blt", {**{name: getattr(record, name) for name in names}, **dict(sizes), "source": None}
+        else:
+            yield from _pat_blt(record)
         return
     arguments = {
         "x": record.x,
@@ -317,6 +323,10 @@ def _plg_blt(record, limit):
     yield "plg_blt", arguments
 
 
+def _played(record, source: BitmapData) -> BitmapData:
+    return source if isinstance(source, UnsizedLines) else PlayedSource.of(record, source)
+
+
 def _stretch_dib(record, limit):
     if not record.bitmap_size:
         if uses_source(record.rop):
@@ -325,6 +335,7 @@ def _stretch_dib(record, limit):
         return
     if uses_source(record.rop) and has_two_bits(record.bitmap_info):
         raise Fails
+    source = complete_dib(record_dib(record, info_header(record.bitmap_info, record.usage)), record.usage, limit)
     arguments = {
         "x": record.x,
         "y": record.y,
@@ -336,7 +347,7 @@ def _stretch_dib(record, limit):
         "src_height": record.src_height,
         "rop": record.rop,
         "color_usage": record.usage,
-        "source": complete_dib(record_dib(record, info_header(record.bitmap_info, record.usage)), record.usage, limit),
+        "source": _played(record, source),
     }
     yield "stretch_dib", arguments
 
@@ -386,7 +397,7 @@ def _set_dib_to_device(record):
         "src_height": record.src_height,
         "rop": SRCCOPY,
         "color_usage": record.usage,
-        "source": source,
+        "source": _played(record, source),
     }
     yield "stretch_dib", arguments
 

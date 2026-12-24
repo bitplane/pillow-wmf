@@ -2,7 +2,7 @@
 
 from itertools import product
 
-from pillow_wmf import Recorder
+from verbatim_recorder import EagerRecorder as Recorder
 
 
 def cases():

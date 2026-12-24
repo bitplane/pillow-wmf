@@ -49,6 +49,9 @@ _NO_SNAPSHOT = object()
 class ExecutionContext[SavedState](GDI):
     """Own one typed save stack; diagnostic call retention is optional."""
 
+    # Whether this records what another context draws, and playing it has to draw the same.
+    _beside_drawing = False
+
     def __init__(self, *, trace_calls: bool = False):
         self._calls: list[Call] | None = [] if trace_calls else None
         self._live: dict[int, Handle] = {}

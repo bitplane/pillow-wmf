@@ -48,6 +48,8 @@ def play_records(data, target):
 def call(dc, function, head, bits, usage):
     """Give a bitmap to a function, and use the object that it may make."""
     name, _, variant = function.partition("-")
+    if usage == 1 and head[0] == 40 and name in ("stretch_dib", "set_dib_to_device"):
+        head = head[: 40 + 2 * struct.unpack_from("<I", head, 32)[0]]  # Its colours are words.
     bitmap = BitmapData("dib", head + bits)
     dc.select_object(dc.create_brush(0, 0xFF, 0))
     if name == "stretch_dib":

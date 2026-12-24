@@ -1,6 +1,8 @@
 """Bounded MT Extra samples: corpus bytes, font selection, and equation pieces."""
 
-from pillow_wmf import Font, Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
+from pillow_wmf import Font
 
 SIZE = (480, 400)
 USED_BYTES = bytes.fromhex(

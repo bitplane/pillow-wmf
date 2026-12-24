@@ -2,7 +2,9 @@
 
 from dataclasses import replace
 
-from pillow_wmf import Font, Recorder
+from verbatim_recorder import EagerRecorder as Recorder
+
+from pillow_wmf import Font
 
 SIZE = (640, 600)
 

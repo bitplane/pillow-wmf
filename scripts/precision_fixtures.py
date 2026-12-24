@@ -1,6 +1,6 @@
 """Small WMFs guarding arithmetic boundaries found in the native binaries."""
 
-from pillow_wmf import Recorder
+from verbatim_recorder import EagerRecorder as Recorder
 
 
 def cases():
