@@ -49,7 +49,7 @@ def request(family, weight=400, italic=0):
 
 def test_the_fonts_of_the_sheets_are_reproducible(load_script):
     script = load_script("style_font.py")
-    for name in ("styles.ttf", "styles.otf"):
+    for name in ("styles.ttf", "styles.otf", *script["WEIGHTS"]):
         assert script["style_font"](name) == (FONTS / name).read_bytes()
 
 
@@ -130,17 +130,13 @@ def test_the_ascent_of_gdi_plus_and_the_lines_are_those_of_the_style():
     assert all(one != other for one, other in zip(moved, usual, strict=True))
 
 
-def test_gdi_plus_thickens_light_as_medium(build):
-    """The A of 500 is as wide as 450, and its line keeps the widths of Light."""
-    light, medium, bold = (
-        next(entry.face for entry in FontFace(build("weights")).listed() if entry.weight == weight)
-        for weight in (300, 500, 700)
-    )
-    assert (light.design_advances[2], light.thickened.design_advances[2]) == (350, 450)
-    assert medium.thickened is medium and bold.thickened is bold
-    curved = next(entry.face for entry in FontFace(build("curves")).listed() if entry.weight == 600)
-    static = FontFace.from_path(FONTS / "layout.ttf")
-    assert curved.thickened is curved and static.thickened is static
+@pytest.mark.parametrize("name", ["weights.ttf", "weights.otf"])
+def test_gdi_plus_thickens_the_default_design_in_place_of_a_style(name):
+    """The A of 400 is as wide as 400, that of Light as 350. A font without styles is its own design."""
+    light = next(entry.face for entry in FontFace.from_path(FONTS / name).listed() if entry.weight == 300)
+    assert (light.design_advances[2], light.thickened.design_advances[2]) == (350, 400)
+    static = FontFace.from_path(FONTS / "weight-500.ttf")
+    assert static.thickened is static
 
 
 def test_a_static_font_comes_before_a_style_of_the_same_name(build):

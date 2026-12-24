@@ -56,8 +56,6 @@ from .vertical_face import VERTICAL_CODEPAGES, TurnedExtents, TurnedGlyphs, vert
 
 # How much wider simulated bold makes the advances of PostScript outlines, in font units.
 POSTSCRIPT_BOLD = 27
-# The lightest design of a variable font that GDI+ thickens.
-THICKENED_WEIGHT = 500
 # The gasp flag that asks ClearType to smooth vertically too.
 GASP_SYMMETRIC_SMOOTHING = 8
 # The characters a face's cmap must map for GDI to place runs without
@@ -245,25 +243,9 @@ class FontFace:
 
     @cached_property
     def thickened(self) -> "FontFace":
-        """The design that GDI+ thickens for bold text.
-
-        Windows thickened Light as Medium with TrueType outlines, and with CFF2 ones the default design in its place
-        and in that of Medium.
-        """
+        """The design that GDI+ thickens for bold text: the default one in place of any style of a variable font."""
         data, index = self._varied
-        if not (index >> 16 and self.variable and self.weight <= THICKENED_WEIGHT):
-            return self
-        if not self.truetype:
-            return FontFace(data, index=index & 0xFFFF)
-        if self.weight == THICKENED_WEIGHT:
-            return self
-        face = FontFace.__new__(FontFace)
-        face._varied = self._varied
-        try:
-            face._read(*styled(*self._varied, THICKENED_WEIGHT))
-        except FormatError:
-            return self
-        return face
+        return FontFace(data, index=index & 0xFFFF) if index >> 16 and self.variable else self
 
     def emboldened(self, weight) -> bool:
         """Whether GDI emboldens the face for a request of a weight."""

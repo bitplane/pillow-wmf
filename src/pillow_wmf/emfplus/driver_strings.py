@@ -20,7 +20,7 @@ from . import aliased
 from .constants import DriverStringOption, FontStyle
 from .drawing import DrawDriverString
 from .east_asia import UPRIGHT
-from .glyphs import Realization, Smoothing, compatible_advances, design_advance
+from .glyphs import Realization, Smoothing, design_advance
 from .objects import Font
 from .single import Matrix, PointF, add, f32, sub
 from .text_engine import NO_GLYPH, Text, TextEngine, TextMode, font_scale, resolve, vector
@@ -101,9 +101,9 @@ class _DriverText(Text):
             cells = self.cells(compatible=realization.compatible)
             width = lambda index: cells(index)[1]  # noqa: E731
         elif realization.compatible:
-            width = compatible_advances(self.face, self.size, self.em_linear(self.turned), embolden=self.bold)
+            width = self.drawn_advance(self.em_linear(self.turned))
         else:
-            width = lambda index: design_advance(self.face, index, embolden=self.bold)  # noqa: E731
+            width = lambda index: design_advance(self.face, index, embolden=self.wider)  # noqa: E731
         widths: dict[int, float] = {NO_GLYPH: 0.0}
         for index in self.glyphs:
             if index not in widths:

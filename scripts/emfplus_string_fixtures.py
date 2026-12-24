@@ -2279,16 +2279,13 @@ def named_styles(sheet):
 
 
 def static_weights(sheet):
-    """Which fonts of one weight are thickened for bold text, and the styles of one with CFF2 outlines."""
+    """Which fonts of one weight are thickened for bold text, and the styles of variable ones without a bold style."""
+    varied, curved = (WEIGHTS[name].family for name in ("weights.ttf", "weights.otf"))
     cells = (
         *((font.family, style) for font in WEIGHTS.values() if not font.axes for style in (0, BOLD)),
-        *(
-            (f"{WEIGHTS['weights.otf'].family}{name}", style)
-            for name in (" Light", " Medium", " SemiBold", "")
-            for style in (0, BOLD)
-        ),
-        ("Pillow WMF Weight 500", BOLD | ITALIC),
-        (f"{WEIGHTS['weights.otf'].family} Light", BOLD | UNDERLINE | STRIKEOUT),
+        *((f"{curved}{name}", style) for name in (" Light", " Medium", " SemiBold", "") for style in (0, BOLD)),
+        (varied, BOLD),
+        (f"{curved} Light", BOLD | UNDERLINE | STRIKEOUT),
     )
     for index, (family, style) in enumerate(cells):
         rect = (1 + 32 * (index % 4), 1 + 25 * (index // 4), 0, 0)
@@ -2296,12 +2293,12 @@ def static_weights(sheet):
 
 
 def light_styles(sheet):
-    """Bold text in Light alone, with every way of smoothing."""
-    for row, family in enumerate((f"{DRAWN} Light", f"{WEIGHTS['weights.otf'].family} Light")):
-        for column, hint in enumerate((0, 1, 2, 3, 4, 5)):
+    """Bold text in Light and in the default style, fitted to the grid and not, whose advances differ."""
+    families = (WEIGHTS[name].family for name in ("weights.ttf", "weights.otf"))
+    for row, family in enumerate(f"{family}{style}" for family in families for style in (" Light", "")):
+        for column, hint in enumerate((1, 4, 5)):
             sheet.hint(hint)
-            rect = (1 + 42 * (column % 3), 1 + 32 * (2 * row + column // 3), 0, 0)
-            sheet.string("AB", rect, 27.0, style=BOLD, family=family, **TIGHT)
+            sheet.string("AB", (1 + 42 * column, 1 + 32 * row, 0, 0), 28.0, style=BOLD, family=family, **TIGHT)
 
 
 def gaps(sheet):

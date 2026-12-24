@@ -233,7 +233,7 @@ class SizedFace:
     def design_width(self, index: int, *, bold: bool, upright: bool) -> int:
         """An advance in units of the font, with the simulated bold of upright glyphs in any case."""
         if upright:
-            return upright_cell(self.face, index, embolden=self.text.bold)[0]
+            return upright_cell(self.face, index, embolden=self.text.wider)[0]
         return design_advance(self.face, index, embolden=bold)
 
     def ideal_units(self, width: int, *, upright: bool = False) -> int:
@@ -241,24 +241,24 @@ class SizedFace:
         value = rounded(f32(float32(width * self.ideal_unit) * self.tracking))
         # GDI+ itself makes the glyphs of simulated bold wider, by the same number whatever the size, unless
         # the font has as many units as a block.
-        bold = self.text.bold and self.units != IDEAL and not upright
+        bold = self.text.wider and self.units != IDEAL and not upright
         wider = (2 * self.units - 1) // 100 if bold else 0
         return value + wider if value else 0
 
     def ideal_width(self, index: int, *, upright: bool = False) -> int:
         if (index, upright) not in self._known:
-            width = self.design_width(index, bold=self.text.bold and self.units == IDEAL, upright=upright)
+            width = self.design_width(index, bold=self.text.wider and self.units == IDEAL, upright=upright)
             self._known[index, upright] = self.ideal_units(width, upright=upright)
         return self._known[index, upright]
 
     def compatible_advance(self, linear: Linear) -> Callable[[int], int]:
         """Advances of whole pixels as font units."""
-        return compatible_advances(self.face, self.size, linear, embolden=self.text.bold, natural=self.natural)
+        return compatible_advances(self.face, self.size, linear, embolden=self.text.wider, natural=self.natural)
 
     @cached_property
     def realized_advance(self) -> Callable[[int], int]:
         """Advances in font units of the font as it is drawn."""
-        face, bold = self.text.drawn_face, self.text.bold
+        face, bold = self.text.drawn_face, self.text.bold and (self.text.wider or self.face.truetype)
         if self.text.realization.compatible:
             linear = self.text.em_linear(self.text.turned)
             return compatible_advances(face, self.size, linear, embolden=bold, natural=self.natural, drawn=True)
@@ -287,11 +287,11 @@ class SizedFace:
         advance = self.compatible_advance(linear)
         if upright:
             found = CompatibleMeasures.create(
-                self.face, self.size, sideways(linear), embolden=self.text.bold, natural=self.natural
+                self.face, self.size, sideways(linear), embolden=self.text.wider, natural=self.natural
             )
             # Glyphs of PostScript outlines keep the cells of their design.
             if found is None or not self.face.truetype:
-                advance = lambda index: upright_cell(self.face, index, embolden=self.text.bold)[0]  # noqa: E731
+                advance = lambda index: upright_cell(self.face, index, embolden=self.text.wider)[0]  # noqa: E731
             else:
                 advance = lambda index: self.units * found.cell(index)[0] + 0x8000 >> 16  # noqa: E731
         return (
@@ -359,7 +359,7 @@ class SizedFace:
         return least(cells, before, ending=False), least(reversed(cells), after, ending=True)
 
     def _design_measures(self) -> Callable[[int], tuple[int, int, int]]:
-        face, bold = self.face, self.text.bold
+        face, bold = self.face, self.text.wider
 
         def measures(index: int) -> tuple[int, int, int]:
             width = design_advance(self.face, index, embolden=bold)
@@ -383,7 +383,11 @@ class SizedFace:
             return self._measured[upright]
         units, linear = self.units, self.text.em_linear(self.text.turned)
         found = CompatibleMeasures.create(
-            self.face, self.size, sideways(linear) if upright else linear, embolden=self.text.bold, natural=self.natural
+            self.face,
+            self.size,
+            sideways(linear) if upright else linear,
+            embolden=self.text.wider,
+            natural=self.natural,
         )
         if found is None:
             return self._design_measures()

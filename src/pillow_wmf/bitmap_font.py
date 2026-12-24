@@ -24,6 +24,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from functools import cached_property
+from math import inf
 from pathlib import Path
 
 from .binary import ResourceLimitError
@@ -218,6 +219,7 @@ class BitmapFontFace:
     # As ``FontFace`` has them, for a face without OpenType tables.
     whole_advances = False
     substituted_scripts = frozenset()
+    bold_from = inf
 
     def __init__(self, fonts: Iterable[FntFont]):
         fonts = tuple(fonts)

@@ -8,7 +8,7 @@ the public domain under CC0 1.0.
 text move and grow with the weight. Alef and dal are the A and the B again, nearer to each other the heavier they are.
 """
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 
@@ -206,7 +206,14 @@ WEIGHTS = {
     "weight-700.ttf": Styled("Pillow WMF Weight 700", {}, axes=(), weight=700),
     "weight-flag-os2.ttf": Styled("Pillow WMF Flag OS2", {}, axes=(), selection=BOLD_FLAG, bold=False),
     "weight-flag-head.ttf": Styled("Pillow WMF Flag Head", {}, axes=(), bold=True),
-    "weights.otf": replace(FONTS["curved-weights"], family="Pillow WMF Curved"),
+    # Variable ones without a bold style.
+    "weights.ttf": Styled("Pillow WMF Varied", {"Regular": (400,), "Light": (300,)}, {"wght": weights(300, 400)}),
+    "weights.otf": Styled(
+        "Pillow WMF Curved",
+        {"Regular": (400,), "Light": (300,), "Medium": (500,), "SemiBold": (600,)},
+        {"wght": weights(300, 400, 500, 600)},
+        postscript=True,
+    ),
 }
 FONTS |= WEIGHTS
 SHEETS = "styles.ttf", "styles.otf", *WEIGHTS
