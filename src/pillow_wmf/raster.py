@@ -45,6 +45,7 @@ from .ellipse import (
     BoxFigures,
     angle_arc_figure,
     box_corners,
+    circle_box,
 )
 from .execution import CREATED_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
@@ -395,14 +396,13 @@ class RasterContext(ExecutionContext[DrawingState]):
         self.stroke_from_position(path)
 
     def _prepare_angle_arc(self, a):
-        if not 0 <= a["radius"] < 1 << 31:
-            return NATIVE_FAILURE  # A radius past 2^31 fails natively.
+        return circle_box(a["x"], a["y"], a["radius"]) or NATIVE_FAILURE
 
     def _apply_angle_arc(self, call, prepared, result):
         a = call.kwargs
-        x, y, radius = a["x"], a["y"], a["radius"]
-        box = (x - radius, y - radius, x + radius, y + radius)
-        path = angle_arc_figure(self.mapping, box, a["start"], a["sweep"], null_pen=self._state.pen.style == PS_NULL)
+        path = angle_arc_figure(
+            self.mapping, prepared, a["start"], a["sweep"], null_pen=self._state.pen.style == PS_NULL
+        )
         self.stroke_from_position(path)
 
     def _prepare_create_pen(self, a):
@@ -917,9 +917,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         """Draw a rectangle whose 28.4 box overflows, and whether it did.
 
         The outline runs through the 32-bit 28.4 box, which wraps: when that
-        overflows or turns the box over, a unit transform (whose integer box
-        survives) fills only the interior inside the outline, and any other
-        draws nothing; when it merely wraps, the outline is drawn where it
+        overflows or turns the box over, only the interior inside the outline
+        is filled, and nothing with a wide pen or on a scaled page of
+        GM_COMPATIBLE; when it merely wraps, the outline is drawn where it
         wrapped to.
         """
         left, top, right, bottom = box.pixels
@@ -929,10 +929,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         turned = overflows or edges[0] > edges[2] or edges[1] > edges[3]
         if not turned and exact == edges:
             return False
-        if turned and not self.mapping.translation_only:
+        if turned and not (painter.realized_pen.cosmetic and (box.advanced or self.mapping.translation_only)):
             return True
-        if self._state.brush.style != BS_NULL and right - left > 2 and bottom - top > 2:
-            interior = ((left + 1) * 16, (top + 1) * 16, (right - 1) * 16, (bottom - 1) * 16)
+        outline = int(self._state.pen.style != PS_NULL)
+        if self._state.brush.style != BS_NULL and right - left > 1 + outline and bottom - top > 1 + outline:
+            interior = ((left + outline) * 16, (top + outline) * 16, (right - 1) * 16, (bottom - 1) * 16)
             no_pen = replace(self._state, pen=replace(self._state.pen, style=PS_NULL))
             RasterPainter(self.surface, no_pen).paint_polygons(
                 (DevicePath.polyline(box_corners(interior), closed=True),), brush=self._state.brush

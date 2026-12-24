@@ -2382,6 +2382,21 @@ def light_styles(sheet):
             sheet.string("AB", (1 + 42 * column, 1 + 32 * row, 0, 0), 28.0, style=BOLD, family=family, **TIGHT)
 
 
+def slanted_styles(sheet):
+    """Named styles of variable fonts in italic and in bold italic."""
+    varied, curved = (WEIGHTS[name].family for name in ("weights.ttf", "weights.otf"))
+    families = (
+        *(f"{varied}{name}" for name in (" Light", "")),
+        *(f"{curved}{name}" for name in (" Light", " Medium", " SemiBold", "")),
+        *(f"{DRAWN}{name}" for name in (" Light", " Medium", " SemiBold")),
+        f"{CURVED} SemiBold",
+    )
+    for index, family in enumerate(families):
+        for column, style in enumerate((ITALIC, BOLD | ITALIC)):
+            rect = (2 + 31 * (2 * (index % 2) + column), 1 + 25 * (index // 2), 0, 0)
+            sheet.string("A", rect, 24.0, style=style, family=family, **TIGHT)
+
+
 def gaps(sheet):
     """Code points unassigned after Thaana's letters, U+0000 and U+FFFF, between letters, from either side."""
     haa, naa, abafili = "\u0780\u07b1\u07a6"
@@ -2595,6 +2610,7 @@ SHEETS = {
     "slanted-ink": slanted_ink,
     "slanted-ink-turned": slanted_ink_turned,
     "light-styles": light_styles,
+    "slanted-styles": slanted_styles,
 }
 
 

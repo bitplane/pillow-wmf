@@ -9,6 +9,7 @@ from collections import defaultdict
 from ctypes import byref
 from dataclasses import dataclass, field
 from enum import Enum
+from fractions import Fraction
 from itertools import chain, pairwise
 from math import floor, isfinite, isqrt
 
@@ -27,7 +28,7 @@ from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
 from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, whole_arcs
-from ..postscript_outline import reaches_a_row
+from ..postscript_outline import PlainOutline, reaches_a_row
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
 
@@ -282,7 +283,7 @@ class GlyphSource(OutlineFont):
             return index, [], True  # GDI+ leaves out a glyph whose outline it cannot read.
 
     def _load(self, index: int, *, bold: bool = False):
-        """The face's glyph slot with an outline that its instructions fitted, in 26.6 pixels, or None without one.
+        """The advance and the outline of a glyph as its instructions fitted them, in 26.6 pixels, or None without them.
 
         GDI+ leaves out a glyph whose outline it cannot read, and keeps its advance.
         """
@@ -296,22 +297,31 @@ class GlyphSource(OutlineFont):
             width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
         flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
         grids = offset_grids(scale.turn, cleartype=self._cleartype())
+        exact = self.postscript and self.oblique and not bold
         try:
+            plain = PlainOutline.load(face, index) if exact else None
             face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
             load_placed(face, index, flags, self.composites, grids)
         except ft.FT_Exception:
             return None
-        outline = face.glyph.outline
+        advance, outline = face.glyph.advance.x, face.glyph.outline
         if bold:
             _redraw(outline, self._bolder(_contours(outline)))
+        if plain is not None and len(plain.points) == len(outline.points):
+            # As in GDI, nothing rounds these. Hints have moved them up and down alone.
+            across = Fraction(width, self.units_per_em << 10)
+            fitted = zip((x for x, _ in plain.points), (y for _, y in outline.points), strict=True)
+            xx, xy, yx, yy = (Fraction(value, 0x10000) for value in scale.turn)
+            points = [(x * across, y) for x, y in fitted]
+            return advance, plain._replace(points=[(xx * x + yx * y, xy * x + yy * y) for x, y in points])
         _transform(outline, scale.turn)
-        return face.glyph
+        return advance, outline
 
     def _sample_contours(self, index: int, across: int, down: int, *, bold: bool):
         """A glyph's contours of (point, on-curve) pairs, y down, in 64ths of samples, so many a pixel."""
         if self.hinted and self.fitted:
-            slot = self._load(index, bold=bold)
-            contours = [] if slot is None else raw_contours(slot.outline, self.pieces)
+            loaded = self._load(index, bold=bold)
+            contours = [] if loaded is None else raw_contours(loaded[1], self.pieces)
             return [[((x * across, -y * down), on) for (x, y), on in contour] for contour in contours]
         _, contours, _ = self._device_contours(index, bold=bold)
         return [[((x * across, y * down), on) for (x, y), on in contour] for contour in contours]
@@ -468,8 +478,8 @@ class CompatibleMeasures:
         if self.tabled and (pixels := _scaled_width(self.face, index, self.tabled, em)) is not None:
             pixels += bool(source.embolden and pixels)
             return fix_div(pixels << 16, em)
-        if source.hinted and width and (slot := source._load(index)) is not None:
-            pixels = slot.advance.x + 32 >> 6
+        if source.hinted and width and (loaded := source._load(index)) is not None:
+            pixels = loaded[0] + 32 >> 6
         else:
             pixels = source._scaler().across(width) + 32 >> 6
         pixels += bool(source.embolden and width)

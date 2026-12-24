@@ -9,6 +9,7 @@ from math import ceil, floor
 from typing import NamedTuple
 
 from .font_scaler import fix
+from .freetype_face import fine_points
 from .outline_scan import cubic_lines
 from .smoothing import GRAY_SAMPLES
 
@@ -93,5 +94,7 @@ class PlainOutline(NamedTuple):
     contours: list
 
     @classmethod
-    def of(cls, outline):
-        return cls(outline.points, outline.tags, outline.contours)
+    def load(cls, face, index):
+        """That of a glyph, in font units and parts of them."""
+        points = fine_points(face, index)
+        return cls(points, face.glyph.outline.tags, face.glyph.outline.contours)

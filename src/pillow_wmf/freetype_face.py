@@ -1,6 +1,7 @@
 """Faces and glyphs as FreeType loads them, which one lock shares among threads."""
 
 from ctypes import Structure, byref, c_int, c_long, c_uint, string_at
+from fractions import Fraction
 from functools import lru_cache
 from io import BytesIO
 from itertools import pairwise
@@ -26,6 +27,8 @@ FREETYPE = RLock()
 INSTRUCTION_ERRORS = range(0x80, 0x8E)
 # What instructions leave in the tags of points they moved, FT_CURVE_TAG_TOUCH_BOTH.
 TOUCHED = 0x18
+# The most pixels an em for which FreeType fits PostScript outlines to the grid.
+_LARGEST_FITTED = 2000
 
 
 class UnrealizedFont(UnsupportedOperation):
@@ -72,6 +75,32 @@ class Face(ft.Face):
         if face.is_scalable:
             return face
         return cls.from_bytes(_without_strikes(data, index))
+
+
+def fine_points(face, index) -> list[tuple[Fraction, int]]:
+    """The points in font units of a glyph with a PostScript outline, which the face then has loaded.
+
+    Those of a style of a variable font lie between whole units. FreeType cuts them off to whole ones, except when it
+    fits the glyph to a grid, which moves points up and down alone. So those across are from the largest grid that it
+    fits to.
+    """
+    steps = max(1, _LARGEST_FITTED * 64 // face.units_per_EM)
+    used, size = face._FT_Face.contents.size, ft.FT_Size()
+    error = ft.FT_New_Size(face._FT_Face, byref(size)) or ft.FT_Activate_Size(size)
+    if error:
+        raise ft.FT_Exception(error)
+    try:
+        face.scale(steps << 16, steps << 16)
+        load_glyph(face, index, ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
+        fitted = face.glyph.outline.points
+    finally:
+        ft.FT_Activate_Size(used)
+        ft.FT_Done_Size(size)
+    load_glyph(face, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
+    points = face.glyph.outline.points
+    if len(points) != len(fitted):
+        return points
+    return [(Fraction(x, steps), y) for (x, _), (_, y) in zip(fitted, points, strict=True)]
 
 
 def hinting_target(smoothing) -> int:

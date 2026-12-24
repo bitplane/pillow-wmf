@@ -53,6 +53,7 @@ def sizes(monkeypatch, value):
 
 
 def bytes_a_point(draw, count=COUNT):
+    draw()  # Fills what is only made once.
     tracemalloc.start()
     try:
         draw()
@@ -80,7 +81,6 @@ def test_a_point_takes_little_memory(shape, pen, monkeypatch):
     source.select_object(PENS[pen](source))
     getattr(source, shape)(SHAPES[shape])
     data = source.to_bytes()
-    render(Recorder().to_bytes(), SIZE)  # Fills what is only made once.
     assert bytes_a_point(lambda: render(data, SIZE)) < 220
 
 

@@ -233,6 +233,7 @@ ellipse-fractional-rims-y-wider
 ellipse-fractional-rims-uniform
 mirrored-shapes
 swapped-boxes
+far-boxes
 ellipse-anisotropic-unfilled-wide
 ellipse-anisotropic-unfilled-narrow
 pen-subpixel-minor-axis-paths

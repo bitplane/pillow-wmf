@@ -14,6 +14,7 @@ from fontTools.ttLib import TTFont
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import TA_BASELINE
 from pillow_wmf.font_tables import STANDARD_STEM, StandardStems, _standard_stem
+from pillow_wmf.freetype_face import Face
 from pillow_wmf.outline_scan import covered_runs, scan_outline, touched_runs
 from pillow_wmf.postscript_outline import PlainOutline, covering_samples, postscript_contours
 from pillow_wmf.smoothing import gray_levels, smeared_samples
@@ -93,6 +94,14 @@ def test_points_are_not_rounded_to_a_64th_of_a_pixel():
     (contour,) = postscript_contours(outline, (1 / 1024, 0, 0, -1 / 1024))
     assert min(x for x, _ in contour) == Fraction(517, 16)
     assert min(x for x, _ in scan_outline([contour], closed=True, dropout=False)) == 1
+
+
+def test_the_outlines_of_a_style_lie_between_whole_units():
+    """The A's right edge is 40 of the 60 units at 700 further than at 400, or nearly."""
+    style = next(face for face in FontFace.from_path(FONTS / "weights.otf").listed() if face.weight == 600).face
+    outline = PlainOutline.load(Face.outlines(style.data, index=style.index), 2)
+    assert sorted({float(x) for x, _ in outline.points}) == [50, pytest.approx(190, abs=0.01)]
+    assert {y for _, y in outline.points} == {0, 700}
 
 
 def test_small_contours_between_two_rows_of_centres_are_dropped():

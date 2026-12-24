@@ -266,7 +266,7 @@ def _mask_blt(record, limit):
     elif uses_source(record.rop & 0xFFFFFF) or (record.mask_size and uses_source(record.rop >> 8 & 0xFF0000)):
         bitmap = PlayedSource.of(record, source_dib(record))
     else:
-        bitmap = UNREAD_BITMAP  # The record's own may be damaged.
+        bitmap = PlayedSource.of(record, UNREAD_BITMAP)  # The record's own may be damaged.
     # The mask covers the mapped source rectangle and stretches with it.
     sized = {} if source[2:] == (record.width, record.height) else {"src_size": source[2:]}
     arguments = {
