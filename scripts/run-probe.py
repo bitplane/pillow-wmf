@@ -187,6 +187,7 @@ PROBES = {
     "western": Probe("probe-windows-western.py", ("--output", "western"), "western"),
     "installed-fonts": Probe("probe-windows-installed-fonts.py", ("--output", "installed-fonts"), "installed-fonts"),
     "vertical-faces": Probe("probe-windows-vertical-faces.py", ("--output", "vertical-faces"), "vertical-faces"),
+    "postscript-text": Probe("probe-windows-postscript-text.py", ("--output", "postscript-text"), "postscript-text"),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
     "emfplus-codecs": Probe("probe-windows-emfplus-codecs.py", output="emfplus-codecs"),
