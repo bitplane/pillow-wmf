@@ -5,6 +5,8 @@ from pathlib import Path
 from statistics import mean
 
 import pytest
+from fontTools.pens.recordingPen import RecordingPen
+from fontTools.ttLib import TTFont
 from PIL import Image
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
@@ -44,6 +46,11 @@ def test_contours_are_turned_by_where_they_lie():
     ring = block(0, 0, 40, 40)
     assert turned_contours([ring, block(0, 10, 20, 30, turned=True)]) == [False, False]
     assert turned_contours([ring, [(-1, 640, 1), (1280, 640, 1), (1280, 1920, 1)]]) == [False, False]
+    # So is what sticks out of it for less than half, or for half at the lower left. ``emf-direction-curves`` has more.
+    kite = [(640, 1280, 1), (1280, 1920, 1), (3200, 1280, 1), (1280, 640, 1)]
+    assert turned_contours([ring, kite]) == [False, True]
+    assert turned_contours([ring, block(-10, 10, 20, 30, turned=True)]) == [False, False]
+    assert turned_contours([ring, block(20, 10, 50, 30, turned=True)]) == [False, True]
     # Contours that coincide aren't within each other.
     assert turned_contours([ring, ring]) == [False, False]
     assert turned_contours([]) == turned_contours([[]])[1:] == []
@@ -65,9 +72,31 @@ def test_postscript_glyphs_have_one_direction():
     far, small = block(50, 0, 60, 10), block(-20, 0, -10, 10)
     assert postscript_turned([usual, far]) == [True, True]
     assert postscript_turned([other, block(50, 0, 60, 10, turned=True)]) == [False, False]
-    # The contour furthest to the left and most of the area have to agree that the glyph is clockwise.
+    # The contours of the lowest and of the highest point have to agree that the glyph is clockwise.
     assert postscript_turned([usual, small]) == [True, True]
     assert postscript_turned([]) == [] and postscript_turned([[]]) == [True]
+
+
+@pytest.mark.parametrize(
+    ("name", "letters", "clockwise"),
+    [
+        ("direction.otf", "abcdefghijklmnopqrstuvw", "bdimortuvw"),
+        # Those that Windows drew: no picture has the rest.
+        ("direction-curves.otf", "abcdefghijklmnopqrstu", "acdejm"),
+    ],
+)
+def test_postscript_letters_run_as_windows_has_them(name, letters, clockwise):
+    with TTFont(FONTS / name) as font:
+        glyphs, turned = font.getGlyphSet(), {}
+        for letter in letters:
+            glyphs[letter].draw(pen := RecordingPen())
+            contours = []
+            for operation, points in pen.value:
+                if operation == "moveTo":
+                    contours.append([])
+                contours[-1] += [(x, y, 1) for x, y in points]
+            (turned[letter],) = set(postscript_turned(contours))
+    assert "".join(letter for letter in letters if not turned[letter]) == clockwise
 
 
 def test_a_turned_contour_gets_as_bold_and_keeps_its_direction():

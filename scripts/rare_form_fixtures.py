@@ -384,6 +384,12 @@ RLE_TABLES = {
 # and by indexes past the end, and none but twice the nearest to it.
 LATER_WHITE = (8, 9, 1, 10, 0, 7, 39, 2, 19, 20, 255, 254, 19, 16, 5, 17)
 NO_WHITE = (8, 9, 1, 0, 7, 2, 3, 4, 30, 5, 10, 6, 16, 9, 8, 17)
+# Dark at the first entry: black, dark red and dark blue, with white at the second, a later even place, or nowhere.
+DARK_FIRST = (
+    (0, 19, 1, 10, 3, 7, 39, 2, 18, 20, 255, 254, 19, 16, 5, 17),
+    (1, 0, 19, 8, 9, 7, 39, 2, 18, 20, 255, 254, 19, 16, 5, 17),
+    (4, 1, 0, 0, 5, 2, 3, 4, 1, 5, 0, 6, 1, 2, 4, 3),
+)
 ENDS = b"", b"\0\0", b"\0\1", b"\0\2\1\0"
 
 
@@ -529,6 +535,31 @@ def compressed_sheet():
     return Metafile.build(records, frame=frame(128), bounds=(0, 0, 127, 127))
 
 
+def dark_first_sheet():
+    """Compressed bitmaps made monochrome whose first palette index is a dark colour: of 4 bits, then of 8, whole ones
+    and one that leaves pixels out."""
+    records = [
+        fixed.CreateBrushIndirect(1, BS_SOLID, 0xC0E0C0, 0),
+        fixed.CreateBrushIndirect(2, BS_SOLID, ORANGE, 0),
+        fixed.CreatePen(3, PS_NULL, 0, 0, 0),
+        fixed.SelectObject(1),
+        fixed.SelectObject(3),
+        fixed.Rectangle(0, 0, 129, 129),
+        fixed.SetStretchBltMode(3),
+        fixed.SelectObject(2),
+        fixed.SetTextColor(BLUE),
+        fixed.SetBkColor(0x00FFFF),
+    ]
+    for column, depth in enumerate((4, 8)):
+        for row, (stream, entries) in enumerate(
+            [*((every_index, table) for table in DARK_FIRST), (with_gaps, DARK_FIRST[0])]
+        ):
+            table = struct.pack(f"<{1 << depth}H", *(entries * 16)[: 1 << depth])
+            source = rle_dib(depth, CELL, CELL, stream(depth), table)
+            records.extend(monochrome_uses(source, DIB_PAL_COLORS, 4 * CELL * column, (CELL + 1) * row))
+    return Metafile.build(records, frame=frame(128), bounds=(0, 0, 127, 127))
+
+
 # Objects and text
 
 
@@ -634,6 +665,7 @@ def emf_cases():
     yield "emf-rare-long-header", long_header()
     yield "emf-rare-bitmap-colours", bitmap_sheet()
     yield "emf-rare-compressed", compressed_sheet()
+    yield "emf-rare-compressed-dark", dark_first_sheet()
     d = emf_drawing.Drawing(128)
     object_sheet(d)
     yield "emf-rare-objects", d.metafile()

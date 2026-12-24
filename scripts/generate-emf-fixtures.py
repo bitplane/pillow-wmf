@@ -9,6 +9,8 @@ import struct
 from pathlib import Path
 
 import accent_fixtures
+import across_fixtures
+import advance_fixtures
 import aligned_extent_fixtures
 import alpha_bitfields_cases
 import alpha_flag_cases
@@ -66,6 +68,7 @@ import extreme_emf_cases
 import font_edge_fixtures
 import frame_micrometre_fixtures
 import half_pixel_fixtures
+import large_arc_fixtures
 import level_text_cases
 import malformed_emf_cases
 import moves_fixtures
@@ -453,9 +456,12 @@ def drawings():
     yield from centred_text_cases.emf_cases()
     yield from turned_text_cases.emf_cases()
     yield from level_text_cases.emf_cases()
+    yield from large_arc_fixtures.cases()
     yield from composite_fixtures.cases()
     yield from samples_fixtures.cases()
     yield from moves_fixtures.cases()
+    yield from across_fixtures.cases()
+    yield from advance_fixtures.cases()
     yield from overlap_fixtures.cases()
     yield from emfplus_overlap_fixtures.cases()
     yield from emfplus_edge_fixtures.cases()

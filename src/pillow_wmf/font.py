@@ -192,6 +192,7 @@ class FontFace:
             else:
                 boxes = OutlineBoxes(self.data, self.index, self.family, outlines)
                 self.standard_stems = StandardStems.read(font, outlines)
+                self.leaned_spans = Extents(boxes, 2)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
             # Black boxes along the baseline: the left side bearing to it plus the box width.
@@ -837,6 +838,7 @@ class FontFace:
                 smoothing=size.smoothing,
                 compatible=not size.natural_widths,
                 symmetric=cleartype_rows > 1,
+                bold=size.bold and size.smoothing == "cleartype",
             )
             with FREETYPE:
                 font = Face.outlines(self.data, index=self.index) if answered is None else Face.outlines(answered)

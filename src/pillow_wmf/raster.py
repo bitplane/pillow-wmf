@@ -17,7 +17,7 @@ from .budget import (
     hold_memory,
     recall,
 )
-from .clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines, too_far, too_tall
+from .clip import ClipRegion, PolygonRegion, Region, RegionMask, outline_region, region_outlines, too_far, too_tall
 from .constants import (
     BS_HATCHED,
     BS_NULL,
@@ -233,8 +233,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         x, y = self._point(x, y)
         return int32(x * 16), int32(y * 16)
 
-    def _mapped_path(self, points, *, polyline=False) -> PointArray:
-        mapped = self.mapping.each_fixed_point
+    def _mapped_path(self, points, *, polyline=False, opened=True) -> PointArray:
+        mapped = partial(self.mapping.each_fixed_point, opened=opened)
         if polyline and not self._state.recording_path:
             pen = self._painter().realized_pen
             if pen.cosmetic and not self._state.pen.styled:
@@ -617,14 +617,14 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_poly_bezier_to(self, call, prepared, result):
         logical = call.kwargs["points"]
         if logical:
-            points = PointArray(chain((self._start_point(),), self._mapped_path(logical)))
+            points = PointArray(chain((self._start_point(),), self._mapped_path(logical, opened=False)))
             self._stroke_path(DevicePath(Curves(points)), extend=True)
             self._state.drawn_to(*logical[-1])
 
     def _apply_polyline_to(self, call, prepared, result):
         logical = call.kwargs["points"]
         if logical:
-            points = PointArray(chain((self._start_point(),), self._mapped_path(logical)))
+            points = PointArray(chain((self._start_point(),), self._mapped_path(logical, opened=False)))
             self._stroke_path(DevicePath.polyline(points), extend=True)
             self._state.drawn_to(*logical[-1])
 
@@ -1138,6 +1138,6 @@ class RasterContext(ExecutionContext[DrawingState]):
         if not figures:
             return  # A path without figures makes no region; the clip is kept.
         contours = tuple(figure.flattened().vertices for figure in figures)
-        if not too_tall(contours):  # Or the call fails.
-            region = PolygonRegion(contours, self._state.polygon_fill_mode)
+        region = outline_region(contours, self._state.polygon_fill_mode)
+        if region is not None:  # Or the call fails.
             self._state.clip = self._state.clip.combine(region, call.kwargs["mode"], self._bounds)

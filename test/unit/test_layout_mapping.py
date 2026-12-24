@@ -8,6 +8,7 @@ import pytest
 from pillow_wmf import RasterContext
 from pillow_wmf.ellipse import arc_cubics, ellipse_cubics
 from pillow_wmf.mapping import Mapping, ReferenceDevice
+from pillow_wmf.numeric import float32
 from pillow_wmf.stroke import frame_footprint
 
 
@@ -220,9 +221,17 @@ def test_points_clip_edges_and_displacements_have_distinct_contracts():
     mapping = Mapping()
     mapping.set_layout(1)
     assert mapping.device_point(8, 5) == (119, 5)
-    assert mapping.clip_point(8, 5) == (120, 5)
+    assert mapping.clip_points([(8, 5)]) == [(120, 5)]
     assert mapping.clip_displacement(3, 2) == (-3, 2)
     assert mapping.vector(3, 2) == (-3, 2)
+
+
+def test_the_distance_a_turned_clip_moves_is_in_single_precision():
+    """The rows of ``emf-far-clips-unit``."""
+    mapping = Mapping.pixels(graphics_mode=2, world=tuple(map(float32, (0.8, 0.6, -0.6, 0.8, 0.0, 0.0))))
+    assert mapping.clip_displacement(-53687091, 40265318) == (-(2**26), 0)
+    mapping = Mapping.pixels(graphics_mode=2, world=(1.0, 0.25, 0.5, 1.0, 0.0, 0.0))
+    assert mapping.clip_displacement(-76695845, 19173961) == (-(2**26), -2)
 
 
 def test_clockwise_ellipse_matches_native_fixed_controls_not_reversed_ccw():
