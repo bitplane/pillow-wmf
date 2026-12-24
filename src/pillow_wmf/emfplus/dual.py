@@ -29,11 +29,12 @@ from ..objects import BitmapData, RegionGeometry
 from ..text import FontCollection
 from . import aliased, fixed, system
 from .areas import UNLIMITED, Area, Box
-from .brushes import Brush, SolidBrush
+from .brushes import Brush, HatchBrush, SolidBrush
 from .clipping import Clipping, Figures, region_area
 from .constants import LineCap, LineJoin, RecordType
 from .coordinates import Coordinates, Device
 from .graphics import Graphics
+from .hatches import PATTERNS, SOFTENED
 from .inks import SolidInk
 from .outline import BEZIER, KIND, Outline, bounds, polyline
 from .pens import Pen
@@ -75,12 +76,12 @@ THIN_PEN = 0x10200
 ROUND_PEN = 0x11200  # Of the outline around an area that stands for a stroke.
 DEFAULT_MITER_LIMIT = 10
 WHITE, BLACK = 0xFFFFFF, 0
-HALFTONE = (
-    bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19) + b"\0\0\0\0\xff\xff\xff\0"
-)
+HATCH = bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19)
+HALFTONE = HATCH + b"\0\0\0\0\xff\xff\xff\0"
 UNFINISHED = "The GDI records of a dual file cannot be made yet for {}"
 
 type Point = tuple[int, int]
+type Paint = int | HatchBrush
 
 
 def ceiling_int(value: float) -> int:
@@ -131,8 +132,10 @@ DITHER = (
 OPAQUE = 64
 
 
-def _level(color: int) -> int:
-    """How many of the 64 pixels of the pattern a colour paints."""
+def _level(color: Paint) -> int:
+    """How many of the 64 pixels of the pattern a colour paints. The hatches that come here are opaque."""
+    if isinstance(color, HatchBrush):
+        return OPAQUE
     return (color >> 24) + 2 >> 2
 
 
@@ -319,9 +322,16 @@ class Fallback:
         self._pattern = self.gdi.create_dib_pattern_brush(5, 0, BitmapData("dib", HALFTONE + bits))
         return self._pattern
 
+    def _hatch(self, brush: HatchBrush) -> Handle:
+        """The two colours of a hatch in a square of 8 by 8, which starts at the origin of the device."""
+        rows = PATTERNS[8 * brush.style :][:8]
+        colors = b"".join((color & 0xFFFFFF).to_bytes(4, "little") for color in (brush.background, brush.foreground))
+        bits = b"".join(bytes((row, 0, 0, 0)) for row in reversed(rows))
+        return self.gdi.create_dib_pattern_brush(5, 0, BitmapData("dib", HATCH + colors + bits))
+
     def _fill(
         self,
-        color: int,
+        color: Paint,
         state: State,
         box: Box,
         shape: Callable[[int], tuple[Box, Callable[[], None]]],
@@ -335,6 +345,15 @@ class Fallback:
             return
         scale = _scale(box)
         inner, draw = shape(scale)
+        if isinstance(color, HatchBrush):
+            with self._clip(state, box):
+                with self._scaled(scale):
+                    hatch = self._hatch(color)
+                    self.gdi.select_object(hatch)
+                    draw()
+                    self.gdi.select_object(self.brush)
+                self.gdi.delete_object(hatch)
+            return
         colour = self._prepare(color)
         with self._clip(state, box):
             if _level(color) == OPAQUE:
@@ -348,7 +367,7 @@ class Fallback:
                 draw()
                 self.gdi.select_object(self._solid(colour))
 
-    def _fill_masked_rectangles(self, color: int, state: State, box: Box, scale: int, places: list[Box]) -> None:
+    def _fill_masked_rectangles(self, color: Paint, state: State, box: Box, scale: int, places: list[Box]) -> None:
         """Upright rectangles need no shape."""
         colour = self._prepare(color)
         with self._clip(state, box), self._masked(colour, box, combined=False), self._scaled(scale):
@@ -400,10 +419,17 @@ class Fallback:
 
     # Drawing records
 
-    def _colour_of(self, brush: Brush, record: Record) -> int:
-        if not isinstance(brush, SolidBrush):
-            raise UnsupportedOperation(UNFINISHED.format(f"EMF+ {record.kind.name} with a {type(brush).__name__}"))
-        return brush.color
+    def _ink(self, brush: Brush, record: Record) -> Paint:
+        if isinstance(brush, SolidBrush):
+            return brush.color
+        if (
+            isinstance(brush, HatchBrush)
+            and _level(brush.foreground) == _level(brush.background) == OPAQUE
+            and brush.style not in SOFTENED
+            and 8 * brush.style < len(PATTERNS)
+        ):
+            return brush
+        raise UnsupportedOperation(UNFINISHED.format(f"EMF+ {record.kind.name} with a {type(brush).__name__}"))
 
     def _shape(self, record: Record, state: State, objects: ObjectTable) -> None:
         shape, source = aliased.SHAPES[type(record)], record
@@ -416,9 +442,11 @@ class Fallback:
         if shape.fill is not None:
             brush = SolidBrush(record.brush) if record.color_brush else objects.get(record.brush, Brush)
             if brush is not None:
-                color = self._colour_of(brush, record)
+                color = self._ink(brush, record)
                 if shape.fill is aliased.fill_rectangles:
-                    self._fill_rectangles(figures, color, state)
+                    # Brushes with more than a colour paint one rectangle after the other.
+                    for rects in [figures] if isinstance(color, int) else [[rect] for rect in figures]:
+                        self._fill_rectangles(rects, color, state)
                 elif shape.fill is aliased.fill_region:
                     self._fill_region(figures, color, state)
                 elif len(figures.points) > 2 and aliased.drawable(box := bounds(figures.points, matrix)):
@@ -436,7 +464,7 @@ class Fallback:
             elif figures.points and aliased.drawable(bounds(figures.points, matrix)):
                 self._stroke(record, figures, pen, state)
 
-    def _fill_rectangles(self, rects: Iterable[RectF], color: int, state: State) -> None:
+    def _fill_rectangles(self, rects: Iterable[RectF], color: Paint, state: State) -> None:
         matrix = state.coordinates.matrix
         outlines = [aliased.rectangle(rect) for rect in rects if rect[2] > 0 and rect[3] > 0]
         if not outlines:
@@ -482,21 +510,25 @@ class Fallback:
 
         self._fill(color, state, box, lambda scale: (box, draw), white)
 
-    def _fill_region(self, region: Region, color: int, state: State) -> None:
+    def _fill_region(self, region: Region, color: Paint, state: State) -> None:
         area = region_area(region, state.coordinates.matrix, UNLIMITED.box) & Area(self.surface)
         if area.empty:
             raise UnsupportedOperation(UNFINISHED.format("an empty region"))
         if not _level(color) or not state.clip.area.overlaps(area.box):
             return
         geometry = RegionGeometry(area.boxes)
-        colour = self._prepare(color)
 
         def fill(brush):
             region = self.gdi.create_region(geometry)
             self.gdi.fill_region(region, brush)
             self.gdi.delete_object(region)
 
+        colour = WHITE if isinstance(color, HatchBrush) else self._prepare(color)
         with self._clip(state, area.box):
+            if isinstance(color, HatchBrush):
+                fill(hatch := self._hatch(color))
+                self.gdi.delete_object(hatch)
+                return
             if _level(color) == OPAQUE:
                 fill(self.stock(WHITE_BRUSH) if colour == WHITE else self._solid(colour))
             else:
@@ -509,14 +541,14 @@ class Fallback:
 
     def _stroke(self, record: Record, outline: Outline, pen: Pen, state: State) -> None:
         style, coordinates = PenStyle.of(pen), state.coordinates
-        color, matrix = self._colour_of(pen.brush, record), coordinates.matrix
+        ink, matrix = self._ink(pen.brush, record), coordinates.matrix
         reach = style.reach(matrix, coordinates.device.dpi_x, len(outline.points))
         x, y, width, height = bounds(outline.points, matrix)
         box = pixels_around((x - reach, y - reach, width + 2 * reach, height + 2 * reach))
-        if not _level(color) or not state.clip.area.overlaps(box):
+        if not _level(ink) or not state.clip.area.overlaps(box):
             return
-        if _level(color) != OPAQUE or not self._plain(style):
-            self._stroke_area(outline, style, color, state, box)
+        if isinstance(ink, HatchBrush) or _level(ink) != OPAQUE or not self._plain(style):
+            self._stroke_area(outline, style, ink, state, box)
             return
         scale = _scale(box)
         lines = _Lines.of(outline, matrix, scale)
@@ -533,7 +565,7 @@ class Fallback:
             self.gdi.set_miter_limit(int(style.miter_limit))
         with self._clip(state, box), self._scaled(scale):
             kind = THIN_PEN if thin else GEOMETRIC_PEN | PEN_CAPS.get(style.start_cap, 0x200) | PEN_JOINS[style.join]
-            handle = self.gdi.ext_create_pen(kind, max(size, 1), _colour(color))
+            handle = self.gdi.ext_create_pen(kind, max(size, 1), _colour(ink))
             self.gdi.select_object(handle)
             self.gdi.select_object(self.stock(NULL_BRUSH))
             self._stroked(lines)
@@ -543,10 +575,10 @@ class Fallback:
         if mitered:
             self.gdi.set_miter_limit(DEFAULT_MITER_LIMIT)
 
-    def _stroke_area(self, outline: Outline, style: PenStyle, color: int, state: State, box: Box) -> None:
+    def _stroke_area(self, outline: Outline, style: PenStyle, color: Paint, state: State, box: Box) -> None:
         """Draw what a pen covers as an area, with an outline of a pixel if it is opaque."""
         device = state.coordinates.device
-        stage = aliased.Stage(state.coordinates.matrix, UNLIMITED, SolidInk(color), device.dpi_x, dpi_y=device.dpi_y)
+        stage = aliased.Stage(state.coordinates.matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
         if style.inset and any(part.closed for part in outline.figures()):
             if style.dashed or style.compound:
                 raise UnsupportedOperation(UNFINISHED.format("an inset pen with dashes or several lines"))
@@ -559,7 +591,7 @@ class Fallback:
         if area is None:
             raise UnsupportedOperation(UNFINISHED.format("a pen that covers nothing"))
         whole = sum(area, Outline(winding=True))
-        if _level(color) != OPAQUE:
+        if isinstance(color, HatchBrush) or _level(color) != OPAQUE:
 
             def masked(scale):
                 lines = _Lines.of(whole, IDENTITY, scale)
