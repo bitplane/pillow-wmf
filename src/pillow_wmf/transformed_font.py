@@ -33,7 +33,7 @@ from .outline_scan import (
     smoothed_mask,
     spread,
 )
-from .postscript_outline import covering_samples, paints_touched, postscript_contours
+from .postscript_outline import covering_samples, loses_edges, paints_touched, postscript_contours
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
 from .text_math import glyph_rotation
 
@@ -360,9 +360,7 @@ class TransformedFont(OutlineFont):
             bold = sampled_bold(self._strength(), self._glyph_matrix(index))
         a, b, c, d = self.matrix
         across = down = None
-        if self.bounds is not None and self.postscript and (not (b or c) or not (a or d)):
-            across, down = self._gray_box(index)
-        elif self.bounds is not None and (b or c or self._placed_sideways(index)):
+        if self.bounds is not None and (self.postscript or b or c or self._sideways(index)):
             # The font-wide bitmap cuts the columns before they are filtered, as ``_cropped`` cuts pixels.
             across, down = self.bitmap_box(index)
         (width, height), (left, top), pixels = smoothed_mask(
@@ -404,9 +402,9 @@ class TransformedFont(OutlineFont):
             top += -(-extent // rows) - rounded_over(extent, rows)
         return replace(empty, size=(width, height), bearing=(left, top), pixels=pixels)
 
-    def _gray_box(self, index):
-        """The pixels that PostScript outlines along the device axes keep, smoothed ones and those on their side, as
-        ``bitmap_box`` gives them: across the text the whole ones nearest to the font's box, along its height all."""
+    def _upright_box(self, index):
+        """The pixels that PostScript outlines along the device axes keep, as ``bitmap_box`` gives them: across the text
+        the whole ones nearest to the font's box, along its height all."""
         left, bottom, right, top = self.bounds
         lean = Fraction(self.slant, 0x10000)
         corners = [(x + lean * y, y) for x in (left, right) for y in (bottom, top)]
@@ -422,6 +420,13 @@ class TransformedFont(OutlineFont):
             return None
         a, _, c, _ = self.matrix
         return covering_samples(self.standard_stems[index], hypot(a, c))
+
+    def _dropout_control(self, index):
+        control = super()._dropout_control(index)
+        if self.postscript and not self.smoothing:
+            a, _, c, _ = self.matrix
+            control["thin"] = loses_edges(self.standard_stems[index], hypot(a, c))
+        return control
 
     def _smeared(self) -> bool:
         """The scaler emboldens the finished bitmap along the device axes, and that of PostScript outlines always."""
@@ -598,7 +603,7 @@ class TransformedFont(OutlineFont):
         """
         if not pixels or self.bounds is None:
             return pixels
-        if not (self.matrix[1] or self.matrix[2] or self._sideways(index)):
+        if not (self.postscript or self.matrix[1] or self.matrix[2] or self._sideways(index)):
             return pixels
         limits, moves = [], []
         for axis, (low, high, most) in enumerate(self.bitmap_box(index)):
@@ -644,17 +649,17 @@ class TransformedFont(OutlineFont):
         """The font-wide bitmap's first and past-last pixels across and down, and how far beyond them a glyph may
         reach before it is dropped. See ``_cropped``."""
         em = pixels_per_em(self.matrix[1], self.matrix[3], self.units_per_em)
+        a, b, c, d = self.matrix
+        level = not (b or c) or not (a or d)
+        if level and self.postscript:
+            return self._upright_box(index)
         box = []
         if self._placed_sideways(index):
-            a, b, c, d = map(Fraction, self.matrix)
-            if not (b or c) or not (a or d):
+            if level:
                 return self._level_box(index)
             # The font's box stands upright, around the glyph as it lies at the font's ascent.
             extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em)
         elif self._sideways(index):
-            a, b, c, d = self.matrix
-            if not (b or c) or not (a or d):
-                return self._gray_box(index)
             extent = bitmap_extent(self.bounds, self._glyph_matrix(index), self.units_per_em)
             shifts = self._shift(index)
             extent = [(floor(low + by), ceil(high + by)) for (low, high), by in zip(extent, shifts, strict=True)]

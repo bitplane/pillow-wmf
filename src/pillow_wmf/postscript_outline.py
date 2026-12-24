@@ -10,6 +10,7 @@ from math import ceil, floor
 from typing import NamedTuple
 
 from .font_scaler import fix
+from .font_tables import STANDARD_STEM
 from .freetype_face import fine_points
 from .outline_scan import cubic_lines
 from .smoothing import GRAY_SAMPLES
@@ -53,6 +54,13 @@ def paints_touched(pixels_per_em, samples) -> bool:
     """Whether a glyph covers the samples that its outline touches, ``samples`` a pixel, and not those whose centres
     are in it."""
     return pixels_per_em * samples >= LARGE
+
+
+def loses_edges(stem, across) -> bool:
+    """Whether unsmoothed letters are drawn without the pixels just inside their edges, by the font's standard
+    ``stem`` at ``across`` pixels per font unit. In fonts that state none they never are. Windows' pictures put the
+    border between 1.44 and 1.6 pixels."""
+    return stem != STANDARD_STEM and stem * across < 1.5
 
 
 def reaches_a_row(heights, scale) -> bool:

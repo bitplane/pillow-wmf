@@ -9,7 +9,7 @@ its book on Type 1 fonts.
 from dataclasses import dataclass
 from fractions import Fraction
 from io import BytesIO
-from math import ceil, floor, trunc
+from math import ceil, floor
 from threading import Lock
 from typing import NamedTuple
 
@@ -30,6 +30,9 @@ STEPS = 128
 # Without smoothing, stems that are wider than a usual width by less than this part of a pixel are drawn as wide.
 CLOSE = Fraction(27, 40)
 LEAST = Fraction(1, 1 << 20)
+# Without smoothing, what lies outside of all stems is whole parts of a pixel away from the nearest: so many to a pixel.
+# It gives up this share of what that stem was made wider by. Any from 3/16 to 19/96 does.
+WHOLE, WIDENED = 16, Fraction(3, 16)
 # With smoothing, round letters are as high as flat ones from the first of these scales, in pixels a unit, until they
 # would be higher by a pixel or the second is reached, which is between 0.067 and 0.071.
 FLAT_SCALE, ROUND_SCALE = Fraction(41, 1000), Fraction(7, 100)
@@ -194,16 +197,27 @@ class StemGrid:
             low, high, start, end = stem
             if low <= value < high:
                 return start + (value - low) * (end - start) / Fraction(high - low)
-            if high <= value and (before is None or high >= before[0]):
-                before = high, end
+            if high <= value and (before is None or high >= before[1]):
+                before = stem
             elif low > value and after is None:
-                after = low, start
+                after = stem
         if before is None or after is None:
-            edge, place = before or after
-            beyond = (Fraction(value) - edge) * self._scale
-            return place + (beyond if self._smoothed else Fraction(trunc(beyond * 16), 16))
-        (low, start), (high, end) = before, after
+            return self._beyond(value, before or after)
+        (_, low, _, start), (high, _, end, _) = before, after
         return start + (value - low) * (end - start) / Fraction(high - low)
+
+    def _beyond(self, value, stem):
+        """Where a point goes that has stems on one side only, of which this is the nearest."""
+        low, high, start, end = stem
+        way, off, place = (1, value - high, end) if value >= high else (-1, low - value, start)
+        off = Fraction(off) * self._scale
+        if self._smoothed:
+            return place + way * off
+        if low == high:
+            return place + Fraction(floor(way * off * WHOLE), WHOLE)
+        off -= max(0, end - start - (high - low) * self._scale) * WIDENED
+        # A pixel whose centre the edge just reaches isn't covered.
+        return place + way * max(0, Fraction(floor(off * WHOLE), WHOLE) - Fraction(1, STEPS))
 
 
 class _Hints(OutlineExtractor):

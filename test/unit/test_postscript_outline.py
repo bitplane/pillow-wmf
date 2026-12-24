@@ -88,6 +88,35 @@ def test_unsmoothed_stems_are_scanned_where_they_lie(left, right, expected):
     assert columns(levels(face, em=10, quality=3)) == expected
 
 
+# A stem of 1.4 pixels loses the pixel whose centre is .05 inside its edge, one of 1.6 doesn't, nor does a font that
+# states none. What loses all keeps its middle.
+@pytest.mark.parametrize(
+    ("private", "left", "right", "expected"),
+    [
+        ({"StdVW": 140}, 145, 460, (2, 5)),
+        ({"StdVW": 160}, 145, 460, (1, 5)),
+        ({}, 145, 460, (1, 5)),
+        ({"StdHW": 140}, 100, 455, (1, 4)),
+        ({"StdVW": 140}, 145, 155, (1, 2)),
+    ],
+)
+def test_letters_with_thin_stems_lose_what_is_just_inside_their_edges(private, left, right, expected):
+    face = font(letters={"A": [box(left, 0, right, 700)]}, private=private)
+    assert columns(levels(face, em=10, quality=3)) == expected
+
+
+def test_slanted_edges_lose_more():
+    # The left edge leans by a quarter of a pixel a row and the right one stands.
+    upright, slanted = (
+        levels(
+            font(letters={"A": [[(100, 0), (top, 700), (600, 700), (600, 0)]]}, private={"StdVW": 50}), em=10, quality=3
+        )
+        for top in (100, 275)
+    )
+    assert [min(x for x, y in upright if y == row) for row in range(-7, 0)] == [1] * 7
+    assert [min(x for x, y in slanted if y == row) for row in range(-7, 0)] == [3, 3, 2, 2, 2, 2, 1]
+
+
 def test_points_are_not_rounded_to_a_64th_of_a_pixel():
     # Rounded, the edge would lie on the first pixel's centre and cover it.
     outline = PlainOutline([(517, 0), (517, 2048), (2048, 2048), (2048, 0)], [1] * 4, [3])

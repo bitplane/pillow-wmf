@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from fontTools.misc.psCharStrings import T2CharString
 from fontTools.ttLib import TTFont
+from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import TA_BASELINE
@@ -34,6 +35,16 @@ def darkest(face, letter, *, em, quality, **style):
     return {row: value for row, value in darkness.items() if value}
 
 
+def furthest(face, letter, *, em, angle):
+    """How far from its origin the ink of an unsmoothed letter reaches along either axis."""
+    dc = RasterContext(120, 120, fonts=FontCollection([face]))
+    name = face.family.encode()
+    dc.select_object(dc.create_font(Font(height=-em, quality=3, escapement=angle, orientation=angle, face_name=name)))
+    dc.set_text_alignment(TA_BASELINE)
+    dc.text_out(60, 60, letter)
+    return max(abs(edge - 60) for edge in ImageChops.invert(dc.image.convert("L")).getbbox())
+
+
 def rows(*spans):
     return {row: 255 for start, stop in spans for row in range(start, stop)}
 
@@ -50,6 +61,12 @@ def rows(*spans):
         (b"O", 23, rows((15, 16))),
         (b"Q", 20, rows((0, 1), (7, 8), (13, 14))),
         (b"Q", 29, rows((0, 2), (9, 11), (19, 21))),
+        # Their bars reach beyond the stem, or beyond the edge.
+        (b"V", 15, rows((3, 7))),
+        (b"V", 22, rows((6, 12))),
+        (b"V", 32, rows((8, 16))),
+        (b"X", 15, rows((2, 8))),
+        (b"X", 32, rows((3, 16))),
     ],
 )
 def test_unsmoothed_stems_have_whole_pixels(bars, letter, em, expected):
@@ -79,6 +96,12 @@ def test_turned_letters_have_their_stems_moved_too(bars):
     assert turned == upright
 
 
+@pytest.mark.parametrize("angle", [0, 900])
+def test_moved_stems_are_cut_at_the_box_of_the_font(bars, angle):
+    # The last stem goes from 19.68 and 26.34 to 20 and 27, and the box ends at 26.34.
+    assert furthest(bars, b"y", em=37, angle=angle) == 26
+
+
 def grid(stems, pixels, *, zones=None, widths=(), groups=(), smoothed=False):
     """Where a coordinate goes, in pixels to the nearest hundredth, with an em of so many ``pixels``."""
     scale = round(pixels * UNIT / 1000)
@@ -97,8 +120,8 @@ def test_what_lies_between_two_stems_is_stretched():
 
 
 def test_what_lies_beyond_the_stems_moves_along():
-    # The stem goes from 3.5 and 5.01 to 3 and 5; with smoothing it keeps its width.
-    assert grid([(250, 358)], 14)(107, 458) == [1, 6.37]
+    # The stem goes from 3.5 and 5.01 to 3 and 5, and what is beside it comes nearer; with smoothing it keeps its width.
+    assert grid([(250, 358)], 14)(107, 458) == [1.13, 6.24]
     assert grid([(250, 358)], 14, smoothed=True)(107, 458) == pytest.approx([1.49, 6.4], abs=0.02)
 
 
