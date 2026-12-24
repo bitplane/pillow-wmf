@@ -19,6 +19,7 @@ from functools import cached_property
 from itertools import accumulate, pairwise
 from math import ceil, floor
 
+from .bitmap_font import BitmapRaster
 from .complex_text import itemize_letters
 from .constants import TA_BASELINE, TA_BOTTOM, TA_CENTER, TA_RIGHT
 from .mapping import fixed, rounded
@@ -136,6 +137,8 @@ class _Run:
     device_run: bool = False
     # Whether a recording DC measures the run.
     measured: bool = False
+    # Whether the page and the world only scale, and reflect neither axis.
+    grows: bool = False
     # Whether the page or the transform reflects an axis.
     reflected: bool = False
     # Whether the font's own transform turns its cell upside down, and with it the way to the baseline.
@@ -551,6 +554,8 @@ class _Run:
         """The logical partial extents, where the glyphs' own advances place them."""
         if self.advances:
             return ()
+        if self.measured and not self.part and isinstance(self.font.primary, BitmapRaster):
+            return self._bitmap_extents()
         if self.strike is not None and self.placement is not None and not self.vertical_advances:
             transform = self.transform
             if _turns(transform) or self.escapement % 900 and not _only_scales(transform):
@@ -560,6 +565,21 @@ class _Run:
                 unit = self.strike.baseline_unit(transform) * float(self.scale)
                 return self.strike.driver_extents(self.widths, self.escapement, spacing=spacing, unit=unit)
         return tuple(rounded(offset / self.scale) for offset in self.pens.exact[1:])
+
+    def _bitmap_extents(self):
+        """What GDI measures of text in a bitmap font, for a recording.
+
+        A fixed-pitch font counts its one rounded width for every letter, so
+        these can add up to less or more than the run's length.
+        """
+        spaced = self.extra or any(self.justification)
+        if self.grows and not spaced and not self.escapement and self.font.primary.cell_width:
+            return tuple(accumulate(rounded(glyph.advance / self.scale) for glyph in self.glyphs))
+        ends = self.pens.spaced[1:]
+        if self.grows and ends:
+            # The end of a whole run counts whole pixels alone, as an outline font's.
+            ends = [*map(rounded, ends[:-1]), floor(ends[-1])]
+        return tuple(rounded(end / self.scale) for end in ends)
 
     @cached_property
     def driver_spacing(self):

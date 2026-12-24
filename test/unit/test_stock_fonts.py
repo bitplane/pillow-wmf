@@ -264,3 +264,79 @@ def test_the_recorder_measures_with_the_selected_stock_font(load_script, stock):
         (record,) = (item for item in Metafile.from_bytes(recorder.to_bytes()).records if isinstance(item, ExtTextOutW))
         assert record.advances == advances
         assert record.bounds == (origin, origin, origin + sum(plain) - 1, origin + height - 1)
+
+
+# What Windows recorded of ``HELLO`` in the fixed-pitch test font at a height of 14: on a page, or in a world for four
+# numbers, with character extra and break extra. Each letter has the one rounded width where the page or world only
+# scales and nothing is spaced; other widths add up to the exact length, or a pixel less where spaced.
+FIXED_PITCH = [
+    ({}, (1.5, 1.5), 0, 0, (9,) * 11),
+    ({}, (2.5, 2.5), 0, 0, (7,) * 11),
+    ({}, (3, 2), 0, 0, (7,) * 11),
+    ({"weight": 700}, (1.75, 1.75), 0, 0, (7,) * 11),
+    ({"italic": True}, (0.5, 0, 0, 0.5), 0, 0, (12,) * 11),
+    ({}, (3, 0, 0, 3), 0, 0, (10,) * 11),
+    ({}, (0, 3, -3, 0), 0, 0, (10,) * 11),
+    ({}, "LOMETRIC", 0, 0, (16, 16, 16, 15, 16, 16, 16, 16, 16, 16, 16)),
+    ({}, "LOMETRIC", 1, 0, (17, 17, 17, 16, 17, 17, 17, 17, 17, 17, 17)),
+    ({}, "LOMETRIC", 0, 5, (16, 16, 16, 15, 16, 21, 16, 16, 16, 16, 16)),
+    ({}, (1.5, 1.5), 1, 0, (11, 10, 10, 10, 11, 10, 11, 10, 10, 10, 10)),
+    ({}, (1.5, 1.5), 0, 5, (9, 10, 9, 9, 10, 14, 10, 9, 9, 10, 8)),
+]
+
+
+@pytest.mark.parametrize("advanced", [False, True])
+@pytest.mark.parametrize(("font", "page", "extra", "break_extra", "advances"), FIXED_PITCH)
+def test_the_recorder_measures_a_fixed_pitch_font_as_windows(
+    load_script, font, page, extra, break_extra, advances, advanced
+):
+    script = load_script("raster_font.py")
+    recorder = Recorder(fonts=FontCollection(BitmapFontFace.from_bytes(script["variant_modules"]()["variants.fon"])))
+    face = script["FIXED_FAMILY"].encode()
+    recorder.select_object(recorder.create_font(Font(height=14, face_name=face, **{"weight": 400} | font)))
+    if advanced or len(page) == 4:
+        recorder.set_graphics_mode(2)
+    if page == "LOMETRIC":
+        recorder.set_map_mode(2)
+    elif len(page) == 4:
+        recorder.set_world_transform(*page, 0, 0)
+    else:
+        recorder.set_map_mode(8)
+        recorder.set_window_extent(100, 100)
+        recorder.set_viewport_extent(*(round(100 * scale) for scale in page))
+    recorder.set_text_character_extra(extra)
+    recorder.set_text_justification(1 if break_extra else 0, break_extra)
+    recorder.text_out(0, 0, HELLO)
+    (record,) = (item for item in Metafile.from_bytes(recorder.to_bytes()).records if isinstance(item, ExtTextOutW))
+    assert record.advances == advances
+
+
+def test_an_upward_page_draws_a_raster_font_alike_in_either_mode(load_script):
+    fonts = FontCollection([raster_face(load_script, 16, 15, (8,) * 11)])
+    images = []
+    for mode in (1, 2):
+        dc = RasterContext(256, 256, fonts=fonts)
+        dc.set_graphics_mode(mode)
+        dc.set_map_mode(2)
+        dc.set_viewport_origin(128, 128)
+        dc.select_object(dc.get_stock_object(16))
+        dc.set_background_color(0xFFFF00)
+        dc.text_out(0, 0, b"AB")
+        images.append(dc.image)
+    assert images[0].tobytes() == images[1].tobytes()
+    # Windows' cell is a pixel wider than the text, as on a page that reflects.
+    box = ImageChops.difference(images[0], Image.new("RGB", (256, 256), "white")).getbbox()
+    assert box == (128, 128, 145, 143)
+
+
+@pytest.mark.parametrize(("quality", "tallest"), [(0, (128, 35)), (2, (16, 7))])
+def test_no_height_rules_out_a_font_named_system(load_script, quality, tallest):
+    def strike(face, height):
+        choice = face.choose(Font(height=height, weight=400, quality=quality), (1, 1))
+        return choice and (choice[0].pixel_height * choice[1], choice[0].average_width * choice[2])
+
+    system, fixedsys = (raster_face(load_script, stock, STOCK_FONTS[stock].height, (8,) * 11) for stock in (13, 16))
+    assert strike(system, 16) == (16, 7)
+    assert strike(system, 128) == strike(system, 192) == tallest
+    # Windows draws any other in Arial.
+    assert strike(fixedsys, 192) is None
