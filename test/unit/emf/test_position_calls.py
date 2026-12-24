@@ -30,14 +30,13 @@ NATIVE = json.loads(gzip.decompress(Path(__file__).with_name("position_calls.jso
 SIZES = ((128, 128), (90, 77))
 FRAME = (0, 0, 3388, 3383)  # 128 pixels of the display Windows had.
 
-# What differs from Windows, by the number of the case. All have a mirrored page but for 1050 and 1079,
-# where the header's bounds are off by one after an arc.
+# What differs from Windows, by the number of the case.
 DIFFERENT = {
     "position": set(),
     "drawn": set(),
     "path": set(),
     "recording position": set(),
-    "records": {1050, 1079, 1104},
+    "records": {1104},  # Text on a page whose mirroring leaves it anisotropic.
     "played": set(),
     "played path 128": set(),
     "played path 90": set(),
