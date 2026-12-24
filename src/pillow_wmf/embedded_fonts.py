@@ -17,6 +17,7 @@ from fontTools.ttLib.sfnt import SFNTReader, readTTCHeader
 
 from .binary import FormatError, Limits, ResourceLimitError
 from .budget import WorkClock
+from .cff_lists import COPIED, check_lists
 from .components import DEPTH, Composites
 from .font import FontFace
 from .font_subset import PartialFont
@@ -33,9 +34,8 @@ COLLECTION = b"ttcf"
 SIGNATURES = (b"\0\1\0\0", b"true", b"OTTO", COLLECTION)
 FAMILY_NAMES = (1, 16, 21)
 CHARACTERS = 0x110000
-# The most that the names or the character maps of a font may add up to. Entries may share their bytes, and then each
-# gets a copy.
-COPIED = 1 << 24
+# The platform and encoding of a table in ``cmap`` that maps no characters: it has variants of them.
+VARIANTS = 0, 5
 # About what a face takes in memory, and each of its glyphs and characters more. The first is also the price of a font
 # that is left out, so that there is an end to the reports of those.
 FACE, ENTRY = 1 << 16, 64
@@ -118,7 +118,9 @@ def _mapped(table: bytes) -> tuple[int, int]:
     """How many characters the maps of a ``cmap`` table have, and how many bytes, counted as they are read."""
     characters = size = 0
     (count,) = struct.unpack_from(">H", table, 2)
-    for offset in {offset for _, _, offset in struct.iter_unpack(">HHI", table[4 : 4 + 8 * count])}:
+    labelled = list(struct.iter_unpack(">HHI", table[4 : 4 + 8 * count]))
+    maps = {offset for platform, encoding, offset in labelled if (platform, encoding) != VARIANTS}
+    for offset in {offset for _, _, offset in labelled}:
         kind, length = struct.unpack_from(">HH", table, offset)
         if kind >= 8:
             (length,) = struct.unpack_from(">I", table, offset + (2 if kind == 14 else 4))
@@ -137,7 +139,26 @@ def _mapped(table: bytes) -> tuple[int, int]:
             entries = table[offset + 16 : offset + 16 + 12 * groups]
             for start, end, _ in struct.iter_unpack(">3I", entries[: len(entries) // 12 * 12]):
                 characters += max(end + 1 - start, 0)
+        elif kind == 14 and offset in maps:  # They are read where damage has them for a map.
+            characters += _variants(table[offset:])
     return characters, size
+
+
+def _variants(table: bytes) -> int:
+    """How many characters a table of variants has, counted no further than there may be. Its lists may share bytes."""
+    characters = 0
+    (count,) = struct.unpack_from(">I", table, 6)
+    for _, places in struct.iter_unpack(">3s8s", table[10 : 10 + 11 * min(count, (len(table) - 10) // 11)]):
+        ranges, glyphs = struct.unpack(">2I", places)
+        if ranges:  # Each has its first character and how many more there are.
+            size = int.from_bytes(table[ranges : ranges + 4])
+            more = table[ranges + 7 : ranges + 4 + 4 * size : 4]
+            characters += len(more) + sum(more)
+        if glyphs:
+            characters += int.from_bytes(table[glyphs : glyphs + 4])
+        if characters > CHARACTERS:
+            break
+    return characters
 
 
 def _check(data: bytes, index: int) -> None:
@@ -153,6 +174,9 @@ def _check(data: bytes, index: int) -> None:
             _, count, _ = struct.unpack_from(">3H", names)
             if sum(entry[4] for entry in struct.iter_unpack(">6H", names[6 : 6 + 12 * count])) > COPIED:
                 raise FormatError("Its names are too long")
+        for tag in ("CFF ", "CFF2"):
+            if tag in reader:  # FreeType reads on where the table ends too early.
+                check_lists(memoryview(data)[reader.tables[tag].offset :], wide=tag == "CFF2")
 
 
 def _check_glyphs(composites: Composites) -> None:

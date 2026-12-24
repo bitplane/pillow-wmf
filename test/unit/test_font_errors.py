@@ -25,7 +25,8 @@ from pillow_wmf import (
 from pillow_wmf.objects import FontRequest, GlyphIndices, UnicodeText
 
 LAYOUT = Path(__file__).resolve().parents[1] / "fonts/layout.ttf"
-BROKEN = Path(__file__).resolve().parents[1] / "fonts/broken"
+FONTS = Path(__file__).resolve().parents[1] / "fonts"
+BROKEN = FONTS / "broken"
 
 
 def _layout_font_with(changes):
@@ -255,6 +256,21 @@ def test_text_with_a_glyph_past_maxp_draws_nothing_under_a_turned_world(glyphs):
         images.append(dc.image.getcolors())
     assert images[0] == [(64 * 64, (255, 255, 255))]
     assert images[1] != images[0]
+
+
+@pytest.mark.parametrize("name", ["cff.otf", "styles.otf"])
+def test_a_glyph_past_the_count_of_a_font_has_no_width(name):
+    """PostScript outlines have a count of their own, and damage can leave ``maxp`` with fewer."""
+    with TTFont(FONTS / name) as font:
+        last, past = (font.getGlyphID(font.getBestCmap()[ord(character)]) for character in "AB")
+        place = font.reader.tables["maxp"].offset + 4
+    assert past > last
+    data = bytearray((FONTS / name).read_bytes())
+    data[place : place + 2] = (last + 1).to_bytes(2)
+    face = FontFace(bytes(data))
+    assert _text(face, b"BA") == ImageChops.darker(_text(face, b"A"), _text(face, b"B"))
+    for quality in (3, 4, 5):
+        assert _text(face, b"BA", quality=quality) != _text(face, b"A", quality=quality)
 
 
 @pytest.mark.parametrize(("name", "drawn"), [("ring.ttf", ["AB", "AA", "AC"]), ("short-points.ttf", ["AA", "AC"])])
