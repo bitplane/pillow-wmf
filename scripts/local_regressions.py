@@ -190,6 +190,7 @@ text-gray-bold-large
 text-large-curves
 text-smoothed-curves
 text-turned-whole-em
+text-stretched-whole
 text-turned-curves
 text-turned-smoothing
 text-gray-colors

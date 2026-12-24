@@ -20,6 +20,7 @@ from emfplus_text_fixtures import (
     FITTED,
     HALF_BLUE,
     HALF_RED,
+    ITALIC,
     SMOOTH,
     SMOOTH_FITTED,
     UNFITTED,
@@ -79,12 +80,34 @@ def overlaps():
     for index, (hint, family) in enumerate(((CLEAR, PLAIN), (SMOOTH, PLAIN), (SMOOTH_FITTED, ROW), (FITTED, PLAIN))):
         sheet.hint(hint)
         x, color = 1 + 32 * index, (HALF_BLUE, HALF_RED)[index % 2]
-        # Without smoothing, Windows draws b and l with a pixel less or more than we do.
+        # ``odd_letters`` has the other two without smoothing.
         letters = without(CURVES, "bl" if hint == FITTED else "")
         run(sheet, (x, 116), letters[:9], 11.0, (2.75, 0), family=family, color=color)
         run(sheet, (x, 126), letters[5:], 11.0, (2.75, 0), family=family, brush=sheet.define(60, brush))
     return picture(sheet)
 
 
+# Letters by size, upright and slanted, in which an arc passes a pixel's centre so closely that the midpoint of two points
+# off the curve decides, which Windows rounds to the right and up.
+ODD = (
+    ((11, "bl"), (13, "i"), (17, "h"), (18, "g"), (19, "l"), (20, "ai"), (21, "ln")),
+    ((10, "d"), (14, "hk"), (17, "afm"), (19, "cfh"), (21, "ek")),
+)
+
+
+def odd_letters():
+    sheet = Sheet(FITTED)
+    x, y = 2, 18
+    for style, sizes in enumerate(ODD):
+        for size, letters in sizes:
+            for letter in letters:
+                if x + size * 0.8 > 128:
+                    x, y = 2, y + 24
+                sheet.text(letter, (x, y), float(size), style=style * ITALIC, family=PLAIN)
+                x += int(size * 0.8) + 2
+    return picture(sheet)
+
+
 def cases():
     yield "emfplus-text-overlaps", overlaps()
+    yield "emfplus-text-odd-letters", odd_letters()

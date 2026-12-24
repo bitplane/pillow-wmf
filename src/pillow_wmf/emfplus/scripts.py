@@ -7,6 +7,7 @@ import re
 from collections.abc import Iterator, Sequence
 from functools import lru_cache
 
+from ..characters import NO_BREAK_SPACE
 from ..scripts import (
     ARABIC,
     ARMENIAN,
@@ -101,7 +102,7 @@ _FORMATTING, JOINERS = "\u200e\u200f\u202a-\u202e\u206a-\u206f", "\u200b-\u200d\
 # The halves of characters beyond U+FFFF, which strings have as code units of UTF-16, as GDI+ does.
 SURROGATES, LOW_SURROGATES = "\ud800-\udfff", "\udc00-\udfff"
 # A line can always end after these, never beside those, and the last ones are blanks for the end of a line.
-DASHES, UNBROKEN, WIDE = "\u2013\u2014", "\u00a0\u2011\ufeff", "\u2002\u2003\u2009\u3000"
+DASHES, UNBROKEN, WIDE = "\u2013\u2014", f"{NO_BREAK_SPACE}\u2011\ufeff", "\u2002\u2003\u2009\u3000"
 # Each of them, or several of the same, is shaped and placed by itself.
 SPECIAL = re.compile("|".join(f"{character}+" for character in DASHES + UNBROKEN + WIDE) + "|[\u200c\u200d]")
 BLANKS = " " + WIDE

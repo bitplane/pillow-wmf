@@ -45,18 +45,23 @@ class SpoolList:
     """The pages that a list names, with the interface of ``SpoolFile``. A page is only looked for as it is read."""
 
     ended = True  # All of the pages are known.
+    stream = None  # They are in other files.
 
     def __init__(self, paths: list[bytes], directory: str | None):
         self._paths = paths
         self._directory = directory
 
     @classmethod
-    def opened(cls, stream) -> "SpoolList | None":
-        """The pages of a stream, or None if it is no list with a page. That takes records up to the end of the file."""
+    def opened(cls, stream, file=None) -> "SpoolList | None":
+        """The pages of a stream, or None if it is no list with a page. That takes records up to the end of the file.
+
+        ``file`` is what the stream comes out of if it is packed.
+        """
         stream.seek(0)
-        if not accepts(stream.read(HEADER_SIZE + RECORD.size)):
+        start = stream.read(loader.HEADER_BYTES)
+        # An EMF has the left edge of its bounds where the kind of the first record would be.
+        if not accepts(start) or loader.accepts(start):
             return None
-        length = stream.seek(0, os.SEEK_END)
         paths, at = [], HEADER_SIZE
         for _ in range(MOST_RECORDS):
             stream.seek(at)
@@ -64,13 +69,15 @@ class SpoolList:
             if len(record) < RECORD.size:
                 return None
             kind, _, size = RECORD.unpack(record)
-            if not RECORD.size <= size <= length - at:
+            if size < RECORD.size:
                 return None
             if kind == METAFILE:
                 paths.append(stream.read(min(size - RECORD.size, LONGEST_PATH)))
             at += size
             if kind == END:
-                return cls(paths, _directory(stream)) if paths and at == length else None
+                stream.seek(at - 1)
+                ends = len(stream.read(2)) == 1
+                return cls(paths, _directory(stream if file is None else file)) if paths and ends else None
         return None
 
     def has(self, page: int) -> bool:

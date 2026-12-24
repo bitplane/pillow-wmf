@@ -65,12 +65,12 @@ def use_files(monkeypatch, find):
 
 
 def test_fonts_are_listed_only_inside_the_block(registry, monkeypatch):
-    use_files(monkeypatch, lambda family: [Path(registry[f"{emfplus_fonts.PREFIX}layout (TrueType)"])])
+    use_files(monkeypatch, lambda family: [Path(registry[f"{emfplus_fonts.PREFIX}0 layout.ttf (TrueType)"])])
     with emfplus_fonts.installed_fonts([LAYOUT]) as families:
         assert families == {FAMILY}
         assert registry == {
             "Somebody's font (TrueType)": "somewhere.ttf",
-            f"{emfplus_fonts.PREFIX}layout (TrueType)": str(LAYOUT),
+            f"{emfplus_fonts.PREFIX}0 layout.ttf (TrueType)": str(LAYOUT),
         }
     assert registry == {"Somebody's font (TrueType)": "somewhere.ttf"}
 
@@ -78,9 +78,31 @@ def test_fonts_are_listed_only_inside_the_block(registry, monkeypatch):
 @pytest.mark.parametrize("found", [[], [ROOT / "test/fonts/encoding.ttf"]])
 def test_a_missing_or_other_file_is_an_error(registry, monkeypatch, found):
     use_files(monkeypatch, lambda family: found)
+    monkeypatch.setattr(emfplus_fonts, "LISTING_PATIENCE", 0)
     with pytest.raises(RuntimeError, match=LAYOUT.name), emfplus_fonts.installed_fonts([LAYOUT]):
         pytest.fail("the fonts are not the intended ones")
     assert registry == {"Somebody's font (TrueType)": "somewhere.ttf"}
+
+
+def test_fonts_whose_files_differ_in_the_ending_alone_are_all_listed(registry, monkeypatch):
+    paths = [ROOT / "test/fonts" / name for name in ("weights.ttf", "weights.otf")]
+    listed = lambda: [Path(value) for name, value in registry.items() if name.startswith(emfplus_fonts.PREFIX)]  # noqa: E731
+    use_files(monkeypatch, lambda family: [path for path in listed() if emfplus_fonts.common_family(path) == family])
+    monkeypatch.setattr(emfplus_fonts, "LISTING_PATIENCE", 0)
+    with emfplus_fonts.installed_fonts(paths):
+        assert listed() == paths
+
+
+def test_directwrite_gets_time_to_list_the_fonts(registry, monkeypatch):
+    answers, now, waits = iter(([], [], [LAYOUT])), iter(range(0, 1000, 20)), []
+    use_files(monkeypatch, lambda family: next(answers, []))
+    monkeypatch.setattr(emfplus_fonts, "time", SimpleNamespace(monotonic=lambda: next(now), sleep=waits.append))
+    with emfplus_fonts.installed_fonts([LAYOUT]):
+        assert len(waits) == 2
+    waits.clear()
+    with pytest.raises(RuntimeError, match=LAYOUT.name), emfplus_fonts.installed_fonts([LAYOUT]):
+        pytest.fail("the font is not there")
+    assert len(waits) == 3
 
 
 def test_an_identical_file_elsewhere_will_do(registry, monkeypatch, tmp_path):
@@ -143,7 +165,16 @@ def test_pictures_play_with_the_fonts_installed_for_them():
     # Fixtures have no smoothed edges: only their colours and those mixed from translucent ones.
     # The sheets of brushes have many. Smoothed text in them is clipped to where it has no edges.
     # Those of hints, synthetic styles, upright and PostScript characters and turned ink are about smoothing.
-    smooth = "-brushes", "-hints", "-synthetic", "-upright-lean", "-upright-smooth", "-postscript-smooth", "-ink-turned"
+    smooth = (
+        "-brushes",
+        "-hints",
+        "-synthetic",
+        "-upright-lean",
+        "-upright-smooth",
+        "-postscript-smooth",
+        "-ink-turned",
+        "-turned-bold",
+    )
     for name, source in fixtures:
         if name.endswith(smooth):
             continue

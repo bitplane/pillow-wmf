@@ -6,6 +6,7 @@ CIRCLE = "\u25cc"  # What a mark without a letter stands on.
 ZWNJ, ZWJ = "\u200c", "\u200d"
 JOINERS = (ZWNJ, ZWJ)
 FORMATTING = "\u200c\u200d\u200e\u200f"
+NO_BREAK_SPACE = "\u00a0"
 ZERO_WIDTH_SPACE = "\u200b"
 GRAPHEME_JOINER = "\u034f"
 VARIATION_SELECTORS = frozenset(map(chr, range(0xFE00, 0xFE10)))

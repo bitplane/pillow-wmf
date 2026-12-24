@@ -8,9 +8,10 @@ from itertools import accumulate, pairwise
 from operator import attrgetter
 
 from ..budget import charge_bitmap_work, charge_painting
+from ..characters import NO_BREAK_SPACE
 from ..font import FontFace
 from ..numeric import float32, trunc_div
-from ..scripts import ARABIC
+from ..scripts import ARABIC, HEBREW
 from ..shaped_glyphs import ShapedRun, Shaping
 from .constants import HotkeyPrefix, StringAlignment, StringTrimming
 from .constants import StringFormatFlag as Flag
@@ -22,12 +23,14 @@ from .line_breaking import Line, Paragraphs, Tabs
 from .objects import StringFormat
 from .scripts import CONTROL, HIDDEN, NUMBER, RIGHT_TO_LEFT, SPECIAL, runs
 from .single import add, divide, f32, rounded, sub
-from .sized_face import IDEAL, Glyphs, SizedFace, from_bases
+from .sized_face import Glyphs, SizedFace, from_bases
 from .string_layout import PLAIN, Layout, substitutes_digits
 from .taken_glyphs import before_missing, lacks, taken
 
 ENDLESS = 0x1000000  # The width of a line without a limit.
 ELLIPSIS, DOTS = "\u2026", "..."
+# The characters whose widths others have where Line Services places them by themselves.
+PLAINER = {NO_BREAK_SPACE: " ", "\u2011": "-"}
 EAST_ASIA = 0x1F << 17  # The code pages of a font that give characters other classes for line breaking.
 RESHAPED_WORK = 500  # Of each character whenever it is shaped again, after what the font lacks.
 KERNED_WORK = 300  # Of each glyph whenever the font positions it. A line can be measured many times over.
@@ -284,6 +287,9 @@ class ShapedLines(Layout):
         if not visible:
             # Hidden ampersands alone.
             yield 0, 0, self.font, shape(self.font, visible)
+        if script == HEBREW and NO_BREAK_SPACE in visible and not self.font.cmap(NO_BREAK_SPACE)[0]:
+            # In Hebrew no other font is asked for it.
+            visible = visible.replace(NO_BREAK_SPACE, " ")
         whole, begin, at = None, 0, 0
         while at < len(visible):
             if whole is None or at - begin not in whole.restarts:
@@ -309,8 +315,11 @@ class ShapedLines(Layout):
                 and self.stand_ins.face_for(ord(visible[end]), script) is face
             ):
                 end += 1
-            font = self.font if face is None else self._substitute(face)
-            yield at, end, font, shape(font, visible[at:end])
+            font, piece = self.font if face is None else self._substitute(face), visible[at:end]
+            if face is None:
+                # Windows always has a font with a no-break space. Without one the font's own space is nearest.
+                piece = piece.replace(NO_BREAK_SPACE, " ")
+            yield at, end, font, shape(font, piece)
             at = end
 
     def _substitute(self, face: FontFace) -> SizedFace:
@@ -336,12 +345,13 @@ class ShapedLines(Layout):
                 # The glyphs of all that share the first one.
                 shown = [index for index in range(first, end) if index not in shaped.empty]
                 result.append(sum(self._advance(run.font, index) for index in shown))
-            if run.script == ARABIC:
-                for found in SPECIAL.finditer(self.characters, run.start, run.end):
-                    if found.start() not in joined:
-                        for at in range(*found.span()):
-                            if result[at]:
-                                result[at] = run.font.nominal_width(glyphs[clusters[at]], ARABIC)
+            if run.script == CONTROL or run.upright:
+                continue
+            for found in SPECIAL.finditer(self.characters, run.start, run.end):
+                if found.start() not in joined and self._by_itself(run, found[0]):
+                    for at in range(*found.span()):
+                        if result[at] or found[0][0] == NO_BREAK_SPACE:
+                            result[at] = self._special_width(run, self.characters[at], glyphs[clusters[at]])
         for run in shaped.runs:
             if run.script == CONTROL:
                 result[run.start : run.end] = self._control_widths(
@@ -355,6 +365,18 @@ class ShapedLines(Layout):
         if cell is None:
             return font.ideal_width(glyphs[at])
         return max(font.ideal_width(glyphs[member], upright=True) for member in cell)
+
+    def _by_itself(self, run: _Run, special: str) -> bool:
+        """Whether special characters have another width than their glyphs."""
+        return run.script == ARABIC or self.vertical or special[0] in PLAINER
+
+    def _special_width(self, run: _Run, character: str, glyph: int) -> int:
+        """The width of a special character. Line Services places it by itself, with the width that GDI+ gives it as a
+        character: in vertical text the height of an upright one, and for a no-break space, even one that the engine for
+        Hebrew hides, or a no-break hyphen that of a space or a hyphen."""
+        if character in PLAINER:
+            glyph = run.font.cmap(PLAINER[character])[0]
+        return run.font.nominal_width(glyph, run.script, upright=self.vertical)
 
     def _control_widths(self, places: range) -> list[int]:
         """Those of formatting characters. Simulated bold does not count."""
@@ -382,10 +404,11 @@ class ShapedLines(Layout):
         """The glyphs of characters that are shaped together, of which those up to ``stop`` are drawn."""
         result = self._shaped_ideal(start, end, stop)
         run = self.shaped.run_at(start)
-        if run.script == ARABIC and start not in self.shaped.joined and SPECIAL.fullmatch(self.characters[start:end]):
-            # Line Services places a special character by itself, with the width that GDI+ gives it as a character.
+        text = self.characters[start:end]
+        special = SPECIAL.fullmatch(text) and start not in self.shaped.joined
+        if special and not run.upright and run.script != CONTROL and self._by_itself(run, text):
             advances = [
-                0 if at in result.empty else run.font.nominal_width(glyph, run.script)
+                0 if at in result.empty and text[0] != NO_BREAK_SPACE else self._special_width(run, text[0], glyph)
                 for at, glyph in enumerate(result.glyphs)
             ]
             result = replace(result, advances=advances)
@@ -424,9 +447,10 @@ class ShapedLines(Layout):
         charge_bitmap_work(KERNED_WORK * (last - first))
         base, shaped = whole.kerned[run.start]
         first, last = first - base, min(last - base, len(shaped.glyphs))
-        # GDI+ measures a font without its simulated bold, unless that has as many units as a block.
-        bold = font.text.wider and font.units == IDEAL
-        widths = [font.design_width(index, bold=bold, upright=run.upright) for index in shaped.glyphs[first:last]]
+        widths = [
+            font.design_width(index, bold=font.thickened_design, upright=run.upright)
+            for index in shaped.glyphs[first:last]
+        ]
         found: dict = {}
         widths, offsets = shaped.positioned(first, last, widths, font.units, found)
         attached = {mark: at for mark, at in found.get("attached", {}).items() if mark < count and at < count}
