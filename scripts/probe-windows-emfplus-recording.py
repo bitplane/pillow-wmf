@@ -17,15 +17,13 @@ import struct
 import subprocess
 import sys
 from ctypes import wintypes
-from pathlib import Path
 from uuid import UUID
 
-from emfplus_recording_cases import BOUNDS, FRAMES, RECORDS, colors, floats, integers
+from emfplus_recording_cases import BOUNDS, FRAMES, OUTPUT, RECORDS, colors, floats, integers
 from emfplus_recording_cases import SIGNATURES as MORE_SIGNATURES
 from PIL import Image
 from windows_wmf_render import bind, module_versions
 
-OUTPUT = Path("emfplus-recording")
 SIZE = 128
 WORLD, PIXEL, POINT, MILLIMETER = 0, 2, 3, 6
 ARGB_32BPP, INDEXED_8BPP = 0x0026200A, 0x00030803
