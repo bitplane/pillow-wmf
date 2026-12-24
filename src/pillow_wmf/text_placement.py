@@ -250,9 +250,10 @@ class _Run:
     def item_ends(self):
         """How many glyphs come before the end of each item of one script, where a run is placed item by item.
 
-        Windows does so with characters that the ANSI code page doesn't hold. Only extra can tell.
+        The language pack does so with characters that the ANSI code page doesn't hold, and takes no run with
+        character extra. Only break extra can tell.
         """
-        if self.ansi_run or self.part or not self.outline or not any(self.rounded_spaces):
+        if self.ansi_run or self.part or self.extra or not self.outline or not any(self.rounded_spaces):
             return ()
         return {indices[-1] + 1 for _, indices in itemize_letters(self.characters, range(len(self.characters)))}
 
@@ -393,7 +394,7 @@ class _Run:
 
     @property
     def turned_end(self):
-        """The length of such a run, in whole 28.4 units."""
+        """The length of such a run, and of an upright one with character extra, in whole 28.4 units."""
         return Fraction(_fixed_steps(self.turned_pens[-1:])[0], 16)
 
     @cached_property
@@ -525,10 +526,13 @@ class _Run:
         """How far the run takes the current position, and the rules of a turned outline font.
 
         An outline run placed by its own advances sums its words, each with the space after it and rounded to
-        logical units alone. Its opaque cell and its alignment go by the whole run.
+        logical units alone, or with character extra takes its exact length. Its opaque cell and its alignment go by
+        the whole run.
         """
-        spaced = self.advances or self.spaced or self.whole_advances
-        if spaced or self.pens.device is None or self.strike is not None or self.placement is not None:
+        own = not self.advances and self.pens.device is not None and self.strike is None and self.placement is None
+        if own and self.spaced:
+            return self.turned_end
+        if not own or self.whole_advances:
             return self.turned_end if self.turned_outline else self.width
         pens = self.pens.device
         words = {end for end, character in enumerate(self.characters or "", 1) if character == " "}

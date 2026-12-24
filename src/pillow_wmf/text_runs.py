@@ -86,7 +86,7 @@ class TextRuns(TextRealization):
     def alignment(self):
         return TextAlignment.read(self.state.text_state.alignment, self.mapping.rtl)
 
-    def _language_pack(self, options, characters, face=None, coded=False):
+    def _language_pack(self, options, characters, face=None):
         """Whether GDI hands a run to the language pack, and whether the run reads right to left there.
 
         It does unless the run is glyph indices, paired advances or carries
@@ -94,10 +94,10 @@ class TextRuns(TextRealization):
         characters always, ASCII digits with ETO_NUMERICSLOCAL, and neutrals
         when the DC's mirroring differs from the reading order. A raster face
         of a single-byte charset whose codes start past the space hands it
-        every run. So does text ``coded`` in a code page in a face that
-        substitutes Latin glyphs, unless its advances are whole pixels, as those
-        of Windows' own text fonts are. The language pack reads the run right to
-        left exactly when the DC's mirroring and the reading order differ.
+        every run. So does a face that substitutes Latin glyphs, unless its
+        advances are whole pixels, as those of Windows' own text fonts are. The
+        language pack reads the run right to left exactly when the DC's
+        mirroring and the reading order differ.
         """
         if (
             not characters
@@ -115,7 +115,7 @@ class TextRuns(TextRealization):
         if (
             any(COMPLEX if flag is None else flag & tested for flag in flags)
             or _spaceless(face)
-            or (coded and substitutes_latin(face) and not face.whole_advances and face.turned is None)
+            or (substitutes_latin(face) and not face.whole_advances and face.turned is None)
         ):
             return True, reading != self.mapping.rtl
         return False, False

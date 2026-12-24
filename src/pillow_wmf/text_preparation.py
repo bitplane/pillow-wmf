@@ -164,8 +164,7 @@ class TextPreparation(LanguagePackText):
         if self.plain_face is None:  # Else this is a part of a text.
             charge_bitmap_work(CHARACTER_WORK * len(characters or glyph_indices or ()))
         explicit = bool(advances)
-        coded = isinstance(args["text"], EncodedText)
-        language_pack, reversed_reading = self._language_pack(options, characters, face, coded)
+        language_pack, reversed_reading = self._language_pack(options, characters, face)
         if language_pack and not self.measuring and face.outline:
             # It asks for the current position and starts there; GDI gives it whole logical units.
             # A recording DC goes on from the exact one.
@@ -202,13 +201,13 @@ class TextPreparation(LanguagePackText):
                 return TextLayout()
         if parted and oriented:
             return self._multi_part_vector_text(run, explicit)
+        # GDI places outline text off the axes in one way, in either graphics mode.
+        general = turns is None and not vector and bool(self.general_text(request) or request.escapement % 900)
         if parted:
-            return self._multi_part_text(
-                run, turns is None and not vector and (self.mapping.rotated or self.general_text(request))
-            )
+            return self._multi_part_text(run, general)
         if not vector and not run.advances and (run.blanks or any(one.glyphs for one in run.runs)):
             # Uniscribe places the runs it passes as glyphs by its own advances.
-            run = replace(run, advances=tuple(self._reading_widths(run)))
+            run = replace(run, advances=tuple(self._placed_widths(run, general)[0]))
         if run.blanks and vector and not oriented and not run.advances:
             # Placed by its glyphs' own advances, the run goes without its blanks.
             run = without_blanks(run)
@@ -222,8 +221,6 @@ class TextPreparation(LanguagePackText):
             layout = self._turned_raster_text(run, shaped_run)
             # The current position is the turned run's end on the page.
             return self._moved(run, layout, exact=bool(vertical_advances))
-        # GDI places outline text off the axes in one way, in either graphics mode.
-        general = turns is None and not vector and bool(self.general_text(request) or request.escapement % 900)
         parted = general or request.escapement % 3600 or face.turned is not None
         # Level text of a raster face goes by the same widths either way.
         measured = parted or face.outline and not run.advances
@@ -235,8 +232,7 @@ class TextPreparation(LanguagePackText):
             if len(runs) > 1:
                 return self._multi_part_text(run, general)
             if not run.advances and (blanks or any(one.glyphs for one in runs)):
-                widths = self._transformed_widths(run)[0] if general else self._reading_widths(run)
-                run = replace(run, advances=tuple(widths))
+                run = replace(run, advances=tuple(self._placed_widths(run, general)[0]))
         if general:
             return self._transformed_text(run)
         layout = self._upright_text(run, self.plain_face is not None, shaped_run)

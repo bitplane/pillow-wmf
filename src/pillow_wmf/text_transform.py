@@ -214,7 +214,7 @@ def _escapement_positions(font, letters, advances, baseline, spaces, rises=None)
     ux, uy, scale = baseline
     frame = font.frame()
     alpha, beta = _escapement_split(font, ux, uy) if font.advance_matrix is not None else (1.0, 0.0)
-    positions, carry, logical, risen, up, lift = [], 0, 0, 0, 0, (0, 0)
+    positions, carry, logical, spaced, risen, up, lift = [], 0, 0, 0, 0, 0, (0, 0)
     lefts, rights, heights = [], [], []
     for number, (drawn, index) in enumerate(letters):
         width, (dx, dy) = drawn.glyph_advance(index)
@@ -242,8 +242,8 @@ def _escapement_positions(font, letters, advances, baseline, spaces, rises=None)
             up = half_away(float32(float32(risen) * float32(side_scale)))
             lift = tuple(half_away(float32(value * float32(up))) for value in (vx, vy))
         if advances:
-            logical += advances[number]
-            carry = half_away(float32(float32(logical) * float32(scale)))
+            logical, spaced = logical + advances[number], spaced + spaces[number]
+            carry = half_away(float32(float32(logical) * float32(scale))) + spaced
         else:
             carry = carry + back + forward + spaces[number]
     if not advances:

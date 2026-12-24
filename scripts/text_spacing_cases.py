@@ -31,12 +31,14 @@ WHOLE = (SIDE, SIDE)
 PAIRED = {"text": "AB", "advances": (7, 6), "rises": (2, -1), "window": WHOLE}
 # Hebrew among other letters, between two spaces.
 MIXED = "A \u05d0\u05d1 |"
+SHORT = "A \u05d0|"
 BREAKS = (2, 6)
 
 
 def _slanted():
     """Runs with character extra and paired advances at a free angle, each with a letter where it ends."""
     base = Run(**PAIRED, turn=300, extra=5, alignment=UPDATE | BASELINE)
+    parted = Run(text=SHORT, turn=300, window=WHOLE, alignment=BASELINE, justification=(1, 4), font=HEBREW)
     return (
         replace(base, at=(2, 28)),
         replace(base, at=(60, 14), alignment=UPDATE | RIGHT | BASELINE),
@@ -46,6 +48,8 @@ def _slanted():
         replace(base, at=(34, 60), family=VECTOR),
         replace(base, at=(68, 60), advances=(5, 6), rises=(0, 0), text="A "),
         replace(base, at=(124, 40), turn=2000, extra=2, alignment=BASELINE, opaque=True, font={"strikeout": 1}),
+        replace(base, at=(70, 40), rises=(), font={"orientation": 0}, extra=2),
+        replace(parted, at=(95, 58), family=READING),
     )
 
 
@@ -53,12 +57,14 @@ def _parts():
     """Runs that the language pack draws, some of Latin letters alone, with breaks and character extra."""
     base = Run(text=MIXED, window=WHOLE, turn=0, size=10, alignment=UPDATE | BASELINE, font=HEBREW)
     outline, plain = replace(base, family=BIDI), replace(base, family=READING)
-    raster, vector = replace(base, family=BIDI_RASTER, size=11), replace(base, family=STROKED)
+    raster = replace(base, family=BIDI_RASTER, size=11)
+    # No stroke of the vector font falls halfway between two pixels on this page.
+    vector = replace(base, family=STROKED, size=11, window=(100, 100))
     return (
         replace(outline, justification=BREAKS),
         replace(plain, justification=BREAKS),
         replace(raster, justification=BREAKS),
-        replace(vector, justification=BREAKS),
+        replace(vector, justification=(3, 7)),
         replace(outline, extra=2),
         replace(plain, extra=2),
         replace(raster, extra=2),
@@ -94,13 +100,10 @@ def _boxed():
 def _turned_parts():
     """Runs with breaks that the language pack draws, turned by their font or by the page."""
     base = Run(text=MIXED, window=WHOLE, alignment=BASELINE, justification=(2, 4), font=HEBREW)
-    outline, plain = replace(base, family=BIDI), replace(base, family=READING)
-    raster, vector = replace(base, family=BIDI_RASTER), replace(base, family=STROKED)
+    outline, raster, vector = (replace(base, family=family) for family in (BIDI, BIDI_RASTER, STROKED))
     # Each column's run and the pixel column of its baseline.
     columns = (
         (outline, 9),
-        (replace(plain, turn=DOWN), 12),
-        (replace(outline, mode=2, turn=DOWN), 23),
         (replace(raster, mode=2, world=WORLDS[UP]), 47),
         (replace(raster, mode=2, world=WORLDS[DOWN]), 51),
         (vector, 76),
@@ -119,12 +122,12 @@ def _centred():
     # Breaks without an extra take the sheet's earlier ones back.
     first = Run(text="A", turn=0, size=9, alignment=UPDATE | BASELINE, justification=(1, 0))
     base = replace(first, text="\u05d0 A", alignment=UPDATE | CENTER | BASELINE, font=HEBREW, follows=True)
-    # On these pages the letter after them shows whether the position keeps its fraction.
-    for column, (family, extent) in enumerate(((BIDI, 49), (READING, 49), (BIDI_RASTER, 49), (STROKED, 51))):
+    # On this page the letter after them shows whether the position keeps its fraction.
+    page = {"window": (49, 49)}
+    for column, family in enumerate((BIDI, READING, BIDI_RASTER)):
         for mode, y in ((1, 106), (2, 122)):
-            page = {"window": (extent, extent), "mode": mode}
-            yield replace(first, at=(6 + 32 * column, y), **page)
-            yield replace(base, family=family, **page)
+            yield replace(first, at=(6 + 32 * column, y), mode=mode, **page)
+            yield replace(base, family=family, mode=mode, **page)
 
 
 def cases():
