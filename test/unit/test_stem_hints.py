@@ -11,6 +11,7 @@ from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import TA_BASELINE
+from pillow_wmf.objects import UnicodeText
 from pillow_wmf.postscript_outline import PlainOutline
 from pillow_wmf.stem_hints import StemGrid, StemHints, Zones
 from pillow_wmf.wmf.objects import Font
@@ -102,6 +103,33 @@ def test_moved_stems_are_cut_at_the_box_of_the_font(bars, angle):
     assert furthest(bars, b"y", em=37, angle=angle) == 26
 
 
+# What Windows draws of an ideograph at (60, 60): the darkness of its first column, its last column, and its rows.
+@pytest.mark.parametrize(
+    ("em", "quality", "expected"),
+    [
+        (16, 3, (0, 255, 10, 54, 62)),
+        (16, 4, (0, 115, 10, 54, 62)),
+        (20, 3, (1, 255, 13, 53, 63)),
+        (20, 4, (0, 38, 13, 53, 63)),
+        (22, 4, (1, 77, 15, 52, 63)),
+        (28, 3, (1, 255, 18, 50, 64)),
+        (28, 4, (0, 77, 18, 50, 64)),
+    ],
+)
+def test_glyphs_on_their_side_have_their_stems_moved(load_script, em, quality, expected):
+    probe = load_script("probe-windows-postscript-stems.py")
+    face = FontFace(probe["boxes_font"]())
+    dc = RasterContext(120, 120, fonts=FontCollection([face]))
+    name = face.vertical_face.family.encode()
+    dc.select_object(dc.create_font(Font(height=-em, quality=quality, charset=1, face_name=name)))
+    dc.set_text_alignment(TA_BASELINE)
+    dc.text_out(60, 60, UnicodeText("\u4e00"))
+    ink = ImageChops.invert(dc.image.convert("L"))
+    left, top, right, bottom = ink.getbbox()
+    first = max(ink.crop((left, 0, left + 1, 120)).get_flattened_data())
+    assert (left - 60, first, right - 61, top, bottom) == expected
+
+
 def grid(stems, pixels, *, zones=None, widths=(), groups=(), smoothed=False):
     """Where a coordinate goes, in pixels to the nearest hundredth, with an em of so many ``pixels``."""
     scale = round(pixels * UNIT / 1000)
@@ -111,6 +139,16 @@ def grid(stems, pixels, *, zones=None, widths=(), groups=(), smoothed=False):
 
 def test_without_stems_nothing_moves():
     assert StemGrid((), 1234, None, (), (), True)(17.25) == 17.25
+
+
+def test_pixels_can_begin_elsewhere_than_at_the_coordinate_0():
+    # They begin at -100 units, or -1.4 pixels. The stem is at 3.5 pixels, or 4.9 from there.
+    moved = StemGrid([(250, 358)], round(14 * UNIT / 1000), None, (), (), False, -100)
+    assert [round(float(moved(value) + 100) * 0.014, 2) for value in (250, 358)] == pytest.approx([5, 7], abs=0.01)
+    # Whether the lower or the upper edge is the sharp one goes by the distance from there too.
+    near, far = (StemGrid([(150, 258)], round(14 * UNIT / 1000), None, (), (), True, at) for at in (0, -100))
+    assert float(near(150)) * 0.014 == pytest.approx(2, abs=0.01)
+    assert float(far(258) + 100) * 0.014 == pytest.approx(5, abs=0.01)
 
 
 def test_what_lies_between_two_stems_is_stretched():

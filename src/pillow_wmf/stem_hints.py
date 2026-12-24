@@ -118,13 +118,20 @@ def _nearest(value) -> int:
 
 
 class StemGrid:
-    """Where the points of an outline go along one axis: ``scale`` is in 16.16 pixels a font unit."""
+    """Where the points of an outline go along one axis: ``scale`` is in 16.16 pixels a font unit, and a pixel begins
+    at the coordinate ``origin``."""
 
-    def __init__(self, stems, scale, zones, widths, groups, smoothed):
+    def __init__(self, stems, scale, zones, widths, groups, smoothed, origin=0):
         self._scale, self._widths, self._smoothed = Fraction(scale, 0x10000), widths, smoothed
+        self._origin = origin
         self._stems = sorted(filter(None, (self._placed(low, high, zones) for low, high in stems)))
         for group in groups:
             self._space(sorted(group))
+
+    def _nearest(self, place, parts=1):
+        """The edge of a pixel, or of one of the ``parts`` of it, that is nearest to a place."""
+        begin = self._origin * self._scale
+        return Fraction(_nearest((place - begin) * parts), parts) + begin
 
     def _placed(self, low, high, zones):
         """A stem's edges in font units, and where they go."""
@@ -145,11 +152,11 @@ class StemGrid:
         elif top is not None:
             start = top - pixels
         else:
-            start = _nearest(((low + high) * scale - pixels) / 2)
+            start = self._nearest(((low + high) * scale - pixels) / 2)
         end = start + pixels
         if not self._smoothed:
             return low, high, Fraction(start), Fraction(end)
-        if bottom is None and (top is not None or low >= FAR):
+        if bottom is None and (top is not None or low - self._origin >= FAR):
             return low, high, end - width, Fraction(end)
         return low, high, Fraction(start), start + width
 
@@ -157,8 +164,7 @@ class StemGrid:
         """An edge without a stem goes to the nearest row of pixels, or of samples with smoothing."""
         place = zones and zones.aligned(edge, self._scale, top=top, smoothed=self._smoothed)
         if place is None:
-            finer = GRAY_SAMPLES if self._smoothed else 1
-            place = Fraction(_nearest(edge * self._scale * finer), finer)
+            place = self._nearest(edge * self._scale, GRAY_SAMPLES if self._smoothed else 1)
         return edge, edge, Fraction(place), Fraction(place)
 
     def _usual(self, width):
@@ -366,9 +372,10 @@ class StemHints:
             private = draw(names[index], pen)
             return pen.points, Zones.read(private)
 
-    def fitted(self, index, outline, across, down, *, smoothed):
+    def fitted(self, index, outline, across, down, *, smoothed, corner=None):
         """The ``outline`` of a glyph in font units, its stems moved to where they belong at ``across`` and ``down``
-        pixels a unit. One without hints, or with ones that cannot be read, is as it was."""
+        pixels a unit. One without hints, or with ones that cannot be read, is as it was. ``corner`` is the point of a
+        glyph on its side that lies where the glyph starts."""
         try:
             with reading_font():
                 drawn, zones = self._drawn(index)
@@ -390,15 +397,17 @@ class StemHints:
             if stems is not held:
                 held = stems
                 if held not in grids:
-                    grids[held] = self._grids(held, zones, across, down, smoothed)
+                    grids[held] = self._grids(held, zones, across, down, smoothed, corner)
                 grid = grids[held]
             points.append((grid[0](x), grid[1](y)))
         return PlainOutline(points, outline.tags, outline.contours)
 
     @staticmethod
-    def _grids(stems, zones, across, down, smoothed):
+    def _grids(stems, zones, across, down, smoothed, corner):
         """Where points go across and up while these stems hold."""
+        right, up = corner or (0, 0)
+        heights = None if corner else zones  # Glyphs on their side are not aligned with each other.
         return (
-            StemGrid(stems.upright, across, None, zones.upright_widths, stems.upright_groups, smoothed),
-            StemGrid(stems.level, down, zones, zones.level_widths, stems.level_groups, smoothed),
+            StemGrid(stems.upright, across, None, zones.upright_widths, stems.upright_groups, smoothed, right),
+            StemGrid(stems.level, down, heights, zones.level_widths, stems.level_groups, smoothed, up),
         )

@@ -333,9 +333,13 @@ class TransformedFont(OutlineFont):
         with self._lock:
             index, outline = self._loaded_outline(index)
             touched = self._touched()
-            if not (touched or self._sideways(index)) and (not (b or c) or not (a or d)):
-                across, down = (abs(value) for value in ((a, d) if a else (b, c)))
-                outline = self.stem_hints.fitted(index, outline, across, down, smoothed=bool(self.smoothing))
+            if not touched and (not (b or c) or not (a or d)):
+                # The hints are for the glyph as it stands, also where it lies on its side.
+                scales, corner = [abs(a or c), abs(b or d)], None
+                if self._sideways(index):
+                    scales.reverse()
+                    corner = self.turned.descent, self.turned.ascent
+                outline = self.stem_hints.fitted(index, outline, *scales, smoothed=bool(self.smoothing), corner=corner)
             contours = postscript_contours(outline, through, samples, touched=touched, shift=shift)
             return index, contours, a * d - b * c < 0
 
