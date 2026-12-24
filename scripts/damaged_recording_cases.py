@@ -201,6 +201,7 @@ SHEETS = (
     *("core-dib-pattern-brushes", "core-dib-pattern-brushes-legacy", "damaged-dib-records", "dib-malformed-brush"),
     *("dib-malformed-extra-stretch_dib", "dib-malformed-stretch_dib", "emfplus-wmf-conversion-edges"),
     *("emfplus-wmf-damaged-dibs", "emfplus-wmf-record-edges"),
+    *("emf-far-frames", "emf-transfer-refused-blends", "emf-transfer-refused-sources", "emf-turned-refused"),
 )
 
 

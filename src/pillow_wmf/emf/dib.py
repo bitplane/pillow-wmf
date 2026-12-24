@@ -75,6 +75,12 @@ def compression_of(info: bytes) -> int:
     return struct.unpack_from("<I", info, 16)[0]
 
 
+def has_two_bits(info: bytes) -> bool:
+    """Whether a header is of 2 bits per pixel, which Windows CE has and GDI fails to draw."""
+    at = 10 if info[:4] == b"\x0c\0\0\0" else 14
+    return info[at : at + 2] == b"\2\0"
+
+
 def dib_height(info: bytes) -> int | None:
     """The DIB height from a BITMAPCOREHEADER or BITMAPINFOHEADER, if present."""
     if len(info) >= 12 and struct.unpack_from("<I", info)[0] == 12:
@@ -105,6 +111,10 @@ DEFAULT_MEMORY_BITMAP = BitmapData(
 UNREAD_BITMAP = replace(DEFAULT_MEMORY_BITMAP)
 
 
+class UnsizedLines(BitmapData):
+    """Lines of a bitmap that declares none. GDI draws them, but doesn't record that."""
+
+
 def source_dib(record) -> BitmapData:
     """The record's DIB with any palette-index colour table resolved.
 
@@ -113,32 +123,27 @@ def source_dib(record) -> BitmapData:
     A compressed source cannot be selected into that DC. One without a row or
     a column makes the bitmap that the DC has at first.
     """
-    if compression_of(record.bitmap_info) in (1, 2):
+    if compression_of(record.bitmap_info) in (1, 2) or has_two_bits(record.bitmap_info):
         raise Fails
+    info = info_header(record.bitmap_info, record.usage)
     if record.usage == DIB_RGB_COLORS:
-        info = info_header(record.bitmap_info)
         if len(info) >= 40 and struct.unpack_from("<I", info)[0] >= 40 and 0 in struct.unpack_from("<ii", info, 4):
             return DEFAULT_MEMORY_BITMAP
         return record_dib(record, info)
     if record.usage != DIB_PAL_COLORS:
         raise Fails  # Other colour usages cannot realize a source bitmap.
-    info = record.bitmap_info
     header_size = struct.unpack_from("<I", info)[0] if len(info) >= 4 else 0
-    core = header_size == 12
-    if len(info) < header_size or not core and (header_size < 40 or len(info) < 36):
+    if header_size < 40 or len(info) < header_size:
         raise Fails
-    depth = struct.unpack_from("<H", info, 10 if core else 14)[0]
-    used = 0 if core else struct.unpack_from("<I", info, 32)[0]
+    depth, used = struct.unpack_from("<H", info, 14)[0], struct.unpack_from("<I", info, 32)[0]
     if depth > 8:
-        return record_dib(record)
+        return record_dib(record, info)
     count = min(used or 1 << depth, 1 << depth)
     table = info[header_size : header_size + 2 * count]
     if len(table) < 2 * count:
         raise Fails
-    entry = (lambda c: bytes(reversed(c))) if core else (lambda c: bytes((*reversed(c), 0)))
-    colors = b"".join(
-        entry(DEFAULT_COLORS[index % len(DEFAULT_COLORS)]) for index in struct.unpack(f"<{count}H", table)
-    )
+    names = struct.unpack(f"<{count}H", table)
+    colors = b"".join(bytes((*reversed(DEFAULT_COLORS[name % len(DEFAULT_COLORS)]), 0)) for name in names)
     return BitmapData("dib", info[:header_size] + colors + record.bits)
 
 
@@ -181,6 +186,13 @@ def complete_dib(bitmap: BitmapData, usage: int, limit: int = DEFAULT_MAX_BITMAP
     return BitmapData("dib", bytes(data.ljust(layout.offset + size, b"\0")))
 
 
+def is_device_header(info: bytes) -> bool:
+    """Whether SetDIBitsToDevice draws a bitmap of this header, which is not a core one or for no column."""
+    if len(info) < 40 or struct.unpack_from("<I", info)[0] < 40 or has_two_bits(info):
+        return False
+    return struct.unpack_from("<i", info, 4)[0] > 0
+
+
 def scan_band(record) -> tuple[BitmapData, int, int] | None:
     """The lines of a partial SetDIBitsToDevice band as a bitmap of their own, how many there are, and the DIB's line,
     counted from its start, that they end before. None if the band holds no line.
@@ -189,13 +201,12 @@ def scan_band(record) -> tuple[BitmapData, int, int] | None:
     first. A bottom-up count is limited to the lines the DIB has.
     """
     info = record.bitmap_info
-    if len(info) < 40 or struct.unpack_from("<I", info)[0] < 40:
-        raise Fails
     width, height, _, depth, compression = struct.unpack_from("<iiHHI", info, 4)
     rle = compression in (1, 2)
-    if not (compression in (0, 3) or (rle and height > 0)) or width <= 0 or height == 0:
-        raise Fails  # GDI cannot realize a top-down compressed or empty DIB.
-    top_down, lines = height < 0, abs(height)
+    if not (compression in (0, 3) or (rle and height > 0)):
+        raise Fails  # GDI cannot realize a top-down compressed DIB.
+    # A bitmap that declares no line is one of those the record has, from the top.
+    top_down, lines = height <= 0, abs(height) or record.start_scan + record.scan_count
     if record.start_scan >= lines or not record.scan_count:
         return None
     count = record.scan_count if top_down else min(record.scan_count, lines - record.start_scan)
@@ -215,7 +226,8 @@ def scan_band(record) -> tuple[BitmapData, int, int] | None:
     # A compressed band keeps its stream's size; an uncompressed one is sized by its lines.
     size = len(band) if rle else 0
     header = info[:4] + struct.pack("<ii", width, rows) + info[12:20] + struct.pack("<I", size) + info[24:]
-    return BitmapData("dib", header + band), rows, record.start_scan + count
+    kind = BitmapData if height else UnsizedLines
+    return kind("dib", header + band), rows, record.start_scan + count
 
 
 def _monochrome(info: bytes, bits: bytes, usage: int, limit: int) -> RGBBitmap:
