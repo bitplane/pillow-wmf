@@ -266,3 +266,19 @@ def test_the_records_of_a_file_are_not_checked(monkeypatch, reader, kind, target
     assert content(target) != before
     with pytest.raises(TypeError):
         target.polygon(((1, 1), (20, 5), (9, 30)))
+
+
+@pytest.mark.parametrize("context", CONTEXTS)
+@pytest.mark.parametrize(
+    "arguments, error, message",
+    [
+        ((("x", 1),), TypeError, "missing a required argument: 'y'"),
+        ((("x", 1), ("z", 1)), TypeError, "missing a required argument: 'y'"),
+        ((("x", 1), ("y", 1), ("z", 1)), TypeError, "got an unexpected keyword argument 'z'"),
+        ((("x", 1), ("y", 1), ("x", 1)), ValueError, "Duplicate call arguments"),
+    ],
+)
+def test_a_call_with_other_arguments_than_its_own_is_refused(context, arguments, error, message):
+    context = CONTEXTS[context]()
+    with pytest.raises(error, match=message):
+        context.invoke(Call("line_to", arguments))

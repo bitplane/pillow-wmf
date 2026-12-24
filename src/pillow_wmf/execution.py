@@ -42,7 +42,7 @@ REFERENCES = {
 SIGNATURES = {name: inspect.signature(getattr(GDI, name)) for name in OPERATION_NAMES}
 # Each operation's parameters after self, all positional-or-keyword, with their immutable defaults.
 PARAMETERS = {
-    name: tuple((parameter.name, parameter.default) for parameter in list(signature.parameters.values())[1:])
+    name: {parameter.name: parameter.default for parameter in list(signature.parameters.values())[1:]}
     for name, signature in SIGNATURES.items()
 }
 
@@ -88,18 +88,16 @@ class ExecutionContext[SavedState](GDI):
     def _prepare(self, call: Call) -> Call:
         if call.name not in SIGNATURES:
             raise UnsupportedOperation(call.name)
-        if len(call.kwargs) != len(call.arguments):
-            raise ValueError("Duplicate call arguments")
         given = call.kwargs
+        if len(given) != len(call.arguments):
+            raise ValueError("Duplicate call arguments")
         parameters = PARAMETERS[call.name]
-        arguments = {name: given.get(name, default) for name, default in parameters}
-        if (
-            len(given) > len(parameters)
-            or not given.keys() <= arguments.keys()
-            or inspect.Parameter.empty in arguments.values()
-        ):
-            # Let the signature word the error.
-            SIGNATURES[call.name].bind(self, **given)
+        arguments = given
+        if given.keys() != parameters.keys():
+            arguments = parameters | given
+            if len(arguments) > len(parameters) or inspect.Parameter.empty in arguments.values():
+                # Let the signature word the error.
+                SIGNATURES[call.name].bind(self, **given)
         for name, kinds in REFERENCES.get(call.name, {}).items():
             handle = arguments[name]
             if (

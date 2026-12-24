@@ -36,6 +36,25 @@ def test_spans_match_per_pixel_predicate(seed):
         assert _pixels(polygons, bounds, fill_mode) == _reference(polygons, bounds, fill_mode)
 
 
+@pytest.mark.parametrize("seed", range(20))
+def test_spans_of_upright_edges_match_per_pixel_predicate(seed):
+    # Rows between the ends of such edges are alike. A slanted edge beside them changes that.
+    generator = random.Random(seed)
+
+    def place():
+        return generator.randint(-64, 24 * 16)
+
+    polygons = []
+    for _ in range(generator.randint(1, 4)):
+        (left, right), (top, bottom) = sorted((place(), place())), sorted((place(), place()))
+        polygons.append([(left, top), (right, top), (right, bottom), (left, bottom)][:: generator.choice((1, -1))])
+    if seed % 2:
+        polygons.append([(place(), place()) for _ in range(3)])
+    bounds = (generator.randint(0, 6), generator.randint(0, 6), 20, 20)
+    for fill_mode in (1, 2):
+        assert _pixels(tuple(polygons), bounds, fill_mode) == _reference(polygons, bounds, fill_mode)
+
+
 @pytest.mark.parametrize(
     "polygon",
     [

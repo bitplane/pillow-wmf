@@ -151,7 +151,9 @@ class Player:
         if self.clip.empty:
             return
         if self.gdi.begin():
-            for index, record in enumerate(self.metafile.records):
+            for index, record in enumerate(self.metafile.records_unless(self.passes_over)):
+                if record is None:
+                    continue
                 data = comment_data(record)
                 if data is None:
                     goes_on = self.play_record(index, record)
@@ -163,6 +165,10 @@ class Player:
                 self.gdi.stopped(len(self.metafile.records))
         self.release_dc()
         self.graphics.release(self.context)
+
+    def passes_over(self, kind: int) -> bool:
+        """Whether a record of this type does nothing: one for GDI, while EMF+ records draw."""
+        return not self.lent and kind not in (EmfRecordType.COMMENT, EmfRecordType.EOF)
 
     def play_record(self, index: int, record) -> bool:
         """Play a record for GDI; False where the playback ends."""

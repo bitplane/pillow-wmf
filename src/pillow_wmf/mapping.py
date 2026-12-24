@@ -3,6 +3,7 @@
 from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import cached_property
 from itertools import chain, repeat, starmap
 from math import floor, hypot, isfinite
 from typing import Self
@@ -160,6 +161,13 @@ class Mapping:
     # Whether a layout has made a page of a metric mode anisotropic since the mode was set.
     metric: bool = False
 
+    def __setattr__(self, name, value):
+        """What was worked out from the mapping is out of date with any change of it."""
+        state = vars(self)
+        for derived in DERIVED.intersection(state):
+            del state[derived]
+        state[name] = value
+
     @classmethod
     def pixels(cls, **options) -> Self:
         """A page whose units are the pixels of the device, as MM_TEXT's are."""
@@ -169,7 +177,7 @@ class Mapping:
     def rtl(self):
         return bool(self.layout & LAYOUT_RTL)
 
-    @property
+    @cached_property
     def rotated(self) -> bool:
         """Whether the world transform mixes the axes (rotates or shears)."""
         return bool(self.world[1] or self.world[2])
@@ -179,7 +187,7 @@ class Mapping:
         """Whether text in GM_ADVANCED takes the page to count upwards: by the mode that was set, whatever its extents."""
         return self.metric or MM_LOMETRIC <= self.mode <= MM_TWIPS
 
-    @property
+    @cached_property
     def device_world(self) -> tuple:
         """The world transform followed by the page mapping, as one float32 matrix.
 
@@ -223,7 +231,7 @@ class Mapping:
                 self.viewport_extent = self.isotropic_viewport()
         return self.window_extent, self.viewport_extent
 
-    @property
+    @cached_property
     def turn_and_scale(self) -> tuple:
         """All of the mapping that the size, turn and direction of text follow from, wherever it stands."""
         world = self.world[:4], self.device_world[:4] if self.rotated else None
@@ -234,7 +242,7 @@ class Mapping:
         window, viewport = self.extents
         return not self.rtl and self.window_origin == self.viewport_origin == (0, 0) and window == viewport
 
-    @property
+    @cached_property
     def identity(self) -> bool:
         """Whether world-to-device is the identity: GDI's world-to-page and page-to-device identity flags.
 
@@ -243,13 +251,13 @@ class Mapping:
         """
         return self.identity_page and self.world == IDENTITY_TRANSFORM
 
-    @property
+    @cached_property
     def page_scale(self):
         """The signed scale of the page alone, without the world transform."""
         x, y = (Fraction(_page_extent(v, w), w) for w, v in zip(*self.extents, strict=True))
         return (-x if self.rtl else x), y
 
-    @property
+    @cached_property
     def linear_scale(self):
         """Signed linear transform for pen support and logical directions.
 
@@ -263,7 +271,12 @@ class Mapping:
         x, y = self.page_scale
         return x * _exact(self.world[0]), y * _exact(self.world[3])
 
-    @property
+    @cached_property
+    def pens(self) -> dict:
+        """What ``DrawingState`` has worked out about pens under this mapping."""
+        return {}
+
+    @cached_property
     def translation_only(self) -> bool:
         """Whether the realized FLOAT transform leaves both axes unchanged."""
         return all(float32(scale) == 1 for scale in self.linear_scale)
@@ -290,24 +303,32 @@ class Mapping:
             origin = float32(window_translation + viewport_origin)
             yield viewport, window, origin
 
-    def _transform(self):
+    @cached_property
+    def _transform(self) -> tuple[tuple[float, float], tuple[float, float]]:
         """Per-axis float32 (scale, origin): the world transform, then the page mapping.
 
         Each FLOAT product and sum is realized separately. With an identity
         page, as during EMF playback, these are the world transform itself.
         """
+        axes = []
         for axis, (viewport, window, origin) in enumerate(self._axes()):
             scale = float32(viewport / window)
             if self.world != IDENTITY_TRANSFORM:
                 world_scale, world_origin = self.world[3 * axis], self.world[4 + axis]
                 scale, origin = float32(world_scale * scale), float32(float32(world_origin * scale) + origin)
-            yield scale, origin
+            axes.append((scale, origin))
+        return tuple(axes)
+
+    @cached_property
+    def _fixed_transform(self) -> tuple[float, float, int, int]:
+        """The scales of ``_transform``, and its origins in 28.4."""
+        (scale_x, origin_x), (scale_y, origin_y) = self._transform
+        return scale_x, scale_y, fixed_translation(origin_x), fixed_translation(origin_y)
 
     def point(self, x: int, y: int) -> tuple[int, int]:
         if self.rtl or self.world != IDENTITY_TRANSFORM:
             return tuple(
-                rounded(value * scale + origin)
-                for value, (scale, origin) in zip((x, y), self._transform(), strict=True)
+                rounded(value * scale + origin) for value, (scale, origin) in zip((x, y), self._transform, strict=True)
             )
         window, viewport = self.extents
         return (
@@ -322,7 +343,7 @@ class Mapping:
     def clip_points(self, points) -> list[tuple[int, int]]:
         """The pixels of a clip's corners. Their 28.4 positions wrap in 32 bits, but only where something scales them."""
         if self.translation_only and not self.rotated:
-            (_, dx), (_, dy) = self._transform()
+            (_, dx), (_, dy) = self._transform
             dx, dy = (wrapped_pixel(fixed_translation(offset)) for offset in (dx, dy))
             return [(x + dx + self.rtl, y + dy) for x, y in points]
         return [(wrapped_pixel(x) + self.rtl, wrapped_pixel(y)) for x, y in self.fixed_points(points)]
@@ -358,12 +379,11 @@ class Mapping:
                 fixed(float32(float32(x * m11) + float32(y * m21))) + fixed_translation(dx),
                 fixed(float32(float32(x * m12) + float32(y * m22))) + fixed_translation(dy),
             )
-        (scale_x, origin_x), (scale_y, origin_y) = self._transform()
+        scale_x, scale_y, origin_x, origin_y = self._fixed_transform
         if scale_x == scale_y == 1:
             # A unit scale is a translation, applied to integers exactly.
-            return _sixteenths(x) + fixed_translation(origin_x), _sixteenths(y) + fixed_translation(origin_y)
-        x, y = fixed(float32(float32(x) * scale_x)), fixed(float32(float32(y) * scale_y))
-        return x + fixed_translation(origin_x), y + fixed_translation(origin_y)
+            return _sixteenths(x) + origin_x, _sixteenths(y) + origin_y
+        return fixed(float32(float32(x) * scale_x)) + origin_x, fixed(float32(float32(y) * scale_y)) + origin_y
 
     def shape_edges(self, left: int, right: int, *, twice=False) -> tuple[int, int]:
         """The logical edges that GDI maps for those of a shape.
@@ -413,9 +433,8 @@ class Mapping:
         if self.converts(points):
             if self.rotated:
                 return starmap(self.fixed_point, points)
-            # ``fixed_point`` for each point, with the transform realized once.
-            (scale_x, origin_x), (scale_y, origin_y) = self._transform()
-            origin_x, origin_y = fixed_translation(origin_x), fixed_translation(origin_y)
+            # ``fixed_point`` for each point.
+            scale_x, scale_y, origin_x, origin_y = self._fixed_transform
             if scale_x == scale_y == 1:
                 return ((_sixteenths(x) + origin_x, _sixteenths(y) + origin_y) for x, y in points)
             return (
@@ -447,7 +466,7 @@ class Mapping:
         """The linear part of the logical-to-device transform: m11, m12, m21, m22."""
         if self.rotated:
             return self.device_world[:4]
-        (m11, _), (m22, _) = self._transform()
+        (m11, _), (m22, _) = self._transform
         return m11, 0.0, 0.0, m22
 
     def shape_box(self, left, top, right, bottom, *, clockwise=False):
@@ -687,3 +706,7 @@ class Mapping:
             return vx, height if vy > 0 else -height
         width = abs(round_half_away(f(f(f(f(vy) * f(wx)) / f(wy)) / shape)))
         return width if vx > 0 else -width, vy
+
+
+# The names of what a mapping works out once, and keeps until any of it changes.
+DERIVED = frozenset(name for name, member in vars(Mapping).items() if isinstance(member, cached_property))

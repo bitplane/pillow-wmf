@@ -98,7 +98,7 @@ SIGNED_WORDS = {
 BINDINGS = {
     name: Binding(
         record,
-        tuple(parameter for parameter, _ in PARAMETERS[name]),
+        tuple(PARAMETERS[name]),
         tuple((parameter, REFERENCE_FIELDS.get(name, parameter)) for parameter in REFERENCES.get(name, ())),
         SIGNED_WORDS.get(name, ()),
     )

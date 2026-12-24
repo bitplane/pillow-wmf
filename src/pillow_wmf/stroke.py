@@ -176,7 +176,7 @@ def stroke_reach(width: int, mapping, *, square=False, miter_limit: float | None
     if mapping.rotated:
         matrix = mapping.device_world[:4]
     else:
-        (across, _), (down, _) = mapping._transform()
+        (across, _), (down, _) = mapping._transform
         matrix = across, 0.0, 0.0, down
     vectors, _ = _vectors(((width, width), (width, -width)), matrix)
     reach = [(max(map(abs, components)) >> 1) + 16 for components in zip(*vectors, strict=True)]

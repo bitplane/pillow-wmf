@@ -43,6 +43,11 @@ class StoredRecords(Sequence):
             yield from tuple(map(read, offsets[start:end]))
             start = end
 
+    def unless(self, skipped: Callable[[bytes, int], bool]) -> Iterator:
+        """Each record when it is asked for, or None if ``skipped`` then says so of its bytes at an offset."""
+        data, read = self._data, self.read
+        return (None if skipped(data, offset) else read(data, offset) for offset in self._offsets)
+
     def __eq__(self, other) -> bool:
         if not isinstance(other, StoredRecords | tuple):
             return NotImplemented
