@@ -431,6 +431,8 @@ class _Target(RasterContext):
             x, y = (int(edge + Fraction(1, 2)) for edge in (left, top))
         else:
             x, y = self.page.fixed_logical_point(*(floor(edge * 16) for edge in (left, top)))
+        if max(abs(x), abs(y), width, height) > 0x7FFF:
+            raise UnsupportedOperation(f"A WMF has no window as large as the frame of this EMF: {width} x {height}")
         return (
             fixed.SetMapMode(self.mode),
             fixed.SetWindowOrg(y=y, x=x),

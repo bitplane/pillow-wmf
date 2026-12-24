@@ -1,0 +1,179 @@
+"""An EMF converted to a WMF, against what GetWinMetaFileBits writes.
+
+``conversion.json`` holds what Windows wrote for the cases of ``scripts/wmf_conversion_cases.py``, as
+``probe-windows-wmf-conversion.py`` kept it: the records of a few, and the start of the SHA-256 of the records of each,
+without the comments that hold the EMF. The kinds are a screen with MM_ANISOTROPIC (8), one with MM_LOMETRIC (2), and
+a printer. The cases that differ from Windows' are not in it.
+"""
+
+import json
+import re
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+
+from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, play, wmf
+from pillow_wmf.emf import Metafile, fixed, variable
+from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.wmf import fixed as wmf_fixed
+from pillow_wmf.wmf import variable as wmf_variable
+from pillow_wmf.wmf.embedded import enhanced_metafile
+
+ROOT = Path(__file__).parents[3]
+NATIVE = json.loads(Path(__file__).with_name("conversion.json").read_text())
+KINDS = {
+    "screen-8": {},
+    "screen-2": {"mode": 2},
+    "printer": {"device": ReferenceDevice((5100, 6600), (216, 279), (600, 600))},
+}
+RED = 0x0000FF
+TURN = 0.8, 0.6, -0.6, 0.8, 40.0, 0.0
+
+
+@pytest.fixture
+def fonts():
+    return FontCollection([FontFace.from_path(ROOT / "test/fonts/layout.ttf")])
+
+
+@pytest.fixture
+def script(load_script):
+    return load_script("wmf_conversion_cases.py")
+
+
+@pytest.fixture
+def make(script):
+    return lambda *records: Metafile.from_bytes(script["emf"](*records))
+
+
+def drawn(metafile, size=(200, 150)):
+    dc = RasterContext(*size)
+    play(metafile, dc, rect=(0, 0, *size))
+    return dc.image.convert("RGB")
+
+
+def kinds(metafile):
+    return [type(record) for record in metafile.records]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_records_are_those_of_windows(script, fonts, kind):
+    cases = dict(script["cases"]())
+    different = []
+    for name, digest in NATIVE["digests"][kind].items():
+        metafile = Metafile.from_bytes(cases[name])
+        found = wmf.from_emf(metafile, embed=False, as_windows=True, fonts=fonts, **KINDS[kind])
+        body = b"".join(record.to_bytes() for record in found.records)
+        if sha256(body).hexdigest()[:12] != digest:
+            different.append(name)
+    assert not different
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"), [(name, kind) for name, found in NATIVE["records"].items() for kind in found]
+)
+def test_the_records_of_a_few_in_full(script, fonts, name, kind):
+    metafile = Metafile.from_bytes(dict(script["cases"]())[name])
+    found = wmf.from_emf(metafile, embed=False, as_windows=True, fonts=fonts, **KINDS[kind])
+    assert [record.to_bytes().hex() for record in found.records] == NATIVE["records"][name][kind]
+
+
+@pytest.mark.parametrize(("name", "digest"), [("plain", "6376b3e6a05d"), ("long-comment", "ccba69990912")])
+def test_the_whole_file_with_the_emf_in_its_comments(script, name, digest):
+    data = dict(script["cases"]())[name]
+    found = wmf.from_emf(Metafile.from_bytes(data), as_windows=True).to_bytes()
+    assert sha256(found).hexdigest()[:12] == digest
+    assert enhanced_metafile(found, wmf.Metafile.from_bytes(found)) == data
+
+
+def test_an_unknown_mapping_mode_is_refused(make, script):
+    for mode in (0, 9, 0x10008):
+        with pytest.raises(ValueError, match="mapping mode"):
+            wmf.from_emf(make(*script["line"]()), mode=mode)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "world-scale-ellipse", "path-dashed", "ext-pen-geometric-8", "ext-pen-dib-24", "brush-hatch-8", "reused-slot",
+        "layout", "clip-reset", "bit-blt-1", "stretch-dib-top-8", "alpha-blend-24-ff0000", "transparent-blt-8",
+        "gradient-0", "gradient-1", "gradient-2", "text-spaced", "text-pairs",
+    ],
+)  # fmt: skip
+def test_the_picture_stays_where_a_wmf_can_hold_it(script, name):
+    metafile = Metafile.from_bytes(dict(script["cases"]())[name])
+    assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
+
+
+def test_a_pen_takes_the_width_it_has_where_it_is_used(make, script):
+    metafile = make(*script["pen"](width=4), fixed.SetWorldTransform(3.0, 0.0, 0.0, 3.0, 0.0, 0.0), *script["line"]())
+    pens = {
+        as_windows: [
+            record.width
+            for record in wmf.from_emf(metafile, as_windows=as_windows).records
+            if isinstance(record, wmf_fixed.CreatePenIndirect)
+        ]
+        for as_windows in (False, True)
+    }
+    assert pens[True] == [4]
+    assert pens[False][-1] == 12
+
+
+def test_text_turns_with_the_transform(make, script):
+    metafile = make(*script["font"](), fixed.SetWorldTransform(*TURN), script["words"]("Abc"))
+    turned, upright = (
+        [
+            record.font.escapement
+            for record in wmf.from_emf(metafile, as_windows=as_windows).records
+            if isinstance(record, wmf_variable.CreateFontIndirect)
+        ]
+        for as_windows in (False, True)
+    )
+    assert turned[-1] == -369
+    assert upright == [0]
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [
+        ("alpha-blend-24-800000", "alpha_blend"),
+        ("emf-plus-only", r"EMF\+"),
+        ("text-surrogates", "code page"),
+    ],
+)
+def test_what_a_wmf_cannot_hold_is_reported(script, name, reason):
+    metafile = Metafile.from_bytes(dict(script["cases"]())[name])
+    with pytest.raises(UnsupportedOperation, match=reason):
+        wmf.from_emf(metafile)
+    omissions = []
+    wmf.from_emf(metafile, omissions=omissions)
+    assert any(re.search(reason, omission.reason) for omission in omissions)
+    wmf.from_emf(metafile, as_windows=True)  # Windows says nothing.
+
+
+def test_the_origin_of_a_pattern_is_reported(make, script):
+    hatched = *script["brush"](style=2, hatch=4), fixed.SetBrushOrgEx(3, 2)
+    with pytest.raises(UnsupportedOperation, match="origin"):
+        wmf.from_emf(make(*hatched, fixed.Rectangle(10, 20, 110, 70)))
+    wmf.from_emf(make(*script["brush"](), fixed.SetBrushOrgEx(3, 2), fixed.Rectangle(10, 20, 110, 70)))
+
+
+def test_a_number_beyond_16_bits_is_reported(make):
+    lines = variable.Polyline((0, 0, -1, -1), ((0, 0), (100000, 5)))
+    omissions = []
+    found = wmf.from_emf(make(lines, fixed.Rectangle(10, 20, 110, 70)), omissions=omissions)
+    assert len(omissions) == 1
+    assert wmf_fixed.Rectangle in kinds(found)
+
+
+def test_every_case_is_converted_or_reported(script, fonts):
+    for name, data in script["cases"]():
+        if name != "huge-frame":
+            wmf.Metafile.from_bytes(wmf.from_emf(Metafile.from_bytes(data), fonts=fonts, omissions=[]).to_bytes())
+
+
+def test_a_frame_beyond_16_bits_is_refused(script):  # Windows gives ERROR_ARITHMETIC_OVERFLOW.
+    huge = Metafile.from_bytes(dict(script["cases"]())["huge-frame"])
+    for as_windows in (False, True):
+        with pytest.raises(UnsupportedOperation, match="no window as large"):
+            wmf.from_emf(huge, as_windows=as_windows)
