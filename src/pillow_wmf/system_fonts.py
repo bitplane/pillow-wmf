@@ -478,6 +478,10 @@ class SystemFontCollection(FontCollection):
     def resolve(self, request, *, outline=False, scale=None):
         request = self._request(request)
         effective = self._selection_request(request)
+        if effective.charset != 2 and not self.face_name(request):
+            # Nothing is missing where the host has the face that Windows gives a font without a name.
+            effective = replace(effective, face_name=self._unnamed(request, None if outline else scale))
+            request = replace(request, face_name=effective.face_name)
         raster = self._installed_raster_default(effective, scale) if scale is not None and not outline else None
         if raster is not None:
             face = self._resolve(replace(effective, face_name=raster.encode("latin-1").ljust(32, b"\0")))
@@ -506,6 +510,11 @@ class SystemFontCollection(FontCollection):
             if entry.raster and entry.family.casefold() == family and (face := self._load(entry)) is not None:
                 return None if face.vector else face
         return None
+
+    def _unnamed(self, request, scale):
+        """The name of the face Windows draws a font without a name in, which it chooses as for a missing family."""
+        raster = None if scale is None else self.raster_default(request, scale)
+        return self._substitute(request) if raster is None else raster[0]
 
     def _installed_raster_default(self, request, scale):
         """The raster face Windows draws a missing family in, where the host has it; see ``raster_default``."""

@@ -18,6 +18,7 @@ from pillow_wmf import (
     SystemFontCollection,
     render,
 )
+from pillow_wmf.symbol import AVERAGE_WIDTH, STRAIGHT_PIECES, WINDOWS_SYMBOL_BYTES, symbol_metrics
 
 
 @pytest.fixture(scope="module")
@@ -27,7 +28,8 @@ def symbol():
 
 def test_upstream_font_source_and_licence_are_packaged(symbol):
     root = files("pillow_wmf").joinpath("fonts", "symbol")
-    assert hashlib.sha256(symbol.data).hexdigest() == "d79da0fbd9a9f3cf806059bb1f2c9d7ce43dd9e3e4c7d4dcc5d9f2759b81196f"
+    packaged = root.joinpath("symbol.ttf").read_bytes()
+    assert hashlib.sha256(packaged).hexdigest() == "d79da0fbd9a9f3cf806059bb1f2c9d7ce43dd9e3e4c7d4dcc5d9f2759b81196f"
     assert "SplineFontDB:" in root.joinpath("symbol.sfd").read_text()
     assert "Generate" in root.joinpath("genttf.ff").read_text()
     assert "GNU LESSER GENERAL PUBLIC LICENSE" in root.joinpath("COPYING.LIB").read_text()
@@ -52,6 +54,61 @@ def test_symbol_byte_positions_identify_greek_and_equation_pieces(symbol, charse
         names = [table.getGlyphName(symbol.cmap[ord(c)]) for c in characters]
     assert names == ["Alpha", "alpha", "Omega", "omega", "parenlefttp", "parenleftex", "parenleftbt", "integral"]
     assert len(fonts.decode(request, symbol, bytes(range(256)))) == 256
+
+
+@pytest.fixture(scope="module")
+def tables(symbol):
+    """The stand-in's tables, the glyph of each byte, and the measures of Windows' Symbol."""
+    folder = files("pillow_wmf").joinpath("fonts", "symbol")
+    with TTFont(BytesIO(symbol.data)) as font:
+        glyphs = {code & 0xFF: font["glyf"][name] for code, name in font["cmap"].getcmap(3, 0).cmap.items()}
+        yield font, glyphs, symbol_metrics(folder.joinpath("symbol-metrics.txt").read_text())
+
+
+def test_every_character_has_the_advance_and_the_box_of_windows_symbol(symbol, tables):
+    font, glyphs, measured = tables
+    assert font["head"].unitsPerEm == 2048
+    assert (font["OS/2"].usWinAscent, font["OS/2"].usWinDescent) == (2059, 450)
+    assert measured.keys() == WINDOWS_SYMBOL_BYTES | {0x7F}
+    realized = symbol.realize(Font(height=-2048), (1, 1), missing_glyph="notdef")
+    for byte, (advance, *box) in measured.items():
+        name = font["cmap"].getcmap(3, 0).cmap.get(0xF000 | byte, ".notdef")
+        assert font["hmtx"][name] == (advance, box[0]), hex(byte)
+        if font["glyf"][name].numberOfContours:
+            glyph = font["glyf"][name]
+            assert [glyph.xMin, glyph.yMin, glyph.xMax, glyph.yMax] == box, hex(byte)
+        if byte != 0x7F:
+            assert round(realized.glyph(chr(0xF000 | byte), 10000).advance) == advance, hex(byte)
+
+
+def test_a_width_is_measured_against_the_average_of_windows_symbol(symbol):
+    # At this height and width Windows' Symbol keeps its own proportions.
+    own = symbol.realize(Font(height=-2048), (1, 1)).glyph("\uf061", 10000).advance
+    for width, factor in ((AVERAGE_WIDTH, 1), (2 * AVERAGE_WIDTH, 2)):
+        asked = symbol.realize(Font(height=-2048, width=width), (1, 1)).glyph("\uf061", 10000).advance
+        assert asked == pytest.approx(factor * own, abs=1)
+
+
+def test_the_pieces_of_tall_brackets_meet(tables):
+    _, glyphs, _ = tables
+
+    def stem(byte, edge):
+        glyph = glyphs[byte]
+        ends = [x for x, y in glyph.coordinates if abs(y - getattr(glyph, edge)) < 2]
+        return min(ends), max(ends)
+
+    for straight, (above, below) in STRAIGHT_PIECES.items():
+        assert stem(straight, "yMin") == stem(straight, "yMax")
+        for byte in above:
+            assert stem(byte, "yMin") == pytest.approx(stem(straight, "yMax"), abs=1), hex(byte)
+        for byte in below:
+            assert stem(byte, "yMax") == pytest.approx(stem(straight, "yMin"), abs=1), hex(byte)
+
+
+def test_theta_stands_on_the_baseline(tables):
+    _, glyphs, _ = tables
+    theta, omicron = glyphs[ord("q")], glyphs[ord("o")]
+    assert abs(theta.yMin - omicron.yMin) < 40 and theta.yMax > omicron.yMax
 
 
 def test_fallback_is_opt_in_for_explicit_collection_and_automatic_for_system():
