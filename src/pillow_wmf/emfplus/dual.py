@@ -123,7 +123,6 @@ DEFAULT_MITER_LIMIT = 10
 WHITE, BLACK = 0xFFFFFF, 0
 HATCH = bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19)
 HALFTONE = HATCH + b"\0\0\0\0\xff\xff\xff\0"
-UNFINISHED = "The GDI records of a dual file cannot be made yet for {}"
 
 type Point = tuple[int, int]
 type Paint = int | HatchBrush | PatternInk
@@ -186,7 +185,7 @@ def _text_color(brush: Brush) -> int:
         return _colour(brush.colors[0])
     if isinstance(brush, TextureBrush):
         return 0x808080
-    raise UnsupportedOperation(UNFINISHED.format(f"text with a {type(brush).__name__}"))
+    raise UnsupportedOperation(f"No GDI records for a dual file yet: text with a {type(brush).__name__}")
 
 
 @dataclass(frozen=True)
@@ -250,7 +249,7 @@ class Fallback:
         before = len(self.gdi.records)
         draw = self._DRAW.get(type(record))
         if draw is None:
-            raise UnsupportedOperation(UNFINISHED.format(f"EMF+ {record.kind.name}"))
+            raise UnsupportedOperation(f"No GDI records for a dual file yet: EMF+ {record.kind.name}")
         draw(self, record, state, objects)
         return tuple(self.gdi.records[before:])
 
@@ -301,7 +300,9 @@ class Fallback:
     @staticmethod
     def _path_clip(shape: Figures) -> list:
         if shape.outline.curved or shape.outline.winding:
-            raise UnsupportedOperation(UNFINISHED.format("a clip of one path with curves or the winding rule"))
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: a clip of one path with curves or the winding rule"
+            )
         points = shape.matrix.transform(shape.outline.points)
         for across, down in shape.moves:
             points = [(add(across, x), add(down, y)) for x, y in points]
@@ -528,7 +529,7 @@ class Fallback:
             ink.origin = left, top
         ink.begin((left, top, width, height))
         if ink.source is NO_PIXELS:
-            raise UnsupportedOperation(UNFINISHED.format("a brush that paints nothing"))
+            raise UnsupportedOperation("No GDI records for a dual file yet: a brush that paints nothing")
         source, rows = ink.source, []
         if isinstance(source, LinearGradient) and not (source.across and source.down):
             self._paint_strips(source, replace(state, clip=Clipping.within(UNLIMITED)), box)
@@ -695,7 +696,7 @@ class Fallback:
     def _fill_region(self, region: Region, color: Paint, state: State) -> None:
         area = region_area(region, state.coordinates.matrix, UNLIMITED.box) & Area(self.surface)
         if area.empty:
-            raise UnsupportedOperation(UNFINISHED.format("an empty region"))
+            raise UnsupportedOperation("No GDI records for a dual file yet: an empty region")
         if not _level(color) or not state.clip.area.overlaps(area.box):
             return
         if isinstance(color, PatternInk):
@@ -772,7 +773,9 @@ class Fallback:
         stage = aliased.Stage(matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
         if style.inset and any(part.closed for part in outline.figures()):
             if style.dashed or style.compound:
-                raise UnsupportedOperation(UNFINISHED.format("an inset pen with dashes or several lines"))
+                raise UnsupportedOperation(
+                    "No GDI records for a dual file yet: an inset pen with dashes or several lines"
+                )
             polygons = aliased.inset_area(outline, style, stage)
             area = polygons and (
                 polyline(((x / SCALE, y / SCALE) for x, y in _joined(points)), closed=True) for points in polygons
@@ -780,7 +783,7 @@ class Fallback:
         else:
             area = aliased.stroke_area(outline, style, stage)
         if area is None:
-            raise UnsupportedOperation(UNFINISHED.format("a pen that covers nothing"))
+            raise UnsupportedOperation("No GDI records for a dual file yet: a pen that covers nothing")
         whole = sum(area, Outline(winding=True))
         if isinstance(color, PatternInk):
             self._paint_shape(color, state, box, whole, IDENTITY)
@@ -871,7 +874,9 @@ class Fallback:
         units = code_units(characters)
         known = dict(zip(self.engine.character_glyphs(text.face, units), units, strict=True))
         if any(index not in known for index in text.glyphs):
-            raise UnsupportedOperation(UNFINISHED.format("glyphs that are not those of single characters"))
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: glyphs that are not those of single characters"
+            )
         return "".join(known[index] for index in text.glyphs)
 
     @staticmethod
@@ -899,12 +904,12 @@ class Fallback:
         matrix = text.baseline
         determinant = matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21
         if determinant <= 0:
-            raise UnsupportedOperation(UNFINISHED.format("mirrored text"))
+            raise UnsupportedOperation("No GDI records for a dual file yet: mirrored text")
         if text.vertical:
-            raise UnsupportedOperation(UNFINISHED.format("vertical text"))
+            raise UnsupportedOperation("No GDI records for a dual file yet: vertical text")
         backward = getattr(text, "backward", False)
         if backward and len(points) > 1:
-            raise UnsupportedOperation(UNFINISHED.format("text from right to left"))
+            raise UnsupportedOperation("No GDI records for a dual file yet: text from right to left")
         height = rounded(hypot(matrix.m21, matrix.m22) * text.face.units_per_em)
         angle = rounded(-degrees(atan2(matrix.m12, matrix.m11)) * 10) % 3600
         request = FontRequest(
@@ -949,27 +954,27 @@ class Fallback:
         if image is None:
             return
         if not isinstance(image, Bitmap):
-            raise UnsupportedOperation(UNFINISHED.format("a metafile drawn as an image"))
+            raise UnsupportedOperation("No GDI records for a dual file yet: a metafile drawn as an image")
         if getattr(record, "effect", False):
-            raise UnsupportedOperation(UNFINISHED.format("an image with an effect"))
+            raise UnsupportedOperation("No GDI records for a dual file yet: an image with an effect")
         source = self._load(image)
         if source is None:
             return
         area, matrix = source_to_world(record.source, destination(record), record.unit, source.dpi)
         matrix = matrix @ state.coordinates.matrix
         if matrix.m12 or matrix.m21:
-            raise UnsupportedOperation(UNFINISHED.format("a turned image"))
+            raise UnsupportedOperation("No GDI records for a dual file yet: a turned image")
         if area == (-0.5, -0.5, source.width, source.height):
             # Programs shift the whole image so for the middle of its pixels.
             area, matrix = area._replace(x=0.0, y=0.0), matrix.translated(-0.5, -0.5, append=False)
         if any(edge % 1 for edge in area):
-            raise UnsupportedOperation(UNFINISHED.format("an image from parts of pixels"))
+            raise UnsupportedOperation("No GDI records for a dual file yet: an image from parts of pixels")
         left, top, right, bottom = map(int, (area.x, area.y, area.x + area.width, area.y + area.height))
         inside = max(left, 0), max(top, 0), min(right, source.width), min(bottom, source.height)
         if inside != (left, top, right, bottom):
             attributes = objects.get(record.attributes, ImageAttributes)
             if attributes is not None and attributes.wrap_mode != WrapMode.CLAMP:
-                raise UnsupportedOperation(UNFINISHED.format("an image that repeats"))
+                raise UnsupportedOperation("No GDI records for a dual file yet: an image that repeats")
         left, top, right, bottom = inside
         if left >= right or top >= bottom:
             return
@@ -1144,9 +1149,11 @@ class _Conversion:
         read = interpret_record(record.type, record.flags, record.data) if isinstance(record, UnknownRecord) else record
         if not accepted(read):
             if kind in DRAWING:
-                raise UnsupportedOperation(UNFINISHED.format(f"an EMF+ record {kind:#x} that GDI+ refuses"))
+                raise UnsupportedOperation(
+                    f"No GDI records for a dual file yet: an EMF+ record {kind:#x} that GDI+ refuses"
+                )
         elif isinstance(read, system.SerializableObject | system.MultiFormatStart):
-            raise UnsupportedOperation(UNFINISHED.format(f"EMF+ {read.kind.name}"))
+            raise UnsupportedOperation(f"No GDI records for a dual file yet: EMF+ {read.kind.name}")
         elif kind in DRAWING:
             with player.graphics.geometry.activate():
                 self.writer.gdi(*self.fallback.draw(read, player.state, player.objects))
