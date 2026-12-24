@@ -150,7 +150,9 @@ STEM = [(0, 0), (0, 90), (172, 90), (172, 520), (187, 520), (187, 90), (250, 90)
 # What the small letters ask: a kind of dropout control, or when to turn it on or off, at up to 12 pixels per em.
 KINDS = dict(zip("abcdefgh", range(8), strict=True))
 TURNS_ON = dict(zip("ijklmnop", (0x010C, 0x020C, 0x040C, 0x00FF, 0x02FF, 0x0A0C, 0x0700, 0x060C), strict=True))
-TURNS_OFF = dict(zip("qrstuvw", (0x0000, 0x080C, 0x100C, 0x200C, 0x000C, 0x190C, 0x220C), strict=True))
+TURNS_OFF = dict(
+    zip("qrstuvwxyz", (0x0000, 0x080C, 0x100C, 0x200C, 0x000C, 0x190C, 0x220C, 0x210C, 0x0C0C, 0x110C), strict=True)
+)
 ASKED = {
     **{letter: f"PUSHB[] {kind} SCANTYPE[]" for letter, kind in KINDS.items()},
     **{letter: f"PUSHW[] {flags} 0 SCANCTRL[] SCANCTRL[]" for letter, flags in TURNS_ON.items()},

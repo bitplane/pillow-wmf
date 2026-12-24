@@ -67,6 +67,22 @@ class OutlineFont:
         """The matrix that one glyph's own axes go through."""
         return self.turned.matrix(self.matrix) if self._sideways(index) else self.matrix
 
+    def _dropout_control(self, index) -> dict[str, bool]:
+        """What the font's programs ask for one glyph."""
+        a, b, c, d = self._glyph_matrix(index)
+        scale = self._glyph_scaler(index)
+        rotated = bool((a or d) and (b or c))
+        return dropout_control(
+            self.data,
+            self.index,
+            index,
+            scale.pixels_across,
+            scale.pixels_per_em,
+            rotated=rotated,
+            stretched=not (a == -d > 0 and not b and not c),
+            sized=self._grid_fitted(),
+        )
+
     def _shift(self, index) -> tuple:
         """Where the outline of a glyph on its side starts from the origin, in device pixels."""
         raise NotImplementedError
@@ -80,7 +96,8 @@ class OutlineFont:
         raise NotImplementedError
 
     def _grid_fitted(self) -> bool:
-        """Whether simulated bold puts the odd pixel of its strength on the right and top."""
+        """Whether instructions see the size on the device. Simulated bold then puts the odd pixel of its strength on the
+        right and top."""
         raise NotImplementedError
 
     def _cleartype(self) -> bool:
@@ -168,6 +185,5 @@ class OutlineFont:
         scale = self._glyph_scaler(index)
         if scale.diagonal:
             contours = [[(x + 1, *rest) for x, *rest in contour] for contour in contours]
-        control = dropout_control(self.data, self.index, index, scale.pixels_across, scale.pixels_per_em)
-        pixels = scan_outline(contours, closed=closed, **control)
+        pixels = scan_outline(contours, closed=closed, **self._dropout_control(index))
         return pixel_mask(self._finished(pixels, index), index, max_pixels)

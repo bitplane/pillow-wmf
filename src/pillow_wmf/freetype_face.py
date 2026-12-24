@@ -10,7 +10,7 @@ from fontTools.ttLib import TTFont
 from PIL import Image
 
 from .components import UNROUNDED, WHOLE, shift_outline, sized_offsets
-from .font_queries import controls_scan
+from .font_queries import controls_scan, deciding
 from .font_scaler import fix_div, fix_mul
 from .font_tables import FONT_ERRORS
 from .gdi import UnsupportedOperation
@@ -158,26 +158,26 @@ def _rounded_across(face, index, flags, composites, scales, plain) -> bool:
 
 
 @lru_cache(maxsize=4096)
-def dropout_control(data, index, glyph, across, down) -> dict[str, bool]:
+def dropout_control(data, index, glyph, across, down, *, rotated=False, stretched=False, sized=True) -> dict[str, bool]:
     """Whether a glyph has dropout control, whether that fills the tips of its strokes, and whether it is "smart":
     the arguments of ``scan_outline`` and ``smoothed_mask``.
 
-    The face's programs and the glyph's own decide, by the pixels per em ``across`` and ``down``. Where they leave it
-    to the rasterizer, glyphs have it up to 32 pixels per em, tips included.
+    The face's programs and the glyph's own decide, by the pixels per em ``across`` and ``down``, and for glyphs whose
+    axes are not the device's (``rotated``), or that are not upright with equal scales (``stretched``). Where they leave
+    it to the rasterizer, glyphs have it up to 32 pixels per em, tips included.
     """
     unasked = {"dropout": down <= 32, "stubs": True, "smart": False}
     try:
         with FREETYPE:
-            face = _unsized(data, index)
+            face = _deciding(data, index, rotated, stretched, sized)
+            if face is None:
+                return unasked
             # Sized for each glyph, so that the face's programs run again: FreeType 2.14 leaves a glyph that has no
             # program with what the one of the glyph before asked for.
             face.set_char_size(max(1, across) * 64, max(1, down) * 64, 72, 72)
             face.load_glyph(glyph, ft.FT_LOAD_TARGET_MONO | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
             flags = face.glyph.outline.flags
     except ft.FT_Exception:
-        return unasked
-    if flags & ft.FT_OUTLINE_REVERSE_FILL:
-        # CFF outlines, which have no programs.
         return unasked
     if flags & ft.FT_OUTLINE_IGNORE_DROPOUTS:
         # FreeType's default, too, where no program asks.
@@ -187,9 +187,13 @@ def dropout_control(data, index, glyph, across, down) -> dict[str, bool]:
 
 
 @lru_cache(maxsize=8)
-def _unsized(data, index):
-    """A face for ``dropout_control`` alone, whose lock guards it."""
-    return Face.outlines(data, index)
+def _deciding(data, index, rotated, stretched, sized):
+    """A face for ``dropout_control`` alone, whose lock guards it, or None if no program asks for dropout control."""
+    try:
+        copy = deciding(data, index, rotated=rotated, stretched=stretched, sized=sized)
+    except FONT_ERRORS:
+        return Face.outlines(data, index)
+    return None if copy is None else Face.outlines(copy)
 
 
 @lru_cache(maxsize=32)
