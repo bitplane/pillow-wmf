@@ -67,10 +67,15 @@ class ImagePainter:
             return error
         if image.approximation is not None:
             self._graphics.approximate(image.approximation)
-        kept = image.width * image.height + sum(map(_pixels, self._decoded.values()))
-        while kept > limit and self._decoded:
-            kept -= _pixels(self._decoded.popitem(last=False)[1])
+        self.trim(limit - image.width * image.height)
         return image
+
+    def trim(self, most: int) -> int:
+        """Forget the images used longest ago until the others have at most this many pixels. Returns how many."""
+        kept = sum(map(_pixels, self._decoded.values()))
+        while kept > most and self._decoded:
+            kept -= _pixels(self._decoded.popitem(last=False)[1])
+        return kept
 
     def draw(
         self,

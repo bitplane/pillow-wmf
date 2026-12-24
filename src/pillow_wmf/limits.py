@@ -134,6 +134,12 @@ METAFILE_RECORD_WORK = 2000
 MAX_EMBEDDED_BYTES = 1 << 29
 PLAYER_BYTES = 1 << 14
 SLOT_BYTES = 8
+# The same for a file with EMF+ records while a metafile that it has as an image
+# plays, and how many copies of that one it keeps: in the comment and as the object.
+IMAGE_PLAYER_BYTES = 1 << 17
+IMAGE_COPIES = 2
+# How many times its own bytes a file may take for these besides.
+IMAGE_SHARE = 8 * IMAGE_COPIES
 # A region's outline is traced over the grid its edges form.
 MAX_OUTLINE_CELLS = 1 << 20
 # Pixel rows of polygons that become the rectangles of a region all at once.
