@@ -311,9 +311,10 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
     frame = font.frame()
     position = left = right = 0
     for own, index in letters:
-        start, end = own.ink(index)
+        slanted = own.slanted_ink(index) if drawn else None
+        start, end = slanted or own.ink(index)
         base_length = own.frame().base_length
-        if drawn and own.bounds is not None and not (own.turned is not None and own.postscript):
+        if drawn and not slanted and own.bounds is not None and not (own.turned is not None and own.postscript):
             # Ink that the font-wide bitmap leaves out does not widen the cell. PostScript outlines on their side
             # lie across these bounds.
             low, high = (half_away(float32(units * base_length)) for units in own.bounds[::2])
@@ -380,6 +381,8 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
             left = min(0, *map(add, lengths, starts))
         else:
             ends = [max(16, own.drawn_end(i)) for own, i in letters]
+            inks = [own.slanted_ink(i) for own, i in letters]
+            ends = [end if ink is None else (ink[1] + 15) & ~15 for end, ink in zip(ends, inks, strict=True)]
             # Letters that step back behind the start widen the cell there.
             for (own, index), reach in zip(letters, lengths, strict=True):
                 if reach < 0:

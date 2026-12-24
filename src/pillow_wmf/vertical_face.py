@@ -6,8 +6,9 @@ PostScript outlines every glyph lies on its side: the font has others for the ch
 """
 
 import re
+from copy import copy
 from fractions import Fraction
-from functools import cache
+from functools import cache, cached_property
 from struct import unpack_from
 
 # The code pages of which a font needs one for a vertical face, by their bits in OS/2. The first here that it lists
@@ -94,6 +95,8 @@ class TurnedGlyphs:
 
     def __init__(self, level):
         self.level = level
+        # The cell of a glyph for which the font has none.
+        self.ownless = level.upright_metrics.ascent + level.upright_metrics.descent, level.upright_metrics.ascent
         self.ascent, self.descent = level.upright_metrics.ascent, level.upright_metrics.descent
         self._all = not level.truetype
         if self._all:
@@ -118,8 +121,18 @@ class TurnedGlyphs:
         """The height of a glyph's cell, and how far its top is above the glyph's baseline, in font units."""
         if self._all:  # Without a look at the outline, which would have to be drawn.
             return self.level.upright_metrics.cell(index, 0)[0], self.ascent
+        if index not in self.level.upright_metrics.cells:
+            return self.ownless
         _, top = self.level.ink_heights.get(index, (0, 0))
         return self.level.upright_metrics.cell(index, top)
+
+    @cached_property
+    def slanted(self) -> "TurnedGlyphs":
+        """The glyphs in a run off the axes, where a font without heights for its cells has those of the Windows cell."""
+        turned = copy(self)
+        if not self._all:
+            turned.ownless = self.level.ascent + self.level.descent, self.level.ascent
+        return turned
 
     def advance(self, index: int, level: int) -> int:
         """The advance of a glyph of the vertical face, whose advance in the level one is ``level``."""
