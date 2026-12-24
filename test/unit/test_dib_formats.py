@@ -288,3 +288,43 @@ def test_bitfield_masks_need_a_40_byte_or_v2_header(size, rejected):
             read_dib(BitmapData("dib", data))
     else:
         assert read_dib(BitmapData("dib", data)).decode().pixels == bytes((255, 0, 0))
+
+
+STRIPES = encode_dib(1, 4, tuple(v * 0x10101 for v in (10, 20, 30, 40)), depth=32, top_down=True)
+
+
+def copied(name, src_y, height, source=STRIPES, *, src_x=0, **more):
+    """Six pixels below each other, onto which rows of the bitmap are copied from the second on."""
+    context = RasterContext(1, 6, background=(0, 0, 0), trace_calls=False)
+    if name != "dib_bit_blt":
+        more |= {"src_width": 1, "src_height": height}
+    getattr(context, name)(x=0, y=1, width=1, height=height, src_x=src_x, src_y=src_y, source=source, **more)
+    return [context.image.getpixel((0, y))[0] for y in range(6)]
+
+
+@pytest.mark.parametrize(
+    "src_y, height, expected",
+    [
+        (0, 4, [0, 10, 20, 30, 40, 0]),
+        # From the origin the first rows, and any others from the bottom.
+        (0, 3, [0, 10, 20, 30, 0, 0]),
+        (1, 2, [0, 20, 30, 0, 0, 0]),
+        (1, 3, [0, 10, 20, 30, 0, 0]),
+        # There are no more than four scans, which are at the bottom of the rectangle.
+        (0, 5, [0, 0, 10, 20, 30, 40]),
+    ],
+)
+def test_an_unstretched_copy_of_a_top_down_bitmap_from_its_origin_has_its_first_rows(src_y, height, expected):
+    assert copied("stretch_dib", src_y, height, rop=0xCC0020, color_usage=0) == expected
+
+
+@pytest.mark.parametrize("name", ("dib_bit_blt", "dib_stretch_blt"))
+def test_a_blit_that_ends_with_a_top_down_bitmap_has_its_first_rows(name):
+    """Windows copies it with StretchDIBits, from the origin at the other end."""
+    assert copied(name, 0, 3, rop=0xCC0020) == [0, 10, 20, 30, 0, 0]
+    assert copied(name, 1, 3, rop=0xCC0020) == [0, 10, 20, 30, 0, 0]
+    assert copied(name, 1, 2, rop=0xCC0020) == [0, 20, 30, 0, 0, 0]
+
+
+def test_a_blend_that_ends_with_a_top_down_bitmap_has_its_last_rows():
+    assert copied("alpha_blend", 1, 3, blend=0xFF0000) == [0, 20, 30, 40, 0, 0]

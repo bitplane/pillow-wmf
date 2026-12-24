@@ -19,6 +19,7 @@ import broken_fonts
 import centred_text_cases
 import cleartype_reach_fixtures
 import colour_space_fixtures
+import combination_fixtures
 import composite_fixtures
 import core_dib_pattern_cases
 import dib_malformed_cases
@@ -392,6 +393,7 @@ def drawings():
     yield from core_dib_pattern_cases.emf_cases()
     yield from usage_feature_fixtures.emf_cases()
     yield from rare_form_fixtures.emf_cases()
+    yield from combination_fixtures.emf_cases()
     yield from saved_image_fixtures.emf_cases()
     yield from pal_indices_pattern_cases.cases()
     yield from alpha_flag_cases.cases()

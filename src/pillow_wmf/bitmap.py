@@ -488,19 +488,22 @@ class DIBLayout:
         return [index == chosen for index in range(count)]
 
     def _white_pixels(self) -> RGBBitmap:
-        """White where a pixel of more than 8 bits has all the bits of its channels and no other.
+        """White where a pixel of more than 8 bits is what white becomes with its masks, and black elsewhere.
 
-        Black everywhere if the masks of the channels are in a header longer than 40 bytes.
+        That has all the bits of its channels and no other, but only the high
+        8 of a longer one: the others can't be had from a colour of 8 bits.
         """
         if not self.complete:
             raise RejectedBitmap("Truncated DIB pixel array")
         size, area = self.depth // 8, (self.width, self.height)
-        if self.color_usage == 2 or self.compression == Compression.BITFIELDS and self.header_size > INFO_SIZE:
+        if self.color_usage == 2:
             return RGBBitmap(*area, bytes(3 * self.width * self.height))
         charge_bitmap_work(self.width * self.height)
         data = memoryview(self.data)[self.offset : self.offset + self.stride * self.height]
         packed = scan_lines(data, self.stride, self.width * size, self.height, flip=not self.top_down).tobytes()
-        white = reduce(or_, self.masks).to_bytes(4, "little")
+        lowest = [max(mask.bit_length() - 8, 0) for mask in self.masks]
+        white = reduce(or_, (mask >> low << low for mask, low in zip(self.masks, lowest, strict=True)))
+        white = white.to_bytes(4, "little")
         planes = [
             Image.frombytes("L", area, packed[i::size]).point([255 * (value == white[i]) for value in range(256)])
             for i in range(size)
