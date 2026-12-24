@@ -351,7 +351,10 @@ def recorded_dib(bitmap: BitmapData, color_usage: int, lines: int | None = None)
 
 
 def with_every_colour(bitmap: BitmapData, color_usage: int, info: bytes, bits: bytes) -> tuple[bytes, bytes]:
-    """The recorded bitmap of a call. If it declares more colours than its depth has, those are written too."""
+    """The recorded bitmap of a call. If it declares more colours than its depth has, those are written too.
+
+    An old header declares none, and stays one if its colours are not in a table.
+    """
     header = DIBHeader.read(bitmap.data)
     if not 0 < header.depth <= 8 or header.colors <= DIBHeader.read(info).colors:
         return info, bits
