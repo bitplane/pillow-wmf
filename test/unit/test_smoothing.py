@@ -15,7 +15,7 @@ from fontTools.ttLib import TTFont
 from pillow_wmf import FontCollection, FontRequest, RasterContext
 from pillow_wmf.font import FontFace
 from pillow_wmf.objects import EncodedText
-from pillow_wmf.outline_scan import flatten, scan_contours, scan_outline, smoothed_mask, turning_arcs
+from pillow_wmf.outline_scan import flatten, sampled_arcs, scan_contours, scan_outline, smoothed_mask, turning_arcs
 from pillow_wmf.raster_font import _within_cell
 from pillow_wmf.smoothing import (
     cleartype_levels,
@@ -183,7 +183,7 @@ def test_turned_cleartype_ink_is_sampled_along_the_device_axes(matrix, rows):
     font = TransformedFont(data, 0, notional, 1000, 700, 200, {}, smoothing="cleartype", cleartype_rows=rows)
     glyph = font.glyph(2, 10000)
     _, contours, closed = font._device_contours(2)
-    contours = scan_contours(contours, cleartype=True)
+    contours = scan_contours(contours, rows)
     size, bearing, pixels = smoothed_mask(contours, "cleartype", closed=closed, dropout=True, rows=rows)
     assert (glyph.size, glyph.bearing, glyph.pixels, glyph.channels, glyph.smoothing) == (
         size,
@@ -211,6 +211,18 @@ def test_arcs_are_cut_where_they_turn():
     assert contour[:5] == [(0, 96), (48, 32, 0), (96, 32), (144, 32, 0), (192, 96)]
     # The second arc starts straight up, so it turns once.
     assert contour[5:] == [(192, 148, 0), (144, 148), (96, 148, 0)]
+
+
+def test_cleartype_rounds_the_points_it_adds_to_an_outline_to_64ths_of_a_sample():
+    # The midpoint of 1 and 2 is 7.5 of the rows' units, y down, and that of 0 and 1 is 3 of the columns'.
+    contour = sampled_arcs([((0, 64), 1), ((0, 1), 0), ((1, 2), 0), ((64, 64), 1)], 5)
+    assert (Fraction(1, 2), Fraction(7, 5)) in contour
+    # With one row a pixel it is 1.5.
+    contour = sampled_arcs([((0, 64), 1), ((0, 1), 0), ((1, 2), 0), ((64, 64), 1)], 1)
+    assert (Fraction(1, 2), 1) in contour
+    # The arc turns a third of the way along, at 66 2/3.
+    contour = sampled_arcs([((0, 100), 1), ((96, 0), 0), ((192, 200), 1)], 1)
+    assert contour[:4] == [(0, 100), (32, 67, 0), (64, 67), (128, 67, 0)]
 
 
 def test_a_centre_on_an_arc_is_on_its_hollow_side():

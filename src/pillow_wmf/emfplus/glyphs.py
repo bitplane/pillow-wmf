@@ -113,7 +113,7 @@ def _sampled(outline, index: int, max_pixels: int, control: dict[str, bool] | No
         except ft.FT_Exception as error:
             if error.errcode != RASTER_OVERFLOW:
                 raise UnsupportedOperation(f"Glyph {index} cannot be drawn: {error}") from error
-    covered = scan_outline(device_contours(outline, cleartype=False), closed=True, **(control or {}))
+    covered = scan_outline(device_contours(outline), closed=True, **(control or {}))
     mask = pixel_mask(covered, index, max_pixels)
     return (mask.bearing[0], -mask.bearing[1]), mask.size, mask.pixels
 

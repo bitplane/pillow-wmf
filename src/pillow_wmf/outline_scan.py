@@ -4,7 +4,7 @@ from collections import defaultdict
 from fractions import Fraction
 from functools import cache, lru_cache, partial
 from itertools import chain, pairwise, repeat
-from math import lcm, sqrt
+from math import ceil, floor, lcm, sqrt
 
 from .budget import charge_painting
 from .font_scaler import fix_mul
@@ -96,13 +96,10 @@ def from_on_curve(raw, half):
     return None if first is None else expanded[first:] + expanded[:first]
 
 
-def scan_contours(raw, *, cleartype):
-    """Contours of 26.6 (point, on-curve) pairs as ``scan_outline`` takes them, without the empty ones.
-
-    ClearType has lines for its arcs. The arcs themselves come closer to Windows in most of its glyphs, but
-    not in all that lines get right.
-    """
-    contours = map(flatten if cleartype else turning_arcs, raw)
+def scan_contours(raw, rows=None):
+    """Contours of 26.6 (point, on-curve) pairs as ``scan_outline`` takes them, without the empty ones; for ClearType
+    of ``rows`` of samples a pixel, as ``sampled_arcs`` gives them."""
+    contours = map(turning_arcs, raw) if rows is None else (sampled_arcs(contour, rows) for contour in raw)
     return [contour for contour in contours if contour is not None]
 
 
@@ -147,7 +144,25 @@ def _arc_weights(count):
 def turning_arcs(raw):
     """A contour of 26.6 (point, on-curve) pairs for ``scan_outline``: its corners as (x, y), and between two of them
     the control point (x, y, 0) of an arc. Arcs are cut where they turn along an axis."""
-    expanded = from_on_curve(raw, lambda value: Fraction(value, 2))
+    return _cut_arcs(from_on_curve(raw, lambda value: Fraction(value, 2)), _fine)
+
+
+def sampled_arcs(raw, rows):
+    """``turning_arcs`` for ClearType of ``rows`` of samples a pixel, y down.
+
+    Its scan has the points in 64ths of a sample and rounds what it derives from them to whole ones: up the midpoints
+    between two off the curve, to the nearest the points where it cuts an arc. On the long arcs of large text Windows
+    still takes some samples otherwise, whose centres an arc passes within a few hundredths of a sample.
+    """
+    scaled = [((x * CLEARTYPE_SAMPLES, y * rows), on) for (x, y), on in raw]
+    contour = _cut_arcs(from_on_curve(scaled, lambda value: floor(Fraction(value, 2))), _nearest)
+    if contour is None:
+        return None
+    return [(Fraction(x, CLEARTYPE_SAMPLES), Fraction(y, rows), *arc) for x, y, *arc in contour]
+
+
+def _cut_arcs(expanded, rounding):
+    """The contour of ``turning_arcs`` from that of ``from_on_curve``, with ``rounding`` for the points it adds."""
     if expanded is None:
         return None
     contour = []
@@ -156,8 +171,8 @@ def turning_arcs(raw):
             contour.append(point)
             continue
         arcs = [(expanded[i - 1][0], point, expanded[(i + 1) % len(expanded)][0])]
-        for axis in (0, 1):
-            arcs = [piece for arc in arcs for piece in _cut_at_turn(arc, axis)]
+        for axis in (1, 0):
+            arcs = [piece for arc in arcs for piece in _cut_at_turn(arc, axis, rounding)]
         for j, (start, control, end) in enumerate(arcs):
             if j:
                 contour.append(start)
@@ -166,20 +181,20 @@ def turning_arcs(raw):
     return contour
 
 
-def _cut_at_turn(arc, axis):
-    """A quadratic arc as one or two that do not turn along an axis, to 1024ths of a unit."""
+def _cut_at_turn(arc, axis, rounding):
+    """A quadratic arc as one or two that do not turn along an axis."""
     start, control, end = arc
     first, last = control[axis] - start[axis], end[axis] - control[axis]
     if first * last >= 0:
         return [arc]
     other = 1 - axis
     t = Fraction(first, first - last)
-    turn = _fine(start[axis] + first * t)
-    before = start[other] + (control[other] - start[other]) * t
-    after = control[other] + (end[other] - control[other]) * t
+    turn = rounding(start[axis] + first * t)
+    before = rounding(start[other] + (control[other] - start[other]) * t)
+    after = rounding(control[other] + (end[other] - control[other]) * t)
     points = (
-        (turn, _fine(value)) if axis == 0 else (_fine(value), turn)
-        for value in (before, before + (after - before) * t, after)
+        (turn, value) if axis == 0 else (value, turn)
+        for value in (before, rounding(before + (after - before) * t), after)
     )
     before, corner, after = points
     return [(start, before, corner), (corner, after, end)]
@@ -188,6 +203,11 @@ def _cut_at_turn(arc, axis):
 def _fine(value):
     """A coordinate rounded to a 1024th of a unit."""
     return Fraction(round(value * 1024), 1024)
+
+
+def _nearest(value):
+    """A coordinate, y down, rounded to the nearest unit, a half up."""
+    return ceil(value - Fraction(1, 2))
 
 
 def arc_commands(raw):
@@ -711,21 +731,21 @@ def offset_contours(contours, scale, offsets):
     ]
 
 
-def scaled_contours(outline, scale, offsets=None, *, cleartype):
+def scaled_contours(outline, scale, offsets=None, *, rows=None):
     """A FreeType outline in font units, y up, through the driver's ``scale`` as 26.6 contours, y down: see
     ``offset_contours`` and ``scan_contours``."""
     stage = offset_contours(raw_contours(outline), scale, offsets)
     raw = ([(scale.place(x, y), on) for x, y, on in contour] for contour in stage)
-    return scan_contours(raw, cleartype=cleartype)
+    return scan_contours(raw, rows)
 
 
-def device_contours(outline, slant=0, *, cleartype):
+def device_contours(outline, slant=0, *, rows=None):
     """A FreeType outline of 26.6 points, y up, as contours, y down: see ``scan_contours``.
 
     ``slant`` is the 16.16 slope of simulated italic, where the outline is still upright.
     """
     raw = ([((x + fix_mul(y, slant), -y), on) for (x, y), on in contour] for contour in raw_contours(outline))
-    return scan_contours(raw, cleartype=cleartype)
+    return scan_contours(raw, rows)
 
 
 def _dropout_spans(value, axis, crossings, crossings_below, vertices, line, *, closed):

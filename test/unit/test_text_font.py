@@ -183,6 +183,13 @@ def test_committed_direction_fonts_are_reproducible(load_script):
     assert [drawn[0][letter] < 0 for letter in "abcdefg"] == [True, False, True, False, False, True, False]
 
 
+def test_committed_samples_fonts_are_reproducible(load_script):
+    factory = load_script("samples_font.py")
+    for name in factory["FACES"]:
+        data = factory["font_bytes"](name)
+        assert data == factory["font_bytes"](name) == (factory["FONT_DIRECTORY"] / name).read_bytes()
+
+
 def test_committed_composite_font_is_reproducible(load_script):
     factory = load_script("composite_font.py")
     data = factory["font_bytes"]()
