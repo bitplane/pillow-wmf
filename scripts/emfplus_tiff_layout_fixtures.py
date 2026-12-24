@@ -28,6 +28,8 @@ from emfplus_refused_tiff_fixtures import (
     SAMPLES,
     SEPARATED,
     SHORT,
+    STRIP_COUNTS,
+    STRIP_OFFSETS,
     SUBFILE,
     SUBSAMPLING,
     TILE_LENGTH,
@@ -540,6 +542,28 @@ def jpeg_page(kind, channels, extra, strips, entries=()):
     return tiff([(fields, strips)])
 
 
+def strip_place_files():
+    """Samples in planes whose strips have no number of rows, or one that stands for all, beside the right one. Then greys
+    of a few bits with extra samples, of which only the strip of the first plane is listed."""
+    kinds = [
+        (RGB, 8, 3, None, {}),
+        (RGB, 8, 4, STRAIGHT, {}),
+        (GREY, 8, 2, STRAIGHT, {}),
+        (PALETTE, 8, 2, STRAIGHT, {}),
+    ]
+    kinds += [(RGB, 16, 3, None, {}), (RGB, 4, 3, None, {}), (RGB, 1, 3, None, {}), (RGB, 8, 3, None, {"order": ">"})]
+    kinds += [(RGB, 8, 3, None, {"compression": DEFLATE, "pack": stored}), (GREY, 2, 2, STRAIGHT, {})]
+    for in_strip in ((SHORT, [HEIGHT]), None, (LONG, [0xFFFFFFFF]), (SHORT, [0]), (SHORT, [0xFFFF])):
+        for kind, bits, channels, first, options in kinds:
+            yield beside(kind, bits, channels, first, planes=True, entries={ROWS_PER_STRIP: in_strip}, **options)
+    for bits in (1, 2, 3, 4, 8):
+        entries = {STRIP_OFFSETS: (LONG, [8]), STRIP_COUNTS: (LONG, [(WIDTH * bits + 7) // 8 * HEIGHT])}
+        for first in FIRST_EXTRA:
+            yield beside(GREY, bits, 2, first, planes=True, entries=entries)
+        for kind, channels in ((WHITE_IS_ZERO, 2), (None, 2), (GREY, 3), (GREY, 4), (PALETTE, 2), (RGB, 3)):
+            yield beside(kind, bits, channels, STRAIGHT, planes=True, entries=entries)
+
+
 def planes_sheet():
     """On the left, rows of 1 to 8 pixels in samples of 6 bits, of which Windows loses the last in some. On the right,
     tiles of samples in planes and of single ones, each tile wider than the picture; and the light of half steps."""
@@ -692,6 +716,7 @@ def cases():
         ("many-samples", many_sample_files),
         ("more-rgba", more_rgba_files),
         ("float-predictor", float_predictor_files),
+        ("strip-places", strip_place_files),
         ("jpeg-samples", jpeg_files),
     ):
         further = jpeg_scan_cells() if files is jpeg_files else ()
