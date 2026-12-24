@@ -667,13 +667,13 @@ class TransferPreparation:
         placement = Placement.oriented(self._corners(a), (a["src_x"], top, width, height))
         if placement is None:
             raise FailedTransfer
-        # Other calls get the picture from a device context, which has made its colours the display's.
-        depth = layout.depth if name == "stretch_dib" else 32
         colors = tuple(map(layout.with_palette(self.palette.colors()).color, (0, 1)))
         if self.stretch_mode == HALFTONE and copy:
+            # Other calls get the picture from a device context, which has made its colours the display's.
+            depth = layout.depth if name == "stretch_dib" else 32
             indexed = depth <= 8 and layout.compression == 0
             source = SmoothedPicture(picture, depth, colors[0] if indexed else (0, 0, 0))
-        elif self.stretch_mode in (BLACKONWHITE, WHITEONBLACK) and depth == 1 and layout.complete:
+        elif self.stretch_mode in (BLACKONWHITE, WHITEONBLACK) and layout.depth == 1 and layout.complete:
             source = TurnedColors(self._turned_bits(layout, placement), colors, gaps=copy)
         return TurnedTransfer(placement, source, a["rop"])
 
