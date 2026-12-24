@@ -337,7 +337,8 @@ LAYOUTS |= {
 LAYOUTS |= {script: _Script(tags, (_IndicSubstitutions, _IndicPositions), None) for script, tags in INDIC.items()}
 OTHERS = _Script(("DFLT", "latn"))  # Scripts without an entry.
 # For GDI, the scripts whose characters keep their order, and by the newest name of some others their names and tables.
-_IN_ORDER = frozenset(("hebr", "thaa", "thai", "lao "))
+_IN_ORDER = {"armn", "bopo", "cans", "cher", "cyrl", "ethi", "geor", "grek", "hani", "hebr", "kana"}
+_IN_ORDER |= {"lao ", "latn", "lisu", "ogam", "runr", "talu", "thaa", "thai", "yi  "}
 _ITEMS = {tags[0]: (tags, LAYOUTS[script].layouts) for script, tags in INDIC.items()}
 _ITEMS |= {
     "sinh": (("sinh",), LAYOUTS[SINHALA].layouts),

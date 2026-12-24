@@ -207,7 +207,7 @@ class TextPreparation(LanguagePackText):
         # A recording DC records the run in its logical order.
         analysed, parted = analysed and not self.measuring, False
         if analysed:
-            for lack in lacking(characters, face) if face.outline else ():
+            for lack in lacking(characters, face):
                 self.fonts.report_unshaped(request, face, lack)
             run, parted = self._read(run, reversed_reading, fitted=explicit or not oriented)
             if not run.characters:
@@ -325,16 +325,18 @@ class TextPreparation(LanguagePackText):
         args = {"x": x, "y": y, "text": text, "options": options, "advances": advances}
         return replace(self, state=state, plain_face=strike.face)._layout(args, alignment)
 
-    def measure(self, args):
+    def measure(self, args, *, as_windows=False):
         """What a recording DC derives from text output.
 
         Returns the UTF-16 text, the logical advance of each character (the
         explicit advances when given, with ETO_PDY each followed by its rise),
         the exclusive device box the run covers, and the logical and 28.4
-        current position it leaves.
+        current position it leaves. ``as_windows`` leaves out the box of text
+        that another font draws.
         """
         # The covered box is the opaque cell.
-        layout, _ = replace(self, measuring=True, state=replace(self.state, background_mode=OPAQUE)).prepare(args)
+        state = replace(self.state, background_mode=OPAQUE)
+        layout, _ = replace(self, measuring=True, unbounded_fallback=as_windows, state=state).prepare(args)
         text, advances = args["text"], tuple(args.get("advances", ()))
         if isinstance(text, EncodedText):
             request = self._current_font()

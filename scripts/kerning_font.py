@@ -208,6 +208,9 @@ feature kern {
 } kern;
 """
 
+# Hebrew whose letters are narrower at each size than their outlines say, with rules for Latin.
+FITTED_FEATURES = "languagesystem DFLT dflt;\nlanguagesystem latn dflt;\nfeature liga { sub A B by one; } liga;"
+
 MARKS_GLYPHS = {
     ".notdef": (None, 500, (50, 0, 400, 500)),
     "space": (0x20, 300, None),
@@ -977,6 +980,34 @@ feature blwm { script khmr; pos base [kka kro circle] <anchor 300 -20> mark @KHM
 HEBREW_BITS = {"unicode": 0b1 | 1 << 11 | 1 << 31, "pages": 0b100001}
 
 
+def fitted_font_bytes(family="Pillow WMF Hebrew Fitted", *, instructed=False):
+    """A font for Hebrew with other widths on the device: four fifths of the scaled ones by a table for each size, or
+    three pixels less by the letters' instructions."""
+    from fontTools.ttLib import TTFont, newTable
+    from fontTools.ttLib.tables.ttProgram import Program
+
+    data = font_bytes(family, HEBREW_GLYPHS, FITTED_FEATURES, **HEBREW_BITS)
+    with TTFont(BytesIO(data), recalcTimestamp=False) as font:
+        font["head"].flags |= 0x10
+        if instructed:
+            for name in ("alef", "bet"):
+                glyph = font["glyf"][name]
+                glyph.program = Program()
+                # The advance's point follows those of the outline and the origin.
+                glyph.program.fromAssembly(["SVTCA[1]", f"PUSHW[] {len(glyph.coordinates) + 1} -192", "SHPIX[]"])
+            font["maxp"].maxSizeOfInstructions, font["maxp"].maxStackElements = 8, 2
+        else:
+            table = font["hdmx"] = newTable("hdmx")
+            table.version = 0
+            table.hdmx = {
+                size: {name: round(advance * size * 0.8 / 1000) for name, (advance, _) in font["hmtx"].metrics.items()}
+                for size in range(6, 101)
+            }
+        data = BytesIO()
+        font.save(data)
+    return data.getvalue()
+
+
 def hebrew_font_bytes():
     return font_bytes(HEBREW, HEBREW_GLYPHS, HEBREW_FEATURES, **HEBREW_BITS)
 
@@ -1543,6 +1574,8 @@ STOCK = {
 FILES = {
     "kerning.ttf": font_bytes,
     "hebrew.ttf": hebrew_font_bytes,
+    "hebrew-fitted.ttf": fitted_font_bytes,
+    "hebrew-instructed.ttf": lambda: fitted_font_bytes("Pillow WMF Hebrew Instructed", instructed=True),
     "marks.ttf": marks_font_bytes,
     "plain-marks.ttf": plain_marks_font_bytes,
     "any-marks.ttf": any_marks_font_bytes,

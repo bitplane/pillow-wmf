@@ -995,9 +995,9 @@ class RasterContext(ExecutionContext[DrawingState]):
     def language_pack_draws(self, args):
         return self._text_preparation().language_pack_draws(args)
 
-    def measure_text(self, args):
+    def measure_text(self, args, *, as_windows=False):
         """What a recording DC derives from text output; see ``TextPreparation.measure``."""
-        return self._text_preparation().measure(args)
+        return self._text_preparation().measure(args, as_windows=as_windows)
 
     def _apply_set_font_xform(self, call, prepared, result):
         # A DC field, not saved by SaveDC: playback sets and clears it per record.

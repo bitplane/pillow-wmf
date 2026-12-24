@@ -186,6 +186,7 @@ PROBES = {
     "universal-more": Probe("probe-windows-universal-more.py", ("--output", "universal-more"), "universal-more"),
     "western": Probe("probe-windows-western.py", ("--output", "western"), "western"),
     "installed-fonts": Probe("probe-windows-installed-fonts.py", ("--output", "installed-fonts"), "installed-fonts"),
+    "shaped-text": Probe("probe-windows-shaped-text.py", ("--output", "shaped-text"), "shaped-text"),
     "vertical-faces": Probe("probe-windows-vertical-faces.py", ("--output", "vertical-faces"), "vertical-faces"),
     "postscript-text": Probe("probe-windows-postscript-text.py", ("--output", "postscript-text"), "postscript-text"),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),

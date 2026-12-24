@@ -388,6 +388,8 @@ class SizedFace:
             sideways(linear) if upright else linear,
             embolden=self.text.wider,
             natural=self.natural,
+            oblique=self.text.italic,
+            upright=upright,
         )
         if found is None:
             return self._design_measures()

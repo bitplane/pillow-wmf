@@ -93,7 +93,8 @@ class Item:
     An item GDI draws as characters holds its ``text``; ``strike`` is the
     realized face it draws in. ``trailing`` glyphs lie at the far ends of
     their cells, as those read right to left do. An item ``alone`` is drawn
-    in a call of its own whatever lies beside it.
+    in a call of its own whatever lies beside it. One is ``ruled`` whose
+    letters need no layout but have rules in the face.
     """
 
     backward: bool
@@ -112,6 +113,7 @@ class Item:
     width: int = 0
     trailing: bool | None = None
     alone: bool = False
+    ruled: bool = False
 
     def __post_init__(self):
         if self.trailing is None:

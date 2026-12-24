@@ -395,7 +395,8 @@ class Recorder(TraceContext):
     Explicit palette entries, which draw black, stay explicit. With
     ``as_windows`` they don't, as when Windows records, and a replay draws them
     in their colours. It then also leaves out brushes of 16 and 32 bits with
-    DIB_PAL_INDICES, and the bounds of such a transfer of 32 bits.
+    DIB_PAL_INDICES, and the bounds of such a transfer of 32 bits and of text that
+    another font draws in part.
     """
 
     scale_rounding = staticmethod(float32)
@@ -974,7 +975,9 @@ class Recorder(TraceContext):
             return
         if options & ETO_PDY and not advances:
             return  # The call fails.
-        units, advances, box, position, fixed_position = self._text_context(state).measure_text(a)
+        units, advances, box, position, fixed_position = self._text_context(state).measure_text(
+            a, as_windows=self._as_windows
+        )
         bounds = None
         if box is not None:
             left, top = _pixel(box[:2])

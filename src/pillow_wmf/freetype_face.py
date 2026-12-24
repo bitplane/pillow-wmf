@@ -214,7 +214,7 @@ def dropout_control(data, index, glyph, across, down, *, rotated=False, stretche
     return {"dropout": True, "stubs": stubs, "smart": smart}
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=32)  # One for each font of a document, most often.
 def _deciding(data, index, rotated, stretched, sized):
     """A face for ``dropout_control`` alone, whose lock guards it, or None if no program asks for dropout control."""
     try:

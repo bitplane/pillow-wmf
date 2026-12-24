@@ -142,9 +142,9 @@ def test_pictures_play_with_the_fonts_installed_for_them():
         assert len(graphics.image.getcolors(1 << 16)) > 1
     # Fixtures have no smoothed edges: only their colours and those mixed from translucent ones.
     # The sheets of brushes have many. Smoothed text in them is clipped to where it has no edges.
-    # Those of hints, synthetic styles and the lean of upright characters are about smoothing.
+    # Those of hints, synthetic styles, the lean of upright characters and turned ink are about smoothing.
     for name, source in fixtures:
-        if name.endswith(("-brushes", "-hints", "-synthetic", "-upright-lean", "-upright-smooth")):
+        if name.endswith(("-brushes", "-hints", "-synthetic", "-upright-lean", "-upright-smooth", "-ink-turned")):
             continue
         graphics = Graphics(128, 128, fonts=fonts)
         play(emf.Metafile.from_bytes(source), graphics)

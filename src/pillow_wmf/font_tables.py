@@ -62,8 +62,16 @@ def style_location(font: TTFont, number: int) -> dict[str, float]:
     }
 
 
+# The most glyphs that the layout tables of a font may name, and as how many each list of them counts by itself. A few
+# bytes can name a range of any length, and lists may share their bytes, but each time they are read they take memory.
+# The largest among 2000 fonts come to about a million.
+MOST_NAMED, LIST = 1 << 23, 32
+
+
 class NumberedFont(TTFont):
     """A font whose glyphs have their numbers for names."""
+
+    _named = 0
 
     def getGlyphOrder(self):
         return range(self.getGlyphCount())
@@ -72,6 +80,9 @@ class NumberedFont(TTFont):
         return glyphID
 
     def getGlyphNameMany(self, lst):
+        self._named += LIST + len(lst)
+        if self._named > MOST_NAMED:
+            raise TTLibError("The layout tables name too many glyphs")
         return lst
 
     def getGlyphID(self, glyphName):
