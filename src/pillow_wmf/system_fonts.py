@@ -23,7 +23,7 @@ from .font import FontFace, StyledFace
 from .font_family import FontNames, Member, family_name
 from .font_tables import NumberedFont, character_ranges, font_number, has_symbol_map, post_header, reading_font
 from .font_variations import NamedStyle, named_styles
-from .font_weight import font_bold_from, simulates_bold, weight_cost
+from .font_weight import font_bold_from, mapper_slant_cost, mapper_weight_cost, simulates_bold, weight_cost
 from .gdi import UnsupportedOperation
 from .objects import FontRequest, FormatFont
 from .text import (
@@ -247,9 +247,8 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
             bold_from=font_bold_from(font),
             names=None if named else names,
         )
-        styles = {}
-        for style in named:
-            entry = replace(
+        styles = tuple(
+            replace(
                 face,
                 index=index | style.number << 16,
                 family=style.family(family),
@@ -260,9 +259,11 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
                 names=names,
                 style=style,
             )
-            styles.setdefault((entry.family, entry.weight, entry.italic), entry)
+            for style in named
+        )
         # Windows lists the styles alone. Here the default design stays if none of them is called what it is.
-        return tuple({(family, face.weight, face.italic): face, **styles}.values())
+        own = family, face.weight, face.italic
+        return styles if own in ((style.family, style.weight, style.italic) for style in styles) else (face, *styles)
 
 
 def catalogue(paths):
@@ -466,6 +467,18 @@ class SystemFontCollection(FontCollection):
     def _listed_faces(self):
         return (entry for entry in self.inventory if entry.member is not None)
 
+    def face_alike(self, face, weight):
+        found = face if weight == face.member.weight else self.alike(face)[weight]
+        return self._load(found) or face if isinstance(found, InstalledFace) else found
+
+    def slanted_alike(self, face, request):
+        family, italic = face.family.casefold(), bool(request.italic)
+        for entry in () if face.italic == italic else self._ranked(request):
+            named = entry.family.casefold() == family and entry.italic == italic and not entry.raster
+            if named and (found := self._load(entry)):
+                return found
+        return face
+
     def _name(self, request):
         """The family to look for: the requested one, or for the name of vertical faces the one that has them."""
         name = self.face_name(request)
@@ -504,6 +517,8 @@ class SystemFontCollection(FontCollection):
             return (
                 preference,
                 face.category != category,
+                mapper_weight_cost(face.weight, weight, bold_from=face.bold_from)
+                + mapper_slant_cost(face.italic, italic),
                 face.italic != italic,
                 weight_cost(face.weight, weight, bold_from=face.bold_from),
                 name,
