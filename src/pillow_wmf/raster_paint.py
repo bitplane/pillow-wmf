@@ -639,7 +639,7 @@ class RasterPainter:
         if layout.background is not None:
             self.text_contour(layout.background, self.state.background_color, rectangle, options)
         surface = (0, 0, self._width, self._height)
-        given = rectangle if options & ETO_CLIPPED else surface
+        given, limited = rectangle if options & ETO_CLIPPED else surface, options
         drawn = set()
         backgrounds = [rectangle] * bool(options & ETO_OPAQUE)
         if layout.background is not None and _upright(layout.background):
@@ -653,6 +653,7 @@ class RasterPainter:
         for left, top, glyph in chain.from_iterable(
             _string_ink(string, self._width, self._height) for string in strings
         ):
+            rectangle, options = given, limited
             if glyph.smoothing == "gray" and any(_within(glyph, left, top, box) for box in backgrounds):
                 glyph = replace(glyph, smoothing="opaque gray")
             if glyph.clip is not None:
