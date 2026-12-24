@@ -19,18 +19,20 @@ from .binary import FormatError
 from .font_scaler import fix
 from .font_tables import OutlineExtractor, font_number, reading_font, style_location
 from .postscript_outline import PlainOutline
+from .smoothing import GRAY_SAMPLES
 
 # The widths of hints for a single edge: the lower of something, or the upper.
 LOWER_EDGE, UPPER_EDGE = -21, -20
 # From this far up or to the right, smoothing keeps the far edge of a stem sharp and not the near one.
-FAR = 190
+FAR = 200
 # Where stems are moved, points lie on parts of a pixel; this many come closest to Windows' pictures.
 STEPS = 128
 # Without smoothing, stems that are wider than a usual width by less than this part of a pixel are drawn as wide.
 CLOSE = Fraction(27, 40)
 LEAST = Fraction(1, 1 << 20)
-# With smoothing, glyphs of fewer pixels a unit than this keep nothing of what lies beyond a flat edge.
-SMOOTH_SCALE = Fraction(41, 1000)
+# With smoothing, round letters are as high as flat ones from the first of these scales, in pixels a unit, until they
+# would be higher by a pixel or the second is reached, which is between 0.067 and 0.071.
+FLAT_SCALE, ROUND_SCALE = Fraction(41, 1000), Fraction(7, 100)
 
 
 class Stems(NamedTuple):
@@ -96,15 +98,15 @@ class Zones:
         for low, high in self.tops if top else self.bottoms:
             if not low - self.fuzz <= edge <= high + self.fuzz:
                 continue
-            if scale < (SMOOTH_SCALE if smoothed else self.scale):
+            if scale < (FLAT_SCALE if smoothed else self.scale):
                 return _nearest(high * scale)
             flat, beyond = (low, edge - low) if top else (high, high - edge)
-            base, place = _nearest(flat * scale), _nearest(edge * scale)
-            if smoothed:
+            base, further = _nearest(flat * scale), _nearest(beyond * scale)
+            if smoothed and scale < ROUND_SCALE and beyond * scale < 1:
                 return base
-            if beyond < self.shift:
-                return place
-            return max(place, base + 1) if top else min(place, base - 1)
+            if beyond >= self.shift:
+                further = max(further, 1)
+            return base + further if top else base - further
         return None
 
 
@@ -117,30 +119,23 @@ class StemGrid:
 
     def __init__(self, stems, scale, zones, widths, groups, smoothed):
         self._scale, self._widths, self._smoothed = Fraction(scale, 0x10000), widths, smoothed
-        placed = (self._placed(low, high, zones, smoothed) for low, high in sorted(stems))
-        self._stems = [stem for stem in placed if stem is not None]
+        self._stems = sorted(filter(None, (self._placed(low, high, zones) for low, high in stems)))
         for group in groups:
             self._space(sorted(group))
 
-    def _placed(self, low, high, zones, smoothed):
+    def _placed(self, low, high, zones):
         """A stem's edges in font units, and where they go."""
         scale, bottom, top = self._scale, None, None
-        if zones is not None:
-            if high - low not in (LOWER_EDGE, UPPER_EDGE):
-                bottom, top = (
-                    zones.aligned(low, scale, top=False, smoothed=smoothed),
-                    zones.aligned(high, scale, top=True, smoothed=smoothed),
-                )
-            elif high - low == LOWER_EDGE:
-                low, bottom = high, zones.aligned(high, scale, top=False, smoothed=smoothed)
-            else:
-                high, top = low, zones.aligned(low, scale, top=True, smoothed=smoothed)
+        if high - low in (LOWER_EDGE, UPPER_EDGE):
+            return self._lone(high, zones, top=False) if high - low == LOWER_EDGE else self._lone(low, zones, top=True)
         if high <= low:
-            place = bottom if bottom is not None else top
-            return None if high < low or place is None else (low, high, Fraction(place), Fraction(place))
+            return None
+        if zones is not None:
+            bottom = zones.aligned(low, scale, top=False, smoothed=self._smoothed)
+            top = zones.aligned(high, scale, top=True, smoothed=self._smoothed)
         width = (high - low) * scale
-        pixels = _nearest((high - low if smoothed else self._usual(high - low)) * scale)
-        if not smoothed:
+        pixels = _nearest((high - low if self._smoothed else self._usual(high - low)) * scale)
+        if not self._smoothed:
             pixels = max(1, pixels)
         if bottom is not None:
             start = bottom
@@ -149,11 +144,19 @@ class StemGrid:
         else:
             start = _nearest(((low + high) * scale - pixels) / 2)
         end = start + pixels
-        if not smoothed:
+        if not self._smoothed:
             return low, high, Fraction(start), Fraction(end)
         if bottom is None and (top is not None or low >= FAR):
             return low, high, end - width, Fraction(end)
         return low, high, Fraction(start), start + width
+
+    def _lone(self, edge, zones, *, top):
+        """An edge without a stem goes to the nearest row of pixels, or of samples with smoothing."""
+        place = zones and zones.aligned(edge, self._scale, top=top, smoothed=self._smoothed)
+        if place is None:
+            finer = GRAY_SAMPLES if self._smoothed else 1
+            place = Fraction(_nearest(edge * self._scale * finer), finer)
+        return edge, edge, Fraction(place), Fraction(place)
 
     def _usual(self, width):
         """The usual width of the font's stems that a stem is wider than by less than a pixel or so, or its own."""
@@ -268,7 +271,7 @@ class _Points:
     """A pen that has the points of an outline, each with its stems."""
 
     def __init__(self, draw):
-        self._draw, self._nested, self._moved = draw, False, (0, 0)
+        self._draw, self._nested, self._moved, self._own = draw, False, (0, 0), None
         self.points, self.stems = [], Stems()
 
     def curveTo(self, *points):
@@ -288,7 +291,9 @@ class _Points:
         start, self.stems = len(self.points), Stems()
         self._draw(name, self)
         right, up = self._moved
-        self.points[start:] = (
+        if self._own is None:
+            self._own = start
+        added = [
             (
                 point,
                 Stems(
@@ -299,7 +304,9 @@ class _Points:
                 ),
             )
             for point, stems in self.points[start:]
-        )
+        ]
+        del self.points[start:]
+        self.points[self._own : self._own] = added  # FreeType draws the accent, which comes last, first.
         self._nested, self._moved = False, (0, 0)
 
 
