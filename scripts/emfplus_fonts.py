@@ -87,6 +87,7 @@ STRING_FONTS = [
         "deletions.ttf",
         "specials.ttf",
         "gaps.ttf",
+        "spaced-inked.ttf",
         "hangul.ttf",
         "syriac.ttf",
         "syriac-arabic.ttf",
@@ -154,9 +155,16 @@ STRING_FONTS = [
         "tilt-regular.ttf",
         "tilt-italic.ttf",
         "tilt-semibold-italic.ttf",
+        "made-regular.ttf",
+        "made-oblique.ttf",
+        "made-bold-italic.ttf",
+        "fine-regular.ttf",
+        "fine-oblique.ttf",
+        "fine-bold-italic.ttf",
         "layout-rounded.ttf",
         "cff.otf",
         "cff-stems.otf",
+        "direction-curves.otf",
     )
 ]
 LINK_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"
@@ -164,6 +172,7 @@ PREFIX = "Pillow WMF reference: "
 IID_FACTORY = "b859ee5a-d838-4b5b-a2e8-1adc7d93db48"
 IID_LOCAL_LOADER = "b2d9f3ec-c9fe-4a11-a2ec-d86208f7c0a2"
 PATIENCE = 10  # Seconds to wait for GDI.
+LISTING_PATIENCE = 60  # Seconds to wait for DirectWrite.
 
 
 def metafile_families(source: bytes) -> set[str]:
@@ -360,6 +369,15 @@ def wrong_files(paths, write) -> dict[str, list[Path]]:
     }
 
 
+def wait_for_directwrite(paths, write) -> None:
+    """Return once DirectWrite lists all font files in their families. It raises RuntimeError if it does not in time."""
+    end = time.monotonic() + LISTING_PATIENCE
+    while wrong := wrong_files(paths, write):
+        if time.monotonic() > end:
+            raise RuntimeError(f"DirectWrite does not find these fonts where they are: {wrong}")
+        time.sleep(0.5)
+
+
 @contextmanager
 def installed_fonts(paths):
     """Let GDI+ find fonts by name in this process, and give the families it finds in the files intended.
@@ -376,12 +394,12 @@ def installed_fonts(paths):
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, KEY, 0, winreg.KEY_ALL_ACCESS) as key:
         _forget(key)
         try:
-            for path in paths:
-                winreg.SetValueEx(key, f"{PREFIX}{path.stem} (TrueType)", 0, winreg.REG_SZ, str(path))
+            for number, path in enumerate(paths):
+                # The number keeps files of the same name apart, as one value would replace the other.
+                winreg.SetValueEx(key, f"{PREFIX}{number} {path.name} (TrueType)", 0, winreg.REG_SZ, str(path))
             # While this factory lives, GDI+ gets the same one with the same collection.
             with DirectWrite() as write:
-                if wrong := wrong_files(paths, write):
-                    raise RuntimeError(f"DirectWrite does not find these fonts where they are: {wrong}")
+                wait_for_directwrite(paths, write)
                 yield frozenset().union(*map(font_families, paths))
         finally:
             _forget(key)
