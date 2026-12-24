@@ -2,10 +2,10 @@
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
-from functools import lru_cache, partial
+from functools import lru_cache, partial, reduce
 from struct import pack, pack_into, unpack_from
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from .binary import FormatError, ResourceLimitError
 from .budget import charge_bitmap_work
@@ -48,11 +48,9 @@ class RGBBitmap(Source):
 
     def monochrome(self) -> "RGBBitmap":
         """Keep what is exactly white and make the rest black, as GDI converts colours to a monochrome bitmap."""
-        pixels = bytearray(len(self.pixels))
-        for i in range(0, len(self.pixels), 3):
-            if self.pixels[i : i + 3] == b"\xff\xff\xff":
-                pixels[i : i + 3] = b"\xff\xff\xff"
-        return RGBBitmap(self.width, self.height, bytes(pixels))
+        planes = Image.frombytes("RGB", (self.width, self.height), self.pixels).split()
+        white = reduce(ImageChops.darker, planes).point(lambda value: 255 * (value == 255))
+        return RGBBitmap(self.width, self.height, Image.merge("RGB", (white,) * 3).tobytes())
 
 
 def encode_dib24(bitmap: RGBBitmap, *, top_down: bool = False) -> BitmapData:

@@ -121,12 +121,14 @@ on:
           - arabic-layout
           - arabic-unrealized
           - bidi
+          - indic
           - emfplus-recording
           - emfplus-text
           - emfplus-codecs
           - emfplus-dc-target
           - missing-styles
           - damaged-recording
+          - opengl
   push:
     branches: [master]
     paths:

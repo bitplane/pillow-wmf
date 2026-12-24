@@ -145,6 +145,11 @@ _COMPLEX_SYMBOLS = frozenset("ˆ˜΄΅·―†‡⁄∞∩≡■─│┌┐└�
 _code_page_characters = None
 
 
+def private_use(codepoint) -> bool:
+    """Whether each font gives a character a meaning of its own."""
+    return 0xE000 <= codepoint <= 0xF8FF or codepoint >= 0xF0000
+
+
 def language_flags(character):
     """GDI's script flags for a character, or None outside its single-byte code pages.
 
@@ -169,7 +174,7 @@ def language_flags(character):
             return COMPLEX
         if 0xFE70 <= codepoint < 0xFEFF:
             return 0
-        if 0xE000 <= codepoint < 0xF900:
+        if private_use(codepoint):
             return NEUTRAL
     kind = unicodedata.bidirectional(character)
     if kind == "L" or (kind == "EN" and not "0" <= character <= "9") or character == "₫":

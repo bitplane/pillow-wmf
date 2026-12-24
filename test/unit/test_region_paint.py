@@ -25,6 +25,16 @@ def test_band_difference_matches_set_subtraction():
             assert difference.contains(x, y) == (first.contains(x, y) and not second.contains(x, y))
 
 
+def test_a_region_of_runs_is_that_of_their_rectangles():
+    random = Random(508)
+    for _ in range(100):
+        rows = [sorted(random.sample(range(12), 2 * random.randrange(4))) for _ in range(6)]
+        rows[2] = rows[1]
+        runs = [(y, *row[at : at + 2]) for y, row in enumerate(rows) for at in range(0, len(row), 2)]
+        rectangles = [(start, y, end, y + 1) for y, start, end in runs]
+        assert RegionMask.from_runs(runs) == RegionMask.from_rectangles(rectangles)
+
+
 @pytest.mark.parametrize("width,height", ((1, 1), (2, 3), (8, 9), (Fraction(3, 2), Fraction(5, 2))))
 def test_frame_is_complement_dilation_not_individual_rectangle_outlines(width, height):
     region = RegionMask.from_rectangles(((0, 0, 12, 4), (0, 4, 4, 12), (8, 4, 12, 12), (0, 12, 12, 16)))

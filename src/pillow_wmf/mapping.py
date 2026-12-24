@@ -454,21 +454,6 @@ class Mapping:
             lb = lb[0] - x0, lb[1] - y0
         return lt, rt, (rt[0] + lb[0] - lt[0], rt[1] + lb[1] - lt[1]), lb
 
-    def logical_from_fixed(self, x: int, y: int) -> tuple[float, float]:
-        """The exact logical point a 28.4 device point maps back to."""
-        x, y = x / 16, y / 16
-        if self.rotated:
-            m11, m12, m21, m22, dx, dy = self.device_world
-            x, y = x - dx, y - dy
-            det = m11 * m22 - m12 * m21
-            if not det or not isfinite(det):
-                return 0.0, 0.0  # GDI cannot invert the transform.
-            return (x * m22 - y * m21) / det, (y * m11 - x * m12) / det
-        return tuple(
-            (value - origin) / scale if scale else 0.0
-            for value, (scale, origin) in zip((x, y), self._transform(), strict=True)
-        )
-
     def device_logical_point(self, x: int, y: int) -> tuple[int, int]:
         """GDI's device-to-logical mapping of a whole pixel; see ``fixed_logical_point``."""
         return self.fixed_logical_point(x * 16, y * 16)

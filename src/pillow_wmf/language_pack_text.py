@@ -15,6 +15,7 @@ from .bitmap_font import (
 from .complex_text import HANGUL, itemize_letters
 from .constants import (
     GM_ADVANCED,
+    TA_RIGHT,
     TA_RTLREADING,
     TA_UPDATECP,
     TRANSPARENT,
@@ -261,7 +262,7 @@ class LanguagePackText(TextRuns):
             (abs(sx), abs(sy)),
             characters=characters,
             advanced=self.mapping.graphics_mode == GM_ADVANCED,
-            aspect=self.font_aspect(),
+            aspect=self.font_aspect(request, face),
         )
         scale = abs(Fraction(sx))
         along, _ = self.baseline_scales(request)
@@ -295,15 +296,17 @@ class LanguagePackText(TextRuns):
         return widths
 
     def _vector_character_widths(self, request, face, characters, blanks=frozenset()):
-        """Each character's logical width, as GetCharWidth reports it: the upright advance over the page scale.
+        """Each character's logical width, as GetCharWidth reports it: the advance over the page scale.
 
-        GM_ADVANCED realizes the font in logical units, whatever the world
-        transform.
+        That is the advance of the turned font where its glyphs turn with
+        the baseline, and of the upright one where they do not. GM_ADVANCED
+        realizes the font in logical units, whatever the world transform.
         """
         upright = replace(request, escapement=0, orientation=0)
         if self._compatible_text():
             sx, sy = self.mapping.linear_scale
-            strike = self.fonts.layout_font(upright, face, (abs(sx), abs(sy)), characters=characters).primary
+            measured = upright if (request.escapement - request.orientation) % 3600 else request
+            strike = self.fonts.layout_font(measured, face, (abs(sx), abs(sy)), characters=characters).primary
             scale = abs(Fraction(sx))
         else:
             strike = self.fonts.layout_font(upright, face, (1, 1), characters=characters, advanced=(1, 0, 0, 1)).primary
@@ -420,11 +423,12 @@ class LanguagePackText(TextRuns):
 
     def _language_pack_end(self, request, face, total, vertical):
         """The logical end vector of the language pack's space of width W, as GetCurrentPositionEx reports it."""
+        # A mirrored DC holds TA_LEFT as TA_RIGHT, so there the space moves the position the other way.
+        held, sign = (vertical | TA_RIGHT, -1) if self.mapping.rtl else (vertical, 1)
         measured = self._oriented_vector_text(
-            request, face, " ", None, self.mapping.fixed_point(0, 0), vertical | TA_UPDATECP, (total,)
+            request, face, " ", None, self.mapping.fixed_point(0, 0), held | TA_UPDATECP, (total,)
         )
-        # GetCurrentPositionEx floors the exact logical point of the 28.4 position.
-        return tuple(math.floor(value) for value in self.mapping.logical_from_fixed(*measured.fixed_position))
+        return tuple(sign * value for value in self.mapping.text_end(measured.fixed_position))
 
     def _recorded_language_pack_text(
         self, request, face, characters, reversed_reading, origin, fixed_origin, alignment, advances

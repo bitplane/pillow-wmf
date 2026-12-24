@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from struct import pack, unpack_from
 
+from PIL import Image
+
 from .binary import ResourceLimitError
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS, DIBLayout, RejectedBitmap, RGBBitmap
 from .limits import largest_bitmap
@@ -110,13 +112,9 @@ class Bitmap16Layout:
 
 def monochrome_layout(bitmap: RGBBitmap) -> Bitmap16Layout:
     """The monochrome device bitmap of an image in black and white."""
-    stride, width = _word_stride(bitmap.width), bitmap.width
-    data = bytearray(stride * bitmap.height)
-    for at, value in enumerate(bitmap.pixels[::3]):
-        if value:
-            y, x = divmod(at, width)
-            data[y * stride + (x >> 3)] |= 0x80 >> (x & 7)
-    return Bitmap16Layout(width, bitmap.height, 1, stride, bytes(data), 0, device=1, complete=True)
+    stride, size = _word_stride(bitmap.width), (bitmap.width, bitmap.height)
+    bits = Image.frombytes("L", size, bitmap.pixels[::3]).point(lambda value: 255 * (value > 0), "1")
+    return Bitmap16Layout(*size, 1, stride, bits.tobytes("raw", "1", stride), 0, device=1, complete=True)
 
 
 def read_bitmap16(bitmap, *, native_pattern=False, max_pixels=DEFAULT_MAX_BITMAP_PIXELS):

@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+from fontTools.ttLib import TTFont
 from PIL import ImageChops
 
 from pillow_wmf import Font, FontCollection, FontFace, RasterContext, SystemFontCollection
@@ -219,6 +220,32 @@ def test_what_no_face_has_is_the_missing_glyph_and_reported():
     assert not installed.substitutions
     assert _same(_picture(installed, "\u4e00", turned), missing)
     assert [s.reason for s in installed.substitutions] == ["missing glyph"]
+
+
+@pytest.mark.parametrize("transform", [(1, 0, 0, 1), *TRANSFORMS.values()], ids=["level", *TRANSFORMS])
+def test_only_a_named_link_lends_characters_for_private_use(transform, tmp_path):
+    """An installed font that covers such a character means something else by it, even one that lends the run others."""
+    icon, icons = "\uf090", tmp_path / "icons.ttf"
+    with TTFont(FONTS / "fallback-link.ttf") as font:
+        for table in font["cmap"].tables:
+            table.cmap[ord(icon)] = table.cmap[ord(KANA)]
+        font.save(icons)
+    base, link = _face("fallback.ttf"), FontFace.from_path(icons)
+    missing = _picture(FontCollection([base]), icon, transform)
+    kana = _picture(_linked(), KANA, transform)
+    assert not _same(missing, kana)
+    named = FontCollection([base, link], fallbacks={BASE: (LINK,)})
+    assert _same(_picture(named, icon, transform), kana)
+
+    installed = SystemFontCollection(paths=[FONTS / "fallback.ttf", icons])
+    assert _same(_picture(installed, icon, transform), missing)
+    assert [s.reason for s in installed.substitutions] == ["missing glyph"]
+    beside = _picture(installed, icon + KANA, transform)
+    assert _same(
+        beside,
+        _picture(FontCollection([base, _face("fallback-link.ttf")], fallbacks={BASE: (LINK,)}), icon + KANA, transform),
+    )
+    assert [s.reason for s in installed.substitutions] == ["missing glyph", "glyph coverage"]
 
 
 def test_only_what_no_face_has_is_refused():

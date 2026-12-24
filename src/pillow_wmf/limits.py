@@ -83,6 +83,9 @@ FILE_SHARE = 1 << 14
 RECORD_SHARE = 1 << 16
 # The bytes that the clips of saved states may take for each of those points.
 KEPT_BYTES = 160
+# The points and runs of outlines that a picture keeps to draw them again, of up to about 150 bytes each.
+KEPT_POINTS = 1 << 17
+KEPT_ENTRY = 8  # What each outline takes besides them.
 MAX_CURVE_POINTS = 65_536
 MAX_FILTER_TAPS = 65_536
 # Source pixels one context may read, as a multiple of the largest bitmap it
@@ -99,8 +102,14 @@ FILTERED_PIXEL_WORK = 4
 PAINTED_PIXEL_WORK = 4
 POINT_WORK = 800
 SAMPLED_PIXEL_WORK = 64
-# What a painted pixel counts as: solid runs cost next to nothing, a filtered source pixel several times as much.
+# What a painted pixel counts as: this many of a solid run count as one, fewer if they are mixed
+# with what is there. Finding and starting a run takes longer than most of them.
 SOLID_RUN = 64
+MIXED_RUN = 16
+RUN_WORK = 12
+# An edge of a polygon on each row that it passes.
+EDGE_WORK = 4
+# A filtered source pixel takes several times as much.
 FILTERED_PAINT = 8
 # Geometry points that each kashida filling a justified Arabic run counts as.
 KASHIDA_WORK = 16

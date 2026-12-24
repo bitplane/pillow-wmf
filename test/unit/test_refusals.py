@@ -59,7 +59,7 @@ REFUSALS = {
     ): "caller choice: Pillow without ImageCms cannot convert CMYK or CIELab colours",
     # The refusal an image's first decoding gave, kept with the image and raised again.
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
-    ("emfplus/inks.py", "Ink._image", "Texture brushes with {}"): WRAPPED,
+    ("emfplus/inks.py", "PatternInk._image", "Texture brushes with {}"): WRAPPED,
     (
         "emfplus/jpeg_files.py",
         "read_jpeg",

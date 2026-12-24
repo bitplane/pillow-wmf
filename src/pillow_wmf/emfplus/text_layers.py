@@ -13,7 +13,7 @@ from .antialias import Grid
 from .areas import Area, Box
 from .blending import SAMPLES, divide_255
 from .glyphs import Smoothing
-from .inks import Ink
+from .inks import Ink, PatternInk, SolidInk
 
 DEFAULT_CONTRAST, HIGHEST_CONTRAST = 4, 12
 SCAN_WORK = 10  # Of a byte of the mask of a text.
@@ -30,24 +30,21 @@ _BLANKS = re.compile(rb"\0+")
 
 @dataclass(frozen=True)
 class Layer:
-    """Pixels of one colour, 0xAARRGGBB, to draw before those of the next layer.
+    """Pixels of one brush, to draw before those of the next layer.
 
     The runs are those of a shape, with ``grid`` as in ``Graphics.paint``. With a
     ``contrast`` they are of ClearType, which has a coverage for each channel.
 
-    GDI+ blends the whole box around the glyphs of a text. A layer without
-    opacity has the pixels of it that no glyph covers. They can change over a
-    translucent picture.
-
-    With an ``ink`` the pixels are those of that brush. The runs are the ones that
-    GDI+ asks it for, and have a coverage for each pixel in ClearType.
+    GDI+ blends the whole box around the glyphs of a text. A layer in a colour
+    without opacity has the pixels of it that no glyph covers. They can change
+    over a translucent picture. The runs of a ``PatternInk`` are the ones that
+    GDI+ asks it for.
     """
 
     runs: Iterable
-    color: int
+    ink: Ink
     grid: Grid | None = None
     contrast: int | None = None
-    ink: Ink | None = None
 
 
 def contrast_alpha(coverage: int, full: int, contrast: int) -> int:
@@ -121,7 +118,7 @@ def limited_contrast(contrast: int, smoothing: Smoothing) -> int:
     return HIGHEST_CONTRAST if smoothing is Smoothing.CLEAR_TYPE else DEFAULT_CONTRAST
 
 
-def inked_layer(glyphs, area: Area, smoothing: Smoothing, contrast: int, ink: Ink) -> Layer:
+def pattern_layer(glyphs, area: Area, smoothing: Smoothing, contrast: int, ink: PatternInk) -> Layer:
     """Glyphs in the pixels of a brush that is not a solid one, which GDI+ draws in another way.
 
     Without smoothing it asks for each piece of a row of a glyph, and with gray
@@ -130,7 +127,7 @@ def inked_layer(glyphs, area: Area, smoothing: Smoothing, contrast: int, ink: In
     ClearType is the same as for a colour, and asks for whole rows of the box.
     """
     if smoothing is Smoothing.CLEAR_TYPE:
-        return Layer(_rows_of_box(merged_glyphs(glyphs, area.box, smoothing), area, ink), 0, contrast=contrast, ink=ink)
+        return Layer(_rows_of_box(merged_glyphs(glyphs, area.box, smoothing), area, ink), ink, contrast=contrast)
     spans = []
     for x, top, mask in glyphs:
         width, pixels = mask.size[0], mask.pixels
@@ -145,19 +142,19 @@ def inked_layer(glyphs, area: Area, smoothing: Smoothing, contrast: int, ink: In
     if smoothing is Smoothing.NONE:
         # The rows of all glyphs take turns.
         spans = sorted((span[:3] for span in spans), key=lambda span: span[0])
-        return Layer(_begun(spans, ink), 0, ink=ink)
+        return Layer(_begun(spans, ink), ink)
     shares = [contrast_alpha(level, LEVELS, contrast) for level in range(LEVELS + 1)]
     spans = [(y, start, end, shares[level], number) for number, (y, start, end, level) in enumerate(spans)]
-    return Layer(_begun(spans, ink), 0, TEXT_COVERAGE, ink=ink)
+    return Layer(_begun(spans, ink), ink, TEXT_COVERAGE)
 
 
-def _begun(spans: Iterable, ink: Ink) -> Iterator:
+def _begun(spans: Iterable, ink: PatternInk) -> Iterator:
     """Spans for which GDI+ prepares the brush anew. It stays so until the last one."""
     ink.begin(None)
     yield from spans
 
 
-def _rows_of_box(merged: tuple[int, int, Image.Image] | None, area: Area, ink: Ink) -> Iterator[ClearTypeRun]:
+def _rows_of_box(merged: tuple[int, int, Image.Image] | None, area: Area, ink: PatternInk) -> Iterator[ClearTypeRun]:
     ink.begin(None)
     if merged is None:
         return
@@ -170,7 +167,7 @@ def _rows_of_box(merged: tuple[int, int, Image.Image] | None, area: Area, ink: I
 
 
 def mask_layers(
-    merged: tuple[int, int, Image.Image], smoothing: Smoothing, color: int, contrast: int, *, boxed: bool
+    merged: tuple[int, int, Image.Image], smoothing: Smoothing, ink: SolidInk, contrast: int, *, boxed: bool
 ) -> list[Layer]:
     """``boxed`` adds the pixels that no glyph covers."""
     left, top, image = merged
@@ -179,7 +176,7 @@ def mask_layers(
         image = image.point(GRAY_LEVELS)
     # Those of ClearType blend by its own rules, too.
     of_text = contrast if smoothing is Smoothing.CLEAR_TYPE else None
-    blank = [Layer(_blanks(image, left, top), 0, contrast=of_text)] if boxed else []
+    blank = [Layer(_blanks(image, left, top), SolidInk(0), contrast=of_text)] if boxed else []
     width, data = image.width * len(image.getbands()), image.tobytes()
     charge_bitmap_work(len(data) * SCAN_WORK)
     rows = [data[start : start + width] for start in range(0, len(data), width)]
@@ -194,15 +191,15 @@ def mask_layers(
                     continue
                 runs.append((y, left + at // 3, left + match.end() // 3, match[1].translate(CHANNEL_SAMPLES)))
                 at = match.end()
-        return [*blank, Layer(runs, color, contrast=contrast)]
+        return [*blank, Layer(runs, ink, contrast=contrast)]
     levels: dict[int, list[tuple[int, int, int]]] = {}
     for y, row in enumerate(rows, top):
         for match in _RUNS.finditer(row):
             levels.setdefault(match[1][0], []).append((y, left + match.start(), left + match.end()))
     if smoothing is Smoothing.NONE:
-        return [*blank, *(Layer(runs, color) for runs in levels.values())]
-    alpha = color >> 24
+        return [*blank, *(Layer(runs, ink) for runs in levels.values())]
+    alpha = ink.color >> 24
     for level, runs in sorted(levels.items()):
         share = divide_255(contrast_alpha(level, LEVELS, contrast) * alpha)
-        blank.append(Layer(runs, share << 24 | color & 0xFFFFFF))
+        blank.append(Layer(runs, SolidInk(share << 24 | ink.color & 0xFFFFFF)))
     return blank

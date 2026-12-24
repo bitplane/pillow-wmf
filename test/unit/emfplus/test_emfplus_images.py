@@ -568,6 +568,11 @@ def test_icons_are_as_large_as_their_directory_or_their_picture(encoders):
 SMALL = (0xFFFF4000, 0x800000FF, 0xFF00FF00, 0xFF3264C8, 0x001E140A, 0x4DFFFFFF)
 
 
+def test_every_mode_has_a_row():
+    """One without would get the filter of an unknown number, silently."""
+    assert set(image_drawing.MODES) == set(Mode)
+
+
 @pytest.mark.parametrize("mode", Mode)
 def test_a_whole_translation_copies(mode):
     target = Canvas(6, 4, 0)

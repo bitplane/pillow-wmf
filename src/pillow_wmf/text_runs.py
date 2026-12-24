@@ -177,7 +177,7 @@ class TextRuns(TextRealization):
             characters=characters,
             advanced=transform
             or (self.mapping.graphics_mode == GM_ADVANCED and not (face.vector and self._compatible_text())),
-            aspect=self.font_aspect(),
+            aspect=self.font_aspect(request, face),
             compatible=compatible,
             reflect=reflection,
         )
@@ -207,6 +207,7 @@ class TextRuns(TextRealization):
             extra_pixel_after=turns == 0 and sx < 0,
             precise_origin=precise_origin,
             reflected=(sx < 0 or sy < 0) and not self._upward_page(),
+            upended=signs[1] < 0,
             reference=reference,
             device_run=(
                 self.mapping.graphics_mode == GM_ADVANCED
@@ -282,7 +283,7 @@ class TextRuns(TextRealization):
             scale,
             characters=characters,
             advanced=True,
-            aspect=self.font_aspect(),
+            aspect=self.font_aspect(request, face),
         )
         if vertical_advances:
             if glyph_indices is None:
@@ -361,7 +362,7 @@ class TextRuns(TextRealization):
             (abs(sx), abs(sy)),
             characters=characters,
             advanced=transform or False,
-            aspect=self.font_aspect(),
+            aspect=self.font_aspect(request, face),
             compatible=compatible,
         )
         strike = font.primary
@@ -464,7 +465,6 @@ class TextRuns(TextRealization):
         request, (m11, m12, m21, m22), em_width, notional_matrix = self._glyph_frame(request, face)
         font = self._transformed_font(request, face, notional_matrix)
         matrix, advance_matrix = font.matrix, font.advance_matrix
-        sine, cosine = text_rotation(request.escapement)
         if glyph_indices is None:
             letters = [
                 stand_ins.get(character) or (font, character_glyph(face, character, self.fonts.missing_glyph))
@@ -477,28 +477,27 @@ class TextRuns(TextRealization):
                 face.check_outline(index if 0 <= index < len(face.design_advances) else 0)
         # The device baseline is the realized font's x axis; a logical unit
         # along it spans 1 / |W^-1 d| device units for its unit vector d.
-        column_x, column_y = (advance_matrix or matrix)[0], (advance_matrix or matrix)[2]
-        device_em = math.hypot(float(column_x), float(column_y)) * upem
         determinant = float(m11 * m22 - m12 * m21)
-        if device_em and determinant:
+
+        def logical_unit(column_x, column_y):
+            """The device image of a logical unit along a column of the font's matrix, and the unit's inverse length."""
+            device_em = math.hypot(float(column_x), float(column_y)) * upem
+            if not device_em or not determinant:
+                return (1.0, 0.0), 1.0
             dx, dy = float(column_x) * upem / device_em, float(column_y) * upem / device_em
-            logical_length = math.hypot(
+            length = math.hypot(
                 (float(m22) * dx - float(m21) * dy) / determinant, (float(m11) * dy - float(m12) * dx) / determinant
             )
-        else:
-            logical_length = 1.0
-        world_baseline = (dx / logical_length, dy / logical_length) if device_em and determinant else (1.0, 0.0)
+            return (dx / length, dy / length), length
+
+        world_baseline, logical_length = logical_unit((advance_matrix or matrix)[0], (advance_matrix or matrix)[2])
         baseline = baseline_vector(advance_matrix or matrix, world_baseline)
         if advance_matrix is not None and not compatible:
             # GDI turns the escapement's own unit vector into the device.
             unit = escapement_unit(request.escapement, self._linear_transform())
             if unit is not None:
                 baseline = unit[:2] + baseline[2:]
-        world_side = (
-            -float(m11) * float(sine) - float(m21) * float(cosine),
-            -float(m12) * float(sine) - float(m22) * float(cosine),
-        )
-        side = baseline_vector((matrix[1], 0, matrix[3], 0), world_side)
+        side = baseline_vector((matrix[1], 0, matrix[3], 0), logical_unit(matrix[1], matrix[3])[0])
         scale = baseline[2]
         extra = round_half_away(float32(self._character_extra(face, advances) * scale))
         if explicit_advances:
@@ -527,7 +526,13 @@ class TextRuns(TextRealization):
 
         apart = spaces
         if not advances and rotating and advance_matrix is None:
-            advances, apart = turned_advances(letters, spaces, scale), None
+            if extra:
+                # With character extra, the letters' own device advances space them, not whole logical units.
+                advances = (0,) * len(letters)
+                own = (drawn.advance_length(index) for drawn, index in letters)
+                apart = [advance + space for advance, space in zip(own, spaces, strict=True)]
+            else:
+                advances, apart = turned_advances(letters, spaces, scale), None
         # A run that only scales, by its own widths, is decorated to a whole pixel.
         whole = not advances and not rotating
         if whole:

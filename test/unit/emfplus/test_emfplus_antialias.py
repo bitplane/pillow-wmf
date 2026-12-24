@@ -16,6 +16,7 @@ from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.blending import LONG_RUN, covered, paint, premultiplied
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import LineStyle, PenAlignment
+from pillow_wmf.emfplus.inks import SolidInk
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.pixel_outlines import pixel_outlines
@@ -23,7 +24,7 @@ from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.geometry import coverage_spans
 
 BLACK = SolidBrush(0xFF000000)
-PLACE = aliased.Stage(Matrix(), Area((0, 0, 64, 64)), grid=EIGHT_BY_FOUR)
+PLACE = aliased.Stage(Matrix(), Area((0, 0, 64, 64)), SolidInk(0xFF000000), grid=EIGHT_BY_FOUR)
 GRIDS = EIGHT_BY_FOUR, EIGHT_BY_EIGHT
 
 
@@ -43,9 +44,9 @@ def rectangle(x, y, width, height, stage=PLACE):
     return covers(aliased.fill(drawing.FillRects(0, ((x, y, width, height),), color_brush=True), stage))
 
 
-def lines(points, pen, stage=PLACE, *, opaque=True, closed=False):
+def lines(points, pen, stage=PLACE, *, closed=False):
     record = drawing.DrawLines(Points.floats(points), pen=0, closed=closed)
-    return covers(aliased.stroke(record, pen, stage, opaque=opaque))
+    return covers(aliased.stroke(record, pen, stage))
 
 
 def test_grids_of_the_smoothing_modes():
@@ -116,7 +117,7 @@ def test_shapes_smaller_than_a_sample_may_vanish():
 def test_opaque_thin_lines_are_outlines():
     points = [(3.2, 4.1), (20, 9), (11, 18)]
     for pen in Pen(1.0, BLACK), Pen(1.0, BLACK, line_style=LineStyle.DASH):
-        assert lines(points, pen, opaque=True) == lines(points, pen, opaque=False)
+        assert lines(points, pen) == lines(points, pen, replace(PLACE, ink=SolidInk(0x80000000)))
     # The outline of a level line through the middle of pixels is one pixel high.
     assert lines([(3, 5), (9, 5)], Pen(0.0, BLACK))[6, 5] == 32
 
@@ -189,11 +190,11 @@ def test_outlines_cover_the_same_whole_pixels():
 def test_inset_pens_stay_inside_and_show_half_pixels():
     record = drawing.DrawRects(((4, 4, 20, 12),), pen=0)
     pen = Pen(2.0, BLACK, alignment=PenAlignment.INSET)
-    found = covers(aliased.stroke(record, pen, PLACE, opaque=True))
+    found = covers(aliased.stroke(record, pen, PLACE))
     assert found[4, 10] == 16 and found[5, 10] == 32 and found[6, 10] == 16 and (7, 10) not in found
     # Without anti-aliasing, the same pixels are whole.
-    whole = covers(aliased.stroke(record, pen, replace(PLACE, grid=WHOLE_PIXELS), opaque=True))
-    plain = aliased.stroke(record, pen, replace(PLACE, grid=None), opaque=True)
+    whole = covers(aliased.stroke(record, pen, replace(PLACE, grid=WHOLE_PIXELS)))
+    plain = aliased.stroke(record, pen, replace(PLACE, grid=None))
     assert whole == {(x, y): 1 for y, start, end in plain for x in range(start, end)}
 
 
@@ -201,7 +202,7 @@ def test_inset_pens_of_huge_figures_count_against_the_budget():
     pen = Pen(2.0, BLACK, alignment=PenAlignment.INSET)
     path = Path.create([(1, 1), (9, 4e6), (30, 1)], [0, 1, 0x81])
     with pytest.raises(ResourceLimitError), GeometryBudget(1_000_000).activate():
-        list(aliased.stroke(fixed.DrawPath(0, path=0), pen, PLACE, opaque=True, path=path))
+        list(aliased.stroke(fixed.DrawPath(0, path=0), pen, PLACE, named=path))
 
 
 # Blending

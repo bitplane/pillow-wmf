@@ -179,6 +179,7 @@ PROBES = {
         {"arabic-layout": (), "arabic-unrealized": ("--unrealized",)},
     ),
     "bidi": Probe("probe-windows-bidi.py", output="bidi"),
+    "indic": Probe("probe-windows-indic.py", ("--output", "indic"), "indic"),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
     "emfplus-codecs": Probe("probe-windows-emfplus-codecs.py", output="emfplus-codecs"),
@@ -186,6 +187,7 @@ PROBES = {
     "damaged-recording": Probe(
         "probe-windows-damaged-recording.py", ("--output", "damaged-recording"), "damaged-recording"
     ),
+    "opengl": Probe("probe-windows-opengl.py", ("--output", "opengl"), "opengl"),
     "missing-styles": Probe("probe-windows-missing-styles.py", ("--output", "missing-styles"), "missing-styles"),
 }
 

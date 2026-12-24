@@ -7,9 +7,10 @@ not matter, damaged or not.
 import struct
 import zlib
 from collections.abc import Iterator
+from functools import reduce
 from io import BytesIO
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from ..budget import charge_bitmap_work
 from ..limits import FILTERED_PIXEL_WORK
@@ -97,11 +98,10 @@ def _keyed(image: Image.Image, data: bytes, key: bytes) -> Image.Image:
     low = Image.open(BytesIO(data), formats=["PNG"])
     # Read as little-endian samples, the lower bytes become the higher ones that Pillow keeps.
     low.tile = [tile._replace(args="RGB;16L") for tile in low.tile]
-    high, low = decoded(image).tobytes(), decoded(low).tobytes()
-    wanted = (bytes(key[0::2]), bytes(key[1::2]))
-    alpha = bytes(0 if (high[at : at + 3], low[at : at + 3]) == wanted else 255 for at in range(0, len(high), 3))
+    planes = zip((*decoded(image).split(), *decoded(low).split()), key[0::2] + key[1::2], strict=True)
     result = image.convert("RGBA")
-    result.putalpha(Image.frombytes("L", image.size, alpha))
+    others = (plane.point([255 * (byte != value) for byte in range(256)]) for plane, value in planes)
+    result.putalpha(reduce(ImageChops.lighter, others))
     return result
 
 

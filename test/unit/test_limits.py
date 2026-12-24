@@ -1,16 +1,17 @@
 """A file is never refused for how much it holds, and a small one is never let do more than its size is worth."""
 
 import inspect
+import math
 import struct
 from io import BytesIO
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops
 
 import pillow_wmf.plugin  # noqa: F401
-from pillow_wmf import Limits, RasterContext, Recorder, emf, render, wmf
+from pillow_wmf import Limits, RasterContext, Recorder, emf, geometry, render, wmf
 from pillow_wmf.binary import ResourceLimitError
-from pillow_wmf.budget import GeometryBudget, charge_geometry_points
+from pillow_wmf.budget import GeometryBudget, Recent, charge_geometry_points
 from pillow_wmf.clip import RegionMask
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf import variable
@@ -208,6 +209,88 @@ def test_drawing_with_one_large_region_again_and_again_is_limited(what, playback
     render(drawn(1), **options)
     with pytest.raises(ResourceLimitError, match="limit exceeded"):
         render(drawn(200), **options)
+
+
+STAR = tuple((x * 7919 % 97, x * 6007 % 89) for x in range(60))
+
+
+def star_path(*records, times=1, before=()):
+    """The same path for each of the records, which use it up."""
+    path = gdi.BeginPath(), variable.Polygon16(bounds=(0, 0, 99, 99), points=STAR), gdi.EndPath()
+    again = [record for _ in range(times) for one in records for record in (gdi.SaveDC(), one, gdi.RestoreDC(-1))]
+    return emf_of(gdi.SelectObject(0x80000004), *before, *path, *again)
+
+
+@pytest.mark.parametrize(
+    "record", [gdi.FillPath(0, 0, 99, 99), gdi.StrokePath(0, 0, 99, 99), gdi.StrokeAndFillPath(0, 0, 99, 99)]
+)
+@pytest.mark.parametrize("pen", [0, 3])
+def test_drawing_with_one_path_again_and_again_is_limited(record, pen):
+    pens = gdi.CreatePen(1, 0, pen, 0, 255), gdi.SelectObject(1)
+    options = {"size": (100, 100), "limits": Limits(max_painted_pixels=300_000)}
+    render(star_path(record, before=pens), **options)
+    with pytest.raises(ResourceLimitError, match="limit exceeded"):
+        render(star_path(record, before=pens, times=500), **options)
+
+
+def counted_scans(monkeypatch):
+    scans = []
+    scanned = geometry._scanned
+    monkeypatch.setattr(geometry, "_scanned", lambda *given: scans.append(given) or scanned(*given))
+    return scans
+
+
+@pytest.mark.parametrize("record", [gdi.FillPath(0, 0, 99, 99), gdi.StrokePath(0, 0, 99, 99), gdi.SelectClipPath(5)])
+def test_a_path_that_is_used_again_is_scanned_once(record, monkeypatch):
+    scans = counted_scans(monkeypatch)
+    before = gdi.CreatePen(1, 0, 5, 0, 255), gdi.SelectObject(1)
+    render(star_path(record, before=before), (100, 100))
+    once = len(scans)
+    render(star_path(record, before=before, times=20), (100, 100))
+    assert len(scans) == 2 * once > 0
+
+
+def test_a_region_is_scanned_again_only_for_another_transform(monkeypatch):
+    def turned(*angles):
+        dc = RasterContext(100, 100, trace_calls=False)
+        grid, brush = dc.create_region(RegionGeometry(tuple(JAGGED))), dc.create_brush(0, 255, 0)
+        dc.set_graphics_mode(2)
+        for angle in angles:
+            dc.set_world_transform(math.cos(angle), math.sin(angle), -math.sin(angle), math.cos(angle), 50, 0)
+            dc.fill_region(grid, brush)
+        return dc.image
+
+    scans = counted_scans(monkeypatch)
+    again = turned(0.5, 0.7, 0.5, 0.5)
+    assert len(scans) == 2
+    assert ImageChops.difference(again, ImageChops.darker(turned(0.5), turned(0.7))).getbbox() is None
+    assert ImageChops.difference(again, turned(0.5)).getbbox()
+
+
+def test_what_is_kept_to_draw_it_again_is_limited():
+    kept = Recent(100)
+    made = []
+
+    def get(key, size):
+        return kept.get(key, lambda: made.append(key) or key, lambda _: size)
+
+    for key in "ab":
+        assert get(key, 40) == key
+    get("a", 40)
+    get("c", 40)  # There is no room for all three, and b was not used for the longest time.
+    assert made == ["a", "b", "c"]
+    get("a", 40)
+    get("b", 40)
+    assert made == ["a", "b", "c", "b"]
+    get("large", 60)
+    get("large", 60)
+    get("b", 40)
+    assert made == ["a", "b", "c", "b", "large", "large"]
+    for key in range(1000):
+        get(key, 0)
+    made.clear()
+    get(0, 0)
+    assert made == [0]
 
 
 def test_recorded_fills_of_a_region_share_its_bytes():

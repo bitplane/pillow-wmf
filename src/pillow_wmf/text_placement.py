@@ -95,8 +95,8 @@ class _Pens:
     # The run's advance: in logical units if advances are explicit, else in 65536ths of a pixel.
     total: int
     exact: list
-    # For an outline font without explicit advances: the sums of its device advances and the extra
-    # after each, and those in whole pixels.
+    # Without explicit advances: the sums of the device advances and the extra after each, and
+    # for an outline font those in whole pixels.
     spaced: list | None = None
     device: list | None = None
 
@@ -137,6 +137,8 @@ class _Run:
     measured: bool = False
     # Whether the page or the transform reflects an axis.
     reflected: bool = False
+    # Whether the font's own transform turns its cell upside down, and with it the way to the baseline.
+    upended: bool = False
     # Whether the run is of glyph indices, or the ANSI code page holds all of its characters.
     ansi_run: bool = False
     # Whether the run is a part of one that holds Arabic, see ``TextPreparation.plain_text``.
@@ -235,8 +237,8 @@ class _Run:
                 # A turned vector run places glyphs at their 28.4 pen positions.
                 exact.append(Fraction(total, 65536))
             elif self.raster:
-                # A raster run places glyphs at the spaced position rounded half up.
-                exact.append(rounded(Fraction(total, 65536)))
+                spaced.append(Fraction(total, 65536))
+                exact.append(rounded(spaced[-1]))
             else:
                 # The pen rounds to a pixel before it converts to logical units, whose rounding is distinct.
                 spaced.append(Fraction(total, 65536))
@@ -247,7 +249,8 @@ class _Run:
             # The extent of a whole run counts whole pixels alone.
             device[-1] = total // 65536
             exact[-1] = self._logical(device[-1], down=self.quarters == 2) * scale
-        return _Pens(measured if ends else total, exact, *((spaced, device) if self.outline else ()))
+        spaced = None if self.font.fractional_advances else spaced
+        return _Pens(measured if ends else total, exact, spaced, device if self.outline else None)
 
     @cached_property
     def item_ends(self):
@@ -356,8 +359,8 @@ class _Run:
             offsets = exact if self.font.fractional_advances else [rounded(offset) for offset in exact]
         if precise is None:
             return self.aligned_x, offsets, rises
-        turned = self.quarters
-        if not self.advances and not turned:
+        turned, level = self.quarters, self.raster and self.pens.spaced is not None
+        if not self.advances and not turned and not level:
             # Without advances, each glyph rounds from the precise reference point: by its
             # device advances and the extra between them if it has a glyph index, with character
             # extra, or in a face that GDI finds maps a few test characters
@@ -366,11 +369,11 @@ class _Run:
                 exact = self.pens.spaced
             start = precise[0]
             return self.aligned_x, [rounded(start + offset) - rounded(start) for offset in exact], rises
-        if turned and not self.advances:
-            exact = self.turned_pens
+        if not self.advances:
+            exact = self.pens.spaced if level else self.turned_pens
             offsets = [rounded(pen) for pen in exact]
-        # Explicit advances: each glyph's pixel comes of the precise reference
-        # point and its 28.4 offset. Alignment moves the run back by its 28.4
+        # Explicit advances, a turned run or a raster font: each glyph's pixel comes of the
+        # precise reference point and its 28.4 offset. Alignment moves the run back by its 28.4
         # width (half of it toward zero for TA_CENTER): before the pixel is taken
         # of a turned run or through a transform that reflects an axis, otherwise
         # by that width in whole pixels.
@@ -402,10 +405,14 @@ class _Run:
     @cached_property
     def rounded_spaces(self):
         """The character and break extra after each glyph, in whole 28.4 units."""
-        scale = self.scale * self.device_scale
+        return self._spaces(self.scale * self.device_scale)
+
+    def _spaces(self, scale, stretch=1):
+        """That extra, at a scale along the baseline that stretches the glyphs' own advances."""
         count, justified = self.justification
         extra, justified = _fixed_steps((self.extra * scale, justified * scale))
-        return glyph_spaces([glyph.advance * 16 for glyph in self.glyphs], self.breaks, extra, count, justified)
+        advances = [glyph.advance * 16 * stretch for glyph in self.glyphs]
+        return glyph_spaces(advances, self.breaks, extra, count, justified)
 
     def _moved_back(self, total):
         """How far the alignment moves a run of a 28.4 length back."""
@@ -418,7 +425,8 @@ class _Run:
     @cached_property
     def baseline(self):
         ascent, descent = self.font.alignment_cell or (self.font.ascent, self.font.descent)
-        baseline = self.y + (ascent if self.vertical == 0 else -descent if self.vertical == 8 else 0)
+        offset = ascent if self.vertical == 0 else -descent if self.vertical == 8 else 0
+        baseline = self.y + (-offset if self.upended else offset)
         if self.mirrored_layout and self.horizontal:
             # Mirroring the run's reference edge translates both components of
             # paired spacing, while glyph order and individual offsets stay LTR.
@@ -616,8 +624,12 @@ class _Run:
             left = min([left, *inks])
             # A raster run's cells already hold bold's pixel.
             right += 1 - (font.background_overhang[1] if self.raster else 0)
-            top += min(map(rounded, rises[:-1]), default=0)
-            bottom += max(map(rounded, rises[:-1]), default=0)
+            highest, lowest = rounded, rounded
+            if self.raster and self.placement is None:
+                # A raster run's cell covers every pixel that its rises reach into.
+                highest, lowest, rises = floor, ceil, self.rises
+            top += highest(min(rises[:-1], default=0))
+            bottom += lowest(max(rises[:-1], default=0))
         elif not self.raster and font.opaque_cell is None and self.reflected and not self.escapement % 3600:
             # Through a transform that reflects an axis the opaque cell covers its far edge.
             right += 1
@@ -913,6 +925,14 @@ class _SlantedRun(_Run):
         """The layout's pixels to a logical unit: the smaller axis's, where the page then stretches the run."""
         slant = self.strike.slant
         return Fraction(self.scale) if slant is None else Fraction(self.scale) / Fraction(slant[0])
+
+    @cached_property
+    def rounded_spaces(self):
+        """The extra in the layout's units, which rounds on the device: along the baseline as the page stretches it."""
+        if self.strike.slant is None:
+            return super().rounded_spaces
+        stretch = Fraction(self.strike.baseline_stretch(self.escapement))
+        return [space / stretch for space in self._spaces(self.least_scale * self.device_scale * stretch, stretch)]
 
     @cached_property
     def placed(self):

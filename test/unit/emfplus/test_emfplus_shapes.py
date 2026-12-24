@@ -14,13 +14,15 @@ from pillow_wmf.emfplus.antialias import WHOLE_PIXELS
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import DashCap, LineCap, LineJoin, LineStyle, PenAlignment, UnitType
+from pillow_wmf.emfplus.inks import SolidInk
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.single import Matrix, add, divide, f32, pixel_edge, root, sub
 from pillow_wmf.numeric import float32
 
 BLACK = SolidBrush(0xFF000000)
-PLACE = aliased.Stage(Matrix(), Area((0, 0, 64, 64)))
+PLACE = aliased.Stage(Matrix(), Area((0, 0, 64, 64)), SolidInk(0xFF000000))
+SHEER = replace(PLACE, ink=SolidInk(0x80000000))
 
 
 def pixels(spans, *, once=True):
@@ -34,9 +36,9 @@ def block(left, top, right, bottom):
     return {(x, y) for x in range(left, right) for y in range(top, bottom)}
 
 
-def lines(points, pen=None, *, opaque=True, closed=False, stage=PLACE):
+def lines(points, pen=None, *, closed=False, stage=PLACE):
     record = drawing.DrawLines(Points.floats(points), pen=0, closed=closed)
-    return pixels(aliased.stroke(record, pen or wide(1.0), stage, opaque=opaque), once=not opaque)
+    return pixels(aliased.stroke(record, pen or wide(1.0), stage), once=not stage.ink.walks)
 
 
 def wide(width, **fields):
@@ -70,13 +72,13 @@ def test_upright_rectangles_round_coarser_than_other_outlines():
 
 
 def test_rectangles_turned_by_the_transform_are_outlines():
-    quarter = aliased.Stage(Matrix(0.0, 1.0, -1.0, 0.0, 40.0, 0.0), PLACE.area)
+    quarter = aliased.Stage(Matrix(0.0, 1.0, -1.0, 0.0, 40.0, 0.0), PLACE.area, PLACE.ink)
     assert rectangle(10, 20 - 1 / 64, 8, 4, stage=quarter) == block(17, 10, 21, 18)
 
 
 def test_rectangles_with_negative_sizes_draw_nothing():
     assert rectangle(10, 10, -4, 4) == rectangle(10, 10, 0, 4) == set()
-    mirrored = aliased.Stage(Matrix(-1.0, 0.0, 0.0, 1.0, 40.0, 0.0), PLACE.area)
+    mirrored = aliased.Stage(Matrix(-1.0, 0.0, 0.0, 1.0, 40.0, 0.0), PLACE.area, PLACE.ink)
     assert rectangle(10, 10, 4, 4, stage=mirrored) == block(26, 10, 30, 14)
 
 
@@ -95,7 +97,7 @@ def test_fill_modes():
 
 
 def test_clear_covers_the_clip():
-    assert pixels(aliased.clear(aliased.Stage(Matrix(9.0), Area((3, 4, 6, 8))))) == block(3, 4, 6, 8)
+    assert pixels(aliased.clear(aliased.Stage(Matrix(9.0), Area((3, 4, 6, 8)), PLACE.ink))) == block(3, 4, 6, 8)
 
 
 # One-pixel strokes
@@ -103,9 +105,9 @@ def test_clear_covers_the_clip():
 
 def test_thin_lines_include_both_ends_in_either_direction():
     for pen in wide(0.0), wide(1.0), wide(1.5):
-        for opaque in True, False:
-            row = lines([(10, 10), (20, 10)], pen, opaque=opaque)
-            assert row == lines([(20, 10), (10, 10)], pen, opaque=opaque) == block(10, 10, 21, 11)
+        for stage in PLACE, SHEER:
+            row = lines([(10, 10), (20, 10)], pen, stage=stage)
+            assert row == lines([(20, 10), (10, 10)], pen, stage=stage) == block(10, 10, 21, 11)
     assert lines([(10, 10), (10, 20)]) == block(10, 10, 11, 21)
     assert lines([(10, 10), (14, 14)]) == {(value, value) for value in range(10, 15)}
     # A wider pen does not.
@@ -113,25 +115,21 @@ def test_thin_lines_include_both_ends_in_either_direction():
 
 
 def test_the_transform_counts_for_a_thin_line_but_the_pens_own_does_not():
-    double = aliased.Stage(Matrix(2.0, 0.0, 0.0, 2.0), PLACE.area)
+    double = aliased.Stage(Matrix(2.0, 0.0, 0.0, 2.0), PLACE.area, PLACE.ink)
     assert lines([(5, 5), (10, 5)], stage=double) == block(10, 9, 20, 11)
     assert lines([(10, 10), (20, 10)], wide(1.0, transform=(9.0, 0, 0, 9.0, 0, 0))) == block(10, 10, 21, 11)
 
 
 def test_thin_rectangles_are_a_pixel_larger_than_their_size():
     record = drawing.DrawRects(((10, 12, 8, 6),), pen=0)
-    for opaque in True, False:
-        covered = {
-            (x, y)
-            for y, start, end in aliased.stroke(record, wide(1.0), PLACE, opaque=opaque)
-            for x in range(start, end)
-        }
+    for stage in PLACE, SHEER:
+        covered = {(x, y) for y, start, end in aliased.stroke(record, wide(1.0), stage) for x in range(start, end)}
         assert covered == block(10, 12, 19, 19) - block(11, 13, 18, 18)
 
 
 def test_a_clip_cuts_thin_lines_without_moving_them():
     points = [(-30.3, 5.1), (90.6, 47.8), (3.4, -20.2)]
-    whole = lines(points, stage=aliased.Stage(Matrix(), Area((-100, -100, 200, 200))))
+    whole = lines(points, stage=aliased.Stage(Matrix(), Area((-100, -100, 200, 200)), PLACE.ink))
     inside = {(x, y) for x, y in whole if 0 <= x < 64 and 0 <= y < 64}
     # The position at the edge is rounded again, so that a step may come one pixel earlier or later.
     assert all(any((x, y + step) in inside for step in (-1, 0, 1)) for x, y in lines(points))
@@ -222,17 +220,17 @@ def test_compound_arrays():
 def test_inset_pens_stay_inside_closed_figures():
     record = drawing.DrawRects(((10, 10, 20, 16),), pen=0)
     inset = wide(4.0, alignment=PenAlignment.INSET)
-    assert pixels(aliased.stroke(record, inset, PLACE, opaque=True)) == block(10, 10, 30, 26) - block(14, 14, 26, 22)
+    assert pixels(aliased.stroke(record, inset, PLACE)) == block(10, 10, 30, 26) - block(14, 14, 26, 22)
     assert lines([(10, 20), (30, 20)], inset) == block(10, 18, 30, 22)
     outset = wide(4.0, alignment=PenAlignment.OUTSET)
-    assert pixels(aliased.stroke(record, outset, PLACE, opaque=True)) == block(8, 8, 32, 28) - block(12, 12, 28, 24)
+    assert pixels(aliased.stroke(record, outset, PLACE)) == block(8, 8, 32, 28) - block(12, 12, 28, 24)
 
 
 def test_pen_transform_and_units():
     pen = wide(2.0, transform=(1.0, 0, 0, 3.0, 50.0, 50.0))
     assert lines([(10, 20), (30, 20)], pen) == block(10, 17, 30, 23)
     assert lines([(20, 10), (20, 30)], pen) == block(19, 10, 21, 30)
-    double = aliased.Stage(Matrix(2.0, 0.0, 0.0, 2.0), PLACE.area)
+    double = aliased.Stage(Matrix(2.0, 0.0, 0.0, 2.0), PLACE.area, PLACE.ink)
     assert lines([(5, 10), (15, 10)], wide(2.0, unit=UnitType.PIXEL), stage=double) == block(10, 19, 30, 21)
 
 
@@ -240,7 +238,7 @@ def test_translucent_strokes_cover_no_pixel_twice():
     points = [(5, 5), (50, 9), (8, 20), (50, 30), (20, 3), (20, 60)]
     for width in 1.0, 5.0:
         for join in LineJoin:
-            lines(points, wide(width, join=join), opaque=False, closed=True)
+            lines(points, wide(width, join=join), stage=SHEER, closed=True)
 
 
 # Records
@@ -255,7 +253,7 @@ def test_every_encoding_draws_the_same():
         lambda encoded: drawing.DrawLines(encoded, pen=0),
     ):
         pictures = [
-            list(aliased.stroke(make(encode(points)), wide(3.0), PLACE, opaque=True))
+            list(aliased.stroke(make(encode(points)), wide(3.0), PLACE))
             for encode in (Points.floats, Points.integers, Points.relative)
         ]
         assert pictures[0] and pictures[0] == pictures[1] == pictures[2]
@@ -264,10 +262,10 @@ def test_every_encoding_draws_the_same():
 def test_a_path_object_draws_like_the_record_of_its_shape():
     points = [(4, 4), (28, 6), (20, 24), (8, 20)]
     path = Path.create(points, (0, 1, 1, 0x81))
-    stroked = pixels(aliased.stroke(fixed.DrawPath(0, path=0), wide(3.0), PLACE, opaque=True, path=path))
+    stroked = pixels(aliased.stroke(fixed.DrawPath(0, path=0), wide(3.0), PLACE, named=path))
     assert stroked == lines(points, wide(3.0), closed=True)
     both = fixed.StrokeFillPath(0, 0, 0xFFFFFFFF, path=0)
-    assert pixels(aliased.stroke(both, wide(3.0), PLACE, opaque=True, path=path)) == stroked
+    assert pixels(aliased.stroke(both, wide(3.0), PLACE, named=path)) == stroked
     assert pixels(aliased.fill(both, PLACE, path)) == polygon(points)
 
 
@@ -282,13 +280,13 @@ def test_refused_parameters_draw_nothing():
         drawing.DrawPie(0.0, 90.0, (1, 1, 30, 0), pen=0),
         drawing.DrawLines(Points.floats([(5, 5), (5, 5)]), pen=0),
     ):
-        assert not list(aliased.stroke(record, wide(3.0), PLACE, opaque=True))
+        assert not list(aliased.stroke(record, wide(3.0), PLACE))
 
 
 def test_a_full_turn_is_closed():
     ellipse = drawing.DrawEllipse((10, 10, 30, 20), pen=0)
     arc = drawing.DrawArc(0.0, 360.0, (10, 10, 30, 20), pen=0)
-    covered = [pixels(aliased.stroke(record, wide(3.0), PLACE, opaque=True)) for record in (ellipse, arc)]
+    covered = [pixels(aliased.stroke(record, wide(3.0), PLACE)) for record in (ellipse, arc)]
     assert len(covered[0] ^ covered[1]) <= 2
 
 
@@ -314,8 +312,8 @@ def test_extreme_numbers_are_safe(value):
         lines(points, pen)
         lines([(5, 5), (30, 8), (6, 30)], pen)
         for angles in (value, 30.0), (30.0, value):
-            list(aliased.stroke(drawing.DrawPie(*angles, (5, 5, 30, 20), pen=0), pen, PLACE, opaque=True))
-    list(aliased.stroke(drawing.DrawCurve(value, 0, 3, Points.floats(points), pen=0), wide(3.0), PLACE, opaque=True))
+            list(aliased.stroke(drawing.DrawPie(*angles, (5, 5, 30, 20), pen=0), pen, PLACE))
+    list(aliased.stroke(drawing.DrawCurve(value, 0, 3, Points.floats(points), pen=0), wide(3.0), PLACE))
     rectangle(value, 5, 10, 10)
     rectangle(5, 5, value, 10)
 
@@ -377,11 +375,11 @@ def test_only_a_cut_line_stops_at_its_last_row():
     # The walk is one row further down than the last point at its last column.
     points = [(48.78125, 13.364583), (52.364583, 15.78125)]
     assert max(lines(points)) == (52, 16)
-    beside = aliased.Stage(Matrix(), Area((0, 0, 53, 64)))
+    beside = aliased.Stage(Matrix(), Area((0, 0, 53, 64)), PLACE.ink)
     assert max(lines(points, stage=beside)) == (51, 15)
     # The line with its pen of at least 1.42 pixels on each side, and a pixel more.
     for clip, last in ((47, 11, 55, 19), (52, 16)), ((47, 11, 55, 18), (51, 15)):
-        assert max(lines(points, stage=aliased.Stage(Matrix(), Area(clip)))) == last
+        assert max(lines(points, stage=aliased.Stage(Matrix(), Area(clip), PLACE.ink))) == last
 
 
 def test_lines_make_a_winding_path():
@@ -390,7 +388,7 @@ def test_lines_make_a_winding_path():
     inset = wide(40.0, alignment=PenAlignment.INSET)
     assert (20, 22) in lines(star, inset, closed=True)
     path = Path.create(star, (0, 1, 1, 1, 0x81))
-    covered = pixels(aliased.stroke(fixed.DrawPath(0, path=0), inset, PLACE, opaque=True, path=path))
+    covered = pixels(aliased.stroke(fixed.DrawPath(0, path=0), inset, PLACE, named=path))
     assert (20, 22) not in covered
     assert lines(star, inset, closed=True) == polygon(star, winding=True)
 
@@ -401,7 +399,7 @@ def test_inset_strokes_of_one_path_can_cancel_out():
 
     def stroked(points, types):
         record = fixed.DrawPath(0, path=0)
-        return pixels(aliased.stroke(record, pen, PLACE, opaque=False, path=Path.create(points, types)))
+        return pixels(aliased.stroke(record, pen, SHEER, named=Path.create(points, types)))
 
     closed = (0, 1, 1, 0x81)
     alone = stroked(square, closed)
@@ -413,17 +411,16 @@ def test_inset_strokes_of_one_path_can_cancel_out():
     smooth = aliased.stroke(
         fixed.DrawPath(0, path=0),
         pen,
-        replace(PLACE, grid=WHOLE_PIXELS),
-        opaque=False,
-        path=Path.create([*square, (0, 14), (30, 14)], (*closed, 0, 1)),
+        replace(SHEER, grid=WHOLE_PIXELS),
+        named=Path.create([*square, (0, 14), (30, 14)], (*closed, 0, 1)),
     )
     assert both == pixels(span[:3] for span in smooth)
 
 
 def test_round_joins_whose_halves_lie_on_different_sides():
     # The directions there and back are not quite opposite, after rounding. The stroke is visible at its near end.
-    stage = replace(PLACE, matrix=Matrix(-1.0, 0.0, 0.0, 1.0, 90.0, 0.0), area=Area((0, 0, 64, 160)))
+    stage = replace(SHEER, matrix=Matrix(-1.0, 0.0, 0.0, 1.0, 90.0, 0.0), area=Area((0, 0, 64, 160)))
     points = Points.floats([(-134941952.0, 71.83720397949219), (43.605979919433594, 102.26929473876953)])
     pen = wide(float32(1.4), join=LineJoin.ROUND, end_cap=LineCap.ARROW_ANCHOR, alignment=PenAlignment.INSET)
     record = drawing.DrawLines(points, pen=0, closed=True)
-    assert pixels(aliased.stroke(record, pen, stage, opaque=False)) <= block(0, 0, 64, 160)
+    assert pixels(aliased.stroke(record, pen, stage)) <= block(0, 0, 64, 160)

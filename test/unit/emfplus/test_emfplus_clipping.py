@@ -18,6 +18,7 @@ from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.clipping import Clipping, region_area
 from pillow_wmf.emfplus.constants import CombineMode, RegionNodeType, SmoothingMode
 from pillow_wmf.emfplus.drawing import DrawLines, FillEllipse, FillRects
+from pillow_wmf.emfplus.inks import SolidInk
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.regions import Region, RegionNode
@@ -421,14 +422,14 @@ def test_thin_lines_in_one_band_are_not_cut():
     points = [(48.78125, 13.364583), (52.364583, 15.78125)]
     record = DrawLines(Points.floats(points), pen=0)
     pen = Pen(1.0, SolidBrush(0xFF000000))
-    stage = aliased.Stage(Matrix(), Area((0, 0, 64, 64)))
+    stage = aliased.Stage(Matrix(), Area((0, 0, 64, 64)), SolidInk(0xFF000000))
     large, low = Area.rectangle(0, 0, 64, 40), Area.rectangle(0, 40, 9, 64)
     for region, last in (
         (None, (52, 16)),
         (large.combine(UNION, low), (52, 16)),
         (large.combine(EXCLUDE, Area.rectangle(0, 14, 5, 15)), (51, 15)),
     ):
-        spans = aliased.stroke(record, pen, replace(stage, area=region or stage.area), opaque=True)
+        spans = aliased.stroke(record, pen, replace(stage, area=region or stage.area))
         assert max(pixels(spans)) == last
 
 
@@ -436,11 +437,9 @@ def test_smooth_thin_lines_are_outlines_in_a_clip():
     record = DrawLines(Points.floats([(1.0, 2.0), (20.0, 15.0)]), pen=0)
     pen = Pen(1.0, SolidBrush(0xFF000000))
     region = ragged(Random(3))
-    stage = aliased.Stage(Matrix(), Area(region.box), grid=EIGHT_BY_FOUR)
-    whole = {
-        (x, y, n) for y, start, end, n in aliased.stroke(record, pen, stage, opaque=True) for x in range(start, end)
-    }
-    spans = aliased.stroke(record, pen, replace(stage, area=region), opaque=True)
+    stage = aliased.Stage(Matrix(), Area(region.box), SolidInk(0xFF000000), grid=EIGHT_BY_FOUR)
+    whole = {(x, y, n) for y, start, end, n in aliased.stroke(record, pen, stage) for x in range(start, end)}
+    spans = aliased.stroke(record, pen, replace(stage, area=region))
     inside = pixels(region)
     assert {(x, y, n) for y, start, end, n in spans for x in range(start, end)} == {
         item for item in whole if item[:2] in inside

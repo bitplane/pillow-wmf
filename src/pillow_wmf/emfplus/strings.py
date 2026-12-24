@@ -31,7 +31,7 @@ from ..scripts import ARABIC, DEVANAGARI, LATIN, SYRIAC, THAANA
 from ..shaped_glyphs import ShapedRun, Shaping
 from . import aliased
 from .antialias import EIGHT_BY_FOUR
-from .brushes import SolidBrush
+from .areas import Area
 from .constants import DigitSubstitution, FontStyle, HotkeyPrefix, StringAlignment, StringTrimming, UnitType
 from .constants import StringFormatFlag as Flag
 from .directions import MIRRORS, levels
@@ -50,14 +50,12 @@ from .glyphs import (
     sideways,
     upright_cell,
 )
-from .inks import Ink
 from .line_breaking import Line, Paragraphs, Tabs, by_dictionary
 from .objects import Font, StringFormat
 from .outline import polyline, transformed_box
-from .pens import Pen
 from .penstyle import PenStyle
 from .scripts import CONTROL, HIDDEN, NUMBER, RIGHT_TO_LEFT, SIMPLE, SPECIAL, code_units, runs
-from .single import Matrix, PointF, add, divide, f32, floor_int, root, rounded, sub, truncate_int
+from .single import Matrix, PointF, RectF, add, divide, f32, floor_int, root, rounded, sub, truncate_int
 from .taken_glyphs import before_missing, lacks, taken
 from .text_engine import Text, TextEngine, TextMode, font_scale, resolve
 from .text_layers import Layer
@@ -2116,19 +2114,17 @@ def string_layers(
     record: DrawString,
     format: StringFormat | None,
     font: Font,
-    color: int,
     stage: aliased.Stage,
     mode: TextMode = TextMode(),  # noqa: B008 - it cannot change
     *,
     page: float = 1.0,
     copy: bool = False,
-    ink: Ink | None = None,
-    clipped: Callable[[tuple[float, float, float, float]], aliased.Stage],
+    clipped: Callable[[RectF], Area],
 ) -> list[Layer]:
     """What a record paints, or ``UnsupportedOperation`` for text that cannot be drawn.
 
     The arguments are those of ``driver_string_layers``. ``clipped`` gives the
-    stage with the clip reduced to a rectangle in world units.
+    clip reduced to a rectangle in world units.
     """
     if copy and mode.smoothing is Smoothing.CLEAR_TYPE:
         return []  # GDI+ refuses the record, whatever the font.
@@ -2180,23 +2176,20 @@ def string_layers(
     if any(isinstance(item, PlacedText) and item.face is face and 0 in item.glyphs for item in drawn):
         engine.fonts.report_missing(request, face)
     if clip:
-        stage = clipped(layout.rect)
+        stage = replace(stage, area=clipped(layout.rect))
         if stage.clip[0] >= stage.clip[2] or stage.clip[1] >= stage.clip[3]:
             return []
     layers = []
     grid = EIGHT_BY_FOUR if _smooth_rules(layout, mode) else None
     for item in drawn:
-        own = copied(ink)  # A brush is prepared for each shape, before any of them is painted.
+        # A brush is prepared for each shape, before any of them is painted.
+        own = replace(stage, grid=grid, ink=copied(stage.ink))
         if isinstance(item, PlacedText):
-            item.stage = stage
-            layers += engine.draw(
-                item, item.realization or layout.realization, color, mode.contrast, copy=copy, ink=own
-            )
+            item.stage = own
+            layers += engine.draw(item, item.realization or layout.realization, mode.contrast, copy=copy)
         else:
-            pen = PenStyle.of(Pen(item.width, SolidBrush(color), UnitType.PIXEL))
-            line, ruled = polyline((item.start, item.end)), replace(stage, grid=grid, ink=own)
-            runs = aliased.stroke_shape(line, pen, ruled, opaque=color >> 24 == 255)
-            layers.append(Layer(runs, color, grid, ink=own))
+            pen = PenStyle(item.width, UnitType.PIXEL)
+            layers.append(Layer(aliased.stroke_shape(polyline((item.start, item.end)), pen, own), own.ink, grid))
     return layers
 
 
