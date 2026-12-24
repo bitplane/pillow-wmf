@@ -24,9 +24,11 @@ from ..constants import (
     BS_PATTERN,
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
+    ETO_IGNORELANGUAGE,
     ETO_NO_RECT,
     ETO_OPAQUE,
     ETO_PDY,
+    ETO_REVERSE_INDEX_MAP,
     GM_ADVANCED,
     OPAQUE,
     R2_COPYPEN,
@@ -442,8 +444,8 @@ def _texts(record, *texts):
 
 
 def _text_arguments(x, y, value, options, rectangle, advances):
-    # Playback passes ETO_NO_RECT through; GDI ignores it.
-    options &= ~ETO_NO_RECT
+    # Playback passes these through; GDI ignores them.
+    options &= ~(ETO_NO_RECT | ETO_REVERSE_INDEX_MAP)
     return {
         "x": x,
         "y": y,
@@ -484,7 +486,7 @@ POLY_TEXT_FAILING_OPTIONS = ~(ETO_OPAQUE | ETO_CLIPPED | 0x3C90) & 0xFFFFFFFF
 
 
 def _poly_text_out(record):
-    """PolyTextOut draws each entry as ExtTextOut, always with its advances."""
+    """PolyTextOut draws each entry as ExtTextOut, always with its advances and never through the language pack."""
     texts = []
     for index, entry in enumerate(record.texts):
         if entry.options & POLY_TEXT_FAILING_OPTIONS:
@@ -497,7 +499,8 @@ def _poly_text_out(record):
         else:
             value = EncodedText(data)
         advances = record.advances(index) if entry.chars else ()
-        texts.append(_text_arguments(entry.x, entry.y, value, entry.options, entry.rectangle, advances))
+        options = entry.options | ETO_IGNORELANGUAGE
+        texts.append(_text_arguments(entry.x, entry.y, value, options, entry.rectangle, advances))
     return _texts(record, *texts)
 
 

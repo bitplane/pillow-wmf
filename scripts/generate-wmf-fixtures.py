@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import bitmap16_fixtures
 import centred_text_cases
+import combination_fixtures
 import core_dib_pattern_cases
 import dib_boundary_cases
 import dib_format_fixtures
@@ -131,6 +132,7 @@ def all_cases():
     yield from core_dib_pattern_cases.cases()
     yield from usage_feature_fixtures.cases()
     yield from rare_form_fixtures.wmf_cases()
+    yield from combination_fixtures.wmf_cases()
     yield from saved_image_fixtures.wmf_cases()
     yield from halftone_cases()
     yield from dib_stretch_cases()

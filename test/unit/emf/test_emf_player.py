@@ -615,6 +615,35 @@ def test_set_dib_to_device_bands():
     ]
 
 
+def test_a_top_down_bitmap_copied_from_its_origin_counts_its_rows_from_the_top():
+    """Any other part of it, and a band, count them from the bottom."""
+    info = DIB[:8] + struct.pack("<i", -4) + DIB[12:20] + bytes(4) + DIB[24:]
+    bits = b"".join(bytes((value, 0, 0, 0)) for value in (10, 20, 30, 40))
+
+    def rows(src_y, height, count):
+        blocks = 76, 40, 116, 4 * count, 0, 0, count
+        record = bitmaps.SetDIBitsToDevice(0, 0, 0, 0, 0, 0, 0, src_y, 1, height, *blocks, info + bits[: 4 * count])
+        context = RasterContext(1, 4, background=(0, 0, 0), trace_calls=False)
+        play(Metafile.build([record], frame=UNIT_FRAME), context, rect=(0, 0, 128, 128))
+        return [context.image.getpixel((0, y))[2] for y in range(4)]
+
+    assert rows(0, 4, 4) == [10, 20, 30, 40]
+    assert rows(0, 3, 4) == [10, 20, 30, 0]
+    assert rows(1, 1, 4) == [30, 0, 0, 0]
+    assert rows(0, 2, 3) == [20, 30, 0, 0]
+
+
+def test_a_blit_of_a_top_down_bitmap_has_the_rows_it_names():
+    """Playback copies it from a bitmap in a DC, not as a WMF's with StretchDIBits."""
+    source = encode_dib(1, 4, tuple(v * 0x10101 for v in (10, 20, 30, 40)), depth=32, top_down=True).data
+    fields = dict.fromkeys(bitmaps.BitBlt.fields, 0) | {"width": 1, "height": 3, "src_y": 1, "rop": 0xCC0020}
+    fields |= {"src_m11": 1.0, "src_m22": 1.0, "bitmap_offset": 100, "bitmap_size": 40, "bits_offset": 140}
+    context = RasterContext(1, 4, background=(0, 0, 0), trace_calls=False)
+    record = bitmaps.BitBlt(**fields | {"bits_size": 16, "data": source})
+    play(Metafile.build([record], frame=UNIT_FRAME), context, rect=(0, 0, 128, 128))
+    assert [context.image.getpixel((0, y))[0] for y in range(4)] == [20, 30, 40, 0]
+
+
 def test_the_page_places_a_set_dib_to_device_and_does_not_scale_it():
     device = bitmaps.SetDIBitsToDevice(0, 0, 0, 0, 10, 20, 0, 0, 1, 1, 76, 40, 116, 4, 0, 0, 1, DIB + PIXEL)
     page = (fixed.SetMapMode(8), fixed.SetWindowExtEx(1, 1), fixed.SetViewportExtEx(3, 2))
@@ -679,8 +708,9 @@ def test_poly_and_small_text():
     wide = text.SmallTextOut(1, 2, 2, 2, 0.0, 0.0, (1, 2, 3, 4), "x".encode("utf-16-le"))
     calls, omissions = run([poly, small, wide])
     assert calls == [
-        Call.make("ext_text_out", x=1, y=2, text=UnicodeText("hi"), options=0, rectangle=None, advances=(7, 8)),
-        Call.make("ext_text_out", x=5, y=6, text=UnicodeText(""), options=2, rectangle=(1, 2, 3, 4), advances=()),
+        # PolyTextOut leaves out the language pack.
+        Call.make("ext_text_out", x=1, y=2, text=UnicodeText("hi"), options=0x1000, rectangle=None, advances=(7, 8)),
+        Call.make("ext_text_out", x=5, y=6, text=UnicodeText(""), options=0x1002, rectangle=(1, 2, 3, 4), advances=()),
         # 8-bit characters widen to code units; without a rectangle nothing is opaque.
         Call.make("ext_text_out", x=1, y=2, text=UnicodeText("\xe9a"), options=0, rectangle=None, advances=()),
         Call.make("ext_text_out", x=1, y=2, text=UnicodeText("x"), options=2, rectangle=(1, 2, 3, 4), advances=()),
@@ -704,6 +734,19 @@ def test_small_text_has_characters_or_glyph_indices(eight_bits, bounds):
     ]
     # Filling and clipping need the rectangle; the text does not.
     assert [call["options"] for call in drawn] == ([0x16, 0x06, 0x10] if bounds else [0x10, 0, 0x10])
+    assert not omissions
+
+
+def test_text_ignores_the_option_to_map_indexes_back():
+    """Only PolyTextOut fails with ETO_REVERSE_INDEX_MAP."""
+    option, box = 0x10000, (1, 2, 3, 4)
+    wide = text.ExtTextOutW((0, 0, 0, 0), 2, 0.0, 0.0, 3, 4, 1, 76, option | 2, box, 0, b"a\0\0\0")
+    narrow = text.ExtTextOutA((0, 0, 0, 0), 2, 0.0, 0.0, 3, 4, 1, 76, option, box, 0, b"a\0\0\0")
+    small = text.SmallTextOut(3, 4, option | 0x300, 2, 0.0, 0.0, None, b"a")
+    entry = text.EmrText(3, 4, 1, 80, option, box, 84)
+    poly = text.PolyTextOutW((0, 0, 0, 0), 2, 0.0, 0.0, (entry,), b"a\0\0\0" + bytes(4))
+    calls, omissions = run([wide, narrow, small, poly])
+    assert [call.kwargs["options"] for call in calls] == [2, 0, 0]
     assert not omissions
 
 
@@ -1401,12 +1444,15 @@ def test_compressed_palette_indexes_that_become_monochrome(usage, colors, expect
     assert [masked(cls, usage, *blocks) for cls in (bitmaps.MaskBlt, bitmaps.PlgBlt)] == [expected] * 2
 
 
-def test_channel_masks_in_a_longer_header_leave_a_monochrome_bitmap_black():
-    info, bits = packed(32, 0xFFFFFF)
-    masks = struct.pack("<3I", 0xFF0000, 0xFF00, 0xFF)
-    fields = info[4:16] + struct.pack("<I", 3) + info[20:40] + masks
-    assert list(patterned(0, struct.pack("<I", 40) + fields, bits)) == [[1] * 4] * 2
-    assert list(patterned(0, struct.pack("<I", 52) + fields, bits)) == [[0] * 4] * 2
+@pytest.mark.parametrize("size", (40, 52))
+@pytest.mark.parametrize("bits, white", ((8, (1, 0, 0, 0)), (10, (0, 1, 0, 0))))
+def test_white_as_the_masks_of_a_header_have_it_becomes_white(size, bits, white):
+    """With 10 bits a channel that is not the pixel with all of them, as white has only 8."""
+    masks = [(1 << bits) - 1 << bits * channel for channel in (2, 1, 0)]
+    full = sum(masks)
+    info, pixels = packed(32, full, 0x3FCFF3FC if bits == 10 else 0xFEFEFE, masks[0], 0)
+    fields = info[4:16] + struct.pack("<I", 3) + info[20:40] + struct.pack("<3I", *masks)
+    assert list(patterned(0, struct.pack("<I", size) + fields, pixels)) == [list(white)] * 2
 
 
 @pytest.mark.parametrize("scale", ((0.0, 1.0), (1.0, 0.0)))
