@@ -16,7 +16,7 @@ from unicodedata import normalize
 from ..binary import FieldError
 from ..bitmap import RejectedBitmap, RGBBitmap, encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import read_bitmap16
-from ..bitmap_font import font_codepage
+from ..bitmap_font import SYMBOL_CHARSET, font_codepage
 from ..budget import GeometryBudget
 from ..clip import ClipRegion, PolygonRegion, RegionMask
 from ..constants import (
@@ -118,6 +118,7 @@ def from_emf(
         raise ValueError(f"Unknown mapping mode: {mode}")
     target = _Target(mode, device, as_windows=as_windows, fonts=fonts)
     target.extend_limits(metafile.byte_count)
+    target.source_device = metafile.header.device, metafile.header.millimetres
     player = _Converter(metafile, target)
     found = player.run()
     if not as_windows:
@@ -263,6 +264,7 @@ class _Target(RasterContext):
             False,
         )
         self.device = device
+        self.source_device = device.pixels, device.millimetres  # The device that the EMF was made for.
         self.as_windows = as_windows
         self._ended = False  # What a comment held has just been played.
         self.unwritten = ()  # Kinds of records that Windows leaves out here.
@@ -271,7 +273,7 @@ class _Target(RasterContext):
         self.mode = mode
         self.page = None
         if MM_TEXT < mode < MM_ISOTROPIC:
-            window, viewport = device.extents(mode)
+            window, viewport = replace(device, dpi=None).extents(mode)  # Windows takes the size, not the resolution.
             self.page = Mapping(mode=mode, window_extent=window, viewport_extent=viewport, device=device)
         self._state.mapping = Mapping.pixels(device=device, graphics_mode=GM_ADVANCED, surface_width=device.pixels[0])
         self.records = []
@@ -292,6 +294,10 @@ class _Target(RasterContext):
         """A pixel of the device in the units of the WMF."""
         return (x, y) if self.page is None else self.page.device_logical_point(x, y)
 
+    def _unit_box(self, left, top, right, bottom):
+        (left, top), (right, bottom) = self._unit(left, top), self._unit(right, bottom)
+        return min(left, right), min(top, bottom), max(left, right), max(top, bottom)
+
     def _pixel(self, x, y, half=0.5):
         """The nearest pixel. Drawing finds the nearest sixteenth of one first."""
         m11, m12, m21, m22, dx, dy = self.mapping.device_world
@@ -299,7 +305,9 @@ class _Target(RasterContext):
         return tuple(floor(value + half) if isfinite(value) else 1 << 31 for value in point)
 
     def _place(self, x, y):
-        return self._unit(*self._pixel(x, y))
+        if self.page is None or self._unscaled:
+            return self._unit(*self._pixel(x, y))
+        return self.page.fixed_logical_point(*self.mapping.fixed_point(x, y))
 
     def _size(self, x, y, width, height):
         """The place and the size of a box, which a mirroring transform makes negative."""
@@ -336,7 +344,10 @@ class _Target(RasterContext):
             )
         )
         width, height = (int(size + Fraction(1, 2)) for size in (right - left, bottom - top))
-        x, y = self._unit(*(int(edge + Fraction(1, 2)) for edge in (left, top)))
+        if self.page is None:
+            x, y = (int(edge + Fraction(1, 2)) for edge in (left, top))
+        else:
+            x, y = self.page.fixed_logical_point(*(floor(edge * 16) for edge in (left, top)))
         return (
             fixed.SetMapMode(self.mode),
             fixed.SetWindowOrg(y=y, x=x),
@@ -394,7 +405,18 @@ class _Target(RasterContext):
     def _scales(self):
         """How much longer the transform makes something across and something upright."""
         m11, m12, m21, m22 = self.mapping.device_world[:4]
-        return tuple(Fraction(scale if isfinite(scale) else 0) for scale in (hypot(m11, m12), hypot(m21, m22)))
+        scales = hypot(m11, m12), hypot(m21, m22)
+        return tuple(
+            Fraction(scale if isfinite(scale) else 0) * unit for scale, unit in zip(scales, self._units, strict=True)
+        )
+
+    @property
+    def _units(self):
+        """How many units of the WMF a pixel is across and upright."""
+        if self.page is None:
+            return Fraction(1), Fraction(1)
+        extents = zip(self.page.window_extent, self.page.viewport_extent, strict=True)
+        return tuple(abs(Fraction(window, viewport)) for window, viewport in extents)
 
     def _apply_create_pen(self, call, prepared, result):
         a = call.kwargs
@@ -473,6 +495,12 @@ class _Target(RasterContext):
         elif index in STOCK_FONTS:
             height, width, weight, charset, precision, family, name = STOCK_FONTS[index]
             face = name.ljust(32, b"\0")
+            mine, theirs = (self.device.pixels, self.device.millimetres), self.source_device
+            across, down = (
+                unit * pixels * their_size / (size * their_pixels or 1)
+                for unit, pixels, size, their_pixels, their_size in zip(self._units, *mine, *theirs, strict=True)
+            )
+            width, height = round_half_away(width * across), round_half_away(height * down)
             record = variable.CreateFontIndirect(
                 Font(height, width, 0, 0, weight, 0, 0, 0, charset, precision, 2, 2, family, face)
             )
@@ -721,7 +749,8 @@ class _Target(RasterContext):
             return
         fields = self._box(a)
         if name == "round_rect":
-            scales = self.mapping.device_world[0], self.mapping.device_world[3]
+            world = self.mapping.device_world
+            scales = (Fraction(world[index]) * unit for index, unit in zip((0, 3), self._units, strict=True))
             for field, scale in zip(("ellipse_width", "ellipse_height"), scales, strict=True):
                 fields[field] = round_half_away(abs(a[field] * Fraction(scale)))
         elif name in ("arc", "chord", "pie"):
@@ -820,14 +849,13 @@ class _Target(RasterContext):
     def _clip_records(self, region: RegionMask):
         if not region.bands:
             return [self._clip_record(fixed.IntersectClipRect, (0, 0, 0, 0))]
-        left, top, right, bottom = region.bounds
+        left, _, right, _ = region.bounds
         records = [self._clip_record(fixed.IntersectClipRect, region.bounds)]
-        y = top
-        for band_top, band_bottom, endpoints in region.bands:
-            if band_top > y:
-                records.append(self._clip_record(fixed.ExcludeClipRect, (left, y, right, band_top)))
-            y = band_bottom
-            edges = left, *endpoints, right
+        bands = [
+            (band_top, band_bottom, (left, *endpoints, right)) for band_top, band_bottom, endpoints in region.bands
+        ]
+        gaps = [(end, start, (left, right)) for (_, end, _), (start, _, _) in pairwise(region.bands) if start > end]
+        for band_top, band_bottom, edges in sorted((*bands, *gaps), reverse=self.page is not None):
             records += [
                 self._clip_record(fixed.ExcludeClipRect, (start, band_top, end, band_bottom))
                 for start, end in zip(edges[::2], edges[1::2], strict=True)
@@ -837,7 +865,8 @@ class _Target(RasterContext):
 
     def _clip_record(self, record, box):
         left, top, right, bottom = box
-        (left, top), (right, bottom) = self._unit(left, top), self._unit(right, bottom)
+        if self.page is not None:  # A unit is less than a pixel, so the farthest edges have no numbers.
+            left, top, right, bottom = (max(-30000, min(30000, edge)) for edge in self._unit_box(*box))
         return record(left=left, top=top, right=right, bottom=bottom)
 
     def _apply_intersect_clip_rect(self, call, prepared, result):
@@ -880,8 +909,10 @@ class _Target(RasterContext):
         region = self._objects[a["region"]]
         if region is None:
             return
-        drawn = self._drawn_region(region.whole(), None)
-        geometry = region_record(_Rectangles(tuple(drawn.rectangles())))
+        region = region.whole()
+        drawn = self._drawn_region(region, None) if self.mapping.rotated else region.transformed(self._pixel)
+        rectangles = tuple(self._unit_box(*box) for box in drawn.rectangles())
+        geometry = region_record(_Rectangles(rectangles if self.page is None else tuple(sorted(rectangles, key=_row))))
         slot = self._slot("region", variable.CreateRegion(_region(geometry, True)))
         fields = {"region": slot}
         if "brush" in a:
@@ -948,18 +979,19 @@ class _Target(RasterContext):
             self._state.clip = clip.combine(outline, RGN_AND, LARGEST_CLIP)
             self._write_clip()
             self._state.clip = clip
+        whole = {"src_width": place["width"], "src_height": place["height"]}
         place["x"], place["y"] = self._unit(left, top)
+        far = self._unit(left + place["width"], top + place["height"])
+        place["width"], place["height"] = far[0] - place["x"], far[1] - place["y"]
         for rop, source in passes:
-            self._pass(place, rop, source)
+            self._pass(place, rop, source, **whole)
         self._write(fixed.RestoreDC(-1))
 
-    def _pass(self, place, rop, source, src_x=0, src_y=0, src_width=None, src_height=None):
+    def _pass(self, place, rop, source, src_x=0, src_y=0, *, src_width, src_height):
         if source is None:
             self._write(bitmaps.DibBitBlt(**place, src_x=0, src_y=0, rop=rop))
             return
-        width = place["width"] if src_width is None else src_width
-        height = place["height"] if src_height is None else src_height
-        self._blit(place, {"src_x": src_x, "src_width": width, "src_height": height, "rop": rop}, src_y, source)
+        self._blit(place, {"src_x": src_x, "src_width": src_width, "src_height": src_height, "rop": rop}, src_y, source)
 
     def _passes(self, name, a):
         """The operations that make up a transfer, each with how its picture is drawn.
@@ -1023,7 +1055,7 @@ class _Target(RasterContext):
                 picture = source
                 if a["source"] is not None and a["mask"] is not None:
                     picture = self._masked(a, drawing["rop"], across, down)
-            self._pass(place, rop, picture, x, y, across, down)
+            self._pass(place, rop, picture, x, y, src_width=across, src_height=down)
 
     def _masked(self, a, rop, across, down):
         """The source, with the part that is not wanted in black or white."""
@@ -1154,10 +1186,13 @@ class _Target(RasterContext):
         if not isinstance(text, UnicodeText):
             return text.data, steps
         font = self._state.text_state.font
-        page = font_codepage(font.charset if font else 0)
+        charset = font.charset if font else 0
+        page = None if charset == SYMBOL_CHARSET else font_codepage(charset)
         data, spread, lost = bytearray(), [], []
         for index, character in enumerate(text.text):
             code = _character(character, page)
+            if self.as_windows and page is None and ord(character) < 0xF000:
+                code = b"\0"
             if code is None:
                 lost.append(character)
                 code = b"??" if ord(character) > 0xFFFF else b"?"
@@ -1171,15 +1206,20 @@ class _Target(RasterContext):
 
     def _advances(self, x, y, steps, options):
         """The advances in the units of the WMF, so that each character starts where it would."""
-        if options & ETO_PDY and self.as_windows:
+        single = not options & ETO_PDY
+        if self.as_windows and not single:
             # Windows takes the numbers one by one from the pairs.
-            return tuple(value for step in steps for value in step)[: len(steps)]
+            single, steps = True, [(value, 0) for step in steps for value in step][: len(steps)]
         places = [self._place(x, y)]
         for across, up in steps:
             x, y = x + across, y - up
             places.append(self._place(x, y))
         rounded = [value for start, end in pairwise(places) for value in (end[0] - start[0], start[1] - end[1])]
-        return tuple(rounded) if options & ETO_PDY else tuple(rounded[::2])
+        return tuple(rounded[::2] if single else rounded)
+
+
+def _row(box):
+    return box[1], box[0]
 
 
 class _Rectangles:
