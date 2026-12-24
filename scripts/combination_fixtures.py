@@ -463,6 +463,46 @@ def wmf_sheet():
     return r
 
 
+# The first row and the number of rows, of bitmaps with six: up to the last one, to one before it and to one after it.
+PARTS = (0, 3), (0, 6), (0, 7), (1, 3), (1, 5), (1, 7), (2, 2), (2, 4), (2, 6), (4, 1), (4, 2), (4, 5)
+RECORDS = "BitBlt", "StretchBlt", "StretchDIB", "StretchBlt", "StretchDIB", "BitBlt"
+PARTS += (6, 3), (-1, 4), (-1, 7), (-3, 7)
+
+
+def parts_of_bitmaps():
+    """A row for each record with RLE8, RLE4 and top-down monochrome bitmaps, then the same with stretched rows."""
+    r = VerbatimRecorder(trace_calls=True)
+    r.set_map_mode(8)
+    r.set_window_extent(128, 128)
+    r.set_viewport_extent(128, 128)
+    r.set_stretch_mode(COLORONCOLOR)
+    r.select_object(r.create_pen(PS_NULL, 0, 0))
+    r.select_object(r.create_brush(BS_SOLID, 0xC0E0C0, 0))
+    r.rectangle(0, 0, 129, 129)
+    random = Random(6)
+    colors = [tuple(random.randbytes(3)) for _ in range(16)]
+    kinds = dict(depth=8, colors=colors, rle=True), dict(depth=4, colors=colors, rle=True)
+    kinds += (dict(depth=1, colors=((120, 0, 0), (255, 220, 0)), top_down=True),)
+    sources = []
+    for kind in kinds:
+        samples = [random.randrange(len(kind["colors"])) for _ in range(8 * 6)]
+        sources.append(BitmapData("dib", encode_dib(8, 6, samples, **kind).data))
+    for row in range(16):
+        source, record = sources[row % 3 if row < 15 else 2], RECORDS[row // 3]
+        for column, (first, count) in enumerate(PARTS):
+            place = column * CELL, row * CELL, DRAWN
+            left = int(row > 14)
+            if record == "BitBlt":
+                r.dib_bit_blt(*place, count, left, first, SRCCOPY, source)
+                continue
+            height = DRAWN if row > 8 else count
+            if record == "StretchBlt":
+                r.dib_stretch_blt(*place, height, left, first, DRAWN, count, SRCCOPY, source)
+            else:
+                r.stretch_dib(*place, height, left, first, DRAWN, count, SRCCOPY, DIB_RGB_COLORS, source)
+    return r
+
+
 def placed():
     """A file whose placeable header no recorder writes: with an empty box and no units to the inch."""
     r = VerbatimRecorder(trace_calls=True)
@@ -482,4 +522,5 @@ def placed():
 
 def wmf_cases():
     yield "combined-transfers", wmf_sheet()
+    yield "parts-of-bitmaps", parts_of_bitmaps()
     yield "emfplus-placeable-empty", placed()

@@ -43,6 +43,7 @@ from ..constants import (
     DEVICE_DEFAULT_FONT,
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
+    ETO_IGNORELANGUAGE,
     ETO_OPAQUE,
     ETO_PDY,
     FLOODFILLBORDER,
@@ -70,12 +71,13 @@ from ..limits import (
 )
 from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
 from ..numeric import float32, int32
-from ..objects import BitmapData, EncodedText, FontRequest, PlayedSource, RegionGeometry
+from ..objects import BitmapData, EncodedText, FontRequest, GlyphIndices, PlayedSource, RegionGeometry, UnicodeText
 from ..paint import uses_source
 from ..palette import PC_EXPLICIT, LogicalPalette
 from ..raster import RasterContext
 from ..raster_state import (
     BOX_SHAPES,
+    LOGCOLORSPACEW_SIZE,
     STATE_CALLS,
     STOCK_PENS,
     TEXT_CALLS,
@@ -83,6 +85,7 @@ from ..raster_state import (
     Pen,
     RecordedPath,
     brush_created,
+    color_space_created,
     ext_pen_created,
     make_ext_pen,
     make_pen,
@@ -90,11 +93,12 @@ from ..raster_state import (
 )
 from ..stroke import frame_pen, is_hairline, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
-from ..text_preparation import text_path_figures
+from ..text_preparation import accepted_texts, text_path_figures
 from ..trace import TraceContext
 from ..transfer import is_monochrome, monochrome_pattern
 from ..world import MWT_IDENTITY, MWT_SET
-from . import bitmaps, fixed, text, variable
+from . import bitmaps, fixed, system, text, variable
+from .constants import PublicComment, public_comment
 from .dib import (
     BRUSH_MARKER,
     DEFAULT_MEMORY_BITMAP,
@@ -113,6 +117,7 @@ from .dib import (
 )
 from .file import Metafile
 from .objects import FACE_NAME_BYTES, LogFont
+from .records import ENVELOPE_SIZE
 
 NULL_PEN = 8
 BLACK_PEN = 7
@@ -123,6 +128,7 @@ BLACK_PEN = 7
 FONT_EXTENSION = bytes(256) + struct.pack("<II", 0x08007664, 0)
 NULL_BRUSH = 5
 PT_MOVETO = 6
+ICM_MODES = 1, 2, 4  # ICM_OFF, ICM_ON and ICM_DONE_OUTSIDEDC: the others ask, or fail.
 # Native recordings on the reference display carry its size at 96 DPI in the
 # header's micrometre extension rather than the rounded millimetres.
 RECORDING_DEVICE = replace(REFERENCE_DEVICE, micrometres=(270933, 203200))
@@ -219,6 +225,14 @@ def _box(points) -> Rect | None:
         return None
     xs, ys = [x for x, _ in points], [y for _, y in points]
     return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _terminated(name: str) -> bytes:
+    return f"{name}\0".encode("utf-16-le", "surrogatepass")
+
+
+def _padding(size: int) -> bytes:
+    return bytes(-size % 4)
 
 
 def _log_font(request: FontRequest) -> LogFont:
@@ -397,9 +411,15 @@ class Recorder(TraceContext):
     in their colours. It then also leaves out brushes of 16 and 32 bits with
     DIB_PAL_INDICES, and the bounds of such a transfer of 32 bits and of text that
     another font draws in part, and the frame of a huge picture wraps.
+
+    Windows has no record for the texts of ``poly_text_out``: each is one of
+    ExtTextOut. With ``as_windows`` they are all written as they were given,
+    also those that weren't drawn, and Hebrew and Arabic draw in another order.
+    Without it they draw as the call did.
     """
 
     scale_rounding = staticmethod(float32)
+    keeps_undrawn = True
 
     def __init__(
         self,
@@ -909,6 +929,9 @@ class Recorder(TraceContext):
         if entry.kind == "region":
             self._record_ext_select_clip_region({"region": handle, "mode": RGN_COPY}, state, records)
             return
+        if entry.kind == "color_space":
+            self._record_set_color_space(a, state, records)
+            return
         index, entry = self._written(state, handle, records)
         records.append(fixed.SelectObject(index))
         if entry.kind == "pen":
@@ -917,6 +940,19 @@ class Recorder(TraceContext):
             state.brush_null = entry.style == BS_NULL
         elif entry.kind == "font":
             state.text_state = replace(state.text_state, font=entry.request)
+
+    def _record_create_color_space(self, a, state, records):
+        data = a["color_space"]
+        if not color_space_created(data):
+            self._created(state, _Object("color_space", null=True))
+            return
+        create = system.CreateColorSpaceW if len(data) == LOGCOLORSPACEW_SIZE else system.CreateColorSpace
+        self._created(state, _Object("color_space", lambda slot: create(slot, data)))
+
+    def _record_set_color_space(self, a, state, records):
+        if not self._object(state, a["handle"]).null:
+            index, _ = self._written(state, a["handle"], records)
+            records.append(fixed.SetColorSpace(index))
 
     def _record_text_out(self, a, state, records):
         self._record_ext_text_out({**a, "options": 0, "rectangle": None, "advances": ()}, state, records)
@@ -966,6 +1002,60 @@ class Recorder(TraceContext):
         left, right, top, bottom = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
         return (left, top, right - 1, bottom - 1) if left < right and top < bottom else None
 
+    def _text_box(self, state, a, box) -> Rect | None:
+        """The pixels of a text and its rectangle, of which ``box`` is what the text covers."""
+        options, rectangle = a.get("options", 0), a.get("rectangle")
+        bounds = None
+        if box is not None:
+            left, top = _pixel(box[:2])
+            bounds = (left, top, left + box[2] - box[0] - 1, top + box[3] - box[1] - 1)
+        if options & ETO_CLIPPED and rectangle is not None:
+            clip = self._text_rectangle(state, rectangle)
+            bounds = _intersection(bounds, clip) if bounds is not None and clip is not None else None
+        if options & ETO_OPAQUE and rectangle is not None:
+            bounds = _union(bounds, self._text_rectangle(state, rectangle))
+        return bounds
+
+    def _record_poly_text_out(self, a, state, records):
+        """Windows writes a text record for each, and gives the last the bounds of all.
+
+        It writes the texts from a rejected one on too, which a replay draws, and
+        has the language pack draw them. They are kept as they were drawn, unless
+        it is ``as_windows``.
+        """
+        accepted, bounds, written = list(accepted_texts(a["texts"])), None, []
+        for index, given in enumerate(a["texts"] if self._as_windows else accepted):
+            drawn = index < len(accepted)
+            # One that is rejected has the measures of a plain text.
+            plain = ETO_GLYPH_INDEX | (ETO_PDY if given.advances else 0)
+            measured = vars(accepted[index] if drawn else replace(given, options=given.options & plain))
+            options = a["texts"][index].options
+            state.use_transform("ext_text_out")
+            state.realize_font()
+            context = self._text_context(state)
+            if state.recording_path and drawn:
+                self._follow_text(Call("ext_text_out", tuple(measured.items())), state)
+            if not self._as_windows and context.language_pack_draws(measured | {"options": options}):
+                options |= ETO_IGNORELANGUAGE
+            units, advances, box, position, fixed_position = context.measure_text(measured, as_windows=self._as_windows)
+            if self._as_windows and isinstance(given.text, GlyphIndices) and not given.advances:
+                # Windows takes the indices for characters here, and keeps their widths, not those that it draws.
+                characters = measured | {"text": UnicodeText(units), "options": 0}
+                advances = context.measure_text(characters, as_windows=True)[1]
+            if options & ETO_PDY and len(advances) < 2 * len(units):
+                advances += (0,) * len(units)  # Whatever Windows finds there.
+            written.append((given.x, given.y, units, options, given.rectangle or EMPTY_BOX, advances))
+            if drawn:
+                bounds = _union(bounds, self._text_box(state, measured, box))
+                state.text_ended(position, fixed_position)
+        if not written:
+            return
+        bounds = None if state.recording_path else self._clipped(state, bounds)
+        *others, last = written
+        records.extend(self._text_record(state, *arguments, None) for arguments in others)
+        records.append(self._text_record(state, *last, bounds))
+        self._settle(state, bounds)
+
     def _record_ext_text_out(self, a, state, records):
         content, options = a["text"], a.get("options", 0)
         rectangle, advances = a.get("rectangle"), tuple(a.get("advances", ()))
@@ -985,17 +1075,8 @@ class Recorder(TraceContext):
         units, advances, box, position, fixed_position = self._text_context(state).measure_text(
             a, as_windows=self._as_windows
         )
-        bounds = None
-        if box is not None:
-            left, top = _pixel(box[:2])
-            bounds = (left, top, left + box[2] - box[0] - 1, top + box[3] - box[1] - 1)
-        if options & ETO_CLIPPED and rectangle is not None:
-            clip = self._text_rectangle(state, rectangle)
-            bounds = _intersection(bounds, clip) if bounds is not None and clip is not None else None
-        if opaque is not None:
-            bounds = _union(bounds, opaque)
         # Text in a path paints nothing and records no bounds.
-        bounds = None if state.recording_path else self._clipped(state, bounds)
+        bounds = None if state.recording_path else self._clipped(state, self._text_box(state, a, box))
         records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, advances, bounds))
         self._settle(state, bounds)
         state.text_ended(position, fixed_position)
@@ -1032,10 +1113,16 @@ class Recorder(TraceContext):
     def _record_animate_palette(self, a, state, records):
         pass  # AnimatePalette is not recorded natively.
 
+    def _record_color_correct_palette(self, a, state, records):
+        entry = self._object(state, a["palette"])
+        if not entry.null and entry.stock is None:
+            slot, _ = self._written(state, a["palette"], records)
+            records.append(fixed.ColorCorrectPalette(slot, a["first"], a["count"], 0))
+
     def _record_delete_object(self, a, state, records):
         objects, free = dict(state.file.objects), list(state.file.free)
         entry = objects.pop(a["handle"].serial)
-        if entry.slot is not None:
+        if entry.slot is not None and entry.kind != "color_space":  # Windows leaves those in the file for good.
             records.append(fixed.DeleteObject(entry.slot))
             heapq.heappush(free, entry.slot)
         state.file = replace(state.file, objects=objects, free=tuple(free))
@@ -1666,7 +1753,47 @@ class Recorder(TraceContext):
         pass  # An EMF DC records no escape, MFCOMMENT included; comments come from GdiComment.
 
     def _record_gdi_comment(self, a, state, records):
-        records.append(variable.Comment(a["data"]))
+        data = a["data"]
+        if self._as_windows:
+            kind = public_comment(data)
+            if kind == PublicComment.WINDOWS_METAFILE:
+                return
+            if kind == PublicComment.MULTIFORMATS and len(data) >= 28:
+                # GDI counts the rectangle that the formats fill as drawn on.
+                corners = struct.unpack_from("<4i", data, 8)
+                left, top, right, bottom = _box(self._device(state, *corners[at : at + 2]) for at in (0, 2))
+                self._draw(state, (left, top, right - 1, bottom - 1))
+        records.append(variable.Comment(data))
+
+    def _record_set_icm_mode(self, a, state, records):
+        if a["mode"] in ICM_MODES:
+            records.append(fixed.SetICMMode(a["mode"]))
+
+    def _record_set_icm_profile(self, a, state, records):
+        profile = a["profile"]
+        if not profile:
+            return
+        if isinstance(profile, str):
+            kind, name = system.SetICMProfileW, _terminated(profile)
+        else:
+            kind, name = system.SetICMProfileA, profile + b"\0"
+        records.append(kind(0, name, trailing=_padding(len(name))))
+
+    def _record_set_pixel_format(self, a, state, records):
+        if len(a["descriptor"]) != system.PIXELFORMATDESCRIPTOR_SIZE:
+            raise ValueError("A PIXELFORMATDESCRIPTOR has 40 bytes")
+        records.append(system.PixelFormat(a["descriptor"]))
+
+    def _record_add_gls_record(self, a, state, records):
+        bounds, data = a["bounds"], a["data"]
+        kind, given = (system.GlsRecord, ()) if bounds is None else (system.GlsBoundedRecord, (bounds,))
+        records.append(kind(*given, data, trailing=_padding(len(data))))
+
+    def _record_named_escape(self, a, state, records):
+        driver, data = _terminated(a["driver"]), a["data"]
+        records.append(
+            system.NamedEscape(a["escape_function"], driver, data, trailing=_padding(len(driver) + len(data)))
+        )
 
     def _record_set_mapper_flags(self, a, state, records):
         pass  # A recording DC keeps no mapper flags.
@@ -1837,11 +1964,22 @@ class Recorder(TraceContext):
             device=self.device,
             description=description,
         )
-        if self.micrometres is None:
-            return result
         extra = bytearray(result.header.extra)
-        extra[12:20] = struct.pack("<2i", *self.micrometres)
+        extra[:12] = struct.pack("<3I", *self._opengl_fields(result))
+        if self.micrometres is not None:
+            extra[12:20] = struct.pack("<2i", *self.micrometres)
         return replace(result, header=replace(result.header, extra=bytes(extra)))
+
+    @staticmethod
+    def _opengl_fields(metafile: Metafile) -> tuple[int, int, int]:
+        """What the header says of OpenGL: the size and the place of the pixel format, and if there are commands."""
+        size = offset = 0
+        for index, record in enumerate(metafile.records):
+            if isinstance(record, system.PixelFormat):
+                before = sum(len(earlier.to_bytes()) for earlier in metafile.records[:index])
+                size, offset = len(record.descriptor), metafile.header.record_size + before + ENVELOPE_SIZE
+        commands = any(isinstance(record, system.GlsRecord | system.GlsBoundedRecord) for record in metafile.records)
+        return size, offset, commands
 
     def to_bytes(self, *, frame: Rect | None = None, description: str | None = None) -> bytes:
         return self.metafile(frame=frame, description=description).to_bytes()

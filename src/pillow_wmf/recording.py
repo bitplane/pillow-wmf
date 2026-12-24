@@ -93,6 +93,10 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
         """Those of the drawing."""
         return self.drawing.limits
 
+    @property
+    def keeps_undrawn(self) -> bool:
+        return self.recorder.keeps_undrawn
+
     def extend_limits(self, size: int) -> None:
         self.drawing.extend_limits(size)
 

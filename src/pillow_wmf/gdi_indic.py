@@ -40,7 +40,7 @@ def glyphs(strike, shaper, text, tag, backward=False):
         return sinhala(strike, shaper, text)
     if tag in SCRIPTS:
         cmap = lambda characters: [strike.cmap.get(ord(character), 0) for character in characters]  # noqa: E731
-        entries, shown, heads = indic_shaped(text, cmap, shaper.substitutions, tag)
+        entries, shown, heads = indic_shaped(text, cmap, shaper.substitutions, tag, gdi=True)
         return placed_glyphs(entries, shown), heads
     if tag in ("khmr", "mym2", "hang"):
         from . import gdi_syllables

@@ -38,6 +38,7 @@ from .constants import (
     RGN_AND,
     RGN_COPY,
     RGN_DIFF,
+    STOCK_COLOR_SPACE,
     TA_UPDATECP,
     WINDING,
 )
@@ -72,6 +73,7 @@ from .raster_state import (
     TEXT_CALLS,
     DrawingState,
     RecordedPath,
+    color_space_created,
     make_brush,
     make_dib_pattern_brush,
     make_ext_pen,
@@ -84,7 +86,7 @@ from .raster_state import TextState as TextState
 from .stroke import frame_footprint, frame_pen
 from .surface import Surface
 from .text import STOCK_FONTS, FontCollection
-from .text_preparation import TextPreparation, TurnedRectangle, text_path_figures
+from .text_preparation import TextPreparation, TurnedRectangle, accepted_texts, text_path_figures
 from .transfer import (
     TRANSFER_CALLS,
     FailedTransfer,
@@ -312,6 +314,14 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     _apply_realize_palette = _apply_escape
     _apply_gdi_comment = _apply_escape
+    _apply_named_escape = _apply_escape
+    # Colours stay as they are, and nothing plays OpenGL.
+    _apply_set_icm_mode = _apply_escape
+    _apply_set_icm_profile = _apply_escape
+    _apply_set_color_space = _apply_escape
+    _apply_color_correct_palette = _apply_escape
+    _apply_set_pixel_format = _apply_escape
+    _apply_add_gls_record = _apply_escape
 
     def _prepare_text_out(self, a):
         try:
@@ -343,6 +353,26 @@ class RasterContext(ExecutionContext[DrawingState]):
             raise UnsupportedOperation(f"ext_text_out: {error}") from error
 
     _apply_ext_text_out = _apply_text_out
+
+    def _prepare_poly_text_out(self, a):
+        """Lay out the texts in turn on a copy of the DC, as each can start where the last one ended."""
+        context = type(self).measuring(self._state.snapshot(), fonts=self.fonts)
+        context._font_xform = self._font_xform
+        context._state.realized_fonts = set(self._state.realized_fonts)
+        calls = []
+        for text in accepted_texts(a["texts"]):
+            layout, _ = prepared = context._prepare_ext_text_out(vars(text))
+            context._state.use_transform("ext_text_out")
+            context._state.realize_font(self._font_xform)
+            context._state.text_ended(layout.position, layout.fixed_position)
+            calls.append((Call("ext_text_out", tuple(vars(text).items())), prepared))
+        return calls
+
+    def _apply_poly_text_out(self, call, prepared, result):
+        for text, layout in prepared:
+            self._state.use_transform(text.name)
+            self._state.realize_font(self._font_xform)
+            self._apply_ext_text_out(text, layout, None)
 
     def _store_object(self, call, prepared, result):
         # Store native null creations too; execution normalizes their handles.
@@ -429,6 +459,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             if self._default_palette is None:
                 self._default_palette = LogicalPalette.default()
             return self._default_palette
+        if index == STOCK_COLOR_SPACE:
+            return b""  # Selecting it changes nothing.
         if index == DEVICE_DEFAULT_FONT:
             return self.fonts.device_default_font
         font = STOCK_FONTS.get(index)
@@ -442,6 +474,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         return make_brush(a)
 
     _apply_create_brush = _store_object
+
+    def _prepare_create_color_space(self, a):
+        return a["color_space"] if color_space_created(a["color_space"]) else None
+
+    _apply_create_color_space = _store_object
 
     def _prepare_create_font(self, a):
         return a["font"]
@@ -522,8 +559,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             self._state.text_state = replace(self._state.text_state, font=obj)
         elif isinstance(obj, RegionMask | PolygonRegion):
             self._select_region(obj)
-        elif obj is None:
-            pass  # Selecting a null object fails without changing state.
+        elif obj is None or isinstance(obj, bytes):
+            pass  # Selecting a null object fails without changing state, and a colour space does not show.
         else:
             self._state.brush = obj
 
@@ -590,18 +627,22 @@ class RasterContext(ExecutionContext[DrawingState]):
             right, bottom = right + 1, bottom + 1
         bounds = (max(left, 0), max(top, 0), min(right, self.surface.width), min(bottom, self.surface.height))
         painter = RasterPainter(self.surface, replace(self._state, clip=ClipRegion(self._state.clip.within(bounds))))
-        for line in lines:
-            points = PointArray((int32(x * 16), int32(y * 16)) for x, y in line)
-            breaks = [
-                index
-                for index, (start, end) in enumerate(pairwise(points), 1)
-                if abs(end[0] - start[0]) > 0x7FFFFFFF or abs(end[1] - start[1]) > 0x7FFFFFFF
-            ]
-            for first, last in pairwise((0, *breaks, len(points))):
-                if last - first > 1:
-                    painter.stroke_path(DevicePath.polyline(points[first:last] if breaks else points))
+        painter.stroke_paths(chain.from_iterable(map(self._whole_pixel_lines, lines)))
         self._state.dash = painter.state.dash
         return True
+
+    @staticmethod
+    def _whole_pixel_lines(line):
+        """The parts of a polyline between the segments whose 28.4 spans overflow."""
+        points = PointArray((int32(x * 16), int32(y * 16)) for x, y in line)
+        breaks = [
+            index
+            for index, (start, end) in enumerate(pairwise(points), 1)
+            if abs(end[0] - start[0]) > 0x7FFFFFFF or abs(end[1] - start[1]) > 0x7FFFFFFF
+        ]
+        for first, last in pairwise((0, *breaks, len(points))):
+            if last - first > 1:
+                yield DevicePath.polyline(points[first:last] if breaks else points)
 
     def _prepare_poly_bezier(self, a):
         if len(a["points"]) % 3 != 1:
@@ -631,9 +672,8 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_poly_polyline(self, call, prepared, result):
         if self._fast_polylines([polyline for polyline in call.kwargs["polylines"] if len(polyline) > 1]):
             return
-        for polyline in call.kwargs["polylines"]:
-            if len(polyline) > 1:
-                self._stroke_path(DevicePath.polyline(self._mapped_path(polyline, polyline=True)))
+        polylines = (polyline for polyline in call.kwargs["polylines"] if len(polyline) > 1)
+        self._stroke_paths(DevicePath.polyline(self._mapped_path(polyline, polyline=True)) for polyline in polylines)
 
     def _prepare_poly_draw(self, a):
         points, types = a["points"], a["types"]
@@ -641,25 +681,24 @@ class RasterContext(ExecutionContext[DrawingState]):
             raise InvalidOperation("PolyDraw needs one type per point")
         hold_memory(POLY_DRAW_BYTES * len(points))
         figures, figure = [], []
-        position = start = None  # The current position, which the transform may still move.
+        # These are indexes of points, and None is the current position, which the transform may still move.
+        position = start = None
         index = 0
         while index < len(points):
             kind = types[index] & ~1
             if kind == 6:  # PT_MOVETO
                 if figure:
                     figures.append((tuple(figure), False))
-                figure, start, position = [], points[index], points[index]
+                figure, start, position = [], index, index
                 index += 1
                 continue
             if kind == 2:  # PT_LINETO
-                figure.append((position, points[index]))
-                position = points[index]
-                last = index
+                figure.append((position, index))
+                position = last = index
                 index += 1
             elif kind == 4 and index + 2 < len(points) and all(t & ~1 == 4 for t in types[index : index + 3]):
-                figure.append((position, *points[index : index + 3]))
-                position = points[index + 2]
-                last = index + 2
+                figure.append((position, index, index + 1, index + 2))
+                position = last = index + 2
                 index += 3
             elif self._state.recording_path:
                 # Inside a path bracket the points before an invalid type stay
@@ -678,18 +717,31 @@ class RasterContext(ExecutionContext[DrawingState]):
             figures.append((tuple(figure), False))
         return tuple(figures), False
 
+    def _poly_draw_places(self, points, types) -> PointArray:
+        """The mapped points. Those of lines, or of curves, that follow each other are converted together."""
+
+        def runs():
+            start = 0
+            for index, kind in enumerate(types):
+                if kind & 1 or kind == 6 or types[index + 1 : index + 2] not in (bytes((kind,)), bytes((kind | 1,))):
+                    yield self._mapped_path(points[start : index + 1], opened=False)
+                    start = index + 1
+
+        return PointArray(chain.from_iterable(runs()))
+
     def _apply_poly_draw(self, call, prepared, result):
         figures, failed = prepared
         started = self._start_point()
         # Points before the first PT_MOVETO go on from the current position, and from its last line.
         extend = call.kwargs["types"][:1] != b"\x06"
-        for commands, closed in figures:
-            mapped = tuple(
-                tuple(started if point is None else self._path_point(*point) for point in command)
-                for command in commands
+        places = self._poly_draw_places(call.kwargs["points"], call.kwargs["types"])
+
+        def mapped(commands):
+            return tuple(
+                tuple(started if point is None else places[point] for point in command) for command in commands
             )
-            self._stroke_path(DevicePath(mapped, closed=closed), extend=extend)
-            extend = False
+
+        self._stroke_paths((DevicePath(mapped(commands), closed=closed) for commands, closed in figures), extend=extend)
         if not failed and call.kwargs["points"]:
             self._state.poly_drawn(call.kwargs["points"], call.kwargs["types"])
 
@@ -875,7 +927,8 @@ class RasterContext(ExecutionContext[DrawingState]):
             return None
         width, mapping = found
         pen = Pen((0, 0, 0), width, PS_SOLID, geometric=True, cap=0, join=2)
-        return RasterPainter(self.surface, replace(self._state, pen=pen, mapping=mapping))
+        painter = RasterPainter(self.surface, replace(self._state, pen=pen, mapping=mapping))
+        return painter if painter.widens() else None
 
     _apply_paint_region = _apply_fill_region
     _apply_invert_region = _apply_fill_region
@@ -1032,17 +1085,23 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._painter().pixel(x, y, color, operation=operation)
 
     def _stroke_path(self, path, *, miter=False, extend=False):
-        """Stroke, or while recording a path add ``path`` as a figure.
+        self._stroke_paths((path,), miter=miter, extend=extend)
 
-        ``extend`` continues the open figure that ends where ``path`` starts,
-        as LineTo and the other current-position calls do.
+    def _stroke_paths(self, paths, *, miter=False, extend=False):
+        """Stroke, or while recording a path add ``paths`` as figures.
+
+        ``extend`` continues the open figure that ends where the first one
+        starts, as LineTo and the other current-position calls do.
         """
         if self._state.recording_path:
-            self._record_figure(path, extend=extend)
+            for path in paths:
+                self._record_figure(path, extend=extend)
+                extend = False
             return
-        if _overflows((path,)):
-            return
-        self._painter().stroke_path(path, miter=miter, extend=extend)
+        if extend:
+            paths = tuple(paths)
+            extend = not _overflows(paths[:1])
+        self._painter().stroke_paths((path for path in paths if not _overflows((path,))), miter=miter, extend=extend)
 
     def _record_figure(self, path, *, extend=False):
         self._state.use_pen()
@@ -1088,8 +1147,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         figures = self._state.path_figures(close=False)
         self._state.path = None
         painter = self._painter()
-        for figure in figures if painter.strokes(figures) else ():
-            painter.stroke_path(figure)
+        if painter.strokes(figures):
+            painter.stroke_paths(figures)
 
     def _apply_stroke_and_fill_path(self, call, prepared, result):
         if not self._completed_path():
@@ -1112,12 +1171,15 @@ class RasterContext(ExecutionContext[DrawingState]):
         # styles are ignored: a styled pen widens as the solid pen does.
         if not self._completed_path() or self._state.pen.cosmetic:
             return
+        painter = self._painter()
+        if not painter.widens():
+            return
         # Each figure, flattened, becomes the closed outlines its pen strokes.
         figures = self._state.path_figures(close=False)
         # Each line has at least the corners of a rectangle.
         hold_memory(4 * WIDENED_POINT_BYTES * sum(len(figure.commands) for figure in figures))
         outlines, points = [], 0
-        for outline in self._painter().widened_outlines(figures):
+        for outline in painter.widened_outlines(figures):
             points += len(outline)
             hold_memory(WIDENED_POINT_BYTES * points)
             outlines.append(outline)

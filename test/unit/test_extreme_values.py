@@ -117,14 +117,70 @@ def test_a_coordinate_too_large_keeps_the_last_one_converted(world):
     assert [x for x, _ in dc._mapped_path(points, polyline=True)] == [1600000048, 48, 1600000048, 1600000048]
 
 
-def test_where_y_cannot_be_converted_x_is_not_either_unless_it_is_on_the_limit_or_does_not_need_y():
+def test_poly_draw_converts_lines_that_follow_each_other_together():
+    dc = advanced(1e8, 0, 0, 1, 3, 0)
+    places = dc._poly_draw_places([(1, 1), (9, 1), (1, 1), (9, 1), (9, 1)], bytes((6, 2, 2, 3, 2)))
+    assert [x for x, _ in places] == [1600000048, 48, 1600000048, 1600000048, 48]
+
+
+@pytest.mark.parametrize("style", [0x100, 0x2200, 0x201])  # Square caps, mitres and dashes.
+def test_a_pen_that_measures_world_units_draws_no_line_where_the_transform_has_no_inverse(style):
+    def drawn(style, *calls):
+        dc = advanced(1, 0, 0, 1, 0, 0)
+        dc.select_object(dc.ext_create_pen(0x10000 | style, 3, 255))
+        dc.select_object(dc.create_brush(0, 0, 0))
+        dc.begin_path()
+        dc.polyline(((3, 3), (12, 5), (5, 12)))
+        dc.end_path()
+        dc.set_world_transform(1, 0, 0, 1e-10, 0, 9)
+        for call in calls:
+            getattr(dc, call)()
+        return dc.image.tobytes()
+
+    assert drawn(style, "stroke_path") == drawn(style)
+    assert drawn(0x200, "stroke_path") != drawn(0x200)  # With round joins and flat caps nothing is measured.
+    fill = drawn(style, "fill_path")
+    assert fill != drawn(style)
+    assert drawn(style, "stroke_and_fill_path") == fill
+    assert drawn(style, "widen_path", "fill_path") == fill
+
+
+@pytest.mark.parametrize("dx", [0, 0.5])  # GDI draws polylines in whole pixels in a way of their own.
+@pytest.mark.parametrize("call", ["poly_polyline", "poly_draw", "stroke_path"])
+def test_the_gaps_of_a_style_lie_beneath_the_marks_of_all_figures_of_a_call(call, dx):
+    red, figures = (255, 0, 0), (((2, 8), (30, 8)), ((9, 4), (9, 30)))
+
+    def marks(*figures):
+        dc = advanced(1, 0, 0, 1, dx, 0)
+        dc.set_background_mode(2)
+        dc.set_background_color(0x00FF00)
+        dc.select_object(dc.create_pen(2, 0, 255))
+        if call == "poly_polyline":
+            dc.poly_polyline(figures)
+        elif call == "poly_draw":
+            dc.poly_draw(sum(figures, ()), bytes((6, 2) * len(figures)))
+        else:
+            dc.begin_path()
+            for figure in figures:
+                dc.polyline(figure)
+            dc.end_path()
+            dc.stroke_path()
+        size = range(dc.image.width), range(dc.image.height)
+        return {(x, y) for x in size[0] for y in size[1] if dc.image.getpixel((x, y)) == red}
+
+    first, second = marks(figures[0]), marks(figures[1])
+    assert {(9, 8), (10, 8)} <= first - second  # A mark crosses a gap.
+    assert marks(*figures) == marks(*figures[::-1]) == first | second
+
+
+def test_a_coordinate_is_converted_also_where_the_other_one_is_too_large():
     def xs(world, *ys):
         mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
         return mapping.fixed_points([(2, y) for y in ys])
 
     turned, sheared = (1.0, 0.5, 2.0**-20, 1.0, 0.0, 0.0), (1.0, 0.5, 0.0, 1.0, 0.0, 0.0)
     assert xs(turned, 2**28 - 1) == [(4128, 0)]  # Just 2^28 pixels.
-    assert xs(turned, 2**28 + 64) == [(0, 0)]
+    assert xs(turned, 2**28 + 64) == [(4128, 0)]
     assert xs(sheared, 2**28 + 64) == [(32, 0)]
 
 
@@ -375,11 +431,11 @@ def test_outlines_agree_with_bitmaps_on_either_side_of_the_size_that_chooses(nam
         polygons = [[(px - 16 * x, py - 16 * y) for px, py in polygon] for polygon in outline.outline]
         area = sum(end - start for _, start, end in coverage_spans(polygons, 0, 0, *outline.size, fill_mode=2))
         growth = area * 0.09 / sum(map(bool, bitmap.pixels))
-        # The outline driver emboldens by a share of the em, bitmaps of hinted faces by a pixel.
+        # The outline driver emboldens by a share of the em, and bitmaps by whole pixels, a little more.
         if repeats:
             assert 0.8 < growth < 0.97
         else:
-            assert (0.97 < growth < 1.25) if font.get("synthetic_bold") else growth == pytest.approx(1, abs=0.01)
+            assert (0.9 < growth < 1) if font.get("synthetic_bold") else growth == pytest.approx(1, abs=0.01)
 
 
 def test_stacked_copies_of_a_large_glyph_draw_once(fonts, monkeypatch):
@@ -646,15 +702,15 @@ def test_arabic_runs_whose_fallback_face_is_not_realized_play(transform, height,
     assert not ink(dc)
 
 
-def test_sheared_points_convert_y_first_and_overflowing_sums_convert_nothing():
+def test_sheared_points_convert_each_coordinate_alone_and_overflowing_sums_convert_nothing():
     def mapped(world, points):
         mapping = Mapping(mode=1, window_extent=(1, 1), viewport_extent=(1, 1), graphics_mode=2, world=world)
         return [(x >> 4, y >> 4) for x, y in mapping.fixed_points(points)]
 
     figure = [(2, 2), (12, 3), (3, 12)]
-    # An x that cannot convert keeps the last; a y that cannot keeps x from converting too.
+    # A coordinate that cannot convert keeps the last one; the other one converts all the same.
     assert mapped((1.0, 0.0, 1e30, 1.0, 0.0, 0.0), figure) == [(0, 2), (0, 3), (0, 12)]
-    assert mapped((1.0, 1e30, 0.0, 1.0, 0.0, 0.0), figure) == [(0, 0)] * 3
+    assert mapped((1.0, 1e30, 0.0, 1.0, 0.0, 0.0), figure) == [(2, 0), (12, 0), (3, 0)]
     # A float32 sum that overflows leaves every point at the translation.
     shear = tuple(map(float32, (-1.0, 0.0, 1.7e38, -1.00003, 12.0, 12.0)))
     assert mapped(shear, figure) == [(12, 12)] * 3

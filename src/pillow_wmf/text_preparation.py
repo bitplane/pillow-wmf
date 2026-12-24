@@ -97,7 +97,7 @@ def text_path_figures(layout, rectangle, options, *, outlines=True):
 
 # The options that GDI uses or ignores. Reading order and numeral substitution
 # do not alter left-to-right code pages.
-_TEXT_OPTIONS = (
+TEXT_OPTIONS = (
     ETO_OPAQUE
     | ETO_CLIPPED
     | ETO_RTLREADING
@@ -109,13 +109,24 @@ _TEXT_OPTIONS = (
 )
 
 
+def accepted_texts(texts):
+    """What PolyTextOut draws of its texts, each as ExtTextOut would: none from the first on that it rejects.
+
+    The language pack gets none of them.
+    """
+    for text in texts:
+        if text.options & ~TEXT_OPTIONS or text.options & ETO_PDY and text.text and not text.advances:
+            return
+        yield replace(text, options=text.options | ETO_IGNORELANGUAGE)
+
+
 class TextPreparation(LanguagePackText):
     """Lays out or measures one text call."""
 
     def prepare(self, args):
         """A text call's layout, and the device box of its rectangle or None."""
         options, rectangle = args.get("options", 0), args.get("rectangle")
-        if options & ~_TEXT_OPTIONS:
+        if options & ~TEXT_OPTIONS:
             return TextLayout(), None  # GDI fails text output with options it neither uses nor ignores.
         if options & (ETO_OPAQUE | ETO_CLIPPED) and rectangle is None:
             raise InvalidOperation("Text output options require a rectangle")

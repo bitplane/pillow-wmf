@@ -4,7 +4,7 @@ The outlines are original test geometry. Both fonts have them written by hand in
 tell whether the other is read right: A has a foot and one stem of each way, B takes a part of its outline from a
 subroutine and a size from a division, C is a ring of curves, D ends in the shallow curves that small sizes flatten,
 E has three equal bars and other stems for its lower half, and an accent goes on the A.
-The third font has four masters, for a weight and a width.
+The third font has four masters, for a weight and a width, and may have a fifth in the middle of them.
 FontTools is a development dependency.
 """
 
@@ -91,7 +91,21 @@ PRIVATE = {"BlueValues": [-10, 0, 700, 710], "StdHW": 100, "StdVW": 100}
 ZONES = "/BlueValues [-10 0 700 710] def /StdHW [100] def /StdVW [100] def"
 # Four masters: the light narrow one, then the bold one, then both of them wide.
 DESIGN_MAP = "[[[200 0] [500 0.25] [800 1]] [[300 0] [700 1]]]"
-MASTER_SUBROUTINES = (*SUBROUTINES[:5], "4 14 callothersubr pop return", "8 15 callothersubr pop pop return")
+# With the fifth master, which has twice the lesser of x, 1 - x, y and 1 - y: all in the middle and none at the sides.
+# The others share the rest as they do without it.
+PROCEDURES = """/NormalizeDesignVector {
+exch dup 500 le { 200 sub 1200 div } { 500 sub 400 div 0.25 add } ifelse exch 300 sub 400 div
+} bind def
+/ConvertDesignVector {
+1 index dup 1 exch sub 2 copy gt { exch } if pop
+1 index dup 1 exch sub 2 copy gt { exch } if pop
+2 copy gt { exch } if pop 2 mul 1 1 index sub
+1 4 index sub 1 4 index sub mul 1 index mul 5 1 roll
+3 index 1 4 index sub mul 1 index mul 5 1 roll
+1 4 index sub 3 index mul 1 index mul 5 1 roll
+3 index 3 index mul 1 index mul 5 1 roll
+pop 3 1 roll pop pop
+} bind def"""
 
 
 def _numbered(value):
@@ -113,15 +127,29 @@ def _hidden(data, key, start):
 
 
 def program(
-    glyphs=GLYPHS, subroutines=SUBROUTINES, family=FAMILY, info="", top="", private=ZONES, encoding=None, hidden=""
+    glyphs=GLYPHS,
+    subroutines=SUBROUTINES,
+    family=FAMILY,
+    info="",
+    top="",
+    private=ZONES,
+    encoding=None,
+    hidden="",
+    stroke=None,
 ):
-    """The text of a font and the part that is encrypted. Charstrings may be bytes instead of words."""
+    """The text of a font and the part that is encrypted. Charstrings may be bytes instead of words.
+
+    With ``stroke`` its letters are lines of that width along the outlines. It does not say how wide where that is "".
+    """
     if encoding is None:
         codes = "/Encoding StandardEncoding def"
     else:
         entries = "\n".join(f"dup {code} /{name} put" for code, name in encoding.items())
         codes = f"/Encoding 256 array\n0 1 255 {{1 index exch /.notdef put}} for\n{entries}\nreadonly def"
     name = family.replace(" ", "")
+    painted = "/PaintType 0 def" if stroke is None else "/PaintType 2 def"
+    if stroke not in (None, ""):
+        painted += f"\n/StrokeWidth {stroke} def"
     clear = f"""%!PS-AdobeFont-1.0: {name} 001.000
 11 dict begin
 /FontInfo 9 dict dup begin
@@ -135,7 +163,7 @@ def program(
 end readonly def
 /FontName /{name} def
 {codes}
-/PaintType 0 def
+{painted}
 /FontType 1 def
 /FontMatrix [0.001 0 0 0.001 0 0] readonly def
 /FontBBox {{0 -10 700 920}} readonly def
@@ -230,34 +258,70 @@ def twin_bytes(family=FAMILY):
     return stream.getvalue()
 
 
-def masters_bytes(family=MASTERS_FAMILY, places="[[0 0] [1 0] [0 1] [1 1]]", steps=DESIGN_MAP, weights="[1 0 0 0]"):
+def masters_bytes(
+    family=MASTERS_FAMILY,
+    places="[[0 0] [1 0] [0 1] [1 1]]",
+    steps=DESIGN_MAP,
+    weights="[1 0 0 0]",
+    bars=(100, 300, 100, 300),
+    advances=(500, 700, 900, 1100),
+    procedures="",
+    stroke=None,
+):
     """A font of an upright bar and of a box: 100 wide in the light masters and 300 in the bold ones, each of them
-    advancing by 400 more, or by 800 in the wide ones."""
-    # A value of the first master, then how much more the others have.
+    advancing by 400 more, or by 800 in the wide ones. ``procedures`` say how they are mixed, if a grid does not."""
+
+    def mixed(values, sign=1):
+        # A value of the first master, then how much more the others have.
+        return " ".join(str(sign * value) for value in (values[0], *(value - values[0] for value in values[1:])))
+
+    start, across, back = f"50 {mixed(advances)} 5 callsubr hsbw", mixed(bars), mixed(bars, -1)
     glyphs = {
         ".notdef": "0 500 hsbw endchar",
         "space": "0 300 hsbw endchar",
-        "A": "50 500 200 400 600 5 callsubr hsbw 0 100 200 0 200 5 callsubr vstem 0 vmoveto "
-        "100 200 0 200 5 callsubr hlineto 700 vlineto -100 -200 0 -200 5 callsubr hlineto closepath endchar",
-        "x": "50 500 200 400 600 5 callsubr hsbw 0 vmoveto 100 200 0 200 5 callsubr hlineto 500 vlineto "
-        "-100 -200 0 -200 5 callsubr hlineto closepath endchar",
+        "A": f"{start} 0 {across} 5 callsubr vstem 0 vmoveto "
+        f"{across} 5 callsubr hlineto 700 vlineto {back} 5 callsubr hlineto closepath endchar",
+        "x": f"{start} 0 vmoveto {across} 5 callsubr hlineto 500 vlineto {back} 5 callsubr hlineto closepath endchar",
     }
+    count = len(bars)
+    subroutines = (
+        *SUBROUTINES[:5],
+        f"{count} 14 callothersubr pop return",
+        f"{2 * count} 15 callothersubr pop pop return",
+    )
     info = f"/BlendDesignPositions {places} def\n/BlendDesignMap {steps} def\n/BlendAxisTypes [/Weight /Width] def"
-    blend = """/Blend 3 dict dup begin
-/FontBBox{{0 0 0 0}{-10 -10 -10 -10}{700 900 1100 1300}{710 710 710 710}}def
+    box = "".join(
+        "{" + " ".join(map(str, side)) + "}"
+        for side in ([0] * count, [-10] * count, [advance + 200 for advance in advances], [710] * count)
+    )
+    blend = f"""/Blend 3 dict dup begin
+/FontBBox{{{box}}}def
 /Private 14 dict def
 end def"""
-    hidden = """3 index /Blend get /Private get begin
-/StdVW [[100 300 100 300]] def
-/ForceBold [false true false true] def
+    hidden = f"""3 index /Blend get /Private get begin
+/StdVW [[{" ".join(map(str, bars))}]] def
+/ForceBold [{" ".join(str(bar >= 200).lower() for bar in bars)}] def
 end
 /ForceBoldThreshold 0.5 def"""
     return font_bytes(
         glyphs,
-        MASTER_SUBROUTINES,
+        subroutines,
         family,
         info,
-        f"/WeightVector {weights} def\n{blend}",
+        f"/WeightVector {weights} def\n{blend}\n{procedures}",
         "/BlueValues [-10 0 700 710] def /StdVW [100] def /ForceBold false def",
         hidden=hidden,
+        stroke=stroke,
+    )
+
+
+def between_bytes(procedures=PROCEDURES, weights="[1 0 0 0 0]", **options):
+    """The font with a fifth master in the middle, whose bar is 160 wide and advances by 1000."""
+    return masters_bytes(
+        places="[[0 0] [1 0] [0 1] [1 1] [0.5 0.5]]",
+        weights=weights,
+        bars=(100, 300, 100, 300, 160),
+        advances=(500, 700, 900, 1100, 1000),
+        procedures=procedures,
+        **options,
     )

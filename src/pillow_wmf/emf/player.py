@@ -6,7 +6,8 @@ picture frame to the target rectangle (see ``transform``). Other records
 translate only where their meaning matches an existing GDI call; the rest
 are reported as omissions, so a caller can tell a complete rendering from a
 partial one. Comments never draw; EMF+ drawing is reported only when a file
-has no GDI fallback for it.
+has no GDI fallback for it. What draws nothing goes to a backend that
+``keeps_undrawn``, the recorder of an EMF, and is reported if it can't.
 """
 
 import struct
@@ -64,8 +65,9 @@ from ..objects import (
 from ..paint import uses_source
 from ..playback import DrawingError, Omissions, PlaybackError, Player, SaveLevels
 from ..playback import Omission as Omission
+from ..text_preparation import TEXT_OPTIONS
 from . import bitmaps, fixed, system, text, variable
-from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, RecordType
+from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, PublicComment, RecordType, public_comment
 from .dib import (
     DEFAULT_MEMORY_BITMAP,
     DIB_PAL_INDICES,
@@ -101,24 +103,18 @@ IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 # references: colour management, font linking, OpenGL and escapes. Windows
 # records what a program draws with OpenGL but plays none of it, so nothing
 # counts as missing here. ``render`` gives a warning of it.
-NO_OP_RECORDS = (
-    fixed.SetICMMode,
-    fixed.SetColorSpace,
-    fixed.DeleteColorSpace,
-    fixed.ColorCorrectPalette,
+#
+# A backend that ``keeps_undrawn`` gets the calls of some. These have none that
+# Windows records again when it plays them.
+UNKEPT_RECORDS = (
     fixed.ForceUFIMapping,
     system.ColorMatchToTargetW,
-    system.CreateColorSpace,
-    system.CreateColorSpaceW,
-    system.SetICMProfileA,
-    system.SetICMProfileW,
     system.SetLinkedUFIs,
     system.GlsRecord,
     system.GlsBoundedRecord,
     system.PixelFormat,
     system.DrawEscape,
     system.ExtEscape,
-    system.NamedEscape,
 )
 
 
@@ -480,17 +476,12 @@ def _ext_text_out(record):
     return _texts(record, _text_arguments(record.x, record.y, value, options, record.rectangle, advances))
 
 
-# Options GDI neither interprets nor ignores fail text output; ExtTextOut
-# records pass ETO_NO_RECT through without failing, but PolyTextOut entries do not.
-POLY_TEXT_FAILING_OPTIONS = ~(ETO_OPAQUE | ETO_CLIPPED | 0x3C90) & 0xFFFFFFFF
-
-
 def _poly_text_out(record):
     """PolyTextOut draws each entry as ExtTextOut, always with its advances and never through the language pack."""
     texts = []
     for index, entry in enumerate(record.texts):
-        if entry.options & POLY_TEXT_FAILING_OPTIONS:
-            break  # GDI rejects the entry and draws none after it.
+        if entry.options & ~TEXT_OPTIONS:
+            break  # GDI rejects the entry and draws none after it. ExtTextOut records only pass ETO_NO_RECT.
         data = record.text(index) if entry.chars else b""
         if isinstance(record, text.PolyTextOutW):
             value = utf16_text(data, entry.options)
@@ -527,6 +518,25 @@ def _create_dib_pattern_brush(record):
     """The brush reads one packed DIB from the BitmapInfo block onwards."""
     bitmap = BitmapData("dib", info_header(record.bitmap_info, record.usage) + record.bits)
     yield "create_dib_pattern_brush", {"style": BS_DIBPATTERN, "color_usage": record.usage, "bitmap": bitmap}
+
+
+def _create_color_space(record):
+    if getattr(record, "data", b""):
+        raise Fails  # The profile itself is there, which no call takes.
+    yield "create_color_space", {"color_space": record.color_space}
+
+
+def _set_icm_profile(record):
+    if isinstance(record, system.SetICMProfileA):
+        profile = record.name.partition(b"\0")[0]
+    else:
+        profile = record.name.decode("utf-16-le", "replace").partition("\0")[0]
+    yield "set_icm_profile", {"profile": profile}
+
+
+def _named_escape(record):
+    driver = record.driver.decode("utf-16-le", "replace").partition("\0")[0]
+    yield "named_escape", {"driver": driver, "escape_function": record.escape, "data": record.data}
 
 
 def _set_arc_direction(record):
@@ -618,6 +628,12 @@ TRANSLATIONS: dict[type, Callable] = {
     text.PolyTextOutA: _poly_text_out,
     text.PolyTextOutW: _poly_text_out,
     text.SmallTextOut: _small_text_out,
+    fixed.SetICMMode: _direct("set_icm_mode", "mode"),
+    system.CreateColorSpace: _create_color_space,
+    system.CreateColorSpaceW: _create_color_space,
+    system.SetICMProfileA: _set_icm_profile,
+    system.SetICMProfileW: _set_icm_profile,
+    system.NamedEscape: _named_escape,
 }
 # Those whose translations make a bitmap of the size that the record declares, and take the pixels it may have.
 SIZED_RECORDS = (
@@ -762,9 +778,10 @@ def emf_plus_only(metafile) -> bool:
     return header is not None and not header.dual
 
 
-GDICOMMENT_MULTIFORMATS = 0x40000004
 # What the reason of an omission in an embedded metafile starts with, however deep that is.
 EMBEDDED = "Embedded metafile: "
+# And that of a note of what a recording lacks.
+LOST = "Not kept in the recording: "
 
 
 def embedded_metafile(record: variable.Comment):
@@ -777,7 +794,7 @@ def embedded_metafile(record: variable.Comment):
     if len(data) < 28:
         return None
     identifier, kind, *output, count = struct.unpack_from("<II4iI", data)
-    if identifier != CommentIdentifier.PUBLIC or kind != GDICOMMENT_MULTIFORMATS:
+    if identifier != CommentIdentifier.PUBLIC or kind != PublicComment.MULTIFORMATS:
         return None
     for index in range(min(count, (len(data) - 28) // 16)):
         signature, version, size, offset = struct.unpack_from("<4I", data, 28 + 16 * index)
@@ -825,6 +842,7 @@ class Playback(Player):
         )
         self.selected_palette = None  # None is the stock default palette the DC starts with.
         self.cull = None  # The culling box, once ``begin`` knows the clip.
+        self.lost_plus = self.plus_only  # Whether it was said that EMF+ records are lost: once is enough.
         self.max_bitmap_pixels = backend.limits.max_bitmap_pixels
 
     def lookup(self, index, kind, object_index):
@@ -886,13 +904,12 @@ class Playback(Player):
             return
         try:
             yield from player.steps()
-            reasons = [omission.reason for omission in player.omissions.result()]
+            for omission in player.omissions.result():  # If ``strict``, only notes.
+                self.omissions.note(index, kind, EMBEDDED + omission.reason.removeprefix(EMBEDDED))
         except DrawingError:
             raise
         except PlaybackError as error:
-            reasons = [str(error)]
-        for reason in reasons:
-            self.omissions.omit(index, kind, EMBEDDED + reason.removeprefix(EMBEDDED))
+            self.omissions.omit(index, kind, f"{EMBEDDED}{error}")
         # By its number: the embedded file may have left levels of its own open.
         self.invoke(index, kind, "restore_dc", {"saved_dc": saved})
         self.set_transform(index, kind)
@@ -954,6 +971,8 @@ class Playback(Player):
             # records whose contents it cannot use.
             record = interpret_record(kind, record.data)
             if record is None:
+                if kind not in RecordType:
+                    self.lose(index, kind, f"a record of the unknown type {kind}")
                 return True
         if self.cull is not None and isinstance(record, CULLED_RECORDS) and culled(record, self.cull):
             return True
@@ -962,8 +981,47 @@ class Playback(Player):
 
     # The methods that play a type of record, by ``HANDLERS``
 
-    def ignore(self, index, kind, record):
-        pass
+    def lose(self, index, kind, what):
+        """Say what a recording lacks. A picture that is only drawn lacks nothing."""
+        if self.backend.keeps_undrawn:
+            self.omissions.note(index, kind, LOST + what)
+
+    def lose_record(self, index, kind, record):
+        self.lose(index, kind, f"{RecordType(kind).name} record")
+
+    def keep_calls(self, index, kind, record):
+        if self.backend.keeps_undrawn:
+            self.make_calls(index, kind, record)
+
+    def keep_profile(self, index, kind, record):
+        self.keep_calls(index, kind, record)
+        if record.data:
+            self.lose(index, kind, f"the colour profile in a {RecordType(kind).name} record")
+
+    def keep_color_space(self, index, kind, record):
+        if self.backend.keeps_undrawn:
+            self.create_object(index, kind, record)
+            if getattr(record, "data", b""):
+                self.lose(index, kind, f"the colour space and profile of a {RecordType(kind).name} record")
+
+    def use_color_space(self, index, kind, record):
+        if self.backend.keeps_undrawn:
+            handle = self.lookup(index, kind, record.object_index)
+            if handle is not None:
+                self.invoke(index, kind, "set_color_space", {"handle": handle})
+
+    def free_color_space(self, index, kind, record):
+        slot = record.object_index
+        handle = self.slots[slot] if slot < len(self.slots) else None
+        if isinstance(handle, Handle) and handle.kind == "color_space":
+            self.free_object(index, kind, record)
+
+    def correct_palette(self, index, kind, record):
+        if self.backend.keeps_undrawn:
+            palette = self.lookup(index, kind, record.object_index)
+            if palette is not None:
+                arguments = {"palette": palette, "first": record.first, "count": record.count}
+                self.invoke(index, kind, "color_correct_palette", arguments)
 
     def make_calls(self, index, kind, record):
         for name, arguments in self.translate(record):
@@ -1132,7 +1190,18 @@ class Playback(Player):
             self.omissions.omit(index, kind, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
         embedded = embedded_metafile(record)
         if embedded is not None:
+            if struct.unpack_from("<I", record.data, 24)[0] > 1:
+                self.lose(index, kind, "the other formats of a picture in a comment")
             self.play_embedded(index, kind, *embedded)
+        elif record.emf_plus:
+            # They draw all of the picture again, in the place that it had.
+            if not self.lost_plus:
+                self.lose(index, kind, "EMF+ records")
+            self.lost_plus = True
+        elif public_comment(record.data) == PublicComment.WINDOWS_METAFILE:
+            self.lose(index, kind, "a copy of the whole picture as a WMF, in a comment")
+        elif self.backend.keeps_undrawn:
+            self.invoke(index, kind, "gdi_comment", {"data": record.data})
 
     def run(self) -> tuple[Omission, ...]:
         """Play every record; return diagnostics for unsupported work."""
@@ -1150,7 +1219,7 @@ class Playback(Player):
 
 # What plays each type of record, all but EOF.
 HANDLERS: dict[type, Callable] = {
-    **dict.fromkeys(NO_OP_RECORDS, Playback.ignore),
+    **dict.fromkeys(UNKEPT_RECORDS, Playback.lose_record),
     **dict.fromkeys(TRANSLATIONS, Playback.make_calls),
     **{record: Playback.create_object for record in TRANSLATIONS if record.kind in CREATION_TYPES},
     **dict.fromkeys(PlaybackTransform.MAPPING_RECORDS, Playback.change_mapping),
@@ -1166,6 +1235,12 @@ HANDLERS: dict[type, Callable] = {
     variable.ExtSelectClipRgn: Playback.clip_region,
     bitmaps.SetDIBitsToDevice: Playback.set_dib_to_device,
     variable.Comment: Playback.comment,
+    **dict.fromkeys((fixed.SetICMMode, system.NamedEscape), Playback.keep_calls),
+    **dict.fromkeys((system.SetICMProfileA, system.SetICMProfileW), Playback.keep_profile),
+    **dict.fromkeys((system.CreateColorSpace, system.CreateColorSpaceW), Playback.keep_color_space),
+    fixed.SetColorSpace: Playback.use_color_space,
+    fixed.DeleteColorSpace: Playback.free_color_space,
+    fixed.ColorCorrectPalette: Playback.correct_palette,
 }
 
 
@@ -1219,6 +1294,10 @@ def play(
     rectangle in this metafile's logical units, under the current world
     transform, inside a saved DC. One whose header says that it is empty
     (``Header.empty``) plays nothing, there or by itself.
+
+    A recorder of an EMF also gets the comments, the escapes and the colour
+    management of the file. What it has no call for is among the diagnostics,
+    and ``strict`` does not refuse a file for that: it draws nothing.
     """
     if metafile.header.empty:
         return ()
