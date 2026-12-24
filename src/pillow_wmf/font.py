@@ -255,14 +255,23 @@ class FontFace:
             self._designs[number] = face
         return self._designs[number]
 
+    @property
+    def style_number(self) -> int:
+        """The number of the named style of a variable font that this is, 0 for a default design."""
+        return self._varied[1] >> 16
+
     @cached_property
-    def thickened(self) -> "FontFace":
-        """The design that GDI+ thickens for bold text: the default one in place of any style of a variable font."""
+    def default_design(self) -> "FontFace | None":
+        """For a named style of a variable font, the font at its default design, which lists all of the styles."""
         data, index = self._varied
-        # A TrueType style that has that design is a font like others.
-        if not (index >> 16 and self.variable) or self.truetype and self.data is data:
-            return self
-        return FontFace(data, index=font_number(index))
+        return FontFace(data, index=font_number(index)) if index >> 16 and self.variable else None
+
+    @cached_property
+    def default_in_line(self) -> "FontFace":
+        """The default design with the lines of this style."""
+        face = copy(self.default_design)
+        face.design_metrics = self.design_metrics
+        return face
 
     def emboldened(self, weight) -> bool:
         """Whether GDI emboldens the face for a request of a weight."""

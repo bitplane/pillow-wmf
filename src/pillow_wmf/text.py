@@ -882,8 +882,9 @@ class FontCollection:
         where a face that will be emboldened counts as bolder. Of faces that
         cost the same, an upright one that is lighter wins, and a slanted one
         that is heavier, as in the order Windows lists its default faces:
-        Regular, Bold, Bold Italic and Italic. Realization simulates the
-        missing bold or italic."""
+        Regular, Bold, Bold Italic and Italic. The styles of a variable font
+        are in the order of the font. Realization simulates the missing bold
+        or italic."""
         face = self._faces.get(key)
         if face is not None:
             return _made(face)
@@ -893,8 +894,9 @@ class FontCollection:
             return None
 
         def cost(key):
-            penalty = mapper_weight_cost(key[0], weight, bold_from=faces[key].bold_from)
-            return key[1] != italic, penalty, (key[0] < weight) == key[1]
+            face, (nearby, slanted) = faces[key], key
+            penalty = mapper_weight_cost(nearby, weight, bold_from=face.bold_from)
+            return slanted != italic, penalty, not isinstance(face, StyledFace) and (nearby < weight) == slanted
 
         return _made(faces[min(faces, key=cost)])
 

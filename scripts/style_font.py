@@ -175,6 +175,42 @@ FONTS = {
         {"wght": weights(300, 400, 500, 600, 700)},
         postscript=True,
     ),
+    # Which styles count as each other's bold and italic ones: by width, by slope and from which weight on.
+    "narrow": Styled(
+        "Styles Narrow",
+        {"Regular": (100, 400), "Bold": (100, 700), "Condensed": (60, 400), "Condensed Light": (60, 300)},
+        {"wdth": WIDTHS, "wght": weights(300, 400, 700)},
+        (WIDTH, WEIGHT),
+    ),
+    "upright-medium": Styled(
+        "Styles Upright Medium",
+        {"Regular": (400, 0), "Medium": (500, 0), "Italic": (400, 1)},
+        {"wght": weights(400, 500), "ital": ROMAN},
+        (WEIGHT, ITALIC),
+    ),
+    "no-bold-italic": Styled(
+        "Styles No Bold Italic",
+        {"Regular": (400, 0), "Italic": (400, 1), "Bold": (700, 0)},
+        {"wght": weights(400, 700), "ital": ROMAN},
+        (WEIGHT, ITALIC),
+    ),
+    "no-italic": Styled(
+        "Styles No Italic",
+        {"Regular": (400, 0), "Bold": (700, 0), "Bold Italic": (700, 1)},
+        {"wght": weights(400, 700), "ital": ROMAN},
+        (WEIGHT, ITALIC),
+    ),
+    "oblique": Styled(
+        "Styles Oblique",
+        {"Regular": (400, 0), "Oblique": (400, -10), "Light": (300, 0)},
+        {"wght": weights(300, 400), "slnt": UPRIGHT},
+        (WEIGHT, SLANT),
+    ),
+    "step": Styled(
+        "Styles Step",
+        {"Regular": (400,), "Step": (510,)},
+        {"wght": [*weights(400), {"value": 510, "name": "Step"}]},
+    ),
     "carried": Styled(
         "Styles Carried",
         {NAMES[weight]: (weight,) for weight in (400, 300, 600, 700, 900)},
@@ -213,6 +249,29 @@ WEIGHTS = {
         {"Regular": (400,), "Light": (300,), "Medium": (500,), "SemiBold": (600,)},
         {"wght": weights(300, 400, 500, 600)},
         postscript=True,
+    ),
+    # One with italic styles, and a default design that is not the regular one.
+    "italics.ttf": Styled(
+        "Pillow WMF Italics",
+        {
+            "Light": (300, 0),
+            "Light Italic": (300, 1),
+            "Regular": (400, 0),
+            "Italic": (400, 1),
+            "Medium": (500, 0),
+            "SemiBold": (600, 0),
+            "SemiBold Italic": (600, 1),
+        },
+        {"wght": weights(300, 400, 500, 600), "ital": ROMAN},
+        (("Weight", "wght", (100, 300, 900)), ITALIC),
+        {
+            1: "Pillow WMF Italics Light",
+            2: "Regular",
+            4: "Pillow WMF Italics Light",
+            16: "Pillow WMF Italics",
+            17: "Light",
+        },
+        weight=300,
     ),
 }
 FONTS |= WEIGHTS

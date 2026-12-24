@@ -276,10 +276,7 @@ class RasterFont(RealizedFont):
             sampled_end = self._sampled_end(index, self.hinted and (masks is None or masks is not self.plain_masks))
         if self.smoothing and not (bold and italic) and self.pixels_per_em and not self.hinted:
             samples = self._driver_samples(index)
-        plain = None
-        if self.postscript:
-            load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-            plain = PlainOutline.of(self.font.glyph.outline)
+        plain = PlainOutline.load(self.font, index) if self.postscript else None
         design = self._design_points(index) if cleartype and self.hinted else ()
         self._load_placed(index, self._target)
         slot = self.font.glyph
