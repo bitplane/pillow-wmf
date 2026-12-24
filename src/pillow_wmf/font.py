@@ -776,11 +776,10 @@ class FontFace:
         units, whole = self.units_per_em, size.whole
         across, down = self._scales(size.height, size.width, size.whole)
         stretched = across != down
-        advancing, slant = across, self.simulated_slant
+        slant = self.simulated_slant
         if stretched and not self.truetype:
-            # Glyphs with PostScript outlines advance as at an em of whole pixels, and lean before they are stretched.
-            advancing = Fraction(max(1, rounded(across * units)), units)
-            slant = round(slant * advancing / down)
+            # Glyphs with PostScript outlines lean before they are stretched.
+            slant = round(slant * across / down)
         mask_width = across * units if stretched else whole
         outlines = self._outlines(size)
         if outlines is None and max(mask_width, whole) > MOST_PIXELS_PER_EM:
@@ -828,7 +827,7 @@ class FontFace:
             missing_glyph,
             natural_widths=size.natural_widths,
             em_width=size.width,
-            advance_fixed=advancing,
+            advance_fixed=across,
             scaled_widths=self.scaled_widths if self.hinted and self.truetype else None,
             square_em=0 if stretched else whole,
             pixels_per_em=whole,
