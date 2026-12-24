@@ -613,25 +613,16 @@ class _Strike:
     def blank(self):
         return self.cmap.get(32, 0)
 
-    @cached_property
-    def _inverse(self):
-        """The logical units to a device pixel, in float32.
-
-        On a page stretched unevenly, a quarter turned font's come from the
-        inverse of the whole matrix (see ``Mapping.fixed_logical_point``),
-        which can lie just below.
-        """
-        across, down = (float32(float(abs(scale))) for scale in self.scale)
-        if self.request.orientation % 1800 == 900 and across != down:
-            return float32(down / float32(across * down))
-        return float32(1 / across)
-
     def width(self, glyph):
         """A glyph's cached logical width."""
         if glyph not in self._widths:
             if self.context.general_text(self.request):
                 layout = self.context.plain_text((0, 0), GlyphIndices((glyph,)), self, BASELINE)
-                self._widths[glyph] = math.trunc(float32((layout.widths or layout.extents)[0]))
+                width = (layout.widths or layout.extents)[0]
+                if self.face.outline and not self.context.mapping.rotated and self.request.orientation % 1800 == 0:
+                    # Along the page it is one of whole pixels, converted as below.
+                    width = float(width * abs(self.scale[0])) * self.context.pixel_units(self.request)
+                self._widths[glyph] = math.trunc(float32(width))
             elif not self.face.outline:
                 # It has no ABC widths.
                 advance = self.font.glyph_index(glyph, self.context.max_bitmap_pixels).advance
@@ -639,7 +630,7 @@ class _Strike:
             else:
                 # The ABC widths convert from 28.4 pixels one by one.
                 mask = self.font.glyph_index(glyph, self.context.max_bitmap_pixels)
-                scale = self._inverse / 16
+                scale = self.context.pixel_units(self.request) / 16
                 start = mask.bearing[0] if mask.size[0] else 0
                 end = start + mask.size[0]
                 a, b, c = (float32(float(span) * 16 * scale) for span in (start, end - start, mask.advance - end))
@@ -675,6 +666,10 @@ class _Strike:
             # A turned or sheared cell's leading leaves the em as requested.
             units = self.face.ascent + self.face.descent
             size = -request.height if request.height < 0 else Fraction(request.height * self.face.units_per_em, units)
+            angle, across = math.radians(request.orientation / 10), context.mapping.linear_scale[0]
+            if context.font_xform is not None and across:
+                # A record's font turns in pixels, and its height is measured across its baseline.
+                size *= Fraction(math.hypot(math.sin(angle) * sy / across, math.cos(angle)))
             height, leading = rounded(size), 0
         vertical = abs(mul_div(viewport[1], height - leading, window[1]))
         if not request.width:

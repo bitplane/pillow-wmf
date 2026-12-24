@@ -191,6 +191,7 @@ text-large-curves
 text-smoothed-curves
 text-turned-whole-em
 text-stretched-whole
+text-shaped-slanted
 text-turned-curves
 text-turned-smoothing
 text-gray-colors

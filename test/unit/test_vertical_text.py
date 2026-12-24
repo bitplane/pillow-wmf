@@ -3,6 +3,7 @@
 What a run covers along its baseline, one span to each stretch of ink, was read from pictures that Windows drew.
 """
 
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
@@ -10,8 +11,10 @@ import pytest
 from fontTools.ttLib import TTFont
 from PIL import ImageChops
 from PIL.Image import Transpose
+from shaped_text_cases import turned
+from vertical_text_cases import emf
 
-from pillow_wmf import Font, FontCollection, FontFace, RasterContext
+from pillow_wmf import Font, FontCollection, FontFace, RasterContext, render
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.constants import ETO_GLYPH_INDEX, ETO_PDY, GM_ADVANCED, OPAQUE, TRANSPARENT
 from pillow_wmf.objects import GlyphIndices, UnicodeText
@@ -355,3 +358,25 @@ def test_the_paper_of_turned_cleartype_text_holds_the_samples_of_its_letters(run
     alignment = TA_CENTER if "extra" in settings else TA_RIGHT
     image = _drawn(fonts, *run, font={"quality": 5}, alignment=alignment, opaque=True, **settings)
     assert _marks(image).getbbox() == box
+
+
+@pytest.mark.parametrize(
+    ("cell", "pixels", "columns", "rows"),
+    [
+        (20, 79, [(60, 77)], [(45, 56)]),
+        (21, 82, [(72, 81), (84, 91), (93, 99)], [(41, 57)]),
+        (25, 76, [(8, 14), (18, 24), (30, 37)], [(69, 81)]),
+        (30, 70, [(91, 105)], [(63, 79)]),
+        (36, 18, [(56, 60), (64, 67), (68, 72)], [(85, 99)]),
+        (38, 18, [(92, 95), (99, 102), (104, 108)], [(87, 95), (96, 102)]),
+        (40, 21, [(4, 7), (10, 12), (13, 15), (19, 21)], [(111, 125)]),
+        (44, 18, [(62, 74)], [(109, 112), (115, 117), (119, 126)]),
+        (46, 19, [(92, 104)], [(106, 110), (112, 114), (116, 122)]),
+    ],
+)
+def test_slanted_thai_and_hebrew_of_compatible_records(cell, pixels, columns, rows):
+    # Windows drew the whole sheet twice; these cells came out the same both times. Here each is drawn by itself.
+    runs = [run if n == cell else replace(run, text=" ", advances=()) for n, run in enumerate(turned(mode=1))]
+    fonts = FontCollection([FontFace.from_path(FONTS / f"{name}.ttf") for name in ("thai", "bidi")])
+    image = render(emf(runs).to_bytes(), (128, 128), fonts=fonts, playback="gdi").convert("RGB")
+    assert (_marks(image).histogram()[255], _spans(image, "x"), _spans(image, "y")) == (pixels, columns, rows)
