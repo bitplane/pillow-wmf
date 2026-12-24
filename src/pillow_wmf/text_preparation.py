@@ -265,6 +265,8 @@ class TextPreparation(LanguagePackText):
         if args.get("options", 0) & ETO_PDY:
             advances, rises = advances[::2], advances[1::2]
         if isinstance(text, GlyphIndices):
+            if any(values and len(values) != len(text.indices) for values in (advances, rises)):
+                raise InvalidOperation("Text advance count must match the glyph count")
             return None, text.indices, advances, rises
         if isinstance(text, UnicodeText):
             # Unicode text has one advance per code unit.
