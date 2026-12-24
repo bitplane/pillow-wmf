@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, field, fields, replace
 from fractions import Fraction
+from functools import cached_property
 from itertools import groupby
 from operator import attrgetter
 from threading import Lock
@@ -28,6 +29,7 @@ from .constants import DEVICE_DEFAULT_FONT
 from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
 from .font import FontFace, StyledFace
+from .font_family import Member
 from .font_weight import mapper_weight_cost
 from .glyph import Glyph
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
@@ -846,8 +848,40 @@ class FontCollection:
         faces = _listed(tuple(faces))
         carrying._faces = self._faces | faces
         families = {family for family, _, _ in faces}
+        for known in "_heaviest", "_alike":
+            vars(carrying).pop(known, None)
         carrying.aliases = {name: target for name, target in self.aliases.items() if name not in families}
         return carrying
+
+    def _listed_faces(self) -> Iterable:
+        """What has a member of a family. DirectWrite lists no default design beside named styles."""
+        return (face for face in self._faces.values() if face.outline and not getattr(face, "styles", ()))
+
+    @cached_property
+    def _heaviest(self) -> dict[tuple, int]:
+        heaviest = {}
+        for face in self._listed_faces():
+            group = face.member.group
+            heaviest[group] = max(face.member.weight, heaviest.get(group, 0))
+        return heaviest
+
+    @cached_property
+    def _alike(self) -> dict[tuple, dict[int, int]]:
+        alike = {}
+        for face in self._listed_faces():
+            alike.setdefault((face.family.casefold(), face.italic, face.member.group), {}).setdefault(
+                face.member.weight, face.weight
+            )
+        return alike
+
+    def heaviest(self, member: Member) -> int:
+        """The greatest weight that a family has in the width and slope of one of its fonts."""
+        return max(member.weight, self._heaviest.get(member.group, 0))
+
+    def alike(self, face: FontFace) -> dict[int, int]:
+        """The weights in their family of the fonts that have the name, slant and width of one, and those in its tables."""
+        found = self._alike.get((face.family.casefold(), face.italic, face.member.group), {})
+        return found | {face.member.weight: face.weight}
 
     def __getstate__(self):
         return {key: value for key, value in vars(self).items() if key != "_lock"}
