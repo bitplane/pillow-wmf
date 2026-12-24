@@ -67,7 +67,7 @@ def test_corrections_are_for_fonts_that_ask(name, moved):
 
 @pytest.mark.parametrize("flags", [0b11, 0b111, 0b1011, 0b10011, 0b11011])
 @pytest.mark.parametrize("count", [1, 7, 8, 9, 100])
-@pytest.mark.parametrize(("reads", "moved"), [("", 8), ("PUSH[] 5 GC[0] POP[]", 0)])
+@pytest.mark.parametrize(("reads", "moved"), [("", 8), ("PUSH[] 0 RCVT[] POP[]", 8), ("PUSH[] 5 GC[0] POP[]", 0)])
 def test_corrections_of_the_advance_are_for_letters_that_do_not_read_places(flags, count, reads, moved):
     """The box follows the advance, which is the second point after its own. The font's flags don't matter."""
     pairs = f"{DELTA} 5 " + f"{DELTA} 1 " * (count - 1)
