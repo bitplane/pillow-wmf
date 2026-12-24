@@ -258,8 +258,8 @@ def test_cleartype_scans_large_arcs_coarsely(across, down, grain):
 
 
 def test_samples_as_units_round_the_points_added_to_an_outline_too():
-    # The midpoint of 1 and 2 is 1.5, y down, and the arc turns at 66 2/3.
-    assert (1, 1) in whole_arcs([((0, 64), 1), ((0, 1), 0), ((2, 2), 0), ((64, 64), 1)])
+    # The midpoint is at 1.5 both ways, y down, and the arc turns at 66 2/3.
+    assert (2, 1) in whole_arcs([((0, 64), 1), ((0, 1), 0), ((3, 2), 0), ((64, 64), 1)])
     contour = whole_arcs([((0, 100), 1), ((96, 0), 0), ((192, 200), 1)])
     assert contour[:4] == [(0, 100), (32, 67, 0), (64, 67), (128, 67, 0)]
     # An arc that turns halfway is cut from 1/2 to 5/2 across, at 1/2 down.

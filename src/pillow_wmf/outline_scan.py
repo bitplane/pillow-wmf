@@ -171,6 +171,11 @@ def _arc_weights(count):
     return tuple(((count - step) ** 2, 2 * (count - step) * step, step * step) for step in range(1, count))
 
 
+def _half_right(value):
+    """Half of a whole coordinate, rounded to the right."""
+    return (value + 1) // 2
+
+
 def turning_arcs(raw, *, gray=False):
     """A contour of 26.6 (point, on-curve) pairs for ``scan_outline``: its corners as (x, y), and between two of them
     the control point (x, y, 0) of an arc. Arcs are cut where they turn along an axis.
@@ -180,17 +185,17 @@ def turning_arcs(raw, *, gray=False):
     The midpoints between two points off the curve are whole 64ths, a half to the right and up. For ``gray`` smoothing
     they stay halves, as those are whole in the samples' 64ths.
     """
-    halves = (lambda value: Fraction(value, 2),) if gray else (lambda value: (value + 1) // 2, lambda value: value // 2)
+    halves = (lambda value: Fraction(value, 2),) if gray else (_half_right, _half_up)
     return _cut_arcs(from_on_curve(raw, *halves), _fine if gray else _nearest)
 
 
 def whole_arcs(raw):
     """``turning_arcs`` for points in 64ths of a sample, y down, as the scan of samples has them.
 
-    What it derives from the points is rounded to whole ones too: up the midpoints between two off the curve, to the
-    nearest the points where it cuts an arc.
+    What it derives from the points is rounded to whole ones too: to the right and up the midpoints between two off the
+    curve, to the nearest the points where it cuts an arc.
     """
-    return _cut_arcs(from_on_curve(raw, _half_up), _nearest)
+    return _cut_arcs(from_on_curve(raw, _half_right, _half_up), _nearest)
 
 
 def sampled_arcs(raw, rows):
