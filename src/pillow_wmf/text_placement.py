@@ -364,7 +364,8 @@ class _Run:
                 exact = self.pens.spaced
             start, x = precise[0], self.aligned_x
             if self.reflected:
-                start -= Fraction(self._moved_back(_fixed_steps(exact)[-1]), 16)
+                back, _ = self.alignment.back((_fixed_steps(exact)[-1], 0))
+                start -= Fraction(back, 16)
                 x = rounded(start)
             return x, [rounded(start + offset) - rounded(start) for offset in exact], rises
         if not self.advances:
