@@ -189,6 +189,14 @@ def test_emfplus_small_gray_postscript_letters_get_wider_to_their_right(postscri
     assert [new - old for old, new in full] == pytest.approx([wider] * len(full), abs=0.01)
 
 
+@pytest.mark.parametrize(("em", "taller"), [(52, 1), (60, 1), (80, 1.5), (120, 2.25)])
+def test_emfplus_large_gray_postscript_letters_get_bold_by_samples(postscript, em, taller):
+    """Other outlines get bold by whole pixels. An edge can touch one more sample."""
+    plain, bold = (emfplus(postscript, "a", em, Smoothing.GRAY, bold=bold) for bold in (False, True))
+    heights = [sum(glyph.pixels[3 :: glyph.size[0]]) / 255 for glyph in (plain, bold)]
+    assert heights[0] + taller <= heights[1] + 0.01 <= heights[0] + taller + 0.27
+
+
 @pytest.mark.parametrize("italic", [False, True])
 @pytest.mark.parametrize("smoothing", Smoothing)
 @pytest.mark.parametrize("letter", "ef")
@@ -205,4 +213,5 @@ def test_small_letters_of_disagreeing_contours_get_bold(face, letter, smoothing,
 def test_smoothed_letters_get_bold_before_they_slant(face, smoothing):
     """Else rows of slanted letters would get wider by more than those of upright ones do."""
     upright, slanted = (covered(emfplus(face, "a", 400, smoothing, italic=italic)) for italic in (False, True))
-    assert mean(slanted) == pytest.approx(mean(upright), abs=0.05)
+    # Large bold PostScript letters paint every sample that a slanted edge touches.
+    assert mean(slanted) == pytest.approx(mean(upright), abs=0.05 if face.truetype else 0.2)

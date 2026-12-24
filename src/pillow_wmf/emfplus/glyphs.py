@@ -10,7 +10,7 @@ from ctypes import byref
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from fractions import Fraction
-from itertools import chain, pairwise
+from itertools import accumulate, chain, pairwise
 from math import ceil, floor, isfinite, isqrt
 
 import freetype as ft
@@ -19,7 +19,7 @@ from PIL import Image
 from ..binary import ResourceLimitError
 from ..budget import charge_bitmap_work, charge_painting
 from ..components import offset_grids
-from ..embolden import repeated
+from ..embolden import embolden, postscript_turned, repeated
 from ..font import FontFace
 from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
 from ..font_tables import StandardStems
@@ -149,6 +149,10 @@ def _extent(contours) -> tuple[tuple[int, int], tuple[int, int]]:
     return (min(across), max(across)), (min(down), max(down))
 
 
+# Parts of a 64th of a sample in which bold outlines are moved.
+FINER = 256
+
+
 def _contours(outline) -> list[list[tuple[int, int, int]]]:
     """The points of a FreeType outline, and whether each is on its curves."""
     starts = 0, *(end + 1 for end in outline.contours)
@@ -160,7 +164,7 @@ def _redraw(outline, contours) -> None:
     """Move the points of a FreeType outline, in place, to those of ``contours``."""
     raw = outline._FT_Outline.points
     for at, (x, y, *_) in enumerate(chain.from_iterable(contours)):
-        raw[at].x, raw[at].y = x, y
+        raw[at].x, raw[at].y = round(x), round(y)
 
 
 def _transform(outline, matrix) -> None:
@@ -269,6 +273,21 @@ class GlyphSource(OutlineFont):
     def _grid_fitted(self) -> bool:
         return self.fitted
 
+    def _touched(self) -> bool:
+        """Larger bold PostScript letters paint every sample that they touch."""
+        return self.postscript and self.fitted and self.embolden and not self._smeared()
+
+    def _bolder(self, contours):
+        """Upright PostScript outlines get bolder by whole samples, not pixels, by half on each side."""
+        if not self._touched():
+            return super()._bolder(contours)
+        across, down = (FINER * samples for samples in self.smoothing.samples)
+        contours = [[(round(x * across), round(y * down), on) for x, y, on in contour] for contour in contours]
+        right, up = (bold_strength(self._pixels_down() * samples) for samples in self.smoothing.samples)
+        turned = postscript_turned(contours)
+        bold = embolden(contours, FINER * (right + 1), FINER * max(0, up), grid_fitted=False, turned=turned)
+        return [[(Fraction(x, across), Fraction(y, down), on) for x, y, on in contour] for contour in bold]
+
     def _pixels_down(self) -> int:
         return max(abs(self.em[2]), abs(self.em[3])) + 0x8000 >> 16
 
@@ -339,20 +358,29 @@ class GlyphSource(OutlineFont):
             width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
         flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
         grids = offset_grids(scale.turn, cleartype=self._cleartype())
-        exact = self.postscript and not bold
         try:
-            plain = PlainOutline.load(face, index) if exact else None
+            plain = PlainOutline.load(face, index) if self.postscript else None
             face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
             load_placed(face, index, flags, self.composites, grids)
         except ft.FT_Exception:
             return None
         advance, outline = face.glyph.advance.x, face.glyph.outline
-        if bold:
-            _redraw(outline, self._bolder(_contours(outline)))
         if plain is not None and len(plain.points) == len(outline.points):
             # As in GDI, nothing rounds these. Hints have moved them up and down alone.
             fitted = [(x, y) for (x, _), (_, y) in zip(plain.points, outline.points, strict=True)]
-            return advance, plain._replace(points=self._placed(fitted, width, height, scale.turn))
+            plain = plain._replace(points=fitted)
+            if bold:
+                # Its curves are lines before it gets bolder.
+                pixels = Fraction(max(1, width >> 10), self.units_per_em)
+                lines = [
+                    [(x * pixels, y, on) for (x, y), on in contour] for contour in raw_contours(plain, self.pieces)
+                ]
+                moved = self._bolder(lines)
+                points = [(x / pixels, y) for x, y, _ in chain.from_iterable(moved)]
+                plain = PlainOutline(points, [1] * len(points), [end - 1 for end in accumulate(map(len, moved))])
+            return advance, plain._replace(points=self._placed(plain.points, width, height, scale.turn))
+        if bold:
+            _redraw(outline, self._bolder(_contours(outline)))
         _transform(outline, scale.turn)
         return advance, outline
 
@@ -393,7 +421,7 @@ class GlyphSource(OutlineFont):
         in a bitmap with room for the points off the outline's curves.
         """
         points = [point for contour in contours for point, _ in contour]
-        if self.postscript:
+        if self.postscript and not self._touched():
             contours = [contour for contour in contours if reaches_a_row([y for (_, y), _ in contour], 1 / 64)]
         arcs = [contour for contour in map(whole_arcs, contours) if contour]
         if self._scaler().diagonal and not self.postscript:
