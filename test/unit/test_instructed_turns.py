@@ -82,10 +82,10 @@ def test_simulated_italic_stretches_only_glyphs_off_the_axes(matrix, ratio):
 
 @pytest.mark.parametrize(
     ("name", "quality", "turned", "top"),
-    [("moves", CLEARTYPE, True, 3), ("moves-east", CLEARTYPE, False, 3), ("moves-east", CLEARTYPE, True, 2.6)]
+    [("moves", CLEARTYPE, True, 3), ("moves-east", CLEARTYPE, False, 3), ("moves-east", CLEARTYPE, True, 2.625)]
     + [("moves-east", quality, True, 3) for quality in (UNSMOOTHED, GRAY)],
 )
-def test_a_point_goes_to_whole_pixels_but_up_the_stripes_of_cleartype(name, quality, turned, top):
+def test_a_point_goes_to_whole_pixels_but_across_the_stripes_of_cleartype_to_sixteenths(name, quality, turned, top):
     *_, last = boxes(f"{name}.ttf", "M", quality, *((0, -1, -1, 0) if turned else (-1, 0, 0, 1)))
     assert last == pytest.approx(top, abs=0.02)
 

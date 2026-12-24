@@ -138,6 +138,7 @@ on:
           - emfplus-text
           - emfplus-codecs
           - emfplus-dc-target
+          - emfplus-indic
           - missing-styles
           - damaged-recording
           - opengl

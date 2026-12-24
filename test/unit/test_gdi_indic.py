@@ -6,7 +6,7 @@ import pytest
 from fontTools.ttLib import TTFont
 
 from pillow_wmf import FontCollection, FontFace
-from pillow_wmf.complex_text import ComplexRun, has_complex, itemize_letters
+from pillow_wmf.complex_text import ComplexRun, has_complex, itemize_letters, lacking
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.text_layout import TextRun
@@ -397,6 +397,16 @@ def test_a_font_without_layout_draws_its_own_letters_and_that_is_reported(tmp_pa
         dc.ext_text_out(0, 0, UnicodeText(letter))
         assert [one.reason for one in fonts.substitutions] == reasons
         assert dc.image.convert("L").getextrema()[0] == 0
+
+
+def test_the_scripts_of_india_need_a_table_beside_gsub(tmp_path):
+    """Windows draws them in another font if theirs has substitutions alone."""
+    whole = FontFace.from_path(FONTS / FILES["Devanagari"])
+    with TTFont(FONTS / FILES["Devanagari"]) as font:
+        del font["GDEF"], font["GPOS"]
+        font.save(tmp_path / "bare.ttf")
+    bare = FontFace.from_path(tmp_path / "bare.ttf")
+    assert (lacking(KA, whole), lacking(KA, bare)) == ([], ["no Devanagari layout"])
 
 
 @pytest.mark.parametrize(

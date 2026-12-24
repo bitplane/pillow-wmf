@@ -194,6 +194,7 @@ PROBES = {
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
     "emfplus-codecs": Probe("probe-windows-emfplus-codecs.py", output="emfplus-codecs"),
     "emfplus-dc-target": Probe("probe-windows-emfplus-dc-target.py", output="emfplus-dc-target"),
+    "emfplus-indic": Probe("probe-windows-emfplus-indic.py", ("--output", "emfplus-indic"), "emfplus-indic"),
     "damaged-recording": Probe(
         "probe-windows-damaged-recording.py", ("--output", "damaged-recording"), "damaged-recording"
     ),

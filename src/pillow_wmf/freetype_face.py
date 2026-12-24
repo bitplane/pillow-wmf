@@ -4,6 +4,7 @@ from ctypes import Structure, byref, c_int, c_long, c_uint, string_at
 from fractions import Fraction
 from functools import lru_cache
 from io import BytesIO
+from itertools import pairwise
 from threading import RLock
 
 import freetype as ft
@@ -11,9 +12,9 @@ from fontTools.ttLib import TTFont
 from PIL import Image
 
 from .binary import FormatError
-from .components import UNROUNDED, WHOLE, shift_outline, sized_offsets
+from .components import SIXTEENTHS, UNROUNDED, WHOLE, shift_outline, sized_offsets, to_grid
 from .font_queries import controls_scan, deciding
-from .font_scaler import fix_div, fix_mul
+from .font_scaler import fix_div
 from .font_tables import FONT_ERRORS, reading_font
 from .gdi import UnsupportedOperation
 
@@ -143,14 +144,49 @@ def load_placed(face, index, flags, composites, grids, *, whole=False) -> None:
     if outline.points != plain or any(tag & TOUCHED for tag in outline.tags):
         if whole:
             scales = tuple(fix_div(pixels << 6, face.units_per_EM) for pixels in (size.x_ppem, size.y_ppem))
+            plain = _at_scales(face, index, flags, scales, plain)
         if flags >> 16 & 15 == ft.FT_RENDER_MODE_MONO:
             _load_rounded(face, index, flags)
             applied = WHOLE, WHOLE
         else:
-            applied = WHOLE if _rounded_across(face, index, flags, composites, scales, plain) else UNROUNDED, WHOLE
+            fine = grids[0] == SIXTEENTHS
+            rounded = _rounded_across(face, index, flags, composites, scales, plain, fine)
+            applied = WHOLE if rounded else UNROUNDED, WHOLE
     shifts = composites.contour_shifts(index, sized_offsets(*scales, applied=applied, grids=grids))
+    if shifts is not None and applied == (UNROUNDED, WHOLE) and grids[0] == SIXTEENTHS:
+        shifts = _aligned(shifts, _moves(face.glyph.outline, plain))
     if shifts is not None:
         shift_outline(face.glyph.outline, shifts)
+
+
+def _at_scales(face, index, flags, scales, plain):
+    """Where the points of a loaded glyph, now at ``plain``, are at other scales without instructions."""
+    usual = face.size.x_scale, face.size.y_scale
+    if scales == usual:
+        return plain
+    face.scale(*scales)
+    face.load_glyph(index, flags | ft.FT_LOAD_NO_HINTING)
+    plain = face.glyph.outline.points
+    face.scale(*usual)
+    load_glyph(face, index, flags)
+    return plain
+
+
+def _moves(outline, plain) -> list[list[int]]:
+    """How far instructions have moved the points of each contour across, which without them are at ``plain``."""
+    moves = [x - at for (x, _), (at, _) in zip(outline.points, plain, strict=True)]
+    return [moves[start:end] for start, end in pairwise((0, *(end + 1 for end in outline.contours)))]
+
+
+def _aligned(shifts, moves):
+    """The shifts of contours, some of which ClearType's instructions have put on a sixteenth of a pixel across: the
+    one nearest to where GDI has them before."""
+    aligned = []
+    for (across, down), contour in zip(shifts, moves, strict=False):
+        if len(set(contour)) == 1 and 0 < abs(contour[0]) <= SIXTEENTHS // 2:
+            across = to_grid(across - contour[0], SIXTEENTHS)
+        aligned.append((across, down))
+    return tuple(aligned)
 
 
 def halves_up(outline, design, size):
@@ -187,22 +223,20 @@ def _load_rounded(face, index, flags) -> None:
             ft.FT_Property_Set(library, *name, byref(usual))
 
 
-def _rounded_across(face, index, flags, composites, scales, plain) -> bool:
+def _rounded_across(face, index, flags, composites, scales, plain, fine) -> bool:
     """Whether the offsets across a smoothed glyph are in whole pixels. It is loaded, and has its points at ``plain``
     without instructions.
 
     FreeType rounds them from 2.14 on where the font's instructions may move points across. The instructions may, too.
     """
-    points, contours = face.glyph.outline.points, face.glyph.outline.contours
-    scale, slack = fix_div(scales[0], face.size.x_scale), 2 * (scales[0] != face.size.x_scale)
-    still = [abs(x - fix_mul(at, scale)) <= slack for (x, _), (at, _) in zip(points, plain, strict=True)]
     offsets = sized_offsets(*scales, applied=(UNROUNDED, WHOLE))
     shifts = composites.contour_shifts(index, offsets) or ()
-    moved = (
-        across and not any(still[start : end + 1])
-        for start, end, (across, _) in zip((0, *(end + 1 for end in contours)), contours, shifts, strict=False)
-    )
-    if not any(moved):
+    moves = _moves(face.glyph.outline, plain)
+    # ClearType's instructions round to sixteenths, which moves points less than this rounding mostly does.
+    if not any(
+        across and min(map(abs, contour)) > min(SIXTEENTHS // 2, abs(across) - 1) * fine
+        for (across, _), contour in zip(shifts, moves, strict=False)
+    ):
         return False
     # If they were in whole pixels before, rounding them changes nothing.
     unsmoothed = flags & ~(15 << 16) | ft.FT_LOAD_TARGET_MONO
