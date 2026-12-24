@@ -977,10 +977,6 @@ feature blwm { script khmr; pos base [kka kro circle] <anchor 300 -20> mark @KHM
 HEBREW_BITS = {"unicode": 0b1 | 1 << 11 | 1 << 31, "pages": 0b100001}
 
 
-def whole_font_bytes():
-    return font_bytes(FAMILY_WHOLE, GLYPHS | WHOLE_GLYPHS)
-
-
 def hebrew_font_bytes():
     return font_bytes(HEBREW, HEBREW_GLYPHS, HEBREW_FEATURES, **HEBREW_BITS)
 
@@ -1284,6 +1280,10 @@ def upright_widths_font_bytes():
     return font_bytes(UPRIGHT_WIDTHS, WIDTHS_GLYPHS, UPRIGHT_FEATURES, **options)
 
 
+def whole_font_bytes():
+    return font_bytes(FAMILY_WHOLE, GLYPHS | WHOLE_GLYPHS)
+
+
 def fallback_font_bytes():
     return font_bytes(FALLBACK, FALLBACK_GLYPHS, "", unicode=0b1, pages=0b1)
 
@@ -1542,7 +1542,6 @@ STOCK = {
 
 FILES = {
     "kerning.ttf": font_bytes,
-    "kerning-whole.ttf": whole_font_bytes,
     "hebrew.ttf": hebrew_font_bytes,
     "marks.ttf": marks_font_bytes,
     "plain-marks.ttf": plain_marks_font_bytes,
@@ -1557,6 +1556,7 @@ FILES = {
     "upright-widths.ttf": upright_widths_font_bytes,
     "upright-mark-shapes.ttf": upright_shapes_font_bytes,
     **{name: partial(vert_font_bytes, name) for name in VERT_FONTS},
+    "kerning-whole.ttf": whole_font_bytes,
     "fallback.ttf": fallback_font_bytes,
     "fallback-link.ttf": fallback_link_font_bytes,
     "controls.ttf": controls_font_bytes,
