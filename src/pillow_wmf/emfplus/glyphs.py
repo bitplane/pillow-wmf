@@ -28,7 +28,7 @@ from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
-from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, whole_arcs
+from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
 from ..postscript_outline import PlainOutline, paints_touched, reaches_a_row, stem_darkening
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
@@ -468,7 +468,7 @@ class GlyphSource(OutlineFont):
         points = [point for contour in contours for point, _ in contour]
         if self.postscript and not self._touched():
             contours = [contour for contour in contours if reaches_a_row([y for (_, y), _ in contour], 1 / 64)]
-        arcs = [contour for contour in map(whole_arcs, contours) if contour]
+        arcs = [contour for contour in map(turning_arcs, contours) if contour]
         if self._scaler().diagonal and not self.postscript:
             arcs = [[(x + 1, *rest) for x, *rest in contour] for contour in arcs]
         # Two of GDI+'s own pictures have wide arcs whose crossings are not those that halving finds.
