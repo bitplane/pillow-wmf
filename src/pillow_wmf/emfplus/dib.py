@@ -2,8 +2,12 @@
 
 import struct
 from dataclasses import dataclass
+from functools import cached_property
 
+from ..dib_header import INFO_SIZE, Compression, DIBHeader, row_bytes, with_fields
 from ..objects import BitmapData
+
+CMYK, CMYK_RLE8, CMYK_RLE4 = 10, 11, 12  # GDI has them one higher.
 
 
 @dataclass(frozen=True)
@@ -15,17 +19,9 @@ class Dib:
     bits: bytes
     usage: int
 
-    @property
-    def width(self) -> int:
-        return struct.unpack_from("<i", self.header, 4)[0]
-
-    @property
-    def height(self) -> int:
-        return struct.unpack_from("<i", self.header, 8)[0]
-
-    @property
-    def depth(self) -> int:
-        return struct.unpack_from("<H", self.header, 14)[0]
+    @cached_property
+    def fields(self) -> DIBHeader:
+        return DIBHeader.read(self.header)
 
     @property
     def packed(self) -> BitmapData:
@@ -34,17 +30,18 @@ class Dib:
 
 def table_size(depth: int, compression: int, used: int, header_size: int) -> int | None:
     """The colours or masks after a bitmap header; None if GDI+ refuses the format."""
-    if compression == 3:
+    if compression == Compression.BITFIELDS:
         if depth not in (16, 32):
             return None
-        return 3 if header_size <= 40 else 0
-    if compression in (0, 10):
+        return 3 if header_size <= INFO_SIZE else 0
+    if compression in (Compression.RGB, CMYK):
         if depth in (1, 4, 8):
             return min(used or 1 << depth, 256)
-        return 0 if depth in ((16, 24, 32) if compression == 0 else (32,)) else None
-    if compression in (4, 5):
+        return 0 if depth in ((16, 24, 32) if compression == Compression.RGB else (32,)) else None
+    if compression in (Compression.JPEG, Compression.PNG):
         return 0
-    runs = {1: (8, 256), 11: (8, 256), 2: (4, 16), 12: (4, 16)}.get(compression)
+    eight, four = (8, 256), (4, 16)
+    runs = {Compression.RLE8: eight, CMYK_RLE8: eight, Compression.RLE4: four, CMYK_RLE4: four}.get(compression)
     if runs is None or depth != runs[0]:
         return None
     return min(used, runs[1]) or runs[1]
@@ -52,17 +49,14 @@ def table_size(depth: int, compression: int, used: int, header_size: int) -> int
 
 def read_header(data: bytes, start: int) -> tuple[bytes, int, int, int] | None:
     """A bitmap header, its compression, and the sizes of its table and bits; None if GDI+ refuses it."""
-    if len(data) < start + 40:
+    size, width, height, planes, depth, compression, image_size, _, _, used, _ = DIBHeader.read(data, start)
+    count = table_size(depth, compression, used, size)
+    if not INFO_SIZE <= size <= len(data) - start or width < 1 or planes != 1 or count is None:
         return None
-    header_size, width, height, planes, depth, compression, image_size = struct.unpack_from("<IiiHHII", data, start)
-    used = struct.unpack_from("<I", data, start + 32)[0]
-    count = table_size(depth, compression, used, header_size)
-    if header_size < 40 or len(data) < start + header_size or width < 1 or planes != 1 or count is None:
-        return None
-    header = bytearray(data[start : start + header_size])
-    struct.pack_into("<I", header, 32, min(used, count))
-    size = (width * depth + 31) // 32 * 4 * abs(height) if compression in (0, 3, 10) else image_size
-    return bytes(header), compression, count, size
+    header = with_fields(data[start : start + size], colors=min(used, count))
+    if compression in (Compression.RGB, Compression.BITFIELDS, CMYK):
+        image_size = row_bytes(width, depth) * abs(height)
+    return header, compression, count, image_size
 
 
 def read_dib(record) -> Dib | None:
@@ -80,7 +74,7 @@ def read_dib(record) -> Dib | None:
 
 
 def header_compression(record) -> int | None:
-    """The compression in a record's bitmap header, if the header is there."""
+    """The compression in a record's bitmap header, if the header is there. It is read as a long one, whatever its size."""
     data, start = record.to_bytes(), record.bitmap_offset
     return struct.unpack_from("<I", data, start + 16)[0] if start >= 32 and start + 20 <= len(data) else None
 
@@ -88,8 +82,8 @@ def header_compression(record) -> int | None:
 def _packed(data: bytes, start: int, found: tuple[bytes, int, int, int], usage: int) -> Dib | None:
     """The bitmap at ``start`` whose table and bits follow its header; None if the data ends before they do."""
     header, compression, count, size = found
-    depth = struct.unpack_from("<H", header, 14)[0]
-    entry = 2 if usage == 1 and depth <= 8 and compression not in (3, 10) else 4
+    indexed = DIBHeader.read(header).depth <= 8 and compression not in (Compression.BITFIELDS, CMYK)
+    entry = 2 if usage == 1 and indexed else 4
     table = start + len(header)
     if table + entry * count + size > len(data):
         return None
@@ -122,6 +116,6 @@ def read_wmf_dib(data: bytes, usage: int) -> tuple[Dib | None, bool]:
     if found is None or not found[3]:
         return None, True
     header, compression, count, size = found
-    if struct.unpack_from("<H", header, 14)[0] in (16, 32):
-        count = 3 if len(header) <= 40 else 0
+    if DIBHeader.read(header).depth in (16, 32):
+        count = 3 if len(header) <= INFO_SIZE else 0
     return _packed(data, 0, (header, compression, count, size), usage), False

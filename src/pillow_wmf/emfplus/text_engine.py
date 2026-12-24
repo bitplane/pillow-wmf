@@ -22,6 +22,7 @@ from .glyphs import (
     Linear,
     Realization,
     Smoothing,
+    compatible_advances,
     design_advance,
     design_outline,
     raster_em,
@@ -126,9 +127,13 @@ class Text:
     def __init__(self, font: Font, face: FontFace, glyphs: Sequence[int], stage: aliased.Stage, scale: float):
         self.face, self.glyphs, self.stage, self.font, self.scale = face, glyphs, stage, font, scale
         self.size = f32(scale * font.em_size) if scale != 1 else font.em_size
-        self.bold = bool(font.style & FontStyle.BOLD) and face.weight <= 500
+        # A font that says it is bold is left alone, whatever its weight.
+        self.bold = bool(font.style & FontStyle.BOLD) and face.weight <= 500 and face.bold_from > 0
         # The face that the glyphs come from. Lines have the measures of the other.
         self.drawn_face = face.thickened if self.bold else face
+        # Whether the thickening makes the advances wider. Those of a style that the default design stands in for keep
+        # what the style has.
+        self.wider = self.bold and self.drawn_face is face
         self.italic = bool(font.style & FontStyle.ITALIC) and not face.italic
         self.unit = divide(self.size, float(face.units_per_em)) if self.size > 0 else 0.0
 
@@ -162,9 +167,19 @@ class Text:
         per_unit = divide(float(self.face.units_per_em), self.size)
         return tuple(f32(per_unit * value) for value in (matrix.m11, matrix.m12, matrix.m21, matrix.m22))
 
+    def drawn_advance(self, linear: Linear, *, natural: bool = False) -> Callable[[int], int]:
+        """The function from a glyph to its advance in font units, in whole pixels of the design that is drawn.
+
+        With TrueType outlines, that of a default design in place of a style is a pixel wider for the thickening.
+        """
+        face, stands_in = self.drawn_face, self.drawn_face is not self.face
+        bold = face.truetype if stands_in else self.bold
+        drawn = stands_in and face.truetype
+        return compatible_advances(face, self.size, linear, embolden=bold, natural=natural, drawn=drawn)
+
     def cells(self, *, compatible: bool, natural: bool = False) -> Callable[[int], tuple[int, int, int]]:
         """The function from an upright glyph to its width, and the height and top of its cell, in font units."""
-        face, bold, found = self.face, self.bold, None
+        face, bold, found = self.face, self.wider, None
         # Glyphs of PostScript outlines keep the cells of their design.
         if compatible and face.truetype:
             linear = sideways(self.em_linear(self.baseline))
@@ -201,7 +216,7 @@ class Text:
             # without simulated bold, or else about the left of its ink. A path is moved as if it slanted that way
             # too, though it slants across the column: in whole font units, with simulated bold in the advance.
             if as_path:
-                top -= OBLIQUE * design_advance(self.face, index, embolden=self.bold) // 0x20000
+                top -= OBLIQUE * design_advance(self.face, index, embolden=self.wider) // 0x20000
             elif from_ink:
                 top -= OBLIQUE / 0x10000 * self.face.ink_spans.get(index, (0, 0))[0]
             else:

@@ -13,11 +13,10 @@ returned integers are device sixteenths. No reference images are written.
 import ctypes
 import math
 import platform
-import runpy
 import struct
 from ctypes import wintypes
-from pathlib import Path
 
+from emf_drawing import EXTENTS, frame
 from windows_wmf_render import bind, check, module_versions, reference_surface
 
 from pillow_wmf.emf import Header
@@ -31,11 +30,10 @@ class XForm(ctypes.Structure):
 
 
 def fits():
-    generator = runpy.run_path(str(Path(__file__).with_name("generate-emf-fixtures.py")))
     result = {}
     for name in ("unit", "up-2-5"):
-        extent = generator["EXTENTS"][name]
-        fit = frame_fit(Header.create((0, 0, -1, -1), generator["frame"](extent)), (0, 0, 128, 128))
+        extent = EXTENTS[name]
+        fit = frame_fit(Header.create((0, 0, -1, -1), frame(extent)), (0, 0, 128, 128))
         result[name] = (fit, extent / 128)
     return result
 

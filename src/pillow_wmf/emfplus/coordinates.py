@@ -110,13 +110,7 @@ class Coordinates:
 
     def translate(self, across: float, down: float, *, append: bool) -> "Coordinates":
         """The only record that GDI+ does not check, so the offset may be infinite or not a number."""
-        world = self.world
-        if not append:
-            across, down = (
-                add(f32(across * world.m11), f32(down * world.m21)),
-                add(f32(across * world.m12), f32(down * world.m22)),
-            )
-        return self._with(world=replace(world, dx=add(across, world.dx), dy=add(down, world.dy)))
+        return self._with(world=self.world.translated(across, down, append=append))
 
     def scale_world(self, across: float, down: float, *, append: bool) -> "Coordinates":
         return self.with_world(self.world.scaled(across, down, append=append))

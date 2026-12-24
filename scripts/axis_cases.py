@@ -4,14 +4,14 @@
 full name, style and script, then a signature, a count and that many values. ``probe-windows-font-axes.py`` asks GDI
 for each, and ``metafile`` draws one, or several in one picture.
 
-``cases`` are sheets: one of these, where GDI draws every cell as if the record had no values, and one of the named
-styles that it chooses for a family and a weight.
+``cases`` are sheets: one of these, where GDI draws every cell as if the record had no values, one of the named
+styles that it chooses for a family and a weight, and one of what it thickens in fonts without axes.
 """
 
 import struct
 
 from emf_feature_fixtures import ext_text_w
-from style_font import CURVED, DRAWN
+from style_font import CURVED, DRAWN, WEIGHTS
 
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf.objects import LogFont
@@ -128,6 +128,7 @@ def cases():
         records.append(ext_text_w(None, 1 + 42 * (index % 3), 32 * (index // 3) - 2, "AB"))
     yield "emf-text-axis-values", picture(records, (128, 128))
     yield "emf-text-named-styles", named_styles()
+    yield "emf-text-static-weights", static_weights()
 
 
 def named_styles():
@@ -148,9 +149,26 @@ def named_styles():
         *((CURVED, {"weight": weight} | lines, "BA") for weight in (400, 700)),
         *((CURVED, {"weight": weight, "charset": 178}, letters) for weight in (400, 700)),
     )
+    return sheet(cells, 40, (56, 42), (224, 256))
+
+
+def static_weights():
+    """Fonts of one weight, of 500, 600 and 700 and with either flag for bold, on both sides of where GDI thickens."""
+    asked = {500: (500, 650, 651, 900), 600: (750, 751, 900), 700: (700, 850, 851), 400: (400, 551, 700)}
+    cells = (
+        (font.family, {"weight": weight}, "AB")
+        for font in WEIGHTS.values()
+        if not font.axes
+        for weight in asked[font.weight]
+    )
+    return sheet(cells, 24, (32, 31), (128, 128))
+
+
+def sheet(cells, height, step, size):
+    """An EMF with a text in each request, four in a row."""
     records = [fixed.SetBkMode(1)]
     for index, (face, fields, string) in enumerate(cells):
-        font = logfont({"face": face, "weight": 400} | fields, 40)
+        font = logfont({"face": face, "weight": 400} | fields, height)
         records += variable.ExtCreateFontIndirectW(index + 1, font, extension()), fixed.SelectObject(index + 1)
-        records.append(ext_text_w(None, 2 + 56 * (index % 4), 42 * (index // 4), string))
-    return picture(records, (224, 256))
+        records.append(ext_text_w(None, 2 + step[0] * (index % 4), step[1] * (index // 4), string))
+    return picture(records, size)

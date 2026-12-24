@@ -19,7 +19,7 @@ from .effect_filters import REPEATED, TRANSPARENT, blur, sharpen
 from .image_geometry import Extent, ceiling
 from .pixels import REFERENCE_DPI, ROW_CACHE, PixelSource, StoredPixels, premultiply
 from .red_eye import Memory, RedEyes
-from .single import add, divide, f32, floor_int, rounded
+from .single import add, divide, f32, pixels_around, rounded
 
 PERCENT = float32(2.55)
 # Every pixel of an area is measured three times, in exact single precision.
@@ -278,8 +278,7 @@ def apply(
 
     ``red_eyes`` is what earlier red-eye corrections of the picture left.
     """
-    left, top = floor_int(area.x), floor_int(area.y)
-    shown = left, top, ceiling(area.right) + 1, ceiling(area.bottom) + 1
+    shown = pixels_around(area)
     whole = 0, 0, image.width, image.height
     if isinstance(effect, effects.Blur) and effect.expand_edge:
         whole = _grown(whole, ceiling(effect.radius))

@@ -16,8 +16,6 @@ from .limits import (
     KEPT_BYTES,
     KEPT_ENTRY,
     KEPT_POINTS,
-    MAX_MEMORY,
-    MEMORY_SHARE,
     PAINTED_PIXEL_WORK,
     PICTURE_SHARE,
     POINT_WORK,
@@ -105,7 +103,7 @@ class GeometryBudget:
         budget = cls.for_picture(
             width, height, limits.max_geometry_points, limits.max_bitmap_pixels, limits.max_painted_pixels
         )
-        budget.memory = max(MAX_MEMORY, MEMORY_SHARE * limits.max_bytes)
+        budget.memory = limits.memory
         return budget
 
     @classmethod

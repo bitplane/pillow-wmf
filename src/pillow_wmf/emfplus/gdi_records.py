@@ -22,6 +22,7 @@ from ..constants import (
     STOCK_OBJECT,
     SYSTEM_FONT,
 )
+from ..dib_header import Compression
 from ..emf import bitmaps, fixed, variable
 from ..emf.constants import RecordType
 from ..emf.player import Playback
@@ -32,7 +33,6 @@ from ..numeric import float32_down, int32
 from ..paint import uses_source
 from ..palette import DEFAULT_COLORS
 from ..text import STOCK_FONTS
-from . import dib_scaling
 from .dib import header_compression, read_dib, read_packed_dib
 from .shared_records import GdiPlusRecords, no_operation, rounded, true_type_stock_font
 
@@ -241,11 +241,7 @@ class GdiRecords(GdiPlusRecords, Playback):
         if no_operation(record.rop):
             return None
         if not record.bits_size or not record.bitmap_size or not uses_source(record.rop):
-            if (
-                record.bitmap_size >= 20
-                and header_compression(record) == dib_scaling.BI_RLE8
-                and uses_source(record.rop)
-            ):
+            if record.bitmap_size >= 20 and header_compression(record) == Compression.RLE8 and uses_source(record.rop):
                 return None  # Runs without any draw nothing.
             return record
         dib = read_dib(record)
@@ -270,8 +266,9 @@ class GdiRecords(GdiPlusRecords, Playback):
         corner = record.src_x + record.src_width, record.src_y + record.src_height
         (x, y), (right, bottom) = self._source_points(record, (record.src_x, record.src_y), corner)
         width, height = right - x, bottom - y
-        if dib.height > 0 and height < dib.height:
-            y = dib.height - height - y
+        rows = dib.fields.height
+        if rows > 0 and height < rows:
+            y = rows - height - y
         return rounded(x), rounded(y), rounded(width), rounded(height)
 
     def _device_points(self, *points) -> list[tuple[int, int]]:

@@ -35,6 +35,7 @@ from ..constants import (
     SRCCOPY,
     STOCK_OBJECT,
 )
+from ..dib_header import RUNS, DIBHeader, dib_header, with_fields
 from ..gdi import GDI, Handle, UnsupportedOperation
 from ..limits import (
     MAX_EMBEDDED_BYTES,
@@ -73,7 +74,6 @@ from .dib import (
     UnsizedLines,
     complete_dib,
     compression_of,
-    dib_header,
     dib_height,
     has_two_bits,
     info_header,
@@ -369,12 +369,12 @@ def _set_dib_to_device(record):
     height, src_y = dib_height(record.bitmap_info), record.src_y
     if record.start_scan == 0 and height and record.scan_count >= abs(height):
         info = record.bitmap_info
-        if compression_of(info) in (1, 2):
+        if compression_of(info) in RUNS:
             if height < 0:
                 raise Fails  # GDI cannot realize a top-down compressed DIB.
-            if not struct.unpack_from("<I", info, 20)[0]:
+            if not DIBHeader.read(info).image_size:
                 # An unsized stream is sized by the record's bits.
-                info = info[:20] + struct.pack("<I", len(record.bits)) + info[24:]
+                info = with_fields(info, image_size=len(record.bits))
         source = record_dib(record, info)
     else:
         band = scan_band(record)
