@@ -66,14 +66,15 @@ def test_comments_of_a_metafile():
 def test_committed_files_round_trip(path):
     data = path.read_bytes()
     metafile = emf.Metafile.from_bytes(data, stop_at_invalid_size=True)
-    records = list(metafile.records)
+    original = list(metafile.records)
+    records = original.copy()
     for index, payload in payloads(metafile):
         comment = records[index]
         records[index] = EmfComment(payload.to_bytes(), comment.padding, trailing=comment.trailing)
         assert payload.valid
     if metafile.stopped_at is None:
         assert emf.Metafile(metafile.header, tuple(records), metafile.trailing).to_bytes() == data
-    assert tuple(records) == metafile.records
+    assert records == original
 
 
 def test_committed_files_include_emf_plus():

@@ -1,0 +1,127 @@
+"""Font requests for variable fonts, with and without the axis values of an EMF font record.
+
+``requests`` name a LOGFONT and the bytes after it in EMR_EXTCREATEFONTINDIRECTW (MS-EMF 2.2.3 and 2.2.15): the font's
+full name, style and script, then a signature, a count and that many values. ``probe-windows-font-axes.py`` asks GDI
+for each, and ``metafile`` draws one, or several in one picture.
+
+``cases`` is a sheet of them. GDI draws every cell as if the record had no values.
+"""
+
+import struct
+
+from emf_feature_fixtures import ext_text_w
+
+from pillow_wmf.emf import Metafile, fixed, variable
+from pillow_wmf.emf.objects import LogFont
+from pillow_wmf.mapping import REFERENCE_DEVICE
+
+NAMED, BARE, POSTSCRIPT = "Pillow WMF Axes", "Pillow WMF Bare Axes", "Pillow WMF PostScript Axes"
+SIGNATURE = 0x08007664
+VARIABLE_SIGNATURE = 0x08007674  # GDI's own for a TrueType font with named instances; its values are 16.16.
+NONANTIALIASED = 3
+
+
+def extension(*values, signature=SIGNATURE, count=None, full="", style=""):
+    """What follows the LOGFONT: its names, and axis values with the count they give unless told another."""
+    names = b"".join(name.encode("utf-16-le").ljust(size, b"\0") for name, size in ((full, 128), (style, 64), ("", 64)))
+    count = len(values) if count is None else count
+    return names + struct.pack(f"<II{len(values)}i", signature, count, *values)
+
+
+def requests():
+    """Name -> (LOGFONT fields, the bytes after them)."""
+    none = extension()
+    result = {}
+
+    def add(name, face, data=none, **fields):
+        result[name] = ({"face": face, "weight": 400} | fields, data)
+
+    for key, face in ("named", NAMED), ("bare", BARE), ("postscript", POSTSCRIPT):
+        # The bare font has its axes the other way round.
+        order = (lambda weight, width: (width, weight)) if face == BARE else (lambda weight, width: (weight, width))
+        add(f"{key}-plain", face)
+        for weight in (0, 100, 200, 300, 500, 550, 551, 600, 700, 800, 900, 1000):
+            add(f"{key}-weight-{weight}", face, weight=weight)
+        add(f"{key}-italic", face, italic=1)
+        # Requests for another width: the average width is 500 of the 1000 units of the em.
+        for width in (100, 250, 300, 400, 500, 600, 1000):
+            add(f"{key}-width-{width}", face, width=width)
+        for weight, width in ((400, 100), (700, 100), (400, 150), (900, 200), (250, 75), (100, 50)):
+            add(f"{key}-values-{weight}-{width}", face, extension(*order(weight, width)))
+        add(f"{key}-values-fixed", face, extension(*(value << 16 for value in order(700, 150))))
+        add(f"{key}-values-above", face, extension(*order(1000, 300)))
+        add(f"{key}-values-below", face, extension(*order(-5, 0)))
+        add(f"{key}-values-bold", face, extension(*order(400, 150)), weight=700)
+        add(f"{key}-values-bold-both", face, extension(*order(700, 150)), weight=700)
+        add(f"{key}-values-light", face, extension(*order(700, 150)), weight=200)
+        add(f"{key}-values-width", face, extension(*order(700, 150)), width=250)
+        add(f"{key}-values-italic", face, extension(*order(700, 150)), italic=1)
+
+    add("named-no-extension", NAMED, b"")
+    add("named-no-vector", NAMED, bytes(256))
+    add("named-one-value", NAMED, extension(700))
+    add("named-one-of-two", NAMED, extension(700, 150, count=1))
+    add("named-two-of-one", NAMED, extension(700, count=2))
+    add("named-three-values", NAMED, extension(700, 150, 5))
+    add("named-sixteen-values", NAMED, extension(700, 150, *(5,) * 14))
+    add("named-seventeen-values", NAMED, extension(700, 150, *(5,) * 15))
+    add("named-padded", NAMED, extension(700, 150, *(0,) * 14, count=2))
+    add("named-signature", NAMED, extension(700, 150, signature=0x08007665))
+    add("named-no-signature", NAMED, extension(700, 150, signature=0))
+    add("named-names", NAMED, extension(full=f"{NAMED} Bold", style="Bold"))
+    for style in ("Bold", "Light", "Condensed", "Black Wide"):
+        add(f"instance-{style}", f"{NAMED} {style}")
+        add(f"instance-{style}-bold", f"{NAMED} {style}", weight=700)
+        add(f"instance-{style}-heavy", f"{NAMED} {style}", weight=900)
+        add(f"instance-{style}-values", f"{NAMED} {style}", extension(700, 150))
+    return result
+
+
+def logfont(fields, height):
+    fields = {"height": -height, "quality": NONANTIALIASED} | fields
+    face = fields.pop("face").encode("utf-16-le").ljust(64, b"\0")
+    return LogFont(**fields, face_name=face)
+
+
+def picture(records, size):
+    (pixels_x, pixels_y), (mm_x, mm_y) = REFERENCE_DEVICE.pixels, REFERENCE_DEVICE.millimetres
+    frame = 0, 0, round(size[0] * mm_x * 100 / pixels_x), round(size[1] * mm_y * 100 / pixels_y)
+    return Metafile.build(records, frame=frame)
+
+
+def metafile(texts, height, size, string="AB"):
+    """An EMF with ``string`` in each request (fields, extension) of ``texts``, one below the other."""
+    records = [fixed.SetBkMode(1)]
+    for row, (fields, data) in enumerate(texts):
+        records += variable.ExtCreateFontIndirectW(row + 1, logfont(fields, height), data), fixed.SelectObject(row + 1)
+        records.append(ext_text_w(None, 0, row * height * 6 // 5, string))
+    return picture(records, size).to_bytes()
+
+
+def cases():
+    whole, small = (700, 150), 40
+    cells = (
+        (NAMED, {}, extension()),
+        (NAMED, {}, extension(*whole)),
+        (NAMED, {}, extension(*(value << 16 for value in whole))),
+        (NAMED, {}, extension(1000, 300)),
+        (NAMED, {}, extension(700)),
+        (NAMED, {}, extension(*whole, *(5,) * 14)),
+        (NAMED, {}, extension(*whole, signature=0)),
+        # What GDI enumerates for the bold instance, but in a request for a regular weight.
+        (
+            NAMED,
+            {},
+            extension(700 << 16, 100 << 16, signature=VARIABLE_SIGNATURE, full=f"{NAMED} Bold", style="Bold"),
+        ),
+        (BARE, {}, extension(150, 700)),
+        (BARE, {"weight": 700}, extension(50, 100)),
+        (BARE, {"width": small // 4}, extension(200, 900)),
+        (BARE, {"italic": 1}, extension(200, 900)),
+    )
+    records = [fixed.SetBkMode(1)]
+    for index, (face, fields, data) in enumerate(cells):
+        font = logfont({"face": face, "weight": 400} | fields, small)
+        records += variable.ExtCreateFontIndirectW(index + 1, font, data), fixed.SelectObject(index + 1)
+        records.append(ext_text_w(None, 1 + 42 * (index % 3), 32 * (index // 3) - 2, "AB"))
+    yield "emf-text-axis-values", picture(records, (128, 128))

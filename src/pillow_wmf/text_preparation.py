@@ -10,7 +10,7 @@ from .bitmap_font import (
     BitmapFontFace,
 )
 from .budget import charge_bitmap_work
-from .complex_text import ComplexRun, has_complex, unshaped_scripts
+from .complex_text import ComplexRun, has_complex, lacking
 from .constants import (
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
@@ -30,6 +30,7 @@ from .constants import (
 from .dbcs import DecodedText, collapse_advances
 from .freetype_face import UnrealizedFont
 from .gdi import InvalidOperation
+from .geometry import DevicePath
 from .language_pack_text import LanguagePackText, blank_positions, script_runs, with_blanks, without_blanks
 from .mapping import rounded
 from .objects import EncodedText, GlyphIndices, UnicodeText
@@ -53,6 +54,50 @@ class TurnedRectangle(tuple):
         rectangle = super().__new__(cls, box)
         rectangle.corners = corners
         return rectangle
+
+
+def text_path_figures(layout, rectangle, options, *, outlines=True):
+    """The figures text adds to an open path, in 28.4 device units, in GDI's order.
+
+    The ETO_OPAQUE rectangle comes first, then in OPAQUE background mode the
+    run's background, each closed from its top-left corner clockwise; a
+    turned rectangle is its parallelogram, from its lower-left corner. Unless
+    ``outlines`` is false, as on a recording DC, each glyph follows from its
+    pixel origin: an outline font's closed contours, a vector font's open
+    strokes; then the underline and strikeout. None where the call fails:
+    clipped text, and a raster font's glyphs, which have no outlines.
+    Nothing is painted.
+    """
+
+    def polygon(points):
+        return DevicePath.polyline([(int(16 * x), int(16 * y)) for x, y in points], closed=True)
+
+    if options & ETO_CLIPPED:
+        return None
+    figures = []
+    if options & ETO_OPAQUE and isinstance(rectangle, TurnedRectangle):
+        figures.append(DevicePath.polyline(rectangle.corners, closed=True))
+    elif options & ETO_OPAQUE and rectangle is not None:
+        left, top, right, bottom = rectangle
+        figures.append(polygon(((left, top), (right, top), (right, bottom), (left, bottom))))
+    if layout.background is not None:
+        figures.append(polygon(layout.background))
+    if not outlines:
+        return figures
+    placed = set()
+    for left, top, glyph in layout.glyphs:
+        x, y = 16 * (left - glyph.bearing[0]), 16 * (top - glyph.bearing[1])
+        if (x, y, id(glyph)) in placed:
+            continue  # The copies of a glyph drawn in one place are one.
+        placed.add((x, y, id(glyph)))
+        if glyph.path_source is not None:
+            for (sx, sy), commands, closed in glyph.path_source.path_figures(glyph.index):
+                moved = tuple(tuple((px + x, py + y) for px, py in command) for command in commands)
+                figures.append(DevicePath(moved or (((sx + x, sy + y),) * 2,), closed=closed))
+        elif glyph.pixels.strip(b"\0") or glyph.outline:
+            return None  # A glyph without outlines fails the call.
+    figures += [polygon(contour) for contour in layout.decorations]
+    return figures
 
 
 def _moved(fixed_origin, pixels, position):
@@ -139,8 +184,7 @@ class TextPreparation(LanguagePackText):
         if self.plain_face is None:  # Else this is a part of a text.
             charge_bitmap_work(CHARACTER_WORK * len(characters or glyph_indices or ()))
         explicit = bool(advances)
-        # The tables of a stand-in tell nothing about Windows' face.
-        coded = isinstance(args["text"], EncodedText) and self._named(request, face)
+        coded = isinstance(args["text"], EncodedText)
         language_pack, reversed_reading = self._language_pack(options, characters, face, coded)
         if language_pack and not self.measuring and not isinstance(face, BitmapFontFace):
             # It asks for the current position and starts there; GDI gives it whole logical units.
@@ -160,8 +204,8 @@ class TextPreparation(LanguagePackText):
         analysed = analysed and not self.measuring
         runs, blanks, parted = None, frozenset(), False
         if analysed:
-            for script in () if isinstance(face, BitmapFontFace) else unshaped_scripts(characters, face):
-                self.fonts.report_unshaped(request, face, script.title())
+            for lack in () if isinstance(face, BitmapFontFace) else lacking(characters, face):
+                self.fonts.report_unshaped(request, face, lack)
             characters, advances, runs, blanks, parted = self._read(
                 request, face, characters, reversed_reading, advances, fitted=explicit or not oriented
             )

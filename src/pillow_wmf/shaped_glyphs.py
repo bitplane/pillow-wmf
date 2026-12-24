@@ -265,8 +265,8 @@ class _UniversalSubstitutions(Substitutions):
     FEATURES = frozenset(chain(*(stage for engine in ENGINES.values() for stage in engine.stages)))
 
 
-class _MyanmarSubstitutions(_UniversalSubstitutions):
-    """What GDI's engine for Myanmar applies."""
+class _ItemSubstitutions(_UniversalSubstitutions):
+    """What GDI's engine for Myanmar applies, and the one that shapes most other scripts."""
 
     FEATURES = _UniversalSubstitutions.FEATURES | {"rvrn"}
 
@@ -336,12 +336,13 @@ LAYOUTS |= {
 }
 LAYOUTS |= {script: _Script(tags, (_IndicSubstitutions, _IndicPositions), None) for script, tags in INDIC.items()}
 OTHERS = _Script(("DFLT", "latn"))  # Scripts without an entry.
-# For GDI, by the newest name of a script: its names, and the tables to read, where those are not as for most.
+# For GDI, the scripts whose characters keep their order, and by the newest name of some others their names and tables.
+_IN_ORDER = frozenset(("hebr", "thaa", "thai", "lao "))
 _ITEMS = {tags[0]: (tags, LAYOUTS[script].layouts) for script, tags in INDIC.items()}
 _ITEMS |= {
     "sinh": (("sinh",), LAYOUTS[SINHALA].layouts),
     "khmr": (("khmr",), LAYOUTS[KHMER].layouts),
-    "mym2": (("mym2", "mymr"), (_MyanmarSubstitutions, _UniversalPositions)),
+    "mym2": (("mym2", "mymr"), (_ItemSubstitutions, _UniversalPositions)),
     "hang": (("hang",), (_HangulSubstitutions, None)),
 }
 
@@ -448,9 +449,9 @@ class ScriptShaper:
         The engines for syllables, but for that of Sinhala, shape nothing in a font without substitutions for the
         script, and that of Khmer nothing in one that lacks some tables.
         """
-        tags, layouts = _ITEMS.get(tag, ((tag,), None))
-        if layouts is None:
-            return cls.read(face, tags)
+        if tag in _IN_ORDER:
+            return cls.read(face, (tag,))
+        tags, layouts = _ITEMS.get(tag, ((tag,), (_ItemSubstitutions, _UniversalPositions)))
         shaper = cls.read(face, tags, layouts)
         if shaper is None or tag == "sinh":
             return shaper

@@ -57,7 +57,7 @@ from ..constants import (
     RGN_DIFF,
     STOCK_OBJECT,
 )
-from ..ellipse import advanced_arc, angle_arc_figure
+from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure
 from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
 from ..gdi import Call, Handle, InvalidOperation
 from ..limits import (
@@ -70,10 +70,23 @@ from ..mapping import fixed as to_fixed
 from ..numeric import float32, int32
 from ..objects import BitmapData, FontRequest, RegionGeometry
 from ..paint import uses_source
-from ..raster import RasterContext, brush_created, ext_pen_created, text_path_figures
-from ..raster_state import BOX_SHAPES, STATE_CALLS, TEXT_CALLS, DrawingState, Pen, RecordedPath
+from ..raster import RasterContext
+from ..raster_state import (
+    BOX_SHAPES,
+    STATE_CALLS,
+    STOCK_PENS,
+    TEXT_CALLS,
+    DrawingState,
+    Pen,
+    RecordedPath,
+    brush_created,
+    ext_pen_created,
+    make_ext_pen,
+    make_pen,
+)
 from ..stroke import realize_pen, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
+from ..text_preparation import text_path_figures
 from ..trace import TraceContext
 from ..transfer import monochrome_pattern
 from ..world import MWT_IDENTITY, MWT_SET
@@ -92,7 +105,6 @@ from .dib import (
 from .file import Metafile
 from .objects import FACE_NAME_BYTES, LogFont
 
-_RADIAL_ARGUMENTS = ("left", "top", "right", "bottom", "start_x", "start_y", "end_x", "end_y")
 NULL_PEN = 8
 BLACK_PEN = 7
 
@@ -285,16 +297,15 @@ def _raster_pen(entry: _Object) -> Pen:
     realized with a solid brush: its bitmap, whatever it holds, shapes nothing.
     """
     if entry.raster is None:
-        context = RasterContext.measuring(DrawingState(Mapping()))
-        if entry.realize is not None:
-            name, arguments = entry.realize
-            if name == "ext_create_pen" and arguments["style"] & 0x00010000 and arguments["bitmap"] is not None:
-                arguments = arguments | {"brush_style": 0, "bitmap": None}
-            handle = context.invoke(Call.unchecked(name, **arguments))
+        if entry.realize is None:
+            entry.raster = STOCK_PENS[entry.stock if entry.stock is not None else BLACK_PEN]
+        elif entry.realize[0] == "create_pen":
+            entry.raster = make_pen(entry.realize[1])
         else:
-            handle = context.get_stock_object(entry.stock if entry.stock is not None else BLACK_PEN)
-        context.select_object(handle)
-        entry.raster = context.state.pen
+            arguments = entry.realize[1]
+            if arguments["style"] & 0x00010000 and arguments["bitmap"] is not None:
+                arguments = arguments | {"brush_style": 0, "bitmap": None}
+            entry.raster = make_ext_pen(arguments, None, 0)  # Only a bitmap needs a palette and a limit.
     return entry.raster
 
 
@@ -973,25 +984,18 @@ class Recorder(TraceContext):
     # Drawing
 
     @staticmethod
-    def _shape_context(state: _State) -> RasterContext:
-        """A raster DC with the recording DC's transform and arc direction, to build shapes as they are drawn."""
-        drawn = DrawingState(replace(state.mapping), arc_direction=state.arc_direction)
+    def _box_figures(state: _State) -> BoxFigures:
+        """The figures of the recording DC as they are drawn, by its transform and arc direction."""
+        drawn = DrawingState(replace(state.mapping), arc_direction=state.arc_direction, recording_path=True)
         if state.pen_object.style == PS_NULL and _world_left(state.mapping):
             drawn.pen = replace(drawn.pen, style=PS_NULL)  # The shape is then a little larger.
-        return RasterContext.measuring(drawn)
+        return BoxFigures(drawn)
 
-    def _draw_figure(self, state, call) -> None:
-        """Account a curved shape by the points of its figure, control points included.
-
-        The shape is built as it is drawn, on a raster DC with the recording
-        DC's transform.
-        """
-        context = self._shape_context(state)
-        context.begin_path()
-        context.invoke(call)
-        points = [
-            point for path in context.state.path_figures(close=False) for command in path.commands for point in command
-        ]
+    def _draw_figure(self, state, name, a) -> None:
+        """Account a curved shape by the points of its figure, control points included."""
+        figures = self._box_figures(state)
+        figure = figures.figure(name, a, figures.state.realize_pen())
+        points = [point for command in figure.path.commands for point in command] if figure is not None else ()
         box, points = (None, points) if self._wide(state) else (_across(points), ())
         self._draw(state, self._stroked(state, box, fixed_points=points))
 
@@ -1010,11 +1014,7 @@ class Recorder(TraceContext):
             and _world_left(state.mapping)
             and not state.brush_null
         ):
-            name = "ellipse" if record_type is fixed.Ellipse else "round_rect"
-            arguments = {k: a[k] for k in ("left", "top", "right", "bottom")}
-            if extra:
-                arguments |= {"ellipse_width": extra[0], "ellipse_height": extra[1]}
-            self._draw_figure(state, Call.unchecked(name, **arguments))
+            self._draw_figure(state, "ellipse" if record_type is fixed.Ellipse else "round_rect", a)
             return
         wide = state.extent() != (0, 0)
         left, top, right, bottom = outer
@@ -1057,7 +1057,7 @@ class Recorder(TraceContext):
         self._arc_direction(state, records)
         if inner is not None:
             records.append(record_type(*inner, a["start_x"], a["start_y"], a["end_x"], a["end_y"]))
-        self._draw_figure(state, Call.unchecked(name, **{k: a[k] for k in _RADIAL_ARGUMENTS}))
+        self._draw_figure(state, name, a)
 
     def _record_arc(self, a, state, records):
         self._radial(a, state, records, fixed.Arc, "arc")
@@ -1084,7 +1084,7 @@ class Recorder(TraceContext):
                 width, inner = pen.width, box
         if state.mapping.graphics_mode == GM_COMPATIBLE and not width:
             if not state.file.world_transformed:
-                return self._shape_context(state).compatible_arc(a)
+                return self._box_figures(state).compatible_arc(a)
             inner = box
         box, inner = (
             (*state.mapping.shape_edges(left, right), top, bottom) for left, top, right, bottom in (box, inner)

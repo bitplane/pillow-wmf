@@ -11,6 +11,8 @@ import runpy
 import struct
 from pathlib import Path
 
+import universal_font
+
 from pillow_wmf import Recorder
 from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, system, text, variable
 from pillow_wmf.emf.objects import LogFont
@@ -3042,7 +3044,8 @@ def script_cells(d, rows):
     for row, columns in enumerate(rows):
         for column, (face, string, *options) in enumerate(columns):
             how = options[0] if options else {}
-            steps = how.get("steps") or ([8 - index % 3 for index in range(len(string))] if how.get("spaced") else ())
+            count = len(string.encode("utf-16-le")) // 2
+            steps = how.get("steps") or ([8 - index % 3 for index in range(count)] if how.get("spaced") else ())
             turn, size = how.get("turn", 0), how.get("size", 10)
             text_font(d, -d.u(size), face, escapement=turn, orientation=turn)
             if spread := how.get("spread", 0):
@@ -3306,6 +3309,98 @@ def old_hangul(d):
             ((sinhala, signs), (sinhala, signs, SPACED)),
             ((sinhala, more_signs), (sinhala, more_signs, SPACED)),
             ((face, "\uac00\ub098 \uac00A"), (more, f"\u202e{old}{vowel}{tone}\uac00{old}A")),
+        ),
+    )
+
+
+def joining_scripts(d):
+    """Mandaic, N'Ko, Mongolian, Phags-pa and Adlam: letters in each form, with signs, joiners and variants of a letter.
+
+    With signs alone, texts of both directions, and a font without rules.
+    """
+    face, plain = "Pillow WMF Universal Syllables", "Pillow WMF Plain Universal"
+    scripts = [universal_font.SCRIPTS[tag] for tag in ("mand", "nko", "mong", "phag", "adlm")]
+    zwnj, zwj = "\u200c\u200d"
+    rows = []
+    for script in scripts:
+        (a, b, c, e), signs = script.letters, script.above + script.below
+        sign, other = (signs[0], signs[-1]) if signs else ("", "")
+        rows.append(f"{a}{sign}{b}{e} {b}{b}{c}{a}{zwj} {e}{zwnj}{b}{other}")
+    mandaic, nko, mongolian, phags, adlam = scripts
+    unruled = "".join(script.letters[1::-1] + (script.above or script.below)[:1] for script in (mandaic, nko, adlam))
+    a, b = mongolian.letters[:2]
+    variants = f"{a}\u180b{b}\u180e{a} {b}\u180b{a}{mongolian.above}"
+    alone = f"{mandaic.below} A {nko.above} {adlam.above[0]}"
+    mixed = f"{nko.letters[:2]} A{mongolian.letters[:2]}{adlam.letters[1]}{nko.letters[0]}"
+    script_cells(
+        d,
+        (
+            *(((face, text), (face, text.partition(" ")[0], SPACED)) for text in rows),
+            ((face, variants), (face, alone)),
+            ((face, mixed), (face, mixed[:7], SPACED)),
+            ((plain, unruled), (plain, unruled[:6], SPACED)),
+            ((face, f"{b}{a} {phags.letters[:2]} {a}", SPREAD), (face, f"\u202e{phags.letters[:3]}{a}{b}")),
+        ),
+    )
+
+
+def syllable_signs(d):
+    """Signs that go before, above, below and after a letter in ten scripts of the universal engine, and in Brahmi numbers.
+
+    Joined letters have forms below, above and before the letter, and the last one a form of its own.
+    """
+    face, scripts = "Pillow WMF Universal Syllables", universal_font.SCRIPTS
+    rows = []
+    for tag in ("bali", "java", "cakm", "gran", "newa", "lana", "sylo"):
+        script = scripts[tag]
+        (a, b, c, e), h, first = script.letters, script.joiner, script.others[0]
+        rows.append(f"{a}{first}{a}{h}{b}{script.above[0]}{c}{h}{a}{h}{e}{script.others[1]}{e}{h}")
+    limbu, buginese, lepcha, tibetan = (scripts[tag] for tag in ("limb", "bugi", "lepc", "tibt"))
+    signs = f"{buginese.letters[0]}{buginese.others[0]}{lepcha.letters[1]}{lepcha.others[4]}{lepcha.others[0]}"
+    signs += f"{limbu.letters[1]}{limbu.above[0]}{limbu.below[0]}"
+    stacks = f"{tibetan.letters[0]}{tibetan.below[0]}{tibetan.above[2]}{tibetan.letters[1]}{tibetan.below[2:4]}"
+    numbers = f"\U00011052\U0001107f\U00011053 {scripts['brah'].letters[0]}{scripts['brah'].above[0]}"
+    script_cells(
+        d,
+        (
+            *(((face, text), (face, text, SPACED)) for text in rows),
+            ((face, signs), (face, signs, SPACED)),
+            ((face, stacks), (face, numbers, SPACED)),
+        ),
+    )
+
+
+def syllable_orders(d):
+    """What the universal engine makes of signs in other orders: circles, a second sign, joiners and signs alone.
+
+    With letters that one feature or two change, digits, Latin, both directions, and a font without rules.
+    """
+    face, plain = "Pillow WMF Universal Syllables", "Pillow WMF Plain Universal"
+    scripts = universal_font.SCRIPTS
+    balinese, javanese, kharoshthi, sundanese = (scripts[tag] for tag in ("bali", "java", "khar", "sund"))
+    zwnj, zwj = "\u200c\u200d"
+    (a, b, c, e), h, first, above = balinese.letters, balinese.joiner, balinese.others[0], balinese.above[1]
+    alone = f"{first} {above}{h}{a} {javanese.above[0]}{javanese.others[0]}"
+    orders = f"{a}{above}{first}{b}{balinese.above[3]}{above}{b}{first}{first}"
+    joiners = f"{a}{h}{zwnj}{b}{a}{h}{zwj}{b}{c}{zwnj}{first}{zwj}{e}"
+    singles = "".join(f"{chr(code)}{a}" for code in universal_font.SINGLES[2:7])
+    both = "".join(map(chr, universal_font.PAIRS[1:9]))
+    k, more, joiner = kharoshthi.letters, kharoshthi.below, kharoshthi.joiner
+    backward = f"{k[0]}{more[0]}{k[1]}{joiner}{k[1]} {k[2]}{joiner}{k[0]}A{k[3]}"
+    mixed = f"A{sundanese.letters[0]}{sundanese.others[0]}{a}{first}{javanese.letters[0]}{javanese.above[0]}"
+    unruled = f"{a}{first}{a}{h}{b}{sundanese.letters[1]}{sundanese.others[0]}{k[:2]}"
+    script_cells(
+        d,
+        (
+            ((face, alone), (face, alone, SPACED)),
+            ((face, orders), (face, orders, SPACED)),
+            ((face, joiners), (face, joiners, SPACED)),
+            ((face, singles), (face, both)),
+            ((face, backward), (face, backward.partition(" ")[2], {"steps": (7, 2) * 6})),
+            ((face, mixed), (face, mixed, SPACED)),
+            ((plain, unruled), (plain, unruled, SPACED)),
+            ((face, f"{a}{first} {c}{h}{b} {a}", SPREAD), (face, f"{c}{h}{b}{above}{a}{first}", ON_A_SLOPE)),
+            ((face, f"\u202e{a}{first}{a}{h}{b}A"), (face, mixed, FROM_THE_RIGHT)),
         ),
     )
 
@@ -3965,6 +4060,9 @@ FEATURES = (
     ("khmer", khmer, (128, 51)),
     ("myanmar", myanmar, (128, 51)),
     ("old-hangul", old_hangul, (128,)),
+    ("joining-scripts", joining_scripts, (128, 51)),
+    ("syllable-signs", syllable_signs, (128, 51)),
+    ("syllable-orders", syllable_orders, (128, 51)),
     ("text-minimum-em", text_minimum_em, (128,)),
     ("text-slants", text_slants, (128,)),
     ("text-stretched-ems", text_stretched_ems, (128,)),

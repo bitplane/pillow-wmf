@@ -174,22 +174,28 @@ def _joins(text, kind, script):
     return text[-1] not in _ALONE
 
 
-def glyphs(strike, shaper, text):
-    """The glyphs of an item, and the one that each character's cluster starts at, both in logical order."""
-    script = (shaper.substitutions or shaper.positions).script if shaper else "hang"
-    if script == "sinh":
+def glyphs(strike, shaper, text, tag, backward=False):
+    """The glyphs of an item, and the one that each character's cluster starts at, both in logical order.
+
+    ``tag`` is what fonts call the script, and ``backward`` whether the item reads right to left.
+    """
+    if tag == "sinh":
         return sinhala(strike, shaper, text)
-    if script in ("khmr", "mym2", "mymr", "hang"):
+    if tag in SCRIPTS:
+        return indic(strike, shaper, text)
+    if tag in ("khmr", "mym2", "hang"):
         from . import gdi_syllables
 
-        engines = {"khmr": gdi_syllables.khmer, "hang": gdi_syllables.hangul}
-        return engines.get(script, gdi_syllables.myanmar)(strike, shaper, text)
-    return indic(strike, shaper, text)
+        engines = {"khmr": gdi_syllables.khmer, "mym2": gdi_syllables.myanmar, "hang": gdi_syllables.hangul}
+        return engines[tag](strike, shaper, text)
+    from .gdi_universal import universal
+
+    return universal(strike, shaper, text, tag, backward)
 
 
-def changes(face, shaper, text):
+def changes(face, shaper, text, tag):
     """Whether the layout of a face changes or moves any glyph of a text without marks."""
-    shaped, _ = glyphs(face, shaper, text)
+    shaped, _ = glyphs(face, shaper, text, tag)
     if [glyph.glyph for glyph in shaped] != [face.cmap.get(ord(character), 0) for character in text]:
         return True
     return moves(face, shaper, shaped)
