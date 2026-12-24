@@ -15,7 +15,7 @@ from PIL import Image
 from pillow_wmf import Metafile, emf
 from pillow_wmf.emf.variable import Comment
 from pillow_wmf.emfplus import Recorder, dual
-from pillow_wmf.emfplus.brushes import HatchBrush
+from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
 from pillow_wmf.emfplus.constants import ObjectType, PixelFormat, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
 from pillow_wmf.emfplus.dual import NOTHING, Fallback
@@ -24,7 +24,9 @@ from pillow_wmf.emfplus.dual_images import cut_axis
 from pillow_wmf.emfplus.dual_objects import ObjectPlaces
 from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.objects import Font, StringFormat
+from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.player import comment_data
+from pillow_wmf.emfplus.regions import Region
 from pillow_wmf.emfplus.stream import Payload
 from pillow_wmf.emfplus.system import Object
 from pillow_wmf.emfplus.validation import file_header
@@ -35,7 +37,11 @@ from pillow_wmf.mapping import ReferenceDevice
 RECORDINGS = FilePath(__file__).resolve().parent / "recordings"
 NAMES = sorted(path.stem for path in (RECORDINGS / "dual").glob("*.emf"))
 # The dither of half-transparent shapes moves on through all that a process draws, so a file starts anywhere in it.
-STARTS = {"gdi": 1, "pens": 1, "regions": 27}
+STARTS = {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1} | {
+    "program-1": 1,
+    "program-5": 1,
+}
+SHEETS = FilePath(__file__).resolve().parents[2] / "compatibility" / "emf"
 RED = 0xFFFF0000
 
 
@@ -127,7 +133,14 @@ def test_what_draws_nothing_leaves_the_device_context_alone():
     recorder = Recorder(dual=True)
     recorder.fill_rectangle(0x00FF0000, (0, 0, 30, 30))
     recorder.fill_rectangle(0x01FF0000, (0, 0, 30, 30))
+    recorder.fill_region(RED, Region.empty())
+    recorder.draw_lines(Pen(5.0, SolidBrush(RED)), ((10, 10), (10, 10)))
     assert {type(record).__name__ for record in recorder.metafile().records} == {"Comment", "Eof"}
+
+
+def test_a_drawing_of_nothing_has_the_reversed_frame_of_windows():
+    header = Recorder(dual=True).metafile().header
+    assert (header.bounds, header.frame) == ((0, 0, -1, -1), (0, 0, -26, -26))
 
 
 def row(*pixels):
@@ -196,6 +209,23 @@ BITMAP = Bitmap.create(2, 1, PixelFormat.ARGB_32BPP, struct.pack("<2I", RED, RED
 def turned_image(recorder, matrix=(0.0, 1.0, -1.0, 0.0, 50.0, 0.0)):
     recorder.set_world_transform(matrix)
     recorder.draw_image(BITMAP, (0, 0, 20, 20), (0, 0, 2, 1))
+
+
+def sheet(name):
+    return Metafile.from_bytes((SHEETS / f"emfplus-{name}.emf").read_bytes())
+
+
+@pytest.mark.parametrize("name", ("clipping-unknown-nodes", "shapes-draw-records", "shapes-pen-transforms"))
+def test_what_gdi_plus_skips_or_draws_with_rare_records_has_a_dual_file(name):
+    made = dual(sheet(name))
+    assert file_header(made).dual
+    assert len(made.records) > len(sheet(name).records)
+
+
+@pytest.mark.parametrize("name", ("text-refused", "records-unknown-modes"))
+def test_text_with_an_unknown_hint_is_refused(name):
+    with pytest.raises(UnsupportedOperation, match="unknown rendering hint"):
+        dual(sheet(name))
 
 
 @pytest.mark.parametrize(
