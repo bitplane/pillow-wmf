@@ -46,6 +46,7 @@ from ..constants import (
     ETO_IGNORELANGUAGE,
     ETO_OPAQUE,
     ETO_PDY,
+    ETO_RTLREADING,
     FLOODFILLBORDER,
     GM_ADVANCED,
     GM_COMPATIBLE,
@@ -60,6 +61,8 @@ from ..constants import (
     RGN_DIFF,
     SRCCOPY,
     STOCK_OBJECT,
+    TA_CENTER,
+    TA_RTLREADING,
 )
 from ..dib_header import DIBHeader
 from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure, circle_box
@@ -94,6 +97,7 @@ from ..raster_state import (
 )
 from ..stroke import frame_pen, is_hairline, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
+from ..text_layout import TextAlignment
 from ..text_preparation import accepted_texts, text_path_figures
 from ..trace import TraceContext
 from ..transfer import is_monochrome, monochrome_pattern
@@ -369,6 +373,11 @@ class _State(DrawingState):
     # whatever transform follows, until RestoreDC.
     world_transformed: bool = False
 
+    # With ``Recorder``'s ``page_width``: what the window's origin is written with beside its own, and the alignment
+    # as it is written.
+    mirror_shift: int = 0
+    written_alignment: int = 0
+
     transform_changed: bool = False
     recording = True
 
@@ -417,6 +426,11 @@ class Recorder(TraceContext):
     ExtTextOut. With ``as_windows`` they are all written as they were given,
     also those that weren't drawn, and Hebrew and Arabic draw in another order.
     Without it they draw as the call did.
+
+    A right-to-left layout mirrors the page at ``page_width`` pixels. That is
+    the width of the device, where playback mirrors it, unless given: then the
+    page is written so that it plays as the calls draw it, which takes another
+    origin, arc direction, text alignment and reading order than Windows writes.
     """
 
     scale_rounding = staticmethod(float32)
@@ -429,16 +443,18 @@ class Recorder(TraceContext):
         trace_calls: bool = False,
         fonts: FontCollection | None = None,
         as_windows: bool = False,
+        page_width: int | None = None,
     ):
         super().__init__(trace_calls=trace_calls)
         self._as_windows = as_windows
+        self._page_width = page_width
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts
         self.device = device
         self.micrometres = device.micrometres
         self.records: list = []
         mapping = Mapping.pixels(device=device)
-        mapping.surface_width = device.pixels[0]
+        mapping.surface_width = device.pixels[0] if page_width is None else page_width
         self._state = _State(mapping)
         # What changing the clip region may cost.
         self._budget = GeometryBudget.for_picture(
@@ -711,7 +727,8 @@ class Recorder(TraceContext):
             self._budget.keep(state.saved_clips)
             return [fixed.SaveDC()]
         if name in STATE_CALLS:
-            return self._change_state(name, a, state)
+            records = self._change_state(name, a, state)
+            return records if self._page_width is None else [_placed(record, state) for record in records]
         handler = getattr(self, f"_record_{name}", None)
         if handler is None:
             # Every GDI operation has a recording; preparation rejects other names.
@@ -731,7 +748,26 @@ class Recorder(TraceContext):
         handler(a, state, records)
         if name == "arc_to":
             state.transform_changed = False  # Used once the line to the arc has its start.
+        if records and self._page_width is not None:
+            records = self._follow_layout(state, records)
         return records
+
+    def _follow_layout(self, state: _State, records: list) -> list:
+        """The records of a drawing call, after what they need written as the layout has changed since it was."""
+        mapping, result = state.mapping, []
+        shift = mapping.last_unit(self._page_width) - mapping.last_unit(self.device.pixels[0]) if mapping.rtl else 0
+        if shift != state.mirror_shift:
+            state.mirror_shift = shift
+            result.append(_shifted(state))
+        for record in records:
+            if isinstance(record, text.ExtTextOutW):
+                alignment, options = _reading(state, record.options)
+                if alignment != state.written_alignment:
+                    state.written_alignment = alignment
+                    result.append(fixed.SetTextAlign(alignment))
+                record = replace(record, options=options)
+            result.append(record)
+        return result
 
     @staticmethod
     def _change_state(name: str, a: dict, state: _State) -> list:
@@ -1139,10 +1175,14 @@ class Recorder(TraceContext):
         axis reverses it. Where the mode fixes the scale, GDI goes by the mode
         alone: the units of all but MM_TEXT run upward.
         """
-        mode = state.mapping.mode
-        if state.mapping.graphics_mode != GM_COMPATIBLE or mode == MM_TEXT:
+        mapping, mode = state.mapping, state.mapping.mode
+        if mapping.graphics_mode != GM_COMPATIBLE:
             return state.arc_direction
-        across, down = self._mirrored(state) if mode in (MM_ISOTROPIC, MM_ANISOTROPIC) else (False, True)
+        across, down = self._mirrored(state)
+        if self._page_width is not None:
+            across ^= mapping.rtl  # The layout mirrors the page too, which Windows doesn't count.
+        elif mode not in (MM_ISOTROPIC, MM_ANISOTROPIC):
+            across, down = False, mode != MM_TEXT
         return state.arc_direction if across == down else 3 - state.arc_direction
 
     def _arc_direction(self, state, records):
@@ -2115,6 +2155,39 @@ def _matrix(a) -> tuple[float, ...]:
 def _record_world(a, state) -> list:
     """SetWorldTransform, and MWT_SET as well, are written both ways, one after the other."""
     return [fixed.SetWorldTransform(*_matrix(a)), fixed.ModifyWorldTransform(*_matrix(a), MWT_SET)]
+
+
+def _shifted(state) -> fixed.SetWindowOrgEx:
+    """The window's origin, as it is written."""
+    x, y = state.mapping.window_origin
+    return fixed.SetWindowOrgEx(x + state.mirror_shift, y)
+
+
+def _reading(state, options: int = 0) -> tuple[int, int]:
+    """The alignment and options of a text as they are written.
+
+    A right-to-left layout exchanges the edges to align with and the two
+    reading orders, but playback does neither.
+    """
+    flags = _dword(state.text_state.alignment)
+    if not state.mapping.rtl:
+        return flags, options
+    alignment = TextAlignment.read(flags, rtl=True).mirrored(True)
+    leftward = alignment.reading or options & ETO_RTLREADING
+    flags = flags & ~(TA_CENTER | TA_RTLREADING) | alignment.horizontal | (0 if leftward else TA_RTLREADING)
+    return flags, options & ~ETO_RTLREADING
+
+
+def _placed(record, state):
+    """A record of the page as it is written for a ``page_width``."""
+    if isinstance(record, fixed.SetWindowOrgEx):
+        return _shifted(state)
+    if isinstance(record, fixed.SetTextAlign):
+        state.written_alignment, _ = _reading(state)
+        return fixed.SetTextAlign(state.written_alignment)
+    if isinstance(record, fixed.SetMapMode) and not MM_TEXT <= record.mode <= MM_ANISOTROPIC:
+        return fixed.SetLayout(state.mapping.layout)  # The call takes a layout off, but not its record.
+    return record
 
 
 def _record_modified_world(a, state) -> list:
