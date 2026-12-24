@@ -615,8 +615,8 @@ def test_set_dib_to_device_bands():
     ]
 
 
-def test_a_whole_top_down_bitmap_counts_its_rows_from_the_top():
-    """A band of it, and a StretchDIBits, count them from the bottom."""
+def test_a_top_down_bitmap_copied_from_its_origin_counts_its_rows_from_the_top():
+    """Any other part of it, and a band, count them from the bottom."""
     info = DIB[:8] + struct.pack("<i", -4) + DIB[12:20] + bytes(4) + DIB[24:]
     bits = b"".join(bytes((value, 0, 0, 0)) for value in (10, 20, 30, 40))
 
@@ -629,7 +629,7 @@ def test_a_whole_top_down_bitmap_counts_its_rows_from_the_top():
 
     assert rows(0, 4, 4) == [10, 20, 30, 40]
     assert rows(0, 3, 4) == [10, 20, 30, 0]
-    assert rows(1, 2, 4) == [20, 30, 0, 0]
+    assert rows(1, 1, 4) == [30, 0, 0, 0]
     assert rows(0, 2, 3) == [20, 30, 0, 0]
 
 
@@ -1433,12 +1433,15 @@ def test_compressed_palette_indexes_that_become_monochrome(usage, colors, expect
     assert [masked(cls, usage, *blocks) for cls in (bitmaps.MaskBlt, bitmaps.PlgBlt)] == [expected] * 2
 
 
-def test_channel_masks_in_a_longer_header_leave_a_monochrome_bitmap_black():
-    info, bits = packed(32, 0xFFFFFF)
-    masks = struct.pack("<3I", 0xFF0000, 0xFF00, 0xFF)
-    fields = info[4:16] + struct.pack("<I", 3) + info[20:40] + masks
-    assert list(patterned(0, struct.pack("<I", 40) + fields, bits)) == [[1] * 4] * 2
-    assert list(patterned(0, struct.pack("<I", 52) + fields, bits)) == [[0] * 4] * 2
+@pytest.mark.parametrize("size", (40, 52))
+@pytest.mark.parametrize("bits, white", ((8, (1, 0, 0, 0)), (10, (0, 1, 0, 0))))
+def test_white_as_the_masks_of_a_header_have_it_becomes_white(size, bits, white):
+    """With 10 bits a channel that is not the pixel with all of them, as white has only 8."""
+    masks = [(1 << bits) - 1 << bits * channel for channel in (2, 1, 0)]
+    full = sum(masks)
+    info, pixels = packed(32, full, 0x3FCFF3FC if bits == 10 else 0xFEFEFE, masks[0], 0)
+    fields = info[4:16] + struct.pack("<I", 3) + info[20:40] + struct.pack("<3I", *masks)
+    assert list(patterned(0, struct.pack("<I", size) + fields, pixels)) == [list(white)] * 2
 
 
 @pytest.mark.parametrize("scale", ((0.0, 1.0), (1.0, 0.0)))

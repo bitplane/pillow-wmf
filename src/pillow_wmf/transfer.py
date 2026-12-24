@@ -455,7 +455,8 @@ class TransferPreparation:
             sy = layout.height - sy - a.get("src_height", a["height"])
         # A positive, unstretched SRCCOPY from the DIB origin can be sent
         # straight to device scans. Other blits first realize a source bitmap.
-        # The distinction is observable for RLE run phase and unwritten gaps.
+        # The distinction is observable for RLE run phase and unwritten gaps,
+        # and STRETCHDIB then counts the rows of a top-down DIB from the top.
         direct = (
             copy
             and self.stretch_mode != HALFTONE
@@ -467,6 +468,8 @@ class TransferPreparation:
             and a["width"] > 0
             and a["height"] > 0
         )
+        if name == "stretch_dib" and direct and layout.top_down and layout.compression not in RUNS:
+            sy = 0
         if layout.compression in RUNS and direct:
             x, y = self.mapping.device_point(a["x"], a["y"])
             horizontal = BlitAxis.unscaled(x, a["width"], 0, a["width"], layout.width)

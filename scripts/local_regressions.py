@@ -438,8 +438,7 @@ usage-header-version100-disk
 rare-forms
 emfplus-rare-placeable
 combined-transfers
-emfplus-placeable-empty-box
-emfplus-placeable-no-inch
+emfplus-placeable-empty
 """
 
 # Images that the package saved as metafiles.

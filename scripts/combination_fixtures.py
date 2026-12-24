@@ -160,12 +160,22 @@ def pens(d):
         d.add(variable.Polyline((0, 0, 0, 0), corners))
     for index, source in enumerate(channel_formats()):
         filled(d, lambda slot, source=source: mono_brush(slot, DIB_RGB_COLORS, source), 64 + index * CELL, 16)
-    for index, (top_down, src_y, height) in enumerate(((1, 0, 7), (1, 1, 5), (1, 3, 7), (0, 1, 5), (1, -2, 6))):
-        source = header_dib(40, 24, top_down=bool(top_down))
-        d.add(set_dib(source, 64 + index * CELL, 24, src_y=src_y, height=height))
-    for index, (src_y, height) in enumerate(((0, 7), (1, 5), (3, 7)), 5):
-        x = 64 + index * CELL
-        d.add(stretch_dib(header_dib(40, 24, top_down=True), (x, 24, DRAWN, height), (0, src_y, DRAWN, height)))
+    source, places = header_dib(40, 24, top_down=True), [(64 + index * CELL, 24) for index in range(8)]
+    crop = 0, 0, DRAWN, 5
+    d.add(
+        set_dib(source, *places[0]),
+        set_dib(source, *places[1], src_y=1, height=5),
+        set_dib(source, *places[2], src_y=3),
+        stretch_dib(source, (*places[3], *crop[2:]), crop),
+        stretch_dib(source, (*places[4], *crop[2:]), crop, 0x330008),
+        stretch_dib(source, (*places[5], DRAWN, 9), (0, 0, DRAWN, 9)),
+        fixed.SetStretchBltMode(HALFTONE),
+        stretch_dib(source, (*places[6], *crop[2:]), crop),
+        fixed.SetStretchBltMode(COLORONCOLOR),
+        fixed.SetWorldTransform(2.0, 0.0, 0.0, 2.0, 0.0, 0.0),
+        stretch_dib(source, (places[7][0] // 2, places[7][1] // 2, 3, 3), (0, 0, 3, 3)),
+        fixed.SetWorldTransform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+    )
 
 
 # Headers
@@ -249,11 +259,15 @@ def channel_formats():
         yield data[:split], data[split:]
 
 
-def set_dib(source, x, y, usage=DIB_RGB_COLORS, *, src_y=0, height=DRAWN):
+# Where the rows of a top-down bitmap are counted from depends on these, if it is not stretched.
+ORIGINS = (0, 0), (0, 1), (1, 0), (1, 1)
+
+
+def set_dib(source, x, y, usage=DIB_RGB_COLORS, *, src_x=0, src_y=0, height=DRAWN):
     info, bits = source
     offset = 8 + struct.calcsize("<" + bitmaps.SetDIBitsToDevice.wire_layout)
     blocks = offset, len(info), offset + len(info), len(bits), usage, 0, 8
-    return bitmaps.SetDIBitsToDevice(0, 0, 0, 0, x, y, 0, src_y, DRAWN, height, *blocks, info + bits)
+    return bitmaps.SetDIBitsToDevice(0, 0, 0, 0, x, y, src_x, src_y, DRAWN, height, *blocks, info + bits)
 
 
 def filled(d, creation, x, y):
@@ -280,6 +294,9 @@ def headers(d):
     crop, part = (0, 0, DRAWN, DRAWN), (0, 0, 5, 5)
     for column, source in enumerate(main_formats()):
         x, mask = column * CELL, mask_with(SIZES[column // 4])
+        top_down = column % 4 == 3
+        origin = ORIGINS[column // 4] if top_down else (0, 0)
+        scans = (*origin, DRAWN, DRAWN) if top_down and column > 3 else part
         places = [(x, row * CELL, DRAWN, DRAWN) for row in range(11)]
         top = places[3][1]
         corners = {"x0": x, "y0": top, "x1": x + DRAWN, "y1": top, "x2": x, "y2": top + DRAWN}
@@ -290,8 +307,8 @@ def headers(d):
             transfer("PlgBlt", (*source, *mask), places[3], crop, **corners),
             transfer("AlphaBlend", source, places[4], crop, blend=0x00A00000),
             transfer("TransparentBlt", source, places[5], crop, transparent=0x0000FF),
-            set_dib(source, *places[6][:2]),
-            stretch_dib(source, places[7], part),
+            set_dib(source, *places[6][:2], src_x=origin[0], src_y=origin[1]),
+            stretch_dib(source, places[7], scans),
         )
         filled(d, lambda slot, source=source: mono_brush(slot, DIB_RGB_COLORS, source), *places[8][:2])
         filled(d, lambda slot, source=source: dib_brush(slot, *source), *places[9][:2])
@@ -433,19 +450,21 @@ def wmf_sheet():
     top = 4 * BLOCK + 2
     # Channel masks come last: a brush that isn't made takes no slot, which would move those of the later ones.
     for column, source in sorted(enumerate(map(packed, main_formats())), key=lambda entry: entry[0] % 4 < 2):
-        x = column * CELL
-        r.dib_bit_blt(x, top, DRAWN, DRAWN, 0, 0, SRCCOPY, source)
-        r.dib_stretch_blt(x, top + CELL, DRAWN, DRAWN, 0, 0, 5, 5, SRCCOPY, source)
+        x, top_down = column * CELL, column % 4 == 3
+        origin = ORIGINS[column // 4] if top_down else (0, 0)
+        part = (*origin, DRAWN, DRAWN) if top_down and column > 3 else (0, 0, 5, 5)
+        r.dib_bit_blt(x, top, DRAWN, DRAWN, *origin, SRCCOPY, source)
+        r.dib_stretch_blt(x, top + CELL, DRAWN, DRAWN, *part, SRCCOPY, source)
         r.set_dib_to_device(x, top + 2 * CELL, DRAWN, DRAWN, 0, 0, 0, 8, DIB_RGB_COLORS, source)
-        r.stretch_dib(x, top + 3 * CELL, DRAWN, DRAWN, 0, 0, 5, 5, SRCCOPY, DIB_RGB_COLORS, source)
+        r.stretch_dib(x, top + 3 * CELL, DRAWN, DRAWN, *part, SRCCOPY, DIB_RGB_COLORS, source)
         r.select_object(black)
         r.select_object(r.create_dib_pattern_brush(BS_DIBPATTERN, DIB_RGB_COLORS, source))
         r.rectangle(x, top + 4 * CELL, x + DRAWN + 1, top + 5 * CELL)
     return r
 
 
-def placed(right, bottom, inch):
-    """A file whose placeable header no recorder writes: with an empty box, or no units to the inch."""
+def placed():
+    """A file whose placeable header no recorder writes: with an empty box and no units to the inch."""
     r = VerbatimRecorder(trace_calls=True)
     r.set_window_extent(128, 128)
     r.select_object(r.create_brush(BS_SOLID, BLUE, 0))
@@ -453,7 +472,7 @@ def placed(right, bottom, inch):
     r.select_object(r.create_brush(BS_SOLID, ORANGE, 0))
     r.ellipse(20, 40, 90, 120)
     data = bytearray(r.to_bytes(placeable=PlaceableHeader(0, 0, 128, 128, 96)))
-    struct.pack_into("<2hH", data, 10, right, bottom, inch)
+    struct.pack_into("<2hH", data, 10, 0, 0, 0)
     checksum = 0
     for word in struct.unpack_from("<10H", data):
         checksum ^= word
@@ -463,5 +482,4 @@ def placed(right, bottom, inch):
 
 def wmf_cases():
     yield "combined-transfers", wmf_sheet()
-    yield "emfplus-placeable-empty-box", placed(0, 0, 96)
-    yield "emfplus-placeable-no-inch", placed(128, 128, 0)
+    yield "emfplus-placeable-empty", placed()

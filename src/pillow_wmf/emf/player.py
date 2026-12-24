@@ -364,9 +364,8 @@ def _set_dib_to_device(record):
     """Native playback stretches the bitmap by the frame fit alone; its size is in pixels of the reference device.
 
     A record carrying every scan line plays exactly as a SRCCOPY stretch of
-    the whole source rectangle, whose rows a top-down bitmap counts from its
-    top. So does a partial band, as a bitmap of its own, with the rows from the
-    bottom; rows of the rectangle outside the band draw nothing.
+    the whole source rectangle. So does a partial band, as a bitmap of its
+    own; rows of the rectangle outside the band draw nothing.
     """
     if not record.bitmap_size or not is_device_header(record.bitmap_info):
         raise Fails
@@ -380,8 +379,6 @@ def _set_dib_to_device(record):
                 # An unsized stream is sized by the record's bits.
                 info = with_fields(info, image_size=len(record.bits))
         source = record_dib(record, info)
-        if height < 0:
-            src_y = -height - src_y - record.src_height
     else:
         band = scan_band(record)
         if band is None:
