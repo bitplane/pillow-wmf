@@ -133,6 +133,8 @@ on:
           - installed-fonts
           - shaped-text
           - vertical-faces
+          - vertical-places
+          - vertical-boxes
           - postscript-text
           - emfplus-recording
           - emfplus-text

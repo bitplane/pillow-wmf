@@ -177,8 +177,13 @@ class TextRuns(TextRealization):
         )
         signs = self._font_signs() if face.outline else (1, 1)
         flipped = signs != (1, 1)
-        # Reflected glyphs, and outlines of a size that wraps, can leave the run's cell.
-        bounded = flipped or reflection is not None or font.primary.outlines is not None
+        # Reflected glyphs, outlines of a size that wraps and glyphs on their side can leave the run's cell.
+        bounded = (
+            flipped
+            or reflection is not None
+            or font.primary.outlines is not None
+            or (face.turned is not None and face.truetype)
+        )
         lay = partial(
             layout_text,
             font,
@@ -216,7 +221,7 @@ class TextRuns(TextRealization):
             # that the ANSI code page holds, and floors any other's.
             ansi_run=characters is None
             or set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage)),
-            covers_ink=face.turned is not None and not face.truetype,
+            covers_ink=face.turned is not None,
             coded=run.coded,
         )
         layout = lay(

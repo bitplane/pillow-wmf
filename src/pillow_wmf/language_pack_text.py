@@ -99,8 +99,12 @@ def _substitutes(face, script):
 
 
 def script_runs(face, characters):
-    """The runs of a script each that the language pack draws ``characters`` in, left to right, each in its own part."""
-    apart, runs = _drawn_apart(face), []
+    """The runs that the language pack draws ``characters`` in, left to right, each in its own part.
+
+    Each is of one script, but neighbours that Uniscribe passes as glyphs
+    without shaping them, such as Latin beside Greek, are one.
+    """
+    apart, runs, joins = _drawn_apart(face), [], False
     for _, clusters, control in level_runs(characters, False):
         members = [index for cluster in clusters for index in cluster.indices]
         for script, indices in [(None, members)] if control else itemize_letters(characters, members):
@@ -109,7 +113,11 @@ def script_runs(face, characters):
             shaped = script == HANGUL or any(language_flags(character) == COMPLEX for character in text)
             # A vertical face's characters get their glyphs from GDI, which knows its other forms.
             glyphs = shaped or face.turned is None and _substitutes(face, script) and not apart(text, False, control)
-            runs.append(Run(False, tuple(indices), len(runs), glyphs=glyphs, control=control))
+            joined, joins = joins, glyphs and not shaped and not control
+            if joined and joins:
+                runs[-1] = replace(runs[-1], indices=runs[-1].indices + tuple(indices))
+            else:
+                runs.append(Run(False, tuple(indices), len(runs), glyphs=glyphs, control=control))
     return runs
 
 
