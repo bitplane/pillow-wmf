@@ -32,7 +32,7 @@ RECORDINGS = FilePath(__file__).resolve().parent / "recordings"
 NAMES = sorted(path.stem for path in (RECORDINGS / "dual").glob("*.emf"))
 # The dither of half-transparent shapes moves on through all that a process draws, so a file starts anywhere in it.
 STARTS = {"gdi": 1, "pens": 1, "regions": 27}
-RED, GLASS = 0xFFFF0000, 0x800000FF
+RED = 0xFFFF0000
 
 
 def without_gdi(windows):
@@ -94,13 +94,20 @@ def test_a_recorder_makes_both_drawings():
     recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
     recorder.set_clip_rect((10, 10, 40, 40))
     recorder.fill_rectangle(RED, (0, 0, 30, 30))
-    with recorder.get_dc() as dc:
-        dc.select_object(dc.create_brush(0, 0xFF00, 0))
-        dc.rectangle(60, 60, 80, 80)
     recorder.fill_rectangle(HatchBrush(1, RED, 0xFFFFFFFF), (35, 35, 40, 40))
     by_gdi, by_gdi_plus = pictures(recorder)
     assert by_gdi == by_gdi_plus
     assert len(set(by_gdi)) == 2
+
+
+def test_the_objects_of_a_program_have_other_handles():
+    recorder = Recorder(dual=True)
+    with recorder.get_dc() as dc:
+        dc.select_object(dc.create_brush(0, 0xFF00, 0))
+    recorder.fill_rectangle(RED, (0, 0, 30, 30))
+    records = recorder.metafile().records
+    created = [record.object_index for record in records if isinstance(record, emf.fixed.CreateBrushIndirect)]
+    assert created == [1, 2]
 
 
 def test_a_dual_file_is_no_source():
