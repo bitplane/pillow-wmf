@@ -4,6 +4,10 @@ The font has a glyph for each character of the nine blocks whose only ink is a c
 glyph's number over a foot, so that a picture of a text tells its glyphs and their order. ``texts.json`` has the names
 of the glyphs by number and the texts of each script, and ``plus-TAG-N.png`` and ``gdi-TAG-N.png`` have them drawn by
 DrawString and ExtTextOutW, one to a cell. ``driver-TAG-N.png`` has driver strings of single characters and pairs.
+
+Windows shapes these scripts only in a font that has another layout table beside GSUB: without one (run 51571407117)
+DrawString left every character its glyph, and GDI took another font. So this one has GDEF, and GPOS with a rule that
+no text meets.
 """
 
 import argparse
@@ -11,6 +15,7 @@ import ctypes
 import json
 import random
 import sys
+import traceback
 import unicodedata
 from contextlib import contextmanager
 from ctypes import wintypes
@@ -69,7 +74,7 @@ def font():
             ("rphf", (ra, virama), "reph"),
             ("half", (ka, virama), "half"),
             ("half", (ya, virama), "ya.half"),
-            ("blwf", (virama, ra), "below"),
+            ("pref" if tag == "mlm2" else "blwf", (virama, ra), "below"),
             ("pstf", (virama, ya), "post"),
             ("haln", (ka, virama), "halant"),
         ]
@@ -79,6 +84,9 @@ def font():
                 rules.setdefault(feature, []).append(f"script {tag}; sub {' '.join(parts)} by {tag}.{name};")
     features = "".join(f"languagesystem {tag} dflt;\n" for tag in ("DFLT", *SCRIPTS))
     features += "".join(f"feature {name} {{ {' '.join(found)} }} {name};\n" for name, found in rules.items())
+    features += "feature kern { pos u0041 u0041 0; } kern;\n"
+    bases = " ".join(name for name in glyphs if name not in (".notdef", "space"))
+    features += f"table GDEF {{ GlyphClassDef [{bases}], , , ; }} GDEF;\n"
     return glyphs, features
 
 
@@ -163,7 +171,6 @@ class Point(ctypes.Structure):
 
 
 API = {
-    "GdipCreateFromHDC": (HANDLE, native.HANDLE_OUT),
     "GdipCreateFont": (HANDLE, REAL, ctypes.c_int, ctypes.c_int, native.HANDLE_OUT),
     "GdipDeleteFont": (HANDLE,),
     "GdipCreateSolidFill": (ctypes.c_uint, native.HANDLE_OUT),
@@ -184,19 +191,23 @@ GRID_FITTED = 1
 CMAP_LOOKUP_REALIZED = 1 | 4
 
 
+# The flags of the format, None for those that it has, and whether GDI+ draws on a device context or on a bitmap.
+SETUPS = tuple(product((NO_FALLBACK_WRAP_CLIP, None), (True, False)))
+
+
 @contextmanager
-def drawing(gdiplus, dc):
+def drawing(gdiplus, graphics, flags):
     """What draws a string at a place with GDI+, and what a driver string."""
     typographic = HANDLE()
     gdiplus("GdipStringFormatGetGenericTypographic", ctypes.byref(typographic))
     with (
-        gdiplus.created("GdipCreateFromHDC", dc, delete="GdipDeleteGraphics") as graphics,
         gdiplus.created("GdipCreateFontFamilyFromName", FAMILY, None, delete="GdipDeleteFontFamily") as family,
         gdiplus.created("GdipCreateFont", family, EM, 0, 2, delete="GdipDeleteFont") as font,
         gdiplus.created("GdipCreateSolidFill", 0xFF000000, delete="GdipDeleteBrush") as brush,
         gdiplus.created("GdipCloneStringFormat", typographic, delete="GdipDeleteStringFormat") as layout,
     ):
-        gdiplus("GdipSetStringFormatFlags", layout, NO_FALLBACK_WRAP_CLIP)
+        if flags is not None:
+            gdiplus("GdipSetStringFormatFlags", layout, flags)
         gdiplus("GdipSetTextRenderingHint", graphics, GRID_FITTED)
 
         def string(text, x, y):
@@ -211,8 +222,36 @@ def drawing(gdiplus, dc):
                 graphics, text, count, font, brush, ctypes.byref(at), CMAP_LOOKUP_REALIZED, None,
             )  # fmt: skip
 
-        yield string, driver
-        gdiplus("GdipFlush", graphics, 1)
+        yield {"plus": string, "driver": driver}
+
+
+def drawn_page(gdiplus, name, rows, cells, setup):
+    """A page of texts, and the status of those that GDI+ fails to draw."""
+    flags, on_context = setup
+    failed = {}
+
+    def draw(graphics):
+        with drawing(gdiplus, graphics, flags) as draws:
+            for at, (x, y) in cells:
+                try:
+                    draws[name](rows[at], x, y)
+                except native.GdiplusError as error:
+                    failed[at] = error.status
+
+    if on_context:
+        return native.gdiplus_render_window(gdiplus, *PAGE, draw), failed
+    return native.gdiplus_render(gdiplus, *PAGE, draw), failed
+
+
+def working_setup(gdiplus):
+    """The first setup that draws letters without marks, and what the others do."""
+    controls = ["A", "A3", *(chr(start + KA) for start in SCRIPTS.values())]
+    results = {}
+    for setup in SETUPS:
+        image, failed = drawn_page(gdiplus, "plus", controls, next(pages(len(controls)))[1], setup)
+        results[setup] = len(failed) + (image.convert("L").getextrema()[0] > 127) * len(controls)
+        print(f"setup {setup}: failed {failed}, ink {image.convert('L').getextrema()}", flush=True)
+    return min(SETUPS, key=results.get)
 
 
 def clear(bits):
@@ -220,23 +259,21 @@ def clear(bits):
 
 
 def drawn_by_gdiplus(output, asked):
-    with native.gdiplus_session(api=API) as gdiplus, native.reference_surface(*PAGE) as (gdi, dc, bits):
+    failures = {}
+    with native.gdiplus_session(api=API) as gdiplus:
         native.check_gdiplus_family(gdiplus, FAMILY)
-        native.bind(gdi, "SetMapMode", ctypes.c_int, HANDLE, ctypes.c_int)(dc, 1)  # MM_TEXT
-        flush = native.bind(gdi, "GdiFlush", wintypes.BOOL)
+        setup = working_setup(gdiplus)
         for tag, found in asked.items():
             ka = chr(SCRIPTS[tag] + KA)
             singles = [text for text in found if len(text) == 1 or (len(text) == 2 and text[0] == ka)]
             for name, rows in (("plus", found), ("driver", singles)):
+                failed = failures[f"{name}-{tag}"] = {}
                 for number, cells in pages(len(rows)):
-                    clear(bits)
-                    with drawing(gdiplus, dc) as (string, driver):
-                        draw = string if name == "plus" else driver
-                        for at, (x, y) in cells:
-                            draw(rows[at], x, y)
-                    flush()
-                    save(surface_image(bits), output / f"{name}-{tag}-{number}.png")
-                print(f"{name} {tag}: {len(rows)} texts", flush=True)
+                    image, statuses = drawn_page(gdiplus, name, rows, cells, setup)
+                    failed |= statuses
+                    save(image, output / f"{name}-{tag}-{number}.png")
+                print(f"{name} {tag}: {len(rows)} texts, {len(failed)} failed", flush=True)
+                (output / "failures.json").write_text(json.dumps(failures))
 
 
 def drawn_by_gdi(output, asked):
@@ -276,10 +313,16 @@ def main():
     asked = {tag: texts(tag) for tag in SCRIPTS}
     (output / "texts.json").write_text(json.dumps({"glyphs": list(font()[0]), "texts": asked}))
     print(f"versions {native.module_versions(('gdiplus.dll', 'DWrite.dll', 'gdi32.dll', 'gdi32full.dll'))}")
-    with emfplus_fonts.installed_fonts([path]):
-        drawn_by_gdiplus(output, asked)
-    with native.private_fonts([path]):
-        drawn_by_gdi(output, asked)
+    complete = True
+    # As the references are drawn, with the font for GDI too.
+    with emfplus_fonts.installed_fonts([path]), native.private_fonts([path]):
+        for draw in (drawn_by_gdiplus, drawn_by_gdi):
+            try:
+                draw(output, asked)
+            except Exception:
+                traceback.print_exc(file=sys.stdout)
+                complete = False
+    return 0 if complete else 1
 
 
 if __name__ == "__main__":

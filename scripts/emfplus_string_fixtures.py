@@ -40,8 +40,11 @@ from indic_font import (
     INDIC_ALTERNATES,
     INDIC_MORE,
     INDIC_POSITIONS,
+    INDIC_SIGNS,
     OLD_DEVANAGARI,
     PLAIN_SCRIPTS,
+    SIGNS,
+    sign_texts,
 )
 from joining_fonts import NKO_FAMILY, SYRIAC_FAMILY
 from kerning_font import (
@@ -2526,6 +2529,15 @@ def soft_hyphens_4(sheet):
             x = round(x + width + 3)
 
 
+def indic_gsub_only(sheet):
+    """The nine scripts of India in a font with their substitutions but without GDEF and GPOS, where GDI+ shapes nothing:
+    no half form, form below or dotted circle. The font has glyphs for the joiners, which are not drawn."""
+    options = {"family": INDIC_SIGNS, "flags": Flag.NO_WRAP | Flag.NO_CLIP, **TIGHT}
+    for row, tag in enumerate(SIGNS):
+        text = sign_texts("kvJ kvj kvJk kvjk kJ kaj kvrvJ", tag)
+        sheet.string(text, (2, 1 + 14 * row, 0, 0), 10.0, **options)
+
+
 SHEETS = {
     "soft-hyphens": soft_hyphens,
     "soft-hyphens-4": soft_hyphens_4,
@@ -2619,6 +2631,7 @@ SHEETS = {
     "devanagari": devanagari,
     "indic": indic,
     "indic-more": indic_more,
+    "indic-gsub-only": indic_gsub_only,
     "indic-positions": indic_positions,
     "specials": specials,
     "scripts-without-layout": scripts_without_layout,
