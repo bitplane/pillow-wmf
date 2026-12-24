@@ -189,7 +189,7 @@ def _jpeg_pictures(file: bytes, kind: Samples) -> list[Image.Image]:
     come after the first sample again."""
     if kind.count in (1, 3, 4):
         return [samples_of(with_scans_apart(file), converted=kind.space == tiff_files.YCBCR)]
-    chosen = [(0, *others) for others in batched(range(1, kind.count), 3, strict=False)]
+    chosen = [(0, *others) for others in batched(range(1, kind.count), 3)]
     return [samples_of(with_samples(file, samples), converted=False) for samples in chosen]
 
 

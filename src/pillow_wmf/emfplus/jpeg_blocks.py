@@ -153,7 +153,7 @@ def read_lines(
 ) -> list[list[bytes]]:
     """The data of each line of the blocks of each sample, for a scan where it is a restart interval."""
     lines: list[list[bytes]] = [[] for _ in planes]
-    for row in batched(units, in_row, strict=True):
+    for row in batched(units, in_row):
         at = 0
         for found, (across, down, columns) in zip(lines, planes, strict=True):
             for _ in range(down):
