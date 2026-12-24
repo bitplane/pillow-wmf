@@ -283,7 +283,7 @@ def test_the_rule_of_a_turned_vector_run_covers_the_pixels_that_windows_drew(fon
 
 
 def test_the_paper_of_slanted_glyph_indices_ends_where_windows_ended_it(fonts):
-    # The last letter lies 128.996 sixteenths of a pixel along the baseline, of which the paper's length takes 128.
+    # The last letter lies 128.989 sixteenths of a pixel along the baseline, of which the paper's length takes 128.
     settings = {"options": ETO_GLYPH_INDEX, "opaque": True}
     image = _drawn(fonts, OUTLINE, -6, 300, (80, 100), (4, 110), (-1, 1), (2, 3, 2), **settings).convert("L")
     assert [x for x in range(16) if image.getpixel((x, 108)) < 255] == list(range(1, 13))
