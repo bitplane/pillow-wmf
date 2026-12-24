@@ -303,19 +303,14 @@ def test_damaged_bounds_count_as_none():
     assert box(drawn(bytes(data))[0]) == (0, 0, 64, 64)
 
 
-def test_an_empty_file_without_bounds_has_no_picture():
-    with pytest.raises(PlaybackError):
-        drawn(Recorder().to_bytes())
-
-
-def embedded(flags=0, checksum=0, total=None):
+def embedded(flags=0, checksum=0, total=None, bounds=(0, 0, 39, 39), frame=(0, 0, 1000, 1000)):
     """A WMF that wraps an EMF, with drawing of its own after it."""
     records = (
         emf.fixed.CreateBrushIndirect(1, 0, 0x0000FF, 0),
         emf.fixed.SelectObject(1),
         emf.fixed.Rectangle(0, 0, 40, 40),
     )
-    picture = emf.Metafile.build(records, bounds=(0, 0, 39, 39), frame=(0, 0, 1000, 1000)).to_bytes()
+    picture = emf.Metafile.build(records, bounds=bounds, frame=frame).to_bytes()
     size = len(picture) if total is None else total
 
     def build(check):
@@ -341,6 +336,62 @@ def test_an_embedded_emf_replaces_the_records():
         assert box(drawn(data)[0], BLUE) and not box(drawn(data)[0], RED)
     # Valid bounds keep the file a WMF, whose comments do not draw.
     assert box(drawn(dc.to_bytes(placeable=BOUNDS))[0], BLUE)
+
+
+def window(dc):
+    dc.set_window_extent(100, 100)
+
+
+def clipped(dc):
+    dc.intersect_clip_rect(0, 0, 20, 20)
+    square(dc, 30, 30)
+
+
+def unseen(dc):
+    dc.select_object(dc.create_pen(5, 0, 0))
+    dc.select_object(dc.create_brush(1, 0, 0))
+    dc.rectangle(10, 10, 40, 40)
+
+
+@pytest.mark.parametrize("mode", ["gdi+", "gdi+window"])
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("steps", [(), (window,), (clipped,), (window, clipped), (unseen,), (window, unseen)])
+def test_a_wmf_that_leaves_no_mark_is_blank(steps, version, mode):
+    """Windows loads these. DrawImage fails for one without a window to be its frame, which version 1 never uses."""
+    dc = Recorder()
+    for step in steps:
+        step(dc)
+    data = dc.to_bytes()
+    options = {"playback": mode, "gdiplus_version": version}
+    refused = version == 1 or window not in steps
+    image = render(data, **options)
+    with Image.open(BytesIO(data)) as opened:
+        size = opened.size
+        opened.load(**options)
+        assert opened.size == size == image.size == render(data, playback="gdi").size
+        assert opened.tobytes() == image.tobytes() and image.getcolors() == [(size[0] * size[1], WHITE)]
+        for info in (image.info, opened.info):
+            assert ("leaves a mark" in info.get("wmf_warning", "")) == refused
+    clear = render(data, (4, 4), transparent=True, **options)
+    assert clear.getcolors() == [(16, (*WHITE, 0))] and clear.info.get("wmf_warning") == image.info.get("wmf_warning")
+    graphics = Graphics(4, 4, gdiplus_version=version)
+    for source in (data, wmf.Metafile.from_bytes(data)):
+        assert play(source, graphics) == () and graphics.refused == refused
+    assert graphics.image.getcolors() == [(16, WHITE)]
+    assert "wmf_warning" not in render(data, playback="gdi").info
+
+
+@pytest.mark.parametrize("mode", ["gdi", "gdi+", "gdi+window"])
+@pytest.mark.parametrize("version", [1, 2])
+def test_an_embedded_emf_without_any_drawing_is_blank(version, mode):
+    """Windows draws nothing for it either, and doesn't fail."""
+    data = embedded(bounds=(0, 0, -1, -1), frame=(0, 0, -26, -26))[0].to_bytes()
+    image = render(data, (8, 8), playback=mode, gdiplus_version=version)
+    assert image.getcolors() == [(64, WHITE)] and "wmf_warning" not in image.info
+    # Any other reversed frame is damage.
+    data = embedded(frame=(1000, 0, 0, 1000))[0].to_bytes()
+    with pytest.raises(PlaybackError, match="reversed"):
+        render(data, (8, 8), playback=mode, gdiplus_version=version)
 
 
 def test_render_and_pillow_accept_wmfs(monkeypatch):
