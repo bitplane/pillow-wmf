@@ -54,6 +54,8 @@ DIGITS = kind_of(ord("0"))
 JOINERS = frozenset("\u200c\u200d")
 # Zero-width characters a text run may hold besides the control characters.
 ZERO_WIDTH = JOINERS | frozenset("\u034f\u061c\u180b\u180c\u180d\u180e\u200b\u200e\u200f\ufeff")
+# The selectors of a character's variation, and the tones of an emoji's skin.
+VARIATIONS = frozenset(map(chr, (*range(0xFE00, 0xFE10), *range(0x1F3FB, 0x1F400))))
 # A script's mark joins the placeholders that stand in for its letter.
 _PLACEHOLDERS = frozenset((0xD7, *range(0x2012, 0x2016), 0x2022, *range(0x25FB, 0x25FF), 0x25CC))
 

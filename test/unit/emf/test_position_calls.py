@@ -176,10 +176,9 @@ def drawn_otherwise(case, field):
         return True
     if field.endswith("records"):
         return False
-    # Windows draws the letters of both scripts in one call.
-    if "hebrew_mixed" in names:
-        return True
-    # With widths of its own and at another scale, a glyph can be some pixels away.
+    # Uniscribe keeps the scale of a font from when the process first drew with it at a size in pixels. Here that was on
+    # the page of the case itself, not in the world that playback scales. At 90 Windows plays one handle a second time,
+    # which moves some letters by a pixel. test_scaled_text.py has what it does the first time.
     return field == "played path 90" or field.startswith("played") and "set_viewport_extent" in case
 
 

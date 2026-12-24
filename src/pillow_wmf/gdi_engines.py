@@ -10,7 +10,7 @@ cluster starts at, both in logical order.
 
 import unicodedata
 
-from .bidi import zero_width
+from .bidi import VARIATIONS, combining, zero_width
 from .marks import is_point, ordered_points
 from .opentype import Entry
 from .shaped_glyphs import CIRCLE, EVERY, SARA_AA, SARA_AM, Shown
@@ -178,3 +178,29 @@ def lao(strike, shaper, text):
     """Lao, each of whose characters is a cluster of its own."""
     shown = [Shown(character, at) for at, character in enumerate(text)]
     return _shaped(shaper, shown, _entries(strike.cmap, shaper, shown), lambda at: True)
+
+
+def _added(character):
+    """Whether a character belongs to the one before it, in letters that need no layout."""
+    return character in VARIATIONS or (character <= "\uffff" and combining(character))
+
+
+def latin(strike, shaper, units):
+    """Letters and symbols that need no layout, whose marks and variations belong to them.
+
+    A mark beyond U+FFFF stands alone, and a joiner that the text begins with belongs to the first letter. A variation
+    that the face does not have leaves no trace.
+    """
+    text = units.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+    joiner = text[0] == "\u200d" and len(text) > 1
+    shown = [
+        Shown(
+            "\u200d" if character in VARIATIONS and not strike.cmap.get(ord(character)) else character,
+            at,
+            bool(at) and (_added(character) or (joiner and at == 1)),
+        )
+        for at, character in enumerate(text)
+    ]
+    entries = _entries(strike.cmap, shaper, shown)
+    glyphs, starts = _shaped(shaper, shown, entries, lambda at: at == 1 if joiner and at < 2 else not shown[at].joined)
+    return glyphs, [starts[at] for at, character in enumerate(text) for _ in range(1 + (character > "\uffff"))]
