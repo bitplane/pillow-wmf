@@ -252,7 +252,8 @@ def _scripts(text: str) -> Iterator[tuple[int, int, int]]:
         elif marking or joining:
             joiner = at if joining else joiner
         elif own:
-            if current != number:
+            # Syriac takes the vowel marks of Arabic.
+            if current != number and (current, number) != (SYRIAC, ARABIC):
                 # With a joiner the mark takes a sign, such as a space, into its run.
                 begin = neutral if joiner == at - 1 and neutral == at - 2 else at
         elif ending:

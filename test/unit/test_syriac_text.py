@@ -49,6 +49,22 @@ def test_a_mark_that_begins_the_text_has_a_circle_and_its_width():
     assert item.width == 1300
 
 
+def test_arabic_marks_that_begin_a_text_have_a_circle_each():
+    laid = run("\u0651" + FATHA + BEH, "Pillow WMF Syriac Arabic", collection("syriac-arabic.ttf"))
+    (item,) = laid.items
+    assert item.glyphs.count(laid.strike.cmap[0x25CC]) == 2
+
+
+def test_letters_of_the_supplement_join_nothing():
+    """The face has forms of both scripts, but U+0860 beside their letters is an item of its own."""
+    fonts = collection("syriac-arabic.ttf")
+    for letter in (BETH, BEH):
+        alone = run(letter, "Pillow WMF Syriac Arabic", fonts).items[0].glyphs
+        beside = run(letter + "\u0860" * 2 + letter, "Pillow WMF Syriac Arabic", fonts)
+        nya = beside.strike.cmap[0x860]
+        assert [item.glyphs for item in beside.items] == [alone, [nya, nya], alone]
+
+
 @pytest.mark.parametrize("installed", [False, True])
 def test_a_face_without_layout_draws_its_own_letters_and_says_so(installed):
     """Not boxes, nor the letters of the face that stands in for Arabic."""
