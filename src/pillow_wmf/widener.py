@@ -17,8 +17,9 @@ unit toward the vertex when the joint lies on a whole pixel.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from math import frexp, ldexp, sqrt
 
 from .budget import charge_geometry_points
@@ -42,6 +43,8 @@ from .widen import (
 # which a large pen or a style that never advances soon reaches.
 ORDINARY_JOINT_POINTS = 64  # Also of a cap.
 ORDINARY_DASH_STEPS = 1024
+# The outline of a longer figure is given away in pieces if it is only to be filled.
+PIECE_POINTS = 4096
 # A figure as WidenPath reads it: start point, commands (a line's end point,
 # or a Bézier's three control points) and whether it is closed.
 Figure = tuple[Point, tuple, bool]
@@ -51,7 +54,7 @@ def _round8_draw(value: int) -> int:
     return (value - (value < 0) + 4) & ~7
 
 
-@dataclass
+@dataclass(slots=True)
 class _Line:
     """One flattened piece: its chord and the direction that chooses pen vectors."""
 
@@ -76,7 +79,6 @@ class _Widener:
         self.picture = picture if len(self.record) > ORDINARY_JOINT_POINTS else None
         self._ranges: dict[tuple[int, bool], list[list[int]]] = {}
         self.support = shape.join == JOIN_ROUND and shape.cap in (CAP_ROUND, CAP_SQUARE)
-        self.figures: list[tuple[list[Point], bool]] = []
         self.left: list[Point] = []
         self.right: list[Point] = []
         self.vertex: Point = (0, 0)
@@ -432,52 +434,60 @@ class _Widener:
 
     # Figures
 
-    def _beyond(self, vertices: list[Point]) -> list[int]:
-        """The sides of the visible box that everything drawn at each vertex lies beyond."""
-        if self.visible is None:
-            return [0] * len(vertices)
-        return [sides((vertex,), self.visible) for vertex in vertices]
+    def _beyond(self, vertex: Point) -> int:
+        """The sides of the visible box that everything drawn at a vertex lies beyond."""
+        return 0 if self.visible is None else sides((vertex,), self.visible)
 
-    def figure(self, segments: tuple[StrokeSegment, ...], closed: bool, seam: int = 0, *, dash: bool = False) -> None:
-        """Widen one figure of segments carrying native directions and joint kinds.
+    def _pieces(self, segments: Iterable[StrokeSegment], closed: bool):
+        """Each line that has a length, with its ends and whether its joint lies in a curve, and the closing one."""
+        start = position = None
+        for segment in segments:
+            position = segment.end
+            if start is None:
+                start = segment.start
+            chord = (position[0] - segment.start[0], position[1] - segment.start[1])
+            if chord != (0, 0):
+                direction = segment.direction if segment.direction != (0, 0) else chord
+                yield segment.start, position, _Line(segment.chord or chord, direction), segment.curve
+        if closed and position != start:
+            chord = (start[0] - position[0], start[1] - position[1])
+            yield position, start, _Line(chord, chord), False
+
+    def figure(self, segments: Iterable[StrokeSegment], closed: bool, seam: int = 0, *, dash: bool = False):
+        """The outlines of one widened figure of segments carrying native directions and joint kinds.
 
         A ``seam`` is the closing joint of a closed figure whose last dash runs
         on into its first: the right side up to it is moved to the front. A
         ``dash`` of zero length still has caps, in its segment's direction.
+        A long outline for a ``visible`` box comes in pieces that wind as it does.
         """
-        start = segments[0].start
-        lines = [
-            (
-                segment.start,
-                _Line(segment.chord or chord, segment.direction if segment.direction != (0, 0) else chord),
-                segment.curve,
-            )
-            for segment in segments
-            if (chord := (segment.end[0] - segment.start[0], segment.end[1] - segment.start[1])) != (0, 0)
-        ]
-        position = segments[-1].end
-        if closed and position != start:
-            chord = (start[0] - position[0], start[1] - position[1])
-            lines.append((position, _Line(chord, chord), False))
-        if not lines:
-            if dash and segments[0].direction != (0, 0):
-                lines = [(start, _Line((0, 0), segments[0].direction), False)]
+        segments = iter(segments)
+        head = next(segments, None)
+        if head is None:
+            return
+        pieces = self._pieces(chain((head,), segments), closed)
+        first = next(pieces, None)
+        if first is None:
+            if dash and head.direction != (0, 0):
+                first = head.start, head.start, _Line((0, 0), head.direction), False
             else:
                 # A figure of one point: round caps draw the pen there.
                 if self.shape.cap == CAP_ROUND:
                     line = _Line((16, 0), (16, 0))
-                    self.vertex, self.left = start, []
+                    self.vertex, self.left = head.start, []
                     self.start_cap(line)
                     self.end_cap(line)
-                    self.figures.append((self.left, True))
+                    yield self.left, True
                 return
         self.left, self.right = [], []
         front = 0
-        beyond = self._beyond([vertex for vertex, _, _ in lines] + [start if closed else position])
-        for index, ((vertex, line, curve), (_, previous, _)) in enumerate(zip(lines[1:], lines, strict=False), 1):
+        start, position, previous, _ = first
+        before, here = self._beyond(start), self._beyond(position)
+        for index, (vertex, position, line, curve) in enumerate(pieces, 1):
             self.vertex = vertex
             size = len(self.left) + len(self.right)
-            if beyond[index - 1] & beyond[index] & beyond[index + 1]:
+            after = self._beyond(position)
+            if before & here & after:
                 # A joint whose points and neighbours' points all lie beyond one
                 # side of the visible box changes nothing within it as its vertex.
                 self.left.append(vertex)
@@ -489,19 +499,25 @@ class _Widener:
                 charge_geometry_points(added)
             if index == seam:
                 front = len(self.right)
+            previous, before, here = line, here, after
+            if size > PIECE_POINTS and self.visible is not None and not seam:
+                # The line between the first and the last point of a piece runs back in what is left of the outline.
+                yield self.left, True
+                yield self.right[::-1], True
+                self.left, self.right = [self.left[0], self.left[-1]], [self.right[0], self.right[-1]]
         if closed:
             self.vertex = start
-            self.join(lines[-1][1], lines[0][1], False)
-            self.figures.append((self.left, True))
-            self.figures.append((self.right[::-1], True))
+            self.join(previous, first[2], False)
+            yield self.left, True
+            yield self.right[::-1], True
             return
         self.vertex = position
-        self.end_cap(lines[-1][1])
+        self.end_cap(previous)
         body = self.left + self.right[front:][::-1]
         moved = self.right[:front][::-1]
         self.vertex, self.left = start, []
-        self.start_cap(lines[0][1])
-        self.figures.append((moved + self.left + body, True))
+        self.start_cap(first[2])
+        yield moved + self.left + body, True
 
 
 def _intersect(a: Point, first: Point, b: Point, second: Point) -> Point | None:
@@ -521,7 +537,7 @@ def _intersect(a: Point, first: Point, b: Point, second: Point) -> Point | None:
     return (a[0] + x, a[1] + y)
 
 
-def segments(path) -> tuple[StrokeSegment, ...]:
+def segments(path) -> Iterator[StrokeSegment]:
     """A device path's flattened segments as the native widener walks them.
 
     A Bézier's first piece takes its start tangent and its last piece its end
@@ -529,16 +545,15 @@ def segments(path) -> tuple[StrokeSegment, ...]:
     between its pieces are curve joints. The path's ``visible`` box must
     include the reach of the pen.
     """
-    result = []
     for command in path.commands:
         position = command[0]
         if len(command) == 2:
-            result.append(StrokeSegment.line(position, command[1]))
+            yield StrokeSegment.line(position, command[1])
             continue
         p0, p1, p2, p3 = command
         points = flatten_cubic(command, visible=path.visible)
         if len(points) == 1:
-            result.append(StrokeSegment.line(p0, p3))
+            yield StrokeSegment.line(p0, p3)
             continue
         for index, point in enumerate(points):
             if index == 0:
@@ -547,14 +562,13 @@ def segments(path) -> tuple[StrokeSegment, ...]:
                 tangent = (p3[0] - p2[0], p3[1] - p2[1])
             else:
                 tangent = (point[0] - position[0], point[1] - position[1])
-            result.append(StrokeSegment(position, point, tangent, index > 0))
+            yield StrokeSegment(position, point, tangent, index > 0)
             position = point
-    return tuple(result)
 
 
 def widen(
     shape: PenShape, paths: Iterable, visible: Box | None = None, picture: Box | None = None
-) -> list[tuple[list[Point], bool]]:
+) -> Iterator[tuple[list[Point], bool]]:
     """WidenPath's figures for device paths (``DevicePath``) widened by ``shape``.
 
     Given the ``visible`` box, grown by the pen's reach, or the ``picture``
@@ -562,10 +576,7 @@ def widen(
     """
     widener = _Widener(shape, visible, picture)
     for path in paths:
-        figure = segments(path)
-        if figure:
-            widener.figure(figure, path.closed)
-    return widener.figures
+        yield from widener.figure(segments(path), path.closed)
 
 
 def _world_length(shape: PenShape, chord: Point) -> float:
@@ -642,7 +653,7 @@ def _repeated_periods(line, chord, length, distance, left, period) -> int:
     return _most_periods(most, lambda count: _fraction(line, chord, length, distance + count * period) == point)
 
 
-def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, closed=False, visible: Box | None = None):
+def dashes(shape: PenShape, figure: Iterable[StrokeSegment], pattern, *, closed=False, visible: Box | None = None):
     """A styled pen's dashes of one figure, as the native styler walks it.
 
     Each line is measured in whole world units, in single precision; style
@@ -657,13 +668,30 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
     first, ``seam`` being the closing joint. Given the ``visible`` box, grown
     by the pen's reach, whole periods after the first dash whose ends lie
     beyond a side of it may be left out, and those whose dashes all start and
-    end at one point are one figure, counted once for each dash.
+    end at one point are one figure, counted once for each dash. The first
+    dash of a closed figure then comes last, when it is known what runs on
+    into it.
     """
-    lines = [segment for segment in figure if segment.start != segment.end]
-    if closed and lines and lines[-1].end != lines[0].start:
-        lines.append(StrokeSegment.line(lines[-1].end, lines[0].start))
-    if not lines:
-        return []  # A figure without length has no dashes.
+    found = _each_dash(shape, _lines(figure, closed), pattern, closed, visible)
+    if visible is not None:
+        return found
+    found = list(found)
+    return found[-1:] + found[:-1] if closed else found
+
+
+def _lines(figure: Iterable[StrokeSegment], closed: bool) -> Iterator[StrokeSegment]:
+    """The lines of a figure that have a length, and the one that closes it."""
+    first = last = None
+    for segment in figure:
+        if segment.start != segment.end:
+            first, last = first or segment, segment
+            yield segment
+    if closed and first is not None and last.end != first.start:
+        yield StrokeSegment.line(last.end, first.start)
+
+
+def _each_dash(shape: PenShape, lines: Iterator[StrokeSegment], pattern, closed: bool, visible: Box | None):
+    """The figures of ``dashes``, those of a closed figure with the first one at the end."""
     f = float32
     entries = [f(value) for value in pattern]
     # Dashes and gaps alternate, so an odd number of entries repeats only after two rounds.
@@ -672,10 +700,9 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
         visible = None
     per_period = len(entries) if len(entries) % 2 else len(entries) // 2
     index, remaining, drawing, steps = 0, entries[0], True, 0
-    finished: list[list[StrokeSegment]] = []
-    counts: dict[int, int] = {}
+    held: list[StrokeSegment] | None = None
     current: list[StrokeSegment] = []
-    cursor, joint = lines[0].start, False
+    cursor, joint = None, False
     for line in lines:
         chord = line.chord or (line.end[0] - line.start[0], line.end[1] - line.start[1])
         length = _world_length(shape, chord)
@@ -691,7 +718,10 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
                     left, distance = f(left - remaining), f(distance + remaining)
                     point = _fraction(line, chord, length, distance)
                     current.append(replace(line, start=cursor, end=point, curve=joint, chord=chord))
-                    finished.append(current)
+                    if closed and held is None:
+                        held = current
+                    else:
+                        yield _drawn(current), False, 0, True, 1
                     current = []
                     index = (index + 1) % len(entries)
                     remaining, drawing = entries[index], False
@@ -709,31 +739,23 @@ def dashes(shape: PenShape, figure: tuple[StrokeSegment, ...], pattern, *, close
                         skipped = _repeated_periods(line, chord, length, distance, left, period)
                         if skipped:
                             point = _fraction(line, chord, length, distance)
-                            counts[len(finished)] = skipped * per_period
-                            finished.append([replace(line, start=point, end=point, curve=False, chord=chord)])
+                            dot = replace(line, start=point, end=point, curve=False, chord=chord)
+                            yield (dot,), False, 0, True, skipped * per_period
                     left, distance = f(left - skipped * period), f(distance + skipped * period)
                 cursor, joint = _fraction(line, chord, length, distance), False
                 continue
             remaining = f(remaining - left)
             break
-    result = []
-    if drawing and current:
-        if closed and not finished:
-            return [(tuple(current), True, 0, False, 1)]
-        if closed:
-            tail = _drawn(current)
-            finished[0] = current + finished[0]
-            result_seam = len(tail)
-        else:
-            finished.append(current)
-            result_seam = None
-    else:
-        result_seam = None
-    for number, dash in enumerate(finished):
-        pieces = _drawn(dash)
-        seam = result_seam if number == 0 and result_seam is not None else 0
-        result.append((pieces, False, seam, True, counts.get(number, 1)))
-    return result
+    if not (drawing and current):
+        current = []
+    if closed:
+        if held is None:
+            if current:
+                yield tuple(current), True, 0, False, 1
+            return
+        yield _drawn(current + held), False, len(_drawn(current)), True, 1
+    elif current:
+        yield _drawn(current), False, 0, True, 1
 
 
 def _drawn(dash: list[StrokeSegment]) -> tuple[StrokeSegment, ...]:
@@ -748,9 +770,6 @@ def widen_dashes(shape: PenShape, figures, visible: Box | None = None, picture: 
     ``visible`` and ``picture`` are as for ``widen``.
     """
     widener = _Widener(shape, visible, picture)
-    counts = []
     for segments, closed, seam, dash, count in figures:
-        if segments:
-            widener.figure(segments, closed, seam, dash=dash)
-            counts += [count] * (len(widener.figures) - len(counts))
-    return [(points, closed, count) for (points, closed), count in zip(widener.figures, counts, strict=True)]
+        for points, ends in widener.figure(segments, closed, seam, dash=dash):
+            yield points, ends, count

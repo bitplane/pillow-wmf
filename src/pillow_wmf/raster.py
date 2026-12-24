@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
+from itertools import chain, pairwise, starmap
 
 from PIL import Image
 
@@ -38,13 +40,14 @@ from .ellipse import (
 )
 from .execution import CREATED_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, UnsupportedOperation
-from .geometry import DevicePath, Polygon
+from .geometry import Curves, DevicePath, extent, made, union
 from .gradient import mesh_triangles
 from .limits import DEFAULT_LIMITS, Limits
 from .mapping import Mapping
 from .numeric import float32, int32
 from .objects import FontRequest, RegionOutline
 from .palette import LogicalPalette, logical_color
+from .points import PointArray
 from .raster_paint import RasterPainter
 from .raster_state import (
     STATE_CALLS,
@@ -81,11 +84,8 @@ NATIVE_FAILURE = object()
 
 def _overflows(paths) -> bool:
     """Whether the paths' 28.4 extent overflows 32 bits; native drawing then fails."""
-    points = [point for path in paths for command in path.commands for point in command]
-    if not points:
-        return False
-    xs, ys = [x for x, _ in points], [y for _, y in points]
-    return max(xs) - min(xs) > 0x7FFFFFFF or max(ys) - min(ys) > 0x7FFFFFFF
+    box = union(path.extent for path in paths)
+    return box is not None and (box[2] - box[0] > 0x7FFFFFFF or box[3] - box[1] > 0x7FFFFFFF)
 
 
 class RasterContext(ExecutionContext[DrawingState]):
@@ -210,20 +210,20 @@ class RasterContext(ExecutionContext[DrawingState]):
         x, y = self._point(x, y)
         return int32(x * 16), int32(y * 16)
 
-    def _mapped_path(self, points, *, polyline=False) -> Polygon:
-        mapped = self.mapping.fixed_points
+    def _mapped_path(self, points, *, polyline=False) -> PointArray:
+        mapped = self.mapping.each_fixed_point
         if polyline and not self._state.recording_path:
             pen = self._painter().realized_pen
             if pen.cosmetic and not self._state.pen.styled:
                 # Solid cosmetic polylines have a call of their own, which
                 # leaves each coordinate it cannot convert at zero.
                 def mapped(points):
-                    return [self.mapping.fixed_point(*point) for point in points]
+                    return starmap(self.mapping.fixed_point, points)
 
         points = mapped(points)
         if self.mapping.graphics_mode != GM_ADVANCED:
-            points = [(x + 8 & ~15, y + 8 & ~15) for x, y in points]
-        return [(int32(x), int32(y)) for x, y in points]
+            points = ((x + 8 & ~15, y + 8 & ~15) for x, y in points)
+        return PointArray((int32(x), int32(y)) for x, y in points)
 
     def _prepare_effect(self, call):
         """Preparation lives beside its handler; simple calls need none."""
@@ -552,28 +552,29 @@ class RasterContext(ExecutionContext[DrawingState]):
             or not self._painter().realized_pen.cosmetic
         ):
             return False
-        lines = [[tuple(value >> 4 for value in mapping.fixed_point(x, y)) for x, y in line] for line in polylines]
-        xs = [x for line in lines for x, _ in line]
-        ys = [y for line in lines for _, y in line]
-        if not xs or any(not -(2**31) <= value <= 0x7FFFFFFF for value in (min(xs), max(xs), min(ys), max(ys))):
+        lines = [
+            PointArray(((x >> 4, y >> 4) for x, y in starmap(mapping.fixed_point, line)), "q")
+            for line in polylines
+            if line
+        ]
+        box = union(map(extent, lines))
+        if box is None or any(not -(2**31) <= value <= 0x7FFFFFFF for value in box):
             return False
-        right, bottom = max(xs), max(ys)
+        left, top, right, bottom = box
         if 0x7FFFFFFF not in (right, bottom):
             right, bottom = right + 1, bottom + 1
-        bounds = (max(min(xs), 0), max(min(ys), 0), min(right, self.surface.width), min(bottom, self.surface.height))
+        bounds = (max(left, 0), max(top, 0), min(right, self.surface.width), min(bottom, self.surface.height))
         painter = RasterPainter(self.surface, replace(self._state, clip=ClipRegion(self._state.clip.within(bounds))))
         for line in lines:
-            points = [(int32(x * 16), int32(y * 16)) for x, y in line]
-            run = points[:1]
-            for start, end in zip(points, points[1:], strict=False):
-                if abs(end[0] - start[0]) > 0x7FFFFFFF or abs(end[1] - start[1]) > 0x7FFFFFFF:
-                    if len(run) > 1:
-                        painter.stroke_path(DevicePath.polyline(run))
-                    run = [end]
-                else:
-                    run.append(end)
-            if len(run) > 1:
-                painter.stroke_path(DevicePath.polyline(run))
+            points = PointArray((int32(x * 16), int32(y * 16)) for x, y in line)
+            breaks = [
+                index
+                for index, (start, end) in enumerate(pairwise(points), 1)
+                if abs(end[0] - start[0]) > 0x7FFFFFFF or abs(end[1] - start[1]) > 0x7FFFFFFF
+            ]
+            for first, last in pairwise((0, *breaks, len(points))):
+                if last - first > 1:
+                    painter.stroke_path(DevicePath.polyline(points[first:last] if breaks else points))
         self._state.dash = painter.state.dash
         return True
 
@@ -582,8 +583,7 @@ class RasterContext(ExecutionContext[DrawingState]):
             raise InvalidOperation("PolyBezier needs a start point and three points per cubic")
 
     def _apply_poly_bezier(self, call, prepared, result):
-        points = self._mapped_path(call.kwargs["points"])
-        self._stroke_path(DevicePath(tuple(tuple(points[i : i + 4]) for i in range(0, len(points) - 1, 3))))
+        self._stroke_path(DevicePath(Curves(self._mapped_path(call.kwargs["points"]))))
 
     def _prepare_poly_bezier_to(self, a):
         if len(a["points"]) % 3:
@@ -592,16 +592,14 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _apply_poly_bezier_to(self, call, prepared, result):
         logical = call.kwargs["points"]
         if logical:
-            points = [self._start_point(), *self._mapped_path(logical)]
-            self._stroke_path(
-                DevicePath(tuple(tuple(points[i : i + 4]) for i in range(0, len(points) - 1, 3))), extend=True
-            )
+            points = PointArray(chain((self._start_point(),), self._mapped_path(logical)))
+            self._stroke_path(DevicePath(Curves(points)), extend=True)
             self._state.drawn_to(*logical[-1])
 
     def _apply_polyline_to(self, call, prepared, result):
         logical = call.kwargs["points"]
         if logical:
-            points = [self._start_point(), *self._mapped_path(logical)]
+            points = PointArray(chain((self._start_point(),), self._mapped_path(logical)))
             self._stroke_path(DevicePath.polyline(points), extend=True)
             self._state.drawn_to(*logical[-1])
 
@@ -679,7 +677,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if any(len(points) < 2 for points in polygons):
             return
         paths = tuple(self._mapped_path(points) for points in polygons)
-        self._paint_polygons(tuple(DevicePath.polyline(path, closed=True) for path in paths))
+        self._paint_polygons(made(partial(DevicePath.polyline, closed=True), paths))
 
     _apply_poly_polygon = _apply_polygon
 

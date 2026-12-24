@@ -3,16 +3,17 @@
 from dataclasses import dataclass
 from typing import ClassVar
 
+from ..points import PointArray, pack_points
 from .binary import FormatError, Limits, Reader, pack
 from .constants import RecordType
 from .objects import BitmapData, Font, Palette, Region
 from .records import Record, register
 
 
-def read_points(reader: Reader, count: int) -> tuple[tuple[int, int], ...]:
+def read_points(reader: Reader, count: int) -> PointArray:
     if count > reader.remaining // 4:
         raise FormatError("Invalid point count")
-    return tuple(reader.unpack("hh") for _ in range(count))
+    return PointArray.from_bytes(reader.take(4 * count), "h")
 
 
 @dataclass(frozen=True)
@@ -20,7 +21,7 @@ class PointsRecord(Record):
     points: tuple[tuple[int, int], ...]
 
     def payload(self) -> bytes:
-        return pack("H", len(self.points)) + b"".join(pack("hh", *point) for point in self.points)
+        return pack("H", len(self.points)) + pack_points(self.points, "hh")
 
     @classmethod
     def read(cls, reader: Reader, function: int, limits: Limits):
@@ -49,7 +50,7 @@ class PolyPolygon(Record):
         return (
             pack("H", len(self.polygons))
             + b"".join(pack("H", len(p)) for p in self.polygons)
-            + b"".join(pack("hh", *point) for polygon in self.polygons for point in polygon)
+            + b"".join(pack_points(polygon, "hh") for polygon in self.polygons)
         )
 
     @classmethod

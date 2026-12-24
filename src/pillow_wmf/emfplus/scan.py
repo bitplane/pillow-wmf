@@ -5,10 +5,12 @@ anti-aliased rasteriser starts from the same ``polygons``.
 """
 
 from collections.abc import Iterable, Iterator
+from itertools import starmap
 
 from ..budget import charge_geometry_points
 from ..constants import ALTERNATE, WINDING
-from ..geometry import CurveRules, Point, Polygon, coverage_spans, flatten_cubic
+from ..geometry import SHORT_PATH, CurveRules, Point, Polygon, coverage_spans, flatten_cubic, stretch
+from ..points import PointArray
 from .outline import BEZIER, KIND, Builder, Outline
 from .single import Matrix, f32, pixel_edge
 
@@ -19,10 +21,11 @@ type Span = tuple[int, int, int]  # Row, first pixel, end.
 CURVES = CurveRules(initial_error=0x6000, small_span=0x4000 - 16)
 
 
-def fixed_points(outline: Outline, matrix: Matrix) -> list[Point]:
+def fixed_points(outline: Outline, matrix: Matrix) -> Polygon:
     """Points in sixteenths of a pixel, rounded as ``pixel_edge`` does."""
     mapped = matrix.times(16).mapper()
-    return [(pixel_edge(x), pixel_edge(y)) for x, y in (mapped(*point) for point in outline.points)]
+    points = ((pixel_edge(x), pixel_edge(y)) for x, y in starmap(mapped, outline.points))
+    return PointArray(points, "q") if len(outline.points) > SHORT_PATH else list(points)
 
 
 def _visible(control: list[Point], clip: Clip) -> bool:
@@ -36,8 +39,13 @@ def _visible(control: list[Point], clip: Clip) -> bool:
 def polygons(outline: Outline, matrix: Matrix, clip: Clip | None = None) -> Iterator[tuple[Polygon, bool]]:
     """Each figure's vertices, and whether the path closes it. A curve outside ``clip`` is one line, and a large one is walked only near it."""
     points = fixed_points(outline, matrix)
+    curved = outline.curved
     for part in outline.figures():
         if part.first == part.last:
+            continue
+        if not curved:
+            charge_geometry_points(part.last + 1 - part.first)
+            yield stretch(points, part.first, part.last + 1), part.closed
             continue
         vertices = [points[part.first]]
         index = part.first + 1

@@ -2,8 +2,13 @@
 
 import pytest
 
-from pillow_wmf.geometry import DevicePath, StrokeSegment
+from pillow_wmf import widener
+from pillow_wmf.geometry import DevicePath, StrokeSegment, flatten_cubic
 from pillow_wmf.stroke import cosmetic_line
+
+
+def segments(path):
+    return tuple(widener.segments(path))
 
 
 def test_subdivided_cubic_retains_endpoint_tangents() -> None:
@@ -11,17 +16,24 @@ def test_subdivided_cubic_retains_endpoint_tangents() -> None:
     # endpoint tangents from their chords, not just a cardinal Arc endpoint.
     cubic = ((256, 256), (768, 768), (768, 256), (1024, 256))
     path = DevicePath((cubic,))
-    assert path.segments[0].direction == (512, 512)
-    assert path.segments[-1].direction == (256, 0)
+    assert segments(path)[0].direction == (512, 512)
+    assert segments(path)[-1].direction == (256, 0)
     flattened = path.flattened()
     assert path.vertices == flattened.vertices
-    assert path.segments[0].direction != flattened.segments[0].direction
-    assert path.segments[-1].direction != flattened.segments[-1].direction
+    assert segments(path)[0].direction != segments(flattened)[0].direction
+    assert segments(path)[-1].direction != segments(flattened)[-1].direction
+
+
+def test_a_large_curve_ends_at_its_last_point() -> None:
+    cubic = ((640, 349), (640, 243), (-15360, 264), (640, 24))
+    assert flatten_cubic(cubic)[-1] == (640, 23)
+    path = DevicePath((cubic, ((640, 24), (0, 0))))
+    assert path.vertices[-2:] == path.flattened().vertices[-2:] == [(640, 24), (0, 0)]
 
 
 def test_single_chord_cubic_uses_its_chord_direction() -> None:
     path = DevicePath((((512, 512), (516, 512), (512, 516), (516, 516)),))
-    assert path.segments == (StrokeSegment((512, 512), (516, 516), (4, 4)),)
+    assert segments(path) == (StrokeSegment((512, 512), (516, 516), (4, 4)),)
 
 
 def test_flattening_closed_path_does_not_add_a_zero_length_segment() -> None:

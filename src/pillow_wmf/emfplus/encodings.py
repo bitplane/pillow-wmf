@@ -5,7 +5,8 @@ one value has several encodings, and decode them on demand.
 """
 
 import struct
-from collections.abc import Iterable
+from array import array
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
@@ -13,6 +14,7 @@ from itertools import groupby
 
 from .._values import freeze_fields
 from ..binary import FormatError, Limits, Reader, pack
+from ..points import PointArray
 from .constants import PathPointType, PointFlag
 
 MAX_RUN = 0x3F
@@ -168,23 +170,23 @@ class Points:
         return cls(encoding, count, reader.take(end - reader.position))
 
     @cached_property
-    def coordinates(self) -> tuple[tuple[float, float], ...]:
+    def coordinates(self) -> Sequence[tuple[float, float]]:
         """Absolute (x, y) pairs as playback uses them.
 
         Relative coordinates add up in 16 bits, as in GDI+.
         """
         if self.encoding is PointEncoding.FLOAT:
-            return tuple(struct.iter_unpack("<2f", self.data))
+            return PointArray.from_bytes(self.data, "f")
         if self.encoding is PointEncoding.INTEGER:
-            return tuple(struct.iter_unpack("<2h", self.data))
-        result = []
+            return PointArray.from_bytes(self.data, "h")
+        result = array("h")
         x = y = position = 0
         for _ in range(self.count):
             dx, position = read_delta(self.data, position)
             dy, position = read_delta(self.data, position)
             x, y = wrap16(x + dx), wrap16(y + dy)
-            result.append((x, y))
-        return tuple(result)
+            result.extend((x, y))
+        return PointArray.of(result)
 
 
 @dataclass(frozen=True)
