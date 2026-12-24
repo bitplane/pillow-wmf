@@ -314,7 +314,7 @@ def run_face(name, data_path):
     for request, extra in requests(kind).items():
         fields = {"face": family, "charset": charset, **extra}
         full = request == next(iter(requests(kind)))
-        for key, text in (letter_texts if letters else texts)(default).items():
+        for key, text in (letter_texts(name) if letters else texts(default)).items():
             case = f"{data_path.stem}-{request}-{key}"
             data = encoded(text, charset)
             with reference_surface(*SIZE) as (gdi, dc, bits):
@@ -384,7 +384,7 @@ def metafiles(name):
     height = next(iter(requests(kind).values()))["height"]
     face = family.encode("latin-1").ljust(32, b"\0")
     result = {}
-    for key, text in (letter_texts if name in LETTER_FACES else texts)(default).items():
+    for key, text in (letter_texts(name) if name in LETTER_FACES else texts(default)).items():
         data = encoded(text, charset)
         if data is not None:
             recorder = Recorder()
