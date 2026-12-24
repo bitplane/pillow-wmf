@@ -3,7 +3,7 @@
 from dataclasses import KW_ONLY, dataclass
 from typing import ClassVar
 
-from ..binary import Limits, Reader, pack
+from ..binary import Reader, pack
 from .brushes import Brush, Matrix
 from .constants import ObjectType, PenFlag, UnitType
 from .objects import (
@@ -47,11 +47,11 @@ def pack_optional(layout: str, value) -> bytes:
     return pack(layout, *value) if layout == "6f" else pack(layout, value)
 
 
-def read_optional(layout: str, name: str, reader: Reader, limits: Limits):
+def read_optional(layout: str, name: str, reader: Reader):
     if layout == "floats":
-        return read_floats(reader, limits, name.replace("_", " "))
+        return read_floats(reader, name.replace("_", " "))
     if layout == "cap":
-        return read_sized_object(ObjectType.CUSTOM_LINE_CAP, reader, limits)
+        return read_sized_object(ObjectType.CUSTOM_LINE_CAP, reader)
     values = reader.unpack(layout)
     return values if layout == "6f" else values[0]
 
@@ -103,12 +103,12 @@ class Pen(GraphicsObject):
         return pack("IIIf", self.pen_type, self.flags, self.unit, self.width) + optional + self.brush.to_bytes()
 
     @classmethod
-    def read_payload(cls, reader: Reader, limits: Limits) -> dict:
+    def read_payload(cls, reader: Reader) -> dict:
         pen_type, flags, unit, width = reader.unpack("IIIf")
-        values = {name: read_optional(layout, name, reader, limits) for name, flag, layout in OPTIONAL if flags & flag}
+        values = {name: read_optional(layout, name, reader) for name, flag, layout in OPTIONAL if flags & flag}
         return values | {
             "width": width,
-            "brush": read_object(ObjectType.BRUSH, reader.rest(), limits),
+            "brush": read_object(ObjectType.BRUSH, reader.rest()),
             "unit": unit,
             "pen_type": pen_type,
             "reserved_flags": flags & ~int(FLAGS),

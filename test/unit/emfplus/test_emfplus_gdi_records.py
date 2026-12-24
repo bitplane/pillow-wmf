@@ -116,12 +116,12 @@ def test_fonts_must_be_true_type():
     font = selected[1][1]["font"]
     assert (font.face_name, font.height, font.out_precision) == ("Courier", 12, 7)
     record = variable.ExtCreateFontIndirectW.read  # A font of the file keeps everything but its precision.
-    from pillow_wmf.binary import Limits, Reader
+    from pillow_wmf.binary import Reader
 
     data = struct.pack("<I5i8B", 1, -20, 0, 0, 0, 400, 0, 0, 0, 0, 4, 0, 0, 0) + "Arial".encode("utf-16-le").ljust(
         64, b"\0"
     )
-    (arguments,) = calls(record(Reader(data + bytes(228)), Limits()), name="create_font")
+    (arguments,) = calls(record(Reader(data + bytes(228))), name="create_font")
     assert (arguments["font"].height, arguments["font"].out_precision) == (-20, 7)
 
 

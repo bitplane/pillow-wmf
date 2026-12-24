@@ -1,6 +1,5 @@
 """GradientFill. Expected pixels were read back from native fills on a 32-bit DIB."""
 
-from pillow_wmf.binary import Limits
 from pillow_wmf.emf import variable
 from pillow_wmf.emf.file import Metafile
 from pillow_wmf.emf.records import decode_record
@@ -58,7 +57,7 @@ NATIVE_TWO_RECTANGLES = bytes.fromhex(
 
 
 def test_rectangle_records_reserve_a_triangle_sized_mesh():
-    record = decode_record(118, NATIVE_TWO_RECTANGLES, Limits())
+    record = decode_record(118, NATIVE_TWO_RECTANGLES)
     assert isinstance(record, variable.GradientFill)
     assert record.shapes == ((0, 1), (2, 3)) and record.padding is None
     assert variable.GradientFill(record.bounds, 0, record.vertices, record.shapes).body() == NATIVE_TWO_RECTANGLES

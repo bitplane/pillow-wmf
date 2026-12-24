@@ -41,7 +41,7 @@ def placement(header: bytes) -> Placement | None:
     a zero unit density, leave the file without one too.
     """
     placeable = header.startswith(PLACEABLE_KEY)
-    Header.read(Reader(header[PLACEABLE_SIZE:] if placeable else header), Limits())
+    Header.read(Reader(header[PLACEABLE_SIZE:] if placeable else header))
     if placeable:
         left, top, right, bottom, inch = struct.unpack_from("<4hH", header, 6)
         if right > left and bottom > top and inch:
@@ -62,7 +62,7 @@ def page(prefix: bytes, pict: MetafilePict | None = None) -> Placement | Page | 
         return given
     source = prefix[PLACEABLE_SIZE:] if prefix.startswith(PLACEABLE_KEY) else prefix
     kind, function, payload = next(records(source), (None, 0, b""))
-    embedded = first_chunk(decode_record(function, payload, Limits())) if kind == RecordType.ESCAPE else None
+    embedded = first_chunk(decode_record(function, payload)) if kind == RecordType.ESCAPE else None
     if embedded is not None and emf_loader.accepts(embedded):
         try:
             return emf_loader.placement(embedded)

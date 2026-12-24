@@ -9,7 +9,6 @@ import struct
 from array import array
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
-from functools import partial
 
 from .._values import freeze_fields
 from ..binary import FormatError, Limits, ResourceLimitError
@@ -22,9 +21,9 @@ IDENTIFIER = b"EMF+"
 ENVELOPE = struct.Struct("<HHII")  # The type, the flags, the size and that of the data.
 
 
-def record_at(data: bytes, offset: int, limits: Limits) -> Record | UnknownRecord:
+def record_at(data: bytes, offset: int) -> Record | UnknownRecord:
     kind, flags, size, _ = ENVELOPE.unpack_from(data, offset)
-    return decode_record(kind, flags, data[offset + ENVELOPE_SIZE : offset + size], limits)
+    return decode_record(kind, flags, data[offset + ENVELOPE_SIZE : offset + size])
 
 
 @dataclass(frozen=True)
@@ -73,7 +72,7 @@ class Payload:
                 break
             offsets.append(offset)
             offset += size
-        return cls(StoredRecords(data, offsets, partial(record_at, limits=limits)), data[offset:])
+        return cls(StoredRecords(data, offsets, record_at), data[offset:])
 
 
 def payloads(metafile, limits: Limits | None = None) -> Iterator[tuple[int, Payload]]:

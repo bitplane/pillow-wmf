@@ -180,11 +180,11 @@ def test_turned_cleartype_ink_is_sampled_along_the_device_axes(matrix, rows):
     # A quarter turn and a turn of 30 degrees, both 16 pixels per em of 1000 units.
     notional = tuple(Fraction(value).limit_denominator(1000) / 1000 for value in matrix)
     data = (FONTS / "layout.ttf").read_bytes()
-    font = TransformedFont(data, 0, notional, 1000, 700, 200, {}, quality=5, cleartype_rows=rows)
+    font = TransformedFont(data, 0, notional, 1000, 700, 200, {}, smoothing="cleartype", cleartype_rows=rows)
     glyph = font.glyph(2, 10000)
     _, contours, closed = font._device_contours(2)
     contours = scan_contours(contours, cleartype=True)
-    size, bearing, pixels, smoothing = smoothed_mask(contours, 5, closed=closed, dropout=True, rows=rows)
+    size, bearing, pixels = smoothed_mask(contours, "cleartype", closed=closed, dropout=True, rows=rows)
     assert (glyph.size, glyph.bearing, glyph.pixels, glyph.channels, glyph.smoothing) == (
         size,
         bearing,

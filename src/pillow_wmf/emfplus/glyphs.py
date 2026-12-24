@@ -102,14 +102,18 @@ def raster_em(size: float, linear: Linear, *, whole: bool) -> tuple[Em, int]:
     return tuple(floor(value * 65536 + 0.5) for value in (xx, -xy, -yx, yy)), pixels
 
 
-def _sampled(outline, index: int, max_pixels: int):
-    """What ``draw_outline`` gives, also for an outline that is too much for FreeType's rasterizer."""
-    try:
-        return draw_outline(outline)
-    except ft.FT_Exception as error:
-        if error.errcode != RASTER_OVERFLOW:
-            raise UnsupportedOperation(f"Glyph {index} cannot be drawn: {error}") from error
-    covered = scan_outline(device_contours(outline, cleartype=False), closed=True)
+def _sampled(outline, index: int, max_pixels: int, control: dict[str, bool] | None = None):
+    """What ``draw_outline`` gives, also for an outline that is too much for FreeType's rasterizer.
+
+    ``control`` is what the font asks of dropout control, of which FreeType follows only a part.
+    """
+    if control is None:
+        try:
+            return draw_outline(outline)
+        except ft.FT_Exception as error:
+            if error.errcode != RASTER_OVERFLOW:
+                raise UnsupportedOperation(f"Glyph {index} cannot be drawn: {error}") from error
+    covered = scan_outline(device_contours(outline, cleartype=False), closed=True, **(control or {}))
     mask = pixel_mask(covered, index, max_pixels)
     return (mask.bearing[0], -mask.bearing[1]), mask.size, mask.pixels
 
@@ -347,7 +351,9 @@ class GlyphSource(OutlineFont):
         box = slot.outline.get_cbox()
         if ((box.xMax + 63 >> 6) - (box.xMin >> 6)) * ((box.yMax + 63 >> 6) - (box.yMin >> 6)) > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
-        (left, top), size, pixels = _sampled(slot.outline, index, max_pixels)
+        programs = smoothing is Smoothing.NONE and not self.postscript
+        control = self._dropout_control(index) if programs else None
+        (left, top), size, pixels = _sampled(slot.outline, index, max_pixels, control)
         if not pixels:
             return empty
         left, top = left + across, down - top

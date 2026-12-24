@@ -4,7 +4,7 @@ from dataclasses import KW_ONLY, dataclass
 from typing import ClassVar
 from uuid import UUID
 
-from ..binary import FormatError, Limits, Reader, pack
+from ..binary import FormatError, Reader, pack
 from .constants import VERSION_1_1, ObjectType, RecordType
 from .effects import Effect, read_effect
 from .encodings import ClipRects, check_count
@@ -39,7 +39,7 @@ class Header(Record):
         return pack("IIii", self.version, self.device_flags, self.dpi_x, self.dpi_y)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         return cls(*reader.unpack("IIii"), **cls.split_flags(flags), trailing=reader.rest())
 
 
@@ -72,7 +72,7 @@ class Comment(Record):
         return self.data
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         return cls(reader.rest(), **cls.split_flags(flags))
 
 
@@ -92,7 +92,7 @@ class MultiFormatStart(Record):
         return pack(f"{len(self.versions) + 1}I", len(self.versions), *self.versions)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         count = check_count(reader.unpack("I")[0], reader, 4, "version")
         return cls(reader.unpack(f"{count}I"), **cls.split_flags(flags), trailing=reader.rest())
 
@@ -148,15 +148,15 @@ class Object(Record):
             for start in range(0, len(self.data), part_size)
         )
 
-    def decode(self, limits: Limits | None = None) -> GraphicsObject | UnknownObject:
+    def decode(self) -> GraphicsObject | UnknownObject:
         """The typed object, or an opaque one if its fields cannot reproduce the data."""
         self._require_whole()
-        return decode_object(self.object_type, self.data, limits or Limits())
+        return decode_object(self.object_type, self.data)
 
-    def interpret(self, limits: Limits | None = None) -> GraphicsObject | None:
+    def interpret(self) -> GraphicsObject | None:
         """The typed object as GDI+ reads it, or None if the data has no such reading."""
         self._require_whole()
-        return interpret_object(self.object_type, self.data, limits or Limits())
+        return interpret_object(self.object_type, self.data)
 
     def _require_whole(self):
         if self.continued:
@@ -168,7 +168,7 @@ class Object(Record):
         return self.data if self.total_size is None else pack("I", self.total_size) + self.data
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         bits = cls.split_flags(flags)
         total_size = reader.unpack("I")[0] if bits["continued"] else None
         return cls(reader.rest(), total_size, **bits)
@@ -199,14 +199,14 @@ class SerializableObject(Record):
     def create(cls, effect: Effect) -> "SerializableObject":
         return cls(effect.guid, effect.to_bytes())
 
-    def effect(self, limits: Limits | None = None) -> Effect | None:
+    def effect(self) -> Effect | None:
         """The typed effect, or None if the identifier or the size of its parameters is unknown.
 
         For a known identifier with bad parameters GDI+ still applies the
         effect, with its default parameters.
         """
         try:
-            return read_effect(self.guid, self.data, limits or Limits())
+            return read_effect(self.guid, self.data)
         except FormatError:
             return None
 
@@ -215,7 +215,7 @@ class SerializableObject(Record):
         return self.guid.bytes_le + pack("I", size) + self.data
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         guid = UUID(bytes_le=reader.take(16))
         size = reader.unpack("I")[0]
         data = reader.take(min(size, reader.remaining))
@@ -270,7 +270,7 @@ class SetTSGraphics(Record):
         ) + (self.palette or b"")
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
+    def read(cls, flags: int, reader: Reader):
         state, *modes, x, y, contrast, filter_type, offset = reader.unpack("I4B2hH2B")
         matrix = reader.unpack("6f")
         palette = reader.take(PALETTE_MAP_SIZE) if state & 1 else None
@@ -303,5 +303,5 @@ class SetTSClip(Record):
         return self.rects.data
 
     @classmethod
-    def read(cls, flags: int, reader: Reader, limits: Limits):
-        return cls(ClipRects.read(reader, flags & 0x7FFF, bool(flags >> 15), limits), trailing=reader.rest())
+    def read(cls, flags: int, reader: Reader):
+        return cls(ClipRects.read(reader, flags & 0x7FFF, bool(flags >> 15)), trailing=reader.rest())

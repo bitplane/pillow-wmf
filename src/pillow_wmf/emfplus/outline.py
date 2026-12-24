@@ -8,10 +8,10 @@ shapes: rectangles, ellipses, arcs, pies and cardinal splines.
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from itertools import starmap
+from itertools import chain, starmap
 from math import atan2, cos, isfinite, pi, sin
 
-from ..geometry import SHORT_PATH, extent, stretch
+from ..geometry import extent, kept, stretch
 from ..numeric import float32
 from ..points import PointArray
 from .constants import PathPointFlag, PathPointType
@@ -52,6 +52,8 @@ class Figure:
 
 @dataclass(frozen=True)
 class Outline:
+    """The points of a path, all of them singles as in GDI+, and their types."""
+
     points: Sequence[PointF] = ()
     types: bytes = b""
     winding: bool = False
@@ -63,17 +65,16 @@ class Outline:
     def transformed(self, matrix: Matrix) -> "Outline":
         if not matrix.kind:
             return self
-        if len(self.points) > SHORT_PATH:
-            return Outline(PointArray(starmap(matrix.mapper(), self.points), "d"), self.types, self.winding)
-        return Outline(tuple(matrix.transform(self.points)), self.types, self.winding)
+        return Outline(kept(starmap(matrix.mapper(), self.points), "f"), self.types, self.winding)
 
     def figures(self) -> Iterator[Figure]:
         """Split at the start points, as everything but the validation of a path does."""
-        starts = [0, *(index for index in range(1, len(self.types)) if self.types[index] & KIND == START)]
-        for first, after in zip(starts, [*starts[1:], len(self.types)], strict=True):
-            if self.types:
-                last = after - 1
-                yield Figure(first, last, last > first and bool(self.types[last] & CLOSE))
+        types, first = self.types, 0
+        starts = (index for index in range(1, len(types)) if types[index] & KIND == START)
+        for after in chain(starts, (len(types),) if types else ()):
+            last = after - 1
+            yield Figure(first, last, last > first and bool(types[last] & CLOSE))
+            first = after
 
     def figure(self, part: Figure) -> "Outline":
         return Outline(stretch(self.points, part.first, part.last + 1), self.types[part.first : part.last + 1])
@@ -126,9 +127,14 @@ class Builder:
         return Outline(tuple(self.points), bytes(self.types), winding)
 
 
+def _joined(count: int, kind: int) -> bytearray:
+    """The types of one open figure."""
+    return bytearray((START,)) + bytes((kind,)) * (count - 1)
+
+
 def polyline(points: Iterable[PointF], *, closed: bool = False, winding: bool = False) -> Outline:
     points = points if isinstance(points, PointArray) else tuple(points)
-    types = bytearray((START, *(LINE,) * (len(points) - 1))) if points else bytearray()
+    types = _joined(len(points), LINE) if points else bytearray()
     if closed and types:
         types[-1] |= CLOSE
     return Outline(points, bytes(types), winding)
@@ -145,7 +151,7 @@ def beziers(points: Iterable[PointF]) -> Outline:
     points = points if isinstance(points, PointArray) else tuple(points)
     if len(points) < 4 or len(points) % 3 != 1:
         return Outline()
-    return Outline(points, bytes((START, *(BEZIER,) * (len(points) - 1))))
+    return Outline(points, bytes(_joined(len(points), BEZIER)))
 
 
 def ellipse(rect: RectF) -> Outline:
@@ -249,7 +255,7 @@ def pie(rect: RectF, start: float, sweep: float) -> Outline:
     return builder.outline()
 
 
-def spline(points: tuple[PointF, ...], tension: float, offset: int, segments: int, *, closed: bool) -> Outline:
+def spline(points: Sequence[PointF], tension: float, offset: int, segments: int, *, closed: bool) -> Outline:
     """Segments of a cardinal spline as Bezier curves.
 
     A curve with as many segments as points is cyclic. Otherwise the end
@@ -263,27 +269,30 @@ def spline(points: tuple[PointF, ...], tension: float, offset: int, segments: in
     elif count < 2 or not 0 <= offset < count or not 0 < segments < count - offset:
         return Outline()
     weight = divide(tension, 3.0)
-    result = [points[offset]]
-    for index in range(offset, offset + segments):
-        around = range(index - 1, index + 3)
-        if segments == count:
-            before, first, second, after = (points[neighbour % count] for neighbour in around)
-        else:
-            before, first, second, after = (points[min(max(neighbour, 0), count - 1)] for neighbour in around)
-        result.append(
-            tuple(add(sub(b, f32(weight * a)), f32(weight * c)) for a, b, c in zip(before, first, second, strict=True))
-        )
-        result.append(
-            tuple(sub(add(f32(weight * b), c), f32(weight * d)) for b, c, d in zip(first, second, after, strict=True))
-        )
-        result.append(second)
-    types = bytearray((START, *(BEZIER,) * (len(result) - 1)))
+
+    def controls():
+        yield points[offset]
+        for index in range(offset, offset + segments):
+            around = range(index - 1, index + 3)
+            if segments == count:
+                before, first, second, after = (points[neighbour % count] for neighbour in around)
+            else:
+                before, first, second, after = (points[min(max(neighbour, 0), count - 1)] for neighbour in around)
+            yield tuple(
+                add(sub(b, f32(weight * a)), f32(weight * c)) for a, b, c in zip(before, first, second, strict=True)
+            )
+            yield tuple(
+                sub(add(f32(weight * b), c), f32(weight * d)) for b, c, d in zip(first, second, after, strict=True)
+            )
+            yield second
+
+    types = _joined(3 * segments + 1, BEZIER)
     if closed:
         types[-1] |= CLOSE
-    return Outline(tuple(result), bytes(types))
+    return Outline(kept(controls(), "f"), bytes(types))
 
 
-def bounds(points: tuple[PointF, ...], matrix: Matrix) -> RectF:
+def bounds(points: Sequence[PointF], matrix: Matrix) -> RectF:
     """The box of the points, transformed as a box. Sizes within the tolerance are zero."""
     if len(points) < 2:
         return 0.0, 0.0, 0.0, 0.0
