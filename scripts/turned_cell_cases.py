@@ -219,6 +219,52 @@ def _table_heights():
     return r
 
 
+# The extents of slanted text's cell are the font's head box and an edge of 1/64 em, to the nearest sixteenth of a pixel
+# and then up to a whole one. In each row the em, in 1/128 pixel, runs from just below a size at which one of them is a
+# number of whole pixels to just above the one at which it is half a sixteenth more.
+OF_2048, SIZE_UNIT, BOTTOM = "Pillow WMF State", 128, 8
+SLANTED_SIZES = (
+    (OUTLINE, 0, (715, 716, 717, 718, 719, 720, 721, 722)),
+    (OUTLINE, 0, (894, 896, 898, 899, 900, 901, 902, 904)),
+    (OUTLINE, 0, (1073, 1075, 1077, 1078, 1079, 1080, 1081, 1083)),
+    (OF_2048, 0, (653, 656, 660, 664, 665, 666, 667, 670)),
+    (OF_2048, 0, (981, 984, 988, 992, 993, 994, 995, 997)),
+    (OUTLINE, BOTTOM, (594, 596, 600, 608, 612, 614, 615, 616)),
+    (OUTLINE, BOTTOM, (1188, 1192, 1200, 1205, 1207, 1209, 1210, 1212)),
+)
+# Sizes at which the extent is a pixel more by some of the angles, as turned glyphs come out a little small.
+SLANTED_TURNS = (0, 1080), (BOTTOM, 614)
+SLANTS = (100, 200, 450, 600)
+
+
+def _slanted_cells():
+    for row, (family, alignment, sizes) in enumerate(SLANTED_SIZES):
+        for column, size in enumerate(sizes):
+            yield family, alignment, size, (300, 3300)[(row + column) % 2]
+    for alignment, size in SLANTED_TURNS:
+        for turn in SLANTS:
+            yield OUTLINE, alignment, size, turn
+
+
+def _slanted_sizes():
+    r, height = Recorder(), 100
+    r.set_map_mode(MM_ANISOTROPIC)
+    r.set_window_extent(height * SIZE_UNIT, height * SIZE_UNIT)
+    for cell, (family, alignment, size, turn) in enumerate(_slanted_cells()):
+        row, column = divmod(cell, 8)
+        if alignment == BOTTOM:
+            x, y = (8, 14) if turn < 1800 else (2, 10)
+        else:
+            x, y = (3, 5) if turn < 1800 else (7, 2)
+        r.set_viewport_extent(size, size)
+        r.set_viewport_origin(16 * column + x, 16 * row + y)
+        r.set_text_alignment(alignment)
+        _select(r, family, -height, 0, turn)
+        r.set_background_color(PAPER[(row + column) % 2])
+        r.text_out(0, 0, b"A")
+    return r
+
+
 ARABIC, HEBREW, ETO_RTLREADING = 178, 177, 0x80
 LETTERS = b"\xc8\xc8 12"
 # The cells across and down, and in each the face, its height and character set, the layout, options and advances, the
@@ -259,3 +305,4 @@ def wmf_cases():
     yield "text-lone-alignment", _lone_aligned()
     yield "text-turned-cell-heights", _page_heights()
     yield "text-turned-cell-alignment", _page_aligned()
+    yield "text-slanted-cell-sizes", _slanted_sizes()
