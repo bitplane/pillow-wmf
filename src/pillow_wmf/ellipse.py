@@ -579,8 +579,9 @@ class BoxFigures:
 
     def _compatible_box(self, name, a) -> ShapeBox:
         """The box of a GM_COMPATIBLE call."""
-        left, top = self.mapping.device_point(a["left"], a["top"])
-        right, bottom = self.mapping.device_point(a["right"], a["bottom"])
+        x0, y0 = self.mapping.device_point(a["left"], a["top"])
+        x1, y1 = self.mapping.device_point(a["right"], a["bottom"])
+        (left, right), (top, bottom) = sorted((x0, x1)), sorted((y0, y1))
         backward = False
         if name != "rectangle":
             # Curves are built from the 28.4 box, inclusive at the far
