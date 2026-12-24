@@ -487,7 +487,7 @@ class SystemFontCollection(FontCollection):
             face = self._resolve(effective)
         if effective != request:
             self._report_charset(request, effective, face)
-        if isinstance(face, BitmapFontFace) and (outline or request.out_precision in OUTLINE_PRECISIONS):
+        if not face.outline and (outline or request.out_precision in OUTLINE_PRECISIONS):
             # Outline-only precisions refuse raster and vector faces, transforms raster ones, as
             # in Windows' mapper; the substitute is chosen among outline faces.
             substitute = self._outline_substitute(effective, outline)
@@ -645,7 +645,7 @@ class SystemFontCollection(FontCollection):
             if entry.raster or entry.symbol or entry.family.casefold() != name:
                 continue
             face = self._load(entry)
-            if isinstance(face, FontFace):
+            if face and face.outline:
                 return face
         return None
 
@@ -660,7 +660,7 @@ class SystemFontCollection(FontCollection):
             if entry.raster or entry.symbol or codepoint not in entry.coverage:
                 continue
             face = self._load(entry)
-            if isinstance(face, FontFace) and face.cmap.get(codepoint):
+            if face and face.outline and face.cmap.get(codepoint):
                 return face
         return None
 
@@ -690,7 +690,7 @@ class SystemFontCollection(FontCollection):
         if self.symbolic(face):
             # Whatever the request, a symbol face draws its own codes.
             return super().decode_run(replace(request, charset=254 if self._charset(request) == 254 else 2), face, data)
-        if isinstance(face, BitmapFontFace):
+        if not face.outline:
             return super().decode_run(request, face, data)
         charset = self._charset(request)
         if charset in (1, 2) and face.family.casefold() == self.face_name(request).casefold():
@@ -731,7 +731,7 @@ class SystemFontCollection(FontCollection):
     def layout_font(
         self, request, face, scale, *, characters=None, advanced=False, aspect=1, compatible=False, reflect=None
     ):
-        if isinstance(face, BitmapFontFace):
+        if not face.outline:
             # Raster faces neither link to nor stand in for other faces.
             return self.realize(
                 request, face, scale, advanced=advanced, aspect=aspect, compatible=compatible, reflect=reflect

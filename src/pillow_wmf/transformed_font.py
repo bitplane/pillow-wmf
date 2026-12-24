@@ -55,22 +55,22 @@ def device_box(bounds, matrix) -> tuple[float, float]:
     return width * a + height * b, width * c + height * d
 
 
-def fills_outlines(box, quality) -> bool:
+def fills_outlines(box, smoothing) -> bool:
     """Whether GDI fills a font's glyphs as outlines instead of caching bitmaps of them.
 
     It does once the font-wide box is more than 800 pixels tall or 1600
     wide, or half that where the glyphs would be smoothed. Outlines are
     never smoothed.
     """
-    limit = 800 if quality == 3 else 400
+    limit = 400 if smoothing else 800
     return box[1] > limit or box[0] > 2 * limit
 
 
-def most_pixels(quality) -> int:
+def most_pixels(smoothing) -> int:
     """The pixels of the largest glyph that is drawn as a bitmap: the most that ``fills_outlines`` leaves, and a quarter
     more for a slant. The box that a damaged font states can be far smaller than its glyphs, and each of their pixels
     takes kilobytes."""
-    return 1600 * 1000 if quality == 3 else 800 * 500
+    return 800 * 500 if smoothing else 1600 * 1000
 
 
 def realizes(bounds, matrix) -> bool:
@@ -137,7 +137,8 @@ class TransformedFont(OutlineFont):
     ascent: int
     descent: int
     design_advances: dict
-    quality: int = 3
+    # How glyphs are smoothed: None, "gray" or "cleartype".
+    smoothing: str | None = None
     # Notional black-box start and end along the baseline, by glyph.
     ink_spans: dict = field(default_factory=dict)
     # Notional black-box bottom and top, by glyph.
@@ -278,10 +279,10 @@ class TransformedFont(OutlineFont):
     def _draw(self, index, max_pixels):
         if self.outlined:
             return self._outline(index)
-        return self._scan(index, max_pixels) if self.quality == 3 else self._sampled(index, max_pixels)
+        return self._sampled(index, max_pixels) if self.smoothing else self._scan(index, max_pixels)
 
     def _scan(self, index, max_pixels):
-        glyph = super()._scan(index, min(max_pixels, most_pixels(3)))
+        glyph = super()._scan(index, min(max_pixels, most_pixels(None)))
         if self._glyph_matrix(index)[0] < 0 and self._smeared() and not self.postscript:
             first, last = self._columns(index)
             if first == last:
@@ -291,15 +292,15 @@ class TransformedFont(OutlineFont):
 
     def _sampled(self, index, max_pixels):
         """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
-        gray = self.quality == 4
+        gray = self.smoothing == "gray"
         samples, rows = (GRAY_SAMPLES, GRAY_SAMPLES) if gray else (CLEARTYPE_SAMPLES, self.cleartype_rows)
         index, placed, closed = self._device_contours(index)
         contours = scan_contours(placed, cleartype=not gray)
-        empty = Glyph((0, 0), (0, 0), b"", 0, index, 1 if gray else 3, smoothing="gray" if gray else "cleartype")
+        empty = Glyph((0, 0), (0, 0), b"", 0, index, 1 if gray else 3, smoothing=self.smoothing)
         if not contours:
             return empty
         xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
-        most = min(max_pixels, most_pixels(self.quality))
+        most = min(max_pixels, most_pixels(self.smoothing))
         if ((max(xs) - min(xs)) // 64 + 3) * ((max(ys) - min(ys)) // 64 + 1) > most:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         scale = self._glyph_scaler(index)
@@ -315,9 +316,9 @@ class TransformedFont(OutlineFont):
         if self.bounds is not None and (b or c):
             # The font-wide bitmap cuts the columns before they are filtered, as ``_cropped`` cuts pixels.
             across, down = self.bitmap_box(index)
-        (width, height), (left, top), pixels, _ = smoothed_mask(
+        (width, height), (left, top), pixels = smoothed_mask(
             contours,
-            self.quality,
+            self.smoothing,
             closed=closed,
             **self._dropout_control(index),
             rows=rows,
@@ -457,7 +458,7 @@ class TransformedFont(OutlineFont):
         return tuple(half_away(float(along) * top - float(up * descent)) for along, up in ((a, b), (c, d)))
 
     def _cleartype(self) -> bool:
-        return self.quality not in (3, 4)
+        return self.smoothing == "cleartype"
 
     def _cropped(self, pixels, index):
         """The pixels within the font-wide bitmap, which leaves no room for simulated bold.
@@ -594,7 +595,7 @@ class TransformedFont(OutlineFont):
             glyph = self.glyph(index, 1 << 30)
             top = -glyph.bearing[1] if d < 0 else glyph.bearing[1] + glyph.size[1]
             return top * 16, (top - glyph.size[1]) * 16
-        if not a and not d and self.quality in (3, 4):
+        if not a and not d and not self._cleartype():
             glyph = self._unstyled().glyph(index, 1 << 30)
             top = -glyph.bearing[0] if b < 0 else glyph.bearing[0] + glyph.size[0]
             return top * 16, (top - glyph.size[0]) * 16
@@ -617,7 +618,7 @@ class TransformedFont(OutlineFont):
         a, b, c, d = self._device_matrix()
         quarter = not a and not d
         along_axis = quarter or not b and not c
-        if self.quality in (3, 4) and along_axis:
+        if along_axis and not self._cleartype():
             if quarter:
                 glyph = self._unstyled().glyph(index, 1 << 30)
                 start, size = glyph.bearing[1], glyph.size[1]
@@ -649,9 +650,9 @@ class TransformedFont(OutlineFont):
         Unsmoothed, the bitmap has a column even for an outline that spans no
         pixel centre, and simulated bold widens it to the left.
         """
-        if self.quality not in (3, 4) or index not in self.ink_spans:
+        if self._cleartype() or index not in self.ink_spans:
             return self.ink_reach(index)
-        if self.quality == 4:
+        if self.smoothing:
             glyph = self.glyph(index, 1 << 30)
             first, last = glyph.bearing[0], glyph.bearing[0] + glyph.size[0]
         else:
@@ -744,7 +745,7 @@ class TransformedFont(OutlineFont):
         CLEARTYPE_SAMPLES times a pixel along the run: see ``cleartype_end``.
         """
         a, b, c, d = self.matrix
-        return self.quality not in (3, 4) and (not a and not d or not b and not c and a < 0 < d)
+        return self._cleartype() and (not a and not d or not b and not c and a < 0 < d)
 
     def _span(self, index: int) -> tuple[Fraction, Fraction]:
         """Where the glyph's ink starts and ends along the run, in pixels from its origin.

@@ -357,7 +357,7 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
     if drawn and run.offsets:
         offsets = run.offsets
         bx, by = frame.base
-        if not by and bx > 0 and font.quality in (3, 4):
+        if not by and bx > 0 and font.smoothing != "cleartype":
             # Rightward, glyphs without ClearType lie at whole pixels: their
             # ink ends from there, not from their exact origins.
             ox = run.origin[0]
@@ -376,7 +376,7 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
             # Letters that step back behind the start widen the cell there.
             for (own, index), reach in zip(letters, map(ahead, offsets), strict=True):
                 if reach < 0:
-                    ink = own.ink(index)[0] if own.quality in (3, 4) else 16 * own.sampled_start(index)
+                    ink = own.ink(index)[0] if own.smoothing != "cleartype" else 16 * own.sampled_start(index)
                     left = min(left, reach + ink)
         length = max(length, *(ahead(o) + end for o, end in zip(offsets, ends, strict=True)))
     if sampled:
@@ -438,7 +438,7 @@ def opaque_area(
             )
             y0, y1 = (cy + start, cy + ((right + 15) >> 4)) if by >= 0 else (cy - ((right + 15) >> 4), cy - start)
             y1 += 1
-        if drawn and font.quality not in (3, 4):
+        if drawn and font.smoothing == "cleartype":
             # ClearType cells are a pixel wider on both sides.
             x0, x1 = x0 - 1, x1 + 1
         return ((x0 * 16, y0 * 16), (x1 * 16, y0 * 16), (x1 * 16, y1 * 16), (x0 * 16, y1 * 16))
