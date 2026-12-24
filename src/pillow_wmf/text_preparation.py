@@ -194,6 +194,7 @@ class TextPreparation(LanguagePackText):
             advances,
             vertical_advances,
             options,
+            isinstance(args["text"], EncodedText),
             turns,
         )
         analysed = language_pack and self._analysed(face)
@@ -235,7 +236,7 @@ class TextPreparation(LanguagePackText):
             return self._moved(run, layout, exact=bool(vertical_advances))
         parted = general or request.escapement % 3600 or face.turned is not None
         # Level text of a raster face goes by the same widths either way.
-        measured = parted or face.outline and not run.advances
+        measured = parted or face.outline
         if not vector and measured and analysed and not run.runs:
             # Left to right, the language pack draws each script's characters in a part of their own,
             # and those of a single script in one call.

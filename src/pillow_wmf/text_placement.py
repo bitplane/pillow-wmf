@@ -152,6 +152,8 @@ class _Run:
     part: bool = False
     # Whether the face's advances are whole pixels (``FontFace.whole_advances``).
     whole_advances: bool = False
+    # Whether the text came as bytes of a code page.
+    coded: bool = False
 
     def layout(self):
         glyphs = tuple(
@@ -190,6 +192,15 @@ class _Run:
     @cached_property
     def glyphs(self):
         return run_glyphs(self.font, self.characters, self.glyph_indices, self.max_pixels, raw=self.raw)
+
+    @property
+    def keeps_pixels(self):
+        """Whether a level run of Unicode text goes by its letters' whole pixels, not by the logical units they round to.
+
+        Whether text of a code page does too isn't known.
+        """
+        level = not self.escapement % 3600 and self.strike is None and self.placement is None
+        return level and self.whole_advances and self.outline and not self.advances and not self.coded
 
     @property
     def raw(self):
@@ -263,11 +274,11 @@ class _Run:
     @property
     def box_pens(self):
         """Where the opaque cell takes each glyph to be: of characters, by logical units however they are drawn,
-        unless spaced."""
+        unless spaced, or in a face of whole pixels when the ANSI code page lacks one of them."""
         if self.spaced:
             return self.pens.spaced
-        indexed = self.glyph_indices is not None and self.pens.device is not None and not self.quarters
-        return self.pens.device if indexed else self.pens.exact
+        whole = self.glyph_indices is not None or self.keeps_pixels and not self.ansi_run
+        return self.pens.device if whole and self.pens.device is not None and not self.quarters else self.pens.exact
 
     def _logical(self, pen, *, down=False):
         """A device length in whole logical units, through the float32 inverse scale; a half rounds up, or ``down``."""
@@ -304,6 +315,8 @@ class _Run:
             return Fraction(rounded(Fraction(total, 4096)), 16)
         if self.raster:
             return -(-total // 65536)
+        if self.keeps_pixels:
+            return Fraction(total // 65536)
         # The logical extent: the device advance through the float32 inverse scale, rounded.
         return self._logical(total // 65536) * scale
 
@@ -516,9 +529,9 @@ class _Run:
     def travel(self):
         """How far the run takes the current position, and the rules of a turned outline font.
 
-        An outline run placed by its own advances sums its words, each with the space after it and rounded to
-        logical units alone, or with character extra takes its exact length. Its opaque cell and its alignment go by
-        the whole run.
+        An outline run of code page text placed by its own advances sums its words, each with the space after it and
+        rounded to logical units alone, or with character extra takes its exact length. Its opaque cell and its
+        alignment go by the whole run, as does all of Unicode text.
         """
         own = not self.advances and self.pens.device is not None and self.strike is None and self.placement is None
         if own and self.spaced:
@@ -526,7 +539,7 @@ class _Run:
         if not own or self.whole_advances:
             return self.turned_end if self.turned_outline else self.width
         pens = self.pens.device
-        words = {end for end, character in enumerate(self.characters or "", 1) if character == " "}
+        words = {end for end, character in enumerate(self.characters or "", 1) if character == " " and self.coded}
         steps = pairwise(sorted({0, *words, len(pens) - 1}))
         length = self.scale * sum(
             self._logical(pens[end] - pens[start], down=self.quarters == 2) for start, end in steps
@@ -675,7 +688,7 @@ class _Run:
     def background_width(self):
         total, scale = self.pens.total, self.scale
         if self.advances:
-            return ceil(total * scale)
+            return ceil(Fraction(rounded(total * scale * 16), 16))
         if self.spaced:
             return ceil(self.pens.spaced[-1])
         if self.raster:
@@ -685,7 +698,7 @@ class _Run:
         if self.measured and not self.device_run:
             # A recording DC bounds the run by its rounded logical extent.
             return ceil(rounded(Fraction(total, 65536) / scale) * scale)
-        if self.whole_advances and (self.device_run or self.ansi_run):
+        if self.whole_advances:
             # A face that goes by whole pixels keeps the letters' own length.
             return -(-total // 65536)
         if self.device_run or self.ansi_run:

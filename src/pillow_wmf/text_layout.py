@@ -81,6 +81,8 @@ class TextRun:
     advances: tuple[int, ...] = ()
     vertical_advances: tuple[int, ...] = ()
     options: int = 0
+    # Whether the text came as bytes of a code page.
+    coded: bool = False
     # The quarter turns a raster run takes on the page, or None.
     turns: int | None = None
     # The runs the language pack finds in it, from left to right, unless they keep their order, and the
