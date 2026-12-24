@@ -5,6 +5,7 @@ Each outline is tried as a path, as a rectangle under a shear, and as the region
     KIND ROWS made=BOOL seconds=S [box=L,T,R,B exact=BOOL count=N rectangles=...]
     limit KIND made=ROWS failed=ROWS
     turned JSON    what ExtCreateRegion makes of small rectangles, and of some at the end of its coordinates
+    far JSON       with ``--far``, which only does this: what each way to make a clip gives beyond those coordinates
 
 ``exact`` tells whether the region has the pixels whose centres are within the outline. The outlines come in the
 order of what they answer, and the last ones are left out once the time is up.
@@ -118,6 +119,7 @@ class Probe:
         self.select_clip = bind(gdi, "SelectClipRgn", integer, ptr, ptr)
         self.clip_region = bind(gdi, "GetClipRgn", integer, ptr, ptr)
         self.intersect = bind(gdi, "IntersectClipRect", integer, ptr, *four)
+        self.exclude = bind(gdi, "ExcludeClipRect", integer, ptr, *four)
         self.begin, self.end = (bind(gdi, name, boolean, ptr) for name in ("BeginPath", "EndPath"))
         self.polygon = bind(gdi, "Polygon", boolean, ptr, ptr, integer)
         self.select_path = bind(gdi, "SelectClipPath", boolean, ptr, integer)
@@ -239,6 +241,96 @@ class Probe:
             self.delete(region)
         print("turned " + json.dumps(result), flush=True)
 
+    def far(self, way, rectangles, transform):
+        """The region of the first rectangle, or of all of them for ExtCreateRegion, made in one of ``FAR_WAYS``."""
+        region = None
+        if way == "region":
+            region = self.create_region(rectangles, transform)
+        else:
+            rectangles = rectangles[:1]
+            left, top, right, bottom = rectangles[0]
+            self.select_clip(self.dc, None)
+            if way == "exclude":
+                whole = check(self.create(-HUGE, -HUGE, HUGE, HUGE), "CreateRectRgn")
+                self.select_clip(self.dc, whole)
+                self.delete(whole)
+            self.graphics_mode(self.dc, 2)
+            check(self.world(self.dc, ctypes.byref(XForm(*transform))), "SetWorldTransform")
+            if way == "path":
+                points = (wintypes.POINT * 4)((left, top), (right, top), (right, bottom), (left, bottom))
+                check(self.begin(self.dc), "BeginPath")
+                drawn = self.polygon(self.dc, points, 4)
+                self.end(self.dc)
+                made = drawn and self.select_path(self.dc, RGN_COPY)
+            else:
+                made = (self.exclude if way == "exclude" else self.intersect)(self.dc, left, top, right, bottom)
+            self.world(self.dc, ctypes.byref(XForm(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)))
+            self.graphics_mode(self.dc, 1)
+            if made:
+                region = check(self.create(0, 0, 0, 0), "CreateRectRgn")
+                if self.clip_region(self.dc, region) != 1:
+                    self.delete(region)
+                    region = None
+            self.select_clip(self.dc, None)
+        result = {"way": way, "rectangles": rectangles, "transform": transform, "made": bool(region)}
+        if region:
+            pixels = self.rectangles(region)
+            result |= {"box": self.box(region), "count": pixels and len(pixels), "pixels": pixels and pixels[:60]}
+            self.delete(region)
+        print("far " + json.dumps(result), flush=True)
+
+
+FAR_WAYS = "region", "intersect", "exclude", "path"
+
+
+def far_clips():
+    """(rectangles, transform) of regions around places on both sides of where 28.4 coordinates end or start again."""
+    generator = random.Random(526)
+    turns = (
+        *((0.0, 1.0, -1.0, 0.0), (0.0, -1.0, 1.0, 0.0), (0.0, 1.0, 1.0, 0.0), (0.0, 4.0, -2.0, 0.0)),
+        *((0.75, 0.625, -0.625, 0.75), (-0.5, 0.75, 0.75, 0.5), (1.0, 0.0, 0.5, 1.0), (1.0, 0.25, 0.0, 1.0)),
+        *((3.0, 0.5, -1.0, 2.0), (-1.0, 0.0, 0.0, 1.0), (2.0, 0.0, 0.0, 2.0), (4.0, 0.0, 0.0, -0.5)),
+        (1.0, 0.0, 0.0, 1.0),
+    )
+    places = [sign * (end + by) for end in (2**27, 2**28, 2**29, 2**31) for sign in (1, -1) for by in (-4096, 4096)]
+    for index in range(240):
+        m11, m12, m21, m22 = turns[index % len(turns)]
+        places_here = [generator.choice(places), generator.choice((0, 0, 600, generator.choice(places)))]
+        generator.shuffle(places_here)
+        moved = [generator.choice((0, 0, place, place // 2)) for place in places_here]
+        x, y = (place - by for place, by in zip(places_here, moved, strict=True))
+        scale = m11 * m22 - m12 * m21
+        x, y = (x * m22 - y * m21) / scale, (y * m11 - x * m12) / scale
+        x, y = (max(-(2**31) + 20_000, min(2**31 - 20_000, round(value) // 16 * 16)) for value in (x, y))
+        # Some reach over the end.
+        size = generator.choice((160, 160, 12_000))
+        rectangles = [(x, y, x + size, y + 96), (x + 32, y + 192, x + 64, y + 320), (x - 96, y + 48, x - 48, y + 256)]
+        yield rectangles[: 1 + index // len(turns) % 3], (m11, m12, m21, m22, *map(float, moved))
+    # From here to there, so that the sides are longer than 32 bits hold.
+    for reach in (2**26, 2**27 - 512, 2**27 + 512, 2**28 - 512, 2**28 + 512):
+        for slope in (2.0**-22, -(2.0**-24)):
+            for start in (0, -reach):
+                yield [(start, 0, reach, 64)], (1.0, slope, 0.0, 1.0, 0.0, 0.0)
+                yield [(0, start, 64, reach)], (0.0, 1.0, 1.0, slope, 0.0, 0.0)
+                yield [(start, 0, reach, 64)], (1.0, slope, -0.5, 1.0, float(2**27 - 512), 0.0)
+                # Which corner comes before one that cannot be converted, within an outline and from one to the next.
+                yield [(start, 0, reach, 64), (40, 96, 72, 128), (0, 160, reach, 192)], (1.0, slope, 0.0, 1.0, 0.0, 0.0)
+                yield [(40, 0, 72, 32), (start, 24, reach, 96)], (0.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+    for reach in (2**27 - 512, 2**27 + 512, -(2**27) - 512):
+        near, far = (40, 96, 72, 128), (min(reach, 8), 0, max(reach, 8), 64)
+        down = tuple(far[index] for index in (1, 0, 3, 2))
+        for rectangles in ([near, far], [far, near], [down, near], [near, down, far]):
+            yield rectangles, (2.0, 0.0, 0.0, 2.0, 0.0, 0.0)
+            yield rectangles, (0.0, 2.0, 2.0, 0.0, 0.0, 0.0)
+    # Translations that do not fit 32 bits themselves.
+    for matrix in ((1.0, 0.0, 0.0, 1.0), (0.0, 1.0, -1.0, 0.0), (2.0, 0.0, 0.0, 2.0)):
+        for far in (2.0**32 - 4096, 2.0**32 + 4096, -(2.0**32) - 4096, 2.0**33 + 4096, 1e20):
+            yield [(0, 0, 160, 96)], (*matrix, far, 0.0)
+    # Whether an axis that keeps its scale is as exact as a translation.
+    for matrix in ((-1.0, 0.0, 0.0, 1.0), (1.0, 0.0, 0.0, 2.0), (1.0, 0.0, 0.0, 1.0), (0.0, 1.0, 1.0, 0.0)):
+        for x, y in ((2**25 + 1, 3), (3, 2**25 + 3), (2**26 + 3, 2**25 + 1)):
+            yield [(x, y, x + 35, y + 22)], (*matrix, 16.0, 0.0)
+
 
 def late():
     return time.monotonic() - START > SECONDS
@@ -274,6 +366,11 @@ def main():
     print(f"windows {sys.getwindowsversion()}", flush=True)
     with reference_surface(64, 64) as (gdi, dc, _):
         probe = Probe(gdi, dc)
+        if "--far" in sys.argv:
+            for rectangles, transform in far_clips():
+                for way in FAR_WAYS:
+                    probe.far(way, rectangles, transform)
+            return
         for rectangles, transform in (*small_regions(), *far_regions()):
             probe.turned(rectangles, transform)
         for kind in KINDS:  # What is found at a height without surprises.

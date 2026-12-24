@@ -102,6 +102,7 @@ _WITH_EMOJI = frozenset(("segoe ui emoji", "segoe ui symbol"))
 # The scripts items are told apart by; others go by their Unicode names.
 ARABIC, SYRIAC, NUMBER, NEUTRAL, COMMON = "ARABIC", "SYRIAC", "number", "neutral", "common"
 PLACEHOLDER = "dotted circle"
+SUPPLEMENT = "Syriac supplement"
 CONTROL, WESTERN = "control", "LATIN"
 HANGUL, SINHALA, KHMER, MYANMAR, MANDAIC = "HANGUL", "SINHALA", "KHMER", "MYANMAR", "MANDAIC"
 SARA_AM, ZERO_WIDTH_SPACE, JOINERS = "\u0e33\u0eb3", "\u200b", "\u200c\u200d"
@@ -205,6 +206,10 @@ def _presentation_form(character):
     return 0xFB50 <= ord(character) < 0xFE00 or 0xFE70 <= ord(character) < 0xFEFF
 
 
+def _supplement(character):
+    return "\u0860" <= character < "\u0870"
+
+
 def _script(character):
     """The script Uniscribe itemizes a character by. The digits of India and of Khmer are apart from the letters."""
     code, category = ord(character), unicodedata.category(character)
@@ -217,6 +222,9 @@ def _script(character):
         return SYRIAC
     if 0x600 <= code < 0x780 or 0x870 <= code < 0x900:
         return ARABIC
+    if _supplement(character):
+        # Uniscribe doesn't join these letters of Syriac, to each other or to those beside them.
+        return SUPPLEMENT
     if _presentation_form(character):
         # Uniscribe draws these as they stand, like western letters.
         return WESTERN
@@ -388,10 +396,11 @@ def _cluster_script(characters, cluster):
 
 
 def _split_forms(characters, cluster):
-    """A cluster divided between presentation forms and letters, which the analysis of direction does not tell apart."""
+    """A cluster divided between presentation forms, letters and those of Syriac's supplement, which the analysis of
+    direction does not tell apart."""
     start, forms = cluster.indices.start, None
     for index in cluster.indices:
-        form = _presentation_form(characters[index])
+        form = "form" if _presentation_form(characters[index]) else _supplement(characters[index])
         if forms is not None and form != forms and joining_type(characters[index]) != "T":
             yield cluster._replace(indices=range(start, index))
             start = index
@@ -634,15 +643,21 @@ class _Strike:
         return ascent, height - ascent
 
 
-def _syriac_glyphs(strike, shaper, text, backward):
-    """Those of ``_joined_glyphs`` for Syriac, where marks that begin an item stand on dotted circles."""
+def _joined_glyphs(strike, shaper, text, backward, forms=joining_forms):
+    """The glyphs of joining letters and the one each character's cluster starts at, both in logical order.
+
+    Marks that begin an item stand on dotted circles.
+    """
     shown = circled(text)
-    shaped, starts = _joined_glyphs(strike, shaper, shown, backward, syriac_forms)
+    shaped, starts = _letters_joined(strike, shaper, shown, backward, forms)
     return shaped, uncircled(starts, shown, text)
 
 
-def _joined_glyphs(strike, shaper, text, backward, forms=joining_forms):
-    """The glyphs of joining letters and the one each character's cluster starts at, both in logical order."""
+def _syriac_glyphs(strike, shaper, text, backward):
+    return _joined_glyphs(strike, shaper, text, backward, syriac_forms)
+
+
+def _letters_joined(strike, shaper, text, backward, forms):
     if backward:
         shaped = shaper.shape(text, strike.cmap, strike.blank, forms)
         return shaped, clusters(shaped, map(attaches, text))

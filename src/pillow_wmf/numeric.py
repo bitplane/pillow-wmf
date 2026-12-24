@@ -80,6 +80,11 @@ def int32(value: int) -> int:
     return (value + 2**31) % 2**32 - 2**31
 
 
+def wrapped_pixel(value: int) -> int:
+    """The whole pixel of a 28.4 position, which GDI keeps in 32 bits."""
+    return int32(value + 8) >> 4
+
+
 def trunc_div(value: int, divisor: int) -> int:
     """C's integer division, towards zero."""
     quotient = abs(value) // abs(divisor)

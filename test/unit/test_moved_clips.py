@@ -11,7 +11,8 @@ from pillow_wmf.clip import ClipRegion, PolygonRegion, RegionMask, too_tall
 from pillow_wmf.constants import ALTERNATE, BS_SOLID, RGN_AND, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR, WINDING
 from pillow_wmf.emf import fixed, variable
 from pillow_wmf.emf.file import Metafile, ReferenceDevice
-from pillow_wmf.emf.player import play
+from pillow_wmf.emf.player import fitted_outlines, fitted_rectangles, play
+from pillow_wmf.geometry import coverage_box
 from pillow_wmf.objects import RegionGeometry, RegionOutline
 from pillow_wmf.raster import RasterContext
 
@@ -373,3 +374,73 @@ def test_a_call_that_takes_the_clip_too_far_fails(clip, call, arguments):
     before = dc._state.clip
     getattr(dc, call)(*arguments)
     assert dc._state.clip == before
+
+
+TURN, QUARTER, SHEAR = (0.75, 0.625, -0.625, 0.75), (0.0, 1.0, -1.0, 0.0), (1.0, 0.0, 0.5, 1.0)
+LONG, LIMIT = 2**26, 2**27
+
+
+def _box(region):
+    if region is None:
+        return None
+    if isinstance(region, RegionMask):
+        return region.bounds
+    return coverage_box(tuple(map(list, region.contours)), fill_mode=region.fill_mode)[0]
+
+
+@pytest.mark.parametrize(
+    "rectangles, transform, box",
+    [
+        (((-88012976, -105615568, -88012816, -105615472),), (*TURN, 0.0, -134219776.0), (-60, -4111, 116, -3936)),
+        (((0, 0, 160, 96), (32, 192, 64, 320)), (*TURN, 0.0, 268439552.0), (-176, 4097, 120, 4376)),
+        (((134215680, 0, 134215840, 96),), (*QUARTER, 0.0, 134215680.0), (-96, -4096, 0, -3936)),
+        (((-134221824, 0, -134221664, 96),), (*QUARTER, 0.0, 0.0), (-96, 134213632, 0, 134213792)),
+        (((-134216704, 268433408, -134216544, 268433504),), (*SHEAR, 0.0, 268433408.0), (0, -4096, 208, -4000)),
+        (((0, 0, 12000, 96),), (2.0, 0.0, 0.0, 2.0, 268439552.0, -2147479552.0), (4096, 4096, 28096, 4288)),
+        # Corners that cannot be converted: of a call for each end of the topmost side and one for the other.
+        (
+            ((-134218752, 0, -134206752, 96), (-134218720, 192, -134218688, 320)),
+            (2.0, 0.0, 0.0, 2.0, -268437504.0, 0.0),
+            (-2048, 0, 19904, 192),
+        ),
+        (((0, -2147463648, 160, -2147463552),), (0.0, -1.0, 1.0, 0.0, 0.0, 0.0), (0, 0, 0, 0)),
+        # Sides of 2^31 sixteenths, and a little less than twice that.
+        (((-LONG, 0, LONG, 64),), (1.0, 2.0**-22, 0.0, 1.0, 0.0, 0.0), (-LONG - 16, -15, LONG, 80)),
+        (
+            ((0, 0, LIMIT - 512, 64),),
+            (1.0, -(2.0**-24), -0.5, 1.0, LIMIT - 512.0, 0.0),
+            (-117441120, -7, LIMIT - 512, 64),
+        ),
+        (((512 - LIMIT, 0, LIMIT - 512, 64),), (1.0, 2.0**-22, 0.0, 1.0, 0.0, 0.0), None),
+    ],
+)
+def test_the_corners_of_a_region_wrap(rectangles, transform, box):
+    """Answers of ``probe-windows-tall-clips.py --far``."""
+    assert transform[1] or transform[2] or fitted_rectangles(rectangles, transform) is None
+    region = fitted_outlines(rectangles, transform)
+    assert _box(region and region.polygons) == box
+
+
+@pytest.mark.parametrize(
+    "rectangle, transform, box",
+    [
+        ((-88012976, -105615568, -88012816, -105615472), (*TURN, 0.0, -134219776.0), (-60, -4111, 116, -3936)),
+        # The pixels of a translation of 2^28 count as sixteenths.
+        ((0, 0, 160, 96), (*TURN, -268439552.0, 600.0), (-16777532, 601, -16777352, 772)),
+        (
+            (0, 0, 12000, 96),
+            (2.0, 0.0, 0.0, 2.0, 268439552.0, -2147479552.0),
+            (16777472, -134217472, 16801472, -134217280),
+        ),
+        ((134215680, 0, 134215840, 96), (*QUARTER, 0.0, 134215680.0), (-96, -4096, 0, -3936)),
+        ((-134221824, 0, -134221664, 96), (*QUARTER, 0.0, 0.0), None),  # Logical edges of 2^27.
+        ((-134216704, 268433408, -134216544, 268433504), (*SHEAR, 0.0, 268433408.0), None),
+    ],
+)
+def test_the_corners_of_a_clip_rectangle_wrap(rectangle, transform, box):
+    """Answers of ``probe-windows-tall-clips.py --far``."""
+    dc = RasterContext(SIZE, SIZE, trace_calls=False)
+    dc.set_graphics_mode(2)
+    dc.set_world_transform(*transform)
+    assert _box(dc._state.clip_shape("intersect_clip_rect", *rectangle)) == box
+    assert _box(dc._state.clip_shape("exclude_clip_rect", *rectangle)) == box

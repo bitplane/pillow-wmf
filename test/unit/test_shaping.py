@@ -202,6 +202,7 @@ def test_syriac_and_nko_fonts_are_reproducible(load_script):
     script = load_script("joining_fonts.py")
     fonts = Path(__file__).parents[1] / "fonts"
     assert script["syriac_font_bytes"]() == (fonts / "syriac.ttf").read_bytes()
+    assert script["syriac_arabic_font_bytes"]() == (fonts / "syriac-arabic.ttf").read_bytes()
     assert script["nko_font_bytes"]() == (fonts / "nko.ttf").read_bytes()
 
 

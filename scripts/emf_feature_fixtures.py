@@ -12,9 +12,11 @@ import struct
 from pathlib import Path
 
 import far_box_fixtures
+import far_clip_fixtures
 import swapped_box_fixtures
 import universal_font
 from emf_drawing import EXTENTS, Drawing
+from kerning_font import DELETED, VIRAMAS
 from verbatim_recorder import EagerRecorder as Recorder
 
 from pillow_wmf.emf import Metafile, UnknownRecord, bitmaps, fixed, system, text, variable
@@ -1790,10 +1792,10 @@ def nested_reset(d):
     d.add(fixed.LineTo(d.u(100), d.u(124)))
 
 
-def embedded_emf(records, **header):
+def embedded_emf(records, size=(128, 128), **header):
     """A comment with an EMF of these records, which plays 1:1 with a drawing of 128 units."""
     data = Metafile.build(records, **{"frame": (0, 0, 3388, 3383)} | header).to_bytes()
-    header = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 128, 128, 1)
+    header = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, *size, 1)
     return variable.Comment(header + struct.pack("<4I", 0x464D4520, 0x00010000, len(data), 44) + data)
 
 
@@ -3120,6 +3122,53 @@ def script_cells(d, rows):
                 d.add(fixed.SetTextJustification(0, 0))
 
 
+def letter_forms(d):
+    """Letters that a face deletes in 13 scripts, and Syriac and Arabic in one face.
+
+    Of each script the first letter takes another form, and two of them join. The Syriac has Alaph after two letters
+    that do not join it, marks and letters of either script beside the other's, and letters of the Syriac Supplement.
+    The Arabic begins with marks, natural and spaced.
+    """
+    alaph, beth, dalath, waw = "\u0710\u0712\u0715\u0718"
+    beh, alef, tatweel, fatha, shadda = "\u0628\u0627\u0640\u064e\u0651"
+    nya, ja, ra = "\u0860\u0861\u0867"
+    deletions, joined = "Pillow WMF Deletions", "Pillow WMF Syriac Arabic"
+    texts = [
+        (deletions, first + second + first * 2 + second, ())
+        for tag, (first, second) in DELETED.items()
+        if tag not in VIRAMAS
+    ]
+    texts += [
+        (joined, waw + alaph * 2 + " " + dalath + alaph * 2, ()),
+        (joined, beth + beh + beth + beh * 2 + beth, ()),
+        (joined, beth + fatha + beth + tatweel + beth, ()),
+        (joined, nya * 3 + ra + ja, ()),
+        (joined, beth + nya * 2 + beth, ()),
+        (joined, beh + nya * 2 + alef, ()),
+        (joined, fatha + beh * 2, ()),
+        (joined, shadda + fatha + beh + " " + fatha, ()),
+        (joined, fatha + beh * 2, (5, 7, 6)),
+    ]
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
+    for index, (face, string, steps) in enumerate(texts):
+        text_font(d, -d.u(9 if face == deletions else 10), face)
+        x, y = d.u(3 + 42 * (index % 3)), d.u(9 + 11 * (index // 3))
+        d.add(ext_text_w(d, x, y, string, advances=tuple(map(d.u, steps))))
+
+
+def indic_deletions(d):
+    """Letters that a face deletes in Devanagari and Tamil, before and after others and beside the virama."""
+    d.add(fixed.SetTextColor(0x802000), fixed.SetBkMode(1), fixed.SetTextAlign(24))
+    text_font(d, -d.u(20), "Pillow WMF Deletions")
+    for column, (tag, virama) in enumerate(VIRAMAS.items()):
+        first, second = DELETED[tag]
+        joined = first + virama + first
+        for row, string in enumerate(
+            (first + second + first * 2 + second, second + first * 2, joined, joined + second)
+        ):
+            d.add(ext_text_w(d, d.u(3 + 64 * column), d.u(24 + 30 * row), string))
+
+
 SPACED, FROM_THE_RIGHT = {"spaced": True}, {"options": 0x80, "spaced": True}
 SPREAD, ON_A_SLOPE = {"spread": 9}, {"turn": 60}
 
@@ -4172,6 +4221,8 @@ FEATURES = (
     ("arabic-transform-styles", arabic_transform_styles, (128, 51)),
     ("arabic-numbers", arabic_numbers, (128, 51)),
     ("syriac", syriac, (128, 51)),
+    ("letter-forms", letter_forms, (128,)),
+    ("indic-deletions", indic_deletions, (128,)),
     ("hebrew", hebrew, (128, 51)),
     ("beside-scripts", beside_scripts, (128, 51)),
     ("fitted-hebrew", fitted_hebrew, (128,)),
@@ -4209,6 +4260,7 @@ FEATURES = (
     ("stroke-bounds", stroke_bounds, (128,)),
     ("far-boxes", far_box_fixtures.far_boxes, (128,)),
     ("far-rectangles", far_box_fixtures.far_rectangles, (128,)),
+    ("far-clips", far_clip_fixtures.far_clips(embedded_emf, region_data), (128,)),
     ("low-gammas", low_gammas, (128,)),
     ("color-adjustment-combos", color_adjustment_combos, (128,)),
     ("background-mode-values", background_mode_values, (128,)),

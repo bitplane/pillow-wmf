@@ -127,8 +127,12 @@ def _bounds(contour):
 
 
 def _within(contour, other) -> bool:
-    """Whether all points of a contour lie within another or, but for the rounding of a unit, on its edge."""
+    """Whether most points of a contour lie within another. Those on its edge, but for a unit's rounding, don't count.
+
+    Of as many points inside as outside, the one furthest to the upper right decides.
+    """
     edges = list(zip(other, other[1:] + other[:1], strict=True))
+    balance, corner, decides = 0, None, True
     for x, y, *_ in contour:
         inside = False
         for (ax, ay, *_), (bx, by, *_) in edges:
@@ -136,20 +140,21 @@ def _within(contour, other) -> bool:
                 continue
             side = (bx - ax) * (y - ay) - (x - ax) * (by - ay)
             if min(ax, bx) - 1 <= x <= max(ax, bx) + 1 and abs(side) <= max(abs(bx - ax), abs(by - ay)):
-                inside = True
                 break
             if (ay > y) != (by > y):
                 inside ^= side > 0 if by > ay else side < 0
-        if not inside:
-            return False
-    return True
+        else:
+            balance += 1 if inside else -1
+            if corner is None or x + y > corner:
+                corner, decides = x + y, inside
+    return balance > 0 or not balance and decides
 
 
 def turned_contours(contours) -> list[bool]:
     """Which contours run the other way round: anticlockwise, y up, or clockwise where they are holes.
 
-    A hole is what lies within an odd number of larger ones, however they run. Curves count, not their control points:
-    those of a hole can stick out of a thin letter.
+    A hole is what lies for the most part within an odd number of larger ones, however they run. Curves count, not
+    their control points: those of a hole can stick out of a thin letter.
     """
     if len(contours) > 1:
         lines = (flatten([((x, y), on) for x, y, on in contour]) or () for contour in contours)
@@ -160,10 +165,10 @@ def turned_contours(contours) -> list[bool]:
     for contour, area, (left, bottom, right, top) in zip(contours, areas, bounds, strict=True):
         around = sum(
             abs(size) > abs(area)
-            and west <= left + 1
-            and south <= bottom + 1
-            and east >= right - 1
-            and north >= top - 1
+            and west <= right
+            and south <= top
+            and east >= left
+            and north >= bottom
             and _within(contour, other)
             for other, size, (west, south, east, north) in zip(contours, areas, bounds, strict=True)
         )
@@ -174,12 +179,16 @@ def turned_contours(contours) -> list[bool]:
 def postscript_turned(contours) -> list[bool]:
     """``turned_contours`` as GDI+ takes them in PostScript outlines, whose contours are anticlockwise outside.
 
-    One answer holds for the whole glyph, and contours that disagree with it get thinner. How Windows comes to it is
-    a guess that fits the letters of ``test/fonts/direction.otf``: a glyph is clockwise if the contour furthest to the
-    left and most of its area are.
+    One answer holds for the whole glyph, and contours that disagree with it get thinner. A glyph is clockwise if the
+    contour of its lowest point and that of its highest are, of equal ones the furthest to the left and to the right.
+    Of the simple rules that were tried only this one fits the 44 letters that Windows drew of ``direction.otf`` and
+    ``direction-curves.otf``.
     """
-    leftmost = min(contours, key=lambda contour: _bounds(contour)[0], default=())
-    clockwise = sum(map(_area, contours)) < 0 and _area(leftmost) < 0
+    outlines = [contour for contour in contours if contour]
+    clockwise = bool(outlines) and all(
+        _area(extreme(outlines, key=lambda contour: extreme((y, x) for x, y, _ in contour))) < 0
+        for extreme in (min, max)
+    )
     return [not clockwise] * len(contours)
 
 

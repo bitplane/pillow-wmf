@@ -9,14 +9,13 @@ partial one. Comments never draw; EMF+ drawing is reported only when a file
 has no GDI fallback for it.
 """
 
-import math
 import struct
 from collections import deque
 from collections.abc import Callable
 from dataclasses import replace
 
 from ..binary import FormatError, Limits, ResourceLimitError
-from ..clip import PolygonRegion, region_outlines, too_tall
+from ..clip import outline_region, region_outlines
 from ..constants import (
     ALTERNATE,
     BLACKONWHITE,
@@ -45,9 +44,9 @@ from ..limits import (
     PLAYER_BYTES,
     SLOT_BYTES,
 )
-from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, Mapping
+from ..mapping import IDENTITY_TRANSFORM, Mapping
 from ..mapping import fixed as to_fixed
-from ..numeric import float32
+from ..numeric import float32, int32, wrapped_pixel
 from ..objects import (
     BitmapData,
     EncodedText,
@@ -701,44 +700,53 @@ def culled(record, box) -> bool:
     return right < box[0] or box[2] < left or bottom < box[1] or box[3] < top
 
 
-def whole_pixels(offset) -> int:
-    """The translation of ExtCreateRegion's transform, which GDI rounds before it scales it to 28.4."""
-    magnitude = abs(offset)
-    if not magnitude < CONVERSION_LIMIT:
-        return 0
-    magnitude = math.floor(magnitude + 0.5)
-    return -magnitude if offset < 0 else magnitude
+def _region_mapping(fit) -> tuple[Mapping, Callable]:
+    """The mapping of ExtCreateRegion's transform, and what gives 28.4 positions. It rounds the translation first."""
+    mapping = Mapping.pixels(graphics_mode=GM_ADVANCED, world=(*fit[:4], 0.0, 0.0))
+    dx, dy = (16 * to_fixed(offset / 16) for offset in fit[4:])
+    return mapping, lambda points: [(x + dx, y + dy) for x, y in mapping.fixed_points(points)]
 
 
 def fitted_rectangles(rectangles, fit):
-    """Region rectangles are reference-device pixels; fit them like points, but with a whole translation."""
-    scale_x, _, _, scale_y, origin_x, origin_y = fit
-
-    def edge(value, scale, origin):
-        # A unit scale is a translation, which is exact.
-        scaled = 16 * value if scale == 1 else to_fixed(float32(value * scale))
-        return (scaled + 16 * whole_pixels(origin) + 8) // 16
-
+    """Region rectangles are reference-device pixels; fit them like points. None if a corner is too far for that."""
+    if tuple(fit) == IDENTITY_TRANSFORM:
+        return rectangles
+    mapping, positions = _region_mapping(fit)
     result = []
     for left, top, right, bottom in rectangles:
-        x0, x1 = sorted((edge(left, scale_x, origin_x), edge(right, scale_x, origin_x)))
-        y0, y1 = sorted((edge(top, scale_y, origin_y), edge(bottom, scale_y, origin_y)))
-        result.append((x0, y0, x1, y1))
+        corners = (left, top), (right, bottom)
+        xs, ys = zip(*positions(corners), strict=True)
+        if not mapping.converts(corners) or any(int32(value + 8) != value + 8 for value in (*xs, *ys)):
+            return None
+        xs, ys = sorted(map(wrapped_pixel, xs)), sorted(map(wrapped_pixel, ys))
+        result.append((xs[0], ys[0], xs[1], ys[1]))
     return tuple(result)
 
 
-def turned_region(rectangles, fit) -> RegionOutline | None:
-    """Region rectangles under a fit that turns or shears: their transformed outline, filled like a polygon.
+def fitted_outlines(rectangles, fit) -> RegionOutline | None:
+    """Region rectangles under a fit that turns, shears or moves them far: their outlines, filled like a polygon.
 
     Each corner goes to a whole pixel first. None if GDI cannot create the region.
     """
-    world = *fit[:4], *map(float, map(whole_pixels, fit[4:]))
-    mapping = Mapping.pixels(graphics_mode=GM_ADVANCED, world=world)
-    contours = tuple(
-        [tuple(16 * value for value in mapping.device_point(*point)) for point in loop]
-        for loop in region_outlines(rectangles)
-    )
-    return None if too_tall(contours) else RegionOutline(PolygonRegion(contours, loose=False))
+    mapping, positions = _region_mapping(fit)
+    contours = []
+    for loop in region_outlines(rectangles):
+        calls = [loop] if mapping.converts(loop) else _converted_together(loop)
+        contours.append([(16 * wrapped_pixel(x), 16 * wrapped_pixel(y)) for call in calls for x, y in positions(call)])
+    region = outline_region(contours, loose=False)
+    return region and RegionOutline(region)
+
+
+def _converted_together(loop) -> list[list[tuple[int, int]]]:
+    """The corners of an outline that GDI converts in one call.
+
+    It starts with the two ends of the topmost side, each on its own. The ends
+    of every other horizontal side come together.
+    """
+    sides = zip(range(len(loop)), loop, [*loop[1:], loop[0]], strict=True)
+    _, _, first = min((y, min(x, end), index) for index, (x, y), (end, level) in sides if y == level)
+    loop = loop[first:] + loop[:first]
+    return [loop[:1], loop[1:2], *(loop[index : index + 2] for index in range(2, len(loop), 2))]
 
 
 def emf_plus_only(metafile) -> bool:
@@ -1057,12 +1065,10 @@ class Playback(Player):
             rectangles, fit = region_rectangles(record.region, transformed=True), self.transform.fit
         except FormatError:
             return  # GDI cannot create the region.
-        if fit[1] or fit[2]:
-            geometry = turned_region(rectangles, fit)
-            if geometry is None:
-                return
-        else:
-            geometry = RegionGeometry(fitted_rectangles(rectangles, fit))
+        fitted = None if fit[1] or fit[2] else fitted_rectangles(rectangles, fit)
+        geometry = fitted_outlines(rectangles, fit) if fitted is None else RegionGeometry(fitted)
+        if geometry is None:
+            return
         # ExtSelectClipRgn copies the region, so a temporary one suffices.
         self.with_region(index, kind, geometry, "ext_select_clip_region", {"mode": record.mode})
 
