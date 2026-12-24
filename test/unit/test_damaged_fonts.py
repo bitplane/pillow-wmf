@@ -85,7 +85,7 @@ def test_damaged_outline_fonts_are_refused_with_one_error(name, tmp_path):
 
 def test_a_damaged_count_of_strikes_ends_with_the_table():
     data = (FONTS / "broken/strikes-drawn.ttf").read_bytes()
-    assert FontFace(patched(data, b"EBLC", 4, b"\xff\xff\xff\xff")).strike_ems >= FontFace(data).strike_ems
+    assert FontFace(patched(data, b"EBLC", 4, b"\xff\xff\xff\xff")).strike_sizes == FontFace(data).strike_sizes
 
 
 def test_a_file_that_cannot_be_read_is_no_damaged_font(tmp_path):

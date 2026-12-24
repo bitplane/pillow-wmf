@@ -448,6 +448,38 @@ def _shrunk_face():
     return glyphs(LARGE_ADVANCES), (with_strikes(strikes),)
 
 
+# The smooth faces (strike-smooth-*.ttf): strikes of 1 or 4 bits a pixel at 12, 18 and 22 pixels per em, that of 12
+# lent by EBSC to 16, in faces whose gasp table is absent, of version 0, or of version 1 without and with
+# SYMMETRIC_SMOOTHING. A has a bitmap in each strike and B in none. Both outlines are a box from 130 units below the
+# baseline to 470 above it, whose horizontal edges fall between pixels at all those ems and at 13. The strikes have
+# the outlines' own advances.
+SMOOTH_STRIKES = (12, 18, 22)
+SMOOTH_DEPTHS = (1, 4)
+# File name suffix -> the family's, the version of the gasp table and its flags at every size.
+SMOOTH_GASPS = {
+    "no-gasp": ("No Gasp", None, 0),
+    "gasp-0": ("Gasp 0", 0, 0x3),
+    "gasp-1": ("Gasp 1", 1, 0x7),
+    "symmetric": ("Symmetric", 1, 0xF),
+}
+
+
+def _smooth_face(depth, version, flags):
+    def strike(ppem):
+        level = 2**depth - 1
+        rows = tuple(tuple(level * (pixel == "#") for pixel in row) for row in STAIRCASE)
+        image = Image(rows, 0, 6, outline_pixels(500, ppem))
+        return Strike(ppem, (Subtable(1, 1, {"A": image, "B": None}),), depth, (ppem * 4 // 5, -(ppem // 5)))
+
+    def gasp(font):
+        if version is not None:
+            font["gasp"] = _table("gasp", struct.pack(">4H", version, 1, 0xFFFF, flags))
+
+    letters = {name: (ord(name), 500, (100, -130, 400, 470)) for name in "AB"}
+    scales = (Scale((16, 16), (12, 12), (12, -3)),)
+    return glyphs({}) | letters, (with_strikes(tuple(map(strike, SMOOTH_STRIKES)), scales), gasp)
+
+
 # File name -> family, and the glyphs and changes for broken_fonts.font_bytes.
 STRIKES = {
     "strike-scaled.ttf": ("Pillow WMF Strike Scaled", *_scaled_face()),
@@ -460,6 +492,11 @@ STRIKES = {
     "strike-depth-pair.ttf": ("Pillow WMF Strike Depth Pair", *_pair_face()),
     "strike-large.ttf": ("Pillow WMF Strike Large", *_large_face()),
     "strike-shrunk.ttf": ("Pillow WMF Strike Shrunk", *_shrunk_face()),
+    **{
+        f"strike-smooth-{depth}-{suffix}.ttf": (f"Pillow WMF Smooth {depth} {family}", *_smooth_face(depth, *gasp))
+        for depth in SMOOTH_DEPTHS
+        for suffix, (family, *gasp) in SMOOTH_GASPS.items()
+    },
 }
 
 
@@ -666,6 +703,25 @@ def cleartype_rows_sheet():
     return runs
 
 
+def cleartype_strikes_sheet():
+    """AB in the smooth faces, transparent on white, a row of 16 pixels each: those with strikes of one bit, without
+    a gasp table, with one of version 0, and with one of version 1 without and with SYMMETRIC_SMOOTHING, then those
+    with strikes of 4 bits. At CLEARTYPE quality at ems of 12 (a strike's), 13 (none's), 16 (lent by EBSC), 18 and 22
+    (strikes'), then at CLEARTYPE_NATURAL at 12 and 18.
+
+    It tells whether a strike, of the glyph drawn or of another, has GDI keep ClearType ink to whole rows."""
+    runs = []
+    for row, (depth, suffix) in enumerate((depth, suffix) for depth in SMOOTH_DEPTHS for suffix in SMOOTH_GASPS):
+        x = 1
+        for height, quality in (
+            *((height, CLEARTYPE) for height in (12, 13, 16, 18, 22)),
+            *((height, CLEARTYPE_NATURAL) for height in (12, 18)),
+        ):
+            runs.append(Run(x, 12 + 16 * row, f"smooth-{depth}-{suffix}", height, "AB", quality=quality))
+            x += height + 2
+    return runs
+
+
 COS30, SIN30 = 0.8660254037844386, 0.5
 LAYOUT_RTL = 1
 
@@ -837,6 +893,7 @@ SHEETS = {
     "formats": formats_sheet,
     "depths": depths_sheet,
     "cleartype-rows": cleartype_rows_sheet,
+    "cleartype-strikes": cleartype_strikes_sheet,
     "checks": checks_sheet,
     "shrunk": shrunk_sheet,
 }
