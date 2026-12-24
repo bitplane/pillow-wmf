@@ -177,10 +177,11 @@ def glyphs(strike, shaper, text):
     script = (shaper.substitutions or shaper.positions).script
     if script == "sinh":
         return sinhala(strike, shaper, text)
-    if script in ("khmr", "mym2", "mymr"):
+    if script in ("khmr", "mym2", "mymr", "hang"):
         from . import gdi_syllables
 
-        return (gdi_syllables.khmer if script == "khmr" else gdi_syllables.myanmar)(strike, shaper, text)
+        engines = {"khmr": gdi_syllables.khmer, "hang": gdi_syllables.hangul}
+        return engines.get(script, gdi_syllables.myanmar)(strike, shaper, text)
     return indic(strike, shaper, text)
 
 

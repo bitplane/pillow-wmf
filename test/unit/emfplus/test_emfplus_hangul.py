@@ -61,14 +61,24 @@ def test_classes():
     ],
 )
 def test_clusters(text, expected):
-    assert clusters(text) == expected
+    assert [(shown.character, shown.feature, shown.begins) for shown in clusters(text)] == expected
 
 
-@pytest.mark.parametrize("text", [GA + "〮", "〯", L + V + "〮", OLD_L + OLD_V + "〯", "-〮"])
-def test_tone_marks_are_a_callers_error(text):
-    """Tone marks never reach the engine, see ``test_playback_never_gives_the_engine_a_tone_mark``."""
-    with pytest.raises(ValueError, match="tone marks"):
-        clusters(text)
+@pytest.mark.parametrize(
+    ("text", "expected", "sources"),
+    [
+        (GA + "\u302e", "\u302e" + GA, [1, 0]),
+        (OLD_L + OLD_V + "\u302f" + GA, "\u302f" + OLD_L + OLD_V + GA, [2, 0, 1, 3]),
+        ("-" + ACUTE + "\u302e", "\u302e-" + ACUTE, [2, 0, 1]),
+        # Modern jamo carry none, nor does what already has one.
+        (L + V + "\u302e", L + V + "\u302e" + CIRCLE, [0, 1, 2, 2]),
+        (GA + "\u302e\u302f", "\u302e" + GA + "\u302f" + CIRCLE, [1, 0, 2, 2]),
+    ],
+)
+def test_tone_marks_go_before_what_carries_them(text, expected, sources):
+    shown = clusters(text)
+    assert "".join(one.character for one in shown) == expected
+    assert [one.source for one in shown] == sources
 
 
 @pytest.fixture(scope="module")
@@ -113,7 +123,7 @@ TONED = (
 def test_playback_never_gives_the_engine_a_tone_mark(monkeypatch):
     """``DrawString`` puts Hangul's tone marks in runs of the script of ideographs, whatever comes before or after
     them: in both directions and vertical text, with digits substituted, hotkeys hidden, and with and without fonts
-    falling back. ``DrawDriverString`` shapes nothing. So the engine's guards for tone marks are no refusals."""
+    falling back. ``DrawDriverString`` shapes nothing. Only GDI's text has them there."""
     given = []
     monkeypatch.setattr(hangul, "clusters", lambda text: given.append(text) or clusters(text))
     faces = [FontFace.from_path(FONT.parent / name) for name in ("hangul.ttf", "hangul-more.ttf")]

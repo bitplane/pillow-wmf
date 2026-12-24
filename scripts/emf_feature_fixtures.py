@@ -3182,7 +3182,7 @@ def khmer(d):
     """
     face = "Pillow WMF Syllables"
     ka, da, ro, coeng, e, oe, aa, i, u, au = "\u1780\u178a\u179a\u17d2\u17c1\u17be\u17b6\u17b7\u17bb\u17c5"
-    nikahit, reahmuk, triisap, robat, one = "\u17c6\u17c7\u17ca\u17cc\u17e1"
+    nikahit, reahmuk, triisap, robat = "\u17c6\u17c7\u17ca\u17cc"
     zwnj, zwj = "\u200c\u200d"
     signs = f"{da}{e}{ka}{e}{da}{oe}{ka}{aa}{da}{au}{ro}{i}"
     subscripts = f"{da}{coeng}{ka}{da}{coeng}{ro}{da}{coeng}{da}{ro}{coeng}{ro}{e}"
@@ -3190,7 +3190,7 @@ def khmer(d):
     marks = f"{da}{u}{nikahit}{ro}{triisap}{i}{da}{robat}{e}{reahmuk}{ka}{u}{i}"
     wrong = f"{coeng}{ka} {i} {da}{i}{i} {e}{aa} {da}{coeng}"
     joiners = f"{da}{zwnj}{coeng}{ka}{da}{coeng}{zwj}{ro}{e}{zwnj}{aa}"
-    mixed = f"A{da}{e}3{da}{coeng}{ro}{one}{ka}{oe}A"
+    mixed = f"A{da}{e}3{da}{coeng}{ro}3{ka}{oe}A"
     rows = signs, subscripts, stacked, marks, wrong, joiners, mixed
     script_cells(
         d,
@@ -3253,6 +3253,7 @@ def old_hangul(d):
             ((more, f"{old}{vowel} {kiyeok}{a}A", SPREAD), (more, ancient, ON_A_SLOPE)),
             ((sinhala, signs), (sinhala, signs, SPACED)),
             ((sinhala, more_signs), (sinhala, more_signs, SPACED)),
+            ((face, "\uac00\ub098 \uac00A"), (more, f"\u202e{old}{vowel}{tone}\uac00{old}A")),
         ),
     )
 

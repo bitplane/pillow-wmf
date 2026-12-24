@@ -73,7 +73,24 @@ BLOCKS = {
         *(0x302A, 0x302D, 0x302E, 0x302F, 0x3164, 0xFFA1),
     ),
 }
-ELSEWHERE = (0xA0, 0x2D, 0x34F, 0x301, 0x200B, 0x200E, 0x200F, 0x2010, 0x2060, 0xFEFF, 0x25CB, 0xD7, 0x964, 0xFE00)
+ELSEWHERE = (0xA0, 0x2D, 0x34F, 0x301, 0x200B, 0x200E, 0x200F, 0x2010, 0x2060, 0xFEFF, 0x25CB, 0xD7, 0x964)
+ELSEWHERE += (0xFE00, 0xFE01, 0xFE0F)
+MYANMAR_SIGNS = "\u1039\u103a\u103b\u103c\u103d\u103e\u1031\u102c\u102d\u102f\u1032\u1036\u1037\u1038\u200d"
+SINHALA_SIGNS = "\u0dca" + "".join(map(chr, range(0xDCF, 0xDE0))) + "\u0d82\u0d83\u200d"
+# What to put in every order after each of some beginnings, and how many.
+SEQUENCES = {
+    KHMER: ((("\u1780",), "\u17d2\u178a\u17c1\u17be\u17b6\u17b7\u17bb\u17c6\u17c7\u17ca\u17cc\u200d", 4),),
+    MYANMAR: (
+        (("\u1000", "\u1004", "\u102c"), MYANMAR_SIGNS, 3),
+        (("\u1000\u102c", "\u1000\u1031"), MYANMAR_SIGNS, 3),
+    ),
+    SINHALA: (
+        (tuple(map(chr, range(0xD85, 0xD97))), SINHALA_SIGNS, 1),
+        (("\u0d85", "\u0d8b", "\u0d9a", "-", "\xd7"), SINHALA_SIGNS, 2),
+        (("\u0d9a",), "\u0dca\u0dcf\u0dd2\u0dd4\u0dd9\u0ddc\u0ddf\u0d82\u0d83\u200d", 4),
+    ),
+    HANGUL: ((("-", "\xd7", "\xa0", "\u25cc", "\uac00"), "\u0301\u302e\u1100\u1161\u200d\ufe00", 3),),
+}
 
 
 def fonts():
@@ -109,6 +126,9 @@ def texts(alphabets):
             found.update(dict.fromkeys(map("".join, product(alphabet + COMMON, repeat=length))))
         found.update(dict.fromkeys(random_texts(alphabet, 490, 5000, 4, 10)))
         found.update(dict.fromkeys(random_texts(alphabet, 491, 100, 2, 6, "\u202e")))
+        for beginnings, signs, longest in SEQUENCES.get(alphabet, ()):
+            for beginning, length in product(beginnings, range(1, longest + 1)):
+                found.update(dict.fromkeys(beginning + "".join(parts) for parts in product(signs, repeat=length)))
         # Every character of the blocks between a letter and each other one, most of which the font has no glyph for.
         letter = alphabet[0]
         for code in (*BLOCKS.get(alphabet, ()), *ELSEWHERE):
@@ -181,6 +201,7 @@ def main():
         ("old-myanmar", syllable_font.OLD_MYANMAR, "\u1000\u1039\u1031\u102d\u102e\u1041\u1042 3A"),
         ("hangul", kerning_font.HANGUL, "\u1100\u1161\u11a8\u1102\u1163\uac00\uac01\u302e A"),
         ("plain-scripts", indic_font.PLAIN_SCRIPTS, "\u1100\u1161\u11a8\uac00 A"),
+        ("other-scripts", syllable_font.OTHER_SCRIPTS, "\u1100\u1161\u1113\u1176\uac00\u302e\u200d A"),
     )
     rows = fonts()
     names = dict.fromkeys(f"{name}.ttf" for name, *_ in (*rows, *lacking))

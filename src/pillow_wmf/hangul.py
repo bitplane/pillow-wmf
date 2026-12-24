@@ -6,9 +6,10 @@ and perhaps trailing jamo, is one cluster instead. The font's features
 ``ljmo``, ``vjmo`` and ``tjmo`` then apply to its three parts. A combining mark
 that nothing carries stands on a dotted circle, U+25CC. A dash or another
 character of ``BASES`` carries the marks after it, and what follows them begins
-a cluster of its own. Hangul's tone marks never come here: ``DrawString`` keeps
-them in runs of their own, and ``DrawDriverString`` shapes nothing. The engine's
-rules for them are left out, and a caller that gives it one has made an error.
+a cluster of its own. A tone mark after a syllable, a cluster of jamo or a base
+is shown before it, and one that has none of these before it carries a dotted
+circle. In EMF+ files only runs of GDI's text have them here: ``DrawString``
+keeps them in runs of their own, and ``DrawDriverString`` shapes nothing.
 
 A state machine reads one character after another. ``TABLE`` has the
 transitions as data: for each state and class of character the next state, the
@@ -16,6 +17,7 @@ action, and whether the character is taken or read again in the next state.
 """
 
 from enum import IntEnum
+from typing import NamedTuple
 
 from .shaping import CIRCLE
 
@@ -128,7 +130,6 @@ TABLE = {
     ),
 }
 FEATURES = (None, "ljmo", "vjmo", "tjmo")
-TONES = "tone marks of Hangul are runs of their own and never reach the engine for Hangul"
 
 
 def kind(character: str) -> Kind:
@@ -157,40 +158,47 @@ def kind(character: str) -> Kind:
     return Kind.OTHER
 
 
-def clusters(text: str) -> list[tuple[str, str | None, bool]]:
-    """What the engine shapes: each character, with a dotted circle where one is added, its feature, and whether
-    it begins a cluster."""
+class Shown(NamedTuple):
+    """A character that the engine shapes."""
+
+    character: str
+    source: int  # The place in the text of the character, or of the mark that a dotted circle is for.
+    begins: bool  # Whether it begins a cluster.
+    feature: str | None = None
+
+
+def clusters(text: str) -> list[Shown]:
+    """What the engine shapes, in the order that it shows it in."""
     result, state, taken, waiting, base = [], State.START, 0, 0, None
+
+    def show(first, features=FEATURES[:1]):
+        """A cluster of characters from ``first`` on, after the tone mark that has just been taken, if one was."""
+        places = [*range(taken - toned, taken), *range(first, first + len(features))]
+        for at, place in enumerate(places):
+            result.append(Shown(text[place], place, at == 0, features[at - toned] if at >= toned else None))
+
     while True:
         found = Kind.END if taken == len(text) else kind(text[taken])
         state, action, takes = TABLE[state][found]
         takes = takes and found != Kind.END
         taken += takes
+        toned = int(takes and found == Kind.TONE)
         if action == Action.SEPARATE:
             count = waiting + takes
-            result += [(text[at], None, True) for at in range(taken - count, taken)]
+            result += [Shown(text[at], at, True) for at in range(taken - count, taken)]
             waiting = 0
         elif action == Action.ALONE:
-            result.append((text[taken - 1], None, True))
+            result.append(Shown(text[taken - 1], taken - 1, True))
         elif action == Action.CIRCLED:
-            if found == Kind.TONE:
-                raise ValueError(TONES)
-            result += [(CIRCLE, None, True), (text[taken - 1], None, False)]
+            pair = (text[taken - 1], CIRCLE) if toned else (CIRCLE, text[taken - 1])
+            result += [Shown(character, taken - 1, at == 0) for at, character in enumerate(pair)]
         elif action == Action.BASE_BEGINS:
             base = taken - 1 if base is None else base
         elif action == Action.BASE_ENDS:
-            if found == Kind.TONE:
-                raise ValueError(TONES)
-            result += [(text[at], None, at == base) for at in range(base, taken)]
+            show(base, FEATURES[:1] * (taken - toned - base))
             base = None
         elif action == Action.JAMO_END:
-            if found == Kind.TONE:
-                raise ValueError(TONES)
-            first = taken - waiting - takes
-            if waiting == 1:
-                result.append((text[first], None, True))
-            else:
-                result += [(text[first + at], FEATURES[at + 1], at == 0) for at in range(waiting)]
+            show(taken - waiting - takes, FEATURES[:1] if waiting == 1 else FEATURES[1 : waiting + 1])
             waiting = 0
         elif action == Action.WAIT:
             waiting += 1

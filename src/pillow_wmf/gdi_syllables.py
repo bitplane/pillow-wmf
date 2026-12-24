@@ -1,20 +1,22 @@
-"""What Uniscribe's engines for Khmer and Myanmar make of the items that GDI text has of them.
+"""What Uniscribe's engines for Khmer, Myanmar and Hangul make of the items that GDI text has of them.
 
-GDI+'s engines for both (``shaped_glyphs``) share the features, but not where
-clusters end, what gets a dotted circle nor the order of all glyphs. A
-character joins the cluster before it as long as the tables of states below
-allow it. Text without a letter to stand on has a circle.
+That for Hangul is GDI+'s (``hangul``). GDI+'s engines for the other two
+(``shaped_glyphs``) share the features, but not where clusters end, what gets a
+dotted circle nor the order of all glyphs. A character joins the cluster before
+it as long as the tables of states below allow it. Text without a letter to
+stand on has a circle.
 """
 
 from itertools import accumulate
 
 from .gdi_indic import CIRCLE, IGNORED, JOINERS, ZWJ, ZWNJ, kinds_of, placed_glyphs, walked
+from .hangul import clusters as hangul_clusters
 from .opentype import Entry
 from .scripts import KHMER
 from .shaped_glyphs import ENGINES, EVERY, FORMATTING, Shown
 from .uniscribe import CHARACTER
 
-_ZERO_WIDTH_SPACE = "\u200b"
+_ZERO_WIDTH_SPACE, _VARIATION = "\u200b", "\ufe00"
 
 # Consonants C, other letters V, vowel signs before the consonant l, above t, below b and after it r, signs above m, x and k,
 # after v and any others o, and the coeng H, which puts the next letter below the one before.
@@ -158,11 +160,7 @@ def khmer(strike, shaper, text):
             below = True
     shown = [first + rest for first, rest in found]
     glyphs, starts = _shaped(strike, shaper, shown, numbers, across=_KHMER_ENGINE.across, hides=JOINERS)
-    # Justified text and explicit advances widen the last glyph of each cluster but the last one.
-    ends = {end - 1 for end in accumulate(map(len, shown[:-1]))}
-    for glyph in glyphs:
-        glyph.kind = CHARACTER if glyph.cluster in ends else 0
-    return glyphs, starts
+    return _wide_ends(glyphs, shown), starts
 
 
 def myanmar(strike, shaper, text):
@@ -181,6 +179,21 @@ def myanmar(strike, shaper, text):
         found[-1].append(("" if kind == "r" and after not in ("ra", "end") else kind, Shown(text[at], at)))
     shown = [[item for _, item in (cluster if older else _in_order(cluster))] for cluster in found]
     return _shaped(strike, shaper, shown, numbers, _MYANMAR_WITHIN, _MYANMAR_ACROSS, FORMATTING)
+
+
+def hangul(strike, shaper, text):
+    """As ``khmer``, for Hangul: old syllables of jamo, and tone marks, which are shown before their syllable."""
+    # A variation selector goes with the character before it, and nothing else notices it.
+    kept = [at for at, character in enumerate(text) if not at or character != _VARIATION]
+    found, cluster_of = [], {}
+    for character, source, begins, feature in hangul_clusters("".join(text[at] for at in kept)):
+        if begins:
+            found.append([])
+        cluster_of[kept[source]] = len(found) - 1
+        found[-1].append(Shown(character, kept[source], feature=feature))
+    numbers = [cluster_of[at] for at in accumulate(range(len(text)), lambda last, at: at if at in cluster_of else last)]
+    glyphs, starts = _shaped(strike, shaper, found, numbers, across=(shaper.substitutions.FEATURES,), wide=False)
+    return _wide_ends(glyphs, found), starts
 
 
 def _in_order(cluster):
@@ -203,8 +216,19 @@ def _in_order(cluster):
     return early + rest
 
 
-def _shaped(strike, shaper, found, numbers, within=(), across=(), hides=()):
-    """The glyphs of clusters that are in order, and the first one of each character's, by the ``numbers`` of these."""
+def _wide_ends(glyphs, found):
+    """The glyphs, of which justified text and explicit advances widen the last one of each cluster but the last."""
+    ends = {end - 1 for end in accumulate(map(len, found[:-1]))}
+    for glyph in glyphs:
+        glyph.kind = CHARACTER if glyph.cluster in ends else 0
+    return glyphs
+
+
+def _shaped(strike, shaper, found, numbers, within=(), across=(), hides=(), wide=True):
+    """The glyphs of clusters that are in order, and the first one of each character's, by the ``numbers`` of these.
+
+    A zero-width space is a blank, as ``wide`` as a space or without a width.
+    """
     layout, entries, shown = shaper.substitutions, [], []
     for items in found:
         cluster = []
@@ -231,7 +255,7 @@ def _shaped(strike, shaper, found, numbers, within=(), across=(), hides=()):
     for entry, glyph in zip(entries, glyphs, strict=True):
         character = shown[entry.cluster].character
         if character == _ZERO_WIDTH_SPACE:
-            glyph.glyph, glyph.advances = blank, True
+            glyph.glyph, glyph.advances = blank, wide
         elif glyph.glyph in hidden or character in JOINERS:
             glyph.glyph = blank
     return glyphs, starts

@@ -342,6 +342,7 @@ _ITEMS |= {
     "sinh": (("sinh",), LAYOUTS[SINHALA].layouts),
     "khmr": (("khmr",), LAYOUTS[KHMER].layouts),
     "mym2": (("mym2", "mymr"), (_MyanmarSubstitutions, _UniversalPositions)),
+    "hang": (("hang",), (_HangulSubstitutions, None)),
 }
 
 
@@ -692,10 +693,8 @@ def _from_shown(
 def _hangul(text: str) -> Iterator[Shown]:
     """Clusters and dotted circles of the engine for Hangul, which composes nothing. Its features for jamo apply
     only to the jamo that it gives them to."""
-    at = 0
-    for character, feature, begins in hangul.clusters(text):
-        yield Shown(character, at, not begins, feature)
-        at += character == text[at]  # A dotted circle comes from the mark after it.
+    for character, source, begins, feature in hangul.clusters(text):
+        yield Shown(character, source, not begins, feature)
 
 
 def _clustered(text: str, engine: _Engine) -> Iterator[Shown]:

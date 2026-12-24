@@ -11,7 +11,7 @@ and one glyph with the letter that comes first in the alphabet, and letters that
 with the earlier lookup.
 
 ``OTHER_SCRIPTS`` has two letters and a sign of many scripts, which become a ligature if the script is shaped at all,
-and Khmer and Myanmar without any rules.
+and Khmer, Myanmar and Hangul without any rules.
 """
 
 from kerning_font import FONTS, font_bytes
@@ -286,7 +286,9 @@ SCRIPTS = {
 def other_scripts():
     glyphs = COMMON | {
         name: glyph for name, glyph in (KHMER | MYANMAR).items() if glyph[0] is not None
-    }  # without rules for these two
+    }  # without rules for these two, nor for the Hangul below
+    for place, character in enumerate("\u1100\u1161\u1113\u1176\uac00\u302e"):
+        glyphs[f"u{ord(character):04X}"] = ord(character), 510 + 10 * place, (40, 0, 460, 600 - 40 * place)
     lines, joined, forms = ["languagesystem DFLT dflt;"], [], {"init": [], "medi": [], "fina": []}
     for tag, (one, two, sign) in SCRIPTS.items():
         a, b = f"u{one:04X}", f"u{two:04X}"

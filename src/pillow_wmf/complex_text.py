@@ -547,7 +547,7 @@ ENGINES = {
     "LAO": _Engine("lao ", _apart("lao"), Without.ENGINE),
     **{
         script: _Engine(tag, _syllable_glyphs, Without.OWN, syllables=True)
-        for script, tag in (*_INDIAN.items(), (SINHALA, "sinh"), (KHMER, "khmr"), (MYANMAR, "mym2"))
+        for script, tag in (*_INDIAN.items(), (SINHALA, "sinh"), (KHMER, "khmr"), (MYANMAR, "mym2"), (HANGUL, "hang"))
     },
 }
 
@@ -660,6 +660,8 @@ class ComplexRun:
             fallback = self.fallback
             strike = fallback or strike
             shaper = engine and fallback and engine.shaper(fallback.face)
+        if backward and script == HANGUL and shaper:
+            backward = False  # Its engine shows the item from left to right all the same.
         if backward:
             text = "".join(map(mirrored, text))
         if shaper or (engine and engine.without == Without.ENGINE):
@@ -672,7 +674,7 @@ class ComplexRun:
             backward
             or script in (COMMON, *_DIGITS)
             or "latn" in strike.face.substituted_scripts
-            or any(map(zero_width, text))
+            or any(zero_width(character) or _is_mark(character) for character in text)
         ):
             return self._shape_plain(strike, text, indices, backward)
         return self._shape_raw(strike, text, indices)
@@ -732,6 +734,8 @@ class ComplexRun:
                 widths[index] = 0
         # A joiner passes its explicit advance on; a control character keeps it.
         kinds = [0 if mark or (blank and not control) else CHARACTER for mark, blank in zip(marks, blanks, strict=True)]
+        if combining(text[0]):
+            kinds[0] = CHARACTER  # It has no letter whose advance it could share.
         starts = list(range(len(text)))
         for index, character in enumerate(text):
             if index and combining(character):
