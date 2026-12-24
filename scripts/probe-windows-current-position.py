@@ -178,7 +178,7 @@ def run_cases():
     calls["polyline"] = lambda dc, *values: lines(dc, list(zip(values[::2], values[1::2], strict=True)))
 
     def shaped(units, face, dc, height, x, y, options=0):
-        recording["text_font"](dc, height, face)
+        recording["text_font"](dc, height, face, charset=cases["CHARSETS"].get(face, 0))
         recording["wide"](dc, x, y, units, options, glyphs=True)
 
     for name, (characters, face) in cases["SHAPED"].items():
@@ -257,7 +257,7 @@ def run_cases():
     output = Path("current-position")
     output.mkdir(exist_ok=True)
     try:
-        with fonts(recording["FONTS"]):
+        with fonts([*recording["FONTS"], *sorted(recording["FONTS"][0].parent.glob("bidi-*.fon"))]):
             for case in cases["CASES"]:
                 steps = list(parse(case))
                 bracketed = cases["bracketed"](steps)

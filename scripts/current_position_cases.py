@@ -78,6 +78,8 @@ REFLECTED = (
     f"{PAGE}; scale_viewport_extent -1 1 -1 1; set_viewport_origin 100 100",
 )
 UNIVERSAL = "Pillow WMF Universal Syllables"
+RASTER, VECTOR = "Pillow WMF Bidi Raster", "Pillow WMF Bidi Vector"
+CHARSETS = {RASTER: 177, VECTOR: 177}  # The others are asked for by name alone.
 # A text or two of each family of scripts, and the face that draws it: letters that join, marks on them, vowels that go
 # before their consonant or on both sides of it, ligatures and conjuncts, spaces, digits, and letters above U+FFFF.
 SHAPED = {
@@ -114,6 +116,10 @@ SHAPED = {
     "tibetan": ("\u0f40\u0f8d\u0f71\u0f41\u0f7f\u0f0b\u0f42", UNIVERSAL),
     "chakma": ("\U00011107\U0001112c\U00011107\U00011133\U00011108 \U00011109\U00011127", UNIVERSAL),
     "astral_plain": ("\U0001e922\U0001e944\U0001e923", "Pillow WMF Plain Universal"),
+    "raster": ("\u05d1\u05b8\u05d0 \u05d0\u05bc\u05d1", RASTER),
+    "raster_mixed": ("1\u05d0\u05bc A\u05d1\u05b7", RASTER),
+    "vector": ("\u05d1\u05b8\u05d0 \u05d0\u05bc\u05d1", VECTOR),
+    "vector_mixed": ("1\u05d0\u05bc A\u05d1\u05b7", VECTOR),
 }
 LAST = tuple(use for name, use in USE.items() if name != "text")
 RANDOM = (
@@ -261,7 +267,7 @@ CASES = list(
             # the transform, so that the turned ones have heights of their own.
             *(
                 join(before, f"{name} {after}")
-                for name, (characters, _) in SHAPED.items()
+                for name, (characters, face) in SHAPED.items()
                 for before, after in (
                     ("", "-20 4 40"),
                     ("", "-43 4 60"),
@@ -271,17 +277,19 @@ CASES = list(
                     (PAGE, "-23 4 40"),
                     (join(ADVANCED, TURN), "-26 14 40"),
                 )
+                if TURN not in before or face != RASTER  # Windows takes another font for a turned bitmap one.
             ),
             # The position it leaves, in units of the page or exact.
             *(
                 join(mode, "set_text_alignment 1; move_to 5 40", f"{name} {height} 0 0", change, "line_to 50 60")
-                for name in SHAPED
+                for name, (_, face) in SHAPED.items()
                 for mode, height, change in (
                     ("", -21, "set_viewport_origin 7 4"),
                     (PAGE, -21, "set_viewport_origin 7 4"),
                     (ADVANCED, -22, TURN),
                     (join(ADVANCED, TURN), -24, "set_world_transform 1 0 0 1 7 3"),
                 )
+                if TURN not in mode or face != RASTER
             ),
             # Centred, right-aligned and with only the bit that these two don't share.
             *(
