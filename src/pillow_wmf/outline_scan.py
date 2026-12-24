@@ -49,14 +49,14 @@ def raw_contours(outline, pieces=8):
     """Contours of notional (point, on-curve) pairs as the font stores them.
 
     CFF outlines' cubic arcs become ``pieces`` on-curve lines each, so that every
-    later stage sees TrueType's quadratic contours.
+    later stage sees TrueType's quadratic contours. With 0 they stay arcs, for ``arc_lines``.
     """
     points, tags, ends = outline.points, outline.tags, outline.contours
     start = 0
     for end in ends:
         raw = [(points[i], tags[i] & 3) for i in range(start, end + 1)]
         start = end + 1
-        if any(tag == 2 for _, tag in raw):
+        if pieces and any(tag == 2 for _, tag in raw):
             raw = cubic_lines(raw, partial(_even_steps, pieces))
         if raw:
             yield [(point, tag & 1) for point, tag in raw]
@@ -68,6 +68,11 @@ def _even_steps(pieces, p0, p1, p2, p3):
         t = Fraction(step, pieces)
         s = 1 - t
         yield tuple(s**3 * p0[k] + 3 * s * s * t * p1[k] + 3 * s * t * t * p2[k] + t**3 * p3[k] for k in (0, 1))
+
+
+def arc_lines(contour, pieces: int):
+    """A contour of (point, on-curve) pairs whose other points are those of cubic arcs, each arc in that many lines."""
+    return cubic_lines([(point, 1 if on else 2) for point, on in contour], partial(_even_steps, pieces))
 
 
 def cubic_lines(raw, divided):

@@ -169,10 +169,10 @@ class OutlineFont:
             raise UnrealizedFont(f"Glyph {index} has no outline: {error}") from error
         return index, face.glyph.outline
 
-    def _device_contours(self, index, *, arcs=False, bold=None):
+    def _device_contours(self, index, *, arcs=False, bold=None, cubic=False):
         """The glyph drawn, its contours of (point, on-curve) pairs in 26.6 device units, and whether they keep
         the font's orientation. With ``arcs`` they are to be filled as an outline, not scanned. ``bold`` says whether
-        simulated bold moves the points, which it does unless it widens the bitmap.
+        simulated bold moves the points, which it does unless it widens the bitmap. ``cubic`` arcs are not made lines.
         """
         with self._lock:
             index, outline = self._loaded_outline(index)
@@ -180,7 +180,8 @@ class OutlineFont:
             if scale is None or not outline.n_contours:
                 return index, [], True
             offsets = self._component_offsets(index, scale)
-            raw, parts = design_contours(self._ft_face(), index, self.composites, offsets, 64 if arcs else self.pieces)
+            pieces = 0 if cubic else 64 if arcs else self.pieces
+            raw, parts = design_contours(self._ft_face(), index, self.composites, offsets, pieces)
         stage = offset_contours(raw, scale, offsets)
         if scale.fitted and not arcs:
             _mirror(stage, parts, scale, offsets)
