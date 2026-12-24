@@ -4,8 +4,8 @@ The same as ``missing_accent_cases`` in every name that ``probe-windows-missing-
 fonts have a letter or the space as their default character. A stand-in draws each control character as a box of its
 own, or has none of them and a linked font has. ``beside`` has another stand-in, for Windows' own font for Hangul.
 
-That one changes how Windows sizes kana, so their pictures here are no reference: beside it a letter comes from a font of
-the size that Windows first takes, where with its own fonts it asks for a third, as high as the cell of the text.
+The pictures of kana here are no reference. Windows took them from a font of the second size it asked for, where with its
+own fonts, and in the run without that other stand-in, it asked for a third, as high as the cell of the text.
 """
 
 from functools import cache
