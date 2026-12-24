@@ -461,6 +461,10 @@ def test_bitmap_brush_pens_fail_creation():
         {"style": 0x00000000, "width": 1, "color": 0, "brush_style": 2, "hatch": 1},  # Cosmetic, hatched.
         {"style": 0x00010008, "width": 3, "color": 0},  # Geometric alternate.
         {"style": 0x00000007, "width": 1, "color": 0},  # User style without entries.
+        {"style": 0x00000000, "width": 1, "color": 0, "brush_style": 1},  # Cosmetic, hollow.
+        {"style": 0x00000001, "width": 1, "color": 0, "brush_style": 1},
+        {"style": 0x00000006, "width": 1, "color": 0},  # Cosmetic, inside frame.
+        {"style": 0x00010000, "width": 3, "color": 0, "brush_style": 4},
     ],
 )
 def test_extended_pens_that_cannot_be_created(pen):
@@ -469,6 +473,17 @@ def test_extended_pens_that_cannot_be_created(pen):
 
     context = RasterContext(4, 4)
     assert context.is_null_object(context.ext_create_pen(**pen))
+
+
+@pytest.mark.parametrize("brush_style", range(7))
+def test_a_cosmetic_null_pen_is_made_whatever_its_brush(brush_style):
+    from pillow_wmf.bitmap import RGBBitmap, encode_dib24
+    from pillow_wmf.raster import RasterContext
+
+    context = RasterContext(4, 4)
+    bitmap = encode_dib24(RGBBitmap(1, 1, bytes(3))) if brush_style in (3, 5, 6) else None
+    made = context.ext_create_pen(style=5, width=1, color=0, brush_style=brush_style, bitmap=bitmap)
+    assert context.is_null_object(made) == (brush_style == 4)
 
 
 def widened(style, width=5):

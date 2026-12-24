@@ -21,6 +21,8 @@ from ..constants import (
     ALTERNATE,
     BLACKONWHITE,
     BS_DIBPATTERN,
+    BS_DIBPATTERNPT,
+    BS_PATTERN,
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
     ETO_NO_RECT,
@@ -64,21 +66,25 @@ from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, RecordType
 from .dib import (
     DEFAULT_MEMORY_BITMAP,
     DIB_PAL_INDICES,
+    DIB_RGB_COLORS,
     UNREAD_BITMAP,
     Fails,
     complete_dib,
     compression_of,
     dib_header,
     dib_height,
+    has_two_bits,
     info_header,
+    is_device_header,
     mask_dib,
     mono_pattern,
+    mono_pen_dib,
     pen_dib,
     record_dib,
     scan_band,
     source_dib,
 )
-from .file import Metafile
+from .file import VERSION, Metafile
 from .objects import region_rectangles
 from .records import UnknownRecord, interpret_record, record_type
 from .transform import PlaybackTransform, frame_pixels, natural_size
@@ -152,19 +158,15 @@ def _create_font(record):
 
 
 def _source_blit(record):
-    if not record.bitmap_size:
-        # A recorded PatBlt is a BitBlt without a source bitmap.
-        # As a BitBlt, a source-less StretchBlt fills with the brush.
+    if not record.bitmap_size or not uses_source(record.rop):
+        # A recorded PatBlt is a BitBlt without a source bitmap. As a BitBlt, a source-less StretchBlt fills with the
+        # brush. A bitmap that the operation does not read may hold anything, and have any transform.
         yield from _pat_blt(record)
         return
     stretch = isinstance(record, bitmaps.StretchBlt)
     width, height = (record.src_width, record.src_height) if stretch else (record.width, record.height)
     source = _source_rectangle(record, record.src_x, record.src_y, width, height)
     if source is None:
-        return
-    if not uses_source(record.rop):
-        # Whatever its bitmap holds, which may be nothing that GDI can realize.
-        yield from _pat_blt(record)
         return
     arguments = {
         "x": record.x,
@@ -187,13 +189,13 @@ def _source_rectangle(record, x, y, width, height):
 
     Playback selects the bitmap into a DC with that world transform. Scales
     and mirrors give a bitmap-pixel rectangle with each edge rounded half up,
-    stretching the transfer; GDI refuses a rotated or sheared source DC, so
-    the record draws nothing and this returns None.
+    stretching the transfer; GDI refuses a rotated or sheared source DC and a
+    scale of 0, so the record draws nothing and this returns None.
     """
     m11, m12, m21, m22, dx, dy = (getattr(record, name) for name in bitmaps.SOURCE_XFORM)
     if (m11, m12, m21, m22, dx, dy) == IDENTITY:
         return x, y, width, height
-    if m12 or m21:
+    if m12 or m21 or not (m11 and m22):
         return None
     left, top = _source_edge(m11, x, dx), _source_edge(m22, y, dy)
     right, bottom = _source_edge(m11, x + width, dx), _source_edge(m22, y + height, dy)
@@ -206,8 +208,15 @@ def _source_edge(scale, value, offset):
     return math.floor(product + offset + 0.5)
 
 
+def _blend_source(record):
+    """The source rectangle of a blend. Its transform does not make up for recorded sizes that are negative."""
+    recorded = record.src_x, record.src_y, record.src_width, record.src_height
+    mapped = _source_rectangle(record, *recorded)
+    return mapped if mapped is None or min(recorded[2:]) >= 0 else recorded
+
+
 def _transparent_blt(record):
-    source = _source_rectangle(record, record.src_x, record.src_y, record.src_width, record.src_height)
+    source = _blend_source(record)
     if source is None:
         return
     arguments = {
@@ -227,7 +236,7 @@ def _gradient_fill(record):
 
 
 def _alpha_blend(record):
-    source = _source_rectangle(record, record.src_x, record.src_y, record.src_width, record.src_height)
+    source = _blend_source(record)
     if source is None:
         return
     bitmap = source_dib(record)
@@ -254,15 +263,19 @@ def _alpha_blend(record):
     yield "alpha_blend", arguments
 
 
-def _mask_blt(record):
+def _mask_blt(record, limit):
     source = (record.src_x, record.src_y, record.width, record.height)
     if record.bitmap_size:
-        source = _source_rectangle(record, *source)
-        if source is None:
-            return
+        mapped = _source_rectangle(record, *source)
+        if mapped is None:
+            # A source that is turned fails only where it is read, unlike one without a width or height.
+            flat = record.src_m11 * record.src_m22 == record.src_m12 * record.src_m21
+            if flat or record.mask_size or uses_source(record.rop & 0xFFFFFF):
+                return
+        source = mapped or source
     if not record.bitmap_size:
         bitmap = None
-    elif record.mask_size or uses_source(record.rop & 0xFFFFFF):
+    elif uses_source(record.rop & 0xFFFFFF) or (record.mask_size and uses_source(record.rop >> 8 & 0xFF0000)):
         bitmap = source_dib(record)
     else:
         bitmap = UNREAD_BITMAP  # The record's own may be damaged.
@@ -277,10 +290,9 @@ def _mask_blt(record):
         "src_y": source[1],
         "rop": record.rop,
         "source": bitmap,
-        "mask": mask_dib(record),
+        **mask_dib(record, limit),
         "mask_x": record.mask_x,
         "mask_y": record.mask_y,
-        "mask_usage": record.mask_usage,
         **sized,
     }
     yield "mask_blt", arguments
@@ -305,7 +317,7 @@ def _color_adjustment(record):
     yield "set_color_adjustment", arguments
 
 
-def _plg_blt(record):
+def _plg_blt(record, limit):
     if not record.bitmap_size:
         raise Fails
     rectangle = (record.src_x, record.src_y, record.src_width, record.src_height)
@@ -316,10 +328,9 @@ def _plg_blt(record):
         "points": ((record.x0, record.y0), (record.x1, record.y1), (record.x2, record.y2)),
         **dict(zip(("src_x", "src_y", "src_width", "src_height"), source, strict=True)),
         "source": source_dib(record),
-        "mask": mask_dib(record),
+        **mask_dib(record, limit),
         "mask_x": record.mask_x,
         "mask_y": record.mask_y,
-        "mask_usage": record.mask_usage,
     }
     yield "plg_blt", arguments
 
@@ -330,6 +341,8 @@ def _stretch_dib(record, limit):
             raise Fails
         yield from _pat_blt(record)
         return
+    if uses_source(record.rop) and has_two_bits(record.bitmap_info):
+        raise Fails
     arguments = {
         "x": record.x,
         "y": record.y,
@@ -358,10 +371,10 @@ def _set_dib_to_device(record):
     the whole source rectangle. So does a partial band, as a bitmap of its
     own; rows of the rectangle outside the band draw nothing.
     """
-    if not record.bitmap_size:
+    if not record.bitmap_size or not is_device_header(record.bitmap_info):
         raise Fails
     height, src_y = dib_height(record.bitmap_info), record.src_y
-    if record.start_scan == 0 and height is not None and record.scan_count >= abs(height):
+    if record.start_scan == 0 and height and record.scan_count >= abs(height):
         info = record.bitmap_info
         if compression_of(info) in (1, 2):
             if height < 0:
@@ -396,22 +409,26 @@ def _set_dib_to_device(record):
     yield "stretch_dib", arguments
 
 
-def _ext_create_pen(record):
-    """A pen with its LOGBRUSH; DIB pattern pens carry the record's bitmap.
+def _ext_create_pen(record, limit):
+    """A pen with its LOGBRUSH; pattern pens carry the record's bitmap, whose colour usage is the LOGBRUSH colour.
 
-    Playback creates no DIB_PAL_INDICES pattern pen, whatever its depth.
+    Playback creates no DIB pattern pen with DIB_PAL_INDICES, whatever its depth.
     """
-    pattern = record.brush_style in (BS_DIBPATTERN, BS_DIBPATTERN + 1)
-    if pattern and record.color == DIB_PAL_INDICES:
-        raise Fails
+    color, bitmap = record.color, None
+    if record.brush_style in (BS_DIBPATTERN, BS_DIBPATTERNPT):
+        if color == DIB_PAL_INDICES:
+            raise Fails
+        bitmap = pen_dib(record) if record.bitmap_size else None
+    elif record.brush_style == BS_PATTERN and record.bitmap_size:
+        color, bitmap = DIB_RGB_COLORS, mono_pen_dib(record, limit)
     arguments = {
         "style": record.style,
         "width": record.width,
-        "color": record.color,
+        "color": color,
         "brush_style": record.brush_style,
         "hatch": record.hatch,
         "entries": tuple(record.style_entries),
-        "bitmap": pen_dib(record) if pattern and record.bitmap_size else None,
+        "bitmap": bitmap,
     }
     yield "ext_create_pen", arguments
 
@@ -606,7 +623,13 @@ TRANSLATIONS: dict[type, Callable] = {
     text.SmallTextOut: _small_text_out,
 }
 # Those whose translations make a bitmap of the size that the record declares, and take the pixels it may have.
-SIZED_RECORDS = (bitmaps.StretchDIBits, bitmaps.CreateMonoBrush)
+SIZED_RECORDS = (
+    bitmaps.StretchDIBits,
+    bitmaps.CreateMonoBrush,
+    bitmaps.ExtCreatePen,
+    bitmaps.MaskBlt,
+    bitmaps.PlgBlt,
+)
 
 
 # The records that paint a region of their own.
@@ -699,7 +722,9 @@ def fitted_rectangles(rectangles, fit):
     scale_x, _, _, scale_y, origin_x, origin_y = fit
 
     def edge(value, scale, origin):
-        return (to_fixed(float32(value * scale)) + 16 * whole_pixels(origin) + 8) // 16
+        # A unit scale is a translation, which is exact.
+        scaled = 16 * value if scale == 1 else to_fixed(float32(value * scale))
+        return (scaled + 16 * whole_pixels(origin) + 8) // 16
 
     result = []
     for left, top, right, bottom in rectangles:
@@ -739,8 +764,8 @@ EMBEDDED = "Embedded metafile: "
 def embedded_metafile(record: variable.Comment):
     """The output rectangle and EMF bytes of a GDIC multi-format comment, or None.
 
-    The first format with the enhanced-metafile signature is used; offsets
-    count from the start of the comment data.
+    The first format with the enhanced-metafile signature is used that needs
+    no later version than 0x10000; offsets count from the start of the comment data.
     """
     data = record.data
     if len(data) < 28:
@@ -749,8 +774,8 @@ def embedded_metafile(record: variable.Comment):
     if identifier != CommentIdentifier.PUBLIC or kind != GDICOMMENT_MULTIFORMATS:
         return None
     for index in range(min(count, (len(data) - 28) // 16)):
-        signature, _version, size, offset = struct.unpack_from("<4I", data, 28 + 16 * index)
-        if signature == SIGNATURE and offset + size <= len(data):
+        signature, version, size, offset = struct.unpack_from("<4I", data, 28 + 16 * index)
+        if signature == SIGNATURE and version <= VERSION and offset + size <= len(data):
             return tuple(output), data[offset : offset + size]
     return None
 
@@ -1045,10 +1070,7 @@ class Playback(Player):
         else:
             geometry = RegionGeometry(fitted_rectangles(rectangles, fit))
         # ExtSelectClipRgn copies the region, so a temporary one suffices.
-        ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
-        if ok:
-            self.invoke(index, kind, "ext_select_clip_region", {"region": region, "mode": record.mode})
-            self.invoke(index, kind, "delete_object", {"handle": region})
+        self.with_region(index, kind, geometry, "ext_select_clip_region", {"mode": record.mode})
 
     def paint_region(self, index, kind, record):
         """Region painting records carry their region; the brush is a file slot."""
@@ -1064,9 +1086,14 @@ class Playback(Player):
             arguments["brush"] = brush
         if isinstance(record, variable.FrameRgn):
             arguments |= {"width": record.width, "height": record.height}
+        self.with_region(index, kind, geometry, REGION_CALLS[type(record)], arguments)
+
+    def with_region(self, index, kind, geometry, name, arguments):
+        """Make a call with a region, unless GDI cannot create that."""
         ok, region = self.invoke(index, kind, "create_region", {"region": geometry})
         if ok:
-            self.invoke(index, kind, REGION_CALLS[type(record)], {"region": region, **arguments})
+            if not self.backend.is_null_object(region):
+                self.invoke(index, kind, name, {"region": region, **arguments})
             self.invoke(index, kind, "delete_object", {"handle": region})
 
     def flood_fill(self, index, kind, record):

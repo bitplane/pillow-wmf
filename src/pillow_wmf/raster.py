@@ -10,7 +10,7 @@ from PIL import Image
 
 from .bitmap import RejectedBitmap
 from .budget import GeometryBudget, charge_bitmap_work, charge_geometry_points, charge_painting, recall
-from .clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines, too_tall
+from .clip import ClipRegion, PolygonRegion, Region, RegionMask, region_outlines, too_far, too_tall
 from .constants import (
     BS_HATCHED,
     BS_NULL,
@@ -64,7 +64,7 @@ from .raster_state import (
 from .raster_state import Brush as Brush
 from .raster_state import Pen as Pen
 from .raster_state import TextState as TextState
-from .stroke import frame_footprint, wrapped_frame
+from .stroke import frame_footprint, frame_pen
 from .surface import Surface
 from .text import STOCK_FONTS, FontCollection
 from .text_preparation import TextPreparation, TurnedRectangle, text_path_figures
@@ -166,6 +166,12 @@ class RasterContext(ExecutionContext[DrawingState]):
     def image(self) -> Image.Image:
         """The live canvas owned by ``surface``."""
         return self.surface.image
+
+    @property
+    def clip_bytes(self) -> int:
+        """About how many bytes the clip takes, with those of the saved states."""
+        last = self._saved[-1].clip if self._saved else ClipRegion()
+        return self._state.saved_clips + self._state.clip.beyond(last)
 
     @property
     def size(self) -> tuple[int, int]:
@@ -438,7 +444,9 @@ class RasterContext(ExecutionContext[DrawingState]):
         region = a["region"]
         if isinstance(region, RegionOutline):
             return region.polygons
-        return RegionMask.from_rectangles(region.rectangles) if region is not None else None
+        if region is None or any(map(too_far, region.rectangles)):
+            return None
+        return RegionMask.from_rectangles(region.rectangles)
 
     _apply_create_region = _store_object
 
@@ -737,7 +745,7 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _capture_saved_state(self):
         self._state.use_pen()
         saved = self._state.snapshot()
-        self._state.saved_clips += saved.clip.beyond(self._saved[-1].clip if self._saved else ClipRegion())
+        self._state.saved_clips = self.clip_bytes
         self._geometry_budget.keep(self._state.saved_clips)
         return saved
 
@@ -798,24 +806,30 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _drawn_region(self, region: RegionMask, frame: tuple[int, int] | None) -> RegionMask:
         """The pixels of a region, or of its frame of this size, as calls that draw it map them. Empty if GDI fails."""
 
-        def outlines():
-            loops = region_outlines(region.rectangles())
-            return tuple([self.mapping.figure_point(*point) for point in loop] for loop in loops)
+        def wrapped(point):
+            return tuple(map(int32, self.mapping.figure_point(*point)))  # GDI keeps 28.4 positions in 32 bits.
 
-        if self.mapping.rotated:
-            # The region's outline is transformed and filled as a polygon.
+        def outlines():
+            return tuple(list(map(wrapped, loop)) for loop in region_outlines(region.rectangles()))
+
+        # An unmapped region is drawn as it is. Any other's outline is transformed and filled as a polygon,
+        # which is only found where it differs from the region's own rectangles.
+        left, top, right, bottom = region.bounds
+        ends = self.mapping.fixed_point(left, top), self.mapping.fixed_point(right, bottom)
+        unmapped = self.mapping.linear_scale == (1, 1) and self.mapping.fixed_point(0, 0) == (0, 0)
+        far = not unmapped and any(int32(x) != x for x, _ in ends)
+        if self.mapping.rotated or far or not unmapped and too_tall((ends, ends)):
             contours = outlines()
             if too_tall(contours):
                 return RegionMask()
-            drawn = PolygonRegion(contours).clipped(self._bounds)
-            return self._rotated_frame(contours, drawn, *map(abs, frame)) if frame else drawn
-        edges = (region.bands[0][0], region.bands[-1][1]) if region.bands else ()
-        unmapped = self.mapping.linear_scale == (1, 1) and self.mapping.fixed_point(0, 0) == (0, 0)
-        ends = [self.mapping.fixed_point(0, y) for y in edges]
-        # The outlines are only found where it depends on them.
-        if not unmapped and too_tall((ends, ends)) and too_tall(outlines()):
-            return RegionMask()  # An unmapped region is drawn as it is, without a path.
+            if self.mapping.rotated or far:
+                drawn = PolygonRegion(contours).clipped(self._bounds)
+                return self._rotated_frame(contours, drawn, *map(abs, frame)) if frame else drawn
         if frame:
+            corners = tuple(self.mapping.figure_point(x, y) for x, y in ((left, top), (right, bottom)))
+            painter = self._frame_painter(*map(abs, frame))
+            if painter is None or not painter.strokes((DevicePath.polyline(corners),)):
+                return RegionMask()
             footprint = frame_footprint(*frame, *self.mapping.linear_scale)
             return region.frame(*footprint, point=self.mapping.region_point)
         return region.transformed(self.mapping.region_point)
@@ -823,27 +837,23 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _rotated_frame(self, contours, mask, width, height) -> RegionMask:
         """FrameRgn as native GDI draws it: the region's widened outline within the region.
 
-        The outline is widened by a geometric pen with mitred joins and the DC's
-        miter limit, twice the larger frame size wide, whose world transform
-        squeezes the smaller axis by the sizes' ratio: an ellipse of twice
-        the frame sizes in logical units. Its winding fill is intersected with
-        the region.
+        Its winding fill is intersected with the region.
         """
-        width, height = wrapped_frame(width, height)
-        if width < 1 or height < 1:
-            return RegionMask()
-        m11, m12, m21, m22, dx, dy = self.mapping.device_world
-        ratio = float32(float32(2 * min(width, height)) / float32(2 * max(width, height)))
-        if 2 * width < 2 * height:
-            m11, m12 = float32(ratio * m11), float32(ratio * m12)
-        else:
-            m21, m22 = float32(ratio * m21), float32(ratio * m22)
-        mapping = replace(self.mapping, world=(m11, m12, m21, m22, dx, dy))
-        pen = Pen((0, 0, 0), 2 * max(width, height), PS_SOLID, geometric=True, cap=0, join=2)
-        painter = RasterPainter(self.surface, replace(self._state, pen=pen, mapping=mapping))
+        painter = self._frame_painter(width, height)
         figures = tuple(DevicePath.polyline(contour + contour[:1], closed=True) for contour in contours)
+        if painter is None or not painter.strokes(figures):
+            return RegionMask()
         outlines = tuple(painter.widened_outlines(figures))
         return PolygonRegion(outlines, WINDING).clipped(self._bounds).intersection(mask)
+
+    def _frame_painter(self, width, height) -> RasterPainter | None:
+        """What widens a region's outline to its frame, which fails where a stroke does. None for an empty size."""
+        found = frame_pen(self.mapping, width, height)
+        if found is None:
+            return None
+        width, mapping = found
+        pen = Pen((0, 0, 0), width, PS_SOLID, geometric=True, cap=0, join=2)
+        return RasterPainter(self.surface, replace(self._state, pen=pen, mapping=mapping))
 
     _apply_paint_region = _apply_fill_region
     _apply_invert_region = _apply_fill_region

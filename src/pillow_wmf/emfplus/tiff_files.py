@@ -297,8 +297,9 @@ def layout(data: bytes, found: Directory) -> Layout:
     whichever the image has, and those of tiles count if it has both.
 
     Tiles as wide as the image have the rows of its strips, whatever their
-    length. Most files with tiles don't say how many a strip has, which is all
-    rows of the image, and then all planes are read from the first one's place.
+    length. A file may leave out how many a strip has, or give the default of
+    2**32 - 1 or 0. That is all rows of the image, and then all planes are read
+    from the first one's place.
     """
     width, height = picture_size(data, found)
     bits, samples = found.values(data, BITS, [1])[0], sample_count(data, found)
@@ -318,15 +319,17 @@ def layout(data: bytes, found: Directory) -> Layout:
     sizes_tag = TILE_COUNTS if TILE_COUNTS in found.entries else STRIP_COUNTS
     if any(found.ignored.get(tag, IFD) not in COUNTED_AS_MISSING for tag in (STRIP_COUNTS, TILE_COUNTS)):
         raise UnreadableImage("Windows does not open a TIFF image whose strips' sizes are in a type it does not read")
-    first_only = planes > 1 and bits < 4 and found.value(data, PHOTOMETRIC) in (GREY, WHITE_IS_ZERO, None)
-    required = each if first_only else needed  # Windows draws no other plane of such greys.
+    grey = found.value(data, PHOTOMETRIC) in (GREY, WHITE_IS_ZERO, None)
+    no_alpha = bits < 4 or samples < 4 and found.values(data, EXTRA_SAMPLES, [])[:1] == [0]
+    # Windows does not look for the tiles of samples that it takes neither for a grey nor for alpha.
+    required = each if tile_width and planes > 1 and grey and no_alpha else needed
     if found.count(places) < required:
         raise UnreadableImage("Windows does not open a TIFF image with fewer strips or tiles than it needs")
     if sizes_tag in found.entries and found.count(sizes_tag) < required:
         raise UnreadableImage("Windows does not open a TIFF image with fewer sizes of strips or tiles than it needs")
     charge_bitmap_work(needed * STRIP_WORK)
     offsets, counts = (found.values(data, tag, most=needed) for tag in (places, sizes_tag))
-    one_place = tile_width == width and planes > 1 and not found.value(data, ROWS_PER_STRIP)
+    one_place = by_strips and planes > 1 and found.value(data, ROWS_PER_STRIP) in (None, 0, 2**32 - 1)
     if one_place or len(offsets) < needed or counts and len(counts) < needed:
         offsets, counts = offsets[:each] * planes, counts and counts[:each] * planes
     # Listed only now: a few bytes can declare billions of strips.

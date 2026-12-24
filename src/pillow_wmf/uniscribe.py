@@ -206,13 +206,9 @@ def justify(item, extra):
         # Uniscribe tests only the first glyph's class here.
         if not item.kinds[0]:
             return None
-        while extra:
-            for index in reversed(range(count)):
-                result[index] -= 1
-                extra += 1
-                if not extra:
-                    break
-        return result
+        # A unit at a time, from the last glyph.
+        share, rest = divmod(-extra, count)
+        return [advance - share - (index >= count - rest) for index, advance in enumerate(result)]
     kashida = item.kashida.least
     places = _expansion_places(item)
     letters, blanks = places.count(1), places.count(2)
@@ -288,7 +284,7 @@ def insert_kashidas(item, blank):
     widened = [span for span, glyph in zip(spans, item.glyphs, strict=True) if span > 0 and glyph != blank]
     limit = len(item.glyphs) + len(widened) + sum(widened) // width
     charge_geometry_points(KASHIDA_WORK * (limit - len(item.glyphs)))
-    placed = []
+    placed, base = [], 0
     for index, (glyph, span) in enumerate(zip(item.glyphs, spans, strict=True)):
         if len(placed) >= limit:
             break
@@ -296,8 +292,10 @@ def insert_kashidas(item, blank):
             placed.append((glyph, item.justified[index], offsets[index]))
             continue
         # Kashidas sit with the first glyph from here that advances.
-        base = next((i for i in range(index, len(spans)) if item.advances[i]), index)
-        du, dv = offsets[base]
+        base = max(base, index)
+        while base < len(spans) and not item.advances[base]:
+            base += 1
+        du, dv = offsets[base if base < len(spans) else index]
         while span >= width and len(placed) + 1 < limit:
             placed.append((kashida, width, (du, dv)))
             span -= width

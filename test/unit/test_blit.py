@@ -8,7 +8,7 @@ from pillow_wmf.bitmap16 import encode_bitmap16
 from pillow_wmf.blit import BlitAxis, StretchAxis
 from pillow_wmf.constants import BLACKONWHITE, WHITEONBLACK
 from pillow_wmf.raster_paint import RasterPainter
-from pillow_wmf.transfer import NOTHING, PatternTransfer, SourceTransfer
+from pillow_wmf.transfer import NOTHING, FailedTransfer, PatternTransfer, SourceTransfer
 from pillow_wmf.wmf.objects import BitmapData
 
 
@@ -97,7 +97,6 @@ def test_missing_dib_is_patblt_not_a_self_copy():
 @pytest.mark.parametrize(
     "changes,expected",
     (
-        ({"source": None}, NOTHING),
         ({"source": None, "rop": 0xF00021}, PatternTransfer(0, 0, 1, 1, 0xF00021)),
         ({"rop": 0xF00021}, PatternTransfer(0, 0, 1, 1, 0xF00021)),
         ({"width": 0}, NOTHING),
@@ -120,6 +119,8 @@ def test_transfer_preparation_distinguishes_pattern_from_noop(changes, expected)
         "source": encode_dib24(RGBBitmap(2, 2, bytes(12))),
     }
     assert context._transfer_preparation().dib_stretch_blt(args | changes) == expected
+    with pytest.raises(FailedTransfer):
+        context._transfer_preparation().dib_stretch_blt(args | {"source": None})
 
 
 def test_replication_prepares_a_source_transfer_not_a_noop():

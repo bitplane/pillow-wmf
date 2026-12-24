@@ -56,6 +56,7 @@ text of an ordinary run follows serves here too.
 
 import math
 import unicodedata
+from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import replace
 from enum import Enum
@@ -66,6 +67,7 @@ from typing import NamedTuple
 
 from .bidi import combining, level_runs, mirrored, zero_width
 from .bidi_classes import KINDS, LATIN, Shape, Trait, kind_of
+from .budget import charge_bitmap_work
 from .constants import ETO_OPAQUE, GM_ADVANCED, OPAQUE, TA_RTLREADING, TA_UPDATECP
 from .joining import joining_type
 from .mapping import rounded
@@ -78,6 +80,9 @@ from .text_encoding import blank_control
 from .text_layout import TextLayout, carried_space
 from .uniscribe import BLANK, CHARACTER, Item, Kashida, glyph_output, insert_kashidas, space_item
 
+# What it takes to lay out an item besides its characters, in units of ``charge_bitmap_work``. A byte
+# of a file allows more, so that no file is refused for the text it holds.
+ITEM_WORK = 60_000
 FALLBACK_FACE = LANGUAGE_PACK_FACE
 ARABIC_CHARSET = 178
 # The scripts items are told apart by; others go by their Unicode names.
@@ -446,7 +451,7 @@ class _Strike:
     @cached_property
     def cmap(self):
         # A raster or vector face maps characters once realized.
-        return getattr(self.face, "cmap", None) or self.font.primary.cmap
+        return self.face.cmap if self.face.outline else self.font.primary.cmap
 
     @cached_property
     def blank(self):
@@ -539,6 +544,7 @@ class _Strike:
             return Kashida()
         return Kashida(glyphs[0], min(map(self.width, glyphs)), self.pixels([self.width(glyphs[0])])[0])
 
+    @cached_property
     def cell(self):
         """The logical ascent and descent TEXTMETRIC reports, the descent as what its height leaves."""
         spans = None
@@ -574,7 +580,9 @@ def _joined_glyphs(strike, shaper, text, backward, forms=joining_forms):
         if zero_width(source[last - glyph.cluster]):
             glyph.glyph, glyph.advances = strike.blank, False
     heads = clusters(shaped, map(attaches, source))
-    ends = [min((start for start in heads if start > head), default=len(shaped)) for head in heads]
+    # A cluster's glyphs end where those of the next one begin.
+    begins = [*sorted(heads), len(shaped)]
+    ends = [begins[bisect_right(begins, head, hi=len(heads))] for head in heads]
     starts = [0] * len(text)
     for position, index in enumerate(order):
         starts[index] = len(shaped) - ends[position]
@@ -933,7 +941,7 @@ class ComplexRun:
 
     def _fallback_ratio(self, strike):
         """The fallback's size over the face's, in 1024ths."""
-        (ascent, descent), (own_ascent, own_descent) = self.strike.cell(), strike.cell()
+        (ascent, descent), (own_ascent, own_descent) = self.strike.cell, strike.cell
         if own_ascent <= 0 or own_descent <= 0:
             return 1024
         up, down = ascent * 1024 // own_ascent, descent * 1024 // own_descent
@@ -983,9 +991,10 @@ class ComplexRun:
     def layout(self):
         """The run's glyphs, background, rules and the current position it leaves."""
         context, items = self.context, self.items
-        base = self.strike.cell()[0]
+        charge_bitmap_work(ITEM_WORK * len(items))
+        base = self.strike.cell[0]
         update = bool(self.alignment & TA_UPDATECP)
-        if len(items) == 1 and items[0].strike.cell()[0] == base:
+        if len(items) == 1 and items[0].strike.cell[0] == base:
             alignment = self.alignment
             layout = self._draw(context, items[0], self.origin, alignment)
             return layout if update else replace(layout, position=None, fixed_position=None)
@@ -1026,7 +1035,7 @@ class ComplexRun:
             if self.total:
                 x += mul_div(offset, end[0], self.total)
                 y += mul_div(offset, end[1], self.total)
-                drop = base - item.strike.cell()[0]
+                drop = base - item.strike.cell[0]
                 drop -= (drop > 0) - (drop < 0)
                 if drop and self.total > 0:
                     # A fallback item shifts by what its ascent still lacks, less a unit.

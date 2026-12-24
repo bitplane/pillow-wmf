@@ -5,15 +5,16 @@ from dataclasses import replace
 
 from ..bitmap import RejectedBitmap, read_pattern_dib
 from ..bitmap16 import read_bitmap16
+from ..clip import too_far
 from ..constants import BS_PATTERN, MFCOMMENT
-from ..emf.dib import info_header, recorded_dib
+from ..emf.dib import UnsizedLines, info_header, recorded_dib
 from ..execution import CREATED_KINDS
 from ..gdi import Call, Handle, UnsupportedOperation
 from ..objects import BitmapData
 from ..paint import uses_source
 from ..raster_state import brush_created
 from ..trace import TraceContext
-from ..transfer import accepts_pattern
+from ..transfer import accepts_dib, accepts_pattern
 from .adapters import wire_arguments
 from .bindings import BINDINGS
 from .file import Metafile, PlaceableHeader
@@ -27,7 +28,7 @@ def _recorded_arguments(name: str, a: dict) -> dict | None:
     elif name == "create_palette":
         made = a["palette"] is not None and a["palette"].entries
     elif name == "create_region":
-        made = a["region"] is not None
+        made = a["region"] is not None and not any(map(too_far, a["region"].rectangles))
     elif name == "create_pattern_brush":
         made = read_bitmap16(a["bitmap"], native_pattern=a["bitmap"].format == "pattern16").device
     elif name == "create_dib_pattern_brush":
@@ -36,12 +37,13 @@ def _recorded_arguments(name: str, a: dict) -> dict | None:
         layout = read_pattern_dib(a["bitmap"], color_usage=usage)
         a |= {"bitmap": _widened(a["bitmap"], layout.data[: layout.offset], layout.data[layout.offset :], usage)}
         layout = replace(read_pattern_dib(a["bitmap"], color_usage=usage), color_usage=0)
-        made = layout.complete and accepts_pattern(layout) and not (legacy and layout.top_down)
+        accepted = accepts_dib(layout) and not layout.top_down if legacy else accepts_pattern(layout)
+        made = layout.complete and accepted
     elif name == "stretch_dib" and not uses_source(a["rop"]):
         made = True
         a |= {"color_usage": a["color_usage"] & 0xFFFF}
     elif name in ("stretch_dib", "set_dib_to_device"):
-        if a["source"] is None:
+        if a["source"] is None or isinstance(a["source"], UnsizedLines):
             return None
         info, bits, faults = recorded_dib(a["source"], a["color_usage"])
         made = not faults & {"planes", "masks", "usage"}

@@ -6,17 +6,20 @@ other files beside them are not exact.
 """
 
 import random
+import re
 import runpy
 import struct
 from contextlib import suppress
 from itertools import chain, product
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from image_rows import rows, undrawn
 
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.budget import GeometryBudget
+from pillow_wmf.emfplus import tiff_pixels
 from pillow_wmf.emfplus.decoding import decoded, open_image
 from pillow_wmf.emfplus.image_files import load_image
 from pillow_wmf.emfplus.images import Bitmap
@@ -30,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[3]
 QUARTERS, HALVES, FULL = (((factor, factor), (1, 1), (1, 1)) for factor in (4, 2, 1))
 ALL, ALONE = ((0, 1, 2),), ((0,), (1,), (2,))
 GREY, RGB, SEPARATED, YCBCR = 1, 2, 5, 6
+SMALL = 24, 16
 
 
 @pytest.fixture(scope="module")
@@ -193,6 +197,116 @@ def test_strips_of_other_samplings(files):
     assert rows(data) == apart[0] + apart[1]
 
 
+@pytest.mark.parametrize("size", [(1, 1), (2, 3), (7, 16), (24, 35)])
+def test_colours_of_half_the_height_are_blended(files, size):
+    """The sheet emfplus-images-jpeg-ratios has the same from Windows. libjpeg rounds by rows instead."""
+    strip, jpeg, (width, height) = files["strip"], files["jpeg"], size
+    data = jpeg(files["by"](1, 2), size=size)
+    level, *others = (samples_of(with_samples(data, (sample,)), converted=False) for sample in range(3))
+    planes = [list(level.tobytes())]
+    for plane in others:
+        found = plane.load()
+        planes.append([])
+        for y, x in product(range(height), range(width)):
+            beside = min(max(y // 2 + (1 if y % 2 else -1), 0), plane.height - 1)
+            planes[-1].append(3 * found[x, y // 2] + found[x, beside] + 1 + x % 2 >> 2)
+    for kind, colour in ((YCBCR, in_colour), (RGB, lambda *samples: samples)):
+        expected = bytes(chain.from_iterable((*reversed(colour(*pixel)), 255) for pixel in zip(*planes, strict=True)))
+        for scans, refined in ((ALL, None), (ALONE, None), (ALL, ALL)):
+            file = jpeg(files["by"](1, 2), scans, size, refined=refined)
+            assert b"".join(rows(strip(file, kind, size=size))) == expected
+
+
+def test_strips_of_another_size(files):
+    """As libtiff takes them: a last strip may have more rows, and none is decoded at a size that it only declares."""
+    strip, jpeg, tall = files["strip"], files["jpeg"], files["by"](1, 2)
+    for kind in (YCBCR, RGB):
+        assert (
+            rows(strip(jpeg(tall, size=(24, 40)), kind, size=(24, 16)))
+            == rows(strip(jpeg(tall, size=(24, 40)), kind, size=(24, 40)))[:16]
+        )
+        data = bytearray(jpeg(tall, size=(24, 16)))
+        frame = data.index(b"\xff\xc0") + 5
+        data[frame : frame + 4] = struct.pack(">HH", 2900, 60000)
+        with patch.object(tiff_pixels, "_jpeg_pictures", side_effect=AssertionError):
+            assert undrawn(strip(bytes(data), kind, size=(24, 16)))
+    assert len(rows(strip(jpeg(tall, size=(24, 8)), size=(24, 16)))) == 16
+
+
+def cut(data, part, scan=0):
+    """The file up to such a part of the data of a scan, without the end of the image."""
+    starts = [found.start() + 2 + int.from_bytes(found[1]) for found in re.finditer(rb"\xff\xda(..)", data, re.DOTALL)]
+    end = min(found for marker in (b"\xff\xda", b"\xff\xd9") if (found := data.find(marker, starts[scan])) > 0)
+    return data[: starts[scan] + round((end - starts[scan]) * part)]
+
+
+@pytest.mark.parametrize(
+    "sampling, part, kind, scans, colours",
+    [
+        (FULL, 0.3, YCBCR, ALL, {2: "a18790", 3: "a18790", 4: "a18790", 5: "a18790"}),
+        (FULL, 0.6, YCBCR, ALL, {4: "5f7970", 5: "5f7970"}),
+        (HALVES, 0.3, YCBCR, ALL, {2: "eeeeee", 5: "eeeeee"}),
+        (((1, 1),), 0.3, GREY, ((0,),), {2: "909090", 5: "909090"}),
+        (((1, 1),), 0.7, GREY, ((0,),), {4: "eeeeee", 5: "eeeeee"}),
+        (FULL, 0.5, RGB, ALL, {3: "519874", 4: "519874", 5: "519874"}),
+        (FULL, 0.5, YCBCR, ALONE, {3: "707070", 4: "707070", 5: "707070"}),
+    ],
+)
+def test_zeros_follow_a_strip_that_ends_early(files, sampling, part, kind, scans, colours):
+    """The colours of the blocks without data are from a picture that Windows drew."""
+    data = cut(files["jpeg"](sampling, scans, SMALL), part)
+    drawn = rows(files["strip"](data, kind, len(sampling), SMALL))
+    assert {block: block_colour(drawn, block) for block in colours} == colours
+
+
+def block_colour(drawn, block):
+    """That of every pixel in one of the blocks, three of which are beside each other."""
+    down, across = divmod(block, 3)
+    (colour,) = {drawn[down * 8 + y][at : at + 4] for y in range(8) for at in range(across * 32, across * 32 + 32, 4)}
+    return colour[2::-1].hex()
+
+
+def test_zeros_go_on_to_the_next_restart(files):
+    data = files["jpeg"](FULL, size=SMALL, restart=2)
+    marker = data.index(b"\xff\xd0")
+    for end, colour in ((-3, "808080"), (0, "808080"), (1, "808080"), (2, "808080"), (6, "606254")):
+        drawn = rows(files["strip"](data[: marker + end], size=SMALL))
+        assert [block_colour(drawn, block) for block in (3, 4, 5)] == [colour, "808080", "808080"]
+
+
+@pytest.mark.parametrize("refined", [None, ALL])
+def test_strips_that_end_in_the_header_of_a_scan(files, refined):
+    """Which zeros would complete. Windows was not asked."""
+    data = files["jpeg"](FULL, size=SMALL, refined=refined)
+    header = data.index(b"\xff\xda")
+    assert undrawn(files["strip"](data[: header + 10], size=SMALL))
+
+
+def test_strips_that_end_early_before_the_colours(files):
+    """In scans of their own. Without one, colours are grey in any size."""
+    greys = [
+        rows(files["strip"](cut(files["jpeg"](files["by"](1, down), ALONE, SMALL), 0.5), size=SMALL)) for down in (1, 2)
+    ]
+    assert all(pixel[at] == pixel[at + 1] == pixel[at + 2] for row in greys for pixel in row for at in range(0, 96, 4))
+    assert block_colour(greys[0], 5) == block_colour(greys[1], 5)
+
+
+def test_strips_that_end_early_before_others(files):
+    """Windows draws nothing of two strips if the first ends early."""
+    whole = files["jpeg"](FULL, size=(24, 8))
+    early = cut(whole, 0.5)
+    entries = {files["WIDTH_TAG"]: (3, [24]), files["HEIGHT_TAG"]: (3, [16]), files["ROWS_PER_STRIP"]: (3, [8])}
+
+    def strips(*parts):
+        return files["tiff"]([files["page"](3, 8, YCBCR, compression=7, strips=parts, entries=entries)])
+
+    assert undrawn(strips(early, whole)) and undrawn(strips(early, early))
+    assert rows(strips(whole, early))[:8] == rows(strips(whole, whole))[:8]
+    assert rows(strips(whole[:-2], whole)) == rows(strips(whole, whole))
+    short = files["jpeg"](FULL, size=(24, 5))
+    assert rows(strips(short[:-2], whole)) == rows(strips(short, whole))
+
+
 def test_inks_with_more_blocks_together(files):
     """Windows drew these too, in colours of its own, but the same one for the same inks. They are the other way round
     in a strip."""
@@ -235,7 +349,7 @@ def test_every_strip_is_work(files):
 
 @pytest.mark.parametrize("place", ["strip", "pointed"])
 @pytest.mark.parametrize("refined", [None, ALL])
-@pytest.mark.parametrize("sampling", [(4, 4), (2, 1), (2, 2)])
+@pytest.mark.parametrize("sampling", [(4, 4), (2, 1), (1, 2), (2, 2)])
 def test_damaged_files_are_drawn_or_told(files, place, refined, sampling):
     data, source = files["jpeg"](files["by"](*sampling), restart=1, refined=refined), random.Random(567)
     damaged = [data[:end] for end in range(2, len(data), 7)]

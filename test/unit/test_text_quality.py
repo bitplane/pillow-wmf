@@ -9,7 +9,7 @@ from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.face_metrics import ScaledWidths
-from pillow_wmf.font_queries import REPLACEMENT, _replaced, answering
+from pillow_wmf.font_queries import GETINFO, REPLACEMENT, _replaced, answering
 from pillow_wmf.glyph import cleartype_end, cleartype_start
 from pillow_wmf.objects import EncodedText
 from pillow_wmf.outline_scan import scan_outline
@@ -35,17 +35,25 @@ def test_outline_default_draft_and_proof_share_layout(face, height, width, angle
     assert layouts[0] == layouts[1] == layouts[2]
 
 
-def test_outline_quality_retains_request_and_explicit_monochrome():
+def test_qualities_that_draw_alike_share_a_realized_font():
     face = FontFace.from_path(ROOT / "test/fonts/layout.ttf")
     request = Font(height=-24, quality=0)
-    masks = []
-    for quality in range(4):
-        realized = face.realize(replace(request, quality=quality), (1, 1))
-        assert realized.quality == quality
-        glyph = realized.glyph("A", 10000)
-        assert glyph.channels == (1 if quality == 3 else 3)
-        masks.append(glyph)
-    assert masks[0] == masks[1] == masks[2]
+    fonts = [face.realize(replace(request, quality=quality), (1, 1)) for quality in range(8)]
+    assert [font.smoothing for font in fonts] == ["cleartype"] * 3 + [None, "gray"] + ["cleartype"] * 3
+    assert [font.glyph("A", 10000).channels for font in fonts] == [3, 3, 3, 1, 1, 3, 3, 3]
+    assert len({id(fonts[quality]) for quality in (0, 1, 2, 5, 7)}) == 1
+    matrix = (Fraction(24, 1000), 0, 0, Fraction(-24, 1000))
+    assert len({id(face.through(matrix, quality=quality)) for quality in (0, 1, 2, 5, 6, 7)}) == 1
+
+
+def test_natural_widths_are_a_hinted_faces_own():
+    """Only instructions can tell them from the widths of ClearType, so any other face has one font for both."""
+    request = Font(height=-24, quality=5)
+    for name, hinted in (("layout.ttf", False), ("layout-instructed.ttf", True)):
+        face = FontFace.from_path(ROOT / "test/fonts" / name)
+        plain, natural = (face.realize(replace(request, quality=quality), (1, 1)) for quality in (5, 6))
+        assert (plain is not natural) == hinted, name
+        assert natural.natural_widths == hinted, name
 
 
 def test_outline_default_draft_and_proof_compose_identically(face):
@@ -177,8 +185,9 @@ def test_numbers_like_getinfo_stay_in_programs():
     # PUSHB[2], NPUSHB, PUSHW[1] and NPUSHW with 0x88 as data, and one GETINFO after each.
     parts = b"\xb1\x88\x88", b"\x40\x03\x88\x88\x88", b"\xb8\x88\x88", b"\x41\x01\x88\x88"
     program = b"".join(part + b"\x88" for part in parts)
-    assert _replaced(program) == b"".join(part + bytes([REPLACEMENT]) for part in parts)
-    assert _replaced(b"\x40") == b"\x40"
+    others = {GETINFO: REPLACEMENT}
+    assert _replaced(program, others) == b"".join(part + bytes([REPLACEMENT]) for part in parts)
+    assert _replaced(b"\x40", others) == b"\x40"
     assert answering((ROOT / "test/fonts/layout.ttf").read_bytes(), stretched=True) is None
 
 

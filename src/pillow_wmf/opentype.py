@@ -11,6 +11,8 @@ from .font_tables import damaged_table
 BASE, LIGATURE, MARK = 1, 2, 3
 # How deep contextual lookups may call others. Fonts do so three deep; one that calls itself could go on forever.
 MOST_NESTED = 64
+# How many lookups one match may lead to. Lookups that each call the next one twice would else double at every depth.
+MOST_APPLIED = 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +71,8 @@ class OpenTypeLayout:
 
     TAG, EXTENSION = "", 0
     SCRIPTS, FEATURES, LANGUAGE = ("arab",), None, None
+    # The lookups that the match at hand has led to.
+    _applied = 0
     # How fontTools names the table's contextual rules and their lookup records.
     RULE, RECORD = "", ""
 
@@ -253,6 +257,8 @@ class OpenTypeLayout:
             tests = tuple(_class_test(definition) for definition in definitions)
         else:
             candidates, tests = rule_sets, (lambda value: value.__contains__,) * 3
+        if not depth:
+            self._applied = 0
         for back, inputs, ahead, records in candidates:
             matched = self._match(buffer, position, lookup, features, [tests[1](value) for value in inputs])
             if matched is None:
@@ -270,7 +276,8 @@ class OpenTypeLayout:
                 at = positions[sequence]
                 if not 0 <= at < before:  # An earlier one took away what was there.
                     continue
-                if depth == MOST_NESTED:
+                self._applied += 1
+                if depth == MOST_NESTED or self._applied > MOST_APPLIED:
                     raise damaged_table(self._family, self.TAG)
                 self._apply_at(buffer, at, self.lookups[nested], None, depth + 1)
                 delta = len(buffer) - before

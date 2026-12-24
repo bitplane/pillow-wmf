@@ -32,13 +32,15 @@ def decode_rle(data, width, height, depth, *, clip_spans=None, whole_bytes=False
     row past the top, a truncated command or the end of the data.
 
     With ``whole_bytes``, RLE4 pixels are stored in pairs. One that has no other
-    to its right is lost if the data ends after it, or in a run, but not in a delta.
+    to its right, or only some past the edge, is lost if the data ends in its
+    row, unless that is in a delta.
     """
     if depth not in (4, 8) or width <= 0 or height <= 0:
         raise ValueError("RLE requires positive dimensions and 4/8-bit pixels")
     output = bytearray(width * height)
     coverage = bytearray(width * height)
-    x = y = end = count = 0
+    x = y = end = 0
+    unpaired = None
     for at, end, count, value in rle_commands(data, depth):
         encoded = bool(count)
         if count:
@@ -51,6 +53,7 @@ def decode_rle(data, width, height, depth, *, clip_spans=None, whole_bytes=False
             break
         elif value in (0, 2):
             x, y = (x + data[at + 2], y + data[at + 3]) if value else (0, y + 1)
+            unpaired = None
             if y >= height:
                 break
             continue
@@ -68,10 +71,13 @@ def decode_rle(data, width, height, depth, *, clip_spans=None, whole_bytes=False
             start, stop = y * width + left, y * width + right
             output[start:stop] = values[source_offset : source_offset + right - left]
             coverage[start:stop] = b"\1" * (right - left)
+        if x < width:
+            last = min(x + count, width) - 1
+            unpaired = None if last % 2 else y * width + last
         x += count
     else:
-        if whole_bytes and depth == 4 and count and x % 2 and x <= width and not data.startswith(b"\0\2", end):
-            output[y * width + x - 1] = coverage[y * width + x - 1] = 0
+        if whole_bytes and depth == 4 and unpaired is not None and not data.startswith(b"\0\2", end):
+            output[unpaired] = coverage[unpaired] = 0
     return output, coverage
 
 

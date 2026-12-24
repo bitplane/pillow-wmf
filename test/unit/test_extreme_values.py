@@ -29,6 +29,7 @@ from pillow_wmf.bitmap import RGBBitmap, bitfield_color, read_dib
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.blit import SampleReducer, StretchAxis, clipped_samples
 from pillow_wmf.clip import region_outlines
+from pillow_wmf.embolden import postscript_repeats
 from pillow_wmf.emf import Header, Metafile, UnknownRecord, fixed
 from pillow_wmf.emf.dib import Fails, complete_dib
 from pillow_wmf.emf.recorder import Recorder as EMFRecorder
@@ -182,10 +183,10 @@ def test_the_font_driver_holds_scales_in_16_16():
     assert not realizes(box, (1.0, 0, 0, 2**-17))
     assert realizes(box, (1.0, 0, 0, 2**-16))
     assert not realizes(box, (190.0, 0, 0, 190.0))  # A bitmap of 2**35 pixels or more.
-    assert not fills_outlines(device_box(box, (1.6, 0, 0, 0.8)), 3)
-    assert fills_outlines(device_box(box, (0.1, 0, 0, 0.801)), 3)
-    assert fills_outlines(device_box(box, (1.601, 0, 0, 0.1)), 3)
-    assert fills_outlines(device_box(box, (0.1, 0, 0, 0.401)), 5)
+    assert not fills_outlines(device_box(box, (1.6, 0, 0, 0.8)), None)
+    assert fills_outlines(device_box(box, (0.1, 0, 0, 0.801)), None)
+    assert fills_outlines(device_box(box, (1.601, 0, 0, 0.1)), None)
+    assert fills_outlines(device_box(box, (0.1, 0, 0, 0.401)), "cleartype")
 
 
 @pytest.mark.parametrize("height", [MOST, LEAST, -400_000_000])
@@ -346,6 +347,8 @@ def test_outlines_agree_with_bitmaps_on_either_side_of_the_size_that_chooses(nam
     if name == "liberation":
         path = Path(pillow_wmf.__file__).parent / "fonts/liberation/LiberationSans-Regular.ttf"
     face = FontFace.from_path(path)
+    # Simulated bold repeats the bitmaps of PostScript outlines so many times, and leaves the outlines alone.
+    repeats = postscript_repeats(300) if font.get("synthetic_bold") and not face.truetype else 0
     for character in "AB":
         bitmap, outline = (face.at_size(em, **font).glyph(character, 1 << 24) for em in (300, 1000))
         assert bitmap.outline is None and outline.outline and not outline.pixels
@@ -353,13 +356,16 @@ def test_outlines_agree_with_bitmaps_on_either_side_of_the_size_that_chooses(nam
         # The bitmap may be larger than its ink.
         left, top, right, bottom = Image.frombytes("L", bitmap.size, bitmap.pixels).getbbox()
         x, y = outline.bearing
-        corners = bitmap.bearing[0] + left, bitmap.bearing[1] + top, right - left, bottom - top
+        corners = bitmap.bearing[0] + left, bitmap.bearing[1] + top, right - left - repeats, bottom - top
         assert corners == pytest.approx([value * 0.3 for value in (x, y, *outline.size)], abs=8)
         polygons = [[(px - 16 * x, py - 16 * y) for px, py in polygon] for polygon in outline.outline]
         area = sum(end - start for _, start, end in coverage_spans(polygons, 0, 0, *outline.size, fill_mode=2))
         growth = area * 0.09 / sum(map(bool, bitmap.pixels))
         # The outline driver emboldens by a share of the em, bitmaps of hinted faces by a pixel.
-        assert (0.97 < growth < 1.25) if font.get("synthetic_bold") else growth == pytest.approx(1, abs=0.01)
+        if repeats:
+            assert 0.8 < growth < 0.97
+        else:
+            assert (0.97 < growth < 1.25) if font.get("synthetic_bold") else growth == pytest.approx(1, abs=0.01)
 
 
 def test_stacked_copies_of_a_large_glyph_draw_once(fonts, monkeypatch):

@@ -14,8 +14,8 @@ from PIL import Image
 from .binary import ResourceLimitError
 from .embolden import postscript_repeats, repeated
 from .font_scaler import OBLIQUE, driver_matrix, fix, fix_mul, scaler, whole_em
-from .freetype_face import dropout_control
 from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start
+from .mapping import rounded
 from .numeric import efloat_sqrt, float32, half_away
 from .outline_font import OutlineFont
 from .outline_scan import (
@@ -30,9 +30,6 @@ from .outline_scan import (
 )
 from .smoothing import CLEARTYPE_SAMPLES, GRAY_SAMPLES
 from .text_math import glyph_rotation
-
-# The driver's simulated italic shears x by this much of y (0x5700 in 16.16).
-SLANT = Fraction(OBLIQUE, 0x10000)
 
 
 @dataclass(frozen=True)
@@ -58,22 +55,22 @@ def device_box(bounds, matrix) -> tuple[float, float]:
     return width * a + height * b, width * c + height * d
 
 
-def fills_outlines(box, quality) -> bool:
+def fills_outlines(box, smoothing) -> bool:
     """Whether GDI fills a font's glyphs as outlines instead of caching bitmaps of them.
 
     It does once the font-wide box is more than 800 pixels tall or 1600
     wide, or half that where the glyphs would be smoothed. Outlines are
     never smoothed.
     """
-    limit = 800 if quality == 3 else 400
+    limit = 400 if smoothing else 800
     return box[1] > limit or box[0] > 2 * limit
 
 
-def most_pixels(quality) -> int:
+def most_pixels(smoothing) -> int:
     """The pixels of the largest glyph that is drawn as a bitmap: the most that ``fills_outlines`` leaves, and a quarter
     more for a slant. The box that a damaged font states can be far smaller than its glyphs, and each of their pixels
     takes kilobytes."""
-    return 1600 * 1000 if quality == 3 else 800 * 500
+    return 800 * 500 if smoothing else 1600 * 1000
 
 
 def realizes(bounds, matrix) -> bool:
@@ -92,7 +89,7 @@ def realizes(bounds, matrix) -> bool:
     return width * height < 2**35
 
 
-def bitmap_extent(bounds, matrix, units_per_em, *, oblique=False) -> list[tuple[int, int]]:
+def bitmap_extent(bounds, matrix, units_per_em, *, slant=0) -> list[tuple[int, int]]:
     """The font-wide bitmap's first and past-last device pixels across and down.
 
     It is the box of the font's bounds (sheared for italic), widened by 1/64
@@ -100,8 +97,8 @@ def bitmap_extent(bounds, matrix, units_per_em, *, oblique=False) -> list[tuple[
     away from zero, then out to whole pixels.
     """
     left, bottom, right, top = bounds
-    if oblique:
-        left, right = left + half_away(SLANT * bottom), right + half_away(SLANT * top)
+    if slant:
+        left, right = (x + half_away(Fraction(slant * y, 0x10000)) for x, y in ((left, bottom), (right, top)))
     margin = units_per_em >> 6
     corners = [(u, v) for u in (left, right) for v in (bottom - margin, top + margin)]
     extent = []
@@ -128,7 +125,8 @@ def realizes_bitmap(face, matrix, *, oblique=False) -> bool:
     bounds = face.bounds
     if not (realized[0] or realized[3]):
         bounds = (bounds[0], -face.descent, bounds[2], face.ascent)
-    extent = bitmap_extent(bounds, realized if turned else matrix, face.units_per_em, oblique=oblique)
+    slant = face.simulated_slant if oblique else 0
+    extent = bitmap_extent(bounds, realized if turned else matrix, face.units_per_em, slant=slant)
     return all(low < high for low, high in extent)
 
 
@@ -139,7 +137,8 @@ class TransformedFont(OutlineFont):
     ascent: int
     descent: int
     design_advances: dict
-    quality: int = 3
+    # How glyphs are smoothed: None, "gray" or "cleartype".
+    smoothing: str | None = None
     # Notional black-box start and end along the baseline, by glyph.
     ink_spans: dict = field(default_factory=dict)
     # Notional black-box bottom and top, by glyph.
@@ -160,6 +159,8 @@ class TransformedFont(OutlineFont):
     bounds: tuple | None = None
     # Filled as outlines, at sizes GDI makes no glyph bitmaps for.
     outlined: bool = False
+    # The slant of simulated italic: see ``FontFace.simulated_slant``.
+    simulated_slant: int = OBLIQUE
     # A face with device metrics (VDMX): its cells by whole pixels per em,
     # and its average character width; None for a face without.
     device_metrics: dict | None = None
@@ -278,10 +279,10 @@ class TransformedFont(OutlineFont):
     def _draw(self, index, max_pixels):
         if self.outlined:
             return self._outline(index)
-        return self._scan(index, max_pixels) if self.quality == 3 else self._sampled(index, max_pixels)
+        return self._sampled(index, max_pixels) if self.smoothing else self._scan(index, max_pixels)
 
     def _scan(self, index, max_pixels):
-        glyph = super()._scan(index, min(max_pixels, most_pixels(3)))
+        glyph = super()._scan(index, min(max_pixels, most_pixels(None)))
         if self._glyph_matrix(index)[0] < 0 and self._smeared() and not self.postscript:
             first, last = self._columns(index)
             if first == last:
@@ -291,15 +292,15 @@ class TransformedFont(OutlineFont):
 
     def _sampled(self, index, max_pixels):
         """Smoothed ink, sampled as upright ink is, along the device's axes: see ``smoothed_mask``."""
-        gray = self.quality == 4
+        gray = self.smoothing == "gray"
         samples, rows = (GRAY_SAMPLES, GRAY_SAMPLES) if gray else (CLEARTYPE_SAMPLES, self.cleartype_rows)
         index, placed, closed = self._device_contours(index)
         contours = scan_contours(placed, cleartype=not gray)
-        empty = Glyph((0, 0), (0, 0), b"", 0, index, 1 if gray else 3, smoothing="gray" if gray else "cleartype")
+        empty = Glyph((0, 0), (0, 0), b"", 0, index, 1 if gray else 3, smoothing=self.smoothing)
         if not contours:
             return empty
         xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
-        most = min(max_pixels, most_pixels(self.quality))
+        most = min(max_pixels, most_pixels(self.smoothing))
         if ((max(xs) - min(xs)) // 64 + 3) * ((max(ys) - min(ys)) // 64 + 1) > most:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         scale = self._glyph_scaler(index)
@@ -315,11 +316,11 @@ class TransformedFont(OutlineFont):
         if self.bounds is not None and (b or c):
             # The font-wide bitmap cuts the columns before they are filtered, as ``_cropped`` cuts pixels.
             across, down = self.bitmap_box(index)
-        (width, height), (left, top), pixels, _ = smoothed_mask(
+        (width, height), (left, top), pixels = smoothed_mask(
             contours,
-            self.quality,
+            self.smoothing,
             closed=closed,
-            **dropout_control(self.data, self.index, index, scale.pixels_across, scale.pixels_per_em),
+            **self._dropout_control(index),
             rows=rows,
             bold=bold,
             window=across,
@@ -422,11 +423,16 @@ class TransformedFont(OutlineFont):
             return 0
         return max(left, first)
 
+    @property
+    def slant(self) -> int:
+        """The 16.16 share of y that a simulated italic shears x by."""
+        return self.simulated_slant if self.oblique else 0
+
     def _scaler(self):
         return scaler(
             self.matrix,
             self.units_per_em,
-            oblique=self.oblique,
+            slant=self.slant,
             # Only the bold of TrueType outlines has room made for it.
             embolden=self.embolden and not self.postscript,
             whole=self.whole_pixels,
@@ -441,7 +447,8 @@ class TransformedFont(OutlineFont):
         a, b, c, d = map(Fraction, self.matrix)
         descent = self.turned.descent
         if self.postscript:
-            top = self.turned.ascent
+            # Simulated italic shears them about the baseline, below which the descent lies.
+            top = self.turned.ascent - Fraction(self.slant, 0x10000) * descent
             return a * top - b * descent, c * top - d * descent
         if not (b or c) or not (a or d):
             _, top = self.turned.cell(index)
@@ -451,7 +458,7 @@ class TransformedFont(OutlineFont):
         return tuple(half_away(float(along) * top - float(up * descent)) for along, up in ((a, b), (c, d)))
 
     def _cleartype(self) -> bool:
-        return self.quality not in (3, 4)
+        return self.smoothing == "cleartype"
 
     def _cropped(self, pixels, index):
         """The pixels within the font-wide bitmap, which leaves no room for simulated bold.
@@ -481,7 +488,7 @@ class TransformedFont(OutlineFont):
             shifts = self._shift(index)
             extent = [(floor(low + by), ceil(high + by)) for (low, high), by in zip(extent, shifts, strict=True)]
         else:
-            extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em, oblique=self.oblique)
+            extent = bitmap_extent(self.bounds, self.matrix, self.units_per_em, slant=self.slant)
         for axis, (low, high) in enumerate(extent):
             size = high - low + (max(0, 2 * em - 1) // 100 + 1 if self.embolden else 0)
             box.append((low, high, max(10, em if axis else ((size + 7) & ~7) >> 2)))
@@ -496,6 +503,11 @@ class TransformedFont(OutlineFont):
         Runs place glyphs by logical extents instead; see ``TextPreparation``.
         """
         return self._advance(index, self._device_matrix() if self.advance_matrix is None else self.advance_matrix)
+
+    @property
+    def widened(self) -> bool:
+        """Whether simulated bold adds a pixel to the advances, which with PostScript outlines are wider already."""
+        return self.embolden and not self.postscript
 
     def glyph_advance(self, index: int, *, bold=True) -> tuple[int, tuple[int, int]]:
         """The driver's 28.4 advance length (fxD) and vector (ptqD) along the glyph's own baseline.
@@ -512,7 +524,7 @@ class TransformedFont(OutlineFont):
         units = self.design_advances.get(index, 0)
         length = float32(sqrt(float(a) ** 2 + float(c) ** 2) * 16)
         width = half_away(float32(units * length))
-        pixel = 16 if bold and self.embolden and units else 0
+        pixel = 16 if bold and self.widened and units else 0
         if not a and not matrix[3]:
             width = 16 * int(width / 16 + 0.5) + pixel  # A quarter turn keeps whole pixels.
             return width, tuple(width if value > 0 else -width if value else 0 for value in (a, c))
@@ -529,7 +541,7 @@ class TransformedFont(OutlineFont):
             return self.glyph_advance(index)[0]
         units = self.design_advances.get(index, 0)
         length = float32(sqrt(float(a) ** 2 + float(c) ** 2) * 16)
-        return float32(units * length) + (16 if self.embolden and units else 0)
+        return float32(units * length) + (16 if self.widened and units else 0)
 
     def _advance(self, index, matrix, bold=True):
         a, b, c, _ = matrix
@@ -547,8 +559,8 @@ class TransformedFont(OutlineFont):
         if not b and not c:
             scale = Fraction(half_away(abs(Fraction(a)) * 65536), 65536)
             pixels = half_away(units * scale)
-            return pixels + (1 if bold and self.embolden and pixels else 0)
-        bold = 1 if bold and self.embolden and units else 0
+            return pixels + (1 if bold and self.widened and pixels else 0)
+        bold = 1 if bold and self.widened and units else 0
         # Rounded half up at the transformed x axis's whole pixels per em.
         em = int(sqrt(float(a) ** 2 + float(c) ** 2) * self.units_per_em + 0.5)
         return int(Fraction(units * em, self.units_per_em) + Fraction(1, 2)) + bold
@@ -583,7 +595,7 @@ class TransformedFont(OutlineFont):
             glyph = self.glyph(index, 1 << 30)
             top = -glyph.bearing[1] if d < 0 else glyph.bearing[1] + glyph.size[1]
             return top * 16, (top - glyph.size[1]) * 16
-        if not a and not d and self.quality in (3, 4):
+        if not a and not d and not self._cleartype():
             glyph = self._unstyled().glyph(index, 1 << 30)
             top = -glyph.bearing[0] if b < 0 else glyph.bearing[0] + glyph.size[0]
             return top * 16, (top - glyph.size[0]) * 16
@@ -606,7 +618,7 @@ class TransformedFont(OutlineFont):
         a, b, c, d = self._device_matrix()
         quarter = not a and not d
         along_axis = quarter or not b and not c
-        if self.quality in (3, 4) and along_axis:
+        if along_axis and not self._cleartype():
             if quarter:
                 glyph = self._unstyled().glyph(index, 1 << 30)
                 start, size = glyph.bearing[1], glyph.size[1]
@@ -616,7 +628,9 @@ class TransformedFont(OutlineFont):
                 start, size, backward = glyph.bearing[0], glyph.size[0], False
             return (-(start + size) * 16, -start * 16) if backward else (start * 16, (start + size) * 16)
         if self.oblique and not quarter:
-            span = tuple(float(x + SLANT * y) for x, y in zip(span, self.ink_heights[index], strict=True))
+            span = tuple(
+                float(x + Fraction(self.slant * y, 0x10000)) for x, y in zip(span, self.ink_heights[index], strict=True)
+            )
         length, _ = unit_vector(*matrix_column(self, 0))
         low, high = (half_away(float32(edge * length)) for edge in span)
         bold = 16 if self.embolden and not quarter else 0
@@ -636,9 +650,9 @@ class TransformedFont(OutlineFont):
         Unsmoothed, the bitmap has a column even for an outline that spans no
         pixel centre, and simulated bold widens it to the left.
         """
-        if self.quality not in (3, 4) or index not in self.ink_spans:
+        if self._cleartype() or index not in self.ink_spans:
             return self.ink_reach(index)
-        if self.quality == 4:
+        if self.smoothing:
             glyph = self.glyph(index, 1 << 30)
             first, last = glyph.bearing[0], glyph.bearing[0] + glyph.size[0]
         else:
@@ -689,9 +703,13 @@ class TransformedFont(OutlineFont):
         top = half_away(float32(float32(-(self.ascent + margin)) * side_length))
         bottom = half_away(float32(float32(self.descent + margin) * side_length))
         ascent, descent = ((15 - top) >> 4) * 16, ((bottom + 15) >> 4) * 16
-        if self.turned is not None and self.postscript:
-            # The vertical face keeps its upright cell, cut down to whole pixels.
-            ascent, descent = (int(units * side_length / 16) * 16 for units in (self.ascent, self.descent))
+        if self.postscript:
+            # These keep their upright cell.
+            ascent, descent, height = (
+                rounded(Fraction(half_away(float32(float(units) * side_length)), 16)) * 16
+                for units in (self.ascent, self.descent, self.ascent + self.descent)
+            )
+            ascent, descent = (ascent, height - ascent) if self.turned else (height - descent, descent)
         return Frame(
             base,
             side,
@@ -727,7 +745,7 @@ class TransformedFont(OutlineFont):
         CLEARTYPE_SAMPLES times a pixel along the run: see ``cleartype_end``.
         """
         a, b, c, d = self.matrix
-        return self.quality not in (3, 4) and (not a and not d or not b and not c and a < 0 < d)
+        return self._cleartype() and (not a and not d or not b and not c and a < 0 < d)
 
     def _span(self, index: int) -> tuple[Fraction, Fraction]:
         """Where the glyph's ink starts and ends along the run, in pixels from its origin.
@@ -738,7 +756,7 @@ class TransformedFont(OutlineFont):
         """
         face = self._ft_face()
         face.load_glyph(index if 0 <= index < face.num_glyphs else 0, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-        shear = SLANT if self.oblique else 0
+        shear = Fraction(self.slant, 0x10000)
         points = face.glyph.outline.points
         if self._sideways(index):
             _, top = self.turned.cell(index)
@@ -753,7 +771,7 @@ class TransformedFont(OutlineFont):
         end = self._span(index)[1] + self.embolden
         if self.bounds is not None and not self.matrix[0]:
             # The font-wide bitmap leaves no room for simulated bold.
-            right = self.bounds[2] + (half_away(SLANT * self.bounds[3]) if self.oblique else 0)
+            right = self.bounds[2] + half_away(Fraction(self.slant * self.bounds[3], 0x10000))
             end = min(end, Fraction(half_away(abs(Fraction(self.matrix[2])) * right * 16), 16))
         return cleartype_end(end)
 

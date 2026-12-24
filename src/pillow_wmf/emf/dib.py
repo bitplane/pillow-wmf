@@ -4,13 +4,14 @@ import struct
 from dataclasses import replace
 
 from ..binary import FormatError, ResourceLimitError
-from ..bitmap import RejectedBitmap, encode_dib24, read_dib, read_pattern_dib
-from ..bitmap16 import encode_bitmap16
+from ..bitmap import RejectedBitmap, RGBBitmap, encode_dib24, read_dib, read_pattern_dib
+from ..bitmap16 import encode_bitmap16, monochrome_layout
 from ..dib_rle import truncate_rle
 from ..gdi import UnsupportedOperation
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS, largest_bitmap
 from ..objects import BitmapData
 from ..palette import DEFAULT_COLORS
+from ..transfer import accepts_dib
 
 DIB_RGB_COLORS = 0
 DIB_PAL_COLORS = 1
@@ -74,6 +75,12 @@ def compression_of(info: bytes) -> int:
     return struct.unpack_from("<I", info, 16)[0]
 
 
+def has_two_bits(info: bytes) -> bool:
+    """Whether a header is of 2 bits per pixel, which Windows CE has and GDI fails to draw."""
+    at = 10 if info[:4] == b"\x0c\0\0\0" else 14
+    return info[at : at + 2] == b"\2\0"
+
+
 def dib_height(info: bytes) -> int | None:
     """The DIB height from a BITMAPCOREHEADER or BITMAPINFOHEADER, if present."""
     if len(info) >= 12 and struct.unpack_from("<I", info)[0] == 12:
@@ -104,6 +111,10 @@ DEFAULT_MEMORY_BITMAP = BitmapData(
 UNREAD_BITMAP = replace(DEFAULT_MEMORY_BITMAP)
 
 
+class UnsizedLines(BitmapData):
+    """Lines of a bitmap that declares none. GDI draws them, but doesn't record that."""
+
+
 def source_dib(record) -> BitmapData:
     """The record's DIB with any palette-index colour table resolved.
 
@@ -112,42 +123,43 @@ def source_dib(record) -> BitmapData:
     A compressed source cannot be selected into that DC. One without a row or
     a column makes the bitmap that the DC has at first.
     """
-    if compression_of(record.bitmap_info) in (1, 2):
+    if compression_of(record.bitmap_info) in (1, 2) or has_two_bits(record.bitmap_info):
         raise Fails
+    info = info_header(record.bitmap_info, record.usage)
     if record.usage == DIB_RGB_COLORS:
-        info = info_header(record.bitmap_info)
         if len(info) >= 40 and struct.unpack_from("<I", info)[0] >= 40 and 0 in struct.unpack_from("<ii", info, 4):
             return DEFAULT_MEMORY_BITMAP
         return record_dib(record, info)
     if record.usage != DIB_PAL_COLORS:
         raise Fails  # Other colour usages cannot realize a source bitmap.
-    info = record.bitmap_info
     header_size = struct.unpack_from("<I", info)[0] if len(info) >= 4 else 0
-    core = header_size == 12
-    if len(info) < header_size or not core and (header_size < 40 or len(info) < 36):
+    if header_size < 40 or len(info) < header_size:
         raise Fails
-    depth = struct.unpack_from("<H", info, 10 if core else 14)[0]
-    used = 0 if core else struct.unpack_from("<I", info, 32)[0]
+    depth, used = struct.unpack_from("<H", info, 14)[0], struct.unpack_from("<I", info, 32)[0]
     if depth > 8:
-        return record_dib(record)
+        return record_dib(record, info)
     count = min(used or 1 << depth, 1 << depth)
     table = info[header_size : header_size + 2 * count]
     if len(table) < 2 * count:
         raise Fails
-    entry = (lambda c: bytes(reversed(c))) if core else (lambda c: bytes((*reversed(c), 0)))
-    colors = b"".join(
-        entry(DEFAULT_COLORS[index % len(DEFAULT_COLORS)]) for index in struct.unpack(f"<{count}H", table)
-    )
+    names = struct.unpack(f"<{count}H", table)
+    colors = b"".join(bytes((*reversed(DEFAULT_COLORS[name % len(DEFAULT_COLORS)]), 0)) for name in names)
     return BitmapData("dib", info[:header_size] + colors + record.bits)
 
 
-def mask_dib(record) -> BitmapData | None:
-    """The mask of a MaskBlt or PlgBlt. Neither draws anything with one that starts with its top row."""
+def mask_dib(record, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> dict:
+    """The mask of a MaskBlt or PlgBlt and its usage.
+
+    Playback copies it to a monochrome bitmap. Neither draws anything where that makes none,
+    or with a compressed one whose bytes are no multiple of four.
+    """
     if not record.mask_size:
-        return None
-    if len(record.mask_info) >= 12 and struct.unpack_from("<i", record.mask_info, 8)[0] < 0:
+        return {"mask": None, "mask_usage": record.mask_usage}
+    bitmap = _monochrome(record.mask_info, record.mask_bits, record.mask_usage, limit)
+    if len(record.mask_bits) % 4 and struct.unpack_from("<I", record.mask_info, 16)[0] in (1, 2):
         raise Fails
-    return BitmapData("dib", record.mask_info + record.mask_bits)
+    info, bits = device_pattern(monochrome_layout(bitmap))
+    return {"mask": BitmapData("dib", info + bits), "mask_usage": DIB_PAL_INDICES}
 
 
 def complete_dib(bitmap: BitmapData, usage: int, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> BitmapData:
@@ -174,6 +186,13 @@ def complete_dib(bitmap: BitmapData, usage: int, limit: int = DEFAULT_MAX_BITMAP
     return BitmapData("dib", bytes(data.ljust(layout.offset + size, b"\0")))
 
 
+def is_device_header(info: bytes) -> bool:
+    """Whether SetDIBitsToDevice draws a bitmap of this header, which is not a core one or for no column."""
+    if len(info) < 40 or struct.unpack_from("<I", info)[0] < 40 or has_two_bits(info):
+        return False
+    return struct.unpack_from("<i", info, 4)[0] > 0
+
+
 def scan_band(record) -> tuple[BitmapData, int, int] | None:
     """The lines of a partial SetDIBitsToDevice band as a bitmap of their own, how many there are, and the DIB's line,
     counted from its start, that they end before. None if the band holds no line.
@@ -182,13 +201,12 @@ def scan_band(record) -> tuple[BitmapData, int, int] | None:
     first. A bottom-up count is limited to the lines the DIB has.
     """
     info = record.bitmap_info
-    if len(info) < 40 or struct.unpack_from("<I", info)[0] < 40:
-        raise Fails
     width, height, _, depth, compression = struct.unpack_from("<iiHHI", info, 4)
     rle = compression in (1, 2)
-    if not (compression in (0, 3) or (rle and height > 0)) or width <= 0 or height == 0:
-        raise Fails  # GDI cannot realize a top-down compressed or empty DIB.
-    top_down, lines = height < 0, abs(height)
+    if not (compression in (0, 3) or (rle and height > 0)):
+        raise Fails  # GDI cannot realize a top-down compressed DIB.
+    # A bitmap that declares no line is one of those the record has, from the top.
+    top_down, lines = height <= 0, abs(height) or record.start_scan + record.scan_count
     if record.start_scan >= lines or not record.scan_count:
         return None
     count = record.scan_count if top_down else min(record.scan_count, lines - record.start_scan)
@@ -208,33 +226,49 @@ def scan_band(record) -> tuple[BitmapData, int, int] | None:
     # A compressed band keeps its stream's size; an uncompressed one is sized by its lines.
     size = len(band) if rle else 0
     header = info[:4] + struct.pack("<ii", width, rows) + info[12:20] + struct.pack("<I", size) + info[24:]
-    return BitmapData("dib", header + band), rows, record.start_scan + count
+    kind = BitmapData if height else UnsizedLines
+    return kind("dib", header + band), rows, record.start_scan + count
+
+
+def _monochrome(info: bytes, bits: bytes, usage: int, limit: int) -> RGBBitmap:
+    """A record's DIB in black and white, as playback copies it to the monochrome bitmap of a brush, a pen or a mask.
+
+    The bits are at their own offset, whatever the size of the BitmapInfo.
+    A core header, the marker of another pattern in place of the header size,
+    a table that is cut short and a bitmap that starts with its top row make none.
+    """
+    layout = _layout(BitmapData("dib", info + bits), usage if usage in (0, 1) else DIB_PAL_INDICES)
+    if layout is None or layout.offset > len(info) or layout.top_down:
+        raise Fails
+    if not accepts_dib(replace(layout, color_usage=0)):
+        raise Fails
+    layout = replace(layout, data=bits, offset=0)
+    if not layout.complete:
+        raise Fails
+    width, height = layout.width, layout.height
+    if width * height > largest_bitmap(limit, len(bits)):
+        raise ResourceLimitError(f"A monochrome bitmap of {width}x{height} pixels exceeds the limit of {limit}")
+    if usage > DIB_PAL_INDICES:
+        return RGBBitmap(width, height, bytes(3 * width * height))  # An unknown usage copies nothing.
+    return layout.monochrome()
 
 
 def mono_pattern(record, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> BitmapData:
-    """The monochrome bitmap of a CreateMonoBrush, in the native pattern storage that a WMF pattern brush uses.
+    """The bitmap of a CreateMonoBrush, in the native pattern storage that a WMF pattern brush uses.
 
-    Its colours come from the text and background colours when drawn, so the
-    DIB's own colour table is ignored.
+    It is drawn in the text and background colours, black in the first.
     """
-    info = record.bitmap_info
-    if len(info) < 16 or struct.unpack_from("<I", info)[0] < 40:
-        raise Fails
-    width, height, _, depth = struct.unpack_from("<iiHH", info, 4)
-    if depth != 1 or width <= 0 or height == 0:
-        raise Fails
-    stride = (width + 31) // 32 * 4
-    bits = record.bits
-    rows = abs(height)
-    if len(bits) < stride * rows:
-        raise Fails
-    if width * rows > largest_bitmap(limit, len(bits)):
-        raise ResourceLimitError(f"A pattern of {width}x{rows} pixels exceeds the limit of {limit}")
-    if max(width, rows) > MOST_BITMAP16:
-        raise ResourceLimitError(f"A pattern of {width}x{rows} pixels, which may have {MOST_BITMAP16} each way")
-    order = range(rows) if height < 0 else range(rows - 1, -1, -1)
-    samples = [bits[y * stride + x // 8] >> (7 - x % 8) & 1 for y in order for x in range(width)]
-    return encode_bitmap16(width, rows, samples, pattern=True, native_pattern=True)
+    bitmap = _monochrome(record.bitmap_info, record.bits, record.usage, limit)
+    if max(bitmap.width, bitmap.height) > MOST_BITMAP16:
+        size = f"{bitmap.width}x{bitmap.height}"
+        raise ResourceLimitError(f"A pattern of {size} pixels, which may have {MOST_BITMAP16} each way")
+    samples = (value & 1 for value in bitmap.pixels[::3])
+    return encode_bitmap16(bitmap.width, bitmap.height, samples, pattern=True, native_pattern=True)
+
+
+def mono_pen_dib(record, limit: int = DEFAULT_MAX_BITMAP_PIXELS) -> BitmapData:
+    """The bitmap of a BS_PATTERN pen, whose colours come from the DC as those of a CreateMonoBrush do."""
+    return encode_dib24(_monochrome(record.bitmap_info, record.bits, record.color, limit))
 
 
 def pen_dib(record) -> BitmapData:

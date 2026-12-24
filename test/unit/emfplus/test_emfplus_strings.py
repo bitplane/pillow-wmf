@@ -32,7 +32,7 @@ from pillow_wmf.emfplus.constants import (
 from pillow_wmf.emfplus.constants import StringFormatFlag as Flag
 from pillow_wmf.emfplus.drawing import DrawString, FillRects
 from pillow_wmf.emfplus.glyphs import CompatibleMeasures
-from pillow_wmf.emfplus.line_breaking import by_dictionary
+from pillow_wmf.emfplus.line_breaking import Paragraphs
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.scripts import SURROGATE, code_units
 from pillow_wmf.emfplus.strings import THAI_AND_LAO
@@ -252,6 +252,14 @@ def test_ellipsis_in_paths(text, width, expected):
     fonts, rect = FontCollection([sans]), (2, 2, width, 40)
     image = drawn(fonts, text, rect, trimming=StringTrimming.ELLIPSIS_PATH, **options)
     assert spans(image) == spans(drawn(fonts, expected, (2, 2, 400, 40), **options))
+
+
+def test_a_path_that_breaks_before_a_mark_is_shortened():
+    """The line ends between the space and the mark on it, which are one glyph cluster, so its end is a place to cut."""
+    fonts, family = FontCollection([FontFace.from_path(FONTS / "fallback.ttf")]), "Pillow WMF Fallback"
+    tabs = {"tab_stops": (10.0, 10.0, -5.0), "first_tab_offset": 7.0}
+    rect, text = (3, 3, 20, 120), "\t \u0323"
+    assert not playing(fonts, text, rect, 12.0, family=family, trimming=StringTrimming.ELLIPSIS_PATH, **tabs)[1]
 
 
 def test_decoration(fonts):
@@ -654,7 +662,7 @@ def face_order(face):
     ],
 )
 def test_lines_of_thai_break_only_where_no_dictionary_could(text, end, expected):
-    assert by_dictionary(text, end) == expected
+    assert Paragraphs(text, [10] * len(text)).by_dictionary(end) == expected
 
 
 @pytest.fixture

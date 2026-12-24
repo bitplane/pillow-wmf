@@ -9,7 +9,7 @@ from functools import partial
 from itertools import accumulate
 
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
-from .bitmap_font import BitmapFontFace, CodedGlyphs, font_codepage
+from .bitmap_font import CodedGlyphs, font_codepage
 from .constants import (
     ETO_GLYPH_INDEX,
     ETO_IGNORELANGUAGE,
@@ -51,17 +51,12 @@ from .vector_font import axis_scales, similarity
 
 def substitutes_latin(face):
     """Whether the language pack draws western text of ``face`` as glyphs: its GSUB table has a Latin script."""
-    return not isinstance(face, BitmapFontFace) and "latn" in face.substituted_scripts
+    return face.outline and "latn" in face.substituted_scripts
 
 
 def _spaceless(face):
     """Whether a raster face of a charset the language pack shapes has no code as low as the space."""
-    return (
-        isinstance(face, BitmapFontFace)
-        and not face.vector
-        and face.scripted
-        and min(strike.first_char for strike in face.strikes) > 0x20
-    )
+    return face.raster and face.scripted and min(strike.first_char for strike in face.strikes) > 0x20
 
 
 def _opened_by_space(layout, lay, font, characters, advances, scale):
@@ -192,11 +187,10 @@ class TextRuns(TextRealization):
             compatible=compatible,
             reflect=reflection,
         )
-        signs = (1, 1) if isinstance(face, BitmapFontFace) else self._font_signs()
+        signs = self._font_signs() if face.outline else (1, 1)
         flipped = signs != (1, 1)
         # Reflected glyphs, and outlines of a size that wraps, can leave the run's cell.
-        strike = getattr(font, "primary", None)
-        bounded = flipped or reflection is not None or getattr(strike, "outlines", None) is not None
+        bounded = flipped or reflection is not None or font.primary.outlines is not None
         lay = partial(
             layout_text,
             font,
@@ -233,6 +227,7 @@ class TextRuns(TextRealization):
             # that the ANSI code page holds, and floors any other's.
             ansi_run=characters is None
             or set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage)),
+            covers_ink=face.turned is not None and not face.truetype,
         )
         layout = lay(
             characters=characters,
@@ -243,7 +238,7 @@ class TextRuns(TextRealization):
             layout = _opened_by_space(layout, lay, font, characters, advances, along)
         if turns == 0:
             # A reflected page draws raster text upright, but its cell as a turned run's.
-            layout = transformed_run(layout, getattr(font.primary, "bold", False), 0, *origin)
+            layout = transformed_run(layout, font.primary.bold, 0, *origin)
             if reflection is not None:
                 layout = reflected_run(layout, reflection, *origin)
         if reflection is not None:
@@ -568,6 +563,8 @@ class TextRuns(TextRealization):
         protruding = characters is not None and (
             set(characters) <= single_byte_characters(font_codepage(None, self.fonts.ansi_codepage))
             or self._language_pack(options, characters, face)[0]
+            or face.turned is not None
+            and not face.truetype
         )
         glyphs = run.glyphs
         # The glyphs show only within the run's box.
@@ -584,8 +581,8 @@ class TextRuns(TextRealization):
                     font,
                     run,
                     letters,
-                    # As upright, the cell widens over protruding ink with explicit advances, or for characters
-                    # that the ANSI code page holds or the language pack draws.
+                    # As upright, the cell widens over protruding ink with explicit advances, for characters that the
+                    # ANSI code page holds or the language pack draws, and in vertical faces of PostScript outlines.
                     explicit=(explicit_advances or protruding) and not self.measuring,
                     drawn=not self.measuring,
                     recorded_scale=scale if self.measuring and not explicit_advances and rotating else None,
@@ -625,7 +622,7 @@ class TextRuns(TextRealization):
             # Widths follow the glyphs' own baseline, not the escapement.
             glyph_scale = math.hypot(float(matrix[0]), float(matrix[2])) * 16 * upem / float(em_width)
         widths = tuple(
-            Fraction(drawn.glyph_advance(index, bold=not rotating)[0] + (16 if rotating and drawn.embolden else 0))
+            Fraction(drawn.glyph_advance(index, bold=not rotating)[0] + (16 if rotating and drawn.widened else 0))
             / Fraction(glyph_scale)
             for drawn, index in letters
         )

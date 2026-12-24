@@ -6,6 +6,7 @@ Each file has the drawing of emfplus_old_jpeg_fixtures.py, alone or in TIFF, whe
 import struct
 from itertools import chain
 
+from emfplus_image_fixtures import Sheet
 from emfplus_old_jpeg_fixtures import END, HUFFMAN, MARKERS, OTHER_STEPS, STEPS, block, code
 from emfplus_refused_tiff_fixtures import (
     BITS,
@@ -29,13 +30,17 @@ from emfplus_refused_tiff_fixtures import (
 )
 from emfplus_tiff_tag_fixtures import SUBSAMPLING, old_jpeg_file
 
+from pillow_wmf.emfplus.constants import InterpolationMode as Mode
+from pillow_wmf.emfplus.drawing import FillRects
+from pillow_wmf.emfplus.images import Bitmap
+
 # The samples of each scan.
 ALL, ALONE, CHROMA_APART, LAST_APART = ((0, 1, 2),), ((0,), (1,), (2,)), ((0,), (1, 2)), ((0, 1), (2,))
 GREY_ALONE = ((0,),)
 QUARTERS, HALVES, FULL = (((factor, factor), (1, 1), (1, 1)) for factor in (4, 2, 1))
 ALL_HALVES = ((2, 2),) * 3
 BASELINE, PROGRESSIVE = 0xC0, 0xC2
-SIZE, LARGE = (40, 20), (40, 40)
+SIZE, LARGE, SMALL = (40, 20), (40, 40), (24, 16)
 JPEG_TABLES = 347
 
 
@@ -264,6 +269,54 @@ def piece_files():
     yield pieces(40, sampling=(2, 2))
 
 
+def ratio_files():
+    """Ratios of the colour samples that the other sheets have in fewer kinds of files, or not at all, each with the
+    place to draw from. Windows blends them where no tag points to the file. In TIFF, colour of half the height is
+    rounded otherwise than in a JPEG file."""
+    by_three = by(3, 1), by(1, 3), by(3, 2), by(2, 3)
+    larger = by(1, 4), by(2, 4)
+    # The samples of colour have a ratio of their own, or as many blocks as the first or more.
+    others = (
+        ((2, 2), (2, 1), (2, 1)),
+        ((2, 2), (1, 2), (1, 2)),
+        ((2, 2), (1, 1), (2, 1)),
+        ((1, 1), (2, 1), (2, 1)),
+    )
+    for sampling in (WIDE, HIGH, by(4, 1), by(4, 2), *larger, *by_three):
+        yield strip(jpeg(sampling, size=SMALL), size=SMALL), (0, 0)
+    yield strip(jpeg(WIDE, size=SMALL), RGB, size=SMALL), (0, 0)
+    yield strip(jpeg(WIDE, size=SMALL, refined=ALL), size=SMALL), (0, 0)
+    # Where one row of units follows another, and at the end of a picture.
+    tall, odd = (24, 40), (23, 35)
+    yield strip(jpeg(HIGH, size=tall), RGB, size=tall), (0, 8)
+    yield strip(jpeg(HIGH, size=tall, refined=ALL), size=tall), (0, 24)
+    yield strip(jpeg(((1, 2), *((1, 1),) * 3), ((0, 1, 2, 3),), size=tall), RGB, 4, tall, extra=(2,)), (0, 8)
+    entries = {
+        WIDTH_TAG: (SHORT, [odd[0]]),
+        HEIGHT_TAG: (SHORT, [odd[1]]),
+        ROWS_PER_STRIP: (SHORT, [32]),
+        SUBSAMPLING: (SHORT, [1, 2]),
+    }
+    strips = [jpeg(HIGH, size=(odd[0], rows)) for rows in (32, 3)]
+    yield tiff([page(3, 8, YCBCR, compression=JPEG, strips=strips, entries=entries)]), (0, 19)
+    for sampling in (*by_three, *others):
+        yield pointed(jpeg(sampling, size=SMALL), size=SMALL), (0, 0)
+    for sampling in (*by_three, *larger, *others, ((3, 1), (2, 1), (2, 1))):
+        yield jpeg(sampling, size=SMALL), (0, 0)
+
+
+def ratios_sheet():
+    sheet = Sheet()
+    sheet.mode(Mode.NEAREST_NEIGHBOR)
+    width, height = SMALL
+    for index, (data, place) in enumerate(ratio_files()):
+        x, y = index % 5 * (width + 1) + 1, index // 5 * (height + 2) + 1
+        sheet.image(sheet.define(Bitmap.from_file(data)), (*place, *SMALL), (x, y, *SMALL))
+        bar = x + width, y + 2, 1, height - 4
+        sheet.writer.add(FillRects(0xFF00FF00, [bar], compressed=True, color_brush=True))
+    return sheet.finished()
+
+
 def cases():
     for name, files in (
         ("jpeg-sampling", jpeg_files()),
@@ -277,3 +330,4 @@ def cases():
     yield "emfplus-images-old-jpeg-file-colour", marked_sheet(colour_files(), columns=3, size=SIZE, step=(42, 21))
     cells = ((data, LARGE) for data in piece_files())
     yield "emfplus-images-tiff-jpeg-pieces", marked_sheet(cells, columns=3, size=LARGE, step=(42, 42))
+    yield "emfplus-images-jpeg-ratios", ratios_sheet()

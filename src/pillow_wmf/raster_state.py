@@ -98,13 +98,17 @@ class Brush:
 GEOMETRIC_DASHES = {1: (3, 1), 2: (1, 1), 3: (3, 1, 1, 1), 4: (3, 1, 1, 1, 1, 1)}
 
 
+PATTERN_STYLES = BS_PATTERN, BS_DIBPATTERN, BS_DIBPATTERNPT
+
+
 def ext_pen_created(a) -> bool:
     """Whether ExtCreatePen makes a pen of these arguments; otherwise it returns NULL.
 
     It needs known style bits, a user style exactly when one is given, and a
-    brush it can hold: a cosmetic pen a solid one (or none) and no inside
-    frame; a geometric pen no alternate style, and a positive width unless
-    solid. Whether a DIB pattern's bitmap makes a brush is decided apart.
+    brush it can hold: a cosmetic pen a solid one and no inside frame, unless
+    its lines are not drawn; a geometric pen no alternate style, and a
+    positive width unless solid. Whether a pattern's bitmap makes a brush is
+    decided apart.
     """
     style, entries = a["style"], tuple(a["entries"])
     kind, line_style = style & 0x000F0000, style & 0x0F
@@ -120,12 +124,12 @@ def ext_pen_created(a) -> bool:
         if min(entries) < least or total <= 0 or not kind and total >= 0x4000:
             return False
     brush_style = a["brush_style"]
-    if brush_style not in (BS_SOLID, BS_NULL, BS_HATCHED, BS_DIBPATTERN, BS_DIBPATTERNPT):
-        return False  # Bitmap brushes need a handle a metafile cannot carry.
-    if brush_style in (BS_DIBPATTERN, BS_DIBPATTERNPT) and a["bitmap"] is None:
+    if brush_style not in (BS_SOLID, BS_NULL, BS_HATCHED, *PATTERN_STYLES):
+        return False
+    if brush_style in PATTERN_STYLES and a["bitmap"] is None:
         return False
     if not kind:
-        return brush_style in (BS_SOLID, BS_NULL) and line_style != PS_INSIDEFRAME
+        return line_style == PS_NULL or brush_style == BS_SOLID and line_style != PS_INSIDEFRAME
     return line_style != PS_ALTERNATE and (a["width"] > 0 or line_style == PS_SOLID)
 
 
@@ -159,9 +163,10 @@ def make_ext_pen(a, palette, max_pixels) -> Pen | None:
     brush = None
     if a["brush_style"] == BS_HATCHED:
         brush = make_brush({"style": BS_HATCHED, "color": a["color"], "hatch": a["hatch"]})
-    elif a["brush_style"] in (BS_DIBPATTERN, BS_DIBPATTERNPT):
+    elif a["brush_style"] in PATTERN_STYLES:
         # The LOGBRUSH colour of a DIB pattern pen is its colour usage.
-        arguments = {"style": BS_DIBPATTERN, "color_usage": a["color"], "bitmap": a["bitmap"]}
+        brush_style = BS_PATTERN if a["brush_style"] == BS_PATTERN else BS_DIBPATTERN
+        arguments = {"style": brush_style, "color_usage": a["color"], "bitmap": a["bitmap"]}
         brush = make_dib_pattern_brush(arguments, palette, max_pixels)
         if brush is None:
             return None  # As a DIB pattern brush, creation fails.
@@ -554,16 +559,16 @@ class DrawingState:
             self.invert_transform()
 
     def realize_font(self, font_xform=None) -> None:
-        """Note that text is drawn. If it moves the position, a font that is new at this size inverts the transform.
+        """Note that text is drawn. A font that is new at this size inverts the transform.
 
         GDI keeps the fonts it has realized for as long as the process lives. A context stands for a new process.
         """
         mapping, text_state = self.mapping, self.text_state
-        font = text_state.font, mapping.device_world[:4], mapping.identity, mapping.graphics_mode, font_xform
+        moved = mapping.graphics_mode == GM_COMPATIBLE and not mapping.identity  # There an origin makes it new too.
+        font = text_state.font, mapping.device_world[:4], moved, mapping.graphics_mode, font_xform
         if font not in self.realized_fonts:
             self.realized_fonts.add(font)
-            if text_state.alignment & TA_UPDATECP:
-                self.invert_transform()
+            self.invert_transform()
 
     def invert_transform(self) -> None:
         """Note that GDI maps device points back with the present transform."""

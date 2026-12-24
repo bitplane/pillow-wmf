@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from itertools import batched, chain, islice
 from typing import NamedTuple
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from ..budget import charge_bitmap_work
 from .decoding import DamagedImage
@@ -24,6 +24,7 @@ from .jpeg_files import (
     JPEG_SCAN,
     JPEG_TABLES,
     components_of,
+    in_one_scan,
     parts_of,
     samples_of,
     samplings,
@@ -242,14 +243,72 @@ def with_samples(data: bytes, chosen: Sequence[int]) -> bytes:
 
 
 def reduced_samples(data: bytes) -> Sequence[Image.Image]:
-    """The samples after the first of a baseline file in the size that they are stored in, where the first has two
-    blocks for each of theirs across, down or both. libjpeg blends those, and Pillow has no switch for that."""
+    """The samples after the first in the size that they are stored in, where the first has two blocks for each of
+    theirs across, down or both. libjpeg blends those, and Pillow has no switch for that."""
     sampled = samplings(data)
     if sampled[0] == (2, 2):
         return samples_of(data, converted=False, halved=True).split()[1:]
-    if len(sampled) == 3:  # Which are four with the first in two, as many as libjpeg has together.
+    if len(sampled) == 3 and in_one_scan(data):  # They are four with the first in two, as many as libjpeg has together.
         return samples_of(_first_in_two(data), converted=False).split()[2:]
-    return samples_of(with_samples(data, range(1, len(sampled))), converted=False).split()
+    others = len(sampled) - 1
+    return samples_of(with_samples(data, range(1, 1 + others)), converted=False).split()[:others]
+
+
+def blended_down(plane: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """A sample that is stored in half the height, as Windows' decoder of TIFF blends it: three parts of the row and one
+    of the next nearest. That of JPEG files, and libjpeg, round halves up in every other row, and this one in every
+    other column."""
+    width, height = size
+    stride, rows = width + 2 + width % 2, 2 * plane.height
+    # Each row twice, with one more of the outermost ones around them, which the filter leaves alone.
+    lines = [plane.crop((0, row, width, row + 1)) for row in (0, plane.height - 1)]
+    twice = Image.new("L", (stride, rows + 2))
+    twice.paste(plane.resize((width, rows), Image.Resampling.NEAREST), (1, 1))
+    for line, row in zip(lines, (0, rows + 1), strict=True):
+        twice.paste(line, (1, row))
+    down, up = (
+        bytearray(twice.filter(ImageFilter.Kernel((3, 3), (0, 1, 0, 0, 2, 0, 0, 1, 0), 4, offset)).tobytes())
+        for offset in (-0.25, 0)
+    )
+    down[::2] = up[::2]  # The first column is one of those around.
+    return Image.frombytes("L", twice.size, bytes(down)).crop((1, 1, 1 + width, 1 + height))
+
+
+def read_on(data: bytes, tables: bytes, size: tuple[int, int]) -> bytes:
+    """A file of this ``size`` that ends in a scan, as Windows' decoder of TIFF reads it: zeros go on after the data, up
+    to the next restart, where libjpeg would leave the blocks grey.
+
+    ``tables`` is a file of those that are not in this one.
+    """
+    parts = parts_of(data)
+    marker, start, end = parts[-1] if parts else (None, 0, 0)
+    if marker != JPEG_SCAN or end < len(data) or start + 2 + int.from_bytes(data[start + 2 : start + 4]) > end:
+        return data
+    codes, interval, factors = {}, 0, []
+    for part in (tables[start:end] for _, start, end in parts_of(tables)), (data[start:end] for _, start, end in parts):
+        for each in part:
+            if each[1] == JPEG_TABLES:
+                codes |= _huffman_tables(each)
+            elif each[1] == JPEG_INTERVAL:
+                interval = int.from_bytes(each[4:6])
+            elif each[1] in HUFFMAN_FRAMES:
+                factors = [divmod(each, 16) for _, each, _ in components_of(each)]
+    if not codes or not factors or 0 in chain(*factors):
+        return data  # Which no decoder reads.
+    across, down = (max(found) for found in zip(*factors, strict=True))
+    units = -(-size[0] // (SIDE * across)) * -(-size[1] // (SIDE * down))
+    blocks = sum(across * down for across, down in factors)
+    # More of them do nothing. The first code of a table is of zeros, and stands for a level at least, whose size
+    # follows; in a refining scan so does a bit of each level.
+    first = [
+        (next(length for length, count in enumerate(table[:LONGEST_CODE], 1) if count), table[LONGEST_CODE])
+        for table in codes.values()
+        if any(table[:LONGEST_CODE]) and len(table) > LONGEST_CODE
+    ]
+    most = MOST_LEVELS * (1 + max((length + symbol % 16 for length, symbol in first), default=0))
+    zeros = min(units, interval or units) * blocks * most // 8
+    charge_bitmap_work(zeros)
+    return data + bytes(zeros) + JPEG_END
 
 
 def _first_in_two(data: bytes) -> bytes:

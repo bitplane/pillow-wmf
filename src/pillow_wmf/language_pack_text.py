@@ -9,9 +9,6 @@ from fractions import Fraction
 from itertools import accumulate, compress, groupby, pairwise
 
 from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
-from .bitmap_font import (
-    BitmapFontFace,
-)
 from .complex_text import HANGUL, itemize_letters
 from .constants import (
     GM_ADVANCED,
@@ -63,7 +60,7 @@ def _drawn_apart(face):
     def apart(text, backward, control):
         nonlocal latin
         if control:
-            return isinstance(face, BitmapFontFace) or any(
+            return not face.outline or any(
                 character in SEPARATORS or not face.cmap.get(ord(character)) for character in text
             )
         kinds = {unicodedata.bidirectional(character) for character in text}
@@ -80,7 +77,7 @@ def _drawn_apart(face):
 
 def blank_positions(face, characters):
     """The positions of the characters that draw a face's blank glyph, without an advance of their own."""
-    controls = {} if isinstance(face, BitmapFontFace) else face.cmap
+    controls = face.cmap if face.outline else {}
     return frozenset(
         index
         for index, character in enumerate(characters)
@@ -143,7 +140,7 @@ class LanguagePackText(TextRuns):
         """Whether Uniscribe analyses a face's text: symbol, OEM and double-byte raster faces read left to right."""
         if self.fonts.symbolic(face):
             return False
-        return not (isinstance(face, BitmapFontFace) and face.charset in _UNANALYSED_CHARSETS)
+        return face.outline or face.charset not in _UNANALYSED_CHARSETS
 
     def _read(self, request, face, characters, reversed_reading, advances, fitted):
         """A run as the language pack reorders it. ``fitted`` is false for advances that it measured itself.
@@ -274,7 +271,7 @@ class LanguagePackText(TextRuns):
             0 if index in blanks else glyph.advance
             for index, glyph in enumerate(font.shape(characters, self.max_bitmap_pixels))
         ]
-        if isinstance(face, BitmapFontFace):
+        if face.raster:
             overhang = sum(font.background_overhang)
             cached = [
                 0 if index in blanks else logical(advance + overhang) - logical(overhang)
@@ -596,7 +593,7 @@ class LanguagePackText(TextRuns):
         elif alignment & 6 == 6:
             start_x, start_y = start_x - int(end_x / 2), start_y - int(end_y / 2)
         transparent = self.transparent()
-        glyphs, parts, decorations, offset = (), (), (), 0
+        glyphs, parts, decorations, offset = [], [], [], 0
         first_x, first_y = start_x, start_y
         if mirrored:
             first_x, first_y, end_x, end_y = start_x + end_x, start_y + end_y, -end_x, -end_y
@@ -617,7 +614,7 @@ class LanguagePackText(TextRuns):
                 x, y = x + mul_div(offset, end_x, total), y + mul_div(offset, end_y, total)
             part = draw(transparent, text, x, y, vertical, steps)
             glyphs += part.glyphs
-            parts += (len(part.glyphs),)
+            parts.append(len(part.glyphs))
             decorations += part.decorations
             offset += across
-        return glyphs, parts, decorations, (start_x, start_y)
+        return tuple(glyphs), tuple(parts), tuple(decorations), (start_x, start_y)

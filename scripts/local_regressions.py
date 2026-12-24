@@ -20,6 +20,7 @@ text-device-widths
 text-negative-justification
 text-aligned-extents
 text-stubs
+text-smart-strokes
 escape-rgb-device
 embedded-emf-multiple-chunks
 embedded-emf-drawing-then-comments
@@ -422,6 +423,8 @@ usage-records
 usage-header-version100
 usage-header-disk
 usage-header-version100-disk
+rare-forms
+emfplus-rare-placeable
 """
 
 # Images that the package saved as metafiles.

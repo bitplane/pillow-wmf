@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial, reduce
+from operator import or_
 from struct import pack, pack_into, unpack_from
 
 from PIL import Image, ImageChops
@@ -12,6 +13,7 @@ from .budget import charge_bitmap_work
 from .limits import DEFAULT_MAX_BITMAP_PIXELS as DEFAULT_MAX_BITMAP_PIXELS
 from .limits import largest_bitmap
 from .objects import BitmapData
+from .palette import DEFAULT_COLORS
 from .sources import Source
 
 
@@ -45,12 +47,6 @@ class RGBBitmap(Source):
             raise IndexError("Bitmap pixel outside bounds")
         offset = (y * self.width + x) * 3
         return tuple(self.pixels[offset : offset + 3])
-
-    def monochrome(self) -> "RGBBitmap":
-        """Keep what is exactly white and make the rest black, as GDI converts colours to a monochrome bitmap."""
-        planes = Image.frombytes("RGB", (self.width, self.height), self.pixels).split()
-        white = reduce(ImageChops.darker, planes).point(lambda value: 255 * (value == 255))
-        return RGBBitmap(self.width, self.height, Image.merge("RGB", (white,) * 3).tobytes())
 
 
 def encode_dib24(bitmap: RGBBitmap, *, top_down: bool = False) -> BitmapData:
@@ -322,18 +318,58 @@ class DIBLayout:
         return [[color[channel] for color in colors] + [0] * (256 - count) for channel in range(3)]
 
     def monochrome(self) -> RGBBitmap:
-        """Decode as GDI copies the image to a monochrome bitmap.
-
-        Of a colour table one entry becomes white: the first that is white or
-        else the first that is nearest to it, by the sum of the squares. The
-        other entries become black, even those with the same colour.
-        """
+        """Decode as GDI copies the image to a monochrome bitmap: ``white_entries``, or the pixels that are white."""
         if self.depth > 8:
-            return self.decode().monochrome()
+            return self._white_pixels()
+        white = self.white_entries()
+        if self.compression in (1, 2) and self.color_usage != 2:
+            if self.color_usage == 1:
+                white = [index == 0 for index in range(1 << self.depth)]  # Whatever the palette has for them.
+            # GDI writes the lowest bit of the other indexes as it is.
+            white = [chosen or index & 1 for index, chosen in enumerate(white)]
+        colors = tuple((255 * w,) * 3 for w in white)
+        return replace(self, colors=colors, color_usage=0).decode(gap_color=(0, 0, 0))
+
+    def white_entries(self) -> list[bool]:
+        """Which sample values become white in a monochrome bitmap.
+
+        Of a colour table that is one entry: the first that is white or else
+        the first that is nearest to it, by the sum of the squares. The other
+        entries become black, even those with the same colour. Of palette
+        indexes it is each whose colour in the default palette, whatever
+        palette is selected, is nearer to white than to black. Without a table
+        a monochrome image keeps its bits, and any other turns black.
+        """
+        count = 1 << self.depth
+        if self.color_usage == 2:
+            return [self.depth == 1 and index == 1 for index in range(count)]
+        if self.color_usage == 1:
+            colors = [DEFAULT_COLORS[index % len(DEFAULT_COLORS)] for index in self.colors]
+            return [sum(color) > 3 * 127.5 for color in colors] + [False] * (count - len(colors))
         # Entries missing from a short table are black, and count.
-        table = [self.color(index) for index in range(1 << self.depth)]
-        chosen = min(range(len(table)), key=lambda i: sum((255 - channel) ** 2 for channel in table[i]))
-        return replace(self, colors=tuple((255 * (i == chosen),) * 3 for i in range(len(table)))).decode()
+        table = [self.color(index) for index in range(count)]
+        chosen = min(range(count), key=lambda i: sum((255 - channel) ** 2 for channel in table[i]))
+        return [index == chosen for index in range(count)]
+
+    def _white_pixels(self) -> RGBBitmap:
+        """White where a pixel of more than 8 bits has all the bits of its channels and no other.
+
+        Black everywhere if the masks of the channels are in a header longer than 40 bytes.
+        """
+        if not self.complete:
+            raise RejectedBitmap("Truncated DIB pixel array")
+        size, area = self.depth // 8, (self.width, self.height)
+        if self.color_usage == 2 or self.compression == 3 and self.header_size > 40:
+            return RGBBitmap(*area, bytes(3 * self.width * self.height))
+        charge_bitmap_work(self.width * self.height)
+        data = memoryview(self.data)[self.offset : self.offset + self.stride * self.height]
+        packed = scan_lines(data, self.stride, self.width * size, self.height, flip=not self.top_down).tobytes()
+        white = reduce(or_, self.masks).to_bytes(4, "little")
+        planes = [
+            Image.frombytes("L", area, packed[i::size]).point([255 * (value == white[i]) for value in range(256)])
+            for i in range(size)
+        ]
+        return RGBBitmap(*area, Image.merge("RGB", (reduce(ImageChops.darker, planes),) * 3).tobytes())
 
     def index(self, x, y, *, rows=None):
         """Read an uncompressed indexed sample in top-down coordinates."""

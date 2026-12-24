@@ -47,6 +47,7 @@ import emfplus_jpeg_kind_fixtures
 import emfplus_jpeg_sampling_fixtures
 import emfplus_old_jpeg_fixtures
 import emfplus_other_format_fixtures
+import emfplus_rare_form_fixtures
 import emfplus_record_fixtures
 import emfplus_refused_bmp_fixtures
 import emfplus_refused_icon_fixtures
@@ -67,11 +68,14 @@ import frame_micrometre_fixtures
 import half_pixel_fixtures
 import malformed_emf_cases
 import pal_indices_pattern_cases
+import rare_form_fixtures
 import saved_image_fixtures
 import scaled_em_fixtures
 import stock_font_cases
+import stroke_tip_fixtures
 import text_path_fixtures
 import text_width_fixtures
+import transfer_edge_fixtures
 import turned_cell_cases
 import turned_transfer_fixtures
 import upright_cell_fixtures
@@ -417,6 +421,7 @@ def drawings():
     yield from dib_malformed_cases.emf_cases()
     yield from core_dib_pattern_cases.emf_cases()
     yield from usage_feature_fixtures.emf_cases()
+    yield from rare_form_fixtures.emf_cases(Drawing)
     yield from saved_image_fixtures.emf_cases()
     yield from pal_indices_pattern_cases.emf_cases()
     yield from alpha_flag_cases.emf_cases()
@@ -437,6 +442,7 @@ def drawings():
     yield from emfplus_text_fixtures.cases()
     yield from emfplus_compositing_fixtures.cases()
     yield from emfplus_cap_fixtures.cases()
+    yield from emfplus_rare_form_fixtures.cases()
     yield from emfplus_record_fixtures.cases()
     yield from emfplus_image_fixtures.cases()
     yield from emfplus_refused_image_fixtures.cases()
@@ -470,9 +476,11 @@ def drawings():
     yield from stock_font_cases.emf_cases()
     yield from turned_cell_cases.emf_cases()
     yield from turned_transfer_fixtures.cases(Drawing)
+    yield from transfer_edge_fixtures.cases(Drawing)
     yield from cleartype_reach_fixtures.cases()
     yield from aligned_extent_fixtures.cases()
     yield from accent_fixtures.cases()
+    yield from stroke_tip_fixtures.emf_cases()
     yield from vertical_face_cases.emf_cases()
     yield from vertical_text_cases.emf_cases()
     yield from composite_fixtures.cases()

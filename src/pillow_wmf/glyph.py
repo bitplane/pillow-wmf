@@ -1,4 +1,4 @@
-"""Glyph masks and strokes, and the cache of a realized font's."""
+"""Glyph masks and strokes, and the base and glyph cache of the realized fonts that draw them."""
 
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -95,6 +95,28 @@ class StrokedPath:
         return StrokedPath(
             tuple(tuple((-x if across else x, -y if down else y) for x, y in stroke) for stroke in self.strokes)
         )
+
+
+class RealizedFont:
+    """A face at a size: an outline ``RasterFont``, or a raster or vector strike. Layout asks all of them for these,
+    which only some have."""
+
+    # The ascent and descent that place the baseline, where they are not the cell's.
+    alignment_cell = None
+    # A vector font's opaque cell above and below the baseline; None uses its metrics.
+    opaque_cell = None
+    # A vector font's design-to-device matrix, where its glyphs turn or shear.
+    matrix = None
+    # A GM_ADVANCED vector run's logical-to-device matrix, and its world-to-device ``(m11, m12, m21, m22)``.
+    placement = transform = None
+    # Whether glyphs advance by fractional 28.4 widths: a turned vector run.
+    fractional_advances = False
+    # Whether an opaque run reaches past its end by its glyphs' ink overflow: simulated bold vector text.
+    bold_overflow = False
+    # A strike's simulated bold; an outline font's is ``RasterFont.synthetic_bold``.
+    bold = False
+    # The transformed font that draws the glyphs of an outline font too large for bitmaps.
+    outlines = None
 
 
 GLYPH_CACHE_BYTES = 4 << 20

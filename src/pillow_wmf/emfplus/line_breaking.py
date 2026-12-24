@@ -7,15 +7,15 @@ Without a place to break, the line ends before that character.
 
 A character is one UTF-16 code unit here. Some have another class in fonts with
 a code page of East Asia. Dashes and some spaces have rules of their own, as
-``DASHES``, ``UNBROKEN`` and ``WIDE`` say. Where a line would end inside a word of Thai or Lao (``by_dictionary``),
-it can end after any word that ICU's dictionaries find, though Uniscribe's may
-find others. The widths are whole numbers in any unit. Where they depend on
+``DASHES``, ``UNBROKEN`` and ``WIDE`` say. Where a line would end inside a word
+of Thai or Lao, it can end after any word that ICU's dictionaries find, though
+Uniscribe's may find others. The widths are whole numbers in any unit. Where they depend on
 the characters around, as with kerning, GDI+ measures a little more than what
 fits, and what it measures is what counts.
 """
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable, Container, Iterable, Sequence
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
@@ -109,23 +109,6 @@ def line_class(character: str, wide: bool = False) -> int:
 _SYLLABLES = re.compile("[\u0e01-\u0e2e\u0e81-\u0eae\u0edc-\u0edf]")
 
 
-def by_dictionary(text: str, end: int) -> bool:
-    """Whether a dictionary could have broken a line that ends at ``end`` in another place.
-
-    That is so inside a word of Thai or Lao, and before one of more than one
-    consonant, which it could have split to fill the line.
-    """
-    after = end
-    while after < len(text) and text[after] == " ":
-        after += 1
-    word_end = text.find(" ", after)
-    following = text[after : len(text) if word_end < 0 else word_end]
-    if end and text[end - 1] != " " and end < len(text) and text[end] != " ":
-        start = text.rfind(" ", 0, end) + 1
-        return bool(_SYLLABLES.search(text, start, after + len(following)))
-    return len(_SYLLABLES.findall(following)) > 1
-
-
 @dataclass(frozen=True)
 class Tabs:
     """Tab stops as distances from the begin of a line, and what repeats after the last one."""
@@ -135,12 +118,17 @@ class Tabs:
 
     def after(self, position: int) -> tuple[int, bool]:
         """The next stop, and whether it is one of ``stops``."""
-        stop = next((stop for stop in self.stops if position < stop), None)
-        if stop is not None:
-            return stop, True
+        found = bisect_right(self._furthest, position)
+        if found < len(self.stops):
+            return self.stops[found], True
         distance = self.distance or 1
         position += distance
         return position - position % distance, False
+
+    @cached_property
+    def _furthest(self) -> list[int]:
+        """The furthest of the stops up to each. One that is further than those before it is itself the furthest."""
+        return list(accumulate(self.stops, max))
 
 
 @dataclass(frozen=True)
@@ -286,6 +274,29 @@ class Paragraphs:
     def words(self) -> frozenset[int]:
         """Where ICU's dictionaries end words of Thai and Lao, which is not always where Uniscribe's do."""
         return frozenset(word_breaks(self.text))
+
+    @cached_property
+    def _syllables(self) -> list[int]:
+        """The places of the consonants of Thai and Lao."""
+        return [found.start() for found in _SYLLABLES.finditer(self.text)]
+
+    def by_dictionary(self, end: int) -> bool:
+        """Whether a dictionary could have broken a line that ends at ``end`` in another place.
+
+        That is so inside a word of Thai or Lao, and before one of more than one
+        consonant, which it could have split to fill the line.
+        """
+        text, syllables = self.text, self._syllables
+        if not syllables:
+            return False
+        after = end
+        while after < len(text) and text[after] == " ":
+            after += 1
+        word_end = text.find(" ", after)
+        before_end = bisect_left(syllables, len(text) if word_end < 0 else word_end)
+        if end and text[end - 1] != " " and end < len(text) and text[end] != " ":
+            return before_end > bisect_left(syllables, text.rfind(" ", 0, end) + 1)
+        return before_end - bisect_left(syllables, after) > 1
 
     def line(self, start: int, margin: int, *, anywhere: bool = False, dictionary: bool = False) -> Line:
         """The line that begins at a character. With ``anywhere`` it can end at any other.

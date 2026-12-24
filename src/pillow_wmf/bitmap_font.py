@@ -30,7 +30,7 @@ from .binary import ResourceLimitError
 from .dbcs import LEAD_RANGES
 from .font_weight import mapper_weight_cost, simulates_bold
 from .gdi import UnsupportedOperation
-from .glyph import Glyph, GlyphCache
+from .glyph import Glyph, GlyphCache, RealizedFont
 from .mapping import rounded
 from .numeric import float32
 from .text_encoding import (
@@ -210,7 +210,7 @@ def _strike_cost(font, height, width, character, scaling):
 class BitmapFontFace:
     """The strikes of one raster face; a ``FontCollection`` face like ``FontFace``."""
 
-    vector = False
+    outline, raster, vector = False, True, False
     # Its vertical face is a face of its own; see ``from_bytes``.
     vertical_face = turned = None
     # As ``FontFace`` has them, for a face without OpenType tables.
@@ -418,7 +418,7 @@ def is_control(character):
 BLANK = Glyph((0, 0), (0, 0), b"", 0)
 
 
-class CodedGlyphs:
+class CodedGlyphs(RealizedFont):
     """The glyphs of a realized raster or vector strike, by character or byte code.
 
     ``scripted`` says that the language pack shapes the face's runs; of the

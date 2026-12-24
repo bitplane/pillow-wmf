@@ -7,19 +7,21 @@ from math import ceil, floor, inf
 from threading import Lock
 
 import freetype as ft
+from PIL import Image
 
 from .binary import ResourceLimitError
 from .components import offset_grids, scaled_offsets
+from .embolden import postscript_repeats, repeated
 from .face_metrics import ScaledWidths, character_glyph
 from .font_scaler import OBLIQUE, scaler
 from .freetype_face import FREETYPE, Face, UnrealizedFont, dropout_control, load_glyph, load_placed, unpack_bitmap
 from .gdi import UnsupportedOperation
-from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start, pixel_mask
+from .glyph import Glyph, GlyphCache, RealizedFont, cleartype_end, cleartype_start, pixel_mask
 from .mapping import rounded
 from .numeric import float32, half_away
 from .outline_scan import bold_strength, device_contours, sampled_bold, scaled_contours, scan_outline, smoothed_mask
 from .strikes import Bitmap, emboldened, scaled, turned, within_cell
-from .transformed_font import SLANT, most_pixels
+from .transformed_font import most_pixels
 
 
 class Strike:
@@ -68,7 +70,7 @@ LONGEST_ADVANCE = 32767
 
 
 @dataclass
-class RasterFont:
+class RasterFont(RealizedFont):
     """Glyph generation is independent of GDI alignment and DC state."""
 
     font: ft.Face
@@ -77,19 +79,24 @@ class RasterFont:
     hinted: bool = True
     design_advances: dict[int, int] = field(default_factory=dict)
     advance_scale: float = 1
-    quality: int = 3
+    # How glyphs are smoothed: None, "gray" or "cleartype".
+    smoothing: str | None = None
     break_character: int = 32
     cmap: dict[int, int] = field(default_factory=dict)
     symbol: bool = False
     missing_glyph: str = "notdef"
+    # Whether instructions decide on every width, smoothed as the glyphs are.
+    natural_widths: bool = False
     em_width: float = 0
     escapement: int = 0
     synthetic_bold: bool = False
     synthetic_italic: bool = False
+    # The 16.16 share of y that a simulated italic shears x by.
+    slant: int = OBLIQUE
+    postscript: bool = False
     decorations: tuple[tuple[int, int], ...] = ()
     background_cell: tuple[int, int] = (0, 0)
-    # The ascent and descent TA_TOP and TA_BOTTOM move a quarter-turned run
-    # by; None where they are the cell's.
+    # What TA_TOP and TA_BOTTOM move a quarter-turned run by.
     alignment_cell: tuple[int, int] | None = None
     # An opaque run widens to cover ink protruding from its advance cells;
     # a raster font instead extends it by a fixed overhang in pixels.
@@ -113,8 +120,6 @@ class RasterFont:
     plain_scale: tuple[float, float] = (0.0, 0.0)
     # Too narrow a font has glyphs without ink.
     blank: bool = False
-    # A font too large for glyph bitmaps draws each glyph from this
-    # transformed font's outlines instead.
     outlines: object = None
     # Upright glyphs keep only the columns from the origin of the font-wide bitmap that head's box sizes: the first
     # and the one past the last, and how far beyond them a glyph may reach before it is dropped instead.
@@ -188,8 +193,9 @@ class RasterFont:
 
     @property
     def _target(self):
-        """FreeType's way of hinting for the quality."""
-        return {3: ft.FT_LOAD_TARGET_MONO, 4: ft.FT_LOAD_TARGET_NORMAL}.get(self.quality, ft.FT_LOAD_TARGET_LCD)
+        """FreeType's way of hinting for the smoothing."""
+        targets = {None: ft.FT_LOAD_TARGET_MONO, "gray": ft.FT_LOAD_TARGET_NORMAL, "cleartype": ft.FT_LOAD_TARGET_LCD}
+        return targets[self.smoothing]
 
     def _scaled_advance(self, index) -> int:
         return rounded(self.design_advances[index] * self.advance_fixed)
@@ -197,15 +203,15 @@ class RasterFont:
     def _advance(self, index):
         """A glyph's advance in pixels without simulated styles, and the transformed font that draws it unsmoothed,
         or None where FreeType does."""
-        if not self.hinted:
+        if not self.hinted or self.postscript:
             return self._scaled_advance(index), self.scan_masks
         # Text keeps its width however it is smoothed. If instructions
         # decide on that, they do so without smoothing. Only with
         # CLEARTYPE_NATURAL_QUALITY they always decide, and by its own rules.
-        advance = None if self.quality == 6 else self._settled_advance(index)
+        advance = None if self.natural_widths else self._settled_advance(index)
         if advance is not None and self.plain_masks is None:
             return advance, self.scan_masks
-        target = self._target if self.quality == 6 else ft.FT_LOAD_TARGET_MONO
+        target = self._target if self.natural_widths else ft.FT_LOAD_TARGET_MONO
         load_glyph(self.font, index, target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP)
         instructed, masks = (self.font.glyph.advance.x + 32) // 64, self.scan_masks
         if self.plain_masks is not None and not self._instructed(index, instructed):
@@ -223,7 +229,7 @@ class RasterFont:
         scale = scaler(
             (Fraction(self.advance_fixed), 0, 0, -Fraction(self.pixels_per_em, units)),
             units,
-            oblique=bool(self.synthetic_italic),
+            slant=self.slant * self.synthetic_italic,
             embolden=bool(self.synthetic_bold),
         )
         if scale is None:
@@ -231,9 +237,9 @@ class RasterFont:
         load_glyph(self.font, index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
         offsets = None
         if self.composites is not None:
-            grids = offset_grids(scale.turn, cleartype=self.quality != 4)
+            grids = offset_grids(scale.turn, cleartype=self.smoothing == "cleartype")
             offsets = self.composites.contour_offsets(index, scaled_offsets(scale.scale, grids=grids))
-        contours = scaled_contours(self.font.glyph.outline, scale, offsets, cleartype=self.quality != 4)
+        contours = scaled_contours(self.font.glyph.outline, scale, offsets, cleartype=self.smoothing == "cleartype")
         return contours, sampled_bold(bold_strength(self.pixels_per_em)) if self.synthetic_bold else (0, 0)
 
     def _hinted_glyph(self, index, advance, masks, max_pixels):
@@ -241,36 +247,38 @@ class RasterFont:
 
         ``advance`` and ``masks`` are ``_advance``'s.
         """
-        bold, italic, cleartype = self.synthetic_bold, self.synthetic_italic, self.quality not in (3, 4)
+        bold, italic, cleartype = self.synthetic_bold, self.synthetic_italic, self.smoothing == "cleartype"
         ppem = self.pixels_per_em or self.font.size.y_ppem
         sampled_end = samples = None
         if cleartype and not bold:
             # Instructions that turn themselves off leave the plain outline.
             sampled_end = self._sampled_end(index, self.hinted and (masks is None or masks is not self.plain_masks))
-        if self.quality != 3 and not (bold and italic) and self.pixels_per_em and not self.hinted:
+        if self.smoothing and not (bold and italic) and self.pixels_per_em and not self.hinted:
             samples = self._driver_samples(index)
         self._load_placed(index, self._target)
         slot = self.font.glyph
         # The pixels that the glyph touches before bold is simulated.
-        slope = float(SLANT) * italic
+        slope = self.slant / 0x10000 * italic
         xs = [x + slope * y for x, y in slot.outline.points] or [0]
         plain_start, plain_end = floor(min(xs) / 64), ceil(max(xs) / 64)
         if bold and cleartype:
             # With ClearType, those that its samples cover.
             plain_end = cleartype_end(Fraction(max(xs)) / 64)
-        if bold and self.quality == 4 and samples is None:
+        # Of PostScript outlines, simulated bold repeats the finished bitmap.
+        repeats = postscript_repeats(ppem) if bold and self.postscript else 0
+        if bold and self.smoothing == "gray" and samples is None and not repeats:
             # Instructions have fitted the outline whose samples simulated bold smears.
             samples = (
-                device_contours(slot.outline, OBLIQUE * italic, cleartype=False),
+                device_contours(slot.outline, self.slant * italic, cleartype=False),
                 sampled_bold(bold_strength(ppem)),
             )
-        if bold:
+        if bold and not repeats:
             ft.FT_Outline_EmboldenXY(byref(slot.outline._FT_Outline), 64, 0)
-            advance += bool(advance)  # An advance that rounds to nothing stays so.
+            advance += bool(self.widened and advance)  # An advance that rounds to nothing stays so.
         if italic:
             # Measured native outline shear, distinct from FreeType's
             # default oblique angle. Real-font masks remain approximate.
-            shear = ft.Matrix(65536, OBLIQUE, 0, 65536)
+            shear = ft.Matrix(65536, self.slant, 0, 65536)
             ft.FT_Outline_Transform(byref(slot.outline._FT_Outline), byref(shear))
         ink_bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS)
         bounds = slot.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_PIXELS)
@@ -278,13 +286,16 @@ class RasterFont:
         if (max(1, bounds.xMax - bounds.xMin) + padding) * max(1, bounds.yMax - bounds.yMin) > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         channels = 3 if cleartype else 1
-        size, bearing, pixels, smoothing = self._mask(index, samples, masks, ppem, max_pixels)
+        size, bearing, pixels = self._mask(index, samples, masks, ppem, max_pixels)
+        if repeats and pixels:
+            image = repeated(Image.frombytes("L", size, pixels), repeats)
+            size, pixels = image.size, image.tobytes()
         size, bearing, pixels = _within_cell(size, bearing, pixels, channels, self.ascent, self.descent, ppem)
         window = self.ink_window if channels == 1 and pixels else None
         if window is not None:
             size, bearing, pixels = _windowed(size, bearing, pixels, *window)
-        ink_span = rounded(Fraction(ink_bounds.xMin, 64)), rounded(Fraction(ink_bounds.xMax, 64))
-        if self.quality == 3:
+        ink_span = rounded(Fraction(ink_bounds.xMin, 64)), rounded(Fraction(ink_bounds.xMax, 64)) + repeats
+        if not self.smoothing:
             # GDI's monochrome bitmap starts at the first pixel centre
             # that the ink strictly covers, FreeType's may start earlier.
             first_column = (ink_bounds.xMin + 32) // 64
@@ -296,7 +307,8 @@ class RasterFont:
             last_column = max(plain_start, 0) + plain_end - plain_start + 1
         else:
             last_column = bearing[0] + size[0] - 1 if sampled_end is None else sampled_end
-        reach = 0 if cleartype or bold else rounded(Fraction(max(xs)) / 64)
+        # The points between the ends of PostScript curves don't count.
+        reach = 0 if cleartype or bold or self.postscript else rounded(Fraction(max(xs)) / 64)
         if window is not None:
             # What the bitmap leaves out is no ink to the background either.
             start, end, _ = window
@@ -309,45 +321,48 @@ class RasterFont:
             advance,
             index,
             channels,
-            source=masks if self.quality == 3 else None,
+            source=None if self.smoothing else masks,
             ink_span=ink_span,
             background_ink_span=ink_span,
             first_column=first_column,
             last_column=last_column,
             reach=reach if window is None else min(reach, window[1]),
             path_source=self.path_outlines,
-            smoothing=smoothing,
+            smoothing=self.smoothing,
         )
 
     def _mask(self, index, samples, masks, ppem, max_pixels):
-        """The size, bearing, pixels and smoothing of the glyph in the slot; ``samples`` stand in for its outline."""
+        """The size, bearing and pixels of the glyph in the slot; ``samples`` stand in for its outline."""
         if self.blank:
-            return (0, 0), (0, 0), b"", {3: None, 4: "gray"}.get(self.quality, "cleartype")
+            return (0, 0), (0, 0), b""
         slot = self.font.glyph
-        if self.quality == 3 and masks is not None:
+        if not self.smoothing and masks is not None:
             styled = masks.glyph(index, max_pixels)
-            return styled.size, styled.bearing, styled.pixels, None
+            return styled.size, styled.bearing, styled.pixels
         box = slot.outline.get_bbox()
-        if (box.xMax - box.xMin) * (box.yMax - box.yMin) > min(max_pixels, most_pixels(self.quality)) << 12:
+        if (box.xMax - box.xMin) * (box.yMax - box.yMin) > min(max_pixels, most_pixels(self.smoothing)) << 12:
             # The scan holds every pixel the glyph covers.
             raise ResourceLimitError("Glyph pixel limit exceeded")
         source = self.path_outlines
-        control = dropout_control(source.data, source.index, index, self.font.size.x_ppem, ppem)
-        if self.quality == 3:
+        across, italic = self.font.size.x_ppem, self.synthetic_italic
+        stretched = italic or not self.square_em
+        control = dropout_control(source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched)
+        if not self.smoothing:
             contours = device_contours(slot.outline, cleartype=False)
             mask = pixel_mask(scan_outline(contours, closed=True, **control), index, max_pixels)
-            return mask.size, mask.bearing, mask.pixels, None
+            return mask.size, mask.bearing, mask.pixels
         # Smoothed ink is sampled as GDI samples it.
-        contours, bold = samples or (device_contours(slot.outline, cleartype=self.quality != 4), (0, 0))
+        cleartype = self.smoothing == "cleartype"
+        contours, bold = samples or (device_contours(slot.outline, cleartype=cleartype), (0, 0))
         return smoothed_mask(
             contours,
-            self.quality,
+            self.smoothing,
             closed=True,
             **control,
             rows=self.cleartype_rows,
             bold=bold,
             # ClearType's columns are cut before they are filtered.
-            window=None if self.quality == 4 else self.ink_window,
+            window=self.ink_window if cleartype else None,
         )
 
     def _strike_glyph(self, index, advance, max_pixels) -> Glyph | None:
@@ -367,7 +382,7 @@ class RasterFont:
             (width, height),
             (left, top),
             pixels,
-            advance + bool(self.synthetic_bold and advance),
+            advance + bool(self.widened and advance),
             index,
             ink_span=(left, left + width),
             background_ink_span=(left, left + width),
@@ -387,14 +402,14 @@ class RasterFont:
         if not outline.points:
             return 0
         if self.synthetic_italic:
-            shear = ft.Matrix(65536, OBLIQUE, 0, 65536)
+            shear = ft.Matrix(65536, self.slant, 0, 65536)
             ft.FT_Outline_Transform(byref(outline._FT_Outline), byref(shear))
         return cleartype_end(Fraction(self.font.glyph.get_glyph().get_cbox(ft.FT_GLYPH_BBOX_SUBPIXELS).xMax, 64))
 
     def _load_placed(self, index, flags) -> None:
         """Load a glyph with its components where GDI's scaler puts them."""
         flags |= ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
-        grids = offset_grids((1, 0, int(self.synthetic_italic), 1), cleartype=self.quality not in (3, 4))
+        grids = offset_grids((1, 0, int(self.synthetic_italic), 1), cleartype=self.smoothing == "cleartype")
         whole = self.scaled_widths is not None and self.scaled_widths.whole_pixels
         load_placed(self.font, index, flags, self.composites, grids, whole=whole)
 
@@ -427,6 +442,11 @@ class RasterFont:
             for value, units, scale in zip(point, design, self.plain_scale, strict=True)
         )
 
+    @property
+    def widened(self) -> bool:
+        """Whether simulated bold adds a pixel to the advances, which with PostScript outlines are wider already."""
+        return self.synthetic_bold and not self.postscript
+
     def _outline(self, index, max_pixels, source):
         glyph = source.glyph(index, max_pixels)
         units = self.design_advances[index]
@@ -441,12 +461,12 @@ class RasterFont:
         ink_span = rounded(start), rounded(end)
         return replace(
             glyph,
-            advance=advance + bool(self.synthetic_bold and advance),
+            advance=advance + bool(self.widened and advance),
             ink_span=ink_span,
             background_ink_span=ink_span,
             # Through a plain scale, the column where the driver's black box starts.
             first_column=floor(start + Fraction(1, 2))
-            if self.escapement or self.synthetic_bold or self.synthetic_italic
+            if source.turned is None and (self.escapement or self.synthetic_bold or self.synthetic_italic)
             else source.black_box_left(index),
             source=source,
         )
