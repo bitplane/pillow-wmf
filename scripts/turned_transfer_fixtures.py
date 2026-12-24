@@ -2,6 +2,7 @@
 
 import struct
 
+from emf_drawing import Drawing
 from emf_feature_fixtures import (
     BLACKONWHITE,
     BS_HATCHED,
@@ -280,8 +281,8 @@ def blends(d):
 SHEETS = (palette_bits, odd_sources, two_colours, pictures, masks, blends)
 
 
-def cases(drawing_class):
+def cases():
     for draw in SHEETS:
-        drawing = drawing_class(128)
+        drawing = Drawing(128)
         draw(drawing)
         yield f"emf-turned-{draw.__name__.replace('_', '-')}", drawing.metafile()

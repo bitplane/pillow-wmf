@@ -18,6 +18,7 @@ from pathlib import Path
 if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
+from emf_drawing import Drawing
 from emf_feature_fixtures import TEXT_SCALES, ext_text_w, text_font
 
 from pillow_wmf.emf import fixed, variable
@@ -93,8 +94,8 @@ def scaled(d):
     d.add(fixed.SetTextAlign(0), fixed.SetMapMode(MM_TEXT))
 
 
-def cases(drawing):
-    d = drawing(128)
+def cases():
+    d = Drawing(128)
     d.add(fixed.SetTextColor(RED), fixed.SetBkColor(GREEN), fixed.SelectObject(BLACK_PEN))
     d.brush(0, BLUE)
     layout(d)

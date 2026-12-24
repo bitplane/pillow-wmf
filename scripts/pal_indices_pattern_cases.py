@@ -138,7 +138,7 @@ def sheet(background=None):
     return Metafile.build(records, frame=frame, bounds=(0, 0, 127, 127))
 
 
-def emf_cases():
+def cases():
     yield "emf-pal-indices-patterns", sheet()
     # On orange, a pattern that paints nothing is told from one that paints white.
     yield "emf-pal-indices-patterns-orange", sheet(0x0080FF)

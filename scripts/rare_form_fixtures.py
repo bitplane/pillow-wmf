@@ -9,6 +9,7 @@ and a size in micrometres would change a cell's shape where it does not count.
 import struct
 from dataclasses import replace
 
+import emf_drawing
 from emf_feature_fixtures import (
     ALTERNATE,
     BS_DIBPATTERN,
@@ -628,12 +629,12 @@ def text_rows(d):
         d.add(ext_text_w(d, 4 + 31 * index, 113, "A\u05d012", options=options))
 
 
-def emf_cases(drawing):
+def emf_cases():
     yield "emf-rare-headers", header_sheet()
     yield "emf-rare-long-header", long_header()
     yield "emf-rare-bitmap-colours", bitmap_sheet()
     yield "emf-rare-compressed", compressed_sheet()
-    d = drawing(128)
+    d = emf_drawing.Drawing(128)
     object_sheet(d)
     yield "emf-rare-objects", d.metafile()
 
