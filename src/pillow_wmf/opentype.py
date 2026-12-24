@@ -217,15 +217,15 @@ class OpenTypeLayout:
                 return True
         return False
 
-    def _match(self, buffer, position, lookup, features, tests):
+    def _match(self, buffer, position, lookup, features, tests, end=inf):
         """The positions after ``position`` matching ``tests`` in turn, passing over ignored glyphs, or None.
 
-        A lookup that a rule calls for sees no further than the glyphs of that rule.
+        None may be at ``end`` or after it.
         """
         matched, current = [], position
         for test in tests:
             current = self._step(buffer, current, lookup, 1)
-            if current is None or current >= self._end or not test(buffer[current].glyph):
+            if current is None or current >= end or not test(buffer[current].glyph):
                 return None
             if features is not None and not features & buffer[current].features:
                 return None
@@ -264,7 +264,8 @@ class OpenTypeLayout:
         if not depth:
             self._applied, self._end = 0, inf
         for back, inputs, ahead, records in candidates:
-            matched = self._match(buffer, position, lookup, features, [tests[1](value) for value in inputs])
+            # A rule that another one calls for takes no glyphs behind those of that one.
+            matched = self._match(buffer, position, lookup, features, map(tests[1], inputs), self._end)
             if matched is None:
                 continue
             positions = [position, *matched]
