@@ -6,9 +6,6 @@ import math
 from dataclasses import replace
 from fractions import Fraction
 
-from .bitmap_font import (
-    BitmapFontFace,
-)
 from .budget import charge_bitmap_work
 from .complex_text import ComplexRun, has_complex, lacking
 from .constants import (
@@ -186,7 +183,7 @@ class TextPreparation(LanguagePackText):
         explicit = bool(advances)
         coded = isinstance(args["text"], EncodedText)
         language_pack, reversed_reading = self._language_pack(options, characters, face, coded)
-        if language_pack and not self.measuring and not isinstance(face, BitmapFontFace):
+        if language_pack and not self.measuring and face.outline:
             # It asks for the current position and starts there; GDI gives it whole logical units.
             # A recording DC goes on from the exact one.
             origin, fixed_origin = self.mapping.device_point(*logical_origin), self.mapping.fixed_point(*logical_origin)
@@ -204,7 +201,7 @@ class TextPreparation(LanguagePackText):
         analysed = analysed and not self.measuring
         runs, blanks, parted = None, frozenset(), False
         if analysed:
-            for lack in () if isinstance(face, BitmapFontFace) else lacking(characters, face):
+            for lack in lacking(characters, face) if face.outline else ():
                 self.fonts.report_unshaped(request, face, lack)
             characters, advances, runs, blanks, parted = self._read(
                 request, face, characters, reversed_reading, advances, fitted=explicit or not oriented
@@ -236,7 +233,7 @@ class TextPreparation(LanguagePackText):
                 request, face, characters, glyph_indices, fixed_origin, alignment, advances, vertical_advances
             )
         # An outline face shapes its control characters with character extra too.
-        shaped_run = language_pack or not isinstance(face, BitmapFontFace)
+        shaped_run = language_pack or face.outline
         if turns:
             layout = self._turned_raster_text(
                 request,
@@ -261,7 +258,7 @@ class TextPreparation(LanguagePackText):
         general = turns is None and not vector and bool(self.general_text(request) or request.escapement % 900)
         parted = general or request.escapement % 3600 or face.turned is not None
         # Level text of a raster face goes by the same widths either way.
-        measured = parted or not (advances or isinstance(face, BitmapFontFace))
+        measured = parted or face.outline and not advances
         if not vector and measured and analysed and runs is None:
             # Left to right, the language pack draws each script's characters in a part of their own,
             # and those of a single script in one call.

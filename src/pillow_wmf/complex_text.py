@@ -451,7 +451,7 @@ class _Strike:
     @cached_property
     def cmap(self):
         # A raster or vector face maps characters once realized.
-        return getattr(self.face, "cmap", None) or self.font.primary.cmap
+        return self.face.cmap if self.face.outline else self.font.primary.cmap
 
     @cached_property
     def blank(self):

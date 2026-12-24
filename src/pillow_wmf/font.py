@@ -111,8 +111,8 @@ class FontFace:
     one draws.
     """
 
-    # Neither raster nor vector, as a face of a ``.fon`` module is.
-    vector = False
+    # The kind of face: a face of a ``.fon`` module is one of the others.
+    outline, raster, vector = True, False, False
     # The glyphs that lie on their side, for a vertical face; see ``vertical_face``.
     turned: TurnedGlyphs | None = None
 

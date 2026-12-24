@@ -210,7 +210,7 @@ def _strike_cost(font, height, width, character, scaling):
 class BitmapFontFace:
     """The strikes of one raster face; a ``FontCollection`` face like ``FontFace``."""
 
-    vector = False
+    outline, raster, vector = False, True, False
     # Its vertical face is a face of its own; see ``from_bytes``.
     vertical_face = turned = None
     # As ``FontFace`` has them, for a face without OpenType tables.

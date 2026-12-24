@@ -347,7 +347,7 @@ class FontCollection:
 
         ``reflect`` holds the signs ``(x, y)`` a vector face's strokes take on the device.
         """
-        if isinstance(face, BitmapFontFace):
+        if not face.outline:
             strike = face.realize(
                 request,
                 scale,
@@ -405,11 +405,7 @@ class FontCollection:
         candidates = [
             candidate
             for key, candidate in self._faces.items()
-            if self.synthesize_styles
-            and key[0] == family
-            and isinstance(candidate, BitmapFontFace)
-            and not candidate.vector
-            and self._covers(candidate, charset)
+            if self.synthesize_styles and key[0] == family and candidate.raster and self._covers(candidate, charset)
         ] or [face]
         costs = []
         for order, candidate in enumerate(candidates):
@@ -428,7 +424,7 @@ class FontCollection:
             if fallback is None:
                 # As where the registry links a font that is not installed.
                 self._report(request, face, "linked font unavailable", requested=family)
-            elif fallback.vector or not isinstance(fallback, BitmapFontFace):
+            elif not fallback.raster:
                 faces.append(self._facing(request, fallback))
         return faces
 
@@ -511,7 +507,7 @@ class FontCollection:
                     sized = replace(request, face_name=LANGUAGE_PACK_FACE, charset=0, underline=False, strikeout=False)
                     chosen = self.resolve(sized)
                 run = None
-                if isinstance(chosen, FontFace) and _shapes(chosen):
+                if _shapes(chosen):
                     run = FontRun(self._language_pack_size(chosen, sized, strike, height, width))
                 found.append(run)
             return found[0]
@@ -580,7 +576,7 @@ class FontCollection:
     def has_postscript_family(self, request):
         """Whether the collection's faces of the requested family have PostScript (CFF) outlines."""
         faces = self._family_faces(self._aliased(self.face_name(request)))
-        return any(isinstance(face, FontFace) and not face.truetype for face in faces.values())
+        return any(face.outline and not face.truetype for face in faces.values())
 
     def raster_default(self, request, scale):
         """The raster face Windows' mapper draws a missing family in, and the collection's face of it; or None.
@@ -618,7 +614,7 @@ class FontCollection:
     def _raster_face(self, family, request):
         """The collection's raster face of a family, in the style nearest to a request, or None."""
         face = self._select_face((self._aliased(family), request.weight or 400, bool(request.italic)))
-        return face if isinstance(face, BitmapFontFace) and not face.vector else None
+        return face if face and face.raster else None
 
     def _supplied(self, request, outline, *, families=True, missing=False, scale=None):
         """The supplied face Windows' mapper draws ``request`` with.
@@ -648,7 +644,7 @@ class FontCollection:
             face = self._facing(request, face)
             self._report(request, face, "family" if raster is None else f"family; Windows draws {raster[0]!r}")
             return face
-        if isinstance(face, BitmapFontFace) and (outline or request.out_precision in OUTLINE_PRECISIONS):
+        if not face.outline and (outline or request.out_precision in OUTLINE_PRECISIONS):
             # Outline-only precisions refuse raster and vector faces, transforms raster ones.
             substitute = self._outline_substitute(request, outline)
             face = self._select_face((self._aliased(substitute), *key[1:]))
@@ -720,7 +716,7 @@ class FontCollection:
         Aliases apply, but no other family stands in.
         """
         face = self._select_face((self._aliased(family), request.weight or 400, bool(request.italic)))
-        return face if isinstance(face, FontFace) else None
+        return face if face and face.outline else None
 
     def covering_face(self, request, codepoint):
         """A face for a character where Windows' own fallback finds none. Supplied fonts have none."""
@@ -777,7 +773,7 @@ class FontCollection:
 
     def _covers(self, face, charset):
         """Whether Windows lists ``charset`` among the face's own."""
-        if isinstance(face, BitmapFontFace):
+        if not face.outline:
             return charset in (1, face.charset)  # Raster and vector fonts have one charset.
         if charset == 254:
             return True  # The UTF-8 extension keeps any face.
@@ -801,7 +797,7 @@ class FontCollection:
         """The charset the face's own list starts with: the system's where the face has it."""
         if self.symbolic(face):
             return 2
-        if isinstance(face, BitmapFontFace):
+        if not face.outline:
             return face.charset
         system = next(charset for charset, (page, _) in TEXT_CHARSETS.items() if page == self.ansi_codepage)
         listed = DRIVER_CHARSETS if system in UNPROMOTED_CHARSETS else (system, *DRIVER_CHARSETS)
@@ -909,7 +905,7 @@ class FontCollection:
 
     def decode_run(self, request, face, data):
         """The characters that select the face's glyphs: symbol codes on a symbol face, else Unicode text."""
-        if isinstance(face, BitmapFontFace) and not face.symbol:
+        if not (face.outline or face.symbol):
             # The realized face's charset decodes the text.
             return decode_codepage(data, font_codepage(face.charset, self.ansi_codepage))
         charset = self._realized_charset(request, face)
@@ -937,7 +933,7 @@ class FontCollection:
 
 def _shapes(face):
     """Whether a linked face can stand in for a run: an outline text face, not a symbol or vector one."""
-    return not isinstance(face, BitmapFontFace) and not face.symbol
+    return face.outline and not face.symbol
 
 
 @dataclass(frozen=True)

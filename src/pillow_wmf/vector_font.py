@@ -77,7 +77,7 @@ def _layout_length(mapping, vector):
 class VectorFontFace(BitmapFontFace):
     """The vector fonts of one face; a ``FontCollection`` face like ``BitmapFontFace``."""
 
-    vector = True
+    raster, vector = False, True
 
     def font_for(self, pitch_and_family=0):
         """The font GDI's mapper takes: they differ to it only by pitch and family, then by module order."""

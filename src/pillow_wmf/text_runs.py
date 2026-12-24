@@ -9,7 +9,7 @@ from functools import partial
 from itertools import accumulate
 
 from .bitmap import DEFAULT_MAX_BITMAP_PIXELS
-from .bitmap_font import BitmapFontFace, CodedGlyphs, font_codepage
+from .bitmap_font import CodedGlyphs, font_codepage
 from .constants import (
     ETO_GLYPH_INDEX,
     ETO_IGNORELANGUAGE,
@@ -51,17 +51,12 @@ from .vector_font import axis_scales, similarity
 
 def substitutes_latin(face):
     """Whether the language pack draws western text of ``face`` as glyphs: its GSUB table has a Latin script."""
-    return not isinstance(face, BitmapFontFace) and "latn" in face.substituted_scripts
+    return face.outline and "latn" in face.substituted_scripts
 
 
 def _spaceless(face):
     """Whether a raster face of a charset the language pack shapes has no code as low as the space."""
-    return (
-        isinstance(face, BitmapFontFace)
-        and not face.vector
-        and face.scripted
-        and min(strike.first_char for strike in face.strikes) > 0x20
-    )
+    return face.raster and face.scripted and min(strike.first_char for strike in face.strikes) > 0x20
 
 
 def _opened_by_space(layout, lay, font, characters, advances, scale):
@@ -192,7 +187,7 @@ class TextRuns(TextRealization):
             compatible=compatible,
             reflect=reflection,
         )
-        signs = (1, 1) if isinstance(face, BitmapFontFace) else self._font_signs()
+        signs = self._font_signs() if face.outline else (1, 1)
         flipped = signs != (1, 1)
         # Reflected glyphs, and outlines of a size that wraps, can leave the run's cell.
         bounded = flipped or reflection is not None or font.primary.outlines is not None
