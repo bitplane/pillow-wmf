@@ -279,8 +279,16 @@ class Text:
     @cached_property
     def outlined_face(self) -> FontFace:
         """The face that has the outlines of the glyphs at their size."""
+        return self.drawn_face.drawn_through(self._through)
+
+    @property
+    def _through(self) -> tuple[float, float, float, float]:
         matrix = self.turned
-        return self.drawn_face.drawn_through((matrix.m11, matrix.m21, matrix.m12, matrix.m22))
+        return matrix.m11, matrix.m21, matrix.m12, matrix.m22
+
+    def touching_face(self, samples: int) -> FontFace:
+        """The same for glyphs that have all samples, so many a pixel, that their outlines touch."""
+        return self.drawn_face.touching(self._through, samples)
 
     def em_linear(self, matrix: Matrix) -> Linear:
         """A matrix for font units as one for the em, in DirectWrite's order."""
@@ -448,16 +456,16 @@ class TextEngine:
 
     def realize(self, text: Text, mode: TextMode) -> Realization | None:
         """How the glyphs of a text are drawn, or None if not at all."""
-        realization = realize(
-            text.outlined_face,
-            text.size,
-            text.turned,
-            mode.smoothing,
-            mode.fitted,
-            bold=text.bold,
-            italic=text.italic,
-            upright=text.upright,
-        )
+
+        def realized(face: FontFace) -> Realization | None:
+            styles = {"bold": text.bold, "italic": text.italic, "upright": text.upright}
+            return realize(face, text.size, text.turned, mode.smoothing, mode.fitted, **styles)
+
+        realization = realized(text.outlined_face)
+        source = realization and realization.source
+        if source and (samples := source.touched_samples) and text.drawn_face.lines is not None:
+            thinner = realized(text.touching_face(samples))
+            realization = thinner if thinner and thinner.source else realization
         return realization and self._shared(realization)
 
     def draw(self, text: Text, realization: Realization, contrast: int, *, copy: bool) -> list[Layer]:

@@ -14,7 +14,7 @@ play in one of three ways:
 from collections.abc import Generator
 from dataclasses import replace
 
-from .. import compressed
+from .. import compressed, emf, wmf
 from ..binary import FormatError, Limits
 from ..emf.file import Header
 from ..playback import Omission
@@ -48,6 +48,28 @@ def resolution(header: Header) -> tuple[float, float]:
         dots_per_inch(pixels, millimetres)
         for pixels, millimetres in zip(header.device, header.millimetres, strict=True)
     )
+
+
+def own_extent(image: MetafileImage, metafile: emf.Metafile | wmf.Metafile) -> tuple[Extent, tuple[float, float]]:
+    """All of a metafile in pixels of the device that it is for, and how many of those make an inch."""
+    if image.metafile_type != MetafileType.WMF_PLACEABLE:
+        (x, width), (y, height) = (source_axis(metafile.header, axis) for axis in range(2))
+        return Extent(x, y, width, height), resolution(metafile.header)
+    if metafile.header.type == 0:
+        # It loads no such file, but plays one without a placeable header.
+        raise FormatError("GDI+ takes no placeable WMF of header type 0")
+    inch = int.from_bytes(image.placeable[PLACEABLE_INCH], "little", signed=True)
+    # Only a caller that has the image from an object that was not accepted finds no bounds.
+    if (window := placeable_bounds(image.placeable)) is None:
+        raise FormatError("The placeable header has no bounds that GDI+ takes")
+    return Extent(*map(float, window)), (float(inch if inch > 0 else DEFAULT_WMF_INCH),) * 2
+
+
+def whole_pixels(extent: Extent) -> Extent:
+    """The part of an EMF in whole pixels, which GDI+ takes for its size: at least two, unless it is just one."""
+    x, width, y, height = extent.x, extent.width, extent.y, extent.height
+    starts = (rounded(min(start, start + size - 1)) for start, size in ((x, width), (y, height)))
+    return Extent(*map(float, starts), *(float(abs(rounded(size - 1)) + 1) for size in (width, height)))
 
 
 def place(
@@ -125,24 +147,14 @@ def play_metafile_image(
 
     if compressed.accepts(image.data):
         return ()  # Windows draws none, not even those it would draw if they were not compressed.
-    window = None
     # A few records can play the same metafile over and over.
     graphics.charge(BYTE_WORK * len(image.data))
     metafile = image.metafile(limits)
     graphics.charge(RECORD_WORK * len(metafile.records))
     if image.metafile_type != MetafileType.WMF_PLACEABLE and metafile.header.empty:
         return ()
-    if image.metafile_type == MetafileType.WMF_PLACEABLE:
-        if metafile.header.type == 0:
-            # It loads no such file, but plays one without a placeable header.
-            raise FormatError("GDI+ takes no placeable WMF of header type 0")
-        window = placeable_bounds(image.placeable)  # Otherwise the object was not accepted.
-        inch = int.from_bytes(image.placeable[PLACEABLE_INCH], "little", signed=True)
-        dpi = (float(inch if inch > 0 else DEFAULT_WMF_INCH),) * 2
-        bounds = Extent(*map(float, window))
-    else:
-        (x, width), (y, height) = (source_axis(metafile.header, axis) for axis in range(2))
-        dpi, bounds = resolution(metafile.header), Extent(x, y, width, height)
+    bounds, dpi = own_extent(image, metafile)
+    window = bounds if image.metafile_type == MetafileType.WMF_PLACEABLE else None
     area, matrix = source_to_world(record.source, destination(record), record.unit, dpi)
     with graphics.geometry.activate():
         where = place(area, matrix, bounds, state.coordinates, state.clip, by_record=window is not None)

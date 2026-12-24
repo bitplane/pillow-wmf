@@ -52,8 +52,11 @@ def region_bounds(region: Region, where: Coordinates, frame: Box) -> Box:
     return (region_area(region, where.matrix, frame) & Area(frame)).box
 
 
-def image_bounds(record: drawing.DrawImagePoints, where: Coordinates) -> RectF:
+def image_bounds(record: drawing.DrawImage | drawing.DrawImagePoints, where: Coordinates) -> RectF:
     source = Extent(*map(float32, record.source))
+    if isinstance(record, drawing.DrawImage):
+        x, y, width, height = record.rect
+        return transformed_box(x, y, add(x, width), add(y, height), where.matrix)
     return bounding_box(onto(source, record.points.coordinates) @ where.matrix, source)
 
 

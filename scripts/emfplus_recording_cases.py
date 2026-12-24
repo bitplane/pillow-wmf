@@ -6,8 +6,13 @@ and only their headers count.
 """
 
 import ctypes
+import struct
 from ctypes import wintypes
+from functools import reduce
+from operator import xor
+from pathlib import Path
 
+OUTPUT = Path("emfplus-recording")
 WORLD, DISPLAY, PIXEL, POINT, INCH, DOCUMENT, MILLIMETER, GDI_UNIT = range(8)
 RED, GREEN, BLUE, BLACK = 0xFFFF0000, 0xFF00A000, 0xFF0000FF, 0xFF000000
 
@@ -26,7 +31,7 @@ def colors(values):
 
 # The parameters of each function, without the Gdip prefix, as codes of the probe's TYPES.
 SIGNATURES_TEXT = """
-    BeginContainerI:pppip BitmapSetPixel:piiu DeletePen:p
+    BeginContainerI:pppip BitmapSetPixel:piiu BitmapSetResolution:pff DeletePen:p
     DrawArcI:ppiiiiff DrawBezier:ppffffffff DrawBezierI:ppiiiiiiii DrawBeziersI:pppi DrawClosedCurve:pppi
     DrawClosedCurveI:pppi DrawCurve2:pppif DrawCurve3I:pppiiif DrawCurve:pppi DrawCurveI:pppi DrawEllipseI:ppiiii
     DrawImage:ppff DrawImageI:ppii DrawImagePointRect:ppffffffi DrawImagePoints:pppi DrawImagePointsI:pppi
@@ -671,6 +676,76 @@ def draw_blurred(gp, g, image, radius):
     gp("DrawImageFX", g, image, None, gp.matrix(1.5, 0.0, 0.0, 1.5, 100.0, 100.0), effect, None, PIXEL)
 
 
+def placeable(inch, left, top, right, bottom):
+    """A WMF with a rectangle over all of its window."""
+    records = (
+        (0x020B, top, left),
+        (0x020C, bottom - top, right - left),
+        (0x041B, bottom, right, top, left),
+        (0,),
+    )
+    body = b"".join(
+        struct.pack(f"<IH{len(values)}h", 3 + len(values), function, *values) for function, *values in records
+    )
+    longest = max(2 + len(record) for record in records)
+    header = struct.pack("<3HIHIH", 1, 9, 0x300, 9 + len(body) // 2, 0, longest, 0)
+    start = struct.pack("<IH4hHI", 0x9AC6CDD7, 0, left, top, right, bottom, inch, 0)
+    return start + struct.pack("<H", reduce(xor, struct.unpack("<10H", start))) + header + body
+
+
+def loaded(name):
+    return lambda gp: gp.make("LoadImageFromFile", str(OUTPUT / name))
+
+
+def written(name, data):
+    def load(gp):
+        (OUTPUT / name).write_bytes(data)
+        return loaded(name)(gp)
+
+    return load
+
+
+def fine_bitmap(gp):
+    image = gp.bitmap(10, 20, lambda x, y: RED)
+    gp("BitmapSetResolution", image, 300.0, 150.0)
+    return image
+
+
+def own_size(load):
+    """An image at a point, whole or a part in each unit, on several pages, and in place of its whole self."""
+
+    def draw(gp, g):
+        image = load(gp)
+        for page, scale in (PIXEL, 1.0), (MILLIMETER, 1.0), (INCH, 0.3), (PIXEL, 1.7), (DISPLAY, 1.0):
+            gp("SetPageUnit", g, page)
+            gp("SetPageScale", g, scale)
+            gp("DrawImage", g, image, 1.5, 2.25)
+            for unit in range(GDI_UNIT):
+                print(page, "part in unit", unit, gp.attempt("DrawImagePointRect", g, image, *PART, unit))
+        gp("RotateWorldTransform", g, 30.0, 0)
+        gp("DrawImage", g, image, 60.0, 5.0)
+        gp("DrawImageRect", g, image, 5.0, 6.0, 30.0, 40.25)
+        gp("DrawImagePoints", g, image, floats((10.0, 10.0, 50.5, 20.0, 20.0, 60.0)), 3)
+
+    return draw
+
+
+def at_a_point(load):
+    return lambda gp, g: gp("DrawImage", g, load(gp), 3.25, 4.75)
+
+
+PART = 7.0, 8.0, 0.1, 0.2, 0.3, 0.7
+OWN_SIZES = {
+    "bitmap": lambda gp: gp.bitmap(10, 20, lambda x, y: RED),
+    "fine-bitmap": fine_bitmap,
+    "emf": loaded("fills-only.emf"),
+    "emf-offset": loaded("frame-gdi-some.emf"),
+    "emf-points": loaded("frame-points-some.emf"),
+    "wmf": written("placeable.wmf", placeable(1000, -100, 50, 900, 1250)),
+    "wmf-no-inch": written("placeable-no-inch.wmf", placeable(0, 0, 0, 2000, 1000)),
+}
+
+
 def string_bounds(text, box, align=None, line=None, before=(), options=None):
     def draw(gp, g):
         family = gp.make("CreateFontFamilyFromName", "Arial", None)
@@ -718,6 +793,8 @@ BOUNDS = _bounds() | {
     "image-points": image_bounds("DrawImagePoints", (40.0, 10.0, 90.0, 30.0, 20.0, 70.0), 3),
     "image-turned": image_bounds("DrawImageRect", 40.0, 10.0, 30.0, 40.0, before=(("RotateWorldTransform", 30.0, 0),)),
     **{f"image-blur-{radius}": image_bounds("", blur=radius) for radius in (0.0, 3.0, 10.0, 40.0)},
+    **{f"own-size-{name}": own_size(load) for name, load in OWN_SIZES.items()},
+    **{f"at-a-point-{name}": at_a_point(load) for name, load in OWN_SIZES.items()},
     "string-point": string_bounds("Bounded text", (10.0, 20.0, 0.0, 0.0)),
     "string-box": string_bounds("Bounded text", (10.0, 20.0, 80.0, 100.0)),
     "string-centred": string_bounds("Bounded text", (10.0, 20.0, 300.0, 100.0), 1, 1),

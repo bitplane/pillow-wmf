@@ -41,6 +41,7 @@ class Writer:
         self._records = [self._encode(Header(version, int(display), *dpi, dual=dual))]
         self._pending: list[Record | UnknownRecord] = []
         self._size = 0
+        self.written = 0  # Bytes of all EMF+ records after the header
 
     def _encode(self, *records):
         return Comment(Payload(records).to_bytes())
@@ -65,9 +66,15 @@ class Writer:
             self._flush()
         self._pending.append(record)
         self._size += size
+        self.written += size
         kind = record_type(record)
         if self._size == MAX_RECORD_SIZE or kind == RecordType.GETDC or (self.dual and kind in DRAWING):
             self._flush()
+
+    @property
+    def empty(self) -> bool:
+        """Whether there is nothing after the header."""
+        return not self.written and len(self._records) == 1
 
     def define(self, object_id: int, value: GraphicsObject | UnknownObject) -> int:
         """Append an object and return its identifier, for the records that use it."""

@@ -145,7 +145,7 @@ as far as an EMF can hold it. With `as_windows=True` it is the one that Windows'
 `SetWinMetaFileBits` makes.
 
 `emfplus.Recorder` makes an EMF of the records of EMF+, with the calls of a
-`Graphics` of GDI+. A brush can be a colour with its alpha, as here:
+`Graphics` of GDI+, or of another EMF+ file that `play` plays into it. A brush can be a colour with its alpha, as here:
 
 ```python
 from pillow_wmf.emfplus import Recorder

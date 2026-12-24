@@ -39,12 +39,17 @@ class ThinnestLines:
         samples = GRAY_SAMPLES if smoothing else 1
         em = pixels_per_em(matrix[1], matrix[3], face.units_per_em)
         if paints_touched(em, samples) and not face.fills_outlines(matrix, smoothing):
-            # A line touches one more sample than it is wide. It needs some width yet to be left by whole font units.
-            found = self.at(face, matrix, max(1 - 1 / samples, THINNEST * em / face.units_per_em))
+            found = self.touching(face, matrix, samples)
             # Its lines may make the font's box large enough yet for letters that are filled like any other figure.
             if not found.fills_outlines(matrix, smoothing):
                 return found
         return self.at(face, matrix)
+
+    def touching(self, face: FontFace, matrix: Sequence[float], samples: int) -> FontFace:
+        """The same as ``at`` for letters that have all samples that their outlines touch, so many a pixel."""
+        em = pixels_per_em(matrix[1], matrix[3], face.units_per_em)
+        # A line touches one more sample than it is wide. It needs some width yet to be left by whole font units.
+        return self.at(face, matrix, max(1 - 1 / samples, THINNEST * em / face.units_per_em))
 
     def at(self, face: FontFace, matrix: Sequence[float], width: float = 1) -> FontFace:
         """The font for a matrix as ``OutlineFont`` has it, with lines so many pixels wide.

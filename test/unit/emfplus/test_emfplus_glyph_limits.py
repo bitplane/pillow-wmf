@@ -23,6 +23,7 @@ FONTS = Path(__file__).resolve().parents[2] / "fonts"
         ("vertical-large-box.otf", Smoothing.GRAY, 39, 43),
         ("vertical-large-box.otf", Smoothing.NONE, 160, 168),
         ("upright-cff.otf", Smoothing.GRAY, 151, 157),
+        ("upright-cff.otf", Smoothing.NONE, 612, 622),
     ],
 )
 def test_oblique_letters_become_paths_by_the_slanted_bounds_of_the_outlines(name, smoothing, glyphs, paths, angle):
