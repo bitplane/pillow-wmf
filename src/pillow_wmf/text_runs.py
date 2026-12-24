@@ -282,13 +282,11 @@ class TextRuns(TextRealization):
                 return layout
             position = (Fraction(sum(steps), 16) for steps in zip(fixed_origin, alignment.onward(end), strict=True))
             return replace(layout, position=tuple(position))
-        precise_origin = None
-        if advances:
-            # Each glyph's pixel rounds half up on the device: where the run
-            # goes back along its axis, that is half down along the run.
-            axis, back = turns % 2, turns in (1, 2)
-            beyond = fixed_origin[axis] - origin[axis] * 16
-            precise_origin = origin[0] + Fraction(-beyond - 1 if back else beyond, 16), origin[1]
+        # Each glyph's pixel rounds half up on the device: where the run goes back along its axis, that is half down
+        # along the run.
+        axis, back = turns % 2, turns in (1, 2)
+        beyond = fixed_origin[axis] - origin[axis] * 16
+        precise_origin = origin[0] + Fraction(-beyond - 1 if back else beyond, 16), origin[1]
         lay = partial(
             layout_text,
             font,
