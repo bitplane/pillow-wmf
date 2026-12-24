@@ -173,8 +173,12 @@ def khmer(strike, shaper, text):
 
 
 def myanmar(strike, shaper, text):
-    """As ``khmer``, for Myanmar. With the older layout of a font every character stays where it is, without circles."""
-    older = shaper.substitutions.script == "mymr"
+    """As ``khmer``, for Myanmar.
+
+    With the older layout of a font, or none, every character stays where it is, without circles.
+    """
+    layout = shaper and shaper.substitutions
+    older = layout.script == "mymr" if layout else "mym2" not in strike.face.layout_scripts
     found, numbers = [], []
     kinds = _kinds(text, _MYANMAR_KINDS)
     for at, (before, after) in enumerate(walked(kinds, _MYANMAR_STATES, _MYANMAR_STARTS)):
@@ -187,7 +191,8 @@ def myanmar(strike, shaper, text):
         # A medial ra after the vowel signs stays there.
         found[-1].append(("" if kind == "r" and after not in ("ra", "end") else kind, Shown(text[at], at)))
     shown = [[item for _, item in (cluster if older else _in_order(cluster))] for cluster in found]
-    return shaped(strike, shaper, shown, numbers, _MYANMAR_WITHIN, _MYANMAR_ACROSS, FORMATTING)
+    stages = (_MYANMAR_WITHIN, _MYANMAR_ACROSS) if layout else ((), ())
+    return shaped(strike, shaper, shown, numbers, *stages, FORMATTING)
 
 
 def hangul(strike, shaper, text):

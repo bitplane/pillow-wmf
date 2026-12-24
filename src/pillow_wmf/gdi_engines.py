@@ -11,10 +11,10 @@ cluster starts at, both in logical order.
 import unicodedata
 
 from .bidi import VARIATIONS, combining, zero_width
-from .characters import CIRCLE, ZWJ
+from .characters import CIRCLE, ZERO_WIDTH_SPACE, ZWJ
 from .marks import is_point, ordered_points
 from .opentype import Entry
-from .shaped_glyphs import EVERY, SARA_AA, SARA_AM, Shown
+from .shaped_glyphs import EVERY, NIKHAHIT, SARA_AA, SARA_AM, Shown
 from .shaped_glyphs import thai as thai_parts
 from .shaping import ShapedGlyph, clusters
 from .uniscribe import CHARACTER
@@ -29,6 +29,14 @@ _FORMS = {
 _FORMS |= {("\ufb2a", "\u05bc"): "\ufb2c", ("\ufb2b", "\u05bc"): "\ufb2d"}
 # The dagesh and the dots of shin.
 _INSIDE = "\u05bc\u05c1\u05c2"
+# Thai marks above and below, the letters that rise or go down where these stand, and what older fonts have for them.
+_THAI_VOWELS, _THAI_BELOW = "\u0e31\u0e34\u0e35\u0e36\u0e37\u0e47", "\u0e38\u0e39\u0e3a"
+_THAI_TONES = "\u0e48\u0e49\u0e4a\u0e4b\u0e4c"
+_TALL, _DESCENDING = "\u0e1b\u0e1d\u0e1f", "\u0e0e\u0e0f"
+_SHORT = {"\u0e0d": "\uf70f", "\u0e10": "\uf700"}
+_VOWELS_LEFT = dict(zip(_THAI_VOWELS + NIKHAHIT, "\uf710\uf701\uf702\uf703\uf704\uf712\uf711", strict=True))
+_TONES_LOW_LEFT, _TONES_LOW = "\uf705\uf706\uf707\uf708\uf709", "\uf70a\uf70b\uf70c\uf70d\uf70e"
+_TONES_LEFT, _BELOW_LOW = "\uf713\uf714\uf715\uf716\uf717", "\uf718\uf719\uf71a"
 
 
 def changes(face, shaper, text):
@@ -155,12 +163,75 @@ def _last_stretches(shown):
     return lambda at: at + 1 == len(shown) or not shown[at + 1].joined
 
 
+def _older_thai(strike, text):
+    """Thai in a font without substitutions for it: older ones have the marks for other places as private characters.
+
+    Windows shows a box for each of these that a font lacks. Here it is the ordinary mark.
+    """
+    cmap, found, starts, count = strike.cmap, [], [], 0
+    split = cmap.get(ord(NIKHAHIT)) and cmap.get(ord(SARA_AA))
+    for at, character in enumerate(text):
+        mark = _is_thai_mark(character) or character == SARA_AM
+        if not (mark and found and "\u0e01" <= text[at - 1] <= "\u0e4e"):
+            found.append([])
+            start = count
+        parts = NIKHAHIT + SARA_AA if character == SARA_AM and split and found[-1] else character
+        found[-1] += [(part, at) for part in parts]
+        count += len(parts)
+        starts.append(start)
+    glyphs = []
+    for cluster in found:
+        characters = [character for character, _ in cluster]
+        for (character, source), form in zip(cluster, _thai_forms(characters), strict=True):
+            mark, blank = _is_thai_mark(character), zero_width(character)
+            glyph = strike.blank if blank else cmap.get(ord(form)) or cmap.get(ord(character), 0)
+            glyphs.append(
+                ShapedGlyph(
+                    glyph,
+                    source,
+                    EVERY,
+                    0,
+                    (source,),
+                    advances=not (mark or blank),
+                    right=-strike.width(glyph) if mark else 0,
+                )
+            )
+        # Explicit advances widen the last mark too where sara am comes apart.
+        for last in glyphs[-1:] if characters[-1] != SARA_AA or len(cluster) == 1 else glyphs[-2:]:
+            last.kind = 0 if characters[-1] != ZERO_WIDTH_SPACE and zero_width(characters[-1]) else CHARACTER
+    return glyphs, starts
+
+
+def _is_thai_mark(character):
+    return unicodedata.category(character) == "Mn"
+
+
+def _thai_forms(characters):
+    """The characters of a letter and its marks, as older fonts have them for the places that the marks take."""
+    letter, *marks = characters
+    tall = letter in _TALL
+    raised = any(mark in _THAI_VOWELS or mark == NIKHAHIT for mark in marks)
+    below = any(mark in _THAI_BELOW for mark in marks)
+    yield _SHORT.get(letter, letter) if below else letter
+    for mark in marks:
+        if mark in _THAI_TONES:
+            forms = (_THAI_TONES, _TONES_LEFT) if raised else (_TONES_LOW, _TONES_LOW_LEFT)
+            yield forms[tall][_THAI_TONES.index(mark)]
+        elif mark in _THAI_BELOW and letter in _DESCENDING:
+            yield _BELOW_LOW[_THAI_BELOW.index(mark)]
+        else:
+            yield _VOWELS_LEFT.get(mark, mark) if tall else mark
+
+
 def thai(strike, shaper, text):
     """Thai, where a mark or sara am needs a letter or a mark right before it, or stands on a dotted circle.
 
     What explicit advances add goes after the last glyph of a cluster, which sara am does not leave. The last glyph of
     the text keeps its width under narrower ones, so what follows is moved on.
     """
+    face = strike.face
+    if not face.outline or "thai" not in face.substituted_scripts:
+        return _older_thai(strike, text)
     is_thai = lambda character: "\u0e01" <= character <= "\u0e4e"  # noqa: E731
     is_mark = lambda character: unicodedata.category(character) == "Mn" or character == SARA_AM  # noqa: E731
     bare = [at for at in range(1, len(text)) if is_mark(text[at]) and not is_thai(text[at - 1])]

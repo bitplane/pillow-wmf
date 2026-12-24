@@ -12,6 +12,9 @@ that a metafile records of it, which name the fonts that Windows takes for lette
 ``beyond.json.gz`` has the letters above U+FFFF and the symbols that may be drawn as emoji, ``digits.json.gz`` the
 digits of many scripts in fonts with ten and with nine of them, ``latin.json.gz`` letters with a font's own rules
 beside others, also as they are drawn, and ``ends.json.gz`` texts of two directions drawn with explicit widths.
+
+``--only layouts`` asks something else, ``layouts.json.gz``: which font draws a script in a font that has its letters,
+but not all that makes a layout of it, and digits and old symbols beside other scripts.
 """
 
 import argparse
@@ -19,13 +22,17 @@ import ctypes
 import functools
 import gzip
 import json
+import random
 import runpy
 import struct
 import subprocess
 import sys
 import tempfile
+import types
 import unicodedata
 from ctypes import wintypes
+from io import BytesIO
+from itertools import product
 from pathlib import Path
 
 from kerning_font import font_bytes
@@ -385,13 +392,19 @@ END_TEXTS = (
 
 
 def in_fonts(made, families, ask):
-    """What ``ask`` finds with (calls, surface, name) for each font that is made and each family that Windows has."""
+    """What ``ask`` finds with (calls, surface, name) for each font that is made and each family that Windows has.
+
+    A font is made of its name, its glyphs and its features, and may have more arguments for ``font_bytes``.
+    """
     result = {}
     with tempfile.TemporaryDirectory() as folder:
         names = {}
-        for place, (name, glyphs, features) in enumerate(made):
+        for place, (name, glyphs, features, *more) in enumerate(made):
             names[name] = f"Pillow WMF Beside {place}"
-            data = font_bytes(names[name], glyphs, features, unicode=1, pages=1)
+            described = {"unicode": 1, "pages": 1} | (more[0] if more else {})
+            hollow = described.pop("hollow", False)
+            data = font_bytes(names[name], glyphs, features, **described)
+            data = without_features(data) if hollow else data
             (Path(folder) / f"{place}.ttf").write_bytes(data)
         files = [*sorted(Path(folder).glob("*.ttf")), FOLDER.parent / "test/fonts/astral.ttf"]
         size = INDIC["WIDTH"], INDIC["HEIGHT"]
@@ -408,14 +421,29 @@ def in_fonts(made, families, ask):
     return result
 
 
-def of_text(calls, surface, text):
+def without_features(data):
+    """The font, whose scripts name no features any more."""
+    from fontTools.ttLib import TTFont
+
+    font, stream = TTFont(BytesIO(data)), BytesIO()
+    for tag in ("GSUB", "GPOS"):
+        for record in font[tag].table.ScriptList.ScriptRecord if tag in font else ():
+            systems = [record.Script.DefaultLangSys, *(found.LangSys for found in record.Script.LangSysRecord)]
+            for system in filter(None, systems):
+                system.FeatureIndex, system.FeatureCount = [], 0
+    font.save(stream)
+    return stream.getvalue()
+
+
+def of_text(calls, surface, text, steps=None):
     """The extents of a text, and what a metafile holds of it."""
     dc = check(calls.create_emf(calls.dc, None, ctypes.byref(calls.frame()), None), "CreateEnhMetaFileW")
     calls.select(dc, surface.font)
     calls.align(dc, 24)
     data = text.encode("utf-16-le", "surrogatepass")
     units = (ctypes.c_ushort * (len(data) // 2)).from_buffer_copy(data)
-    calls.text_out(dc, INDIC["START"], INDIC["BASELINE"], 0, None, units, len(units), None)
+    widths = (ctypes.c_int * len(steps))(*steps) if steps else None
+    calls.text_out(dc, INDIC["START"], INDIC["BASELINE"], 0, None, units, len(units), widths)
     handle = check(calls.close_emf(dc), "CloseEnhMetaFile")
     buffer = ctypes.create_string_buffer(calls.emf_bits(handle, 0, None))
     calls.emf_bits(handle, len(buffer), buffer)
@@ -497,12 +525,308 @@ def ends():
     return in_fonts(end_fonts(), (), ask)
 
 
+# Which font draws a script.
+
+LETTERS = {
+    # What fonts call the script, two letters, signs, and the block and code page that OS/2 has a bit for.
+    "thai": ("thai", "\u0e01\u0e02", "\u0e48\u0e34\u0e33\u0e32", 24, 16),
+    "lao": ("lao ", "\u0e81\u0e82", "\u0ec8\u0eb4\u0eb3", 25, None),
+    "hebrew": ("hebr", "\u05d0\u05d1", "\u05b8", 11, 5),
+    "arabic": ("arab", "\u0628\u062a", "\u064e", 13, 6),
+    "syriac": ("syrc", "\u0710\u0712", "\u0730", 71, None),
+    "thaana": ("thaa", "\u0780\u0781", "\u07a6", 72, None),
+    "nko": ("nko ", "\u07ca\u07cb", "\u07eb", 14, None),
+    "devanagari": ("dev2", "\u0915\u0916", "\u094d\u093f", 15, None),
+    "tamil": ("tml2", "\u0b95\u0ba4", "\u0bcd\u0bc6", 20, None),
+    "sinhala": ("sinh", "\u0d9a\u0dba", "\u0dca\u0dd9", 73, None),
+    "khmer": ("khmr", "\u1780\u1781", "\u17d2\u17c1", 80, None),
+    "tibetan": ("tibt", "\u0f40\u0f41", "\u0f72", 70, None),
+    "mongolian": ("mong", "\u1820\u1821", "", 81, None),
+    "phags-pa": ("phag", "\ua840\ua841", "", 53, None),
+    "balinese": ("bali", "\u1b13\u1b14", "\u1b36", 27, None),
+    "hangul": ("hang", "\uac00\u1100", "\u1161", 28, None),
+    "myanmar": ("mym2", "\u1000\u1010", "\u1031\u1039\u103a\u1004\u102d\u103c\u103b\u1037\u102c", 74, None),
+}
+RULES = "feature liga { sub A by other; } liga;"
+PLACES = "feature kern { pos A d -200; } kern;"
+SYMBOLS = "\u2764\u2660\u2665\u263a\u2713\u25a0\u2190\u2661"
+
+
+def described(blocks, codes):
+    # The scripts with a block in the third word are asked without it.
+    words = [sum(1 << bit % 32 for bit in {0, *blocks} if bit // 32 == word) for word in (0, 1)]
+    return {"unicode": words[0], "more_unicode": words[1], "pages": sum(1 << bit for bit in {0, *codes})}
+
+
+def layout_fonts():
+    """A font with the letters of all scripts for each part of what may count as their layout."""
+    glyphs = dict(BASIC) | {"other": (None, 2000, (40, 0, 1900, 700)), "u25CC": (0x25CC, 700, (60, 100, 640, 300))}
+    for place, (_, letters, signs, *_) in enumerate(LETTERS.values()):
+        for at, character in enumerate(letters + signs):
+            mark = unicodedata.category(character) == "Mn"
+            box = (-300, 720 + 10 * at, -100, 760 + 10 * at) if mark else (40, 0, 400 + 10 * at, 300 + 30 * at)
+            glyphs[f"u{ord(character):04X}"] = ord(character), 0 if mark else 1100 + 20 * place + at, box
+    for zero in (0x30, 0xE50):
+        for digit in range(10):
+            glyphs[f"u{zero + digit:04X}"] = zero + digit, 700 + digit + zero % 0x50, (40, 0, 600, 300 + 40 * digit)
+    systems = "\n".join(f"languagesystem {tag} dflt;" for tag, *_ in LETTERS.values())
+    default = "languagesystem DFLT dflt;\n"
+    blocks, codes = ({row[at] for row in LETTERS.values() if row[at] is not None} for at in (3, 4))
+    yield "nothing", glyphs, ""
+    yield "blocks", glyphs, "", described(blocks, ())
+    yield "pages", glyphs, "", described((), codes)
+    yield "blocks and pages", glyphs, "", described(blocks, codes)
+    yield "substitutions", glyphs, systems + RULES
+    yield "positions", glyphs, systems + PLACES
+    yield "both", glyphs, systems + RULES + PLACES
+    yield "both, no features", glyphs, systems + RULES + PLACES, {"hollow": True}
+    yield "default", glyphs, default + RULES + PLACES
+    yield "default changes thai", glyphs, default + "feature liga { sub u0E01 by other; } liga;"
+    yield "latin", glyphs, "languagesystem latn dflt;\n" + RULES + PLACES
+    yield "classes", glyphs, "table GDEF { GlyphClassDef [A],,[u0E48],; } GDEF;"
+    yield (
+        "other feature",
+        glyphs,
+        "languagesystem DFLT dflt;\nlanguagesystem thai dflt;\nfeature smcp { sub A by other; } smcp;",
+    )
+
+
+def layout_texts():
+    found = []
+    for name, (_, (one, two), signs, *_) in LETTERS.items():
+        found += [
+            one,
+            one + two,
+            f"A{one}",
+            f"{one}A",
+            f"{one} {two}",
+            f"{one}1",
+            f"{one}.",
+            f"{one}\u25cc",
+            f"\u05d0{one}",
+        ]
+        found += [text for sign in signs for text in (sign, one + sign, f"{one}{sign}{two}", f"A{sign}")]
+        if name == "thai":
+            digit = "\u0e51"
+            found += [
+                digit,
+                one + digit,
+                digit + one,
+                f"{one}\u200b{two}",
+                f"{one}\xa0{two}",
+                f"{one}\u0e48\u0e33",
+                f"{one}\u0e3f",
+            ]
+            found += [f"{one}\u0e03", f"{one}\u0e33\u0e48", "A\u0301", "\u0e3f"]
+    return list(dict.fromkeys(found))
+
+
+def myanmar_texts():
+    alphabet = "\u1000\u1031\u1039\u103a\u1004\u102d\u103c\u1037"
+    found = ["".join(text) for length in (1, 2, 3) for text in product(alphabet, repeat=length)]
+    chance = random.Random(490)
+    more = alphabet + "\u1010\u103b\u102cA \u25cc\u200c\u200d"
+    return found + ["".join(chance.choices(more, k=chance.randint(3, 8))) for _ in range(400)]
+
+
+def beside_fonts():
+    """Fonts with ten digits and nine, and with old symbols and without, with rules for some scripts."""
+    letters = "".join(dict.fromkeys(character for text in BESIDE.values() for character in text))
+    glyphs = dict(BASIC) | {"other": (None, 2000, (40, 0, 1900, 700))}
+    kept = [character for character in letters if character not in "1\t\u200d\u200e\u202a"]
+    for at, character in enumerate([*kept, *",.()%-"]):
+        mark = unicodedata.category(character) in ("Mn", "Cf")
+        glyphs[f"u{ord(character):04X}"] = ord(character), 0 if mark else 900 + at, (40, 0, 300, 300 + 10 * at)
+    digits = {f"u{code:04X}": (code, 700 + code, (40, 0, 600, 300)) for code in range(0x30, 0x3A)}
+    symbols = {f"u{ord(c):04X}": (ord(c), 1300 + at, (40, 0, 900, 300)) for at, c in enumerate(SYMBOLS)}
+    systems = {"nothing": (), "latn": ("latn",), "DFLT and latn": ("DFLT", "latn"), "DFLT": ("DFLT",)}
+    systems |= {tag: (tag,) for tag in ("grek", "cyrl", "hebr", "arab", "thai")}
+    for name, tags in systems.items():
+        lines = "".join(f"languagesystem {tag} dflt;\n" for tag in tags)
+        for lacked in ("", "0", "9") if tags else ("",):
+            some = {key: value for key, value in digits.items() if not lacked or value[0] != ord(lacked)}
+            yield f"{name}, without {lacked!r}", glyphs | some, lines + RULES if tags else ""
+        if tags == ("latn",):
+            some = {key: value for key, value in digits.items() if value[0] != 0x39}
+            yield "latn positions, without '9'", glyphs | some, lines + PLACES
+            yield "latn, no features, without '9'", glyphs | some, lines + RULES, {"hollow": True}
+    yield "symbols", glyphs | digits | symbols, ""
+    yield "symbols, latn", glyphs | digits | symbols, "languagesystem latn dflt;\n" + RULES
+
+
+def beside_texts(name):
+    if name not in ("nothing, without ''", "symbols", "symbols, latn", *SYSTEM, "Tahoma"):
+        found = ["12", "9", "A12", "A9", "1 2", "1,2"]
+        for other in BESIDE.values():
+            found += [
+                f"{other}12",
+                f"12{other}",
+                f"{other} 12",
+                f"A12{other}",
+                f"A 12{other}",
+                f"12A{other}",
+                f"9{other}",
+            ]
+            found += [f"{other}(12)", f"{other}1,2", f"{other}12%", f"{other}-1.2"]
+        return list(dict.fromkeys(found))
+    found = []
+    for symbol in SYMBOLS:
+        found += [
+            symbol,
+            symbol * 2,
+            f"A{symbol}",
+            f"{symbol}A",
+            f"A {symbol} A",
+            f"{symbol}\ufe0f",
+            f"{symbol}\ufe0e",
+            f"{symbol}1",
+        ]
+        found += [text for other in BESIDE.values() for text in (other + symbol, symbol + other, f"{other} {symbol}")]
+    return list(dict.fromkeys(found))
+
+
+def with_charset(surface, charset):
+    """The surface's font asked for with another character set."""
+    create = bind(ctypes.WinDLL("gdi32"), "CreateFontIndirectW", ctypes.c_void_p, ctypes.c_void_p)
+    font = INDIC["LogFont"](height=-1000, weight=400, charset=charset, quality=3, face=surface.family)
+    return types.SimpleNamespace(font=check(create(ctypes.byref(font)), "font"))
+
+
+def layouts():
+    names = [name for name, *_ in layout_fonts()]
+
+    def ask(calls, surface, name, height):
+        of_layout = name in names
+        texts = layout_texts() if of_layout else beside_texts(name)
+        if of_layout and name in ("nothing", "positions", "default", "substitutions", "both, no features"):
+            texts = list(dict.fromkeys(texts + myanmar_texts()))
+        shaper, result = INDIC["Uniscribe"](surface.dc), []
+        asked = {charset: with_charset(surface, charset) for charset in ((0, 222) if of_layout else ())}
+        for text in texts:
+            records = of_text(calls, surface, text)
+            if height == -50:
+                # Nothing is kept of what other fonts draw.
+                own = not any(isinstance(record[0], int) for record in records)
+                result.append([text, calls.some(text) if own else None])
+                continue
+            stepped = of_text(calls, surface, text, [1000 + 10 * at for at in range(len(text))])
+            sets = {charset: of_text(calls, font, text) for charset, font in asked.items() if text[0] in "\u0e01A"}
+            result.append([text, records, stepped, shaper.items(text), sets])
+        shaper.close()
+        for font in asked.values():
+            surface.delete(font.font)
+        return result
+
+    return in_fonts([*layout_fonts(), *beside_fonts()], (*SYSTEM, "Tahoma"), ask)
+
+
+# What a font without rules for Thai or Hebrew has beside the letter that is asked: too little in the first, enough in
+# the second.
+SPARSE = {"thai": ("\u0e01\u0e48", "\u0e02\u0e32\u0e33\u0e34"), "hebrew": ("\u05d0\u05b8", "\u05d1")}
+LETTERS_OF = {"thai": range(0xE01, 0xE5C), "hebrew": (*range(0x5D0, 0x5EB), *range(0x5B0, 0x5C8), *range(0x5F0, 0x5F5))}
+# The arrows, shapes, symbols and dingbats, the characters beyond U+FFFF, and the code pages of old IBM machines.
+SIGN_BLOCKS, SIGN_PAGES = (37, 45, 46, 47, 57), (30, 31, 63)
+TONES = "\u0e48\u0e49\u0e4a\u0e4b\u0e4c"
+
+
+def with_characters(characters):
+    """Glyphs each of a width of its own, but for marks, which have none."""
+    found = dict(BASIC) | {"other": (None, 2000, (40, 0, 1900, 700))}
+    for at, character in enumerate(dict.fromkeys(characters)):
+        mark = unicodedata.category(character) == "Mn"
+        box = (-300, 700, -100, 760) if mark else (40, 0, 400, 300)
+        found.setdefault(f"u{ord(character):04X}", (ord(character), 0 if mark else 600 + at, box))
+    return found
+
+
+def needs_fonts():
+    """Fonts without rules that have few characters of a script, or signs with what OS/2 tells of them."""
+    for script, (few, more) in SPARSE.items():
+        yield f"{script}: few", with_characters(few), ""
+        yield f"{script}: enough", with_characters(few + more), ""
+        for character in map(chr, LETTERS_OF[script]):
+            if unicodedata.category(character) != "Cn" and character not in few:
+                yield f"{script}: with {ord(character):04X}", with_characters(few + character), ""
+        for character in few + more:
+            kept = (few + more).replace(character, "")
+            yield f"{script}: without {ord(character):04X}", with_characters(kept), ""
+    for place in (0, 1):
+        yield f"letter {place}", with_characters(letters[place] for _, letters, *_ in LETTERS.values()), ""
+    thai = "".join(chr(code) for code in LETTERS_OF["thai"] if code not in range(0xE3B, 0xE3F))
+    yield "thai: all", with_characters(thai), ""
+    yield "thai: all, variants", with_characters([*thai, *map(chr, range(0xF700, 0xF71B))]), ""
+
+    signs, face = SYMBOLS, "\U0001f600"
+    everything = "".join(map(chr, range(0x20, 0x7F)))
+    everything += "".join(bytes(range(128, 256)).decode(f"cp{page}", "ignore") for page in (437, 850, 1250, 1251, 1252))
+    everything = "".join(character for character in everything if character.isprintable())
+    yield "signs", with_characters(signs + face), ""
+    for block in SIGN_BLOCKS:
+        yield f"signs: block {block}", with_characters(signs + face), "", described((block,), ())
+    for page in SIGN_PAGES:
+        yield f"signs: page {page}", with_characters(signs + face), "", described((), (page,))
+    yield "signs: blocks", with_characters(signs + face), "", described(SIGN_BLOCKS, ())
+    yield "signs: blocks and pages", with_characters(signs + face), "", described(SIGN_BLOCKS, SIGN_PAGES)
+    yield "signs: rules", with_characters(signs + face), "languagesystem DFLT dflt;\n" + RULES + PLACES
+    yield "signs: western", with_characters(everything + signs + face), ""
+    all_bits = {"unicode": 0xFFFFFFFF, "more_unicode": 0xFFFFFFFF, "pages": (1 << 64) - 1}
+    yield "signs: all bits", with_characters(signs + face), "", all_bits
+    yield "signs: western, all bits", with_characters(everything + signs + face), "", all_bits
+    for sign in signs + face:
+        yield f"signs: only {ord(sign):04X}", with_characters(sign), ""
+        yield f"signs: without {ord(sign):04X}", with_characters((signs + face).replace(sign, "")), ""
+
+    glyphs = with_characters("".join(letters + signs for _, letters, signs, *_ in LETTERS.values()))
+    systems = "\n".join(f"languagesystem {tag} dflt;" for tag, *_ in LETTERS.values())
+    older = systems.replace("dev2", "deva").replace("tml2", "taml").replace("mym2", "mymr")
+    classes = "table GDEF { GlyphClassDef [A],,[u0E48],; } GDEF;"
+    yield "layout: rules, classes", glyphs, systems + RULES + classes
+    yield "layout: places, classes", glyphs, systems + PLACES + classes
+    yield "layout: rules, places, classes", glyphs, systems + RULES + PLACES + classes
+    yield "layout: older, rules, places", glyphs, older + RULES + PLACES
+    yield "layout: older, rules, places, classes", glyphs, older + RULES + PLACES + classes
+
+
+def needs_texts(name):
+    if name.startswith("signs") or name in SYSTEM:
+        return [*SYMBOLS, "\U0001f600", "A\u2665", "\u05d0\u2665"]
+    if name.startswith("thai: all"):
+        letters = "\u0e01\u0e1b\u0e0d\u0e10\u0e0e"
+        above, below = "\u0e31\u0e34\u0e35\u0e4d", "\u0e38\u0e39\u0e3a"
+        found = [letter + mark for letter in letters for mark in above + below + TONES + "\u0e33"]
+        found += [letter + mark + tone for letter in letters for mark in above + below for tone in TONES[:2]]
+        return found + [letter + tone + "\u0e33" for letter in letters for tone in TONES]
+    if name.startswith(("letter", "layout")):
+        return [character for _, letters, *_ in LETTERS.values() for character in letters]
+    return {"thai": ["\u0e01", "\u0e02", "\u0e01\u0e48"], "hebrew": ["\u05d0", "\u05d1", "\u05d0\u05b8"]}[
+        name.split(":")[0]
+    ]
+
+
+def needs():
+    """Which characters of a script a font has to have, or what it tells of itself, for Windows to draw them in it."""
+
+    def ask(calls, surface, name, height):
+        if height != -1000:
+            return None
+        shaper = INDIC["Uniscribe"](surface.dc)
+        result = [
+            [text, of_text(calls, surface, text), shaper.items(text) if max(text) < "\ud800" else None]
+            for text in needs_texts(name)
+        ]
+        shaper.close()
+        return result
+
+    return in_fonts(needs_fonts(), SYSTEM, ask)
+
+
+LAYOUTS = {"layouts": layouts, "needs": needs}
 PARTS = {"beyond": beyond, "digits": digits, "latin": latin, "ends": ends}
 
 
 def part(name, output):
-    if name in PARTS:
-        return PARTS[name]()
+    if name in PARTS | LAYOUTS:
+        return (PARTS | LAYOUTS)[name]()
     scaled = Scaled()
     recording = scaled.recording
     files = [*recording["FONTS"], *sorted((FOLDER.parent / "test/fonts").glob("bidi-*.fon"))]
@@ -518,6 +842,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--part")
+    parser.add_argument("--only", nargs="+", choices=LAYOUTS)
     options = parser.parse_args()
     output = options.output
     output.mkdir(parents=True, exist_ok=True)
@@ -540,12 +865,13 @@ def main():
         (output / f"{name}.json.gz").write_bytes(gzip.compress(json.dumps(value).encode(), 9, mtime=0))
         print(f"{name}: saved", flush=True)
 
-    scaled = {"records": ask("records")}
-    for size in CASES["SCALES"]:
-        for way in WAYS:
-            scaled[f"{way} {size[0]}"] = ask(f"{way},{size[0]},{size[1]}")
-    save("scaled", scaled)
-    for name in PARTS:
+    if not options.only:
+        scaled = {"records": ask("records")}
+        for size in CASES["SCALES"]:
+            for way in WAYS:
+                scaled[f"{way} {size[0]}"] = ask(f"{way},{size[0]},{size[1]}")
+        save("scaled", scaled)
+    for name in options.only or PARTS:
         save(name, ask(name))
     for kept in output.glob("*.json"):
         kept.unlink()

@@ -183,11 +183,13 @@ def sinhala(strike, shaper, text):
                 shown.append(Shown(part, at, before is not None or sign or part != character))
         last.append(len(shown) - 1)
     glyphs = [strike.cmap.get(ord(item.character), 0) for item in shown]
-    # A font may do no more than place the marks.
-    layout, substitute = shaper.positions, lambda *_: False
-    if shaper.substitutions:
+    # A font may do no more than place the marks, or nothing.
+    layout, substitute = shaper and shaper.positions, lambda *_: False
+    if shaper and shaper.substitutions:
         layout, substitute = shaper.substitutions, shaper.substitute
-    entries = [Entry(glyph, at, EVERY, layout.glyph_class(glyph), (at,)) for at, glyph in enumerate(glyphs)]
+    entries = [
+        Entry(glyph, at, EVERY, layout.glyph_class(glyph) if layout else 0, (at,)) for at, glyph in enumerate(glyphs)
+    ]
     entries, shown, _ = in_clusters(entries, shown, _SINHALA_ENGINE, substitute)
     starts = clusters(entries, [item.joined for item in shown])
     # Characters without a look are hidden by their glyphs, so if the font lacks one, all that it lacks are.
