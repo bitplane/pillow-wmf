@@ -57,6 +57,7 @@ from ..constants import (
     RGN_AND,
     RGN_COPY,
     RGN_DIFF,
+    SRCCOPY,
     STOCK_OBJECT,
 )
 from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure
@@ -72,6 +73,7 @@ from ..mapping import fixed as to_fixed
 from ..numeric import float32, int32
 from ..objects import BitmapData, FontRequest, PlayedSource, RegionGeometry
 from ..paint import uses_source
+from ..palette import PaletteIndex
 from ..raster import RasterContext
 from ..raster_state import (
     BOX_SHAPES,
@@ -91,7 +93,7 @@ from ..stroke import frame_pen, realize_pen, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
 from ..text_preparation import text_path_figures
 from ..trace import TraceContext
-from ..transfer import monochrome_pattern
+from ..transfer import is_monochrome, monochrome_pattern
 from ..world import MWT_IDENTITY, MWT_SET
 from . import bitmaps, fixed, text, variable
 from .dib import (
@@ -105,7 +107,9 @@ from .dib import (
     packed_bitmap,
     pattern_marker,
     recorded_dib,
+    source_rectangle,
     transferred_part,
+    with_every_colour,
 )
 from .file import Metafile
 from .objects import FACE_NAME_BYTES, LogFont
@@ -1224,8 +1228,9 @@ class Recorder(TraceContext):
 
     def _record_set_pixel(self, a, state, records):
         records.append(fixed.SetPixelV(a["x"], a["y"], a["color"]))
-        x, y = self._device(state, a["x"], a["y"])
-        self._draw(state, (x, y, x, y))
+        place = _wrapped if state.mapping.translation_only else _pixel
+        x, y = place(state.mapping.device_point(a["x"], a["y"]))
+        self._draw(state, (x, y, x, y) if x < 0x7FFFFFFF and y < 0x7FFFFFFF else None)
 
     def _record_flood_fill(self, a, state, records):
         self._record_ext_flood_fill(a | {"mode": FLOODFILLBORDER}, state, records)
@@ -1510,7 +1515,10 @@ class Recorder(TraceContext):
         if state.mapping.rotated:
             corners = ((x, y), (x + width, y), (x + width, y + height), (x, y + height))
             return _spanned(state.mapping.fixed_point(*corner) for corner in corners)
-        return self._transfer_bounds(state, x, y, width, height, mirrored=True)
+        bounds = self._transfer_bounds(state, x, y, width, height)
+        ends = state.mapping.device_point(x, y), state.mapping.device_point(x + width, y + height)
+        dx, dy = (int(a > b) for a, b in zip(*ends, strict=True))
+        return bounds and (bounds[0] + dx, bounds[1] + dy, bounds[2] + dx, bounds[3] + dy)
 
     def _transfer(self, cls, bounds, values, state, records, *blocks):
         """Record a transfer into the device ``bounds``, as far as the clipping lets it draw."""
@@ -1520,8 +1528,8 @@ class Recorder(TraceContext):
         self._draw(state, bounds)
 
     @staticmethod
-    def _source(a, sizes, transform, state) -> tuple[dict, tuple[bytes, bytes]]:
-        """The fields of a source that isn't a DIB, and the part of its bitmap that is written.
+    def _source(a, sizes, transform, state) -> tuple[dict, tuple[bytes, bytes] | None]:
+        """The fields of a source that isn't a DIB, and the part of its bitmap that is written, if it reads any.
 
         ``sizes`` names the arguments with the width and the height of what is read.
         """
@@ -1532,12 +1540,19 @@ class Recorder(TraceContext):
             record, source = source.record, source.bitmap
             x, y, width, height = (getattr(record, name) for name in place)
             transform = tuple(getattr(record, name) for name in bitmaps.SOURCE_XFORM)
-        part = transferred_part(source, transform, x, y, width, height)
+        part = None
+        if played or all(abs(edge) * 16 < CONVERSION_LIMIT for edge in (x, y, x + width, y + height)):
+            part = transferred_part(source, *source_rectangle(transform, x, y, width, height))
+        # Beside its bitmap a source is black, which some operations draw with. Those keep all of it.
+        code = a.get("rop", SRCCOPY) >> 16 & 255
+        draws = code & 0x33 != 0x22 and code != SRCCOPY >> 16
+        block = device_bitmap(source, part, played=played) if part or draws else None
+        part = part or (0, 0)
         *scales, dx, dy = transform
         values = dict(zip(bitmaps.SOURCE_XFORM, (*scales, dx - part[0], dy - part[1]), strict=True))
         values |= dict(zip(place, (x, y, width, height), strict=True))
-        values["background"] = _source_background(source, state)
-        return values, device_bitmap(source, part, played=played)
+        values["background"] = a.get("source_background") or _source_background(source, state)
+        return values, block
 
     def _blit(
         self, cls, a, state, records, *, extra, sizes=("width", "height"), transform=IDENTITY_TRANSFORM, mask=None
@@ -1551,13 +1566,17 @@ class Recorder(TraceContext):
         if source:
             fields, block = self._source(a, sizes, transform, state)
             values |= fields
+            if block is None:
+                records = []  # It counts as drawn, but isn't recorded.
             blocks = (block, mask)
         elif mask is not None:  # MaskBlt keeps it, and the place of the source that it doesn't read.
             values |= {"src_x": a["src_x"], "src_y": a["src_y"]}
+            values |= dict(zip(bitmaps.SOURCE_XFORM, transform, strict=True))
             blocks = (None, mask)
         if cls in (bitmaps.AlphaBlend, bitmaps.TransparentBlt):
             place = self._blend_bounds
             draws = min(values[name] for name in ("width", "height", *sizes, "src_m11", "src_m22")) >= 0
+            draws &= cls is not bitmaps.AlphaBlend or all(values[name] for name in sizes)
         bounds = place(state, a["x"], a["y"], a["width"], a["height"])
         self._transfer(cls, bounds if draws else None, values, state, records, *blocks)
 
@@ -1595,12 +1614,14 @@ class Recorder(TraceContext):
         pass  # Playback's per-record font scales; a recording DC derives its own.
 
     def _record_dib_bit_blt(self, a, state, records):
+        a = _monochrome_blit(a, state)
         if _from_wmf(a):
             self._record_dib_stretch_blt({**a, "src_width": a["width"], "src_height": a["height"]}, state, records)
             return
         self._blit(bitmaps.BitBlt, a, state, records, extra={"rop": a["rop"]})
 
     def _record_dib_stretch_blt(self, a, state, records):
+        a = _monochrome_blit(a, state)
         if _from_wmf(a):
             # Windows plays it with StretchDIBits, which counts the rows from the bottom.
             src_y = abs(dib_height(a["source"].data) or 0) - a["src_y"] - a["src_height"]
@@ -1649,30 +1670,35 @@ class Recorder(TraceContext):
         values = {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "x2": x2, "y2": y2}
         values |= {"mask_x": a["mask_x"], "mask_y": a["mask_y"], "mask_usage": 2}
         fields, block = self._source(a, ("src_width", "src_height"), IDENTITY_TRANSFORM, state)
+        if block is None:
+            records = []
         mask = None if a["mask"] is None else mask_bitmap(a["mask"], a["mask_usage"])
         if mask is None and a["mask"] is not None:
             return  # GDI fails a PlgBlt whose mask is not a 1-bpp bitmap.
-        self._transfer(bitmaps.PlgBlt, _spanned(corners), values | fields, state, records, block, mask)
+        self._transfer(bitmaps.PlgBlt, _spanned(map(_wrapped, corners)), values | fields, state, records, block, mask)
 
     def _record_set_dib_to_device(self, a, state, records):
         usage, first, count = a["color_usage"], a["start_scan"], a["scan_count"]
         height = dib_height(a["source"].data) or 0
         # GDI subtracts without a sign, so a first line past the last one leaves the count as it is.
         lines = min(count, (abs(height) - first) & 0xFFFFFFFF)
-        *block, faults = recorded_dib(a["source"], usage, lines)
+        info, bits, faults = recorded_dib(a["source"], usage, lines)
         if not lines:
             return
+        if not isinstance(a["source"], PlayedSource):
+            info, bits = with_every_colour(a["source"], usage, info, bits)
         values = {key: a[key] for key in ("x", "y", "src_x", "src_y", "start_scan", "scan_count")}
         values |= {"src_width": a["width"], "src_height": a["height"], "usage": usage}
-        x, y = _wrapped(state.mapping.device_point(a["x"], a["y"]))  # Its size is in pixels.
-        bounds = (x, y, x + a["width"] - 1, y + a["height"] - 1)
+        x, y = state.mapping.device_point(a["x"], a["y"])  # Its size is in pixels.
+        left, top, right, bottom = _box(map(_wrapped, ((x, y), (x + a["width"], y + a["height"]))))
+        bounds = (left, top, right - 1, bottom - 1)
         self._transfer(
             bitmaps.SetDIBitsToDevice,
             None if faults & {"size", "planes", "order"} else bounds,
             values,
             state,
             records,
-            block,
+            (info, bits),
         )
 
     def _record_stretch_dib(self, a, state, records):
@@ -1792,6 +1818,31 @@ def _from_wmf(a) -> bool:
     """Whether these are the arguments of a transfer that a WMF record with a DIB asks for."""
     source = a.get("source")
     return isinstance(source, PlayedSource) and not isinstance(source.record, bitmaps.BitmapRecord)
+
+
+def _monochrome_blit(a, state) -> dict:
+    """The arguments of a transfer, with the bitmap that playback makes of a DIB with a black and white table.
+
+    It takes the colours of the text and the background. Those of a palette aren't
+    known here, but black and white stand for both of them when it is played again.
+    """
+    if not _from_wmf(a):
+        return a
+    try:
+        layout = read_dib(a["source"])
+    except RejectedBitmap:
+        return a
+    if not is_monochrome(layout):
+        return a
+    data = a["source"].bitmap.data
+    colours = state.text_color, state.background_color
+    if not any(isinstance(colour, PaletteIndex) for colour in colours):
+        entry = "3B" if layout.header_size == 12 else "3Bx"
+        table = b"".join(struct.pack(entry, *reversed(colour)) for colour in colours)
+        data = data[: layout.header_size] + table + data[layout.header_size + len(table) :]
+    if layout.top_down and a["rop"] >> 16 & 255 != SRCCOPY >> 16:  # Playback counts its rows from the bottom.
+        a = {**a, "src_y": layout.height - a["src_y"] - a.get("src_height", a["height"])}
+    return {**a, "source": BitmapData("dib", data), "source_background": 0xFFFFFF}
 
 
 def _legacy_source(bitmap: BitmapData) -> BitmapData | None:

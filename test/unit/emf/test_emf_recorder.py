@@ -2110,7 +2110,6 @@ def test_calls_that_fail_or_change_nothing_are_not_recorded():
     def draw(r):
         r.polygon(())
         r.polyline(())
-        r.poly_polygon(())
         r.poly_polygon((((1, 1),),))
         r.dib_bit_blt(0, 0, 9, 9, 0, 0, 0x00CC0020)
         r.dib_stretch_blt(0, 0, 9, 9, 0, 0, 9, 9, 0x00CC0020)
@@ -2118,6 +2117,7 @@ def test_calls_that_fail_or_change_nothing_are_not_recorded():
         r.realize_palette()  # The default one.
 
     assert recorded(draw) == ([], (0, 0, -1, -1))
+    assert recorded(lambda r: r.poly_polygon(())) == (["PolyPolygon16"], (0, 0, -1, -1))  # Though it fails as well.
 
 
 def test_a_transfer_that_needs_no_bitmap_is_recorded_without_one():

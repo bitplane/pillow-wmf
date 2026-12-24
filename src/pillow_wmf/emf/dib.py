@@ -11,6 +11,7 @@ from ..dib_rle import truncate_rle
 from ..gdi import UnsupportedOperation
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS, largest_bitmap
 from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM
+from ..numeric import float32
 from ..objects import BitmapData
 from ..palette import DEFAULT_COLORS
 from ..transfer import accepts_dib
@@ -131,9 +132,9 @@ def source_rectangle(transform, x, y, width, height) -> tuple[int, int, int, int
 
 
 def _source_edge(scale, value, offset):
-    """An edge mapped and rounded half up; a term GDI cannot convert to 28.4 counts as zero."""
+    """An edge mapped in single precision and rounded half up; a term GDI cannot convert to 28.4 counts as zero."""
     product, offset = (term if abs(term) * 16 < CONVERSION_LIMIT else 0.0 for term in (scale * value, offset))
-    return math.floor(product + offset + 0.5)
+    return math.floor(float32(product + offset) + 0.5)
 
 
 class UnsizedLines(BitmapData):
@@ -366,6 +367,17 @@ def recorded_dib(bitmap: BitmapData, color_usage: int, lines: int | None = None)
     return info_header(bytes(info), color_usage), bitmap.data[layout.offset : layout.offset + size], faults
 
 
+def with_every_colour(bitmap: BitmapData, color_usage: int, info: bytes, bits: bytes) -> tuple[bytes, bytes]:
+    """The recorded bitmap of a call. If it declares more colours than its depth has, those are written too."""
+    data = bitmap.data
+    depth, _, _, _, _, colors = struct.unpack_from("<HIIiiI", info, 14)
+    declared = int.from_bytes(data[32:36], "little")
+    if data[0] < 40 or not 0 < depth <= 8 or declared <= colors:
+        return info, bits
+    start = int.from_bytes(data[:4], "little") + declared * (2 if color_usage else 4)
+    return data[:start], data[start : start + len(bits)]
+
+
 def _rows(layout) -> list[bytes]:
     """Uncompressed DIB rows top-down, each trimmed to its samples and
     re-padded to a DWORD with zeros."""
@@ -403,13 +415,13 @@ def _remap_indices(row: bytes, depth: int, width: int, remap) -> bytes:
     return bytes(data)
 
 
-def transferred_part(bitmap, transform, x, y, width, height) -> tuple[int, int, int, int]:
+def transferred_part(bitmap, x, y, width, height) -> tuple[int, int, int, int] | None:
     """The left, top, right and bottom of what a recording DC keeps of a source DC's bitmap: the
-    columns and rows that a transfer reads, with one before them and two after."""
+    columns and rows that a transfer reads, with one before them and two after. None if it has none of these."""
     layout = read_dib(bitmap)
-    x, y, width, height = source_rectangle(transform, x, y, width, height)
     (left, right), (top, bottom) = sorted((x, x + width)), sorted((y, y + height))
-    return max(0, left - 1), max(0, top - 1), min(layout.width, right + 2), min(layout.height, bottom + 2)
+    part = max(0, left - 1), max(0, top - 1), min(layout.width, right + 2), min(layout.height, bottom + 2)
+    return part if part[0] < part[2] and part[1] < part[3] else None
 
 
 def device_bitmap(bitmap, part: tuple[int, int, int, int] | None = None, *, played=False) -> tuple[bytes, bytes]:

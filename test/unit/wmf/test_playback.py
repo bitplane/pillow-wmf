@@ -2,6 +2,7 @@ import struct
 from dataclasses import replace
 
 import pytest
+from verbatim_recorder import VerbatimRecorder
 
 from pillow_wmf import GDI, Call, Limits, Metafile, PlaybackError, Recorder, TraceContext, UnsupportedOperation, play
 from pillow_wmf.bitmap import RGBBitmap, encode_dib24
@@ -16,7 +17,7 @@ def test_every_type_of_record_has_a_handler():
 
 
 def test_utf8_extension_is_normalized_only_at_wmf_playback():
-    source = Recorder(trace_calls=True)
+    source = VerbatimRecorder(trace_calls=True)
     request = Font(face_name=b"Example".ljust(32, b"\0"), charset=254)
     source.create_font(request)
     data = source.to_bytes()
@@ -98,7 +99,7 @@ def draw_program(dc):
 def test_gdi_writer_reader_player_trace_round_trip():
     expected = TraceContext()
     draw_program(expected)
-    recorder = Recorder()
+    recorder = VerbatimRecorder()
     draw_program(recorder)
     data = recorder.to_bytes()
     parsed = Metafile.from_bytes(data)
@@ -197,7 +198,7 @@ def test_unsupported_deletion_still_releases_file_slot():
                 raise UnsupportedOperation("deletion")
             return super().invoke(call)
 
-    source = Recorder()
+    source = VerbatimRecorder()
     first = source.create_pen(0, 1, 0)
     source.delete_object(first)
     second = source.create_pen(0, 2, 0)
@@ -216,7 +217,7 @@ def test_unsupported_creation_does_not_shift_later_handles():
                 raise UnsupportedOperation("font support")
             return super().invoke(call)
 
-    source = Recorder()
+    source = VerbatimRecorder()
     font = source.create_font(Font())
     pen = source.create_pen(0, 1, 255)
     source.select_object(font)
@@ -261,7 +262,7 @@ def test_backend_creation_must_return_a_handle():
 
 def test_bitmap_envelope_arguments_survive_playback():
     source = encode_dib24(RGBBitmap(1, 1, bytes(3)))
-    recorder = Recorder(trace_calls=True)
+    recorder = VerbatimRecorder(trace_calls=True)
     recorder.create_pattern_brush(encode_bitmap16(1, 1, (1,), pattern=True, native_pattern=True))
     recorder.create_dib_pattern_brush(5, 0, source)
     legacy = BitmapData("bitmap16", bytes(12))
@@ -382,7 +383,7 @@ def test_a_brush_of_a_damaged_dib_leaves_its_slot_free(style):
 
 @pytest.mark.parametrize("scans, drawn", [(1, True), (2, True), (3, False)])
 def test_a_scan_band_needs_the_bits_of_all_its_lines(scans, drawn):
-    recorder = Recorder()
+    recorder = VerbatimRecorder()
     recorder.set_dib_to_device(0, 0, 2, 2, 0, 0, 0, scans, 0, encode_dib24(RGBBitmap(2, 2, bytes(12))))
     trace = TraceContext()
     play(recorder.metafile(), trace, strict=True)
@@ -429,15 +430,16 @@ def test_sequence_inputs_are_snapshotted():
 
 def test_deleted_file_slot_uses_lowest_available_index():
     recorder = Recorder()
-    handles = [recorder.create_pen(0, 1, 0) for _ in range(3)]
+    handles = [recorder.create_pen(0, width, 0) for width in range(1, 5)]
+    for handle in handles:
+        recorder.select_object(handle)
     recorder.delete_object(handles[2])
     recorder.delete_object(handles[0])
-    first = recorder.create_pen(0, 1, 0)
-    second = recorder.create_pen(0, 1, 0)
-    recorder.select_object(first)
-    recorder.select_object(second)
-    assert [record.object_index for record in recorder.records[-2:]] == [0, 2]
-    assert recorder.metafile().header.object_count == 3
+    recorder.select_object(recorder.create_pen(0, 5, 0))
+    recorder.select_object(recorder.create_pen(0, 6, 0))
+    selections = [record for record in recorder.records if isinstance(record, fixed.SelectObject)]
+    assert [record.object_index for record in selections[-2:]] == [0, 2]
+    assert recorder.metafile().header.object_count == 4
 
 
 def test_a_call_that_wmf_has_no_record_for_is_unsupported():

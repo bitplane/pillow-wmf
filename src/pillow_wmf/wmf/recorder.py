@@ -10,7 +10,15 @@ from ..bitmap16 import Bitmap16Layout, monochrome_layout, read_bitmap16
 from ..clip import too_far
 from ..constants import BS_DIBPATTERN, BS_NULL, BS_PATTERN, BS_SOLID, ETO_PDY, HS_API_MAX, MFCOMMENT, PS_NULL
 from ..emf.bitmaps import StretchDIBits
-from ..emf.dib import UnsizedLines, device_pattern, dib_header, dib_height, packed_bitmap, recorded_dib
+from ..emf.dib import (
+    UnsizedLines,
+    device_pattern,
+    dib_header,
+    dib_height,
+    packed_bitmap,
+    recorded_dib,
+    with_every_colour,
+)
 from ..execution import CREATED_KINDS
 from ..gdi import Call, Handle, UnsupportedOperation
 from ..objects import BitmapData, PlayedSource
@@ -31,7 +39,10 @@ NULL_PEN = {"style": PS_NULL, "width": 1, "color": 0}
 NULL_BRUSH = {"style": BS_NULL, "color": 0, "hatch": 0}
 BLACK_AND_WHITE = b"\0\0\0\0\xff\xff\xff\0"
 # These have a second word, which is reserved.
-MODES = (RecordType.SETBKMODE, RecordType.SETSTRETCHBLTMODE)
+MODES = tuple(
+    getattr(RecordType, name)
+    for name in ("SETBKMODE", "SETPOLYFILLMODE", "SETROP2", "SETSTRETCHBLTMODE", "SETTEXTALIGN")
+)
 PALETTE_CHANGES = ("animate_palette", "resize_palette", "set_palette_entries")
 
 
@@ -65,8 +76,10 @@ def _created_object(name: str, a: dict, whole: bool) -> _Object | None:
         elif a["style"] == BS_SOLID or a["hatch"] >= HS_API_MAX:
             a |= {"style": BS_SOLID, "hatch": 0}
     elif name == "create_pen":
-        stock = a["style"] & 15 == PS_NULL
-        a |= NULL_PEN if stock else {"style": pen_style(a["style"])}
+        a |= {"style": pen_style(a["style"])}
+        stock = a["style"] == PS_NULL
+        if stock:
+            a |= NULL_PEN
     elif name == "create_palette":
         if a["palette"] is None or not a["palette"].entries:
             return None
@@ -84,10 +97,11 @@ def _created_object(name: str, a: dict, whole: bool) -> _Object | None:
         layout = read_pattern_dib(a["bitmap"], color_usage=a["color_usage"])
         if not layout.complete or not accepts_pattern(replace(layout, color_usage=0)):
             return None
-        # GDI writes one without a table in 24 bits.
-        table = layout.depth <= 8
-        packed = BitmapData("dib", b"".join(packed_bitmap(a["bitmap"], a["color_usage"]))) if table else None
-        a |= {"style": BS_DIBPATTERN, "bitmap": packed or encode_dib24(layout.decode())}
+        a["style"] = BS_DIBPATTERN
+        if layout.depth <= 8:
+            a["bitmap"] = BitmapData("dib", b"".join(packed_bitmap(a["bitmap"], a["color_usage"])))
+        else:  # GDI writes one without a table in 24 bits.
+            a |= {"bitmap": encode_dib24(layout.decode()), "color_usage": 0}
     return _Object(CREATED_KINDS[name], _record(Call.unchecked(name, **a)), stock)
 
 
@@ -128,27 +142,16 @@ def _transferred(name: str, a: dict) -> dict | None:
     if faults & {"planes", "masks", "usage"}:
         return None
     if not isinstance(a["source"], PlayedSource):
-        info, bits = _with_every_colour(a, info, bits)
+        info, bits = with_every_colour(a["source"], a["color_usage"], info, bits)
     info, bits = _in_24_bits(info, bits, lines)
     return a | {"source": BitmapData("dib", info + bits)}
 
 
-def _with_every_colour(a: dict, info: bytes, bits: bytes) -> tuple[bytes, bytes]:
-    """A bitmap given with more colours than its depth has, which are written too."""
-    data = a["source"].data
-    depth, _, _, _, _, colors = struct.unpack_from("<HIIiiI", info, 14)
-    declared = int.from_bytes(data[32:36], "little")
-    if data[0] < 40 or depth > 8 or declared <= colors:
-        return info, bits
-    start = int.from_bytes(data[:4], "little") + declared * (2 if a["color_usage"] else 4)
-    return data[:start], data[start : start + len(bits)]
-
-
 def _in_24_bits(info: bytes, bits: bytes, lines: int | None) -> tuple[bytes, bytes]:
     """A bitmap as GDI writes it: one of more than 8 bits without its masks, if it is all there or has ``lines``."""
-    size, width, height, _, depth = struct.unpack_from("<IiiHH", info)
+    size, width, height, _, depth, compression = struct.unpack_from("<IiiHHI", info)
     lines = abs(height) if lines is None else lines
-    if size != 40 or depth not in (16, 32) or not lines:
+    if size != 40 or depth not in (16, 32) or compression not in (0, 3) or not lines:
         return info, bits
     cut = info[:8] + struct.pack("<i", lines if height > 0 else -lines) + info[12:]
     encoded = encode_dib24(read_dib(BitmapData("dib", cut + bits)).decode(), top_down=height < 0).data

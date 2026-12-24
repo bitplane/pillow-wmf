@@ -406,6 +406,7 @@ def test_a_pair_draws_what_a_drawing_draws_and_records_what_a_recorder_records(p
     options = {"rect": (0, 0, 128, 128)} if emf else {}
     alone, live = (NotedFailures(128, 128, fonts=sheet_fonts()) for _ in range(2))
     recorder, recording = (EmfRecorder(fonts=sheet_fonts()) if emf else Recorder() for _ in range(2))
+    recorder._beside_drawing = True  # A WMF recorder keeps more there.
     left_out = play(metafile, alone, **options)
     assert play(metafile, recorder, **options) == left_out
     assert play(metafile, RecordingContext(live, recording), **options) == left_out
