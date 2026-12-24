@@ -4,7 +4,7 @@ from collections import defaultdict
 from fractions import Fraction
 from functools import cache, lru_cache, partial
 from itertools import chain, pairwise, repeat
-from math import ceil, floor, lcm, sqrt
+from math import ceil, lcm, sqrt
 
 from .budget import charge_painting
 from .font_scaler import fix_mul
@@ -157,17 +157,23 @@ def turning_arcs(raw):
     return _cut_arcs(from_on_curve(raw, lambda value: Fraction(value, 2)), _fine)
 
 
-def sampled_arcs(raw, rows):
-    """``turning_arcs`` for ClearType of ``rows`` of samples a pixel, y down.
+def whole_arcs(raw):
+    """``turning_arcs`` for points in 64ths of a sample, y down, as the scan of samples has them.
 
-    Its scan has the points in 64ths of a sample and rounds what it derives from them to whole ones: up the midpoints
-    between two off the curve, to the nearest the points where it cuts an arc.
+    What it derives from the points is rounded to whole ones too: up the midpoints between two off the curve, to the
+    nearest the points where it cuts an arc.
+    """
+    return _cut_arcs(from_on_curve(raw, _half_up), _nearest)
+
+
+def sampled_arcs(raw, rows):
+    """``whole_arcs`` for ClearType of ``rows`` of samples a pixel, in 64ths of a pixel.
 
     How it takes the long arcs of large text is not known: neither these nor lines give all of its samples. A contour
     with one past ``LONG_ARC`` has lines, which get right the few such glyphs that there are pictures of.
     """
     scaled = [((x * CLEARTYPE_SAMPLES, y * rows), on) for (x, y), on in raw]
-    expanded = from_on_curve(scaled, lambda value: floor(Fraction(value, 2)))
+    expanded = from_on_curve(scaled, _half_up)
     if expanded is None:
         return None
     for i, (_, on) in enumerate(expanded):
@@ -220,6 +226,11 @@ def _cut_at_turn(arc, axis, rounding):
 def _fine(value):
     """A coordinate rounded to a 1024th of a unit."""
     return Fraction(round(value * 1024), 1024)
+
+
+def _half_up(value):
+    """Half of a whole coordinate, y down, rounded up."""
+    return value // 2
 
 
 def _nearest(value):
@@ -427,7 +438,16 @@ def _spans(crossings):
 
 
 def scan_outline(
-    contours, *, closed, dropout=True, stubs=True, smart=False, postscript=False, touched=False, scale=(1, 1)
+    contours,
+    *,
+    closed,
+    dropout=True,
+    stubs=True,
+    smart=False,
+    postscript=False,
+    touched=False,
+    scale=(1, 1),
+    points=(),
 ):
     """Pixels a TrueType outline of 26.6 device points covers, y down; its contours are as in ``turning_arcs``.
 
@@ -447,6 +467,7 @@ def scan_outline(
     is the dropout control of the driver for such outlines, which is smart with exact
     middles, in a glyph bitmap of all pixels that the outline's extent reaches.
     ``scale`` multiplies the points across and down first. ``touched`` is for ``touched_runs`` instead.
+    ``points`` are more that the glyph bitmap has room for: those off the outline's curves.
     """
     if touched:
         return {(column, row) for row, start, stop in touched_runs(contours, scale) for column in range(start, stop)}
@@ -489,6 +510,8 @@ def scan_outline(
     # Dropout pixels stay inside the glyph bitmap, whose pixels have centres
     # within the outline's extent (rounded half up in the rasterizer's y-up
     # frame): a choice outside it takes the other neighbour instead.
+    xs += (x * scale[0] * unit for x, _ in points)
+    ys += (y * scale[1] * unit for _, y in points)
     left, bottom = (min(xs) + 31 * unit) // whole, (max(ys) + half) // whole - 1
     right, top = max(left, (max(xs) + half) // whole - 1), min(bottom, (min(ys) + 31 * unit) // whole)
     if postscript:
@@ -505,7 +528,7 @@ def scan_outline(
         for axis in (0, 1)
     }
 
-    points = None if stubs else [_vertices_by_line(contours, axis, unit) for axis in (0, 1)]
+    turns = None if stubs else [_vertices_by_line(contours, axis, unit) for axis in (0, 1)]
 
     def after(start, end):
         """The pixel after a stretch that holds no pixel centre; None if it holds one.
@@ -523,7 +546,7 @@ def scan_outline(
         """Where the outline crosses the centre ``line`` of ``axis``, with the ends of what only touches it if the
         contour turns clockwise there."""
         found = [position for position, _ in lines[axis][0].get(line, ())]
-        for first, last, greater, clockwise in _touches(points[axis].get(line, ()), axis):
+        for first, last, greater, clockwise in _touches(turns[axis].get(line, ()), axis):
             # The crossings have those whose contour is at greater coordinates.
             for position in (first, last):
                 if greater and not clockwise:

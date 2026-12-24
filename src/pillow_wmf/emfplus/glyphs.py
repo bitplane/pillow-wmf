@@ -2,31 +2,32 @@
 
 A ``GlyphSource`` belongs to a face, a transform and a way of drawing. Unsmoothed
 masks come from the same TrueType scan rules as those of GDI's transformed
-text. The others count samples of FreeType's outlines, which looks like
-Windows' smoothing without being the same at every edge.
+text, and the others count samples that are scanned like them.
 """
 
+from collections import defaultdict
 from ctypes import byref
 from dataclasses import dataclass, field
 from enum import Enum
 from itertools import chain, pairwise
-from math import floor, isfinite
+from math import floor, isfinite, isqrt
 
 import freetype as ft
 from PIL import Image
 
 from ..binary import ResourceLimitError
 from ..budget import charge_bitmap_work, charge_painting
-from ..components import offset_grids, shift_outline
+from ..components import offset_grids
 from ..embolden import repeated
 from ..font import FontFace
 from ..font_scaler import OBLIQUE, em_scaler, fix, fix_div, fix_mul, hypotenuse
-from ..freetype_face import RASTER_OVERFLOW, UnrealizedFont, draw_outline, load_placed
+from ..freetype_face import UnrealizedFont, load_placed
 from ..gdi import UnsupportedOperation
 from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
-from ..outline_scan import bold_strength, device_contours, from_on_curve, offset_contours, scan_outline, sign
+from ..outline_scan import bold_strength, from_on_curve, raw_contours, scan_outline, sign, whole_arcs
+from ..postscript_outline import reaches_a_row
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
 
@@ -49,6 +50,7 @@ class Smoothing(Enum):
 
     def __init__(self, across: int, down: int, target: int):
         self.across, self.down, self.target = across, down, target
+        self.samples = across, down
 
 
 def enlarged(linear: Linear, units_per_em: int) -> Linear | None:
@@ -102,22 +104,6 @@ def raster_em(size: float, linear: Linear, *, whole: bool) -> tuple[Em, int]:
     return tuple(floor(value * 65536 + 0.5) for value in (xx, -xy, -yx, yy)), pixels
 
 
-def _sampled(outline, index: int, max_pixels: int, control: dict[str, bool] | None = None):
-    """What ``draw_outline`` gives, also for an outline that is too much for FreeType's rasterizer.
-
-    ``control`` is the dropout control of the font or its driver, of which FreeType follows only a part.
-    """
-    if control is None:
-        try:
-            return draw_outline(outline)
-        except ft.FT_Exception as error:
-            if error.errcode != RASTER_OVERFLOW:
-                raise UnsupportedOperation(f"Glyph {index} cannot be drawn: {error}") from error
-    covered = scan_outline(device_contours(outline), closed=True, **(control or {}))
-    mask = pixel_mask(covered, index, max_pixels)
-    return (mask.bearing[0], -mask.bearing[1]), mask.size, mask.pixels
-
-
 def _reduced(samples: Image.Image, left: int, top: int, smoothing: Smoothing, index: int) -> Glyph:
     """How much of each pixel is covered, from 0 to 255, from samples that begin at ``left`` and ``top``.
 
@@ -137,6 +123,12 @@ def _reduced(samples: Image.Image, left: int, top: int, smoothing: Smoothing, in
         bands.append(band.reduce((across, down)))
     image = Image.merge("RGB", bands) if len(bands) == 3 else bands[0]
     return Glyph((width, height), (x, y), image.tobytes(), 0, index, len(bands))
+
+
+def _extent(contours) -> tuple[tuple[int, int], tuple[int, int]]:
+    """The least and the most of the points of contours, across and down."""
+    across, down = zip(*(point for contour in contours for point, _ in contour), strict=True)
+    return (min(across), max(across)), (min(down), max(down))
 
 
 def _contours(outline) -> list[list[tuple[int, int, int]]]:
@@ -177,6 +169,7 @@ class GlyphSource(OutlineFont):
     # Whether the glyphs stand upright in vertical text. A simulated italic slants them along it then.
     upright: bool = False
     _masks: GlyphCache = field(default_factory=GlyphCache, repr=False)
+    _samples: GlyphCache = field(default_factory=GlyphCache, repr=False)
 
     @classmethod
     def create(cls, face: FontFace, em: Em, pixels: int = 0, **options) -> "GlyphSource":
@@ -240,6 +233,11 @@ class GlyphSource(OutlineFont):
     def _pixels_down(self) -> int:
         return max(abs(self.em[2]), abs(self.em[3])) + 0x8000 >> 16
 
+    @property
+    def pieces(self) -> int:
+        """Enough lines for a PostScript arc to stay within a fraction of a sample of it."""
+        return max(super().pieces, isqrt(self._pixels_down() * max(self.smoothing.samples)))
+
     # Glyphs
 
     def extents(self, index: int) -> list[tuple[int, int, int, int]]:
@@ -250,24 +248,18 @@ class GlyphSource(OutlineFont):
         """
         xx, xy, yx, yy = self.em
         smeared = self._smeared() and xx > 0 and yy > 0 and not xy and not yx
-        slot = self._load(index, bold=self.embolden and not smeared)
-        if slot is None or not slot.outline.n_contours:
+        contours = self._sample_contours(index, SIXTHS, 1, bold=self.embolden and not smeared)
+        if not contours:
             return []
-        outline = slot.outline._FT_Outline
-        ft.FT_Outline_Transform(byref(outline), byref(ft.Matrix(SIXTHS << 16, 0, 0, 0x10000)))
-        (left, right), (bottom, top) = (
-            (min(values) + 31 >> 6, max(values) + 32 >> 6) for values in zip(*slot.outline.points, strict=True)
-        )
+        (left, right), (top, bottom) = _extent(contours)
+        left, right = (left + 31) // 64, (right + 32) // 64
+        bottom, top = (31 - bottom) // 64, (32 - top) // 64
         if (xx or yy) and (xy or yx):
-            most = (right - left + 1) * (top - bottom + 1)
-            charge_painting(most)
-            (start, top), (width, height), samples = _sampled(slot.outline, index, most)
-            boxes = []
-            for number in range(height):
-                row = samples[number * width : (number + 1) * width]
-                if (left := row.find(255)) >= 0:
-                    boxes.append((start + left, start + row.rfind(255), top - number - 1, top - number))
-            return boxes
+            charge_painting((right - left + 1) * (top - bottom + 1))
+            rows = defaultdict(list)
+            for column, row in self._covered(index, contours):
+                rows[row].append(column)
+            return [(min(columns), max(columns), -row - 1, -row) for row, columns in rows.items()]
         return [(left, max(right, left + 1) + SIXTHS * smeared, bottom, max(top, bottom + 1))]
 
     def mask(self, index: int, across: int, down: int, max_pixels: int) -> Glyph:
@@ -276,90 +268,91 @@ class GlyphSource(OutlineFont):
         with self._lock:
             mask = self._masks.lookup(key)
             if mask is None:
-                if self.smoothing is Smoothing.NONE and not (self.hinted and self.fitted):
-                    mask = self._scan(index, max_pixels)
-                else:
-                    mask = self._render_outline(index, across, down, max_pixels)
+                mask = self._draw(index, across, down, max_pixels)
                 charge_painting(mask.size[0] * mask.size[1])
                 charge_bitmap_work(MASK_WORK)
                 self._masks.store(key, mask)
         return mask
 
-    def _device_contours(self, index, *, arcs=False):
+    def _device_contours(self, index, *, arcs=False, bold=None):
         try:
-            return super()._device_contours(index, arcs=arcs)
+            return super()._device_contours(index, arcs=arcs, bold=bold)
         except UnrealizedFont:
             return index, [], True  # GDI+ leaves out a glyph whose outline it cannot read.
 
     def _load(self, index: int, *, bold: bool = False):
-        """The face's glyph slot with an outline in 26.6 pixels, or None without one.
+        """The face's glyph slot with an outline that its instructions fitted, in 26.6 pixels, or None without one.
 
         GDI+ leaves out a glyph whose outline it cannot read, and keeps its advance.
         """
-        try:
-            return self._loaded(index, bold)
-        except ft.FT_Exception:
-            return None
-
-    def _loaded(self, index: int, bold: bool):
         face = self._ft_face()
         scale = self._scaler()
         if scale is None:
             return None
-        outline = face.glyph.outline
-        if self.hinted and self.fitted:
-            xx, xy, yx, yy = self._leaned()
-            width, height = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
-            if self.whole:
-                width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
+        xx, xy, yx, yy = self._leaned()
+        width, height = max(abs(xx), abs(xy)), max(abs(yx), abs(yy))
+        if self.whole:
+            width, height = (value + 0x8000 & ~0xFFFF for value in (width, height))
+        flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
+        grids = offset_grids(scale.turn, cleartype=self._cleartype())
+        try:
             face.set_char_size(max(1, width >> 10), max(1, height >> 10), 72, 72)
-            flags = self.smoothing.target | ft.FT_LOAD_NO_AUTOHINT | ft.FT_LOAD_NO_BITMAP
-            grids = offset_grids(scale.turn, cleartype=self._cleartype())
             load_placed(face, index, flags, self.composites, grids)
-            if bold:
-                _redraw(outline, self._bolder(_contours(outline)))
-            _transform(outline, scale.turn)
-            return face.glyph
-        face.load_glyph(index, ft.FT_LOAD_NO_SCALE | ft.FT_LOAD_NO_BITMAP)
-        offsets = self._component_offsets(index, scale)
+        except ft.FT_Exception:
+            return None
+        outline = face.glyph.outline
         if bold:
-            # The outline becomes bold before a simulated italic slants it.
-            raw = ([((x, y), on) for x, y, on in contour] for contour in _contours(outline))
-            _redraw(outline, self._bolder(offset_contours(raw, scale, offsets)))
-            _transform(outline, scale.turn)
-            return face.glyph
-        if offsets is not None:
-            # A component is scaled by itself, and then put where the scaler puts it.
-            shift_outline(outline, tuple((-ax, -ay) for ax, ay, _, _ in offsets))
-        _transform(outline, (floor(value * 64 / self.units_per_em + 0.5) for value in self._leaned()))
-        if offsets is not None:
-            places = (scale.place(x, y) for _, _, x, y in offsets)
-            shift_outline(outline, tuple((x, -y) for x, y in places))
+            _redraw(outline, self._bolder(_contours(outline)))
+        _transform(outline, scale.turn)
         return face.glyph
 
-    def _render_outline(self, index: int, across: int, down: int, max_pixels: int) -> Glyph:
-        empty = Glyph((0, 0), (0, 0), b"", 0, index, 1)
+    def _sample_contours(self, index: int, across: int, down: int, *, bold: bool):
+        """A glyph's contours of (point, on-curve) pairs, y down, in 64ths of samples, so many a pixel."""
+        if self.hinted and self.fitted:
+            slot = self._load(index, bold=bold)
+            contours = [] if slot is None else raw_contours(slot.outline, self.pieces)
+            return [[((x * across, -y * down), on) for (x, y), on in contour] for contour in contours]
+        _, contours, _ = self._device_contours(index, bold=bold)
+        return [[((x * across, y * down), on) for (x, y), on in contour] for contour in contours]
+
+    def _covered(self, index: int, contours) -> set[tuple[int, int]]:
+        """The samples that a glyph covers, from its ``_sample_contours``.
+
+        They are scanned as the pixels of unsmoothed text are, with the font's dropout control in both directions,
+        in a bitmap with room for the points off the outline's curves.
+        """
+        points = [point for contour in contours for point, _ in contour]
+        if self.postscript:
+            contours = [contour for contour in contours if reaches_a_row([y for (_, y), _ in contour], 1 / 64)]
+        arcs = [contour for contour in map(whole_arcs, contours) if contour]
+        if self._scaler().diagonal and not self.postscript:
+            arcs = [[(x + 1, *rest) for x, *rest in contour] for contour in arcs]
+        return scan_outline(arcs, closed=self._closed(), points=points, **self._dropout_control(index))
+
+    def _sampled(self, index: int, max_pixels: int) -> Glyph:
+        """A glyph as a mask of samples, which its positions within a pixel share."""
+        mask = self._samples.lookup(index)
+        if mask is None:
+            bold = self.embolden and not self._smeared()
+            contours = self._sample_contours(index, *self.smoothing.samples, bold=bold)
+            covered = set()
+            if contours:
+                (left, right), (top, bottom) = _extent(contours)
+                if ((right + 63) // 64 - left // 64) * ((bottom + 63) // 64 - top // 64) > max_pixels:
+                    raise ResourceLimitError("Glyph pixel limit exceeded")
+                covered = self._covered(index, contours)
+            mask = pixel_mask(covered, index, max_pixels)
+            self._samples.store(index, mask)
+        return mask
+
+    def _draw(self, index: int, across: int, down: int, max_pixels: int) -> Glyph:
         smoothing = self.smoothing
-        smeared = self._smeared()
-        slot = self._load(index, bold=self.embolden and not smeared)
-        if slot is None or not slot.outline.n_contours:
-            return empty
-        outline = slot.outline._FT_Outline
-        if smoothing is not Smoothing.NONE:
-            samples = ft.Matrix(smoothing.across << 16, 0, 0, smoothing.down << 16)
-            ft.FT_Outline_Transform(byref(outline), byref(samples))
-        box = slot.outline.get_cbox()
-        if ((box.xMax + 63 >> 6) - (box.xMin >> 6)) * ((box.yMax + 63 >> 6) - (box.yMin >> 6)) > max_pixels:
-            raise ResourceLimitError("Glyph pixel limit exceeded")
-        control = None
-        if smoothing is Smoothing.NONE:
-            control = {"postscript": True} if self.postscript else self._dropout_control(index)
-        (left, top), size, pixels = _sampled(slot.outline, index, max_pixels, control)
-        if not pixels:
-            return empty
-        left, top = left + across, down - top
-        samples = Image.frombytes("L", size, pixels)
-        if smeared:
+        mask = self._sampled(index, max_pixels)
+        if not mask.pixels:
+            return Glyph((0, 0), (0, 0), b"", 0, index, 1)
+        (left, top), samples = mask.bearing, Image.frombytes("L", mask.size, mask.pixels)
+        left, top = left + across, top + down
+        if self._smeared():
             # It does so for a pixel along the baseline.
             xx, xy, _, _ = self.em
             reach = sign(xx) * smoothing.across, -sign(xy) * smoothing.down

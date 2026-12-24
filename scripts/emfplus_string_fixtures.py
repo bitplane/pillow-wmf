@@ -113,6 +113,7 @@ from pillow_wmf.emfplus.objects import StringFormat
 
 NEAR, CENTER, FAR = StringAlignment.NEAR, StringAlignment.CENTER, StringAlignment.FAR
 HINTS = FITTED, UNFITTED
+SMOOTHED = SMOOTH, SMOOTH_FITTED, CLEAR
 GREEN = 0xFF40C040
 # Text without margins, on the pixels of its place.
 TIGHT = {"leading_margin": 0.0, "trailing_margin": 0.0, "tracking": 1.0, "trimming": 0, "corners": False}
@@ -863,6 +864,26 @@ def upright_lean(sheet):
     slanted_paths(sheet, [(hint, UPRIGHT, ITALIC, *cell) for hint, *cell in wide])
     high = (0, 0, 4, 44), (ITALIC, 0, 34, 64), (ITALIC, None, 64, 82), (ITALIC, LEFTWARD, 94, 64)
     slanted_paths(sheet, [(CLEAR, UPRIGHT, *cell) for cell in high])
+
+
+def upright_smooth(sheet):
+    """Upright characters in a simulated italic and in a bold one, with each hint that smooths, and in italic with
+    PostScript outlines below."""
+    text = "A\u4e00\u3042\uac00B"
+    for column, (hint, style) in enumerate((hint, style) for style in (ITALIC, BOLD | ITALIC) for hint in SMOOTHED):
+        for row, (family, size) in enumerate(((UPRIGHT, 9.1), (UPRIGHT, 12.4), (UPRIGHT_CFF, 9.6))):
+            if family == UPRIGHT_CFF and style & BOLD:
+                continue
+            sheet.hint(hint)
+            rect = (2 + 21 * column, (1, 45, 92)[row], 19, 80)
+            sheet.string(
+                text[:3] if row == 2 else text[row and 1 :],
+                rect,
+                size,
+                family=family,
+                style=style,
+                flags=VERTICAL | Flag.NO_FONT_FALLBACK,
+            )
 
 
 def slanted_paths(sheet, cells):
@@ -2432,6 +2453,7 @@ SHEETS = {
     "upright-slants": upright_slants,
     "upright-cff": upright_cff,
     "upright-lean": upright_lean,
+    "upright-smooth": upright_smooth,
     "upright-cff-origins": upright_cff_origins,
     "upright-origins": upright_origins,
     "upright-marks": upright_marks,
