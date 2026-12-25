@@ -8,12 +8,10 @@ from PIL import Image
 
 from .binary import ResourceLimitError
 from .carried_fonts import NO_FONTS, CarriedFonts
-from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
 from .emf import opengl
 from .emf.color_profile import profile_of
-from .emf.plus_header import plus_header
-from .emf.records import record_type
+from .emf.plus_header import has_fallback, plus_header
 from .font_requests import FontsWhenNeeded, host_fonts, substitutions_drawn
 from .gdi import UnsupportedOperation
 from .limits import Limits
@@ -34,12 +32,6 @@ EMPTY_FALLBACK = "The file says that it has a GDI fallback, but it has no GDI re
 EMPTY_PICTURE = "The header says that nothing was drawn in the picture, so it is blank"
 REFUSED = "Nothing in the file leaves a mark, so GDI+ fails to draw it, and the picture is blank"
 OPENGL = "The file holds a drawing made with OpenGL, which Windows doesn't play either, so it isn't in the picture"
-NOT_GDI = frozenset({EmfRecordType.HEADER, EmfRecordType.COMMENT, EmfRecordType.EOF})
-
-
-def _gdi_records(metafile) -> bool:
-    """Whether an EMF has records besides its header, comments and end, which GDI could draw."""
-    return any(record_type(record) not in NOT_GDI for record in metafile.records)
 
 
 def draw(
@@ -132,7 +124,7 @@ def draw(
             warnings.append(EMPTY_PICTURE)
         elif any(refusals):
             warnings.append(REFUSED)
-        elif playback not in GDI_PLUS_MODES and header is not None and header.dual and not _gdi_records(metafile):
+        elif playback not in GDI_PLUS_MODES and header is not None and header.dual and not has_fallback(metafile):
             warnings.append(EMPTY_FALLBACK)
         if metafile is not None and opengl.has_drawing(metafile):
             warnings.append(OPENGL)

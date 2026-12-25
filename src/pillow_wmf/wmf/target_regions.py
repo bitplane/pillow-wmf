@@ -1,22 +1,26 @@
 """The clip and the regions of an EMF as records of a WMF."""
 
+from collections import deque
 from dataclasses import replace
 from fractions import Fraction
 
 from ..clip import MOST_ROWS, ClipRegion, PolygonRegion, RegionMask, outline_region
-from ..constants import BS_SOLID, RGN_AND, RGN_COPY, RGN_DIFF
+from ..constants import ALTERNATE, BS_SOLID, R2_COPYPEN, R2_NOP, RGN_AND, RGN_COPY, RGN_DIFF
 from ..mapping import round_half_away
 from ..palette import colorref
 from ..raster import RasterContext
 from . import fixed, variable
 from .adapters import region_record
 from .bindings import RECORDS
-from .conversion_reach import LEAST, MOST, low_word
+from .conversion_objects import NULL_PEN
+from .conversion_reach import LEAST, MANY, MOST, low_word
 from .conversion_units import LARGEST_CLIP
 from .recorder import _region
 from .target_objects import Objects
 
 LARGEST_UNIT = 32000
+RAGGED = 1000  # Rectangles that a clip leaves out. Other readers take the longer for each the more there are.
+DSTINVERT = 0x550009
 
 
 class Regions(Objects):
@@ -33,6 +37,16 @@ class Regions(Objects):
         self.write(fixed.SelectClipRegion(0))
         for record in self._clip_records(clip):
             self.write(record)
+
+    def ragged_clip(self):
+        """The clip on the page if it is written as very many rectangles of pixels, which are better left out, or None."""
+        clip = self._state.clip
+        region = clip.within(LARGEST_CLIP)
+        if self.as_windows or sum(len(edges) // 2 + 1 for *_, edges in region.bands or ()) <= RAGGED:
+            return None
+        if self.fine_clips is not None and self.fine_clips.gaps(clip, region, self.clip_units(region.bounds)):
+            return None
+        return clip.within(self._bounds)
 
     def _own_clip(self, clip):
         """The clip that Windows writes: in a metafile within the EMF, without the clip it was started in."""
@@ -204,8 +218,10 @@ class Regions(Objects):
             brush = None
             if "brush" in a:
                 pattern = self._objects[a["brush"]]
-                moved = pattern and self._moved(pattern, opaque=True)
+                moved = pattern and self._moved(pattern, opaque=False)
                 brush = self._slot_for(a["brush"], moved) if moved else self._slot_of(a["brush"])
+            if self._state.rop2 == R2_NOP and call.name != "invert_region":
+                return
             self._draw_region(call.name, self._drawn_region(region, frame), brush)
             return
         drawn = self._far_region(region) if self.mapping.rotated else region.transformed(self.places.far.device_point)
@@ -241,18 +257,24 @@ class Regions(Objects):
             for box in drawn.rectangles()
         )
         rectangles = sorted((box for box in rectangles if box[0] < box[2] and box[1] < box[3]), key=_row)
+        if name == "invert_region":
+            for left, top, right, bottom in rectangles:
+                self.write(fixed.PatBlt(rop=DSTINVERT, height=bottom - top, width=right - left, y=top, x=left))
+            return
         if not rectangles:
             return
-        slot = self.slots.make(
-            "region", variable.CreateRegion(_region(region_record(_Rectangles(tuple(rectangles))), True))
-        )
-        if name == "invert_region":
-            self.write(fixed.InvertRegion(slot))
-        elif brush is None:
-            self.write(fixed.PaintRegion(slot))
-        else:
-            self.write(fixed.FillRegion(region=slot, brush=brush))
-        self.slots.delete("region")
+        # Other readers know no regions, but a polygon has the same pixels.
+        if brush is None and self._brush is not None:
+            self._fit_brush(opaque=False)
+        self.write(fixed.SaveDC())
+        if brush is not None:
+            self.write(fixed.SelectObject(brush))
+        self.write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
+        with self.own_objects():
+            figures = _columns(rectangles)
+            for first in range(0, len(figures), MANY):
+                self._polygons(figures[first : first + MANY], mode=ALTERNATE)
+        self.write(fixed.RestoreDC(-1))
 
     _apply_paint_region = _apply_fill_region
 
@@ -261,13 +283,39 @@ class Regions(Objects):
     _apply_frame_region = _apply_fill_region
 
     def fill_pixels(self, drawn, color):
+        """Give pixels a colour, whatever the operation of the moment."""
         slot = self.slots.make("filling", fixed.CreateBrushIndirect(BS_SOLID, colorref(color), 0))
+        self.write(fixed.SaveDC())
+        self.write(fixed.SetROP2(R2_COPYPEN))
         self._draw_region("fill_region", drawn, slot)
+        self.write(fixed.RestoreDC(-1))
         self.slots.delete("filling")
 
 
 def _row(box):
     return box[1], box[0]
+
+
+def _columns(rectangles):
+    """Outlines around the rectangles of a region, each around those below each other."""
+    found, above = [], {}
+    for left, top, right, bottom in rectangles:
+        rest = above.get(top, deque())
+        while rest and rest[0][0][-1][0] <= left:
+            rest.popleft()
+        if rest and rest[0][1][-1][0] < right:
+            sides = rest.popleft()
+        else:
+            sides = [], []
+            found.append(sides)
+        for side, x in zip(sides, (right, left), strict=True):
+            if side and side[-1][0] == x:
+                side.pop()
+            else:
+                side.append((x, top))
+            side.append((x, bottom))
+        above.setdefault(bottom, deque()).append(sides)
+    return [(*rights, *reversed(lefts)) for rights, lefts in found]
 
 
 class _Rectangles:

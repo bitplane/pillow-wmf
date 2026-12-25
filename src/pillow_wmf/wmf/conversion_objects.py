@@ -46,15 +46,16 @@ class Slots(dict):
         self._capacity = 0
 
     def make(self, key, record):
-        """Write what makes an object, in the lowest free slot."""
+        """Write what makes an object, in the lowest free slot, or give None if that doesn't fit in a record."""
         if self._free:
             slot = heapq.heappop(self._free)
         else:
             slot = self._capacity
             self._capacity += 1
+        if record is not None and not self._write(record):
+            heapq.heappush(self._free, slot)
+            return None
         self[key] = self.made = slot
-        if record is not None:
-            self._write(record)
         return slot
 
     def free(self, slot):
