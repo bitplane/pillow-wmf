@@ -8,7 +8,7 @@ import struct
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from math import ceil, floor
+from math import hypot
 
 from PIL import Image, ImageOps
 
@@ -51,7 +51,7 @@ from ..raster import RasterContext
 from ..wmf.bitmaps import StretchDib
 from ..world import MWT_LEFTMULTIPLY
 from . import dib_scaling
-from .areas import Area, Box
+from .areas import UNLIMITED, Area, Box
 from .clipping import Clipping, Shape
 from .constants import MetafileType, UnitType
 from .coordinates import Coordinates, Device
@@ -61,7 +61,7 @@ from .dual_bitmaps import Rows
 from .fixed import GetDC, StrokeFillPath
 from .gdi_records import GdiRecords
 from .graphics import Graphics
-from .image_geometry import bounding_box, pixels_around, reaches, source_to_world
+from .image_geometry import Extent, bounding_box, pixels_around, reaches, source_to_world
 from .image_records import destination
 from .images import MetafileImage
 from .interpreter import comment_data
@@ -73,6 +73,7 @@ from .placement import Rect, gdi_rectangle
 from .player import Player, play_steps
 from .records import Record, UnknownRecord
 from .shared_records import no_operation, rounded, true_type_stock_font
+from .single import Matrix
 from .state import State
 from .system import MultiFormatStart
 from .validation import NO_OBJECT, file_header
@@ -88,6 +89,9 @@ PALETTERGB = 0x02000000  # Black.
 FONT = true_type_stock_font(SYSTEM_FONT)
 # EMF+ records of which it isn't known what GDI+ makes in a metafile.
 UNKNOWN = {MultiFormatStart}
+
+
+THINNEST = 2  # GDI has no transform to a rectangle of a single pixel, and would play a metafile at its own size.
 
 
 def unknown(what: str) -> UnsupportedOperation:
@@ -424,6 +428,16 @@ def mirrored_pixels(source: StoredPixels, *, across: bool, down: bool) -> Stored
     return StoredPixels(source.width, source.height, 4 * source.width, image.tobytes(), lambda row, _: row)
 
 
+def thick_enough(area: Extent, matrix: Matrix) -> Matrix:
+    """The matrix, or one that makes the shorter sides of the area longer, so that GDI draws the metafile at all."""
+    across = max(1, THINNEST / abs(hypot(matrix.m11, matrix.m12) * area.width))
+    down = max(1, THINNEST / abs(hypot(matrix.m21, matrix.m22) * area.height))
+    if across == down == 1:
+        return matrix
+    matrix = matrix.translated(area.x, area.y, append=False).scaled(across, down, append=False)
+    return matrix.translated(-area.x, -area.y, append=False)
+
+
 class Drawings(Player):
     """The EMF+ records of one, whose drawings are to be recorded."""
 
@@ -540,13 +554,15 @@ class DualMetafile:
         """``outer`` has the records of the metafile that the record is in, if it is in one.
 
         Windows gives GDI all of a metafile of which only a part is drawn, and nothing that hides the rest.
+        One that shows nothing has no records here. It is not known if Windows writes any.
         """
-        self.outer = outer
+        self.outer, self.as_windows = outer, as_windows
         if compressed.accepts(image.data):
             raise unknown("that is compressed")
         self.metafile, self.wmf = image.metafile(limits), image.metafile_type == MetafileType.WMF_PLACEABLE
         if not self.wmf and self.metafile.header.empty:
-            raise unknown("without anything in it")
+            self._hide("without anything in it")
+            return
         bounds, dpi = own_extent(image, self.metafile)
         # GDI+ writes this transform down, as if the program had multiplied it.
         area, self.matrix = source_to_world(record.source, destination(record), record.unit, dpi)
@@ -556,8 +572,8 @@ class DualMetafile:
             return
         where = place(area, self.matrix, bounds, state.coordinates, state.clip, by_record=self.wmf, hidden=True)
         if where is None:
-            raise unknown("of which nothing shows")
-        self.as_windows = as_windows
+            self._hide("of which nothing shows")
+            return
         if area != bounds and not as_windows:
             self.clip = where.clip
         self.emf_plus = not self.wmf and file_header(self.metafile) is not None
@@ -565,11 +581,20 @@ class DualMetafile:
         self.bitmap = None
         if self.turned:
             # A turned one that GDI would play as it is needs a bitmap here, too.
-            self.bitmap = KeptBitmap.of(where.bitmap.area if where.bitmap else area, where.world or where.bitmap.matrix)
+            part, matrix = where.bitmap.area if where.bitmap else area, where.world or where.bitmap.matrix
+            self.bitmap = KeptBitmap.of(part, matrix if as_windows else thick_enough(part, matrix))
             if self.bitmap is None:
-                raise unknown("of which nothing shows")
+                raise unknown("thinner than a pixel")
+        elif not self.wmf and not as_windows:
+            left, top, right, bottom = where.rect
+            where = replace(where, rect=(left, top, max(right, left + THINNEST), max(bottom, top + THINNEST)))
         self.where, self.graphics, self.limits, self.area = where, graphics, limits, area
         self.interpolation = state.interpolation
+
+    def _hide(self, what: str) -> None:
+        if self.as_windows:
+            raise unknown(what)
+        self.shown = False
 
     def drawn(self) -> DrawnBitmap:
         """What one without EMF+ records draws on a bitmap."""
@@ -584,20 +609,6 @@ class DualMetafile:
     @property
     def clipped(self) -> bool:
         return not self.clip.area.unlimited
-
-    @property
-    def _inner_clip(self) -> Clipping:
-        """The box of the clip in the pixels of the metafile. The device context has the clip itself."""
-        if self.as_windows or not self.clipped:
-            return self.clip
-        frame, rect, box = frame_pixels(self.metafile.header), gdi_rectangle(self.where.rect), self.clip.area.box
-        place = []
-        for axis in range(2):
-            (start, end), (left, right) = frame[axis::2], rect[axis::2]
-            scale = (end - start) / ((right - left) or 1)
-            place.append([start + (edge - left) * scale for edge in box[axis::2]])
-        (left, right), (top, bottom) = map(sorted, place)
-        return Clipping.within(Area((floor(left) - 1, floor(top) - 1, ceil(right) + 1, ceil(bottom) + 1)))
 
     def record(
         self,
@@ -642,8 +653,9 @@ class DualMetafile:
             return
         with records.around():
             if self.emf_plus:
-                # They are drawn as if the metafile began at the origin, but within the clip.
-                clip = self._inner_clip
+                # They are drawn as if the metafile began at the origin. In the files of Windows they are within the
+                # clip, wherever that goes there, though GDI has that already.
+                clip = self.clip if self.as_windows else Clipping.within(UNLIMITED)
                 within = Drawings(self.metafile, self.graphics, self.limits, clip, Coordinates(), records)
                 saves, font = draw(within.drawings(), within)
             else:

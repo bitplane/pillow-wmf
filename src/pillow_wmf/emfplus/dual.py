@@ -8,11 +8,11 @@ an ``emf.Recorder``, which writes what GDI does when it records them. A drawing
 that this cannot repeat is refused.
 """
 
-from collections.abc import Callable, Container, Iterable, Iterator, Sequence
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Iterable, Iterator, Sequence, Set
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import astuple, dataclass, replace
 from functools import partial
-from itertools import groupby, pairwise
+from itertools import chain, groupby, pairwise
 from math import atan2, ceil, degrees, floor, hypot
 from operator import or_
 from struct import unpack
@@ -35,16 +35,19 @@ from ..emf import Metafile
 from ..emf import RecordType as EmfRecordType
 from ..emf.file import Header as EmfHeader
 from ..emf.fixed import RestoreDC
+from ..emf.objects import region_rectangles
 from ..emf.player import calls_of
 from ..emf.recorder import BLACK_PEN, NULL_BRUSH, NULL_PEN, Recorder
 from ..emf.records import Record as EmfRecord
 from ..emf.records import UnknownRecord as EmfUnknownRecord
 from ..emf.records import record_type as emf_record_type
 from ..emf.variable import Comment
+from ..font_scaler import OBLIQUE
 from ..gdi import Handle, UnsupportedOperation
 from ..mapping import ReferenceDevice
 from ..objects import BitmapData, FontRequest, GlyphIndices, RegionGeometry, UnicodeText
-from ..text import OUT_TT_ONLY_PRECIS, FontCollection
+from ..system_fonts import SystemFontCollection
+from ..text import OUT_TT_ONLY_PRECIS, FontCollection, FontFace
 from ..world import MWT_LEFTMULTIPLY
 from . import aliased, drawing, fixed, system
 from .antialias import grid_of
@@ -92,7 +95,9 @@ from .dual_images import (
 from .dual_leftovers import DEFAULT_MITER_LIMIT, WHITE, Leftovers
 from .dual_metafiles import Drawings, DrawnBitmap, DualMetafile, metafile_rows, mirrored_pixels
 from .dual_objects import ObjectPlaces
+from .dual_shaping import SPACES, Shaper
 from .effects import ColorCurve, ColorLookupTable, Effect, read_effect
+from .gdi_records import without_runs
 from .glyphs import Smoothing
 from .gradients import LinearGradient
 from .graphics import Graphics
@@ -163,6 +168,29 @@ TEXT_QUALITY = {
     TextRenderingHint.CLEAR_TYPE_GRID_FIT: 5,
 }
 THIN_PEN = 0x10200
+# The methods behind the records of a program that say where what is drawn after them is.
+PLACING = {
+    EmfRecordType.ABORTPATH: "abort_path",
+    EmfRecordType.BEGINPATH: "begin_path",
+    EmfRecordType.ENDPATH: "end_path",
+    EmfRecordType.EXCLUDECLIPRECT: "exclude_clip_rect",
+    EmfRecordType.INTERSECTCLIPRECT: "intersect_clip_rect",
+    EmfRecordType.MODIFYWORLDTRANSFORM: "modify_world_transform",
+    EmfRecordType.OFFSETCLIPRGN: "offset_clip_region",
+    EmfRecordType.RESTOREDC: "restore_dc",
+    EmfRecordType.SAVEDC: "save_dc",
+    EmfRecordType.SCALEVIEWPORTEXTEX: "scale_viewport_extent",
+    EmfRecordType.SCALEWINDOWEXTEX: "scale_window_extent",
+    EmfRecordType.SETLAYOUT: "set_layout",
+    EmfRecordType.SETMAPMODE: "set_map_mode",
+    EmfRecordType.SETMETARGN: "set_meta_region",
+    EmfRecordType.SETVIEWPORTEXTEX: "set_viewport_extent",
+    EmfRecordType.SETVIEWPORTORGEX: "set_viewport_origin",
+    EmfRecordType.SETWINDOWEXTEX: "set_window_extent",
+    EmfRecordType.SETWINDOWORGEX: "set_window_origin",
+    EmfRecordType.SETWORLDTRANSFORM: "set_world_transform",
+}
+STRIPS = 64  # A small gradient along an axis has up to so many, to be smooth when the picture is enlarged.
 COLOR_CURVE_SIZE = 12
 HATCH = bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19)
 HALFTONE = HATCH + b"\0\0\0\0\xff\xff\xff\0"
@@ -213,6 +241,7 @@ def _joined(outline: Iterable[Point]) -> tuple[Point, ...]:
 
 OPAQUE = 64
 PAPER = 0xFFFFFFFF
+TINY = 5  # The em of text whose letters end up elsewhere if they stand on whole pixels.
 SMALL = 20  # The em of text whose strokes are about a pixel wide.
 MIRRORED = Matrix(-1.0, 0.0, 0.0, 1.0)
 SRCPAINT, SRCAND, SRCINVERT = 0x00EE0086, 0x008800C6, 0x00660046
@@ -290,9 +319,9 @@ def _colours(brush: Brush) -> tuple[int, ...]:
     return brush.center_color, *brush.surround_colors, *preset
 
 
-def _fits(text: Text, upright: bool) -> bool:
+def _fits(family: str, upright: bool) -> bool:
     """Whether GDI has room for the name of a font, which begins with an ``@`` for upright text."""
-    return len(("@" * upright + text.face.family).encode("utf-16-le")) <= 62
+    return len(("@" * upright + family).encode("utf-16-le")) <= 62
 
 
 def _along(text: Text) -> Matrix:
@@ -424,10 +453,38 @@ class _Written:
             zip(firsts, [*firsts[1:], len(self.glyphs)], starts, [*starts[1:], len(self.clusters)], strict=True)
         )
 
+    def inked(self, face: FontFace) -> set[int]:
+        """The places of the glyphs that have any ink."""
+        return {place for place, index in enumerate(self.glyphs) if index in face.ink_spans}
+
     def part(self, first: int, last: int) -> UnicodeText | GlyphIndices:
         if self.characters is None:
             return GlyphIndices(tuple(self.glyphs[first:last]))
         return UnicodeText(self.characters[first:last])
+
+
+def follow(gdi: Recorder, record: EmfRecord) -> None:
+    """Change the state of a recorder as a record does that is not written with one of its methods.
+
+    The bounds of what is drawn after it depend on that where the program's state stays.
+    """
+    kind = emf_record_type(record)
+    if kind not in PLACING and kind != EmfRecordType.EXTSELECTCLIPRGN:
+        return
+    before, mode = len(gdi.records), gdi.mapping.graphics_mode
+    gdi.set_graphics_mode(GM_ADVANCED)
+    with suppress(ValueError):  # Of what GDI refuses, too.
+        if kind in PLACING:
+            arguments = {name: value for name, value in vars(record).items() if name != "trailing"}
+            getattr(gdi, PLACING[kind])(*arguments.values())
+        elif not record.region:
+            gdi.ext_select_clip_region(None, record.mode)
+        else:
+            region = gdi.create_region(RegionGeometry(region_rectangles(record.region)))
+            gdi.ext_select_clip_region(region, record.mode)
+            gdi.delete_object(region)
+    gdi.set_graphics_mode(mode)
+    del gdi.records[before:]
 
 
 class Fallback:
@@ -448,6 +505,7 @@ class Fallback:
         self.gdi, self.as_windows = recorder, as_windows
         self.surface = surface
         self.engine = engine
+        self.shaper = Shaper(engine.fonts)
         self._load = self._recorded = load
         self.started = False
         self.within: Drawings | None = None  # The metafile whose drawings are recorded.
@@ -577,7 +635,11 @@ class Fallback:
         if not self.started:
             self.gdi.save_dc()
             self.gdi.set_icm_mode(1)
-            self.gdi.records += self.left.undone(self.as_windows)
+            undone = self.left.undone(self.as_windows)
+            if self.as_windows:
+                for record in undone:
+                    follow(self.gdi, record)
+            self.gdi.records += undone
             self.saves += 1
             self.started = True
 
@@ -961,23 +1023,37 @@ class Fallback:
         self.gdi.gdi_comment(MASK_ENDS)
 
     def _paint_strips(self, source: LinearGradient, state: State, box: Box, copied: Copied | None) -> None:
-        """A gradient along an axis is a rectangle for each pixel."""
+        """A gradient along an axis is a rectangle for each pixel, or for each part of one in a small picture."""
         left, top, right, bottom = box
-        if source.across:
-            strips = [(x, top, x + 1, bottom) for x in range(left, right)]
+        start, end = (left, right) if source.across else (top, bottom)
+        scale = 1
+        if self.as_windows:
+            corners = ((at, top) if source.across else (left, at) for at in range(start, end))
+            pixels = [source.color(*corner, ended=index > 0) for index, corner in enumerate(corners)]
         else:
-            strips = [(left, y, right, y + 1) for y in range(top, bottom)]
+            while scale < _scale(box) and 2 * scale * (end - start) <= STRIPS:
+                scale *= 2
+            pixels = source.strips(start, end, scale)
+        runs, at = [], start * scale
+        for pixel, same in groupby(pixels):
+            count = len(list(same))
+            runs += [(at + index, 1, pixel) for index in range(count)] if self.as_windows else [(at, count, pixel)]
+            at += count
         with self._without_pen():
             old, self.pen = self.pen, self.stock(NULL_PEN)
             last, self._brush = self._brush, None
             self._moving = False
-            for strip in strips:
-                pixel = source.color(strip[0], strip[1], ended=strip != strips[0])
+            for at, count, pixel in runs:
                 if copied:
                     pixel = copied(pixel)
                 color = int.from_bytes(unpremultiplied(pixel.to_bytes(4, "little")), "little")
                 if _level(color):
-                    self._fill_places([strip], color, state, strip)
+                    first, after = at // scale, -(-(at + count) // scale)
+                    if source.across:
+                        strip, around = (at, top * scale, at + count, bottom * scale), (first, top, after, bottom)
+                    else:
+                        strip, around = (left * scale, at, right * scale, at + count), (left, first, right, after)
+                    self._fill_places([strip], color, state, around, scale)
             self.pen, self._moving = old, True
             self._forget_brush()
             self._brush = last
@@ -1218,7 +1294,7 @@ class Fallback:
             if style.world or not isinstance(ink, int):
                 raise UnsupportedOperation("No GDI records for a dual file yet: a thin line that covers no area")
         size = rounded(self._width(style, state) * (_across(matrix) if style.world else 1.0) * scale)
-        thin = size <= 0
+        thin = size <= 1
         mitered = not thin and style.join in (LineJoin.MITER, LineJoin.MITER_CLIPPED)
         self._start()
         if mitered:
@@ -1485,14 +1561,15 @@ class Fallback:
 
             format = objects.get(record.format, StringFormat)
             characters = record.text
-            _, items, box = placed_string(self.engine, record, format, font, stage, mode, page, simple=False)
+            first, items, box = placed_string(self.engine, record, format, font, stage, mode, page, simple=False)
             if box is not None and not self.as_windows:
                 clip = state.clip.set_rectangle(box, CombineMode.INTERSECT, coordinates.matrix)
                 boxed = replace(state, clip=clip)
             parts = [(item, getattr(item, "realization", None)) for item in items]
         else:
             characters = "".join(map(chr, record.glyphs))
-            parts = placed_driver_string(self.engine, record, font, stage, mode, page)
+            parts = [*placed_driver_string(self.engine, record, font, stage, mode, page)]
+            first = parts[0][0] if parts else None
         paint = self._ink(brush, state)
         for item, realization in parts:
             if isinstance(item, Rule):
@@ -1510,13 +1587,14 @@ class Fallback:
                 characters = characters[len(item.glyphs) :]
             else:
                 run = _Written(item.glyphs, None, range(len(item.glyphs)))
-            inked = {index for index in run.glyphs if index in item.face.ink_spans}
+            inked = run.inked(item.face)
             if not _area(_along(item)) or string and not inked:
                 continue
             cells = self._cells(item, run.glyphs, points, string)
+            family = self._family(item, first)
             if self.as_windows:
-                if _fits(item, item.vertical):
-                    self._run(item, run, points, cells, string, _text_color(brush), mode, state)
+                if _fits(family, item.vertical):
+                    self._run(item, realization, run, points, cells, string, family, _text_color(brush), mode, state)
                 continue
             if state.blend.copy and mode.smoothing is Smoothing.CLEAR_TYPE:
                 continue  # GDI+ draws no such text.
@@ -1526,12 +1604,31 @@ class Fallback:
                 shown = on_paper(shown)  # The pixels of a pattern would leave little of thin strokes.
             if not _level(shown) or not within.clip.area.overlaps(cells):
                 continue
-            plain = isinstance(shown, int) and _level(shown) == OPAQUE and _fits(item, item.upright)
+            plain = isinstance(shown, int) and _level(shown) == OPAQUE and _fits(family, item.upright)
             shapes = self._other_glyphs(item, run) & inked if plain else inked
-            if shapes:
-                self._glyph_shapes(item, realization, shapes, shown, within)
             if inked - shapes or not inked:
-                self._run(item, run, points, cells, string, _colour(shown), mode, within, shapes)
+                color = _colour(shown)
+                shapes = self._run(item, realization, run, points, cells, string, family, color, mode, within, shapes)
+                shapes &= inked
+            if shapes:
+                if string:  # GDI+ leaves out some marks.
+                    shapes = {place for place, at in enumerate(item.shown) if at in shapes}
+                self._glyph_shapes(item, realization, shapes, shown, mode, within)
+
+    def _square(self) -> bool:
+        """Whether the pixels are, as GDI draws letters wider or narrower than GDI+ if they are not."""
+        device = self.gdi.device
+        (wide, high), (across, down) = device.pixels, device.millimetres
+        return abs(wide * down / (high * across) - 1) < 0.02
+
+    def _family(self, text: Text, first: Text | None) -> str:
+        """The family that GDI is asked for: the file's own where that is missing, and GDI has the same one instead."""
+        if not self.as_windows and first is not None and text.face is first.face:
+            request = FontRequest(face_name=text.font.family.split("\0", 1)[0][:31], charset=1)
+            fonts = self.engine.fonts
+            if fonts.supplied_face(request) is None and fonts.resolve(request).family == text.face.family:
+                return request.face_name
+        return text.face.family
 
     def _transparent(self, brush: Brush) -> bool:
         if not isinstance(brush, TextureBrush):
@@ -1542,24 +1639,37 @@ class Fallback:
 
     @staticmethod
     def _other_glyphs(text: Text, run: _Written) -> set[int]:
-        """The glyphs that GDI has others for in upright text."""
+        """The places of the glyphs that GDI has others for in upright text."""
         if not text.upright:
             return set()
         face = text.face.vertical_face
-        if face is None or text.italic or _crooked(_along(text), text.face.units_per_em):
-            return {*run.glyphs}
-        result = {index for index in run.glyphs if index not in face.turned}
+        if face is None or text.italic or text.backward or _crooked(_along(text), text.face.units_per_em):
+            return {*range(len(run.glyphs))}
+        result = {place for place, index in enumerate(run.glyphs) if index not in face.turned}
         if run.characters is not None:
             for first, last, start, end in run.pieces():
                 # GDI puts marks on a character, but joins no characters in upright text.
-                known = last - first > 1 or face.cmap.get(ord(run.characters[start])) == run.glyphs[first]
+                known = last - first > 1 or (
+                    face.cmap.get(ord(run.characters[start])) == run.glyphs[first] and first not in text.moved
+                )
                 if last - first < end - start or not known:
-                    result.update(run.glyphs[first:last])
+                    result.update(range(first, last))
         return result
 
-    def _glyph_shapes(self, text: Text, realization: Realization, glyphs: set[int], paint: Paint, state: State) -> None:
-        """Fill the outlines of these glyphs."""
-        outline, matrix = self.engine.outline(text, realization, glyphs)
+    def _glyph_shapes(
+        self, text: Text, realization: Realization, places: set[int], paint: Paint, mode: TextMode, state: State
+    ) -> None:
+        """Fill the outlines of the glyphs at these places, or their pixels if they are so small that parts would be lost."""
+        outline, pixels = None, None
+        if realization.source is not None and _size(text) < SMALL:
+            hint = "SINGLE_BIT_PER_PIXEL_GRID_FIT" if mode.fitted else "SINGLE_BIT_PER_PIXEL"
+            pixels = self.engine.pixels(text, replace(mode, hint=TextRenderingHint[hint]), places)
+        if pixels is None:
+            outline, matrix = self.engine.outline(text, realization, places)
+        else:
+            boxes = pixels.boxes  # The outline of all has slopes, which show when a program enlarges it.
+            corners = (((x0, y0), (x1, y0), (x1, y1), (x0, y1)) for x0, y0, x1, y1 in boxes)
+            outline, matrix = Outline(tuple(chain(*corners)), b"\0\1\1\x81" * len(boxes)), IDENTITY
         if not outline.points or not aliased.drawable(box := bounds(outline.points, matrix)):
             return
 
@@ -1621,27 +1731,51 @@ class Fallback:
         (left, right), (top, bottom) = ((min(edges), max(edges)) for edges in zip(*corners or [(0, 0)], strict=True))
         return pixels_around((left, top, right - left, bottom - top))
 
+    @staticmethod
+    def _drawn_origins(text: Text, realization: Realization, place: Matrix | None) -> dict[int, PointF]:
+        """Where the glyphs of a string begin that GDI+ draws, by their places in its run."""
+        if realization.source is None:
+            points = text.stage.matrix.transform(text.world_origins(realization))
+        else:
+            points = text.origins(realization)
+        if place is not None:
+            points = place.inverse().transform(points)
+        return dict(zip(text.shown, points, strict=True))
+
     def _run(
         self,
         text: Text,
+        realization: Realization,
         run: _Written,
         points,
         cells: Box,
         string: bool,
+        family: str,
         color,
         mode,
         state,
-        shapes: Container[int] = (),
-    ) -> None:
-        """Glyphs of one font: together if they stand on a line across, or else one by one, without some of them."""
+        shapes: Set[int] = frozenset(),
+    ) -> Set[int]:
+        """Glyphs of one font: together if they stand on a line across, or else one by one.
+
+        It leaves out those at some places, and what GDI would draw other glyphs for, and returns the places of both.
+        """
         matrix, place, units = _along(text), None, text.face.units_per_em
         area = _area(matrix)
         # GDI+ writes a font with a positive height for mirrored text, which GDI turns and doesn't mirror.
-        turned = area < 0 and self.as_windows
+        turned, leaning = area < 0 and self.as_windows, False
         if turned and text.upright:
             matrix = Matrix(-matrix.m11, -matrix.m12, -matrix.m21, -matrix.m22)
         elif not self.as_windows:
-            if em := _crooked(matrix, units):
+            if leaning := text.italic and not text.face.truetype and not text.upright:
+                # GDI makes PostScript letters lean less.
+                lean = OBLIQUE / 0x10000
+                down = matrix.m21 - lean * matrix.m11, matrix.m22 - lean * matrix.m12
+                matrix = Matrix(matrix.m11, matrix.m12, *down)
+            em = _crooked(matrix, units)
+            if not em and not text.upright and (_size(text) < TINY or not self._square()):
+                em = ceil(_size(text))
+            if em:
                 em *= SCALE  # For the places of small letters.
                 place, matrix = matrix.times(units / em), Matrix(em / units, 0.0, 0.0, em / units)
             elif area < 0:
@@ -1651,8 +1785,12 @@ class Fallback:
         angle = rounded(-degrees(atan2(matrix.m12, matrix.m11)) * 10) % 3600
         # A style that the fonts can't have is not asked of GDI, which would make it.
         style, member = text.font.style, text.face.member
-        heavy = style & FontStyle.BOLD and (text.wider or member is not None and member.weight > MEDIUM)
-        sloped = style & FontStyle.ITALIC and not (style & FontStyle.BOLD and text.italic and not text.bold)
+        wider = text.wider if self.as_windows else text.bold
+        heavy = style & FontStyle.BOLD and (wider or member is not None and member.weight > MEDIUM)
+        if self.as_windows:
+            sloped = style & FontStyle.ITALIC and not (style & FontStyle.BOLD and text.italic and not text.bold)
+        else:
+            sloped = style & FontStyle.ITALIC and (text.italic and not leaning or text.face.italic)
         across = (matrix.m21, matrix.m22) if text.upright else (matrix.m11, matrix.m12)
         height = abs(area) / hypot(*across) * units
         request = FontRequest(
@@ -1664,8 +1802,28 @@ class Fallback:
             charset=2 if self.engine.fonts.symbolic(text.face) else int(not text.face.truetype),
             out_precision=OUT_TT_ONLY_PRECIS,
             quality=TEXT_QUALITY.get(mode.hint, 3),
-            face_name="@" * text.upright + text.face.family,
+            face_name="@" * text.upright + family,
         )
+        alone = text.vertical or string and (turned or matrix.m11 < 0)
+        if place in (None, MIRRORED):
+            # Windows keeps a level driver string together, though the font goes on along its own line.
+            alone = alone or not state.coordinates.matrix.simple or bool(angle) and not self.as_windows
+            wide = {index: self._advance(text, index, mode, turned) for index in {*run.glyphs}}
+        else:
+            wide = {index: rounded(text.drawn_design_advance(index) * matrix.m11) for index in {*run.glyphs}}
+        lines = partial(self._lines, run, points, string, wide, alone=alone, backward=text.backward)
+        if string and not self.as_windows and not text.upright:
+            drawn = self._drawn_origins(text, realization, place)
+            firsts = {start: first for first, _, start, _ in run.pieces()}
+            for start, end, *at, steps in lines(shapes, words=True):
+                word = range(firsts[start], firsts.get(end, len(run.glyphs)))
+                own = [(run.glyphs[index], *drawn[index]) for index in word if index in drawn]
+                if not self.shaper.draws(
+                    request, text.face, run.characters[start:end], at, steps, own, backward=text.backward
+                ):
+                    shapes = shapes | {*word}
+            if not run.inked(text.face) - shapes:
+                return shapes
         gdi = self.gdi
         self._start()
         gdi.set_background_mode(1)
@@ -1677,24 +1835,23 @@ class Fallback:
             self._font = request, gdi.create_font(request)
         gdi.select_object(self._font[1])
         with self._clip(state, cells), self._placed(place) if place is not None else nullcontext():
-            alone = text.vertical or string and (turned or matrix.m11 < 0)
-            if place in (None, MIRRORED):
-                # Windows keeps a level driver string together, though the font goes on along its own line.
-                alone = alone or not state.coordinates.matrix.simple or bool(angle) and not self.as_windows
-                wide = {index: self._advance(text, index, mode, turned) for index in {*run.glyphs}}
-            else:
-                wide = {index: rounded(text.drawn_design_advance(index) * matrix.m11) for index in {*run.glyphs}}
-            others = {start for first, _, start, _ in run.pieces() if run.glyphs[first] in shapes}
-            for first, last, x, y, steps in self._lines(run, points, string, wide, alone=alone, backward=text.backward):
-                if first in others:
-                    continue
+            for first, last, x, y, steps in lines(shapes):
                 options = ETO_RTLREADING if text.backward else 0
                 gdi.ext_text_out(x, y, run.part(first, last), options, None, steps)
         gdi.select_object(self.font)
+        return shapes
 
     @staticmethod
     def _lines(
-        run: _Written, points: Sequence[PointF], string: bool, wide: dict[int, int], *, alone: bool, backward: bool
+        run: _Written,
+        points: Sequence[PointF],
+        string: bool,
+        wide: dict[int, int],
+        shapes: Set[int],
+        *,
+        alone: bool,
+        backward: bool,
+        words: bool = False,
     ) -> Iterator[tuple[int, int, int, int, tuple[int, ...]]]:
         """What of a run goes into a record: from a character to another, where, and how far each goes."""
         pieces = run.pieces()
@@ -1713,13 +1870,20 @@ class Fallback:
             steps = [own[0], *steps]
         else:
             steps = [*steps, own[-1] if string else 0]
+        drawn = [first in shapes for first, *_ in pieces]
         # In a string off the line each cluster is on its own, in a driver string each part that is level.
         breaks = (
             at
             for at in range(1, len(pieces))
-            if not backward and (apart or (not string and places[at][1] != places[at - 1][1]))
+            if drawn[at] != drawn[at - 1]
+            or words
+            and run.characters[pieces[at - 1][2]] in SPACES
+            or not backward
+            and (apart or (not string and places[at][1] != places[at - 1][1]))
         )
         for start, end in pairwise([0, *breaks, len(pieces)]):
+            if drawn[start]:
+                continue
             widths = []
             for step, (_, _, first, last) in zip(steps[start:end], pieces[start:end], strict=True):
                 each, count = step // (last - first), last - first
@@ -1973,6 +2137,8 @@ class _Program:
         if isinstance(record, EmfUnknownRecord):
             return record
         self.fallback.left = self.fallback.left.after(kind, record)
+        if self.fallback.as_windows:
+            follow(self.fallback.gdi, record)
         if kind == EmfRecordType.SAVEDC:
             self.saved.append((self.fallback.pen, self.fallback.brush))
         elif kind == EmfRecordType.RESTOREDC:
@@ -2117,6 +2283,7 @@ class _Conversion:
     ):
         self.flat = flat
         header = file_header(metafile)
+        fonts = SystemFontCollection() if fonts is None else fonts
         if header is None or header.dual:
             raise ValueError("Only a file with EMF+ records alone can become a dual one")
         self.source, self.header, self.as_windows = metafile, header, as_windows
@@ -2153,7 +2320,8 @@ class _Conversion:
                     self._play(item)
                 self._write_effect()
             elif self.player.lent and emf_record_type(record) != EmfRecordType.EOF:
-                self.writer.gdi(self.program.copy(record))
+                if self.as_windows or not without_runs(record):
+                    self.writer.gdi(self.program.copy(record))
         if box is not None:
             self.writer.gdi(*self.fallback.finish(box))
         # Without bounds, GDI+ only notices after the last comment that the device context has to be restored.
@@ -2350,7 +2518,7 @@ def dual(
 
     The GDI records show what the EMF+ ones do. With ``as_windows`` they are
     those that GDI+ makes, which lose some of it: a ``Clear`` is one pixel, for
-    example.
+    example. Text is laid out with ``fonts``, by default those of the system.
 
     Raises ``UnsupportedOperation`` for a drawing whose GDI records are not known.
     """
