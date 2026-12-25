@@ -739,6 +739,8 @@ class Fallback:
         self._fill(color, state, box, lambda _: (box, draw), white, scale=scale)
 
     def _fill_region(self, region: Region, color: Paint, state: State) -> None:
+        if aliased.unmeasured(region, state.clip.area):
+            return
         try:
             area = region_area(region, state.coordinates.matrix, UNLIMITED.box) & Area(self.surface)
         except UnknownNode:

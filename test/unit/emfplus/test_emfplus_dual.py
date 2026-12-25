@@ -162,6 +162,8 @@ def test_what_draws_nothing_leaves_the_device_context_alone():
     recorder.fill_rectangle(0x01FF0000, (0, 0, 30, 30))
     recorder.fill_region(RED, Region.empty())
     recorder.draw_lines(Pen(5.0, SolidBrush(RED)), ((10, 10), (10, 10)))
+    recorder.set_clip_rect((5, 5, 30, 30))
+    recorder.fill_region(RED, Region.combined(7, Region.rect(10, 10, 5, 5), Region.rect(20, 10, 5, 5)))
     assert {type(record).__name__ for record in recorder.metafile().records} == {"Comment", "Eof"}
 
 
