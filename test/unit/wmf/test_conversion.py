@@ -348,6 +348,30 @@ def test_a_clip_with_curves_has_finer_rows_than_pixels(make, script, name):
     assert differ < 2000  # And 2,400 to 6,400 for clips of whole pixels.
 
 
+HOLES = tuple((x, y, x + 2, y + 2) for y in range(0, 60, 4) for x in range(0, 60, 4))
+UNDER = {
+    "a box": (fixed.Rectangle(9, 11, 17, 19),),
+    "a level": (fixed.SaveDC(), fixed.Rectangle(9, 11, 17, 19), fixed.RestoreDC(-1), fixed.Rectangle(3, 11, 9, 19)),
+    "a wide line": (variable.Polyline((0, 0, -1, -1), ((22, 22), (30, 26))),),
+    "nothing": (),
+}
+
+
+@pytest.mark.parametrize("name", UNDER)
+def test_a_clip_of_many_holes_is_written_where_something_is_drawn(make, script, name):
+    pen = fixed.CreatePen(2, 0, 6, 0, 0x0000FF), fixed.SelectObject(2)
+    ragged = variable.ExtSelectClipRgn(5, script["region"](*HOLES))
+    whole = fixed.Rectangle(-10, -10, 80, 80)
+
+    def holes(*after):
+        metafile = make(*script["brush"](), *(pen if name == "a wide line" else ()), ragged, *after)
+        found = wmf.from_emf(metafile, embed=False)
+        assert drawn(found, pixels(found)) == drawn(metafile, pixels(found))
+        return sum(isinstance(record, wmf_fixed.ExcludeClipRect) for record in found.records)
+
+    assert holes(*UNDER[name]) < holes(*UNDER[name], whole) / 2
+
+
 @pytest.mark.parametrize("left, top", [(12000, 11000), (-20000, 300), (31000, -32000)])
 def test_a_picture_far_from_the_origin_is_as_fine_as_one_near_it(script, left, top):
     near, far = (wmf.from_emf(tiny(script, *corner), embed=False) for corner in ((0, 0), (left, top)))
@@ -780,7 +804,9 @@ def test_every_case_is_converted_or_reported(script, fonts):
             wmf.Metafile.from_bytes(wmf.from_emf(Metafile.from_bytes(data), fonts=fonts, omissions=[]).to_bytes())
 
 
-def test_a_frame_beyond_16_bits_is_refused(script):  # Windows gives ERROR_ARITHMETIC_OVERFLOW.
+def test_a_frame_beyond_16_bits_is_refused_before_it_is_played(script, monkeypatch):
+    """Windows gives ERROR_ARITHMETIC_OVERFLOW."""
+    monkeypatch.setattr("pillow_wmf.wmf.conversion.Target", None)
     huge = Metafile.from_bytes(dict(script["cases"]())["huge-frame"])
     for as_windows in (False, True):
         with pytest.raises(UnsupportedOperation, match="no window as large"):

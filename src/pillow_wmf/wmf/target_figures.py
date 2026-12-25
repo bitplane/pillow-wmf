@@ -18,6 +18,7 @@ from ..raster_paint import RasterPainter
 from ..raster_state import PEN_CALLS, RecordedPath
 from . import fixed, variable
 from .bindings import RECORDS
+from .conversion_clip import RaggedClip
 from .conversion_dashes import dashes
 from .conversion_objects import NULL_PEN
 from .conversion_reach import MANY, cut_area, cut_line, end_within_reach, in_parts, reached
@@ -200,7 +201,10 @@ class Figures(Objects):
             self.fine_clips.add(before, clip, figures, RGN_DIFF, WINDING)
         self.write(fixed.SaveDC())
         self.write_clip(clip)
-        self.records += drawn
+        for each in drawn:
+            self.records.append(each)
+            if not isinstance(each, RaggedClip):
+                self._follow_clip(each)
         self.write(fixed.RestoreDC(-1))
 
     def _draw_as_pen(self, figures):
@@ -296,8 +300,8 @@ class Figures(Objects):
         # Windows starts a metafile within the EMF at the origin of what surrounds it.
         place = self._outer_origin if self.unwritten else self.places.at(**call.kwargs)
         # What draws from a place too far away writes it, or loses it.
-        reached = self.as_windows or all(-0x8000 <= value <= 0x7FFF for value in place)
-        if not self._state.recording_path and place != self.position and reached:
+        fits = self.as_windows or all(-0x8000 <= value <= 0x7FFF for value in place)
+        if not self._state.recording_path and place != self.position and fits:
             self._move(*place)
 
     def start_position(self):
@@ -614,8 +618,10 @@ class Figures(Objects):
             ends[f"{name}_x"], ends[f"{name}_y"] = x + across, y - up
         box = {"left": x - radius, "top": y - radius, "right": x + radius, "bottom": y + radius}
         direction, self._state.arc_direction = self._state.arc_direction, 1 if a["sweep"] >= 0 else 2
-        self._arc_from_position(path, box | ends, swept=True)
-        self._state.arc_direction = direction
+        try:
+            self._arc_from_position(path, box | ends, swept=True)
+        finally:
+            self._state.arc_direction = direction
 
     # Paths
 

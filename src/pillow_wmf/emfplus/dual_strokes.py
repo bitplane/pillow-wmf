@@ -1,15 +1,19 @@
 """The GDI records of lines in dual files."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
+from itertools import pairwise
 from math import hypot
 
+from ..clip import outline_region
 from ..constants import HALFTONE as HALFTONE_MODE
+from ..constants import WINDING
 from ..emf.recorder import NULL_BRUSH
 from . import aliased
 from .areas import UNLIMITED, Area, Box
 from .brushes import HatchBrush
 from .constants import PER_INCH, LineCap, LineJoin
+from .coordinates import Device
 from .dashes import dashed
 from .dual_bitmaps import color_bitmap, multiplied, on_paper, opaque, over_paper
 from .dual_canvas import OPAQUE, SRCINVERT, Paint, gdi_color, pattern_level
@@ -19,12 +23,13 @@ from .dual_refusals import NoRecords
 from .inks import PatternInk, SolidInk
 from .outline import DASH, KIND, Outline, bounds, polyline
 from .penstyle import HAIRLINE, PenStyle
-from .scan import flattened
+from .scan import flattened, polygons
 from .single import IDENTITY, Matrix, device_length, pixels_around, rounded
 from .state import State
 from .widening import LEAST_WIDTH
 
 GEOMETRIC_PEN = 0x10000
+MOST_ROWS = 2000  # Enough to see what a line leaves open.
 PEN_CAPS = {LineCap.SQUARE: 0x100, LineCap.ROUND: 0}  # The others are flat.
 PEN_JOINS = {LineJoin.MITER: 0x2000, LineJoin.BEVEL: 0x1000, LineJoin.ROUND: 0, LineJoin.MITER_CLIPPED: 0x2000}
 THIN_PEN = 0x10200
@@ -51,6 +56,69 @@ def _axes(matrix: Matrix) -> tuple[float, float]:
     total = hypot(matrix.m11 + matrix.m22, matrix.m12 - matrix.m21)
     skew = hypot(matrix.m11 - matrix.m22, matrix.m12 + matrix.m21)
     return (total + skew) / 2, abs(total - skew) / 2
+
+
+def _steps(outline: Outline, matrix: Matrix) -> Iterator[list[tuple]]:
+    """Each line of every figure, as its start, its end and its length in pixels. A closed one has its first line twice."""
+    lines = flattened(outline, matrix)
+    for part in lines.figures():
+        points = list(lines.figure(part).points)
+        if part.closed:
+            points.append(points[0])
+        steps = [(start, end, hypot(end[0] - start[0], end[1] - start[1])) for start, end in pairwise(points)]
+        steps = [step for step in steps if step[2]]
+        yield steps + steps[:1] if part.closed else steps
+
+
+def _folded(steps: Sequence[tuple], half: float) -> bool:
+    """Tell if the inner side of a line runs back somewhere over more than half a pixel."""
+    back = 0.0  # Below 0 where the line turns to the other side.
+    for ((a, b), (c, d), first), ((e, f), (g, h), second) in pairwise(steps):
+        turn = ((c - a) * (h - f) - (d - b) * (g - e)) / first / second
+        excess = half * abs(turn) - max(first, second)
+        if excess <= 0:
+            back = 0.0
+            continue
+        total = excess + (abs(back) if back * turn > 0 else 0.0)
+        if total > 0.5:
+            return True
+        back = total if turn > 0 else -total
+    return False
+
+
+def _leaves_open(outline: Outline, style: PenStyle, matrix: Matrix, device: Device) -> bool:
+    """Tell if GDI+ leaves a part of a wide line open, as it can where the pen is wider than the figure.
+
+    GDI leads the inner side of a line through every corner, and so fills all of it.
+    """
+    half = style.width * _axes(matrix)[0] / 2
+    if half < 1:
+        return False
+    figures = [steps for steps in _steps(outline, matrix) if _folded(steps, half)]
+    if not figures:
+        return False
+    x, y, width, height = bounds(outline.points, matrix)
+    scale = min(1.0, MOST_ROWS / (max(width, height) + 2 * half))
+    place = Matrix(scale, 0.0, 0.0, scale, -x * scale, -y * scale)
+    strips = []
+    for (a, b), (c, d), length in (step for steps in figures for step in steps):
+        across, down = (b - d) / length * half, (c - a) / length * half
+        strip = (a + across, b + down), (c + across, d + down), (c - across, d - down), (a - across, b - down)
+        strips.append([(round(16 * scale * (u - x)), round(16 * scale * (v - y))) for u, v in strip])
+    area = (
+        aliased.stroke_area(
+            outline, style, aliased.Stage(matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
+        )
+        or ()
+    )
+    covered = outline_region((points for piece in area for points, _ in polygons(piece, place)), WINDING)
+    left = outline_region(strips, WINDING)
+    if covered is None or left is None:
+        return False
+    left = left.whole().difference(covered.whole())
+    for aside in (1, 0), (0, 1):  # Edges differ by a pixel.
+        left = left.intersection(left.offset(*aside))
+    return bool(left.bands)
 
 
 class Strokes(Fills):
@@ -91,6 +159,7 @@ class Strokes(Fills):
             alike = opaque_ink and self._plain(style)
         else:
             like = not style.dashed if hairline else self._plain(style) and self._even(style, outline, matrix)
+            like = like and (hairline or not _leaves_open(outline, style, matrix, coordinates.device))
             alike = opaque_ink and like and not lines.dots
         if not alike:
             if not self.as_windows and (hairline or self._thin(style, matrix, state)):

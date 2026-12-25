@@ -25,7 +25,7 @@ from ..text import FontCollection
 from .conversion_playback import Converter
 from .conversion_sparing import spared
 from .conversion_target import Target
-from .conversion_units import FINEST, frame_edges
+from .conversion_units import FINEST, Units, frame_edges
 from .embedded import comments
 from .file import Metafile, PlaceableHeader
 
@@ -62,16 +62,18 @@ def from_emf(
     check_options(device=device, fonts=fonts, limits=limits, omissions=omissions)
     mode = mapping_mode(mode)
     check_device(metafile.header)
-    strict = omissions is None and not as_windows
-    dual, refused = (None, []) if as_windows else _with_gdi(metafile, fonts, limits, strict=strict)
-    source = metafile if dual is None else dual.metafile
     fractions = not as_windows and mode >= MM_ISOTROPIC
     edges = frame_edges(metafile.header, device)
     fineness = _fineness(edges[2] - edges[0], edges[3] - edges[1]) if fractions else 1
+    origin = _origin(edges, fineness) if fractions else (0, 0)
+    # A frame that is too large is refused before anything is played.
+    Units(mode, device, metafile.header, as_windows=as_windows, fineness=fineness, origin=origin).frame(
+        metafile.header, as_windows=as_windows
+    )
+    strict = omissions is None and not as_windows
+    dual, refused = (None, []) if as_windows else _with_gdi(metafile, fonts, limits, strict=strict)
+    source = metafile if dual is None else dual.metafile
     while True:
-        # A picture far from the origin has numbers too large for units this small, so it is moved there.
-        moved = fractions and (fineness > _fineness(*edges) or max(map(abs, edges)) > 0x7FFF)
-        origin = tuple(floor(min(pair)) for pair in (edges[::2], edges[1::2])) if moved else (0, 0)
         target = Target(
             mode,
             device,
@@ -91,6 +93,7 @@ def from_emf(
         if fineness == 1 or not target.too_far:
             break
         fineness //= 2  # Something lies farther out than the picture does.
+        origin = _origin(edges, fineness)
     if target.lost and strict:
         raise target.lost
     if omissions is not None:
@@ -99,11 +102,18 @@ def from_emf(
     frame = target.units.frame(metafile.header, as_windows=as_windows)
     # A page of MM_ISOTROPIC would count upwards until its viewport is set, and that is up to who plays the file.
     start = frame[1:] if mode == MM_ISOTROPIC and not as_windows else frame
-    records = [*start, *(target.records if as_windows else spared(target.records))]
+    records = [*start, *(target.records if as_windows else spared(target.whole_records()))]
     found = comments(source.to_bytes(), records) if embed else Metafile.build(records)
     if as_windows or mode < MM_ISOTROPIC:
         return found
     return replace(found, placeable=_placeable(*frame[1:], fineness, device))
+
+
+def _origin(edges, fineness):
+    """Where the WMF counts from: near a picture that is so far away that its numbers are too large otherwise."""
+    if fineness <= _fineness(*edges) and max(map(abs, edges)) <= 0x7FFF:
+        return 0, 0
+    return tuple(floor(min(pair)) for pair in (edges[::2], edges[1::2]))
 
 
 def _with_gdi(metafile, fonts, limits, *, strict):

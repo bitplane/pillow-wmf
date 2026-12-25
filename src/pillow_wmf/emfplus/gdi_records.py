@@ -13,6 +13,7 @@ from dataclasses import replace
 from ..constants import (
     BS_DIBPATTERN,
     BS_NULL,
+    DEFAULT_PALETTE,
     GM_ADVANCED,
     PS_ALTERNATE,
     PS_DASHDOTDOT,
@@ -36,7 +37,7 @@ from ..palette import DEFAULT_COLORS
 from .dib import header_compression, read_dib, read_packed_dib
 from .shared_records import GdiPlusRecords, no_operation, rounded, true_type_stock_font
 
-DEFAULT_PALETTE = STOCK_OBJECT | 15
+STOCK_PALETTE = STOCK_OBJECT | DEFAULT_PALETTE
 
 # Records that GDI+ reads itself do nothing if they are shorter than this,
 # where the same record would end the playback if GDI checked it.
@@ -141,7 +142,7 @@ class GdiRecords(GdiPlusRecords, Playback):
         return record
 
     def select_palette(self, index, record):
-        if record.object_index == DEFAULT_PALETTE:
+        if record.object_index == STOCK_PALETTE:
             self.palette = list(DEFAULT_COLORS)
         elif record.object_index in self.palettes and self.slots[record.object_index] is not None:
             self.palette = self.palettes[record.object_index]
