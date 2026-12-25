@@ -17,7 +17,7 @@ from test_state_calls import pairs, parse
 from pillow_wmf import RasterContext
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.clip import RegionMask
-from pillow_wmf.emf import Recorder, recorder
+from pillow_wmf.emf import Recorder, recorder_base
 from pillow_wmf.gdi import InvalidOperation
 from pillow_wmf.objects import RegionGeometry
 
@@ -67,7 +67,7 @@ def _comb(dc, teeth):
 
 
 def test_the_work_on_regions_has_a_limit(monkeypatch):
-    monkeypatch.setattr(recorder, "DEFAULT_MAX_PAINTED_PIXELS", 100_000)
+    monkeypatch.setattr(recorder_base, "DEFAULT_MAX_PAINTED_PIXELS", 100_000)
     dc = Recorder()
     dc.select_clip_region(_comb(dc, 200))
     with pytest.raises(ResourceLimitError, match="Painted pixel limit"):
@@ -76,7 +76,7 @@ def test_the_work_on_regions_has_a_limit(monkeypatch):
 
 
 def test_the_clips_of_saved_states_have_a_limit(monkeypatch):
-    monkeypatch.setattr(recorder, "DEFAULT_MAX_GEOMETRY_POINTS", 1000)
+    monkeypatch.setattr(recorder_base, "DEFAULT_MAX_GEOMETRY_POINTS", 1000)
     dc = Recorder()
     dc.select_clip_region(_comb(dc, 200))
     for _ in range(1000):  # The same region is kept once.
