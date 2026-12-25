@@ -1143,12 +1143,9 @@ class Fallback:
         result = {index for index in run.glyphs if index not in face.turned}
         if run.characters is not None:
             for first, last, start, end in run.pieces():
-                # What stands for more than one character is joined in no other way by GDI.
-                if (
-                    last - first > 1
-                    or end - start > 1
-                    or face.cmap.get(ord(run.characters[start])) != run.glyphs[first]
-                ):
+                # GDI puts marks on a character, but joins no characters in upright text.
+                known = last - first > 1 or face.cmap.get(ord(run.characters[start])) == run.glyphs[first]
+                if last - first < end - start or not known:
                     result.update(run.glyphs[first:last])
         return result
 
