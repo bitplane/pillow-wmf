@@ -24,7 +24,6 @@ from __future__ import annotations
 import contextlib
 import re
 import struct
-from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
 from functools import lru_cache
@@ -65,7 +64,7 @@ from ..constants import (
     STOCK_OBJECT,
 )
 from ..dib_header import RUNS, DIBHeader, dib_header
-from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure, circle_box
+from ..ellipse import angle_arc_figure, circle_box
 from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
 from ..gdi import Call, Handle, InvalidOperation, PaletteUpdate, UnsupportedOperation
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
@@ -85,11 +84,9 @@ from ..paint import uses_source
 from ..palette import PC_EXPLICIT, LogicalPalette, rgb
 from ..raster import RasterContext
 from ..raster_state import (
-    BOX_SHAPES,
     LOGCOLORSPACEW_SIZE,
     STATE_CALLS,
     TEXT_CALLS,
-    DrawingState,
     RecordedPath,
     brush_created,
     color_space_created,
@@ -97,9 +94,9 @@ from ..raster_state import (
     make_pattern_brush,
     pen_style,
 )
-from ..stroke import frame_pen, is_hairline, stroke_reach, widened_box
+from ..stroke import frame_pen, stroke_reach, widened_box
 from ..text import STOCK_FONTS, FontCollection
-from ..text_preparation import accepted_texts, text_path_figures
+from ..text_preparation import accepted_texts
 from ..trace import TraceContext
 from ..transfer import device_band, is_monochrome, monochrome_pattern
 from ..world import multiply
@@ -146,7 +143,8 @@ from .recorder_bounds import (
     united,
     wrapped_point,
 )
-from .recorder_state import BLACK_PEN, EMPTY_BOX, NULL_BRUSH, NULL_PEN, RecordedObject, RecordingState, Rect, raster_pen
+from .recorder_paths import arc_to_path, box_figures, follow_path, follow_text, path_context
+from .recorder_state import BLACK_PEN, EMPTY_BOX, NULL_BRUSH, NULL_PEN, RecordedObject, RecordingState, Rect
 from .recorder_state_records import STATE_RECORDS, placed_record, shifted_origin, written_reading
 from .records import ENVELOPE_SIZE
 from .text_fitting import fitted_advances
@@ -222,98 +220,6 @@ def _poly_draw_valid(types, count) -> bool:
         else:
             return False
     return True
-
-
-def box_figures(state: RecordingState) -> BoxFigures:
-    """The figures of the recording DC as they are drawn, by its transform and arc direction."""
-    drawn = DrawingState(replace(state.mapping), arc_direction=state.arc_direction, recording_path=True)
-    if state.pen_object.style == PS_NULL and state.mapping.graphics_mode != GM_ADVANCED:
-        drawn.pen = replace(drawn.pen, style=PS_NULL)  # It makes the shape a little larger.
-    elif state.pen_object.style == PS_INSIDEFRAME:
-        drawn.pen = raster_pen(state.pen_object)
-    return BoxFigures(drawn)
-
-
-def arc_to_path(state, a):
-    """The arc a metafile DC strokes for ArcTo.
-
-    In GM_COMPATIBLE that is the one Arc draws, until the DC has had a
-    world transform. A wide inside-frame pen insets the call's box at its
-    corners, as in GM_ADVANCED whatever the mode; one wider than the box
-    gives None.
-    """
-    box, inner = shape_box(state, a)
-    width, pen = 0, state.pen_object
-    if pen.style == PS_INSIDEFRAME:
-        geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
-        if geometric or not is_hairline(pen.width, state.mapping):
-            width, inner = pen.width, box
-    if state.mapping.graphics_mode == GM_COMPATIBLE and not width:
-        if not state.world_transformed:
-            return box_figures(state).compatible_arc(a)
-        inner = box
-    box, inner = ((*state.mapping.shape_edges(left, right), top, bottom) for left, top, right, bottom in (box, inner))
-    return advanced_arc(
-        state.mapping,
-        inner[0::2] + inner[1::2],
-        (a["start_x"], a["start_y"]),
-        (a["end_x"], a["end_y"]),
-        direction=3 - state.arc_direction if state.mapping.rtl else state.arc_direction,
-        inside_frame=width,
-        radial_box=box[0::2] + box[1::2],
-    )
-
-
-def path_context(state: RecordingState) -> RasterContext:
-    """A raster DC that holds the path of the recording DC, to add to it or widen it as raster does."""
-    own = replace(state.snapshot(), pen=raster_pen(state.pen_object))
-    return RasterContext.measuring(own)
-
-
-def follow_path(call: Call, state: RecordingState, text_context: Callable[[RecordingState], RasterContext]) -> None:
-    """Add what a call adds to the path of the recording DC.
-
-    In GM_COMPATIBLE, ArcTo builds its figure as in GM_ADVANCED, but from
-    its inclusive box, as the recording DC does.
-    """
-    if call.name in TEXT_CALLS:
-        follow_text(call, state, text_context)
-        return
-    if call.name in BOX_SHAPES and shape_box(state, call.kwargs)[1] is None:
-        return  # It records and draws nothing.
-    compatible = state.mapping.graphics_mode != GM_ADVANCED
-    path = None
-    if call.name == "arc_to" and compatible:
-        # The figure the recording DC builds: see _record_arc_to.
-        path = arc_to_path(state, call.kwargs)
-        if path is None:
-            return
-    try:
-        context = path_context(state)
-        if path is not None:
-            context.stroke_from_position(path)
-        else:
-            context.invoke(call)
-    except InvalidOperation:
-        return  # The call failed before changing the path, as natively.
-    state.path = context.state.path
-
-
-def follow_text(call: Call, state: RecordingState, text_context: Callable[[RecordingState], RasterContext]) -> None:
-    """Add what text adds to a recording DC's path.
-
-    A recording DC adds no glyph outlines: only the ETO_OPAQUE rectangle
-    and, in OPAQUE background mode, the run's background. An empty string
-    paints its rectangle instead.
-    """
-    if not call.kwargs["text"]:
-        return
-    try:
-        layout, rectangle = text_context(state).prepare_text(call.kwargs)
-    except InvalidOperation:
-        return  # The call failed before changing the path, as natively.
-    for figure in text_path_figures(layout, rectangle, call.kwargs.get("options", 0), outlines=False) or ():
-        state.path = state.path.added(figure.commands, figure.closed)
 
 
 class Recorder(TraceContext):
