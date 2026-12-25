@@ -15,7 +15,7 @@ from PIL import Image
 
 from pillow_wmf import Metafile, emf
 from pillow_wmf.emf.bitmaps import StretchDIBits
-from pillow_wmf.emf.variable import Comment, Polygon16
+from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
 from pillow_wmf.emfplus import Recorder, dual
 from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
 from pillow_wmf.emfplus.constants import LineCap, LineStyle, MetafileType, ObjectType, PixelFormat, UnitType
@@ -298,9 +298,9 @@ def test_what_gdi_plus_skips_or_draws_with_rare_records_has_a_dual_file(name):
 
 
 @pytest.mark.parametrize("name", ("text-refused", "records-unknown-modes"))
-def test_text_with_an_unknown_hint_is_refused(name):
-    with pytest.raises(UnsupportedOperation, match="unknown rendering hint"):
-        dual(sheet(name))
+def test_text_with_an_unknown_hint_has_the_quality_that_windows_writes(name):
+    fonts = [record for record in dual(sheet(name)).records if isinstance(record, ExtCreateFontIndirectW)]
+    assert any(record.font.quality == 3 for record in fonts)  # Not smoothed.
 
 
 def test_a_compressed_metafile_is_refused():

@@ -45,9 +45,9 @@ from ..objects import BitmapData, FontRequest, GlyphIndices, RegionGeometry, Uni
 from ..text import OUT_TT_ONLY_PRECIS, FontCollection
 from ..world import MWT_LEFTMULTIPLY
 from . import aliased, drawing, fixed, system
-from .areas import UNLIMITED, Area, Box
+from .areas import REACH, UNLIMITED, Area, Box
 from .brushes import Brush, HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
-from .clipping import Clipping, Figures, UnknownNode, region_area
+from .clipping import Clipping, Figures, Shape, UnknownNode, region_area
 from .constants import (
     CombineMode,
     DriverStringOption,
@@ -226,9 +226,24 @@ class _Lines:
         ]
 
 
+def _endless(area: Area) -> bool:
+    return not all(-REACH < edge < REACH for edge in area.box)
+
+
 def _figures(area: Area) -> list:
-    """The outline of pixels as polygons."""
-    return [(_joined(outline), b"", True) for outline in pixel_outlines(area, winding=False)]
+    """The outline of pixels as polygons. One without limits is traced only around its other edges."""
+    far = {}
+    if _endless(area):
+        near: list[int] = []
+        for low in range(2):
+            edges = {edge for box in area.boxes for edge in box[low::2]} - {-REACH, REACH} or {0}
+            near += min(edges) - 2, max(edges) + 2
+            far[low] = dict(zip(near[-2:], (-REACH, REACH), strict=True))
+        area &= Area((near[0], near[2], near[1], near[3]))
+    outlines = map(_joined, pixel_outlines(area, winding=False))
+    if far:
+        outlines = ([(far[0].get(x, x), far[1].get(y, y)) for x, y in outline] for outline in outlines)
+    return [(tuple(outline), b"", True) for outline in outlines]
 
 
 class Fallback:
@@ -259,6 +274,7 @@ class Fallback:
         self._font: tuple[FontRequest, Handle] | None = None
         # What a drawing selects again when it is done. A program that has had the device context can change them.
         self.pen, self.brush = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH)
+        self.font = self.stock(SYSTEM_FONT)
 
     def draw(self, record: Record, state: State, objects: ObjectTable) -> tuple:
         """The GDI records of a drawing record. ``state`` has a clip without the limits of a target."""
@@ -287,22 +303,33 @@ class Fallback:
     def draw_metafile(self, metafile: DualMetafile) -> tuple:
         """The GDI records of a metafile that is drawn as an image."""
         before = len(self.gdi.records)
+        if not metafile.shown:
+            return ()
         self._start()
-        metafile.record(self.gdi, self._draw_within)
+        metafile.record(self.gdi, self._draw_within, self._limit)
         # What EMF+ records draw in it restores the device context for the file around it, too.
         self.started = not metafile.emf_plus
         return tuple(self.gdi.records[before:])
 
-    def _draw_within(self, records: Iterable[Record], player: Player) -> bool:
-        """Draw the records of a metafile, with the stock objects that it begins with, and tell if any showed."""
-        chosen, self.within = (self.pen, self.brush), True
-        self.pen, self.brush = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH)
-        self.started = False
+    def _draw_within(self, records: Iterable[Record], player: Player) -> tuple[bool, Handle | None]:
+        """Draw the records of a metafile, with the objects that it begins with.
+
+        Tell if they leave a state saved, and the font that is to be deleted after it.
+        """
+        before, self.within = (self.pen, self.brush, self.font, self._font), True
+        self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
+        self.started, self._font = False, None
         for record in records:
+            if isinstance(record, fixed.GetDC):
+                self.lend()
+                continue
+            chosen = (player.gdi.selected.get(item.kind, item) for item in (self.pen, self.brush, self.font))
+            self.pen, self.brush, self.font = chosen
             self.draw(record, player.state, player.objects)
             self.clipped = None
-        (self.pen, self.brush), self.within = chosen, False
-        return self.started
+        made, self.within = self._font, False
+        self.pen, self.brush, self.font, self._font = before
+        return self.started, made and made[1]
 
     # The device context
 
@@ -321,23 +348,27 @@ class Fallback:
             yield
             return
         self.gdi.save_dc()
-        if clip.area.bands is None:
-            self.gdi.intersect_clip_rect(*clip.area.box)
-        else:
-            if isinstance(clip.shape, Figures):
-                self._clip_lines(self._path_lines(clip.shape))
-            else:
-                with self._clip_path(False):
-                    self._polygons(_figures(clip.area & Area(box)))
+        self._limit(clip.area, clip.shape, box)
         yield
         self.gdi.restore_dc(-1)
 
-    @staticmethod
-    def _path_lines(shape: Figures) -> _Lines:
+    def _limit(self, area: Area, shape: Shape | None, box: Box | None = None) -> None:
+        """Clip to an area, by its path if it is that of only one, or by its pixels.
+
+        One without limits ends at the box, if there is one.
+        """
+        if area.bands is None:
+            self.gdi.intersect_clip_rect(*area.box)
+            return
+        if not isinstance(shape, Figures):
+            figures = _figures(area & Area(box) if box is not None and _endless(area) else area)
+            with self._clip_path(False):
+                self._polygons(figures)
+            return
         points = shape.matrix.transform(shape.outline.points)
         for across, down in shape.moves:
             points = [(add(across, x), add(down, y)) for x, y in points]
-        return _Lines.of(replace(shape.outline, points=tuple(points)), IDENTITY, 1)
+        self._clip_lines(_Lines.of(replace(shape.outline, points=tuple(points)), IDENTITY, 1))
 
     @contextmanager
     def _scaled(self, scale: int) -> Iterator[None]:
@@ -971,8 +1002,6 @@ class Fallback:
             raise UnsupportedOperation("No GDI records for a dual file yet: mirrored text")
         if text.vertical:
             raise UnsupportedOperation("No GDI records for a dual file yet: vertical text")
-        if mode.hint not in TEXT_QUALITY:
-            raise UnsupportedOperation("No GDI records for a dual file yet: text with an unknown rendering hint")
         backward = getattr(text, "backward", False)
         if backward and len(points) > 1:
             raise UnsupportedOperation("No GDI records for a dual file yet: text from right to left")
@@ -985,7 +1014,7 @@ class Fallback:
             weight=700 if text.font.style & FontStyle.BOLD else 400,
             italic=int(bool(text.font.style & FontStyle.ITALIC)),
             out_precision=OUT_TT_ONLY_PRECIS,
-            quality=TEXT_QUALITY[mode.hint],
+            quality=TEXT_QUALITY.get(mode.hint, 3),
             face_name=text.face.family,
         )
         gdi = self.gdi
@@ -1013,7 +1042,7 @@ class Fallback:
                     run = UnicodeText(characters[start:end])
                 options = ETO_RTLREADING if backward else 0
                 gdi.ext_text_out(*whole[start], run, options, None, tuple(steps[start:end]))
-        gdi.select_object(self.stock(SYSTEM_FONT))
+        gdi.select_object(self.font)
 
     def _image(self, record: Record, state: State, objects: ObjectTable) -> None:
         image = objects.get(record.image, Image)
@@ -1328,6 +1357,8 @@ class _Conversion:
             raise UnsupportedOperation("No GDI records for a dual file yet: a metafile drawn with image attributes")
         metafile = DualMetafile(record, image, player.state, player.graphics, player.limits)
         self.writer.gdi(*self.fallback.draw_metafile(metafile))
+        if not metafile.shown:
+            return
         self.writer.add(
             fixed.MultiplyWorldTransform(matrix=astuple(metafile.matrix), append=False),
             fixed.SetWorldTransform(matrix=astuple(player.state.coordinates.world)),

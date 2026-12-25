@@ -122,11 +122,6 @@ REFUSALS = {
     ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: vertical text"): "#699",
     (
         "emfplus/dual.py",
-        "Fallback._run",
-        "No GDI records for a dual file yet: text with an unknown rendering hint",
-    ): "#699",
-    (
-        "emfplus/dual.py",
         "_Program._replace",
         "No GDI records for a dual file yet: a damaged object that is deleted while it is selected",
     ): "#699",
