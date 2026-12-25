@@ -71,7 +71,26 @@ REFUSALS = {
         "Fallback._characters",
         "No GDI records for a dual file yet: glyphs that are not those of single characters",
     ): "#699",
-    ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: a metafile drawn as an image"): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._masked",
+        "No GDI records for a dual file yet: transparent colours in a metafile drawn as an image",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._image",
+        "No GDI records for a dual file yet: a metafile in another one drawn as an image",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "_Conversion._draw_metafile",
+        "No GDI records for a dual file yet: a metafile drawn with image attributes",
+    ): "#699",
+    (
+        "emfplus/dual_metafiles.py",
+        "unknown",
+        "No GDI records for a dual file yet: a metafile {} drawn as an image",
+    ): "#699",
     ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: an image with an effect"): "#699",
     (
         "emfplus/dual.py",

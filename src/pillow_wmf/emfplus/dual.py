@@ -10,7 +10,7 @@ that this cannot repeat is refused.
 
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import astuple, dataclass, replace
 from itertools import groupby, pairwise
 from math import atan2, ceil, degrees, floor, hypot
 from struct import unpack
@@ -61,6 +61,7 @@ from .coordinates import SHIFTED, Coordinates, Device
 from .driver_strings import placed_driver_string
 from .dual_bitmaps import DITHER, Rows, color_bitmap, masked_bitmaps, opaque
 from .dual_images import Uncertain, cut_axis, parallelogram, shape_region, turned_rows
+from .dual_metafiles import DualMetafile
 from .dual_objects import ObjectPlaces
 from .gradients import LinearGradient
 from .graphics import Graphics
@@ -68,7 +69,7 @@ from .hatches import PATTERNS
 from .image_files import load_image
 from .image_geometry import Extent, source_to_world
 from .image_records import destination
-from .images import Bitmap, Image
+from .images import Bitmap, Image, MetafileImage
 from .inks import NOTHING as NO_PIXELS
 from .inks import PatternInk, SolidInk
 from .object_table import written
@@ -247,6 +248,7 @@ class Fallback:
         self._brush: tuple[int, Handle] | None = None
         self._pattern: tuple[int, Handle] | None = None
         self._patterns, self._moving = 0, True
+        self.within = False  # A metafile that is drawn as an image.
         self._stock: dict[int, Handle] = {}
         self._font: tuple[FontRequest, Handle] | None = None
         # What a drawing selects again when it is done. A program that has had the device context can change them.
@@ -275,6 +277,26 @@ class Fallback:
         self._start()
         self.gdi.pat_blt(*box, NOTHING)
         return tuple(self.gdi.records[before:]) + self.lend()
+
+    def draw_metafile(self, metafile: DualMetafile) -> tuple:
+        """The GDI records of a metafile that is drawn as an image."""
+        before = len(self.gdi.records)
+        self._start()
+        metafile.record(self.gdi, self._draw_within)
+        # What EMF+ records draw in it restores the device context for the file around it, too.
+        self.started = not metafile.emf_plus
+        return tuple(self.gdi.records[before:])
+
+    def _draw_within(self, records: Iterable[Record], player: Player) -> bool:
+        """Draw the records of a metafile, with the stock objects that it begins with, and tell if any showed."""
+        chosen, self.within = (self.pen, self.brush), True
+        self.pen, self.brush = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH)
+        self.started = False
+        for record in records:
+            self.draw(record, player.state, player.objects)
+            self.clipped = None
+        (self.pen, self.brush), self.within = chosen, False
+        return self.started
 
     # The device context
 
@@ -369,6 +391,10 @@ class Fallback:
 
         The colour goes over the ``box`` with XOR twice, and what the shape makes black in between keeps it.
         """
+        if self.within:
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: transparent colours in a metafile drawn as an image"
+            )
         left, top, right, bottom = box
         place = left, top, right - left, bottom - top
         if self._pattern is not None and (self._moving or self._pattern[0] != level):
@@ -962,7 +988,9 @@ class Fallback:
         if image is None:
             return
         if not isinstance(image, Bitmap):
-            raise UnsupportedOperation("No GDI records for a dual file yet: a metafile drawn as an image")
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: a metafile in another one drawn as an image"
+            )
         if getattr(record, "effect", False):
             raise UnsupportedOperation("No GDI records for a dual file yet: an image with an effect")
         source = self._load(image)
@@ -1219,12 +1247,30 @@ class _Conversion:
                 )
         elif isinstance(read, system.SerializableObject | system.MultiFormatStart):
             raise UnsupportedOperation(f"No GDI records for a dual file yet: EMF+ {read.kind.name}")
+        elif isinstance(image := self._image(read), MetafileImage):
+            self._draw_metafile(read, image)
         elif kind in DRAWING:
             with player.graphics.geometry.activate():
                 self.writer.gdi(*self.fallback.draw(read, player.state, player.objects))
                 self._record_clip()
         else:
             player.play_emf_plus(0, read)
+
+    def _image(self, record: Record) -> Image | None:
+        if not isinstance(record, drawing.DrawImage | drawing.DrawImagePoints):
+            return None
+        return self.player.objects.get(record.image, Image)
+
+    def _draw_metafile(self, record: drawing.DrawImage | drawing.DrawImagePoints, image: MetafileImage) -> None:
+        player = self.player
+        if player.objects.get(record.attributes, ImageAttributes) is not None:
+            raise UnsupportedOperation("No GDI records for a dual file yet: a metafile drawn with image attributes")
+        metafile = DualMetafile(record, image, player.state, player.graphics, player.limits)
+        self.writer.gdi(*self.fallback.draw_metafile(metafile))
+        self.writer.add(
+            fixed.MultiplyWorldTransform(matrix=astuple(metafile.matrix), append=False),
+            fixed.SetWorldTransform(matrix=astuple(player.state.coordinates.world)),
+        )
 
     def _record_clip(self) -> None:
         """Clip to a path, and undo that, which has no effect on what follows."""
