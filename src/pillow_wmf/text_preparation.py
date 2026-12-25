@@ -230,10 +230,12 @@ class TextPreparation(LanguagePackText):
         general = turns is None and not vector and bool(self.general_text(request) or request.escapement % 900)
         if analysed and self.measuring and not explicit:
             # A recording DC bounds what the language pack draws.
-            drawn = replace(self, measuring=False)._layout(args, alignment)
+            background = replace(self, measuring=False)._layout(args, alignment).background
             layout = self._single_text(run, general)
             extents = self._language_pack_extents(run, general) or layout.extents
-            return replace(layout, extents=extents, background=drawn.background)
+            if face.raster and background and not (run.turns or general or self._read(run, reversed_reading, False)[1]):
+                background = self._unslanted(run, background)
+            return replace(layout, extents=extents, background=background)
         analysed, parted = analysed and not self.measuring, False
         if analysed:
             for lack in lacking(characters, face):
@@ -271,6 +273,19 @@ class TextPreparation(LanguagePackText):
             if not run.advances and (blanks or any(one.glyphs for one in runs)):
                 run = replace(run, advances=tuple(self._placed_widths(run, general)[0]))
         return self._single_text(run, general, shaped_run)
+
+    def _unslanted(self, run, background):
+        """The bounds of a raster run that the language pack draws in one part.
+
+        They are those of a space over the run's width, whose slant reaches no
+        further than from its own cell.
+        """
+        space = self._part(run, " ", run.origin, (), run.alignment)
+        upright = replace(space, request=replace(space.request, italic=0))
+        lone, plain = (self._single_text(one, False).background for one in (space, upright))
+        slant = max(x for x, _ in lone) - max(x for x, _ in plain)
+        spanned = tuple((x - slant * (x == max(x for x, _ in background)), y) for x, y in background)
+        return max(spanned, lone, key=lambda box: max(x for x, _ in box) - min(x for x, _ in box))
 
     def _single_text(self, run, general, shaped_run=True):
         """Lay out a run that is drawn in one call, its glyphs along its orientation."""
