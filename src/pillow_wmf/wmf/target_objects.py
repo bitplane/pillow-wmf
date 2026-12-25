@@ -236,8 +236,7 @@ class Objects(RasterContext):
                 and self.places.widest(a["width"]) > 1
                 and style != PS_NULL
                 and (
-                    self.places.warped
-                    and style != PS_INSIDEFRAME
+                    self.places.distorts(a["width"])
                     # What stands for a turned rectangle has round corners with the pens of a WMF.
                     or self.mapping.rotated
                     and self._drawing == "rectangle"
@@ -295,7 +294,7 @@ class Objects(RasterContext):
                         self.places.widest(a["width"]) < 2
                         # The corners of a rectangle are round only with an extended pen.
                         or (round_ends and self._drawing != "rectangle" or self._drawing == "ellipse")
-                        and not self.places.warped
+                        and not self.places.distorts(a["width"])
                     )
                 )
             ):

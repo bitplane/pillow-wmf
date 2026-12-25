@@ -20,6 +20,7 @@ from ..constants import (
     SYSTEM_FONT,
     WHITE_BRUSH,
 )
+from ..font_requests import FontsWhenNeeded, host_fonts
 from ..gdi import UnsupportedOperation
 from ..mapping import IDENTITY_TRANSFORM, ReferenceDevice, rounded
 from ..playback import Omission
@@ -65,10 +66,11 @@ def from_wmf(
 
     ``device`` is the one that the EMF is for. Give the ``fonts`` that the
     picture is to be drawn with, as text is recorded with the places of its
-    letters. The ``limits`` are those that hold for drawing it. An EMF in the
-    comments of the WMF, as ``GetWinMetaFileBits`` puts it there, is returned as
-    it is. Bitmaps and all else that a placeable WMF counts in pixels are as
-    large as in its own picture.
+    letters. By default they are those of the system, as for drawing. The
+    ``limits`` are those that hold for drawing it. An EMF in the comments of the
+    WMF, as ``GetWinMetaFileBits`` puts it there, is returned as it is. Bitmaps
+    and all else that a placeable WMF counts in pixels are as large as in its
+    own picture.
 
     What an EMF cannot hold raises ``UnsupportedOperation``, or, if there is a
     list of ``omissions``, goes into that and is left out. Each of them names a
@@ -88,6 +90,7 @@ def from_wmf(
 
     check_metafile(metafile, WindowsMetafile)
     check_options(device=device, fonts=fonts, limits=limits, omissions=omissions)
+    drawn_with = fonts if fonts is not None else FontsWhenNeeded(host_fonts)
     limits = DEFAULT_LIMITS if limits is None else limits
     try:
         extents = EXTENTS(extents)
@@ -135,7 +138,8 @@ def from_wmf(
 
     fineness, first = 1, None  # In how many units the page has each of its own.
     while True:
-        recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width, fineness=fineness)
+        recorder = Recorder(device=device, as_windows=as_windows, page_width=width, fineness=fineness)
+        recorder.fonts = drawn_with
         recorder.hold_to(limits)
         recorder.extend_limits(metafile.byte_count)
         frame = None if size is None else (0, 0, *size)
@@ -158,7 +162,7 @@ def from_wmf(
         if box is not None and not as_windows:
             recorder.picture_pixel = tuple(map(Fraction, pixels, shown))
         if not as_windows:
-            recorder.ground = WindowsGround(metafile, shown, prepare, limits=limits, fonts=recorder.fonts)
+            recorder.ground = WindowsGround(metafile, shown, prepare, limits=limits, fonts=drawn_with)
         playback = Playback(metafile, recorder, strict=omissions is None and not as_windows, limits=limits)
         play_all(playback, recorder, recorder._state.text_state.font)
         if first is not None and recorder.resized > first[0].resized:

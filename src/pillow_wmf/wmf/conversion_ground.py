@@ -72,7 +72,7 @@ class EnhancedGround(Ground):
     """That of an EMF, as far as it is in a box of the page. It also stops before each record of metafiles within it."""
 
     def __init__(self, metafile, transform, box, target):
-        super().__init__(metafile, (box[2] - box[0], box[3] - box[1]), limits=target.limits, fonts=target.fonts)
+        super().__init__(metafile, (box[2] - box[0], box[3] - box[1]), limits=target.limits, fonts=target._given_fonts)
         *scales, x, y = transform
         self.transform = (*scales, x - box[0], y - box[1])
 

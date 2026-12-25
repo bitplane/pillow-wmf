@@ -222,6 +222,16 @@ class Places:
         across, down = hypot(m11, m12), hypot(m21, m22)
         return not (0.98 < across / (down or 1) < 1.02 and abs(m11 * m21 + m12 * m22) < 0.02 * across * down)
 
+    def distorts(self, width):
+        """Whether a pen is an ellipse that is at least a pixel longer than wide.
+
+        Anything less shows less than its outline would: that has gaps where it is drawn smaller, as it has no least
+        width.
+        """
+        m11, m12, m21, m22 = map(float, self.mapping.device_world[:4])
+        longer = min(hypot(m11 + m22, m12 - m21), hypot(m11 - m22, m12 + m21))
+        return self.warped and abs(width) * longer >= 1
+
     def figure(self, path, *, close=False):
         finer = fineness = self.units.fineness
         while finer > 1 and any(abs(value) * finer > FARTHEST for each in path.commands for p in each for value in p):

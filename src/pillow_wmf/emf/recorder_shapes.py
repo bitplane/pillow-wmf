@@ -205,15 +205,17 @@ class Shapes(Regions):
     def _moved_radials(a, box) -> tuple[int, int, int, int]:
         """Points in the same directions from the centre of the recorded ``box`` as those of the call have from its own.
 
-        They are far out, so that rounding turns them little.
+        They are far out, so that rounding turns them little, but not beyond 32 bits.
         """
-        result = []
+        result, side = [], max(abs(box[2] - box[0]), abs(box[3] - box[1]))
+        room = 0x7FFFFFFF - max(map(abs, box))
+        length = min(RADIAL_LENGTH, max(Fraction(1, 2), Fraction(room, side)))
         for x, y in ((a["start_x"], a["start_y"]), (a["end_x"], a["end_y"])):
             across = Fraction(2 * x - a["left"] - a["right"], abs(a["right"] - a["left"]))
             down = Fraction(2 * y - a["top"] - a["bottom"], abs(a["bottom"] - a["top"]))
             longest = max(abs(across), abs(down)) or 1
             for part, near, far in ((across, box[0], box[2]), (down, box[1], box[3])):
-                result.append(rounded(Fraction(near + far, 2) + part / longest * RADIAL_LENGTH * abs(far - near)))
+                result.append(rounded(Fraction(near + far, 2) + part / longest * length * abs(far - near)))
         return tuple(result)
 
     def _record_arc(self, a, state, records):

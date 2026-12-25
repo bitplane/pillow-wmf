@@ -7,7 +7,10 @@ import pytest
 from PIL import ImageChops, ImageFilter
 
 from pillow_wmf import RasterContext, emf, play, wmf
-from pillow_wmf.objects import BitmapData
+from pillow_wmf.constants import RGN_COPY
+from pillow_wmf.emf.fixed import Pie
+from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.objects import BitmapData, RegionGeometry
 
 SIZE = 319, 239
 COPY, INVERT, XOR_PEN, COPY_PEN = 0xCC0020, 0x660046, 7, 13
@@ -117,6 +120,37 @@ def test_a_box_no_wider_than_the_pen_inside_of_it_is_only_filled(name):
     assert off(metafile, near=3) <= 1  # The outline is placed at whole pixels.
 
 
+@pytest.mark.parametrize("width", [2, 3, 4, 5, 8, 12, 20])
+@pytest.mark.parametrize("name", ["rectangle", "ellipse"])
+def test_a_pen_inside_of_a_box_reaches_the_same_pixels(name, width):
+    dc = wmf.Recorder()
+    dc.set_map_mode(8)
+    dc.set_window_origin(0, 0)
+    dc.set_window_extent(700, 500)
+    dc.select_object(dc.create_pen(6, width, 0x2040FF))
+    getattr(dc, name)(21, 33, 660, 450)
+    metafile = emf.from_wmf(dc.metafile())
+    size = 1024, 731  # Its own: a unit isn't a whole number of pixels.
+    pictures = []
+    for each in metafile, wmf.from_emf(metafile, embed=False):
+        screen = RasterContext(*size)
+        play(each, screen, rect=(0, 0, *size))
+        pictures.append(screen.image.convert("RGB"))
+    assert ImageChops.difference(*pictures).getbbox() is None
+
+
+@pytest.mark.parametrize("figure", FIGURES)
+def test_a_pen_inside_of_figures_is_as_flat_as_a_stretched_page(figure):
+    def draw(dc):
+        dc.set_map_mode(8)
+        dc.set_window_extent(300, 300)
+        dc.set_viewport_extent(300, 100)
+        dc.select_object(dc.create_pen(6, 20, 0x2040FF))
+        FIGURES[figure](dc)
+
+    assert off(drawing(draw), near=3) == 0
+
+
 @pytest.mark.parametrize("figure", FIGURES)
 @pytest.mark.parametrize(
     "pen, rop2",
@@ -153,3 +187,61 @@ def test_what_follows_a_line_goes_on_from_its_end(figure, rop2):
 @pytest.mark.parametrize("rop2", [XOR_PEN, COPY_PEN])
 def test_a_rectangle_is_not_filled_between_its_dashes(rop2):
     assert off(outlined(FIGURES["rectangle"], (7, 1, 0x2040FF, 0, 0, (5, 3)), rop2)) == 0
+
+
+@pytest.mark.parametrize("width", [2, 40])
+@pytest.mark.parametrize("extended", [False, True])
+def test_a_pen_becomes_an_outline_only_if_it_is_visibly_oval(width, extended):
+    """Where the pixels of the device aren't square. A thin outline would have gaps in a smaller picture."""
+    dc = emf.Recorder(device=ReferenceDevice((1024, 768), (380, 310)))
+    pen = dc.ext_create_pen(0x10000, width, 0xFF) if extended else dc.create_pen(0, width, 0xFF)
+    dc.select_object(pen)
+    dc.polyline(((40, 60), (150, 180), (280, 50)))
+    converted = wmf.from_emf(dc.metafile(frame=dc.frame((0, 0, *SIZE))), embed=False)
+    names = {type(record).__name__ for record in converted.records}
+    assert ("PolyPolygon" in names) == (width == 40)
+    small = RasterContext(80, 60)
+    play(converted, small, rect=(0, 0, 80, 60))
+    red = small.image.convert("RGB").split()[1].point(lambda value: 255 * (value < 128))
+    left, _, right, _ = red.getbbox()
+    assert all(red.crop((x, 0, x + 1, 60)).getbbox() for x in range(left, right))
+
+
+@pytest.mark.parametrize("path", [False, True])
+def test_a_clip_to_nothing_hides_what_follows(path):
+    def draw(dc):
+        dc.rectangle(10, 10, 60, 60)
+        if path:
+            dc.begin_path()
+            dc.end_path()
+            dc.select_clip_path(RGN_COPY)
+        else:
+            dc.ext_select_clip_region(dc.create_region(RegionGeometry(())), RGN_COPY)
+        dc.rectangle(80, 80, 200, 200)
+
+    assert off(drawing(draw)) == 0
+
+
+@pytest.mark.parametrize("width", [100, 3000, 16382])
+def test_a_pie_on_a_large_scale_keeps_its_sweep(width):
+    """The EMF has its ends as far out as fits in 32 bits."""
+    dc = wmf.Recorder()
+    dc.set_map_mode(8)
+    dc.set_window_extent(1, 1)
+    dc.set_viewport_extent(width, 1)
+    dc.pie(0, 0, 8194, 10, 8194, 0, 0, 10)
+    metafile = emf.from_wmf(dc.metafile())
+    (pie,) = (record for record in metafile.records if isinstance(record, Pie))
+    middle = pie.left + pie.right, pie.top + pie.bottom
+    # From the corner above on the right to that below on the left.
+    assert 2 * pie.start_x > middle[0] and 2 * pie.start_y < middle[1]
+    assert 2 * pie.end_x < middle[0] and 2 * pie.end_y > middle[1]
+
+
+@pytest.mark.parametrize("points", [(), ((150, 150),)])
+def test_polygons_of_which_one_has_no_line_are_not_drawn(points):
+    def draw(dc):
+        dc.rectangle(10, 10, 60, 60)
+        dc.poly_polygon((((80, 80), (200, 80), (140, 200)), points))
+
+    assert off(drawing(draw)) == 0
