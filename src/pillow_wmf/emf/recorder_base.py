@@ -147,6 +147,7 @@ class RecorderBase(TraceContext):
         if device.printer:
             self._state.font_index = STOCK_OBJECT | DEVICE_DEFAULT_FONT
         self.hold_to(self.limits)
+        self._budget.memory = None  # What a program draws itself may take what it likes.
         self._turned_pixels = lru_cache(4)(region_pixels)  # A loop often sets the same large clip rectangle again.
 
     def hold_to(self, limits: Limits) -> None:
