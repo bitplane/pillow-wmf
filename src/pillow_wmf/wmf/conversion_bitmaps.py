@@ -1,6 +1,7 @@
 """The bitmaps, masks and gradients of an EMF in a WMF made of it."""
 
 from dataclasses import replace
+from math import ceil
 from operator import xor
 from struct import pack, unpack
 
@@ -25,6 +26,7 @@ from ..raster import RasterContext
 from ..surface import Surface
 from ..transfer import TransferMask, is_monochrome
 from . import bitmaps, fixed
+from .conversion_reach import reached
 from .conversion_units import LARGEST_CLIP
 
 BLACK_AND_WHITE = (0, 0, 0), (255, 255, 255)
@@ -389,7 +391,24 @@ class Transfers:
         if uses_source(a["rop"]):
             return  # There is no bitmap.
         place = self.dc.places.size(a["x"], a["y"], a["width"], a["height"])
+        if not self.dc.as_windows and not reached(place.values()):
+            place = self._shown(place)
+            if place is None:
+                return
         self.dc.write(bitmaps.DibBitBlt(**place, src_x=0, src_y=0, rop=a["rop"]))
+
+    def _shown(self, place):
+        """The part of a place that the picture shows, with a little around it, or None."""
+        found = {}
+        page = self.dc.units.box(*self.dc._bounds)
+        for start, size, near, far in (("x", "width", *page[::2]), ("y", "height", *page[1::2])):
+            beyond = min(ceil(self.dc.units.per_pixel[0]), (0x7FFF - (far - near)) // 2)
+            edges = sorted((place[start], place[start] + place[size]))
+            first, last = max(edges[0], near - beyond), min(edges[1], far + beyond)
+            if first >= last:
+                return None
+            found |= {start: first, size: last - first}
+        return found
 
     def _transfer_dib_bit_blt(self, a):
         # Windows forgets the colours of a bitmap that doesn't say how many it has, but not when it is stretched.

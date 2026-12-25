@@ -189,10 +189,10 @@ def test_a_drawing_keeps_the_fractions_of_its_pixels(make, script):
     assert drawn(found, size) == drawn(metafile, size) != windows
 
 
-def test_a_far_drawing_has_coarser_units(make):
+def test_far_text_has_coarser_units(make, script, fonts):
     def unit(far):
-        found = wmf.from_emf(make(variable.Polyline((0, 0, -1, -1), ((0, 0), (far, 5)))), embed=False)
-        return found.placeable.inch
+        words = script["words"]("Abc", x=far)
+        return wmf.from_emf(make(*script["font"](), words), embed=False, fonts=fonts).placeable.inch
 
     assert unit(100) > unit(5000) > unit(30000) == 96
     with pytest.raises(UnsupportedOperation):
@@ -393,12 +393,48 @@ def test_the_origin_of_a_pattern_is_reported(make, script):
     wmf.from_emf(make(*script["brush"](), fixed.SetBrushOrgEx(3, 2), fixed.Rectangle(10, 20, 110, 70)))
 
 
-def test_a_number_beyond_16_bits_is_reported(make):
-    lines = variable.Polyline((0, 0, -1, -1), ((0, 0), (100000, 5)))
+def test_a_number_beyond_16_bits_is_reported(make, script):
     omissions = []
-    found = wmf.from_emf(make(lines, fixed.Rectangle(10, 20, 110, 70)), omissions=omissions)
+    found = wmf.from_emf(make(script["words"]("Abc", x=100000), fixed.Rectangle(10, 20, 110, 70)), omissions=omissions)
     assert len(omissions) == 1
     assert wmf_fixed.Rectangle in kinds(found)
+
+
+FAR = (-90000, -20000), (60, 70), (120000, 40), (90000, 90000)
+ALL = 0, 0, -1, -1
+FIGURES = {
+    "polygon": (variable.Polygon(ALL, FAR),),
+    "polygons": (variable.PolyPolygon(ALL, (FAR, ((40, 50), (90000, 60), (90000, 100), (30, 100)))),),
+    "polyline": (variable.Polyline(ALL, ((-90000, -30000), (100, 75), (50, 90000), (150, 20), (90000, 20))),),
+    "line": (fixed.MoveToEx(-50000, -20000), fixed.LineTo(100, 70), fixed.LineTo(90000, 75), fixed.LineTo(20, 120)),
+    "lines": (fixed.MoveToEx(10, 10), variable.PolylineTo(ALL, ((60000, 3000), (50, 100), (60, -90000)))),
+    "rectangle": (fixed.Rectangle(50, 40, 90000, 90000),),
+    "ellipse": (fixed.Ellipse(20, -60000, 120000, 60000),),
+    "arc": (fixed.Arc(20, -60000, 60000, 60000, 0, -50000, 0, 50000),),
+    "curve": (variable.PolyBezier(ALL, ((10, 140), (200000, -90000), (-200000, -90000), (190, 140))),),
+}
+
+
+@pytest.mark.parametrize("name", FIGURES)
+@pytest.mark.parametrize("pen", [{}, {"width": 9}, {"style": 5}])
+def test_a_figure_beyond_16_bits_is_cut_outside_the_picture(make, script, name, pen):
+    records = *script["brush"](), *script["pen"](**pen)
+    metafile = make(*records, *FIGURES[name])
+    found = wmf.from_emf(metafile, embed=False)
+    assert found.placeable == wmf.from_emf(make(*records), embed=False).placeable  # Nothing gets coarser for it.
+    pairs = zip(*(drawn(each).get_flattened_data() for each in (found, metafile)), strict=True)
+    assert sum(one != other for one, other in pairs) < 200  # Of 30,000, for the slope of a line that is cut.
+
+
+@pytest.mark.parametrize("box", [(-90000, 30, 90050, 90000), (50, -90000, 90000, 90040), (90000, 0, 90000, 50)])
+def test_a_fill_beyond_16_bits_is_cut_outside_the_picture(make, script, box):
+    metafile = make(*script["brush"](), script["blit"]("BitBlt", *box, 0xF00021, 0, 0))
+    assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
+
+
+def test_dashes_go_on_where_a_line_is_cut(make, script):
+    metafile = make(*script["pen"](style=1), variable.Polyline(ALL, ((-50003, 30), (90000, 30))))
+    assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
 
 
 def test_every_case_is_converted_or_reported(script, fonts):

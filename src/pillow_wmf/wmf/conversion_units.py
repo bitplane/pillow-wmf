@@ -16,6 +16,9 @@ from ..world import multiply
 from . import fixed
 
 LARGEST_CLIP = -30000, -30000, 30000, 30000  # What a change of the clip starts from where there is none.
+FARTHEST = (
+    1 << 26
+)  # GDI has 28 bits for a pixel, also for a size. Curves are made of lines from no larger numbers either.
 FINEST = 32  # Units of a pixel. Drawing itself places points to 1/16 of one.
 
 
@@ -204,12 +207,17 @@ class Places:
         return not (0.98 < across / (down or 1) < 1.02 and abs(m11 * m21 + m12 * m22) < 0.02 * across * down)
 
     def figure(self, path, *, close=False):
-        finer = self.units.fineness
+        finer = fineness = self.units.fineness
+        while finer > 1 and any(abs(value) * finer > FARTHEST for each in path.commands for p in each for value in p):
+            finer //= 2  # Curves this large would have too many lines.
         if finer == 1 or path.straight:
             points = [self.whole(point) for point in path.flattened().vertices]
         else:  # Lines are as close to a curve as in a drawing whose pixels are these units.
             curves = [[(x * finer, y * finer) for x, y in command] for command in path.commands]
-            points = [(x >> 4, y >> 4) for x, y in DevicePath(curves, path.closed).flattened().vertices]
+            points = [
+                (x * fineness // finer >> 4, y * fineness // finer >> 4)
+                for x, y in DevicePath(curves, path.closed).flattened().vertices
+            ]
         if (close or path.closed) and (points[0] != points[-1] or path.commands and len(path.commands[-1]) == 4):
             points.append(points[0])  # GDI closes a figure whose last curve ends at its start once more.
         return tuple(points)
