@@ -1,100 +1,422 @@
-"""Fixed-field records, declared as a table. Field order follows MS-EMF 2.3."""
+"""Fixed-field records. Field order follows MS-EMF 2.3."""
 
 from .constants import RecordType
-from .records import define
-
-RECT = ("left", "top", "right", "bottom")
-POINT = ("x", "y")
-EXTENT = ("cx", "cy")
-XFORM = ("m11", "m12", "m21", "m22", "dx", "dy")
-
-# (class name, record type, struct layout, field names)
-TABLE = (
-    ("SetWindowExtEx", RecordType.SETWINDOWEXTEX, "ii", EXTENT),
-    ("SetWindowOrgEx", RecordType.SETWINDOWORGEX, "ii", POINT),
-    ("SetViewportExtEx", RecordType.SETVIEWPORTEXTEX, "ii", EXTENT),
-    ("SetViewportOrgEx", RecordType.SETVIEWPORTORGEX, "ii", POINT),
-    ("SetBrushOrgEx", RecordType.SETBRUSHORGEX, "ii", POINT),
-    ("SetPixelV", RecordType.SETPIXELV, "iiI", (*POINT, "color")),
-    ("SetMapperFlags", RecordType.SETMAPPERFLAGS, "I", ("flags",)),
-    ("SetMapMode", RecordType.SETMAPMODE, "I", ("mode",)),
-    ("SetBkMode", RecordType.SETBKMODE, "I", ("mode",)),
-    ("SetPolyFillMode", RecordType.SETPOLYFILLMODE, "I", ("mode",)),
-    ("SetROP2", RecordType.SETROP2, "I", ("mode",)),
-    ("SetStretchBltMode", RecordType.SETSTRETCHBLTMODE, "I", ("mode",)),
-    ("SetTextAlign", RecordType.SETTEXTALIGN, "I", ("alignment",)),
-    (
-        "SetColorAdjustment",
-        RecordType.SETCOLORADJUSTMENT,
-        "8H4h",
-        (
-            "size",
-            "values",
-            "illuminant_index",
-            "red_gamma",
-            "green_gamma",
-            "blue_gamma",
-            "reference_black",
-            "reference_white",
-            "contrast",
-            "brightness",
-            "colorfulness",
-            "red_green_tint",
-        ),
-    ),
-    ("SetTextColor", RecordType.SETTEXTCOLOR, "I", ("color",)),
-    ("SetBkColor", RecordType.SETBKCOLOR, "I", ("color",)),
-    ("OffsetClipRgn", RecordType.OFFSETCLIPRGN, "ii", POINT),
-    ("MoveToEx", RecordType.MOVETOEX, "ii", POINT),
-    ("SetMetaRgn", RecordType.SETMETARGN, "", ()),
-    ("ExcludeClipRect", RecordType.EXCLUDECLIPRECT, "4i", RECT),
-    ("IntersectClipRect", RecordType.INTERSECTCLIPRECT, "4i", RECT),
-    ("ScaleViewportExtEx", RecordType.SCALEVIEWPORTEXTEX, "4i", ("x_num", "x_denom", "y_num", "y_denom")),
-    ("ScaleWindowExtEx", RecordType.SCALEWINDOWEXTEX, "4i", ("x_num", "x_denom", "y_num", "y_denom")),
-    ("SaveDC", RecordType.SAVEDC, "", ()),
-    ("RestoreDC", RecordType.RESTOREDC, "i", ("saved_dc",)),
-    ("SetWorldTransform", RecordType.SETWORLDTRANSFORM, "6f", XFORM),
-    ("ModifyWorldTransform", RecordType.MODIFYWORLDTRANSFORM, "6fI", (*XFORM, "mode")),
-    ("SelectObject", RecordType.SELECTOBJECT, "I", ("object_index",)),
-    ("CreatePen", RecordType.CREATEPEN, "IIiiI", ("object_index", "style", "width", "width_y", "color")),
-    ("CreateBrushIndirect", RecordType.CREATEBRUSHINDIRECT, "IIII", ("object_index", "style", "color", "hatch")),
-    ("DeleteObject", RecordType.DELETEOBJECT, "I", ("object_index",)),
-    ("AngleArc", RecordType.ANGLEARC, "iiIff", (*POINT, "radius", "start_angle", "sweep_angle")),
-    ("Ellipse", RecordType.ELLIPSE, "4i", RECT),
-    ("Rectangle", RecordType.RECTANGLE, "4i", RECT),
-    ("RoundRect", RecordType.ROUNDRECT, "6i", (*RECT, "corner_width", "corner_height")),
-    ("Arc", RecordType.ARC, "8i", (*RECT, "start_x", "start_y", "end_x", "end_y")),
-    ("Chord", RecordType.CHORD, "8i", (*RECT, "start_x", "start_y", "end_x", "end_y")),
-    ("Pie", RecordType.PIE, "8i", (*RECT, "start_x", "start_y", "end_x", "end_y")),
-    ("SelectPalette", RecordType.SELECTPALETTE, "I", ("object_index",)),
-    ("ResizePalette", RecordType.RESIZEPALETTE, "II", ("object_index", "count")),
-    ("RealizePalette", RecordType.REALIZEPALETTE, "", ()),
-    ("ExtFloodFill", RecordType.EXTFLOODFILL, "iiII", (*POINT, "color", "mode")),
-    ("LineTo", RecordType.LINETO, "ii", POINT),
-    ("ArcTo", RecordType.ARCTO, "8i", (*RECT, "start_x", "start_y", "end_x", "end_y")),
-    ("SetArcDirection", RecordType.SETARCDIRECTION, "I", ("direction",)),
-    ("SetMiterLimit", RecordType.SETMITERLIMIT, "I", ("limit",)),
-    ("BeginPath", RecordType.BEGINPATH, "", ()),
-    ("EndPath", RecordType.ENDPATH, "", ()),
-    ("CloseFigure", RecordType.CLOSEFIGURE, "", ()),
-    ("FillPath", RecordType.FILLPATH, "4i", RECT),
-    ("StrokeAndFillPath", RecordType.STROKEANDFILLPATH, "4i", RECT),
-    ("StrokePath", RecordType.STROKEPATH, "4i", RECT),
-    ("FlattenPath", RecordType.FLATTENPATH, "", ()),
-    ("WidenPath", RecordType.WIDENPATH, "", ()),
-    ("SelectClipPath", RecordType.SELECTCLIPPATH, "I", ("mode",)),
-    ("AbortPath", RecordType.ABORTPATH, "", ()),
-    ("SetICMMode", RecordType.SETICMMODE, "I", ("mode",)),
-    ("SetColorSpace", RecordType.SETCOLORSPACE, "I", ("object_index",)),
-    ("DeleteColorSpace", RecordType.DELETECOLORSPACE, "I", ("object_index",)),
-    ("ForceUFIMapping", RecordType.FORCEUFIMAPPING, "II", ("checksum", "index")),
-    ("ColorCorrectPalette", RecordType.COLORCORRECTPALETTE, "IIII", ("object_index", "first", "count", "reserved")),
-    ("SetLayout", RecordType.SETLAYOUT, "I", ("layout",)),
-    ("SetTextJustification", RecordType.SETTEXTJUSTIFICATION, "ii", ("break_extra", "break_count")),
-)
+from .records import FixedRecord, fixed_record
 
 
-for _row in TABLE:
-    globals()[_row[0]] = define(__name__, *_row)
+@fixed_record(RecordType.SETWINDOWEXTEX, "ii")
+class SetWindowExtEx(FixedRecord):
+    cx: int
+    cy: int
 
-__all__ = [row[0] for row in TABLE]
+
+@fixed_record(RecordType.SETWINDOWORGEX, "ii")
+class SetWindowOrgEx(FixedRecord):
+    x: int
+    y: int
+
+
+@fixed_record(RecordType.SETVIEWPORTEXTEX, "ii")
+class SetViewportExtEx(FixedRecord):
+    cx: int
+    cy: int
+
+
+@fixed_record(RecordType.SETVIEWPORTORGEX, "ii")
+class SetViewportOrgEx(FixedRecord):
+    x: int
+    y: int
+
+
+@fixed_record(RecordType.SETBRUSHORGEX, "ii")
+class SetBrushOrgEx(FixedRecord):
+    x: int
+    y: int
+
+
+@fixed_record(RecordType.SETPIXELV, "iiI")
+class SetPixelV(FixedRecord):
+    x: int
+    y: int
+    color: int
+
+
+@fixed_record(RecordType.SETMAPPERFLAGS, "I")
+class SetMapperFlags(FixedRecord):
+    flags: int
+
+
+@fixed_record(RecordType.SETMAPMODE, "I")
+class SetMapMode(FixedRecord):
+    mode: int
+
+
+@fixed_record(RecordType.SETBKMODE, "I")
+class SetBkMode(FixedRecord):
+    mode: int
+
+
+@fixed_record(RecordType.SETPOLYFILLMODE, "I")
+class SetPolyFillMode(FixedRecord):
+    mode: int
+
+
+@fixed_record(RecordType.SETROP2, "I")
+class SetROP2(FixedRecord):
+    mode: int
+
+
+@fixed_record(RecordType.SETSTRETCHBLTMODE, "I")
+class SetStretchBltMode(FixedRecord):
+    mode: int
+
+
+@fixed_record(RecordType.SETTEXTALIGN, "I")
+class SetTextAlign(FixedRecord):
+    alignment: int
+
+
+@fixed_record(RecordType.SETCOLORADJUSTMENT, "8H4h")
+class SetColorAdjustment(FixedRecord):
+    size: int
+    values: int
+    illuminant_index: int
+    red_gamma: int
+    green_gamma: int
+    blue_gamma: int
+    reference_black: int
+    reference_white: int
+    contrast: int
+    brightness: int
+    colorfulness: int
+    red_green_tint: int
+
+
+@fixed_record(RecordType.SETTEXTCOLOR, "I")
+class SetTextColor(FixedRecord):
+    color: int
+
+
+@fixed_record(RecordType.SETBKCOLOR, "I")
+class SetBkColor(FixedRecord):
+    color: int
+
+
+@fixed_record(RecordType.OFFSETCLIPRGN, "ii")
+class OffsetClipRgn(FixedRecord):
+    x: int
+    y: int
+
+
+@fixed_record(RecordType.MOVETOEX, "ii")
+class MoveToEx(FixedRecord):
+    x: int
+    y: int
+
+
+@fixed_record(RecordType.SETMETARGN)
+class SetMetaRgn(FixedRecord): ...
+
+
+@fixed_record(RecordType.EXCLUDECLIPRECT, "4i")
+class ExcludeClipRect(FixedRecord):
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+@fixed_record(RecordType.INTERSECTCLIPRECT, "4i")
+class IntersectClipRect(FixedRecord):
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+@fixed_record(RecordType.SCALEVIEWPORTEXTEX, "4i")
+class ScaleViewportExtEx(FixedRecord):
+    x_num: int
+    x_denom: int
+    y_num: int
+    y_denom: int
+
+
+@fixed_record(RecordType.SCALEWINDOWEXTEX, "4i")
+class ScaleWindowExtEx(FixedRecord):
+    x_num: int
+    x_denom: int
+    y_num: int
+    y_denom: int
+
+
+@fixed_record(RecordType.SAVEDC)
+class SaveDC(FixedRecord): ...
+
+
+@fixed_record(RecordType.RESTOREDC, "i")
+class RestoreDC(FixedRecord):
+    saved_dc: int
+
+
+@fixed_record(RecordType.SETWORLDTRANSFORM, "6f")
+class SetWorldTransform(FixedRecord):
+    m11: float
+    m12: float
+    m21: float
+    m22: float
+    dx: float
+    dy: float
+
+
+@fixed_record(RecordType.MODIFYWORLDTRANSFORM, "6fI")
+class ModifyWorldTransform(FixedRecord):
+    m11: float
+    m12: float
+    m21: float
+    m22: float
+    dx: float
+    dy: float
+    mode: int
+
+
+@fixed_record(RecordType.SELECTOBJECT, "I")
+class SelectObject(FixedRecord):
+    object_index: int
+
+
+@fixed_record(RecordType.CREATEPEN, "IIiiI")
+class CreatePen(FixedRecord):
+    object_index: int
+    style: int
+    width: int
+    width_y: int
+    color: int
+
+
+@fixed_record(RecordType.CREATEBRUSHINDIRECT, "IIII")
+class CreateBrushIndirect(FixedRecord):
+    object_index: int
+    style: int
+    color: int
+    hatch: int
+
+
+@fixed_record(RecordType.DELETEOBJECT, "I")
+class DeleteObject(FixedRecord):
+    object_index: int
+
+
+@fixed_record(RecordType.ANGLEARC, "iiIff")
+class AngleArc(FixedRecord):
+    x: int
+    y: int
+    radius: int
+    start_angle: float
+    sweep_angle: float
+
+
+@fixed_record(RecordType.ELLIPSE, "4i")
+class Ellipse(FixedRecord):
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+@fixed_record(RecordType.RECTANGLE, "4i")
+class Rectangle(FixedRecord):
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+@fixed_record(RecordType.ROUNDRECT, "6i")
+class RoundRect(FixedRecord):
+    left: int
+    top: int
+    right: int
+    bottom: int
+    corner_width: int
+    corner_height: int
+
+
+@fixed_record(RecordType.ARC, "8i")
+class Arc(FixedRecord):
+    left: int
+    top: int
+    right: int
+    bottom: int
+    start_x: int
+    start_y: int
+    end_x: int
+    end_y: int
+
+
+@fixed_record(RecordType.CHORD, "8i")
+class Chord(FixedRecord):
+    left: int
+    top: int
+    right: int
+    bottom: int
+    start_x: int
+    start_y: int
+    end_x: int
+    end_y: int
+
+
+@fixed_record(RecordType.PIE, "8i")
+class Pie(FixedRecord):
+    left: int
+    top: int
+    right: int
+    bottom: int
+    start_x: int
+    start_y: int
+    end_x: int
+    end_y: int
+
+
+@fixed_record(RecordType.SELECTPALETTE, "I")
+class SelectPalette(FixedRecord):
+    object_index: int
+
+
+@fixed_record(RecordType.RESIZEPALETTE, "II")
+class ResizePalette(FixedRecord):
+    object_index: int
+    count: int
+
+
+@fixed_record(RecordType.REALIZEPALETTE)
+class RealizePalette(FixedRecord): ...
+
+
+@fixed_record(RecordType.EXTFLOODFILL, "iiII")
+class ExtFloodFill(FixedRecord):
+    x: int
+    y: int
+    color: int
+    mode: int
+
+
+@fixed_record(RecordType.LINETO, "ii")
+class LineTo(FixedRecord):
+    x: int
+    y: int
+
+
+@fixed_record(RecordType.ARCTO, "8i")
+class ArcTo(FixedRecord):
+    left: int
+    top: int
+    right: int
+    bottom: int
+    start_x: int
+    start_y: int
+    end_x: int
+    end_y: int
+
+
+@fixed_record(RecordType.SETARCDIRECTION, "I")
+class SetArcDirection(FixedRecord):
+    direction: int
+
+
+@fixed_record(RecordType.SETMITERLIMIT, "I")
+class SetMiterLimit(FixedRecord):
+    limit: int
+
+
+@fixed_record(RecordType.BEGINPATH)
+class BeginPath(FixedRecord): ...
+
+
+@fixed_record(RecordType.ENDPATH)
+class EndPath(FixedRecord): ...
+
+
+@fixed_record(RecordType.CLOSEFIGURE)
+class CloseFigure(FixedRecord): ...
+
+
+@fixed_record(RecordType.FILLPATH, "4i")
+class FillPath(FixedRecord):
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+@fixed_record(RecordType.STROKEANDFILLPATH, "4i")
+class StrokeAndFillPath(FixedRecord):
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+@fixed_record(RecordType.STROKEPATH, "4i")
+class StrokePath(FixedRecord):
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+@fixed_record(RecordType.FLATTENPATH)
+class FlattenPath(FixedRecord): ...
+
+
+@fixed_record(RecordType.WIDENPATH)
+class WidenPath(FixedRecord): ...
+
+
+@fixed_record(RecordType.SELECTCLIPPATH, "I")
+class SelectClipPath(FixedRecord):
+    mode: int
+
+
+@fixed_record(RecordType.ABORTPATH)
+class AbortPath(FixedRecord): ...
+
+
+@fixed_record(RecordType.SETICMMODE, "I")
+class SetICMMode(FixedRecord):
+    mode: int
+
+
+@fixed_record(RecordType.SETCOLORSPACE, "I")
+class SetColorSpace(FixedRecord):
+    object_index: int
+
+
+@fixed_record(RecordType.DELETECOLORSPACE, "I")
+class DeleteColorSpace(FixedRecord):
+    object_index: int
+
+
+@fixed_record(RecordType.FORCEUFIMAPPING, "II")
+class ForceUFIMapping(FixedRecord):
+    checksum: int
+    index: int
+
+
+@fixed_record(RecordType.COLORCORRECTPALETTE, "IIII")
+class ColorCorrectPalette(FixedRecord):
+    object_index: int
+    first: int
+    count: int
+    reserved: int
+
+
+@fixed_record(RecordType.SETLAYOUT, "I")
+class SetLayout(FixedRecord):
+    layout: int
+
+
+@fixed_record(RecordType.SETTEXTJUSTIFICATION, "ii")
+class SetTextJustification(FixedRecord):
+    break_extra: int
+    break_count: int

@@ -2,7 +2,7 @@
 
 import struct
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from ..binary import FormatError, Reader, pack
 from ..constants import ETO_NO_RECT, ETO_PDY
@@ -73,7 +73,7 @@ class ExtTextOutRecord(OffsetRecord):
         return struct.unpack(f"<{count}i", self.record_bytes(self.dx_offset, 4 * count))
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         *bounds, mode, ex_scale, ey_scale, x, y, chars, string_offset, options = reader.unpack("4iIffiiIII")
         rectangle = dx_offset = None
         if reader.remaining >= 20:
@@ -165,7 +165,7 @@ class PolyTextOutRecord(OffsetRecord):
         return struct.unpack(f"<{count}i", self.record_bytes(entry.dx_offset, 4 * count))
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         *bounds, mode, ex_scale, ey_scale, count = reader.unpack("4iIffI")
         if count > reader.remaining // EmrText.SIZE:
             raise FormatError("Invalid string count")
@@ -229,7 +229,7 @@ class SmallTextOut(Record):
         return result + self.text + padding
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         x, y, chars, options, mode, ex_scale, ey_scale = reader.unpack("iiIIIff")
         bounds = None if options & ETO_NO_RECT else reader.unpack("4i")
         text = reader.take(chars * (1 if options & SMALLTEXT_TYPE_ANSI else 2))

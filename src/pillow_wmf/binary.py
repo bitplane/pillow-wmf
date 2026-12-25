@@ -1,6 +1,7 @@
 """Bounded little-endian IO and errors shared by graphics codecs."""
 
 import struct
+from typing import Any
 
 from .limits import Limits as Limits
 
@@ -37,7 +38,7 @@ def check_size(data: bytes, limits: Limits) -> None:
 class Reader:
     def __init__(self, data: bytes):
         self.data = data
-        self.position = 0
+        self.position: int = 0
 
     @property
     def remaining(self) -> int:
@@ -50,7 +51,7 @@ class Reader:
         self.position += size
         return self.data[start : self.position]
 
-    def unpack(self, fmt: str) -> tuple:
+    def unpack(self, fmt: str) -> tuple[Any, ...]:
         return struct.unpack("<" + fmt, self.take(struct.calcsize("<" + fmt)))
 
     def rest(self) -> bytes:
@@ -61,7 +62,7 @@ class FieldError(ValueError):
     """A number doesn't fit the field that a file has for it."""
 
 
-def pack(fmt: str, *values) -> bytes:
+def pack(fmt: str, *values: Any) -> bytes:
     try:
         return struct.pack("<" + fmt, *values)
     except (struct.error, OverflowError) as error:

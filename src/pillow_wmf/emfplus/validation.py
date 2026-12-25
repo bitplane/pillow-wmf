@@ -23,6 +23,7 @@ from math import isfinite
 from operator import xor
 from struct import unpack_from
 
+from ..emf.file import Metafile
 from ..emf.plus_header import plus_header, version_accepted
 from ..wmf import loader as wmf_loader
 from .brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
@@ -67,7 +68,7 @@ PIXEL_FORMATS = frozenset(PixelFormat) - {PixelFormat.UNDEFINED} | {0x00021810, 
 LINE_JOINS = frozenset(LineJoin)
 
 
-def file_header(metafile) -> Header | None:
+def file_header(metafile: Metafile) -> Header | None:
     """The EMF+ header that makes GDI+ play an ``emf.Metafile`` as EMF+, or None."""
     header = plus_header(metafile)
     return header and Header(**header._asdict())

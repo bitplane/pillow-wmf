@@ -1,7 +1,7 @@
 """Bitmap transfer envelopes; BitmapData explicitly preserves opaque pixels."""
 
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from .binary import FormatError, Reader, pack
 from .constants import RecordType
@@ -63,7 +63,7 @@ class Blit(Record):
         return function
 
     @classmethod
-    def read(cls, reader: Reader, function: int):
+    def read(cls, reader: Reader, function: int) -> Self:
         without_source = reader.remaining // 2 == function >> 8
         rop = reader.unpack("I")[0]
         dimensions = {}
@@ -159,7 +159,7 @@ class SetDibToDev(Record):
         )
 
     @classmethod
-    def read(cls, reader: Reader, function: int):
+    def read(cls, reader: Reader, function: int) -> Self:
         usage, scans, start, src_y, src_x, height, width, y, x = reader.unpack("9H")
         return cls(
             x,
@@ -210,7 +210,7 @@ class StretchDib(Record):
         ) + (b"" if self.source is None else self.source.data)
 
     @classmethod
-    def read(cls, reader: Reader, function: int):
+    def read(cls, reader: Reader, function: int) -> Self:
         if reader.remaining < 30:  # Playback's minimum, beyond the 22 fixed bytes.
             raise FormatError("Truncated StretchDIB record")
         rop, usage, src_height, src_width, src_y, src_x, height, width, y, x = reader.unpack("IH8h")

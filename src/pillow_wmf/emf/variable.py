@@ -2,7 +2,7 @@
 
 import struct
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from ..binary import FormatError, Reader, pack
 from ..points import PointArray, pack_points
@@ -46,7 +46,7 @@ class PointsRecord(Record):
         return pack("4iI", *self.bounds, len(self.points)) + pack_points(self.points, self.point_format)
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         *bounds, count = reader.unpack("4iI")
         points = read_points(reader, count, cls.point_format)
         return cls(tuple(bounds), points, trailing=reader.rest())
@@ -69,7 +69,7 @@ class PolyPointsRecord(Record):
         )
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         *bounds, count, total = reader.unpack("4iII")
         if count > reader.remaining // 4:
             raise FormatError("Invalid figure count")
@@ -104,7 +104,7 @@ class PolyDrawRecord(Record):
         )
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         *bounds, count = reader.unpack("4iI")
         size = struct.calcsize(cls.point_format)
         if count > reader.remaining // (size + 1):
@@ -115,27 +115,108 @@ class PolyDrawRecord(Record):
         return cls(tuple(bounds), points, types, padding, trailing=reader.rest())
 
 
-def _poly(name, kind, base, point_format):
-    cls = type(name, (base,), {"kind": kind, "point_format": point_format, "__module__": __name__})
-    return register(dataclass(frozen=True)(cls))
+@register
+@dataclass(frozen=True)
+class PolyBezier(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYBEZIER
 
 
-PolyBezier = _poly("PolyBezier", RecordType.POLYBEZIER, PointsRecord, "ii")
-Polygon = _poly("Polygon", RecordType.POLYGON, PointsRecord, "ii")
-Polyline = _poly("Polyline", RecordType.POLYLINE, PointsRecord, "ii")
-PolyBezierTo = _poly("PolyBezierTo", RecordType.POLYBEZIERTO, PointsRecord, "ii")
-PolylineTo = _poly("PolylineTo", RecordType.POLYLINETO, PointsRecord, "ii")
-PolyPolyline = _poly("PolyPolyline", RecordType.POLYPOLYLINE, PolyPointsRecord, "ii")
-PolyPolygon = _poly("PolyPolygon", RecordType.POLYPOLYGON, PolyPointsRecord, "ii")
-PolyDraw = _poly("PolyDraw", RecordType.POLYDRAW, PolyDrawRecord, "ii")
-PolyBezier16 = _poly("PolyBezier16", RecordType.POLYBEZIER16, PointsRecord, "hh")
-Polygon16 = _poly("Polygon16", RecordType.POLYGON16, PointsRecord, "hh")
-Polyline16 = _poly("Polyline16", RecordType.POLYLINE16, PointsRecord, "hh")
-PolyBezierTo16 = _poly("PolyBezierTo16", RecordType.POLYBEZIERTO16, PointsRecord, "hh")
-PolylineTo16 = _poly("PolylineTo16", RecordType.POLYLINETO16, PointsRecord, "hh")
-PolyPolyline16 = _poly("PolyPolyline16", RecordType.POLYPOLYLINE16, PolyPointsRecord, "hh")
-PolyPolygon16 = _poly("PolyPolygon16", RecordType.POLYPOLYGON16, PolyPointsRecord, "hh")
-PolyDraw16 = _poly("PolyDraw16", RecordType.POLYDRAW16, PolyDrawRecord, "hh")
+@register
+@dataclass(frozen=True)
+class Polygon(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYGON
+
+
+@register
+@dataclass(frozen=True)
+class Polyline(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYLINE
+
+
+@register
+@dataclass(frozen=True)
+class PolyBezierTo(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYBEZIERTO
+
+
+@register
+@dataclass(frozen=True)
+class PolylineTo(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYLINETO
+
+
+@register
+@dataclass(frozen=True)
+class PolyPolyline(PolyPointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYPOLYLINE
+
+
+@register
+@dataclass(frozen=True)
+class PolyPolygon(PolyPointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYPOLYGON
+
+
+@register
+@dataclass(frozen=True)
+class PolyDraw(PolyDrawRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYDRAW
+
+
+@register
+@dataclass(frozen=True)
+class PolyBezier16(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYBEZIER16
+    point_format: ClassVar[str] = "hh"
+
+
+@register
+@dataclass(frozen=True)
+class Polygon16(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYGON16
+    point_format: ClassVar[str] = "hh"
+
+
+@register
+@dataclass(frozen=True)
+class Polyline16(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYLINE16
+    point_format: ClassVar[str] = "hh"
+
+
+@register
+@dataclass(frozen=True)
+class PolyBezierTo16(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYBEZIERTO16
+    point_format: ClassVar[str] = "hh"
+
+
+@register
+@dataclass(frozen=True)
+class PolylineTo16(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYLINETO16
+    point_format: ClassVar[str] = "hh"
+
+
+@register
+@dataclass(frozen=True)
+class PolyPolyline16(PolyPointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYPOLYLINE16
+    point_format: ClassVar[str] = "hh"
+
+
+@register
+@dataclass(frozen=True)
+class PolyPolygon16(PolyPointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYPOLYGON16
+    point_format: ClassVar[str] = "hh"
+
+
+@register
+@dataclass(frozen=True)
+class PolyDraw16(PolyDrawRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYDRAW16
+    point_format: ClassVar[str] = "hh"
 
 
 @register
@@ -159,7 +240,7 @@ class Comment(Record):
         return pack("I", len(self.data)) + self.data + alignment_padding(len(self.data), self.padding)
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         size = reader.unpack("I")[0]
         data = reader.take(size)
         padding = default_padding(reader.take(min(-size % 4, reader.remaining)))
@@ -179,7 +260,7 @@ class ExtSelectClipRgn(Record):
         return pack("II", len(self.region), self.mode) + self.region
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         size, mode = reader.unpack("II")
         return cls(mode, reader.take(size), trailing=reader.rest())
 
@@ -196,7 +277,7 @@ class CreatePalette(Record):
         return pack("IHH", self.object_index, self.version, len(self.entries)) + pack_palette_entries(self.entries)
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         object_index, version, count = reader.unpack("IHH")
         return cls(object_index, read_palette_entries(reader, count), version, trailing=reader.rest())
 
@@ -213,7 +294,7 @@ class SetPaletteEntries(Record):
         return pack("III", self.object_index, self.start, len(self.entries)) + pack_palette_entries(self.entries)
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         object_index, start, count = reader.unpack("III")
         return cls(object_index, start, read_palette_entries(reader, count), trailing=reader.rest())
 
@@ -236,7 +317,7 @@ class ExtCreateFontIndirectW(Record):
         return pack("I", self.object_index) + self.font.to_bytes() + self.extension
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         object_index = reader.unpack("I")[0]
         font = LogFont.read(reader)
         return cls(object_index, font, reader.rest())
@@ -270,7 +351,7 @@ class Eof(Record):
         return body + pack("I", size_last)
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         count, offset = reader.unpack("II")
         rest = reader.rest()
         if len(rest) < 4:
@@ -300,7 +381,7 @@ class RegionRecord(Record):
         return prefix + pack(self.region_layout, *values) + self.region
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         *bounds, size = reader.unpack("4iI")
         values = dict(zip(cls.region_fields, reader.unpack(cls.region_layout), strict=True))
         return cls(bounds=tuple(bounds), region=reader.take(size), **values, trailing=reader.rest())
@@ -385,7 +466,7 @@ class GradientFill(Record):
         )
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         *bounds, vertex_count, shape_count, mode = reader.unpack("4iIII")
         if vertex_count > reader.remaining // 16:
             raise FormatError("Invalid vertex count")

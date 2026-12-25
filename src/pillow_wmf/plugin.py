@@ -4,6 +4,7 @@ Pillow's own plugin has one stub, and one name, for both.
 """
 
 from functools import partial
+from typing import TYPE_CHECKING
 
 from PIL import Image, ImageFile
 from PIL._util import DeferredError
@@ -12,12 +13,15 @@ from . import wrapped
 from .binary import ResourceLimitError
 from .emf import loader as emf_loader
 from .gdi import UnsupportedOperation
-from .limits import DEFAULT_LIMITS
+from .limits import DEFAULT_LIMITS, Limits
 from .picture_size import NaturalSize, chosen_size
 from .playback import PlaybackError, PlaybackMode
 from .rendering import draw
 from .wmf import FormatError
 from .wmf import loader as wmf_loader
+
+if TYPE_CHECKING:
+    from .text import FontCollection
 
 
 class WmfImageFile(ImageFile.ImageFile):
@@ -90,15 +94,15 @@ class WmfImageFile(ImageFile.ImageFile):
     def load(
         self,
         *,
-        size=None,
-        dpi=None,
-        fonts=None,
-        playback=None,
-        background=None,
-        transparent=None,
-        gdiplus_version=None,
-        limits=None,
-    ):
+        size: tuple[int, int] | None = None,
+        dpi: float | tuple[float, float] | None = None,
+        fonts: "FontCollection | None" = None,
+        playback: PlaybackMode | str | None = None,
+        background: str | tuple[int, ...] | None = None,
+        transparent: bool | None = None,
+        gdiplus_version: int | None = None,
+        limits: Limits | None = None,
+    ) -> "Image.core.PixelAccess | None":
         """Rasterize once; choose size or placement DPI before the first load.
 
         The default size of a WMF with a placeable header is its bounds at 72

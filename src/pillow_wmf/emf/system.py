@@ -5,7 +5,7 @@ DC, or depend on device resources outside the metafile.
 """
 
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from ..binary import FormatError, Reader, pack
 from ..raster_state import LOGCOLORSPACEA_SIZE, LOGCOLORSPACEW_SIZE
@@ -28,7 +28,7 @@ class CreateColorSpace(Record):
         return pack("I", self.object_index) + self.color_space
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         return cls(reader.unpack("I")[0], reader.take(LOGCOLORSPACEA_SIZE), trailing=reader.rest())
 
 
@@ -47,7 +47,7 @@ class CreateColorSpaceW(Record):
         return pack("I", self.object_index) + self.color_space + pack("II", self.flags, len(self.data)) + self.data
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         object_index = reader.unpack("I")[0]
         color_space = reader.take(LOGCOLORSPACEW_SIZE)
         flags, size = reader.unpack("II")
@@ -66,7 +66,7 @@ class ProfileRecord(Record):
         return pack("III", self.flags, len(self.name), len(self.data)) + self.name + self.data
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         flags, name_size, data_size = reader.unpack("III")
         return cls(flags, reader.take(name_size), reader.take(data_size), trailing=reader.rest())
 
@@ -96,7 +96,7 @@ class ColorMatchToTargetW(Record):
         return pack("IIII", self.action, self.flags, len(self.name), len(self.data)) + self.name + self.data
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         action, flags, name_size, data_size = reader.unpack("IIII")
         return cls(action, flags, reader.take(name_size), reader.take(data_size), trailing=reader.rest())
 
@@ -111,7 +111,7 @@ class GlsRecord(Record):
         return pack("I", len(self.data)) + self.data
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         return cls(reader.take(reader.unpack("I")[0]), trailing=reader.rest())
 
 
@@ -126,7 +126,7 @@ class GlsBoundedRecord(Record):
         return pack("4iI", *self.bounds, len(self.data)) + self.data
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         *bounds, size = reader.unpack("4iI")
         return cls(tuple(bounds), reader.take(size), trailing=reader.rest())
 
@@ -143,7 +143,7 @@ class PixelFormat(Record):
         return self.descriptor
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         return cls(reader.take(PIXELFORMATDESCRIPTOR_SIZE), trailing=reader.rest())
 
 
@@ -156,7 +156,7 @@ class EscapeRecord(Record):
         return pack("iI", self.escape, len(self.data)) + self.data
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         escape, size = reader.unpack("iI")
         return cls(escape, reader.take(size), trailing=reader.rest())
 
@@ -185,7 +185,7 @@ class NamedEscape(Record):
         return pack("iII", self.escape, len(self.driver), len(self.data)) + self.driver + self.data
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         escape, driver_size, data_size = reader.unpack("iII")
         return cls(escape, reader.take(driver_size), reader.take(data_size), trailing=reader.rest())
 
@@ -205,7 +205,7 @@ class SetLinkedUFIs(Record):
         return pack("I", len(self.fonts)) + b"".join(pack("2I", *font) for font in self.fonts) + self.reserved
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         count = reader.unpack("I")[0]
         if count > reader.remaining // 8:
             raise FormatError("Invalid linked font count")

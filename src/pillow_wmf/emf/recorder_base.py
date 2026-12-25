@@ -12,8 +12,8 @@ from ..clip import ClipRegion
 from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, STOCK_OBJECT
 from ..execution import CREATED_KINDS
 from ..font_requests import FontsWhenNeeded, no_fonts, ready
-from ..gdi import Call, Handle
-from ..limits import DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
+from ..gdi import Call, Handle, PreparedCall, UnsupportedOperation
+from ..limits import Limits
 from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, enlarged, rounded
 from ..numeric import float32, trunc_div
 from ..objects import PlayedSource
@@ -28,6 +28,7 @@ from .recorder_bounds import clipped_box, region_pixels, united
 from .recorder_paths import follow_path
 from .recorder_state import RecordedObject, RecordingState, Rect
 from .recorder_state_records import STATE_RECORDS, placed_record, shifted_origin, shifted_viewport, written_reading
+from .records import Record, UnknownRecord
 
 if TYPE_CHECKING:
     from ..text import FontCollection
@@ -121,7 +122,7 @@ class RecorderBase(TraceContext):
         fonts: "FontCollection | None" = None,
         as_windows: bool = False,
         page_width: int | None = None,
-    ):
+    ) -> None:
         check_options(device=device, fonts=fonts, page_width=page_width)
         super().__init__(trace_calls=trace_calls)
         self._as_windows = as_windows
@@ -139,18 +140,21 @@ class RecorderBase(TraceContext):
         self.fonts = fonts
         self.device = device
         self.micrometres = device.micrometres
-        self.records: list = []
+        self.records: list[Record | UnknownRecord] = []
         mapping = Mapping.pixels(device=device)
         mapping.surface_width = device.pixels[0] if page_width is None else page_width
         self._state = RecordingState(mapping)
         if device.printer:
             self._state.font_index = STOCK_OBJECT | DEVICE_DEFAULT_FONT
-        # What changing the clip region may cost.
-        self._budget = GeometryBudget.for_picture(
-            *device.pixels, DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_PAINTED_PIXELS
-        )
+        self.hold_to(self.limits)
+        self._budget.memory = None  # What a program draws itself may take what it likes.
         self._recent = Recent()
         self._turned_pixels = lru_cache(4)(region_pixels)  # A loop often sets the same large clip rectangle again.
+
+    def hold_to(self, limits: Limits) -> None:
+        """Set what a file that is about to be played here may cost."""
+        self.limits = limits
+        self._budget = GeometryBudget.within(limits, *self.device.pixels)  # For changes of the clip region.
 
     @property
     def fonts(self) -> "FontCollection":
@@ -160,7 +164,7 @@ class RecorderBase(TraceContext):
     def fonts(self, fonts: "FontCollection | None") -> None:
         self._given_fonts = fonts if fonts is not None else FontsWhenNeeded(no_fonts)
 
-    def copy_record(self, record) -> bool:
+    def copy_record(self, record: Record | UnknownRecord) -> bool:
         if self._as_windows:
             self._check_usable()
             self._budget.grow(len(record.to_bytes()))
@@ -177,7 +181,18 @@ class RecorderBase(TraceContext):
             del self.records[count:]
             self._state, self._saved[:] = state, saved
 
-    def prepare(self, call: Call):
+    @contextmanager
+    def attempt(self) -> Iterator[None]:
+        """Take back what is recorded within if it is refused, with the objects that it made and deleted."""
+        count, state, saved, live = len(self.records), self._state, list(self._saved), dict(self._live)
+        try:
+            yield
+        except UnsupportedOperation:
+            del self.records[count:]
+            self._state, self._saved[:], self._live = state, saved, live
+            raise
+
+    def prepare(self, call: Call) -> PreparedCall:
         token = super().prepare(call)
         state = self._state.snapshot()
         try:

@@ -175,7 +175,7 @@ class Recoloring:
     pens: "Recoloring | None" = None
     texts: "Recoloring | None" = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         for name in ("matrix", "gray_matrix"):
             if (value := getattr(self, name)) is not None:
                 object.__setattr__(self, name, _matrix(name, value))

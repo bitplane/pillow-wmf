@@ -1,7 +1,6 @@
 """What a WMF has drawn before a record that copies a part of it."""
 
 from ..bitmap import RGBBitmap, encode_dib24
-from ..limits import Limits
 from ..wmf.conversion_ground import Ground
 from ..wmf.player import Playback
 
@@ -16,15 +15,15 @@ class WindowsGround(Ground):
     is the place of the one that plays.
     """
 
-    def __init__(self, metafile, size, prepare, *, fonts):
-        super().__init__(metafile, size, limits=Limits(), fonts=fonts)
+    def __init__(self, metafile, size, prepare, *, limits, fonts):
+        super().__init__(metafile, size, limits=limits, fonts=fonts)
         self.prepare = prepare
         self.index = 0
         self.left = COPIED_BITMAPS * self.limits.max_bitmap_pixels
 
     def _started(self, context):
         self.prepare(context)
-        return Playback(self.metafile, context)
+        return Playback(self.metafile, context, limits=self.limits)
 
     def copied(self, a):
         """The arguments of a copy of the picture itself with a bitmap of what it copies, or None if that isn't known."""

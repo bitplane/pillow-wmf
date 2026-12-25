@@ -123,7 +123,7 @@ class ReferenceDevice:
     micrometres: tuple[int, int] | None = None
     printer: bool = False
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         for name in ("pixels", "millimetres"):
             try:
                 SIZE(getattr(self, name))

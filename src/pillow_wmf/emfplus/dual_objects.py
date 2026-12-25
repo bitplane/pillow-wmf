@@ -63,11 +63,11 @@ class ObjectPlaces:
 
     def use(self, record: Record) -> tuple[Record, ...]:
         """A record with the new identifiers, after the objects that have to be stored again for it."""
-        again, changed = [], {}
-        for name, index in references(record).items():
+        named, again, changed = references(record), [], {}
+        if self._moved and not self._records.keys() >= set(named.values()):
+            raise NoRecords("an object that the file lacks")
+        for name, index in named.items():
             if index not in self._records:
-                if self._moved:
-                    raise NoRecords("an object that the file lacks")
                 continue
             if self._holds(index):
                 self._slots.move_to_end(self._places[index])
