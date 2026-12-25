@@ -6,6 +6,9 @@ the objects in force. ``dual`` makes a dual file of one with EMF+ records only.
 GDI+ draws the fallback as it draws on any device context, so the calls go to
 an ``emf.Recorder``, which writes what GDI does when it records them. A drawing
 that this cannot repeat is refused.
+
+The state of that device context is in ``dual_canvas``. What draws on it is in
+``dual_fills``, ``dual_strokes``, ``dual_pictures`` and ``dual_text``.
 """
 
 from collections.abc import Iterable
@@ -216,9 +219,6 @@ class Fallback(Texts, Pictures):
         drawing.DrawImage: _image,
         drawing.DrawImagePoints: _image,
     }
-
-
-# Whole files
 
 
 def _surface(header: EmfHeader) -> Box:
