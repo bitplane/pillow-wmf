@@ -47,10 +47,12 @@ def test_font_build_matches_packaged_bytes(load_script):
     from pillow_wmf import FontFace
 
     root = Path(__file__).resolve().parents[2]
-    build = load_script("build-font.py")["build_font"]
+    script = load_script("build-font.py")
     source = (root / "src/fonts/NotoSansSymbols2-Regular.ttf").read_bytes()
     metrics = (root / "src/fonts/wingdings-metrics.txt").read_text()
-    assert build(source, metrics) == FontFace.bundled_wingdings().data
+    assert script["build_font"](source, metrics) == FontFace.bundled_wingdings().data
+    source, metrics = script["SYMBOL_SOURCE"].read_bytes(), script["SYMBOL_METRICS"].read_text()
+    assert script["build_symbol"](source, metrics) == FontFace.bundled_symbol().data
 
 
 def test_resource_limit_error_is_exported():

@@ -57,7 +57,7 @@ from .shaping import ArabicShaper
 from .smoothing import CLEARTYPE_ROWS
 from .stem_hints import StemHints
 from .strikes import lent_sizes, strike_sizes
-from .symbol import WINDOWS_SYMBOL_BYTES, fitted_symbol
+from .symbol import WINDOWS_SYMBOL_BYTES
 from .text_math import glyph_rotation
 from .transformed_font import TransformedFont, device_box, fills_outlines, pixels_per_em
 from .vertical_face import VERTICAL_CODEPAGES, TurnedExtents, TurnedGlyphs, vertical_feature
@@ -528,7 +528,7 @@ class FontFace:
     @classmethod
     def bundled_symbol(cls) -> "FontFace":
         """Wine's Symbol face with the measures of Windows' one, retaining its legacy symbol cmap."""
-        face = cls(fitted_symbol())
+        face = cls(files("pillow_wmf").joinpath("fonts", "symbol", "PillowWMFSymbol.ttf").read_bytes())
         face.cmap = {0xF000 | byte: face.cmap[0xF000 | byte] for byte in WINDOWS_SYMBOL_BYTES}
         return face
 

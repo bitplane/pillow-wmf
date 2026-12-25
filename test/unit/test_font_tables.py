@@ -21,7 +21,7 @@ FONTS = Path(__file__).parents[1] / "fonts"
 PACKAGED = Path(tables.__file__).parent / "fonts"
 OUTLINES = (
     *sorted(FONTS.glob("*.[ot]tf")),
-    PACKAGED / "symbol/symbol.ttf",
+    PACKAGED / "symbol/PillowWMFSymbol.ttf",
     PACKAGED / "liberation/LiberationSans-Regular.ttf",
 )
 

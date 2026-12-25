@@ -1,6 +1,7 @@
 """Legacy Symbol mapping stays in the face, not an approximate Unicode alias."""
 
 import hashlib
+import runpy
 from dataclasses import replace
 from importlib.resources import files
 from io import BytesIO
@@ -18,7 +19,10 @@ from pillow_wmf import (
     SystemFontCollection,
     render,
 )
-from pillow_wmf.symbol import AVERAGE_WIDTH, STRAIGHT_PIECES, WINDOWS_SYMBOL_BYTES, symbol_metrics
+from pillow_wmf.symbol import WINDOWS_SYMBOL_BYTES
+
+BUILD = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/build-font.py"))
+AVERAGE_WIDTH, STRAIGHT_PIECES = BUILD["AVERAGE_WIDTH"], BUILD["STRAIGHT_PIECES"]
 
 
 @pytest.fixture(scope="module")
@@ -28,12 +32,17 @@ def symbol():
 
 def test_upstream_font_source_and_licence_are_packaged(symbol):
     root = files("pillow_wmf").joinpath("fonts", "symbol")
-    packaged = root.joinpath("symbol.ttf").read_bytes()
-    assert hashlib.sha256(packaged).hexdigest() == "d79da0fbd9a9f3cf806059bb1f2c9d7ce43dd9e3e4c7d4dcc5d9f2759b81196f"
+    upstream = Path(__file__).resolve().parents[2] / "src/fonts/symbol.ttf"
+    assert (
+        hashlib.sha256(upstream.read_bytes()).hexdigest()
+        == "d79da0fbd9a9f3cf806059bb1f2c9d7ce43dd9e3e4c7d4dcc5d9f2759b81196f"
+    )
     assert "SplineFontDB:" in root.joinpath("symbol.sfd").read_text()
     assert "Generate" in root.joinpath("genttf.ff").read_text()
     assert "GNU LESSER GENERAL PUBLIC LICENSE" in root.joinpath("COPYING.LIB").read_text()
     assert symbol.family == "Symbol" and symbol.symbol
+    with TTFont(BytesIO(symbol.data)) as font:
+        assert font["name"].getDebugName(10).startswith("Changed for pillow-wmf")
 
 
 def test_repertoire_matches_native_defined_slots_not_postscript_extensions(symbol):
@@ -59,10 +68,9 @@ def test_symbol_byte_positions_identify_greek_and_equation_pieces(symbol, charse
 @pytest.fixture(scope="module")
 def tables(symbol):
     """The stand-in's tables, the glyph of each byte, and the measures of Windows' Symbol."""
-    folder = files("pillow_wmf").joinpath("fonts", "symbol")
     with TTFont(BytesIO(symbol.data)) as font:
         glyphs = {code & 0xFF: font["glyf"][name] for code, name in font["cmap"].getcmap(3, 0).cmap.items()}
-        yield font, glyphs, symbol_metrics(folder.joinpath("symbol-metrics.txt").read_text())
+        yield font, glyphs, BUILD["symbol_metrics"](BUILD["SYMBOL_METRICS"].read_text())
 
 
 def test_every_character_has_the_advance_and_the_box_of_windows_symbol(symbol, tables):
