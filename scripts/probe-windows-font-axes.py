@@ -32,7 +32,7 @@ from pathlib import Path
 from axis_cases import BARE, NAMED, POSTSCRIPT, extension, logfont, metafile, requests
 from axis_font import BARE_PATH, FONT_PATH, variable_font
 from emfplus_fonts import installed_fonts
-from style_font import CURVED, DRAWN, FOLDER, FONTS, STATIC, style_font
+from style_font import BENDS, CURVED, DRAWN, FOLDER, FONTS, STATIC, style_font
 from windows_wmf_render import (
     HANDLE,
     HANDLE_OUT,
@@ -406,7 +406,7 @@ def styles(output, add, gdi):
         if key != "carried":
             paths[key] = output / f"{key}.{'otf' if font.postscript else 'ttf'}"
             paths[key].write_bytes(style_font(key))
-    installed = FOLDER / "styles.ttf", FOLDER / "styles.otf", *map(paths.get, (*STATIC, "curved-weights"))
+    installed = FOLDER / "styles.ttf", FOLDER / "styles.otf", *map(paths.get, (*STATIC, *BENDS, "curved-weights"))
     try:
         with installed_fonts(installed):
             gdiplus_styles()

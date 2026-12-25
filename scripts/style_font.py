@@ -8,7 +8,7 @@ the public domain under CC0 1.0.
 text move and grow with the weight. Alef and dal are the A and the B again, nearer to each other the heavier they are.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from pathlib import Path
 
@@ -76,6 +76,9 @@ class Styled:
     # Characters that have the glyphs of others, and the size of the em, to which the measures here are scaled.
     alike: dict = field(default_factory=dict)
     units: int = 1000
+    # What ``avar`` makes of the normalized places on an axis, and which places on all axes it moves together, and where to.
+    bends: dict = field(default_factory=dict)
+    joint: tuple = ()
 
 
 FONTS = {
@@ -361,8 +364,69 @@ SEVERAL = {
     "thrice": several("Thrice", 400, 450, 500, 600, 700),
     "limit": several("Limit", 400, 540, 551),
 }
-FONTS |= WEIGHTS | SEPARATE | CONTRARY | SLANTED | SEVERAL
-SHEETS = "styles.ttf", "styles.otf", *WEIGHTS, *SEPARATE, *CONTRARY, *SLANTED
+# Weights at which an advance tells to how many bits the place on the axis is kept, before and after it is bent.
+FINE = 110.5, 112.5, 130.5, 154.5, 177.5, 253, 349, 373, 420, 444, 556, 626, 682, 726, 766, 794, 842
+BENT = {"wght": {-1: -1, -0.6: -0.2, 0: 0, 0.4: 0.7, 1: 1}, "wdth": {-1: -1, -0.5: -0.9, 0: 0, 0.3: 0.15, 1: 1}}
+
+
+def bent(family, bends, *weights_, **more):
+    """A font with a style for each of these weights, whose weight axis is bent."""
+    names = {weight: NAMES.get(weight, f"W{weight:g}".replace(".", "x")) for weight in weights_}
+    places = [
+        plain(400, "Regular", 700) if weight == 400 else {"value": weight, "name": name}
+        for weight, name in names.items()
+    ]
+    instances = {name: (weight,) for weight, name in names.items()}
+    return Styled(f"Styles {family}", instances, {"wght": places}, bends={"wght": bends}, **more)
+
+
+# Those of the sheets, with outlines of either kind.
+DRAWN_BENT = {
+    "bends.ttf": replace(FONTS["styles.ttf"], family="Pillow WMF Bends", bends=BENT),
+    "bends.otf": replace(FONTS["styles.otf"], family="Pillow WMF CFF2 Bends", bends=BENT),
+}
+ALL = 400, 100, 200, 300, 450, 500, 600, 700, 800, 900
+BENDS = {
+    "bent": bent("Bent", BENT["wght"], *ALL),
+    "bent-curves": bent("Bent PS", BENT["wght"], *ALL, postscript=True),
+    "bent-fine": bent("Bent Fine", BENT["wght"], 400, *FINE),
+    # Maps that leave out what the format asks for: the ends, the default, or all but one place. One has ends elsewhere,
+    # one goes back, and one has no places.
+    "bent-inner": bent("Bent Inner", {-0.6: -0.2, 0: 0, 0.4: 0.7}, *ALL),
+    "bent-low": bent("Bent Low", {-0.6: -0.8, 0: 0, 0.4: 0.2}, *ALL),
+    "bent-lone": bent("Bent Lone", {0.4: 0.7}, *ALL),
+    "bent-default": bent("Bent Default", {-1: -1, -0.6: -0.2, 0.4: 0.7, 1: 1}, *ALL),
+    "bent-moved": bent("Bent Moved", {-1: -1, 0: 0.2, 1: 1}, *ALL),
+    "bent-short": bent("Bent Short", {-1: -0.5, 0: 0, 1: 0.6}, *ALL),
+    "bent-back": bent("Bent Back", {-1: -1, -0.5: -0.9, -0.25: -0.1, 0: 0, 0.4: 0.8, 0.8: 0.3, 1: 1}, *ALL),
+    "bent-none": bent("Bent None", {}, *ALL),
+    "bent-width": Styled(
+        "Styles Bent Width",
+        {"Regular": (100, 400), "Bold": (100, 700), "Condensed": (60, 400), "Wide": (150, 300)},
+        {"wdth": [WIDTHS[0], WIDTHS[1], {"value": 150, "name": "Wide"}], "wght": weights(300, 400, 700)},
+        (WIDTH, WEIGHT),
+        bends=BENT,
+    ),
+    # Version 2, where the place on one axis moves that on the other: heavier is wider, and wider is lighter.
+    "bent-joint": Styled(
+        "Styles Bent Joint",
+        {
+            "Regular": (100, 400),
+            "Bold": (100, 700),
+            "Condensed": (60, 400),
+            "Wide": (150, 400),
+            "Wide Bold": (150, 700),
+        },
+        {"wdth": [WIDTHS[0], WIDTHS[1], {"value": 150, "name": "Wide"}], "wght": weights(400, 700)},
+        (WIDTH, WEIGHT),
+        bends=BENT,
+        joint=(((100, 900), (160, 900)), ((200, 400), (200, 250)), ((200, 900), (200, 700))),
+    ),
+}
+BENDS["bent-inner-curves"] = replace(BENDS["bent-inner"], family="Styles Inner PS", postscript=True)
+BENDS["bent-joint-curves"] = replace(BENDS["bent-joint"], family="Styles Joint PS", postscript=True)
+FONTS |= WEIGHTS | SEPARATE | CONTRARY | SLANTED | SEVERAL | BENDS | DRAWN_BENT
+SHEETS = "styles.ttf", "styles.otf", *WEIGHTS, *SEPARATE, *CONTRARY, *SLANTED, *DRAWN_BENT
 FOLDER = Path(__file__).resolve().parents[1] / "test/fonts"
 DRAWN, CURVED = (FONTS[name].family for name in SHEETS[:2])
 KERNING = """
@@ -416,9 +480,16 @@ def _bytes(font):
 def style_font(key):
     """The bytes of one of ``FONTS`` or ``STATIC``."""
     from fontTools import varLib
-    from fontTools.designspaceLib import AxisDescriptor, DesignSpaceDocument, InstanceDescriptor, SourceDescriptor
+    from fontTools.designspaceLib import (
+        AxisDescriptor,
+        AxisMappingDescriptor,
+        DesignSpaceDocument,
+        InstanceDescriptor,
+        SourceDescriptor,
+    )
     from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
     from fontTools.otlLib.builder import buildStatTable
+    from fontTools.ttLib import newTable
 
     styled, document = (FONTS | STATIC)[key], DesignSpaceDocument()
     if not styled.axes:
@@ -437,6 +508,9 @@ def style_font(key):
         instance.designLocation = dict(zip(axes, place, strict=True))
         instance.postScriptFontName = f"{styled.family}-{style}".replace(" ", "")
         document.addInstance(instance)
+    for places in styled.joint:
+        start, end = (dict(zip(axes, place, strict=True)) for place in places)
+        document.axisMappings.append(AxisMappingDescriptor(inputLocation=start, outputLocation=end))
     font, *_ = varLib.build(document)
     if "STAT" in font:
         del font["STAT"]
@@ -449,6 +523,10 @@ def style_font(key):
     for instance in font["fvar"].instances:
         if moved := styled.moved.get(font["name"].getDebugName(instance.subfamilyNameID)):
             instance.coordinates = dict(zip((axis[1] for axis in styled.axes), moved, strict=True))
+    if styled.bends:
+        if "avar" not in font:
+            font["avar"] = newTable("avar")
+        font["avar"].segments = {tag: styled.bends.get(tag, {}) for _, tag, _ in styled.axes}
     return _bytes(font)
 
 
