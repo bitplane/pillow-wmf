@@ -11,7 +11,7 @@ from io import BytesIO
 from pathlib import Path as FilePath
 
 import pytest
-from PIL import Image, ImageChops, ImageFilter
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from pillow_wmf import FontCollection, Metafile, emf, render
 from pillow_wmf.emf.bitmaps import StretchDIBits
@@ -35,6 +35,7 @@ from pillow_wmf.emfplus.constants import (
     PixelFormat,
     TextRenderingHint,
     UnitType,
+    WrapMode,
 )
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
 from pillow_wmf.emfplus.dual import NOTHING, Fallback
@@ -44,7 +45,7 @@ from pillow_wmf.emfplus.dual_objects import ObjectPlaces
 from pillow_wmf.emfplus.effects import RedEyeCorrection
 from pillow_wmf.emfplus.fixed import MultiplyWorldTransform, SetWorldTransform
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
-from pillow_wmf.emfplus.objects import Font, StringFormat
+from pillow_wmf.emfplus.objects import Font, ImageAttributes, StringFormat
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.player import comment_data
@@ -87,6 +88,11 @@ STARTS = (
         "facing-57": 1,
         "even-16": 57,
         "even-78": 53,
+        "veiled-14": 1,
+        "veiled-34": 60,
+        "veiled-49": 44,
+        "veiled-27": 1,
+        "held-245": 5,
     }
     | dict.fromkeys(("left-5", "left-7", "left-12", "left-14", "left-16"), 1)
 )
@@ -190,7 +196,6 @@ def test_a_part_of_a_metafile_has_the_transform_of_the_points_of_the_program(nam
         ("emf-state-color-space-unit", "with a colour space"),
         ("emf-scan-bands-unit", "with SetDIBitsToDevice for more lines than its bitmap has"),
         ("emf-state-color-match-unit", "whose playback fails"),
-        ("emfplus-antialias-borders", "transparent colours in a metafile"),
     ),
 )
 def test_what_windows_plays_otherwise_in_a_metafile_is_refused(name, message):
@@ -437,18 +442,6 @@ def test_a_turned_image_with_a_mirrored_source_is_beside_its_points():
     assert picture.bitmap_size == 392
 
 
-def metafile_image(draw, corners=(0, 0, 20, 20)):
-    """Draws a metafile image, whose own records ``draw`` makes, into a recorder."""
-    content = emf.Recorder()
-    draw(content)
-    image = MetafileImage(MetafileType.EMF, content.metafile().to_bytes())
-    return lambda recorder: recorder.draw_image(image, corners)
-
-
-def rectangle(content):
-    content.rectangle(0, 0, 10, 10)
-
-
 @pytest.mark.parametrize(
     ("draw", "message"),
     (
@@ -461,8 +454,6 @@ def rectangle(content):
             ),
             "red eyes corrected by what is in memory",
         ),
-        (metafile_image(rectangle, ((0, 0), (20, 5), (-5, 20))), "a metafile that is turned or mirrored"),
-        (metafile_image(rectangle, ((20, 0), (0, 0), (20, 20))), "a metafile that is turned or mirrored"),
     ),
 )
 def test_what_has_no_records_yet_is_refused(draw, message):
@@ -570,6 +561,42 @@ def test_the_pixels_of_enlarged_images_blend():
     # Further on they lose their opacity towards the edges.
     halves = [Image.frombytes("RGB", (100, 100), data).crop((12, 12, 40, 40)) for data in pictures(recorder)]
     assert max(high for _, high in ImageChops.difference(*halves).getextrema()) <= 16
+
+
+def apart(recorder):
+    """The mean difference of the two pictures, blurred, at a size where neither is stretched."""
+    images = [Image.frombytes("RGB", (101, 101), data) for data in pictures(recorder, size=(101, 101))]
+    difference = ImageChops.difference(*(image.filter(ImageFilter.BoxBlur(2)) for image in images))
+    return max(ImageStat.Stat(difference).mean)
+
+
+@pytest.mark.parametrize("wrap", (WrapMode.TILE, WrapMode.TILE_FLIP_XY, WrapMode.CLAMP))
+@pytest.mark.parametrize("place", ((10, 10, 80, 80), ((20, 10), (80, 20), (10, 70)), ((90, 10), (10, 10), (90, 90))))
+def test_what_attributes_put_beside_an_image_is_in_both_halves(wrap, place):
+    image = Bitmap.create(20, 20, PixelFormat.RGB_32BPP, struct.pack("<20I", *[0xFF0000] * 10, *[0xFF] * 10) * 20)
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    attributes = ImageAttributes(wrap, 0xFF00FF00)
+    recorder.draw_image(image, place, (-20, -20, 60, 60), attributes=attributes)
+    assert apart(recorder) < 10
+
+
+def test_slightly_enlarged_images_have_the_pixels_of_the_drawing():
+    image = Bitmap.create(8, 1, PixelFormat.RGB_32BPP, struct.pack("<8I", *[0xFF0000, 0xFF] * 4))
+    recorder = Recorder(dual=True)
+    recorder.draw_image(image, (10, 10, 24, 60))
+    record, *_ = (record for record in recorder.metafile().records if isinstance(record, StretchDIBits))
+    assert (record.src_width, record.src_height) == (24, 61)
+
+
+@pytest.mark.parametrize("corners", (((80, 10), (10, 10), (80, 80)), ((30, 10), (90, 30), (10, 70))))
+def test_a_turned_metafile_is_in_both_halves(corners):
+    content = emf.Recorder()
+    content.select_object(content.create_brush(0, 0xFF, 0))
+    content.rectangle(0, 0, 90, 90)
+    image = MetafileImage(MetafileType.EMF, content.metafile().to_bytes())
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.draw_image(image, corners)
+    assert apart(recorder) < 10
 
 
 @pytest.mark.parametrize(
