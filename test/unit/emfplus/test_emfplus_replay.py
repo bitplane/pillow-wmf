@@ -420,7 +420,7 @@ def test_a_dual_recorder_refuses_a_file_that_it_takes_as_an_image():
     file = finish(writer)
     recorder = recorder_like(file, dual=True, as_windows=True)
     play(file, recorder, rect=(0, 0, 8, 8))
-    with pytest.raises(UnsupportedOperation, match="a metafile with a colour space drawn as an image"):
+    with pytest.raises(UnsupportedOperation, match="colour space other than sRGB drawn as an image"):
         recorder.to_bytes()
 
 

@@ -2,7 +2,7 @@
 
 The drawings of emfplus_dual_metafile_cases.py come after them, and take files that those left.
 Only those in CHOSEN are recorded.
-Those of emfplus_dual_image_cases.py are the last.
+Those of emfplus_dual_image_cases.py and emfplus_dual_open_cases.py are the last.
 
 Each is recorded into a 128x128 metafile twice, as a dual file and as an
 EMF+-only one, and kept as CASE-dual.emf and CASE-only.emf in the output
@@ -18,6 +18,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 import emfplus_dual_image_cases  # noqa: F401
+import emfplus_dual_open_cases  # noqa: F401
 from emfplus_dual_cases import CASES, SIGNATURES, floats
 from emfplus_dual_metafile_cases import SHEETS, TEXTS
 from emfplus_fonts import FOLDER, STRING_FONTS, fonts_for, installed_fonts
@@ -29,10 +30,8 @@ FONTS = [ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf", *S
 KINDS = {"dual": 5, "only": 4}
 # The cases to record, by the name with or without its number. Later ones draw the files of earlier ones.
 CHOSEN = {
-    "unseen",
-    "inner",
-    "nested",
-    *("solid-ff000000-ellipse", "clear-0", "text-0", "metafile-1", "metafile-3", "metafile-7"),
+    "solid-ff000000-ellipse",
+    *("fonts", "fonts-image", "failed", "saved-failure", "failed-inside", "holder", "cut-inside", "bands", "insets"),
 }
 
 

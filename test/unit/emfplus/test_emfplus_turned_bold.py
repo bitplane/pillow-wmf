@@ -19,7 +19,9 @@ BOLD, ITALIC = 1, 2
 @pytest.fixture(scope="module")
 def fonts():
     folder = Path(__file__).resolve().parents[2] / "fonts"
-    return FontCollection([FontFace.from_path(folder / name) for name in ("cff.otf", "direction-curves.otf")])
+    return FontCollection(
+        [FontFace.from_path(folder / name) for name in ("cff.otf", "direction-curves.otf", "direction.otf")]
+    )
 
 
 def turn(degrees):
@@ -139,3 +141,19 @@ def test_large_mirrored_cleartype_letters_are_as_bold_as_windows(fonts):
     image = letter(fonts, BOLD | ITALIC, size=64, hint=CLEAR, matrix=matrix, **options)
     negative = ImageChops.invert(image.convert("RGB"))
     assert (negative.getbbox(), sum(ImageStat.Stat(negative).sum)) == ((57, 0, 76, 15), 119459)
+
+
+@pytest.mark.parametrize("text, pixels", [("abc", 286), ("def", 228), ("ghi", 205)])
+def test_large_letters_not_fitted_to_the_grid_paint_all_they_touch(fonts, text, pixels):
+    """As many pixels as Windows painted for three letters next to each other."""
+    options = {"size": 58, "hint": TextRenderingHint.SINGLE_BIT_PER_PIXEL, "family": "Pillow WMF Turned Curves CFF"}
+    images = [letter(fonts, BOLD, text=character, **options) for character in text]
+    assert sum(image.convert("L").histogram()[0] for image in images) == pixels
+
+
+def test_slanted_letters_not_fitted_to_the_grid_grow_by_parts_of_a_pixel(fonts):
+    """Windows painted 478 pixels in 14 rows for these letters, of which those grown by whole pixels have 13."""
+    options = {"size": 60, "hint": TextRenderingHint.SINGLE_BIT_PER_PIXEL, "family": "Pillow WMF Direction CFF"}
+    images = [letter(fonts, BOLD | ITALIC, text=character, **options) for character in "bdf"]
+    assert [bottom - top for _, top, _, bottom in map(ink, images)] == [14, 14, 14]
+    assert sum(image.convert("L").histogram()[0] for image in images) == pytest.approx(478, rel=0.015)

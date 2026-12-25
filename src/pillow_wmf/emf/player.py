@@ -547,7 +547,7 @@ def _set_arc_direction(record):
 
 def _set_miter_limit(record):
     """Native recording truncates the limit to an integer; playback reads it back."""
-    yield "set_miter_limit", {"limit": float(record.limit)}
+    yield "set_miter_limit", {"limit": float(min(record.limit, 0xFFFFFF00))}  # The highest float in 32 bits.
 
 
 RECTANGLE = ("left", "top", "right", "bottom")

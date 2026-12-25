@@ -305,11 +305,7 @@ class GlyphSource(OutlineFont):
             samples = max(across * xx + down * xy, across * yx + down * yy)
             # Not yet at the size where GDI's letters start to, which turned text may miss by the last bits of its matrix.
             return samples + 0x200 >> 10 > LARGE << 6
-        if not self.postscript or self._smeared():
-            return False
-        if self._grows_by_axes():
-            return True
-        return self.fitted or self._placed_first()
+        return self.postscript and not self._smeared()
 
     @property
     def touched_samples(self) -> int:
@@ -340,8 +336,8 @@ class GlyphSource(OutlineFont):
         return hypot(xx, xy / SIXTHS) / 65536
 
     def _bolder(self, contours):
-        """Upright PostScript outlines get bolder by whole samples, not pixels, by half on each side."""
-        if not self._touched():
+        """Upright PostScript outlines fitted to the grid get bolder by whole samples, by half on each side."""
+        if not (self._touched() and self.fitted):
             return super()._bolder(contours)
         across, down = (FINER * samples for samples in self.smoothing.samples)
         contours = [[(round(x * across), round(y * down), on) for x, y, on in contour] for contour in contours]
@@ -357,7 +353,7 @@ class GlyphSource(OutlineFont):
         """
         xx, xy, yx, yy = self.em
         pixels = self._pixels_up()
-        if self._turned_oddly():
+        if self._turned_oddly() or not self.fitted:
             right, up = (Fraction(TURNED_PER_MILLE * pixels * samples, 1000) for samples in (across, down))
         else:
             right, up = bold_strength(pixels * across) + 1, max(0, bold_strength(pixels * down))
@@ -496,6 +492,12 @@ class GlyphSource(OutlineFont):
         advance, outline = face.glyph.advance.x, face.glyph.outline
         if plain is None or len(plain.points) != len(outline.points):
             return advance, outline, None
+        if self._stems_move():
+            moved, up = self._with_stems(index, plain, width, height), Fraction(height, self.units_per_em << 10)
+            # Letters that they leave alone need the rounding that FreeType gives them, or an edge on the centres of
+            # pixels paints them.
+            if moved.points != plain.points:
+                return advance, outline, moved._replace(points=[(x, y * up) for x, y in moved.points])
         # As in GDI, nothing rounds these. Hints have moved them up and down alone.
         fitted = [(x, y) for (x, _), (_, y) in zip(plain.points, outline.points, strict=True)]
         return advance, outline, plain._replace(points=fitted)
@@ -507,7 +509,7 @@ class GlyphSource(OutlineFont):
         return tuple(value + 0x8000 & ~0xFFFF for value in size) if self.whole else size
 
     def _exact(self, index: int) -> PlainOutline | None:
-        """The outline of a PostScript glyph, in 26.6 pixels that are not rounded, with ClearType's hints."""
+        """The outline of a PostScript glyph, in 26.6 pixels that are not rounded, with its stems moved."""
         scale = self._scaler()
         if scale is None:
             return None
@@ -519,21 +521,30 @@ class GlyphSource(OutlineFont):
                 plain = PlainOutline.load(self._ft_face(), index)
         except UnrealizedFont:
             return None
-        if self._cleartype_postscript() and self.hinted and self.fitted and not self.em[1] and not self.em[2]:
-            # The stems of level letters move as in GDI's unsmoothed text, with samples in place of pixels.
-            scales = (
-                Fraction(em * samples, self.units_per_em << 16)
-                for em, samples in zip((width, height), self.smoothing.samples, strict=True)
-            )
-            touched = self._touched() and not self.embolden
-            moved = self.stem_hints.fitted(index, plain, *scales, smoothed=False, cleartype=True, touched=touched)
-            if self.oblique:
-                # Stems that lean don't stand between samples.
-                moved = moved._replace(
-                    points=[(x, y) for (x, _), (_, y) in zip(plain.points, moved.points, strict=True)]
-                )
-            plain = moved
+        if self._stems_move():
+            plain = self._with_stems(index, plain, width, height)
         return plain._replace(points=self._placed(plain.points, width, height, turn, hinted=False))
+
+    def _with_stems(self, index: int, plain: PlainOutline, width: int, height: int) -> PlainOutline:
+        """A PostScript outline in font units, its stems moved as in GDI's text, with samples of ClearType as pixels."""
+        gray = self.smoothing is Smoothing.GRAY
+        scales = (
+            Fraction(em * (1 if gray else samples), self.units_per_em << 16)
+            for em, samples in zip((width, height), self.smoothing.samples, strict=True)
+        )
+        touched = self._touched() and not self.embolden
+        moved = self.stem_hints.fitted(index, plain, *scales, smoothed=gray, emf_plus=True, touched=touched)
+        if self.oblique or gray:
+            # Stems that lean don't stand between samples, and gray ones stay where they are.
+            return moved._replace(points=[(x, y) for (x, _), (_, y) in zip(plain.points, moved.points, strict=True)])
+        return moved
+
+    def _stems_move(self) -> bool:
+        """Whether the font's hints move the stems of level PostScript letters."""
+        if not (self.postscript and self.hinted and self.fitted) or self.em[1] or self.em[2]:
+            return False
+        # They move nothing in gray and unsmoothed letters that paint all that they touch.
+        return self._cleartype_postscript() or self.embolden or not self._touched()
 
     def _placed(self, points, width: int, height: int, turn: Em, *, hinted=True) -> list[tuple[Fraction, Fraction]]:
         """Points of PostScript outlines, across in font units and up in 26.6 pixels, through a turn or a slant.
@@ -571,9 +582,8 @@ class GlyphSource(OutlineFont):
             contours = self._sample_contours(index, across, down, bold=False)
             return self._bolder_on_device(index, contours, across, down) if contours else []
         instructed = self.hinted and self.fitted
-        # Hints move nothing in gray and unsmoothed letters that paint all that they touch.
         exact = self.postscript and not self.embolden and (self._touched() or not instructed)
-        exact = exact or self._cleartype_postscript()
+        exact = exact or self._cleartype_postscript() or self._stems_move() and not self.embolden
         if exact or instructed:
             outline = self._exact(index) if exact else (self._load(index, bold=bold) or (0, None))[1]
             if outline is None:

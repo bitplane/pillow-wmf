@@ -58,7 +58,7 @@ from .coordinates import Coordinates, Device
 from .dib import read_packed_dib, read_wmf_dib
 from .drawing import DrawImage, DrawImagePoints
 from .dual_bitmaps import Rows
-from .fixed import GetDC, StrokeFillPath
+from .fixed import EndContainer, GetDC, Restore, StrokeFillPath
 from .gdi_records import GdiRecords
 from .graphics import Graphics
 from .image_geometry import Extent, bounding_box, pixels_around, reaches, source_to_world
@@ -71,11 +71,10 @@ from .nesting import Placement
 from .pixels import StoredPixels
 from .placement import Rect, gdi_rectangle
 from .player import Player, play_steps
-from .records import Record, UnknownRecord
+from .records import Record
 from .shared_records import no_operation, rounded, true_type_stock_font
-from .single import Matrix
+from .single import Matrix, pixel_edge
 from .state import State
-from .system import MultiFormatStart
 from .validation import NO_OBJECT, file_header
 from .wmf_picture import play_placeable
 from .wmf_records import WmfRecords
@@ -87,15 +86,25 @@ DEFAULT_PALETTE = 15
 NULL_PEN = 8
 PALETTERGB = 0x02000000  # Black.
 FONT = true_type_stock_font(SYSTEM_FONT)
-# EMF+ records of which it isn't known what GDI+ makes in a metafile.
-UNKNOWN = {MultiFormatStart}
-
+# A LOGCOLORSPACE has its kind and its file at these places. GDI writes the file that it takes for sRGB.
+COLOR_SPACE_KIND, COLOR_SPACE_FILE = slice(12, 16), 68
+SRGB = b"BGRs"
+SRGB_FILE = "C:\\Windows\\system32\\spool\\drivers\\color\\sRGB Color Space Profile.icm"
 
 THINNEST = 2  # GDI has no transform to a rectangle of a single pixel, and would play a metafile at its own size.
 
 
 def unknown(what: str) -> UnsupportedOperation:
     return UnsupportedOperation(f"No GDI records for a dual file yet: a metafile {what} drawn as an image")
+
+
+def with_file(record: CreateColorSpace | CreateColorSpaceW) -> CreateColorSpace | CreateColorSpaceW:
+    """The colour space with the file that Windows has for it, which is known for sRGB without a file."""
+    space = record.color_space
+    if space[COLOR_SPACE_KIND] != SRGB or any(space[COLOR_SPACE_FILE:]):
+        raise unknown("with a colour space other than sRGB")
+    name = SRGB_FILE.encode("utf-16-le" if isinstance(record, CreateColorSpaceW) else "ascii")
+    return replace(record, color_space=space[:COLOR_SPACE_FILE] + name.ljust(len(space) - COLOR_SPACE_FILE, b"\0"))
 
 
 class _Replayed:
@@ -149,6 +158,7 @@ class _Records(_Replayed, GdiRecords):
         self.selected: dict[str, Handle] = {}  # The pen and the brush, if a record selects one.
         self.saved: list[dict[str, Handle]] = []
         self.left = 0  # How many saved states the end still finds.
+        self.failed = False  # Whether a record has ended the playback, after which Windows does not end the group.
 
     def on_device(self, rect: Rect) -> Rect:
         """Where the pixels ``rect`` of this metafile are, for a WMF, whose viewport the transform would scale."""
@@ -207,7 +217,8 @@ class _Records(_Replayed, GdiRecords):
         gdi.replaying = True
         yield
         gdi.replaying = False
-        gdi.gdi_comment(struct.pack("<II", CommentIdentifier.PUBLIC, PublicComment.ENDGROUP))
+        if not self.failed:
+            gdi.gdi_comment(struct.pack("<II", CommentIdentifier.PUBLIC, PublicComment.ENDGROUP))
         gdi.restore_dc(-1)
         for handle in self.slots:
             if isinstance(handle, Handle):
@@ -272,9 +283,13 @@ class _Records(_Replayed, GdiRecords):
         header = DIBHeader.read(info)
         if not header.height or not record.scan_count:
             return super().translate(record)
-        rows = min(record.scan_count, abs(header.height))
-        if record.start_scan and record.start_scan + record.scan_count > abs(header.height) + 4:
-            raise unknown("with SetDIBitsToDevice for more lines than its bitmap has")
+        rows, most = record.scan_count, header.height + 4 - record.start_scan
+        if rows > most and header.height > 0:
+            whole = record.src_y == 0 and record.src_height == header.height
+            if record.src_x == 0 or record.src_width >= header.width:
+                if record.src_x or record.src_width != header.width or not whole or most <= 0:
+                    raise unknown("with SetDIBitsToDevice for part of a bitmap with more lines than it has")
+                rows = most
         if header.compression not in RUNS:
             bits = bits[: row_bytes(header.width, header.depth) * rows]
         info = with_fields(info, height=rows if header.height > 0 else -rows, image_size=len(bits))
@@ -301,20 +316,21 @@ class _Records(_Replayed, GdiRecords):
                 self.invoke(index, record.kind, "gdi_comment", {"data": record.data})
             return True
         if isinstance(record, CreateColorSpace | CreateColorSpaceW):
-            raise unknown("with a colour space")  # Windows writes where it has the file of the space.
+            record = with_file(record)
         if isinstance(record, ExtFloodFill):
             self.flood_fill(index, record.kind, record)
             return True
         return super().play_record(index, record)
 
-    def play(self) -> None:
+    def play(self) -> bool:
+        """Whether no record has ended the playback before the last one."""
         for index, record in enumerate(self.metafile.records):
             if not self.play_record(index, record):
-                if record_type(record) != RecordType.EOF:
-                    raise unknown("whose playback fails")
+                self.failed = record_type(record) != RecordType.EOF
                 break
         if self.levels:
             self.backend.restore_dc(-len(self.levels))
+        return not self.failed
 
 
 class _WmfRecords(_Replayed, WmfRecords):
@@ -366,6 +382,13 @@ class _WmfRecords(_Replayed, WmfRecords):
         for stock in objects:
             self.backend.select_object(self.backend.get_stock_object(stock))
 
+    def play(self) -> bool:
+        """Whether no record has ended the playback before the last one."""
+        for index, record in enumerate(self.metafile.records):
+            if not self.play_record(index, record):
+                return record.kind == wmf.RecordType.EOF
+        return True
+
     def record(self) -> None:
         gdi = self.backend
         gdi.set_graphics_mode(GM_COMPATIBLE)  # Also under the transform of a metafile around it.
@@ -384,11 +407,7 @@ class _WmfRecords(_Replayed, WmfRecords):
         font = gdi.create_font(FONT)
         gdi.select_object(font)
         gdi.replaying = True
-        for index, record in enumerate(self.metafile.records):
-            if not self.play_record(index, record):
-                if getattr(record, "kind", None) != wmf.RecordType.EOF:
-                    raise unknown("whose playback fails")
-                break
+        self.play()
         gdi.replaying = False
         self.select_stock(BLACK_PEN, WHITE_BRUSH)
         gdi.select_palette(gdi.get_stock_object(DEFAULT_PALETTE))
@@ -459,11 +478,12 @@ class Drawings(Player):
         coordinates: Coordinates,
         gdi: _Records,
         bitmap: KeptBitmap | None = None,
+        surface: Box | None = None,
     ):
-        """GDI records play on ``bitmap`` if there is one."""
+        """GDI records play on ``bitmap`` if there is one. ``surface`` is the picture, if it has its own pixels."""
         whole = Placement((0, 0, *bitmap.size), clip, bitmap=bitmap) if bitmap is not None else None
         super().__init__(metafile, graphics, strict=True, limits=limits, placement=whole)
-        self.on_bitmap, self.gdi = self.gdi, gdi
+        self.on_bitmap, self.gdi, self.surface = self.gdi, gdi, surface
         self.state = State(replace(coordinates, device=Device.of(self.header)), clip=clip.contain())
         self.started = False  # If the drawings have saved the device context.
         self._starts: list[bool] = []  # The same at each saved state.
@@ -479,11 +499,11 @@ class Drawings(Player):
         if len(undone) > 1:
             self.started = undone[-1]
 
-    def ignored(self, index: int, record: Record | UnknownRecord) -> None:
-        raise unknown("with an EMF+ record that GDI+ refuses")
-
     def drawings(self) -> Iterator[Record | DrawnBitmap]:
-        """Those that draw, and GetDC, after which the GDI records play. ``state`` is what each is drawn in."""
+        """Those that draw, and GetDC, after which the GDI records play. ``state`` is what each is drawn in.
+
+        And those that restore a state, after which GDI+ makes its font again.
+        """
         clip, gdi = self.state.clip, self.gdi
         if self.bitmap is not None:
             gdi = self.on_bitmap
@@ -501,14 +521,14 @@ class Drawings(Player):
                     break
                 continue
             for item in self.effective(index, data):
-                if type(item) in UNKNOWN:
-                    raise unknown(f"with EMF+ {item.kind.name}")
                 if item.kind in DRAWING or isinstance(item, StrokeFillPath):
                     yield item
                     continue
                 self.play_emf_plus(index, item)
-                if isinstance(item, GetDC):
+                if isinstance(item, (GetDC, Restore, EndContainer)):
                     yield item
+            if self.choosing and self.lent:
+                yield GetDC()  # It counts though it does not play.
         self.gdi.left = len(self.gdi.levels)
 
 
@@ -587,6 +607,9 @@ class DualMetafile:
             self.clip = where.clip
         self.emf_plus = not self.wmf and file_header(self.metafile) is not None
         self.turned = where.world is not None or where.bitmap is not None
+        if self.turned and not self.emf_plus and where.clip.area.empty:  # Only its bounding box is in the clip.
+            self._hide("of which nothing shows")
+            return
         self.bitmap = None
         if self.turned:
             # A turned one that GDI would play as it is needs a bitmap here, too.
@@ -595,10 +618,18 @@ class DualMetafile:
             if self.bitmap is None:
                 raise unknown("thinner than a pixel")
         elif not self.wmf and not as_windows:
-            left, top, right, bottom = where.rect
+            left, top, right, bottom = self._as_drawn(where, bounds) if self.emf_plus else where.rect
             where = replace(where, rect=(left, top, max(right, left + THINNEST), max(bottom, top + THINNEST)))
         self.where, self.graphics, self.limits, self.area = where, graphics, limits, area
+        self.surface = pixels_around(bounds)
         self.interpolation = state.interpolation
+
+    @staticmethod
+    def _as_drawn(where: Placement, bounds: Extent) -> Rect:
+        """The rectangle of the EMF+ drawing, which lacks one unit of the page. Windows gives GDI all of it."""
+        corners = (bounds.x, bounds.y), (bounds.right - 1, bounds.bottom - 1)  # The last pixel is where it was.
+        (left, top), (right, bottom) = where.coordinates.container.transform(corners)
+        return pixel_edge(left), pixel_edge(top), pixel_edge(right + 1), pixel_edge(bottom + 1)
 
     def _hide(self, what: str) -> None:
         if self.as_windows:
@@ -614,6 +645,19 @@ class DualMetafile:
         else:
             Player(self.metafile, self.graphics, **options).run()
         return self.bitmap.take(self.clip, self.interpolation)
+
+    def played(self) -> bool:
+        """Whether GDI+ plays all of one without EMF+ records. It draws no bitmap of another one."""
+        gdi = Recorder(fonts=self.graphics.fonts)
+        if self.wmf:
+            bounds = tuple(map(rounded, self.area))
+            records = _WmfRecords(self.metafile, gdi, self.limits, rect=self.where.rect, bounds=bounds)
+        else:
+            records = _Records(self.metafile, gdi, gdi_rectangle((0, 0, *self.bitmap.size)), self.limits)
+        try:
+            return records.play()
+        except UnsupportedOperation:
+            return True  # What has no records yet can still be drawn.
 
     @property
     def clipped(self) -> bool:
@@ -665,7 +709,9 @@ class DualMetafile:
                 # They are drawn as if the metafile began at the origin. In the files of Windows they are within the
                 # clip, wherever that goes there, though GDI has that already.
                 clip = self.clip if self.as_windows else Clipping.within(UNLIMITED)
-                within = Drawings(self.metafile, self.graphics, self.limits, clip, Coordinates(), records)
+                within = Drawings(
+                    self.metafile, self.graphics, self.limits, clip, Coordinates(), records, surface=self.surface
+                )
                 saves, font = draw(within.drawings(), within)
             else:
                 records.play()

@@ -124,6 +124,8 @@ STRING_FONTS = [
         "upright-cff.otf",
         "styles.ttf",
         "styles.otf",
+        "bends.ttf",
+        "bends.otf",
         "weight-500.ttf",
         "weight-600.otf",
         "weight-700.ttf",

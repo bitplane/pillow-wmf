@@ -11,7 +11,7 @@ from ..bitmap import RGBBitmap
 from ..halftone import classify_content
 from ..objects import BitmapData
 from .areas import Box
-from .dual_bitmaps import Rows, color_bitmap, masked_bitmaps, straight
+from .dual_bitmaps import Rows, alpha_image, bitmap_of, color_bitmap, colors_of, masks_of, rgb_image
 
 # How many target pixels a stored one may stand for in each direction.
 REDUCTIONS = 16, 12, 8, 6, 5, 4, 3, 2, 1.5, 1.25
@@ -23,14 +23,6 @@ SMALL = 1024  # Pixels, of which fewer are kept as they are.
 AVERAGE, MOST, SHARE = 2, 10, 0.03
 # A loss that can be seen in as many pixels may only be a part of all that differs from an even colour.
 DETAIL, SEEN, PART = 4, 32, 0.25
-
-
-def color_image(rows: Rows, *, image: bool) -> Image.Image:
-    """The colours of pixels, premultiplied except for those of an image."""
-    if not image:
-        rows = [tuple(map(straight, row)) for row in rows]
-    size = len(rows[0]), len(rows)
-    return Image.frombytes("RGB", size, b"".join(pack(f"<{size[0]}I", *row) for row in rows), "raw", "BGRX")
 
 
 def reduced(colors: Image.Image, shown: Image.Image | None = None) -> Image.Image | None:
@@ -114,8 +106,8 @@ class Pixels:
 
 def pixel_parts(rows: Rows, *, image: bool) -> Iterator[Pixels]:
     """Pixels without the empty ones around them, and apart from them those at the edges that are not opaque."""
-    size = width, height = len(rows[0]), len(rows)
-    alphas = Image.frombytes("L", size, bytes(pixel >> 24 for row in rows for pixel in row))
+    width, height = len(rows[0]), len(rows)
+    alphas, rows = alpha_image(rows), colors_of(rows, image=image)
     low, high = alphas.getextrema()
     if image and high - low < 4 and low < NEARLY:
         yield Pixels(0, 0, width, height, *_stretched(rows, image), alpha=high)
@@ -168,25 +160,26 @@ def _masked(rows: Rows, alphas: Image.Image, box: Box, image: bool) -> Pixels:
     left, top, right, bottom = box
     rows = [row[left:right] for row in rows[top:bottom]]
     size = right - left, bottom - top
-    mask, colors = masked_bitmaps(rows, image=image, start=(left % 16, top % 16), compact=True)
-    smooth = _reduced_bitmap(rows, alphas.crop(box).point(lambda alpha: 255 * (alpha > 0)), image)
+    alphas = alphas.crop(box)
+    mask, colors = masks_of(rows, alphas, image=image, start=(left % 16, top % 16), compact=True)
+    smooth = _reduced_bitmap(rows, alphas.point(lambda alpha: 255 * (alpha > 0)))
     if smooth and 2 * len(smooth[1].data) < len(colors.data):
         return Pixels(left, top, *size, *smooth, mask, beyond=True)
     return Pixels(left, top, *size, size, colors, mask)
 
 
 def _stretched(rows: Rows, image: bool) -> tuple[tuple[int, int], BitmapData]:
-    colors = color_bitmap(rows, image=image, compact=True)
-    smooth = _reduced_bitmap(rows, None, image)
+    colors = bitmap_of(rows, image=image, compact=True)
+    smooth = _reduced_bitmap(rows, None)
     if smooth and len(smooth[1].data) < len(colors.data):
         return smooth
     return (len(rows[0]), len(rows)), colors
 
 
-def _reduced_bitmap(rows: Rows, shown: Image.Image | None, image: bool) -> tuple[tuple[int, int], BitmapData] | None:
+def _reduced_bitmap(rows: Rows, shown: Image.Image | None) -> tuple[tuple[int, int], BitmapData] | None:
     if len(rows) * len(rows[0]) < SMALL:
         return None
-    small = reduced(color_image(rows, image=image), shown)
+    small = reduced(rgb_image(rows), shown)
     if small is None:
         return None
     if shown is not None and small.width * small.height * FINE > len(rows) * len(rows[0]):

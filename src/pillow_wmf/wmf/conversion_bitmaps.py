@@ -12,6 +12,7 @@ from ..clip import ClipRegion, PolygonRegion, RegionMask
 from ..color_adjustment import NEUTRAL
 from ..constants import (
     BLACKONWHITE,
+    BS_NULL,
     COLORONCOLOR,
     HALFTONE,
     RGN_AND,
@@ -22,14 +23,14 @@ from ..emf.dib import DIB_PAL_COLORS, DIB_PAL_INDICES, info_header
 from ..gdi import Call
 from ..mapping import Mapping, rounded
 from ..objects import BitmapData
-from ..paint import uses_source
+from ..paint import uses_brush, uses_source
 from ..palette import colorref
 from ..raster import RasterContext
 from ..surface import Surface
 from ..transfer import TransferMask, is_monochrome
 from . import bitmaps, fixed
 from .conversion_ground import is_even, mixed, sampled
-from .conversion_reach import reached
+from .conversion_reach import COARSE, reached
 from .conversion_units import LARGEST_CLIP
 
 BLACK_AND_WHITE = (0, 0, 0), (255, 255, 255)
@@ -59,10 +60,13 @@ class Transfers:
             if not self.dc.as_windows:
                 self._stamp(call, self._transfer_corners(a))
             return
+        both = _both(a.get("rop", 0))
+        drawing = both if a.get("mask") else both[:1]
+        if not self.dc.as_windows and self.dc.state.brush.style == BS_NULL and any(map(uses_brush, drawing)):
+            return
         if not self.dc.as_windows and self._needs_picture(call):
             self._stamp(call, self._transfer_corners(a))
             return
-        both = a.get("rop", 0) & 0xFFFFFF, a.get("rop", 0) >> 8 & 0xFF0000
         if self.dc.as_windows and name == "mask_blt" and self._masks(a) and not any(map(uses_source, both)):
             a = a | {"source": None}
             call = Call(name, tuple(a.items()))
@@ -81,12 +85,18 @@ class Transfers:
         if name == "plg_blt" or name == "mask_blt" and (a["mask"] or self.dc.mapping.rotated):
             if self.dc.mapping.rotated or name == "plg_blt" or not self.dc.places.unscaled:
                 return True
+            if a["source"] is not None and not any(map(uses_source, _both(a["rop"]))):
+                return True  # A source that isn't read can be refused, or smaller than the mask.
             left, top, right, bottom = _around(self._transfer_corners(a))
             page = self.dc._bounds
             # A mask without a picture starts elsewhere where the page cuts it off.
             return a["source"] is None and (left < page[0] or top < page[1] or right > page[2] or bottom > page[3])
         if source is None or not uses_source(a.get("rop", SRCCOPY)):
             return False
+        if "width" in a and self.dc.units.fineness <= COARSE:
+            place = self.dc.places.size(a["x"], a["y"], a["width"], a["height"]).values()
+            if not reached((*place, *(a.get(name, 0) for name in ("src_x", "src_y", "src_width", "src_height")))):
+                return True
         adjusted = self.dc.state.color_adjustment != NEUTRAL and self.dc.state.stretch_mode == HALFTONE
         return adjusted or self.dc.mapping.rotated or _is_run_length(source)
 
@@ -146,7 +156,7 @@ class Transfers:
             self.dc.write(fixed.SaveDC())
             self.dc.write(fixed.SetStretchBltMode(COLORONCOLOR))
         for rop, pixels in passes:
-            picture = _compact(RGBBitmap(columns, rows, pixels[: 3 * columns * rows]))
+            picture = compact(RGBBitmap(columns, rows, pixels[: 3 * columns * rows]))
             self._pass(place, rop, picture, src_width=columns, src_height=rows)
         if stretched:
             self.dc.write(fixed.RestoreDC(-1))
@@ -189,6 +199,8 @@ class Transfers:
         if kept == {255}:
             passes = [(SRCCOPY, color_bitmap(rows, image=True, exact=True))]
         else:
+            if kept - {0, 255}:
+                self.dc.lose("What is below this picture isn't known, and a WMF has none that lets it shine through")
             passes = zip((SRCPAINT, SRCAND), masked_bitmaps(rows, image=True, exact=True), strict=True)
         self.dc.write(fixed.SaveDC())
         self.dc.write(fixed.SetStretchBltMode(mode))
@@ -321,7 +333,7 @@ class Transfers:
             drawing["stretch"] = COLORONCOLOR
             if call.name == "mask_blt" and a["source"] is not None and a["mask"] is not None:
                 call = Call(call.name, tuple((a | self._whole_mask(a)).items()))
-        encode = encode_dib24 if self.dc.as_windows else _compact
+        encode = encode_dib24 if self.dc.as_windows else compact
         return encode(RGBBitmap(width, height, self._drawn(call, origin, width, height, mapping, **drawing)))
 
     def _whole_mask(self, a):
@@ -467,7 +479,7 @@ class Transfers:
         context.dib_bit_blt(**box, rop=SRCCOPY, source=a["source"])
         place = {"x": a["src_x"], "y": a["src_y"], "width": across, "height": down, "src_size": None}
         context.mask_blt(**(a | place | {"rop": rop}))
-        encode = encode_dib24 if self.dc.as_windows else _compact
+        encode = encode_dib24 if self.dc.as_windows else compact
         return encode(RGBBitmap(*size, context.image.convert("RGB").tobytes()))
 
     def _transfer_pat_blt(self, a):
@@ -565,7 +577,7 @@ class Transfers:
         layout = layout.with_palette(self.dc.state.palette.colors())
         kept = layout.depth == 16 and not self.dc.as_windows and not (usage or header.size != 40)
         if layout.depth in (16, 32) and not kept or header.compression != Compression.RGB:
-            encode = encode_dib24 if self.dc.as_windows else _compact
+            encode = encode_dib24 if self.dc.as_windows else compact
             return encode(layout.decode()), layout.height
         given = colors is not None
         colors = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colors or layout.colors)
@@ -608,7 +620,7 @@ def _repeats(pixels, width):
     return all(pixels[at : at + size] == pixels[at : at + 3] * width for at in range(0, len(pixels), size))
 
 
-def _compact(bitmap):
+def compact(bitmap):
     """A bitmap with a table of its colours if it has few of them."""
     red, green, blue = (bitmap.pixels[channel::3] for channel in range(3))
     image = Image.frombytes("RGB", (bitmap.width, bitmap.height), bitmap.pixels)
@@ -636,6 +648,11 @@ def _with_colors(layout, colors):
     table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colors)
     header = dib_header(layout.width, signed, layout.depth, colors=len(colors))
     return BitmapData("dib", header + table + bytes(layout.data[layout.offset : layout.offset + size]))
+
+
+def _both(rop):
+    """The operations of a MaskBlt where its mask is set and where it isn't."""
+    return rop & 0xFFFFFF, rop >> 8 & 0xFF0000
 
 
 def _around(corners):

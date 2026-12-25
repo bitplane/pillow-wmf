@@ -1,6 +1,12 @@
 """Bounded RLE4/RLE8 command decoding, and encoding, in bottom-up storage coordinates."""
 
+import re
+
 SHORTEST, LONGEST = 4, 255  # Encoded runs, in bytes of pixels and in pixels.
+RUNS = {  # Of equal pixels, or of two that take turns.
+    8: re.compile(rb"(?s)(.)\1{%d,%d}" % (SHORTEST - 1, LONGEST - 1)),
+    4: re.compile(rb"(?s)(.)(.)(?:\1\2){%d,%d}\1?" % (SHORTEST - 1, LONGEST // 2 - 1)),
+}
 
 
 def rle_commands(data, depth):
@@ -113,18 +119,11 @@ def encode_rle(rows, depth, limit):
 
 def _runs(row, depth):
     """A row of indices as runs, which are of two that take turns with 4 bits, and as literal ones between those."""
-    apart = 8 // depth
-    result, at, literal = bytearray(), 0, 0
-    while at < len(row):
-        end = min(at + apart, len(row))
-        while end < len(row) and end - at < LONGEST and row[end] == row[end - apart]:
-            end += 1
-        if end - at < SHORTEST * apart:
-            at += 1
-            continue
-        result += _literal(row[literal:at], depth) + _run(row[at:end], depth)
-        at = literal = end
-    return bytes(result + _literal(row[literal:], depth))
+    row, result, at = bytes(row), bytearray(), 0
+    for found in RUNS[depth].finditer(row):
+        result += _literal(row[at : found.start()], depth) + _run(found[0], depth)
+        at = found.end()
+    return bytes(result + _literal(row[at:], depth))
 
 
 def _run(indices, depth):

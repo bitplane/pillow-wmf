@@ -1,7 +1,12 @@
 """The bitmaps that GDI+ gives to GDI for what is no single colour."""
 
+from collections.abc import Callable, Sequence
 from functools import lru_cache
+from itertools import chain
+from operator import or_
 from struct import pack
+
+from PIL import Image, ImageChops
 
 from ..dib_rle import encode_rle
 from ..objects import BitmapData
@@ -32,7 +37,7 @@ type Rows = list[tuple[int, ...]]  # 0xAARRGGBB pixels from the top, premultipli
 
 
 def opaque(rows: Rows) -> bool:
-    return all(pixel >= 0xFF000000 for row in rows for pixel in row)
+    return all(min(row, default=0xFF000000) >= 0xFF000000 for row in rows)
 
 
 @lru_cache(maxsize=65536)
@@ -66,8 +71,45 @@ def over_paper(pixel: int) -> int:
     return int.from_bytes(over(pixel.to_bytes(4, "little"), b"\xff" * 4), "little")
 
 
-def _color(pixel: int) -> int:
-    return pixel & WHITE
+def in_rows(data: bytes, width: int) -> list[bytes]:
+    return [data[at : at + width] for at in range(0, len(data), width)]
+
+
+def mapped(function: Callable[[int], int], rows: Rows) -> Rows:
+    """The rows with the result of the function for each pixel, which it is called for once."""
+    results = {pixel: function(pixel) for pixel in _different(rows)}
+    return [tuple(map(results.__getitem__, row)) for row in rows]
+
+
+def _different(rows: Rows) -> dict[int, None]:
+    return dict.fromkeys(chain.from_iterable(rows))
+
+
+def colors_of(rows: Rows, *, image: bool = False) -> Rows:
+    """The colours of pixels without their alpha, which is multiplied in except for those of an image."""
+    if image or opaque(rows):
+        return [tuple(map(WHITE.__and__, row)) for row in rows]
+    return mapped(straight, rows)
+
+
+def rgb_image(rows: Rows) -> Image.Image:
+    size = len(rows[0]), len(rows)
+    return Image.frombytes("RGB", size, b"".join(pack(f"<{size[0]}I", *row) for row in rows), "raw", "BGRX")
+
+
+def alpha_image(rows: Rows) -> Image.Image:
+    data = b"".join(pack(f"<{len(row)}I", *row) for row in rows)
+    return Image.frombytes("L", (len(rows[0]), len(rows)), data[3::4])
+
+
+def _repeated(levels: Sequence[Sequence[int]], size: tuple[int, int], start: tuple[int, int]) -> Image.Image:
+    """A square of levels again and again, which begins at its column and row ``start``."""
+    (width, height), (column, line), count = size, start, len(levels)
+    lines = [
+        (bytes(row[(column + x) % count] for x in range(count)) * (width // count + 1))[:width]
+        for row in (levels[(line + y) % count] for y in range(min(count, height)))
+    ]
+    return Image.frombytes("L", size, b"".join(lines[y % count] for y in range(height)))
 
 
 def color_bitmap(rows: Rows, *, image: bool = False, compact: bool = False, exact: bool = False) -> BitmapData:
@@ -75,8 +117,7 @@ def color_bitmap(rows: Rows, *, image: bool = False, compact: bool = False, exac
 
     With ``exact`` many colours are kept as they are.
     """
-    color = _color if image else straight
-    return _bitmap([[color(pixel) for pixel in row] for row in rows], image, compact, exact)
+    return bitmap_of(colors_of(rows, image=image), image=image, compact=compact, exact=exact)
 
 
 def masked_bitmaps(
@@ -91,68 +132,77 @@ def masked_bitmaps(
 
     The dither begins at its column and row ``start``. With ``exact`` many colours are kept as they are.
     """
-    column, line = start
-    painted = [
-        [pixel >> 24 > limits[x % 16] or pixel >= 0xFF000000 for x, pixel in enumerate(row, column)]
-        for limits, row in ((FINE_DITHER[y % 16], row) for y, row in enumerate(rows, line))
-    ]
-    color = _color if image else straight
+    return masks_of(
+        colors_of(rows, image=image), alpha_image(rows), image=image, start=start, compact=compact, exact=exact
+    )
+
+
+def masks_of(
+    rows: Rows,
+    alphas: Image.Image,
+    *,
+    image: bool,
+    start: tuple[int, int] = (0, 0),
+    compact: bool = False,
+    exact: bool = False,
+) -> tuple[BitmapData, BitmapData]:
+    """``masked_bitmaps`` of what ``colors_of`` and ``alpha_image`` return."""
+    above = ImageChops.subtract(alphas, _repeated(FINE_DITHER, alphas.size, start)).point(lambda level: level > 0)
+    painted = in_rows(ImageChops.lighter(above, alphas.point(lambda alpha: alpha == 0xFF)).tobytes(), alphas.width)
     colors = [
-        [color(pixel) if kept else WHITE for pixel, kept in zip(row, places, strict=True)]
+        tuple(map(or_, row, map((WHITE, 0).__getitem__, places))) if 0 in places else row
         for row, places in zip(rows, painted, strict=True)
     ]
-    return _dib(painted, 1, MASK_COLORS, 0, compact), _bitmap(colors, image, compact, exact)
+    return _indexed(painted, 1, MASK_COLORS, 0, compact), bitmap_of(colors, image=image, compact=compact, exact=exact)
 
 
-def _bitmap(rows: list[list[int]], image: bool, compact: bool, exact: bool) -> BitmapData:
-    palette = dict.fromkeys((BLACK, WHITE)) | dict.fromkeys(color for row in rows for color in row)
+def bitmap_of(rows: Rows, *, image: bool, compact: bool = False, exact: bool = False) -> BitmapData:
+    """``color_bitmap`` of what ``colors_of`` returns."""
+    width, palette = len(rows[0]), dict.fromkeys((BLACK, WHITE)) | _different(rows)
     if len(palette) > 256 and exact:
-        return _dib(rows, 24, b"", 0)
+        return _dib(in_rows(rgb_image(rows).tobytes("raw", "BGR"), 3 * width), width, 24)
     if len(palette) > 256:
         first = (3 - len(rows)) % 4 if image else 0  # The dither of an image is counted from its last row.
-        return _dib(
-            [
-                [_color16(color, limits[x % 4]) for x, color in enumerate(row)]
-                for limits, row in ((COLOR_DITHER[(y + first) % 4], row) for y, row in enumerate(rows))
-            ],
-            16,
-            b"",
-            0,
-        )
+        return _dib(in_rows(_dithered(rgb_image(rows), first), 2 * width), width, 16)
     places = {color: index for index, color in enumerate(palette)}
     depth = next(bits for bits in (1, 4, 8) if len(palette) <= 1 << bits)
-    indices = [[places[color] for color in row] for row in rows]
-    return _dib(indices, depth, pack(f"<{len(palette)}I", *palette), len(palette), compact)
+    indices = [bytes(map(places.__getitem__, row)) for row in rows]
+    return _indexed(indices, depth, pack(f"<{len(palette)}I", *palette), len(palette), compact)
 
 
-def _color16(color: int, limit: int) -> int:
-    """Five bits of each channel, rounded up if the rest is more than the limit."""
-    red, green, blue = (min((color >> shift & 0xFF) + 7 - limit >> 3, 31) for shift in (16, 8, 0))
-    return red << 10 | green << 5 | blue
+def _dithered(colors: Image.Image, first: int) -> bytes:
+    """Five bits of each channel, rounded up if the rest is more than the limit in the dither from row ``first``."""
+    raised = _repeated([[7 - limit for limit in row] for row in COLOR_DITHER], colors.size, (0, first))
+    red, green, blue = (ImageChops.add(channel, raised) for channel in colors.split())
+    high = ImageChops.add(red.point(lambda level: level >> 3 << 2), green.point(lambda level: level >> 6))
+    low = ImageChops.add(green.point(lambda level: (level >> 3 & 7) << 5), blue.point(lambda level: level >> 3))
+    return Image.merge("LA", (low, high)).tobytes()
 
 
-def _dib(rows: list[list[int]], depth: int, palette: bytes, used: int, compact: bool = False) -> BitmapData:
+def _indexed(rows: list[bytes], depth: int, palette: bytes, used: int, compact: bool) -> BitmapData:
+    """A bitmap of indices of colours, one in each byte of the rows."""
     width = len(rows[0])
-    header = pack("<IiiHHIIiiII", 40, width, len(rows), 1, depth, 0, 0, 0, 0, used, 0)
-    size = (width * depth + 31) // 32 * 4
-    if compact and depth <= 8:
+    if compact:
         runs = max(depth, 4)
         whole = palette.ljust(4 << runs, b"\0")
+        size = (width * depth + 31) // 32 * 4
         if data := encode_rle(rows[::-1], runs, size * len(rows) + len(palette) - len(whole)):
             header = pack("<IiiHHIIiiII", 40, width, len(rows), 1, runs, RLE[runs], len(data), 0, 0, 0, 0)
             return BitmapData("dib", header + whole + data)
-    return BitmapData("dib", header + palette + b"".join(_packed(row, depth).ljust(size, b"\0") for row in rows[::-1]))
+    return _dib([_packed(row, depth) for row in rows], width, depth, palette, used)
 
 
-def _packed(row: list[int], depth: int) -> bytes:
-    if depth == 16:
-        return pack(f"<{len(row)}H", *row)
-    if depth == 24:
-        return b"".join(color.to_bytes(3, "little") for color in row)
-    count = 8 // depth
-    row = [*row, *[0] * (-len(row) % count)]
-    parts = (row[start::count] for start in range(count))
-    shifts = range(8 - depth, -1, -depth)
-    return bytes(
-        sum(index << shift for index, shift in zip(pixels, shifts, strict=True)) for pixels in zip(*parts, strict=True)
-    )
+def _dib(rows: list[bytes], width: int, depth: int, palette: bytes = b"", used: int = 0) -> BitmapData:
+    header = pack("<IiiHHIIiiII", 40, width, len(rows), 1, depth, 0, 0, 0, 0, used, 0)
+    size = (width * depth + 31) // 32 * 4
+    return BitmapData("dib", header + palette + b"".join(row.ljust(size, b"\0") for row in rows[::-1]))
+
+
+def _packed(indices: bytes, depth: int) -> bytes:
+    if depth == 8:
+        return indices
+    digits = indices.hex()[1::2]  # One for each index.
+    if depth == 4:
+        return bytes.fromhex(digits + "0" * (len(digits) % 2))
+    count = -(-len(digits) // 8)
+    return int(digits.ljust(8 * count, "0"), 2).to_bytes(count)

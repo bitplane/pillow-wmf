@@ -174,6 +174,9 @@ class FontFace:
             self.descent = font["OS/2"].usWinDescent
             if style is not None and self.truetype:
                 self.ascent, self.descent = style.cell
+            elif style is not None:
+                # GDI makes the cell of a style with PostScript outlines as high as the em, if it is less.
+                self.ascent = max(self.ascent, font["head"].unitsPerEm - self.descent)
             if self.units_per_em <= 0:
                 raise FormatError("Windows loads no font without an em")
             if not self.ascent + self.descent:
@@ -526,6 +529,10 @@ class FontFace:
     def bundled_sans(cls) -> "FontFace":
         """The unmodified Liberation Sans, metric-compatible with Arial."""
         return cls(files("pillow_wmf").joinpath("fonts", "liberation", "LiberationSans-Regular.ttf").read_bytes())
+
+    def breaks(self, character):
+        """Whether justification widens a character."""
+        return ord(character) == self.break_character
 
     def realize(self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1):
         """Classic compatible-mode realization; natural width follows height.
