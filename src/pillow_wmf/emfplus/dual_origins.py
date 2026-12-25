@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 from ..emf import Metafile
 from ..emf.records import record_type
+from ..gdi import UnsupportedOperation
 from ..playback import Omission, Omissions
 from .constants import RecordType
 from .player import comment_data
@@ -23,6 +24,10 @@ class Origin(NamedTuple):
             name = RecordType(self.kind).name if self.kind in RecordType else f"{self.kind:#x}"
             reason = f"EMF+ {name}: {reason}"
         return Omission(self.index, record_type(metafile.records[self.index]), reason)
+
+    def error(self, metafile: Metafile, reason: str) -> UnsupportedOperation:
+        lost = self.omission(metafile, reason)
+        return Omissions(strict=True).error(lost.record_index, lost.function, lost.reason)
 
 
 class DualFile(NamedTuple):

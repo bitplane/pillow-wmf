@@ -1,5 +1,6 @@
 """The GDI records of a dual file show what its EMF+ records show, after programs, in metafiles and for copies."""
 
+import re
 import struct
 from dataclasses import replace
 from importlib import resources
@@ -19,9 +20,9 @@ from pillow_wmf.constants import (
     RGN_XOR,
     SRCCOPY,
 )
-from pillow_wmf.emf.bitmaps import SetDIBitsToDevice, StretchBlt
+from pillow_wmf.emf.bitmaps import CreateDIBPatternBrushPt, SetDIBitsToDevice, StretchBlt
 from pillow_wmf.emf.dib import DIB_PAL_INDICES
-from pillow_wmf.emf.fixed import Rectangle, SelectClipPath, SetMetaRgn
+from pillow_wmf.emf.fixed import DeleteObject, Rectangle, SelectClipPath, SetMetaRgn
 from pillow_wmf.emf.records import UnknownRecord
 from pillow_wmf.emf.text import ExtTextOutW
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
@@ -367,6 +368,41 @@ def test_a_recorder_leaves_out_what_it_has_no_records_for_if_asked(monkeypatch):
     assert ImageOps.invert(render(data, playback="gdi")).getbbox()[2] < 20
     with pytest.raises(TypeError, match="omissions"):
         recorder.metafile(omissions=())
+
+
+def test_an_error_names_the_record_as_an_omission_does(monkeypatch):
+    def refuses(*args):
+        raise UnsupportedOperation("No GDI records for this")
+
+    monkeypatch.setitem(Fallback._DRAW, FillRects, refuses)
+    recorder = Recorder(**WHOLE)
+    recorder.draw_line(Pen(3, SolidBrush(BLUE)), (0, 0), (0, 1))
+    with recorder.get_dc() as dc:
+        dc.rectangle(0, 0, 9, 9)
+    recorder.fill_rectangle(BLUE, (0, 0, 160, 160))
+    file, omissions = recorder.metafile(), []
+    dual(file, omissions=omissions)
+    ((index, _, reason),) = (vars(omission).values() for omission in omissions)
+    assert index > 1
+    with pytest.raises(UnsupportedOperation, match=f"^Record {index}: {re.escape(reason)}$"):
+        dual(file)
+
+
+def test_an_error_names_the_program_s_record_that_deletes_a_damaged_object():
+    recorder = Recorder(**WHOLE)
+    recorder.fill_rectangle(BLUE, (0, 0, 9, 9))
+    with recorder.get_dc() as dc:
+        brush = dc.create_dib_pattern_brush(6, 0, bitmap(8, 8, 24))
+        dc.select_object(brush)
+        dc.delete_object(brush)
+        dc.rectangle(0, 0, 9, 9)
+    file = recorder.metafile()
+    whole = next(record for record in file.records if isinstance(record, CreateDIBPatternBrushPt)).to_bytes()
+    damaged = whole[:16] + struct.pack("<I", 1 << 20) + whole[20:]  # Where its bitmap starts.
+    file = emf.Metafile.from_bytes(file.to_bytes().replace(whole, damaged))
+    index = next(i for i, record in enumerate(file.records) if isinstance(record, DeleteObject))
+    with pytest.raises(UnsupportedOperation, match=f"^Record {index}: .*a damaged object that is deleted"):
+        dual(file)
 
 
 def copied(alpha):
