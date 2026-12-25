@@ -490,16 +490,19 @@ class DualMetafile:
         graphics: Graphics,
         limits: Limits,
         outer: _Records | None = None,
+        *,
+        as_windows: bool = False,
     ):
-        """``outer`` has the records of the metafile that the record is in, if it is in one."""
+        """``outer`` has the records of the metafile that the record is in, if it is in one.
+
+        Windows gives GDI all of a metafile of which only a part is drawn, and nothing that hides the rest.
+        """
         self.outer = outer
         if compressed.accepts(image.data):
             raise unknown("that is compressed")
         self.metafile, self.wmf = image.metafile(limits), image.metafile_type == MetafileType.WMF_PLACEABLE
         if not self.wmf and self.metafile.header.empty:
             raise unknown("without anything in it")
-        if state.coordinates.world.kind or state.coordinates.container.kind or state.coordinates.direct is not None:
-            raise unknown("under a transform")
         bounds, dpi = own_extent(image, self.metafile)
         # GDI+ writes this transform down, as if the program had multiplied it.
         area, self.matrix = source_to_world(record.source, destination(record), record.unit, dpi)
@@ -510,6 +513,8 @@ class DualMetafile:
         where = place(area, self.matrix, bounds, state.coordinates, state.clip, by_record=self.wmf, hidden=True)
         if where is None:
             raise unknown("of which nothing shows")
+        if area != bounds and not as_windows:
+            self.clip = where.clip
         self.emf_plus = not self.wmf and file_header(self.metafile) is not None
         self.turned = where.world is not None or where.bitmap is not None
         self.bitmap = None

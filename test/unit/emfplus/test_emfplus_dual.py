@@ -93,6 +93,8 @@ STARTS = (
         "veiled-49": 44,
         "veiled-27": 1,
         "held-245": 5,
+        "again-21": 1,
+        "held-349": 3,
     }
     | dict.fromkeys(("left-5", "left-7", "left-12", "left-14", "left-16"), 1)
 )
@@ -570,6 +572,17 @@ def apart(recorder, side=101):
     return max(ImageStat.Stat(difference).mean)
 
 
+def green_metafile():
+    content = emf.Recorder()
+    content.select_object(content.create_brush(0, 0xFF, 0))
+    content.rectangle(0, 0, 90, 90)
+    return MetafileImage(MetafileType.EMF, content.metafile().to_bytes())
+
+
+def small_recorder():
+    return Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+
+
 @pytest.mark.parametrize("wrap", (WrapMode.TILE, WrapMode.TILE_FLIP_XY, WrapMode.CLAMP))
 @pytest.mark.parametrize("place", ((10, 10, 80, 80), ((20, 10), (80, 20), (10, 70)), ((90, 10), (10, 10), (90, 90))))
 def test_what_attributes_put_beside_an_image_is_in_both_halves(wrap, place):
@@ -625,13 +638,27 @@ def test_only_what_the_clip_shows_of_a_brush_is_stored():
 
 @pytest.mark.parametrize("corners", (((80, 10), (10, 10), (80, 80)), ((30, 10), (90, 30), (10, 70))))
 def test_a_turned_metafile_is_in_both_halves(corners):
-    content = emf.Recorder()
-    content.select_object(content.create_brush(0, 0xFF, 0))
-    content.rectangle(0, 0, 90, 90)
-    image = MetafileImage(MetafileType.EMF, content.metafile().to_bytes())
-    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
-    recorder.draw_image(image, corners)
+    recorder = small_recorder()
+    recorder.draw_image(green_metafile(), corners)
     assert apart(recorder) < 10
+
+
+@pytest.mark.parametrize("angle", (0, 30, 90, 200))
+def test_a_part_of_a_metafile_under_a_transform_is_in_both_halves(angle):
+    recorder = small_recorder()
+    recorder.translate_world_transform(50, 50)
+    recorder.rotate_world_transform(angle)
+    recorder.draw_image(green_metafile(), (-20, -20, 40, 40), source=(20, 20, 30, 30))
+    assert apart(recorder) < 10
+
+
+def test_a_clip_path_with_the_pixels_of_a_rectangle_keeps_its_form_enlarged():
+    recorder = small_recorder()
+    recorder.set_clip_path(Path.create([(50, 48.4), (51.6, 50), (50, 51.6), (48.4, 50)], [0, 1, 1, 0x81]))
+    recorder.fill_rectangle(RED, (0, 0, 100, 100))
+    plus, gdi = (data.count(b"\xff\x00\x00") for data in pictures(recorder, size=(1000, 1000)))
+    assert 480 < plus < 560
+    assert abs(plus - gdi) < 60
 
 
 @pytest.mark.parametrize(

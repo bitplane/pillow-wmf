@@ -390,6 +390,11 @@ class PolygonRegion:
         return min(xs) // 16 + dx, min(ys) // 16 + dy, max(xs) // 16 + 1 + dx, max(ys) // 16 + 1 + dy
 
     @cached_property
+    def keeps_rows(self) -> bool:
+        """Whether rows that the fill leaves empty count in the box."""
+        return self.loose and (len(self.contours) > 1 or not _two_sided(self.contours[0]))
+
+    @cached_property
     def box(self) -> Rectangle:
         """The box that GDI keeps for the region, which can hold more than its pixels.
 
@@ -397,12 +402,13 @@ class PolygonRegion:
         edges cancel out, as a figure drawn twice leaves with alternate fill,
         cover nothing but still count, all but those at the top: the box starts
         at the first row that is covered or that no edge reaches. A path of one
-        figure counts only what it covers. With no coverage the region is empty.
+        figure that goes down and up once counts only what it covers. With no
+        coverage the region is empty.
         """
         (left, top, right, bottom), pixels = coverage_box(self.contours, fill_mode=self.fill_mode)
         if not pixels:
             return 0, 0, 0, 0
-        if self.loose and len(self.contours) > 1:
+        if self.keeps_rows:
             # The rows whose centres each edge passes, its end exclusive.
             edges = sorted(
                 tuple(sorted((-(-y0 // 16), -(-y1 // 16))))
@@ -612,8 +618,7 @@ class ClipRegion:
 
     def _path_after(self, region: Region, mode: int):
         """What ``path`` is after a change."""
-        # The box of a single figure holds only its pixels.
-        path = isinstance(region, PolygonRegion) and region.loose and len(region.contours) > 1
+        path = isinstance(region, PolygonRegion) and region.keeps_rows
         if mode == RGN_COPY or (mode == RGN_AND and self.mask is None):
             return (region, None) if path else None
         if mode == RGN_AND and self.path and (window := region.rectangle):

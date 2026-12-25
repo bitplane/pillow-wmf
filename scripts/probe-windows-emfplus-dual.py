@@ -1,6 +1,7 @@
 """Which GDI records GDI+ writes beside its own in a dual file, for the drawings of emfplus_dual_cases.py.
 
 The drawings of emfplus_dual_metafile_cases.py come after them, and take files that those left.
+Only those in CHOSEN are recorded.
 Those of emfplus_dual_image_cases.py are the last.
 
 Each is recorded into a 128x128 metafile twice, as a dual file and as an
@@ -26,6 +27,13 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = Path("emfplus-dual")
 FONTS = [ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf", *STRING_FONTS]
 KINDS = {"dual": 5, "only": 4}
+# The cases to record, by the name with or without its number. Later ones draw the files of earlier ones.
+CHOSEN = {
+    "unseen",
+    "inner",
+    "nested",
+    *("solid-ff000000-ellipse", "clear-0", "text-0", "metafile-1", "metafile-3", "metafile-7"),
+}
 
 
 def recording_probe():
@@ -63,6 +71,8 @@ def record_all(recording):
     gp = recording.Gdiplus(library)
     failed = 0
     for name, draw in CASES.items():
+        if not {name, name.rsplit("-", 1)[0]} & CHOSEN:
+            continue
         for suffix, kind in KINDS.items():
             path = OUTPUT / f"{name}-{suffix}.emf"
             try:
