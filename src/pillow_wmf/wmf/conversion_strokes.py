@@ -16,14 +16,17 @@ LAST = 0.4375  # The last sixteenth that rounds down.
 CLOSE = 1e-9  # Slopes nearer than this to a limit are tried on each point.
 
 
-def hairlines(polygons):
-    """Lines through the pixels of thin strokes that filling these polygons leaves out, all in pixels."""
+def hairlines(polygons, reach=inf):
+    """Lines through the pixels of thin strokes that filling these polygons leaves out, all in pixels.
+
+    What is farther out than ``reach`` isn't looked at: letters may be drawn millions of pixels wide.
+    """
     whole = [[tuple(floor(value + 0.5) for value in point) for point in polygon] for polygon in polygons]
     lines, drawn = [], set()
     for axis in (1, 0):  # First the strokes that rows cross, then those that columns do.
         lost, wide = {}, []
-        filled = _crossed(whole, axis, 0)
-        for row, spans in _crossed(polygons, axis, 0.5).items():
+        filled = _crossed(whole, axis, 0, reach)
+        for row, spans in _crossed(polygons, axis, 0.5, reach).items():
             solid = [(ceil(end), ceil(start)) for start, end in filled.get(row, ()) if ceil(start) < ceil(end)]
             for start, end in spans:
                 if end - start >= THIN:
@@ -48,7 +51,7 @@ def hairlines(polygons):
     return lines
 
 
-def _crossed(polygons, axis, middle):
+def _crossed(polygons, axis, middle, reach):
     """From where to where each row is inside of polygons, counted by their winding, or each column for axis 0.
 
     They are looked at in the ``middle`` of their pixels.
@@ -61,7 +64,7 @@ def _crossed(polygons, axis, middle):
                 continue
             turn = 1 if low < high else -1
             slope = (end[1 - axis] - start[1 - axis]) / (high - low)
-            for row in range(ceil(min(low, high)), ceil(max(low, high))):
+            for row in range(ceil(max(min(low, high), -reach)), ceil(min(max(low, high), reach))):
                 crossings[row].append((start[1 - axis] + (row - low) * slope, turn))
     rows = {}
     for row, places in crossings.items():
