@@ -24,7 +24,7 @@ from .face_metrics import character_glyph
 from .font_scaler import driver_matrix, fix
 from .freetype_face import UnrealizedFont
 from .mapping import round_half_away, rounded
-from .numeric import float32, half_away, round_away
+from .numeric import float32, round_away
 from .text_encoding import COMPLEX, DIGIT, NEUTRAL, language_flags, mixes_pages, single_byte_characters
 from .text_layout import TextAlignment, TextLayout, shown_within
 from .text_math import glyph_spaces, text_rotation
@@ -37,11 +37,11 @@ from .text_transform import (
     escapement_extents,
     escapement_unit,
     logical_extents,
-    mirrored_advances,
+    logical_unit,
+    own_advances,
     place_run,
     recorded_area,
     run_length,
-    turned_advances,
 )
 from .turned_runs import paired_turn, reflected_run, transformed_run
 from .vector_font import axis_scales, similarity
@@ -425,166 +425,99 @@ class TextRuns(TextRealization):
 
         See ``text_transform``.
         """
-        request, face, characters, glyph_indices = run.request, run.face, run.characters, run.glyph_indices
-        advances, vertical_advances, alignment = run.advances, run.vertical_advances, run.alignment
-        text_state = self.state.text_state
-        explicit_advances = bool(advances)
-        compatible = self._compatible_text()
-        upem = face.units_per_em
+        request, face, alignment, explicit = run.request, run.face, run.alignment, bool(run.advances)
         if not self._glyphs_realize(request, face):
             raise UnrealizedFont("The driver cannot realize the turned font")
-        stand_ins = self._stand_in_letters(request, face, characters) if glyph_indices is None else {}
-        request, (m11, m12, m21, m22), em_width, notional_matrix = self._glyph_frame(request, face)
+        stand_ins = self._stand_in_letters(request, face, run.characters) if run.glyph_indices is None else {}
+        request, linear, em_width, notional_matrix = self._glyph_frame(request, face)
         font = self._transformed_font(request, face, notional_matrix)
-        matrix, advance_matrix = font.matrix, font.advance_matrix
-        if glyph_indices is None:
-            letters = [
-                stand_ins.get(character) or (font, character_glyph(face, character, self.fonts.missing_glyph))
-                for character in characters
-            ]
-        else:
-            letters = [(font, index) for index in glyph_indices]
-        for drawn, index in letters:
-            if drawn is font:
-                face.check_outline(index if 0 <= index < len(face.design_advances) else 0)
-        # The device baseline is the realized font's x axis; a logical unit
-        # along it spans 1 / |W^-1 d| device units for its unit vector d.
-        determinant = float(m11 * m22 - m12 * m21)
-
-        def logical_unit(column_x, column_y):
-            """The device image of a logical unit along a column of the font's matrix, and the unit's inverse length."""
-            device_em = math.hypot(float(column_x), float(column_y)) * upem
-            if not device_em or not determinant:
-                return (1.0, 0.0), 1.0
-            dx, dy = float(column_x) * upem / device_em, float(column_y) * upem / device_em
-            length = math.hypot(
-                (float(m22) * dx - float(m21) * dy) / determinant, (float(m11) * dy - float(m12) * dx) / determinant
-            )
-            return (dx / length, dy / length), length
-
-        world_baseline, logical_length = logical_unit((advance_matrix or matrix)[0], (advance_matrix or matrix)[2])
-        baseline = baseline_vector(advance_matrix or matrix, world_baseline)
-        if advance_matrix is not None and not compatible:
+        letters = self._letters(run, font, stand_ins)
+        matrix, upem = font.matrix, face.units_per_em
+        # The device baseline is the realized font's x axis.
+        along = (font.advance_matrix or matrix)[::2]
+        unit, logical_length = logical_unit(along, linear, upem)
+        baseline = baseline_vector(along, unit)
+        if font.advance_matrix is not None and not self._compatible_text():
             # GDI turns the escapement's own unit vector into the device.
-            unit = escapement_unit(request.escapement, self._linear_transform())
-            if unit is not None:
-                baseline = unit[:2] + baseline[2:]
-        side = baseline_vector((matrix[1], 0, matrix[3], 0), logical_unit(matrix[1], matrix[3])[0])
+            turned = escapement_unit(request.escapement, self._linear_transform())
+            if turned is not None:
+                baseline = turned[:2] + baseline[2:]
+        side = baseline_vector(matrix[1::2], logical_unit(matrix[1::2], linear, upem)[0])
         scale = baseline[2]
-        extra = round_half_away(float32(self.character_extra(face, advances) * scale))
-        if explicit_advances:
-            # Explicit advances take no break extra.
-            spaces = [extra] * len(letters)
-        else:
-            count, justified = text_state.justification
-            space = stand_ins.get(chr(face.break_character)) or (font, face.cmap.get(face.break_character))
-            spaces = glyph_spaces(
-                [drawn.glyph_advance(index)[0] for drawn, index in letters],
-                [bool(index) and index == space[1] and drawn is space[0] for drawn, index in letters],
-                extra,
-                count,
-                round_half_away(float32(justified * scale)),
-            )
+        extra = round_half_away(float32(self.character_extra(face, run.advances) * scale))
+        spaces = self._letter_spaces(run, font, letters, stand_ins, extra, scale)
         rotating = bool(matrix[1] or matrix[2] or request.escapement % 3600)
-
-        # Logical extents take the em width as realized in 28.4 device units
-        # along the device baseline, converted back to logical units.
-        def extent_em(drawn):
-            column = drawn.advance_matrix or drawn.matrix
-            length = math.hypot(float(column[0]), float(column[2])) * drawn.units_per_em
-            if not length or not determinant:
-                return abs(em_width)
-            return Fraction(round_half_away(Fraction(length) * 16), 16) * Fraction(logical_length)
-
-        apart, steps = spaces, baseline
-        indexed = glyph_indices is not None and not advances
-        # Glyph indexes, character extra and faces that go by whole pixels when level go by the letters' own device
-        # advances, not whole logical units.
-        measured = rotating and not advances and bool(extra or indexed or face.whole_advances)
-        if measured:
-            steps = *baseline[:2], 1.0
-        if not advances and rotating and advance_matrix is None:
-            if measured:
-                advances = (0,) * len(letters)
-                own = (drawn.advance_length(index) for drawn, index in letters)
-                apart = [advance + space for advance, space in zip(own, spaces, strict=True)]
-            else:
-                advances, apart = turned_advances(letters, spaces, scale), None
-        # A run that only scales, by its own widths, is decorated to a whole pixel.
-        whole = not advances and not rotating
-        if whole:
-            unrounded = face.whole_advances or indexed
-            advances, apart = mirrored_advances(letters, spaces, math.hypot(*world_baseline), unrounded)
+        placing = {"advances": run.advances, "baseline": baseline, "spaces": spaces}
+        if not explicit:
+            # Glyph indexes and faces that go by whole pixels when level go by the letters' own device advances, not
+            # whole logical units.
+            whole = face.whole_advances or run.glyph_indices is not None
+            placing |= own_advances(font, letters, spaces, baseline, unit, rotating=rotating, extra=extra, whole=whole)
         placed = place_run(
             font,
             letters,
             run.fixed_origin,
             alignment,
-            advances=advances,
-            vertical_advances=vertical_advances,
-            baseline=steps,
+            vertical_advances=run.vertical_advances,
             side=side,
-            spaces=apart,
-            # Windows rounds where the letters of a run with character extra start, and cuts where others do.
-            start_rounding=(half_away if extra else int) if measured else None,
             max_pixels=self.max_bitmap_pixels,
+            **placing,
         )
 
         def pixels(points):
             return tuple((Fraction(x, 16), Fraction(y, 16)) for x, y in points)
 
-        glyphs = placed.glyphs
         # The glyphs show only within the run's box.
         cell = drawn_area(font, placed, letters, explicit=True)
         a, b, c, d = matrix
         baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
         # Another face's glyphs may be taller than the run's cell, and show whole, as upright.
-        linked = [glyph for glyph, (drawn, _) in zip(glyphs, letters, strict=True) if drawn is not font]
-        glyphs = shown_within(glyphs, glyphs, pixels(cell), baseline_axis, linked)
+        linked = [glyph for glyph, (drawn, _) in zip(placed.glyphs, letters, strict=True) if drawn is not font]
+        glyphs = shown_within(placed.glyphs, placed.glyphs, pixels(cell), baseline_axis, linked)
         background = None
         if self.state.opaque_background:
-            if self.measuring and (explicit_advances or not extra):
-                whole_logical = rotating and not explicit_advances
-                cell = recorded_area(
-                    font,
-                    placed,
-                    letters,
-                    explicit=explicit_advances and face.whole_advances,
-                    scale=scale if whole_logical else None,
-                    spacing=sum(spaces),
-                )
-            elif not (explicit_advances or extra or self._covers_ink(run, letters)):
+            if self.measuring and (explicit or not extra):
+                logical = {} if explicit or not rotating else {"scale": scale, "spacing": sum(spaces)}
+                cell = recorded_area(font, placed, letters, explicit=explicit and face.whole_advances, **logical)
+            elif not (explicit or extra or self._covers_ink(run, letters)):
                 cell = drawn_area(font, placed, letters, explicit=False)
             background = pixels(cell)
-        metrics = [
-            m
-            for m, on in ((face.underline_metrics, request.underline), (face.strikeout_metrics, request.strikeout))
-            if on
-        ]
-        paired = letters if vertical_advances or advance_matrix is not None else ()
-        decorations = tuple(
-            pixels(area) for area in decoration_areas(font, placed, metrics, whole=whole, paired=paired)
+        rules = (face.underline_metrics, request.underline), (face.strikeout_metrics, request.strikeout)
+        decorations = decoration_areas(
+            font,
+            placed,
+            [metrics for metrics, on in rules if on],
+            # A run that only scales, by its own widths, is decorated to a whole pixel.
+            whole=not explicit and not rotating,
+            paired=letters if run.vertical_advances or font.advance_matrix is not None else (),
         )
         position = fixed_position = None
         if alignment.moves:
             fixed_position = tuple(map(add, run.fixed_origin, alignment.onward(placed.advance)))
             position = self.mapping.text_end(fixed_position)
-        reaches = length = None
-        if advance_matrix is not None:
+
+        # Logical extents take the em width as realized in 28.4 device units
+        # along the device baseline, converted back to logical units.
+        def extent_em(drawn):
+            column = (drawn.advance_matrix or drawn.matrix)[::2]
+            length = math.hypot(*map(float, column)) * drawn.units_per_em
+            if not length or not logical_length:
+                return abs(em_width)
+            return Fraction(round_half_away(Fraction(length) * 16), 16) * Fraction(logical_length)
+
+        glyph_scale, length = scale, None
+        if font.advance_matrix is not None:
             reaches, length = escapement_extents(font, letters, baseline, spaces)
-        elif matrix[1] or matrix[2]:  # Upside down a run is as long as its last extent, like a level one.
-            length = run_length(font, letters, spaces)
-        if reaches is not None:
             extents = [math.floor(Fraction(reach) / Fraction(scale) + Fraction(1, 2)) for reach in reaches]
+            # Widths follow the glyphs' own baseline, not the escapement.
+            glyph_scale = math.hypot(float(a), float(c)) * 16 * upem / float(em_width)
         else:
+            if b or c:  # Upside down a run is as long as its last extent, like a level one.
+                length = run_length(font, letters, spaces)
             # A scale-only run in GM_ADVANCED takes its extents from the em it asks for, others, and those on
             # the pages in metric units or under a right-to-left layout, from the font driver.
-            em = None if rotating or compatible or self._upward_page() or self.mapping.rtl else extent_em
-            extents = logical_extents(letters, spaces, scale, em=em, rotating=rotating)
-        glyph_scale = scale
-        if advance_matrix is not None:
-            # Widths follow the glyphs' own baseline, not the escapement.
-            glyph_scale = math.hypot(float(matrix[0]), float(matrix[2])) * 16 * upem / float(em_width)
+            driven = rotating or self._compatible_text() or self._upward_page() or self.mapping.rtl
+            extents = logical_extents(letters, spaces, scale, em=None if driven else extent_em, rotating=rotating)
         widths = tuple(
             Fraction(drawn.glyph_advance(index, bold=not rotating)[0] + (16 if rotating and drawn.widened else 0))
             / Fraction(glyph_scale)
@@ -592,7 +525,7 @@ class TextRuns(TextRealization):
         )
         # GM_COMPATIBLE converts the cell by the page's y scale, however the font turns.
         paged = self.mapping.graphics_mode != GM_ADVANCED and not self.mapping.rotated
-        frame, upright = font.frame(), Fraction(16 * abs(m22) if paged else side[2] or 1)
+        frame, upright = font.frame(), Fraction(16 * abs(linear[3]) if paged else side[2] or 1)
         size = None
         if length is not None:
             lengths = length / Fraction(glyph_scale), (frame.ascent + frame.descent) / upright
@@ -601,12 +534,43 @@ class TextRuns(TextRealization):
             glyphs,
             background,
             position,
-            decorations,
+            tuple(map(pixels, decorations)),
             fixed_position,
             tuple(extents),
             widths=widths,
             size=size,
             cell=(frame.ascent / upright, frame.descent / upright),
+        )
+
+    def _letters(self, run, font, stand_ins):
+        """The font and glyph index that draw each letter of a run; ``font`` draws those that ``stand_ins`` don't."""
+        face = run.face
+        if run.glyph_indices is None:
+            letters = [
+                stand_ins.get(character) or (font, character_glyph(face, character, self.fonts.missing_glyph))
+                for character in run.characters
+            ]
+        else:
+            letters = [(font, index) for index in run.glyph_indices]
+        for drawn, index in letters:
+            if drawn is font:
+                face.check_outline(index if 0 <= index < len(face.design_advances) else 0)
+        return letters
+
+    def _letter_spaces(self, run, font, letters, stand_ins, extra, scale):
+        """The 28.4 lengths that character extra and justification add after each letter."""
+        if run.advances:
+            # Explicit advances take no break extra.
+            return [extra] * len(letters)
+        count, justified = self.state.text_state.justification
+        code = run.face.break_character
+        space = stand_ins.get(chr(code)) or (font, run.face.cmap.get(code))
+        return glyph_spaces(
+            [drawn.glyph_advance(index)[0] for drawn, index in letters],
+            [bool(index) and index == space[1] and drawn is space[0] for drawn, index in letters],
+            extra,
+            count,
+            round_half_away(float32(justified * scale)),
         )
 
     def _covers_ink(self, run, letters):

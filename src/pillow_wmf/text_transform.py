@@ -493,9 +493,26 @@ def decoration_areas(font: TransformedFont, run: TransformedRun, metrics, *, who
     return tuple(areas)
 
 
-def baseline_vector(matrix, world_baseline):
+def logical_unit(column, linear, units_per_em):
+    """The device image of a logical unit along a column of a font's matrix, and the unit's inverse length, None if it has none.
+
+    A logical unit there spans 1 / |W^-1 d| device units, for the column's
+    unit vector d and the ``linear`` world-to-device transform W.
+    """
+    x, y = map(float, column)
+    m11, m12, m21, m22 = map(float, linear)
+    determinant = float(linear[0] * linear[3] - linear[1] * linear[2])
+    device_em = hypot(x, y) * units_per_em
+    if not device_em or not determinant:
+        return (1.0, 0.0), None
+    dx, dy = x * units_per_em / device_em, y * units_per_em / device_em
+    length = hypot((m22 * dx - m21 * dy) / determinant, (m11 * dy - m12 * dx) / determinant)
+    return (dx / length, dy / length), length
+
+
+def baseline_vector(column, world_baseline):
     """The unit device baseline and the logical-to-28.4 scale along it, in single precision."""
-    a, _, c, _ = matrix
+    a, c = column
     length = float32(sqrt(float32(float32(a) * float32(a)) + float32(float32(c) * float32(c))))
     ux, uy = float32(float32(a) / length), float32(float32(c) / length)
     wx, wy = world_baseline
@@ -535,6 +552,28 @@ def mirrored_advances(letters, spaces, unit, whole):
         return (0,) * len(device), device
     logical = [half_away(unscaled(Fraction(end, 16), unit)) for end in accumulate(device)]
     return tuple(end - start for start, end in pairwise([0, *logical])), None
+
+
+def own_advances(font, letters, spaces, baseline, unit, *, rotating, extra, whole):
+    """What ``place_run`` takes for a run that is given no advances: its letters' own and the ``spaces`` after them.
+
+    ``unit`` is the device image of a logical unit along the baseline.
+    Runs with character ``extra`` or ``whole`` advances go by 28.4 device
+    lengths, others by whole logical units.
+    """
+    if not rotating:
+        advances, lengths = mirrored_advances(letters, spaces, hypot(*unit), whole)
+        return {"advances": advances, "spaces": lengths}
+    placing = {}
+    if extra or whole:
+        # Windows rounds where the letters of a run with character extra start, and cuts where others do.
+        placing = {"baseline": (*baseline[:2], 1.0), "start_rounding": half_away if extra else int}
+    if font.advance_matrix is not None:
+        return placing
+    if placing:
+        lengths = [drawn.advance_length(index) + space for (drawn, index), space in zip(letters, spaces, strict=True)]
+        return placing | {"advances": (0,) * len(letters), "spaces": lengths}
+    return {"advances": turned_advances(letters, spaces, baseline[2]), "spaces": None}
 
 
 def logical_extents(letters, spacings, scale, *, em, rotating):
