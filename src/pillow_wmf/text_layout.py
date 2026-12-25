@@ -121,6 +121,8 @@ class TextLayout:
     cell: tuple[Fraction, Fraction] | None = None
     # How many glyphs each call draws, where they are drawn by calls of their own over the background.
     parts: tuple[int, ...] = ()
+    # The fonts that the language pack makes to measure the run; see ``borrowed_fonts``.
+    borrowed: tuple = ()
 
 
 def carried_space(x, total, widths, advances, margin=0):

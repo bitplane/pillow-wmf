@@ -56,6 +56,13 @@ MINIMUM_SIZES = {
 }
 
 
+def too_short(record) -> bool:
+    """Whether GDI+ passes over a record that would end the playback of GDI."""
+    if not isinstance(record, UnknownRecord):
+        return False
+    return ENVELOPE_SIZE + len(record.data) < MINIMUM_SIZES.get(record_type(record), 0)
+
+
 class GdiRecords(GdiPlusRecords, Playback):
     """Plays the records that GDI+ leaves to GDI, fitting the frame onto ``rect`` under ``parent``.
 
@@ -86,14 +93,13 @@ class GdiRecords(GdiPlusRecords, Playback):
         return True
 
     def play_record(self, index: int, record) -> bool:
-        kind = record_type(record)
+        if too_short(record):
+            return True
         if isinstance(record, UnknownRecord):
-            if ENVELOPE_SIZE + len(record.data) < MINIMUM_SIZES.get(kind, 0):
-                return True
-            record = interpret_record(kind, record.data) or record
+            record = interpret_record(record_type(record), record.data) or record
         handler = HANDLERS.get(type(record))
         if handler is not None:
-            record = handler(self, index, record)
+            record = getattr(self, handler)(index, record)
             if record is None:
                 return True
         return super().play_record(index, record)
@@ -278,25 +284,25 @@ class GdiRecords(GdiPlusRecords, Playback):
 # What GDI+ does with a record before GDI sees it. A handler returns the record
 # for GDI to play, or None if there is nothing left to do.
 HANDLERS = {
-    fixed.SetTextColor: GdiRecords.text_color,
-    fixed.SetBkColor: GdiRecords.background_color,
-    fixed.SetPixelV: GdiRecords.recolored,
-    fixed.ExtFloodFill: GdiRecords.recolored,
-    fixed.RestoreDC: GdiRecords.restore_dc,
-    fixed.SelectObject: GdiRecords.select_object,
-    fixed.DeleteObject: GdiRecords.delete_object,
-    fixed.CreatePen: GdiRecords.create_pen,
-    fixed.CreateBrushIndirect: GdiRecords.create_brush,
-    fixed.SelectPalette: GdiRecords.select_palette,
-    fixed.ResizePalette: GdiRecords.resize_palette,
-    fixed.RealizePalette: GdiRecords.dropped,
-    fixed.Rectangle: GdiRecords.rectangle,
-    variable.CreatePalette: GdiRecords.create_palette,
-    variable.SetPaletteEntries: GdiRecords.set_palette_entries,
-    variable.ExtCreateFontIndirectW: GdiRecords.create_font,
-    bitmaps.ExtCreatePen: GdiRecords.ext_create_pen,
-    bitmaps.CreateDIBPatternBrushPt: GdiRecords.create_pattern_brush,
-    bitmaps.BitBlt: GdiRecords.bit_blt,
-    bitmaps.StretchBlt: GdiRecords.stretch_blt,
-    bitmaps.StretchDIBits: GdiRecords.stretch_dib_bits,
+    fixed.SetTextColor: "text_color",
+    fixed.SetBkColor: "background_color",
+    fixed.SetPixelV: "recolored",
+    fixed.ExtFloodFill: "recolored",
+    fixed.RestoreDC: "restore_dc",
+    fixed.SelectObject: "select_object",
+    fixed.DeleteObject: "delete_object",
+    fixed.CreatePen: "create_pen",
+    fixed.CreateBrushIndirect: "create_brush",
+    fixed.SelectPalette: "select_palette",
+    fixed.ResizePalette: "resize_palette",
+    fixed.RealizePalette: "dropped",
+    fixed.Rectangle: "rectangle",
+    variable.CreatePalette: "create_palette",
+    variable.SetPaletteEntries: "set_palette_entries",
+    variable.ExtCreateFontIndirectW: "create_font",
+    bitmaps.ExtCreatePen: "ext_create_pen",
+    bitmaps.CreateDIBPatternBrushPt: "create_pattern_brush",
+    bitmaps.BitBlt: "bit_blt",
+    bitmaps.StretchBlt: "stretch_blt",
+    bitmaps.StretchDIBits: "stretch_dib_bits",
 }

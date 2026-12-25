@@ -44,6 +44,7 @@ on:
           - fixed-pitch
           - default-fallback
           - letter-fallback
+          - missing-accents
           - letter-sizes
           - vector-fonts
           - text-quality
@@ -148,6 +149,7 @@ on:
           - postscript-stems
           - postscript-faces
           - emfplus-recording
+          - emfplus-dual
           - emfplus-text
           - emfplus-codecs
           - emfplus-dc-target

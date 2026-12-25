@@ -18,12 +18,12 @@ from .wmf.player import play as play_windows
 from .wrapped import only_page, opened, read_file
 
 if TYPE_CHECKING:
-    from .emfplus import Graphics
+    from .emfplus import Graphics, Recorder
 
 
 def play(
     metafile: WindowsMetafile | EnhancedMetafile | str | os.PathLike[str] | bytes | BinaryIO,
-    target: "GDI | Graphics",
+    target: "GDI | Graphics | Recorder",
     *,
     page: int = 0,
     rect: tuple[int, int, int, int] | None = None,
@@ -38,6 +38,12 @@ def play(
       ``RecordingContext``, which does both, a ``TraceContext``, or any ``GDI``.
       EMF+ records are ignored.
     * As GDI+ draws it on an ``emfplus.Graphics``.
+    * Into an ``emfplus.Recorder``, so that its file draws the same. The records
+      of an EMF+ file go into it, and it is in the same state afterwards. A file
+      without EMF+, or for another resolution, goes in whole as a metafile image,
+      and so does one that draws with GDI after a GetDC, except into a new
+      recorder without ``rect``. The GDI records that a dual file has as well are
+      lost, and returned.
 
     ``page`` is which one of a spool file, from 0, as in ``render``. The fonts that
     the file has for it come before those of the target.
@@ -68,8 +74,9 @@ def play(
         # A third of the package's import time.
         from . import emfplus
 
-        if not isinstance(target, emfplus.Graphics):
-            raise TypeError(f"Expected a GDI context or an emfplus.Graphics to play into, not {type(target).__name__}")
+        if not isinstance(target, emfplus.Graphics | emfplus.Recorder):
+            expected = "a GDI context, an emfplus.Graphics or an emfplus.Recorder"
+            raise TypeError(f"Expected {expected} to play into, not {type(target).__name__}")
     limits, map_mode, carried = target.limits, None, NO_FONTS
     if isinstance(metafile, WindowsMetafile | EnhancedMetafile):
         only_page(page)
@@ -87,8 +94,14 @@ def play(
 
 def _play(metafile: WindowsMetafile | EnhancedMetafile | bytes, target, rect, map_mode: int | None, **options):
     if not isinstance(target, GDI):
-        from .emfplus.player import play as draw_enhanced
-        from .emfplus.wmf_picture import play_wmf as draw_windows
+        from . import emfplus
+
+        if isinstance(target, emfplus.Recorder):
+            from .emfplus.replay import play as draw_enhanced
+            from .emfplus.replay import play_wmf as draw_windows
+        else:
+            from .emfplus.player import play as draw_enhanced
+            from .emfplus.wmf_picture import play_wmf as draw_windows
 
         if isinstance(metafile, EnhancedMetafile):
             return draw_enhanced(metafile, target, rect=rect, **options)

@@ -8,7 +8,7 @@ import pytest
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, SystemFontCollection
 from pillow_wmf.bitmap_font import BitmapFontFace
-from pillow_wmf.complex_text import FALLBACK_FACE, _Strike
+from pillow_wmf.complex_text import FALLBACK_FACE, Strike
 from pillow_wmf.objects import FontRequest, UnicodeText
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.text_preparation import TextPreparation
@@ -176,7 +176,7 @@ def test_extents_share_a_cluster_among_its_characters():
 def test_recording_bounds_the_run_by_its_width():
     """A recording DC draws only a blank glyph as wide as the run, from its reference point."""
     text = UnicodeText("A " + BEH * 2)
-    _, advances, box, position, _ = context(alignment=25).measure_text({"x": 0, "y": 0, "text": text})
+    _, advances, box, position, *_ = context(alignment=25).measure_text({"x": 0, "y": 0, "text": text})
     assert advances == (30, 15, 21, 23)
     assert (box[0], box[2]) == (0, 89)
     assert position == (89, 0)
@@ -217,5 +217,5 @@ def test_a_turned_letter_that_fills_its_units_can_measure_one_less(turn, page, w
     request = FontRequest(
         height=-22 * page // 150, weight=400, quality=3, face_name=FACE, escapement=turn, orientation=turn
     )
-    strike = _Strike(dc._text_preparation(), request, FONTS.resolve(request))
+    strike = Strike(dc._text_preparation(), request, FONTS.resolve(request))
     assert strike.width(7) == width

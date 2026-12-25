@@ -201,12 +201,13 @@ def _turned(figures: list[Polygon]) -> list[Polygon]:
     return [figure[::-1] if turn else figure for figure, turn in zip(figures, hole, strict=True)]
 
 
-def pixel_outlines(spans: Iterable[Span]) -> list[Polygon]:
-    """The figures for the winding rule, in whole pixels."""
+def pixel_outlines(spans: Iterable[Span], *, winding: bool = True) -> list[Polygon]:
+    """The figures in whole pixels, whose holes turn the other way for the winding rule."""
     tracer = _Tracer(spans)
     if not tracer.rows:
         return []
     if tracer.rectangle:
         (top, (left, right)), bottom = tracer.rows[0], tracer.rows[-1][0] + 1
         return [[(left, top), (right, top), (right, bottom), (left, bottom)]]
-    return _turned([_cut(outline) for outline in tracer.outlines()])
+    figures = [_cut(outline) for outline in tracer.outlines()]
+    return _turned(figures) if winding else figures
