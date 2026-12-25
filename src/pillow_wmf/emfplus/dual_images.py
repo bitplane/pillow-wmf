@@ -2,7 +2,6 @@
 
 from collections.abc import Iterable
 from dataclasses import replace
-from math import gcd
 from struct import unpack
 
 from ..budget import charge_bitmap_work
@@ -20,34 +19,43 @@ from .outline import Outline, path_outline, rectangle
 from .paths import Path
 from .pixels import PixelSource
 from .regions import Region
-from .single import IDENTITY, TOLERANCE, Matrix, PointF, RectF, add, rounded, sub
+from .single import EPSILON, IDENTITY, TOLERANCE, Matrix, PointF, RectF, add, divide, f32, rounded, sub
 
 LARGE = 4  # Pixels of the target across one of the image.
-
-
-class Uncertain(ValueError):
-    """An image that ends between two pixels, of which it is not known which one GDI+ takes."""
 
 
 def cut_axis(length: int, first: int, last: int, size: int) -> tuple[int, int]:
     """What stays of a destination if the source, from ``first`` to ``last``, is cut to an image of a size.
 
     The length is negative if the image is mirrored. Returns the distance to
-    the first pixel that stays, and the length from there on.
+    the first pixel that stays, and the length from there on, without the parts
+    of a pixel. The singles of GDI+ can be a little less than a whole number.
     """
     whole, before, kept = last - first, max(-first, 0), min(last, size) - max(first, 0)
     if kept == whole:
         return 0, length
-    sign = -1 if length < 0 else 1
-    (start, part), (stay, more) = (divmod(pixels * abs(length), whole) for pixels in (before, kept))
-    parts = whole // gcd(kept, whole)
-    if not more and parts & (parts - 1):
-        # The quotient has no end in binary, and GDI+ calculates with a little less.
-        if before and last <= size and sign > 0:
-            raise Uncertain
-        if sign > 0 or not before or part:
-            stay -= 1
-    return sign * start, sign * stay
+    return int(-f32(-before * divide(length, whole))), int(f32(divide(kept, whole) * length))
+
+
+def same_size(matrix: Matrix) -> bool:
+    """Whether a pixel stays a pixel, though the image may be mirrored or turned by quarters."""
+    m11, m12, m21, m22 = (abs(factor) for factor in (matrix.m11, matrix.m12, matrix.m21, matrix.m22))
+    scales, others = ((m11, m22), (m12, m21)) if m11 > m12 else ((m12, m21), (m11, m22))
+    return not any(others) and all(abs(scale - 1) <= EPSILON for scale in scales)
+
+
+def dither_start(
+    columns: tuple[int, int, int], across: bool, lines: tuple[int, int, int], down: bool, *, turned: bool
+) -> tuple[int, int] | None:
+    """The first column and row of the dither of an image that GDI+ has mirrored ``across``, ``down`` or not at all.
+
+    Both axes are the first and the last pixel to show and the size of the
+    image. The dither belongs to the whole image. None where its choice is unknown.
+    """
+    (left, right, width), (top, bottom, height) = columns, lines
+    if turned and (left, top, right, bottom) != (0, 0, width, height) or across and top and not down:
+        return None
+    return width - right if across else left, height - bottom if down else top
 
 
 class _Cells:

@@ -86,11 +86,15 @@ REFUSALS = {
         "unknown",
         "No GDI records for a dual file yet: a metafile {} drawn as an image",
     ): "#699",
-    ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: an image with an effect"): "#699",
     (
         "emfplus/dual.py",
-        "Fallback._upright_image",
-        "No GDI records for a dual file yet: an image that starts before its first pixel and ends on an edge",
+        "Fallback.changed_image",
+        "No GDI records for a dual file yet: red eyes corrected by what is in memory",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._stretch_pixels",
+        "No GDI records for a dual file yet: the dither of a cut image that GDI+ mirrors or turns",
     ): "#699",
     (
         "emfplus/dual.py",
