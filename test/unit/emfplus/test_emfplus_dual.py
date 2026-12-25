@@ -13,7 +13,7 @@ from pathlib import Path as FilePath
 import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
-from pillow_wmf import FontCollection, Metafile, emf, render
+from pillow_wmf import FontCollection, Metafile, emf, render, wmf
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
 from pillow_wmf.emfplus import Points, Recorder, dual
@@ -56,6 +56,7 @@ from pillow_wmf.emfplus.validation import file_header
 from pillow_wmf.font import FontFace
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.wmf.file import PlaceableHeader
 from pillow_wmf.wmf.objects import Font as WmfFont
 
 RECORDINGS = FilePath(__file__).resolve().parent / "recordings"
@@ -457,6 +458,31 @@ def test_a_compressed_metafile_shows_nothing_as_in_gdi_plus():
         dual(sheet("images-other-formats"), as_windows=True)
     made = dual(sheet("images-other-formats"))
     assert file_header(made).dual
+
+
+@pytest.mark.parametrize("start", (0, 400))
+def test_a_metafile_larger_than_the_clip_around_it_is_whole(start):
+    """The clip is one of the page, also for a metafile with other pixels."""
+    corner = start * 9999 // 400
+    inner = Recorder(device=LARGE["device"], frame=(corner, corner, corner + 9999, corner + 9999))
+    inner.fill_rectangle(0xFFFF0000, (start + 40, start + 40, 320, 320))
+    recorder = large_recorder()
+    recorder.set_clip_rect((0, 0, 150, 150))
+    recorder.draw_image(MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes()), (10, 10, 130, 130))
+    assert apart(recorder, 401) < 0.5
+
+
+def test_a_wmf_in_a_metafile_is_where_that_puts_it():
+    """The viewport of the WMF, half as large as its window, does not move it."""
+    content = wmf.Recorder()
+    content.select_object(content.create_brush(0, 0xFF, 0))
+    content.rectangle(10, 10, 90, 90)
+    inner = Recorder(**LARGE)
+    picture = content.to_bytes(placeable=PlaceableHeader(0, 0, 100, 100, 96))
+    inner.draw_image(MetafileImage.from_placeable(picture), (0, 0, 50, 50))
+    recorder = large_recorder()
+    recorder.draw_image(MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes()), (200, 100, 400, 400))
+    assert apart(recorder, 401) < 0.5
 
 
 def test_a_turned_image_with_a_mirrored_source_is_beside_its_points():

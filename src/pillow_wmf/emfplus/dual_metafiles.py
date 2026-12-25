@@ -8,6 +8,7 @@ import struct
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from math import ceil, floor
 
 from PIL import Image, ImageOps
 
@@ -144,6 +145,14 @@ class _Records(_Replayed, GdiRecords):
         self.selected: dict[str, Handle] = {}  # The pen and the brush, if a record selects one.
         self.saved: list[dict[str, Handle]] = []
         self.left = 0  # How many saved states the end still finds.
+
+    def on_device(self, rect: Rect) -> Rect:
+        """Where the pixels ``rect`` of this metafile are, for a WMF, whose viewport the transform would scale."""
+        fit = self.transform.fit
+        if fit[1] or fit[2]:
+            raise unknown("that is a WMF in a turned one")
+        place = Mapping.pixels(graphics_mode=GM_ADVANCED, world=fit)
+        return (*place.device_point(*rect[:2]), *place.device_point(*rect[2:]))
 
     def invoke(self, index, kind, name, arguments, *, fails=False):
         done, result = super().invoke(index, kind, name, arguments, fails=fails)
@@ -548,6 +557,7 @@ class DualMetafile:
         where = place(area, self.matrix, bounds, state.coordinates, state.clip, by_record=self.wmf, hidden=True)
         if where is None:
             raise unknown("of which nothing shows")
+        self.as_windows = as_windows
         if area != bounds and not as_windows:
             self.clip = where.clip
         self.emf_plus = not self.wmf and file_header(self.metafile) is not None
@@ -575,6 +585,20 @@ class DualMetafile:
     def clipped(self) -> bool:
         return not self.clip.area.unlimited
 
+    @property
+    def _inner_clip(self) -> Clipping:
+        """The box of the clip in the pixels of the metafile. The device context has the clip itself."""
+        if self.as_windows or not self.clipped:
+            return self.clip
+        frame, rect, box = frame_pixels(self.metafile.header), gdi_rectangle(self.where.rect), self.clip.area.box
+        place = []
+        for axis in range(2):
+            (start, end), (left, right) = frame[axis::2], rect[axis::2]
+            scale = (end - start) / ((right - left) or 1)
+            place.append([start + (edge - left) * scale for edge in box[axis::2]])
+        (left, right), (top, bottom) = map(sorted, place)
+        return Clipping.within(Area((floor(left) - 1, floor(top) - 1, ceil(right) + 1, ceil(bottom) + 1)))
+
     def record(
         self,
         recorder: Recorder,
@@ -594,8 +618,11 @@ class DualMetafile:
             limit(self.clip.area, None if self.emf_plus else self.clip.shape)
             recorder.set_meta_region()
         if self.wmf:
-            bounds = tuple(map(rounded, self.area))
-            _WmfRecords(self.metafile, recorder, self.limits, self.outer, rect=self.where.rect, bounds=bounds).record()
+            bounds, rect = tuple(map(rounded, self.area)), self.where.rect
+            if self.outer and not self.as_windows:
+                rect = self.outer.on_device(rect)
+                recorder.set_world_transform(1, 0, 0, 1, 0, 0)
+            _WmfRecords(self.metafile, recorder, self.limits, self.outer, rect=rect, bounds=bounds).record()
             if self.clipped:
                 recorder.restore_dc(-1)
             recorder.restore_dc(-1)
@@ -615,8 +642,9 @@ class DualMetafile:
             return
         with records.around():
             if self.emf_plus:
-                # They are drawn as if the metafile began at the origin, but within the clip, wherever it goes.
-                within = Drawings(self.metafile, self.graphics, self.limits, self.clip, Coordinates(), records)
+                # They are drawn as if the metafile began at the origin, but within the clip.
+                clip = self._inner_clip
+                within = Drawings(self.metafile, self.graphics, self.limits, clip, Coordinates(), records)
                 saves, font = draw(within.drawings(), within)
             else:
                 records.play()
