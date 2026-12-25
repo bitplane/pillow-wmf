@@ -127,3 +127,23 @@ def test_type_checkers_read_the_annotations_of_the_package():
     from importlib.resources import files
 
     assert files("pillow_wmf").joinpath("py.typed").is_file()
+
+
+def test_gdi_plays_a_dual_emf_without_loading_emf_plus():
+    from pillow_wmf import emf
+    from pillow_wmf.emf.variable import Comment
+    from pillow_wmf.emfplus import Payload
+    from pillow_wmf.emfplus.system import Header
+
+    records = Comment(Payload((Header(dual=True),)).to_bytes()), emf.fixed.Rectangle(1, 1, 6, 6)
+    metafile = emf.Metafile.build(records, bounds=(0, 0, 7, 7), frame=(0, 0, 200, 200))
+    fresh(f"""
+import sys
+import pillow_wmf
+from pillow_wmf.emf.plus_header import plus_header
+
+data = {metafile.to_bytes()!r}
+assert plus_header(pillow_wmf.emf.loader.read(data)).dual
+assert pillow_wmf.render(data, (8, 8), playback="gdi").info["wmf_playback"] == "gdi"
+assert not [name for name in sys.modules if name.startswith("pillow_wmf.emfplus")]
+""")
