@@ -4,6 +4,8 @@ A file has no place for these. GDI+ writes an image that has the new colours
 already: a bitmap as another PNG file, and a metafile with other records.
 ``Recoloring`` makes such images. In a metafile the new colours are those of
 what GDI draws with the old one, also where Windows loses something of that.
+They are there before GDI scales a bitmap. With HALFTONE it softens the brighter
+two pixels of a square whose corners alternate, and those can be the others then.
 """
 
 from collections.abc import Generator, Iterator
