@@ -12,11 +12,13 @@ import re
 import struct
 from dataclasses import replace
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image, ImageOps
 
-from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, play, wmf
+from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, play, render, wmf
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.wmf import fixed as wmf_fixed
@@ -181,6 +183,36 @@ def test_a_header_tells_the_size(make, embed):
     assert held == (metafile.to_bytes() if embed else None)
     assert wmf.from_emf(metafile, embed=embed, as_windows=True).placeable is None
     assert wmf.from_emf(metafile, embed=embed, mode=2).placeable is None  # Its units are 0.1 mm.
+
+
+@pytest.mark.parametrize("mode", range(1, 9))
+def test_every_mode_shows_the_picture(make, mode):
+    """The pages of the modes 1 to 6 have a size of their own, and stay in the corner of a larger picture."""
+    metafile = make(fixed.Rectangle(5, 5, 190, 140), fixed.Rectangle(20, 20, 90, 60))
+    data = wmf.from_emf(metafile, mode=mode, embed=False).to_bytes()
+    assert Image.open(BytesIO(data)).size == ((200, 150) if mode < 7 else (150, 112))
+    at_scale = render(metafile.to_bytes(), (200, 150)).convert("RGB")
+    assert render(data, (200, 150)).convert("RGB") == at_scale
+    enlarged = render(data, (400, 300)).convert("RGB")
+    if mode < 7:
+        assert enlarged.crop((0, 0, 200, 150)) == at_scale
+    assert ImageOps.invert(enlarged).getbbox() == ((5, 5, 191, 141) if mode < 7 else (10, 10, 382, 282))
+
+
+@pytest.mark.parametrize("mode", [7, 8])
+def test_a_program_plays_the_picture_into_a_box_of_its_own(make, mode):
+    """As one does with a METAFILEPICT: it sets the mode and the viewport, and the records set the window."""
+    result = wmf.from_emf(make(fixed.Rectangle(5, 5, 190, 140)), mode=mode, embed=False)
+    dc = RasterContext(500, 300)
+    dc.set_map_mode(mode)
+    dc.set_viewport_origin(50, 20)
+    dc.set_window_extent(1, 1)
+    dc.set_viewport_extent(400, 200)
+    play(result, dc)
+    left, top, right, bottom = ImageOps.invert(dc.image.convert("RGB")).getbbox()
+    shape = (right - left) / (bottom - top)
+    assert shape == pytest.approx(185 / 135 if mode == 7 else 2 * 185 / 135 * 150 / 200, rel=0.02)
+    assert left > 50 and top > 20 and right < 450 and bottom < 220
 
 
 def test_a_rectangle_keeps_its_corners_when_its_pen_is_stretched(make, script):
