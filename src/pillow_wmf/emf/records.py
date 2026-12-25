@@ -9,7 +9,7 @@ kept opaque, so preserving serialization is byte-exact for every accepted file.
 
 import struct
 from dataclasses import dataclass, make_dataclass
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from .._values import freeze_fields
 from ..binary import FormatError, Reader, pack
@@ -19,7 +19,7 @@ RECORD_CLASSES: dict[RecordType, type["Record"]] = {}
 ENVELOPE_SIZE = 8
 
 
-def register(cls):
+def register[Class: type[Record]](cls: Class) -> Class:
     if cls.kind in RECORD_CLASSES:
         raise RuntimeError(f"Duplicate EMF record registration: {cls.kind}")
     RECORD_CLASSES[cls.kind] = cls
@@ -37,7 +37,7 @@ class Record:
     trailing: bytes = b""
     kind: ClassVar[RecordType]
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def payload(self) -> bytes:
@@ -58,7 +58,7 @@ class FixedRecord(Record):
         return pack(self.wire_layout, *(getattr(self, name) for name in self.fields))
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         values = reader.unpack(cls.wire_layout)
         return cls(**dict(zip(cls.fields, values, strict=True)), trailing=reader.rest())
 
@@ -95,7 +95,7 @@ class OffsetRecord(FixedRecord):
         return whole[offset : offset + size]
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         values = reader.unpack(cls.wire_layout)
         return cls(**dict(zip(cls.fields, values, strict=True)), data=reader.rest())
 
@@ -112,7 +112,14 @@ def layout_codes(layout: str) -> list[str]:
     return codes
 
 
-def define(module: str, name: str, kind: RecordType, layout: str, names: tuple[str, ...], base=FixedRecord):
+def define(
+    module: str,
+    name: str,
+    kind: RecordType,
+    layout: str,
+    names: tuple[str, ...],
+    base: type[FixedRecord] = FixedRecord,
+) -> type[FixedRecord]:
     """Declare and register a record class from a struct layout and field names."""
     fields = [(field, float if code == "f" else int) for field, code in zip(names, layout_codes(layout), strict=True)]
     if issubclass(base, OffsetRecord):
@@ -133,7 +140,7 @@ class UnknownRecord:
     type: int
     data: bytes
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def to_bytes(self, *, canonical: bool = False) -> bytes:

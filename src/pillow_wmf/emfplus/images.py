@@ -1,7 +1,7 @@
 """Bitmaps and metafiles. MS-EMFPLUS 2.2.1.4, 2.2.2.2 and 2.2.2.27."""
 
 from dataclasses import KW_ONLY, dataclass
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from .. import emf, wmf
 from .._values import freeze_fields
@@ -23,7 +23,7 @@ class Palette:
     colors: tuple[int, ...]
     flags: int = 0
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def to_bytes(self) -> bytes:
@@ -62,7 +62,9 @@ class Bitmap(Image):
     bitmap_type: int = BitmapType.PIXEL
 
     @classmethod
-    def create(cls, width: int, height: int, pixel_format: PixelFormat, data: bytes, palette: Palette | None = None):
+    def create(
+        cls, width: int, height: int, pixel_format: PixelFormat, data: bytes, palette: Palette | None = None
+    ) -> Self:
         """An uncompressed bitmap from rows of ``row_size`` bytes, top row first."""
         return cls(width, height, row_size(width, pixel_format), pixel_format, data, palette)
 
@@ -132,7 +134,7 @@ class MetafileImage(Image):
         placeable = header + bytes(PLACEABLE_STRUCTURE_SIZE - PLACEABLE_HEADER_SIZE)
         return cls(MetafileType.WMF_PLACEABLE, data[PLACEABLE_HEADER_SIZE:], placeable)
 
-    def metafile(self, limits: Limits | None = None):
+    def metafile(self, limits: Limits | None = None) -> wmf.Metafile | emf.Metafile:
         """The decoded ``wmf.Metafile`` or ``emf.Metafile``; FormatError if it is neither.
 
         Only this level is decoded. A caller that follows the images of

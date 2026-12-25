@@ -7,6 +7,7 @@ claim to implement rasterization or the complete Windows device-context state.
 from __future__ import annotations
 
 import inspect
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -15,6 +16,7 @@ from .arguments import (
     DWORD,
     SHORT,
     WORD,
+    Octets,
     group,
     instance,
     integer,
@@ -40,6 +42,8 @@ from .objects import (
 )
 
 if TYPE_CHECKING:
+    from .emf.records import Record as EmfRecord
+    from .emf.records import UnknownRecord as UnknownEmfRecord
     from .objects import FormatFont
 
 
@@ -121,7 +125,7 @@ class Call:
         object.__setattr__(call, "_made", True)
         return call
 
-    def with_defaults(self, arguments):
+    def with_defaults(self, arguments: dict[str, object]) -> Call:
         """The call with every argument of ``arguments``: its own, and the operation's defaults."""
         if not self.__dict__.get("_made"):
             return Call.make(self.name, **arguments)
@@ -175,7 +179,7 @@ class GDI:
         """
         return False
 
-    def copy_record(self, record) -> bool:
+    def copy_record(self, record: EmfRecord | UnknownEmfRecord) -> bool:
         """Take a record of an EMF that no call makes, as it is; False from a backend that doesn't."""
         return False
 
@@ -273,8 +277,8 @@ class GDI:
     def gradient_fill(
         self,
         mode: DWORD,
-        vertices: tuple[tuple[int, int, WORD, WORD, WORD, WORD], ...],
-        meshes: tuple[tuple[DWORD, ...], ...],
+        vertices: Iterable[tuple[int, int, WORD, WORD, WORD, WORD]],
+        meshes: Iterable[Iterable[DWORD]],
     ) -> None:
         """GradientFill: TRIVERTEX ``(x, y, red, green, blue, alpha)`` tuples with
         16-bit channels, and index pairs (rectangle modes 0 and 1) or triples
@@ -576,7 +580,7 @@ class GDI:
         color: DWORD,
         brush_style: DWORD = 0,
         hatch: DWORD = 0,
-        entries: tuple[int, ...] = (),
+        entries: Iterable[int] = (),
         bitmap: BitmapData | None = None,
     ) -> Handle:
         """ExtCreatePen: type, style, end cap and join bits, with its LOGBRUSH and user style.
@@ -600,50 +604,50 @@ class GDI:
     def create_brush(self, style: DWORD, color: DWORD, hatch: DWORD) -> Handle:
         return self.invoke(Call.make("create_brush", style=style, color=color, hatch=hatch))
 
-    def polyline(self, points: tuple[tuple[int, int], ...]) -> None:
+    def polyline(self, points: Iterable[tuple[int, int]]) -> None:
         return self.invoke(Call.make("polyline", points=points))
 
-    def polygon(self, points: tuple[tuple[int, int], ...]) -> None:
+    def polygon(self, points: Iterable[tuple[int, int]]) -> None:
         return self.invoke(Call.make("polygon", points=points))
 
-    def poly_bezier(self, points: tuple[tuple[int, int], ...]) -> None:
+    def poly_bezier(self, points: Iterable[tuple[int, int]]) -> None:
         """A start point and three points (two controls and an end) per cubic."""
         return self.invoke(Call.make("poly_bezier", points=points))
 
-    def poly_bezier_to(self, points: tuple[tuple[int, int], ...]) -> None:
+    def poly_bezier_to(self, points: Iterable[tuple[int, int]]) -> None:
         """Cubics from the current position, which moves to the last point."""
         return self.invoke(Call.make("poly_bezier_to", points=points))
 
-    def polyline_to(self, points: tuple[tuple[int, int], ...]) -> None:
+    def polyline_to(self, points: Iterable[tuple[int, int]]) -> None:
         return self.invoke(Call.make("polyline_to", points=points))
 
-    def poly_polyline(self, polylines: tuple[tuple[tuple[int, int], ...], ...]) -> None:
+    def poly_polyline(self, polylines: Iterable[Iterable[tuple[int, int]]]) -> None:
         return self.invoke(Call.make("poly_polyline", polylines=polylines))
 
-    def poly_draw(self, points: tuple[tuple[int, int], ...], types: bytes) -> None:
+    def poly_draw(self, points: Iterable[tuple[int, int]], types: Octets) -> None:
         """Lines and cubics with one PT_* type per point, from the current position."""
         return self.invoke(Call.make("poly_draw", points=points, types=types))
 
-    def poly_polygon(self, polygons: tuple[tuple[tuple[int, int], ...], ...]) -> None:
+    def poly_polygon(self, polygons: Iterable[Iterable[tuple[int, int]]]) -> None:
         return self.invoke(Call.make("poly_polygon", polygons=polygons))
 
-    def text_out(self, x: int, y: int, text: EncodedText | UnicodeText | str | bytes) -> None:
+    def text_out(self, x: int, y: int, text: EncodedText | UnicodeText | str | Octets) -> None:
         return self.invoke(Call.make("text_out", x=x, y=y, text=text))
 
     def ext_text_out(
         self,
         x: int,
         y: int,
-        text: EncodedText | UnicodeText | GlyphIndices | str | bytes,
+        text: EncodedText | UnicodeText | GlyphIndices | str | Octets,
         options: DWORD = 0,
         rectangle: tuple[int, int, int, int] | None = None,
-        advances: tuple[int, ...] = (),
+        advances: Iterable[int] = (),
     ) -> None:
         return self.invoke(
             Call.make("ext_text_out", x=x, y=y, text=text, options=options, rectangle=rectangle, advances=advances)
         )
 
-    def poly_text_out(self, texts: tuple[PolyText, ...]) -> None:
+    def poly_text_out(self, texts: Iterable[PolyText]) -> None:
         """Several texts, in the font and the colours of the DC. The characters of Hebrew and Arabic stay in order."""
         return self.invoke(Call.make("poly_text_out", texts=texts))
 
@@ -668,10 +672,10 @@ class GDI:
     def create_dib_pattern_brush(self, style: int, color_usage: DWORD, bitmap: BitmapData) -> Handle:
         return self.invoke(Call.make("create_dib_pattern_brush", style=style, color_usage=color_usage, bitmap=bitmap))
 
-    def escape(self, escape_function: int, data: bytes = b"") -> None:
+    def escape(self, escape_function: int, data: Octets = b"") -> None:
         return self.invoke(Call.make("escape", escape_function=escape_function, data=data))
 
-    def gdi_comment(self, data: bytes) -> None:
+    def gdi_comment(self, data: Octets) -> None:
         """A metafile comment (GdiComment); it draws nothing."""
         return self.invoke(Call.make("gdi_comment", data=data))
 
@@ -681,11 +685,11 @@ class GDI:
         """Turn colour management off or on, or have colours matched outside the DC (SetICMMode; 1, 2 or 4)."""
         return self.invoke(Call.make("set_icm_mode", mode=mode))
 
-    def set_icm_profile(self, profile: str | bytes) -> None:
+    def set_icm_profile(self, profile: str | Octets) -> None:
         """Name the file of the DC's output profile (SetICMProfile): a str for the W function, bytes for the A one."""
         return self.invoke(Call.make("set_icm_profile", profile=profile))
 
-    def create_color_space(self, color_space: bytes) -> Handle:
+    def create_color_space(self, color_space: Octets) -> Handle:
         """CreateColorSpace of a LOGCOLORSPACEW (588 bytes) or a LOGCOLORSPACEA (328).
 
         Windows puts the path of its own profile into one of the kinds sRGB and Windows. Here the name is as given.
@@ -699,15 +703,15 @@ class GDI:
         """Match ``count`` entries of a palette to the output profile (ColorCorrectPalette)."""
         return self.invoke(Call.make("color_correct_palette", palette=palette, first=first, count=count))
 
-    def set_pixel_format(self, descriptor: bytes) -> None:
+    def set_pixel_format(self, descriptor: Octets) -> None:
         """The format of the pixels that OpenGL draws (SetPixelFormat), as a PIXELFORMATDESCRIPTOR of 40 bytes."""
         return self.invoke(Call.make("set_pixel_format", descriptor=descriptor))
 
-    def add_gls_record(self, data: bytes, bounds: tuple[int, int, int, int] | None = None) -> None:
+    def add_gls_record(self, data: Octets, bounds: tuple[int, int, int, int] | None = None) -> None:
         """OpenGL commands, as OpenGL itself adds them to an EMF, with the box that they draw in if it is known."""
         return self.invoke(Call.make("add_gls_record", data=data, bounds=bounds))
 
-    def named_escape(self, driver: str, escape_function: int, data: bytes = b"") -> None:
+    def named_escape(self, driver: str, escape_function: int, data: Octets = b"") -> None:
         """An escape for the printer driver of this name (NamedEscape)."""
         return self.invoke(Call.make("named_escape", driver=driver, escape_function=escape_function, data=data))
 
@@ -1057,24 +1061,24 @@ KINDS = {
     "SHORT": integer(16, signed=True),
     "float": number,
     "float | None": optional(number),
-    "bytes": octets,
+    "Octets": octets,
     "str": instance({str: {}}),
-    "str | bytes": instance({str: {}, **_ENCODED}),
-    "tuple[int, ...]": _INTEGERS,
+    "str | Octets": instance({str: {}, **_ENCODED}),
+    "Iterable[int]": _INTEGERS,
     "tuple[int, int] | None": optional(group(_INT, _INT)),
     "tuple[int, int, int, int] | None": optional(_RECTANGLE),
-    "tuple[tuple[int, int], ...]": _POINTS,
+    "Iterable[tuple[int, int]]": _POINTS,
     "tuple[tuple[int, int], tuple[int, int], tuple[int, int]]": group(*[group(_INT, _INT)] * 3),
-    "tuple[tuple[tuple[int, int], ...], ...]": several(_POINTS),
-    "tuple[tuple[int, int, WORD, WORD, WORD, WORD], ...]": several(group(_INT, _INT, _WORD, _WORD, _WORD, _WORD)),
-    "tuple[tuple[DWORD, ...], ...]": several(several(_DWORD)),
+    "Iterable[Iterable[tuple[int, int]]]": several(_POINTS),
+    "Iterable[tuple[int, int, WORD, WORD, WORD, WORD]]": several(group(_INT, _INT, _WORD, _WORD, _WORD, _WORD)),
+    "Iterable[Iterable[DWORD]]": several(several(_DWORD)),
     "Handle": _HANDLE,
     "Handle | None": optional(_HANDLE),
     "BitmapData": _BITMAP,
     "BitmapData | None": optional(_BITMAP),
-    "EncodedText | UnicodeText | str | bytes": instance(_TEXTS | {GlyphIndices: {}}),  # Refused with its own words.
-    "EncodedText | UnicodeText | GlyphIndices | str | bytes": _TEXT,
-    "tuple[PolyText, ...]": several(instance({PolyText: _POLY_TEXT})),
+    "EncodedText | UnicodeText | str | Octets": instance(_TEXTS | {GlyphIndices: {}}),  # Refused with its own words.
+    "EncodedText | UnicodeText | GlyphIndices | str | Octets": _TEXT,
+    "Iterable[PolyText]": several(instance({PolyText: _POLY_TEXT})),
     "FontRequest | FormatFont": instance({FontRequest: _FONT}),
     "PaletteEntries | None": optional(instance({PaletteEntries: {"entries": _COLORS}})),
     "PaletteUpdate": instance({PaletteUpdate: {"start": _DWORD, "entries": _COLORS}}),

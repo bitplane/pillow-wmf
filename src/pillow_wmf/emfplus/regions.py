@@ -26,7 +26,7 @@ class RegionNode:
     type: int
     value: tuple[float, float, float, float] | Path | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     @property

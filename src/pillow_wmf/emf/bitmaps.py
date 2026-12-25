@@ -6,7 +6,7 @@ Both stay undecoded bytes here.
 
 import struct
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from ..binary import FormatError, Reader, pack
 from .constants import RecordType
@@ -120,6 +120,258 @@ TransparentBlt = define(
 )
 
 
+# As type checkers see what is made above. ``test_public_types`` compares the two.
+if TYPE_CHECKING:
+
+    @dataclass(frozen=True)
+    class BitBlt(BitmapRecord):
+        bounds_left: int
+        bounds_top: int
+        bounds_right: int
+        bounds_bottom: int
+        x: int
+        y: int
+        width: int
+        height: int
+        rop: int
+        src_x: int
+        src_y: int
+        src_m11: float
+        src_m12: float
+        src_m21: float
+        src_m22: float
+        src_dx: float
+        src_dy: float
+        background: int
+        usage: int
+        bitmap_offset: int
+        bitmap_size: int
+        bits_offset: int
+        bits_size: int
+        data: bytes
+
+    @dataclass(frozen=True)
+    class StretchBlt(BitmapRecord):
+        bounds_left: int
+        bounds_top: int
+        bounds_right: int
+        bounds_bottom: int
+        x: int
+        y: int
+        width: int
+        height: int
+        rop: int
+        src_x: int
+        src_y: int
+        src_m11: float
+        src_m12: float
+        src_m21: float
+        src_m22: float
+        src_dx: float
+        src_dy: float
+        background: int
+        usage: int
+        bitmap_offset: int
+        bitmap_size: int
+        bits_offset: int
+        bits_size: int
+        src_width: int
+        src_height: int
+        data: bytes
+
+    @dataclass(frozen=True)
+    class StretchDIBits(BitmapRecord):
+        bounds_left: int
+        bounds_top: int
+        bounds_right: int
+        bounds_bottom: int
+        x: int
+        y: int
+        src_x: int
+        src_y: int
+        src_width: int
+        src_height: int
+        bitmap_offset: int
+        bitmap_size: int
+        bits_offset: int
+        bits_size: int
+        usage: int
+        rop: int
+        width: int
+        height: int
+        data: bytes
+
+    @dataclass(frozen=True)
+    class SetDIBitsToDevice(BitmapRecord):
+        bounds_left: int
+        bounds_top: int
+        bounds_right: int
+        bounds_bottom: int
+        x: int
+        y: int
+        src_x: int
+        src_y: int
+        src_width: int
+        src_height: int
+        bitmap_offset: int
+        bitmap_size: int
+        bits_offset: int
+        bits_size: int
+        usage: int
+        start_scan: int
+        scan_count: int
+        data: bytes
+
+    @dataclass(frozen=True)
+    class CreateMonoBrush(BitmapRecord):
+        object_index: int
+        usage: int
+        bitmap_offset: int
+        bitmap_size: int
+        bits_offset: int
+        bits_size: int
+        data: bytes
+
+    @dataclass(frozen=True)
+    class CreateDIBPatternBrushPt(BitmapRecord):
+        object_index: int
+        usage: int
+        bitmap_offset: int
+        bitmap_size: int
+        bits_offset: int
+        bits_size: int
+        data: bytes
+
+    @dataclass(frozen=True)
+    class MaskBlt(MaskedBitmapRecord):
+        bounds_left: int
+        bounds_top: int
+        bounds_right: int
+        bounds_bottom: int
+        x: int
+        y: int
+        width: int
+        height: int
+        rop: int
+        src_x: int
+        src_y: int
+        src_m11: float
+        src_m12: float
+        src_m21: float
+        src_m22: float
+        src_dx: float
+        src_dy: float
+        background: int
+        usage: int
+        bitmap_offset: int
+        bitmap_size: int
+        bits_offset: int
+        bits_size: int
+        mask_x: int
+        mask_y: int
+        mask_usage: int
+        mask_offset: int
+        mask_size: int
+        mask_bits_offset: int
+        mask_bits_size: int
+        data: bytes
+
+    @dataclass(frozen=True)
+    class PlgBlt(MaskedBitmapRecord):
+        bounds_left: int
+        bounds_top: int
+        bounds_right: int
+        bounds_bottom: int
+        x0: int
+        y0: int
+        x1: int
+        y1: int
+        x2: int
+        y2: int
+        src_x: int
+        src_y: int
+        src_width: int
+        src_height: int
+        src_m11: float
+        src_m12: float
+        src_m21: float
+        src_m22: float
+        src_dx: float
+        src_dy: float
+        background: int
+        usage: int
+        bitmap_offset: int
+        bitmap_size: int
+        bits_offset: int
+        bits_size: int
+        mask_x: int
+        mask_y: int
+        mask_usage: int
+        mask_offset: int
+        mask_size: int
+        mask_bits_offset: int
+        mask_bits_size: int
+        data: bytes
+
+    @dataclass(frozen=True)
+    class AlphaBlend(BitmapRecord):
+        bounds_left: int
+        bounds_top: int
+        bounds_right: int
+        bounds_bottom: int
+        x: int
+        y: int
+        width: int
+        height: int
+        blend: int
+        src_x: int
+        src_y: int
+        src_m11: float
+        src_m12: float
+        src_m21: float
+        src_m22: float
+        src_dx: float
+        src_dy: float
+        background: int
+        usage: int
+        bitmap_offset: int
+        bitmap_size: int
+        bits_offset: int
+        bits_size: int
+        src_width: int
+        src_height: int
+        data: bytes
+
+    @dataclass(frozen=True)
+    class TransparentBlt(BitmapRecord):
+        bounds_left: int
+        bounds_top: int
+        bounds_right: int
+        bounds_bottom: int
+        x: int
+        y: int
+        width: int
+        height: int
+        transparent: int
+        src_x: int
+        src_y: int
+        src_m11: float
+        src_m12: float
+        src_m21: float
+        src_m22: float
+        src_dx: float
+        src_dy: float
+        background: int
+        usage: int
+        bitmap_offset: int
+        bitmap_size: int
+        bits_offset: int
+        bits_size: int
+        src_width: int
+        src_height: int
+        data: bytes
+
+
 @register
 @dataclass(frozen=True)
 class ExtCreatePen(BitmapRecord):
@@ -157,7 +409,7 @@ class ExtCreatePen(BitmapRecord):
         return pack(self.wire_layout, *(getattr(self, name) for name in self.fields)) + entries + self.data
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         values = dict(zip(cls.fields, reader.unpack(cls.wire_layout), strict=True))
         count = reader.unpack("I")[0]
         if count > reader.remaining // 4:

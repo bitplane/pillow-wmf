@@ -1,7 +1,7 @@
 """Fixed-field records, declared as a table. Field order follows MS-WMF, not the GDI argument order."""
 
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from .binary import Reader, pack
 from .constants import RecordType
@@ -94,7 +94,7 @@ class SetLayout(FixedRecord):
         return super().payload() if self.reserved is not None else pack("H", self.layout)
 
     @classmethod
-    def read(cls, reader: Reader, function: int):
+    def read(cls, reader: Reader, function: int) -> Self:
         if reader.remaining == 2:
             return cls(reader.unpack("H")[0], None, wire_function=function)
         return super().read(reader, function)

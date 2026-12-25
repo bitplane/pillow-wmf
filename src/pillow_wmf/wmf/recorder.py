@@ -20,7 +20,7 @@ from ..emf.dib import (
     with_every_colour,
 )
 from ..execution import CREATED_KINDS
-from ..gdi import Call, Handle, UnsupportedOperation
+from ..gdi import Call, Handle, PreparedCall, UnsupportedOperation
 from ..objects import BitmapData, PlayedSource
 from ..paint import uses_source
 from ..playback import saved_index
@@ -235,7 +235,7 @@ class Recorder(TraceContext):
         *,
         trace_calls: bool = False,
         as_windows: bool = False,
-    ):
+    ) -> None:
         super().__init__(trace_calls=trace_calls)
         self._as_windows = as_windows
         self.records: list[Record] = []
@@ -264,7 +264,7 @@ class Recorder(TraceContext):
         _check_binding(call)
         self.apply(self._played(token) or replace(token, payload=_Step([_record(call)])))
 
-    def prepare(self, call: Call):
+    def prepare(self, call: Call) -> PreparedCall:
         if call.name == "gdi_comment":
             # GdiComment on a WMF DC writes the MFCOMMENT escape.
             call = Call.make("escape", escape_function=MFCOMMENT, data=call.kwargs["data"])

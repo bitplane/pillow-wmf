@@ -74,7 +74,7 @@ class Graphics:
         fonts: FontCollection | FontsWhenNeeded | None = None,
         gdiplus_version: int = 1,
         limits: Limits | None = None,
-    ):
+    ) -> None:
         self.gdiplus_version = checked_gdiplus_version(gdiplus_version)
         self.surface = Surface(width, height, background)
         self.alpha: Image.Image | None = None

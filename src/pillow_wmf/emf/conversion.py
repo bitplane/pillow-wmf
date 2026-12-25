@@ -12,6 +12,7 @@ from ..arguments import group, integer, located, optional
 from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, RGN_COPY, SYSTEM_FONT
 from ..gdi import UnsupportedOperation
 from ..mapping import IDENTITY_TRANSFORM, UNITS_PER_INCH, ReferenceDevice, rounded
+from ..playback import Omission
 from . import variable
 from .constants import CommentIdentifier, PublicComment
 from .file import Metafile
@@ -40,7 +41,7 @@ def from_wmf(
     device: ReferenceDevice = RECORDING_DEVICE,
     fonts: FontCollection | None = None,
     as_windows: bool = False,
-    omissions: list | None = None,
+    omissions: list[Omission] | None = None,
 ) -> Metafile:
     """The picture of a WMF as an EMF.
 

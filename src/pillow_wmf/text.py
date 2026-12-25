@@ -297,7 +297,7 @@ class FontCollection:
         wingdings_fallback: bool = False,
         symbol_fallback: bool = False,
         default_font: FontRequest | FormatFont | None = None,
-    ):
+    ) -> None:
         if ansi_codepage not in CODEPAGE_BITS:
             raise ValueError(f"Unsupported ANSI environment: {ansi_codepage}")
         if oem_codepage not in OEM_CODECS and oem_codepage not in {874, 932, 936, 949, 950, 1258}:

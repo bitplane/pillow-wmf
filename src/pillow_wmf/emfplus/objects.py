@@ -22,7 +22,7 @@ OBJECT_CLASSES: dict[tuple[ObjectType, int | None], type["GraphicsObject"]] = {}
 TYPED_OBJECTS = frozenset({ObjectType.BRUSH, ObjectType.IMAGE, ObjectType.CUSTOM_LINE_CAP})
 
 
-def register(cls):
+def register[Class: type[GraphicsObject]](cls: Class) -> Class:
     key = cls.object_type, cls.variant
     if key in OBJECT_CLASSES:
         raise RuntimeError(f"Duplicate EMF+ object registration: {key}")
@@ -39,7 +39,7 @@ class GraphicsObject:
     object_type: ClassVar[ObjectType]
     variant: ClassVar[int | None] = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def payload(self) -> bytes:
@@ -61,7 +61,7 @@ class UnknownObject:
     type: int
     data: bytes
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def to_bytes(self) -> bytes:

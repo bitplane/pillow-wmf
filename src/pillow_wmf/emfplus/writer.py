@@ -1,6 +1,8 @@
 """Writes EMF files with EMF+ records, grouped into comments as GDI+ records them."""
 
 from ..emf import Metafile
+from ..emf.records import Record as EmfRecord
+from ..emf.records import UnknownRecord as UnknownEmfRecord
 from ..emf.variable import Comment
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
 from .constants import VERSION_1_1, RecordType
@@ -36,7 +38,7 @@ class Writer:
         dpi: tuple[int, int] = (96, 96),
         display: bool = True,
         version: int = VERSION_1_1,
-    ):
+    ) -> None:
         self.dual = dual
         self._records = [self._encode(Header(version, int(display), *dpi, dual=dual))]
         self._pending: list[Record | UnknownRecord] = []
@@ -81,21 +83,23 @@ class Writer:
         self.add(Object.create(object_id, value))
         return object_id
 
-    def gdi(self, *records) -> None:
+    def gdi(self, *records: EmfRecord | UnknownEmfRecord) -> None:
         """Append EMF records: the fallback of the drawing before them in a dual file."""
         self._flush()
         self._records.extend(records)
 
-    def gdi_before(self, *records) -> None:
+    def gdi_before(self, *records: EmfRecord | UnknownEmfRecord) -> None:
         """Append EMF records that GDI+ writes before the comment that is still open."""
         self._records.extend(records)
 
-    def get_dc(self, *records) -> None:
+    def get_dc(self, *records: EmfRecord | UnknownEmfRecord) -> None:
         """Append EMF records that GDI+ plays too, in a dual file or any other."""
         self.add(GetDC())
         self.gdi(*records)
 
-    def records(self, closing: tuple = ()) -> tuple:
+    def records(
+        self, closing: tuple[EmfRecord | UnknownEmfRecord, ...] = ()
+    ) -> tuple[EmfRecord | UnknownEmfRecord, ...]:
         """The EMF records so far, completed, with those of ``closing`` before the end-of-file record of EMF+."""
         self._flush()
         return *self._records, *closing, self._encode(EndOfFile())
@@ -107,6 +111,6 @@ class Writer:
         frame: tuple[int, int, int, int],
         device: ReferenceDevice = REFERENCE_DEVICE,
         description: str | None = None,
-    ):
+    ) -> Metafile:
         """The file so far, completed. Its parameters are those of ``emf.Metafile.build``."""
         return Metafile.build(self.records(), bounds=bounds, frame=frame, device=device, description=description)

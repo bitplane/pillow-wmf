@@ -1,12 +1,17 @@
 """Draw and record the same GDI commands through exclusively owned contexts."""
 
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from PIL import Image
 
 from .execution import CREATED_KINDS, REFERENCES, STOCK_OBJECT_KINDS, ExecutionContext
 from .gdi import Call, Handle, InvalidOperation, PreparedCall
 from .limits import Limits
+
+if TYPE_CHECKING:
+    from .emf.records import Record as EmfRecord
+    from .emf.records import UnknownRecord as UnknownEmfRecord
 
 
 def _published_kind(call: Call) -> str | None:
@@ -61,7 +66,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     makes.
     """
 
-    def __init__(self, drawing: ExecutionContext, recorder: ExecutionContext, *, trace_calls: bool = False):
+    def __init__(self, drawing: ExecutionContext, recorder: ExecutionContext, *, trace_calls: bool = False) -> None:
         if drawing is recorder:
             raise ValueError("Drawing and recording require distinct contexts")
         for backend in (drawing, recorder):
@@ -97,7 +102,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     def keeps_undrawn(self) -> bool:
         return self.recorder.keeps_undrawn
 
-    def copy_record(self, record) -> bool:
+    def copy_record(self, record: "EmfRecord | UnknownEmfRecord") -> bool:
         self._check_usable()
         return self.recorder.copy_record(record)
 

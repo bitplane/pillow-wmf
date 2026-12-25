@@ -129,7 +129,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         limits: Limits | None = None,
         trace_calls: bool = False,
         fonts: FontCollection | FontsWhenNeeded | None = None,
-    ):
+    ) -> None:
         limits = limits if limits is not None else DEFAULT_LIMITS
         self._start(
             Surface(width, height, background), limits, GeometryBudget.within(limits, width, height), fonts, trace_calls
@@ -266,7 +266,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         prepare = getattr(self, f"_prepare_{call.name}", None)
         return prepare(call.kwargs) if prepare is not None else None
 
-    def prepare(self, call: Call):
+    def prepare(self, call: Call) -> PreparedCall:
         self._check_usable()
         call = self._prepare(call)
         if call.name in STATE_CALLS:

@@ -5,7 +5,7 @@ areas may be followed by more bytes.
 """
 
 from dataclasses import dataclass, make_dataclass
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar, Self
 from uuid import UUID
 
 from .._values import freeze_fields
@@ -17,7 +17,7 @@ from .records import Field, annotation, pack_fields, parse_fields, read_fields
 EFFECT_CLASSES: dict[UUID, type["Effect"]] = {}
 
 
-def register(cls):
+def register[Class: type[Effect]](cls: Class) -> Class:
     if cls.guid in EFFECT_CLASSES:
         raise RuntimeError(f"Duplicate EMF+ effect registration: {cls.guid}")
     EFFECT_CLASSES[cls.guid] = cls
@@ -29,14 +29,14 @@ class Effect:
     guid: ClassVar[UUID]
     fields: ClassVar[tuple[Field, ...]]
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def to_bytes(self) -> bytes:
         return pack_fields(self, self.fields)
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         return cls(**read_fields(reader, cls.fields))
 
 
@@ -68,6 +68,58 @@ for _name, _guid, _spec in TABLE:
     )
 
 
+# As type checkers see what is made above. ``test_public_types`` compares the two.
+if TYPE_CHECKING:
+
+    @dataclass(frozen=True)
+    class Blur(Effect):
+        radius: float
+        expand_edge: int
+
+    @dataclass(frozen=True)
+    class Sharpen(Effect):
+        radius: float
+        amount: float
+
+    @dataclass(frozen=True)
+    class ColorMatrix(Effect):
+        matrix: tuple
+
+    @dataclass(frozen=True)
+    class BrightnessContrast(Effect):
+        brightness: int
+        contrast: int
+
+    @dataclass(frozen=True)
+    class HueSaturationLightness(Effect):
+        hue: int
+        saturation: int
+        lightness: int
+
+    @dataclass(frozen=True)
+    class Levels(Effect):
+        highlight: int
+        midtone: int
+        shadow: int
+
+    @dataclass(frozen=True)
+    class Tint(Effect):
+        hue: int
+        amount: int
+
+    @dataclass(frozen=True)
+    class ColorBalance(Effect):
+        cyan_red: int
+        magenta_green: int
+        yellow_blue: int
+
+    @dataclass(frozen=True)
+    class ColorCurve(Effect):
+        adjustment: int
+        channel: int
+        intensity: int
+
+
 @register
 @dataclass(frozen=True)
 class ColorLookupTable(Effect):
@@ -86,7 +138,7 @@ class ColorLookupTable(Effect):
         return b"".join(tables)
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         return cls(*(reader.take(256) for _ in range(4)))
 
 
@@ -103,7 +155,7 @@ class RedEyeCorrection(Effect):
         return pack("I", len(self.areas)) + b"".join(pack("4i", *area) for area in self.areas) + self.trailing
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         count = check_count(reader.unpack("I")[0], reader, 16, "area")
         return cls(tuple(reader.unpack("4i") for _ in range(count)), reader.rest())
 

@@ -5,7 +5,7 @@ an ARGB colour where ``color_brush`` is set.
 """
 
 from dataclasses import KW_ONLY, dataclass
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar, Self
 
 from ..binary import Reader, pack
 from ..budget import hold_memory
@@ -46,7 +46,7 @@ class RectRecord(FixedRecord):
         return super().payload() + pack("4h" if self.compressed else "4f", *self.rect)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         values = read_fields(reader, cls.fields)
         bits = cls.split_flags(flags)
         rect = reader.unpack("4h" if bits["compressed"] else "4f")
@@ -65,7 +65,7 @@ class RectsRecord(FixedRecord):
         return super().payload() + pack("I", len(self.rects)) + rects
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         values = read_fields(reader, cls.fields)
         bits = cls.split_flags(flags)
         layout, size = ("4h", 8) if bits["compressed"] else ("4f", 16)
@@ -95,7 +95,7 @@ class PointsRecord(FixedRecord):
         return prefix + points.data + pack_padding(len(points.data), self.padding)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         values = read_fields(reader, cls.fields)
         count = reader.unpack("I")[0]
         points = Points.read(reader, count, flags)
@@ -133,6 +133,134 @@ for _row in TABLE:
     globals()[_row[0]] = define(__name__, *_row)
 
 
+# As type checkers see what is made above. ``test_public_types`` compares the two.
+if TYPE_CHECKING:
+
+    @dataclass(frozen=True)
+    class FillRects(RectsRecord):
+        brush: int
+        rects: tuple[tuple[float, float, float, float], ...]
+        _: KW_ONLY
+        compressed: bool = False
+        color_brush: bool = False
+
+    @dataclass(frozen=True)
+    class DrawRects(RectsRecord):
+        rects: tuple[tuple[float, float, float, float], ...]
+        _: KW_ONLY
+        compressed: bool = False
+        pen: int
+
+    @dataclass(frozen=True)
+    class FillPolygon(PointsRecord):
+        brush: int
+        points: Points
+        _: KW_ONLY
+        color_brush: bool = False
+        winding: bool = False
+
+    @dataclass(frozen=True)
+    class DrawLines(PointsRecord):
+        points: Points
+        _: KW_ONLY
+        pen: int
+        closed: bool = False
+
+    @dataclass(frozen=True)
+    class FillEllipse(RectRecord):
+        brush: int
+        rect: tuple[float, float, float, float]
+        _: KW_ONLY
+        compressed: bool = False
+        color_brush: bool = False
+
+    @dataclass(frozen=True)
+    class DrawEllipse(RectRecord):
+        rect: tuple[float, float, float, float]
+        _: KW_ONLY
+        compressed: bool = False
+        pen: int
+
+    @dataclass(frozen=True)
+    class FillPie(RectRecord):
+        brush: int
+        start: float
+        sweep: float
+        rect: tuple[float, float, float, float]
+        _: KW_ONLY
+        compressed: bool = False
+        color_brush: bool = False
+
+    @dataclass(frozen=True)
+    class DrawPie(RectRecord):
+        start: float
+        sweep: float
+        rect: tuple[float, float, float, float]
+        _: KW_ONLY
+        compressed: bool = False
+        pen: int
+
+    @dataclass(frozen=True)
+    class DrawArc(RectRecord):
+        start: float
+        sweep: float
+        rect: tuple[float, float, float, float]
+        _: KW_ONLY
+        compressed: bool = False
+        pen: int
+
+    @dataclass(frozen=True)
+    class FillClosedCurve(PointsRecord):
+        brush: int
+        tension: float
+        points: Points
+        _: KW_ONLY
+        color_brush: bool = False
+        winding: bool = False
+
+    @dataclass(frozen=True)
+    class DrawClosedCurve(PointsRecord):
+        tension: float
+        points: Points
+        _: KW_ONLY
+        pen: int
+
+    @dataclass(frozen=True)
+    class DrawCurve(PointsRecord):
+        tension: float
+        offset: int
+        segments: int
+        points: Points
+        _: KW_ONLY
+        pen: int
+
+    @dataclass(frozen=True)
+    class DrawBeziers(PointsRecord):
+        points: Points
+        _: KW_ONLY
+        pen: int
+
+    @dataclass(frozen=True)
+    class DrawImage(RectRecord):
+        attributes: int
+        unit: int
+        source: tuple
+        rect: tuple[float, float, float, float]
+        _: KW_ONLY
+        compressed: bool = False
+        image: int
+
+    @dataclass(frozen=True)
+    class DrawImagePoints(PointsRecord):
+        attributes: int
+        unit: int
+        source: tuple
+        points: Points
+        _: KW_ONLY
+        image: int
+        effect: bool = False
+
+
 @register
 @dataclass(frozen=True)
 class DrawString(Record):
@@ -155,7 +283,7 @@ class DrawString(Record):
         return prefix + text + pack_padding(len(text), self.padding)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         brush, format, length, *layout = reader.unpack("III4f")
         text = read_text(reader, length)
         padding = read_padding(reader, 2 * length)
@@ -199,7 +327,7 @@ class DrawDriverString(Record):
         return data + pack_padding(len(data), self.padding)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         start = reader.position
         brush, options, present, count = reader.unpack("4I")
         check_count(count, reader, 10, "glyph")

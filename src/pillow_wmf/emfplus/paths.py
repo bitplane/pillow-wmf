@@ -1,5 +1,6 @@
 """Paths, and the custom line caps made of them. MS-EMFPLUS 2.2.1.2 and 2.2.1.6."""
 
+from collections.abc import Iterable
 from dataclasses import KW_ONLY, dataclass
 from typing import ClassVar
 
@@ -28,7 +29,7 @@ class Path(GraphicsObject):
     padding: bytes | None = None
 
     @classmethod
-    def create(cls, points, types, *, winding: bool = False) -> "Path":
+    def create(cls, points: Iterable[tuple[float, float]], types: Iterable[int], *, winding: bool = False) -> "Path":
         """A path from absolute points and one type byte per point, stored as floats and plain types."""
         return cls(Points.floats(points), PathTypes.plain(types), winding=winding)
 

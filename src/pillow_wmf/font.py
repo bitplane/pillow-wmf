@@ -142,7 +142,7 @@ class FontFace:
     # What has the face for each size, where the letters are lines that are always a pixel wide; see ``type1_lines``.
     lines = None
 
-    def __init__(self, data: bytes, *, index: int = 0):
+    def __init__(self, data: bytes, *, index: int = 0) -> None:
         self._varied = bytes(data), index
         self._read(*styled(*self._varied))
 

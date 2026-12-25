@@ -9,7 +9,7 @@ fields do not fit or cannot reproduce its bytes, stays an ``UnknownRecord``.
 """
 
 from dataclasses import dataclass, field, make_dataclass
-from typing import ClassVar, NamedTuple
+from typing import Any, ClassVar, NamedTuple, Self
 
 from .._values import freeze_fields
 from ..binary import FormatError, Reader, ResourceLimitError, pack
@@ -46,7 +46,7 @@ COMPRESSED = Bits(14)
 COLOR_BRUSH = Bits(15)
 
 
-def register(cls):
+def register[Class: type[Record]](cls: Class) -> Class:
     if cls.kind in RECORD_CLASSES:
         raise RuntimeError(f"Duplicate EMF+ record registration: {cls.kind}")
     RECORD_CLASSES[cls.kind] = cls
@@ -64,7 +64,7 @@ class Record:
     kind: ClassVar[RecordType]
     flag_fields: ClassVar[dict[str, Bits]] = {}
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def payload(self) -> bytes:
@@ -100,7 +100,7 @@ class Record:
         return envelope(int(self.kind), self.flags, self.body())
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         raise NotImplementedError
 
 
@@ -120,7 +120,7 @@ def parse_fields(spec: str) -> tuple[Field, ...]:
     return tuple(Field(*item.split(":")) for item in spec.split())
 
 
-def read_fields(reader: Reader, fields: tuple[Field, ...]) -> dict:
+def read_fields(reader: Reader, fields: tuple[Field, ...]) -> dict[str, Any]:
     values = {}
     for item in fields:
         found = reader.unpack(item.layout)
@@ -151,11 +151,18 @@ class FixedRecord(Record):
         return pack_fields(self, self.fields)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         return cls(**read_fields(reader, cls.fields), **cls.split_flags(flags), trailing=reader.rest())
 
 
-def define(module: str, name: str, kind: RecordType, spec: str, bits: dict[str, Bits] | None = None, base=FixedRecord):
+def define(
+    module: str,
+    name: str,
+    kind: RecordType,
+    spec: str,
+    bits: dict[str, Bits] | None = None,
+    base: type[FixedRecord] = FixedRecord,
+) -> type[FixedRecord]:
     """Declare and register a record class from its data fields and flag bits.
 
     Data fields come first, in wire order, then any fields of ``base``'s
@@ -187,7 +194,7 @@ class UnknownRecord:
     flags: int = 0
     data: bytes = b""
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def to_bytes(self) -> bytes:

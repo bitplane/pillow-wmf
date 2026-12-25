@@ -12,7 +12,7 @@ from ..clip import ClipRegion
 from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, STOCK_OBJECT
 from ..execution import CREATED_KINDS
 from ..font_requests import FontsWhenNeeded, no_fonts, ready
-from ..gdi import Call, Handle
+from ..gdi import Call, Handle, PreparedCall
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
 from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, enlarged, rounded
 from ..numeric import float32, trunc_div
@@ -27,6 +27,7 @@ from .recorder_bounds import clipped_box, region_pixels, united
 from .recorder_paths import follow_path
 from .recorder_state import RecordedObject, RecordingState, Rect
 from .recorder_state_records import STATE_RECORDS, placed_record, shifted_origin, written_reading
+from .records import Record, UnknownRecord
 
 if TYPE_CHECKING:
     from ..text import FontCollection
@@ -106,7 +107,7 @@ class RecorderBase(TraceContext):
         fonts: "FontCollection | None" = None,
         as_windows: bool = False,
         page_width: int | None = None,
-    ):
+    ) -> None:
         check_options(device=device, fonts=fonts, page_width=page_width)
         super().__init__(trace_calls=trace_calls)
         self._as_windows = as_windows
@@ -143,7 +144,7 @@ class RecorderBase(TraceContext):
     def fonts(self, fonts: "FontCollection | None") -> None:
         self._given_fonts = fonts if fonts is not None else FontsWhenNeeded(no_fonts)
 
-    def copy_record(self, record) -> bool:
+    def copy_record(self, record: Record | UnknownRecord) -> bool:
         if self._as_windows:
             self._check_usable()
             self._budget.grow(len(record.to_bytes()))
@@ -160,7 +161,7 @@ class RecorderBase(TraceContext):
             del self.records[count:]
             self._state, self._saved[:] = state, saved
 
-    def prepare(self, call: Call):
+    def prepare(self, call: Call) -> PreparedCall:
         token = super().prepare(call)
         state = self._state.snapshot()
         try:
