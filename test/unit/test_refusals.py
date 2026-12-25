@@ -32,8 +32,8 @@ REFUSALS = {
     ("wmf/recorder.py", "_check_binding", "A WMF has no record for {}"): NO_RECORD,
     ("wmf/recorder.py", "_too_large", "A WMF has only 16 bits for a number, and one of this {} needs more"): NO_RECORD,
     (
-        "wmf/conversion.py",
-        "_Target.frame",
+        "wmf/conversion_units.py",
+        "Units.frame",
         "A WMF has no window as large as the frame of this EMF: {} x {}",
     ): NO_RECORD,
     ("wmf/conversion.py", "from_emf", "Record {}: {}"): WRAPPED,
