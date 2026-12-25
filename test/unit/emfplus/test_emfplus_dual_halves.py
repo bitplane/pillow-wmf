@@ -45,6 +45,7 @@ from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import Font, ImageAttributes
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.player import comment_data
+from pillow_wmf.emfplus.stream import Payload
 from pillow_wmf.emfplus.system import SetTSClip, SetTSGraphics
 from pillow_wmf.emfplus.writer import Writer
 from pillow_wmf.font import FontFace
@@ -348,11 +349,21 @@ def test_a_recorder_leaves_out_what_it_has_no_records_for_if_asked(monkeypatch):
 
     monkeypatch.setitem(Fallback._DRAW, FillRects, refuses)
     recorder = Recorder(dual=True, **WHOLE)
+    recorder.draw_line(Pen(3, SolidBrush(BLUE)), (0, 0), (0, 1))
     recorder.fill_rectangle(BLUE, (0, 0, 160, 160))
+    recorder.fill_rectangle(BLUE, (0, 0, 80, 160))
     omissions = []
     data = recorder.to_bytes(omissions=omissions)
-    assert [omission.function for omission in omissions] == [RecordType.FILLRECTS]
-    assert render(data, playback="gdi").getextrema() == ((255, 255),) * 3
+    # They name the comments of the file that was made.
+    records = emf.Metafile.from_bytes(data).records
+    kinds = [comment_data(record) and Payload.from_bytes(comment_data(record)).records[-1].kind for record in records]
+    assert [omission.record_index for omission in omissions] == [
+        i for i, kind in enumerate(kinds) if kind == RecordType.FILLRECTS
+    ]
+    assert {(omission.function, omission.reason) for omission in omissions} == {
+        (emf.RecordType.COMMENT, "EMF+ FILLRECTS: No GDI records for this")
+    }
+    assert ImageOps.invert(render(data, playback="gdi")).getbbox()[2] < 20
     with pytest.raises(TypeError, match="omissions"):
         recorder.metafile(omissions=())
 

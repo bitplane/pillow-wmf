@@ -54,8 +54,7 @@ from .constants import (
 )
 from .coordinates import Coordinates, Device
 from .drawn_bounds import advanced_positions, image_bounds, region_bounds, shape_bounds, text_bounds, whole
-from .dual import dual as with_fallback
-from .dual import frame_pixels
+from .dual import frame_pixels, with_origins
 from .dual_canvas import follow
 from .dual_leftovers import KEEP_DESTINATION, Leftovers
 from .effects import Effect
@@ -377,7 +376,10 @@ class Recorder:
 
     @_call()
     def metafile(self, *, description: str | None = None, omissions: list[Omission] | None = None) -> Metafile:
-        """The file so far. More can be recorded afterwards, for another one."""
+        """The file so far. More can be recorded afterwards, for another one.
+
+        Each of the ``omissions`` names the comment in this file that has the EMF+ record.
+        """
         check_options(omissions=omissions)
         gdi = self._gdi if self._gdi is not None else GdiRecorder(device=self.device)
         # What the GDI recorder adds to its own records at the end closes this file too.
@@ -390,9 +392,12 @@ class Recorder:
         result = Metafile.build(records, bounds=bounds, frame=frame, device=self.device, description=description)
         if not self._dual:
             return result
-        result = with_fallback(
-            result, fonts=self.fonts, limits=self.limits, as_windows=self._as_windows, omissions=omissions
+        made = with_origins(
+            result, fonts=self.fonts, limits=self.limits, as_windows=self._as_windows, strict=omissions is None
         )
+        result = made.metafile
+        if omissions is not None:
+            omissions.extend(made.omissions_within())
         if self._frame is None and self._as_windows:  # GDI's records can reach further, without anything to see there.
             result = replace(result, header=replace(result.header, frame=gdi.frame(result.header.bounds)))
         return result

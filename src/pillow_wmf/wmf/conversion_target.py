@@ -56,7 +56,7 @@ class Target(Figures, Regions):
         self._outer_stretch = self._outer_origin = None  # Of the transform that the last of them starts in.
         self.device_bits = False  # The bitmap comes from SetDIBitsToDevice.
         self.lose = None  # Set by the player.
-        self.lost = None  # The first thing that it was told.
+        self.lost = None  # The error for the first thing that it was told.
         self.too_far = False  # Some number was too large for a WMF.
         self._page_box = None  # The pixels of the picture.
         self.ground = None  # What it shows so far.

@@ -41,7 +41,8 @@ class _Records:
 
     def omit(self, reason):
         self.omissions.note(*self.playing, reason)
-        self.backend.lost = self.backend.lost or (*self.playing, reason)  # An error here would fail the drawing call.
+        # Raising it here would fail the drawing call.
+        self.backend.lost = self.backend.lost or self.omissions.error(*self.playing, reason)
 
     def nested(self, metafile, backend, **options):
         return EmbeddedConverter(metafile, backend, **options)

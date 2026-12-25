@@ -29,7 +29,7 @@ from ..emf.variable import Comment
 from ..gdi import Handle, UnsupportedOperation
 from ..mapping import IDENTITY_TRANSFORM, ReferenceDevice
 from ..options import check_metafile, check_options
-from ..playback import Omission
+from ..playback import Omission, Omissions
 from ..system_fonts import SystemFontCollection
 from ..text import FontCollection
 from . import aliased, drawing, fixed, system
@@ -44,6 +44,7 @@ from .dual_lines import Lines
 from .dual_meta_regions import MetaRegions
 from .dual_metafiles import Drawings, DrawnBitmap, DualMetafile, metafile_rows
 from .dual_objects import ObjectPlaces
+from .dual_origins import DualFile, Origin
 from .dual_pictures import Pictures
 from .dual_program import Program
 from .dual_refusals import NoRecords
@@ -254,7 +255,7 @@ class _Conversion:
         strict: bool,
     ):
         self.strict = strict
-        self.omissions: list[Omission] = []
+        self.lost: list[tuple[Origin, str]] = []  # The drawings without GDI records, and why.
         header = file_header(metafile)
         fonts = SystemFontCollection() if fonts is None else fonts
         if header is None or has_fallback(metafile):
@@ -292,14 +293,16 @@ class _Conversion:
     def run(self) -> Metafile:
         records, box = self._records()
         for index, record in records:
+            self.writer.origin = Origin(index)
             data = comment_data(record)
             if data is not None:
                 payload = Payload.from_bytes(data, limits=self.player.limits)
                 if not payload.valid:
                     raise FormatError("An EMF+ comment is damaged")
                 self.player.lent = False
-                for item in self.player.within_budget(payload.records):
-                    self._try(index, item)
+                for number, item in enumerate(self.player.within_budget(payload.records)):
+                    self.writer.origin = Origin(index, number, record_type(item))
+                    self._try(item)
                 self._write_effect()
             elif self.player.lent and emf_record_type(record) != EmfRecordType.EOF:
                 if self.as_windows or not without_runs(record):
@@ -324,7 +327,7 @@ class _Conversion:
                 return numbered[:start] + numbered[end:], box
         return numbered, None
 
-    def _try(self, index: int, record: Record | UnknownRecord) -> None:
+    def _try(self, record: Record | UnknownRecord) -> None:
         """Play an EMF+ record of one of the comments. One that is refused has no GDI records, if that is allowed."""
         if self.strict:
             self._play(record)
@@ -333,7 +336,7 @@ class _Conversion:
             with self.fallback.attempt():
                 self._play(record)
         except UnsupportedOperation as error:
-            self.omissions.append(Omission(index, record_type(record), str(error)))
+            self.lost.append((self.writer.origin, str(error)))
 
     def _play(self, record: Record | UnknownRecord) -> None:
         player, kind = self.player, record_type(record)
@@ -552,12 +555,32 @@ def dual(
     example. Text is laid out with ``fonts``, by default those of the system.
 
     A drawing whose GDI records are not known raises ``UnsupportedOperation``,
-    or, if there is a list of ``omissions``, goes into that and gets none.
+    or, if there is a list of ``omissions``, goes into that and gets none. Each
+    names the comment in ``metafile`` that has the EMF+ record.
     """
     check_metafile(metafile, Metafile)
     check_options(fonts=fonts, limits=limits, omissions=omissions)
-    conversion = _Conversion(metafile, fonts, limits, as_windows, strict=omissions is None)
-    result = conversion.run()
+    made = with_origins(metafile, fonts=fonts, limits=limits, as_windows=as_windows, strict=omissions is None)
     if omissions is not None:
-        omissions.extend(conversion.omissions)
-    return result
+        omissions.extend(made.omissions())
+    return made.metafile
+
+
+def with_origins(
+    metafile: Metafile,
+    *,
+    fonts: FontCollection | None = None,
+    limits: Limits | None = None,
+    as_windows: bool = False,
+    strict: bool = True,
+) -> DualFile:
+    """What ``dual`` makes, with where its records come from. Unless it is ``strict``, drawings can be lost."""
+    conversion = _Conversion(metafile, fonts, limits, as_windows, strict)
+    made = conversion.run()
+    origins = conversion.writer.origins
+    origins[0] = (Origin(0),)  # Without its header first, a file is no EMF+ one.
+    # The last ones only close the file.
+    ending = [(Origin(len(metafile.records) - 1),)] * (len(made.records) - len(origins))
+    stop = Omissions(strict=strict)
+    metafile.report_stop(stop, len(metafile.records))
+    return DualFile(made, metafile, (*origins, *ending), tuple(conversion.lost), stop.result())

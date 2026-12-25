@@ -5,7 +5,7 @@ in pixels of the reference device or fractions of them. So the WMF has no transf
 curves: they are worked out here as they are for drawing.
 """
 
-from dataclasses import astuple, replace
+from dataclasses import replace
 from fractions import Fraction
 from math import floor
 
@@ -54,15 +54,17 @@ def from_emf(
 
     What a WMF cannot hold raises ``UnsupportedOperation``, or, if there is a list of ``omissions``, goes into that and
     is left out. An EMF with EMF+ records alone is converted from what they draw, by ``emfplus.dual``, and one that this
-    refuses is such a loss. A bitmap that AlphaBlend mixes with what is below gets the colours that it has on what the
-    picture draws before, on white paper. With ``as_windows`` the file is the one that Windows writes, without a word
-    about what it loses.
+    refuses is such a loss. Each omission names a record of ``metafile`` itself, also then. A bitmap that AlphaBlend
+    mixes with what is below gets the colours that it has on what the picture draws before, on white paper. With
+    ``as_windows`` the file is the one that Windows writes, without a word about what it loses.
     """
     check_metafile(metafile, EnhancedMetafile)
     check_options(device=device, fonts=fonts, limits=limits, omissions=omissions)
     mode = mapping_mode(mode)
     check_device(metafile.header)
-    source, refused = (metafile, None) if as_windows else _with_gdi(metafile, fonts, limits, strict=omissions is None)
+    strict = omissions is None and not as_windows
+    dual, refused = (None, []) if as_windows else _with_gdi(metafile, fonts, limits, strict=strict)
+    source = metafile if dual is None else dual.metafile
     fractions = not as_windows and mode >= MM_ISOTROPIC
     edges = frame_edges(metafile.header, device)
     fineness = _fineness(edges[2] - edges[0], edges[3] - edges[1]) if fractions else 1
@@ -81,17 +83,18 @@ def from_emf(
             origin=origin,
         )
         target.extend_limits(source.byte_count)
-        converter = Converter(source, target, strict=omissions is None and not as_windows, limits=limits)
-        converter.plus_only &= refused is None  # Which says it already.
+        converter = Converter(source, target, strict=strict, limits=limits)
+        if dual is not None:
+            converter.omissions = dual.playing(strict=strict)
+        converter.plus_only &= not refused  # Which says it already.
         found = converter.run()
         if fineness == 1 or not target.too_far:
             break
         fineness //= 2  # Something lies farther out than the picture does.
-    if target.lost and omissions is None and not as_windows:
-        index, _, reason = target.lost
-        raise UnsupportedOperation(f"Record {index}: {reason}")
+    if target.lost and strict:
+        raise target.lost
     if omissions is not None:
-        omissions.extend((refused,) if refused else ())
+        omissions.extend(refused)
         omissions.extend(found)
     frame = target.units.frame(metafile.header, as_windows=as_windows)
     # A page of MM_ISOTROPIC would count upwards until its viewport is set, and that is up to who plays the file.
@@ -104,31 +107,21 @@ def from_emf(
 
 
 def _with_gdi(metafile, fonts, limits, *, strict):
-    """The EMF with GDI records for what its EMF+ ones draw, if it has none, and the omission if some are refused."""
+    """The EMF with GDI records for what its EMF+ ones draw, or None if it has some, and what is lost by that."""
     if has_fallback(metafile):
-        return metafile, None
-    from .. import emfplus  # It imports this package.
+        return None, []
+    from ..emfplus.dual import with_origins  # It imports this package.
 
-    refused = []
     try:
-        made = emfplus.dual(metafile, fonts=fonts, limits=limits, omissions=None if strict else refused)
+        made = with_origins(metafile, fonts=fonts, limits=limits, strict=strict)
     except ResourceLimitError:
         raise
     except (UnsupportedOperation, ValueError) as error:
         if strict:
             raise
         reason = f"The EMF+ records are left out, for there are no GDI records for them: {error}"
-        return metafile, Omission(0, record_type(metafile.records[0]), reason)
-    if not refused:
-        return made, None
-    names = {kind: kind.name for kind in emfplus.RecordType}
-    places = {}  # The records of the EMF with each kind of loss.
-    for index, kind, reason in map(astuple, refused):
-        places.setdefault(f"{names.get(kind, hex(kind))}, {reason}", {})[index] = None
-    lost = "; ".join(f"{loss} (record {', '.join(map(str, indexes))})" for loss, indexes in places.items())
-    first = refused[0].record_index
-    reason = f"Some EMF+ records are left out, for there are no GDI records for them: {lost}"
-    return made, Omission(first, record_type(metafile.records[first]), reason)
+        return None, [Omission(0, record_type(metafile.records[0]), reason)]
+    return made, made.omissions()
 
 
 def _placeable(origin, extent, fineness, device):

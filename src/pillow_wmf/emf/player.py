@@ -205,6 +205,18 @@ EMBEDDED = "Embedded metafile: "
 LOST = "Not kept in the recording: "
 
 
+class EmbeddedOmissions(Omissions):
+    """Those of a metafile in a comment. An error names the outermost comment, which is a record of the file given."""
+
+    def __init__(self, outer: Omissions, index: int, kind: int):
+        super().__init__(strict=outer.strict)
+        self.place = outer.place if isinstance(outer, EmbeddedOmissions) else (outer, index, kind)
+
+    def error(self, index: int, function: int, reason: str) -> UnsupportedOperation:
+        outer, index, kind = self.place
+        return outer.error(index, kind, EMBEDDED + reason)
+
+
 def embedded_metafile(record: variable.Comment):
     """The output rectangle and EMF bytes of a GDIC multi-format comment, or None.
 
@@ -321,6 +333,7 @@ class Playback(Player):
         if player is None:
             return
         del data
+        player.omissions = EmbeddedOmissions(self.omissions, index, kind)
         self.backend.charge_work(METAFILE_RECORD_WORK * len(player.metafile.records))
         ok, saved = self.invoke(index, kind, "save_dc", {})
         if not ok:
