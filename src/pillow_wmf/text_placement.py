@@ -601,9 +601,9 @@ class _Run:
         if self.grows and ends:
             # The end of a whole run counts whole pixels alone, as an outline font's.
             ends = [*map(rounded, ends[:-1]), floor(ends[-1])]
-        # Between spaced letters the error of a float32 scale decides a half.
-        scale = Fraction(float32(self.scale)) if self._stretched_out else self.scale
-        return tuple(rounded(end / scale) for end in ends)
+        if self._stretched_out:
+            return tuple(map(self._logical, ends))
+        return tuple(rounded(end / self.scale) for end in ends)
 
     @cached_property
     def driver_spacing(self):
@@ -1087,8 +1087,12 @@ class _SlantedRun(_Run):
         """A slanted run reports the driver's summed advances."""
         if self.advances:
             return ()
-        least = self.least_scale * self.device_scale
-        return self.strike.driver_extents(self.widths, self.escapement, least, self.fixed_steps[1])
+        least, spacing = self.least_scale * self.device_scale, self.fixed_steps[1]
+        if spacing is not None and self.strike.slant is not None:
+            # The driver's advances are as long as the page stretches them.
+            stretch = self.strike.baseline_stretch(self.escapement)
+            spacing = [space * stretch for space in spacing]
+        return self.strike.driver_extents(self.widths, self.escapement, least, spacing)
 
     @property
     def background(self):
