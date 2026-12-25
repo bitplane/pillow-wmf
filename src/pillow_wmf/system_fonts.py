@@ -55,6 +55,11 @@ from .text_encoding import decode_codepage, private_use
 RASTER_SUFFIXES = {".fon", ".fnt"}
 
 
+def _in_order(paths: Iterable[Path]) -> list[Path]:
+    """The paths as they sort themselves, but each is split only once."""
+    return sorted(paths, key=lambda path: os.path.normcase(path).split(os.sep))
+
+
 def font_paths():
     """Use Fontconfig's configured inventory, or conventional system directories."""
     try:
@@ -62,7 +67,7 @@ def font_paths():
         # File names are bytes; decode as the OS does, never as UTF-8 text.
         paths = {Path(os.fsdecode(line)) for line in result.stdout.splitlines() if line}
         if paths:
-            return sorted(paths)
+            return _in_order(paths)
     except (OSError, subprocess.SubprocessError):
         pass
     try:
@@ -83,7 +88,7 @@ def font_paths():
             roots.append(home / ".fonts")
         if data := os.environ.get("XDG_DATA_HOME") or home and home / ".local/share":
             roots.append(Path(data) / "fonts")
-    return sorted(
+    return _in_order(
         {
             p
             for root in roots
@@ -237,7 +242,7 @@ def _raster_faces(path):
 def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
     """The installed entry of an outline font and those of its named styles, none without outlines or a family name."""
     # Unbuffered, as the few small tables lie far apart and a buffer reads much around each.
-    with reading_font(), data or path.open("rb", buffering=0) as file, ListedFont(file, index) as font:
+    with reading_font(), data or open(path, "rb", buffering=0) as file, ListedFont.read(file, index) as font:
         if not any(tag in font for tag in ("glyf", "CFF ", "CFF2")):
             return ()
         named = named_styles(font)
@@ -283,7 +288,7 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
 
 
 def catalogue(paths):
-    for path in sorted(set(map(Path, paths))):
+    for path in _in_order(set(map(Path, paths))):
         if path.suffix.lower() in RASTER_SUFFIXES:
             try:
                 yield from tuple(_raster_faces(path))
@@ -315,7 +320,7 @@ def _catalogue_snapshot(files):
 def _stamped(path):
     """A file with its size and modification time, which a replaced one does not share."""
     try:
-        status = path.stat()
+        status = os.stat(path)
     except OSError:
         return path, None
     return path, (status.st_size, status.st_mtime_ns)

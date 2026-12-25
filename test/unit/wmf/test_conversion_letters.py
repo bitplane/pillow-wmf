@@ -221,3 +221,8 @@ def test_only_strokes_that_rounding_removes_get_hairlines():
         [(2.0, 3.4375), (2.0, 8.4375)],
         [(3.4375, 8.4375), (8.4375, 8.4375)],
     ]
+
+
+def test_only_the_reach_of_a_wmf_is_searched_for_thin_strokes():
+    wide = [[(-1e9, 2.1), (1e9, 2.1), (1e9, 2.4), (-1e9, 2.4)]]
+    assert hairlines(wide, 50) == [[(-49.5625, 2.25), (49.4375, 2.25)]]

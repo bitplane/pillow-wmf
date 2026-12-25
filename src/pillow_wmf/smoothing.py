@@ -103,18 +103,11 @@ def _filtered_levels():
 
 
 @cache
-def _nearest_levels():
-    """The nearest of those to each three levels."""
-    return {
-        levels: min(_filtered_levels(), key=lambda kept: sum((a - b) ** 2 for a, b in zip(levels, kept, strict=True)))
-        for levels in product(range(CLEARTYPE_LEVELS + 1), repeat=3)
-    }
-
-
-@cache
-def _nearest_bytes():
-    """The same as bytes, for the levels that the filter cannot give."""
-    return {bytes(levels): bytes(kept) for levels, kept in _nearest_levels().items() if levels != kept}
+def nearest_levels(levels: bytes) -> bytes:
+    """The nearest of those to a pixel's three levels."""
+    red, green, blue = levels
+    _, *kept = min([((r - red) ** 2 + (g - green) ** 2 + (b - blue) ** 2, r, g, b) for r, g, b in _filtered_levels()])
+    return bytes(kept)
 
 
 def _joint_box(glyphs):
@@ -155,8 +148,8 @@ def combined_cleartype(glyphs):
                 if not any(over):
                     merged[here : here + 3] = under
                 elif any(under):
-                    total = tuple(min(a + b, CLEARTYPE_LEVELS) for a, b in zip(under, over, strict=True))
-                    merged[here : here + 3] = _nearest_levels()[total]
+                    total = bytes(min(a + b, CLEARTYPE_LEVELS) for a, b in zip(under, over, strict=True))
+                    merged[here : here + 3] = nearest_levels(total)
             out[at : at + 3 * w] = merged
     return left, top, (width, height), bytes(out)
 
@@ -167,12 +160,7 @@ _ROUNDED = bytes((value + sum(_ROW_WEIGHTS) // 2) // sum(_ROW_WEIGHTS) for value
 
 def filterable(levels):
     """A row of levels, three a pixel, with each pixel's the nearest the filter can give."""
-    nearest = _nearest_bytes()
-    out = bytearray(levels)
-    for at in range((len(levels) - len(levels.lstrip(b"\0"))) // 3 * 3, len(levels.rstrip(b"\0")), 3):
-        if kept := nearest.get(levels[at : at + 3]):
-            out[at : at + 3] = kept
-    return bytes(out)
+    return b"".join([nearest_levels(levels[at : at + 3]) for at in range(0, len(levels), 3)])
 
 
 def _add_run(counts, start, stop, width):
@@ -217,9 +205,18 @@ def cleartype_levels(runs, rows=1, bold=(0, 0), window=None) -> tuple[tuple[int,
     first = min(start for _, start, _ in runs) // CLEARTYPE_SAMPLES - 1 - max(0, -bold[0])
     width = (max(stop for _, _, stop in runs) - 1) // CLEARTYPE_SAMPLES + 2 + max(0, bold[0]) - first
     base = first * CLEARTYPE_SAMPLES
-    counts = defaultdict(lambda: [0] * (3 * width))
+    counts = defaultdict(lambda: bytearray(3 * width))
     for row, start, stop in runs:
-        _add_run(counts[row], start - base, stop - base, CLEARTYPE_SAMPLES // 3)
+        # A subpixel has two samples, and no two runs of a row share one.
+        (at, odd), (end, more) = divmod(start - base, 2), divmod(stop - base, 2)
+        line = counts[row]
+        if odd:
+            line[at] += 1
+            at += 1
+        if more:
+            line[end] += 1
+        if at < end:
+            line[at:end] = b"\2" * (end - at)
     if any(bold):
         counts = _bolder(counts, width, *bold)
     if window is not None and not (counts := _windowed(counts, 3, first, *window)):
@@ -229,7 +226,7 @@ def cleartype_levels(runs, rows=1, bold=(0, 0), window=None) -> tuple[tuple[int,
     whole = (1 << 24 * width) - 1
     filtered = {}
     for row, line in counts.items():
-        line = int.from_bytes(bytes(line))
+        line = int.from_bytes(line)
         filtered[row] = line + (line << 8 & whole) + (line >> 8)
     if rows > 1:
         sums = defaultdict(int)
@@ -245,14 +242,17 @@ def cleartype_levels(runs, rows=1, bold=(0, 0), window=None) -> tuple[tuple[int,
 def _windowed(counts, parts, first, start, end, reach):
     """Rows of counts, ``parts`` a column, from the column ``first`` with only those from ``start`` to before
     ``end``; none if any lie more than ``reach`` columns beyond either."""
-    inked = [first + at // parts for line in counts.values() for at, count in enumerate(line) if count]
-    if not inked:
-        return counts
-    if start - min(inked) > reach or max(inked) + 1 - end > reach:
-        return {}
+    counts = {row: bytes(line) for row, line in counts.items()}
     size = len(next(iter(counts.values())))
+    lines = [line for line in counts.values() if any(line)]
+    if not lines:
+        return counts
+    before = size - max(len(line.lstrip(b"\0")) for line in lines)
+    last = max(len(line.rstrip(b"\0")) for line in lines) - 1
+    if start - (first + before // parts) > reach or first + last // parts + 1 - end > reach:
+        return {}
     low, high = (min(max(parts * (column - first), 0), size) for column in (start, end))
-    return {row: [0] * low + line[low:high] + [0] * (size - max(low, high)) for row, line in counts.items()}
+    return {row: bytes(low) + line[low:high] + bytes(size - max(low, high)) for row, line in counts.items()}
 
 
 def _smeared_across(line, reach):
@@ -361,7 +361,7 @@ def gray_levels(runs, bold=(0, 0), window=None, covering=None) -> tuple[tuple[in
         _add_run(counts[row // GRAY_SAMPLES], start - base, stop - base, GRAY_SAMPLES)
     if across:
         columns = _added(dict(enumerate(zip(*counts.values(), strict=True))), across)
-        lines = zip(*(columns[column] for column in range(width)), strict=True)
+        lines = map(list, zip(*(columns[column] for column in range(width)), strict=True))
         counts = dict(zip(counts, lines, strict=True))
     if down:
         counts = _added(counts, down)

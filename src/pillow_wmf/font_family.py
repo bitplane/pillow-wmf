@@ -155,7 +155,7 @@ class FontNames:
 
 def _primary(table) -> dict[int, str]:
     """The names in the language of the family's, and under 0 whether that is English."""
-    kinds = {}
+    kinds: dict[tuple, dict] = {}
     for entry in table.names:
         if entry.platformID == 3:
             language = entry.langID
@@ -165,11 +165,12 @@ def _primary(table) -> dict[int, str]:
             continue
         # Every language of Windows' names comes before Apple's.
         kind = entry.platformID != 3, language & 0x3FF != ENGLISH & 0x3FF, language != ENGLISH, language
-        kinds.setdefault(kind, {}).setdefault(entry.nameID, entry.toUnicode(errors="replace"))
-    kind = min((kind for kind, names in kinds.items() if names.get(1)), default=None)
-    if kind is None:
-        return {0: True} | {number: name for number in (1, 2, 16, 17) if (name := table.getDebugName(number))}
-    return kinds[kind] | {0: not kind[1]}
+        kinds.setdefault(kind, {}).setdefault(entry.nameID, entry)
+    for kind, entries in sorted(kinds.items()):
+        if 1 in entries and entries[1].toUnicode(errors="replace"):
+            names = {number: entry.toUnicode(errors="replace") for number, entry in entries.items()}
+            return names | {0: not kind[1]}
+    return {0: True} | {number: name for number in (1, 2, 16, 17) if (name := table.getDebugName(number))}
 
 
 def _taken(name: str, known: tuple[tuple[int, re.Pattern], ...]) -> tuple[str, int | None]:

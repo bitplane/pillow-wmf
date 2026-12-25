@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import struct
+import sys
 from dataclasses import replace
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
+from ..arguments import group, integer, located, optional
 from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, RGN_COPY, SYSTEM_FONT
+from ..gdi import UnsupportedOperation
 from ..mapping import IDENTITY_TRANSFORM, UNITS_PER_INCH, ReferenceDevice, rounded
 from . import variable
 from .constants import CommentIdentifier, PublicComment
@@ -22,6 +25,7 @@ if TYPE_CHECKING:
     from ..wmf import Metafile as WindowsMetafile
     from ..wmf.page import Page
 
+EXTENTS = optional(group(*[integer(32, signed=True)] * 2))
 SIZED_MODES = (MM_ISOTROPIC, MM_ANISOTROPIC)
 WHITE_BRUSH, BLACK_PEN, DEFAULT_PALETTE = 0, 7, 15
 # Its identifiers, the version and the checksum of the WMF, flags and its size.
@@ -60,16 +64,25 @@ def from_wmf(
     place of the placeable box, takes only extents above zero in the modes 7 and
     8, or else the size of the device, and leaves out calls that fail.
     """
+    from ..limits import Limits
+    from ..options import check_metafile, check_options
     from ..picture_size import NaturalSize
+    from ..wmf import Metafile as WindowsMetafile
     from ..wmf import embedded, loader
     from ..wmf.player import Playback
 
+    check_metafile(metafile, WindowsMetafile)
+    check_options(device=device, fonts=fonts, omissions=omissions)
+    try:
+        extents = EXTENTS(extents)
+    except (TypeError, ValueError) as error:
+        raise located(error, "extents") from None
     if mode not in (MM_TEXT, *SIZED_MODES, *UNITS_PER_INCH):
         raise ValueError(f"Unknown mapping mode: {mode}")
     prefix = metafile.to_bytes()
     metafile = replace(metafile, placeable=None)
     source = metafile.to_bytes()
-    intact = loader.embedded_picture(source, metafile)
+    intact = loader.embedded_picture(source, metafile, Limits(max_bytes=sys.maxsize))  # Which has been read.
     if intact is not None:
         return intact
 
@@ -88,7 +101,10 @@ def from_wmf(
             for extent, across, length in zip(size, device.pixels, device.millimetres, strict=True)
         )
         if as_windows and not all(pixels):
-            raise ValueError("Windows does not convert a picture of less than a pixel")
+            refusal = UnsupportedOperation if extents is None else ValueError
+            raise refusal("Windows does not convert a picture of less than a pixel")
+        if max(*size, *pixels) >= 2**31:
+            raise ValueError("The extents are too large for an EMF")
 
     width = None if as_windows else max(1, pixels[0])  # Windows mirrors a page at the device's, and loses it.
     recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width)

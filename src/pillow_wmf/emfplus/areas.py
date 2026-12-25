@@ -222,6 +222,9 @@ class Area:
             return other
         if not self.meets(other.box):
             return EMPTY
+        if self.bands is None and other.bands is None:
+            pairs = tuple(zip(self.box, other.box, strict=True))
+            return Area((*map(max, pairs[:2]), *map(min, pairs[2:])))
         return self._merged(CombineMode.INTERSECT, other)
 
     def _covers(self, box: Box) -> bool:

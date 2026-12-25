@@ -39,7 +39,7 @@ from ..text_layout import TextLayout
 from ..text_preparation import text_path_figures
 from . import fixed, variable
 from .conversion_objects import NULL_PEN
-from .conversion_reach import area_within, reached
+from .conversion_reach import MOST, area_within, reached
 from .conversion_strokes import hairlines
 
 SHIFTJIS_CHARSET = 128
@@ -331,7 +331,8 @@ class Letters:
             pixels = [
                 [tuple(floor(v * 16 / scale + 0.5) / 16 for v in point) for point in polygon] for polygon in polygons
             ]
-        lines = ([whole_point(units.exact(point)) for point in line] for line in hairlines(pixels))
+        reach = floor(MOST / min(units.per_pixel))
+        lines = ([whole_point(units.exact(point)) for point in line] for line in hairlines(pixels, reach))
         return [line for line in lines if reached(*line)]
 
 

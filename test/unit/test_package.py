@@ -120,7 +120,38 @@ def test_the_names_that_the_readme_imports_are_public():
         name for names in re.findall(r"^from pillow_wmf import (.+)$", readme, re.M) for name in names.split(", ")
     }
     assert {"Metafile", "Recorder", "RasterContext", "Limits", "play"} <= imported
-    assert imported <= set(pillow_wmf.__all__)
+    assert imported <= {*pillow_wmf.__all__, "emf", "emfplus", "wmf"}
+
+
+def test_the_examples_of_the_readme_run(tmp_path, monkeypatch):
+    import re
+    from pathlib import Path
+
+    from PIL import Image
+
+    from pillow_wmf import Metafile, Recorder, wmf
+    from pillow_wmf.emfplus.validation import file_header
+
+    monkeypatch.chdir(tmp_path)
+    for name in ("drawing.wmf", "drawing.emf", "survey.emf"):
+        recorder = Recorder(name[-3:])
+        recorder.rectangle(0, 0, 90, 60)
+        Path(name).write_bytes(recorder.to_bytes())
+    Image.new("RGB", (4, 3), "red").save("photo.jpg")
+    given = {path.name for path in tmp_path.iterdir()}
+    names = {}
+    for example in re.findall(
+        r"^```python\n(.*?)^```$", (Path(__file__).resolve().parents[2] / "README.md").read_text(), re.M | re.S
+    ):
+        exec(example, names)
+    assert {path.name for path in tmp_path.iterdir()} - given == {
+        "drawing.png",
+        "converted.wmf",
+        "photo.emf",
+        "smooth.emf",
+    }
+    assert wmf.Metafile.from_bytes(Path("converted.wmf").read_bytes()).placeable
+    assert file_header(Metafile.from_bytes(Path("smooth.emf").read_bytes())) and file_header(names["dual"]).dual
 
 
 def test_type_checkers_read_the_annotations_of_the_package():
