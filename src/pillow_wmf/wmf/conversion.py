@@ -41,9 +41,11 @@ def from_emf(
 
     The WMF is in the units of the mapping ``mode`` on the reference ``device``. MM_ISOTROPIC and MM_ANISOTROPIC
     have none of their own: there, a unit is a fraction of a pixel, and a placeable header tells the size of the
-    picture. With ``embed`` its first comments hold the EMF itself, which Windows and this library then read instead
-    of the converted records. Give the ``fonts`` that the picture is to be drawn with, as some text is recorded with
-    the places of its letters.
+    picture. A file for MM_ISOTROPIC leaves it to the program that plays it to set that mode, along with a viewport.
+
+    With ``embed`` its first comments hold the EMF itself, which Windows and this library then read instead of the
+    converted records. Give the ``fonts`` that the picture is to be drawn with, as some text is recorded with the
+    places of its letters.
 
     What a WMF cannot hold raises ``UnsupportedOperation``, or, if there is a list of ``omissions``, goes into that and
     is left out. An EMF with EMF+ records alone is converted from what they draw, by ``emfplus.dual``, and one that this
@@ -77,10 +79,12 @@ def from_emf(
     if omissions is not None:
         omissions.extend((refused,) if refused else ())
         omissions.extend(found)
-    frame = target.units.frame(metafile.header)
-    records = [*frame, *target.records]
+    frame = target.units.frame(metafile.header, as_windows=as_windows)
+    # A page of MM_ISOTROPIC would count upwards until its viewport is set, and that is up to who plays the file.
+    start = frame[1:] if mode == MM_ISOTROPIC and not as_windows else frame
+    records = [*start, *target.records]
     found = comments(metafile.to_bytes(), records) if embed else Metafile.build(records)
-    if as_windows or target.units.page is not None:
+    if as_windows or mode < MM_ISOTROPIC:
         return found
     return replace(found, placeable=_placeable(*frame[1:], fineness, device))
 
@@ -104,12 +108,18 @@ def _with_gdi(metafile, fonts, *, strict):
 
 
 def _placeable(origin, extent, fineness, device):
-    """The header that says how large the picture is, as the units of its window don't."""
-    left, top = origin.x, origin.y
-    if max(left + extent.x, top + extent.y) > 0x7FFF:
+    """The header that says how large the picture is, as the units of its window don't.
+
+    It has one inch for both directions, though a pixel of the device may be higher than wide.
+    """
+    across, down = (Fraction(*pair) for pair in zip(device.pixels, device.millimetres, strict=True))
+    left, top, width, height = origin.x, origin.y, extent.x, max(1, round(extent.y * across / down))
+    if max(left + width, top + height) > 0x7FFF:
         left = top = 0
-    inch = round(Fraction(fineness * device.pixels[0] * 254, device.millimetres[0] * 10))
-    return PlaceableHeader(left, top, left + extent.x, top + extent.y, min(inch, 0xFFFF))
+    height = min(height, 0x7FFF)
+    return PlaceableHeader(
+        left, top, left + width, top + height, min(round(fineness * across * Fraction(127, 5)), 0xFFFF)
+    )
 
 
 def _fineness(*sizes):

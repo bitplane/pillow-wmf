@@ -106,8 +106,8 @@ class Units:
         left, top = (int(edge + Fraction(1, 2)) for edge in (min(left, right), min(top, bottom)))
         return left, top, left + width, top + height
 
-    def frame(self, header):
-        """The records that all others stand on."""
+    def frame(self, header, *, as_windows=False):
+        """The records that all others stand on. Windows writes the size in pixels, whatever the units of the page are."""
         left, top, right, bottom = self.edges(header)
         scale = self.fineness
         if scale > 1:
@@ -119,7 +119,12 @@ class Units:
             x, y = (int(edge * scale + Fraction(1, 2)) for edge in (left, top))
         else:
             x, y = self.page.fixed_logical_point(*(floor(edge * 16) for edge in (left, top)))
-        if max(abs(x), abs(y), width, height) > 0x7FFF:
+            if not as_windows:
+                width, height = (
+                    round_half_away(Fraction(size * window, viewport))
+                    for size, window, viewport in zip((right - left, bottom - top), *self.page.extents, strict=True)
+                )
+        if max(map(abs, (x, y, width, height))) > 0x7FFF:
             raise UnsupportedOperation(f"A WMF has no window as large as the frame of this EMF: {width} x {height}")
         return (
             fixed.SetMapMode(self.mode),

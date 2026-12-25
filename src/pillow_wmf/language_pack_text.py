@@ -10,6 +10,7 @@ from itertools import accumulate, compress, groupby, pairwise
 from operator import add, sub
 
 from .bidi import Run, combining, level_runs, mirrored, reorders, visual_runs, zero_width
+from .bitmap_font import is_control
 from .complex_text import HANGUL, ends_of_hangul, itemize_letters
 from .constants import (
     GM_ADVANCED,
@@ -279,6 +280,42 @@ class LanguagePackText(TextRuns):
         widths = self._reading_widths(run)
         return widths, sum(widths)
 
+    def _language_pack_extents(self, run, general):
+        """What GetTextExtentExPoint reports along a run that the language pack takes, or None.
+
+        It measures the characters as text output without options: a run that
+        only its reading order hands to the language pack is none of these.
+        """
+        characters, face = run.characters, run.face
+        taken, reversed_reading = self._language_pack(0, characters, face)
+        if not taken:
+            return None
+        strike = self._vector_strike(run)[0] if face.vector else None
+        if strike and strike.scripted and not all(is_control(c) or strike.finds(c) for c in characters):
+            # The widths below are the face's own, not those of the face that stands in for a lack.
+            return None
+        order = range(len(characters))
+        if reorders(characters, reversed_reading):
+            found, _ = visual_runs(characters, reversed_reading, apart=_drawn_apart(face))
+            order = [index for one in found for index in one.indices]
+            read, _ = self._read(replace(run, advances=()), reversed_reading, fitted=False)
+        else:
+            blanks = blank_positions(face, characters)
+            runs = tuple(script_runs(face, characters))
+            read = replace(run, characters=with_blanks(characters, blanks), advances=(), runs=runs, blanks=blanks)
+        widths = self._placed_widths(read, general)[0]
+        if read.face.vector and (run.request.escapement - run.request.orientation) % 3600:
+            for one in read.runs:
+                indices = [index for index in one.indices if index not in read.blanks]
+                if indices and not one.glyphs:
+                    # GDI measures these characters as it draws them, off their own baseline.
+                    part = self._part(read, "".join(read.characters[index] for index in indices))
+                    ends = self._oriented_vector_text(part).extents
+                    for index, (before, after) in zip(indices, pairwise((0, *ends)), strict=True):
+                        widths[index] = after - before
+        placed = dict(zip(order, widths, strict=True))
+        return tuple(accumulate(placed[index] for index in range(len(characters))))
+
     def _reading_widths(self, run):
         """Each character's logical advance as Uniscribe places the language pack's runs, by visual position.
 
@@ -535,10 +572,8 @@ class LanguagePackText(TextRuns):
             runs = tuple(visual_runs(run.characters, reversed_reading, apart=_drawn_apart(run.face))[0])
         measured = run.advances or tuple(b - a for a, b in zip((0, *layout.extents), layout.extents, strict=False))
         total, widths = self._language_pack_width(replace(run, runs=runs, advances=measured), explicit)
-        if self.mapping.rtl and not explicit:
-            # GetTextExtentExPoint measures through the language pack on a
-            # mirrored DC: glyphs read right to left by their character widths.
-            layout = replace(layout, extents=tuple(accumulate(widths)))
+        if not explicit:
+            layout = replace(layout, extents=self._language_pack_extents(run, False) or layout.extents)
         position = None
         if run.alignment.updates:
             position = self._language_pack_position(run, total)
