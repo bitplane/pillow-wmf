@@ -17,6 +17,11 @@ def reached(*points):
     return all(LEAST <= value <= MOST for point in points for value in point)
 
 
+def low_word(value):
+    """What Windows keeps of a number, the low 16 bits with their sign."""
+    return (value + 0x8000 & 0xFFFF) - 0x8000
+
+
 def end_within_reach(end, middle):
     """The end of an arc, moved towards the middle until it has 16 bits: only its direction from there counts."""
     if reached(end) or not reached(middle):

@@ -17,6 +17,7 @@ from ..constants import (
 from ..gdi import UnsupportedOperation
 from ..mapping import round_half_away
 from . import fixed, variable
+from .conversion_reach import low_word
 from .objects import Font
 
 DEVICE_DEFAULT_FONT = 14
@@ -108,7 +109,9 @@ def stock_font(index, units, stretch=(1, 1)):
 def sized(font, places, *, as_windows):
     across, down = places.scales()
     height, width = round_half_away(font.height * down), round_half_away(font.width * across)
-    if font.height and not height and not as_windows:
+    if as_windows:
+        height, width = low_word(height), low_word(width)
+    elif font.height and not height:
         height = 1 if font.height > 0 else -1  # Zero is the default height.
     return replace(font, height=height, width=width)
 

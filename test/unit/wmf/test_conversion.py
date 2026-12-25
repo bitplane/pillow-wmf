@@ -436,6 +436,7 @@ def far(first, second):
         "emf-transfer-refused-sources",
         "emf-rare-objects",  # Pens that can't be made, and texts in a given order.
         "emf-syllable-orders-unit",  # Boxes for letters, which they are only without advances.
+        "emf-extreme-transform-range",  # Letters that are nearly lines, in a font that can't be made larger.
     ],
 )
 def test_a_sheet_is_the_same_as_a_wmf(fonts, name):
@@ -528,6 +529,12 @@ def test_text_turns_with_the_transform(make, script):
 def test_what_mixes_with_the_ground_is_written_in_its_final_colours(script, name):
     metafile = Metafile.from_bytes(dict(script["cases"]())[name])
     assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
+
+
+def test_the_colours_of_a_mixture_are_those_with_all_of_the_clip():
+    path = ROOT / "test/compatibility/emf/emf-alphablend-flag1-complex-clip.emf"
+    metafile = Metafile.from_bytes(path.read_bytes())
+    assert drawn(wmf.from_emf(metafile, embed=False), (128, 128)) == drawn(metafile, (128, 128))
 
 
 def icon(script, size, *alphas):
@@ -778,3 +785,22 @@ def test_a_bitmap_that_changes_nothing_is_left_out(make, script):
     found = wmf.from_emf(metafile, embed=False)
     assert sum("Blt" in kind.__name__ and "Mode" not in kind.__name__ for kind in kinds(found)) == 1
     assert drawn(found).tobytes() == drawn(metafile).tobytes()
+
+
+def test_a_metafile_within_a_turned_picture_starts_at_the_origin_of_that(make, script):
+    inner = script["emf"](fixed.Rectangle(*BOX))
+    comment = struct.pack("<II4iI", 0x43494447, 0x40000004, 30, 20, 200, 150, 1)
+    comment += struct.pack("<IIII", 0x464D4520, 0x10000, len(inner), len(comment) + 16) + inner
+    metafile = make(fixed.SetWorldTransform(*TURN), variable.Comment(comment))
+    found = wmf.from_emf(metafile, embed=False, as_windows=True)
+    moves = [(record.x, record.y) for record in found.records if type(record) is wmf_fixed.MoveTo]
+    assert moves == [(40, 0)]
+
+
+@pytest.mark.parametrize("hatched", [False, True])
+def test_a_pen_with_a_pattern_takes_the_colour_of_the_text(make, hatched):
+    made = emf_bitmaps.ExtCreatePen(1, 0, 0, 0, 0, 0x10000, 12, 2 if hatched else 3, RED, 0, ())
+    metafile = make(fixed.SetTextColor(0x123456), made, fixed.SelectObject(1), fixed.LineTo(90, 30))
+    found = wmf.from_emf(metafile, embed=False, as_windows=True)
+    (color,) = [record.color for record in found.records if type(record) is wmf_fixed.CreatePenIndirect]
+    assert color == (RED if hatched else 0x123456)
