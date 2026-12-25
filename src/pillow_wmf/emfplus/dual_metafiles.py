@@ -50,12 +50,13 @@ from ..raster import RasterContext
 from ..wmf.bitmaps import StretchDib
 from ..world import MWT_LEFTMULTIPLY
 from . import dib_scaling
-from .areas import Area
+from .areas import Area, Box
 from .clipping import Clipping, Shape
 from .constants import MetafileType, UnitType
 from .coordinates import Coordinates, Device
 from .dib import read_packed_dib, read_wmf_dib
 from .drawing import DrawImage, DrawImagePoints
+from .dual_bitmaps import Rows
 from .fixed import GetDC, StrokeFillPath
 from .gdi_records import GdiRecords
 from .graphics import Graphics
@@ -68,7 +69,7 @@ from .metafile_images import own_extent, place
 from .nesting import Placement
 from .pixels import StoredPixels
 from .placement import Rect, gdi_rectangle
-from .player import Player
+from .player import Player, play_steps
 from .records import Record, UnknownRecord
 from .shared_records import no_operation, rounded, true_type_stock_font
 from .state import State
@@ -477,6 +478,40 @@ class Drawings(Player):
                 if isinstance(item, GetDC):
                     yield item
         self.gdi.left = len(self.gdi.levels)
+
+
+def metafile_rows(record: DrawImage | DrawImagePoints, image: MetafileImage, player: Player, box: Box) -> Rows:
+    """The pixels that EMF+ records draw of a metafile in a box, as those of an image.
+
+    What shows through is what differs on black and white.
+    """
+    left, top, right, bottom = box
+    size = right - left, bottom - top
+    coordinates = player.state.coordinates
+    coordinates = replace(coordinates, container=coordinates.container.translated(-left, -top, append=True))
+    state = replace(player.state, coordinates=coordinates, clip=Clipping.within(Area((0, 0, *size))))
+    pages = []
+    for level in (0, 255):
+        graphics = Graphics(*size, background=(level,) * 3, fonts=player.graphics.fonts, limits=player.limits)
+        around = Player(player.metafile, graphics, strict=False, limits=player.limits)
+        around.state = state
+        play_steps(around.draw_metafile(0, record, image))
+        if missing := around.omissions.result():
+            raise unknown(f"of which something is missing ({missing[0].reason})")
+        pages.append(graphics.image.convert("RGB").tobytes())
+    rows = []
+    for start in range(0, len(pages[0]), 3 * size[0]):
+        on_black, on_white = (zip(*[iter(page[start : start + 3 * size[0]])] * 3, strict=True) for page in pages)
+        rows.append(tuple(map(_between, on_black, on_white)))
+    return rows
+
+
+def _between(on_black: tuple[int, ...], on_white: tuple[int, ...]) -> int:
+    alpha = 255 - max(0, *(high - low for low, high in zip(on_black, on_white, strict=True)))
+    if not alpha:
+        return 0
+    red, green, blue = (min(255, (255 * level + alpha // 2) // alpha) for level in on_black)
+    return alpha << 24 | red << 16 | green << 8 | blue
 
 
 class DualMetafile:

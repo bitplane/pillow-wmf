@@ -90,7 +90,7 @@ from .dual_images import (
     turned_rows,
 )
 from .dual_leftovers import DEFAULT_MITER_LIMIT, WHITE, Leftovers
-from .dual_metafiles import Drawings, DrawnBitmap, DualMetafile, mirrored_pixels
+from .dual_metafiles import Drawings, DrawnBitmap, DualMetafile, metafile_rows, mirrored_pixels
 from .dual_objects import ObjectPlaces
 from .effects import ColorCurve, ColorLookupTable, Effect, read_effect
 from .glyphs import Smoothing
@@ -105,7 +105,7 @@ from .images import Bitmap, Image, MetafileImage
 from .inks import NOTHING as NO_PIXELS
 from .inks import PatternInk, SolidInk
 from .interpreter import interpreted
-from .object_table import written
+from .object_table import short_or_float, written
 from .objects import Font, ImageAttributes, StringFormat
 from .outline import BEZIER, DASH, KIND, Outline, bounds, polyline
 from .paths import Path
@@ -146,6 +146,7 @@ from .writer import DRAWING, Writer
 WHITE_BRUSH = 0
 SCALE = 16  # GDI gets the shapes in sixteenths of a pixel, with a world transform that divides by it.
 XOR_BRUSH = 0x5A0049
+MOST_STARTS = 4  # Of a conversion again, each with one more metafile as pixels.
 UNPAINTED = 0x220326  # DSna, black where a mask is white.
 MASKED_BRUSH = 0xA000C9  # The brush where the picture is set, nothing elsewhere.
 NOTHING = 0xAA0029
@@ -510,6 +511,17 @@ class Fallback:
         if metafile.emf_plus:
             self.saves -= 1
             self.started = False
+        return tuple(self.gdi.records[before:])
+
+    def draw_rows(self, rows: Rows, state: State, box: Box) -> tuple:
+        """The GDI records of pixels that fill a box of the target."""
+        if not any(pixel >> 24 for row in rows for pixel in row):
+            return ()
+        before = len(self.gdi.records)
+        self._start()
+        with self._clip(state, box):
+            self._draw_pixels(rows, *box[:2], image=True)
+        self.clipped = None
         return tuple(self.gdi.records[before:])
 
     def _drawn_bitmap(self, drawn: DrawnBitmap) -> None:
@@ -1754,6 +1766,12 @@ class Fallback:
         x, y, *size = record.source
         # GDI+ has moved the first source by half a pixel already, and moves that again.
         offset = 0.5 if state.coordinates.pixel_offset in SHIFTED else 0
+        if not self.as_windows:
+            # In a mirrored part, or in units other than pixels, Windows' own records do not show what EMF+ records do.
+            x, y, *size = area
+            top_left, top_right, _, bottom_left = matrix.transform(area.corners)
+            points = short_or_float((top_left, top_right, bottom_left))
+            record = replace(record, unit=UnitType.PIXEL, points=points)
         return replace(record, effect=False, source=(_within(x, left, offset), _within(y, top, offset), *size)), made
 
     def draw_bitmap(self, record: drawing.DrawImagePoints, image: Bitmap, state: State, objects: ObjectTable) -> tuple:
@@ -2075,10 +2093,29 @@ def _ordered(rect: RectF) -> RectF:
     return x, y, width, height
 
 
-class _Conversion:
-    """One file becoming a dual one."""
+class _NeedsPixels(Exception):
+    """A metafile whose records have no equal in GDI, by its ``data``."""
 
-    def __init__(self, metafile: Metafile, fonts: FontCollection | None, limits: Limits | None, as_windows: bool):
+    def __init__(self, data: bytes):
+        super().__init__()
+        self.data = data
+
+
+class _Conversion:
+    """One file becoming a dual one.
+
+    The metafiles in it that are in ``flat``, or all if that is None, become pixels.
+    """
+
+    def __init__(
+        self,
+        metafile: Metafile,
+        fonts: FontCollection | None,
+        limits: Limits | None,
+        as_windows: bool,
+        flat: frozenset[bytes] | None = frozenset(),
+    ):
+        self.flat = flat
         header = file_header(metafile)
         if header is None or header.dual:
             raise ValueError("Only a file with EMF+ records alone can become a dual one")
@@ -2237,19 +2274,31 @@ class _Conversion:
             if changed is None:
                 return
             moved, made = changed
-            (named,) = self.places.use(moved)
-            slot, objects = self.places.add(written(made, self.header.version, as_windows=True), once=False)
-            self.places.touch(record.image)
-            self.writer.add(*objects, replace(named, image=slot))
+            if self.as_windows:  # It writes that drawing, too, so that a player draws both.
+                (named,) = self.places.use(moved)
+                slot, objects = self.places.add(written(made, self.header.version, as_windows=True), once=False)
+                self.places.touch(record.image)
+                self.writer.add(*objects, replace(named, image=slot))
             self.writer.gdi(*self.fallback.draw_bitmap(moved, made, state, player.objects))
             self._record_clip()
 
     def _draw_metafile(self, record: drawing.DrawImage | drawing.DrawImagePoints, image: MetafileImage) -> None:
         player = self.player
-        metafile = DualMetafile(
-            record, image, player.state, player.graphics, player.limits, as_windows=self.fallback.as_windows
-        )
-        self.writer.gdi(*self.fallback.draw_metafile(metafile))
+        if self.flat is None or image.data in self.flat:
+            box = (player.state.clip.area & Area(_surface(self.source.header))).box
+            if box[0] < box[2] and box[1] < box[3]:
+                rows = metafile_rows(record, image, player, box)
+                self.writer.gdi(*self.fallback.draw_rows(rows, player.state, box))
+            return
+        try:
+            metafile = DualMetafile(
+                record, image, player.state, player.graphics, player.limits, as_windows=self.as_windows
+            )
+            self.writer.gdi(*self.fallback.draw_metafile(metafile))
+        except UnsupportedOperation as error:
+            if self.as_windows:
+                raise
+            raise _NeedsPixels(image.data) from error
         if not metafile.shown:
             return
         matrix = astuple(metafile.matrix)
@@ -2262,7 +2311,7 @@ class _Conversion:
 
     def _record_clip(self) -> None:
         """Clip to a path, and undo that, which has no effect on what follows."""
-        if self.fallback.clipped is None:
+        if self.fallback.clipped is None or not self.as_windows:
             return
         path, region = (written(value, self.header.version, as_windows=True) for value in self.fallback.clipped)
         self.fallback.clipped = None
@@ -2305,4 +2354,10 @@ def dual(
 
     Raises ``UnsupportedOperation`` for a drawing whose GDI records are not known.
     """
-    return _Conversion(metafile, fonts, limits, as_windows).run()
+    flat = frozenset()
+    while True:
+        try:
+            return _Conversion(metafile, fonts, limits, as_windows, flat).run()
+        except _NeedsPixels as needs:
+            # Each time everything starts again, which is too much for many.
+            flat = flat | {needs.data} if len(flat) < MOST_STARTS else None

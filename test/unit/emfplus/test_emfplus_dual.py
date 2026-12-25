@@ -42,7 +42,7 @@ from pillow_wmf.emfplus.dual import NOTHING, Fallback
 from pillow_wmf.emfplus.dual_bitmaps import color_bitmap, masked_bitmaps
 from pillow_wmf.emfplus.dual_images import cut_axis
 from pillow_wmf.emfplus.dual_objects import ObjectPlaces
-from pillow_wmf.emfplus.effects import RedEyeCorrection
+from pillow_wmf.emfplus.effects import RedEyeCorrection, Tint
 from pillow_wmf.emfplus.fixed import MultiplyWorldTransform, SetWorldTransform
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import Font, ImageAttributes, StringFormat
@@ -200,12 +200,27 @@ def test_a_part_of_a_metafile_has_the_transform_of_the_points_of_the_program(nam
         ("emf-state-color-match-unit", "whose playback fails"),
     ),
 )
-def test_what_windows_plays_otherwise_in_a_metafile_is_refused(name, message):
+def test_what_windows_plays_otherwise_in_a_metafile_becomes_pixels(name, message):
     (path,) = COMPATIBILITY.rglob(f"{name}.emf")
-    recorder = Recorder(dual=True)
-    recorder.draw_image(MetafileImage(MetafileType.EMF, path.read_bytes()), (0, 0, 100, 100))
-    with pytest.raises(UnsupportedOperation, match=message):
-        recorder.metafile()
+    for as_windows in (True, False):
+        recorder = large_recorder(as_windows=as_windows)
+        recorder.set_world_transform((0.8, 0.0, 0.0, 0.8, 40.0, 60.0))
+        recorder.draw_image(MetafileImage(MetafileType.EMF, path.read_bytes()), (0, 0, 400, 400))
+        if as_windows:
+            with pytest.raises(UnsupportedOperation, match=message):
+                recorder.metafile()
+        else:
+            assert apart(recorder, 401) < 3
+
+
+def test_many_metafiles_without_equal_records_become_pixels():
+    (path,) = COMPATIBILITY.rglob("emf-palettes-unit.emf")
+    recorder = large_recorder()
+    for column in range(7):  # Each a file of its own.
+        data = path.read_bytes() + bytes(4 * column)
+        recorder.draw_image(MetafileImage(MetafileType.EMF, data), (56 * column, 0, 52, 360))
+    assert len(stored(recorder)) >= 7
+    assert apart(recorder, 401) < 6  # The patterns of a brush differ.
 
 
 def pictures(recorder, *playbacks, size=(100, 100)):
@@ -408,6 +423,13 @@ def test_a_mask_paints_what_is_opaque_enough():
     assert colors.data[-4:] == bytes((0x21, 0x01, 0, 0))
 
 
+LARGE = {"device": ReferenceDevice((400, 400), (100, 100)), "frame": (0, 0, 10000, 10000)}
+
+
+def large_recorder(**options):
+    return Recorder(dual=True, **LARGE, **options)
+
+
 def turned_image(recorder, matrix=(0.0, 1.0, -1.0, 0.0, 50.0, 0.0)):
     recorder.set_world_transform(matrix)
     recorder.draw_image(BITMAP, (0, 0, 20, 20), (0, 0, 2, 1))
@@ -430,9 +452,11 @@ def test_text_with_an_unknown_hint_has_the_quality_that_windows_writes(name):
     assert any(record.font.quality == 3 for record in fonts)  # Not smoothed.
 
 
-def test_a_compressed_metafile_is_refused():
+def test_a_compressed_metafile_shows_nothing_as_in_gdi_plus():
     with pytest.raises(UnsupportedOperation, match="a metafile that is compressed"):
-        dual(sheet("images-other-formats"))
+        dual(sheet("images-other-formats"), as_windows=True)
+    made = dual(sheet("images-other-formats"))
+    assert file_header(made).dual
 
 
 def test_a_turned_image_with_a_mirrored_source_is_beside_its_points():
@@ -605,6 +629,18 @@ def test_slightly_enlarged_images_have_the_pixels_of_the_drawing_where_they_chan
 
 def stored(recorder):
     return [record for record in recorder.metafile().records if isinstance(record, StretchDIBits)]
+
+
+def test_a_dual_file_draws_an_image_with_an_effect_once():
+    """GDI+ writes the image that it makes of it, too, which shows a mirrored one twice."""
+    for alpha, source in ((255, (0, 0, 9, 9)), (255, (9, 9, -9, -9)), (128, (0, 0, 9, 9))):
+        image = Bitmap.create(9, 9, PixelFormat.ARGB_32BPP, bytes((0, 0, 200, alpha)) * 81)
+        halves = []
+        for recorder in (Recorder(**LARGE), Recorder(dual=True, **LARGE)):
+            recorder.draw_image(image, (80, 80, 160, 160), source, effect=Tint(120, 50))
+            halves.append(next(pictures(recorder, "gdi+")))
+        assert halves[0] == halves[1]
+        assert alpha < 255 or apart(recorder, 401) < 3
 
 
 def test_smooth_pixels_are_stored_small():

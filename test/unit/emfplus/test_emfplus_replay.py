@@ -417,7 +417,7 @@ def test_a_dual_recorder_refuses_a_file_that_it_takes_as_an_image():
     writer = Writer()
     writer.get_dc(SetPaletteEntries(1, 0))
     file = finish(writer)
-    recorder = recorder_like(file, dual=True)
+    recorder = recorder_like(file, dual=True, as_windows=True)
     play(file, recorder, rect=(0, 0, 8, 8))
     with pytest.raises(UnsupportedOperation, match="a metafile that changes a palette drawn as an image"):
         recorder.to_bytes()
