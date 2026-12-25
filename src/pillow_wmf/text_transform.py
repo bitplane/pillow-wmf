@@ -347,13 +347,14 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
         # length: the run's notional width through the matrix's x column,
         # each component rounded to 28.4, measured, and rounded to logical
         # units of ``recorded_scale`` (28.4 per logical unit), plus the
-        # run's ``spacing``.
+        # run's ``spacing`` and the pixel that simulated bold adds to a letter.
         vector = tuple(
             half_away(
                 sum(own.design_advances.get(i, 0) * Fraction(float32(16 * own.matrix[column])) for own, i in letters)
             )
             for column in (0, 2)
         )
+        spacing += 16 * sum(own.widened and own.design_advances.get(i, 0) != 0 for own, i in letters)
         logical = half_away(Fraction(along(vector) + spacing) / Fraction(recorded_scale))
         length = half_away(float32(logical * recorded_scale))
     sampled = drawn and bool(run.offsets) and font.turned_samples()

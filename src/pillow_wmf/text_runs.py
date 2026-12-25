@@ -120,7 +120,7 @@ class TextRuns(TextRealization):
             return True, reading != self.mapping.rtl
         return False, False
 
-    def _character_extra(self, face, advances):
+    def character_extra(self, face, advances):
         """The character extra a run takes: explicit advances take it in GM_COMPATIBLE only, and never a vector font's."""
         if advances and (face.vector or not self._compatible_text()):
             return 0
@@ -198,7 +198,7 @@ class TextRuns(TextRealization):
             opaque=self.state.opaque_background or bounded,
             max_pixels=self.max_bitmap_pixels,
             scale=along,
-            extra=self._character_extra(face, run.advances),
+            extra=self.character_extra(face, run.advances),
             justification=self.state.text_state.justification,
             escapement=request.escapement,
             vertical_advances=run.vertical_advances,
@@ -307,7 +307,7 @@ class TextRuns(TextRealization):
             reflected=True,
             max_pixels=self.max_bitmap_pixels,
             scale=along,
-            extra=self._character_extra(face, run.advances),
+            extra=self.character_extra(face, run.advances),
             justification=self.state.text_state.justification,
             language_pack=language_pack,
             # So does a run turned to read down the device.
@@ -356,7 +356,7 @@ class TextRuns(TextRealization):
         if similar is not None:
             # A run laid out at the device scale spaces by it too.
             scale = similar[0]
-        extra = self._character_extra(face, advances)
+        extra = self.character_extra(face, advances)
         steps = spacing = None
         if advances:
             steps = [(value + extra) * scale * 16 for value in advances]
@@ -470,7 +470,7 @@ class TextRuns(TextRealization):
                 baseline = unit[:2] + baseline[2:]
         side = baseline_vector((matrix[1], 0, matrix[3], 0), logical_unit(matrix[1], matrix[3])[0])
         scale = baseline[2]
-        extra = round_half_away(float32(self._character_extra(face, advances) * scale))
+        extra = round_half_away(float32(self.character_extra(face, advances) * scale))
         if explicit_advances:
             # Explicit advances take no break extra.
             spaces = [extra] * len(letters)

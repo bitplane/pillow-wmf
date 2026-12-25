@@ -235,6 +235,8 @@ class _Run:
             return _Pens(totals[-1], [total, *(total * self.scale for total in totals)])
         scale, total, exact, spaced, device = self.scale, 0, [0], [0], [0]
         ends, begun, measured = self.item_ends, 0, 0
+        # A recording DC has the exact pens of a turned outline run, not their whole pixels.
+        turned = self.measured and not self.raster and self.quarters
         for number, (glyph, space) in enumerate(zip(self.glyphs, self.rounded_spaces, strict=True), 1):
             total += glyph.advance * 65536 + space * 4096
             if number in ends:
@@ -252,8 +254,9 @@ class _Run:
                 spaced.append(Fraction(total, 65536))
                 device.append(rounded(spaced[-1]))
                 # Halves round up on the page: down along a run that goes back over it.
-                exact.append(self._logical(device[-1], down=self.quarters == 2) * scale)
-        if len(device) > 1 and not self.part:
+                pen = spaced[-1] if turned else device[-1]
+                exact.append(self._logical(pen, down=self.quarters == 2) * scale)
+        if len(device) > 1 and not self.part and not turned:
             # The extent of a whole run counts whole pixels alone.
             device[-1] = total // 65536
             exact[-1] = self._logical(device[-1], down=self.quarters == 2) * scale
@@ -567,7 +570,10 @@ class _Run:
         """The logical partial extents, where the glyphs' own advances place them."""
         if self.advances:
             return ()
-        if self.measured and not self.part and isinstance(self.font.primary, BitmapRaster):
+        bitmaps = isinstance(self.font.primary, BitmapRaster) or (
+            self.raster and self._stretched_out and self.pens.spaced is not None
+        )
+        if self.measured and not self.part and bitmaps:
             return self._bitmap_extents()
         if self.strike is not None and self.placement is not None and not self.vertical_advances:
             transform = self.transform
@@ -579,20 +585,25 @@ class _Run:
                 return self.strike.driver_extents(self.widths, self.escapement, spacing=spacing, unit=unit)
         return tuple(rounded(offset / self.scale) for offset in self.pens.exact[1:])
 
+    @property
+    def _stretched_out(self):
+        return bool(self.extra or any(self.justification))
+
     def _bitmap_extents(self):
         """What GDI measures of text in a bitmap font, for a recording.
 
         A fixed-pitch font counts its one rounded width for every letter, so
         these can add up to less or more than the run's length.
         """
-        spaced = self.extra or any(self.justification)
-        if self.grows and not spaced and not self.escapement and self.font.primary.cell_width:
+        if self.grows and not self._stretched_out and not self.escapement and self.font.primary.cell_width:
             return tuple(accumulate(rounded(glyph.advance / self.scale) for glyph in self.glyphs))
         ends = self.pens.spaced[1:]
         if self.grows and ends:
             # The end of a whole run counts whole pixels alone, as an outline font's.
             ends = [*map(rounded, ends[:-1]), floor(ends[-1])]
-        return tuple(rounded(end / self.scale) for end in ends)
+        # Between spaced letters the error of a float32 scale decides a half.
+        scale = Fraction(float32(self.scale)) if self._stretched_out else self.scale
+        return tuple(rounded(end / scale) for end in ends)
 
     @cached_property
     def driver_spacing(self):
@@ -631,7 +642,9 @@ class _Run:
         if axis is None:
             return box
         xs, ys = zip(*box, strict=True)
-        left, top, right, bottom = min(xs), min(ys), max(xs) + (axis == 0), max(ys) + (axis == 1)
+        # A recording DC counts another pixel beside the start of PostScript outlines.
+        further = 1 + (self.measured and self.quarters in (1, 2) and getattr(self.font.primary, "postscript", False))
+        left, top, right, bottom = min(xs), min(ys), max(xs) + further * (axis == 0), max(ys) + further * (axis == 1)
         return (left, top), (right, top), (right, bottom), (left, bottom)
 
     @property
@@ -706,12 +719,12 @@ class _Run:
             # Spacing a raster run in 16.16 fixed point leaves a fraction that the
             # opaque cell rounds up.
             return -(-total // 65536)
-        if self.measured and not self.device_run:
-            # A recording DC bounds the run by its rounded logical extent.
-            return ceil(rounded(Fraction(total, 65536) / scale) * scale)
         if self.whole_advances:
             # A face that goes by whole pixels keeps the letters' own length.
             return -(-total // 65536)
+        if self.measured and not self.device_run:
+            # A recording DC bounds the run by its rounded logical extent.
+            return ceil(self._logical(Fraction(total, 65536), down=self.quarters == 2) * scale)
         if self.device_run or not self.mixed_run:
             # The cell takes the rounded logical extent, in 28.4.
             return ceil(Fraction(rounded(rounded(unscaled(Fraction(total // 65536), scale)) * scale * 16), 16))
@@ -751,10 +764,12 @@ class _Run:
         advance smaller than the black box. A raster font's run instead reaches past its end, and past each advance
         cell, by the font's fixed overhangs."""
         start, end = self.start_x, self.start_x + self.background_width
-        if self._ignores_ink:
+        if self.advances and self._ignores_ink:
             return max(end, start + 1)
-        reaches = [end]
-        for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True):
+        # A recording DC goes by the advances alone, of text without a width by a pixel.
+        plain = self.measured and not self.advances and not self.spaced
+        reaches = [end, start + 1] if plain else [end]
+        for glyph, pen in () if plain else zip(self.glyphs, self.box_pens[:-1], strict=True):
             if not glyph.covered:
                 continue
             if self.raster:

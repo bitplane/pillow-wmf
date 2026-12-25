@@ -1,0 +1,346 @@
+"""The texts of an EMF in a WMF made of it."""
+
+from contextlib import contextmanager
+from dataclasses import replace
+from fractions import Fraction
+from itertools import accumulate, pairwise
+from math import hypot
+from unicodedata import normalize
+
+from ..clip import PolygonRegion
+from ..constants import (
+    ETO_CLIPPED,
+    ETO_IGNORELANGUAGE,
+    ETO_OPAQUE,
+    ETO_PDY,
+    ETO_RTLREADING,
+    GM_COMPATIBLE,
+    RGN_AND,
+    TA_RTLREADING,
+    TA_UPDATECP,
+    WINDING,
+)
+from ..gdi import UnsupportedOperation
+from ..mapping import Mapping, round_half_away
+from ..objects import GlyphIndices, UnicodeText
+from ..raster import RasterContext
+from ..text_layout import TextLayout
+from ..text_preparation import TurnedRectangle
+from . import fixed, variable
+from .conversion_letters import DRIFT, Letters, codepage, whole_point
+from .conversion_reach import LEAST, MOST, reached
+from .conversion_units import LARGEST_CLIP
+
+COARSE = 8  # How many units a pixel has at least before text that starts too far away is drawn as outlines.
+
+
+class Texts:
+    """Writes the texts that calls draw in a DC."""
+
+    def __init__(self, dc):
+        self.dc = dc
+        self.letters = Letters(dc)
+
+    def write_as_windows(self, a):
+        text, options = a["text"], a["options"] & ~ETO_IGNORELANGUAGE
+        steps = [(advance, 0) for advance in a["advances"]]
+        if options & ETO_PDY:
+            steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
+        data, steps = self._encoded(text, steps, self._page())
+        x, y = a["x"], a["y"]
+        if not steps and self.dc.mapping.rotated:
+            steps = [(advance, 0) for advance in self.dc.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
+        moved = self.dc.state.text_state.alignment & TA_UPDATECP
+        if moved:
+            layout, _ = self.dc.prepare_text(a)
+            self.dc.started()
+            x, y = self.dc.mapping.text_end(self.dc._start_point())
+        rectangle = None
+        if a["rectangle"] is not None and options & (ETO_OPAQUE | ETO_CLIPPED):
+            left, top, right, bottom = a["rectangle"]
+            rectangle = *self.dc.places.at(left, top), *self.dc.places.at(right, bottom)
+        if self.dc.mapping.rotated and steps:
+            for index, step in enumerate(steps):
+                left, top = self.dc.places.at(x, y)
+                self.dc.write(variable.ExtTextOut(left, top, data[index : index + 1], options, rectangle))
+                x, y = x + step[0], y - step[1]
+        else:
+            left, top = self.dc.places.at(x, y)
+            if options & ETO_PDY:  # Windows takes the numbers one by one from the pairs.
+                steps = [(value, 0) for step in steps for value in step][: len(steps)]
+            advances = self._advances(x, y, steps, single=True)
+            self.dc.write(variable.ExtTextOut(left, top, data, options, rectangle, advances))
+        if moved:
+            self.dc.state.text_ended(layout.position, layout.fixed_position)
+
+    def write(self, a):
+        """Write a text whose letters are where the EMF has them, on a line that turns as its does."""
+        text, options = a["text"], a["options"] & ~ETO_IGNORELANGUAGE
+        state = self.dc.state.text_state
+        layout = None
+        try:
+            layout, rectangle = self.dc.prepare_text(a)
+        except UnsupportedOperation:
+            rectangle = a["rectangle"]
+        if layout == TextLayout() and rectangle is None:
+            return  # GDI can't make the font or fails otherwise.
+        steps = [(advance, 0) for advance in a["advances"]]
+        if options & ETO_PDY:
+            steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
+        if steps and state.character_extra:
+            extra = self._extra(steps)
+            steps = [(across + extra, up) for across, up in steps]
+        x, y = a["x"], a["y"]
+        moved = state.alignment & TA_UPDATECP
+        if moved:
+            self.dc.started()
+            x, y = self.dc.mapping.text_end(self.dc._start_point())
+        form, along, lost = self.dc.fitting_font()
+        if lost or not self._reached(x, y, steps, form):
+            polygons = self.letters.of_text(a | {"x": x, "y": y}, layout)
+            coarser = not lost and self.dc.units.fineness > COARSE
+            if polygons is not None and not (coarser and self._in_picture(polygons)):
+                with self._ground(a, options, rectangle) as (options, box):
+                    self._draw_outlines(polygons, layout, options, box)
+                if moved:
+                    self.dc.position = None
+                    self.dc.state.text_ended(layout.position, layout.fixed_position)
+                return
+        for reason in lost:
+            self.dc.lose(reason)
+        self.dc.show_font(form)
+        page = self._page()
+        lacked = self._lacked(text, page)
+        if not lacked:
+            data, steps = self._encoded(text, steps, page)
+        if lacked and (charset := self.letters.charset_of_all(text.text, lacked)) is not None:
+            page, lacked = codepage(charset), ()
+            data, steps = self._encoded(text, steps, page)
+            form = replace(form, charset=charset)
+            self.dc.show_font(form)
+        if not steps:
+            measured = [(advance, 0) for advance in self.dc.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
+            spaced = any(state.justification) or state.character_extra
+            rotated = self.dc.mapping.rotated or self.dc.places.warped
+            if lacked or spaced or rotated or self._strays(a, layout, form):
+                steps = measured
+        with self._ground(a, options, rectangle) as (options, box):
+            runs = ()
+            if lacked:
+                runs = self._apart(a | {"x": x, "y": y, "options": options}, lacked, steps, form, along)
+                apart = {place for run in runs for place in range(run.start, run.end)}
+                data, steps = self._encoded(text, steps, page, apart)
+            left, top = self.dc.places.at(x, y)
+            advances = self._spaced(x, y, steps, along, options)
+            self.dc.write(variable.ExtTextOut(left, top, data, options, box, advances))
+            if any(run.data or run.outlines for run in runs):
+                self.letters.draw(runs, form, options, box)
+        if moved:
+            self.dc.position = None  # The letters of a WMF end somewhere near.
+            if layout is None:
+                self.dc.lose("Where the text ends is not known")
+            else:
+                self.dc.state.text_ended(layout.position, layout.fixed_position)
+
+    @contextmanager
+    def _ground(self, a, options, rectangle):
+        """Fill or clip to a rectangle that is turned, and give the options for the text and the box of any other."""
+        dc, box, clipped = self.dc, None, False
+        if a["rectangle"] is not None and options & (ETO_OPAQUE | ETO_CLIPPED):
+            if isinstance(rectangle, TurnedRectangle) and not _square(rectangle.corners):
+                outline = PolygonRegion((rectangle.corners,), WINDING).clipped(LARGEST_CLIP)
+                if options & ETO_OPAQUE:
+                    dc.fill_pixels(outline, dc.state.background_color)
+                if options & ETO_CLIPPED:
+                    clipped = True
+                    dc.write(fixed.SaveDC())
+                    dc.write_clip(dc.state.clip.combine(outline, RGN_AND, LARGEST_CLIP))
+                options &= ~(ETO_OPAQUE | ETO_CLIPPED)
+            else:
+                left, top, right, bottom = a["rectangle"]
+                box = *dc.places.at(left, top), *dc.places.at(right, bottom)
+                box = tuple(max(LEAST, min(value, MOST)) for value in box)  # The picture is nearer.
+        yield options, box
+        if clipped:
+            dc.write(fixed.RestoreDC(-1))
+
+    def _reached(self, x, y, steps, form):
+        """Whether a WMF has numbers for the size and the places of a text."""
+        advances = self._advances(x, y, steps, single=False)
+        return reached((form.height, form.width), self.dc.places.at(x, y), advances)
+
+    def _in_picture(self, polygons):
+        left, top, right, bottom = self.dc.units.box(*self.dc._bounds)
+        for polygon in polygons:
+            across, down = zip(*polygon, strict=True)
+            if min(across) < right and max(across) > left and min(down) < bottom and max(down) > top:
+                return True
+        return False
+
+    def _draw_outlines(self, polygons, layout, options, box):
+        """Draw a text whose letters are these polygons, with its background."""
+        dc = self.dc
+        if options & ETO_OPAQUE and box is not None:
+            dc.write(variable.ExtTextOut(*box[:2], b"", ETO_OPAQUE, box))
+        clipped = options & ETO_CLIPPED and box is not None
+        if clipped:
+            (left, right), (top, bottom) = sorted(box[::2]), sorted(box[1::2])
+            dc.write(fixed.SaveDC())
+            dc.write(fixed.IntersectClipRect(bottom=bottom, right=right, top=top, left=left))
+        if layout.background:
+            self.letters.fill(
+                (tuple(map(whole_point, map(dc.units.exact, layout.background))),), dc.state.background_color
+            )
+        if polygons:
+            self.letters.fill(polygons, dc.state.text_color)
+        if clipped:
+            dc.write(fixed.RestoreDC(-1))
+
+    def _upward(self):
+        page = self.dc.units.page
+        return page is not None and page.upward
+
+    def _page(self):
+        font = self.dc.state.text_state.font
+        return codepage(font.charset if font else 0)
+
+    def _lacked(self, text, page):
+        """The places in a text of the characters that the code page of its font doesn't have."""
+        if not isinstance(text, UnicodeText):
+            return ()
+        if page is not None:
+            return [place for place, character in enumerate(text.text) if _character(character, page) is None]
+        face = self.letters.face()
+        if face is None or self.dc.fonts.symbolic(face):
+            return ()
+        # A font of letters stands in for one of symbols, and draws them.
+        return [place for place, character in enumerate(text.text) if ord(character) >> 8 not in (0, 0xF0)]
+
+    def _apart(self, a, lacked, steps, form, along):
+        """The runs of a text that are drawn apart from it, as the code page of its font lacks letters in them."""
+        text, options = a["text"].text, a["options"]
+        reversed_reading = bool(options & ETO_RTLREADING or self.dc.state.text_state.alignment & TA_RTLREADING)
+        pens = self.letters.pens(self._line(a["x"], a["y"], steps, along))
+        runs = []
+        for run in self.letters.runs(text, lacked, reversed_reading):
+            part = slice(run.start, run.end)
+            across, up = (sum(step[axis] for step in steps[: run.start]) for axis in (0, 1))
+            data, spread = b"", steps[part]
+            if run.charset is not None:
+                data, spread = self._encoded(UnicodeText(text[part]), spread, codepage(run.charset))
+            advances = self._spaced(a["x"] + across, a["y"] - up, spread, along, options)
+            run = replace(run, text=text[part], place=pens[run.start], data=data, advances=advances)
+            if (run := self.letters.prepared(run, form, options)) is not None:
+                runs.append(run)
+        return runs
+
+    def _line(self, x, y, steps, along):
+        """Where each letter of a line would start if that started at this point, and where it would end."""
+        sums = [(0, 0), *accumulate(steps, lambda sums, step: (sums[0] + step[0], sums[1] + step[1]))]
+        if along is None:
+            return [self.dc.places.at(x + across, y - up) for across, up in sums]
+        (left, top), length = self.dc.places.at(x, y), hypot(*along)
+        (right, down), (wide, high) = along, map(float, self.dc.units.per_pixel)
+        if self._upward():
+            high = -high
+        return (
+            [
+                (left + (across * right + up * down) * wide, top + (across * down - up * right) * high)
+                for across, up in sums
+            ]
+            if length
+            else [(left, top)] * len(sums)
+        )
+
+    def _extra(self, advances):
+        """What the space between letters adds to these advances. A WMF's font would always add it."""
+        preparation = self.dc._text_preparation()
+        try:
+            _, face, _ = preparation.device_em()
+        except UnsupportedOperation:
+            return 0
+        return preparation.character_extra(face, advances)
+
+    def _strays(self, a, layout, form):
+        """Whether the letters of a line without advances lie elsewhere with the WMF's font, which rounds them anew."""
+        if layout is None or max(abs(form.height), abs(form.width)) > 0x7FFF:
+            return False
+        page = self.dc.units.page or Mapping(
+            window_extent=(self.dc.units.fineness,) * 2, viewport_extent=(1, 1), device=self.dc.units.device
+        )
+        state = self.dc.state.snapshot()
+        state.mapping = replace(page, graphics_mode=GM_COMPATIBLE)
+        context = RasterContext.measuring(state, fonts=self.dc.fonts)
+        context.select_object(context.create_font(form))
+        x, y = self.dc.places.at(a["x"], a["y"])
+        placed, _ = context.prepare_text(a | {"x": x, "y": y, "options": 0, "rectangle": None})
+        if len(placed.glyphs) != len(layout.glyphs):
+            return True
+        pairs = zip(placed.glyphs, layout.glyphs, strict=True)
+        return any(abs(ours[0] - theirs[0]) > DRIFT for ours, theirs in pairs)
+
+    def _spaced(self, x, y, steps, along, options):
+        """The advances of a line, or of a part of it that starts here."""
+        if along is None:
+            return self._advances(x, y, steps, single=not options & ETO_PDY)
+        return self._lengths(steps, along, options)
+
+    def _lengths(self, steps, along, options):
+        """The advances along a line that is turned, and away from it."""
+        length = hypot(*along) * float(self.dc.units.per_pixel[0])
+        ends = [(0, 0), *accumulate(steps, lambda sums, step: (sums[0] + step[0], sums[1] + step[1]))]
+        ends = [tuple(round_half_away(Fraction(value * length)) for value in end) for end in ends]
+        rounded = [value for start, end in pairwise(ends) for value in (end[0] - start[0], end[1] - start[1])]
+        return tuple(rounded if options & ETO_PDY else rounded[::2])
+
+    def _encoded(self, text, steps, page, apart=()):
+        """The bytes of the text in a code page, and an advance for each. Blanks stand for letters drawn ``apart``."""
+        if isinstance(text, GlyphIndices):
+            if self.dc.as_windows:
+                return bytes(index & 0xFF for index in text.indices), steps
+            return b"".join(index.to_bytes(2, "little") for index in text.indices), steps + [(0, 0)] * len(steps)
+        if not isinstance(text, UnicodeText):
+            return text.data, steps
+        data, spread, lost = bytearray(), [], []
+        for index, character in enumerate(text.text):
+            code = b" " if index in apart else _character(character, page)
+            if self.dc.as_windows and page is None and ord(character) < 0xF000:
+                code = b"\0"
+            if code is None:
+                lost.append(character)
+                code = b"??" if ord(character) > 0xFFFF else b"?"
+            data += code
+            if index < len(steps):
+                # A character of two bytes has all of its advance on the first.
+                spread += [steps[index], *[(0, 0)] * (len(code) - 1)]
+        if lost and not self.dc.as_windows:
+            self.dc.lose(f"The code page of the font has no {ascii(''.join(lost))}")
+        return bytes(data), spread
+
+    def _advances(self, x, y, steps, *, single):
+        """The advances in the units of the WMF, so that each character starts where it would."""
+        places = [self.dc.places.at(x, y)]
+        for across, up in steps:
+            x, y = x + across, y - up
+            places.append(self.dc.places.at(x, y))
+        up = 1 if self._upward() else -1  # A rise is up on any page.
+        rounded = [value for start, end in pairwise(places) for value in (end[0] - start[0], (end[1] - start[1]) * up)]
+        return tuple(rounded[::2] if single else rounded)
+
+
+def _square(corners):
+    (x0, y0), (x1, y1), (x2, y2), _ = corners
+    return x0 == x1 and y1 == y2 or y0 == y1 and x1 == x2
+
+
+def _character(character, page):
+    """A character in a code page, or one that stands for the same, or None."""
+    code = ord(character)
+    if page is None:
+        return bytes((code & 0xFF if code >> 8 in (0, 0xF0) else 0,))
+    for form in (character, normalize("NFKD", character)[:1]):
+        try:
+            return form.encode(f"cp{page}")
+        except UnicodeEncodeError:
+            pass
+    return None

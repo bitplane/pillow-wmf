@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from itertools import accumulate, chain, compress
+from itertools import chain
 
-from .bidi import zero_width
 from .borrowed_fonts import borrowed_fonts
 from .budget import charge_bitmap_work, hold_memory
 from .complex_text import ComplexRun, has_complex, lacking, takes_letters, takes_signs
@@ -220,15 +219,21 @@ class TextPreparation(LanguagePackText):
         if self.borrowing and language_pack:
             borrowed = borrowed_fonts(self, run, reversed_reading, analysed, shaped)
             layout = replace(self, borrowing=False)._layout(args, alignment)
-            return replace(layout, borrowed=borrowed, background=None if borrowed else layout.background)
+            return replace(layout, borrowed=borrowed)
         if shaped:
             return self._complex_text(args, run, reversed_reading)
         if oriented and language_pack and self.measuring:
             return self._recorded_language_pack_text(run, reversed_reading)
         if oriented and language_pack and not explicit:
             run = replace(run, advances=self._measured_advances(run))
-        # A recording DC records the run in its logical order.
-        recorded = analysed and self.measuring and not explicit
+        # GDI places outline text off the axes in one way, in either graphics mode.
+        general = turns is None and not vector and bool(self.general_text(request) or request.escapement % 900)
+        if analysed and self.measuring and not explicit:
+            # A recording DC bounds what the language pack draws.
+            drawn = replace(self, measuring=False)._layout(args, alignment)
+            layout = self._single_text(run, general)
+            extents = self._language_pack_extents(run, general) or layout.extents
+            return replace(layout, extents=extents, background=drawn.background)
         analysed, parted = analysed and not self.measuring, False
         if analysed:
             for lack in lacking(characters, face):
@@ -238,8 +243,6 @@ class TextPreparation(LanguagePackText):
                 return TextLayout()
         if parted and oriented:
             return self._multi_part_vector_text(run, explicit)
-        # GDI places outline text off the axes in one way, in either graphics mode.
-        general = turns is None and not vector and bool(self.general_text(request) or request.escapement % 900)
         if parted:
             return self._multi_part_text(run, general)
         if not vector and not run.advances and (run.blanks or any(one.glyphs for one in run.runs)):
@@ -254,8 +257,6 @@ class TextPreparation(LanguagePackText):
             return self._oriented_vector_text(run)
         # An outline face shapes its control characters with character extra too.
         shaped_run = language_pack or face.outline
-        if recorded and any(map(zero_width, characters)):
-            return self._recorded_formatting(run, general, shaped_run)
         if turns:
             return self._single_text(run, general, shaped_run)
         parted = general or request.escapement % 3600 or face.turned is not None
@@ -271,7 +272,7 @@ class TextPreparation(LanguagePackText):
                 run = replace(run, advances=tuple(self._placed_widths(run, general)[0]))
         return self._single_text(run, general, shaped_run)
 
-    def _single_text(self, run, general, shaped_run):
+    def _single_text(self, run, general, shaped_run=True):
         """Lay out a run that is drawn in one call, its glyphs along its orientation."""
         if run.turns:
             layout = self._turned_raster_text(run, shaped_run)
@@ -282,17 +283,6 @@ class TextPreparation(LanguagePackText):
         layout = self._upright_text(run, self.plain_face is not None, shaped_run)
         # A vector run laid out through a transform starts from the exact 28.4 point.
         return self._moved(run, layout, exact=run.face.vector and self.vector_transform()[0] is not None)
-
-    def _recorded_formatting(self, run, general, shaped_run):
-        """What a recording DC derives for a run with formatting characters, which it measures without an advance."""
-        shown = [not zero_width(character) for character in run.characters]
-        if not any(shown):
-            layout = self._single_text(replace(run, characters=" ", advances=(0,)), general, shaped_run)
-            return replace(layout, extents=(0,) * len(shown))
-        characters = "".join(compress(run.characters, shown))
-        layout = self._single_text(replace(run, characters=characters), general, shaped_run)
-        ends = (0, *layout.extents)
-        return replace(layout, extents=tuple(ends[count] for count in accumulate(shown)))
 
     def _moved(self, run, layout, exact):
         """Carry a layout's current position from the pixel it was laid out at to the run's 28.4 reference point.
@@ -367,15 +357,16 @@ class TextPreparation(LanguagePackText):
         args = {"x": x, "y": y, "text": text, "options": options, "advances": advances}
         return replace(self, state=state, plain_face=strike.face)._layout(args, alignment)
 
-    def measure(self, args, *, as_windows=False):
+    def measure(self, args, *, as_windows=False, spaced=False):
         """What a recording DC derives from text output.
 
         Returns the UTF-16 text, the logical advance of each character (the
         explicit advances when given, with ETO_PDY each followed by its rise),
         the exclusive device box the run covers, and the logical and 28.4
         current position it leaves. With ``as_windows`` come the fonts that the
-        language pack makes for what the text's own lacks (``borrowed_fonts``),
-        and such a text has no box.
+        language pack makes for what the text's own lacks (``borrowed_fonts``).
+        ``spaced`` adds the character extra to explicit advances, as
+        GM_COMPATIBLE does: a replay doesn't know of it.
         """
         # The covered box is the opaque cell.
         state = replace(self.state, background_mode=OPAQUE)
@@ -393,6 +384,9 @@ class TextPreparation(LanguagePackText):
             characters = text.text
         else:
             characters = "".join(map(chr, text.indices))
+        if advances and spaced and not self._resolve_font(self._current_font()).vector:
+            step, extra = 1 + bool(args.get("options", 0) & ETO_PDY), self.state.text_state.character_extra
+            advances = tuple(value + extra * (i % step == 0) for i, value in enumerate(advances))
         if not advances:
             extents = layout.extents
             advances = tuple(b - a for a, b in zip((0, *extents), extents, strict=False))
