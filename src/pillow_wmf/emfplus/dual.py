@@ -266,7 +266,7 @@ class _Conversion:
         self.recorder = Recorder(
             device=ReferenceDevice(tuple(source.device), tuple(source.millimetres), micrometres=source.micrometres),
             fonts=fonts,
-            as_windows=True,
+            as_windows=as_windows,
         )
         left, top, right, bottom = source.frame
         if right < left or bottom < top:  # Of a drawing of nothing, which cannot be played. The frame does not matter.
