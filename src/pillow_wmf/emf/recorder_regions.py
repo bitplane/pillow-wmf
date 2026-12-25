@@ -8,6 +8,7 @@ from ..stroke import frame_pen, stroke_reach, widened_box
 from . import fixed, variable
 from .recorder_base import RecorderBase
 from .recorder_bounds import box_around, clipped_box, common_box, pixel_at, pixels_within, region_pixels, united
+from .recorder_fineness import refined_region
 from .recorder_state import EMPTY_BOX, Rect
 
 # What IntersectClipRect and ExcludeClipRect change on a recording DC without a clip region.
@@ -35,7 +36,7 @@ class Regions(RecorderBase):
     """Records what is done with regions, and keeps the clip region and the meta region."""
 
     def _region(self, state, handle) -> RegionGeometry:
-        return self._object(state, handle).region
+        return refined_region(self._object(state, handle).region, state.mapping.fineness)
 
     def _drawn_region(self, state, geometry: RegionGeometry) -> Rect | None:
         """The device pixels of a region that is drawn, as its corners map; rotated, its outline is filled."""

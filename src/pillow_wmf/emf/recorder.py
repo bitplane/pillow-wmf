@@ -29,6 +29,7 @@ import struct
 from dataclasses import replace
 from fractions import Fraction
 
+from ..constants import BLACK_PEN, NULL_BRUSH, NULL_PEN
 from ..mapping import Mapping, round_half_away
 from ..numeric import float32, int32
 from . import fixed, system, variable
@@ -40,7 +41,7 @@ from .recorder_bitmaps import Bitmaps
 from .recorder_bounds import box_around, device_pixel
 from .recorder_objects import Objects
 from .recorder_shapes import Shapes
-from .recorder_state import BLACK_PEN, EMPTY_BOX, NULL_BRUSH, NULL_PEN, Rect
+from .recorder_state import EMPTY_BOX, Rect
 from .recorder_text import Texts
 from .records import ENVELOPE_SIZE
 
