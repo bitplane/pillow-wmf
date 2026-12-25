@@ -277,6 +277,14 @@ def test_a_clip_keeps_its_place_between_pixels_when_it_is_enlarged(script, kind)
     assert enlarged(script, *HALVES, *clip, *after, **options) < 700  # And up to 8,600 for clips of whole pixels.
 
 
+def test_a_clip_by_a_path_is_as_near_to_its_outline_as_its_pixels_let_it(script):
+    """An edge a quarter into a pixel leaves that pixel out, for its middle is at its start."""
+    quarters = fixed.SetMapMode(8), fixed.SetWindowExtEx(96, 96), fixed.SetViewportExtEx(24, 24)
+    clip = fixed.BeginPath(), fixed.Rectangle(17, 21, 65, 61), fixed.EndPath(), fixed.SelectClipPath(5)
+    after = *script["brush"](), fixed.Rectangle(-10, -10, 120, 120)
+    assert enlarged(script, *quarters, *clip, *after) < 4000  # And 12,128 when it was taken for the nearest pixel.
+
+
 ROUND = fixed.BeginPath(), fixed.Ellipse(3, 2, 42, 37), fixed.EndPath()
 SLANTED = fixed.BeginPath(), variable.Polygon((0, 0, -1, -1), ((5, 40), (24, 3), (43, 30))), fixed.EndPath()
 CLIPS = {
