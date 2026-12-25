@@ -556,7 +556,10 @@ class TextRuns(TextRealization):
                     letters,
                     # As upright, the cell widens over protruding ink with explicit advances, for characters that the
                     # ANSI code page holds or the language pack draws, and in vertical faces of PostScript outlines.
-                    explicit=(explicit_advances or protruding) and not self.measuring or stretched,
+                    explicit=stretched
+                    or (
+                        explicit_advances and face.whole_advances if self.measuring else explicit_advances or protruding
+                    ),
                     drawn=not self.measuring or stretched,
                     recorded_scale=scale
                     if self.measuring and not explicit_advances and rotating and not stretched

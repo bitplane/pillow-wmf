@@ -160,7 +160,8 @@ def ellipse(rect: RectF) -> Outline:
     across, down = f32(width * 0.5), f32(height * 0.5)
     quarter = ((1.0, 0.0), (1.0, CURVE), (CURVE, 1.0), (0.0, 1.0), (-CURVE, 1.0), (-1.0, CURVE))
     unit = (*quarter, *((-u, -v) for u, v in quarter), quarter[0])
-    points = tuple((add(add(f32(across * u), across), x), add(add(f32(down * v), down), y)) for u, v in unit)
+    left, top = add(x, across), add(y, down)
+    points = tuple((add(f32(across * u), left), add(f32(down * v), top)) for u, v in unit)
     return Outline(points, bytes((START, *(BEZIER,) * 11, BEZIER | CLOSE)))
 
 

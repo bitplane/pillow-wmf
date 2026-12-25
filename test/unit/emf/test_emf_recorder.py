@@ -2230,3 +2230,27 @@ def test_a_recorder_without_fonts_reads_the_bundled_one_once(monkeypatch):
     for y in range(5):
         recorder.ext_text_out(0, 20 * y, "text")
     assert len(made) <= 1
+
+
+@pytest.mark.parametrize(
+    "face, height, escapement, place, text, advances, expected",
+    [
+        # The last letter has no step, and reaches as far as it is wide.
+        ("Liberation Sans", -14, 3231, (20, 40), "Drive", (11, 11, 11, 11, 0), (15, 26, 71, 77)),
+        # This font lacks common characters, so its steps count alone, and at least a pixel.
+        (TEXT_FACE, -17, 3450, (89, 71), "A", (0,), (51, 39, 58, 51)),
+        (TEXT_FACE, -17, 2850, (71, 90), "A", (0,), (41, 53, 53, 60)),
+    ],
+)
+def test_a_turned_run_whose_last_step_is_0_has_the_box_windows_records(
+    face, height, escapement, place, text, advances, expected
+):
+    recorder = Recorder(fonts=FONTS)
+    if face == TEXT_FACE:
+        scale = 0.4960629343986511
+        recorder.set_graphics_mode(2)
+        recorder.set_world_transform(scale, 0, 0, scale, 10, 12)
+    recorder.set_text_alignment(24)
+    text_font(recorder, height, face, escapement=escapement, orientation=escapement)
+    recorder.ext_text_out(*place, text, advances=advances)
+    assert recorder.bounds == expected

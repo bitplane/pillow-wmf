@@ -3,6 +3,7 @@
 from functools import lru_cache
 from struct import pack
 
+from ..dib_rle import encode_rle
 from ..objects import BitmapData
 from .compositing import over, premultiplied
 from .pixels import unpremultiplied
@@ -24,6 +25,7 @@ FINE_DITHER = tuple(
 )
 COLOR_DITHER = (6, 2, 7, 3), (1, 5, 0, 4), (7, 3, 6, 2), (0, 4, 1, 5)
 WHITE, BLACK = 0xFFFFFF, 0
+RLE = {4: 2, 8: 1}
 MASK_COLORS = pack("<2I", BLACK, WHITE)
 
 type Rows = list[tuple[int, ...]]  # 0xAARRGGBB pixels from the top, premultiplied except for those of an image.
@@ -68,14 +70,22 @@ def _color(pixel: int) -> int:
     return pixel & WHITE
 
 
-def color_bitmap(rows: Rows, *, image: bool = False, exact: bool = False) -> BitmapData:
-    """The colours of pixels, with a palette if there are few of them. With ``exact`` many are kept as they are."""
+def color_bitmap(rows: Rows, *, image: bool = False, compact: bool = False, exact: bool = False) -> BitmapData:
+    """The colours of pixels, with a palette if there are few of them, and as runs if those are smaller.
+
+    With ``exact`` many colours are kept as they are.
+    """
     color = _color if image else straight
-    return _bitmap([[color(pixel) for pixel in row] for row in rows], image, exact)
+    return _bitmap([[color(pixel) for pixel in row] for row in rows], image, compact, exact)
 
 
 def masked_bitmaps(
-    rows: Rows, *, image: bool = False, start: tuple[int, int] = (0, 0), exact: bool = False
+    rows: Rows,
+    *,
+    image: bool = False,
+    start: tuple[int, int] = (0, 0),
+    compact: bool = False,
+    exact: bool = False,
 ) -> tuple[BitmapData, BitmapData]:
     """Where to paint pixels that are not opaque, in white, and their colours, with white where not to.
 
@@ -91,15 +101,15 @@ def masked_bitmaps(
         [color(pixel) if kept else WHITE for pixel, kept in zip(row, places, strict=True)]
         for row, places in zip(rows, painted, strict=True)
     ]
-    return _dib(painted, 1, MASK_COLORS, 0), _bitmap(colors, image, exact)
+    return _dib(painted, 1, MASK_COLORS, 0, compact), _bitmap(colors, image, compact, exact)
 
 
-def _bitmap(rows: list[list[int]], image: bool, exact: bool) -> BitmapData:
+def _bitmap(rows: list[list[int]], image: bool, compact: bool, exact: bool) -> BitmapData:
     palette = dict.fromkeys((BLACK, WHITE)) | dict.fromkeys(color for row in rows for color in row)
     if len(palette) > 256 and exact:
         return _dib(rows, 24, b"", 0)
     if len(palette) > 256:
-        first = 3 if image else 0  # The row of the dither that an image starts with.
+        first = (3 - len(rows)) % 4 if image else 0  # The dither of an image is counted from its last row.
         return _dib(
             [
                 [_color16(color, limits[x % 4]) for x, color in enumerate(row)]
@@ -112,7 +122,7 @@ def _bitmap(rows: list[list[int]], image: bool, exact: bool) -> BitmapData:
     places = {color: index for index, color in enumerate(palette)}
     depth = next(bits for bits in (1, 4, 8) if len(palette) <= 1 << bits)
     indices = [[places[color] for color in row] for row in rows]
-    return _dib(indices, depth, pack(f"<{len(palette)}I", *palette), len(palette))
+    return _dib(indices, depth, pack(f"<{len(palette)}I", *palette), len(palette), compact)
 
 
 def _color16(color: int, limit: int) -> int:
@@ -121,10 +131,16 @@ def _color16(color: int, limit: int) -> int:
     return red << 10 | green << 5 | blue
 
 
-def _dib(rows: list[list[int]], depth: int, palette: bytes, used: int) -> BitmapData:
+def _dib(rows: list[list[int]], depth: int, palette: bytes, used: int, compact: bool = False) -> BitmapData:
     width = len(rows[0])
     header = pack("<IiiHHIIiiII", 40, width, len(rows), 1, depth, 0, 0, 0, 0, used, 0)
     size = (width * depth + 31) // 32 * 4
+    if compact and depth <= 8:
+        runs = max(depth, 4)
+        whole = palette.ljust(4 << runs, b"\0")
+        if data := encode_rle(rows[::-1], runs, size * len(rows) + len(palette) - len(whole)):
+            header = pack("<IiiHHIIiiII", 40, width, len(rows), 1, runs, RLE[runs], len(data), 0, 0, 0, 0)
+            return BitmapData("dib", header + whole + data)
     return BitmapData("dib", header + palette + b"".join(_packed(row, depth).ljust(size, b"\0") for row in rows[::-1]))
 
 

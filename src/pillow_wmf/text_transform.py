@@ -397,6 +397,11 @@ def _reach(font, run, letters, *, explicit, drawn, recorded_scale, spacing):
         # A recorded cell also reaches as far past the run's end as the ink does past its advances. The bitmaps of a
         # drawn one hold that ink already.
         left, right = min(left, position) if explicit else 0, length + (0 if drawn else max(0, right - position))
+        if explicit and not drawn and run.offsets:
+            ends = (
+                ahead(offset) + own.advance_length(i) for offset, (own, i) in zip(run.offsets, letters, strict=True)
+            )
+            right = max(right, *ends)
         if drawn and all(frame.base):
             left &= ~15  # Along neither axis, protruding ink starts at a whole pixel.
     return left, right
@@ -423,6 +428,8 @@ def opaque_area(
         left, right = _reach(
             font, run, letters, explicit=explicit, drawn=drawn, recorded_scale=recorded_scale, spacing=spacing
         )
+        if not drawn:
+            right = max(right, 16)  # A recorded box is at least a pixel long.
         top, bottom = frame.ascent, -frame.descent
         bx, by = frame.base
     sx, sy = frame.side

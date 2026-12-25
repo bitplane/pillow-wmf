@@ -8,6 +8,7 @@ import struct
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from math import hypot
 
 from PIL import Image, ImageOps
 
@@ -41,8 +42,8 @@ from ..emf.recorder import Recorder
 from ..emf.records import record_type
 from ..emf.system import CreateColorSpace, CreateColorSpaceW
 from ..emf.transform import frame_pixels
-from ..emf.variable import Comment, SetPaletteEntries
-from ..gdi import BitmapData, Handle, UnsupportedOperation
+from ..emf.variable import Comment
+from ..gdi import BitmapData, Handle, PaletteUpdate, UnsupportedOperation
 from ..mapping import Mapping
 from ..numeric import float32_down
 from ..paint import uses_source
@@ -50,16 +51,17 @@ from ..raster import RasterContext
 from ..wmf.bitmaps import StretchDib
 from ..world import MWT_LEFTMULTIPLY
 from . import dib_scaling
-from .areas import Area
+from .areas import UNLIMITED, Area, Box
 from .clipping import Clipping, Shape
 from .constants import MetafileType, UnitType
 from .coordinates import Coordinates, Device
 from .dib import read_packed_dib, read_wmf_dib
 from .drawing import DrawImage, DrawImagePoints
+from .dual_bitmaps import Rows
 from .fixed import GetDC, StrokeFillPath
 from .gdi_records import GdiRecords
 from .graphics import Graphics
-from .image_geometry import bounding_box, pixels_around, reaches, source_to_world
+from .image_geometry import Extent, bounding_box, pixels_around, reaches, source_to_world
 from .image_records import destination
 from .images import MetafileImage
 from .interpreter import comment_data
@@ -68,9 +70,10 @@ from .metafile_images import own_extent, place
 from .nesting import Placement
 from .pixels import StoredPixels
 from .placement import Rect, gdi_rectangle
-from .player import Player
+from .player import Player, play_steps
 from .records import Record, UnknownRecord
 from .shared_records import no_operation, rounded, true_type_stock_font
+from .single import Matrix
 from .state import State
 from .system import MultiFormatStart
 from .validation import NO_OBJECT, file_header
@@ -86,6 +89,9 @@ PALETTERGB = 0x02000000  # Black.
 FONT = true_type_stock_font(SYSTEM_FONT)
 # EMF+ records of which it isn't known what GDI+ makes in a metafile.
 UNKNOWN = {MultiFormatStart}
+
+
+THINNEST = 2  # GDI has no transform to a rectangle of a single pixel, and would play a metafile at its own size.
 
 
 def unknown(what: str) -> UnsupportedOperation:
@@ -144,6 +150,14 @@ class _Records(_Replayed, GdiRecords):
         self.saved: list[dict[str, Handle]] = []
         self.left = 0  # How many saved states the end still finds.
 
+    def on_device(self, rect: Rect) -> Rect:
+        """Where the pixels ``rect`` of this metafile are, for a WMF, whose viewport the transform would scale."""
+        fit = self.transform.fit
+        if fit[1] or fit[2]:
+            raise unknown("that is a WMF in a turned one")
+        place = Mapping.pixels(graphics_mode=GM_ADVANCED, world=fit)
+        return (*place.device_point(*rect[:2]), *place.device_point(*rect[2:]))
+
     def invoke(self, index, kind, name, arguments, *, fails=False):
         done, result = super().invoke(index, kind, name, arguments, fails=fails)
         if done and name == "select_object":
@@ -201,6 +215,17 @@ class _Records(_Replayed, GdiRecords):
         gdi.restore_dc(-1 - self.left)
         gdi.select_object(gdi.get_stock_object(SYSTEM_FONT))
         gdi.delete_object(self.font)
+
+    def set_palette_entries(self, index, record):
+        """GDI+ never selects a palette, so the file has none. GDI writes what fails with an object of the file."""
+        super().set_palette_entries(index, record)
+        target = self.slots[record.object_index] if 0 < record.object_index < len(self.slots) else None
+        if isinstance(target, Handle) and target.kind != "palette":
+            self.backend.set_entries_of(target, PaletteUpdate(record.start, record.entries))
+
+    def resize_palette(self, index, record):
+        """This has no record in the file either, so it returns none."""
+        super().resize_palette(index, record)
 
     def create_pen(self, index, record):
         return self.recolored(index, record)
@@ -275,8 +300,6 @@ class _Records(_Replayed, GdiRecords):
             if not record.data.startswith(b"EMF+"):
                 self.invoke(index, record.kind, "gdi_comment", {"data": record.data})
             return True
-        if isinstance(record, SetPaletteEntries):
-            raise unknown("that changes a palette")
         if isinstance(record, CreateColorSpace | CreateColorSpaceW):
             raise unknown("with a colour space")  # Windows writes where it has the file of the space.
         if isinstance(record, ExtFloodFill):
@@ -414,6 +437,16 @@ def mirrored_pixels(source: StoredPixels, *, across: bool, down: bool) -> Stored
     return StoredPixels(source.width, source.height, 4 * source.width, image.tobytes(), lambda row, _: row)
 
 
+def thick_enough(area: Extent, matrix: Matrix) -> Matrix:
+    """The matrix, or one that makes the shorter sides of the area longer, so that GDI draws the metafile at all."""
+    across = max(1, THINNEST / abs(hypot(matrix.m11, matrix.m12) * area.width))
+    down = max(1, THINNEST / abs(hypot(matrix.m21, matrix.m22) * area.height))
+    if across == down == 1:
+        return matrix
+    matrix = matrix.translated(area.x, area.y, append=False).scaled(across, down, append=False)
+    return matrix.translated(-area.x, -area.y, append=False)
+
+
 class Drawings(Player):
     """The EMF+ records of one, whose drawings are to be recorded."""
 
@@ -479,6 +512,40 @@ class Drawings(Player):
         self.gdi.left = len(self.gdi.levels)
 
 
+def metafile_rows(record: DrawImage | DrawImagePoints, image: MetafileImage, player: Player, box: Box) -> Rows:
+    """The pixels that EMF+ records draw of a metafile in a box, as those of an image.
+
+    What shows through is what differs on black and white.
+    """
+    left, top, right, bottom = box
+    size = right - left, bottom - top
+    coordinates = player.state.coordinates
+    coordinates = replace(coordinates, container=coordinates.container.translated(-left, -top, append=True))
+    state = replace(player.state, coordinates=coordinates, clip=Clipping.within(Area((0, 0, *size))))
+    pages = []
+    for level in (0, 255):
+        graphics = Graphics(*size, background=(level,) * 3, fonts=player.graphics.fonts, limits=player.limits)
+        around = Player(player.metafile, graphics, strict=False, limits=player.limits)
+        around.state = state
+        play_steps(around.draw_metafile(0, record, image))
+        if missing := around.omissions.result():
+            raise unknown(f"of which something is missing ({missing[0].reason})")
+        pages.append(graphics.image.convert("RGB").tobytes())
+    rows = []
+    for start in range(0, len(pages[0]), 3 * size[0]):
+        on_black, on_white = (zip(*[iter(page[start : start + 3 * size[0]])] * 3, strict=True) for page in pages)
+        rows.append(tuple(map(_between, on_black, on_white)))
+    return rows
+
+
+def _between(on_black: tuple[int, ...], on_white: tuple[int, ...]) -> int:
+    alpha = 255 - max(0, *(high - low for low, high in zip(on_black, on_white, strict=True)))
+    if not alpha:
+        return 0
+    red, green, blue = (min(255, (255 * level + alpha // 2) // alpha) for level in on_black)
+    return alpha << 24 | red << 16 | green << 8 | blue
+
+
 class DualMetafile:
     """A metafile in a dual file at the place where a record draws it."""
 
@@ -496,13 +563,15 @@ class DualMetafile:
         """``outer`` has the records of the metafile that the record is in, if it is in one.
 
         Windows gives GDI all of a metafile of which only a part is drawn, and nothing that hides the rest.
+        One that shows nothing has no records here. It is not known if Windows writes any.
         """
-        self.outer = outer
+        self.outer, self.as_windows = outer, as_windows
         if compressed.accepts(image.data):
             raise unknown("that is compressed")
         self.metafile, self.wmf = image.metafile(limits), image.metafile_type == MetafileType.WMF_PLACEABLE
         if not self.wmf and self.metafile.header.empty:
-            raise unknown("without anything in it")
+            self._hide("without anything in it")
+            return
         bounds, dpi = own_extent(image, self.metafile)
         # GDI+ writes this transform down, as if the program had multiplied it.
         area, self.matrix = source_to_world(record.source, destination(record), record.unit, dpi)
@@ -512,7 +581,8 @@ class DualMetafile:
             return
         where = place(area, self.matrix, bounds, state.coordinates, state.clip, by_record=self.wmf, hidden=True)
         if where is None:
-            raise unknown("of which nothing shows")
+            self._hide("of which nothing shows")
+            return
         if area != bounds and not as_windows:
             self.clip = where.clip
         self.emf_plus = not self.wmf and file_header(self.metafile) is not None
@@ -520,11 +590,20 @@ class DualMetafile:
         self.bitmap = None
         if self.turned:
             # A turned one that GDI would play as it is needs a bitmap here, too.
-            self.bitmap = KeptBitmap.of(where.bitmap.area if where.bitmap else area, where.world or where.bitmap.matrix)
+            part, matrix = where.bitmap.area if where.bitmap else area, where.world or where.bitmap.matrix
+            self.bitmap = KeptBitmap.of(part, matrix if as_windows else thick_enough(part, matrix))
             if self.bitmap is None:
-                raise unknown("of which nothing shows")
+                raise unknown("thinner than a pixel")
+        elif not self.wmf and not as_windows:
+            left, top, right, bottom = where.rect
+            where = replace(where, rect=(left, top, max(right, left + THINNEST), max(bottom, top + THINNEST)))
         self.where, self.graphics, self.limits, self.area = where, graphics, limits, area
         self.interpolation = state.interpolation
+
+    def _hide(self, what: str) -> None:
+        if self.as_windows:
+            raise unknown(what)
+        self.shown = False
 
     def drawn(self) -> DrawnBitmap:
         """What one without EMF+ records draws on a bitmap."""
@@ -559,8 +638,11 @@ class DualMetafile:
             limit(self.clip.area, None if self.emf_plus else self.clip.shape)
             recorder.set_meta_region()
         if self.wmf:
-            bounds = tuple(map(rounded, self.area))
-            _WmfRecords(self.metafile, recorder, self.limits, self.outer, rect=self.where.rect, bounds=bounds).record()
+            bounds, rect = tuple(map(rounded, self.area)), self.where.rect
+            if self.outer and not self.as_windows:
+                rect = self.outer.on_device(rect)
+                recorder.set_world_transform(1, 0, 0, 1, 0, 0)
+            _WmfRecords(self.metafile, recorder, self.limits, self.outer, rect=rect, bounds=bounds).record()
             if self.clipped:
                 recorder.restore_dc(-1)
             recorder.restore_dc(-1)
@@ -580,8 +662,10 @@ class DualMetafile:
             return
         with records.around():
             if self.emf_plus:
-                # They are drawn as if the metafile began at the origin, but within the clip, wherever it goes.
-                within = Drawings(self.metafile, self.graphics, self.limits, self.clip, Coordinates(), records)
+                # They are drawn as if the metafile began at the origin. In the files of Windows they are within the
+                # clip, wherever that goes there, though GDI has that already.
+                clip = self.clip if self.as_windows else Clipping.within(UNLIMITED)
+                within = Drawings(self.metafile, self.graphics, self.limits, clip, Coordinates(), records)
                 saves, font = draw(within.drawings(), within)
             else:
                 records.play()

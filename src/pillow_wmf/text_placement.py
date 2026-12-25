@@ -753,11 +753,20 @@ class _Run:
         start, end = glyph.bearing[axis], glyph.bearing[axis] + glyph.size[axis]
         return (-end, -start) if self.quarters in (1, 2) else (start, end)
 
+    @property
+    def _ignores_ink(self):
+        """Whether a recording DC takes the advances alone for the box, as it does unless the font has all of
+        ``WHOLE_ADVANCE_CHARACTERS``. Where the text goes back, up or down, or by an extra, it looks at the ink."""
+        plain = min(self.advances, default=0) >= 0 and not self.extra and not any(self.vertical_advances)
+        return plain and self.measured and self.outline and not self.whole_advances
+
     def _cell_right(self):
         """The cell's right edge, which also covers protruding ink, even with negative spacing or a final explicit
         advance smaller than the black box. A raster font's run instead reaches past its end, and past each advance
         cell, by the font's fixed overhangs."""
         start, end = self.start_x, self.start_x + self.background_width
+        if self.advances and self._ignores_ink:
+            return max(end, start + 1)
         # A recording DC goes by the advances alone, of text without a width by a pixel. Where the driver measures whole
         # pixels, it has the glyphs' ink too.
         plain = self.measured and not self.advances and not self.spaced
@@ -805,7 +814,7 @@ class _Run:
         widened = (
             self.advances or self.spaced or not self.measured and (self.device_run or self.ansi_run or self.covers_ink)
         )
-        if self.raster or not widened:
+        if self.raster or not widened or self._ignores_ink:
             return start
         inks = [
             start + rounded(pen) + (self._reach(glyph)[0] if self.quarters else glyph.first_column)
