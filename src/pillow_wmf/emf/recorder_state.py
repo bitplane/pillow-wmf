@@ -3,15 +3,12 @@
 from dataclasses import dataclass, field, replace
 
 from ..clip import RegionMask
-from ..constants import PS_GEOMETRIC, PS_NULL, STOCK_OBJECT, SYSTEM_FONT
+from ..constants import BLACK_PEN, PS_GEOMETRIC, PS_NULL, STOCK_OBJECT, SYSTEM_FONT
 from ..objects import FontRequest, RegionGeometry
 from ..palette import LogicalPalette
 from ..raster_state import STOCK_PENS, DrawingState, Pen, make_ext_pen, make_pen
 from ..stroke import is_hairline, stroke_reach
 
-NULL_PEN = 8
-BLACK_PEN = 7
-NULL_BRUSH = 5
 Rect = tuple[int, int, int, int]
 EMPTY_BOX: Rect = (0, 0, -1, -1)
 

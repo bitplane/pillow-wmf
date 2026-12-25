@@ -17,6 +17,8 @@ from ..constants import (
     BS_SOLID,
     DEVICE_DEFAULT_FONT,
     HS_API_MAX,
+    NULL_BRUSH,
+    NULL_PEN,
     PS_ENDCAP_MASK,
     PS_ENDCAP_SQUARE,
     PS_GEOMETRIC,
@@ -46,7 +48,7 @@ from .bitmaps import offset_record
 from .dib import BRUSH_MARKER, DIB_PAL_INDICES, device_pattern, info_depth, packed_bitmap, pattern_marker
 from .objects import FONT_EXTENSION, log_font
 from .recorder_regions import Regions
-from .recorder_state import NULL_BRUSH, NULL_PEN, RecordedObject
+from .recorder_state import RecordedObject
 
 
 def _dib_brush(

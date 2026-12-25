@@ -38,6 +38,7 @@ from .recorder_bounds import (
     united,
     wrapped_point,
 )
+from .recorder_boxes import finer_page, replayed_box, replayed_corners
 from .recorder_paths import arc_to_path, box_figures, path_context
 from .recorder_regions import Regions
 from .recorder_state import EMPTY_BOX, Rect
@@ -112,11 +113,25 @@ class Shapes(Regions):
             a = {**a, "left": left, "right": right}
         return a, shape_box(state, a)[1]
 
+    def _replayed(self, state) -> bool:
+        """Whether a shape is recorded for what a replay makes of it, and not as Windows does."""
+        return self._as_drawn and state.mapping.graphics_mode == GM_COMPATIBLE and not state.mapping.rotated
+
+    def _fine_enough(self, state, fine: bool) -> None:
+        if not fine:
+            self.needed = max(self.needed, state.mapping.fineness * finer_page(state))
+
     def _record_box(self, a, state, records, record_type, *extra):
         rectangle = record_type is fixed.Rectangle or 0 in extra  # Without round corners it is a rectangle.
         wide = state.wide_pen
         outer, _ = shape_box(state, a)
-        _, inner = self._shape_box(state, a, twice=rectangle and wide)
+        placed, inner = self._shape_box(state, a, twice=rectangle and wide)
+        if self._replayed(state):
+            inner, fine = replayed_box(state, placed, rectangle=rectangle)
+            if inner is not None and extra and not rectangle:
+                extra, corners_fine = replayed_corners(state, placed, inner, extra)
+                fine = fine and corners_fine
+            self._fine_enough(state, fine)
         self._arc_direction(state, records)  # Drawn the same either way, but recorded.
         if inner is not None:
             records.append(record_type(*inner, *extra))
@@ -166,6 +181,9 @@ class Shapes(Regions):
     def _radial(self, a, state, records, record_type, name):
         """Arcs, chords and pies count only the drawn sweep, and a pie its centre."""
         placed, inner = self._shape_box(state, a)
+        if self._replayed(state):
+            inner, fine = replayed_box(state, placed, rectangle=False)
+            self._fine_enough(state, fine)
         self._arc_direction(state, records)
         if inner is not None:
             radials = a["start_x"], a["start_y"], a["end_x"], a["end_y"]
