@@ -42,7 +42,7 @@ def from_emf(
     fonts: FontCollection | None = None,
     limits: Limits | None = None,
     as_windows: bool = False,
-    omissions: list | None = None,
+    omissions: list[Omission] | None = None,
 ) -> Metafile:
     """Convert an EMF to a WMF, as GetWinMetaFileBits does.
 

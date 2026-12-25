@@ -117,7 +117,7 @@ class Points:
     count: int
     data: bytes
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     @classmethod
@@ -203,7 +203,7 @@ class PathTypes:
     data: bytes
     run_length: bool = False
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     @classmethod
@@ -272,7 +272,7 @@ class ClipRects:
     data: bytes
     compressed: bool = False
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     @classmethod

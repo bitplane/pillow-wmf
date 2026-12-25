@@ -32,7 +32,7 @@ class LogFont:
     pitch_and_family: int = 0
     face_name: bytes = bytes(FACE_NAME_BYTES)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     @property

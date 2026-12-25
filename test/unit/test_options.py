@@ -121,6 +121,17 @@ def test_the_options_of_one_recorder_are_told_by_their_names(recorder, options, 
         recorder(**options)
 
 
+def test_the_limits_of_a_conversion_to_an_emf_hold_for_what_it_draws():
+    recorder = wmf.Recorder()
+    recorder.rectangle(0, 0, 50, 50)
+    recorder.bit_blt(50, 0, 9, 9, 45, 45, 0xCC0020)
+    metafile = recorder.metafile()
+    converted = emf.from_wmf(metafile, extents=(2540, 2540))
+    assert converted == emf.from_wmf(metafile, extents=(2540, 2540), limits=Limits(max_bitmap_pixels=96 * 96))
+    with pytest.raises(UnsupportedOperation, match="too large"):
+        emf.from_wmf(metafile, extents=(2540, 2540), limits=Limits(max_bitmap_pixels=95 * 95))
+
+
 def test_the_limits_of_a_conversion_can_be_raised():
     header = (40).to_bytes(4, "little") + (9).to_bytes(4, "little") * 2 + b"\1\0\x18\0" + bytes(24)
     bitmap = StretchDIBits(0, 0, 9, 9, 0, 0, 0, 0, 9, 9, 80, 40, 120, 252, 0, 0xCC0020, 9, 9, header + bytes(252))

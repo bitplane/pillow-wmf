@@ -499,7 +499,7 @@ class SystemFontCollection(FontCollection):
         oem_codepage: int = 437,
         mac_codepage: int | None = None,
         default_font: FontRequest | FormatFont | None = None,
-    ):
+    ) -> None:
         super().__init__(
             ansi_codepage=ansi_codepage,
             oem_codepage=oem_codepage,

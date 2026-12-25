@@ -1,7 +1,7 @@
 """Bitmaps and metafiles. MS-EMFPLUS 2.2.1.4, 2.2.2.2 and 2.2.2.27."""
 
 from dataclasses import KW_ONLY, dataclass
-from typing import ClassVar
+from typing import Any, ClassVar, Self
 
 from .. import emf, wmf
 from .._values import freeze_fields
@@ -23,7 +23,7 @@ class Palette:
     colors: tuple[int, ...]
     flags: int = 0
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def to_bytes(self) -> bytes:
@@ -62,7 +62,9 @@ class Bitmap(Image):
     bitmap_type: int = BitmapType.PIXEL
 
     @classmethod
-    def create(cls, width: int, height: int, pixel_format: PixelFormat, data: bytes, palette: Palette | None = None):
+    def create(
+        cls, width: int, height: int, pixel_format: PixelFormat, data: bytes, palette: Palette | None = None
+    ) -> Self:
         """An uncompressed bitmap from rows of ``row_size`` bytes, top row first."""
         return cls(width, height, row_size(width, pixel_format), pixel_format, data, palette)
 
@@ -88,7 +90,7 @@ class Bitmap(Image):
         return fields + (self.palette.to_bytes() if self.palette else b"") + self.data
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         width, height, stride, pixel_format, bitmap_type = reader.unpack("iiiII")
         palette = None
         if not bitmap_type & BitmapType.COMPRESSED and pixel_format & INDEXED:
@@ -132,7 +134,7 @@ class MetafileImage(Image):
         placeable = header + bytes(PLACEABLE_STRUCTURE_SIZE - PLACEABLE_HEADER_SIZE)
         return cls(MetafileType.WMF_PLACEABLE, data[PLACEABLE_HEADER_SIZE:], placeable)
 
-    def metafile(self, limits: Limits | None = None):
+    def metafile(self, limits: Limits | None = None) -> wmf.Metafile | emf.Metafile:
         """The decoded ``wmf.Metafile`` or ``emf.Metafile``; FormatError if it is neither.
 
         Only this level is decoded. A caller that follows the images of
@@ -150,7 +152,7 @@ class MetafileImage(Image):
         return prefix + self.data + pack_padding(len(self.data), self.padding)
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         metafile_type, size = reader.unpack("II")
         placeable = reader.take(PLACEABLE_STRUCTURE_SIZE) if metafile_type == MetafileType.WMF_PLACEABLE else b""
         data = reader.take(size)

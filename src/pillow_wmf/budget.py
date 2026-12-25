@@ -25,6 +25,7 @@ from .limits import (
 )
 
 _active_budget = ContextVar("geometry_budget", default=None)
+_results = ContextVar("results", default=None)
 
 
 @dataclass
@@ -177,7 +178,18 @@ def recall(key, make, size):
     ``size`` says how many points and runs the key and the result have.
     """
     budget = _active_budget.get()
-    return make() if budget is None else budget.recent.get(key, make, size)
+    recent = _results.get() if budget is None else budget.recent
+    return make() if recent is None else recent.get(key, make, size)
+
+
+@contextmanager
+def recalling(recent: Recent):
+    """Have ``recall`` go by these results where no budget, which has its own, is active."""
+    token = _results.set(recent)
+    try:
+        yield
+    finally:
+        _results.reset(token)
 
 
 def charge_geometry_points(count=1):

@@ -69,11 +69,15 @@ def zeroed(cls, **values):
     return cls(**(dict.fromkeys(cls.fields, 0) | values))
 
 
+def fixed_records(module):
+    """The records of a module that have nothing but the fields of their layout."""
+    classes = [cls for cls in vars(module).values() if cls in RECORD_CLASSES.values() and hasattr(cls, "wire_layout")]
+    return [cls for cls in classes if cls is not bitmaps.ExtCreatePen]
+
+
 def examples():
-    for name, *_ in fixed.TABLE:
-        yield zeroed(getattr(fixed, name))
-    for name, *_ in bitmaps.TABLE:
-        cls = getattr(bitmaps, name)
+    yield from map(zeroed, fixed_records(fixed))
+    for cls in fixed_records(bitmaps):
         offset = 8 + struct.calcsize("<" + cls.wire_layout)
         yield zeroed(cls, **blit_source(offset))
     yield bitmaps.ExtCreatePen(1, 0, 0, 0, 0, 0x10000, 3, 0, 0xFF, 0, (2, 4))

@@ -19,7 +19,7 @@ RECORDERS = {"wmf": wmf.Recorder, "emf": emf.Recorder}
 class _Either(metaclass=ABCMeta):  # noqa: B024 - each format's class is registered, and nothing derives from it.
     """A front for the class of each format, whose objects count as its instances."""
 
-    def __init_subclass__(cls, **kwargs):
+    def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         if _Either not in cls.__bases__:
             raise TypeError(f"Derive from the {cls.__bases__[0].__name__} in pillow_wmf.wmf or pillow_wmf.emf instead")
@@ -101,9 +101,12 @@ class Recorder(_Either):
         trace_calls: bool = False,
         fonts: "FontCollection | None" = None,
         as_windows: bool = False,
+        page_width: int | None = None,
     ) -> emf.Recorder: ...
     @overload
-    def __new__(cls, format: str, **options: Any) -> wmf.Recorder | emf.Recorder: ...
+    def __new__(
+        cls, format: str, *, trace_calls: bool = False, as_windows: bool = False
+    ) -> wmf.Recorder | emf.Recorder: ...
     def __new__(cls, format: str = "wmf", **options: Any) -> wmf.Recorder | emf.Recorder:
         if format not in RECORDERS:
             raise ValueError(f"Unknown metafile format: {format!r}")

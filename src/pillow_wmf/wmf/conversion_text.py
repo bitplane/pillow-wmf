@@ -19,15 +19,17 @@ from ..constants import (
     ETO_PDY,
     ETO_RTLREADING,
     GM_COMPATIBLE,
+    OPAQUE,
     RGN_AND,
     TA_CENTER,
     TA_RIGHT,
     TA_RTLREADING,
     TA_UPDATECP,
+    TRANSPARENT,
     WINDING,
 )
 from ..emf.text import ExtTextOutRecord
-from ..gdi import UnsupportedOperation
+from ..gdi import Call, UnsupportedOperation
 from ..mapping import Mapping, round_half_away
 from ..objects import GlyphIndices, UnicodeText
 from ..raster import RasterContext
@@ -172,9 +174,18 @@ class Texts:
             data, steps = self._encoded(text, steps, page, apart)
             left, top = self.dc.places.at(x, y)
             advances = self._spaced(x, y, steps, along, options)
-            self.dc.write(variable.ExtTextOut(left, top, data, options, box, advances))
+            written = variable.ExtTextOut(left, top, data, options, box, advances)
+            strays = layout is not None and self._background_strays(layout, form, written)
+            if strays:
+                with self._boxed(options, box):
+                    self._draw_background(layout)
+                written = replace(written, options=options & ~ETO_OPAQUE)
+                self.dc.write(fixed.SetBkMode(TRANSPARENT))
+            self.dc.write(written)
             if any(run.data or run.outlines for run in runs):
                 self.letters.draw(runs, form, options, box)
+            if strays:
+                self.dc.write(fixed.SetBkMode(OPAQUE))
         if moved:
             self.dc.position = None  # The letters of a WMF end somewhere near.
             if layout is None:
@@ -242,8 +253,9 @@ class Texts:
                 return True
         return False
 
-    def _draw_outlines(self, polygons, layout, options, box):
-        """Draw a text whose letters are these polygons, with its background."""
+    @contextmanager
+    def _boxed(self, options, box):
+        """Fill the box of a text, or clip to it."""
         dc = self.dc
         if options & ETO_OPAQUE and box is not None:
             dc.write(variable.ExtTextOut(*box[:2], b"", ETO_OPAQUE, box))
@@ -251,14 +263,35 @@ class Texts:
         if clipped:
             dc.write(fixed.SaveDC())
             dc.write(clip_to(box))
-        if layout.background:
-            self.letters.fill(
-                (tuple(map(whole_point, map(dc.units.exact, layout.background))),), dc.state.background_color
-            )
-        if polygons:
-            self.letters.fill(polygons, dc.state.text_color, thin=True)
+        yield
         if clipped:
             dc.write(fixed.RestoreDC(-1))
+
+    def _draw_background(self, layout):
+        corners = tuple(map(whole_point, map(self.dc.units.exact, layout.background)))
+        self.letters.fill((corners,), self.dc.state.background_color)
+
+    def _draw_outlines(self, polygons, layout, options, box):
+        """Draw a text whose letters are these polygons, with its background."""
+        with self._boxed(options, box):
+            if layout.background:
+                self._draw_background(layout)
+            if polygons:
+                self.letters.fill(polygons, self.dc.state.text_color, thin=True)
+
+    def _background_strays(self, layout, form, written):
+        """Whether the background that a player gives the written text lies elsewhere than that of its ``layout``."""
+        if not (layout.background and self.dc.state.opaque_background and _storable(form)):
+            return False
+        options = written.options & ~(ETO_OPAQUE | ETO_CLIPPED)
+        call = Call.unchecked(
+            "ext_text_out", x=written.x, y=written.y, text=written.text, options=options, advances=written.advances
+        )
+        placed = self._played(form, dict(call.arguments))
+        if len(placed.background or ()) != len(layout.background):
+            return True
+        corners = zip(sorted(placed.background), sorted(layout.background), strict=True)
+        return any(max(abs(x - left), abs(y - top)) > DRIFT for (x, y), (left, top) in corners)
 
     def _upward(self):
         page = self.dc.units.page
@@ -348,10 +381,19 @@ class Texts:
 
     def _strays(self, a, layout, form):
         """Whether the letters of a line without advances lie elsewhere with the WMF's font, which rounds them anew."""
-        if layout is None or max(abs(form.height), abs(form.width)) > 0x7FFF:
+        if layout is None or not _storable(form):
             return False
         x, y = self.dc.places.at(a["x"], a["y"])
-        a = a | {"x": x, "y": y, "options": 0}
+        placed = self._played(form, a | {"x": x, "y": y, "options": 0})
+        if len(placed.glyphs) != len(layout.glyphs):
+            return True
+        return any(
+            abs(pen(ours)[0] - pen(theirs)[0]) > DRIFT
+            for ours, theirs in zip(placed.glyphs, layout.glyphs, strict=True)
+        )
+
+    def _played(self, form, a):
+        """The layout of a text of the WMF with this font."""
         page = self.dc.units.page or Mapping(
             window_extent=(self.dc.units.fineness,) * 2, viewport_extent=(1, 1), device=self.dc.units.device
         )
@@ -360,13 +402,8 @@ class Texts:
         context = RasterContext.measuring(state, fonts=self.dc.fonts)
         context.set_text_character_extra(0)
         context.select_object(context.create_font(form))
-        placed, _ = context.prepare_text(a | {"rectangle": None})
-        if len(placed.glyphs) != len(layout.glyphs):
-            return True
-        return any(
-            abs(pen(ours)[0] - pen(theirs)[0]) > DRIFT
-            for ours, theirs in zip(placed.glyphs, layout.glyphs, strict=True)
-        )
+        context.set_text_alignment(state.text_state.alignment & ~TA_UPDATECP)
+        return context.prepare_text(a | {"rectangle": None}, cutting=False)[0]
 
     def _spaced(self, x, y, steps, along, options):
         """The advances of a line, or of a part of it that starts here."""
@@ -415,6 +452,11 @@ class Texts:
         up = 1 if self._upward() else -1  # A rise is up on any page.
         rounded = [value for start, end in pairwise(places) for value in (end[0] - start[0], (end[1] - start[1]) * up)]
         return tuple(rounded[::2] if single else rounded)
+
+
+def _storable(form):
+    """Whether the size of a font has numbers in a WMF."""
+    return max(abs(form.height), abs(form.width)) <= 0x7FFF
 
 
 def _square(corners):

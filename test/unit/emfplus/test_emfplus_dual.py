@@ -39,6 +39,7 @@ from pillow_wmf.emfplus.constants import (
     ObjectType,
     PenAlignment,
     PixelFormat,
+    RecordType,
     TextRenderingHint,
     UnitType,
     WrapMode,
@@ -1669,3 +1670,42 @@ def test_text_is_laid_out_with_the_fonts_of_the_system(monkeypatch):
     assert dual(file).to_bytes() == dual(file, fonts=FONTS).to_bytes()
     monkeypatch.setattr(module, "SystemFontCollection", FontCollection)
     assert dual(file).to_bytes() != dual(file, fonts=FONTS).to_bytes()
+
+
+def test_a_drawing_without_known_records_is_an_omission():
+    unknown = Pen(0.75, HatchBrush(0, RED, 0xFF000000), UnitType.POINT)
+    inner = Recorder()
+    inner.fill_rectangle(0xFF00FF00, (0, 0, 20, 20))
+    inner.draw_rectangle(unknown, (5, 5, 60, 60))
+    image = MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes())
+
+    def drawing(*middle):
+        recorder = Recorder()
+        recorder.fill_rectangle(RED, (10, 10, 30, 30))
+        for draw in middle:
+            recorder.save()
+            draw(recorder)
+        recorder.fill_rectangle(RED, (50, 50, 30, 30))
+        return recorder.metafile()
+
+    whole = drawing(
+        lambda recorder: recorder.draw_rectangle(unknown, (10, 10, 60, 60)),
+        lambda recorder: recorder.draw_image(image, (0, 0, 90, 90)),
+    )
+    with pytest.raises(UnsupportedOperation, match="a thin line that covers no area"):
+        dual(whole, as_windows=True)
+    omissions = []
+    result = dual(whole, as_windows=True, omissions=omissions)
+    assert [omission.function for omission in omissions] == [RecordType.DRAWRECTS, RecordType.DRAWIMAGEPOINTS]
+    assert all("a thin line that covers no area" in omission.reason for omission in omissions)
+    # The others are those of a file without it, and the EMF+ records are all there.
+    expected = dual(drawing(lambda recorder: None, lambda recorder: None), as_windows=True)
+    assert [x for x in result.records if comment_data(x) is None] == [
+        x for x in expected.records if comment_data(x) is None
+    ]
+    images = (render(x.to_bytes(), (100, 100), playback="gdi+") for x in (result, whole))
+    assert ImageChops.difference(*images).getbbox() is None
+
+    none = []
+    assert dual(whole, omissions=none) == dual(whole)
+    assert none == []

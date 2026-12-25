@@ -29,12 +29,12 @@ class EncodedText:
 
     data: bytes
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
         if not isinstance(self.data, bytes):
             raise TypeError("Encoded text must contain bytes")
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.data)
 
 
@@ -46,12 +46,12 @@ class GlyphIndices:
     # Whether they came in a string of bytes, as ExtTextOutA receives them.
     encoded: bool = field(default=False, repr=False, compare=False)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
         if any(not 0 <= index <= 65535 for index in self.indices):
             raise ValueError("Glyph indices must fit unsigned words")
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.indices)
 
 
@@ -65,7 +65,7 @@ class UnicodeText:
 
     text: str
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if not isinstance(self.text, str):
             raise TypeError("Unicode text must be a str")
         units = self.text.encode("utf-16-le", "surrogatepass")
@@ -80,7 +80,7 @@ class UnicodeText:
     def utf16(self) -> bytes:
         return b"".join(ord(unit).to_bytes(2, "little") for unit in self.text)
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.text)
 
 
@@ -95,7 +95,7 @@ class PolyText:
     rectangle: tuple[int, int, int, int] | None = None
     advances: tuple[int, ...] = ()
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
 
@@ -105,7 +105,7 @@ class EncodedFaceName:
 
     data: bytes
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
         if not isinstance(self.data, bytes):
             raise TypeError("Encoded face names must contain bytes")
@@ -128,7 +128,7 @@ class FontRequest:
     pitch_and_family: int = 0
     face_name: str | EncodedFaceName = ""
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         # Accept legacy API callers without making bytes the logical contract.
         if isinstance(self.face_name, (bytes, bytearray, memoryview)):
             object.__setattr__(self, "face_name", EncodedFaceName(bytes(self.face_name)))
@@ -146,7 +146,7 @@ class FormatFont(Protocol):
 class PaletteEntries:
     entries: tuple[tuple[int, int, int, int], ...] = ()
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
         if any(len(entry) != 4 or any(not 0 <= value <= 255 for value in entry) for entry in self.entries):
             raise ValueError("Palette entries must contain four bytes")
@@ -157,7 +157,7 @@ class PaletteUpdate:
     start: int
     entries: tuple[tuple[int, int, int, int], ...] = ()
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         object.__setattr__(self, "entries", PaletteEntries(self.entries).entries)
         if self.start < 0:
             raise ValueError("Palette entry offset must be nonnegative")
@@ -169,7 +169,7 @@ class RegionGeometry:
 
     rectangles: tuple[tuple[int, int, int, int], ...] = ()
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
         if any(len(rectangle) != 4 for rectangle in self.rectangles):
             raise ValueError("Region rectangles require four coordinates")
@@ -206,7 +206,7 @@ class BitmapData:
     format: str
     data: bytes
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
         if self.format not in ("dib", "bitmap16", "pattern16"):
             raise ValueError("Unknown bitmap representation")
