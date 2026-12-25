@@ -106,7 +106,11 @@ REFUSALS = {
         "_Conversion._play",
         "No GDI records for a dual file yet: an EMF+ record {} that GDI+ refuses",
     ): "#699",
-    ("emfplus/dual.py", "Fallback._paint", "No GDI records for a dual file yet: a brush that paints nothing"): "#699",
+    (
+        "emfplus/dual_fills.py",
+        "Fills._paint",
+        "No GDI records for a dual file yet: a brush that paints nothing",
+    ): "#699",
     ("emfplus/dual.py", "Fallback.draw", "No GDI records for a dual file yet: EMF+ {}"): "#699",
     (
         "emfplus/recorder.py",
