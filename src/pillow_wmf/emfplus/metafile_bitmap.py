@@ -7,7 +7,7 @@ ones, and draws the bitmap as an image, with the modes in force.
 
 from dataclasses import dataclass
 from fractions import Fraction
-from math import sqrt
+from math import isfinite, sqrt
 
 from ..raster import RasterContext
 from .constants import InterpolationMode, UnitType
@@ -75,7 +75,9 @@ class MetafileBitmap:
     @classmethod
     def of(cls, area: Extent, matrix: Matrix) -> "MetafileBitmap | None":
         """None if the bitmap would be empty. One with a side over 1024 pixels becomes smaller."""
-        start, right, _, below = matrix.transform(area.corners)
+        start, right, _, below = corners = matrix.transform(area.corners)
+        if not all(isfinite(value) for corner in corners for value in corner):
+            return None
         size = rounded(_length(start, right)), rounded(_length(start, below))
         if not all(size):
             return None

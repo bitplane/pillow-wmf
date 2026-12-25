@@ -30,7 +30,7 @@ Transform = tuple[float, float, float, float, float, float]
 UNIT_SCALE_BOUNDS = (float32(0.999), float32(1.001))
 
 
-def _check_device(header: Header) -> None:
+def check_device(header: Header) -> None:
     if any(value <= 0 for value in (*header.device, *header.millimetres)):
         raise PlaybackError("EMF header has no reference device size")
 
@@ -53,7 +53,7 @@ def frame_fit(
     both scales lie within [0.999, 1.001] in binary32, the scales become
     exactly 1. ``rounded`` is applied to every result before the composition.
     """
-    _check_device(header)
+    check_device(header)
     axes = []
     frame = header.frame
     f = rounded
@@ -88,7 +88,7 @@ def frame_fit(
 
 def frame_pixels(header: Header) -> tuple[int, int, int, int]:
     """The picture frame's edges in header device pixels, halves rounded away from zero."""
-    _check_device(header)
+    check_device(header)
     result = []
     for value, pixels, millimetres in zip(header.frame, header.device * 2, header.millimetres * 2, strict=True):
         size = (2 * abs(value) * pixels + millimetres * 100) // (2 * millimetres * 100)
@@ -98,7 +98,7 @@ def frame_pixels(header: Header) -> tuple[int, int, int, int]:
 
 def natural_size(header: Header) -> tuple[int, int]:
     """The picture frame in header device pixels, at least one pixel."""
-    _check_device(header)
+    check_device(header)
     left, top, right, bottom = header.frame
     return tuple(
         max(1, round((high - low) * pixels / (millimetres * 100)))

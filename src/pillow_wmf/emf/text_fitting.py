@@ -134,7 +134,7 @@ def _changes(moves, order, misses):
 
     def change(index, distance, letter, base=None):
         unit = moves[index][letter] - (moves[index][base] if base is not None else 0)
-        if units := round(distance / unit):
+        if unit and (units := round(distance / unit)):
             changes[index] = changes.get(index, 0) + units
             for at, move in enumerate(moves[index]):
                 moved[at] += move * units

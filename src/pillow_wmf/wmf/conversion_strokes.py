@@ -13,16 +13,20 @@ from math import ceil, floor, inf
 THIN = 1.5  # The strokes that may be lost, in pixels.
 NEAR = 0.125  # How far from where it should be a hairline may be, in pixels.
 LAST = 0.4375  # The last sixteenth that rounds down.
+CLOSE = 1e-9  # Slopes nearer than this to a limit are tried on each point.
 
 
-def hairlines(polygons):
-    """Lines through the pixels of thin strokes that filling these polygons leaves out, all in pixels."""
+def hairlines(polygons, reach=inf):
+    """Lines through the pixels of thin strokes that filling these polygons leaves out, all in pixels.
+
+    What is farther out than ``reach`` isn't looked at: letters may be drawn millions of pixels wide.
+    """
     whole = [[tuple(floor(value + 0.5) for value in point) for point in polygon] for polygon in polygons]
     lines, drawn = [], set()
     for axis in (1, 0):  # First the strokes that rows cross, then those that columns do.
         lost, wide = {}, []
-        filled = _crossed(whole, axis, 0)
-        for row, spans in _crossed(polygons, axis, 0.5).items():
+        filled = _crossed(whole, axis, 0, reach)
+        for row, spans in _crossed(polygons, axis, 0.5, reach).items():
             solid = [(ceil(end), ceil(start)) for start, end in filled.get(row, ()) if ceil(start) < ceil(end)]
             for start, end in spans:
                 if end - start >= THIN:
@@ -47,7 +51,7 @@ def hairlines(polygons):
     return lines
 
 
-def _crossed(polygons, axis, middle):
+def _crossed(polygons, axis, middle, reach):
     """From where to where each row is inside of polygons, counted by their winding, or each column for axis 0.
 
     They are looked at in the ``middle`` of their pixels.
@@ -60,7 +64,7 @@ def _crossed(polygons, axis, middle):
                 continue
             turn = 1 if low < high else -1
             slope = (end[1 - axis] - start[1 - axis]) / (high - low)
-            for row in range(ceil(min(low, high)), ceil(max(low, high))):
+            for row in range(ceil(max(min(low, high), -reach)), ceil(min(max(low, high), reach))):
                 crossings[row].append((start[1 - axis] + (row - low) * slope, turn))
     rows = {}
     for row, places in crossings.items():
@@ -100,12 +104,26 @@ def _joined(lost):
 
 def _straight(line):
     """A line without the points that it passes anyway."""
-    kept, first = [line[0]], 0
+    kept, first, low, high = [line[0]], 0, -inf, inf
     for last in range(2, len(line)):
-        if not all(_passed(line[first], line[last], point) for point in line[first + 1 : last]):
-            first = last - 1
+        # A tall letter has thousands of points, so the slopes that pass all of them so far decide where they can.
+        low, high = _slopes(line[first], line[last - 1], low, high)
+        slope = (line[last][0] - line[first][0]) / (line[last][1] - line[first][1])
+        if low + CLOSE < slope < high - CLOSE:
+            continue
+        if not (low - CLOSE < slope < high + CLOSE) or not all(
+            _passed(line[first], line[last], point) for point in line[first + 1 : last]
+        ):
+            first, low, high = last - 1, -inf, inf
             kept.append(line[first])
     return kept + line[-1:] if len(line) > 1 else kept
+
+
+def _slopes(start, point, low, high):
+    """The slopes between these two that a line may have from ``start`` to pass a point as well."""
+    down, pixel = point[1] - start[1], floor(point[0] + 0.5)
+    near, far = max(point[0] - NEAR, pixel - 0.5), min(point[0] + NEAR, pixel + 0.5)
+    return max(low, (near - start[0]) / down), min(high, (far - start[0]) / down)
 
 
 def _passed(start, end, point):
