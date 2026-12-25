@@ -649,6 +649,8 @@ class RasterPainter:
             fill(rectangle)
         if layout.background is not None:
             self.text_contour(layout.background, self.state.background_color, rectangle, options)
+        # Painting goes by the corner of each mask.
+        glyphs = tuple((x + glyph.bearing[0], y + glyph.bearing[1], glyph) for x, y, glyph in layout.glyphs)
         surface = (0, 0, self._width, self._height)
         given, limited = rectangle if options & ETO_CLIPPED else surface, options
         drawn = set()
@@ -657,10 +659,10 @@ class RasterPainter:
             backgrounds.append(_bounds(layout.background))
         if layout.parts:
             # Calls of their own paint no background, so their ink blends as over anything else.
-            backgrounds, glyphs = [], iter(layout.glyphs)
+            backgrounds, glyphs = [], iter(glyphs)
             strings = [tuple(islice(glyphs, count)) for count in layout.parts]
         else:
-            strings = [layout.glyphs]
+            strings = [glyphs]
         for left, top, glyph in chain.from_iterable(
             _string_ink(string, self._width, self._height) for string in strings
         ):

@@ -139,7 +139,7 @@ def test_single_byte_explicit_advances_remain_byte_indexed(face):
     raster = FontRun(face.realize(REQUEST, (1, 1)))
     layout = layout_text(raster, characters, 12, 40, aligned(25), (21, 22, 23), opaque=False, max_pixels=10000)
     assert layout.position == (78, 40)
-    assert tuple(x - glyph.bearing[0] for x, _, glyph in layout.glyphs) == (12, 33, 55)
+    assert tuple(x for x, *_ in layout.glyphs) == (12, 33, 55)
 
 
 @pytest.mark.parametrize(
@@ -351,7 +351,7 @@ def test_explicit_spacing_keeps_one_advance_per_control_byte(control_fonts):
         control_fonts, "A\x81\0\x81B", 12, 40, aligned(25), (21, 22, 23, 24, 25), opaque=False, max_pixels=10000
     )
     assert result.position == (127, 40)
-    assert tuple(x - glyph.bearing[0] for x, _, glyph in result.glyphs) == (12, 33, 55, 78, 102)
+    assert tuple(x for x, *_ in result.glyphs) == (12, 33, 55, 78, 102)
 
 
 def test_linking_skips_zero_advance_candidates_and_retries_default_character(control_fonts):
