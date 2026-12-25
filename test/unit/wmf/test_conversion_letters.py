@@ -14,6 +14,7 @@ from PIL import ImageOps
 from pillow_wmf import FontCollection, FontFace, RasterContext, play, wmf
 from pillow_wmf.emf import Metafile, fixed
 from pillow_wmf.wmf import variable as wmf_variable
+from pillow_wmf.wmf.conversion_strokes import hairlines
 
 FAMILY = "Letters"
 LETTERS = "abc xΔДЖқשל\U0001f600"
@@ -179,3 +180,44 @@ def test_turned_and_raised_text_goes_up_on_a_page_that_counts_upwards(make, font
     result = wmf.from_emf(make("ab", options=0x2000, advances=(12, 4, 12, 0)), fonts=fonts, embed=False, mode=mode)
     (text,) = (record for record in result.records if type(record) is wmf_variable.ExtTextOut)
     assert text.advances[1] > 0
+
+
+def test_letters_in_a_given_order_are_drawn_in_it(make, fonts):
+    """The Hebrew code page has all of them, but a player of its text would turn them round."""
+    metafile = make("aשקb", options=0x1000)
+    result = wmf.from_emf(metafile, fonts=fonts, embed=False)
+    assert drawn(result, fonts) == drawn(metafile, fonts)
+    assert drawn(metafile, fonts) != drawn(make("aשקb"), fonts)
+
+
+@pytest.mark.parametrize("first", ["aaaa", "aΔДc"])
+def test_a_text_goes_on_from_the_end_of_the_one_before(make, script, fonts, first):
+    """On a page whose units are larger than pixels that is between two of its points."""
+    page = fixed.SetMapMode(8), fixed.SetWindowExtEx(110, 60), fixed.SetViewportExtEx(128, 128)
+    moving = fixed.SetTextAlign(25), fixed.SetViewportOrgEx(42, 108), fixed.MoveToEx(0, -2)
+    after = (script["words"]("b", advances=(), mode=1),)
+    metafile = make(first, *page, *moving, after=after, font={"height": -7}, advances=(4, 3, 4, 3), mode=1)
+    assert drawn(wmf.from_emf(metafile, fonts=fonts, embed=False), fonts) == drawn(metafile, fonts)
+
+
+@pytest.mark.parametrize("height", [-5, -8])
+def test_an_outlined_letter_keeps_strokes_thinner_than_a_pixel(make, fonts, height):
+    metafile = make("שΔק", font={"height": height}, advances=(6, 6, 6))
+    result = wmf.from_emf(metafile, fonts=fonts, embed=False)
+    assert shapes(result)
+    letters, outlined = (sum(drawn(each, fonts).convert("L").histogram()[:128]) for each in (metafile, result))
+    assert outlined >= letters
+
+
+def box(left, top, right, bottom, width):
+    outer = [(left, top), (right, top), (right, bottom), (left, bottom)]
+    left, top, right, bottom = left + width, top + width, right - width, bottom - width
+    return [outer, [(left, top), (left, bottom), (right, bottom), (right, top)]]
+
+
+def test_only_strokes_that_rounding_removes_get_hairlines():
+    assert hairlines(box(2, 2, 9, 9, 1)) == []
+    assert hairlines(box(1.75, 2, 9.75, 9, 0.5)) == [
+        [(2.0, 3.4375), (2.0, 8.4375)],
+        [(3.4375, 8.4375), (8.4375, 8.4375)],
+    ]
