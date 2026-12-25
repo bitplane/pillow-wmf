@@ -92,7 +92,7 @@ REFUSALS = {
         "No GDI records for a dual file yet: a thin line that covers no area",
     ): "#699",
     (
-        "emfplus/dual.py",
+        "emfplus/dual_program.py",
         "Program._replace",
         "No GDI records for a dual file yet: a damaged object that is deleted while it is selected",
     ): "#699",
