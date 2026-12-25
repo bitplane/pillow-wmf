@@ -1588,6 +1588,11 @@ class Fallback:
             format = objects.get(record.format, StringFormat)
             characters = record.text
             first, items, box = placed_string(self.engine, record, format, font, stage, mode, page, simple=False)
+            if not self.as_windows and any(isinstance(item, Rule) for item in items):
+                # The lines as GDI+ draws them, which can be longer than those that it records.
+                _, others, _ = placed_string(self.engine, record, format, font, stage, mode, page)
+                items = [item for item in items if not isinstance(item, Rule)]
+                items += [item for item in others if isinstance(item, Rule)]
             if box is not None:
                 clip = state.clip.set_rectangle(box, CombineMode.INTERSECT, coordinates.matrix)
                 boxed = replace(state, clip=clip)

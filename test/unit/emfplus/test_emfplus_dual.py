@@ -996,6 +996,26 @@ def test_a_line_under_text_goes_through_the_transform():
     assert abs(left - text.x) < 1 and right > text.x + 20
 
 
+@pytest.mark.parametrize("style", (FontStyle.UNDERLINE, FontStyle.STRIKEOUT))
+def test_a_line_is_as_long_as_the_one_that_gdi_plus_draws(style):
+    """It records a shorter one, as wide as the text is before it is hinted."""
+
+    def draw(recorder, font, format):
+        font = replace(font, style=FontStyle.BOLD | style, em_size=13.0)
+        recorder.draw_string("illi illi illi", font, (4, 4, 0, 0), 0xFF000000, format)
+
+    def length(metafile):
+        (line,) = (record for record in metafile.records if isinstance(record, emf.variable.Polyline16))
+        return (line.points[1][0] - line.points[0][0]) / 16
+
+    metafile, _, _ = drawn(draw)
+    rights = [image.point(lambda level: 255 * (level < 128)).getbbox()[2] for image in halves(metafile)]
+    assert abs(rights[0] - rights[1]) <= 1
+    recorder = Recorder(dual=True, as_windows=True)
+    draw(recorder, Font(9.0, UnitType.PIXEL, 0, "Liberation Sans"), StringFormat())
+    assert length(metafile) > length(recorder.metafile()) + 1
+
+
 def test_clusters_are_on_their_own_where_a_glyph_is_off_the_line():
     def draw(text):
         return lambda recorder, font, format: recorder.draw_string(text, font, (0, 0, 0, 0), 0xFF000000, format)
