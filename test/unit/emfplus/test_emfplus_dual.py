@@ -16,7 +16,7 @@ import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from pillow_wmf import FontCollection, Metafile, emf, render, wmf
-from pillow_wmf.constants import R2_NOP
+from pillow_wmf.constants import ETO_GLYPH_INDEX, R2_NOP
 from pillow_wmf.dib_header import DIBHeader
 from pillow_wmf.emf.bitmaps import AlphaBlend, ExtCreatePen, StretchDIBits
 from pillow_wmf.emf.fixed import CreateBrushIndirect, Rectangle, SelectObject, SelectPalette, SetROP2
@@ -32,6 +32,7 @@ from pillow_wmf.emfplus.brushes import (
 )
 from pillow_wmf.emfplus.constants import (
     CompositingMode,
+    DriverStringOption,
     FontStyle,
     LineCap,
     LineStyle,
@@ -65,7 +66,7 @@ from pillow_wmf.emfplus.validation import file_header
 from pillow_wmf.font import FontFace
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
-from pillow_wmf.objects import BitmapData
+from pillow_wmf.objects import BitmapData, FontRequest
 from pillow_wmf.wmf.file import PlaceableHeader
 from pillow_wmf.wmf.objects import Font as WmfFont
 
@@ -1627,6 +1628,87 @@ def test_a_simulated_slant_of_postscript_letters_is_in_the_transform():
     assert fonts("Pillow WMF CFF") == ([False], True)
     assert fonts("Pillow WMF CFF", as_windows=True) == ([True], False)
     assert fonts("Liberation Mono") == ([True], False)
+
+
+def driver(glyphs, step, at=(20.0, 60.0), size=40.0, options=DriverStringOption.CMAP_LOOKUP):
+    def draw(recorder, font, _):
+        places = [(at[0] + step * index, at[1]) for index in range(len(glyphs))]
+        recorder.draw_driver_string(glyphs, replace(font, em_size=size), places, 0xFF000000, options)
+
+    return draw
+
+
+@pytest.mark.parametrize(
+    ("text", "step", "options"),
+    (
+        ("\u05dc\u05d5\u05dd", 25.0, 1),  # GDI would write it from the right.
+        ("a\x1fg", 25.0, 1),
+        ("gHo", -25.0, 1),
+        ("\u0644\u0645", 25.0, 3),
+    ),
+)
+def test_characters_at_places_look_the_same_in_both_halves(text, step, options):
+    metafile, *_ = drawn(driver(text, step, (75.0 if step < 0 else 20.0, 60.0), options=options), fonts=FONTS)
+    assert close(metafile, FONTS)
+
+
+def test_hebrew_at_places_stays_text():
+    text = "\u05dc\u05d5\u05dd"
+    metafile, texts, _ = drawn(driver(text, 25.0), fonts=FONTS)
+    assert close(metafile, FONTS)
+    assert [record.text.decode("utf-16-le") for record in texts] == [*text]
+
+
+@pytest.mark.parametrize(
+    ("family", "as_windows", "named"),
+    (("Liberation Sans", False, True), ("Liberation Sans", True, False), ("Some", False, False)),
+)
+def test_the_numbers_of_glyphs_become_characters_if_the_font_is_known(family, as_windows, named):
+    """Programs that aren't Windows show the numbers in an EMF as other characters."""
+    cmap = FONTS.resolve(FontRequest(face_name="Liberation Sans")).cmap
+    glyphs = [cmap[ord(character)] for character in "Hog"]
+    recorder = Recorder(dual=True, fonts=FONTS, as_windows=as_windows)
+    driver(glyphs, 25.0, options=0)(recorder, Font(20.0, UnitType.PIXEL, 0, family), None)
+    (record,) = [r for r in recorder.metafile().records if isinstance(r, emf.text.ExtTextOutW)]
+    assert bool(record.options & ETO_GLYPH_INDEX) != named
+    assert record.text == ("Hog".encode("utf-16-le") if named else struct.pack("<3H", *glyphs))
+
+
+def test_letters_that_a_font_lacks_are_alike_in_both_halves():
+    """GDI would take them from another font."""
+    metafile, texts, _ = drawn(sentence("Hg", 40.0), "Pillow WMF Hebrew", FONTS)
+    assert close(metafile, FONTS)
+    assert not texts
+
+
+@pytest.mark.parametrize(
+    "draw", (sentence("\u0e17\u0e48"), driver("\u200f", 25.0, size=100.0)), ids=("thin strokes", "a mark with a sign")
+)
+def test_signs_show_in_both_halves(draw):
+    """Outlines thinner than a pixel can fall between the pixels, and GDI leaves out marks of direction."""
+
+    def on_white(recorder, font, format):
+        recorder.fill_rectangle(0xFFFFFFFF, (0, 0, 120, 120))
+        draw(recorder, font, format)
+
+    one, other = (ink(half) for half in halves(drawn(on_white, fonts=FONTS)[0], (100, 100)))
+    assert all(abs(a - b) <= 2 for a, b in zip(one, other, strict=True))
+
+
+def test_the_outlines_of_letters_are_on_the_pixels_of_the_letters():
+    def hatched(recorder, font, format):
+        recorder.fill_rectangle(0xFFFFFFFF, (0, 0, 120, 120))
+        brush = HatchBrush(5, 0xFF000000, 0xFF400000)
+        recorder.draw_string("og", replace(font, em_size=50.0), (10, 10, 0, 0), brush, format)
+
+    one, other = halves(drawn(hatched, fonts=FONTS)[0], (100, 100))
+    assert ink(one) == ink(other)
+
+
+def test_a_simple_line_has_no_kerning_in_either_half():
+    metafile, (text,), _ = drawn(sentence("AVTo", 40.0), fonts=FONTS)
+    assert close(metafile, FONTS)
+    assert text.text == "AVTo".encode("utf-16-le")
 
 
 def test_gdi_is_asked_for_the_family_of_the_file_if_the_font_is_missing():
