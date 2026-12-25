@@ -913,7 +913,9 @@ class Fallback:
         for item, realization in parts:
             if isinstance(item, Rule):
                 style = PenStyle(item.width, UnitType.PIXEL, miter_limit=DEFAULT_MITER_LIMIT)
-                self._stroke(self._ink(brush, state), polyline((item.start, item.end)), style, IDENTITY, state)
+                self._stroke(
+                    self._ink(brush, state), polyline((item.start, item.end)), style, coordinates.matrix, state
+                )
                 continue
             string = isinstance(record, drawing.DrawString)
             points = item.track if string else item.places(realization)
@@ -975,15 +977,21 @@ class Fallback:
         style, member = text.font.style, text.face.member
         heavy = style & FontStyle.BOLD and (text.wider or member is not None and member.weight > MEDIUM)
         sloped = style & FontStyle.ITALIC and not (style & FontStyle.BOLD and text.italic and not text.bold)
+        name = "@" * text.upright + text.face.family
+        if len(name.encode("utf-16-le")) > 62:  # Windows writes no text then.
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: text in a font with a name of over 31 characters"
+            )
         request = FontRequest(
             height=-rounded(area / along * text.face.units_per_em),
             escapement=angle,
             orientation=angle,
             weight=700 if heavy else 400,
             italic=int(bool(sloped)),
+            charset=2 if self.engine.fonts.symbolic(text.face) else int(not text.face.truetype),
             out_precision=OUT_TT_ONLY_PRECIS,
             quality=TEXT_QUALITY.get(mode.hint, 3),
-            face_name="@" * text.upright + text.face.family,
+            face_name=name,
         )
         gdi = self.gdi
         self._start()
@@ -1014,13 +1022,20 @@ class Fallback:
         whole = [(rounded(x), rounded(y)) for x, y in places]
         steps = [abs(rounded(x1 - x0)) for (x0, _), (x1, _) in pairwise(places)]
         own = [sum(self._advance(text, index, mode) for index in run.glyphs[first:last]) for first, last, *_ in pieces]
+        level = len({rounded(y) for _, y in points}) == 1
+        apart = alone or (string and not level)
         if alone and (string or run.characters is None):
             steps = own
         elif backward:
             steps = [own[0], *steps]
         else:
             steps = [*steps, own[-1] if string else 0]
-        breaks = (at for at in range(1, len(pieces)) if not backward and (alone or places[at][1] != places[at - 1][1]))
+        # In a string off the line each cluster is on its own, in a driver string each part that is level.
+        breaks = (
+            at
+            for at in range(1, len(pieces))
+            if not backward and (apart or (not string and places[at][1] != places[at - 1][1]))
+        )
         for start, end in pairwise([0, *breaks, len(pieces)]):
             widths = []
             for step, (_, _, first, last) in zip(steps[start:end], pieces[start:end], strict=True):
