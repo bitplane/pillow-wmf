@@ -146,8 +146,8 @@ given as `omissions=`. With `as_windows=True` it is the one that Windows'
 `SetWinMetaFileBits` makes.
 `pillow_wmf.wmf.from_emf(metafile)` makes a WMF of an EMF, which it also keeps
 in the comments of the WMF unless `embed=False`. What a WMF can't hold is an
-error, or goes into a list given as `omissions=`. A placeable header tells its
-size. With `as_windows=True` it is the one that `GetWinMetaFileBits` makes, in
+error, or goes into a list given as `omissions=`. An EMF with EMF+ records alone
+is converted from those. A placeable header tells its size. With `as_windows=True` it is the one that `GetWinMetaFileBits` makes, in
 whole pixels and without that header.
 
 `emfplus.Recorder` makes an EMF of the records of EMF+, with the calls of a
@@ -165,7 +165,9 @@ with open("drawing.emf", "wb") as file:
 ```
 
 `Recorder(dual=True)` also writes GDI records of the drawing, for programs that
-don't know EMF+, and `emfplus.dual` adds them to a file that has none.
+don't know EMF+, and `emfplus.dual` adds them to a file that has none. Those show
+what the EMF+ records do; `as_windows=True` makes the ones of Windows, which
+leave some of it out.
 
 What isn't supported yet is tracked in the
 [issues](https://github.com/bitplane/pillow-wmf/issues).

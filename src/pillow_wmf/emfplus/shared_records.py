@@ -16,6 +16,8 @@ from .areas import Box
 from .constants import InterpolationMode
 from .dib import CMYK, CMYK_RLE4, CMYK_RLE8, Dib, table_size
 
+CLIP_STROKE_PRECIS = 2
+DEFAULT_GUI_FONT = 17
 PALETTEINDEX = 1  # The high byte of a COLORREF that names a palette entry.
 # GDI stretches bitmaps that become larger.
 MAX_SCALED_PIXELS = 0x7FFFFF
@@ -46,7 +48,8 @@ def _clamp(position: int, extent: int, size: int) -> tuple[int, int]:
 def true_type_stock_font(stock: int) -> FontRequest:
     """The TrueType font that GDI+ takes for a stock one, of the same description."""
     values = {item.name: getattr(STOCK_FONTS[stock], item.name) for item in fields(FontRequest)}
-    return FontRequest(**values | {"out_precision": OUT_TT_ONLY_PRECIS})
+    clip_precision = 0 if stock == DEFAULT_GUI_FONT else CLIP_STROKE_PRECIS
+    return FontRequest(**values | {"out_precision": OUT_TT_ONLY_PRECIS, "clip_precision": clip_precision})
 
 
 class GdiPlusRecords:

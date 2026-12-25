@@ -32,6 +32,14 @@ VERSION_1_1_REVISION = 0xDBC01002  # Older files store whether to anti-alias, no
 NOTHING = system.SetTSClip(ClipRects.integers(()))  # What GDI+ makes of one with too little data.
 
 
+def interpreted(record: Record | UnknownRecord) -> Record | None:
+    """What GDI+ makes of a record, None if it can't read it."""
+    if not isinstance(record, UnknownRecord):
+        return record
+    read = interpret_record(record.type, record.flags, record.data)
+    return NOTHING if read is None and record.type == RecordType.SETTSCLIP else read
+
+
 def comment_data(record) -> bytes | None:
     """The EMF+ records in a record of the file, none if its size is wrong. None if it is no EMF+ comment."""
     if isinstance(record, Comment) and record.emf_plus:
@@ -85,11 +93,7 @@ class Interpreter:
             if record_kind == RecordType.OBJECT:
                 self.objects.add(record)
                 continue
-            read = record
-            if isinstance(record, UnknownRecord):
-                read = interpret_record(record.type, record.flags, record.data)
-                if read is None and record_kind == RecordType.SETTSCLIP:
-                    read = NOTHING
+            read = interpreted(record)
             if accepted(read):
                 yield read
             else:

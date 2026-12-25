@@ -447,6 +447,10 @@ class Recorder(TraceContext):
     also those that weren't drawn, and Hebrew and Arabic draw in another order.
     Without it they draw as the call did.
 
+    Of an EMF that is played into it, it copies EMF+ records and those of unknown
+    types with ``as_windows``, wherever the picture is placed. Without it they are
+    reported as lost.
+
     A right-to-left layout mirrors the page at ``page_width`` pixels. That is
     the width of the device, where playback mirrors it, unless given: then the
     page is written so that it plays as the calls draw it, which takes another
@@ -491,6 +495,13 @@ class Recorder(TraceContext):
         self._turned_pixels = lru_cache(4)(_pixels)  # A loop often sets the same large clip rectangle again.
 
     # Bookkeeping -----------------------------------------------------------
+
+    def copy_record(self, record) -> bool:
+        if self._as_windows:
+            self._check_usable()
+            self._budget.grow(len(record.to_bytes()))
+            self.records.append(record)
+        return self._as_windows
 
     def prepare(self, call: Call):
         token = super().prepare(call)

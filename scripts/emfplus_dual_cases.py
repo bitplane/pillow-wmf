@@ -2,11 +2,14 @@
 
 import ctypes
 import math
+from ctypes import wintypes
 from functools import partial
 from pathlib import Path
 
 SIGNATURES = {
     "DrawPolygon": "pppi",
+    "EnumerateMetafileDestRect": "pppppp",
+    "PlayMetafileRecord": "piuup",
     "SetImageAttributesColorKeys": "piiuu",
     "SetImageAttributesGamma": "piif",
     "SetImageAttributesRemapTable": "piiup",
@@ -283,6 +286,256 @@ def far(gp, g):
         gp("DrawLines", g, gp.pen(GLASS), floats((0.0, 0.0, x, 10.0)), 2)
 
 
+# Clips of one path
+
+
+def path_of(gp, *parts, winding=False):
+    """A path of the calls that add to one, without the path in their arguments."""
+    path = gp.make("CreatePath", int(winding))
+    for call, *values in parts:
+        points = [(floats(value), len(value) // 2) if isinstance(value, tuple) else (value,) for value in values]
+        gp(call, path, *(part for value in points for part in value))
+    return path
+
+
+OVAL = "AddPathEllipse", 20.0, 25.5, 80.0, 60.25
+SMALL_OVAL = "AddPathEllipse", 50.0, 40.0, 70.0, 70.0
+WAVES = "AddPathBeziers", (10.5, 60.5, 30.5, 10.5, 60.5, 110.5, 90.5, 20.5, 110.5, 70.5, 100.5, 100.5, 20.5, 100.5)
+FIVE = "AddPathLine2", STAR
+CORNER = "AddPathLine2", (15.0, 10.0, 100.0, 20.0, 90.0, 70.0)
+NEW, CLOSE = ("StartPathFigure",), ("ClosePathFigure",)
+
+
+@case(
+    "path-clip",
+    {"parts": [OVAL]},
+    {"parts": [OVAL], "winding": True},
+    {"parts": [FIVE], "winding": True},
+    {"parts": [FIVE, CLOSE], "winding": True},
+    {"parts": [OVAL, SMALL_OVAL]},
+    {"parts": [OVAL, SMALL_OVAL], "winding": True},
+    {"parts": [WAVES]},
+    {"parts": [WAVES, CLOSE]},
+    {"parts": [CORNER, WAVES]},
+    {"parts": [WAVES, CORNER, CLOSE]},
+    {"parts": [CORNER, NEW, WAVES, CLOSE, NEW, FIVE]},
+    {"parts": [CORNER, NEW, FIVE], "winding": True},
+    {"parts": [("AddPathLine2", (10.0, 10.0, 90.0, 80.0))]},
+    {"parts": [("AddPathLine2", (10.0, 10.0, 90.0, 80.0)), NEW, OVAL]},
+    {"parts": [("AddPathRectangle", 20.0, 25.5, 60.0, 50.0)]},
+    {"parts": [("AddPathRectangle", 20.0, 25.5, 60.0, 50.0)], "winding": True},
+    {"parts": [("AddPathRectangle", 20.0, 25.0, 60.0, 50.0), SMALL_OVAL]},
+    {"parts": []},
+    {"parts": [("AddPathEllipse", 200.0, 200.0, 50.0, 50.0)]},
+    {"parts": [("AddPathEllipse", 40.0, 40.0, 0.5, 0.5)]},
+    {"parts": [("AddPathEllipse", -3000.0, -2000.0, 3100.0, 2100.0)]},
+    {"parts": [("AddPathEllipse", -90000.0, -90000.0, 90100.0, 90100.0)]},
+    {"parts": [OVAL], "before": [("SetSmoothingMode", 4)]},
+    {"parts": [OVAL], "before": [("SetPixelOffsetMode", 4)]},
+    {"parts": [OVAL], "before": [("RotateWorldTransform", 20.0, 0)]},
+    {"parts": [FIVE], "winding": True, "before": [("RotateWorldTransform", 20.0, 0)]},
+    {"parts": [OVAL], "before": [("ScaleWorldTransform", 1.3, 0.7, 0)]},
+    {"parts": [OVAL], "before": [("ScaleWorldTransform", 1.3, 0.7, 0)], "after": [("ResetWorldTransform",)]},
+    {"parts": [("AddPathEllipse", 20.0, 15.5, 50.0, 40.25)], "before": [("SetPageUnit", POINT)]},
+    {"parts": [OVAL], "after": [("TranslateClip", 5.5, 7.25)]},
+    {"parts": [OVAL], "after": [("RotateWorldTransform", 20.0, 0), ("TranslateClip", 5.5, 7.25)]},
+    {"parts": [FIVE], "winding": True, "after": [("TranslateClip", 5.5, 7.25), ("TranslateClip", -3.3, 1.1)]},
+    {"parts": [OVAL], "mode": 1},
+    {"parts": [OVAL], "mode": 2},
+    {"parts": [OVAL], "mode": 4},
+    {"parts": [OVAL], "mode": 5},
+    {"parts": [OVAL], "mode": 1, "before": [("SetClipRect", 30.0, 30.0, 60.0, 40.0, 0)]},
+    {"parts": [OVAL], "after": [("SetClipRect", 30.0, 30.0, 60.0, 40.0, 1)]},
+    {"parts": [OVAL], "after": [("SetClipRect", -1e7, -1e7, 2e7, 2e7, 1)]},
+)
+def clipped_to_path(gp, g, parts, winding=False, mode=0, before=(), after=()):
+    for call, *values in before:
+        gp(call, g, *values)
+    gp("SetClipPath", g, path_of(gp, *parts, winding=winding), mode)
+    for call, *values in after:
+        gp(call, g, *values)
+    gp("FillRectangleI", g, gp.solid(RED), 45, 40, 20, 20)
+    gp("FillRectangleI", g, gp.solid(GREEN), 10, 10, 20, 20)
+    gp("FillRectangleI", g, gp.solid(GLASS), 0, 0, 128, 128)
+    gp("DrawLines", g, gp.pen(BLUE, 1.0), floats(BEND), 3)
+    gp("DrawLines", g, gp.pen(GLASS, 5.0), floats(BEND), 3)
+    gp("FillEllipse", g, gp.solid(GREEN), -20.0, 30.0, 200.0, 60.0)
+    gp("FillEllipse", g, hatch(gp), 30.0, 30.0, 30.0, 60.0)
+    gp("FillRectangleI", g, linear(gp), 30, 30, 30, 60)
+    gp("FillRegion", g, gp.solid(BLUE), gp.make("CreateRegionPath", gp.path(("line", STAR))))
+    gp("DrawImagePointsRect", g, grid(gp), floats((40, 40, 60, 40, 40, 64)), 3, 0, 0, 10, 12, PIXEL, None, None, None)
+    gp("GraphicsClear", g, RED)
+
+
+# Pens and regions that are rare
+
+
+@case(
+    "pen",
+    *(
+        {"mode": 1, "width": width, "color": color, **more}
+        for color in (BLACK, GLASS)
+        for width in (1.0, 5.0)
+        for more in ({"dash": 1}, {"dash": 1, "caps": (0, 0, 2)}, {"compound": (0.0, 0.4, 0.6, 1.0)}, {"join": 2})
+    ),
+    {"mode": 1, "width": 6.0, "dash": 1, "compound": (0.0, 0.4, 0.6, 1.0)},
+    {"mode": 1, "width": 6.0, "dash": 1, "before": [("RotateWorldTransform", 20.0, 0)]},
+    {"mode": 1, "width": 6.0, "dash": 1, "caps": (2, 2, 0)},
+    {"mode": 1, "width": 60.0, "dash": 1},
+    {"mode": 1, "width": 60.0},
+    {"mode": 1, "width": 6.0, "style": "hatch"},
+    {"mode": 1, "width": 6.0, "dash": 1, "style": "hatch"},
+    {"mode": 1, "width": 6.0, "dash": 1, "style": "linear"},
+    {"width": 6.0, "transform": (1.0, 0.0, 0.0, 0.3, 0.0, 0.0)},
+    {"width": 6.0, "transform": (1.0, 0.5, 0.0, 0.3, 0.0, 0.0), "color": GLASS},
+    {"width": 6.0, "transform": (1.0, 0.0, 0.0, 0.001, 0.0, 0.0)},
+    {"width": 6.0, "dash": 1, "before": [("ScaleWorldTransform", 1.0, 0.0001, 0)]},
+    {"width": 6.0, "before": [("ScaleWorldTransform", 1.0, 0.0001, 0)]},
+    {"width": 6.0, "color": GLASS, "before": [("ScaleWorldTransform", 1.0, 0.0001, 0)]},
+    {"width": 6.0, "compound": (0.0, 0.3, 0.6, 1.0)},
+    {"width": 6.0, "dash": 1, "color": GLASS, "before": [("SetClipRect", 500.0, 500.0, 10.0, 10.0, 0)]},
+    {"width": 2.0, "dash": 3, "before": [("TranslateWorldTransform", 500.0, 0.0, 0)]},
+    {"width": 6.0, "caps": (0x14, 0x12, 0)},
+    {"width": 6.0, "caps": (0x14, 0x12, 0), "color": GLASS},
+)
+def rare_pens(gp, g, color=BLACK, compound=None, transform=None, style=None, before=(), **rest):
+    for call, *values in before:
+        gp(call, g, *values)
+    pen = styled(gp, color, **rest)
+    if style:
+        pen = gp.make("CreatePen2", BRUSHES[style](gp), rest["width"], WORLD)
+        gp("SetPenMode", pen, rest.get("mode", 0))
+        gp("SetPenDashStyle", pen, rest.get("dash", 0))
+    if compound:
+        gp("SetPenCompoundArray", pen, floats(compound), len(compound))
+    if transform:
+        gp("SetPenTransform", pen, gp.matrix(*transform))
+    gp("DrawPolygon", g, pen, floats(BEND), 3)
+    gp("DrawRectangles", g, pen, floats((60.0, 60.0, 40.5, 30.0, 20.0, 70.0, 8.0, 40.0)), 2)
+    gp("DrawEllipse", g, pen, 50.5, 20.0, 30.0, 20.0)
+    gp("DrawPath", g, pen, path_of(gp, FIVE, NEW, ("AddPathEllipse", 70.0, 90.0, 20.0, 20.0), WAVES))
+    gp("DrawLines", g, pen, floats(BEND), 3)
+
+
+@case("points", *({"width": width, "color": color} for color in (BLACK, GLASS) for width in (1.0, 6.0)))
+def points(gp, g, color, width):
+    """Lines without a length."""
+    for number, (caps, dash) in enumerate(
+        (((0, 0, 0), 0), ((1, 1, 0), 0), ((2, 2, 0), 0), ((0x14, 0x14, 0), 0), ((0, 0, 0), 1), ((2, 2, 2), 1))
+    ):
+        pen, x = styled(gp, color, width, caps=caps, dash=dash), 10.0 + 18 * number
+        gp("DrawLines", g, pen, floats((x, 10.0, x, 10.0)), 2)
+        gp("DrawLines", g, pen, floats((x, 25.0, x, 25.0, x, 25.0)), 3)
+        gp("DrawBeziers", g, pen, floats((x, 40.0) * 4), 4)
+        gp("DrawPath", g, pen, path_of(gp, ("AddPathLine2", (x, 55.0, x, 55.0)), CLOSE))
+        gp("DrawPath", g, pen, path_of(gp, ("AddPathLine2", (x, 70.0, x, 70.0)), CLOSE, NEW, CORNER))
+        gp("DrawEllipse", g, pen, x, 85.0, 0.001, 10.0)
+
+
+def region_of(gp, parts):
+    region = gp.make("CreateRegion")
+    for call, *values in parts:
+        if call == "path":
+            gp("CombineRegionPath", region, path_of(gp, *values[0]), values[1])
+        else:
+            gp(call, region, floats(values[0]), values[1])
+    return region
+
+
+BOX, FAR = (20.0, 25.5, 40.0, 30.0), (300.0, 300.0, 40.0, 30.0)
+
+
+@case(
+    "area",
+    {"parts": []},
+    {"parts": [("CombineRegionRect", (0.0, 0.0, 0.0, 0.0), 0)]},
+    {"parts": [("CombineRegionRect", BOX, 0), ("CombineRegionRect", FAR, 1)]},
+    {"parts": [("CombineRegionRect", BOX, 0), ("CombineRegionRect", BOX, 4)]},
+    {"parts": [("CombineRegionRect", FAR, 0)]},
+    {"parts": [("CombineRegionRect", FAR, 0), ("CombineRegionRect", (400.0, 10.0, 5.0, 5.0), 2)]},
+    {"parts": [("CombineRegionRect", (-50.0, -50.0, 90.0, 80.0), 0)]},
+    {"parts": [("CombineRegionRect", (-50.0, -50.0, 90.0, 80.0), 0), ("CombineRegionRect", (0.0, 0.0, 9.0, 9.0), 4)]},
+    {"parts": [("CombineRegionRect", BOX, 0)], "before": [("RotateWorldTransform", 20.0, 0)]},
+    {"parts": [("path", [OVAL], 0)]},
+    {"parts": [("path", [("AddPathEllipse", 40.0, 40.0, 0.2, 0.2)], 0)]},
+    {"parts": [("CombineRegionRect", BOX, 4)]},
+    {"parts": [("CombineRegionRect", BOX, 4)], "before": [("SetClipRect", 10.0, 10.0, 40.0, 40.0, 0)]},
+    {"parts": [], "before": [("SetClipRect", 10.0, 10.0, 40.0, 40.0, 0)]},
+    {"parts": [("CombineRegionRect", BOX, 0)], "before": [("SetClipRect", 500.0, 10.0, 40.0, 40.0, 0)]},
+    {"parts": [("CombineRegionRect", (0.0, 0.0, 0.0, 0.0), 0)], "before": [("SetClipRect", 5.0, 10.0, 40.0, 40.0, 0)]},
+)
+def areas(gp, g, parts, before=()):
+    for call, *values in before:
+        gp(call, g, *values)
+    region = region_of(gp, parts)
+    for brush in (gp.solid(RED), gp.solid(GLASS), hatch(gp), linear(gp), texture(gp)):
+        gp("FillRegion", g, brush, region)
+    gp("FillRectangleI", g, gp.solid(BLUE), 100, 100, 10, 10)
+
+
+@case(
+    "program",
+    *({"kinds": kinds, "delete": delete} for kinds in ("pen", "brush", "both") for delete in (False, True)),
+    {"kinds": "both", "delete": True, "saved": True},
+)
+def program(gp, g, kinds, delete, saved=False):
+    """A program that leaves its pen and brush selected, or deletes them while they are."""
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    word, handle = ctypes.c_int, ctypes.c_void_p
+
+    def call(name, result, *arguments):
+        function = getattr(gdi, name)
+        function.restype, function.argtypes = result, [kind for kind, _ in arguments]
+        return function(*(value for _, value in arguments))
+
+    gp("FillRectangleI", g, gp.solid(RED), 4, 4, 60, 60)
+    dc = gp.make("GetDC", g)
+    if saved:
+        call("SaveDC", word, (handle, dc))
+    objects = []
+    if kinds != "brush":
+        objects.append(call("CreatePen", handle, (word, 0), (word, 3), (wintypes.DWORD, 0xFF)))
+    if kinds != "pen":
+        objects.append(call("CreateSolidBrush", handle, (wintypes.DWORD, 0xFF00)))
+    for item in objects:
+        call("SelectObject", handle, (handle, dc), (handle, item))
+    call("Rectangle", word, (handle, dc), (word, 20), (word, 20), (word, 80), (word, 80))
+    if delete:
+        for item in objects:
+            call("DeleteObject", word, (handle, item))
+    call("Rectangle", word, (handle, dc), (word, 50), (word, 50), (word, 90), (word, 90))
+    if saved:
+        call("RestoreDC", word, (handle, dc), (word, -1))
+    gp("ReleaseDC", g, dc)
+    gp("FillRectangleI", g, gp.solid(GLASS), 60, 60, 60, 60)
+    gp("FillEllipse", g, gp.solid(GREEN), 30.0, 30.0, 30.0, 60.0)
+    gp("DrawLines", g, gp.pen(), floats(BEND), 3)
+    dc = gp.make("GetDC", g)
+    call("Rectangle", word, (handle, dc), (word, 70), (word, 10), (word, 110), (word, 40))
+    gp("ReleaseDC", g, dc)
+    gp("FillRectangleI", g, gp.solid(BLUE), 90, 90, 10, 10)
+
+
+# The pictures of the compatibility tests, a record at a time
+
+
+def replayed(gp, g, sheet):
+    size = 128.0, 128.0
+    image = gp.make("LoadImageFromFile", str(sheet))
+
+    @ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p)
+    def play(kind, flags, length, data, _):
+        refusal = gp.attempt("PlayMetafileRecord", image, kind, flags, length, data)
+        if refusal != "Ok":
+            print(f"{sheet.name}: {kind & 0xFFFF:#x} {refusal}")
+        return 1
+
+    try:
+        gp("EnumerateMetafileDestRect", g, image, floats((0.0, 0.0, *size)), play, None, None)
+    finally:
+        gp("DisposeImage", image)
+
+
 # Text
 
 TEXT = "Dual files, AVo."
@@ -370,6 +623,39 @@ def string(
         layout = gp.make("StringFormatGetGenericTypographic")
     ink = BRUSHES[brush](gp) if brush else gp.solid(color)
     gp("DrawString", g, string, -1, font, floats(box or at), layout, ink)
+
+
+SHAPED = {
+    "Pillow WMF Devanagari": "\u0915\u0915\u094d\u0924\u093f\u0915",
+    "Pillow WMF Arabic": "\u0628\u0647\u0644\u0627 A",
+    "Pillow WMF Hebrew": "\u05d0(\u05d1\u05d2)B",
+    "Pillow WMF Kerning": "Affi ff",
+    "Pillow WMF Upright": "\u3042A\u4e00\u30fc",
+}
+case(
+    "text-shaped",
+    *(
+        {"family": family, "string": string, "size": 20.0, **more}
+        for family, string in SHAPED.items()
+        for more in (
+            {},
+            {"turn": 30.0},
+            {"turn": 90.0},
+            {"scale": (-1.0, 1.0)},
+            {"scale": (1.0, -1.0)},
+            {"scale": (-1.0, 1.0), "turn": 30.0},
+            {"flags": 2},
+            {"flags": 3},
+            {"flags": 1},
+            {"flags": 2, "turn": 30.0},
+            {"flags": 2, "turn": 90.0},
+            {"flags": 2, "scale": (-1.0, 1.0)},
+            {"flags": 2, "scale": (1.0, -1.0)},
+            {"flags": 1, "scale": (-1.0, 1.0)},
+            {"hint": 4},
+        )
+    ),
+)(string)
 
 
 @case(
@@ -734,3 +1020,10 @@ def metafile(gp, g, kind, at=(0.5, 0.0, 0.0, 0.5, 10.0, 12.0), source=(0.0, 0.0,
         gp("DrawImagePointsRect", g, image, points, 3, *source, PIXEL, None, None, None)
     gp("FillRectangle", g, gp.solid(RED), 100.0, 100.0, 10.0, 10.0)
     gp("DisposeImage", image)
+
+
+# Last, as the most likely to stop the probe.
+CASES |= {
+    f"sheet-{path.stem.removeprefix('emfplus-')}": partial(replayed, sheet=path)
+    for path in sorted((Path(__file__).resolve().parents[1] / "test/compatibility/emf").glob("emfplus-*.emf"))
+}

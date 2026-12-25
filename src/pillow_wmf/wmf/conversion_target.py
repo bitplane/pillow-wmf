@@ -32,7 +32,7 @@ from ..limits import DEFAULT_LIMITS
 from ..mapping import Mapping, round_half_away
 from ..numeric import float32
 from ..objects import BitmapData
-from ..palette import PaletteIndex
+from ..palette import colorref
 from ..raster import RasterContext
 from ..raster_state import RecordedPath, pen_style
 from ..surface import Surface
@@ -94,10 +94,19 @@ FILL_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo, variable.Polyline, fixed.
 )
 
 
+def _within_reach(end, middle):
+    """The end of an arc, moved towards the middle until it has 16 bits: only its direction from there counts."""
+    if all(-0x8000 <= value <= 0x7FFF for value in end) or not all(-0x8000 <= value <= 0x7FFF for value in middle):
+        return end
+    moves = [(start, value - start) for start, value in zip(middle, end, strict=True)]
+    share = min((((0x7FFF if move > 0 else -0x8000) - start) / move for start, move in moves if move), default=1)
+    return tuple(round(start + move * share) for start, move in moves)
+
+
 class Target(RasterContext):
     """The DC that the EMF plays into. It follows the DC's state, and drawing writes records."""
 
-    def __init__(self, mode, device, header, *, as_windows, fonts, fineness):
+    def __init__(self, mode, device, header, *, as_windows, fonts, fineness, origin=(0, 0)):
         self._start(
             Surface(1, 1, (255, 255, 255)),
             DEFAULT_LIMITS,
@@ -105,7 +114,7 @@ class Target(RasterContext):
             fonts,
             False,
         )
-        self.units = Units(mode, device, header, as_windows=as_windows, fineness=fineness)
+        self.units = Units(mode, device, header, as_windows=as_windows, fineness=fineness, origin=origin)
         self.as_windows = as_windows
         self._ended = False  # What a comment held has just been played.
         self.unwritten = ()  # Kinds of records that Windows leaves out here.
@@ -134,6 +143,7 @@ class Target(RasterContext):
         self._shown = {}  # The records of the pen and the font that the WMF has selected.
         self._drawing = None  # The name of the call.
         self._flat = False  # The figure is a line.
+        self._clip_edges = {}, {}  # Where the edges of clips are in 28.4, by the pixels they became.
         self._outlined = False  # The WMF can't have the pen that the last record needs, so it takes its outlines.
         self.position = None  # The current position that the records so far give the WMF.
 
@@ -562,7 +572,10 @@ class Target(RasterContext):
 
     def _apply_move_to(self, call, prepared, result):
         super()._apply_move_to(call, prepared, result)
-        if not self._state.recording_path and (place := self.places.at(**call.kwargs)) != self.position:
+        place = self.places.at(**call.kwargs)
+        # What draws from a place too far away writes it, or loses it.
+        reached = self.as_windows or all(-0x8000 <= value <= 0x7FFF for value in place)
+        if not self._state.recording_path and place != self.position and reached:
             self._move(*place)
 
     def started(self):
@@ -617,7 +630,9 @@ class Target(RasterContext):
         points = call.kwargs["points"]
         if self._recorded(call, prepared, result) or not points:
             return
-        self.started()
+        start = self.started()
+        if self.as_windows and start != self.position:  # It is too far away.
+            return
         places = self.places.all(points)
         self.write(fixed.LineTo(y=places[0][1], x=places[0][0]))
         self._polyline(places)
@@ -678,7 +693,16 @@ class Target(RasterContext):
             left, top, right, bottom = figure.box.advanced
             across, down = (max(axis) for axis in zip(*pen.vertices, strict=True))
             edges = -(across - left >> 4), -(down - top >> 4), (right + across >> 4) + 1, (bottom + down >> 4) + 1
-        return dict(zip(("left", "top", "right", "bottom"), self.units.box(*edges), strict=True))
+        if inside or self.units.fineness == 1:
+            box = self.units.box(*edges)
+        else:
+            meant = figure.box.advanced
+            if meant is None:
+                corners = self.mapping.fixed_points(((a["left"], a["top"]), (a["right"], a["bottom"])))
+                (left, right), (top, bottom) = map(sorted, zip(*corners, strict=True))
+                meant = left, top, right, bottom
+            box = [self.units.near(edge, place) for edge, place in zip(edges, meant, strict=True)]
+        return dict(zip(("left", "top", "right", "bottom"), box, strict=True))
 
     @property
     def _clockwise(self):
@@ -689,9 +713,12 @@ class Target(RasterContext):
         if not self.as_windows and not self._outlined and self._state.pen.style in DASHED:
             self.lose("A WMF's figures run counterclockwise, so the dashes around this one start elsewhere")
 
-    def _radials(self, a):
-        """The ends of an arc, which a WMF always draws counterclockwise."""
+    def _radials(self, a, box):
+        """The ends of an arc in a box of the WMF, which always draws it counterclockwise."""
         ends = [self.places.at(a[f"{end}_x"], a[f"{end}_y"]) for end in ("start", "end")]
+        if not self.as_windows:
+            middle = Fraction(box["left"] + box["right"], 2), Fraction(box["top"] + box["bottom"], 2)
+            ends = [_within_reach(end, middle) for end in ends]
         if self._clockwise:
             self._lose_dashes()
             ends.reverse()
@@ -727,7 +754,7 @@ class Target(RasterContext):
             for field, scale in zip(("ellipse_width", "ellipse_height"), scales, strict=True):
                 fields[field] = round_half_away(abs(a[field] * Fraction(scale)))
         elif name in ("arc", "chord", "pie"):
-            fields |= self._radials(a)
+            fields |= self._radials(a, fields)
         self.write(RECORDS[name](**fields))
 
     _apply_ellipse = _apply_rectangle
@@ -753,7 +780,8 @@ class Target(RasterContext):
             start = self.started()
             figure = self.places.figure(path)
             if self.as_windows and not swept:
-                self.write(fixed.LineTo(y=figure[0][1], x=figure[0][0]))
+                x, y = self.places.end(path.commands[0][0])
+                self.write(fixed.LineTo(y=y, x=x))
                 self._polyline(figure)
             else:
                 self._polyline((start, *figure))
@@ -763,8 +791,12 @@ class Target(RasterContext):
                 path = BoxFigures(self._state).arc_to_path(a) or path
             x, y = self.places.end(path.commands[0][0])
             self.write(fixed.LineTo(y=y, x=x))
-            self.write(fixed.Arc(**self.places.figure_box(a), **self._radials(a)))
+            box = self.places.figure_box(a)
+            self.write(fixed.Arc(**box, **self._radials(a, box)))
         self._state.ended_at(path.commands[-1][-1])
+        if self.as_windows:
+            self._state.drawn_to(*self.mapping.text_end(path.commands[-1][-1]))
+            self._move(*self.places.at(*self._state.current.logical))
 
     def _apply_angle_arc(self, call, prepared, result):
         if not self._recorded(call, prepared, result):
@@ -864,20 +896,26 @@ class Target(RasterContext):
             ]
         return records
 
+    def note_clip_edges(self, points):
+        """Remember where the corners of a clip are in 28.4, as it only keeps their pixels."""
+        for edges, places in zip(self._clip_edges, zip(*points, strict=True), strict=True):
+            edges.update((place + 8 >> 4, place) for place in places)
+
     def _clip_record(self, record, box):
-        if (
-            self.units.page is not None
-            or self.units.ahead is not None
-            and not self.as_windows
-            or self.units.fineness > 1
-        ):
-            # The farthest edges have no numbers in units this small.
+        # The farthest edges have no numbers in units this small.
+        if self.units.fineness > 1:
+            places = (edges.get(edge, 16 * edge) for edge, edges in zip(box, self._clip_edges * 2, strict=True))
+            box = [self.units.near(edge, place) for edge, place in zip(box, places, strict=True)]
+            box = (max(-0x8000, min(0x7FFF, edge)) for edge in box)
+        elif self.units.page is not None or self.units.ahead is not None and not self.as_windows:
             box = (max(-30000, min(30000, edge)) for edge in self.units.box(*box))
         left, top, right, bottom = ((edge + 0x8000 & 0xFFFF) - 0x8000 for edge in box)
         return record(left=left, top=top, right=right, bottom=bottom)
 
     def _apply_intersect_clip_rect(self, call, prepared, result):
-        clip = self._state.clip
+        clip, a = self._state.clip, call.kwargs
+        if self.units.fineness > 1 and not self.mapping.rotated:
+            self.note_clip_edges(self.mapping.fixed_points(((a["left"], a["top"]), (a["right"], a["bottom"]))))
         RasterContext._apply_intersect_clip_rect(self, call, prepared, result)
         if self._state.clip is not clip:
             self.write_clip()
@@ -896,6 +934,9 @@ class Target(RasterContext):
 
     def _apply_select_clip_path(self, call, prepared, result):
         clip = self._state.clip
+        if self.units.fineness > 1 and self._completed_path():
+            for figure in self._state.path_figures(close=True):
+                self.note_clip_edges(figure.flattened().vertices)
         super()._apply_select_clip_path(call, prepared, result)
         if self._state.clip is not clip:
             self.write_clip()
@@ -1009,8 +1050,7 @@ class Target(RasterContext):
     _apply_text_out = _apply_ext_text_out
 
     def fill_pixels(self, drawn, color):
-        color = 0x01000000 | color.index if isinstance(color, PaletteIndex) else int.from_bytes(bytes(color), "little")
-        slot = self.slots.make("filling", fixed.CreateBrushIndirect(BS_SOLID, color, 0))
+        slot = self.slots.make("filling", fixed.CreateBrushIndirect(BS_SOLID, colorref(color), 0))
         self._draw_region("fill_region", drawn, slot)
         self.slots.delete("filling")
 
