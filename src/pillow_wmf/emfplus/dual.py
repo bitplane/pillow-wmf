@@ -73,6 +73,7 @@ from .dual_images import (
     shape_region,
     turned_rows,
 )
+from .dual_leftovers import DEFAULT_MITER_LIMIT, WHITE, Leftovers
 from .dual_metafiles import DualMetafile
 from .dual_objects import ObjectPlaces
 from .effects import ColorCurve, ColorLookupTable, Effect, read_effect
@@ -142,10 +143,7 @@ TEXT_QUALITY = {
     TextRenderingHint.CLEAR_TYPE_GRID_FIT: 5,
 }
 THIN_PEN = 0x10200
-ROUND_PEN = 0x11200  # Of the outline around an area that stands for a stroke.
-DEFAULT_MITER_LIMIT = 10
 COLOR_CURVE_SIZE = 12
-WHITE, BLACK = 0xFFFFFF, 0
 HATCH = bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19)
 HALFTONE = HATCH + b"\0\0\0\0\xff\xff\xff\0"
 
@@ -211,13 +209,17 @@ def _text_color(brush: Brush) -> int:
     if isinstance(brush, SolidBrush):
         return _colour(brush.color)
     if isinstance(brush, HatchBrush):
-        pairs = zip(brush.foreground.to_bytes(4, "little"), brush.background.to_bytes(4, "little"), strict=True)
-        return _colour(int.from_bytes(bytes(one + other + 1 >> 1 for one, other in pairs), "little"))
+        return _colour(_mean(brush.foreground, brush.background))
     if isinstance(brush, LinearGradientBrush):
         return _colour(brush.colors[0])
-    if isinstance(brush, TextureBrush):
-        return 0x808080
-    raise UnsupportedOperation(f"No GDI records for a dual file yet: text with a {type(brush).__name__}")
+    if isinstance(brush, PathGradientBrush):
+        return _colour(_mean(brush.center_color, (*brush.surround_colors, 0xFFFFFFFF)[0]))
+    return 0x808080  # Whatever a texture is.
+
+
+def _mean(one: int, other: int) -> int:
+    pairs = zip(one.to_bytes(4, "little"), other.to_bytes(4, "little"), strict=True)
+    return int.from_bytes(bytes(first + second + 1 >> 1 for first, second in pairs), "little")
 
 
 @dataclass(frozen=True)
@@ -313,6 +315,7 @@ class Fallback:
         # The path to which the last drawing was clipped, if GDI+ records that, and the clip before.
         self.clipped: tuple[Path, Region] | None = None
         self._brush: tuple[int, Handle] | None = None
+        self._made = False
         self._pattern: tuple[int, Handle] | None = None
         self._patterns, self._moving = 0, True
         self.within = False  # A metafile that is drawn as an image.
@@ -321,6 +324,7 @@ class Fallback:
         # What a drawing selects again when it is done. A program that has had the device context can change them.
         self.pen, self.brush = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH)
         self.font = self.stock(SYSTEM_FONT)
+        self.left = Leftovers()
 
     def draw(self, record: Record, state: State, objects: ObjectTable) -> tuple:
         """The GDI records of a drawing record. ``state`` has a clip without the limits of a target."""
@@ -362,9 +366,9 @@ class Fallback:
 
         Tell if they leave a state saved, and the font that is to be deleted after it.
         """
-        before, self.within = (self.pen, self.brush, self.font, self._font, self._load), True
+        before, self.within = (self.pen, self.brush, self.font, self._font, self.left, self._load), True
         self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
-        self.started, self._font = False, None
+        self.started, self._font, self.left = False, None, Leftovers()
         self._load = player.images.pixels  # GDI+ decodes images again to play them.
         for record in records:
             if isinstance(record, fixed.GetDC):
@@ -382,7 +386,7 @@ class Fallback:
             self.draw(record, player.state, player.objects)
             self.clipped = None
         made, self.within = self._font, False
-        self.pen, self.brush, self.font, self._font, self._load = before
+        self.pen, self.brush, self.font, self._font, self.left, self._load = before
         return self.started, made and made[1]
 
     # The device context
@@ -391,7 +395,13 @@ class Fallback:
         if not self.started:
             self.gdi.save_dc()
             self.gdi.set_icm_mode(1)
+            self.gdi.records += self.left.undone(self.as_windows)
             self.started = True
+
+    @property
+    def kept(self) -> Leftovers:
+        """What the program left and `_start` does not undo, which GDI+ puts back whenever it has changed it."""
+        return self.left if self.as_windows else Leftovers()
 
     @contextmanager
     def _clip(self, state: State, box: Box, *, always: bool = False, beyond: int = 0) -> Iterator[None]:
@@ -454,7 +464,7 @@ class Fallback:
     def _fill_mode(self, winding: bool) -> Iterator[None]:
         self.gdi.set_polygon_fill_mode(WINDING if winding else ALTERNATE)
         yield
-        self.gdi.set_polygon_fill_mode(ALTERNATE)
+        self.gdi.set_polygon_fill_mode(self.kept.filling)
 
     # Brushes
 
@@ -472,7 +482,7 @@ class Fallback:
 
     def _solid(self, colour: int) -> Handle:
         if self._brush is None:
-            self._brush = colour, self.gdi.create_brush(0, colour, 0)
+            self._brush, self._made = (colour, self.gdi.create_brush(0, colour, 0)), True
         return self._brush[1]
 
     @contextmanager
@@ -494,9 +504,9 @@ class Fallback:
         self.gdi.pat_blt(*place, XOR_BRUSH)
         if combined:
             self.gdi.set_rop2(MASK_PEN)
-        self.gdi.set_text_color(WHITE)
+        self.gdi.set_text_color(self.kept.paper)
         yield
-        self.gdi.set_text_color(BLACK)
+        self.gdi.set_text_color(self.kept.text)
         if combined:
             self.gdi.set_rop2(COPY_PEN)
         self.gdi.pat_blt(*place, XOR_BRUSH)
@@ -555,7 +565,9 @@ class Fallback:
         with self._clip(state, box):
             if _level(color) == OPAQUE:
                 with self._scaled(scale):
-                    self.gdi.select_object(self.stock(WHITE_BRUSH) if colour == white else self._solid(colour))
+                    self.gdi.select_object(
+                        self.stock(WHITE_BRUSH) if colour == white and not self._made else self._solid(colour)
+                    )
                     draw()
                     self.gdi.select_object(self.brush)
                 return
@@ -906,7 +918,7 @@ class Fallback:
                 self.gdi.delete_object(hatch)
                 return
             if _level(color) == OPAQUE:
-                fill(self.stock(WHITE_BRUSH) if colour == WHITE else self._solid(colour))
+                fill(self.stock(WHITE_BRUSH) if colour == WHITE and not self._made else self._solid(colour))
             else:
                 with self._masked(colour, _level(color), area.box):
                     fill(self._halftone_brush(color))
@@ -947,7 +959,7 @@ class Fallback:
         if exact or not plain:
             # A thin line has no inner half.
             shown = replace(style, inset=False) if hairline and not self.as_windows else style
-            thin = style.world and (style.transform @ matrix).axes()[1] * style.width < 2  # An area of gaps.
+            thin = style.world and _axes(style.transform @ matrix)[1] * style.width < 2  # An area of gaps.
             if self._stroke_area(outline, shown, ink, matrix, state, box, exact and not thin):
                 return
             if not hairline:
@@ -963,8 +975,8 @@ class Fallback:
         width = style.width
         if not style.world:
             width = device_length(width, style.unit, coordinates.device.dpi_x)
-        elif matrix.kind > 1:
-            width *= matrix.axes()[0]
+        else:
+            width *= _across(matrix)
         size = rounded(width * scale)
         thin = size <= 0
         mitered = not thin and style.join in (LineJoin.MITER, LineJoin.MITER_CLIPPED)
@@ -972,7 +984,7 @@ class Fallback:
         if mitered:
             self.gdi.set_miter_limit(int(style.miter_limit))
         with self._clip(state, box), self._scaled(scale):
-            kind = THIN_PEN if thin else GEOMETRIC_PEN | PEN_CAPS.get(style.start_cap, 0x200) | PEN_JOINS[style.join]
+            kind = GEOMETRIC_PEN | PEN_CAPS.get(style.start_cap, 0x200) | (0 if thin else PEN_JOINS[style.join])
             handle = self.gdi.ext_create_pen(kind, max(size, 1), _colour(ink))
             self.gdi.select_object(handle)
             self.gdi.select_object(self.stock(NULL_BRUSH))
@@ -981,7 +993,7 @@ class Fallback:
             self.gdi.select_object(self.brush)
         self.gdi.delete_object(handle)
         if mitered:
-            self.gdi.set_miter_limit(DEFAULT_MITER_LIMIT)
+            self.gdi.set_miter_limit(self.kept.miter)
 
     def _stroke_pixels(self, outline: Outline, style: PenStyle, ink: Paint, matrix: Matrix, state: State) -> None:
         """Draw the pixels of a thin line that covers no area."""
@@ -1008,7 +1020,7 @@ class Fallback:
     ) -> bool:
         """Draw what a pen covers as an area. False if that is nothing.
 
-        GDI+ gives it an outline of a pixel if it is opaque, unless ``exact``.
+        GDI+ gives it an outline of a world unit if it is opaque, unless ``exact``.
         """
         device = state.coordinates.device
         stage = aliased.Stage(matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
@@ -1041,7 +1053,9 @@ class Fallback:
         lines = _Lines.of(whole, IDENTITY, scale)
         colour = self._prepare(color)
         with self._clip(state, box), self._scaled(scale):
-            pen = self.gdi.ext_create_pen(ROUND_PEN, scale, colour)
+            size = rounded(_across(matrix) * scale)
+            kind = GEOMETRIC_PEN | 0x200 | PEN_JOINS[LineJoin.BEVEL] if size > 0 else THIN_PEN
+            pen = self.gdi.ext_create_pen(kind, max(size, 1), colour)
             self.gdi.select_object(pen)
             self.gdi.select_object(self._solid(colour))
             with self._fill_mode(True):
@@ -1064,7 +1078,7 @@ class Fallback:
     @staticmethod
     def _even(style: PenStyle, outline: Outline, matrix: Matrix) -> bool:
         """Whether a wide line of GDI, which has one width and one kind of end, covers the same."""
-        major, minor = matrix.axes()
+        major, minor = _axes(matrix)
         if not style.world or style.transform.kind or (major - minor) * style.width >= 1:
             return False
         closed = {part.closed for part in outline.figures()}
@@ -1075,8 +1089,14 @@ class Fallback:
         figures = lines.figures()
         points, types, closed = figures[0]
         if len(figures) > 1 and not lines.outline.curved:
-            draw = self.gdi.poly_polygon if closed else self.gdi.poly_polyline
-            draw(tuple(points for points, _, _ in figures))
+            every = tuple(points for points, _, _ in figures)
+            if not any(closed for _, _, closed in figures):
+                self.gdi.poly_polyline(every)
+            elif self._together(figures):
+                self.gdi.poly_polygon(every)
+            else:
+                for points, _, closed in figures:
+                    (self.gdi.polygon if closed else self.gdi.polyline)(points)
         elif len(figures) > 1 or len({kind & KIND for kind in types[1:]}) > 1:
             self._path(figures)
             self.gdi.stroke_path()
@@ -1086,6 +1106,15 @@ class Fallback:
             self.gdi.polygon(points)
         else:
             self.gdi.polyline(points)
+
+    def _together(self, figures: Sequence) -> bool:
+        """Tell if one record of polygons has all these figures, of which some are closed.
+
+        GDI+ has been seen to write an open one there too, which closes it, but none that all repeat their start.
+        """
+        if all(points[0] == points[-1] for points, _, _ in figures):
+            return False
+        return (self.as_windows and figures[0][2]) or all(closed or len(points) < 3 for points, _, closed in figures)
 
     # Text
 
@@ -1469,6 +1498,7 @@ class _Program:
         kind = emf_record_type(record)
         if isinstance(record, EmfUnknownRecord):
             return record
+        self.fallback.left = self.fallback.left.after(kind, record)
         if kind == EmfRecordType.SAVEDC:
             self.saved.append((self.fallback.pen, self.fallback.brush))
         elif kind == EmfRecordType.RESTOREDC:
@@ -1523,9 +1553,10 @@ class _Program:
         elif (handle := self.objects.get(index, (0, None))[1]) is None:
             return
         self.gdi.select_object(handle)
+        creation = self.creations.get(handle)
         if handle.kind == "pen":
             self.fallback.pen = handle
-        elif handle.kind == "brush":
+        elif handle.kind == "brush" and (creation is None or emf_record_type(creation) in BRUSHES):
             self.fallback.brush = handle
 
     def _restore(self, level: int) -> None:
@@ -1545,6 +1576,7 @@ def _any_brush(gdi: Recorder) -> Handle:
     return gdi.create_brush(0, 0, 0)
 
 
+BRUSHES = (EmfRecordType.CREATEBRUSHINDIRECT, EmfRecordType.CREATEMONOBRUSH, EmfRecordType.CREATEDIBPATTERNBRUSHPT)
 # All slots are alike, so a brush stands for the objects that a drawing of the fallback does not put back.
 CREATIONS = {kind: _any_brush for kind in EmfRecordType if "CREATE" in kind.name} | {
     EmfRecordType.CREATEPEN: _any_pen,
@@ -1555,6 +1587,18 @@ CREATIONS = {kind: _any_brush for kind in EmfRecordType if "CREATE" in kind.name
 def _within(place: float, start: int, offset: float) -> float:
     """Where a source rectangle begins in the part of an image from ``start``, with the sign that GDI+ gives a zero."""
     return sub(sub(place, start), offset) or (-0.0 if start else 0.0)
+
+
+def _across(matrix: Matrix) -> float:
+    """The width that a pen of one unit has for GDI+, however the matrix distorts it."""
+    return hypot(matrix.m11, matrix.m12)
+
+
+def _axes(matrix: Matrix) -> tuple[float, float]:
+    """The semi-axes of the ellipse that a unit circle becomes, however small, the major one first."""
+    total = hypot(matrix.m11 + matrix.m22, matrix.m12 - matrix.m21)
+    skew = hypot(matrix.m11 - matrix.m22, matrix.m12 + matrix.m21)
+    return (total + skew) / 2, abs(total - skew) / 2
 
 
 def _corners(first: PointF, second: PointF, third: PointF) -> tuple[PointF, ...]:
@@ -1636,8 +1680,8 @@ class _Conversion:
         draws = kind in DRAWING or kind == RecordType.STROKEFILLPATH  # Which GDI+ reads and never writes.
         if kind in (RecordType.HEADER, RecordType.ENDOFFILE):
             return
-        if kind == RecordType.GETDC and (waiting := self.fallback.lend()):
-            self.writer.gdi(*waiting)
+        if kind == RecordType.GETDC:
+            self.writer.gdi_before(*self.fallback.lend())
         player.lent = False
         if kind != RecordType.DRAWIMAGEPOINTS:
             self._write_effect()

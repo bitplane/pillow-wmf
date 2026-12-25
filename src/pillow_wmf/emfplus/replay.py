@@ -23,7 +23,7 @@ from ..emf.player import LOST, Playback
 from ..emf.recorder import Recorder as GdiRecorder
 from ..emf.records import record_type as emf_record_type
 from ..emf.transform import natural_size
-from ..emf.variable import Comment
+from ..emf.variable import Comment, ExtSelectClipRgn
 from ..gdi import Handle, InvalidOperation, UnsupportedOperation
 from ..limits import CHARACTER_BYTES, GLYPH_BYTES, Limits
 from ..mapping import IDENTITY_TRANSFORM
@@ -53,7 +53,16 @@ from .table import ObjectTable
 from .validation import NO_OBJECT, file_header
 from .wmf_picture import as_enhanced, placeable_bounds
 
-CLOSING = 4  # How many records make GDI find the bounds, before the last comment of a file of Windows.
+# By which GDI+ undoes what a program left, once each.
+UNDOING = (
+    gdi_fixed.SetMapMode,
+    gdi_fixed.SetViewportOrgEx,
+    gdi_fixed.SetWindowOrgEx,
+    gdi_fixed.SetROP2,
+    ExtSelectClipRgn,
+)
+# How many records at most make GDI find the bounds, before the last comment of a file of Windows.
+CLOSING = 4 + len(UNDOING)
 MODES = (
     fixed.SetAntiAliasMode,
     fixed.SetInterpolationMode,
@@ -79,8 +88,8 @@ CLIPS = {
 def _closes(records: list) -> bool:
     """Whether these GDI records are those of ``CLOSING``, for which a recorder writes its own."""
     match records:
-        case [gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(), gdi_bitmaps.BitBlt(rop=rop), gdi_fixed.RestoreDC()]:
-            return rop == KEEP_DESTINATION
+        case [gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(), *undone, gdi_bitmaps.BitBlt(rop=rop), gdi_fixed.RestoreDC()]:
+            return rop == KEEP_DESTINATION and all(isinstance(record, UNDOING) for record in undone)
     return False
 
 
@@ -172,8 +181,8 @@ class Replay(Interpreter):
             held.append((index, record))
             if len(held) > CLOSING:
                 yield held.popleft()
-        if not _closes([record for _, record in held]):
-            yield from held
+        while held and not _closes([record for _, record in held]):
+            yield held.popleft()
 
     def draws_with_gdi(self) -> bool:
         """Whether GDI records play after a GetDC. This reads the file, which another ``Replay`` is to play then."""

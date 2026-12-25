@@ -16,8 +16,8 @@ from PIL import Image, ImageChops, ImageFilter
 from pillow_wmf import FontCollection, Metafile, emf, render
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
-from pillow_wmf.emfplus import Recorder, dual
-from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, SolidBrush
+from pillow_wmf.emfplus import Points, Recorder, dual
+from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush
 from pillow_wmf.emfplus.constants import (
     CompositingMode,
     LineCap,
@@ -37,6 +37,7 @@ from pillow_wmf.emfplus.effects import RedEyeCorrection
 from pillow_wmf.emfplus.fixed import MultiplyWorldTransform, SetWorldTransform
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import Font, StringFormat
+from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.player import comment_data
 from pillow_wmf.emfplus.regions import Region
@@ -46,6 +47,7 @@ from pillow_wmf.emfplus.validation import file_header
 from pillow_wmf.font import FontFace
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.wmf.objects import Font as WmfFont
 
 RECORDINGS = FilePath(__file__).resolve().parent / "recordings"
 COMPATIBILITY = FilePath(__file__).resolve().parents[2] / "compatibility"
@@ -65,15 +67,21 @@ FONTS = FontCollection(
 )
 NAMES = sorted(path.stem for path in (RECORDINGS / "dual").glob("*.emf"))
 # The dither of half-transparent shapes moves on through all that a process draws, so a file starts anywhere in it.
-STARTS = {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1} | {
-    "program-1": 1,
-    "program-5": 1,
-    "sheet-emfplus-effects-limits": 1,
-    "facing-10": 1,
-    "facing-57": 1,
-    "even-16": 57,
-    "even-78": 53,
-}
+STARTS = (
+    {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1}
+    | {
+        "program-1": 1,
+        "program-5": 1,
+    }
+    | {
+        "sheet-emfplus-effects-limits": 1,
+        "facing-10": 1,
+        "facing-57": 1,
+        "even-16": 57,
+        "even-78": 53,
+    }
+    | dict.fromkeys(("left-5", "left-7", "left-12", "left-14", "left-16"), 1)
+)
 SHEETS = FilePath(__file__).resolve().parents[2] / "compatibility" / "emf"
 RED = 0xFFFF0000
 WIDE = Bitmap.create(
@@ -212,6 +220,47 @@ def test_the_objects_of_a_program_have_other_handles():
     assert created == [1, 2]
 
 
+@pytest.mark.parametrize(
+    "leave",
+    (
+        lambda dc: dc.set_map_mode(7),
+        lambda dc: (dc.set_window_origin(20, 10), dc.set_viewport_origin(3, 4)),
+        lambda dc: dc.set_rop2(7),
+        lambda dc: dc.intersect_clip_rect(10, 10, 50, 50),
+        lambda dc: (dc.set_background_color(0xFF), dc.set_text_color(0xFF00)),
+        lambda dc: dc.set_brush_origin(3, 5),
+        lambda dc: dc.set_layout(1),
+        lambda dc: dc.set_world_transform(0.5, 0.0, 0.0, 0.5, 10.0, 20.0),
+        lambda dc: dc.begin_path(),
+        lambda dc: (dc.save_dc(), dc.set_rop2(7)),
+        lambda dc: dc.select_object(dc.create_font(WmfFont(height=-12, face_name=b"Upright"))),
+    ),
+)
+def test_what_a_program_leaves_does_not_change_the_drawings_after_it(leave):
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    with recorder.get_dc() as dc:
+        leave(dc)
+    recorder.fill_rectangle(RED, (0, 0, 30, 30))
+    recorder.fill_rectangle(HatchBrush(1, RED, 0xFFFFFFFF), (35, 35, 40, 40))
+    with recorder.get_dc() as dc:
+        dc.set_rop2(13)
+    recorder.fill_rectangle(0xFF0000FF, (20, 40, 10, 30))
+    by_gdi, by_gdi_plus = pictures(recorder)
+    assert by_gdi == by_gdi_plus
+    assert len(set(by_gdi)) == 2
+
+
+def test_open_figures_beside_closed_ones_stay_open():
+    recorder = Recorder(dual=True)
+    path = Path.create(
+        ((5.0, 5.0), (50.0, 5.0), (50.0, 20.0), (5.0, 30.0), (50.0, 30.0), (50.0, 60.0)),
+        (0, 1, 0x81, 0, 1, 1),
+    )
+    recorder.draw_path(Pen(1.0, SolidBrush(RED)), path)
+    names = [type(record).__name__ for record in recorder.metafile().records]
+    assert names.count("Polygon16") == names.count("Polyline16") == 1
+
+
 def test_a_dual_file_is_no_source():
     recorder = Recorder(dual=True)
     recorder.fill_rectangle(RED, (0, 0, 30, 30))
@@ -230,6 +279,16 @@ def test_what_draws_nothing_leaves_the_device_context_alone():
     recorder.set_clip_rect((5, 5, 30, 30))
     recorder.fill_region(RED, Region.combined(7, Region.rect(10, 10, 5, 5), Region.rect(20, 10, 5, 5)))
     assert {type(record).__name__ for record in recorder.metafile().records} == {"Comment", "Eof"}
+
+
+@pytest.mark.parametrize(("surrounding", "expected"), [((RED, 0x800000FF), 0x8080FF), ((), 0xFFFFFF)])
+def test_text_with_a_path_gradient_has_a_colour_halfway(surrounding, expected):
+    """The first is what Windows records for the sheets ``text-brushes`` and ``string-brushes``."""
+    brush = PathGradientBrush(0, 0xFFFFFFFF, (20, 20), surrounding, Points.floats([(0, 0), (40, 0), (0, 40)]))
+    recorder = Recorder(dual=True)
+    recorder.draw_string("A", Font(12.0, 2, 0, "Liberation Sans"), (0, 0, 60, 30), brush)
+    colours = [record.color for record in recorder.metafile().records if isinstance(record, emf.fixed.SetTextColor)]
+    assert expected in colours
 
 
 def created_pens(pen):
