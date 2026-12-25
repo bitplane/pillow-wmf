@@ -13,6 +13,7 @@ from math import ceil, floor, inf
 THIN = 1.5  # The strokes that may be lost, in pixels.
 NEAR = 0.125  # How far from where it should be a hairline may be, in pixels.
 LAST = 0.4375  # The last sixteenth that rounds down.
+CLOSE = 1e-9  # Slopes nearer than this to a limit are tried on each point.
 
 
 def hairlines(polygons):
@@ -100,12 +101,26 @@ def _joined(lost):
 
 def _straight(line):
     """A line without the points that it passes anyway."""
-    kept, first = [line[0]], 0
+    kept, first, low, high = [line[0]], 0, -inf, inf
     for last in range(2, len(line)):
-        if not all(_passed(line[first], line[last], point) for point in line[first + 1 : last]):
-            first = last - 1
+        # A tall letter has thousands of points, so the slopes that pass all of them so far decide where they can.
+        low, high = _slopes(line[first], line[last - 1], low, high)
+        slope = (line[last][0] - line[first][0]) / (line[last][1] - line[first][1])
+        if low + CLOSE < slope < high - CLOSE:
+            continue
+        if not (low - CLOSE < slope < high + CLOSE) or not all(
+            _passed(line[first], line[last], point) for point in line[first + 1 : last]
+        ):
+            first, low, high = last - 1, -inf, inf
             kept.append(line[first])
     return kept + line[-1:] if len(line) > 1 else kept
+
+
+def _slopes(start, point, low, high):
+    """The slopes between these two that a line may have from ``start`` to pass a point as well."""
+    down, pixel = point[1] - start[1], floor(point[0] + 0.5)
+    near, far = max(point[0] - NEAR, pixel - 0.5), min(point[0] + NEAR, pixel + 0.5)
+    return max(low, (near - start[0]) / down), min(high, (far - start[0]) / down)
 
 
 def _passed(start, end, point):

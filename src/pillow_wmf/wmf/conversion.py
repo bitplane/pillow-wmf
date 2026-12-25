@@ -17,6 +17,7 @@ from ..constants import (
 )
 from ..emf.file import Metafile as EnhancedMetafile
 from ..emf.records import record_type
+from ..emf.transform import check_device
 from ..gdi import UnsupportedOperation
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
 from ..playback import Omission
@@ -55,6 +56,7 @@ def from_emf(
     """
     if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
         raise ValueError(f"Unknown mapping mode: {mode}")
+    check_device(metafile.header)
     source, refused = (metafile, None) if as_windows else _with_gdi(metafile, fonts, strict=omissions is None)
     fractions = not as_windows and mode >= MM_ISOTROPIC
     edges = frame_edges(metafile.header, device)

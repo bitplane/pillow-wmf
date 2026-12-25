@@ -15,13 +15,14 @@ from collections.abc import Iterable
 from dataclasses import astuple, replace
 from math import ceil, floor
 
-from ..binary import Limits
+from ..binary import FormatError, Limits
 from ..emf import Metafile
 from ..emf import RecordType as EmfRecordType
 from ..emf.file import Header as EmfHeader
 from ..emf.fixed import RestoreDC
 from ..emf.recorder import BLACK_PEN, Recorder
 from ..emf.records import record_type as emf_record_type
+from ..emf.transform import check_device
 from ..emf.variable import Comment
 from ..gdi import Handle, UnsupportedOperation
 from ..mapping import ReferenceDevice
@@ -265,6 +266,7 @@ class _Conversion:
         fonts = SystemFontCollection() if fonts is None else fonts
         if header is None or header.dual:
             raise ValueError("Only a file with EMF+ records alone can become a dual one")
+        check_device(metafile.header)
         self.source, self.header, self.as_windows = metafile, header, as_windows
         source = metafile.header
         self.recorder = Recorder(
@@ -297,7 +299,7 @@ class _Conversion:
             if data is not None:
                 payload = Payload.from_bytes(data, limits=self.player.limits)
                 if not payload.valid:
-                    raise ValueError("An EMF+ comment is damaged")
+                    raise FormatError("An EMF+ comment is damaged")
                 self.player.lent = False
                 for item in self.player.within_budget(payload.records):
                     self._play(item)

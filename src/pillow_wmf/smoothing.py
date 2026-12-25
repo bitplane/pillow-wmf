@@ -361,7 +361,7 @@ def gray_levels(runs, bold=(0, 0), window=None, covering=None) -> tuple[tuple[in
         _add_run(counts[row // GRAY_SAMPLES], start - base, stop - base, GRAY_SAMPLES)
     if across:
         columns = _added(dict(enumerate(zip(*counts.values(), strict=True))), across)
-        lines = zip(*(columns[column] for column in range(width)), strict=True)
+        lines = map(list, zip(*(columns[column] for column in range(width)), strict=True))
         counts = dict(zip(counts, lines, strict=True))
     if down:
         counts = _added(counts, down)

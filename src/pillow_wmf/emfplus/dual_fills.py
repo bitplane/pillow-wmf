@@ -329,6 +329,8 @@ class Fills(Canvas):
         if not pattern_level(color) or not state.clip.area.overlaps(box):
             return
         if isinstance(color, PatternInk):
+            if box[0] == box[2] or box[1] == box[3]:  # Too thin for a single pixel.
+                return
             with self._clip(state, box):
                 self._paint(color, state, box)
             return

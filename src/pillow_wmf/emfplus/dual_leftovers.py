@@ -23,7 +23,7 @@ from ..emf.fixed import (
     SetViewportOrgEx,
     SetWindowOrgEx,
 )
-from ..emf.records import Record
+from ..emf.records import Record, UnknownRecord
 from ..emf.variable import ExtSelectClipRgn
 from ..world import IDENTITY_TRANSFORM, MWT_IDENTITY, modified
 
@@ -53,6 +53,8 @@ class Leftovers:
 
     def after(self, kind: RecordType, record: Record) -> "Leftovers":
         """What is left after one more record of the program."""
+        if isinstance(record, UnknownRecord):  # Too short for what it says to be, so GDI doesn't play it.
+            return self
         match kind:
             case RecordType.SAVEDC:
                 return replace(self, saved=(*self.saved, self))

@@ -210,7 +210,7 @@ class _Records(_Replayed, GdiRecords):
         gdi.set_brush_origin(*self.origin)
         self.font = gdi.create_font(FONT)
         gdi.select_object(self.font)
-        box = frame_pixels(self.metafile.header)
+        box = (max(-(2**31), min(edge, 2**31 - 1)) for edge in frame_pixels(self.metafile.header))
         name = (self.metafile.header.description or "").encode("utf-16-le", "surrogatepass")
         begin = struct.pack("<II4iI", CommentIdentifier.PUBLIC, PublicComment.BEGINGROUP, *box, len(name) // 2)
         gdi.gdi_comment(begin + name)

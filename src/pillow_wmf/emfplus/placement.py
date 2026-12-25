@@ -6,6 +6,8 @@ source as well as the destination. GDI records get the destination less its
 last row and column, which GDI fits the picture frame to.
 """
 
+from math import isfinite
+
 from ..emf.file import Header
 from ..playback import PlaybackError
 from .image_geometry import Extent, without_last_pixel
@@ -56,4 +58,6 @@ def recorded_transform(header: Header, rect: Rect) -> Matrix:
         origin, size = source_axis(header, axis)
         scales.append(divide(rect[axis + 2] - rect[axis], sub(size, 1)))
         offsets.append(f32(rect[axis] - origin * scales[axis]))
+    if not all(map(isfinite, scales + offsets)):
+        raise PlaybackError("The EMF picture frame is too far away")
     return Matrix(scales[0], 0.0, 0.0, scales[1], *offsets)
