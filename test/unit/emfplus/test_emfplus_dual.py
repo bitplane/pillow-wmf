@@ -17,7 +17,8 @@ from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from pillow_wmf import FontCollection, Metafile, emf, render, wmf
 from pillow_wmf.emf.bitmaps import StretchDIBits
-from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
+from pillow_wmf.emf.fixed import CreateBrushIndirect, Rectangle, SelectObject, SelectPalette
+from pillow_wmf.emf.variable import Comment, CreatePalette, ExtCreateFontIndirectW, Polygon16, SetPaletteEntries
 from pillow_wmf.emfplus import Points, Recorder, dual
 from pillow_wmf.emfplus.brushes import (
     BlendColors,
@@ -199,7 +200,6 @@ def test_a_part_of_a_metafile_has_the_transform_of_the_points_of_the_program(nam
 @pytest.mark.parametrize(
     ("name", "message"),
     (
-        ("emf-palettes-unit", "that changes a palette"),
         ("emf-state-color-space-unit", "with a colour space"),
         ("emf-scan-bands-unit", "with SetDIBitsToDevice for more lines than its bitmap has"),
         ("emf-state-color-match-unit", "whose playback fails"),
@@ -219,13 +219,41 @@ def test_what_windows_plays_otherwise_in_a_metafile_becomes_pixels(name, message
 
 
 def test_many_metafiles_without_equal_records_become_pixels():
-    (path,) = COMPATIBILITY.rglob("emf-palettes-unit.emf")
+    (path,) = COMPATIBILITY.rglob("emf-state-color-space-unit.emf")
     recorder = large_recorder()
     for column in range(7):  # Each a file of its own.
         data = path.read_bytes() + bytes(4 * column)
         recorder.draw_image(MetafileImage(MetafileType.EMF, data), (56 * column, 0, 52, 360))
     assert len(stored(recorder)) >= 7
     assert apart(recorder, 401) < 6  # The patterns of a brush differ.
+
+
+def test_the_colors_of_palettes_in_a_metafile_are_in_its_brushes():
+    colors = ((255, 0, 0, 0), (0, 160, 0, 0))
+    changed = ((128, 0, 128, 0),)
+    records = (
+        CreatePalette(1, colors),
+        CreatePalette(2, colors),
+        SelectPalette(1),
+        CreateBrushIndirect(1, 0, 0x1000001, 0),  # In the place of the first palette, as Windows allows.
+        SelectObject(1),
+        SetPaletteEntries(1, 1, changed),
+        SelectPalette(2),
+        SetPaletteEntries(2, 1, changed),
+        CreateBrushIndirect(3, 0, 0x1000001, 0),
+        SelectObject(3),
+        Rectangle(0, 0, 40, 40),
+    )
+    recorder = Recorder(dual=True, as_windows=True)
+    content = Metafile.build(records, bounds=(0, 0, 40, 40), frame=(0, 0, 1000, 1000))
+    recorder.draw_image(MetafileImage(MetafileType.EMF, content.to_bytes()), (0, 0, 50, 50))
+    file = Metafile.from_bytes(recorder.to_bytes())
+    assert not [record for record in file.records if isinstance(record, CreatePalette | SelectPalette)]
+    brushes = [record for record in file.records if isinstance(record, CreateBrushIndirect)]
+    assert [brush.color for brush in brushes] == [160 << 8, 0x800080]
+    (update,) = (record for record in file.records if isinstance(record, SetPaletteEntries))
+    assert (update.object_index, update.entries) == (brushes[0].object_index, changed)
+    assert (file.records[-1].entries, file.header.palette_count) == (changed, 1)
 
 
 def pictures(recorder, *playbacks, size=(100, 100)):
@@ -1153,6 +1181,15 @@ def test_half_transparent_text_in_a_metafile_has_records():
     recorder = Recorder(dual=True)
     recorder.draw_image(image, (0, 0, 100, 100))
     assert recorder.metafile().records
+
+
+def test_white_in_a_metafile_has_a_brush_of_its_own():
+    inner = Recorder()
+    inner.fill_rectangles(0xFFFFFFFF, [(0, 0, 40, 40)])
+    recorder = Recorder(dual=True, as_windows=True)
+    recorder.draw_image(MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes()), (0, 0, 100, 100))
+    colors = [record.color for record in recorder.metafile().records if isinstance(record, CreateBrushIndirect)]
+    assert colors == [0xFFFFFF]
 
 
 def extra(*names):

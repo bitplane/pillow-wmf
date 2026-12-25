@@ -71,7 +71,7 @@ from ..constants import (
 from ..dib_header import RUNS, DIBHeader, dib_header
 from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure, circle_box
 from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
-from ..gdi import Call, Handle, InvalidOperation, UnsupportedOperation
+from ..gdi import Call, Handle, InvalidOperation, PaletteUpdate, UnsupportedOperation
 from ..limits import (
     DEFAULT_MAX_BITMAP_PIXELS,
     DEFAULT_MAX_GEOMETRY_POINTS,
@@ -513,6 +513,14 @@ class Recorder(TraceContext):
             self._budget.grow(len(record.to_bytes()))
             self.records.append(record)
         return self._as_windows
+
+    def set_entries_of(self, handle: Handle, update: PaletteUpdate) -> None:
+        """What GDI writes for SetPaletteEntries with an object of the file that isn't a palette. The call fails."""
+        slot = self._object(self._state, handle).slot
+        if self._as_windows and slot is not None:
+            self.copy_record(variable.SetPaletteEntries(slot, update.start, self._entries(update)))
+            self._state = self._state.snapshot()
+            self._collect(self._state, update.entries)
 
     def prepare(self, call: Call):
         token = super().prepare(call)
@@ -2339,13 +2347,18 @@ class Recorder(TraceContext):
             frame.append(max(-1 << 31, min(edge, (1 << 31) - 1)))
         return tuple(frame)
 
+    @property
+    def palette_colors(self) -> tuple:
+        """The entries of all palettes, which the last record has."""
+        return tuple(self._state.file.colours)
+
     def metafile(self, *, frame: Rect | None = None, description: str | None = None) -> Metafile:
         saves = len(self._saved)
         result = Metafile.build(
             (
                 *self.records,
                 *((fixed.RestoreDC(-saves),) if saves else ()),  # Closing the DC undoes the saves it still holds.
-                variable.Eof(tuple(self._state.file.colours)),
+                variable.Eof(self.palette_colors),
             ),
             bounds=self.bounds,
             frame=self.frame() if frame is None else frame,

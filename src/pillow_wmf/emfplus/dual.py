@@ -601,6 +601,7 @@ class Fallback:
         """
         before = self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within
         self.within = player
+        self._made = True  # GDI+ creates a white brush here, too.
         self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
         self.started, self.saves, self._font, self.left = False, 0, None, Leftovers()
         self._load = player.images.pixels  # GDI+ decodes images again to play them.
@@ -2497,16 +2498,17 @@ class _Conversion:
             drawn = old if drawn is None else (*map(min, old[:2], drawn[:2]), *map(max, old[2:], drawn[2:]))
         made = self.writer.metafile(bounds=drawn, frame=source.frame)
         first = Comment(Payload((replace(self.header, dual=True),)).to_bytes())
+        end = replace(made.records[-1], entries=self.recorder.palette_colors)
+        added = sum(len(record.to_bytes()) for record in (*rest, end)) - len(made.records[-1].to_bytes())
         header = replace(
             source,
             bounds=drawn,
-            size=made.header.size - made.header.record_size + source.record_size + sum(len(r.to_bytes()) for r in rest),
+            size=made.header.size - made.header.record_size + source.record_size + added,
             record_count=made.header.record_count + len(rest),
             handle_count=made.header.handle_count,
+            palette_count=len(end.entries),
         )
-        return replace(
-            made, header=header, records=(first, *made.records[1:-1], *rest, made.records[-1]), byte_count=header.size
-        )
+        return replace(made, header=header, records=(first, *made.records[1:-1], *rest, end), byte_count=header.size)
 
 
 def dual(
