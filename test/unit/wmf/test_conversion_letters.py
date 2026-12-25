@@ -228,6 +228,21 @@ def test_an_outlined_letter_keeps_strokes_thinner_than_a_pixel(make, fonts, heig
     assert outlined >= letters
 
 
+@pytest.mark.parametrize(
+    "pen",
+    [{"style": 0x10002, "width": 9}, {"style": 0x10000, "width": 9, "brush_style": 2, "hatch": 4}],
+    ids=["dotted", "hatched"],
+)
+def test_the_pen_of_the_picture_does_not_stroke_an_outlined_letter(make, script, fonts, pen):
+    chosen = script["ext_pen"](index=2, **pen)
+    plain, result = (
+        wmf.from_emf(make("שΔק", *pens, font={"height": -5}, advances=(6, 6, 6)), fonts=fonts, embed=False)
+        for pens in ((), chosen)
+    )
+    assert any(type(record) is wmf_variable.Polyline for record in result.records)
+    assert drawn(result, fonts) == drawn(plain, fonts)
+
+
 def box(left, top, right, bottom, width):
     outer = [(left, top), (right, top), (right, bottom), (left, bottom)]
     left, top, right, bottom = left + width, top + width, right - width, bottom - width
