@@ -12,8 +12,6 @@ import pillow_wmf
 from pillow_wmf import emf, emfplus, wmf
 
 PACKAGES = (pillow_wmf, wmf, emf, emfplus)
-# Users pass these on: the methods are for the text engines.
-FONTS = {"FontCollection", "SystemFontCollection", "FontFace", "BitmapFontFace", "StyledFace"}
 
 
 def typing_blocks(path):
@@ -58,7 +56,7 @@ def test_public_names_have_types(package):
     found = {}
     for name in package.__all__:
         value = getattr(package, name)
-        if inspect.isclass(value) and name not in FONTS:
+        if inspect.isclass(value):
             called = functions(value)
         else:
             called = (value,) if inspect.isfunction(value) else ()

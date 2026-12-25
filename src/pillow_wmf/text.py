@@ -1,7 +1,7 @@
 """Explicit font selection, encoding policy and linked glyph runs."""
 
 import logging
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -39,6 +39,7 @@ from .font_weight import mapper_slant_cost, mapper_weight_cost, usual_place
 from .glyph import Glyph
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
+from .numeric import Linear, Number, Scale
 from .objects import EncodedFaceName, FontRequest, FormatFont
 from .raster_font import RasterFont
 from .text_encoding import (
@@ -53,6 +54,8 @@ from .text_encoding import (
     private_use,
 )
 from .wingdings import decode_wingdings
+
+type TextFace = FontFace | BitmapFontFace
 
 logger = logging.getLogger("pillow_wmf")
 
@@ -223,7 +226,7 @@ def _nearest(faces, weight, italic) -> "FontFace | BitmapFontFace":
     return _made(faces[min(faces, key=cost)])
 
 
-def _made(face) -> "FontFace | BitmapFontFace":
+def _made(face) -> TextFace:
     return face.face if isinstance(face, StyledFace) else face
 
 
@@ -285,7 +288,7 @@ class FontCollection:
 
     def __init__(
         self,
-        faces: Iterable[FontFace | BitmapFontFace] = (),
+        faces: Iterable[TextFace] = (),
         *,
         ansi_codepage: int = 1252,
         oem_codepage: int = 437,
@@ -331,7 +334,17 @@ class FontCollection:
         if default_font is not None and self.supplied_face(default_font) is None:
             raise ValueError(f"Invalid default font: {self.face_name(default_font)!r} is not supplied")
 
-    def realize(self, request, face, scale, *, advanced=False, aspect=1, compatible=False, reflect=None):
+    def realize(
+        self,
+        request: FontRequest,
+        face: TextFace,
+        scale: Scale,
+        *,
+        advanced: bool | Linear = False,
+        aspect: Number = 1,
+        compatible: bool = False,
+        reflect: tuple[int, int] | None = None,
+    ) -> "FontRun":
         """Realize ``face``; ``compatible`` keeps a vector face's GM_COMPATIBLE aspect under a world transform.
 
         ``reflect`` holds the signs ``(x, y)`` a vector face's strokes take on the device.
@@ -386,7 +399,9 @@ class FontCollection:
             control_fallback = FontRun(raw, raw_links)
         return FontRun(primary, linked, control_fallback)
 
-    def nearest_strikes(self, request, face, scale, *, square=False):
+    def nearest_strikes(
+        self, request: FontRequest, face: BitmapFontFace, scale: Scale, *, square: bool = False
+    ) -> BitmapFontFace | None:
         """The raster face of ``face``'s family whose strikes, weight and slant GDI's mapper costs least, or None.
 
         ``square`` leaves only strikes of the display's square aspect, as
@@ -419,7 +434,7 @@ class FontCollection:
                 faces.append(self._facing(request, fallback))
         return faces
 
-    def fallback_faces(self, request, face, characters):
+    def fallback_faces(self, request: FontRequest, face: TextFace, characters: Iterable[str]) -> Sequence[TextFace]:
         """The faces to try, in order, for ``characters`` that an outline ``face`` lacks. A symbol face takes none."""
         return () if face.symbol else self._linked_faces(request, face)
 
@@ -506,14 +521,23 @@ class FontCollection:
         return realized
 
     def layout_font(
-        self, request, face, scale, *, characters=None, advanced=False, aspect=1, compatible=False, reflect=None
-    ):
+        self,
+        request: FontRequest,
+        face: TextFace,
+        scale: Scale,
+        *,
+        characters: Iterable[str] | None = None,
+        advanced: bool | Linear = False,
+        aspect: Number = 1,
+        compatible: bool = False,
+        reflect: tuple[int, int] | None = None,
+    ) -> "FontRun":
         """Prepare a run; controlled fonts never depend on host discovery."""
         return self.realize(
             request, face, scale, advanced=advanced, aspect=aspect, compatible=compatible, reflect=reflect
         )
 
-    def resolve(self, request, *, outline=False, scale=None):
+    def resolve(self, request: FontRequest | None, *, outline: bool = False, scale: Scale | None = None) -> TextFace:
         """The face drawing ``request``; ``outline`` when the transform rules out a raster face.
 
         ``scale`` is the device pixels of a logical unit, across and down;
@@ -531,7 +555,7 @@ class FontCollection:
             self._report(request, face, missing.reason)
             return face
 
-    def supplied_face(self, request, *, outline=False):
+    def supplied_face(self, request: FontRequest | None, *, outline: bool = False) -> TextFace | None:
         """The face ``resolve`` draws ``request`` with, where the collection has the requested family.
 
         None where it lacks the family, or the face Windows would substitute for it, and another stands in.
@@ -542,7 +566,7 @@ class FontCollection:
             return None
 
     @property
-    def device_default_font(self):
+    def device_default_font(self) -> FontRequest:
         """The stock font DEVICE_DEFAULT_FONT, which an EMF starts with: the configured default, else System."""
         return self.default_font if self.default_font is not None else STOCK_FONTS[DEVICE_DEFAULT_FONT]
 
@@ -552,7 +576,7 @@ class FontCollection:
             return request
         return self.default_font if self.default_font is not None else DEFAULT_FONT
 
-    def realized_request(self, request):
+    def realized_request(self, request: FontRequest) -> FontRequest:
         """The font GDI realizes for a selected one.
 
         Under OUT_PS_ONLY_PRECIS GDI realizes the requested family only where
@@ -564,12 +588,12 @@ class FontCollection:
         ps_only = request.out_precision == OUT_PS_ONLY_PRECIS and not isinstance(request, StockFont)
         return DEFAULT_FONT if ps_only and not self.has_postscript_family(request) else request
 
-    def has_postscript_family(self, request):
+    def has_postscript_family(self, request: FontRequest) -> bool:
         """Whether the collection's faces of the requested family have PostScript (CFF) outlines."""
         faces = self._family_faces(self._aliased(self.face_name(request)))
         return any(face.outline and not face.truetype for face in faces.values())
 
-    def raster_default(self, request, scale):
+    def raster_default(self, request: FontRequest, scale: Scale) -> tuple[str, BitmapFontFace | None] | None:
         """The raster face Windows' mapper draws a missing family in, and the collection's face of it; or None.
 
         Unless the request's weight is exactly that of a default face's style,
@@ -694,17 +718,17 @@ class FontCollection:
         if drawn is not None and record not in drawn:
             drawn.append(record)
 
-    def report_missing(self, request, face):
+    def report_missing(self, request: FontRequest, face: TextFace) -> None:
         """A face lacks characters that are drawn with its glyph 0. That is no substitution in supplied fonts."""
 
-    def report_unshaped(self, request, face, lack):
+    def report_unshaped(self, request: FontRequest, face: TextFace, lack: str) -> None:
         """Record that a face draws its own letters or digits of a script, where Windows takes another's for its lack."""
         self._report(request, face, f"{lack}; Windows draws another font")
 
-    def report_fallback(self, request, face):
+    def report_fallback(self, request: FontRequest, face: TextFace) -> None:
         """Another face draws characters that the requested one lacks. Supplied fonts choose that themselves."""
 
-    def installed_face(self, family, request):
+    def installed_face(self, family: str, request: FontRequest) -> FontFace | None:
         """The outline face of a family by its name, in the style nearest to a request, or None.
 
         Aliases apply, but no other family stands in.
@@ -712,11 +736,11 @@ class FontCollection:
         face = self._select_face((self._aliased(family), request.weight or 400, bool(request.italic)))
         return face if face and face.outline else None
 
-    def covering_face(self, request, codepoint):
+    def covering_face(self, request: FontRequest, codepoint: int) -> FontFace | None:
         """A face for a character where Windows' own fallback finds none. Supplied fonts have none."""
         return None
 
-    def letter_fallback(self, request, face, codepoint):
+    def letter_fallback(self, request: FontRequest, face: FontFace, codepoint: int) -> tuple[str, TextFace] | None:
         """The family and face the language pack turns to for a character that an outline ``face`` lacks, or None.
 
         Windows' own is taken even without the character, which it then draws as its missing glyph unless
@@ -746,7 +770,7 @@ class FontCollection:
         substitute = self._aliased(self._substitute(request))
         return self._select_face((substitute, request.weight or 400, bool(request.italic))) or self._stand_in("")
 
-    def arabic_fallback(self, request, characters, face):
+    def arabic_fallback(self, request: FontRequest, characters: str, face: TextFace) -> TextFace | None:
         """The face that draws Arabic text the selected face cannot, or None to draw its nominal glyphs.
 
         ``request`` names the face Uniscribe falls back to; ``characters``
@@ -763,7 +787,7 @@ class FontCollection:
             return self._stand_in(family)
         return None
 
-    def symbolic(self, face):
+    def symbolic(self, face: TextFace) -> bool:
         """Whether the face's characters are symbol codes, not text."""
         return face.symbol or face is self._wingdings_face
 
@@ -932,7 +956,7 @@ class FontCollection:
         family = self.face_name(request)
         return 2 if family.casefold() == "symbol" and request.charset != 254 else request.charset
 
-    def face_name(self, request):
+    def face_name(self, request: FontRequest) -> str:
         """Resolve a logical name, or a legacy name in this ANSI environment."""
         name = request.face_name
         if isinstance(name, str):
@@ -954,10 +978,10 @@ class FontCollection:
         # Charsets Windows does not define decode as the substitute's first charset.
         raise ValueError(f"Charset {charset} has no code page")
 
-    def decode(self, request, face, data):
+    def decode(self, request: FontRequest, face: TextFace, data: bytes) -> str:
         return self.decode_run(request, face, data).text
 
-    def decode_run(self, request, face, data):
+    def decode_run(self, request: FontRequest, face: TextFace, data: bytes) -> DecodedText:
         """The characters that select the face's glyphs: symbol codes on a symbol face, else Unicode text."""
         if not (face.outline or face.symbol):
             # The realized face's charset decodes the text.
@@ -968,7 +992,7 @@ class FontCollection:
         decoded = decode_codepage(data, self._encoding_for(charset)[0])
         return replace(decoded, text=self.symbol_text(face, decoded.text)) if self.symbolic(face) else decoded
 
-    def symbol_text(self, face, text):
+    def symbol_text(self, face: TextFace, text: str) -> str:
         """Characters as a symbol face's own: codes below U+0100 reach the glyphs at U+F000-U+F0FF."""
         if face is not self._wingdings_face:
             return "".join(chr(0xF000 | ord(c)) if ord(c) < 0x100 else c for c in text)
@@ -978,7 +1002,7 @@ class FontCollection:
             characters.append(decode_wingdings(bytes(ord(c) & 0xFF for c in run)) if symbols else run)
         return "".join(characters)
 
-    def recorded_text(self, request, face, data):
+    def recorded_text(self, request: FontRequest, face: TextFace, data: bytes) -> str:
         """The Unicode text a metafile records for ANSI bytes: the code page's, not the face's, on a symbol face."""
         if self.symbolic(face):
             return decode_codepage(data, UTF8_CODEPAGE if self._charset(request) == 254 else SYMBOL_CODEPAGE).text
