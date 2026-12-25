@@ -197,6 +197,8 @@ class _Block(ShapedLines):
             if line.narrowed < end:
                 glyphs = self._narrowed(glyphs, shaped.clusters[max(line.narrowed, start)] - shaped.clusters[start])
             glyph_run, moved, short, shift = self._glyph_run(run.font, placed, part, first, y, glyphs, cuts, keys)
+            clusters = [index - shaped.clusters[start] for index in shaped.clusters[start:end]]
+            _name(glyph_run, self.characters[start:end], clusters)
             shifted = shifted or shift
             drawn += glyph_run
             if styles:
@@ -206,7 +208,9 @@ class _Block(ShapedLines):
             glyphs, advances = self.ellipsis
             keys = [(at + 1, at + 2) for at in self.hotkeys if at + 1 < len(glyphs)]
             dots = Glyphs(glyphs, advances)
-            yield from self._glyph_run(self.font, placed, main, placed.ellipsis, y, dots, [], keys)[0]
+            glyph_run = self._glyph_run(self.font, placed, main, placed.ellipsis, y, dots, [], keys)[0]
+            _name(glyph_run, "\u2026" if len(glyphs) == 1 else "." * len(glyphs), range(len(glyphs)))
+            yield from glyph_run
 
     def _part(self, line: Line, at: int, level: int, parts: list[_Part]) -> _Part:
         """What the characters of a run on a line are in. ``parts`` are those around the run before."""
@@ -374,17 +378,22 @@ class _Block(ShapedLines):
             offsets = font.side_by_side(run, offsets)
         if not (offsets and any(map(any, offsets))):
             offsets = None
+        track = None
         if backward:
+            if offsets:  # The left end of the text is where it would be without them.
+                track = self._backward(font, points, glyphs, None, as_path=as_path, upright=run.upright)
             points = self._backward(font, points, glyphs, offsets, as_path=as_path, upright=run.upright)
         elif offsets:
             points = [self._shifted(point, offset) for point, offset in zip(points, offsets, strict=True)]
         if not as_path:
             points = self.matrix.transform(points)
+            track = track and self.matrix.transform(track)
+        track = track or points
         if run.upright:
             points = font.hung(run, points, as_path=as_path)
         shown = [at for at in range(len(glyphs)) if at not in hidden]
         placed = text.placed(tuple(glyphs[at] for at in shown), [points[at] for at in shown])
-        placed.backward = backward
+        placed.backward, placed.track, placed.every = backward, track, glyphs
         drawn: list[Drawn] = [placed]
         rules, places = [], list(accumulate(span.advances, initial=0)) if keys else []
         for at, stop in keys:
@@ -649,6 +658,13 @@ class _Block(ShapedLines):
             elif number + 1 < len(blanks) and letters[number + 1] and not blanks[number + 1]:
                 widths[at] += each + (pixel if wider > 0 else 0)
                 wider -= 1
+
+
+def _name(drawn: Sequence[Drawn], characters: str, clusters: Sequence[int]) -> None:
+    """Note which characters glyphs are for."""
+    for item in drawn:
+        if isinstance(item, PlacedText):
+            item.characters, item.clusters = characters, clusters
 
 
 # Painting

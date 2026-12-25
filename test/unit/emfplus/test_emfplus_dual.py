@@ -13,9 +13,9 @@ from pathlib import Path as FilePath
 import pytest
 from PIL import Image, ImageChops, ImageFilter
 
-from pillow_wmf import Metafile, emf, render
+from pillow_wmf import FontCollection, Metafile, emf, render
 from pillow_wmf.emf.bitmaps import StretchDIBits
-from pillow_wmf.emf.variable import Comment, Polygon16
+from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
 from pillow_wmf.emfplus import Recorder, dual
 from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, SolidBrush
 from pillow_wmf.emfplus.constants import (
@@ -48,6 +48,20 @@ from pillow_wmf.mapping import ReferenceDevice
 
 RECORDINGS = FilePath(__file__).resolve().parent / "recordings"
 COMPATIBILITY = FilePath(__file__).resolve().parents[2] / "compatibility"
+FONTS = FontCollection(
+    FontFace.from_path(FilePath(__file__).resolve().parents[2] / "fonts" / name)
+    for name in (
+        "arabic.ttf",
+        "cff.otf",
+        "devanagari.ttf",
+        "hebrew.ttf",
+        "kerning.ttf",
+        "marks.ttf",
+        "symbols.ttf",
+        "upright-mark-heights.ttf",
+        "upright.ttf",
+    )
+)
 NAMES = sorted(path.stem for path in (RECORDINGS / "dual").glob("*.emf"))
 # The dither of half-transparent shapes moves on through all that a process draws, so a file starts anywhere in it.
 STARTS = {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1} | {
@@ -119,7 +133,7 @@ def test_the_records_are_those_of_windows(name, monkeypatch):
     windows = Metafile.from_bytes((RECORDINGS / "dual" / f"{name}.emf").read_bytes())
     alone = RECORDINGS / f"{name}.emf"
     source = Metafile.from_bytes(alone.read_bytes()) if alone.exists() else without_gdi(windows)
-    ours = dual(source, as_windows=True)
+    ours = dual(source, fonts=FONTS if name.startswith("text-shaped") else None, as_windows=True)
     assert list(map(cleaned, ours.records)) == list(map(cleaned, windows.records))
     assert ours.header == windows.header
 
@@ -309,9 +323,9 @@ def test_what_gdi_plus_skips_or_draws_with_rare_records_has_a_dual_file(name):
 
 
 @pytest.mark.parametrize("name", ("text-refused", "records-unknown-modes"))
-def test_text_with_an_unknown_hint_is_refused(name):
-    with pytest.raises(UnsupportedOperation, match="unknown rendering hint"):
-        dual(sheet(name))
+def test_text_with_an_unknown_hint_has_the_quality_that_windows_writes(name):
+    fonts = [record for record in dual(sheet(name)).records if isinstance(record, ExtCreateFontIndirectW)]
+    assert any(record.font.quality == 3 for record in fonts)  # Not smoothed.
 
 
 def test_a_compressed_metafile_is_refused():
@@ -345,12 +359,6 @@ def rectangle(content):
     (
         (lambda recorder: turned_image(recorder, (1.0, 2.0, -2.0, 1.0, 50.0, 0.0)), "turned by 45 to 90 degrees"),
         (lambda recorder: recorder.draw_image(BITMAP, (0, 0, 21, 20), (-1, 0, 3, 1)), "starts before its first pixel"),
-        (
-            lambda recorder: recorder.draw_string(
-                "A", Font(20.0, 2, 0, "Arial"), (0, 0, 50, 50), RED, StringFormat(flags=2)
-            ),
-            "vertical text",
-        ),
         (metafile_image(rectangle, ((0, 0), (20, 5), (-5, 20))), "a metafile that is turned or mirrored"),
         (metafile_image(rectangle, ((20, 0), (0, 0), (20, 20))), "a metafile that is turned or mirrored"),
     ),
@@ -461,3 +469,90 @@ def test_a_damaged_terminal_clip_hides_what_follows(playback):
     image = Image.open(BytesIO(dual(sheet("records-terminal-clips")).to_bytes()))
     image.load(playback=playback, size=(128, 128))
     assert [image.convert("RGB").getpixel((90, y)) for y in (57, 121)] == [(255, 255, 255)] * 2
+
+
+def drawn(draw, family="Liberation Sans", fonts=None, **format):
+    """The dual file of a recording, and its text, fonts and lines in GDI records."""
+    recorder = Recorder(dual=True, fonts=fonts)
+    draw(recorder, Font(20.0, UnitType.PIXEL, 0, family), StringFormat(**format))
+    metafile = recorder.metafile()
+    kinds = emf.text.ExtTextOutW, emf.variable.ExtCreateFontIndirectW
+    return metafile, *([record for record in metafile.records if isinstance(record, kind)] for kind in kinds)
+
+
+def halves(metafile, size=(120, 120)):
+    images = []
+    for playback in ("gdi+", "gdi"):
+        with Image.open(BytesIO(metafile.to_bytes())) as image:
+            image.load(playback=playback, background="white", fonts=FONTS)
+            images.append(image.convert("L").crop((0, 0, *size)))
+    return images
+
+
+@pytest.mark.parametrize("scale", ((-1.0, 1.0), (1.0, -1.0)))
+def test_mirrored_text_is_mirrored_in_both_halves(scale):
+    """Windows' own records turn it by 180 degrees."""
+
+    def draw(recorder, font, format):
+        recorder.translate_world_transform(60.0, 60.0)
+        recorder.scale_world_transform(*scale)
+        recorder.draw_string("FL", font, (0, 0, 0, 0), 0xFF000000, format)
+
+    metafile, texts, _ = drawn(draw)
+    assert texts
+    images = halves(metafile)
+    boxes = [image.point(lambda level: 255 * (level < 128)).getbbox() for image in images]
+    assert all(abs(one - other) <= 1 for one, other in zip(*boxes, strict=True))
+
+
+def test_a_line_under_text_goes_through_the_transform():
+    def draw(recorder, font, format):
+        recorder.translate_world_transform(30.0, 40.0)
+        recorder.scale_world_transform(0.5, 0.5)
+        recorder.draw_string("FL", replace(font, style=4, em_size=40.0), (0, 0, 0, 0), 0xFF000000, format)
+
+    metafile, (text,), _ = drawn(draw)
+    (line,) = (record for record in metafile.records if isinstance(record, emf.variable.Polyline16))
+    (left, y), (right, end) = ((x / 16, y / 16) for x, y in line.points)
+    assert text.y <= y == end < text.y + 4
+    assert abs(left - text.x) < 1 and right > text.x + 20
+
+
+def test_clusters_are_on_their_own_where_a_glyph_is_off_the_line():
+    def draw(text):
+        return lambda recorder, font, format: recorder.draw_string(text, font, (0, 0, 0, 0), 0xFF000000, format)
+
+    _, texts, _ = drawn(draw("aa"), "Pillow WMF Marks", FONTS)
+    assert [text.chars for text in texts] == [2]
+    _, texts, _ = drawn(draw("a\u0323aa"), "Pillow WMF Marks", FONTS)
+    assert [text.chars for text in texts] == [2, 1, 1]
+
+
+@pytest.mark.parametrize(
+    ("family", "charset"), (("Pillow WMF Symbols", 2), ("Pillow WMF CFF", 1), ("Pillow WMF Kerning", 0))
+)
+def test_a_font_has_the_character_set_of_its_kind(family, charset):
+    def draw(recorder, font, format):
+        recorder.draw_string("AB", font, (0, 0, 0, 0), 0xFF000000, format)
+
+    _, _, (font,) = drawn(draw, family, FONTS)
+    assert font.font.charset == charset
+
+
+def test_text_without_ink_has_no_records():
+    def draw(recorder, font, format):
+        recorder.draw_string("  ", font, (0, 0, 0, 0), 0xFF000000, format)
+
+    assert not drawn(draw)[1]
+
+
+def test_a_font_name_that_gdi_cannot_hold_is_refused():
+    """With the @ of upright text it has 32 characters, and Windows leaves the text out."""
+
+    def draw(recorder, font, format):
+        recorder.draw_string("\u3042", font, (0, 0, 0, 0), 0xFF000000, format)
+
+    family = "Pillow WMF Upright Mark Heights"
+    assert drawn(draw, family, FONTS)[1]
+    with pytest.raises(UnsupportedOperation, match="over 31 characters"):
+        drawn(draw, family, FONTS, flags=2)

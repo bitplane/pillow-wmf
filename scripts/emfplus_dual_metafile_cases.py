@@ -85,6 +85,18 @@ def sheets(each=10, many=40):
 SHEETS = {path.stem: path for path in sheets()}
 
 
+def texts():
+    """All other files with strings, at one scale only."""
+    for path in sorted(REFERENCES.glob("emf/emfplus-*.emf")):
+        if path.stem in SHEETS or "-up-2-5" in path.stem or path.stem.endswith("-down"):
+            continue
+        if constants.RecordType.DRAWSTRING in kinds(path)[1]:
+            yield path
+
+
+TEXTS = {path.stem: path for path in texts()}
+
+
 def placeable(source, box=(0, 0, 128, 128), inch=96):
     """A WMF with a header that gives it a size, if it has none."""
     if source.startswith(b"\xd7\xcd\xc6\x9a"):
@@ -183,6 +195,8 @@ def path_of(name):
         if path.suffix == ".wmf":
             path = IMAGES / path.name
             path.write_bytes(placeable(SHEETS[name].read_bytes()))
+    elif name in TEXTS:
+        path = TEXTS[name]
     elif name.startswith("plain:"):
         path = SHEETS[name[6:]]
     else:
@@ -302,6 +316,7 @@ SIMPLE = "solid-ff000000-ellipse-only"
 SHAPES, CLIPPED, BITMAPS, WINDOWS = "emf-shapes-unit", "emf-clip-regions-unit", "emf-dib-unit", "pie-wide-collapsed"
 
 case("held", *({"name": name} for name in SHEETS))(held)
+case("texts", *({"name": name} for name in TEXTS))(held)
 case(
     "made",
     *({"name": name} for name in MADE),
