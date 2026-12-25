@@ -32,6 +32,7 @@ from . import fixed, text, variable
 from .objects import FONT_EXTENSION, log_font
 from .recorder_base import RecorderBase
 from .recorder_bounds import box_around, clipped_box, common_box, pixel_at, pixels_within, united
+from .recorder_fineness import coarser, coarser_text, refined_point
 from .recorder_paths import follow_text
 from .recorder_state import EMPTY_BOX, RecordingState, Rect
 from .recorder_state_records import written_reading
@@ -91,6 +92,20 @@ class Texts(RecorderBase):
             data,
         )
 
+    def _own_page(self, state, a):
+        """The state and arguments of a text on the page as the WMF has it, whose units GDI rounds some widths to."""
+        fineness = state.mapping.fineness
+        if fineness == 1:
+            return state, a
+        made = not state.font_index & STOCK_OBJECT
+        texts, current = coarser_text(state.text_state, fineness, font=made), state.current
+        if current.logical is not None:
+            current = replace(current, logical=coarser(current.logical, fineness))
+        page = replace(state.mapping, fineness=1)
+        a = a | {key: a[key] // fineness for key in ("x", "y")}
+        a |= {key: coarser(a[key], fineness) for key in ("rectangle", "advances") if a.get(key)}
+        return replace(state.snapshot(), mapping=page, text_state=texts, current=current), a
+
     def _as_replayed(self, state, a, drawn, units, advances):
         """The options and advances with which a replay, which is in GM_ADVANCED, places the letters as they are
         ``drawn``, and its layout, if it is known."""
@@ -117,7 +132,8 @@ class Texts(RecorderBase):
                 return context.prepare_text(a | {"options": options | more, "advances": advances}, cutting=False)[0]
 
             step = 2 if options & ETO_PDY else 1
-            return given | more, *fitted_advances(drawn, replay, advances, pixels, step=step)
+            near = 1 if state.mapping.fineness == 1 else 0  # A page is made finer to have the letters right.
+            return given | more, *fitted_advances(drawn, replay, advances, pixels, step=step, near=near)
 
         packed_again = context.language_pack_draws(a) and not packed
         found = replayed(ETO_IGNORELANGUAGE if packed_again else 0)
@@ -354,16 +370,22 @@ class Texts(RecorderBase):
             return
         if options & ETO_PDY and not advances:
             return  # The call fails.
-        units, advances, box, position, fixed_position, borrowed = self._text_context(state).measure_text(
-            a, as_windows=self._as_windows, spaced=self._as_drawn
+        own, own_a = self._own_page(state, a)
+        units, advances, box, position, fixed_position, borrowed = self._text_context(own).measure_text(
+            own_a, as_windows=self._as_windows, spaced=self._as_drawn
         )
+        fineness = state.mapping.fineness
+        advances, position = tuple(value * fineness for value in advances), refined_point(position, fineness)
         end, instead = position, None
         if self._as_drawn and advances and state.mapping.graphics_mode == GM_COMPATIBLE:
-            drawn, _ = self._text_context(state).prepare_text(a, cutting=False)
-            position, fixed_position = drawn.position, drawn.fixed_position
+            drawn, _ = self._text_context(own).prepare_text(own_a, cutting=False)
+            position, fixed_position = refined_point(drawn.position, fineness), drawn.fixed_position
             options, advances, layout = self._as_replayed(state, a, drawn, units, advances)
             if layout is not None:
                 end = layout.position
+                if max(map(abs, state.mapping.linear_scale)) > 1:
+                    # Between units larger than a pixel no advance puts some letters where they are.
+                    self._fine_enough(state, not 1 <= strays(drawn, layout, ends=False) < float("inf"))
                 missed = strays(drawn, layout)
                 if missed > ASTRAY:
                     instead = self._on_plain_page(state, a, drawn, units, advances, missed)

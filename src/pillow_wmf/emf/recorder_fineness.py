@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from ..gdi import Call
 from ..objects import RegionGeometry
+from ..raster_state import TextState
 
 # What calls count in logical units. A source is only in them if it is the picture itself.
 _PLACES = frozenset(
@@ -67,6 +68,25 @@ def refined(call: Call, fineness: int) -> dict:
         font = font.to_gdi(name) if hasattr(font, "to_gdi") else font
         a["font"] = replace(font, height=font.height * fineness, width=font.width * fineness)
     return a
+
+
+def refined_point(point, fineness: int):
+    return point and (point[0] * fineness, point[1] * fineness)
+
+
+def coarser(values, fineness: int) -> tuple:
+    """What a refined call has, in the units of the WMF."""
+    return tuple(value // fineness for value in values)
+
+
+def coarser_text(texts: TextState, fineness: int, *, font: bool) -> TextState:
+    """What refined calls set for text, in the units of the WMF. The ``font`` is only refined if a call made it."""
+    count, extra = texts.justification
+    request = texts.font
+    if font and request is not None:
+        request = replace(request, height=request.height // fineness, width=request.width // fineness)
+    extras = {"character_extra": texts.character_extra // fineness, "justification": (count, extra // fineness)}
+    return replace(texts, font=request, **extras)
 
 
 def refined_region(geometry: RegionGeometry, fineness: int) -> RegionGeometry:

@@ -25,6 +25,7 @@ from ..trace import TraceContext
 from . import fixed, text, variable
 from .dib import recorded_dib
 from .recorder_bounds import clipped_box, region_pixels, united
+from .recorder_boxes import finer_page
 from .recorder_fineness import refined
 from .recorder_paths import follow_path
 from .recorder_state import RecordedObject, RecordingState, Rect
@@ -136,7 +137,7 @@ class RecorderBase(TraceContext):
         self.played = IDENTITY_TRANSFORM  # From the recording device to the pixels that the picture is made for.
         # How much larger than those pixels the frame is. The page is written that much larger, unless a mode sets it.
         self.stretch = (1, 1)
-        self.needed = 1  # The fineness of a page on which each box is drawn as it was, if this one's isn't enough.
+        self.needed = 1  # The fineness of a page that has boxes and texts as they were, if this one's isn't enough.
         # The size, in pixels of the device, of those that a WMF counts its viewport, clip regions and SetDibToDev in.
         self.picture_pixel = (1, 1)
         self.ground = None  # What a WMF that is converted has drawn, for its copies of that.
@@ -376,6 +377,10 @@ class RecorderBase(TraceContext):
     def _stretched(self, state: RecordingState) -> bool:
         """Whether the page is written with other extents, which one in millimetres or inches is not."""
         return not self.stretch == state.mapping.pixel == (1, 1) and not state.mapping.upward
+
+    def _fine_enough(self, state, fine: bool) -> None:
+        if not fine:
+            self.needed = max(self.needed, state.mapping.fineness * finer_page(state))
 
     def _written_extents(self, state: RecordingState) -> tuple[tuple[int, int], tuple[int, int]]:
         """The extents of the page, in units so fine that the viewport can be a part of a pixel larger."""

@@ -16,8 +16,8 @@ ROUNDS = 3
 MAX_CHARACTERS = 256
 
 
-def fitted_advances(drawn, replay, advances, pixels, *, step=1):
-    """``advances``, or others if those put a letter more than a pixel away from where it is ``drawn``, and their layout.
+def fitted_advances(drawn, replay, advances, pixels, *, step=1, near=1):
+    """``advances``, or others if those put a letter more than ``near`` pixels from where it is ``drawn``, and their layout.
 
     ``replay`` lays the text out by advances; a unit of them is about ``pixels`` long. With a ``step`` of 2 each is
     followed by its rise, which stays.
@@ -26,7 +26,7 @@ def fitted_advances(drawn, replay, advances, pixels, *, step=1):
     drawn = _in_order(drawn, layout)
     # Where the blank ones are right as well there is no need to look which show, for which they'd have to be drawn.
     if not drawn.glyphs or any(
-        _score(_misses(_places(drawn, blank=blank), _places(layout, blank=blank)))[0] <= 1 for blank in (True, False)
+        _score(_misses(_places(drawn, blank=blank), _places(layout, blank=blank)))[0] <= near for blank in (True, False)
     ):
         return advances, layout
     count = len(advances) // step

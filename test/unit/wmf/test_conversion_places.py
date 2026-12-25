@@ -124,6 +124,10 @@ TO_EMF = {
         b"{a",
         {"page": READ_BACKWARDS, "font": {"charset": 177, "face_name": "Pillow WMF Hebrew Raster"}},
     ),
+    "letters-between-the-units-of-a-coarse-page": (
+        b"\xe4\xe5",
+        {"page": {"window": (107, 80), "viewport": SIZE}, "alignment": 20, "font": {"charset": 255}},
+    ),
     "font-without-outlines-whose-letters-are-turned": (
         b"gl",
         {"page": FINE, "opaque": True, "font": {"orientation": 300, "face_name": "Pillow WMF Raster"} | LARGE},

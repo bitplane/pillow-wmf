@@ -38,7 +38,7 @@ from .recorder_bounds import (
     united,
     wrapped_point,
 )
-from .recorder_boxes import finer_page, replayed_box, replayed_corners
+from .recorder_boxes import replayed_box, replayed_corners
 from .recorder_paths import arc_to_path, box_figures, path_context
 from .recorder_regions import Regions
 from .recorder_state import EMPTY_BOX, Rect
@@ -116,10 +116,6 @@ class Shapes(Regions):
     def _replayed(self, state) -> bool:
         """Whether a shape is recorded for what a replay makes of it, and not as Windows does."""
         return self._as_drawn and state.mapping.graphics_mode == GM_COMPATIBLE and not state.mapping.rotated
-
-    def _fine_enough(self, state, fine: bool) -> None:
-        if not fine:
-            self.needed = max(self.needed, state.mapping.fineness * finer_page(state))
 
     def _record_box(self, a, state, records, record_type, *extra):
         rectangle = record_type is fixed.Rectangle or 0 in extra  # Without round corners it is a rectangle.
