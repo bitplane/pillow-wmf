@@ -5,6 +5,7 @@ The files in ``recordings/dual`` are those of the cases with the same names in
 A ``sheet-`` is the metafile of that name in ``test/compatibility``, drawn as an image.
 """
 
+import importlib
 import struct
 from dataclasses import replace
 from io import BytesIO
@@ -27,6 +28,7 @@ from pillow_wmf.emfplus.brushes import (
 )
 from pillow_wmf.emfplus.constants import (
     CompositingMode,
+    FontStyle,
     LineCap,
     LineStyle,
     MetafileType,
@@ -44,6 +46,7 @@ from pillow_wmf.emfplus.dual_images import cut_axis
 from pillow_wmf.emfplus.dual_objects import ObjectPlaces
 from pillow_wmf.emfplus.effects import RedEyeCorrection
 from pillow_wmf.emfplus.fixed import MultiplyWorldTransform, SetWorldTransform
+from pillow_wmf.emfplus.gdi_records import without_runs
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import Font, ImageAttributes, StringFormat
 from pillow_wmf.emfplus.paths import Path
@@ -838,8 +841,14 @@ def test_clusters_are_on_their_own_where_a_glyph_is_off_the_line():
 
     _, texts, _ = drawn(draw("aa"), "Pillow WMF Marks", FONTS)
     assert [text.chars for text in texts] == [2]
-    _, texts, _ = drawn(draw("a\u0323aa"), "Pillow WMF Marks", FONTS)
-    assert [text.chars for text in texts] == [2, 1, 1]
+    recorder = Recorder(dual=True, fonts=FONTS, as_windows=True)
+    draw("a\u0323aa")(recorder, Font(20.0, UnitType.PIXEL, 0, "Pillow WMF Marks"), StringFormat())
+    records = recorder.metafile().records
+    assert [record.chars for record in records if isinstance(record, emf.text.ExtTextOutW)] == [2, 1, 1]
+    # GDI cuts off the mark, which goes below the descent, so it is drawn as a shape with its letter.
+    metafile, texts, _ = drawn(draw("a\u0323aa"), "Pillow WMF Marks", FONTS)
+    assert [text.chars for text in texts] == [1, 1]
+    assert close(metafile, FONTS)
 
 
 @pytest.mark.parametrize(
@@ -966,3 +975,110 @@ def test_half_transparent_text_in_a_metafile_has_records():
     recorder = Recorder(dual=True)
     recorder.draw_image(image, (0, 0, 100, 100))
     assert recorder.metafile().records
+
+
+def extra(*names):
+    """A collection of other fonts."""
+    folder = FilePath(__file__).resolve().parents[2] / "fonts"
+    return FontCollection(FontFace.from_path(folder / name) for name in names)
+
+
+def close(metafile, fonts, by=2):
+    """Whether what both halves show has the same box, but for some pixels."""
+    boxes = []
+    for playback in ("gdi+", "gdi"):
+        with Image.open(BytesIO(metafile.to_bytes())) as image:
+            image.load(playback=playback, background="white", fonts=fonts)
+            boxes.append(image.convert("L").point(lambda level: 255 * (level < 128)).getbbox())
+    return all(abs(one - other) <= by for one, other in zip(*boxes, strict=True))
+
+
+def sentence(text, size=20.0, at=(10, 10, 0, 0)):
+    def draw(recorder, font, format):
+        recorder.draw_string(text, replace(font, em_size=size), at, 0xFF000000, format)
+
+    return draw
+
+
+def test_words_that_gdi_would_shape_otherwise_become_shapes():
+    """GDI joins no Arabic letters of a font without OpenType layout, whose own forms GDI+ finds."""
+    fonts = extra("legacy.ttf")
+    text = "\u0628\u0644\u0628 \ufe91"
+    metafile, texts, _ = drawn(sentence(text), "Pillow WMF Legacy", fonts)
+    assert close(metafile, fonts)
+    assert sum(record.chars for record in texts) < len(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"), (("\u3042\u30b3\u30b3\u30b3\u30ab", 3), ("\u202e\u30b1\u30b1\u30ab\u202c\u05d0", 0))
+)
+def test_upright_text_that_is_joined_or_runs_backward_becomes_shapes(text, kept):
+    """GDI joins none of it, and writes it from the top."""
+    fonts = extra("upright-joins.ttf")
+    metafile, texts, _ = drawn(sentence(text, 30.0, (40, 5, 0, 0)), "Pillow WMF Upright Joins", fonts, flags=2)
+    assert sum(record.chars for record in texts) == kept
+    assert close(metafile, fonts, 3)
+
+
+def test_a_simulated_slant_of_postscript_letters_is_in_the_transform():
+    """GDI makes them lean less than GDI+ does."""
+
+    def fonts(family, **how):
+        recorder = Recorder(dual=True, fonts=FONTS, **how)
+        recorder.draw_string("A", Font(20.0, UnitType.PIXEL, FontStyle.ITALIC, family), (9, 9, 0, 0), RED)
+        records = recorder.metafile().records
+        sheared = [r for r in records if isinstance(r, emf.fixed.ModifyWorldTransform) and r.m21]
+        return [bool(r.font.italic) for r in records if isinstance(r, ExtCreateFontIndirectW)], bool(sheared)
+
+    assert fonts("Pillow WMF CFF") == ([False], True)
+    assert fonts("Pillow WMF CFF", as_windows=True) == ([True], False)
+    assert fonts("Liberation Mono") == ([True], False)
+
+
+def test_gdi_is_asked_for_the_family_of_the_file_if_the_font_is_missing():
+    """A computer that has it then shows it in both halves."""
+    for family, asked in (("Some Family", "Some Family"), ("Pillow WMF CFF", "Pillow WMF CFF")):
+        (record,) = drawn(sentence("A"), family, FONTS)[2]
+        assert record.font.face_name.decode("utf-16-le").split("\0")[0] == asked
+    recorder = Recorder(dual=True, fonts=FONTS, as_windows=True)
+    sentence("A")(recorder, Font(20.0, UnitType.PIXEL, 0, "Some Family"), StringFormat())
+    (record,) = [record for record in recorder.metafile().records if isinstance(record, ExtCreateFontIndirectW)]
+    assert not record.font.face_name.startswith("Some".encode("utf-16-le"))
+
+
+def test_tiny_text_does_not_stand_on_whole_pixels():
+    def draw(recorder, font, format):
+        recorder.scale_world_transform(0.05, 0.05)
+        recorder.draw_string("FLFLFL", replace(font, em_size=40.0), (200, 200, 0, 0), 0xFF000000, format)
+
+    metafile, (text,), _ = drawn(draw)
+    assert any(isinstance(record, emf.fixed.ModifyWorldTransform) for record in metafile.records)
+    steps = text.advances[:-1]
+    assert max(steps) > 4  # They are those of larger letters.
+
+
+@pytest.mark.parametrize(("millimetres", "placed"), (((100, 100), False), ((100, 130), True)))
+def test_letters_are_as_wide_on_a_device_whose_pixels_are_not_square(millimetres, placed):
+    recorder = Recorder(dual=True, device=ReferenceDevice((400, 400), millimetres))
+    sentence("FLFL")(recorder, Font(20.0, UnitType.PIXEL, 0, "Liberation Sans"), StringFormat())
+    records = recorder.metafile().records
+    assert any(isinstance(record, emf.text.ExtTextOutW) for record in records)
+    assert any(isinstance(record, emf.fixed.ModifyWorldTransform) for record in records) == placed
+
+
+def test_a_bitmap_of_no_runs_is_left_out():
+    """GDI+ draws nothing of it and GDI, which has nothing to draw, a box of a colour."""
+    file = Metafile.from_bytes((SHEETS / "emfplus-images-bmp-gdi-runs.emf").read_bytes())
+    default, windows = (dual(file, as_windows=as_windows).records for as_windows in (False, True))
+    assert not any(without_runs(record) for record in default)
+    assert any(without_runs(record) for record in windows)
+
+
+def test_text_is_laid_out_with_the_fonts_of_the_system(monkeypatch):
+    recorder = Recorder(fonts=FONTS)
+    sentence("A")(recorder, Font(20.0, UnitType.PIXEL, 0, "Pillow WMF CFF"), StringFormat())
+    file, module = recorder.metafile(), importlib.import_module("pillow_wmf.emfplus.dual")
+    monkeypatch.setattr(module, "SystemFontCollection", lambda: FONTS)
+    assert dual(file).to_bytes() == dual(file, fonts=FONTS).to_bytes()
+    monkeypatch.setattr(module, "SystemFontCollection", FontCollection)
+    assert dual(file).to_bytes() != dual(file, fonts=FONTS).to_bytes()
