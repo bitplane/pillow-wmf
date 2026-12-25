@@ -693,7 +693,7 @@ class Target(RasterContext):
             left, top, right, bottom = figure.box.advanced
             across, down = (max(axis) for axis in zip(*pen.vertices, strict=True))
             edges = -(across - left >> 4), -(down - top >> 4), (right + across >> 4) + 1, (bottom + down >> 4) + 1
-        if self.units.fineness == 1:
+        if inside or self.units.fineness == 1:
             box = self.units.box(*edges)
         else:
             meant = figure.box.advanced
