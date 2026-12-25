@@ -16,13 +16,14 @@ from pillow_wmf import Metafile, emf
 from pillow_wmf.emf.variable import Comment
 from pillow_wmf.emfplus import Recorder, dual
 from pillow_wmf.emfplus.brushes import HatchBrush
-from pillow_wmf.emfplus.constants import ObjectType, PixelFormat, UnitType
+from pillow_wmf.emfplus.constants import MetafileType, ObjectType, PixelFormat, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
 from pillow_wmf.emfplus.dual import NOTHING, Fallback
 from pillow_wmf.emfplus.dual_bitmaps import color_bitmap, masked_bitmaps
 from pillow_wmf.emfplus.dual_images import cut_axis
 from pillow_wmf.emfplus.dual_objects import ObjectPlaces
-from pillow_wmf.emfplus.images import Bitmap
+from pillow_wmf.emfplus.fixed import MultiplyWorldTransform, SetWorldTransform
+from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import Font, StringFormat
 from pillow_wmf.emfplus.player import comment_data
 from pillow_wmf.emfplus.stream import Payload
@@ -37,6 +38,19 @@ NAMES = sorted(path.stem for path in (RECORDINGS / "dual").glob("*.emf"))
 # The dither of half-transparent shapes moves on through all that a process draws, so a file starts anywhere in it.
 STARTS = {"gdi": 1, "pens": 1, "regions": 27}
 RED = 0xFFFF0000
+# The corners at which a program drew a part of a metafile, and those in the file.
+CORNERS = struct.pack("<6f", 10, 12, 35, 12, 10, 42)
+STORED_CORNERS = struct.pack("<6f", 9.999999, 11.999999, 34.999996, 11.999999, 9.999999, 41.999992)
+
+
+def without_transforms(comments, index):
+    """A comment without the transform of a metafile that the one before draws, which only dual files have."""
+    records = Payload.from_bytes(comment_data(comments[index])).records
+    if len(records) < 2 or not isinstance(records[0], MultiplyWorldTransform) or records[0].append:
+        return comments[index]
+    before = Payload.from_bytes(comment_data(comments[index - 1])).records[-1]
+    assert isinstance(before, DrawImagePoints) and isinstance(records[1], SetWorldTransform)
+    return Comment(Payload(records[2:]).to_bytes())
 
 
 def without_gdi(windows):
@@ -49,6 +63,7 @@ def without_gdi(windows):
     )
     extra = emf.fixed.SaveDC(), emf.fixed.SetICMMode(1), windows.records[end], emf.fixed.RestoreDC(-1)
     comments = [record for record in windows.records if (comment_data(record) or b"")[:4] == b"EMF+"]
+    comments = [without_transforms(comments, index) for index in range(len(comments))]
     first = Comment(Payload((header,)).to_bytes())
     return replace(windows, records=(first, *comments[1:-1], *extra, comments[-1], windows.records[-1]))
 
@@ -85,6 +100,17 @@ def test_the_records_are_those_of_windows(name, monkeypatch):
     ours = dual(source)
     assert list(map(cleaned, ours.records)) == list(map(cleaned, windows.records))
     assert ours.header == windows.header
+
+
+@pytest.mark.parametrize("name", ["metafile-12", "metafile-13"])
+def test_a_part_of_a_metafile_has_the_transform_of_the_points_of_the_program(name):
+    """GDI+ writes the transform of the points down, and as points those of the source under that transform."""
+    windows = Metafile.from_bytes((RECORDINGS / "dual-parts" / f"{name}.emf").read_bytes())
+    data = without_gdi(windows).to_bytes()
+    assert data.count(STORED_CORNERS) == 1
+    ours = dual(Metafile.from_bytes(data.replace(STORED_CORNERS, CORNERS)))
+    written = Metafile.from_bytes(ours.to_bytes().replace(CORNERS, STORED_CORNERS))
+    assert list(map(cleaned, written.records)) == list(map(cleaned, windows.records))
 
 
 def pictures(recorder):
@@ -198,6 +224,18 @@ def turned_image(recorder, matrix=(0.0, 1.0, -1.0, 0.0, 50.0, 0.0)):
     recorder.draw_image(BITMAP, (0, 0, 20, 20), (0, 0, 2, 1))
 
 
+def metafile_image(draw, corners=(0, 0, 20, 20)):
+    """Draws a metafile image, whose own records ``draw`` makes, into a recorder."""
+    content = emf.Recorder()
+    draw(content)
+    image = MetafileImage(MetafileType.EMF, content.metafile().to_bytes())
+    return lambda recorder: recorder.draw_image(image, corners)
+
+
+def rectangle(content):
+    content.rectangle(0, 0, 10, 10)
+
+
 @pytest.mark.parametrize(
     ("draw", "message"),
     (
@@ -208,6 +246,12 @@ def turned_image(recorder, matrix=(0.0, 1.0, -1.0, 0.0, 50.0, 0.0)):
                 "A", Font(20.0, 2, 0, "Arial"), (0, 0, 50, 50), RED, StringFormat(flags=2)
             ),
             "vertical text",
+        ),
+        (metafile_image(rectangle, ((0, 0), (20, 5), (-5, 20))), "a metafile that is turned or mirrored"),
+        (metafile_image(rectangle, ((20, 0), (0, 0), (20, 20))), "a metafile that is turned or mirrored"),
+        (
+            metafile_image(lambda content: (content.set_pixel(1, 1, 0), rectangle(content))),
+            "a metafile with other records",
         ),
     ),
 )
