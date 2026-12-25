@@ -98,6 +98,9 @@ STARTS = (
         "held-245": 5,
         "again-21": 1,
         "held-349": 3,
+        "held-213": 15,
+        "held-228": 15,
+        "held-230": 13,
     }
     | dict.fromkeys(("left-5", "left-7", "left-10", "left-12", "left-14", "left-16"), 1)
 )
