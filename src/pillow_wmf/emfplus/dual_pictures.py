@@ -8,12 +8,10 @@ from ..budget import charge_bitmap_work
 from ..constants import COLORONCOLOR
 from ..constants import HALFTONE as HALFTONE_MODE
 from ..emf.recorder import Recorder
-from ..gdi import UnsupportedOperation
 from . import drawing
 from .areas import Area, Box
 from .constants import CombineMode, UnitType, WrapMode
 from .coordinates import SHIFTED
-from .dual_bitmaps import multiplied
 from .dual_canvas import Canvas
 from .dual_images import (
     cut_axis,
@@ -26,6 +24,7 @@ from .dual_images import (
     turned_rows,
 )
 from .dual_metafiles import DrawnBitmap, mirrored_pixels
+from .dual_refusals import NoRecords
 from .effects import Effect
 from .image_effects import apply as apply_effect
 from .image_files import load_image
@@ -58,6 +57,7 @@ def _within(place: float, start: int, offset: float) -> float:
 
 
 def _corners(first: PointF, second: PointF, third: PointF) -> tuple[PointF, ...]:
+    """With the last one, whose rounding is not that of ``parallelogram``."""
     return first, second, third, tuple(sub(add(b, c), a) for a, b, c in zip(first, second, third, strict=True))
 
 
@@ -109,7 +109,7 @@ class Pictures(Canvas):
         if not state.clip.area.overlaps(box) or (changed := apply_effect(effect, pixels, area, self.red_eyes)) is None:
             return None
         if self.red_eyes.guessed and self.as_windows:
-            raise UnsupportedOperation("No GDI records for a dual file yet: red eyes corrected by what is in memory")
+            raise NoRecords("red eyes corrected by what is in memory")
         part, left, top = changed
         rows = [part.straight_row(y) for y in range(part.height)]
         made = Bitmap.from_file(write_png(part.width, rows, alpha=not part.without_alpha))
@@ -194,8 +194,7 @@ class Pictures(Canvas):
         charge_bitmap_work((last - left) * (end - top))
         cells = slice(4 * left, 4 * last)
         rows = [unpack(f"<{last - left}I", source.straight_row(line)[cells]) for line in range(top, end)]
-        if copied := self._copied(state, box):
-            rows = [tuple(copied(multiplied(pixel)) for pixel in row) for row in rows]
+        rows = self._shown_rows(rows, state, box)
         if turned:
             rows = list(zip(*rows, strict=True))
         if any(pixel >> 26 for row in rows for pixel in row):  # GDI+ takes less for nothing.
@@ -237,8 +236,7 @@ class Pictures(Canvas):
             interpolation=state.interpolation,
             attributes=attributes,
         )
-        if copied := self._copied(state, visible.box):
-            rows = [tuple(copied(multiplied(pixel)) for pixel in row) for row in rows]
+        rows = self._shown_rows(rows, state, visible.box)
         if not any(pixel >> 26 for row in rows for pixel in row):  # GDI+ takes less for nothing.
             return False
         left, top, right, bottom = visible.box
@@ -274,8 +272,7 @@ class Pictures(Canvas):
         if not limits.overlaps(pixels_around(bounds(matrix.transform(area.corners), IDENTITY))):
             return
         rows = turned_rows(source, area, matrix, attributes, pixel_offset=coordinates.pixel_offset)
-        if copied := self._copied(state, box):
-            rows = [tuple(copied(multiplied(pixel)) for pixel in row) for row in rows]
+        rows = self._shown_rows(rows, state, box)
         if mirrored:
             # GDI+ doesn't mirror such an image where it is, but beside the three points.
             _, world = source_to_world(record.source, place, record.unit, source.dpi)

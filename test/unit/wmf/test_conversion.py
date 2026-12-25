@@ -4,7 +4,7 @@
 ``probe-windows-wmf-conversion.py`` kept it: the records of a few, and the start of the SHA-256 of the records of each,
 without the comments that hold the EMF. The kinds are a screen with MM_ANISOTROPIC (8), one with MM_LOMETRIC (2), and
 a printer. The cases that differ from Windows' are not in it. ``files`` has the same for some of the EMF files of the
-compatibility tests, on the first kind.
+compatibility tests, on the first kind, and ``limits`` for some of ``scripts/wmf_conversion_limits.py``.
 """
 
 import json
@@ -93,6 +93,16 @@ def test_the_records_of_whole_files_are_those_of_windows(fonts, name, digest):
     metafile = Metafile.from_bytes((ROOT / f"test/compatibility/emf/{name}.emf").read_bytes())
     found = wmf.from_emf(metafile, embed=False, as_windows=True, fonts=fonts)
     assert sha256(b"".join(record.to_bytes() for record in found.records)).hexdigest()[:12] == digest
+
+
+def test_far_places_and_clips_that_were_taken_away_are_those_of_windows(load_script):
+    cases = dict(load_script("wmf_conversion_limits.py")["limits"]())
+    different = []
+    for name, digest in NATIVE["limits"].items():
+        found = wmf.from_emf(Metafile.from_bytes(cases[name]), embed=False, as_windows=True)
+        if sha256(b"".join(record.to_bytes() for record in found.records)).hexdigest()[:12] != digest:
+            different.append(name)
+    assert not different
 
 
 @pytest.mark.parametrize("as_windows", [False, True])
@@ -277,6 +287,14 @@ def test_a_clip_keeps_its_place_between_pixels_when_it_is_enlarged(script, kind)
     assert enlarged(script, *HALVES, *clip, *after, **options) < 700  # And up to 8,600 for clips of whole pixels.
 
 
+def test_a_clip_by_a_path_is_as_near_to_its_outline_as_its_pixels_let_it(script):
+    """An edge a quarter into a pixel leaves that pixel out, for its middle is at its start."""
+    quarters = fixed.SetMapMode(8), fixed.SetWindowExtEx(96, 96), fixed.SetViewportExtEx(24, 24)
+    clip = fixed.BeginPath(), fixed.Rectangle(17, 21, 65, 61), fixed.EndPath(), fixed.SelectClipPath(5)
+    after = *script["brush"](), fixed.Rectangle(-10, -10, 120, 120)
+    assert enlarged(script, *quarters, *clip, *after) < 4000  # And 12,128 when it was taken for the nearest pixel.
+
+
 ROUND = fixed.BeginPath(), fixed.Ellipse(3, 2, 42, 37), fixed.EndPath()
 SLANTED = fixed.BeginPath(), variable.Polygon((0, 0, -1, -1), ((5, 40), (24, 3), (43, 30))), fixed.EndPath()
 CLIPS = {
@@ -428,6 +446,7 @@ def far(first, second):
         "emf-transfer-refused-sources",
         "emf-rare-objects",  # Pens that can't be made, and texts in a given order.
         "emf-syllable-orders-unit",  # Boxes for letters, which they are only without advances.
+        "emf-extreme-transform-range",  # Letters that are nearly lines, in a font that can't be made larger.
     ],
 )
 def test_a_sheet_is_the_same_as_a_wmf(fonts, name):
@@ -522,6 +541,12 @@ def test_what_mixes_with_the_ground_is_written_in_its_final_colours(script, name
     assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
 
 
+def test_the_colours_of_a_mixture_are_those_with_all_of_the_clip():
+    path = ROOT / "test/compatibility/emf/emf-alphablend-flag1-complex-clip.emf"
+    metafile = Metafile.from_bytes(path.read_bytes())
+    assert drawn(wmf.from_emf(metafile, embed=False), (128, 128)) == drawn(metafile, (128, 128))
+
+
 def icon(script, size, *alphas):
     """An AlphaBlend at (20, 30) of a blue picture of 16 by 16 pixels with a column for each alpha in turn."""
     pixels = [((alphas[x % len(alphas)] * 0x01000001).to_bytes(4, "little")) for x in range(16)] * 16
@@ -557,10 +582,17 @@ def test_an_emf_with_emf_plus_records_alone_is_converted_from_them():
     recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
     metafile = recorder.metafile()
     omissions = []
-    bare = wmf.from_emf(metafile, omissions=omissions).to_bytes()[22:]
+    made = wmf.from_emf(metafile, omissions=omissions).to_bytes()
     assert not omissions
-    assert enhanced_metafile(bare, wmf.Metafile.from_bytes(bare)) == metafile.to_bytes()
     size = 76, 57  # Of the reference device.
+    # What is embedded is drawn instead of the records, so it needs those of GDI as well.
+    dual = emfplus.dual(metafile).to_bytes()
+    for playback in (None, "gdi", "gdi+"):
+        assert render(made, size, playback=playback) == render(dual, size, playback=playback or "gdi")
+    windows = wmf.from_emf(metafile, as_windows=True).to_bytes()
+    for file, embedded in ((made, dual), (windows, metafile.to_bytes())):
+        bare = file[22:] if file.startswith(b"\xd7\xcd\xc6\x9a") else file
+        assert enhanced_metafile(bare, wmf.Metafile.from_bytes(bare)) == embedded
     colors = drawn(wmf.from_emf(metafile, embed=False), size).getcolors()
     assert colors == drawn(emfplus.dual(metafile), size).getcolors() == [(3332, (255, 255, 255)), (1000, (0, 0, 255))]
     assert not any(kind is wmf_variable.PolyPolygon for kind in kinds(wmf.from_emf(metafile, as_windows=True)))
@@ -763,3 +795,22 @@ def test_a_bitmap_that_changes_nothing_is_left_out(make, script):
     found = wmf.from_emf(metafile, embed=False)
     assert sum("Blt" in kind.__name__ and "Mode" not in kind.__name__ for kind in kinds(found)) == 1
     assert drawn(found).tobytes() == drawn(metafile).tobytes()
+
+
+def test_a_metafile_within_a_turned_picture_starts_at_the_origin_of_that(make, script):
+    inner = script["emf"](fixed.Rectangle(*BOX))
+    comment = struct.pack("<II4iI", 0x43494447, 0x40000004, 30, 20, 200, 150, 1)
+    comment += struct.pack("<IIII", 0x464D4520, 0x10000, len(inner), len(comment) + 16) + inner
+    metafile = make(fixed.SetWorldTransform(*TURN), variable.Comment(comment))
+    found = wmf.from_emf(metafile, embed=False, as_windows=True)
+    moves = [(record.x, record.y) for record in found.records if type(record) is wmf_fixed.MoveTo]
+    assert moves == [(40, 0)]
+
+
+@pytest.mark.parametrize("hatched", [False, True])
+def test_a_pen_with_a_pattern_takes_the_colour_of_the_text(make, hatched):
+    made = emf_bitmaps.ExtCreatePen(1, 0, 0, 0, 0, 0x10000, 12, 2 if hatched else 3, RED, 0, ())
+    metafile = make(fixed.SetTextColor(0x123456), made, fixed.SelectObject(1), fixed.LineTo(90, 30))
+    found = wmf.from_emf(metafile, embed=False, as_windows=True)
+    (color,) = [record.color for record in found.records if type(record) is wmf_fixed.CreatePenIndirect]
+    assert color == (RED if hatched else 0x123456)

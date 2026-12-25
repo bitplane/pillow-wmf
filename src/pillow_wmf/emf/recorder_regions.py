@@ -7,7 +7,7 @@ from ..objects import RegionGeometry
 from ..stroke import frame_pen, stroke_reach, widened_box
 from . import fixed, variable
 from .recorder_base import RecorderBase
-from .recorder_bounds import box_around, clipped_box, common_box, pixel_at, region_pixels, united
+from .recorder_bounds import box_around, clipped_box, common_box, pixel_at, pixels_within, region_pixels, united
 from .recorder_state import EMPTY_BOX, Rect
 
 # What IntersectClipRect and ExcludeClipRect change on a recording DC without a clip region.
@@ -47,9 +47,7 @@ class Regions(RecorderBase):
         box = None
         for left, top, right, bottom in geometry.rectangles:
             corners = mapping.region_point(left, top), mapping.region_point(right, bottom)
-            x0, y0, x1, y1 = box_around(map(pixel_at, corners))
-            if x0 < x1 and y0 < y1:
-                box = united(box, (x0, y0, x1 - 1, y1 - 1))
+            box = united(box, pixels_within(box_around(map(pixel_at, corners))))
         return box
 
     def _has_frame(self, state, geometry: RegionGeometry, width: int, height: int) -> bool:
@@ -155,37 +153,25 @@ class Regions(RecorderBase):
         records.append(variable.ExtSelectClipRgn(mode, region.data))
         self._combine_clip(state, mask, mode)
 
-    def _record_fill_region(self, a, state, records):
+    def _region_record(self, cls, a, state, records, *, drawn=True, **values):
+        """The record of a call that draws a region, or that fails to if it isn't ``drawn``."""
         geometry = self._region(state, a["region"])
-        brush = self._written(state, a["brush"], records)[0]
-        bounds = clipped_box(state, self._drawn_region(state, geometry))
-        records.append(variable.FillRgn(bounds=bounds or EMPTY_BOX, brush=brush, region=geometry.data))
+        bounds = clipped_box(state, self._drawn_region(state, geometry) if drawn else None)
+        records.append(cls(bounds=bounds or EMPTY_BOX, region=geometry.data, **values))
         self._settle(state, bounds)
+
+    def _record_fill_region(self, a, state, records):
+        brush = self._written(state, a["brush"], records)[0]
+        self._region_record(variable.FillRgn, a, state, records, brush=brush)
 
     def _record_frame_region(self, a, state, records):
-        geometry = self._region(state, a["region"])
         brush = self._written(state, a["brush"], records)[0]
-        framed = self._has_frame(state, geometry, a["width"], a["height"])
-        bounds = clipped_box(state, self._drawn_region(state, geometry) if framed else None)
-        records.append(
-            variable.FrameRgn(
-                bounds=bounds or EMPTY_BOX,
-                brush=brush,
-                width=a["width"],
-                height=a["height"],
-                region=geometry.data,
-            )
-        )
-        self._settle(state, bounds)
+        size = {"width": a["width"], "height": a["height"]}
+        drawn = self._has_frame(state, self._region(state, a["region"]), **size)
+        self._region_record(variable.FrameRgn, a, state, records, drawn=drawn, brush=brush, **size)
 
     def _record_paint_region(self, a, state, records):
-        geometry = self._region(state, a["region"])
-        bounds = clipped_box(state, self._drawn_region(state, geometry))
-        records.append(variable.PaintRgn(bounds=bounds or EMPTY_BOX, region=geometry.data))
-        self._settle(state, bounds)
+        self._region_record(variable.PaintRgn, a, state, records)
 
     def _record_invert_region(self, a, state, records):
-        geometry = self._region(state, a["region"])
-        bounds = clipped_box(state, self._drawn_region(state, geometry))
-        records.append(variable.InvertRgn(bounds=bounds or EMPTY_BOX, region=geometry.data))
-        self._settle(state, bounds)
+        self._region_record(variable.InvertRgn, a, state, records)

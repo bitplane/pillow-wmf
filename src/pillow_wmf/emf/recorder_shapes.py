@@ -114,7 +114,7 @@ class Shapes(Regions):
         if style == PS_NULL and state.brush_null:
             return  # Neither outline nor interior is drawn.
         rectangle = record_type is fixed.Rectangle or 0 in extra  # Without round corners it is a rectangle.
-        wide = state.extent() != (0, 0)
+        wide = state.wide_pen
         advanced = state.mapping.graphics_mode == GM_ADVANCED
         left, top, right, bottom = outer
         left, right = state.mapping.shape_edges(left, right, twice=rectangle and wide)
@@ -218,7 +218,7 @@ class Shapes(Regions):
         state.ended_at(path.commands[-1][-1])
 
     def _record_arc_to(self, a, state, records):
-        outer, inner = shape_box(state, a)
+        _, inner = shape_box(state, a)
         self._arc_direction(state, records)
         if inner is None:
             return

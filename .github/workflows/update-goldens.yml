@@ -162,6 +162,7 @@ on:
           - opengl
           - face-metrics
           - wmf-conversion
+          - wmf-conversion-limits
           - wmf-to-emf
           - wmf-to-emf-edges
   push:

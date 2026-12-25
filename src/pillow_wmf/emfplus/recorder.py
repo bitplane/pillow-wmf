@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 from functools import wraps
 from inspect import signature
-from math import ceil, floor, isfinite
+from math import isfinite
 from operator import attrgetter
 
 from ..arguments import Check, group, instance, integer, located, number, octets, optional, several
@@ -23,6 +23,7 @@ from ..emf import fixed as gdi_fixed
 from ..emf.file import Metafile
 from ..emf.recorder import EMPTY_BOX, RECORDING_DEVICE
 from ..emf.recorder import Recorder as GdiRecorder
+from ..emf.recorder_bounds import united
 from ..emf.records import record_type as emf_record_type
 from ..gdi import InvalidOperation, UnsupportedOperation
 from ..limits import DEFAULT_LIMITS, Limits
@@ -52,8 +53,9 @@ from .constants import (
 from .coordinates import Coordinates, Device
 from .drawn_bounds import advanced_positions, image_bounds, region_bounds, shape_bounds, text_bounds, whole
 from .dual import dual as with_fallback
+from .dual import frame_pixels
 from .dual_canvas import follow
-from .dual_leftovers import Leftovers
+from .dual_leftovers import KEEP_DESTINATION, Leftovers
 from .effects import Effect
 from .encodings import Points
 from .image_files import image_size
@@ -78,7 +80,6 @@ type Rect = tuple[float, float, float, float]
 type Transform = tuple[float, float, float, float, float, float]
 type Box = tuple[int, int, int, int]
 
-KEEP_DESTINATION = 0x00AA0029  # The raster operation that leaves everything as it is.
 SMOOTH = (SmoothingMode.HIGH_QUALITY, SmoothingMode.ANTI_ALIAS_8X4, SmoothingMode.ANTI_ALIAS_8X8)
 INTERPOLATIONS = {
     InterpolationMode.DEFAULT: InterpolationMode.BILINEAR,
@@ -348,18 +349,11 @@ class Recorder:
     @property
     def bounds(self) -> Box:
         """The pixels that the drawing may reach, the last ones included, whatever the clip is."""
-        boxes = [] if self._gdi is None or self._gdi.bounds == EMPTY_BOX else [self._gdi.bounds]
+        box = None if self._gdi is None or self._gdi.bounds == EMPTY_BOX else self._gdi.bounds
         if self._drawn is not None:
-            boxes.append(self._last_included)
-        if not boxes:
-            return EMPTY_BOX
-        left, top, right, bottom = zip(*boxes, strict=True)
-        return min(left), min(top), max(right), max(bottom)
-
-    @property
-    def _last_included(self) -> Box:
-        left, top, right, bottom = self._drawn
-        return left, top, right - 1, bottom - 1
+            left, top, right, bottom = self._drawn
+            box = united(box, (left, top, right - 1, bottom - 1))
+        return EMPTY_BOX if box is None else box
 
     @_call()
     def metafile(self, *, description: str | None = None) -> Metafile:
@@ -368,19 +362,21 @@ class Recorder:
         frame = self._frame if self._frame is not None else gdi.frame(self.bounds)
         # What the GDI recorder adds to its own records at the end closes this file too.
         ending = gdi.metafile(frame=frame).records[len(gdi.records) :]
-        records = (*self._writer.records(self._reaching()), *ending)
+        reaching, bounds = self._reaching()
+        records = (*self._writer.records(reaching), *ending)
         if self._as_windows:
             description = None  # GDI+ takes one and forgets it.
-        result = Metafile.build(records, bounds=self.bounds, frame=frame, device=self.device, description=description)
+        result = Metafile.build(records, bounds=bounds, frame=frame, device=self.device, description=description)
         return with_fallback(result, fonts=self.fonts, as_windows=self._as_windows) if self._dual else result
 
     def to_bytes(self, *, description: str | None = None) -> bytes:
         return self.metafile(description=description).to_bytes()
 
-    def _reaching(self) -> tuple:
-        """A transfer that changes nothing, by which GDI+ makes GDI find the bounds."""
+    def _reaching(self) -> tuple[tuple, Box]:
+        """A transfer that changes nothing, by which GDI+ makes GDI find the bounds, and what they are with it."""
+        bounds = self.bounds
         if not self._as_windows or self._drawn is None:
-            return ()
+            return (), bounds
         left, top, right, bottom = self._drawn
         values = dict.fromkeys(gdi_bitmaps.BitBlt.fields, 0) | {
             "bounds_left": left,
@@ -398,30 +394,28 @@ class Recorder:
         transfer = gdi_bitmaps.BitBlt(**values, data=b"")
         undone = self._left.undone(as_windows=True)
         if self._gdi is not None:
-            transfer = self._placed(transfer, undone)
-        return gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(1), *undone, transfer, gdi_fixed.RestoreDC(-1)
+            transfer, bounds = self._placed(transfer, undone)
+        return (gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(1), *undone, transfer, gdi_fixed.RestoreDC(-1)), bounds
 
-    def _placed(self, transfer: gdi_bitmaps.BitBlt, undone: tuple) -> gdi_bitmaps.BitBlt:
+    def _placed(self, transfer: gdi_bitmaps.BitBlt, undone: tuple) -> tuple[gdi_bitmaps.BitBlt, Box]:
         """The transfer with its bounds under the clip, the layout and the world transform that the program left.
 
-        They come from its records, as a replayed file is drawn with a state of its own.
+        They come from its records, as a replayed file is drawn with a state of its own. The other
+        bounds are those of the header, which count it. They are not kept for a later file.
         """
         gdi = self._gdi
-        before = len(gdi.records)
-        gdi.save_dc()
-        for record in undone:
-            follow(gdi, record)
-        gdi.set_layout(self._left.layout)
-        gdi.set_graphics_mode(GM_ADVANCED)
-        gdi.set_world_transform(*self._left.world)
-        gdi.set_map_mode(MM_TEXT)
-        gdi.set_viewport_origin(0, 0)
-        gdi.set_window_origin(0, 0)
-        gdi.pat_blt(transfer.x, transfer.y, transfer.width, transfer.height, transfer.rop)
-        bounds = {name: value for name, value in vars(gdi.records[-1]).items() if name.startswith("bounds_")}
-        gdi.restore_dc(-1)
-        del gdi.records[before:]
-        return replace(transfer, **bounds)
+        with gdi.trial():
+            for record in undone:
+                follow(gdi, record)
+            gdi.set_layout(self._left.layout)
+            gdi.set_graphics_mode(GM_ADVANCED)
+            gdi.set_world_transform(*self._left.world)
+            gdi.set_map_mode(MM_TEXT)
+            gdi.set_viewport_origin(0, 0)
+            gdi.set_window_origin(0, 0)
+            gdi.pat_blt(transfer.x, transfer.y, transfer.width, transfer.height, transfer.rop)
+            bounds = {name: value for name, value in vars(gdi.records[-1]).items() if name.startswith("bounds_")}
+            return replace(transfer, **bounds), self.bounds
 
     def _ready(self, call: str = "play") -> None:
         if self._lent:
@@ -463,27 +457,33 @@ class Recorder:
         self._writer.add(record)
         return record
 
-    def _draw(self, record: Record, box: Rect | Box | None, **objects) -> None:
-        """Every drawing ends here. ``box`` is in pixels: whole ones, or a rectangle still to be rounded."""
+    def _draw(self, record: Record, box: Rect | Box | None, *, limited: bool = False, **objects) -> None:
+        """Every drawing ends here. ``box`` is in pixels: whole ones, or a rectangle still to be rounded.
+
+        One that is out of reach is refused, or cut off if it is to be ``limited``.
+        """
         objects = {name: value for name, value in objects.items() if value is not None}
         if box is not None:
-            box = self._joined(record, box)
+            box = self._joined(record, box, limited)
         record = self._add(record, objects)
         if box is not None:
             self._drawn = box
 
-    def _joined(self, record: Record, box: Rect | Box) -> Box | None:
+    def _joined(self, record: Record, box: Rect | Box, limited: bool) -> Box | None:
         if any(isinstance(value, float) for value in box):
             x, y, width, height = box
-            if not all(isfinite(value) and abs(value) <= FARTHEST for value in (x, y, x + width, y + height)):
-                raise InvalidOperation(f"{type(record).__name__}: draws too far away for the bounds of a file")
+            edges = x, y, x + width, y + height
+            if not all(isfinite(edge) and abs(edge) <= FARTHEST for edge in edges):
+                if not limited:
+                    raise InvalidOperation(f"{type(record).__name__}: draws too far away for the bounds of a file")
+                if not all(map(isfinite, edges)):
+                    return self._drawn
+                left, top, right, bottom = (min(max(edge, -float(FARTHEST)), float(FARTHEST)) for edge in edges)
+                box = left, top, right - left, bottom - top
             box = whole(box)
         if box[0] >= box[2] or box[1] >= box[3]:
             return self._drawn
-        if self._drawn is None:
-            return box
-        left, top, right, bottom = zip(self._drawn, box, strict=True)
-        return min(left), min(top), max(right), max(bottom)
+        return united(self._drawn, box)
 
     def _shape(self, record: Record, **objects) -> None:
         """Draw what ``aliased`` does."""
@@ -634,12 +634,7 @@ class Recorder:
         """The pixels of the frame, or of the device, where regions end."""
         if self._frame is None:
             return 0, 0, *self.device.pixels
-        axes = zip(self.device.pixels, self.device.millimetres, strict=True)
-        across, down = ((pixels, 100 * size) for pixels, size in axes)
-        left, top, right, bottom = (
-            edge * pixels / size for edge, (pixels, size) in zip(self._frame, (across, down) * 2, strict=True)
-        )
-        return floor(left), floor(top), ceil(right) + 1, ceil(bottom) + 1
+        return frame_pixels(self._frame, self.device.pixels, self.device.millimetres)
 
     # Images
 
@@ -687,10 +682,9 @@ class Recorder:
             corners = tuple(to_world(*corner) for corner in _corners(source))
         if not all(isfinite(value) for corner in corners for value in corner):
             raise InvalidOperation("draw_image: place is too large")
-        attributes_index = {} if attributes is None else {"attributes": attributes}
         record = drawing.DrawImagePoints(NO_OBJECT, unit, source, short_or_float(corners), image=0)
         box = image_bounds(record, self._state.coordinates)
-        self._draw(record, box, image=image, **attributes_index, effect=effect)
+        self._draw(record, box, image=image, attributes=attributes, effect=effect)
 
     def _extent_of(self, image: Image) -> tuple[Extent, tuple[float, float]]:
         """All of an image in its pixels, and how many of those make an inch."""

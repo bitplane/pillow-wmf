@@ -10,12 +10,10 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import astuple, replace
-from math import isfinite
 
 from ..budget import GeometryBudget, WorkClock, hold_memory
 from ..constants import GM_ADVANCED
 from ..emf import RecordType as EmfRecordType
-from ..emf import bitmaps as gdi_bitmaps
 from ..emf import fixed as gdi_fixed
 from ..emf.constants import CREATION_TYPES, public_comment
 from ..emf.file import Metafile, object_capacity
@@ -23,7 +21,7 @@ from ..emf.player import LOST, Playback
 from ..emf.recorder import Recorder as GdiRecorder
 from ..emf.records import record_type as emf_record_type
 from ..emf.transform import natural_size
-from ..emf.variable import Comment, ExtSelectClipRgn
+from ..emf.variable import Comment
 from ..gdi import Handle, InvalidOperation, UnsupportedOperation
 from ..limits import CHARACTER_BYTES, GLYPH_BYTES, Limits
 from ..mapping import IDENTITY_TRANSFORM
@@ -34,6 +32,7 @@ from . import aliased, drawing, fixed, system
 from .constants import VERSION_1, CombineMode, MetafileType, RecordType, SmoothingMode, UnitType
 from .coordinates import Device
 from .drawn_bounds import image_bounds, shape_bounds, text_bounds
+from .dual_leftovers import CLOSING, closing_transfer
 from .effects import EFFECT_CLASSES
 from .gdi_records import too_short
 from .graphics import Graphics
@@ -42,27 +41,18 @@ from .interpreter import STATE_CHANGES, Interpreter, comment_data
 from .objects import Font, GraphicsObject, ImageAttributes, StringFormat
 from .paths import Path
 from .pens import Pen
-from .placement import Rect, emf_plus_transform
-from .recorder import FARTHEST, KEEP_DESTINATION, SMOOTH, Recorder
+from .placement import Rect, recorded_transform
+from .recorder import SMOOTH, Recorder
 from .records import Record, UnknownRecord, record_type
 from .regions import Region
 from .saves import SavedStates
+from .single import RectF
 from .state import State
 from .stream import Payload
 from .table import ObjectTable
 from .validation import NO_OBJECT, file_header
 from .wmf_picture import as_enhanced, placeable_bounds
 
-# By which GDI+ undoes what a program left, once each.
-UNDOING = (
-    gdi_fixed.SetMapMode,
-    gdi_fixed.SetViewportOrgEx,
-    gdi_fixed.SetWindowOrgEx,
-    gdi_fixed.SetROP2,
-    ExtSelectClipRgn,
-)
-# How many records at most make GDI find the bounds, before the last comment of a file of Windows.
-CLOSING = 4 + len(UNDOING)
 MODES = (
     fixed.SetAntiAliasMode,
     fixed.SetInterpolationMode,
@@ -83,14 +73,6 @@ CLIPS = {
     fixed.OffsetClip: None,
     system.SetTSClip: None,
 }
-
-
-def _closes(records: list) -> bool:
-    """Whether these GDI records are those of ``CLOSING``, for which a recorder writes its own."""
-    match records:
-        case [gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(), *undone, gdi_bitmaps.BitBlt(rop=rop), gdi_fixed.RestoreDC()]:
-            return rop == KEEP_DESTINATION and all(isinstance(record, UNDOING) for record in undone)
-    return False
 
 
 def _of_another_program(record) -> bool:
@@ -162,8 +144,8 @@ class Replay(Interpreter):
             if not self.intact or not (self.lend(section) if self.lent else self.pass_over(section)):
                 return
             comment = self.following
-        if not self.ended and self.metafile.stop_reason is not None:
-            self.omissions.omit(len(self.metafile.records), 0, self.metafile.stop_reason)
+        if not self.ended:
+            self.metafile.report_stop(self.omissions, len(self.metafile.records))
 
     # The GDI records
 
@@ -180,7 +162,8 @@ class Replay(Interpreter):
             held.append((index, record))
             if len(held) > CLOSING:
                 yield held.popleft()
-        while held and not _closes([record for _, record in held]):
+        # A recorder writes closing ones of its own.
+        while held and closing_transfer([record for _, record in held]) is None:
             yield held.popleft()
 
     def draws_with_gdi(self) -> bool:
@@ -365,16 +348,7 @@ class Replay(Interpreter):
     # Drawing
 
     def draw(self, record: Record, box, **objects) -> None:
-        """Whatever a file draws is within reach, or at least the bounds can go no farther."""
-        if box is not None and any(isinstance(value, float) for value in box):
-            x, y, width, height = box
-            edges = x, y, x + width, y + height
-            if all(map(isfinite, edges)):
-                left, top, right, bottom = (min(max(edge, -float(FARTHEST)), float(FARTHEST)) for edge in edges)
-                box = (left, top, right - left, bottom - top) if edges != (left, top, right, bottom) else box
-            else:
-                box = None
-        self.recorder._draw(record, box, **objects)
+        self.recorder._draw(record, box, limited=True, **objects)
 
     def clear(self, record: fixed.Clear) -> None:
         self.recorder.clear(record.color)
@@ -446,7 +420,7 @@ class Placed(Replay):
     def run(self) -> tuple[Omission, ...]:
         with _begun(self.recorder) as recorder:
             recorder.set_clip_rect(corner_and_size(self.rect), CombineMode.INTERSECT)
-            recorder.set_world_transform(astuple(emf_plus_transform(self.metafile.header, self.rect)))
+            recorder.set_world_transform(astuple(recorded_transform(self.metafile.header, self.rect)))
             recorder.begin_container()
             return super().run()
 
@@ -456,6 +430,7 @@ class Placed(Replay):
 
 
 MISSING = " whose object is missing"
+FINE_PAGE = 256  # Units to a pixel.
 TRANSFORMS = {
     fixed.SetWorldTransform,
     fixed.ResetWorldTransform,
@@ -491,13 +466,21 @@ def _begun(recorder: Recorder) -> Iterator[Recorder]:
 
 
 def _draw_whole(recorder: Recorder, image: MetafileImage, place: Rect | tuple[float, float]) -> None:
-    """Draw a metafile as an image in pixels of the device, whatever the state of the recorder is."""
-    if recorder._writer.empty and recorder._state.coordinates.device.display:
+    """Draw a metafile as an image in pixels of the device, whatever the state of the recorder is.
+
+    GDI+ leaves a unit of the page off an image with EMF+ records. In pixels
+    that would grow with the picture, so the page is finer for those.
+    """
+    fine = image.metafile_type in (MetafileType.EMF_PLUS_ONLY, MetafileType.EMF_PLUS_DUAL)
+    if recorder._writer.empty and recorder._state.coordinates.device.display and not fine:
         recorder.draw_image(image, place)
         return
     with _begun(recorder):
         recorder.begin_container()
         recorder.set_page_unit(UnitType.PIXEL)
+        if fine:
+            recorder.set_page_scale(1 / FINE_PAGE)
+            place = tuple(value * FINE_PAGE for value in place)
         recorder.draw_image(image, place)
 
 
@@ -506,7 +489,7 @@ def _empty(rect: Rect | None) -> bool:
     return rect is not None and not (rect[0] < rect[2] and rect[1] < rect[3])
 
 
-def corner_and_size(rect: Rect) -> Rect:
+def corner_and_size(rect: Rect) -> RectF:
     left, top, right, bottom = rect
     return left, top, right - left, bottom - top
 
