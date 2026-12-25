@@ -99,7 +99,7 @@ class GdiRecords(GdiPlusRecords, Playback):
             record = interpret_record(record_type(record), record.data) or record
         handler = HANDLERS.get(type(record))
         if handler is not None:
-            record = handler(self, index, record)
+            record = getattr(self, handler)(index, record)
             if record is None:
                 return True
         return super().play_record(index, record)
@@ -284,25 +284,25 @@ class GdiRecords(GdiPlusRecords, Playback):
 # What GDI+ does with a record before GDI sees it. A handler returns the record
 # for GDI to play, or None if there is nothing left to do.
 HANDLERS = {
-    fixed.SetTextColor: GdiRecords.text_color,
-    fixed.SetBkColor: GdiRecords.background_color,
-    fixed.SetPixelV: GdiRecords.recolored,
-    fixed.ExtFloodFill: GdiRecords.recolored,
-    fixed.RestoreDC: GdiRecords.restore_dc,
-    fixed.SelectObject: GdiRecords.select_object,
-    fixed.DeleteObject: GdiRecords.delete_object,
-    fixed.CreatePen: GdiRecords.create_pen,
-    fixed.CreateBrushIndirect: GdiRecords.create_brush,
-    fixed.SelectPalette: GdiRecords.select_palette,
-    fixed.ResizePalette: GdiRecords.resize_palette,
-    fixed.RealizePalette: GdiRecords.dropped,
-    fixed.Rectangle: GdiRecords.rectangle,
-    variable.CreatePalette: GdiRecords.create_palette,
-    variable.SetPaletteEntries: GdiRecords.set_palette_entries,
-    variable.ExtCreateFontIndirectW: GdiRecords.create_font,
-    bitmaps.ExtCreatePen: GdiRecords.ext_create_pen,
-    bitmaps.CreateDIBPatternBrushPt: GdiRecords.create_pattern_brush,
-    bitmaps.BitBlt: GdiRecords.bit_blt,
-    bitmaps.StretchBlt: GdiRecords.stretch_blt,
-    bitmaps.StretchDIBits: GdiRecords.stretch_dib_bits,
+    fixed.SetTextColor: "text_color",
+    fixed.SetBkColor: "background_color",
+    fixed.SetPixelV: "recolored",
+    fixed.ExtFloodFill: "recolored",
+    fixed.RestoreDC: "restore_dc",
+    fixed.SelectObject: "select_object",
+    fixed.DeleteObject: "delete_object",
+    fixed.CreatePen: "create_pen",
+    fixed.CreateBrushIndirect: "create_brush",
+    fixed.SelectPalette: "select_palette",
+    fixed.ResizePalette: "resize_palette",
+    fixed.RealizePalette: "dropped",
+    fixed.Rectangle: "rectangle",
+    variable.CreatePalette: "create_palette",
+    variable.SetPaletteEntries: "set_palette_entries",
+    variable.ExtCreateFontIndirectW: "create_font",
+    bitmaps.ExtCreatePen: "ext_create_pen",
+    bitmaps.CreateDIBPatternBrushPt: "create_pattern_brush",
+    bitmaps.BitBlt: "bit_blt",
+    bitmaps.StretchBlt: "stretch_blt",
+    bitmaps.StretchDIBits: "stretch_dib_bits",
 }

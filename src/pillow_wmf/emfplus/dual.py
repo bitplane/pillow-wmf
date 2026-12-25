@@ -248,6 +248,7 @@ class Fallback:
         self._brush: tuple[int, Handle] | None = None
         self._pattern: tuple[int, Handle] | None = None
         self._patterns, self._moving = 0, True
+        self.within = False  # A metafile that is drawn as an image.
         self._stock: dict[int, Handle] = {}
         self._font: tuple[FontRequest, Handle] | None = None
         # What a drawing selects again when it is done. A program that has had the device context can change them.
@@ -286,19 +287,16 @@ class Fallback:
         self.started = not metafile.emf_plus
         return tuple(self.gdi.records[before:])
 
-    def _draw_within(self, records: Iterable[Record], player: Player) -> None:
-        """Draw the records of a metafile, with the stock objects that it begins with."""
-        chosen, kept = (self.pen, self.brush), (self._pattern, self._font)
+    def _draw_within(self, records: Iterable[Record], player: Player) -> bool:
+        """Draw the records of a metafile, with the stock objects that it begins with, and tell if any showed."""
+        chosen, self.within = (self.pen, self.brush), True
         self.pen, self.brush = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH)
         self.started = False
         for record in records:
             self.draw(record, player.state, player.objects)
             self.clipped = None
-        if (self._pattern, self._font) != kept:
-            raise UnsupportedOperation(
-                "No GDI records for a dual file yet: transparent colours in a metafile drawn as an image"
-            )
-        self.pen, self.brush = chosen
+        (self.pen, self.brush), self.within = chosen, False
+        return self.started
 
     # The device context
 
@@ -393,6 +391,10 @@ class Fallback:
 
         The colour goes over the ``box`` with XOR twice, and what the shape makes black in between keeps it.
         """
+        if self.within:
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: transparent colours in a metafile drawn as an image"
+            )
         left, top, right, bottom = box
         place = left, top, right - left, bottom - top
         if self._pattern is not None and (self._moving or self._pattern[0] != level):

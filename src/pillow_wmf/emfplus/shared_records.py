@@ -56,6 +56,8 @@ class GdiPlusRecords:
     scales bitmaps in it.
     """
 
+    own_stretch_mode = True  # Each bitmap gets the mode that suits it.
+
     def __init__(self, *args, interpolation: int = InterpolationMode.BILINEAR, **options):
         super().__init__(*args, **options)
         self.interpolation = interpolation
@@ -176,7 +178,8 @@ class GdiPlusRecords:
         if fields.depth == 1 and rop != SRCCOPY:
             with self.recorded_colors(index, kind):
                 self._stretch_dib(index, record, resolved, source)
-            self.invoke(index, kind, "set_stretch_mode", {"mode": COLORONCOLOR})
+            if self.own_stretch_mode:
+                self.invoke(index, kind, "set_stretch_mode", {"mode": COLORONCOLOR})
             return
         rows = abs(fields.height)
         size = abs(width), abs(height)
@@ -214,7 +217,8 @@ class GdiPlusRecords:
 
     def _stretch_dib(self, index, record, dib, source):
         mode = HALFTONE if record.rop == SRCCOPY else COLORONCOLOR
-        self.invoke(index, record.kind, "set_stretch_mode", {"mode": mode})
+        if self.own_stretch_mode:
+            self.invoke(index, record.kind, "set_stretch_mode", {"mode": mode})
         arguments = {
             "x": record.x,
             "y": record.y,

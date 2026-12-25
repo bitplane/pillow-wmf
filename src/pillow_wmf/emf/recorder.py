@@ -449,6 +449,8 @@ class Recorder(TraceContext):
     ):
         super().__init__(trace_calls=trace_calls)
         self._as_windows = as_windows
+        self.replaying = False  # While GDI+ plays a metafile on it, record by record.
+        self._font_xform = None
         self._page_width = page_width
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts
@@ -834,8 +836,8 @@ class Recorder(TraceContext):
             self._created(state, _Object("pen", null=True))  # ExtCreatePen returns NULL.
             return
         # LOGPENEX always carries one style entry, used or not.
-        offset = 8 + struct.calcsize("<" + bitmaps.ExtCreatePen.wire_layout) + 4 + 4 * max(1, len(entries))
-        padding = b"" if entries else bytes(4)
+        offset = 8 + struct.calcsize("<" + bitmaps.ExtCreatePen.wire_layout) + 4 + 4 * (len(entries) + 1)
+        padding = bytes(4)
         info = bits = b""
         if brush_style == BS_PATTERN:
             pattern = monochrome_pattern(read_pattern_dib(a["bitmap"]))
@@ -844,6 +846,8 @@ class Recorder(TraceContext):
                 return
             color = DIB_PAL_INDICES  # The bits as they are.
             info, bits = device_pattern(monochrome_layout(pattern))
+            if self.replaying:
+                info = BRUSH_MARKER + info[4:]
         elif a["bitmap"] is not None:
             if brush_style == BS_DIBPATTERN:
                 brush_style = BS_DIBPATTERNPT
@@ -1011,11 +1015,16 @@ class Recorder(TraceContext):
 
     def _text_context(self, state: _State) -> RasterContext:
         """A raster DC in the recording DC's text state, to lay out text."""
-        return RasterContext.measuring(replace(state.snapshot(), path=None, recording_path=False), fonts=self.fonts)
+        context = RasterContext.measuring(replace(state.snapshot(), path=None, recording_path=False), fonts=self.fonts)
+        context._font_xform = self._font_xform
+        return context
 
     def _text_scales(self, state: _State) -> tuple[float, float]:
         """A GM_COMPATIBLE record's font transform: 0.01 mm per logical unit on the reference device."""
-        if state.mapping.graphics_mode == GM_ADVANCED:
+        if self._font_xform is not None:
+            if all(self._font_xform):
+                return self._font_xform  # A played record keeps what it has.
+        elif state.mapping.graphics_mode == GM_ADVANCED:
             return 0.0, 0.0
         # The page transform alone: a world transform left from GM_ADVANCED
         # still places the text but does not enter the scales.
@@ -1036,7 +1045,7 @@ class Recorder(TraceContext):
         data += b"".join(struct.pack("<i", value) for value in advances)
         return text.ExtTextOutW(
             bounds or EMPTY_BOX,
-            state.mapping.graphics_mode,
+            state.mapping.graphics_mode if self._font_xform is None else GM_COMPATIBLE,
             *self._text_scales(state),
             x,
             y,
@@ -1425,7 +1434,7 @@ class Recorder(TraceContext):
         figures = tuple(tuple(tuple(point) for point in figure) for figure in figures)
         flat = tuple(point for figure in figures for point in figure)
         closed = narrow is variable.PolyPolygon16
-        if closed and len(flat) < 2:
+        if closed and len(flat) < 2 and not self.replaying:
             return  # The call fails.
         drawn = not closed or min(map(len, figures)) > 1
         bounds = self._clipped(state, self._line_box(state, flat)) if drawn else None
@@ -1752,6 +1761,8 @@ class Recorder(TraceContext):
         """Record a transfer into the device ``bounds``, as far as the clipping lets it draw."""
         bounds = self._clipped(state, bounds)
         values |= zip(bitmaps.BOUNDS, bounds or EMPTY_BOX, strict=True)
+        if self.replaying and blocks and blocks[0]:
+            values |= {name: values[name] or -0.0 for name in ("src_dx", "src_dy") if name in values}
         records.append(_offset_record(cls, values, *blocks))
         self._settle(state, bounds)
 
@@ -1882,7 +1893,11 @@ class Recorder(TraceContext):
         pass  # A recording DC keeps no mapper flags.
 
     def _record_set_font_xform(self, a, state, records):
-        pass  # Playback's per-record font scales; a recording DC derives its own.
+        """Playback's scales for the font of one record. A recording DC derives its own unless it is ``as_windows``."""
+        if self._as_windows and a["x_scale"] is not None:
+            self._font_xform = float32(a["x_scale"]), float32(a["y_scale"])
+        else:
+            self._font_xform = None
 
     def _record_dib_bit_blt(self, a, state, records):
         a = _monochrome_blit(a, state)
@@ -1919,7 +1934,7 @@ class Recorder(TraceContext):
         self._blit(bitmaps.TransparentBlt, a, state, records, extra=extra, sizes=("src_width", "src_height"))
 
     def _record_mask_blt(self, a, state, records):
-        if a["source"] is None:
+        if a["source"] is None and not self.replaying:
             return  # Native recording writes nothing for a source-less MaskBlt.
         mask = None if a["mask"] is None else mask_bitmap(a["mask"], a["mask_usage"])
         if mask is None and a["mask"] is not None:
@@ -2021,6 +2036,10 @@ class Recorder(TraceContext):
         self._settle(state, bounds)
 
     # Output ------------------------------------------------------------------
+
+    @property
+    def mapping(self) -> Mapping:
+        return self._state.mapping
 
     @property
     def bounds(self) -> Rect:
