@@ -2,7 +2,7 @@
 
 import struct
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Self
+from typing import ClassVar, Self
 
 from ..binary import FormatError, Reader, pack
 from ..points import PointArray, pack_points
@@ -115,79 +115,108 @@ class PolyDrawRecord(Record):
         return cls(tuple(bounds), points, types, padding, trailing=reader.rest())
 
 
-def _poly(name, kind, base, point_format):
-    cls = type(name, (base,), {"kind": kind, "point_format": point_format, "__module__": __name__})
-    return register(dataclass(frozen=True)(cls))
+@register
+@dataclass(frozen=True)
+class PolyBezier(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYBEZIER
 
 
-PolyBezier = _poly("PolyBezier", RecordType.POLYBEZIER, PointsRecord, "ii")
-Polygon = _poly("Polygon", RecordType.POLYGON, PointsRecord, "ii")
-Polyline = _poly("Polyline", RecordType.POLYLINE, PointsRecord, "ii")
-PolyBezierTo = _poly("PolyBezierTo", RecordType.POLYBEZIERTO, PointsRecord, "ii")
-PolylineTo = _poly("PolylineTo", RecordType.POLYLINETO, PointsRecord, "ii")
-PolyPolyline = _poly("PolyPolyline", RecordType.POLYPOLYLINE, PolyPointsRecord, "ii")
-PolyPolygon = _poly("PolyPolygon", RecordType.POLYPOLYGON, PolyPointsRecord, "ii")
-PolyDraw = _poly("PolyDraw", RecordType.POLYDRAW, PolyDrawRecord, "ii")
-PolyBezier16 = _poly("PolyBezier16", RecordType.POLYBEZIER16, PointsRecord, "hh")
-Polygon16 = _poly("Polygon16", RecordType.POLYGON16, PointsRecord, "hh")
-Polyline16 = _poly("Polyline16", RecordType.POLYLINE16, PointsRecord, "hh")
-PolyBezierTo16 = _poly("PolyBezierTo16", RecordType.POLYBEZIERTO16, PointsRecord, "hh")
-PolylineTo16 = _poly("PolylineTo16", RecordType.POLYLINETO16, PointsRecord, "hh")
-PolyPolyline16 = _poly("PolyPolyline16", RecordType.POLYPOLYLINE16, PolyPointsRecord, "hh")
-PolyPolygon16 = _poly("PolyPolygon16", RecordType.POLYPOLYGON16, PolyPointsRecord, "hh")
-PolyDraw16 = _poly("PolyDraw16", RecordType.POLYDRAW16, PolyDrawRecord, "hh")
+@register
+@dataclass(frozen=True)
+class Polygon(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYGON
 
 
-# As type checkers see what is made above. ``test_public_types`` compares the two.
-if TYPE_CHECKING:
+@register
+@dataclass(frozen=True)
+class Polyline(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYLINE
 
-    @dataclass(frozen=True)
-    class PolyBezier(PointsRecord): ...
 
-    @dataclass(frozen=True)
-    class Polygon(PointsRecord): ...
+@register
+@dataclass(frozen=True)
+class PolyBezierTo(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYBEZIERTO
 
-    @dataclass(frozen=True)
-    class Polyline(PointsRecord): ...
 
-    @dataclass(frozen=True)
-    class PolyBezierTo(PointsRecord): ...
+@register
+@dataclass(frozen=True)
+class PolylineTo(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYLINETO
 
-    @dataclass(frozen=True)
-    class PolylineTo(PointsRecord): ...
 
-    @dataclass(frozen=True)
-    class PolyPolyline(PolyPointsRecord): ...
+@register
+@dataclass(frozen=True)
+class PolyPolyline(PolyPointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYPOLYLINE
 
-    @dataclass(frozen=True)
-    class PolyPolygon(PolyPointsRecord): ...
 
-    @dataclass(frozen=True)
-    class PolyDraw(PolyDrawRecord): ...
+@register
+@dataclass(frozen=True)
+class PolyPolygon(PolyPointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYPOLYGON
 
-    @dataclass(frozen=True)
-    class PolyBezier16(PointsRecord): ...
 
-    @dataclass(frozen=True)
-    class Polygon16(PointsRecord): ...
+@register
+@dataclass(frozen=True)
+class PolyDraw(PolyDrawRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYDRAW
 
-    @dataclass(frozen=True)
-    class Polyline16(PointsRecord): ...
 
-    @dataclass(frozen=True)
-    class PolyBezierTo16(PointsRecord): ...
+@register
+@dataclass(frozen=True)
+class PolyBezier16(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYBEZIER16
+    point_format: ClassVar[str] = "hh"
 
-    @dataclass(frozen=True)
-    class PolylineTo16(PointsRecord): ...
 
-    @dataclass(frozen=True)
-    class PolyPolyline16(PolyPointsRecord): ...
+@register
+@dataclass(frozen=True)
+class Polygon16(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYGON16
+    point_format: ClassVar[str] = "hh"
 
-    @dataclass(frozen=True)
-    class PolyPolygon16(PolyPointsRecord): ...
 
-    @dataclass(frozen=True)
-    class PolyDraw16(PolyDrawRecord): ...
+@register
+@dataclass(frozen=True)
+class Polyline16(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYLINE16
+    point_format: ClassVar[str] = "hh"
+
+
+@register
+@dataclass(frozen=True)
+class PolyBezierTo16(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYBEZIERTO16
+    point_format: ClassVar[str] = "hh"
+
+
+@register
+@dataclass(frozen=True)
+class PolylineTo16(PointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYLINETO16
+    point_format: ClassVar[str] = "hh"
+
+
+@register
+@dataclass(frozen=True)
+class PolyPolyline16(PolyPointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYPOLYLINE16
+    point_format: ClassVar[str] = "hh"
+
+
+@register
+@dataclass(frozen=True)
+class PolyPolygon16(PolyPointsRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYPOLYGON16
+    point_format: ClassVar[str] = "hh"
+
+
+@register
+@dataclass(frozen=True)
+class PolyDraw16(PolyDrawRecord):
+    kind: ClassVar[RecordType] = RecordType.POLYDRAW16
+    point_format: ClassVar[str] = "hh"
 
 
 @register

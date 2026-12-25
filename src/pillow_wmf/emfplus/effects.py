@@ -4,15 +4,16 @@ GDI+ takes a parameter block only at its exact size, except that red-eye
 areas may be followed by more bytes.
 """
 
-from dataclasses import dataclass, make_dataclass
-from typing import TYPE_CHECKING, ClassVar, Self
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import ClassVar, Self, dataclass_transform
 from uuid import UUID
 
 from .._values import freeze_fields
 from ..binary import FormatError, Reader, pack
 from . import constants
 from .encodings import check_count
-from .records import Field, annotation, pack_fields, parse_fields, read_fields
+from .records import Field, layout_fields, pack_fields, read_fields
 
 EFFECT_CLASSES: dict[UUID, type["Effect"]] = {}
 
@@ -40,84 +41,76 @@ class Effect:
         return cls(**read_fields(reader, cls.fields))
 
 
-# (class name, identifier, parameters). The colour matrix has its five rows in
-# order, the last of them the translation.
-TABLE = (
-    ("Blur", constants.BLUR_EFFECT, "radius:f expand_edge:i"),
-    ("Sharpen", constants.SHARPEN_EFFECT, "radius:f amount:f"),
-    ("ColorMatrix", constants.COLOR_MATRIX_EFFECT, "matrix:25f"),
-    ("BrightnessContrast", constants.BRIGHTNESS_CONTRAST_EFFECT, "brightness:i contrast:i"),
-    ("HueSaturationLightness", constants.HUE_SATURATION_LIGHTNESS_EFFECT, "hue:i saturation:i lightness:i"),
-    ("Levels", constants.LEVELS_EFFECT, "highlight:i midtone:i shadow:i"),
-    ("Tint", constants.TINT_EFFECT, "hue:i amount:i"),
-    ("ColorBalance", constants.COLOR_BALANCE_EFFECT, "cyan_red:i magenta_green:i yellow_blue:i"),
-    ("ColorCurve", constants.COLOR_CURVE_EFFECT, "adjustment:I channel:I intensity:i"),
-)
+@dataclass_transform(frozen_default=True)
+def fixed_effect[Class: type[Effect]](guid: UUID, layout: str) -> Callable[[Class], Class]:
+    """Declare and register an effect whose parameters have the ``layout``, in their order."""
 
-for _name, _guid, _spec in TABLE:
-    _fields = parse_fields(_spec)
-    globals()[_name] = register(
-        make_dataclass(
-            _name,
-            [(item.name, annotation(item)) for item in _fields],
-            bases=(Effect,),
-            frozen=True,
-            namespace={"guid": _guid, "fields": _fields},
-            module=__name__,
-        )
-    )
+    def declare(cls: Class) -> Class:
+        cls.guid = guid
+        cls = dataclass(frozen=True)(cls)
+        cls.fields = layout_fields(cls, layout, {})
+        return register(cls)
+
+    return declare
 
 
-# As type checkers see what is made above. ``test_public_types`` compares the two.
-if TYPE_CHECKING:
+@fixed_effect(constants.BLUR_EFFECT, "f i")
+class Blur(Effect):
+    radius: float
+    expand_edge: int
 
-    @dataclass(frozen=True)
-    class Blur(Effect):
-        radius: float
-        expand_edge: int
 
-    @dataclass(frozen=True)
-    class Sharpen(Effect):
-        radius: float
-        amount: float
+@fixed_effect(constants.SHARPEN_EFFECT, "f f")
+class Sharpen(Effect):
+    radius: float
+    amount: float
 
-    @dataclass(frozen=True)
-    class ColorMatrix(Effect):
-        matrix: tuple
 
-    @dataclass(frozen=True)
-    class BrightnessContrast(Effect):
-        brightness: int
-        contrast: int
+@fixed_effect(constants.COLOR_MATRIX_EFFECT, "25f")
+class ColorMatrix(Effect):
+    """The matrix has its five rows in order, the last of them the translation."""
 
-    @dataclass(frozen=True)
-    class HueSaturationLightness(Effect):
-        hue: int
-        saturation: int
-        lightness: int
+    matrix: tuple[float, ...]
 
-    @dataclass(frozen=True)
-    class Levels(Effect):
-        highlight: int
-        midtone: int
-        shadow: int
 
-    @dataclass(frozen=True)
-    class Tint(Effect):
-        hue: int
-        amount: int
+@fixed_effect(constants.BRIGHTNESS_CONTRAST_EFFECT, "i i")
+class BrightnessContrast(Effect):
+    brightness: int
+    contrast: int
 
-    @dataclass(frozen=True)
-    class ColorBalance(Effect):
-        cyan_red: int
-        magenta_green: int
-        yellow_blue: int
 
-    @dataclass(frozen=True)
-    class ColorCurve(Effect):
-        adjustment: int
-        channel: int
-        intensity: int
+@fixed_effect(constants.HUE_SATURATION_LIGHTNESS_EFFECT, "i i i")
+class HueSaturationLightness(Effect):
+    hue: int
+    saturation: int
+    lightness: int
+
+
+@fixed_effect(constants.LEVELS_EFFECT, "i i i")
+class Levels(Effect):
+    highlight: int
+    midtone: int
+    shadow: int
+
+
+@fixed_effect(constants.TINT_EFFECT, "i i")
+class Tint(Effect):
+    hue: int
+    amount: int
+
+
+@fixed_effect(constants.COLOR_BALANCE_EFFECT, "i i i")
+class ColorBalance(Effect):
+    cyan_red: int
+    magenta_green: int
+    yellow_blue: int
+
+
+@fixed_effect(constants.COLOR_CURVE_EFFECT, "I I i")
+class ColorCurve(Effect):
+    adjustment: int
+    channel: int
+    intensity: int
 
 
 @register
@@ -169,12 +162,3 @@ def read_effect(guid: UUID, data: bytes) -> Effect:
     if reader.remaining:
         raise FormatError(f"Invalid {cls.__name__} parameter size")
     return effect
-
-
-__all__ = [row[0] for row in TABLE] + [
-    "EFFECT_CLASSES",
-    "ColorLookupTable",
-    "Effect",
-    "RedEyeCorrection",
-    "read_effect",
-]

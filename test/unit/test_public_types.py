@@ -2,8 +2,6 @@
 
 import ast
 import inspect
-import re
-from dataclasses import MISSING, fields
 from functools import cached_property
 from importlib import import_module
 from pathlib import Path
@@ -12,11 +10,8 @@ import pytest
 
 import pillow_wmf
 from pillow_wmf import emf, emfplus, wmf
-from pillow_wmf.emfplus.effects import EFFECT_CLASSES
 
-SOURCE = Path(pillow_wmf.__file__).parent
 PACKAGES = (pillow_wmf, wmf, emf, emfplus)
-RECORDS = [cls for package in (wmf, emf, emfplus) for cls in package.RECORD_CLASSES.values()]
 # Users pass these on: the methods are for the text engines.
 FONTS = {"FontCollection", "SystemFontCollection", "FontFace", "BitmapFontFace", "StyledFace"}
 
@@ -24,8 +19,6 @@ FONTS = {"FontCollection", "SystemFontCollection", "FontFace", "BitmapFontFace",
 def typing_blocks(path):
     """The statements that only type checkers see."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    if path.suffix == ".pyi":
-        return tree.body
     blocks = [node for node in tree.body if isinstance(node, ast.If) and ast.unparse(node.test) == "TYPE_CHECKING"]
     return [statement for block in blocks for statement in block.body]
 
@@ -38,53 +31,6 @@ def test_names_that_load_on_demand_are_the_ones_type_checkers_see(package):
     assert loaded <= seen
     assert loaded <= set(package.__all__)
     assert all(hasattr(package, name) for name in package.__all__)
-
-
-def declared():
-    paths = [*SOURCE.rglob("fixed.pyi"), *SOURCE.glob("*/*.py")]
-    return {
-        (".".join(("pillow_wmf", *path.relative_to(SOURCE).with_suffix("").parts)), node.name): node
-        for path in paths
-        for node in typing_blocks(path)
-        if isinstance(node, ast.ClassDef)
-    }
-
-
-def shown(field):
-    kind = field.type if isinstance(field.type, str) else inspect.formatannotation(field.type)
-    return (
-        field.name,
-        re.sub(r"(\w+\.)+", "", kind),
-        "" if field.default is MISSING else repr(field.default),
-        field.kw_only,
-    )
-
-
-def shown_in(node):
-    keyword = False
-    for item in node.body:
-        if isinstance(item, ast.AnnAssign):
-            if ast.unparse(item.annotation) == "KW_ONLY":
-                keyword = True
-            else:
-                default = "" if item.value is None else ast.unparse(item.value)
-                yield item.target.id, ast.unparse(item.annotation), default, keyword
-
-
-def test_classes_made_from_tables_are_declared_as_they_are():
-    declarations, checked = declared(), set()
-    for cls in (*RECORDS, *EFFECT_CLASSES.values()):
-        written = f"class {cls.__name__}(" in (SOURCE.parent / Path(*cls.__module__.split("."))).with_suffix(
-            ".py"
-        ).read_text(encoding="utf-8")
-        key = cls.__module__, cls.__name__
-        assert written or key in declarations, f"Type checkers can't see {'.'.join(key)}: declare it beside its table"
-        if key in declarations:
-            own, node = inspect.get_annotations(cls), declarations[key]
-            assert list(shown_in(node)) == [shown(field) for field in fields(cls) if field.name in own], cls
-            assert [ast.unparse(base) for base in node.bases] == [base.__name__ for base in cls.__bases__], cls
-            checked.add(key)
-    assert checked == set(declarations)
 
 
 def functions(cls):
