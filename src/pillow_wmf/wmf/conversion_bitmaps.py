@@ -21,6 +21,7 @@ from ..constants import (
 )
 from ..dib_header import Compression, DIBHeader, dib_header, row_bytes, with_fields
 from ..emf.dib import DIB_PAL_COLORS, DIB_PAL_INDICES, info_header
+from ..emf.variable import GRADIENT_FILL_TRIANGLE
 from ..gdi import Call
 from ..mapping import Mapping, rounded
 from ..objects import BitmapData
@@ -61,9 +62,13 @@ class Transfers:
         self._restored = None  # The last record after a bitmap that took other colours of text.
 
     def write_gradient(self, call):
-        points = tuple(vertex[:2] for vertex in call.kwargs["vertices"])
+        vertices = call.kwargs["vertices"]
+        points = tuple(vertex[:2] for vertex in vertices)
         if self.dc.as_windows or not call.kwargs["meshes"]:
             return
+        if call.kwargs["mode"] != GRADIENT_FILL_TRIANGLE:  # A box has two corners more when it is turned.
+            pairs = [(vertices[first], vertices[second]) for first, second in call.kwargs["meshes"]]
+            points += tuple(place for a, b in pairs for place in ((a[0], b[1]), (b[0], a[1])))
         if self.dc.overflows(points):
             self.stamp_page(call)
         else:
@@ -551,6 +556,7 @@ class Transfers:
                 x, y = (at + 1 - size if size < 0 else at for at, size in ((x, across), (y, down)))
         elif source is not None and a["mask"] is None:
             source = self._bitmap(source, 0)[0]
+            y = self._first_row(y, down, passes[0][0], a["source"], source)
         for rop, drawing in passes:
             picture = None
             if uses_source(rop):
@@ -613,8 +619,19 @@ class Transfers:
             return
         source, height = self._bitmap(a["source"], usage)
         src_y = height - a["src_y"] - a["src_height"] if bottom_up else a["src_y"]
+        src_y = self._first_row(src_y, a["src_height"], a["rop"], a["source"], source)
         blit = self._blit_as_is if bottom_up else self._blit
         blit(self._place(a), a, src_y, source)
+
+    def _first_row(self, src_y, rows, rop, given, written):
+        """Where the rows start in a bitmap that may be written the other way up than it was given.
+
+        All operations but SRCCOPY count the rows of a top-down bitmap from the other end.
+        """
+        before, after = (DIBHeader.read(bitmap.data).height for bitmap in (given, written))
+        if self.dc.as_windows or (before < 0) == (after < 0) or rop >> 16 & 0xFF == SRCCOPY >> 16:
+            return src_y
+        return abs(after) - src_y - rows
 
     def _blit_as_is(self, place, a, src_y, source):
         """A WMF draws a bitmap in black and white in the colours of text, which this one doesn't take in an EMF.
