@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import struct
 from dataclasses import replace
+from fractions import Fraction
 from typing import TYPE_CHECKING
 
 from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, RGN_COPY
-from ..mapping import UNITS_PER_INCH, ReferenceDevice, rounded
+from ..mapping import IDENTITY_TRANSFORM, UNITS_PER_INCH, ReferenceDevice, rounded
 from . import variable
 from .constants import CommentIdentifier, PublicComment
 from .file import Metafile
@@ -93,11 +94,16 @@ def from_wmf(
     frame = None if size is None else (0, 0, *size)
     if frame is not None and not as_windows:
         recorder.played = frame_fit(recorder.metafile(frame=frame).header, (0, 0, *(max(1, side) for side in pixels)))
+        if recorder.played != IDENTITY_TRANSFORM:  # Playback takes a frame that is hardly larger as the same.
+            recorder.stretch = tuple(
+                Fraction(side * across, 100 * length * max(1, pixel))
+                for side, across, length, pixel in zip(size, device.pixels, device.millimetres, pixels, strict=True)
+            )
     # Windows can give the WMF back from this comment, but not if it was itself made from an EMF.
     commented = mode == MM_ANISOTROPIC and not (metafile.records and embedded.is_chunk(metafile.records[0]))
     if commented:
         recorder.records.append(_comment(metafile, source))
-    if mode != MM_TEXT:
+    if mode != MM_TEXT or recorder.stretch != (1, 1):
         recorder.set_map_mode(mode)
     recorder.set_viewport_extent(*(max(1, side) for side in pixels))
     if box is not None and mode in SIZED_MODES and not as_windows:

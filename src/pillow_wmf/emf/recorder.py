@@ -84,7 +84,7 @@ from ..mapping import (
     round_half_away,
     rounded,
 )
-from ..numeric import float32, int32
+from ..numeric import float32, int32, trunc_div
 from ..objects import BitmapData, EncodedText, FontRequest, GlyphIndices, PlayedSource, RegionGeometry, UnicodeText
 from ..paint import uses_source
 from ..palette import PC_EXPLICIT, LogicalPalette
@@ -149,6 +149,8 @@ ICM_MODES = 1, 2, 4  # ICM_OFF, ICM_ON and ICM_DONE_OUTSIDEDC: the others ask, o
 # Native recordings on the reference display carry its size at 96 DPI in the
 # header's micrometre extension rather than the rounded millimetres.
 RECORDING_DEVICE = replace(REFERENCE_DEVICE, micrometres=(270933, 203200))
+
+EXACT_BITS = 24  # Of an integer that a FLOAT holds, as GDI makes one of each extent.
 
 Rect = tuple[int, int, int, int]
 EMPTY_BOX: Rect = (0, 0, -1, -1)
@@ -391,8 +393,9 @@ class _State(DrawingState):
     # as it is written.
     mirror_shift: int = 0
     written_alignment: int = 0
-    # Whether those of MM_ISOTROPIC are to be written once drawing has used them. A replay makes them square
-    # after each record, which turns out otherwise if the window's comes after the viewport's.
+    # Whether the extents are to be written once drawing has used them: those of a page with a ``stretch``, and of
+    # MM_ISOTROPIC. A replay makes the latter square after each record, which turns out otherwise if the window's
+    # comes after the viewport's.
     extents_due: bool = False
 
     transform_changed: bool = False
@@ -475,6 +478,8 @@ class Recorder(TraceContext):
         self._page_width = page_width
         self._as_drawn = page_width is not None  # Also what Windows' own records lose.
         self.played = IDENTITY_TRANSFORM  # From the recording device to the pixels that the picture is made for.
+        # How much larger than those pixels the frame is. The page is written that much larger, unless a mode sets it.
+        self.stretch = (1, 1)
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts if fonts is not None else FontCollection()
         self.device = device
@@ -774,7 +779,8 @@ class Recorder(TraceContext):
             return [fixed.SaveDC()]
         if name in STATE_CALLS:
             records = self._change_state(name, a, state)
-            if self._as_drawn and state.mapping.mode == MM_ISOTROPIC and name in _EXTENT_CALLS:
+            extents = name in _EXTENT_CALLS and MM_TEXT <= a.get("mode", MM_TEXT) <= MM_ANISOTROPIC
+            if extents and (self._stretched(state) or self._as_drawn and state.mapping.mode == MM_ISOTROPIC):
                 state.extents_due = True
                 records = [fixed.SetMapMode(MM_ANISOTROPIC)] if name == "set_map_mode" else []
             return records if self._page_width is None else [_placed(record, state) for record in records]
@@ -804,11 +810,15 @@ class Recorder(TraceContext):
     def _follow_layout(self, state: _State, records: list) -> list:
         """The records of a drawing call, after what they need written as the layout has changed since it was."""
         mapping, result = state.mapping, []
-        if state.extents_due and not mapping.unsquared:
+        if state.extents_due and not (mapping.unsquared and mapping.mode == MM_ISOTROPIC):
             state.extents_due = False
-            window, viewport = mapping.extents
+            window, viewport = self._written_extents(state)
             result += fixed.SetWindowExtEx(*window), fixed.SetViewportExtEx(*viewport)
-        shift = mapping.last_unit(self._page_width) - mapping.last_unit(self.device.pixels[0]) if mapping.rtl else 0
+        shift = 0
+        if mapping.rtl:
+            (window, _), (viewport, _) = self._written_extents(state)
+            mirrored = trunc_div((self.device.pixels[0] - 1) * window, viewport) if viewport else 0
+            shift = mapping.last_unit(self._page_width) - mirrored
         if shift != state.mirror_shift:
             state.mirror_shift = shift
             result.append(_shifted(state))
@@ -821,6 +831,19 @@ class Recorder(TraceContext):
                 record = replace(record, options=options)
             result.append(record)
         return result
+
+    def _stretched(self, state: _State) -> bool:
+        """Whether the page is written larger than it is, which one in millimetres or inches is not."""
+        return self.stretch != (1, 1) and not state.mapping.upward
+
+    def _written_extents(self, state: _State) -> tuple[tuple[int, int], tuple[int, int]]:
+        """The extents of the page, in units so fine that the viewport can be a part of a pixel larger."""
+        window, viewport = state.mapping.extents
+        if not self._stretched(state):
+            return window, viewport
+        finer = 1 << max(0, EXACT_BITS - max(map(abs, window + viewport)).bit_length())
+        larger = (rounded(side * finer * stretch) for side, stretch in zip(viewport, self.stretch, strict=True))
+        return tuple(side * finer for side in window), tuple(larger)
 
     @staticmethod
     def _change_state(name: str, a: dict, state: _State) -> list:
@@ -1113,7 +1136,8 @@ class Recorder(TraceContext):
         given = a.get("options", 0)
         packed = self._text_context(state).language_pack_draws(a)
         pixels = float(max(map(abs, state.mapping.linear_scale)))
-        world = multiply(tuple(map(float32, state.mapping.device_world)), self.played)
+        played = IDENTITY_TRANSFORM if self._stretched(state) else self.played
+        world = multiply(tuple(map(float32, state.mapping.device_world)), played)
         if not pixels or world is None:
             return given, advances, drawn.position
         # Playback has the page in its world transform, no layout, and no record of the extra spacing.
