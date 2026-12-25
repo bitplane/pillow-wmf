@@ -27,7 +27,7 @@ from ..numeric import float32
 from . import drawing, fixed, hairline, outline
 from .anchors import capped
 from .antialias import Coverage, Grid, coverage
-from .areas import KEEPS, Area
+from .areas import EMPTY, KEEPS, Area
 from .clipping import UnknownNode, region_area
 from .constants import RegionNodeType
 from .dashes import dashed
@@ -272,18 +272,16 @@ def _filled(area: Iterable[Outline], clip: Clip | None = None) -> Iterator[Polyg
     return (vertices for piece in area for vertices, _ in polygons(piece, IDENTITY, clip))
 
 
-def _inner_pixels(figures: Outline, area: Iterable[Outline], stage: Stage) -> list[Polygon]:
-    """The pixels of a wide stroke inside its figures, as outlines in sixteenths.
+def _inside(figures: Outline, stage: Stage) -> tuple[Clip, Area]:
+    """The box of figures, and their pixels in it.
 
-    They depend on all pixels of the stroke, also on those outside the clip, which
-    therefore count as generated geometry.
+    What an inset pen draws depends on all pixels of the stroke, also on those outside
+    the clip, which therefore count as generated geometry.
     """
-    matrix, clip = stage.matrix, stage.clip
-    inside = [vertices for vertices, _ in polygons(figures, matrix)]
-    stroked = _filled(area)
-    first = next(stroked, None)
-    if not inside or first is None:
-        return []
+    clip = stage.clip
+    inside = [vertices for vertices, _ in polygons(figures, stage.matrix)]
+    if not inside:
+        return EMPTY.box, EMPTY
 
     def pixel(end, axis):
         return end(point[axis] for vertices in inside for point in vertices) >> 4
@@ -291,8 +289,12 @@ def _inner_pixels(figures: Outline, area: Iterable[Outline], stage: Stage) -> li
     box = pixel(min, 0), pixel(min, 1), pixel(max, 0) + 1, pixel(max, 1) + 1
     visible = max(min(box[3], clip[3]) - max(box[1], clip[1]), 0)
     charge_geometry_points(8 * (box[3] - box[1] - visible))  # About what a row takes.
-    rows = Area.rows(whole_pixels(inside, figures.winding, box))
-    outlines = pixel_outlines(rows.clip(whole_pixels(chain((first,), stroked), True, box)))
+    return box, Area.rows(whole_pixels(inside, figures.winding, box))
+
+
+def _inner_pixels(area: Iterable[Outline], box: Clip, inside: Area) -> list[Polygon]:
+    """The pixels of a wide stroke that are ``inside``, as outlines in sixteenths."""
+    outlines = pixel_outlines(inside.clip(whole_pixels(_filled(area), True, box)))
     return [[(16 * x, 16 * y) for x, y in outline] for outline in outlines]
 
 
@@ -306,12 +308,14 @@ def inset_area(figures: Outline, pen: PenStyle, stage: Stage) -> list[Polygon | 
     doubled = replace(centered, width=f32(pen.width * 2))
     # All parts are one path for the winding rule, so that those which turn in opposite ways can cancel out.
     parts: list[Polygon | Outline] = []
+    inside = None
     for part in figures.figures():
         area = stroke_area(figures.figure(part), doubled if part.closed else centered, stage, inset=part.closed)
         if area is None:
             return None
         if part.closed:
-            parts += _inner_pixels(figures, area, stage)
+            inside = inside or _inside(figures, stage)
+            parts += _inner_pixels(area, *inside)
         else:
             parts += area
     return parts

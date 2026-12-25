@@ -1,5 +1,6 @@
 """Anti-aliased EMF+ shapes: GDI+'s rules one at a time. The fixtures of test/compatibility hold them together."""
 
+from array import array
 from dataclasses import replace
 from fractions import Fraction
 from math import floor
@@ -12,7 +13,7 @@ from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.budget import GeometryBudget
 from pillow_wmf.emfplus import Points, aliased, drawing, fixed
 from pillow_wmf.emfplus.antialias import EIGHT_BY_EIGHT, EIGHT_BY_FOUR, WHOLE_PIXELS, Grid, coverage, grid_of
-from pillow_wmf.emfplus.areas import Area
+from pillow_wmf.emfplus.areas import Area, Bands
 from pillow_wmf.emfplus.blending import LONG_RUN, covered, paint, premultiplied, tables
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.compositing import SOURCE_OVER, Compositing
@@ -197,6 +198,30 @@ def test_inset_pens_stay_inside_and_show_half_pixels():
     whole = covers(aliased.stroke(record, pen, replace(PLACE, grid=WHOLE_PIXELS)))
     plain = aliased.stroke(record, pen, replace(PLACE, grid=None))
     assert whole == {(x, y): 1 for y, start, end in plain for x in range(start, end)}
+
+
+def test_inset_pens_look_at_each_pixel_once_for_all_figures():
+    pen = Pen(2.0, BLACK, alignment=PenAlignment.INSET)
+    corners = [(40 * at + x, y) for at in range(300) for x, y in ((1, 1), (9, 1000), (30, 1))]
+    path = Path.create(corners, [0, 1, 0x81] * 300)
+    record = fixed.DrawPath(0, path=0)
+    place = replace(PLACE, area=Area((0, 0, 12000, 1000)))
+    with GeometryBudget(1_000_000).activate():  # Once for each figure would be 300 times 1000 rows.
+        found = covers(aliased.stroke(record, pen, place, named=path))
+    one = covers(aliased.stroke(record, pen, place, named=Path.create(corners[:3], [0, 1, 0x81])))
+    assert found == {(x + 40 * at, y): cover for (x, y), cover in one.items() for at in range(300)}
+
+
+def test_outlines_of_rows_that_are_alike_have_no_corners_between_them():
+    high = 1 << 22
+    bands = Bands()
+    bands.add(-high, 0, array("i", (2, 7)))
+    bands.add(0, high, array("i", (2, 4, 5, 7)))
+    with GeometryBudget(100).activate():
+        (outline,) = pixel_outlines(Area.of(bands))
+    assert sorted(outline) == sorted(
+        [(2, -high), (7, -high), (7, high), (5, high), (5, 0), (4, 0), (4, high), (2, high)]
+    )
 
 
 def test_inset_pens_of_huge_figures_count_against_the_budget():
