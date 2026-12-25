@@ -52,7 +52,7 @@ from .constants import (
 from .coordinates import Coordinates, Device
 from .drawn_bounds import advanced_positions, image_bounds, region_bounds, shape_bounds, text_bounds, whole
 from .dual import dual as with_fallback
-from .dual import follow
+from .dual_canvas import follow
 from .dual_leftovers import Leftovers
 from .effects import Effect
 from .encodings import Points

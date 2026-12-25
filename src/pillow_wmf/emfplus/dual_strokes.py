@@ -1,0 +1,356 @@
+"""The GDI records of lines in dual files."""
+
+from collections.abc import Iterable, Sequence
+from dataclasses import replace
+from math import hypot
+
+from ..constants import HALFTONE as HALFTONE_MODE
+from ..emf.recorder import NULL_BRUSH
+from ..gdi import UnsupportedOperation
+from . import aliased
+from .areas import UNLIMITED, Area, Box
+from .brushes import HatchBrush
+from .constants import LineCap, LineJoin
+from .dashes import dashed
+from .dual_bitmaps import color_bitmap, multiplied, on_paper, opaque, over_paper
+from .dual_canvas import OPAQUE, SRCINVERT, Paint, gdi_color, pattern_level
+from .dual_fills import COPY_PEN, MASK_PEN, MERGE_PEN, XOR_BRUSH, Fills
+from .dual_lines import SCALE, Lines, area_figures, finest_scale, shut_figure
+from .inks import PatternInk, SolidInk
+from .outline import DASH, KIND, Outline, bounds, polyline
+from .penstyle import PenStyle
+from .scan import flattened
+from .single import IDENTITY, Matrix, device_length, pixels_around, rounded
+from .state import State
+
+GEOMETRIC_PEN = 0x10000
+PEN_CAPS = {LineCap.SQUARE: 0x100, LineCap.ROUND: 0}  # The others are flat.
+PEN_JOINS = {LineJoin.MITER: 0x2000, LineJoin.BEVEL: 0x1000, LineJoin.ROUND: 0, LineJoin.MITER_CLIPPED: 0x2000}
+THIN_PEN = 0x10200
+
+
+def _merged(rows: Iterable[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
+    """Join sorted parts of rows that touch, as where a line crosses itself."""
+    spans: list[tuple[int, int, int]] = []
+    for y, start, end in rows:
+        if spans and spans[-1][0] == y and start <= spans[-1][2]:
+            _, start, last = spans.pop()
+            end = max(end, last)
+        spans.append((y, start, end))
+    return spans
+
+
+def _across(matrix: Matrix) -> float:
+    """The width that a pen of one unit has for GDI+, however the matrix distorts it."""
+    return hypot(matrix.m11, matrix.m12)
+
+
+def _axes(matrix: Matrix) -> tuple[float, float]:
+    """The semi-axes of the ellipse that a unit circle becomes, however small, the major one first."""
+    total = hypot(matrix.m11 + matrix.m22, matrix.m12 - matrix.m21)
+    skew = hypot(matrix.m11 - matrix.m22, matrix.m12 + matrix.m21)
+    return (total + skew) / 2, abs(total - skew) / 2
+
+
+class Strokes(Fills):
+    """Draws lines with the pens that GDI has, or fills the areas of those that it lacks."""
+
+    def _stroke(
+        self,
+        ink: Paint,
+        outline: Outline,
+        style: PenStyle,
+        matrix: Matrix,
+        state: State,
+        *,
+        end: Box | None = None,
+    ) -> None:
+        if len(set(outline.points)) < 2:
+            return
+        coordinates = state.coordinates
+        reach = style.reach(matrix, coordinates.device.dpi_x, len(outline.points))
+        x, y, width, height = bounds(outline.points, matrix)
+        box = pixels_around((x - reach, y - reach, width + 2 * reach, height + 2 * reach))
+        ink = self._shown(ink, state, box)
+        if not pattern_level(ink) or not state.clip.area.overlaps(box):
+            return
+        hairline = style.plain_caps and style.hairline(matrix, coordinates.device.dpi_x)
+        opaque_ink = isinstance(ink, int) and pattern_level(ink) == OPAQUE
+        scale = finest_scale(box)
+        lines = Lines.of(outline, matrix, scale)
+        if not self.as_windows and not style.inset and lines.dots:
+            # GDI draws the caps of a line without a length, and GDI+ nothing.
+            parts = [outline.figure(part) for part in outline.figures()]
+            outline = sum((part for part in parts if len(set(part.points)) > 1), Outline(winding=outline.winding))
+            if not outline.points:
+                return
+            lines = Lines.of(outline, matrix, scale)
+        # Whether a pen of GDI draws like this one.
+        if self.as_windows:
+            alike = opaque_ink and self._plain(style)
+        else:
+            like = not style.dashed if hairline else self._plain(style) and self._even(style, outline, matrix)
+            alike = opaque_ink and like and not lines.dots
+        if not alike:
+            across = _axes(style.transform @ matrix)[1] if style.world else 1.0
+            if not self.as_windows and (hairline or across * self._width(style, state) < 2):
+                self._stroke_pixels(outline, style, ink, matrix, state)  # GDI leaves gaps in such a thin area.
+                return
+            if self._stroke_area(outline, style, ink, matrix, state, box, end):
+                return
+            if not hairline:
+                return  # GDI+ draws nothing for the EMF+ record either.
+            # Without an area, GDI+ turns to a pen of GDI, which has no dashes and is opaque.
+            if style.world or not isinstance(ink, int):
+                raise UnsupportedOperation("No GDI records for a dual file yet: a thin line that covers no area")
+        size = rounded(self._width(style, state) * (_across(matrix) if style.world else 1.0) * scale)
+        thin = size <= 1
+        mitered = not thin and style.join in (LineJoin.MITER, LineJoin.MITER_CLIPPED)
+        self._start()
+        if mitered:
+            self.gdi.set_miter_limit(int(style.miter_limit))
+        with self._clip(state, box, end=end), self._scaled(scale):
+            kind = GEOMETRIC_PEN | PEN_CAPS.get(style.start_cap, 0x200) | (0 if thin else PEN_JOINS[style.join])
+            handle = self.gdi.ext_create_pen(kind, max(size, 1), gdi_color(ink))
+            self.gdi.select_object(handle)
+            self.gdi.select_object(self.stock(NULL_BRUSH))
+            self._stroked(lines)
+            self.gdi.select_object(self.pen)
+            self.gdi.select_object(self.brush)
+        self.gdi.delete_object(handle)
+        if mitered:
+            self.gdi.set_miter_limit(self.kept.miter)
+
+    def _stroke_thin(self, outline: Outline, style: PenStyle, ink: Paint, matrix: Matrix, state: State) -> bool:
+        """Draw a line of about a pixel with a pen, which GDI makes no thinner than that at any size.
+
+        False if a pen has no such line.
+        """
+        dpi = state.coordinates.device.dpi_x
+        hairline = style.plain_caps and style.hairline(matrix, dpi)
+        if not hairline and (style.inset or style.compound or style.anchored):
+            return False
+        line: Outline | None = outline
+        if style.dashed:
+            if hairline:
+                line = dashed(flattened(outline, IDENTITY), style, IDENTITY, dpi, caps=False)
+            elif inverse := matrix.inverse():
+                line = dashed(flattened(outline, matrix).transformed(inverse), style, matrix, 0.0)
+            line = line and replace(line, types=bytes(kind & ~DASH for kind in line.types))
+        if not line or not line.points:
+            return True
+        x, y, width, height = bounds(line.points, matrix)
+        box = pixels_around((x - 2, y - 2, width + 4, height + 4))
+        if not state.clip.area.overlaps(box):
+            return True
+        scale = finest_scale(box)
+        lines = Lines.of(line, matrix, scale)
+        size = rounded(self._width(style, state) * (_across(matrix) if style.world else 1.0) * scale)
+        kind = GEOMETRIC_PEN | PEN_CAPS.get(style.start_cap, 0x200) | PEN_JOINS[LineJoin.BEVEL]
+
+        def draw(colour: int, mode: int = COPY_PEN) -> None:
+            if mode != COPY_PEN:
+                self.gdi.set_rop2(mode)
+            with self._scaled(scale):
+                pen = self.gdi.ext_create_pen(kind, max(size, 1), colour)
+                self.gdi.select_object(pen)
+                self.gdi.select_object(self.stock(NULL_BRUSH))
+                self._stroked(lines)
+                self.gdi.select_object(self.pen)
+                self.gdi.select_object(self.brush)
+                self.gdi.delete_object(pen)
+            if mode != COPY_PEN:
+                self.gdi.set_rop2(COPY_PEN)
+
+        if isinstance(ink, int):
+            self._start()
+            with self._clip(state, box):
+                if pattern_level(ink) == OPAQUE or not self._drawn(box):
+                    draw(gdi_color(on_paper(ink)))
+                else:  # This is right on white and on black, and not far from it on others.
+                    draw(gdi_color(on_paper(ink)), MASK_PEN)
+                    draw(gdi_color(multiplied(ink)), MERGE_PEN)
+            return True
+        visible = Area(box) & Area(self.surface)
+        if visible.empty:
+            return True
+        # A pen has no pattern where it is that thin. What it makes black takes the colours, with XOR twice.
+        left, top, right, bottom = visible.box
+        place = left, top, right - left, bottom - top
+        seen = None
+        if isinstance(ink, HatchBrush):
+            hatch = self._hatch(ink)
+
+            def paint():
+                self.gdi.select_object(hatch)
+                self.gdi.pat_blt(*place, XOR_BRUSH)
+                self.gdi.select_object(self.brush)
+
+        else:
+            if not self._prepared(ink, visible.box):
+                return True
+            rows = self._rows(ink.source, visible.box)
+            if copied := self._copied(state, box):
+                rows = [tuple(map(copied, row)) for row in rows]
+            if not opaque(rows):
+                if copied or self._drawn(box):
+                    seen = [
+                        (y, x, x + 1)
+                        for y, row in enumerate(rows, top)
+                        for x, pixel in enumerate(row, left)
+                        if pattern_level(pixel)
+                    ]
+                    if not seen:
+                        return True
+                rows = [tuple(map(over_paper, row)) for row in rows]
+            bitmap = color_bitmap(rows)
+
+            def paint():
+                self.gdi.set_stretch_mode(HALFTONE_MODE)
+                self.gdi.stretch_dib(*place, 0, 0, *place[2:], SRCINVERT, 0, bitmap)
+
+        self._start()
+        with self._clip(state, box, always=seen is not None):
+            if seen is not None:  # Half a pixel back, as a pixel is within a path if its corner is.
+                places = [
+                    (tuple((x * SCALE - SCALE // 2, y * SCALE - SCALE // 2) for x, y in points), *rest)
+                    for points, *rest in area_figures(Area.rows(_merged(seen)))
+                ]
+                with self._clip_path(False), self._scaled(SCALE):
+                    self._polygons(places)
+            paint()
+            draw(0)
+            paint()
+        if isinstance(ink, HatchBrush):
+            self.gdi.delete_object(hatch)
+        return True
+
+    def _stroke_pixels(self, outline: Outline, style: PenStyle, ink: Paint, matrix: Matrix, state: State) -> None:
+        """Draw the pixels of a thin line that covers no area."""
+        if self._stroke_thin(outline, style, ink, matrix, state):
+            return
+        device, clip = state.coordinates.device, state.clip.area & Area(self.surface)
+        color = ink if isinstance(ink, PatternInk) else SolidInk(0xFF000000 if isinstance(ink, HatchBrush) else ink)
+        stage = aliased.Stage(matrix, clip, color, device.dpi_x, dpi_y=device.dpi_y)
+        self._fill_area(Area.rows(_merged(sorted(aliased.stroke_shape(outline, style, stage)))), ink, state)
+
+    def _stroke_area(
+        self,
+        outline: Outline,
+        style: PenStyle,
+        color: Paint,
+        matrix: Matrix,
+        state: State,
+        box: Box,
+        end: Box | None = None,
+    ) -> bool:
+        """Draw what a pen covers as an area. False if that is nothing.
+
+        GDI+ gives it an outline of a world unit if it is opaque.
+        """
+        device = state.coordinates.device
+        stage = aliased.Stage(matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
+        if style.inset and not (self.as_windows and all(not part.closed for part in outline.figures())):
+            if self.as_windows and style.compound:
+                raise UnsupportedOperation("No GDI records for a dual file yet: an inset pen with several lines")
+            parts = aliased.inset_area(outline, style, stage)
+            area = parts and (
+                part if isinstance(part, Outline) else polyline(((x / SCALE, y / SCALE) for x, y in part), closed=True)
+                for part in parts
+            )
+        else:
+            area = aliased.stroke_area(outline, style, stage)
+        whole = sum(area or (), Outline(winding=True))
+        if not whole.points:
+            return False
+        if not self.as_windows and Lines.of(whole, IDENTITY, SCALE).narrow:
+            self._stroke_pixels(outline, style, color, matrix, state)
+            return True
+        if isinstance(color, PatternInk):
+            self._paint_shape(color, state, box, whole, IDENTITY)
+            return True
+        if not self.as_windows or isinstance(color, HatchBrush) or pattern_level(color) != OPAQUE:
+
+            def masked(scale):
+                lines = Lines.of(whole, IDENTITY, scale)
+                return lines.pixels(scale), lambda: self._filled(lines, 1 if style.inset else 8)
+
+            self._fill(color, state, box, masked)
+            return True
+        scale = finest_scale(box)
+        lines = Lines.of(whole, IDENTITY, scale)
+        colour = self._prepare(color)
+        with self._clip(state, box, end=end), self._scaled(scale):
+            size = rounded(_across(matrix) * scale)
+            kind = GEOMETRIC_PEN | 0x200 | PEN_JOINS[LineJoin.BEVEL] if size > 0 else THIN_PEN
+            pen = self.gdi.ext_create_pen(kind, max(size, 1), colour)
+            self.gdi.select_object(pen)
+            self.gdi.select_object(self._solid(colour))
+            with self._fill_mode(True):
+                figures = lines.figures()
+                if lines.outline.curved:
+                    self._path(figures)
+                    self.gdi.stroke_and_fill_path()
+                else:
+                    self._polygons(figures)
+            self.gdi.select_object(self.brush)
+            self.gdi.select_object(self.pen)
+        self.gdi.delete_object(pen)
+        return True
+
+    @staticmethod
+    def _width(style: PenStyle, state: State) -> float:
+        """The width in world units, or in pixels for a pen of another unit."""
+        if style.world:
+            return style.width
+        return device_length(style.width, style.unit, state.coordinates.device.dpi_x)
+
+    @staticmethod
+    def _plain(style: PenStyle) -> bool:
+        """Whether the lines are whole and have ends that GDI knows."""
+        return not (style.dashed or style.compound or style.anchored)
+
+    @staticmethod
+    def _even(style: PenStyle, outline: Outline, matrix: Matrix) -> bool:
+        """Whether a wide line of GDI, which has one width and one kind of end, covers the same."""
+        major, minor = _axes(matrix)
+        if not style.world or style.transform.kind or (major - minor) * style.width >= 1:
+            return False
+        closed = {part.closed for part in outline.figures()}
+        ends = style.start_cap == style.end_cap and (style.start_cap in PEN_CAPS or style.start_cap == LineCap.FLAT)
+        return (ends or False not in closed) and not (style.inset and True in closed)
+
+    def _stroked(self, lines: Lines) -> None:
+        figures = lines.figures()
+        points, types, closed = figures[0]
+        shut = len(figures) == 1 and closed and lines.outline.curved and points[0] != points[-1]
+        if len(figures) > 1 and not lines.outline.curved:
+            every = tuple(points for points, _, _ in figures)
+            if not any(closed for _, _, closed in figures):
+                self.gdi.poly_polyline(every)
+            elif self._together(figures):
+                self.gdi.poly_polygon(tuple(shut_figure(points) if closed else points for points, _, closed in figures))
+            else:
+                for points, _, closed in figures:
+                    self.gdi.polygon(shut_figure(points)) if closed else self.gdi.polyline(points)
+        elif len(figures) > 1 or len({kind & KIND for kind in types[1:]}) > 1 or shut:
+            self._path(figures, shut=shut)
+            self.gdi.stroke_path()
+        elif lines.outline.curved:
+            self.gdi.poly_bezier(points)
+        elif closed:
+            self.gdi.polygon(points)
+        else:
+            self.gdi.polyline(points)
+
+    def _together(self, figures: Sequence) -> bool:
+        """Tell if one record of polygons has all these figures, of which some are closed.
+
+        GDI+ has been seen to write an open one there too, which closes it, but none that all repeat their start.
+        """
+        if all(points[0] == points[-1] for points, _, _ in figures):
+            return False
+        first, _, begins = figures[0]
+        if self.as_windows and begins and first[0] == first[-1]:
+            return True  # The figure is a single point.
+        return all(closed or len(points) < 3 for points, _, closed in figures)
