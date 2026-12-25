@@ -17,6 +17,26 @@ SOURCE = ("bitmap_offset", "bitmap_size", "bits_offset", "bits_size")
 SOURCE_XFORM = ("src_m11", "src_m12", "src_m21", "src_m22", "src_dx", "src_dy")
 
 
+def offset_record(cls, values: dict, *blocks, lead: bytes = b""):
+    """Place (info, bits) blocks after the fixed fields, as native records do. Each half of one starts
+    at a DWORD, and fields without a value are zero.
+
+    ``lead`` is written between the fixed fields and the first block.
+    """
+    values = dict.fromkeys(cls.fields, 0) | values
+    offset = 8 + struct.calcsize("<" + cls.wire_layout) + len(lead)
+    names = ((("bitmap_offset", "bitmap_size"), ("bits_offset", "bits_size")),)
+    names += ((("mask_offset", "mask_size"), ("mask_bits_offset", "mask_bits_size")),)
+    data = b""
+    for group, block in zip(names, blocks, strict=False):
+        if block is None:
+            continue  # Absent blocks keep zero offsets and sizes.
+        for (start, size), part in zip(group, block, strict=True):
+            values |= {start: offset + len(data), size: len(part)}
+            data += part + bytes(-len(part) % 4)
+    return cls(**values, data=lead + data)
+
+
 class BitmapRecord(OffsetRecord):
     @property
     def bitmap_info(self) -> bytes:

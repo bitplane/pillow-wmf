@@ -80,7 +80,7 @@ from ..mapping import (
     rounded,
 )
 from ..numeric import float32, int32, trunc_div
-from ..objects import BitmapData, EncodedText, FontRequest, GlyphIndices, PlayedSource, RegionGeometry, UnicodeText
+from ..objects import BitmapData, EncodedText, GlyphIndices, PlayedSource, RegionGeometry, UnicodeText
 from ..paint import uses_source
 from ..palette import PC_EXPLICIT, LogicalPalette, rgb
 from ..raster import RasterContext
@@ -104,6 +104,7 @@ from ..trace import TraceContext
 from ..transfer import device_band, is_monochrome, monochrome_pattern
 from ..world import multiply
 from . import bitmaps, fixed, system, text, variable
+from .bitmaps import offset_record
 from .constants import PublicComment, public_comment
 from .dib import (
     BRUSH_MARKER,
@@ -113,6 +114,7 @@ from .dib import (
     device_bitmap,
     device_pattern,
     dib_height,
+    info_depth,
     mask_bitmap,
     packed_bitmap,
     pattern_marker,
@@ -122,7 +124,7 @@ from .dib import (
     with_every_colour,
 )
 from .file import Metafile
-from .objects import FACE_NAME_BYTES, LogFont
+from .objects import FONT_EXTENSION, log_font
 from .recorder_state import BLACK_PEN, EMPTY_BOX, NULL_BRUSH, NULL_PEN, RecordedObject, RecordingState, Rect, raster_pen
 from .recorder_state_records import STATE_RECORDS, placed_record, shifted_origin, written_reading
 from .records import ENVELOPE_SIZE
@@ -131,9 +133,6 @@ from .text_fitting import fitted_advances
 __all__ = ["BLACK_PEN", "FONT_EXTENSION", "NULL_BRUSH", "NULL_PEN", "RECORDING_DEVICE", "Recorder"]
 
 
-# Native recording writes LOGFONTEXDV: empty full name, style and script,
-# then a design vector with no axes.
-FONT_EXTENSION = bytes(256) + struct.pack("<II", 0x08007664, 0)
 PT_MOVETO = 6
 ICM_MODES = 1, 2, 4  # ICM_OFF, ICM_ON and ICM_DONE_OUTSIDEDC: the others ask, or fail.
 # Native recordings on the reference display carry its size at 96 DPI in the
@@ -157,26 +156,6 @@ def _source_background(bitmap, state) -> int:
     table += [(0, 0, 0)] * ((1 << layout.depth) - len(table))
     red, green, blue = min(table, key=lambda colour: sum((a - b) ** 2 for a, b in zip(colour, target, strict=True)))
     return red | green << 8 | blue << 16
-
-
-def offset_record(cls, values: dict, *blocks, lead: bytes = b""):
-    """Place (info, bits) blocks after the fixed fields, as native records do. Each half of one starts
-    at a DWORD, and fields without a value are zero.
-
-    ``lead`` is written between the fixed fields and the first block.
-    """
-    values = dict.fromkeys(cls.fields, 0) | values
-    offset = 8 + struct.calcsize("<" + cls.wire_layout) + len(lead)
-    names = ((("bitmap_offset", "bitmap_size"), ("bits_offset", "bits_size")),)
-    names += ((("mask_offset", "mask_size"), ("mask_bits_offset", "mask_bits_size")),)
-    data = b""
-    for group, block in zip(names, blocks, strict=False):
-        if block is None:
-            continue  # Absent blocks keep zero offsets and sizes.
-        for (start, size), part in zip(group, block, strict=True):
-            values |= {start: offset + len(data), size: len(part)}
-            data += part + bytes(-len(part) % 4)
-    return cls(**values, data=lead + data)
 
 
 def _fits16(points) -> bool:
@@ -238,17 +217,6 @@ def _terminated(name: str) -> bytes:
 
 def _padding(size: int) -> bytes:
     return bytes(-size % 4)
-
-
-def _log_font(request: FontRequest) -> LogFont:
-    name = request.face_name
-    if not isinstance(name, str):
-        # CreateFontIndirectA converts the face name through the ANSI code page.
-        data = name.data if hasattr(name, "data") else bytes(name)
-        name = data.split(b"\0", 1)[0].decode("cp1252", "replace")
-    encoded = name.encode("utf-16-le")[: FACE_NAME_BYTES - 2]
-    values = {key: getattr(request, key) for key in LogFont.__dataclass_fields__ if key != "face_name"}
-    return LogFont(**values, face_name=encoded.ljust(FACE_NAME_BYTES, b"\0"))
 
 
 def _turned_box(contours) -> Rect | None:
@@ -955,7 +923,7 @@ class Recorder(TraceContext):
         self._created(state, RecordedObject("brush", lambda slot: fixed.CreateBrushIndirect(slot, style, color, hatch)))
 
     def _record_create_font(self, a, state, records):
-        font = _log_font(a["font"])
+        font = log_font(a["font"])
         self._created(
             state,
             RecordedObject(
@@ -1005,7 +973,7 @@ class Recorder(TraceContext):
             return
         usage = a["color_usage"]
         block = packed_bitmap(a["bitmap"], usage)
-        if self._as_windows and usage == DIB_PAL_INDICES and _depth(block[0]) in (16, 32):
+        if self._as_windows and usage == DIB_PAL_INDICES and info_depth(block[0]) in (16, 32):
             self._created(state, RecordedObject("brush"))  # Windows keeps no such brush.
             return
         marker = pattern_marker(a["bitmap"], usage)
@@ -1265,7 +1233,7 @@ class Recorder(TraceContext):
                 else:
                     slots[step.number], capacity = capacity, capacity + 1
                 records.append(
-                    variable.ExtCreateFontIndirectW(slots[step.number], _log_font(step.request), FONT_EXTENSION)
+                    variable.ExtCreateFontIndirectW(slots[step.number], log_font(step.request), FONT_EXTENSION)
                 )
             elif step.deleted:
                 records.append(fixed.DeleteObject(slots[step.number]))
@@ -2165,7 +2133,7 @@ class Recorder(TraceContext):
             *block, faults = recorded_dib(a["source"], a["color_usage"], compressed=self._as_windows)
             if not isinstance(a["source"], PlayedSource):
                 block = with_every_colour(a["source"], a["color_usage"], *block)
-            if self._as_windows and a["color_usage"] == DIB_PAL_INDICES and _depth(block[0]) in (1, 32):
+            if self._as_windows and a["color_usage"] == DIB_PAL_INDICES and info_depth(block[0]) in (1, 32):
                 faults ^= {"usage"}  # Windows gives bounds to the one that draws nothing, and none to the other.
         stops = {"size", "planes", "masks", "usage", "order", "file"}
         copies = a["rop"] >> 16 & 255 == SRCCOPY >> 16
@@ -2388,8 +2356,3 @@ def _dib_brush(slot: int, usage: int, block: tuple[bytes, bytes], marker: bytes)
     """The record of a brush of a DIB."""
     values = {"object_index": slot, "usage": usage}
     return offset_record(bitmaps.CreateDIBPatternBrushPt, values, block, lead=marker)
-
-
-def _depth(info: bytes) -> int:
-    """The bits for each pixel of a bitmap with an information header."""
-    return int.from_bytes(info[14:16], "little")
