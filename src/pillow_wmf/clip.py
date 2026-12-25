@@ -133,7 +133,10 @@ class RegionMask:
         """The region of ``(y, start, end)`` runs that are in order and neither overlap nor touch in a row."""
         bands = []
         for y, row in groupby(runs, key=itemgetter(0)):
-            endpoints = tuple(x for run in row for x in run[1:])
+            endpoints = []
+            for _, start, end in row:
+                endpoints += start, end
+            endpoints = tuple(endpoints)
             charge_painting(BAND_WORK + len(endpoints))
             if bands and bands[-1][1] == y and bands[-1][2] == endpoints:
                 bands[-1] = (bands[-1][0], y + 1, endpoints)
