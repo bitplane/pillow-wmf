@@ -7,7 +7,7 @@ from math import ceil, cos, floor, isfinite, radians, sin
 from struct import pack
 
 from ..binary import FieldError, ResourceLimitError
-from ..bitmap import encode_dib24, read_pattern_dib
+from ..bitmap import RGBBitmap, encode_dib24, read_pattern_dib
 from ..bitmap16 import read_bitmap16
 from ..budget import GeometryBudget
 from ..clip import ClipRegion, RegionMask
@@ -35,16 +35,18 @@ from ..limits import DEFAULT_LIMITS
 from ..mapping import Mapping, round_half_away
 from ..numeric import float32
 from ..objects import BitmapData
+from ..paint import uses_brush
 from ..palette import colorref
 from ..raster import RasterContext
 from ..raster_state import RecordedPath, pen_style
 from ..surface import Surface
 from ..transfer import TRANSFER_CALLS
-from . import fixed, variable
+from . import bitmaps, fixed, variable
 from .adapters import font_record, region_record
 from .bindings import RECORDS
-from .conversion_bitmaps import Transfers
+from .conversion_bitmaps import Transfers, compact
 from .conversion_clip import ROWS, FineClips
+from .conversion_dashes import dashes
 from .conversion_objects import (
     BLACK_PEN,
     NULL_PEN,
@@ -94,10 +96,9 @@ PEN_RECORDS = (
     fixed.Chord,
     fixed.Pie,
 )
-FILL_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo, variable.Polyline, fixed.Arc}) + (
-    fixed.PaintRegion,
-    fixed.FillRegion,
-)
+EXTENDING = "line_to", "polyline_to", "poly_bezier_to", "arc_to", "angle_arc"  # They go on with a pen's dashes.
+FILL_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo, variable.Polyline, fixed.Arc}) + (fixed.PaintRegion,)
+TRANSFER_RECORDS = fixed.PatBlt, bitmaps.DibBitBlt, bitmaps.DibStretchBlt, bitmaps.StretchDib
 
 
 class Target(RasterContext):
@@ -134,6 +135,7 @@ class Target(RasterContext):
         self._stock = {}
         self._palette, self._unsized, self.changes_palette = None, [], False
         self._pen = None  # The handle of the pen that is selected.
+        self._brush = None  # Likewise, but None for a stock brush, which has no pattern.
         self._font = None
         self._makers = {}  # What gives the record for the pen of a handle under the transform of the moment.
         self._pens = {}  # The arguments that they were made of.
@@ -165,12 +167,7 @@ class Target(RasterContext):
         self._outlined = self._flat = False
         self._drawing = call.name
         before = None if self.as_windows or self._pen not in self._makers else self._state.snapshot()
-        first = len(self.records)
         result = super().invoke(call)
-        patterned = any(self._state.brush_origin) and self._state.brush.style not in (BS_SOLID, BS_NULL)
-        filled = patterned and any(isinstance(record, FILL_RECORDS) for record in self.records[first:])
-        if filled and not self.as_windows:
-            self.lose("A WMF has no origin for the pattern of a brush")
         if self._outlined:
             self._outlined = False
             self._outline(call, before)
@@ -184,6 +181,9 @@ class Target(RasterContext):
                 state.path = RecordedPath((commands, True) for commands, _ in state.path)
         else:
             calls = Call("begin_path", ()), call, Call("end_path", ())
+        if not state.pen.geometric and state.pen.pattern:
+            self._draw_dashes(calls, state, extend=call.name in EXTENDING)
+            return
         if self._flat:
             state.pen = replace(state.pen, geometric=True, cap=FLAT_CAP)
         elif call.name == "rectangle" and not state.pen.geometric:
@@ -202,12 +202,32 @@ class Target(RasterContext):
             return
         self.write(fixed.SaveDC())
         self.write(fixed.SetPolyFillMode(WINDING))
-        self._show(self._pen, self._pen_brush(self._pen))
+        moved = state.pen.brush and self._moved(state.pen.brush, opaque=False)
+        self._show(self._pen, moved or self._pen_brush(self._pen))
         if self._flat:
             self.write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
-        pen, self._pen = self._pen, None
-        self._polygons(figures)
-        self._pen = pen
+        with self.own_objects():
+            self._polygons(figures)
+        self.write(fixed.RestoreDC(-1))
+
+    def _draw_dashes(self, calls, state, *, extend):
+        """Draw the dashes of a thin pen one by one."""
+        context = RasterContext.measuring(state, fonts=self.fonts)
+        for each in calls:
+            context.invoke(each)
+        position = self._state.use_pen() if extend else 0
+        lines = []
+        for path in state.path_figures(close=False):
+            pieces, position = dashes(path.flattened().vertices, state.pen.pattern, position, self._bounds)
+            lines += pieces
+            self._state.dash, position = (self._state.pen, position), 0
+        if not lines:
+            return
+        self.write(fixed.SaveDC())
+        self._show(self._pen, fixed.CreatePenIndirect(PS_SOLID, 0, 0, self._pens[self._pen]["color"]))
+        with self.own_objects():
+            for line in lines:
+                self._polyline(map(self.places.whole, line))
         self.write(fixed.RestoreDC(-1))
 
     # Writing
@@ -220,6 +240,10 @@ class Target(RasterContext):
             record.to_bytes()
             if isinstance(record, PEN_RECORDS) and not self.as_windows:
                 self._fit_pen(self._pen)
+            if self._brush is not None and not self.as_windows:
+                painted = isinstance(record, TRANSFER_RECORDS) and uses_brush(record.rop)
+                if painted or isinstance(record, FILL_RECORDS):
+                    self._fit_brush(opaque=painted or isinstance(record, fixed.PaintRegion))
         except FieldError:
             self.too_far = True
             if not self.as_windows:
@@ -263,9 +287,51 @@ class Target(RasterContext):
         self._show(handle, record)
         self._shown = self._shown | {"pen": record}
 
+    @contextmanager
+    def own_objects(self):
+        """Draw with what the WMF has selected, whatever the pen and the brush of the EMF are."""
+        kept, self._pen, self._brush = (self._pen, self._brush), None, None
+        yield
+        self._pen, self._brush = kept
+
+    def _fit_brush(self, *, opaque):
+        """Select a brush whose pattern starts where that of the EMF does now. A WMF can't set its origin."""
+        record = self._moved(self._state.brush, opaque=opaque)
+        if record == self._shown.get("brush"):
+            return
+        if record is None:
+            self.write(fixed.SelectObject(self.slots[self._brush]))
+        else:
+            self._show(self._brush, record)
+        self._shown = self._shown | {"brush": record}
+
+    def _moved(self, brush, *, opaque):
+        """A record for a brush with its pattern moved to its origin, or None if it is the same without that."""
+        if not any(self._state.brush_origin) or brush.style in (BS_SOLID, BS_NULL) or not brush.realizable:
+            return None
+        width, height = (8, 8) if brush.pattern is None else (brush.pattern.width, brush.pattern.height)
+        if width * height > self.max_bitmap_pixels:
+            self.lose("A WMF has no origin for the pattern of a brush, and it is too large to be moved")
+            return None
+        places = [(x, y) for y in range(height) for x in range(width)]
+        color_at = self._painter().brush_color_at
+        here = [color_at(*place, brush, opaque=opaque) for place in places]
+        x, y = self._state.brush_origin
+        if here == [color_at(across + x, down + y, brush, opaque=opaque) for across, down in places]:
+            return None
+        if None in here:
+            self.lose("A WMF has no origin for the pattern of a brush, and none without a background can be moved")
+            return None
+        pixels = RGBBitmap(width, height, b"".join(map(bytes, here)))
+        return self._dib_brush(BS_DIBPATTERN, compact(pixels), 0)
+
     def _show(self, handle, record):
+        self.write(fixed.SelectObject(self._slot_for(handle, record)))
+
+    def _slot_for(self, handle, record):
+        """The slot of what stands for an object at the moment."""
         slot = self.slots.get((handle, record))
-        self.write(fixed.SelectObject(self.slots.make((handle, record), record) if slot is None else slot))
+        return self.slots.make((handle, record), record) if slot is None else slot
 
     def _apply_create_pen(self, call, prepared, result):
         a = call.kwargs
@@ -308,13 +374,19 @@ class Target(RasterContext):
             style, color = PS_NULL, 0
         elif a["brush_style"] not in (BS_SOLID, BS_HATCHED):
             color = 0
-        if style != a["style"] & 0xF and not geometric and not self.as_windows:
-            self.lose("No pen of a WMF has these dashes")
+        own_dashes = (
+            not (geometric or self.as_windows)
+            and style != a["style"] & 0xF
+            and prepared is not None
+            and prepared.pattern
+        )
         solid = style in (PS_SOLID, PS_INSIDEFRAME) and a["brush_style"] == BS_SOLID
         round_ends = not a["style"] & 0xFF00
 
         def maker():
             width = self.places.pen_width(a["width"]) if geometric else 0
+            if own_dashes and style != PS_NULL:
+                return NO_PEN
             if (
                 not self.as_windows
                 and geometric
@@ -447,6 +519,9 @@ class Target(RasterContext):
         if handle.kind == "pen":
             self._pen = handle
             self._shown = self._shown | {"pen": self._first.get(handle)}
+        elif handle.kind == "brush":
+            self._brush = None if handle in self._stock else handle
+            self._shown = self._shown | {"brush": None}
         elif handle.kind == "font":
             self._font = handle
             self._shown = self._shown | {"font": self._first.get(handle)}
@@ -522,10 +597,10 @@ class Target(RasterContext):
     # Saved DCs
 
     def _capture_saved_state(self):
-        return super()._capture_saved_state(), self._pen, self._font, self._shown, self.position
+        return super()._capture_saved_state(), self._pen, self._brush, self._font, self._shown, self.position
 
     def _restore_saved_state(self, state):
-        state, self._pen, self._font, self._shown, self.position = state
+        state, self._pen, self._brush, self._font, self._shown, self.position = state
         super()._restore_saved_state(state)
 
     @property
@@ -778,9 +853,10 @@ class Target(RasterContext):
         m11, m12, m21, m22 = self.mapping.device_world[:4]
         return (self._state.arc_direction == 2) != (m11 * m22 - m12 * m21 < 0)
 
-    def _lose_dashes(self):
-        if not self.as_windows and not self._outlined and self._state.pen.style in DASHED:
-            self.lose("A WMF's figures run counterclockwise, so the dashes around this one start elsewhere")
+    @property
+    def _dashed_clockwise(self):
+        """Whether dashes would start elsewhere around a figure of a WMF, as those run counterclockwise."""
+        return not self.as_windows and self._clockwise and self._state.pen.style in DASHED
 
     def _radials(self, a, box):
         """The ends of an arc in a box of the WMF, which always draws it counterclockwise."""
@@ -789,7 +865,6 @@ class Target(RasterContext):
             middle = Fraction(box["left"] + box["right"], 2), Fraction(box["top"] + box["bottom"], 2)
             ends = [end_within_reach(end, middle) for end in ends]
         if self._clockwise:
-            self._lose_dashes()
             ends.reverse()
         (start_x, start_y), (end_x, end_y) = ends
         return {"start_x": start_x, "start_y": start_y, "end_x": end_x, "end_y": end_y}
@@ -805,7 +880,7 @@ class Target(RasterContext):
             return
         fields = {} if self.mapping.rotated else self._thin_box(name, a) or self.places.figure_box(a)
         far = not self.as_windows and not reached(fields.values())
-        if self.mapping.rotated or far:
+        if self.mapping.rotated or far or self._dashed_clockwise:
             self._state.recording_path = True  # A figure of a path is not cut to a pen's width.
             figure = BoxFigures(self._state).figure(name, a, self._painter().realized_pen)
             self._state.recording_path = False
@@ -816,8 +891,6 @@ class Target(RasterContext):
             else:
                 self._polygons((self.places.figure(figure.path, close=True),))
             return
-        if self._clockwise and name in ("rectangle", "round_rect", "ellipse"):
-            self._lose_dashes()
         if name == "round_rect":
             world = self.mapping.device_world
             scales = (Fraction(world[index]) * unit for index, unit in zip((0, 3), self.units.per_pixel, strict=True))
@@ -847,7 +920,7 @@ class Target(RasterContext):
     def _arc_from_position(self, path, a, *, swept=False):
         """A line to an arc and the arc, which a WMF has no single record for."""
         box = {} if self.mapping.rotated else self.places.figure_box(a)
-        if self.mapping.rotated or self._starts_or_goes_too_far(box.values()):
+        if self.mapping.rotated or self._dashed_clockwise or self._starts_or_goes_too_far(box.values()):
             start = self._start_place() if box else self.started()
             figure = self.places.figure(path)
             if self.as_windows and not swept:
@@ -1074,7 +1147,11 @@ class Target(RasterContext):
         region = region.whole()
         if not self.as_windows:
             frame = (a["width"], a["height"]) if "width" in a else None
-            brush = self._slot_of(a["brush"]) if "brush" in a else None
+            brush = None
+            if "brush" in a:
+                pattern = self._objects[a["brush"]]
+                moved = pattern and self._moved(pattern, opaque=True)
+                brush = self._slot_for(a["brush"], moved) if moved else self._slot_of(a["brush"])
             self._draw_region(call.name, self._drawn_region(region, frame), brush)
             return
         drawn = self._far_region(region) if self.mapping.rotated else region.transformed(self.places.far.device_point)

@@ -289,17 +289,16 @@ class Letters:
     def fill(self, polygons, color):
         """Fill polygons as text is drawn, with no regard to the brush and the operation of the moment."""
         dc = self.dc
-        pen, dc._pen = dc._pen, None
         dc.write(fixed.SaveDC())
         brush = fixed.CreateBrushIndirect(BS_SOLID, colorref(color), 0)
         dc.write(fixed.SelectObject(dc.slots.make("letters", brush)))
         dc.write(fixed.SelectObject(dc._stock_slot(NULL_PEN)))
         dc.write(fixed.SetPolyFillMode(WINDING))
         dc.write(fixed.SetROP2(R2_COPYPEN))
-        dc._polygons(polygons)
+        with dc.own_objects():
+            dc._polygons(polygons)
         dc.write(fixed.RestoreDC(-1))
         dc.slots.delete("letters")
-        dc._pen = pen
 
 
 def codepage(charset):

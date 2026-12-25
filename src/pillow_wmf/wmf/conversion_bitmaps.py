@@ -152,7 +152,7 @@ class Transfers:
             self.dc.write(fixed.SaveDC())
             self.dc.write(fixed.SetStretchBltMode(COLORONCOLOR))
         for rop, pixels in passes:
-            picture = _compact(RGBBitmap(columns, rows, pixels[: 3 * columns * rows]))
+            picture = compact(RGBBitmap(columns, rows, pixels[: 3 * columns * rows]))
             self._pass(place, rop, picture, src_width=columns, src_height=rows)
         if stretched:
             self.dc.write(fixed.RestoreDC(-1))
@@ -327,7 +327,7 @@ class Transfers:
             drawing["stretch"] = COLORONCOLOR
             if call.name == "mask_blt" and a["source"] is not None and a["mask"] is not None:
                 call = Call(call.name, tuple((a | self._whole_mask(a)).items()))
-        encode = encode_dib24 if self.dc.as_windows else _compact
+        encode = encode_dib24 if self.dc.as_windows else compact
         return encode(RGBBitmap(width, height, self._drawn(call, origin, width, height, mapping, **drawing)))
 
     def _whole_mask(self, a):
@@ -473,7 +473,7 @@ class Transfers:
         context.dib_bit_blt(**box, rop=SRCCOPY, source=a["source"])
         place = {"x": a["src_x"], "y": a["src_y"], "width": across, "height": down, "src_size": None}
         context.mask_blt(**(a | place | {"rop": rop}))
-        encode = encode_dib24 if self.dc.as_windows else _compact
+        encode = encode_dib24 if self.dc.as_windows else compact
         return encode(RGBBitmap(*size, context.image.convert("RGB").tobytes()))
 
     def _transfer_pat_blt(self, a):
@@ -571,7 +571,7 @@ class Transfers:
         layout = layout.with_palette(self.dc.state.palette.colors())
         kept = layout.depth == 16 and not self.dc.as_windows and not (usage or header.size != 40)
         if layout.depth in (16, 32) and not kept or header.compression != Compression.RGB:
-            encode = encode_dib24 if self.dc.as_windows else _compact
+            encode = encode_dib24 if self.dc.as_windows else compact
             return encode(layout.decode()), layout.height
         given = colors is not None
         colors = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colors or layout.colors)
@@ -614,7 +614,7 @@ def _repeats(pixels, width):
     return all(pixels[at : at + size] == pixels[at : at + 3] * width for at in range(0, len(pixels), size))
 
 
-def _compact(bitmap):
+def compact(bitmap):
     """A bitmap with a table of its colours if it has few of them."""
     red, green, blue = (bitmap.pixels[channel::3] for channel in range(3))
     image = Image.frombytes("RGB", (bitmap.width, bitmap.height), bitmap.pixels)

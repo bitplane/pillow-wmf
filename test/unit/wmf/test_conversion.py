@@ -474,12 +474,17 @@ def test_mirrored_letters_of_a_vector_font_are_reported(make, script):
         wmf.from_emf(mirrored, fonts=FontCollection([face]))
 
 
-@pytest.mark.parametrize("figure", [fixed.Rectangle, fixed.Ellipse])
-def test_dashes_that_run_clockwise_are_reported(make, script, figure):
-    records = *script["pen"](style=1), figure(10, 20, 110, 70)
-    wmf.from_emf(make(*records))
-    with pytest.raises(UnsupportedOperation, match="counterclockwise"):
-        wmf.from_emf(make(fixed.SetArcDirection(2), *records))
+def test_dashes_run_clockwise_around_a_figure_as_lines(make, script):
+    metafile = make(fixed.SetArcDirection(2), *script["pen"](style=1), fixed.Rectangle(10, 20, 110, 70))
+    assert drawn(wmf.from_emf(metafile)).tobytes() == drawn(metafile).tobytes()
+
+
+@pytest.mark.parametrize(("style", "entries"), [(8, ()), (7, (1, 2, 4, 1))])
+def test_dashes_that_no_pen_of_a_wmf_has_are_lines(make, style, entries):
+    pen = emf_bitmaps.ExtCreatePen(1, 0, 0, 0, 0, style, 1, 0, 0x4020C0, 0, entries), fixed.SelectObject(1)
+    lines = fixed.MoveToEx(10, 10), fixed.LineTo(60, 31), fixed.LineTo(20, 90), fixed.Rectangle(70, 20, 110, 70)
+    metafile = make(*pen, *lines, variable.Polyline(ALL, ((5, 100), (-90000, 110), (150, 120), (150, 90000))))
+    assert far(drawn(wmf.from_emf(metafile)), drawn(metafile)) == 0
 
 
 def test_a_pen_takes_the_width_it_has_where_it_is_used(make, script):
@@ -583,10 +588,17 @@ def test_emf_plus_records_without_gdi_ones_are_reported(monkeypatch):
     wmf.from_emf(metafile, as_windows=True)
 
 
-def test_the_origin_of_a_pattern_is_reported(make, script):
-    hatched = *script["brush"](style=2, hatch=4), fixed.SetBrushOrgEx(3, 2)
+def test_a_pattern_starts_at_the_origin_of_its_brush(make, script):
+    hatched, moved = script["brush"](style=2, hatch=4), fixed.SetBrushOrgEx(3, 2)
+    figures = fixed.Rectangle(10, 20, 60, 70), moved, fixed.Rectangle(70, 20, 110, 70), fixed.SetBrushOrgEx(8, 16)
+    metafile = make(*hatched, *figures, fixed.Ellipse(20, 80, 100, 120))
+    assert drawn(wmf.from_emf(metafile)).tobytes() == drawn(metafile).tobytes()
+
+
+def test_a_pattern_without_a_background_cannot_be_moved(make, script):
+    see_through = fixed.SetBkMode(1), *script["brush"](style=2, hatch=4), fixed.SetBrushOrgEx(3, 2)
     with pytest.raises(UnsupportedOperation, match="origin"):
-        wmf.from_emf(make(*hatched, fixed.Rectangle(10, 20, 110, 70)))
+        wmf.from_emf(make(*see_through, fixed.Rectangle(10, 20, 110, 70)))
     wmf.from_emf(make(*script["brush"](), fixed.SetBrushOrgEx(3, 2), fixed.Rectangle(10, 20, 110, 70)))
 
 
