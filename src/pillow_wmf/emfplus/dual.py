@@ -9,7 +9,7 @@ that this cannot repeat is refused.
 """
 
 from collections.abc import Callable, Container, Iterable, Iterator, Sequence
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import astuple, dataclass, replace
 from functools import partial
 from itertools import groupby, pairwise
@@ -35,6 +35,7 @@ from ..emf import Metafile
 from ..emf import RecordType as EmfRecordType
 from ..emf.file import Header as EmfHeader
 from ..emf.fixed import RestoreDC
+from ..emf.objects import region_rectangles
 from ..emf.player import calls_of
 from ..emf.recorder import BLACK_PEN, NULL_BRUSH, NULL_PEN, Recorder
 from ..emf.records import Record as EmfRecord
@@ -160,6 +161,28 @@ TEXT_QUALITY = {
     TextRenderingHint.CLEAR_TYPE_GRID_FIT: 5,
 }
 THIN_PEN = 0x10200
+# The methods behind the records of a program that say where what is drawn after them is.
+PLACING = {
+    EmfRecordType.ABORTPATH: "abort_path",
+    EmfRecordType.BEGINPATH: "begin_path",
+    EmfRecordType.ENDPATH: "end_path",
+    EmfRecordType.EXCLUDECLIPRECT: "exclude_clip_rect",
+    EmfRecordType.INTERSECTCLIPRECT: "intersect_clip_rect",
+    EmfRecordType.MODIFYWORLDTRANSFORM: "modify_world_transform",
+    EmfRecordType.OFFSETCLIPRGN: "offset_clip_region",
+    EmfRecordType.RESTOREDC: "restore_dc",
+    EmfRecordType.SAVEDC: "save_dc",
+    EmfRecordType.SCALEVIEWPORTEXTEX: "scale_viewport_extent",
+    EmfRecordType.SCALEWINDOWEXTEX: "scale_window_extent",
+    EmfRecordType.SETLAYOUT: "set_layout",
+    EmfRecordType.SETMAPMODE: "set_map_mode",
+    EmfRecordType.SETMETARGN: "set_meta_region",
+    EmfRecordType.SETVIEWPORTEXTEX: "set_viewport_extent",
+    EmfRecordType.SETVIEWPORTORGEX: "set_viewport_origin",
+    EmfRecordType.SETWINDOWEXTEX: "set_window_extent",
+    EmfRecordType.SETWINDOWORGEX: "set_window_origin",
+    EmfRecordType.SETWORLDTRANSFORM: "set_world_transform",
+}
 STRIPS = 64  # A small gradient along an axis has up to so many, to be smooth when the picture is enlarged.
 COLOR_CURVE_SIZE = 12
 HATCH = bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19)
@@ -530,9 +553,35 @@ class Fallback:
         if not self.started:
             self.gdi.save_dc()
             self.gdi.set_icm_mode(1)
-            self.gdi.records += self.left.undone(self.as_windows)
+            undone = self.left.undone(self.as_windows)
+            for record in undone:
+                self.follow(record)
+            self.gdi.records += undone
             self.saves += 1
             self.started = True
+
+    def follow(self, record: EmfRecord) -> None:
+        """Change the state of the device context as a record does that is not written with a method.
+
+        The bounds of what is drawn after it depend on that where the program's state stays.
+        """
+        kind, gdi = emf_record_type(record), self.gdi
+        if not self.as_windows or kind not in PLACING and kind != EmfRecordType.EXTSELECTCLIPRGN:
+            return
+        before, mode = len(gdi.records), gdi.mapping.graphics_mode
+        gdi.set_graphics_mode(GM_ADVANCED)
+        with suppress(ValueError):  # Of what GDI refuses, too.
+            if kind in PLACING:
+                arguments = {name: value for name, value in vars(record).items() if name != "trailing"}
+                getattr(gdi, PLACING[kind])(*arguments.values())
+            elif not record.region:
+                gdi.ext_select_clip_region(None, record.mode)
+            else:
+                region = gdi.create_region(RegionGeometry(region_rectangles(record.region)))
+                gdi.ext_select_clip_region(region, record.mode)
+                gdi.delete_object(region)
+        gdi.set_graphics_mode(mode)
+        del gdi.records[before:]
 
     @property
     def kept(self) -> Leftovers:
@@ -1158,7 +1207,7 @@ class Fallback:
             if style.world or not isinstance(ink, int):
                 raise UnsupportedOperation("No GDI records for a dual file yet: a thin line that covers no area")
         size = rounded(self._width(style, state) * (_across(matrix) if style.world else 1.0) * scale)
-        thin = size <= 0
+        thin = size <= 1
         mitered = not thin and style.join in (LineJoin.MITER, LineJoin.MITER_CLIPPED)
         self._start()
         if mitered:
@@ -1907,6 +1956,7 @@ class _Program:
         if isinstance(record, EmfUnknownRecord):
             return record
         self.fallback.left = self.fallback.left.after(kind, record)
+        self.fallback.follow(record)
         if kind == EmfRecordType.SAVEDC:
             self.saved.append((self.fallback.pen, self.fallback.brush))
         elif kind == EmfRecordType.RESTOREDC:

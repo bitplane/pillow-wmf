@@ -96,7 +96,7 @@ STARTS = (
         "again-21": 1,
         "held-349": 3,
     }
-    | dict.fromkeys(("left-5", "left-7", "left-12", "left-14", "left-16"), 1)
+    | dict.fromkeys(("left-5", "left-7", "left-10", "left-12", "left-14", "left-16"), 1)
 )
 SHEETS = FilePath(__file__).resolve().parents[2] / "compatibility" / "emf"
 RED = 0xFFFF0000
