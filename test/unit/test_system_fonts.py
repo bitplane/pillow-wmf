@@ -630,7 +630,13 @@ def test_collection_face_indices_are_preserved(installed, tmp_path, suffix):
     finally:
         collection.close()
     fonts = SystemFontCollection(paths=[path])
-    assert fonts.resolve(request("Second")).index == 1
+    second = fonts.resolve(request("Second"))
+    assert second.index == 1
+    # Both hold the same bytes of the file, until it is replaced.
+    assert second.file is fonts.resolve(request("First")).file
+    data = path.read_bytes()
+    path.write_bytes(data + bytes(4))
+    assert SystemFontCollection(paths=[path]).resolve(request("First")).file == data + bytes(4)
 
 
 def test_variable_face_is_selected(installed):

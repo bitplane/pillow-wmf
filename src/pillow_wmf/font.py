@@ -36,6 +36,7 @@ from .font_tables import (
     LaterTables,
     LeanedBoxes,
     NumberedFont,
+    OpenedOutlines,
     OutlineBoxes,
     StandardStems,
     TrueTypeBoxes,
@@ -201,9 +202,10 @@ class FontFace:
                 if maxp.tableVersion >= 0x10000:
                     self.overflowing = boxes.exceeding(maxp.maxPoints, maxp.maxContours)
             else:
-                boxes = OutlineBoxes(self.data, self.index, self.family, outlines)
+                opened = OpenedOutlines(self.data, self.index)
+                boxes = OutlineBoxes(opened, self.family, outlines)
                 self.standard_stems = StandardStems.read(font, outlines)
-                self.stem_hints = StemHints(self.data, self.index)
+                self.stem_hints = StemHints(opened)
                 self.leaned_spans = Extents(LeanedBoxes(boxes), 0)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
@@ -266,6 +268,11 @@ class FontFace:
                 face = self
             self._designs[number] = face
         return self._designs[number]
+
+    @property
+    def file(self) -> bytes:
+        """The font's file, which has all designs of a variable font and all fonts of a collection."""
+        return self._varied[0]
 
     @property
     def style_number(self) -> int:
