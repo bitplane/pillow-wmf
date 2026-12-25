@@ -407,6 +407,34 @@ case(
 )(held)
 
 
+# Metafiles that hold one, each drawn in turn by "nested"
+INNER = (
+    *({"name": name, "before": CLIPS[clip]} for name in (SIMPLE, SHAPES, WINDOWS) for clip in ("inside", "ellipse")),
+    *({"name": name, "source": (20.0, 10.0, 50.0, 60.0)} for name in (SHAPES, WINDOWS)),
+    *({"name": name, "before": WORLDS[world]} for name in (SIMPLE, SHAPES, WINDOWS) for world in (0, 4, 5)),
+    {"name": "metafile-1-only"},
+    {"name": "metafile-7-only", "before": CLIPS["inside"]},
+    *(
+        {"name": name}
+        for name in ("clear-0-only", "text-0-only", "emfplus-get-dc-pens", "emf-extended-pens-unit", "emf-text-path")
+    ),
+    {"name": SIMPLE, "adjust": "gray"},
+    {"name": SHAPES, "after": [rect_clip(95.0, 95.0, 10.0, 10.0)]},
+)
+case("inner", *INNER)(held)
+case(
+    "nested",
+    *({"name": f"inner-{number}-only"} for number in range(len(INNER))),
+    *(
+        {"name": f"metafile-{number}-only", "before": CLIPS[clip]}
+        for number in (1, 3, 7)
+        for clip in ("inside", "misses", "two", "ellipse")
+    ),
+    *({"name": f"metafile-{number}-only", "source": (20.0, 10.0, 50.0, 60.0)} for number in (1, 3, 7)),
+    *({"name": f"metafile-{number}-only", "at": SMALL_TURN} for number in (1, 3, 7)),
+)(held)
+
+
 def red_eyes(*areas):
     """The areas follow the count and the pointer to them, as GDI+ counts both in the size."""
     data = ctypes.create_string_buffer(16 + 16 * len(areas))
