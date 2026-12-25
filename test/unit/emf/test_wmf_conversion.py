@@ -1,36 +1,42 @@
 """``emf.from_wmf`` against SetWinMetaFileBits.
 
 ``wmf_conversions.json.gz`` holds what Windows made of the cases in ``scripts/wmf_to_emf_cases.py``: the EMF, the
-start of its SHA-256 for a sheet, or nothing if it refused. The cases that still differ are not there: mostly the bounds
-of text, what is recorded of right-to-left strings and texts that Windows measures with fonts of its own, and a few
-damaged files.
+start of its SHA-256 for a sheet, or nothing if it refused. The cases that still differ are not there: mostly texts that
+Windows measures with fonts of its own, bounds and advances of some scaled or turned text, and a few damaged files.
 """
 
 import gzip
 import hashlib
 import json
 import runpy
+import struct
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PIL import ImageOps
+from PIL import ImageChops, ImageOps
 
 from pillow_wmf import Font
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.borrowed_fonts import system_cell
 from pillow_wmf.complex_text import FALLBACK_FACE
+from pillow_wmf.constants import MM_ISOTROPIC, MM_TEXT
 from pillow_wmf.emf import Metafile, from_wmf
 from pillow_wmf.emf.recorder import RECORDING_DEVICE
 from pillow_wmf.font import FontFace
+from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.objects import BitmapData, EncodedText, FontRequest, RegionGeometry
+from pillow_wmf.playback import Omission
 from pillow_wmf.playing import play
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.render import render
 from pillow_wmf.text import FontCollection
 from pillow_wmf.wmf import FormatError, Recorder, loader
 from pillow_wmf.wmf import Metafile as WindowsMetafile
+from pillow_wmf.wmf.bitmaps import BitBlt
 from pillow_wmf.wmf.file import PlaceableHeader
+from pillow_wmf.wmf.fixed import SetWindowExt
 from pillow_wmf.wmf.variable import PolyPolygon
 
 ROOT = Path(__file__).parents[3]
@@ -47,7 +53,7 @@ FONTS = FontCollection(
         FontFace.from_path(ROOT / "src/pillow_wmf/fonts/liberation/LiberationSans-Regular.ttf"),
     ]
 )
-PRINTER = ReferenceDevice((5100, 6600), (216, 279), (600, 600), (215900, 279400))
+PRINTER = ReferenceDevice((5100, 6600), (216, 279), (600, 600), (215900, 279400), printer=True)
 
 
 def converted(source: bytes, pict, device: str) -> bytes | None:
@@ -200,6 +206,221 @@ def test_chords_run_the_same_way_on_a_page_that_runs_leftward(layout, mode):
     assert pictures[0].getbbox() == pytest.approx(pictures[1].getbbox(), abs=1)
 
 
+def scaled_twice(r):
+    r.set_window_extent(13, 13)
+    r.scale_window_extent(31, 10, 31, 10)  # Whole units: 40.
+    r.scale_window_extent(1, 2, 1, 2)
+
+
+def square(r):
+    r.set_map_mode(MM_ISOTROPIC)
+    r.set_window_extent(40, 20)
+    r.set_viewport_extent(40, 40)
+
+
+def smaller(r):
+    r.set_window_extent(20, 20)
+    r.set_viewport_extent(20, 20)
+
+
+def in_pixels(r):
+    r.set_window_extent(7, 9)
+    r.set_map_mode(MM_TEXT)
+    r.set_window_extent(3, 3)  # Which fails in this mode.
+
+
+def in_pixels_and_back(r):
+    in_pixels(r)
+    r.set_map_mode(8)
+    r.set_window_extent(1, 2)
+    r.set_viewport_extent(2, 2)
+
+
+def in_millimetres_between(r):
+    r.set_window_extent(20, 40)
+    r.set_map_mode(2)
+    r.pat_blt(10, -20, 5, 5, 0x42)
+    r.set_map_mode(8)
+    r.set_window_extent(40, 20)
+
+
+def restored(r):
+    r.set_window_extent(20, 40)
+    r.save_dc()
+    r.set_window_extent(40, 20)
+    r.pat_blt(2, 3, 1, 1, 0x42)
+    r.restore_dc(-1)
+
+
+def mirrored(r):
+    r.set_window_extent(40, 40)
+    r.set_layout(1)
+
+
+def turned_over(r):
+    r.set_window_extent(40, 40)
+    r.set_layout(2)
+    r.set_window_origin(30, 0)
+
+
+def untouched(r):
+    r.set_map_mode(8)
+    r.set_window_extent(40, 40)
+
+
+@pytest.mark.parametrize(
+    "page",
+    (
+        scaled_twice,
+        square,
+        smaller,
+        in_pixels,
+        in_pixels_and_back,
+        in_millimetres_between,
+        restored,
+        mirrored,
+        turned_over,
+        untouched,
+    ),
+)
+@pytest.mark.parametrize("side", (1048, 1069))  # 39.6 and 40.4 pixels
+def test_a_picture_of_broken_pixels_fills_its_frame(page, side):
+    def draw(r):
+        page(r)
+        r.pat_blt(1, 2, 1, 16, 0x42)
+        r.pat_blt(19, 2, 1, 16, 0x42)
+
+    results = [from_wmf(drawing(draw), extents=(size, size)) for size in (side, 1058)]  # 1058 is 40 pixels.
+    assert results[0].header.frame == (0, 0, side, side)
+    pictures = [render(result.to_bytes(), (400, 400), playback="gdi").convert("L") for result in results]
+    found, expected = (ImageOps.invert(picture).getbbox() for picture in pictures)
+    assert found == pytest.approx(expected, abs=1)
+
+
+def colours(width, height, *, down=False, runs=None):
+    """A bitmap with another colour in each pixel, or an RLE8 one of these runs."""
+    header = struct.pack("<IiiHHIIiiII", 40, width, -height if down else height, 1, 24, 0, 0, 0, 0, 0, 0)
+    if runs is not None:
+        header = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 8, 1, len(runs), 0, 0, 4, 0)
+        return BitmapData("dib", header + b"".join(bytes((60 * i, 0, 200, 0)) for i in range(4)) + runs)
+    row = [bytes((20 * x, 30 * y, 90)) for y in range(height) for x in range(width)]
+    padding = bytes(-3 * width % 4)
+    rows = (b"".join(row[at : at + width]) + padding for at in range(0, len(row), width))
+    return BitmapData("dib", header + b"".join(rows))
+
+
+def in_bands(r):
+    whole = colours(9, 8)
+    for start in 0, 3, 6:
+        band = whole.data[40 + 28 * start :] + bytes(28 * start)
+        r.set_dib_to_device(
+            100, 100, 9, 8, 0, 0, start, min(3, 8 - start), 0, BitmapData("dib", whole.data[:40] + band)
+        )
+
+
+def in_strips(r):
+    for strip in range(4):
+        r.set_dib_to_device(33, 33 + 50 * strip, 9, 5, 0, 0, 0, 5, 0, colours(9, 5))
+
+
+def beyond_its_edges(r):
+    r.set_dib_to_device(-30, -30, 9, 8, 0, 0, 0, 8, 0, colours(9, 8))
+    r.set_dib_to_device(200, 200, 12, 11, -2, -1, 0, 8, 0, colours(9, 8))
+    r.set_dib_to_device(100, 330, 5, 4, 3, 2, 0, 8, 0, colours(9, 8, down=True))
+    r.set_dib_to_device(970, 970, 9, 8, 0, 0, 0, 8, 0, colours(9, 8))
+
+
+def with_gaps(r):
+    r.pat_blt(100, 100, 100, 100, 0x42)
+    r.set_dib_to_device(110, 110, 6, 4, 0, 0, 0, 4, 0, colours(6, 4, runs=bytes((2, 1, 0, 2, 2, 1, 2, 2, 0, 1))))
+
+
+def clipped(r):
+    r.select_clip_region(r.create_region(RegionGeometry(((12, 13, 17, 19), (21, 13, 30, 15)))))
+    r.set_dib_to_device(100, 100, 9, 8, 0, 0, 0, 8, 0, colours(9, 8))
+    r.pat_blt(150, 0, 850, 1000, 0x42)
+
+
+def in_its_own_viewport(r):
+    r.set_viewport_extent(50, 30)
+    r.set_viewport_origin(20, 10)
+    r.offset_viewport_origin(4, 6)
+    r.pat_blt(0, 0, 1000, 500, 0x42)
+    r.set_dib_to_device(0, 600, 9, 8, 0, 0, 0, 8, 0, colours(9, 8))
+
+
+def in_picture_pixels(r):
+    r.set_map_mode(MM_TEXT)
+    r.pat_blt(10, 12, 30, 5, 0x42)
+    r.set_map_mode(8)
+    r.set_window_extent(10, 10)
+    r.set_viewport_extent(30, 30)
+    r.pat_blt(10, 12, 10, 5, 0x42)
+
+
+def in_millimetres(r):
+    r.set_map_mode(2)
+    r.set_window_origin(-50, 40)
+    r.set_window_extent(3, 3)  # Which fails in this mode.
+    r.pat_blt(0, 0, 100, -50, 0x42)
+    r.set_dib_to_device(0, -70, 9, 8, 0, 0, 0, 8, 0, colours(9, 8))
+
+
+def leftward_bitmap(r):
+    r.set_layout(1)
+    r.set_dib_to_device(100, 100, 9, 8, 0, 0, 0, 8, 0, colours(9, 8))
+
+
+@pytest.mark.parametrize(
+    "draw",
+    (
+        in_bands,
+        in_strips,
+        beyond_its_edges,
+        with_gaps,
+        clipped,
+        in_its_own_viewport,
+        in_picture_pixels,
+        in_millimetres,
+        leftward_bitmap,
+    ),
+)
+def test_what_counts_in_pixels_is_as_large_as_in_the_picture_of_the_wmf(draw):
+    source = drawing(draw, (0, 0, 1000, 1000), 720)  # 100 pixels of the picture, and 133 of the device.
+    result, picture = (render(x.to_bytes(), (100, 100), playback="gdi") for x in (from_wmf(source), source))
+    assert picture.convert("L").getextrema()[0] < 255
+    assert ImageChops.difference(result, picture).getbbox() is None
+
+
+@pytest.mark.parametrize("page", (in_its_own_viewport, in_picture_pixels, in_millimetres))
+def test_text_is_as_large_as_in_the_picture_of_the_wmf(page):
+    def draw(r):
+        r.save_dc()
+        page(r)
+        r.restore_dc(-1)
+        r.pat_blt(0, 0, 1000, 1000, 0xFF0062)  # White.
+        r.save_dc()
+        page(r)
+        r.pat_blt(-9999, -9999, 19999, 19999, 0xFF0062)
+        r.select_object(r.create_font(FontRequest(-20 if page is not in_millimetres else -70)))
+        r.text_out(20, 5, EncodedText(b"Hp"))
+
+    source = drawing(draw, (0, 0, 1000, 1000), 720)
+    assert_same_box(from_wmf(source, fonts=FONTS), source, (100, 100))
+
+
+def test_a_bitmap_keeps_its_pixels_as_windows_has_it():
+    source = drawing(in_strips, (0, 0, 1000, 1000), 720)
+    names = [type(record).__name__ for record in from_wmf(source, as_windows=True).records]
+    assert names.count("SetDIBitsToDevice") == 4 and "StretchDIBits" not in names
+
+
+def test_a_frame_that_playback_takes_as_whole_pixels_is_written_so():
+    result = from_wmf(drawing(lambda r: r.pat_blt(0, 0, 1000, 700, 0x42)), extents=(26458, 18535))  # 999.7 x 701.2
+    extents = [(record.cx, record.cy) for record in result.records if type(record).__name__ == "SetViewportExtEx"]
+    assert extents == [(1000, 701)]
+
+
 def test_without_a_size_the_frame_is_around_the_drawing():
     source = drawing(lambda r: r.rectangle(10, 10, 60, 40))
     assert from_wmf(source).header.frame == from_wmf(source, as_windows=True).header.frame
@@ -254,6 +475,106 @@ def test_windows_leaves_out_glyphs_that_a_string_of_bytes_names():
 def test_the_cell_of_microsoft_sans_serif_is_the_one_windows_gives():
     heights = {-13: (13, 3), -24: (23, 6), 0: (16, 4), 17: (14, 3), 29: (23, 6), 288: (234, 54)}
     assert {height: system_cell(FALLBACK_FACE, height) for height in heights} == heights
+
+
+def share_that_differs(source: WindowsMetafile, **options) -> float:
+    """The part of the pixels in which the picture of a WMF is another one than that of the EMF made of it."""
+    result = from_wmf(source, fonts=FONTS, **options)
+    left, top, right, bottom = result.header.frame
+    size = tuple(
+        round((far - near) * pixels / (100 * size))
+        for near, far, pixels, size in zip(
+            (left, top), (right, bottom), RECORDING_DEVICE.pixels, RECORDING_DEVICE.millimetres, strict=True
+        )
+    )
+    ours, theirs = (render(x.to_bytes(), size, fonts=FONTS).convert("RGB") for x in (result, source))
+    difference = ImageChops.difference(ours, theirs).convert("L", (1, 1, 1, 0)).point(bool)
+    return difference.histogram()[1] / (size[0] * size[1])
+
+
+@pytest.mark.parametrize(
+    ("sheet", "limit"),
+    (
+        ("arabic-extra", 0.001),
+        ("bitmap16-malformed-pattern", 0),
+        ("bitmap16-native-pattern-device-palette", 0),
+        ("brushes", 0),
+        ("chord-edge-same-ray", 0.001),
+        ("coords-isotropic-when-used", 0.005),
+        ("cp932-pdy", 0),
+        ("cp932-split", 0),
+        ("palette-entry-flags-1", 0),
+        ("palette-state-1-brush", 0),
+        ("palette-state-1-device", 0),
+        ("palettes", 0),
+        ("pie-wide-collapsed", 0.001),
+        ("text-fitted-turned", 0.01),
+        ("text-shaped-slanted", 0.01),
+        ("text-slanted-spaced", 0.015),
+        ("text-vertical-arabic", 0.01),
+        ("text-vertical-charsets", 0.01),
+        ("text-vertical-reading", 0.005),
+        ("text-vertical-ruled", 0.005),
+    ),
+)
+def test_what_windows_loses_is_in_the_picture(sheet, limit):
+    source = WindowsMetafile.from_bytes(next((ROOT / "test").rglob(f"{sheet}.wmf")).read_bytes())
+    sized = any(isinstance(record, SetWindowExt) for record in source.records)
+    options = {} if sized else {"extents": (3387, 3387)}  # 128 pixels
+    assert share_that_differs(source, **options) <= limit
+    assert share_that_differs(source, **options, as_windows=True) > limit
+
+
+def test_text_after_turned_text_goes_on_where_the_wmf_has_it():
+    def draw(r):
+        r.set_window_origin(0, 0)
+        r.set_window_extent(40, 40)
+        r.set_viewport_extent(120, 120)
+        r.select_object(
+            r.create_font(Font(height=-4, escapement=2700, orientation=2700, face_name=b"Pillow WMF Encoding"))
+        )
+        r.set_text_alignment(1)  # TA_UPDATECP
+        r.move_to(35, 2)
+        r.text_out(0, 0, b"ilil")
+        r.line_to(2, 38)
+
+    source = drawing(draw)
+    assert share_that_differs(source, extents=(3175, 3175)) == 0
+
+
+def copying(rop, *source):
+    def draw(r):
+        r.select_object(r.create_brush(0, 0x3060C0, 0))
+        r.rectangle(5, 5, 45, 45)
+        r.bit_blt(0, 0, 30, 30, *source, rop, None)
+
+    return drawing(draw, (0, 0, 50, 50), 96)
+
+
+def test_a_copy_of_the_picture_itself_is_refused():
+    with pytest.raises(UnsupportedOperation, match="a part of its own picture"):
+        from_wmf(copying(0xCC0020, 10, 0))
+    assert from_wmf(copying(0xCC0020, 10, 0), as_windows=True)
+
+
+def test_a_copy_of_the_picture_itself_is_left_out_with_a_list_of_omissions():
+    source = copying(0xCC0020, 10, 0)
+    index = next(i for i, record in enumerate(source.records) if isinstance(record, BitBlt))
+    omissions = []
+    result = from_wmf(source, omissions=omissions)
+    assert omissions == [
+        Omission(index, source.records[index].function(), "An EMF cannot copy a part of its own picture")
+    ]
+    without = replace(source, records=(*source.records[:index], *source.records[index + 1 :]))
+    assert result.records[1:] == from_wmf(without).records[1:]  # The first has the WMF itself.
+    kept = []
+    from_wmf(copying(0xCC0020, 0, 0), omissions=kept)
+    assert not kept
+
+
+@pytest.mark.parametrize("rop", (0xCC0020, 0x330008, 0x660046, 0x8800C6, 0xEE0086, 0xC000CA, 0xB8074A, 0x5A0049))
+def test_a_copy_of_the_picture_onto_itself_is_kept(rop):
+    assert share_that_differs(copying(rop, 0, 0)) == 0
 
 
 def test_an_unknown_mapping_mode_is_refused():

@@ -32,6 +32,13 @@ def logical_color(colorref: int) -> tuple[int, int, int] | PaletteIndex:
     return rgb(colorref)
 
 
+def colorref(color: tuple[int, int, int] | PaletteIndex) -> int:
+    """The COLORREF that ``logical_color`` makes a colour of."""
+    if isinstance(color, PaletteIndex):
+        return 0x01000000 | color.index
+    return int.from_bytes(bytes(color), "little")
+
+
 DEFAULT_COLORS = (
     (0, 0, 0),
     (128, 0, 0),

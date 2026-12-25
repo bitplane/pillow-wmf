@@ -323,7 +323,9 @@ def _repaired(stored: bytes) -> tuple[bytes, set[str]]:
 # Recording
 
 
-def recorded_dib(bitmap: BitmapData, color_usage: int, lines: int | None = None) -> tuple[bytes, bytes, set[str]]:
+def recorded_dib(
+    bitmap: BitmapData, color_usage: int, lines: int | None = None, *, png: bool = False
+) -> tuple[bytes, bytes, set[str]]:
     """The (BitmapInfo, bits) of a packed DIB that is recorded as given, and its faults.
 
     A core header is widened. The bits are as many as the header asks for, or
@@ -332,8 +334,12 @@ def recorded_dib(bitmap: BitmapData, color_usage: int, lines: int | None = None)
     compressed bitmap in top-down "order", or a "usage" that no transfer to a
     display takes. A recording DC writes such a bitmap, whether or not the call
     then draws; with anything else wrong it writes nothing, and this raises
-    RejectedBitmap.
+    RejectedBitmap. With ``png``, a PNG for a printer is written too: "size", as
+    a display draws nothing of it.
     """
+    header = DIBHeader.read(bitmap.data)
+    if png and header.size == INFO_SIZE and header.compression == Compression.PNG:
+        return bitmap.data[:INFO_SIZE], bitmap.data[INFO_SIZE : INFO_SIZE + header.image_size], {"size"}
     data, faults = _repaired(bitmap.data)
     layout = read_dib(replace(bitmap, data=data), color_usage=color_usage)
     if layout.compression == Compression.ALPHA_BITFIELDS or not layout.complete:

@@ -3,18 +3,24 @@
 ``conversion.json`` holds what Windows wrote for the cases of ``scripts/wmf_conversion_cases.py``, as
 ``probe-windows-wmf-conversion.py`` kept it: the records of a few, and the start of the SHA-256 of the records of each,
 without the comments that hold the EMF. The kinds are a screen with MM_ANISOTROPIC (8), one with MM_LOMETRIC (2), and
-a printer. The cases that differ from Windows' are not in it.
+a printer. The cases that differ from Windows' are not in it. ``files`` has the same for some of the EMF files of the
+compatibility tests, on the first kind.
 """
 
 import json
 import re
+import struct
+from dataclasses import replace
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image, ImageOps
 
-from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, play, wmf
+from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, emf, emfplus, play, render, wmf
 from pillow_wmf.emf import Metafile, fixed, variable
+from pillow_wmf.emf import bitmaps as emf_bitmaps
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.wmf import fixed as wmf_fixed
 from pillow_wmf.wmf import variable as wmf_variable
@@ -69,6 +75,23 @@ def test_the_records_are_those_of_windows(script, fonts, kind):
     assert not different
 
 
+@pytest.mark.parametrize(("name", "digest"), NATIVE["files"].items())
+def test_the_records_of_whole_files_are_those_of_windows(fonts, name, digest):
+    metafile = Metafile.from_bytes((ROOT / f"test/compatibility/emf/{name}.emf").read_bytes())
+    found = wmf.from_emf(metafile, embed=False, as_windows=True, fonts=fonts)
+    assert sha256(b"".join(record.to_bytes() for record in found.records)).hexdigest()[:12] == digest
+
+
+@pytest.mark.parametrize("as_windows", [False, True])
+def test_a_bitmap_outside_its_record_ends_the_picture(make, script, as_windows):
+    info, bits = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 24, 0, 0, 0, 0, 0, 0), bytes(16)
+    record = script["blit"]("StretchBlt", 5, 5, 9, 9, 0xCC0020, 0, 0, info=info, bits=bits, tail=(2, 2))
+    outside = replace(record, bits_size=1 << 20)
+    shape = fixed.Rectangle(10, 20, 110, 70)
+    found = wmf.from_emf(make(shape, outside, shape), as_windows=as_windows, embed=False)
+    assert kinds(found).count(wmf_fixed.Rectangle) == 1
+
+
 @pytest.mark.parametrize(
     ("name", "kind"), [(name, kind) for name, found in NATIVE["records"].items() for kind in found]
 )
@@ -119,9 +142,220 @@ def test_the_picture_stays_where_a_wmf_can_hold_it(script, name):
 def test_the_picture_of_a_committed_emf_stays(name):
     metafile = Metafile.from_bytes((ROOT / f"test/compatibility/emf/emf-{name}.emf").read_bytes())
     found = wmf.from_emf(metafile, embed=False)
-    extent = next(record for record in found.records if isinstance(record, wmf_fixed.SetWindowExt))
-    size = abs(extent.x), abs(extent.y)
+    size = pixels(found)
     assert drawn(found, size) == drawn(metafile, size)
+
+
+@pytest.mark.parametrize("name", ["StretchDIBits", "SetDIBitsToDevice", "BitBlt", "StretchBlt", "MaskBlt", "masked"])
+def test_black_and_white_bitmaps_keep_their_colours(make, script, name):
+    info, bits = script["dib"](1)
+    info = info[:40] + bytes(4) + b"\xff\xff\xff\0"
+    held = {"info": info, "bits": bits}
+    if name == "StretchDIBits":
+        record = script["stretch_dib"](10, 20, 80, 60, (0, 0, 8, 6), info, bits)
+    elif name == "SetDIBitsToDevice":
+        record = script["dib_to_device"](10, 20, (0, 0, 8, 6), info, bits, 0, 6)
+    elif name == "masked":
+        start = 8 + struct.calcsize("<" + emf_bitmaps.MaskBlt.wire_layout) + len(info) + len(bits)
+        held["bits"] += info + bytes([0xF0, 0, 0, 0]) * 6
+        tail = 0, 0, 0, start, len(info), start + len(info), 24
+        record = script["blit"]("MaskBlt", 10, 20, 8, 6, 0xAACC0020, 0, 0, tail=tail, **held)
+        record = replace(record, bits_size=len(bits))
+    else:
+        tail = {"BitBlt": (), "StretchBlt": (4, 3), "MaskBlt": (0,) * 7}[name]
+        record = script["blit"](name, 10, 20, 8, 6, 0xCC0020, 0, 0, tail=tail, **held)
+    metafile = make(fixed.SetTextColor(0xFF), fixed.SetBkColor(0xFF00), record, fixed.Rectangle(100, 20, 120, 30))
+    found = drawn(wmf.from_emf(metafile, embed=False))
+    assert found == drawn(metafile)
+    in_colour = name not in ("StretchDIBits", "SetDIBitsToDevice")
+    assert ((255, 0, 0) in {color for _, color in found.getcolors()}) == in_colour
+
+
+def pixels(metafile):
+    """The size of a picture on a screen of 1024 by 768 pixels and 271 by 203 mm, which its header tells."""
+    header = metafile.placeable
+    pixel = header.inch * 271 / 1024 / 25.4
+    return tuple(
+        round((far - near) / pixel) for near, far in ((header.left, header.right), (header.top, header.bottom))
+    )
+
+
+def test_a_drawing_keeps_the_fractions_of_its_pixels(make, script):
+    size = 800, 600
+    quarter = fixed.SetWorldTransform(0.25, 0.0, 0.0, 0.25, 0.0, 0.0)
+    metafile = make(*script["pen"](width=10), quarter, *script["line"](), fixed.LineTo(41, 285))
+    windows = drawn(wmf.from_emf(metafile, embed=False, as_windows=True), size)
+    found = wmf.from_emf(metafile, embed=False)
+    assert drawn(found, size) == drawn(metafile, size) != windows
+
+
+def test_far_text_has_coarser_units(make, script, fonts):
+    def unit(far):
+        words = script["words"]("Abc", x=far)
+        return wmf.from_emf(make(*script["font"](), words), embed=False, fonts=fonts).placeable.inch
+
+    assert unit(100) > unit(5000) > unit(30000) == 96
+    with pytest.raises(UnsupportedOperation):
+        unit(40000)
+
+
+def tiny(script, left=0, top=0, *, before=()):
+    """A picture of 24 by 24 pixels, with a round shape of 20 made of curves."""
+    ends = [(20, 10), (20, 16), (16, 20), (10, 20), (4, 20), (0, 16), (0, 10), (0, 4), (4, 0), (10, 0), (16, 0)]
+    points = tuple((left + 2 + x, top + 2 + y) for x, y in (*ends, (20, 4), (20, 10)))
+    none = 0, 0, -1, -1
+    shape = fixed.BeginPath(), variable.PolyBezier(none, points), fixed.EndPath(), fixed.FillPath(*none)
+    box = left, top, left + 24, top + 24
+    return Metafile.from_bytes(script["emf"](*before, *script["brush"](), *shape, box=box))
+
+
+def test_a_curve_stays_round_when_it_is_enlarged(script):
+    metafile, size = tiny(script), (720, 720)
+    drawing, original = (drawn(each, size).tobytes()[::3] for each in (wmf.from_emf(metafile, embed=False), metafile))
+    assert sum(map(int.__ne__, drawing, original)) < 1500  # Of about 290,000, and 7,495 for a circle of whole pixels.
+
+
+@pytest.mark.parametrize("kind", [fixed.Pie, fixed.Chord, fixed.Arc])
+def test_the_ends_of_an_arc_can_be_far_away(script, kind):
+    arc = kind(40, 20, 160, 130, 300100, -899925, 100, 900075)
+    metafile = Metafile.from_bytes(script["emf"](*script["brush"](), arc))
+    converted = wmf.from_emf(metafile, embed=False)
+    assert converted.placeable.inch == wmf.from_emf(tiny(script), embed=False).placeable.inch
+    drawing, original = (drawn(each).tobytes()[::3] for each in (converted, metafile))
+    assert sum(map(int.__ne__, drawing, original)) <= 4  # A chord differs in some pixels.
+
+
+def enlarged(script, *records, box=(0, 0, 24, 24), **options):
+    """How many of 230,400 pixels differ from a picture of 24 pixels with these records, 20 times as large."""
+    metafile = Metafile.from_bytes(script["emf"](*records, box=box, **options))
+    assert drawn(metafile, (24, 24)) == drawn(wmf.from_emf(metafile, embed=False), (24, 24))
+    drawing, original = (
+        drawn(each, (480, 480)).tobytes()[::3] for each in (wmf.from_emf(metafile, embed=False), metafile)
+    )
+    return sum(map(int.__ne__, drawing, original))
+
+
+HALVES = fixed.SetMapMode(8), fixed.SetWindowExtEx(48, 48), fixed.SetViewportExtEx(24, 24)
+
+
+def test_a_box_keeps_its_place_between_pixels_when_it_is_enlarged(script):
+    no_pen = fixed.SelectObject(0x80000008)
+    assert (
+        enlarged(script, *HALVES, *script["brush"](), no_pen, fixed.Rectangle(9, 11, 33, 31)) < 9000
+    )  # And 16,679 for whole pixels.
+
+
+@pytest.mark.parametrize("kind", ["rectangle", "path", "region"])
+def test_a_clip_keeps_its_place_between_pixels_when_it_is_enlarged(script, kind):
+    box, options = (9, 11, 33, 31), {}
+    if kind == "rectangle":
+        clip = (fixed.IntersectClipRect(*box),)
+    elif kind == "path":
+        clip = fixed.BeginPath(), fixed.Rectangle(*box), fixed.EndPath(), fixed.SelectClipPath(5)
+    else:  # It has the pixels of the EMF's device, which are smaller here.
+        clip = (variable.ExtSelectClipRgn(5, script["region"]((27, 33, 105, 96))),)
+        options = {"device": script["PRINTER"], "box": (0, 0, 150, 150)}
+    after = *script["brush"](), fixed.Rectangle(-10, -10, 60, 60)
+    assert enlarged(script, *HALVES, *clip, *after, **options) < 700  # And up to 8,600 for clips of whole pixels.
+
+
+ROUND = fixed.BeginPath(), fixed.Ellipse(3, 2, 42, 37), fixed.EndPath()
+SLANTED = fixed.BeginPath(), variable.Polygon((0, 0, -1, -1), ((5, 40), (24, 3), (43, 30))), fixed.EndPath()
+CLIPS = {
+    "round": (*ROUND, fixed.SelectClipPath(5)),
+    "slanted": (*SLANTED, fixed.SelectClipPath(5)),
+    "both": (*ROUND, fixed.SelectClipPath(5), *SLANTED, fixed.SelectClipPath(1)),
+    "either": (*ROUND, fixed.SelectClipPath(5), *SLANTED, fixed.SelectClipPath(3)),
+    "in a box": (*ROUND, fixed.SelectClipPath(5), fixed.IntersectClipRect(4, 0, 50, 50)),
+    "without a box": (*ROUND, fixed.SelectClipPath(5), fixed.ExcludeClipRect(10, 6, 30, 30)),
+    "restored": (
+        *ROUND,
+        fixed.SelectClipPath(5),
+        fixed.SaveDC(),
+        fixed.IntersectClipRect(0, 0, 9, 9),
+        fixed.RestoreDC(-1),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", CLIPS)
+def test_a_clip_with_curves_has_finer_rows_than_pixels(make, script, name):
+    metafile = make(*CLIPS[name], *script["brush"](), fixed.Rectangle(0, 0, 50, 50))
+    found = wmf.from_emf(metafile, embed=False)
+    size = pixels(found)
+    assert drawn(found, size) == drawn(metafile, size)
+    large = tuple(8 * side for side in size)
+    differ = sum(map(int.__ne__, drawn(found, large).tobytes()[::3], drawn(metafile, large).tobytes()[::3]))
+    assert differ < 2000  # And 2,400 to 6,400 for clips of whole pixels.
+
+
+@pytest.mark.parametrize("left, top", [(12000, 11000), (-20000, 300), (31000, -32000)])
+def test_a_picture_far_from_the_origin_is_as_fine_as_one_near_it(script, left, top):
+    near, far = (wmf.from_emf(tiny(script, *corner), embed=False) for corner in ((0, 0), (left, top)))
+    assert far.placeable.inch == near.placeable.inch
+    assert drawn(far, (720, 720)) == drawn(near, (720, 720))
+
+
+def test_a_move_too_far_away_makes_nothing_coarser(script):
+    metafile = tiny(script, 12000, 11000, before=[fixed.MoveToEx(0, 0)])
+    assert wmf.from_emf(metafile, embed=False).placeable == wmf.from_emf(tiny(script, 12000, 11000)).placeable
+
+
+@pytest.mark.parametrize("embed", [False, True])
+def test_a_header_tells_the_size(make, embed):
+    metafile = make(fixed.Rectangle(10, 20, 110, 70))
+    found = wmf.from_emf(metafile, embed=embed)
+    assert pixels(found) == (200, 150)
+    bare = wmf.from_emf(metafile, embed=embed).to_bytes()[22:]  # Its comments are those of a WMF without a header.
+    held = enhanced_metafile(bare, wmf.Metafile.from_bytes(bare))
+    assert held == (metafile.to_bytes() if embed else None)
+    assert wmf.from_emf(metafile, embed=embed, as_windows=True).placeable is None
+    assert wmf.from_emf(metafile, embed=embed, mode=2).placeable is None  # Its units are 0.1 mm.
+
+
+def test_the_size_stays_when_a_picture_goes_back_and_forth(make):
+    """A pixel of the reference device is a little higher than wide, which adds up."""
+    first = metafile = make(fixed.Rectangle(10, 20, 110, 70))
+    for _ in range(5):
+        metafile = emf.from_wmf(wmf.from_emf(metafile, embed=False))
+    assert metafile.header.frame == pytest.approx(first.header.frame, abs=2)
+
+
+@pytest.mark.parametrize("mode", range(1, 9))
+def test_every_mode_shows_the_picture(make, mode):
+    """The pages of the modes 1 to 6 have a size of their own, and stay in the corner of a larger picture."""
+    metafile = make(fixed.Rectangle(5, 5, 190, 140), fixed.Rectangle(20, 20, 90, 60))
+    data = wmf.from_emf(metafile, mode=mode, embed=False).to_bytes()
+    assert Image.open(BytesIO(data)).size == ((200, 150) if mode < 7 else (150, 112))
+    at_scale = render(metafile.to_bytes(), (200, 150)).convert("RGB")
+    assert render(data, (200, 150)).convert("RGB") == at_scale
+    enlarged = render(data, (400, 300)).convert("RGB")
+    if mode < 7:
+        assert enlarged.crop((0, 0, 200, 150)) == at_scale
+    box = (5, 5, 191, 141) if mode < 7 else (10, 10, 382, 282)
+    assert ImageOps.invert(enlarged).getbbox() == pytest.approx(box, abs=1)
+
+
+@pytest.mark.parametrize("mode", [7, 8])
+def test_a_program_plays_the_picture_into_a_box_of_its_own(make, mode):
+    """As one does with a METAFILEPICT: it sets the mode and the viewport, and the records set the window."""
+    result = wmf.from_emf(make(fixed.Rectangle(5, 5, 190, 140)), mode=mode, embed=False)
+    dc = RasterContext(500, 300)
+    dc.set_map_mode(mode)
+    dc.set_viewport_origin(50, 20)
+    dc.set_window_extent(1, 1)
+    dc.set_viewport_extent(400, 200)
+    play(result, dc)
+    left, top, right, bottom = ImageOps.invert(dc.image.convert("RGB")).getbbox()
+    shape = (right - left) / (bottom - top)
+    assert shape == pytest.approx(185 / 135 if mode == 7 else 2 * 185 / 135 * 150 / 200, rel=0.02)
+    assert left > 50 and top > 20 and right < 450 and bottom < 220
+
+
+def test_a_rectangle_keeps_its_corners_when_its_pen_is_stretched(make, script):
+    stretched = fixed.SetWorldTransform(3.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    metafile = make(*script["pen"](width=8), stretched, fixed.Rectangle(10, 20, 50, 90))
+    assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
 
 
 def test_a_line_of_text_takes_one_record_however_it_is_turned(make, script):
@@ -158,7 +392,7 @@ def test_a_pen_takes_the_width_it_has_where_it_is_used(make, script):
         for as_windows in (False, True)
     }
     assert pens[True] == [4]
-    assert pens[False][-1] == 12
+    assert pens[False][-1] == 12 * 32
 
 
 def test_text_turns_with_the_transform(make, script):
@@ -178,8 +412,6 @@ def test_text_turns_with_the_transform(make, script):
 @pytest.mark.parametrize(
     ("name", "reason"),
     [
-        ("alpha-blend-24-800000", "alpha_blend"),
-        ("emf-plus-only", r"EMF\+"),
         ("text-surrogates", "code page"),
     ],
 )
@@ -193,6 +425,63 @@ def test_what_a_wmf_cannot_hold_is_reported(script, name, reason):
     wmf.from_emf(metafile, as_windows=True)  # Windows says nothing.
 
 
+@pytest.mark.parametrize("name", ["alpha-blend-32-1ff0000", "alpha-blend-24-800000", "alpha-blend-on-drawing"])
+def test_what_mixes_with_the_ground_is_written_in_its_final_colours(script, name):
+    metafile = Metafile.from_bytes(dict(script["cases"]())[name])
+    assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
+
+
+def icon(script, size, *alphas):
+    """An AlphaBlend at (20, 30) of a blue picture of 16 by 16 pixels with a column for each alpha in turn."""
+    pixels = [((alphas[x % len(alphas)] * 0x01000001).to_bytes(4, "little")) for x in range(16)] * 16
+    info, bits = script["dib"](32, 16, 16, bits=b"".join(pixels))
+    return script["blit"]("AlphaBlend", 20, 30, *size, 0x1FF0000, 0, 0, info=info, bits=bits, tail=(16, 16))
+
+
+def test_an_icon_stays_sharp_in_a_larger_picture(make, script):
+    metafile = make(icon(script, (16, 16), 0, 128, 255))
+    found = wmf.from_emf(metafile, embed=False)
+    assert drawn(found, (800, 600)) == drawn(metafile, (800, 600))
+    assert found.placeable.inch > 3000
+
+
+def test_what_mixes_with_an_unknown_ground_is_dithered(make, script, monkeypatch):
+    metafile = make(icon(script, (16, 16), 128))
+    monkeypatch.setattr("pillow_wmf.wmf.conversion_ground.Ground.before", lambda *_: None)
+    colors = dict((color, count) for count, color in drawn(wmf.from_emf(metafile, embed=False)).getcolors())
+    assert colors == {(255, 255, 255): 200 * 150 - 128, (0, 0, 255): 128}
+
+
+def test_an_emf_with_emf_plus_records_alone_is_converted_from_them():
+    recorder = emfplus.Recorder(frame=(0, 0, 2000, 1500))
+    recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
+    metafile = recorder.metafile()
+    omissions = []
+    bare = wmf.from_emf(metafile, omissions=omissions).to_bytes()[22:]
+    assert not omissions
+    assert enhanced_metafile(bare, wmf.Metafile.from_bytes(bare)) == metafile.to_bytes()
+    size = 76, 57  # Of the reference device.
+    colors = drawn(wmf.from_emf(metafile, embed=False), size).getcolors()
+    assert colors == drawn(emfplus.dual(metafile), size).getcolors() == [(3332, (255, 255, 255)), (1000, (0, 0, 255))]
+    assert not any(kind is wmf_variable.PolyPolygon for kind in kinds(wmf.from_emf(metafile, as_windows=True)))
+
+
+def test_emf_plus_records_without_gdi_ones_are_reported(monkeypatch):
+    def refuses(metafile, *, fonts):
+        raise UnsupportedOperation("No GDI records for this")
+
+    monkeypatch.setattr(emfplus, "dual", refuses)
+    recorder = emfplus.Recorder(frame=(0, 0, 2000, 1500))
+    recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
+    metafile, omissions = recorder.metafile(), []
+    with pytest.raises(UnsupportedOperation, match="No GDI records"):
+        wmf.from_emf(metafile)
+    wmf.from_emf(metafile, omissions=omissions)
+    assert [omission.record_index for omission in omissions] == [0]
+    assert "EMF+ records are left out" in omissions[0].reason
+    wmf.from_emf(metafile, as_windows=True)
+
+
 def test_the_origin_of_a_pattern_is_reported(make, script):
     hatched = *script["brush"](style=2, hatch=4), fixed.SetBrushOrgEx(3, 2)
     with pytest.raises(UnsupportedOperation, match="origin"):
@@ -200,12 +489,48 @@ def test_the_origin_of_a_pattern_is_reported(make, script):
     wmf.from_emf(make(*script["brush"](), fixed.SetBrushOrgEx(3, 2), fixed.Rectangle(10, 20, 110, 70)))
 
 
-def test_a_number_beyond_16_bits_is_reported(make):
-    lines = variable.Polyline((0, 0, -1, -1), ((0, 0), (100000, 5)))
+def test_a_number_beyond_16_bits_is_reported(make, script):
     omissions = []
-    found = wmf.from_emf(make(lines, fixed.Rectangle(10, 20, 110, 70)), omissions=omissions)
+    found = wmf.from_emf(make(script["words"]("Abc", x=100000), fixed.Rectangle(10, 20, 110, 70)), omissions=omissions)
     assert len(omissions) == 1
     assert wmf_fixed.Rectangle in kinds(found)
+
+
+FAR = (-90000, -20000), (60, 70), (120000, 40), (90000, 90000)
+ALL = 0, 0, -1, -1
+FIGURES = {
+    "polygon": (variable.Polygon(ALL, FAR),),
+    "polygons": (variable.PolyPolygon(ALL, (FAR, ((40, 50), (90000, 60), (90000, 100), (30, 100)))),),
+    "polyline": (variable.Polyline(ALL, ((-90000, -30000), (100, 75), (50, 90000), (150, 20), (90000, 20))),),
+    "line": (fixed.MoveToEx(-50000, -20000), fixed.LineTo(100, 70), fixed.LineTo(90000, 75), fixed.LineTo(20, 120)),
+    "lines": (fixed.MoveToEx(10, 10), variable.PolylineTo(ALL, ((60000, 3000), (50, 100), (60, -90000)))),
+    "rectangle": (fixed.Rectangle(50, 40, 90000, 90000),),
+    "ellipse": (fixed.Ellipse(20, -60000, 120000, 60000),),
+    "arc": (fixed.Arc(20, -60000, 60000, 60000, 0, -50000, 0, 50000),),
+    "curve": (variable.PolyBezier(ALL, ((10, 140), (200000, -90000), (-200000, -90000), (190, 140))),),
+}
+
+
+@pytest.mark.parametrize("name", FIGURES)
+@pytest.mark.parametrize("pen", [{}, {"width": 9}, {"style": 5}])
+def test_a_figure_beyond_16_bits_is_cut_outside_the_picture(make, script, name, pen):
+    records = *script["brush"](), *script["pen"](**pen)
+    metafile = make(*records, *FIGURES[name])
+    found = wmf.from_emf(metafile, embed=False)
+    assert found.placeable == wmf.from_emf(make(*records), embed=False).placeable  # Nothing gets coarser for it.
+    pairs = zip(*(drawn(each).get_flattened_data() for each in (found, metafile)), strict=True)
+    assert sum(one != other for one, other in pairs) < 200  # Of 30,000, for the slope of a line that is cut.
+
+
+@pytest.mark.parametrize("box", [(-90000, 30, 90050, 90000), (50, -90000, 90000, 90040), (90000, 0, 90000, 50)])
+def test_a_fill_beyond_16_bits_is_cut_outside_the_picture(make, script, box):
+    metafile = make(*script["brush"](), script["blit"]("BitBlt", *box, 0xF00021, 0, 0))
+    assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
+
+
+def test_dashes_go_on_where_a_line_is_cut(make, script):
+    metafile = make(*script["pen"](style=1), variable.Polyline(ALL, ((-50003, 30), (90000, 30))))
+    assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
 
 
 def test_every_case_is_converted_or_reported(script, fonts):
