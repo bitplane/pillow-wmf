@@ -75,7 +75,7 @@ class Objects(Regions):
         style = PS_NULL if index == NULL_PEN else BS_NULL if index == NULL_BRUSH else 0
         request = STOCK_FONTS.get(index)
         if index == DEVICE_DEFAULT_FONT:
-            request = self.fonts.device_default_font
+            request = self._given_fonts.device_default_font
         self._created(state, RecordedObject(STOCK_OBJECT_KINDS[index], stock=index, style=style, request=request))
 
     def _record_create_pen(self, a, state, records):
