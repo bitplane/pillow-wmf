@@ -113,7 +113,7 @@ class Figures(Objects):
     def _places(self, points, **how):
         """Where the points of a figure go. One that GDI can't convert takes numbers of the point before it.
 
-        Windows writes no figure that has one.
+        Windows leaves out a figure that has one, but for some under far larger transforms.
         """
         if self.as_windows or self.mapping.converts(points):
             return self.places.all(points)
