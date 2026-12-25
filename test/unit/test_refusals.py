@@ -88,6 +88,11 @@ REFUSALS = {
     ): "#699",
     (
         "emfplus/dual.py",
+        "Fallback._stretch_pixels",
+        "No GDI records for a dual file yet: the dither of a cut image that GDI+ mirrors or turns",
+    ): "#699",
+    (
+        "emfplus/dual.py",
         "Fallback._turned_image",
         "No GDI records for a dual file yet: a turned image that touches its clip",
     ): "#699",

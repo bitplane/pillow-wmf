@@ -2,14 +2,14 @@
 
 from collections.abc import Iterable
 from dataclasses import replace
-from math import gcd
 from struct import unpack
 
 from ..budget import charge_bitmap_work
 from ..gdi import UnsupportedOperation
+from .areas import Box
 from .clipping import Combined, Figures, Shape, Tree, mapped_rectangle, moved_rectangle
 from .constants import InterpolationMode, PathPointFlag, RegionNodeType, WrapMode
-from .coordinates import SHIFTED
+from .coordinates import SHIFTED, Coordinates
 from .dual_bitmaps import Rows, straight
 from .encodings import PathTypes, Points
 from .image_drawing import draw_image
@@ -19,31 +19,43 @@ from .outline import Outline, path_outline, rectangle
 from .paths import Path
 from .pixels import PixelSource
 from .regions import Region
-from .single import IDENTITY, TOLERANCE, Matrix, PointF, RectF, add, rounded, sub
+from .single import EPSILON, IDENTITY, TOLERANCE, Matrix, PointF, RectF, add, divide, f32, rounded, sub
 
-
-def _endless(value: int, by: int) -> bool:
-    parts = by // gcd(value, by)
-    return parts & (parts - 1) != 0
+LARGE = 4  # Pixels of the target across one of the image.
 
 
 def cut_axis(length: int, first: int, last: int, size: int) -> tuple[int, int]:
     """What stays of a destination if the source, from ``first`` to ``last``, is cut to an image of a size.
 
     The length is negative if the image is mirrored. Returns the distance to
-    the first pixel that stays, and the length from there on.
+    the first pixel that stays, and the length from there on, without the parts
+    of a pixel. The singles of GDI+ can be a little less than a whole number.
     """
     whole, before, kept = last - first, max(-first, 0), min(last, size) - max(first, 0)
     if kept == whole:
         return 0, length
-    sign = -1 if length < 0 else 1
-    (start, part), (stay, more) = (divmod(pixels * abs(length), whole) for pixels in (before, kept))
-    # A quotient without an end in binary is a little less for GDI+.
-    if sign > 0 and before and not part and last <= size and _endless(length, whole):
-        start -= 1
-    if not more and _endless(kept, whole) and (sign > 0 or not before or part):
-        stay -= 1
-    return sign * start, sign * stay
+    return int(-f32(-before * divide(length, whole))), int(f32(divide(kept, whole) * length))
+
+
+def same_size(matrix: Matrix) -> bool:
+    """Whether a pixel stays a pixel, though the image may be mirrored or turned by quarters."""
+    m11, m12, m21, m22 = (abs(factor) for factor in (matrix.m11, matrix.m12, matrix.m21, matrix.m22))
+    scales, others = ((m11, m22), (m12, m21)) if m11 > m12 else ((m12, m21), (m11, m22))
+    return not any(others) and all(abs(scale - 1) <= EPSILON for scale in scales)
+
+
+def dither_start(
+    columns: tuple[int, int, int], across: bool, lines: tuple[int, int, int], down: bool, *, turned: bool
+) -> tuple[int, int] | None:
+    """The first column and row of the dither of an image that GDI+ has mirrored ``across``, ``down`` or not at all.
+
+    Both axes are the first and the last pixel to show and the size of the
+    image. The dither belongs to the whole image. None where its choice is unknown.
+    """
+    (left, right, width), (top, bottom, height) = columns, lines
+    if turned and (left, top, right, bottom) != (0, 0, width, height) or across and top and not down:
+        return None
+    return width - right if across else left, height - bottom if down else top
 
 
 class _Cells:
@@ -57,6 +69,9 @@ class _Cells:
     def blend(self, x: int, y: int, pixels: bytes) -> None:
         self.rows[y][x : x + len(pixels) // 4] = unpack(f"<{len(pixels) // 4}I", pixels)
 
+    def straight_rows(self) -> Rows:
+        return [tuple(pixel & 0xFF000000 | straight(pixel) for pixel in row) for row in self.rows]
+
 
 def _enlarged(along: float, aside: float) -> float:
     """How much larger one axis of an image becomes, or 1 if it doesn't. GDI+ leaves that to GDI."""
@@ -66,6 +81,14 @@ def _enlarged(along: float, aside: float) -> float:
     if max(along, 1.0) * (1 + TOLERANCE) < aside:
         raise UnsupportedOperation("No GDI records for a dual file yet: an enlarged image turned by 45 to 90 degrees")
     return max(along, 1.0)
+
+
+def enlarged_visibly(matrix: Matrix) -> bool:
+    """Whether what GDI+ leaves to GDI in turning an image shows, as edges in steps of its large pixels."""
+    try:
+        return max(_enlarged(matrix.m11, matrix.m12), _enlarged(matrix.m22, matrix.m21)) > LARGE
+    except UnsupportedOperation:
+        return True
 
 
 def turned_rows(
@@ -99,7 +122,23 @@ def turned_rows(
         attributes=attributes,
         pixel_offset=pixel_offset,
     )
-    return [tuple(pixel & 0xFF000000 | straight(pixel) for pixel in row) for row in cells.rows]
+    return cells.straight_rows()
+
+
+def image_rows(
+    image: PixelSource,
+    source: RectF,
+    place: RectF | tuple[PointF, PointF, PointF],
+    box: Box,
+    coordinates: Coordinates,
+    **how,
+) -> Rows:
+    """The pixels of an image as its record draws them, in a box of the target."""
+    left, top, right, bottom = box
+    cells = _Cells(right - left, bottom - top)
+    matrix = coordinates.matrix.translated(-left, -top, append=True)
+    draw_image(cells, image, source, place, world_to_device=matrix, pixel_offset=coordinates.pixel_offset, **how)
+    return cells.straight_rows()
 
 
 # The clip around a turned image

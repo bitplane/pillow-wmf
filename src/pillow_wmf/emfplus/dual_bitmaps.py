@@ -4,6 +4,7 @@ from functools import lru_cache
 from struct import pack
 
 from ..objects import BitmapData
+from .compositing import over, premultiplied
 from .pixels import unpremultiplied
 
 # How many levels of alpha leave a pixel white, in a square of 8 by 8 that repeats, from below.
@@ -38,6 +39,18 @@ def straight(pixel: int) -> int:
     return red << 16 | green << 8 | blue
 
 
+@lru_cache(maxsize=65536)
+def over_paper(pixel: int) -> int:
+    """A premultiplied pixel on white, which it makes opaque."""
+    return int.from_bytes(over(pixel.to_bytes(4, "little"), b"\xff" * 4), "little")
+
+
+@lru_cache(maxsize=65536)
+def on_paper(color: int) -> int:
+    """The same for a colour that is not premultiplied."""
+    return over_paper(int.from_bytes(premultiplied(color.to_bytes(4, "little")), "little"))
+
+
 def _color(pixel: int) -> int:
     return pixel & WHITE
 
@@ -48,14 +61,17 @@ def color_bitmap(rows: Rows, *, image: bool = False) -> BitmapData:
     return _bitmap([[color(pixel) for pixel in row] for row in rows], image)
 
 
-def masked_bitmaps(rows: Rows, *, image: bool = False, mirrored: bool = False) -> tuple[BitmapData, BitmapData]:
+def masked_bitmaps(
+    rows: Rows, *, image: bool = False, start: tuple[int, int] = (0, 0)
+) -> tuple[BitmapData, BitmapData]:
     """Where to paint pixels that are not opaque, in white, and their colours, with white where not to.
 
-    The dither of an image that GDI+ has ``mirrored`` begins a pixel later.
+    The dither begins at its column and row ``start``.
     """
+    column, line = start
     painted = [
-        [pixel >> 24 > limits[x % 16] or pixel >= 0xFF000000 for x, pixel in enumerate(row, int(mirrored))]
-        for limits, row in ((FINE_DITHER[y % 16], row) for y, row in enumerate(rows))
+        [pixel >> 24 > limits[x % 16] or pixel >= 0xFF000000 for x, pixel in enumerate(row, column)]
+        for limits, row in ((FINE_DITHER[y % 16], row) for y, row in enumerate(rows, line))
     ]
     color = _color if image else straight
     colors = [
