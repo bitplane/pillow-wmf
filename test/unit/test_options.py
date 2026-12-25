@@ -62,9 +62,16 @@ def test_a_conversion_takes_what_it_converts(name):
 
 
 @pytest.mark.parametrize("call, source", (CALLS["from_emf"], CALLS["from_wmf"]))
-@pytest.mark.parametrize("mode", (0, 9, -1, "8", None))
+@pytest.mark.parametrize("mode", (0, 9, -1))
 def test_a_mode_must_be_known(call, source, mode):
     with pytest.raises(ValueError, match="Unknown mapping mode"):
+        call(source, mode=mode)
+
+
+@pytest.mark.parametrize("mode", ("8", 8.0, None))
+@pytest.mark.parametrize(("call", "source"), (CALLS["from_emf"], CALLS["from_wmf"]))
+def test_a_mode_is_an_integer(call, source, mode):
+    with pytest.raises(TypeError, match="mode must be an integer"):
         call(source, mode=mode)
 
 

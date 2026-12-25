@@ -8,10 +8,10 @@ from dataclasses import replace
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
-from ..arguments import group, integer, located, optional
+from ..arguments import group, integer, located, mapping_mode, optional
 from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, RGN_COPY, SYSTEM_FONT
 from ..gdi import UnsupportedOperation
-from ..mapping import IDENTITY_TRANSFORM, UNITS_PER_INCH, ReferenceDevice, rounded
+from ..mapping import IDENTITY_TRANSFORM, ReferenceDevice, rounded
 from ..playback import Omission
 from . import variable
 from .constants import CommentIdentifier, PublicComment
@@ -83,8 +83,7 @@ def from_wmf(
         extents = EXTENTS(extents)
     except (TypeError, ValueError) as error:
         raise located(error, "extents") from None
-    if mode not in (MM_TEXT, *SIZED_MODES, *UNITS_PER_INCH):
-        raise ValueError(f"Unknown mapping mode: {mode}")
+    mode = mapping_mode(mode)
     prefix = metafile.to_bytes()
     metafile = replace(metafile, placeable=None)
     source = metafile.to_bytes()

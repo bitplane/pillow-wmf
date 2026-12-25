@@ -9,12 +9,9 @@ from dataclasses import replace
 from fractions import Fraction
 from math import floor
 
+from ..arguments import mapping_mode
 from ..binary import ResourceLimitError
-from ..constants import (
-    MM_ANISOTROPIC,
-    MM_ISOTROPIC,
-    MM_TEXT,
-)
+from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC
 from ..emf.file import Metafile as EnhancedMetafile
 from ..emf.plus_header import plus_header
 from ..emf.records import record_type
@@ -63,8 +60,7 @@ def from_emf(
     """
     check_metafile(metafile, EnhancedMetafile)
     check_options(device=device, fonts=fonts, limits=limits, omissions=omissions)
-    if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
-        raise ValueError(f"Unknown mapping mode: {mode}")
+    mode = mapping_mode(mode)
     check_device(metafile.header)
     source, refused = (metafile, None) if as_windows else _with_gdi(metafile, fonts, limits, strict=omissions is None)
     fractions = not as_windows and mode >= MM_ISOTROPIC
