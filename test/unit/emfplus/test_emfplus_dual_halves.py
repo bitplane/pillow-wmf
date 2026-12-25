@@ -11,7 +11,7 @@ from pillow_wmf.constants import R2_XORPEN
 from pillow_wmf.emf.fixed import Rectangle
 from pillow_wmf.emf.variable import Comment, Polygon16
 from pillow_wmf.emfplus import Recorder, dual
-from pillow_wmf.emfplus.constants import CompositingMode, MetafileType, PixelFormat, WrapMode
+from pillow_wmf.emfplus.constants import CompositingMode, MetafileType, PixelFormat, RecordType, WrapMode
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import ImageAttributes
 from pillow_wmf.emfplus.player import comment_data
@@ -175,6 +175,18 @@ def test_the_comments_of_other_programs_stay_where_they_are():
     records = dual(file).records
     assert [record for record in records if isinstance(record, Comment) and not record.emf_plus] == comments
     assert not any(isinstance(record, Rectangle) for record in records)
+
+
+def test_a_recorder_leaves_out_what_it_has_no_records_for_if_asked():
+    recorder = Recorder(dual=True, **WHOLE)
+    program(recorder, confine)
+    recorder.fill_rectangle(BLUE, (0, 0, 160, 160))
+    omissions = []
+    data = recorder.to_bytes(omissions=omissions)
+    assert [omission.function for omission in omissions] == [RecordType.FILLRECTS]
+    assert render(data, playback="gdi").getextrema() == ((255, 255),) * 3
+    with pytest.raises(TypeError, match="omissions"):
+        recorder.metafile(omissions=())
 
 
 def copied(alpha):

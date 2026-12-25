@@ -29,6 +29,7 @@ from ..playback import Omission, Omissions
 from ..wmf import Metafile as WindowsMetafile
 from ..wmf import loader as wmf_loader
 from . import aliased, drawing, fixed, system
+from .areas import Box
 from .constants import VERSION_1, CombineMode, MetafileType, RecordType, SmoothingMode, UnitType
 from .coordinates import Device
 from .drawn_bounds import image_bounds, shape_bounds, text_bounds
@@ -39,6 +40,7 @@ from .graphics import Graphics
 from .images import Image, MetafileImage
 from .interpreter import STATE_CHANGES, Interpreter, comment_data
 from .objects import Font, GraphicsObject, ImageAttributes, StringFormat
+from .outline import transformed_box
 from .paths import Path
 from .pens import Pen
 from .placement import Rect, recorded_transform
@@ -101,6 +103,8 @@ class _Objects(ObjectTable):
 
 class Replay(Interpreter):
     """One EMF+ file playing into a recorder of the same resolution."""
+
+    cleared: Box | RectF = 0, 0, 1, 1  # What a ``Clear`` adds to the bounds, for GDI+ the first pixel alone.
 
     def __init__(self, metafile: Metafile, recorder: Recorder, *, strict: bool, limits: Limits):
         geometry = GeometryBudget.within(limits, *recorder.device.pixels)
@@ -351,7 +355,7 @@ class Replay(Interpreter):
         self.recorder._draw(record, box, limited=True, **objects)
 
     def clear(self, record: fixed.Clear) -> None:
-        self.recorder.clear(record.color)
+        self.draw(record, self.cleared)
 
     def draw_shape(self, record: Record) -> str | None:
         shape, objects = aliased.SHAPES[type(record)], {}
@@ -420,6 +424,8 @@ class Placed(Replay):
     def run(self) -> tuple[Omission, ...]:
         with _begun(self.recorder) as recorder:
             recorder.set_clip_rect(corner_and_size(self.rect), CombineMode.INTERSECT)
+            if not recorder._as_windows:
+                self.cleared = transformed_box(*map(float, self.rect), recorder._state.coordinates.matrix)
             recorder.set_world_transform(astuple(recorded_transform(self.metafile.header, self.rect)))
             recorder.begin_container()
             return super().run()
