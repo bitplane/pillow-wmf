@@ -1064,8 +1064,10 @@ class RasterPainter:
 
     def _cosmetic_pixels(self, path, position):
         """The pixels of a one-pixel line without a style."""
-        for start, end, span, _ in self._cosmetic_lines(path, position):
-            yield from cosmetic_line(start, end, self._width, self._height, span=span)
+        lines = self._cosmetic_lines(path, position)
+        return chain.from_iterable(
+            cosmetic_line(start, end, self._width, self._height, span=span) for start, end, span, _ in lines
+        )
 
     def _cosmetic_fragments(self, path, position):
         """The pixels of a one-pixel line and whether each is in a dash, from ``position`` pixels along its style."""

@@ -1,11 +1,13 @@
 """Logical-to-device coordinate state; the default device is the Windows reference bitmap."""
 
+from array import array
 from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import cached_property
-from itertools import chain, repeat, starmap
+from itertools import chain, cycle, repeat, starmap
 from math import floor, hypot, isfinite
+from operator import mul
 from typing import Self
 
 from .arguments import group, integer, located
@@ -463,7 +465,7 @@ class Mapping:
         world = self.device_world
         if not self.rotated and world[0] == world[3] == 1:
             return True
-        reach = max((abs(value) for point in points for value in point), default=0)
+        reach = max(map(abs, chain.from_iterable(points)), default=0)
         return reach * max(map(abs, world[:4])) * 32 < CONVERSION_LIMIT
 
     def each_fixed_point(self, points, *, opened=False) -> Iterable[tuple[int, int]]:
@@ -482,10 +484,10 @@ class Mapping:
             scale_x, scale_y, origin_x, origin_y = self._fixed_transform
             if scale_x == scale_y == 1:
                 return ((_sixteenths(x) + origin_x, _sixteenths(y) + origin_y) for x, y in points)
-            return (
-                (fixed(float32(float32(x) * scale_x)) + origin_x, fixed(float32(float32(y) * scale_y)) + origin_y)
-                for x, y in points
-            )
+            # An array rounds many numbers to single precision at once.
+            products = map(mul, array("f", chain.from_iterable(points)), cycle((scale_x, scale_y)))
+            values = map(fixed, array("f", products))
+            return ((x + origin_x, y + origin_y) for x, y in zip(values, values, strict=True))
         if opened:
             return chain(self._each_converted(points[:1]), self._each_converted(points[1:]))
         return self._each_converted(points)
