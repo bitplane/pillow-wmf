@@ -515,20 +515,16 @@ class TextEngine:
         placed, hidden = self._masks(text, realization, misreads=copy and isinstance(ink, SolidInk))
         layers = []
         batches = [[glyph] for glyph in placed] if realization.separate else [placed]
+        shown = [[glyph for glyph in batch if area.overlaps(glyph_box([glyph]))] for batch in batches]
         if isinstance(ink, PatternInk):
             contrast = limited_contrast(contrast, smoothing)
-            return [
-                pattern_layer(
-                    [glyph for glyph in batch if area.overlaps(glyph_box([glyph]))], area, smoothing, contrast, ink
-                )
-                for batch in batches
-            ]
-        for batch in batches:
-            groups, boxed = [[glyph for glyph in batch if area.overlaps(glyph_box([glyph]))]], not copy
+            return [pattern_layer(batch, area, smoothing, contrast, ink) for batch in shown]
+        for batch, inside in zip(batches, shown, strict=True):
+            groups, boxed = [inside], not copy
             if copy and smoothing is not Smoothing.NONE:
                 # One glyph after the other replaces what is there: with its whole box if GDI+
                 # needs no clipping for the text, and else only where it covers a pixel.
-                groups = [[glyph] for glyph in groups[0]]
+                groups = [[glyph] for glyph in inside]
                 boxed = bool(batch) and area.encloses(glyph_box(batch)) and not (hidden and not realization.separate)
             for group in groups:
                 if (merged := merged_glyphs(group, text.stage.clip, smoothing)) is not None:

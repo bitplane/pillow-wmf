@@ -44,8 +44,8 @@ def from_emf(
     picture. A file for MM_ISOTROPIC leaves it to the program that plays it to set that mode, along with a viewport.
 
     With ``embed`` its first comments hold the EMF itself, which Windows and this library then read instead of the
-    converted records. Give the ``fonts`` that the picture is to be drawn with, as some text is recorded with the
-    places of its letters.
+    converted records, so one with EMF+ records alone has GDI records added there too. Give the ``fonts`` that the
+    picture is to be drawn with, as some text is recorded with the places of its letters.
 
     What a WMF cannot hold raises ``UnsupportedOperation``, or, if there is a list of ``omissions``, goes into that and
     is left out. An EMF with EMF+ records alone is converted from what they draw, by ``emfplus.dual``, and one that this
@@ -83,7 +83,7 @@ def from_emf(
     # A page of MM_ISOTROPIC would count upwards until its viewport is set, and that is up to who plays the file.
     start = frame[1:] if mode == MM_ISOTROPIC and not as_windows else frame
     records = [*start, *target.records]
-    found = comments(metafile.to_bytes(), records) if embed else Metafile.build(records)
+    found = comments(source.to_bytes(), records) if embed else Metafile.build(records)
     if as_windows or mode < MM_ISOTROPIC:
         return found
     return replace(found, placeable=_placeable(*frame[1:], fineness, device))

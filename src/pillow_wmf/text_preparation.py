@@ -430,16 +430,10 @@ class TextPreparation(LanguagePackText):
             edges = zip(layout.background, (*layout.background[1:], layout.background[0]), strict=True)
             square = all(x == u or y == v for (x, y), (u, v) in edges)
             parallelogram = not square or (vector and not keeps_axes(self._linear_transform()))
-            if layout.glyphs and parallelogram:
-                # A parallelogram counts its 28.4 bounds widened by two pixels.
-                box = (
-                    math.floor(min(xs)) - 2,
-                    math.floor(min(ys)) - 2,
-                    math.ceil(max(xs)) + 2,
-                    math.ceil(max(ys)) + 2,
-                )
-            else:
-                box = (math.floor(min(xs)), math.floor(min(ys)), math.ceil(max(xs)), math.ceil(max(ys)))
+            # A parallelogram counts its 28.4 bounds widened by two pixels.
+            wider = 2 if layout.glyphs and parallelogram else 0
+            low, high = ([limit(axis) for axis in (xs, ys)] for limit in (min, max))
+            box = (*(math.floor(value) - wider for value in low), *(math.ceil(value) + wider for value in high))
         position, fixed_position = layout.position, layout.fixed_position
         if as_windows and position is not None and layout.extents and not args.get("advances"):
             position, fixed_position = self._recorded_end(

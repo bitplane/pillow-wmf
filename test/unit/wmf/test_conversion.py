@@ -277,6 +277,14 @@ def test_a_clip_keeps_its_place_between_pixels_when_it_is_enlarged(script, kind)
     assert enlarged(script, *HALVES, *clip, *after, **options) < 700  # And up to 8,600 for clips of whole pixels.
 
 
+def test_a_clip_by_a_path_is_as_near_to_its_outline_as_its_pixels_let_it(script):
+    """An edge a quarter into a pixel leaves that pixel out, for its middle is at its start."""
+    quarters = fixed.SetMapMode(8), fixed.SetWindowExtEx(96, 96), fixed.SetViewportExtEx(24, 24)
+    clip = fixed.BeginPath(), fixed.Rectangle(17, 21, 65, 61), fixed.EndPath(), fixed.SelectClipPath(5)
+    after = *script["brush"](), fixed.Rectangle(-10, -10, 120, 120)
+    assert enlarged(script, *quarters, *clip, *after) < 4000  # And 12,128 when it was taken for the nearest pixel.
+
+
 ROUND = fixed.BeginPath(), fixed.Ellipse(3, 2, 42, 37), fixed.EndPath()
 SLANTED = fixed.BeginPath(), variable.Polygon((0, 0, -1, -1), ((5, 40), (24, 3), (43, 30))), fixed.EndPath()
 CLIPS = {
@@ -564,10 +572,17 @@ def test_an_emf_with_emf_plus_records_alone_is_converted_from_them():
     recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
     metafile = recorder.metafile()
     omissions = []
-    bare = wmf.from_emf(metafile, omissions=omissions).to_bytes()[22:]
+    made = wmf.from_emf(metafile, omissions=omissions).to_bytes()
     assert not omissions
-    assert enhanced_metafile(bare, wmf.Metafile.from_bytes(bare)) == metafile.to_bytes()
     size = 76, 57  # Of the reference device.
+    # What is embedded is drawn instead of the records, so it needs those of GDI as well.
+    dual = emfplus.dual(metafile).to_bytes()
+    for playback in (None, "gdi", "gdi+"):
+        assert render(made, size, playback=playback) == render(dual, size, playback=playback or "gdi")
+    windows = wmf.from_emf(metafile, as_windows=True).to_bytes()
+    for file, embedded in ((made, dual), (windows, metafile.to_bytes())):
+        bare = file[22:] if file.startswith(b"\xd7\xcd\xc6\x9a") else file
+        assert enhanced_metafile(bare, wmf.Metafile.from_bytes(bare)) == embedded
     colors = drawn(wmf.from_emf(metafile, embed=False), size).getcolors()
     assert colors == drawn(emfplus.dual(metafile), size).getcolors() == [(3332, (255, 255, 255)), (1000, (0, 0, 255))]
     assert not any(kind is wmf_variable.PolyPolygon for kind in kinds(wmf.from_emf(metafile, as_windows=True)))

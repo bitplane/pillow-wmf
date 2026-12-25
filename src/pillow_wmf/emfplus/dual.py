@@ -18,7 +18,6 @@ from math import ceil, floor
 from ..binary import Limits
 from ..emf import Metafile
 from ..emf import RecordType as EmfRecordType
-from ..emf.file import Header as EmfHeader
 from ..emf.fixed import RestoreDC
 from ..emf.recorder import BLACK_PEN, Recorder
 from ..emf.records import record_type as emf_record_type
@@ -33,9 +32,9 @@ from .brushes import Brush, SolidBrush
 from .clipping import Clipping
 from .constants import CombineMode, RecordType, RegionNodeType
 from .coordinates import Coordinates, Device
-from .dual_canvas import NOTHING, WHITE_BRUSH
+from .dual_canvas import WHITE_BRUSH
 from .dual_fills import Fills
-from .dual_leftovers import Leftovers
+from .dual_leftovers import CLOSING, Leftovers, closing_transfer
 from .dual_lines import Lines
 from .dual_metafiles import Drawings, DrawnBitmap, DualMetafile, metafile_rows
 from .dual_objects import ObjectPlaces
@@ -220,11 +219,10 @@ class Fallback(Texts, Pictures):
     }
 
 
-def _surface(header: EmfHeader) -> Box:
-    """The pixels that the picture frame reaches."""
+def frame_pixels(frame: Box, pixels: tuple[int, int], millimetres: tuple[int, int]) -> Box:
+    """The pixels that a picture frame reaches on a device of that size."""
     left, top, right, bottom = (
-        edge / 100 * pixels / size
-        for edge, pixels, size in zip(header.frame, header.device * 2, header.millimetres * 2, strict=True)
+        edge * count / (100 * size) for edge, count, size in zip(frame, pixels * 2, millimetres * 2, strict=True)
     )
     return floor(left), floor(top), ceil(right) + 1, ceil(bottom) + 1
 
@@ -279,7 +277,7 @@ class _Conversion:
         self.images = ImagePainter(self.player.graphics, recorded_image)
         self.fallback = Fallback(
             self.recorder,
-            _surface(source),
+            frame_pixels(source.frame, source.device, source.millimetres),
             self.player.graphics.text,
             self.images.pixels,
             as_windows,
@@ -313,13 +311,13 @@ class _Conversion:
         return self._file(self.fallback.lend() + ((RestoreDC(-saves),) if saves else ()))
 
     def _records(self) -> tuple[tuple, tuple[int, int, int, int] | None]:
-        """The records without those of the end, which have the bounds of the drawing if there is one."""
+        """The records without the closing ones, and the bounds of the drawing if those have them."""
         records = self.source.records
-        for index in range(len(records) - 1, 1, -1):
-            record = records[index]
-            if emf_record_type(record) == EmfRecordType.BITBLT and getattr(record, "rop", None) == NOTHING:
-                box = record.x, record.y, record.width, record.height
-                return records[: index - 2] + records[index + 2 :], box
+        end = max(index for index, record in enumerate(records) if comment_data(record) is not None)
+        for start in range(max(end - CLOSING, 0), end):
+            if transfer := closing_transfer(records[start:end]):
+                box = transfer.x, transfer.y, transfer.width, transfer.height
+                return records[:start] + records[end:], box
         return records, None
 
     def _play(self, record: Record | UnknownRecord) -> None:
@@ -444,7 +442,7 @@ class _Conversion:
     def _draw_metafile(self, record: drawing.DrawImage | drawing.DrawImagePoints, image: MetafileImage) -> None:
         player = self.player
         if self.flat is None or image.data in self.flat:
-            box = (player.state.clip.area & Area(_surface(self.source.header))).box
+            box = (player.state.clip.area & Area(self.fallback.surface)).box
             if box[0] < box[2] and box[1] < box[3]:
                 rows = metafile_rows(record, image, player, box)
                 self.writer.gdi(*self.fallback.draw_rows(rows, player.state, box))
