@@ -69,6 +69,7 @@ from .numeric import float32, int32
 from .objects import FontRequest, RegionOutline
 from .palette import LogicalPalette, logical_color
 from .points import PointArray
+from .position import CurrentPosition
 from .raster_paint import RasterPainter
 from .raster_state import (
     STATE_CALLS,
@@ -594,18 +595,16 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _prepare_line_to(self, a):
         # LineTo fails once its device end point's next 28.4 pixel overflows.
-        exact = self.mapping.fixed_point(a["x"], a["y"])
-        if self.mapping.graphics_mode != GM_ADVANCED:
-            exact = tuple(value * 16 for value in self._point(a["x"], a["y"]))
-        if any(not -(2**31) <= value + 16 <= 0x7FFFFFFF for value in exact):
+        end = self.mapping.figure_point(a["x"], a["y"])
+        if any(not -(2**31) <= value + 16 <= 0x7FFFFFFF for value in end):
             return NATIVE_FAILURE
-        return None
+        return end
 
     def _apply_line_to(self, call, prepared, result):
         a = call.kwargs
-        start = self._start_point(line=True)
-        self._stroke_path(DevicePath.polyline((start, self._path_point(a["x"], a["y"]))), extend=True)
-        self._state.drawn_to(a["x"], a["y"])
+        end = tuple(map(int32, prepared))
+        self._stroke_path(DevicePath.polyline((self._start_point(line=True), end)), extend=True)
+        self._state.current = CurrentPosition((a["x"], a["y"]), prepared)
 
     def _apply_polyline(self, call, prepared, result):
         a = call.kwargs
