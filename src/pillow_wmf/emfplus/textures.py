@@ -84,9 +84,14 @@ class _PaintedRows:
     def _painted(self, y: int) -> bytes:
         start, pixels = self._source.run(y, 0, self.width) or (0, b"")
         # The bitmap does not hold premultiplied colours, which loses some of their bits.
-        found = b"".join(
-            premultiplied(unpremultiplied(pixels[at : at + 4])) if pixels[at + 3] else BORDER
-            for at in range(0, len(pixels), 4)
+        opaque = pixels[3::4] == b"\xff" * (len(pixels) // 4)
+        found = (
+            pixels
+            if opaque
+            else b"".join(
+                premultiplied(unpremultiplied(pixels[at : at + 4])) if pixels[at + 3] else BORDER
+                for at in range(0, len(pixels), 4)
+            )
         )
         return (bytes(4 * start) + found).ljust(4 * self.width, b"\0")
 

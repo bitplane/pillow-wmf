@@ -9,7 +9,7 @@ from .areas import Box
 from .clipping import Combined, Figures, Shape, Tree, mapped_rectangle, moved_rectangle
 from .constants import InterpolationMode, PathPointFlag, RegionNodeType, WrapMode
 from .coordinates import SHIFTED, Coordinates
-from .dual_bitmaps import Rows, straight
+from .dual_bitmaps import Rows, mapped, opaque, straight
 from .encodings import PathTypes, Points
 from .image_drawing import draw_image
 from .image_geometry import Extent
@@ -69,7 +69,9 @@ class _Cells:
         self.rows[y][x : x + len(pixels) // 4] = unpack(f"<{len(pixels) // 4}I", pixels)
 
     def straight_rows(self) -> Rows:
-        return [tuple(pixel & 0xFF000000 | straight(pixel) for pixel in row) for row in self.rows]
+        if opaque(self.rows):
+            return self.rows
+        return mapped(lambda pixel: pixel & 0xFF000000 | straight(pixel), self.rows)
 
 
 def _enlarged(first: float, second: float) -> float:
