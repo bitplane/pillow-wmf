@@ -20,6 +20,7 @@ from pillow_wmf.emfplus.encodings import ClipRects
 from pillow_wmf.emfplus.fixed import Restore, Save
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import ImageAttributes
+from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.player import comment_data
 from pillow_wmf.emfplus.system import SetTSClip, SetTSGraphics
@@ -335,6 +336,15 @@ def test_a_line_that_gdi_plus_widens_to_nothing_is_none_for_gdi(unit, width):
         recorder.draw_rectangle(Pen(width, SolidBrush(RED), unit), (20, 20, 90, 70))
 
     assert apart(showing(metafile(draw), UPRIGHT)) < 0.1
+
+
+@pytest.mark.parametrize("types", ((0, 1, 1, 1), (0, 1, 1, 0x81), (0, 3, 3, 3), (0, 3, 3, 0x83)))
+def test_a_line_wider_than_its_figure_leaves_the_same_open(types):
+    """GDI leads the inner side of a line through each corner, and GDI+ does not."""
+    recorder = Recorder(**WHOLE)
+    figure = Path.create([(70.0, 60.0), (100.0, 60.0), (110.0, 75.0), (80.0, 75.0)], types)
+    recorder.draw_path(Pen(90.0, SolidBrush(RED), UnitType.WORLD), figure)
+    assert apart(dual(emf.Metafile.from_bytes(recorder.to_bytes()))) < 0.1
 
 
 def test_the_state_of_a_terminal_server_is_in_pixels_of_its_metafile():
