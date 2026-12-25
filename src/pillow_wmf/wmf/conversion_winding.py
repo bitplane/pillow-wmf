@@ -4,7 +4,9 @@ Many readers of WMF files don't know SetPolyFillMode, and leave holes where cont
 """
 
 from fractions import Fraction
-from itertools import accumulate, combinations, pairwise
+from itertools import accumulate, combinations, pairwise, product
+
+from .conversion_strips import apart, crosses, strips
 
 MOST_CONTOURS = 256
 MOST_POINTS = 96  # Of a contour that isn't convex.
@@ -17,7 +19,7 @@ def paints_again(rop2):
 
 
 def layers(contours):
-    """Contours that wind, in as few groups as it takes that those in one of them don't overlap, if possible.
+    """Contours that wind, in as few groups as it takes that filling each by turns gives the same, if possible.
 
     The groups one after the other fill what they do together: contours that could cancel each other out stay in one.
     """
@@ -25,7 +27,7 @@ def layers(contours):
     if len(contours) > MOST_CONTOURS:
         return [contours]
     boxes = list(map(_box, contours))
-    if not any(_overlap(*pair) for pair in combinations(boxes, 2)):
+    if not any(_overlap(*pair) for pair in combinations(boxes, 2)) and not any(crosses([each]) for each in contours):
         return [contours]
     turns = list(map(_turn, contours))
     groups = [{index} for index in range(len(contours))]
@@ -36,15 +38,29 @@ def layers(contours):
                 groups[index] = both
     found = []
     for group in {min(each): each for each in groups}.values():
-        inside = [boxes[index] for index in group]
-        free = (each for each in found if not any(_overlap(box, other) for box in inside for other in each[1]))
-        layer = next(free, None)
-        if layer is None:
-            layer = [], []
-            found.append(layer)
-        layer[0].extend(group)
-        layer[1].extend(inside)
-    return [tuple(contours[index] for index in sorted(layer)) for layer, _ in found]
+        whole = [contours[index] for index in sorted(group)]
+        parts = strips(whole) if crosses(whole) else None
+        if parts is None or len(parts) < 2:
+            _put(found, whole, [boxes[index] for index in group], None)
+        else:
+            for contour, triangles in parts:
+                _put(found, [contour], [_box(contour)], triangles)
+    return (
+        [tuple(contour for each, *_ in layer for contour in each) for layer in found] if len(found) > 1 else [contours]
+    )
+
+
+def _put(found, contours, boxes, triangles):
+    """Add contours to the first layer where they cover nothing, or to a new one."""
+
+    def free(layer):
+        near = (covered for _, others, covered in layer if any(_overlap(*pair) for pair in product(boxes, others)))
+        return all(triangles and covered and apart(triangles, covered) for covered in near)
+
+    layer = next(filter(free, found), None)
+    if layer is None:
+        found.append(layer := [])
+    layer.append((contours, boxes, triangles))
 
 
 def _box(points):

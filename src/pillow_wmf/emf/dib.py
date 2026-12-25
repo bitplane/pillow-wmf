@@ -460,6 +460,13 @@ def device_bitmap(bitmap, part: tuple[int, int, int, int] | None = None, *, play
     return header + struct.pack("<3I", *layout.masks), bits
 
 
+def without_masks(info: bytes, bits: bytes) -> tuple[bytes, bytes]:
+    """A 32-bit bitmap with an alpha as BI_RGB. LibreOffice takes one that has masks, as Windows writes, for opaque."""
+    if info[INFO_SIZE:] != struct.pack("<3I", 0xFF0000, 0x00FF00, 0x0000FF) or info_depth(info) != 32:
+        return info, bits
+    return with_fields(info[:INFO_SIZE], compression=Compression.RGB), bits
+
+
 def mask_bitmap(bitmap, color_usage: int = DIB_PAL_INDICES) -> tuple[bytes, bytes] | None:
     """A 1-bpp mask as written: no colour table, bottom-up, DIB_PAL_INDICES. None if it is not a 1-bpp bitmap."""
     layout = read_dib(bitmap, color_usage=color_usage)

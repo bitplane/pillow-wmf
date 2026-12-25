@@ -2,19 +2,23 @@
 
 import random
 import struct
+from dataclasses import replace
 
 import pytest
 
-from pillow_wmf import emf, wmf
-from pillow_wmf.constants import R2_COPYPEN, WINDING
+from pillow_wmf import emf, render, wmf
+from pillow_wmf.constants import PS_ENDCAP_SQUARE, PS_GEOMETRIC, PS_JOIN_MITER, R2_COPYPEN, WINDING
 from pillow_wmf.objects import BitmapData
 from pillow_wmf.playing import play
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.wmf import bitmaps, fixed, variable
+from pillow_wmf.wmf.conversion_strips import crosses, strips
 from pillow_wmf.wmf.conversion_winding import layers, paints_again
 
 SQUARE = (0, 0), (40, 0), (40, 40), (0, 40)
+PS_ENDCAP_FLAT, PS_JOIN_ROUND, PS_JOIN_BEVEL = 0x200, 0, 0x1000
 R2_XORPEN = 7
+ALTERNATE = 1
 
 
 def drawn(metafile, size=(200, 150)):
@@ -54,10 +58,45 @@ def test_a_contour_that_winds_both_ways_stays_with_those_that_it_meets():
     assert layers((eight, beside)) == [(eight, beside)]
 
 
-def test_a_contour_that_overlaps_itself_winds_one_way():
+def test_a_contour_that_overlaps_itself_is_cut():
     twice = (0, 0), (40, 0), (40, 40), (10, 40), (10, 10), (50, 10), (50, 50), (0, 50)
-    beside = moved(SQUARE, 30, 30)
-    assert layers((twice, beside)) == [(twice,), (beside,)]
+    found = layers((twice,))
+    assert len(found) == 2 and not any(crosses(layer) for layer in found)
+    assert filled(found, WINDING) == filled([(twice,)], WINDING)
+
+
+def test_a_contour_that_winds_both_ways_is_not_cut():
+    eight = (0, 0), (40, 40), (40, 0), (0, 40)
+    assert strips((eight,)) is None
+    assert layers((eight,)) == [(eight,)]
+
+
+@pytest.mark.parametrize("cap", (PS_ENDCAP_SQUARE, PS_ENDCAP_FLAT))
+@pytest.mark.parametrize("join", (PS_JOIN_ROUND, PS_JOIN_BEVEL, PS_JOIN_MITER))
+@pytest.mark.parametrize("closed", (False, True))
+def test_the_joins_of_a_wide_line_have_no_holes_for_other_readers(monkeypatch, cap, join, closed):
+    recorder = emf.Recorder()
+    recorder.select_object(recorder.ext_create_pen(PS_GEOMETRIC | cap | join, 18, 0x3366CC, 0, 0, ()))
+    for x, points in (
+        (30, ((0, 0), (90, 60), (0, 60), (90, 0))),
+        (180, ((0, 0), (60, 20), (10, 25), (70, 70), (0, 90))),
+    ):
+        points = [(x + across, 30 + down) for across, down in points]
+        (recorder.polygon if closed else recorder.polyline)(points)
+    metafile = recorder.metafile()
+    result = wmf.from_emf(metafile, embed=False)
+    monkeypatch.setattr("pillow_wmf.wmf.target_figures.layers", lambda contours: [contours])
+    whole = wmf.from_emf(metafile, embed=False)
+    size = tuple(value // 16 for value in next((r.x, r.y) for r in whole.records if isinstance(r, fixed.SetWindowExt)))
+
+    def read(metafile, mode):
+        records = [
+            replace(record, mode=mode) if isinstance(record, fixed.SetPolyFillMode) else record
+            for record in metafile.records
+        ]
+        return render(replace(metafile, records=tuple(records)).to_bytes(), size).tobytes()
+
+    assert read(whole, WINDING) == read(result, WINDING) == read(result, ALTERNATE) != read(whole, ALTERNATE)
 
 
 def test_layers_fill_the_same_pixels():
@@ -69,7 +108,6 @@ def test_layers_fill_the_same_pixels():
             for _ in range(chance.randrange(2, 7))
         ]
         found = layers(contours)
-        assert sorted(each for layer in found for each in layer) == sorted(contours)
         assert filled(found, WINDING) == filled([contours], WINDING)
         parted += len(found) > 1
     assert parted > 10
