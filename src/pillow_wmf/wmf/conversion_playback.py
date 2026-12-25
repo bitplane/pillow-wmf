@@ -48,6 +48,7 @@ class _Records:
 
     def play_record(self, index, record):
         self.playing = index, record_type(record)
+        self.backend.place = self.backend.place[0] + 1, index
         self.backend.record = record
         self.backend.device_bits = isinstance(record, emf_bitmaps.SetDIBitsToDevice)
         if self.backend.as_windows and isinstance(record, (emf_fixed.SetLayout, SmallTextOut)):
@@ -233,10 +234,6 @@ class Converter(_Records, Playback):
             *(float(-start) for start in target.units.origin),
         )
         target.lose = self.omit
-
-    def play_record(self, index, record):
-        self.backend.place = index
-        return super().play_record(index, record)
 
     def begin(self):
         self.playing = -1, 1

@@ -60,7 +60,8 @@ class Target(Figures, Regions):
         self.too_far = False  # Some number was too large for a WMF.
         self._page_box = None  # The pixels of the picture.
         self.ground = None  # What it shows so far.
-        self.place = None  # The number of the record that is played, unless that is in a metafile within the EMF.
+        # The number of the record that is played: of all, with those of metafiles within the EMF, and in its own one.
+        self.place = -1, -1
         self._state.mapping = Mapping.pixels(
             device=self.units.screen, graphics_mode=GM_ADVANCED, surface_width=self.units.screen.pixels[0]
         )
@@ -71,6 +72,8 @@ class Target(Figures, Regions):
         self._stock = {}
         self._palette, self._unsized, self.changes_palette = None, [], False
         self._pen = None  # The handle of the pen that is selected.
+        self._penless = False  # The WMF has no pen selected, whatever that of the EMF is.
+        self._far_path = False  # Curves in the path have points that GDI has no numbers for.
         self._own_objects = False  # The WMF has others selected than the EMF.
         self._brush = None  # Likewise, but None for a stock brush, which has no pattern.
         self._font = None
@@ -121,7 +124,6 @@ class Target(Figures, Regions):
 
     def start_nested(self):
         """A metafile within the EMF starts from a state of its own. Windows doesn't write all of it."""
-        self.place = None
         self.nested += 1
         if self.as_windows:
             self.write(fixed.SetMapMode(self.units.mode))

@@ -13,18 +13,20 @@ from ..geometry import Curves, DevicePath
 from ..mapping import round_half_away
 from ..numeric import float32
 from ..raster import RasterContext
-from ..raster_state import RecordedPath
+from ..raster_state import PEN_CALLS, RecordedPath
 from . import fixed, variable
 from .bindings import RECORDS
 from .conversion_dashes import dashes
 from .conversion_objects import NULL_PEN
 from .conversion_reach import MANY, cut_area, cut_line, end_within_reach, in_parts, reached
 from .conversion_units import FARTHEST
-from .target_objects import NO_PEN, PEN_RECORDS, Objects
+from .target_objects import DRAWING_RECORDS, NO_PEN, Objects
 
 FLAT_CAP = 2  # PS_ENDCAP_FLAT, as a pen of the state numbers it.
 MITER_JOIN = 2  # PS_JOIN_MITER, likewise.
 DASHED = range(PS_SOLID + 1, PS_NULL)  # The pen styles that have dashes.
+CURVES = "poly_bezier", "poly_bezier_to", "poly_draw"
+MITERS = 1 << 20  # Limits past this can reach farther than GDI has numbers for.
 DASHES = 24  # Their patterns repeat after this many pixels, or a part of it.
 EXTENDING = "line_to", "polyline_to", "poly_bezier_to", "arc_to", "angle_arc"  # They go on with a pen's dashes.
 
@@ -33,25 +35,73 @@ class Figures(Objects):
     """Writes lines, figures and paths, and the outlines of pens that a WMF doesn't have."""
 
     def invoke(self, call):
-        self._outlined = self._flat = False
+        self._outlined = self._flat = self._pictured = False
         self._drawing = call.name
-        before = None if self.as_windows or self._pen not in self._makers else self._state.snapshot()
+        before = None if self.as_windows else self._state.snapshot()
         start = len(self.records)
         result = super().invoke(call)
+        drawn = True
+        if before is not None and self._beyond(call, before):
+            self._outlined, self._pictured = False, True
         if self._outlined:
             self._outlined = False
-            if not self._outline(call, before):  # GDI doesn't fill it either.
-                self.records[start:] = [each for each in self.records[start:] if not isinstance(each, PEN_RECORDS)]
+            drawn = self._outline(call, before.snapshot())
+        elif before is not None and before.miter_limit > MITERS and call.name in PEN_CALLS:
+            drawn = self._reaches(call, before.snapshot())
+        if self._pictured or not drawn:  # GDI doesn't fill what its pen reaches too far for.
+            self.records[start:] = [each for each in self.records[start:] if not isinstance(each, DRAWING_RECORDS)]
+            self.position = None
+        if self._pictured:
+            self._draw_pixels(call, before)
         return result
+
+    def picture(self):
+        """Hold what this call draws as a picture, instead of its records."""
+        self._pictured = True
+
+    def _beyond(self, call, state):
+        """Whether GDI has no numbers for a pen or for the points of curves, which their lines don't show."""
+        name = call.name
+        if name == "begin_path":
+            self._far_path = False
+        far = name in CURVES and self.overflows(call.kwargs["points"])
+        if state.recording_path:
+            self._far_path |= far
+            return False
+        if name not in PEN_CALLS and name != "fill_path":
+            return False
+        pen = state.pen
+        wide = name != "fill_path" and pen.style != PS_NULL and self.places.widest(pen.width) >= FARTHEST
+        return wide or far or name.endswith("_path") and bool(state.path) and self._far_path
+
+    def _reaches(self, call, state):
+        """Whether GDI has numbers for all that a pen could draw with its miter limit, which a WMF doesn't hold."""
+        context = RasterContext.measuring(state, fonts=self.fonts)
+        for each in self._path_calls(call, state):
+            context.invoke(each)
+        return context._painter().strokes(state.path_figures(close=False), miter=call.name == "rectangle")
+
+    def _path_calls(self, call, state):
+        """What makes the path that the pen draws along, unless the state has that already."""
+        if call.name not in ("stroke_path", "stroke_and_fill_path"):
+            return Call("begin_path", ()), call, Call("end_path", ())
+        if call.name == "stroke_and_fill_path" and state.path:
+            state.path = RecordedPath((commands, True) for commands, _ in state.path)
+        return ()
+
+    def _draw_pixels(self, call, state):
+        """Draw what the page has of a figure as a picture, where GDI has no numbers for the figure within a WMF."""
+        after, self._state = self._state, state
+        try:
+            self.transfers.stamp_page(call)
+        except ResourceLimitError:
+            self.lose(f"What this {call.name} draws takes too much work to find")
+        finally:
+            self._state = after
 
     def _outline(self, call, state):
         """Fill the outlines of what a pen draws that no pen of a WMF does. False where it reaches too far for GDI."""
-        if call.name in ("stroke_path", "stroke_and_fill_path"):
-            calls = ()
-            if call.name == "stroke_and_fill_path" and state.path:
-                state.path = RecordedPath((commands, True) for commands, _ in state.path)
-        else:
-            calls = Call("begin_path", ()), call, Call("end_path", ())
+        calls = self._path_calls(call, state)
         if not state.pen.geometric and state.pen.pattern:
             self._draw_dashes(calls, state, extend=call.name in EXTENDING)
             return True
@@ -70,7 +120,7 @@ class Figures(Objects):
                 return True
             context.invoke(Call("widen_path", ()))
         except ResourceLimitError:
-            self.lose("The outline that this pen draws has too many points")
+            self._pictured = True
             return True
         figures = [self.places.figure(figure, close=True) for figure in state.path_figures(close=True)]
         # The same one again adds nothing, and tiny dashes have thousands of them.
@@ -138,7 +188,7 @@ class Figures(Objects):
         """Whether figures can be cut to what a WMF reaches. It asks for coarser units if the pen would show where."""
         most = FARTHEST * max(self.units.per_pixel)
         if any(abs(value) >= most for figure in figures for point in figure for value in point):
-            self.lose("This figure goes farther out than GDI has numbers for")
+            self._pictured = True  # GDI can still draw it from the EMF.
             return False
         if not self._has_room(self.places.widest(self._pens.get(self._pen, {}).get("width", 0)) // 2 + 1):
             self.too_far = True
@@ -233,7 +283,7 @@ class Figures(Objects):
         if not within and not self._cuts(*figures):
             return
         areas = [part for area in map(cut_area, figures) for part in in_parts(area) if len(part) > 2]
-        outlined = not self._own_objects and self._state.pen.style != PS_NULL
+        outlined = not (self._own_objects or self._penless) and self._state.pen.style != PS_NULL
         if areas:
             with self._no_pen() if outlined else nullcontext():
                 self.write(variable.PolyPolygon(tuple((*area, area[0]) for area in areas)))
@@ -356,6 +406,11 @@ class Figures(Objects):
         if self._recorded(call, prepared, result):
             return
         name, a = call.name, call.kwargs
+        if not self.as_windows and self.overflows(
+            (x, y) for x in (a["left"], a["right"]) for y in (a["top"], a["bottom"])
+        ):
+            self._pictured = True
+            return
         pen, wide = self._state.pen, not self._painter().realized_pen.cosmetic
         flat = name == "rectangle" and (a["left"] == a["right"]) != (a["top"] == a["bottom"])
         if flat and wide and pen.style != PS_NULL and not self.as_windows and (self.mapping.rotated or self._outlined):
@@ -381,6 +436,9 @@ class Figures(Objects):
             scales = (Fraction(world[index]) * unit for index, unit in zip((0, 3), self.units.per_pixel, strict=True))
             for field, scale in zip(("ellipse_width", "ellipse_height"), scales, strict=True):
                 fields[field] = round_half_away(abs(a[field] * Fraction(scale)))
+            if not self.as_windows:  # Corners larger than the box are as large as it.
+                fields["ellipse_width"] = min(fields["ellipse_width"], fields["right"] - fields["left"])
+                fields["ellipse_height"] = min(fields["ellipse_height"], fields["bottom"] - fields["top"])
         elif name in ("arc", "chord", "pie"):
             fields |= self._radials(a, fields)
         self.write(RECORDS[name](**fields))

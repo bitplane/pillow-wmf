@@ -219,7 +219,8 @@ class Letters:
             large, _ = context.prepare_text(a | {"x": 0, "y": 0, "options": options, "rectangle": None})
         except UnsupportedOperation:
             return None
-        if zoom > 1 and layout.glyphs and not large.glyphs:  # GDI can't make a font that is nearly a line so large.
+        # GDI can't make a font that is nearly a line so large, and a script can be written otherwise in that size.
+        if zoom > 1 and len(large.glyphs) != len(layout.glyphs):
             return self.of_text(a, layout, 1)
         shape = _between(self._em(context), em)
         if len(large.glyphs) != len(layout.glyphs) or shape is None:
