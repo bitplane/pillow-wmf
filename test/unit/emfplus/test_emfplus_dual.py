@@ -26,6 +26,7 @@ from pillow_wmf.emfplus.constants import (
     ObjectType,
     PenAlignment,
     PixelFormat,
+    TextRenderingHint,
     UnitType,
 )
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
@@ -285,7 +286,7 @@ def test_what_draws_nothing_leaves_the_device_context_alone():
 def test_text_with_a_path_gradient_has_a_colour_halfway(surrounding, expected):
     """The first is what Windows records for the sheets ``text-brushes`` and ``string-brushes``."""
     brush = PathGradientBrush(0, 0xFFFFFFFF, (20, 20), surrounding, Points.floats([(0, 0), (40, 0), (0, 40)]))
-    recorder = Recorder(dual=True)
+    recorder = Recorder(dual=True, as_windows=True)
     recorder.draw_string("A", Font(12.0, 2, 0, "Liberation Sans"), (0, 0, 60, 30), brush)
     colours = [record.color for record in recorder.metafile().records if isinstance(record, emf.fixed.SetTextColor)]
     assert expected in colours
@@ -639,13 +640,109 @@ def test_text_without_ink_has_no_records():
     assert not drawn(draw)[1]
 
 
-def test_a_font_name_that_gdi_cannot_hold_is_refused():
-    """With the @ of upright text it has 32 characters, and Windows leaves the text out."""
+def test_text_whose_font_name_gdi_cannot_hold_is_drawn_as_shapes():
+    """With the @ of upright text the name has 32 characters, and Windows leaves the text out."""
 
     def draw(recorder, font, format):
         recorder.draw_string("\u3042", font, (0, 0, 0, 0), 0xFF000000, format)
 
     family = "Pillow WMF Upright Mark Heights"
     assert drawn(draw, family, FONTS)[1]
-    with pytest.raises(UnsupportedOperation, match="over 31 characters"):
-        drawn(draw, family, FONTS, flags=2)
+    metafile, texts, _ = drawn(draw, family, FONTS, flags=2)
+    assert not texts and ink(halves(metafile)[1])
+    recorder = Recorder(dual=True, fonts=FONTS, as_windows=True)
+    draw(recorder, Font(20.0, UnitType.PIXEL, 0, family), StringFormat(flags=2))
+    assert not any(isinstance(record, (emf.text.ExtTextOutW, Polygon16)) for record in recorder.metafile().records)
+
+
+def ink(image):
+    """The box of what is darker than the paper."""
+    return image.point(lambda level: 255 * (level < 250)).getbbox()
+
+
+def string(text, brush=0xFF000000, matrix=(1.0, 0.0, 0.0, 1.0, 20.0, 40.0), size=40.0, box=(0, 0, 0, 0), below=None):
+    def draw(recorder, font, format):
+        if below is not None:
+            recorder.fill_rectangle(below, (0, 0, 120, 120))
+        recorder.multiply_world_transform(matrix)
+        recorder.set_text_rendering_hint(TextRenderingHint.ANTIALIAS)
+        recorder.draw_string(text, replace(font, em_size=size), box, brush, format)
+
+    return draw
+
+
+SHEARED, UNEVEN = (1.0, 0.0, -0.6, 1.0, 45.0, 30.0), (0.4, 0.0, 0.0, 1.5, 20.0, 20.0)
+ACROSS = LinearGradientBrush(0, (0, 0, 60, 60), (0xFFFF0000, 0xFF0000FF, 0xFFFF0000, 0xFF0000FF))
+
+
+@pytest.mark.parametrize(
+    ("draw", "as_text"),
+    (
+        (string("FL"), True),
+        (string("FL", matrix=SHEARED), True),
+        (string("FL", matrix=UNEVEN), True),
+        (string("FL", 0x80000000), True),
+        (string("FL", 0x80000000, below=0xFFC0C0C0), False),
+        (string("FL", 0x80000000, below=0xFFC0C0C0, size=12.0), True),
+        (string("FL", 0x80000000, SHEARED, below=0xFFC0C0C0), False),
+        (string("FL", HatchBrush(4, 0xFF000000, 0xFF808080)), False),
+        (string("FL", ACROSS), False),
+        (string("FL", box=(0, 0, 45, 25)), True),
+    ),
+)
+def test_text_looks_the_same_in_both_halves(draw, as_text):
+    metafile, texts, _ = drawn(draw)
+    assert bool(texts) == as_text
+    images = [image.filter(ImageFilter.BoxBlur(6)) for image in halves(metafile)]
+    assert min(images[0].get_flattened_data()) < 230
+    assert ImageChops.difference(*images).getextrema()[1] < 45
+
+
+def test_a_clip_for_the_box_of_a_string_is_there_only_if_it_cuts_ink():
+    def clips(box):
+        metafile, *_ = drawn(string("FL", box=box))
+        return sum(isinstance(record, emf.fixed.IntersectClipRect) for record in metafile.records)
+
+    assert not clips((0, 0, 90, 60))
+    assert clips((0, 0, 45, 25))
+
+
+def test_only_the_upright_characters_that_gdi_draws_otherwise_become_shapes():
+    """GDI doesn't turn the long vowel mark, whose glyph for vertical text it doesn't find."""
+
+    def draw(text):
+        return lambda recorder, font, format: recorder.draw_string(text, font, (20, 0, 0, 0), 0xFF000000, format)
+
+    assert len(drawn(draw("\u3042\u4e00"), "Pillow WMF Upright", FONTS, flags=2)[1]) == 2
+    metafile, texts, _ = drawn(draw("\u3042\u30fc"), "Pillow WMF Upright", FONTS, flags=2)
+    assert [text.chars for text in texts] == [1]
+    boxes = [ink(image) for image in halves(metafile)]
+    assert all(abs(one - other) <= 1 for one, other in zip(*boxes, strict=True))
+
+
+def copied(hint):
+    def draw(recorder, font, format):
+        recorder.set_text_rendering_hint(hint)
+        recorder.fill_rectangle(0xFF0000FF, (0, 0, 120, 120))
+        recorder.set_compositing_mode(CompositingMode.SOURCE_COPY)
+        recorder.draw_string("FL", replace(font, em_size=40.0), (20, 20, 0, 0), 0x80000000, format)
+
+    return draw
+
+
+def test_text_is_not_copied_with_clear_type():
+    """GDI+ draws none in this mode, and text with other hints in place of what is below."""
+    assert not drawn(copied(TextRenderingHint.CLEAR_TYPE_GRID_FIT))[1]
+    metafile, texts, _ = drawn(copied(TextRenderingHint.SINGLE_BIT_PER_PIXEL))
+    assert texts
+    (color,) = {record.color for record in metafile.records if isinstance(record, emf.fixed.SetTextColor)}
+    assert color == 0x7F7F7F
+
+
+def test_half_transparent_text_in_a_metafile_has_records():
+    inner = Recorder()
+    string("FL", 0x80000000, below=0xFFC0C0C0)(inner, Font(20.0, UnitType.PIXEL, 0, "Liberation Sans"), StringFormat())
+    image = MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes())
+    recorder = Recorder(dual=True)
+    recorder.draw_image(image, (0, 0, 100, 100))
+    assert recorder.metafile().records
