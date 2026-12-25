@@ -50,7 +50,7 @@ UNDEFINED_BYTE_MAPPINGS = {
 }
 
 
-def decode_single_byte(data, codepage):
+def decode_single_byte(data: bytes, codepage: int) -> str:
     """Decode using Windows NLS mappings, including undefined/vendor bytes."""
     if codepage in CODECS:
         return decode_environment(data, codepage)

@@ -11,6 +11,7 @@ from io import BytesIO
 from math import ceil, inf
 from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING
 
 import freetype as ft
 
@@ -50,7 +51,7 @@ from .font_weight import font_bold_from, simulates_bold
 from .freetype_face import FREETYPE, MOST_PIXELS_PER_EM, Face, UnrealizedFont
 from .gdi import UnsupportedOperation
 from .mapping import fixed, rounded
-from .numeric import float32
+from .numeric import Linear, Number, Scale, float32
 from .opentype import script_tags
 from .raster_font import RasterFont, Strike
 from .shaping import ArabicShaper
@@ -61,6 +62,10 @@ from .symbol import WINDOWS_SYMBOL_BYTES
 from .text_math import glyph_rotation
 from .transformed_font import TransformedFont, device_box, fills_outlines, pixels_per_em
 from .vertical_face import VERTICAL_CODEPAGES, TurnedExtents, TurnedGlyphs, vertical_feature
+
+if TYPE_CHECKING:
+    from .objects import FontRequest
+    from .shaped_glyphs import ScriptShaper
 
 # How much wider simulated bold makes the advances of PostScript outlines, in font units.
 POSTSCRIPT_BOLD = 27
@@ -134,6 +139,17 @@ class FontFace:
     one draws.
     """
 
+    data: bytes
+    index: int
+    family: str
+    weight: int
+    italic: bool
+    units_per_em: int
+    ascent: int
+    descent: int
+    average_width: int
+    break_character: int
+    cmap: dict[int, int]
     # The kind of face: a face of a ``.fon`` module is one of the others.
     outline, raster, vector = True, False, False
     # The glyphs that lie on their side, for a vertical face; see ``vertical_face``.
@@ -291,27 +307,27 @@ class FontFace:
         face.design_metrics = other.design_metrics
         return face
 
-    def drawn_through(self, matrix) -> "FontFace":
+    def drawn_through(self, matrix: Linear) -> "FontFace":
         """The face that has the outlines for a notional-to-device matrix: this one, unless they depend on it."""
         return self if self.lines is None else self.lines.at(self, matrix)
 
-    def touching(self, matrix, samples: int) -> "FontFace":
+    def touching(self, matrix: Linear, samples: int) -> "FontFace":
         """The same for letters that have all samples, so many a pixel, that their outlines touch."""
         return self if self.lines is None else self.lines.touching(self, matrix, samples)
 
     def _drawn_by_gdi(self, matrix, smoothing) -> "FontFace":
         return self if self.lines is None else self.lines.for_gdi(self, matrix, smoothing)
 
-    def emboldened(self, weight) -> bool:
+    def emboldened(self, weight: int) -> bool:
         """Whether GDI emboldens the face for a request of a weight."""
         return simulates_bold(self.weight, weight, bold_from=self.bold_from)
 
     @property
-    def draws_text(self):
+    def draws_text(self) -> bool:
         """Whether Windows draws any text with the face; see ``FontFace``."""
         return not self.truetype or self.bounds[2] > self.bounds[0]
 
-    def check_outline(self, index):
+    def check_outline(self, index: int) -> None:
         """Raise ``UnrealizedFont`` for a glyph with more points or contours than maxp allows; see ``FontFace``."""
         if index in self.overflowing:
             raise UnrealizedFont(f"Glyph {index} has more points or contours than maxp allows")
@@ -320,14 +336,14 @@ class FontFace:
         # Realized sizes hold FreeType handles; they are rebuilt on demand.
         return {key: value for key, value in vars(self).items() if key not in ("_sizes", "_vertical", "_lock")}
 
-    def shaper(self, script):
+    def shaper(self, script: str) -> ArabicShaper | None:
         """The face's OpenType shaping of a joined script, read on first use; None where its GSUB table lacks it."""
         if script not in self._shapers:
             with self.tables() as font:
                 self._shapers[script] = ArabicShaper.read(font, script)
         return self._shapers[script]
 
-    def script_shaper(self, script):
+    def script_shaper(self, script: str) -> "ScriptShaper | None":
         """The face's OpenType layout of a script whose letters do not join, read on first use; None without any."""
         if script not in self._shapers:
             from .shaped_glyphs import ScriptShaper
@@ -340,24 +356,24 @@ class FontFace:
         return LaterTables(self.data, self.index, self.family)
 
     @cached_property
-    def layout_scripts(self):
+    def layout_scripts(self) -> frozenset[str]:
         """The OpenType scripts the face's GSUB and GPOS tables cover, read on first use."""
         return self.substituted_scripts | self.positioned_scripts
 
     @cached_property
-    def substituted_scripts(self):
+    def substituted_scripts(self) -> frozenset[str]:
         """The OpenType scripts the face's GSUB table covers, read on first use."""
         with self.tables() as font:
             return script_tags(font, "GSUB")
 
     @cached_property
-    def positioned_scripts(self):
+    def positioned_scripts(self) -> frozenset[str]:
         """The OpenType scripts the face's GPOS table covers, read on first use."""
         with self.tables() as font:
             return script_tags(font, "GPOS")
 
     @cached_property
-    def classes_glyphs(self):
+    def classes_glyphs(self) -> bool:
         """Whether the face has a GDEF table, read on first use."""
         with self.tables() as font:
             return "GDEF" in font
@@ -434,7 +450,7 @@ class FontFace:
         with self.tables() as font:
             return ScaledWidths.read(font)
 
-    def answered(self, *, stretched: bool, **kind) -> bytes | None:
+    def answered(self, *, stretched: bool, **kind: str | bool | None) -> bytes | None:
         """The face with Windows' answers about the rasterizer, or None if it does not ask; see ``answering``.
 
         Glyphs are stretched if their scales across and down differ.
@@ -456,7 +472,7 @@ class FontFace:
         """``answered`` for glyphs that instructions fit after ``TransformedFont`` scales them; None without any."""
         return self.answered if self.hinted and self.truetype else None
 
-    def advances(self, *, bold=False) -> Mapping[int, int]:
+    def advances(self, *, bold: bool = False) -> Mapping[int, int]:
         """The notional advances, which simulated bold of PostScript outlines makes wider, whatever the em has."""
         return self._bold_advances if bold and not self.truetype else self.design_advances
 
@@ -537,11 +553,19 @@ class FontFace:
         """The unmodified Liberation Sans, metric-compatible with Arial."""
         return cls(files("pillow_wmf").joinpath("fonts", "liberation", "LiberationSans-Regular.ttf").read_bytes())
 
-    def breaks(self, character):
+    def breaks(self, character: str) -> bool:
         """Whether justification widens a character."""
         return ord(character) == self.break_character
 
-    def realize(self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1):
+    def realize(
+        self,
+        request: "FontRequest",
+        scale: Scale,
+        *,
+        missing_glyph: str = "notdef",
+        advanced: bool = False,
+        aspect: Number = 1,
+    ) -> RasterFont:
         """Classic compatible-mode realization; natural width follows height.
 
         In GM_ADVANCED the world transform stretches the glyphs: a natural
@@ -582,7 +606,7 @@ class FontFace:
             bool(request.italic) and not self.italic,
         )
 
-    def ignores_width(self, request, scale) -> bool:
+    def ignores_width(self, request: "FontRequest", scale: Scale) -> bool:
         """Whether GM_COMPATIBLE drops the requested width and lets it follow the height.
 
         It does where the average character, as wide as the height makes it,
@@ -618,7 +642,7 @@ class FontFace:
             **options,
         )
 
-    def fills_outlines(self, matrix, smoothing) -> bool:
+    def fills_outlines(self, matrix: Linear, smoothing: str | None) -> bool:
         """Whether GDI fills the glyphs as outlines. A font with PostScript outlines counts its Windows cell, where that
         is larger than its box."""
         left, bottom, right, top = self.bounds
@@ -665,7 +689,7 @@ class FontFace:
             return self.bounds
         return self.bounds[0], -self.descent, self.bounds[2], self.ascent  # The Windows cell.
 
-    def strike(self, matrix, *, smoothing, italic, bold=False) -> Strike | None:
+    def strike(self, matrix: Linear, *, smoothing: str | None, italic: bool, bold: bool = False) -> Strike | None:
         """The strike drawn through ``matrix``, a notional-to-device matrix as ``TransformedFont`` has it, where it
         turns glyphs by quarter turns at most without reflecting them, and text is not smoothed and without simulated
         italic; see ``strikes``. Otherwise, or without one, None.
@@ -725,14 +749,14 @@ class FontFace:
             return whole, whole
         return Fraction(round(across * whole / down * 65536), 65536), whole
 
-    def em_height(self, height, scale=1):
+    def em_height(self, height: Number, scale: Number = 1) -> Number:
         """The em of a font of a requested height at a scale: a positive one is of the cell, a negative one of the em."""
         em = abs(height) * scale
         if height > 0:
             em = Fraction(int(em * Fraction(self.units_per_em, self.ascent + self.descent) * 65536), 65536)
         return em
 
-    def em_for_cell(self, pixels) -> tuple[int, bool]:
+    def em_for_cell(self, pixels: int) -> tuple[int, bool]:
         """The whole-pixel em of an upright cell in a font with a VDMX table, and whether the table lists it.
 
         It is the first em whose cell is as high, or else the last before a
@@ -759,18 +783,18 @@ class FontFace:
 
     def at_size(
         self,
-        size,
+        size: Number,
         *,
-        whole=None,
-        width=None,
-        quality=3,
-        missing_glyph="notdef",
-        escapement=0,
-        synthetic_bold=False,
-        synthetic_italic=False,
-        underline=False,
-        strikeout=False,
-    ):
+        whole: int | None = None,
+        width: Number | None = None,
+        quality: int = 3,
+        missing_glyph: str = "notdef",
+        escapement: int = 0,
+        synthetic_bold: bool = False,
+        synthetic_italic: bool = False,
+        underline: bool = False,
+        strikeout: bool = False,
+    ) -> RasterFont:
         size = self._sized(size, whole, width, quality, escapement, synthetic_bold, synthetic_italic)
         return self._of_size(size, missing_glyph, underline, strikeout)
 
@@ -801,16 +825,16 @@ class FontFace:
 
     def through(
         self,
-        matrix,
+        matrix: Linear,
         *,
-        quality=3,
-        advance_matrix=None,
-        unit_matrix=None,
-        reversed_escapement=False,
-        synthetic_bold=False,
-        synthetic_italic=False,
-        blank=False,
-        proportional=False,
+        quality: int = 3,
+        advance_matrix: Linear | None = None,
+        unit_matrix: Linear | None = None,
+        reversed_escapement: bool = False,
+        synthetic_bold: bool = False,
+        synthetic_italic: bool = False,
+        blank: bool = False,
+        proportional: bool = False,
     ) -> TransformedFont:
         """The face through a notional-to-device matrix: see ``TransformedFont`` for the arguments.
 
