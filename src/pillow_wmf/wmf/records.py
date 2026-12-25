@@ -4,9 +4,11 @@ Records without native effect stay opaque. Others retain their original function
 word and any uninterpreted trailing bytes independently of their decoded fields.
 """
 
-from dataclasses import dataclass, make_dataclass
-from typing import ClassVar
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import ClassVar, Self, dataclass_transform
 
+from .._layouts import checked_names, code_type, layout_codes
 from .._values import freeze_fields
 from .binary import FormatError, Reader, pack
 from .constants import RecordType
@@ -31,7 +33,7 @@ def dispatched_kind(function: int) -> RecordType | None:
     return None if kind in EXACT_FUNCTIONS else INEXACT_KINDS.get(kind, kind)
 
 
-def register(cls):
+def register[Class: type[Record]](cls: Class) -> Class:
     if cls.kind in RECORD_CLASSES:
         raise RuntimeError(f"Duplicate WMF record registration: {cls.kind}")
     RECORD_CLASSES[cls.kind] = cls
@@ -44,7 +46,7 @@ class Record:
     trailing: bytes = b""
     kind: ClassVar[RecordType]
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def payload(self) -> bytes:
@@ -72,23 +74,22 @@ class FixedRecord(Record):
         return pack(self.wire_layout, *(getattr(self, name) for name in self.fields))
 
     @classmethod
-    def read(cls, reader: Reader, function: int):
+    def read(cls, reader: Reader, function: int) -> Self:
         values = reader.unpack(cls.wire_layout)
         return cls(**dict(zip(cls.fields, values, strict=True)), wire_function=function, trailing=reader.rest())
 
 
-def define(module: str, name: str, kind: RecordType, layout: str, names: tuple[str, ...]):
-    """Declare and register a record class of integers from a struct layout and field names."""
-    return register(
-        make_dataclass(
-            name,
-            [(field, int) for field in names],
-            bases=(FixedRecord,),
-            frozen=True,
-            namespace={"kind": kind, "wire_layout": layout, "fields": names},
-            module=module,
-        )
-    )
+@dataclass_transform(frozen_default=True)
+def fixed_record[Class: type[FixedRecord]](kind: RecordType, layout: str = "") -> Callable[[Class], Class]:
+    """Declare and register a record of the struct ``layout`` that its fields have, in their order."""
+
+    def declare(cls: Class) -> Class:
+        cls.kind, cls.wire_layout = kind, layout
+        cls = dataclass(frozen=True)(cls)
+        cls.fields = checked_names(cls, map(code_type, layout_codes(layout)), {})
+        return register(cls)
+
+    return declare
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,7 @@ class UnknownRecord:
     function: int
     data: bytes
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def to_bytes(self, *, canonical: bool = False) -> bytes:

@@ -148,8 +148,8 @@ class Letters:
             return run
         layout, place = self._enlarged(run, form, options)
         if run.charset is not None:
-            for left, top, glyph in layout.glyphs[:1] if layout else ():
-                return replace(run, place=place(left - glyph.bearing[0], top - glyph.bearing[1]), based=True)
+            for x, y, _ in layout.glyphs[:1] if layout else ():
+                return replace(run, place=place(x, y), based=True)
             return run
         if layout is None:
             return None
@@ -374,15 +374,15 @@ def _has(face, letter):
 
 def pen(placed):
     """Where the pen is for a glyph of a layout."""
-    left, top, glyph = placed
-    return left - glyph.bearing[0], top - glyph.bearing[1]
+    return placed[:2]
 
 
 def _cutting(placed):
     """The corners of the box that GDI shows a glyph in, if that cuts it."""
-    left, top, glyph = placed
+    x, y, glyph = placed
     if glyph.clip is None:
         return None
+    left, top = x + glyph.bearing[0], y + glyph.bearing[1]
     low, high = glyph.clip[:2], glyph.clip[2:]
     ends = left + glyph.size[0], top + glyph.size[1]
     return (low, high) if low[0] > left or low[1] > top or high[0] < ends[0] or high[1] < ends[1] else None

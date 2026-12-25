@@ -4,8 +4,9 @@ Optional fields are None where the data leaves them out; the flags that say so
 follow from them. ``reserved_flags`` keeps the flags a brush does not use.
 """
 
+from collections.abc import Callable
 from dataclasses import KW_ONLY, dataclass
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from .._values import freeze_fields
 from ..binary import Reader, pack
@@ -29,7 +30,7 @@ class BlendColors:
     positions: tuple[float, ...]
     colors: tuple[int, ...]
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def to_bytes(self) -> bytes:
@@ -51,7 +52,7 @@ class BlendFactors:
     positions: tuple[float, ...]
     factors: tuple[float, ...]
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def to_bytes(self) -> bytes:
@@ -80,7 +81,7 @@ def pack_matrix(matrix: Matrix | None) -> bytes:
     return b"" if matrix is None else pack("6f", *matrix)
 
 
-def read_when(flags: int, flag: BrushFlag, read, *args):
+def read_when[Value](flags: int, flag: BrushFlag, read: Callable[..., Value], *args: object) -> Value | None:
     return read(*args) if flags & flag else None
 
 
@@ -94,7 +95,7 @@ class SolidBrush(Brush):
         return pack("I", self.color)
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         return {"color": reader.unpack("I")[0]}
 
 
@@ -110,7 +111,7 @@ class HatchBrush(Brush):
         return pack("III", self.style, self.foreground, self.background)
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         return dict(zip(("style", "foreground", "background"), reader.unpack("III"), strict=True))
 
 
@@ -144,7 +145,7 @@ class TextureBrush(Brush):
         return pack("Ii", flags, self.wrap_mode) + pack_matrix(self.transform) + image
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         flags, wrap_mode = reader.unpack("Ii")
         transform = read_when(flags, BrushFlag.TRANSFORM, reader.unpack, "6f")
         return {
@@ -187,7 +188,9 @@ class LinearGradientBrush(Brush):
     reserved_flags: int = 0
 
     @classmethod
-    def create(cls, rect, start: int, end: int, *, wrap_mode: int = 0, **options) -> "LinearGradientBrush":
+    def create(
+        cls, rect: tuple[float, float, float, float], start: int, end: int, *, wrap_mode: int = 0, **options: Any
+    ) -> "LinearGradientBrush":
         return cls(wrap_mode, rect, (start, end, start, end), **options)
 
     def payload(self) -> bytes:
@@ -208,7 +211,7 @@ class LinearGradientBrush(Brush):
         )
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         flags, wrap_mode = reader.unpack("Ii")
         return {
             "wrap_mode": wrap_mode,
@@ -281,7 +284,7 @@ class PathGradientBrush(Brush):
         return data
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         flags, wrap_mode, center_color, *center = reader.unpack("IiI2f")
         count = check_count(reader.unpack("I")[0], reader, 4, "surround colour")
         colors = reader.unpack(f"{count}I")

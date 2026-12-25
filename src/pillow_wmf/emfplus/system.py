@@ -1,7 +1,7 @@
 """Header, private data, object, effect and terminal-server records. MS-EMFPLUS 2.3.2, 2.3.3, 2.3.5 and 2.3.8."""
 
 from dataclasses import KW_ONLY, dataclass
-from typing import ClassVar
+from typing import ClassVar, Self
 from uuid import UUID
 
 from ..binary import FormatError, Reader, pack
@@ -39,7 +39,7 @@ class Header(Record):
         return pack("IIii", self.version, self.device_flags, self.dpi_x, self.dpi_y)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         return cls(*reader.unpack("IIii"), **cls.split_flags(flags), trailing=reader.rest())
 
 
@@ -72,7 +72,7 @@ class Comment(Record):
         return self.data
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         return cls(reader.rest(), **cls.split_flags(flags))
 
 
@@ -92,7 +92,7 @@ class MultiFormatStart(Record):
         return pack(f"{len(self.versions) + 1}I", len(self.versions), *self.versions)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         count = check_count(reader.unpack("I")[0], reader, 4, "version")
         return cls(reader.unpack(f"{count}I"), **cls.split_flags(flags), trailing=reader.rest())
 
@@ -168,7 +168,7 @@ class Object(Record):
         return self.data if self.total_size is None else pack("I", self.total_size) + self.data
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         bits = cls.split_flags(flags)
         total_size = reader.unpack("I")[0] if bits["continued"] else None
         return cls(reader.rest(), total_size, **bits)
@@ -215,7 +215,7 @@ class SerializableObject(Record):
         return self.guid.bytes_le + pack("I", size) + self.data
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         guid = UUID(bytes_le=reader.take(16))
         size = reader.unpack("I")[0]
         data = reader.take(min(size, reader.remaining))
@@ -270,7 +270,7 @@ class SetTSGraphics(Record):
         ) + (self.palette or b"")
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         state, *modes, x, y, contrast, filter_type, offset = reader.unpack("I4B2hH2B")
         matrix = reader.unpack("6f")
         palette = reader.take(PALETTE_MAP_SIZE) if state & 1 else None
@@ -303,5 +303,5 @@ class SetTSClip(Record):
         return self.rects.data
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         return cls(ClipRects.read(reader, flags & 0x7FFF, bool(flags >> 15)), trailing=reader.rest())

@@ -4,6 +4,7 @@ import struct
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
+from typing import Self
 
 from ..binary import DamagedEndError, FormatError, Limits, Reader, check_size, invalid_size, pack
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
@@ -51,7 +52,14 @@ class Header:
     extra: bytes = b""
 
     @classmethod
-    def create(cls, bounds, frame, *, device: ReferenceDevice = REFERENCE_DEVICE, description: str | None = None):
+    def create(
+        cls,
+        bounds: tuple[int, int, int, int],
+        frame: tuple[int, int, int, int],
+        *,
+        device: ReferenceDevice = REFERENCE_DEVICE,
+        description: str | None = None,
+    ) -> Self:
         """A header with both extensions and an optional UTF-16LE description.
 
         A description conventionally names the application and the picture,

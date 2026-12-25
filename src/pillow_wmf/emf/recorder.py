@@ -166,7 +166,7 @@ class Recorder(Objects, Texts, Shapes, Bitmaps):
         return tuple(frame)
 
     @property
-    def palette_colors(self) -> tuple:
+    def palette_colors(self) -> tuple[tuple[int, int, int, int], ...]:
         """The entries of all palettes, which the last record has."""
         return tuple(self._state.file.colours)
 

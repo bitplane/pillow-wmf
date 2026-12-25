@@ -103,6 +103,7 @@ class TextRun:
 
 @dataclass(frozen=True)
 class TextLayout:
+    # Each with the pixel of its origin, which its bearing goes from.
     glyphs: tuple[tuple[int, int, Glyph], ...] = ()
     background: tuple[tuple[int | Fraction, int | Fraction], ...] | None = None
     position: tuple[int | Fraction | float, int | Fraction | float] | None = None
@@ -153,12 +154,14 @@ def shown_within(glyphs, covered, cell, baseline, whole=()):
     margin = 2 if baseline is None else 0
     low, high = [floor(min(edge)) - margin for edge in edges], [ceil(max(edge)) + margin for edge in edges]
     if baseline is not None:
-        low[baseline] = min([low[baseline], *(entry[baseline] for entry in covered)])
-        high[baseline] = max([high[baseline], *(entry[baseline] + entry[2].size[baseline] for entry in covered)])
-    for left, top, glyph in whole:
+        starts = [(entry[baseline] + entry[2].bearing[baseline], entry[2].size[baseline]) for entry in covered]
+        low[baseline] = min([low[baseline], *(start for start, _ in starts)])
+        high[baseline] = max([high[baseline], *(start + size for start, size in starts)])
+    for x, y, glyph in whole:
+        left, top = x + glyph.bearing[0], y + glyph.bearing[1]
         low = [min(edge, start) for edge, start in zip(low, (left, top), strict=True)]
         ends = (left + glyph.size[0], top + glyph.size[1])
         high = [max(edge, end) for edge, end in zip(high, ends, strict=True)]
     box, cut = (*low, *high), {}
     # The copies of one glyph stay one object, which is drawn once in a place.
-    return tuple((left, top, cut.setdefault(id(glyph), replace(glyph, clip=box))) for left, top, glyph in glyphs)
+    return tuple((x, y, cut.setdefault(id(glyph), glyph.changed(clip=box))) for x, y, glyph in glyphs)

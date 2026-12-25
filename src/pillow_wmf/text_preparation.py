@@ -82,8 +82,8 @@ def text_path_figures(layout, rectangle, options, *, outlines=True):
     if not outlines:
         return figures
     placed = set()
-    for left, top, glyph in layout.glyphs:
-        x, y = 16 * (left - glyph.bearing[0]), 16 * (top - glyph.bearing[1])
+    for x, y, glyph in layout.glyphs:
+        x, y = 16 * x, 16 * y
         if (x, y, id(glyph)) in placed:
             continue  # The copies of a glyph drawn in one place are one.
         placed.add((x, y, id(glyph)))
@@ -386,7 +386,7 @@ class TextPreparation(LanguagePackText):
         """
         # The covered box is the opaque cell.
         state = replace(self.state, background_mode=OPAQUE)
-        layout, _ = replace(self, measuring=True, borrowing=as_windows, state=state).prepare(args)
+        layout, _ = replace(self, measuring=True, cutting=False, borrowing=as_windows, state=state).prepare(args)
         text, advances = args["text"], tuple(args.get("advances", ()))
         if isinstance(text, EncodedText):
             request = self._current_font()

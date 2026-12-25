@@ -29,6 +29,15 @@ def no_operation(rop: int) -> bool:
     return rop & 0xFFFF0000 == 0x00AA0000
 
 
+def looked_up(value: int, palette) -> int:
+    """A COLORREF as GDI+ passes it on: always RGB, with the entries of the ``palette`` looked up."""
+    if value >> 24 != PALETTEINDEX:
+        return value & 0xFFFFFF
+    entry = value & 0xFF
+    red, green, blue = palette[entry][:3] if entry < len(palette) else (0, 0, 0)
+    return red | green << 8 | blue << 16
+
+
 def rounded(value: float) -> int:
     """The nearest integer, or what a conversion to a 32-bit one gives out of range."""
     value = single(value + 0.5)
@@ -76,13 +85,7 @@ class GdiPlusRecords:
     # Colours
 
     def color(self, value: int) -> int:
-        """A COLORREF as GDI+ passes it on: always RGB, palette entries looked up."""
-        high = value >> 24
-        if high != PALETTEINDEX:
-            return value & 0xFFFFFF
-        entry = value & 0xFF
-        red, green, blue = self.palette[entry][:3] if entry < len(self.palette) else (0, 0, 0)
-        return red | green << 8 | blue << 16
+        return looked_up(value, self.palette)
 
     def recolored(self, index, record):
         return replace(record, color=self.color(record.color))

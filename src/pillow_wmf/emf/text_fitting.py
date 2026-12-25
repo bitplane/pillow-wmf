@@ -16,17 +16,20 @@ MAX_CHARACTERS = 256
 
 
 def fitted_advances(drawn, replay, advances, pixels, *, step=1):
-    """``advances``, or others if those put a letter more than a pixel away from where it is ``drawn``.
+    """``advances``, or others if those put a letter more than a pixel away from where it is ``drawn``, and their layout.
 
     ``replay`` lays the text out by advances; a unit of them is about ``pixels`` long. With a ``step`` of 2 each is
     followed by its rise, which stays.
     """
     layout = replay(advances)
-    if not drawn.glyphs or _score(_misses(_places(drawn), _places(layout)))[0] <= 1:
-        return advances
+    # Where the blank ones are right as well there is no need to look which show, for which they'd have to be drawn.
+    if not drawn.glyphs or any(
+        _score(_misses(_places(drawn, blank=blank), _places(layout, blank=blank)))[0] <= 1 for blank in (True, False)
+    ):
+        return advances, layout
     count = len(advances) // step
     if count > MAX_CHARACTERS:
-        return advances
+        return advances, layout
 
     def moved(advances, changes):
         result = list(advances)
@@ -53,7 +56,7 @@ def fitted_advances(drawn, replay, advances, pixels, *, step=1):
 
     before = _places(layout, fillings, ends)
     if not wanted or len(before) != len(wanted):
-        return advances
+        return advances, layout
     # How far a wider advance of each character moves the letters shows which characters are between two of them.
     if len(layout.glyphs) == count > 2 and not fillings:
         ever_wider = replay(moved(advances, {index: index * wider for index in range(count)}))
@@ -63,7 +66,7 @@ def fitted_advances(drawn, replay, advances, pixels, *, step=1):
     if found is None:
         rows = list(shifts())
         if None in rows or (line := _line(rows)) is None:
-            return advances
+            return advances, layout
         moves = [[(x * line[0] + y * line[1]) / wider for x, y in row] for row in rows]
     else:
         line, moves = found
@@ -73,15 +76,15 @@ def fitted_advances(drawn, replay, advances, pixels, *, step=1):
     def along(point):
         return point[0] * line[0] + point[1] * line[1]
 
-    best = score(layout), advances
+    best, kept = (score(layout), advances), layout
     for _ in range(ROUNDS):
         misses = [along(miss) for miss in _misses(wanted, _places(layout, fillings, ends))]
         fitted = moved(best[1], _changes(moves, order, misses))
         layout = replay(fitted)
         if (found := (score(layout), fitted)) >= best:
             break
-        best = found
-    return best[1]
+        best, kept = found, layout
+    return best[1], kept
 
 
 def _in_a_row(layout, all_wider, ever_wider, wider, ends):
@@ -182,8 +185,8 @@ def _shows(glyph):
 def _places(layout, fillings=(), ends=True, *, blank=False):
     """Where the origins of the letters are, of those that show unless the ``blank`` ones count too, and the ``ends``."""
     letters = [
-        (float(left - glyph.bearing[0]), float(top - glyph.bearing[1]))
-        for left, top, glyph in layout.glyphs
+        (float(x), float(y))
+        for x, y, glyph in layout.glyphs
         if glyph.index not in fillings and (blank or _shows(glyph))
     ]
     return letters + _ends(layout) if ends else letters

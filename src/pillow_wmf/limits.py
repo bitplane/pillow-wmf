@@ -51,7 +51,7 @@ class Limits:
     max_geometry_points: int = DEFAULT_MAX_GEOMETRY_POINTS
     max_painted_pixels: int = DEFAULT_MAX_PAINTED_PIXELS
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if min(vars(self).values()) < 0:
             raise ValueError("Limits must be nonnegative")
 

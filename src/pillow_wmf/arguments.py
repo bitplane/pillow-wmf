@@ -13,6 +13,7 @@ type Check = Callable[[object], object]
 
 # The widths GDI gives to integers, for signatures: any other is a signed one of 32 bits.
 SHORT = WORD = DWORD = int
+Octets = bytes | bytearray | memoryview
 
 
 def _named(value: object) -> str:

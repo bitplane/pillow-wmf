@@ -159,10 +159,7 @@ class _Run:
     coded: bool = False
 
     def layout(self):
-        glyphs = tuple(
-            (x + glyph.bearing[0], y + glyph.bearing[1], glyph)
-            for glyph, (x, y) in zip(self.glyphs, self.origins, strict=True)
-        )
+        glyphs = tuple((x, y, glyph) for glyph, (x, y) in zip(self.glyphs, self.origins, strict=True))
         return TextLayout(glyphs, self.background, self.position, self.rules, extents=self.extents)
 
     # The font.
@@ -786,14 +783,17 @@ class _Run:
             if self.raster:
                 ink = (glyph.background_ink_span or (0, 0))[1]
                 reaches.append(ceil(start + pen + max(glyph.advance, ink)) + self.font.background_overhang[0])
+            elif self.filtered and not self.quarters:
+                # A blank glyph's bitmap is a pixel wide. ClearType ink counts from the glyph's logical offset in 28.4.
+                blank = ceil(start + pen) + 1
+                ink = ceil(start + Fraction(rounded(pen * 16), 16) + glyph.last_column)
+                # Whether there is ink takes the mask, so only where that matters.
+                if max(blank, ink) > reaches[-1]:
+                    reaches.append(max(reaches[-1], ink if glyph.size[0] else blank))
             elif not glyph.size[0]:
-                # A blank glyph's bitmap is a pixel wide.
                 reaches.append(ceil(start + pen) + 1)
-            elif self.filtered and self.quarters:
-                reaches.append(ceil(start + pen + self._reach(glyph)[1]))
             elif self.filtered:
-                # ClearType ink counts from the glyph's logical offset in 28.4.
-                reaches.append(ceil(start + Fraction(rounded(pen * 16), 16) + glyph.last_column))
+                reaches.append(ceil(start + pen + self._reach(glyph)[1]))
             else:
                 reaches.append(ceil(start + pen + max(self._ink(glyph)[1], glyph.reach)))
         right = max(reaches) + (self.font.background_overhang[1] if self.raster else 0)
@@ -820,18 +820,20 @@ class _Run:
         )
         if self.raster or not widened or self._ignores_ink:
             return start
-        inks = [
-            start + rounded(pen) + (self._reach(glyph)[0] if self.quarters else glyph.first_column)
-            for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True)
-            if glyph.size[0] and glyph.covered
-        ]
+        left = start
+        for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True):
+            if glyph.covered:
+                ink = start + rounded(pen) + (self._reach(glyph)[0] if self.quarters else glyph.first_column)
+                # Whether there is ink takes the mask, so that comes last.
+                if ink < left and glyph.size[0]:
+                    left = ink
         # A blank glyph is one pixel after the start; where the text goes back over the page, some have it before.
-        inks += [
+        blanks = [
             start + rounded(pen) - 1
             for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True)
             if self.quarters and glyph.source is not None and glyph.source.blank_begins_before(glyph.index)
         ]
-        return min([start, *inks])
+        return min([left, *blanks])
 
     # Underline and strikeout.
 

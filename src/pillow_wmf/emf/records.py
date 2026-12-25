@@ -8,9 +8,11 @@ kept opaque, so preserving serialization is byte-exact for every accepted file.
 """
 
 import struct
-from dataclasses import dataclass, make_dataclass
-from typing import ClassVar
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import ClassVar, Self, dataclass_transform
 
+from .._layouts import checked_names, code_type, layout_codes
 from .._values import freeze_fields
 from ..binary import FormatError, Reader, pack
 from .constants import RecordType
@@ -19,7 +21,7 @@ RECORD_CLASSES: dict[RecordType, type["Record"]] = {}
 ENVELOPE_SIZE = 8
 
 
-def register(cls):
+def register[Class: type[Record]](cls: Class) -> Class:
     if cls.kind in RECORD_CLASSES:
         raise RuntimeError(f"Duplicate EMF record registration: {cls.kind}")
     RECORD_CLASSES[cls.kind] = cls
@@ -37,7 +39,7 @@ class Record:
     trailing: bytes = b""
     kind: ClassVar[RecordType]
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def payload(self) -> bytes:
@@ -58,7 +60,7 @@ class FixedRecord(Record):
         return pack(self.wire_layout, *(getattr(self, name) for name in self.fields))
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         values = reader.unpack(cls.wire_layout)
         return cls(**dict(zip(cls.fields, values, strict=True)), trailing=reader.rest())
 
@@ -95,37 +97,26 @@ class OffsetRecord(FixedRecord):
         return whole[offset : offset + size]
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         values = reader.unpack(cls.wire_layout)
         return cls(**dict(zip(cls.fields, values, strict=True)), data=reader.rest())
 
 
-def layout_codes(layout: str) -> list[str]:
-    codes = []
-    count = ""
-    for char in layout:
-        if char.isdigit():
-            count += char
-        else:
-            codes.extend(char * int(count or 1))
-            count = ""
-    return codes
+@dataclass_transform(frozen_default=True)
+def fixed_record[Class: type[FixedRecord]](kind: RecordType, layout: str = "") -> Callable[[Class], Class]:
+    """Declare and register a record of the struct ``layout`` that its fields have, in their order.
 
+    An ``OffsetRecord`` ends in its ``data``.
+    """
 
-def define(module: str, name: str, kind: RecordType, layout: str, names: tuple[str, ...], base=FixedRecord):
-    """Declare and register a record class from a struct layout and field names."""
-    fields = [(field, float if code == "f" else int) for field, code in zip(names, layout_codes(layout), strict=True)]
-    if issubclass(base, OffsetRecord):
-        fields.append(("data", bytes))
-    cls = make_dataclass(
-        name,
-        fields,
-        bases=(base,),
-        frozen=True,
-        namespace={"kind": kind, "wire_layout": layout, "fields": names},
-        module=module,
-    )
-    return register(cls)
+    def declare(cls: Class) -> Class:
+        cls.kind, cls.wire_layout = kind, layout
+        cls = dataclass(frozen=True)(cls)
+        rest = {"data": bytes} if issubclass(cls, OffsetRecord) else {}
+        cls.fields = checked_names(cls, map(code_type, layout_codes(layout)), rest)
+        return register(cls)
+
+    return declare
 
 
 @dataclass(frozen=True)
@@ -133,7 +124,7 @@ class UnknownRecord:
     type: int
     data: bytes
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def to_bytes(self, *, canonical: bool = False) -> bytes:

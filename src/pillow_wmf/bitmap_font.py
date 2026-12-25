@@ -220,7 +220,7 @@ class BitmapFontFace:
     substituted_scripts = frozenset()
     bold_from = inf
 
-    def __init__(self, fonts: Iterable[FntFont]):
+    def __init__(self, fonts: Iterable[FntFont]) -> None:
         fonts = tuple(fonts)
         if not fonts:
             raise ValueError("A raster face needs at least one strike")

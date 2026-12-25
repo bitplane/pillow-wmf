@@ -53,7 +53,7 @@ _NO_SNAPSHOT = object()
 class ExecutionContext[SavedState](GDI):
     """Own one typed save stack; diagnostic call retention is optional."""
 
-    def __init__(self, *, trace_calls: bool = False):
+    def __init__(self, *, trace_calls: bool = False) -> None:
         self._calls: list[Call] | None = [] if trace_calls else None
         self._live: dict[int, Handle] = {}
         self._next_handle = 1

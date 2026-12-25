@@ -6,18 +6,20 @@ Both stay undecoded bytes here.
 
 import struct
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import Any, ClassVar, Self
 
 from ..binary import FormatError, Reader, pack
 from .constants import RecordType
-from .records import ENVELOPE_SIZE, OffsetRecord, define, register
+from .records import ENVELOPE_SIZE, OffsetRecord, fixed_record, register
 
 BOUNDS = ("bounds_left", "bounds_top", "bounds_right", "bounds_bottom")
 SOURCE = ("bitmap_offset", "bitmap_size", "bits_offset", "bits_size")
 SOURCE_XFORM = ("src_m11", "src_m12", "src_m21", "src_m22", "src_dx", "src_dy")
 
 
-def offset_record(cls, values: dict, *blocks, lead: bytes = b""):
+def offset_record[Class: OffsetRecord](
+    cls: type[Class], values: dict[str, Any], *blocks: tuple[bytes, bytes] | None, lead: bytes = b""
+) -> Class:
     """Place (info, bits) blocks after the fixed fields, as native records do. Each half of one starts
     at a DWORD, and fields without a value are zero.
 
@@ -59,65 +61,262 @@ class MaskedBitmapRecord(BitmapRecord):
         return self.blob(self.mask_bits_offset, self.mask_bits_size)
 
 
-BLIT = (*BOUNDS, "x", "y", "width", "height", "rop", "src_x", "src_y", *SOURCE_XFORM, "background", "usage", *SOURCE)
-SOURCE_BLOCK = (*SOURCE_XFORM, "background", "usage", *SOURCE)
-MASK = ("mask_x", "mask_y", "mask_usage", "mask_offset", "mask_size", "mask_bits_offset", "mask_bits_size")
+@fixed_record(RecordType.BITBLT, "4i4iI2i6fII4I")
+class BitBlt(BitmapRecord):
+    bounds_left: int
+    bounds_top: int
+    bounds_right: int
+    bounds_bottom: int
+    x: int
+    y: int
+    width: int
+    height: int
+    rop: int
+    src_x: int
+    src_y: int
+    src_m11: float
+    src_m12: float
+    src_m21: float
+    src_m22: float
+    src_dx: float
+    src_dy: float
+    background: int
+    usage: int
+    bitmap_offset: int
+    bitmap_size: int
+    bits_offset: int
+    bits_size: int
+    data: bytes
 
-# (class name, record type, struct layout, field names), MS-EMF 2.3.1 and 2.3.7
-TABLE = (
-    ("BitBlt", RecordType.BITBLT, "4i4iI2i6fII4I", BLIT),
-    ("StretchBlt", RecordType.STRETCHBLT, "4i4iI2i6fII4I2i", (*BLIT, "src_width", "src_height")),
-    (
-        "StretchDIBits",
-        RecordType.STRETCHDIBITS,
-        "4i2i4i4III2i",
-        (*BOUNDS, "x", "y", "src_x", "src_y", "src_width", "src_height", *SOURCE, "usage", "rop", "width", "height"),
-    ),
-    (
-        "SetDIBitsToDevice",
-        RecordType.SETDIBITSTODEVICE,
-        "4i2i4i4I3I",
-        (*BOUNDS, "x", "y", "src_x", "src_y", "src_width", "src_height", *SOURCE, "usage", "start_scan", "scan_count"),
-    ),
-    ("CreateMonoBrush", RecordType.CREATEMONOBRUSH, "6I", ("object_index", "usage", *SOURCE)),
-    ("CreateDIBPatternBrushPt", RecordType.CREATEDIBPATTERNBRUSHPT, "6I", ("object_index", "usage", *SOURCE)),
-)
 
-for _row in TABLE:
-    globals()[_row[0]] = define(__name__, *_row, base=BitmapRecord)
+@fixed_record(RecordType.STRETCHBLT, "4i4iI2i6fII4I2i")
+class StretchBlt(BitmapRecord):
+    bounds_left: int
+    bounds_top: int
+    bounds_right: int
+    bounds_bottom: int
+    x: int
+    y: int
+    width: int
+    height: int
+    rop: int
+    src_x: int
+    src_y: int
+    src_m11: float
+    src_m12: float
+    src_m21: float
+    src_m22: float
+    src_dx: float
+    src_dy: float
+    background: int
+    usage: int
+    bitmap_offset: int
+    bitmap_size: int
+    bits_offset: int
+    bits_size: int
+    src_width: int
+    src_height: int
+    data: bytes
 
-MaskBlt = define(
-    __name__,
-    "MaskBlt",
-    RecordType.MASKBLT,
-    "4i4iI2i6fII4I2iI4I",
-    (*BOUNDS, "x", "y", "width", "height", "rop", "src_x", "src_y", *SOURCE_BLOCK, *MASK),
-    base=MaskedBitmapRecord,
-)
-PlgBlt = define(
-    __name__,
-    "PlgBlt",
-    RecordType.PLGBLT,
-    "4i6i4i6fII4I2iI4I",
-    (*BOUNDS, "x0", "y0", "x1", "y1", "x2", "y2", "src_x", "src_y", "src_width", "src_height", *SOURCE_BLOCK, *MASK),
-    base=MaskedBitmapRecord,
-)
-AlphaBlend = define(
-    __name__,
-    "AlphaBlend",
-    RecordType.ALPHABLEND,
-    "4i4iI2i6fII4I2i",
-    (*BOUNDS, "x", "y", "width", "height", "blend", "src_x", "src_y", *SOURCE_BLOCK, "src_width", "src_height"),
-    base=BitmapRecord,
-)
-TransparentBlt = define(
-    __name__,
-    "TransparentBlt",
-    RecordType.TRANSPARENTBLT,
-    "4i4iI2i6fII4I2i",
-    (*BOUNDS, "x", "y", "width", "height", "transparent", "src_x", "src_y", *SOURCE_BLOCK, "src_width", "src_height"),
-    base=BitmapRecord,
-)
+
+@fixed_record(RecordType.STRETCHDIBITS, "4i2i4i4III2i")
+class StretchDIBits(BitmapRecord):
+    bounds_left: int
+    bounds_top: int
+    bounds_right: int
+    bounds_bottom: int
+    x: int
+    y: int
+    src_x: int
+    src_y: int
+    src_width: int
+    src_height: int
+    bitmap_offset: int
+    bitmap_size: int
+    bits_offset: int
+    bits_size: int
+    usage: int
+    rop: int
+    width: int
+    height: int
+    data: bytes
+
+
+@fixed_record(RecordType.SETDIBITSTODEVICE, "4i2i4i4I3I")
+class SetDIBitsToDevice(BitmapRecord):
+    bounds_left: int
+    bounds_top: int
+    bounds_right: int
+    bounds_bottom: int
+    x: int
+    y: int
+    src_x: int
+    src_y: int
+    src_width: int
+    src_height: int
+    bitmap_offset: int
+    bitmap_size: int
+    bits_offset: int
+    bits_size: int
+    usage: int
+    start_scan: int
+    scan_count: int
+    data: bytes
+
+
+@fixed_record(RecordType.CREATEMONOBRUSH, "6I")
+class CreateMonoBrush(BitmapRecord):
+    object_index: int
+    usage: int
+    bitmap_offset: int
+    bitmap_size: int
+    bits_offset: int
+    bits_size: int
+    data: bytes
+
+
+@fixed_record(RecordType.CREATEDIBPATTERNBRUSHPT, "6I")
+class CreateDIBPatternBrushPt(BitmapRecord):
+    object_index: int
+    usage: int
+    bitmap_offset: int
+    bitmap_size: int
+    bits_offset: int
+    bits_size: int
+    data: bytes
+
+
+@fixed_record(RecordType.MASKBLT, "4i4iI2i6fII4I2iI4I")
+class MaskBlt(MaskedBitmapRecord):
+    bounds_left: int
+    bounds_top: int
+    bounds_right: int
+    bounds_bottom: int
+    x: int
+    y: int
+    width: int
+    height: int
+    rop: int
+    src_x: int
+    src_y: int
+    src_m11: float
+    src_m12: float
+    src_m21: float
+    src_m22: float
+    src_dx: float
+    src_dy: float
+    background: int
+    usage: int
+    bitmap_offset: int
+    bitmap_size: int
+    bits_offset: int
+    bits_size: int
+    mask_x: int
+    mask_y: int
+    mask_usage: int
+    mask_offset: int
+    mask_size: int
+    mask_bits_offset: int
+    mask_bits_size: int
+    data: bytes
+
+
+@fixed_record(RecordType.PLGBLT, "4i6i4i6fII4I2iI4I")
+class PlgBlt(MaskedBitmapRecord):
+    bounds_left: int
+    bounds_top: int
+    bounds_right: int
+    bounds_bottom: int
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+    x2: int
+    y2: int
+    src_x: int
+    src_y: int
+    src_width: int
+    src_height: int
+    src_m11: float
+    src_m12: float
+    src_m21: float
+    src_m22: float
+    src_dx: float
+    src_dy: float
+    background: int
+    usage: int
+    bitmap_offset: int
+    bitmap_size: int
+    bits_offset: int
+    bits_size: int
+    mask_x: int
+    mask_y: int
+    mask_usage: int
+    mask_offset: int
+    mask_size: int
+    mask_bits_offset: int
+    mask_bits_size: int
+    data: bytes
+
+
+@fixed_record(RecordType.ALPHABLEND, "4i4iI2i6fII4I2i")
+class AlphaBlend(BitmapRecord):
+    bounds_left: int
+    bounds_top: int
+    bounds_right: int
+    bounds_bottom: int
+    x: int
+    y: int
+    width: int
+    height: int
+    blend: int
+    src_x: int
+    src_y: int
+    src_m11: float
+    src_m12: float
+    src_m21: float
+    src_m22: float
+    src_dx: float
+    src_dy: float
+    background: int
+    usage: int
+    bitmap_offset: int
+    bitmap_size: int
+    bits_offset: int
+    bits_size: int
+    src_width: int
+    src_height: int
+    data: bytes
+
+
+@fixed_record(RecordType.TRANSPARENTBLT, "4i4iI2i6fII4I2i")
+class TransparentBlt(BitmapRecord):
+    bounds_left: int
+    bounds_top: int
+    bounds_right: int
+    bounds_bottom: int
+    x: int
+    y: int
+    width: int
+    height: int
+    transparent: int
+    src_x: int
+    src_y: int
+    src_m11: float
+    src_m12: float
+    src_m21: float
+    src_m22: float
+    src_dx: float
+    src_dy: float
+    background: int
+    usage: int
+    bitmap_offset: int
+    bitmap_size: int
+    bits_offset: int
+    bits_size: int
+    src_width: int
+    src_height: int
+    data: bytes
 
 
 @register
@@ -157,7 +356,7 @@ class ExtCreatePen(BitmapRecord):
         return pack(self.wire_layout, *(getattr(self, name) for name in self.fields)) + entries + self.data
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         values = dict(zip(cls.fields, reader.unpack(cls.wire_layout), strict=True))
         count = reader.unpack("I")[0]
         if count > reader.remaining // 4:
