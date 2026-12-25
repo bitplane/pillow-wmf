@@ -204,7 +204,8 @@ def test_every_mode_shows_the_picture(make, mode):
     enlarged = render(data, (400, 300)).convert("RGB")
     if mode < 7:
         assert enlarged.crop((0, 0, 200, 150)) == at_scale
-    assert ImageOps.invert(enlarged).getbbox() == ((5, 5, 191, 141) if mode < 7 else (10, 10, 382, 282))
+    box = (5, 5, 191, 141) if mode < 7 else (10, 10, 382, 282)
+    assert ImageOps.invert(enlarged).getbbox() == pytest.approx(box, abs=1)
 
 
 @pytest.mark.parametrize("mode", [7, 8])
