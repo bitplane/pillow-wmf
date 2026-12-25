@@ -342,6 +342,24 @@ def test_a_font_with_device_metrics_is_rounded_the_same_way():
     assert round(-font.height * 493 / window.x, 1) == 13.4  # It is 13.47, and 13.5 would become 14.
 
 
+def test_a_font_with_device_metrics_keeps_its_size_on_a_coarse_page():
+    letters = face(ascent=950)
+    letters.rounds_scales = True
+    fonts = FontCollection([letters])
+    dc = Recorder(fonts=fonts)
+    dc.set_map_mode(8)
+    dc.set_window_extent(1000, 1000)
+    dc.set_viewport_extent(1341, 1341)
+    dc.select_object(dc.create_font(Font(height=16, face_name=FAMILY.encode())))
+    dc.text_out(10, 10, b"abc")
+    metafile = dc.metafile(frame=dc.frame((0, 0, 1000, 11000)))
+    records = wmf.from_emf(metafile, embed=False, fonts=fonts).records
+    (window,) = (record for record in records if isinstance(record, wmf_fixed.SetWindowExt))
+    (font,) = (record.font for record in records if type(record).__name__ == "CreateFontIndirect")
+    assert window.y < 3 * 11000
+    assert font.height == 43  # It is 42.9: 21.5 pixels are rounded up, but 42 would be too small at any other size.
+
+
 @pytest.mark.parametrize("height", [30, 80, 200])
 def test_a_font_with_device_metrics_keeps_its_size(height):
     """GDI finds the em in a table, where it is smaller than the cell of the font would have it."""
