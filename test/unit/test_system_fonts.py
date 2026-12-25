@@ -124,7 +124,7 @@ def test_host_refresh_rediscovers_added_and_removed_files(monkeypatch, installed
         ("linux", ["/usr/share/fonts", "/usr/local/share/fonts", "/user/.fonts", "/xdg/fonts"]),
     ],
 )
-def test_directory_discovery_without_fontconfig(monkeypatch, platform, expected):
+def test_directory_discovery_without_fontconfig(monkeypatch, registered_fonts, platform, expected):
     from pillow_wmf import system_fonts
 
     asked, visited = [], []
@@ -726,7 +726,7 @@ def test_a_family_that_fontconfig_calls_otherwise_is_found(installed, listed, sa
 
 
 @pytest.fixture
-def windows_folders(monkeypatch, tmp_path):
+def windows_folders(monkeypatch, tmp_path, registered_fonts):
     """The two font folders of a Windows user, both absent."""
     monkeypatch.setattr("pillow_wmf.system_fonts.sys.platform", "win32")
     monkeypatch.setenv("WINDIR", str(tmp_path / "Windows"))
@@ -759,6 +759,37 @@ def test_fonts_are_found_past_files_that_are_none(windows_folders, installed):
     # The mode of a file stops neither Windows nor a superuser.
     assert families - {"Whole"} == {"Own", "Deep"}
     assert ("Whole" in families) == os.access(locked, os.R_OK)
+
+
+def test_fonts_that_only_the_registry_of_windows_knows(windows_folders, registered_fonts):
+    registered_fonts["machine"] += [
+        "arial.ttf",
+        r"C:\Größe\漢字.TTF",
+        b"C:\\bytes.ttf",
+        3,
+        None,
+        r"C:relative.ttf",
+        r"\\server\share\far.ttf",
+        r"\\?\C:\long.ttf",
+        r"Z:\mapped.ttf",
+        r"X:\unplugged.ttf",
+        r"C:\type1.pfm",
+        "",
+    ]
+    registered_fonts["user"] += ["C:/Users/me/own.otf"]
+    assert font_files()._files == (r"C:\Größe\漢字.TTF", "C:/Users/me/own.otf")
+    registered_fonts["machine"] = None
+    assert font_files()._files == ("C:/Users/me/own.otf",)
+    registered_fonts["user"] = None
+    assert not font_files()._files
+
+
+def test_a_registered_font_that_is_gone_stops_no_other(windows_folders, registered_fonts, installed):
+    shared, _ = windows_folders
+    shared.mkdir(parents=True)
+    installed("Here").rename(shared / "here.ttf")
+    registered_fonts["user"] += [r"C:\gone.ttf"]
+    assert [entry.family for entry in SystemFontCollection().inventory] == ["Here"]
 
 
 @pytest.mark.parametrize("family", [".LastResort", "Last Resort", "Last Resort High-Efficiency"])

@@ -26,6 +26,7 @@ from fractions import Fraction
 from functools import cached_property
 from math import inf
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .binary import ResourceLimitError
 from .dbcs import LEAD_RANGES
@@ -44,6 +45,10 @@ from .text_encoding import (
     glyph_code_character,
 )
 from .winfnt import FntFont, read_fonts
+
+if TYPE_CHECKING:
+    from .numeric import Linear, Number, Scale
+    from .objects import FontRequest
 
 # GDI scales a strike's height at most eight times and its width at most five.
 MAX_VERTICAL_SCALE, MAX_HORIZONTAL_SCALE = 8, 5
@@ -255,7 +260,7 @@ class BitmapFontFace:
             self.codepages = 1 << TEXT_CHARSETS.get(first.charset, (None, 0))[1]
         self._sizes = {}
 
-    def shaper(self, script):
+    def shaper(self, script: str) -> None:
         """As ``FontFace`` has it, for a face without OpenType tables."""
         return None
 
@@ -285,7 +290,15 @@ class BitmapFontFace:
         """The faces of a file, as ``from_bytes`` gives them. ``OSError`` only for a file that cannot be read."""
         return cls.from_bytes(Path(path).read_bytes())
 
-    def select(self, height, width=None, *, character=False, scaling=True, pitch_and_family=0):
+    def select(
+        self,
+        height: int,
+        width: int | None = None,
+        *,
+        character: bool = False,
+        scaling: bool = True,
+        pitch_and_family: int = 0,
+    ) -> tuple[FntFont, int, int] | None:
         """The strike and its vertical and horizontal factors for a device-pixel height and width.
 
         The height is the cell's, or with ``character`` the cell's less its
@@ -306,12 +319,12 @@ class BitmapFontFace:
                     best = cost, font, *offer[1:]
         return best
 
-    def squared(self):
+    def squared(self) -> BitmapFontFace | None:
         """The face with only its strikes for square pixels, or None."""
         fonts = tuple(font for font in self.strikes if font.horizontal_resolution == font.vertical_resolution)
         return self if len(fonts) == len(self.strikes) else type(self)(fonts) if fonts else None
 
-    def cost(self, request, scale):
+    def cost(self, request: FontRequest, scale: Scale) -> int | None:
         """The mapper's cost of the face for a request: its best strike's, its slant's and its weight's; None if ruled out.
 
         A weight difference costs 73/256 of itself, 120 less where bold is
@@ -326,7 +339,7 @@ class BitmapFontFace:
             return best[0] + slant + (abs(self.weight - 400) * 19 >> 7)
         return best[0] + slant + mapper_weight_cost(self.weight, request.weight)
 
-    def choose(self, request, scale):
+    def choose(self, request: FontRequest, scale: Scale) -> tuple[FntFont, int, int] | None:
         """The strike and factors for a request at a device scale, as ``select`` gives them."""
         best = self._cheapest(*self._requested(request, scale))
         return best and best[1:]
@@ -344,7 +357,16 @@ class BitmapFontFace:
             request.pitch_and_family,
         )
 
-    def realize(self, request, scale, *, missing_glyph="notdef", advanced=False, aspect=1, codepage=None):
+    def realize(
+        self,
+        request: FontRequest,
+        scale: Scale,
+        *,
+        missing_glyph: str = "notdef",
+        advanced: bool | Linear = False,
+        aspect: Number = 1,
+        codepage: int | None = None,
+    ) -> CodedGlyphs:
         """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's).
 
         Raises ValueError where the mapper rules every strike out (``choose``

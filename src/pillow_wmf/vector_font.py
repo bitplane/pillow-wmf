@@ -30,6 +30,7 @@ from fractions import Fraction
 from functools import cached_property
 from itertools import pairwise
 from math import ceil, copysign, cos, floor, hypot, radians, sin
+from typing import TYPE_CHECKING
 
 from .binary import ResourceLimitError
 from .bitmap_font import (
@@ -51,6 +52,10 @@ from .numeric import efloat_sqrt, float32, round_away
 from .stroke import cosmetic_line
 from .text_encoding import BLANK_CONTROLS
 from .text_math import glyph_spaces
+
+if TYPE_CHECKING:
+    from .numeric import Linear, Number, Scale
+    from .objects import FontRequest
 
 # The underline's top, in design units below the baseline.
 UNDERLINE_DEPTH = 2
@@ -105,16 +110,16 @@ class VectorFontFace(BitmapFontFace):
 
     def realize(
         self,
-        request,
-        scale,
+        request: FontRequest,
+        scale: Scale,
         *,
-        missing_glyph="notdef",
-        advanced=False,
-        aspect=1,
-        codepage=None,
-        compatible=False,
-        reflect=None,
-    ):
+        missing_glyph: str = "notdef",
+        advanced: bool | Linear = False,
+        aspect: Number = 1,
+        codepage: int | None = None,
+        compatible: bool = False,
+        reflect: tuple[int, int] | None = None,
+    ) -> VectorStrike:
         """Realize for a device scale; ``codepage`` decodes the font's bytes (its charset's).
 
         A positive height is the cell's, a negative one the cell's less its
