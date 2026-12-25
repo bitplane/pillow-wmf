@@ -674,12 +674,16 @@ class EmbeddedPlayback(Playback):
         super().__init__(metafile, backend, **options)
         self.kept_bytes = kept_bytes
         self.waiting = None
+        self.pauses = False
 
     def play_embedded(self, index, kind, output, data):
         self.waiting = self.embedded(index, kind, output, data)
 
     def steps(self):
-        """Play as ``run`` does, but yield each embedded metafile, to be played before the next record."""
+        """Play as ``run`` does, but yield each embedded metafile, to be played before the next record.
+
+        If it ``pauses``, it also yields the number of each record before it plays that.
+        """
         if not self.begin():
             return
         # A comment has a copy of all that lies within it, so the bytes of none are kept once it has been read.
@@ -687,6 +691,8 @@ class EmbeddedPlayback(Playback):
         self.metafile = replace(self.metafile, records=())
         count = len(pieces)
         for index in range(count):
+            if self.pauses:
+                yield index
             if not self.play_record(index, read(pieces.popleft(), 0)):
                 return
             if self.waiting is not None:

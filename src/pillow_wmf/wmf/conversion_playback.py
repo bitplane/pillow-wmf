@@ -23,7 +23,7 @@ from ..objects import BitmapData, PlayedSource
 from ..paint import uses_source
 from ..palette import colorref
 from . import fixed
-from .conversion_ground import Ground
+from .conversion_ground import EnhancedGround
 from .conversion_objects import (
     PEN_STYLES,
 )
@@ -48,6 +48,7 @@ class _Records:
 
     def play_record(self, index, record):
         self.playing = index, record_type(record)
+        self.backend.place = self.backend.place[0] + 1, index
         self.backend.record = record
         self.backend.device_bits = isinstance(record, emf_bitmaps.SetDIBitsToDevice)
         if self.backend.as_windows and isinstance(record, (emf_fixed.SetLayout, SmallTextOut)):
@@ -234,17 +235,13 @@ class Converter(_Records, Playback):
         )
         target.lose = self.omit
 
-    def play_record(self, index, record):
-        self.backend.place = index
-        return super().play_record(index, record)
-
     def begin(self):
         self.playing = -1, 1
         self.set_transform(-1, 1)
         target = self.backend
         if not target.as_windows and (box := target.show_page(self.metafile.header)) is not None:
             self.cull = culling_box(box, self.metafile.header)
-            target.ground = Ground(self.metafile, self.transform.fit, target._bounds, target)
+            target.ground = EnhancedGround(self.metafile, self.transform.fit, target._bounds, target)
         return True
 
 

@@ -218,13 +218,17 @@ class Bitmaps(Regions):
         self._blit(bitmaps.BitBlt, a, state, records, extra={"rop": a["rop"]})
 
     def _record_self_copy(self, a, state, records):
-        """A transfer from the picture itself, which an EMF has no record for: there it is PatBlt, or fails."""
+        """A transfer from the picture itself, which an EMF has no record for: there it is PatBlt, or holds the pixels."""
         if self._as_drawn and uses_source(a["rop"]):
             place, source = (a["x"], a["y"], a["width"], a["height"]), (a["src_x"], a["src_y"])
             if clipped_box(state, self._transfer_bounds(state, *place)) is None:
                 return
             if (*source, a.get("src_width", place[2]), a.get("src_height", place[3])) != place:
-                raise UnsupportedOperation("An EMF cannot copy a part of its own picture")
+                copied = self.ground and self.ground.copied(a)
+                if copied is None:
+                    raise UnsupportedOperation("What this copies of the picture itself is too large, or isn't known")
+                self._record_dib_stretch_blt(copied, state, records)
+                return
             # Copied onto itself, a pixel is both the source and the destination.
             black, white = a["rop"] & 0x110000, a["rop"] & 0x880000
             a = {**a, "rop": black | black << 2 | white | white >> 2}
@@ -312,7 +316,8 @@ class Bitmaps(Regions):
         )
 
     def _record_set_dib_to_device(self, a, state, records):
-        if self.picture_pixel != (1, 1) and self._record_enlarged_dib(a, state, records):
+        mirrored = self._as_drawn and state.mapping.rtl  # Playback would draw it to the other side of its place.
+        if (mirrored or self.picture_pixel != (1, 1)) and self._record_enlarged_dib(a, state, records):
             return
         usage, first, count = a["color_usage"], a["start_scan"], a["scan_count"]
         height = dib_height(a["source"].data) or 0

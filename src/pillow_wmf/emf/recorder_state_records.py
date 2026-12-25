@@ -30,6 +30,12 @@ def shifted_origin(state) -> fixed.SetWindowOrgEx:
     return fixed.SetWindowOrgEx(x + state.mirror_shift, y)
 
 
+def shifted_viewport(state) -> fixed.SetViewportOrgEx:
+    """The viewport's origin, as it is written."""
+    x, y = state.mapping.viewport_origin
+    return fixed.SetViewportOrgEx(x + state.edge_shift, y)
+
+
 def written_reading(state, options: int = 0) -> tuple[int, int]:
     """The alignment and options of a text as they are written.
 
@@ -49,6 +55,8 @@ def placed_record(record, state):
     """A record of the page as it is written for a ``page_width``."""
     if isinstance(record, fixed.SetWindowOrgEx):
         return shifted_origin(state)
+    if isinstance(record, fixed.SetViewportOrgEx):
+        return shifted_viewport(state)
     if isinstance(record, fixed.SetTextAlign):
         state.written_alignment, _ = written_reading(state)
         return fixed.SetTextAlign(state.written_alignment)
