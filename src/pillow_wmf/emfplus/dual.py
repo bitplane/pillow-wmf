@@ -53,7 +53,7 @@ from . import aliased, drawing, fixed, system
 from .antialias import grid_of
 from .areas import REACH, UNLIMITED, Area, Box
 from .brushes import Brush, HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
-from .clipping import Clipping, Figures, Shape, UnknownNode, region_area
+from .clipping import Clipping, Figures, Shape, Tree, UnknownNode, region_area
 from .constants import (
     CombineMode,
     CompositingMode,
@@ -111,7 +111,7 @@ from .inks import PatternInk, SolidInk
 from .interpreter import interpreted
 from .object_table import written
 from .objects import Font, ImageAttributes, StringFormat
-from .outline import BEZIER, DASH, KIND, Outline, bounds, polyline
+from .outline import BEZIER, DASH, KIND, Outline, bounds, path_outline, polyline
 from .paths import Path
 from .pens import Pen
 from .penstyle import PenStyle
@@ -121,7 +121,7 @@ from .player import Player, comment_data
 from .png_files import write_png
 from .records import Record, UnknownRecord, record_type
 from .red_eye import Memory
-from .regions import Region
+from .regions import Region, RegionNode
 from .scan import flattened
 from .single import (
     EPSILON,
@@ -601,10 +601,10 @@ class Fallback:
         return self.left if self.as_windows else Leftovers()
 
     @contextmanager
-    def _clip(self, state: State, box: Box, *, always: bool = False, beyond: int = 0) -> Iterator[None]:
+    def _clip(self, state: State, box: Box, *, always: bool = False, end: Box | None = None) -> Iterator[None]:
         """Clip what is drawn in a box, which some of the clip must overlap.
 
-        A clip without limits ends some pixels ``beyond`` the box.
+        A clip without limits ends at the box, or where it is told to ``end``.
         """
         self._start()
         clip = state.clip
@@ -612,8 +612,7 @@ class Fallback:
             yield
             return
         self.gdi.save_dc()
-        left, top, right, bottom = box
-        self._limit(clip.area, clip.shape, (left, top, right + beyond, bottom + beyond))
+        self._limit(clip.area, clip.shape, end or box)
         yield
         self.gdi.restore_dc(-1)
 
@@ -624,6 +623,9 @@ class Fallback:
         happen to form a rectangle stays a path, as it has another form where
         the file is drawn larger, but Windows writes the rectangle.
         """
+        match shape:
+            case Tree(Region(nodes=(RegionNode(type=RegionNodeType.PATH, value=path),)), matrix, moves):
+                shape = Figures(path_outline(path), matrix, moves)
         if area.bands is None and (self.as_windows or area.empty or not isinstance(shape, Figures)):
             self.gdi.intersect_clip_rect(*area.box)
             return
@@ -762,7 +764,7 @@ class Fallback:
                 self.gdi.delete_object(hatch)
             return
         colour = self._prepare(color)
-        with self._clip(state, box):
+        with self._clip(state, box, end=inner if self.as_windows and _level(color) != OPAQUE else None):
             if _level(color) == OPAQUE:
                 with self._scaled(scale):
                     self.gdi.select_object(
@@ -1037,7 +1039,10 @@ class Fallback:
             if shape.stroke is aliased.stroke_rectangles:
                 for rect in figures:
                     if rect[2] > EPSILON and rect[3] > EPSILON:
-                        self._stroke(ink, aliased.rectangle(rect), style, matrix, state)
+                        around = aliased.rectangle(rect)
+                        x, y, width, height = bounds(around.points, matrix)
+                        end = pixels_around((x - 2, y - 2, width + 4, height + 4))
+                        self._stroke(ink, around, style, matrix, state, end=end if self.as_windows else None)
             elif figures.points and aliased.drawable(bounds(figures.points, matrix)):
                 self._stroke(ink, figures, style, matrix, state)
 
@@ -1179,7 +1184,16 @@ class Fallback:
             return copied(multiplied(color))
         return color
 
-    def _stroke(self, ink: Paint, outline: Outline, style: PenStyle, matrix: Matrix, state: State) -> None:
+    def _stroke(
+        self,
+        ink: Paint,
+        outline: Outline,
+        style: PenStyle,
+        matrix: Matrix,
+        state: State,
+        *,
+        end: Box | None = None,
+    ) -> None:
         if len(set(outline.points)) < 2:
             return
         coordinates = state.coordinates
@@ -1211,7 +1225,7 @@ class Fallback:
             if not self.as_windows and (hairline or across * self._width(style, state) < 2):
                 self._stroke_pixels(outline, style, ink, matrix, state)  # GDI leaves gaps in such a thin area.
                 return
-            if self._stroke_area(outline, style, ink, matrix, state, box):
+            if self._stroke_area(outline, style, ink, matrix, state, box, end):
                 return
             if not hairline:
                 return  # GDI+ draws nothing for the EMF+ record either.
@@ -1224,7 +1238,7 @@ class Fallback:
         self._start()
         if mitered:
             self.gdi.set_miter_limit(int(style.miter_limit))
-        with self._clip(state, box), self._scaled(scale):
+        with self._clip(state, box, end=end), self._scaled(scale):
             kind = GEOMETRIC_PEN | PEN_CAPS.get(style.start_cap, 0x200) | (0 if thin else PEN_JOINS[style.join])
             handle = self.gdi.ext_create_pen(kind, max(size, 1), _colour(ink))
             self.gdi.select_object(handle)
@@ -1357,6 +1371,7 @@ class Fallback:
         matrix: Matrix,
         state: State,
         box: Box,
+        end: Box | None = None,
     ) -> bool:
         """Draw what a pen covers as an area. False if that is nothing.
 
@@ -1395,7 +1410,7 @@ class Fallback:
         scale = _scale(box)
         lines = _Lines.of(whole, IDENTITY, scale)
         colour = self._prepare(color)
-        with self._clip(state, box), self._scaled(scale):
+        with self._clip(state, box, end=end), self._scaled(scale):
             size = rounded(_across(matrix) * scale)
             kind = GEOMETRIC_PEN | 0x200 | PEN_JOINS[LineJoin.BEVEL] if size > 0 else THIN_PEN
             pen = self.gdi.ext_create_pen(kind, max(size, 1), colour)
@@ -1937,7 +1952,8 @@ class Fallback:
             # The dither takes the even one of two pixels that are as near.
             shown = (max(round(area.x), 0), last, source.width), (max(round(area.y), 0), end, source.height)
             start = dither_start(shown[turned], across, shown[not turned], down, turned=turned)
-            with self._clip(state, box, beyond=1):
+            left, top, right, bottom = box
+            with self._clip(state, box, end=(left, top, right + 1, bottom + 1)):
                 self._stretch_pixels(rows, (x, y, width, height), image=True, start=start)
 
     def _image_pixels(
@@ -2199,7 +2215,11 @@ class _Conversion:
         self.player = Player(metafile, Graphics(1, 1, fonts=fonts, limits=limits), strict=True, limits=limits)
         self.images = ImagePainter(self.player.graphics, recorded_image)
         self.fallback = Fallback(
-            self.recorder, _surface(source), self.player.graphics.text, self.images.pixels, as_windows
+            self.recorder,
+            (0, 0, *source.device) if as_windows else _surface(source),
+            self.player.graphics.text,
+            self.images.pixels,
+            as_windows,
         )
         self.program = _Program(self.fallback)
         self.player.state = State(Coordinates(device=Device.of(header)), clip=Clipping.within(UNLIMITED))
