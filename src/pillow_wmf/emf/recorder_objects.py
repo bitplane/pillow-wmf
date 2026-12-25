@@ -24,6 +24,7 @@ from ..dib_header import dib_header
 from ..execution import STOCK_OBJECT_KINDS
 from ..gdi import Handle, PaletteUpdate
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS
+from ..numeric import int32
 from ..objects import RegionGeometry
 from ..palette import PC_EXPLICIT, LogicalPalette
 from ..raster_state import (
@@ -70,7 +71,7 @@ class Objects(Regions):
         self._created(state, RecordedObject(STOCK_OBJECT_KINDS[index], stock=index, style=style, request=request))
 
     def _record_create_pen(self, a, state, records):
-        style, width, color = a["style"], abs(a["width"]), a["color"]  # A pen keeps its width without a sign.
+        style, width, color = a["style"], int32(abs(a["width"])), a["color"]  # A pen keeps its width without a sign.
         if style & 15 == PS_NULL:
             # CreatePen returns the stock NULL_PEN for PS_NULL.
             self._created(state, RecordedObject("pen", stock=NULL_PEN, style=PS_NULL))

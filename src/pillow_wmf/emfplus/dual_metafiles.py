@@ -14,6 +14,7 @@ from PIL import Image, ImageOps
 
 from .. import compressed, wmf
 from ..binary import Limits
+from ..budget import charge_canvas
 from ..constants import (
     ALTERNATE,
     BLACKONWHITE,
@@ -386,7 +387,7 @@ class _WmfRecords(_Replayed, WmfRecords):
         """Whether no record has ended the playback before the last one."""
         for index, record in enumerate(self.metafile.records):
             if not self.play_record(index, record):
-                return record.kind == wmf.RecordType.EOF
+                return getattr(record, "kind", None) == wmf.RecordType.EOF
         return True
 
     def record(self) -> None:
@@ -539,6 +540,8 @@ def metafile_rows(record: DrawImage | DrawImagePoints, image: MetafileImage, pla
     """
     left, top, right, bottom = box
     size = right - left, bottom - top
+    with player.graphics.geometry.activate():
+        charge_canvas(size[0] * size[1])
     coordinates = player.state.coordinates
     coordinates = replace(coordinates, container=coordinates.container.translated(-left, -top, append=True))
     state = replace(player.state, coordinates=coordinates, clip=Clipping.within(Area((0, 0, *size))))

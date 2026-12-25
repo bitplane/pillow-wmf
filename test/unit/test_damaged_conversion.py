@@ -1,5 +1,6 @@
 """Damaged and odd files, given to what converts them: they raise an error of the package, or nothing."""
 
+import gzip
 import struct
 from dataclasses import replace
 from fractions import Fraction
@@ -173,3 +174,34 @@ def test_the_limits_of_a_recorder_hold_for_its_gdi_records():
     turned_picture(60)
     with pytest.raises(ResourceLimitError):
         turned_picture(60, Limits(max_bitmap_pixels=1))
+
+
+def placeable(*records):
+    file = wmf.Recorder()
+    file.rectangle(0, 0, 9, 9)
+    metafile = file.metafile()
+    records = (*records, *metafile.records)
+    header = wmf.PlaceableHeader(0, 0, 90, 90, 96)
+    return MetafileImage.from_placeable(replace(metafile, records=records, placeable=header).to_bytes())
+
+
+def test_a_compressed_metafile_does_not_take_the_pixels_of_an_endless_picture():
+    content = emf.Recorder()
+    content.rectangle(0, 0, 9, 9)
+    image = MetafileImage(MetafileType.EMF, gzip.compress(content.to_bytes()))
+    metafile = recorded(lambda recorder: recorder.draw_image(image, (0, 0, 9, 9), (0, 0, 9, 9)))
+    emfplus.dual(metafile)
+    with pytest.raises(ResourceLimitError, match="Memory limit"):
+        emfplus.dual(with_header(metafile, frame=(0, 0, 2**31 - 1, 2**31 - 1), millimetres=(1, 1)))
+
+
+def test_the_widest_pen_can_be_recorded():
+    recorder = emf.Recorder()
+    recorder.select_object(recorder.create_pen(0, -(2**31), 0))
+    recorder.rectangle(0, 0, 9, 9)
+    recorder.to_bytes()
+
+
+def test_a_wmf_in_a_picture_can_end_at_an_unknown_record():
+    short = wmf.UnknownRecord(wmf.RecordType.DIBBITBLT, bytes(8))
+    recorded(lambda recorder: recorder.draw_image(placeable(short), (0, 0, 9, 9)), dual=True)
