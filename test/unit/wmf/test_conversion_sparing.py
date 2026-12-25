@@ -1,5 +1,6 @@
 """How little a WMF made of an EMF writes."""
 
+from dataclasses import replace
 from struct import pack
 
 import pytest
@@ -8,7 +9,7 @@ from pillow_wmf import RasterContext, play, wmf
 from pillow_wmf.emf import Metafile
 from pillow_wmf.emf import fixed as emf
 from pillow_wmf.wmf import fixed, variable
-from pillow_wmf.wmf.bitmaps import DibStretchBlt
+from pillow_wmf.wmf.bitmaps import DibBitBlt, DibStretchBlt
 from pillow_wmf.wmf.conversion_sparing import KEPT, spared
 
 BRUSH = fixed.CreateBrushIndirect(0, 0x0000FF, 0)
@@ -35,7 +36,7 @@ def delete(slot):
 @pytest.mark.parametrize(
     "records, expected",
     [
-        ((fixed.SetROP2(7), fixed.SetROP2(13), BOX, fixed.SetROP2(13), BOX), (fixed.SetROP2(13), BOX, BOX)),
+        ((fixed.SetROP2(9), fixed.SetROP2(13), BOX, fixed.SetROP2(13), BOX), (fixed.SetROP2(13), BOX, BOX)),
         ((WHOLE, CLIP, GAP, BOX, WHOLE, CLIP, GAP, BOX), (CLIP, GAP, BOX, BOX)),
         ((WHOLE, CLIP, BOX, GAP, BOX), (CLIP, BOX, GAP, BOX)),
         ((WHOLE, CLIP, WHOLE, BOX, WHOLE, CLIP), (BOX,)),
@@ -60,6 +61,33 @@ def test_palettes_are_not_shared_as_they_can_change():
     palette = variable.CreatePalette(((1, 2, 3, 0),))
     records = [palette, palette, fixed.SelectPalette(0), BOX, fixed.SelectPalette(1), BOX]
     assert sum(record == palette for record in spared(records)) == 2
+
+
+@pytest.mark.parametrize("mode", [6, 7])
+def test_operations_that_invert_stay_where_they_are(mode):
+    """LibreOffice loses drawings where one of them begins or ends after a clip or RestoreDC."""
+    records = [fixed.SetROP2(mode), BOX, fixed.SetROP2(13), fixed.SaveDC(), CLIP, BOX, fixed.RestoreDC(-1)]
+    records += fixed.SetROP2(13), fixed.SetROP2(mode), BOX
+    assert spared(records) == records
+
+
+@pytest.mark.parametrize("change", [fixed.SelectPalette(1), variable.SetPalEntries(((4, 5, 6, 0),))])
+@pytest.mark.parametrize("color, count", [(0x01000000, 2), (0x02000000, 1)])
+def test_a_brush_with_an_index_is_made_anew_for_other_colours(change, color, count):
+    """LibreOffice looks the index up when it makes the brush."""
+    palettes = [variable.CreatePalette(((1, 2, value, 0),)) for value in (3, 4)]
+    brush = fixed.CreateBrushIndirect(0, color, 0)
+    records = [*palettes, fixed.SelectPalette(0), brush, select(2), BOX, change, brush, select(3), BOX]
+    assert spared(records).count(brush) == count
+
+
+def test_masks_in_one_place_are_kept_apart():
+    """LibreOffice takes a mask and its colours for one picture only if no third one follows there."""
+    source = wmf.bitmaps.BitmapData("dib", bytes(range(48)))
+    mask, colors = (DibBitBlt(0, 0, 8, 8, 0, 0, rop, source) for rop in (0x008800C6, 0x00EE0086))
+    apart = fixed.SetROP2(13)
+    assert spared([mask, colors, mask, colors]) == [mask, colors, apart, mask, colors]
+    assert spared([mask, colors, replace(mask, x=9)]) == [mask, colors, replace(mask, x=9)]
 
 
 def test_only_so_many_objects_are_kept():
