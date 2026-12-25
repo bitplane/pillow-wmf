@@ -476,7 +476,8 @@ class Canvas:
             self._blend_pixels(rows, place, image=image)
             return
         self.gdi.set_stretch_mode(HALFTONE_MODE)
-        self.gdi.set_stretch_mode(HALFTONE_MODE)
+        if self.as_windows:  # GDI+ sets it twice.
+            self.gdi.set_stretch_mode(HALFTONE_MODE)
         alphas = {pixel >> 24 for row in rows for pixel in row} if image else ()
         if alphas and min(alphas) >= 252 or opaque(rows):  # GDI+ takes a little less for all.
             self.gdi.stretch_dib(*place, 0, 0, *size, SRCCOPY, 0, color_bitmap(rows, image=image))
