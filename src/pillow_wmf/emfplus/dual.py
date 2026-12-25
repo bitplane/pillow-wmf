@@ -26,7 +26,7 @@ from ..emf.records import record_type as emf_record_type
 from ..emf.transform import check_device
 from ..emf.variable import Comment
 from ..gdi import Handle, UnsupportedOperation
-from ..mapping import ReferenceDevice
+from ..mapping import IDENTITY_TRANSFORM, ReferenceDevice
 from ..options import check_metafile, check_options
 from ..playback import Omission
 from ..system_fonts import SystemFontCollection
@@ -40,6 +40,7 @@ from .dual_canvas import WHITE_BRUSH
 from .dual_fills import Fills
 from .dual_leftovers import CLOSING, Leftovers, closing_transfer
 from .dual_lines import Lines
+from .dual_meta_regions import MetaRegions
 from .dual_metafiles import Drawings, DrawnBitmap, DualMetafile, metafile_rows
 from .dual_objects import ObjectPlaces
 from .dual_pictures import Pictures
@@ -263,6 +264,7 @@ class _Conversion:
             fonts=fonts,
             as_windows=as_windows,
         )
+        self.recorder.keeps_font_scales = True  # GDI+ sizes the letters of a metafile by them.
         left, top, right, bottom = source.frame
         if right < left or bottom < top:  # Of a drawing of nothing, which cannot be played. The frame does not matter.
             metafile = replace(metafile, header=replace(source, frame=(0, 0, 1, 1)))
@@ -275,7 +277,10 @@ class _Conversion:
             self.images.pixels,
             as_windows,
         )
-        self.program = Program(self.fallback)
+        confined = not as_windows and MetaRegions.among(metafile)
+        limits = self.player.limits
+        regions = MetaRegions(metafile, self.recorder, limits, IDENTITY_TRANSFORM) if confined else None
+        self.program = Program(self.fallback, regions)
         clip = Clipping.within(UNLIMITED, None if as_windows else self.fallback.surface)
         self.player.state = State(Coordinates(device=Device.of(header)), clip=clip)
         self.writer = Writer(dual=True)
@@ -296,7 +301,7 @@ class _Conversion:
                 self._write_effect()
             elif self.player.lent and emf_record_type(record) != EmfRecordType.EOF:
                 if self.as_windows or not without_runs(record):
-                    self.writer.gdi(self.program.copy(record))
+                    self.writer.gdi(*self.program.copy(index, record))
             elif not self.as_windows and isinstance(record, Comment) and public_comment(record.data) not in PICTURES:
                 self.writer.gdi(record)
         if box is not None:
@@ -365,8 +370,6 @@ class _Conversion:
             self.writer.add(record if changed is read else changed)
             if restores:
                 return
-        if draws and self.fallback.left.confined and not self.as_windows:
-            raise NoRecords("a drawing after a program has clipped to a meta region")
         if not accepted(read):
             player.effect.refused(record)
             if draws:

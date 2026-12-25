@@ -130,6 +130,7 @@ class RecorderBase(TraceContext):
         self._as_windows = as_windows
         self.replaying = False  # While GDI+ plays a metafile on it, record by record.
         self.marks_pens = False  # What Windows does in a replay to the pattern of a pen, which GDI then cannot read.
+        self.keeps_font_scales = as_windows  # Those that a played record has. Otherwise each text gets its own.
         self._font_xform = None
         self._page_width = page_width
         self._as_drawn = page_width is not None  # Also what Windows' own records lose.
