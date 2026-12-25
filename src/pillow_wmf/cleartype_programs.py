@@ -33,14 +33,6 @@ STACK = 24  # What the replacements need at most.
 SIXTEENTH = "PUSHW[] 1024 MUL[] ROUND[00] PUSHW[] 1024 DIV[]"  # Round to one, where ROUND goes to whole pixels.
 
 
-def opcodes(program: bytes):
-    """Each opcode of a program and where it is, but not the numbers that it pushes."""
-    at = 0
-    while at < len(program):
-        yield at, program[at]
-        at = _after(program, at)
-
-
 def _after(program, at):
     """Where the next opcode is after one and the numbers that it pushes."""
     opcode = program[at]
@@ -63,16 +55,42 @@ def _table(others) -> bytes:
     return bytes(table)
 
 
-def replaced(program: bytes, others: dict[int, int]) -> bytes:
-    """A program with the other opcode for each that has one."""
-    table = _table(tuple(others.items()))
+def pieces(program: bytes) -> list[bytes]:
+    """A program in turns: opcodes without numbers, of which there may be none, and an instruction that pushes some."""
     parts, at = [], 0
     while push := _PUSHES.search(program, at):
-        parts.append(program[at : push.start()].translate(table))
+        parts.append(program[at : push.start()])
         at = _after(program, push.start())
         parts.append(program[push.start() : at])
-    parts.append(program[at:].translate(table))
+    parts.append(program[at:])
+    return parts
+
+
+def opcodes(program: bytes) -> frozenset[int]:
+    """The opcodes in a program but for those that push numbers."""
+    return frozenset(b"".join(pieces(program)[::2]))
+
+
+def replaced(program: bytes, others: dict[int, int]) -> bytes:
+    """A program with the other opcode for each that has one."""
+    return _joined(pieces(program), _table(tuple(others.items())))
+
+
+def _joined(parts, table):
+    parts = parts.copy()
+    parts[::2] = (part.translate(table) for part in parts[::2])
     return b"".join(parts)
+
+
+_INSTRUCTION = re.compile(r"\S+\[\S*\](?: -?\d+)*")
+
+
+@lru_cache(maxsize=1024)
+def _instruction(text) -> bytes:
+    """One instruction, with the numbers after it if it pushes some."""
+    program = Program()
+    program.fromAssembly(text)
+    return program.getBytecode()
 
 
 def _of_pairs(text) -> str:
@@ -197,7 +215,10 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
     letters apart, but they differ in more than that, and what counts for Windows may be something else in them.
     """
     fpgm = programs.get("fpgm", b"")
-    used = {opcode for code in (*programs.values(), *(code for code, _ in glyphs)) for _, opcode in opcodes(code)}
+    programs = {tag: pieces(code) for tag, code in programs.items()}
+    glyphs = [(pieces(code), points) for code, points in glyphs]
+    letters = [frozenset(b"".join(parts[::2])) for parts, _ in glyphs]
+    used = frozenset(b"".join(part for parts in programs.values() for part in parts[::2])).union(*letters)
     kinds = {_kind(opcode) for opcode in used}
     texts, unneeded = _definitions(vertical, corrected), {SHPIX}
     known = any(function in fpgm for function in KNOWN)
@@ -213,13 +234,12 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
     def assembled(text):
         parts = []
         for i, part in enumerate(re.split("REPEAT|WHILE", text)):
-            program = Program()
-            program.fromAssembly([names.get(word, word) for word in part.split()])
-            parts.append(program.getBytecode())
+            words = " ".join([names.get(word, word) for word in part.split()])
+            parts.append(b"".join(map(_instruction, _INSTRUCTION.findall(words))))
             if i % 2:
                 # Back from the last of the three instructions that jump, which take 5 bytes.
-                program.fromAssembly(["PUSHW[]", str(-len(parts[-1]) - 4), "SWAP[]", "JROT[]"])
-                parts.append(program.getBytecode())
+                back = f"PUSHW[] {-len(parts[-1]) - 4}", "SWAP[]", "JROT[]"
+                parts.extend(map(_instruction, back))
         return b"".join(parts)
 
     definitions = []
@@ -236,17 +256,18 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
     begin = """PUSH[] POINTS SWAP[] WS[] {}
         PUSH[] LEAST PUSH[] FIRST_LEAST RS[] WS[] PUSH[] CUTIN PUSH[] FIRST_CUTIN RS[] WS[]
         PUSH[] WHOLE 0 WS[] PUSH[] ZONE0 1 WS[] PUSH[] ZONE1 1 WS[] PUSH[] ZONE2 1 WS[]"""
-    reading = {code for code, _ in glyphs if corrected and any(opcode == GC for _, opcode in opcodes(code))}
+    reading = [corrected and GC in letter for letter in letters]
     ends = "" if vertical else ends
     starts = define(begin.format("" if corrected else ends))
     # As many points as no letter has: then no correction is one of its advance.
-    starts_reading = define(begin.format(ends + "PUSH[] POINTS 32767 WS[]")) if reading else starts
+    starts_reading = define(begin.format(ends + "PUSH[] POINTS 32767 WS[]")) if any(reading) else starts
     corrects = define(texts[SHPIX]) if known else SHPIX
     # A font with nearly every instruction needs more than there are. Then the last ones stay as they are.
     wanted = [code for code in texts if code in kinds - unneeded]
     others = {code: define(texts[code]) for code in wanted[: len(free)]}
     others = {code: others[_kind(code)] for code in range(256) if _kind(code) in others}
-    changed = {tag: replaced(code, others) for tag, code in programs.items()}
+    table = _table(tuple(others.items()))
+    changed = {tag: _joined(parts, table) for tag, parts in programs.items()}
     for function in KNOWN if known else ():
         changed["fpgm"] = changed["fpgm"].replace(function, function.replace(bytes((SHPIX,)), bytes((corrects,))))
     # Only text in ClearType is drawn so, not the glyphs without smoothing that text takes its widths from.
@@ -259,7 +280,7 @@ def adapted(programs, glyphs, *, storage, twilight, vertical, corrected, variabl
     changed["fpgm"] = b"".join(definitions) + changed.get("fpgm", b"")
     counts = {points: assembled(f"PUSH[] {min(points, 0x7FFF)}") for _, points in glyphs}
     codes = [
-        counts[points] + bytes((starts_reading if code in reading else starts,)) + replaced(code, others)
-        for code, points in glyphs
+        counts[points] + bytes((starts_reading if reads else starts,)) + _joined(parts, table)
+        for (parts, points), reads in zip(glyphs, reading, strict=True)
     ]
     return changed, codes, len(definitions)
