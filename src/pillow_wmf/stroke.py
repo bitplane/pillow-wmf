@@ -427,6 +427,9 @@ def cosmetic_span(start: Point, end: Point) -> range:
     screen, without enumerating arbitrarily distant coordinates.
     """
     major = int(abs(end[1] - start[1]) > abs(end[0] - start[0]))
+    if not (start[0] | start[1] | end[0] | end[1]) & 15:
+        # Between the centres of pixels the line leaves the diamond of each but the last.
+        return range(start[major] >> 4, end[major] >> 4, 1 if end[major] >= start[major] else -1)
     lower, upper = sorted((start[major] // 16, end[major] // 16))
     first = next((v for v in range(lower - 1, lower + 3) if _cosmetic_pixel(start, end, v) is not None), None)
     last = next((v for v in range(upper + 1, upper - 3, -1) if _cosmetic_pixel(start, end, v) is not None), None)

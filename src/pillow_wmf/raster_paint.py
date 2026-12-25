@@ -252,6 +252,7 @@ def _within(glyph, left, top, box):
 
 
 BATCHED_PIXELS = 1 << 22  # The most pixels of one band that ``spans`` changes at once.
+FEW_PIXELS = 128  # Up to so many are painted sooner one by one than a mask is made.
 MASKED_PIXELS = 128  # Copying a colour through a mask of up to this many pixels for each run is faster than run by run.
 
 
@@ -803,6 +804,12 @@ class RasterPainter:
 
     def _paint_pieces(self, pieces, operation, color) -> None:
         """Paint visible runs. Starting to paint takes longer than most of them, so they share a mask if it is small."""
+        if operation == R2_COPYPEN and sum(end - start for _, start, end in pieces) <= FEW_PIXELS:
+            pixels = self._pixels
+            for y, start, end in pieces:
+                for x in range(start, end):
+                    pixels[x, y] = color
+            return
         table = operation != R2_COPYPEN and _rop2_table(operation, tuple(channel & 255 for channel in color))
         rows = max(1, BATCHED_PIXELS // self._width)
         bands: dict[int, list[tuple[int, int, int]]] = {}
@@ -869,16 +876,11 @@ class RasterPainter:
             for path, _ in drawn:
                 self.pen_spans(self._stroke_spans((path,), miter=miter))
             return
-        fragments = chain.from_iterable(starmap(self._cosmetic_fragments, drawn))
-        shown = self.state.clip.rectangle_within((0, 0, self._width, self._height))
-        if shown and not self.state.pen.styled and self.state.rop2 == R2_COPYPEN:
-            left, top, right, bottom = shown
-            color, pixels = self.state.palette.colorref(self.state.pen.color), self._pixels
-            for (x, y), _ in fragments:
-                if left <= x < right and top <= y < bottom:
-                    pixels[x, y] = color
+        if not self.state.pen.styled:
+            self._plain_pixels(chain.from_iterable(starmap(self._cosmetic_pixels, drawn)))
             return
-        beneath = self.state.pen.styled and self._opaque_gaps
+        fragments = chain.from_iterable(starmap(self._cosmetic_fragments, drawn))
+        beneath = self._opaque_gaps
         marks: dict[Point, int] = {}
         for pixel, mark in fragments:
             if not mark:
@@ -890,6 +892,19 @@ class RasterPainter:
         for pixel, times in marks.items():
             for _ in range(times):
                 self.pixel(*pixel, self.state.pen.color)
+
+    def _plain_pixels(self, pixels) -> None:
+        """Paint pixels in the colour of the pen, each as often as it comes."""
+        shown = self.state.clip.rectangle_within((0, 0, self._width, self._height))
+        if not shown or self.state.rop2 != R2_COPYPEN:
+            for pixel in pixels:
+                self.pixel(*pixel, self.state.pen.color)
+            return
+        left, top, right, bottom = shown
+        color, canvas = self.state.palette.colorref(self.state.pen.color), self._pixels
+        for pixel in pixels:
+            if left <= pixel[0] < right and top <= pixel[1] < bottom:
+                canvas[pixel] = color
 
     def shown(self, runs):
         """What the clip shows of row runs on the surface: rows, starts, ends, and masks if there are gaps between.
@@ -1021,11 +1036,11 @@ class RasterPainter:
         """Whether the gaps of a style get the background colour. Those of an ExtCreatePen pen never do."""
         return self.state.opaque_background and not self.state.pen.cosmetic
 
-    def _cosmetic_fragments(self, path, position):
-        """The pixels of a one-pixel line and whether each is in a dash, from ``position`` pixels along its style."""
+    def _cosmetic_lines(self, path, position):
+        """The lines of a one-pixel stroke that can show, each with its ``cosmetic_span`` and where that starts along
+        the pen's style, which the figure starts at ``position``."""
         if self.state.pen.style == PS_NULL:
             return
-        opaque_gaps = self._opaque_gaps
         # The style counts from the first emitted GIQ pixel, not from the
         # floor of the figure's fractional geometric starting point.
         # Advance through unclipped spans so clipping never resets style.
@@ -1042,18 +1057,27 @@ class RasterPainter:
             ):
                 continue  # Wholly off the surface, and no style to advance.
             span = cosmetic_span(start, end)
+            if span:
+                charge_painting(RUN_WORK * min(len(span), self._width + self._height))
+                yield start, end, span, position
+                position += len(span)
+        self.state.dash = (self.state.pen, position)
+
+    def _cosmetic_pixels(self, path, position):
+        """The pixels of a one-pixel line without a style."""
+        for start, end, span, _ in self._cosmetic_lines(path, position):
+            yield from cosmetic_line(start, end, self._width, self._height, span=span)
+
+    def _cosmetic_fragments(self, path, position):
+        """The pixels of a one-pixel line and whether each is in a dash, from ``position`` pixels along its style."""
+        opaque_gaps = self._opaque_gaps
+        for start, end, span, first in self._cosmetic_lines(path, position):
             major = 1 if abs(end[1] - start[1]) > abs(end[0] - start[0]) else 0
-            if not span:
-                continue
-            charge_painting(RUN_WORK * min(len(span), self._width + self._height))
             for pixel in cosmetic_line(start, end, self._width, self._height, span=span):
-                phase = position + span.step * (pixel[major] - span.start)
-                if self._cosmetic_mark(phase):
+                if self._cosmetic_mark(first + span.step * (pixel[major] - span.start)):
                     yield pixel, True
                 elif opaque_gaps:
                     yield pixel, False
-            position += len(span)
-        self.state.dash = (self.state.pen, position)
 
     def _cosmetic_mark(self, phase: int) -> bool:
         pen = self.state.pen
@@ -1237,7 +1261,7 @@ class RasterPainter:
             # repeated pixels). Only their styles need a solid outline for
             # the fill to leave out.
             outline = self._stroke_spans(paths, miter=miter) if fill and reserve_outline else ()
-            self.brush_spans(self._unreserved(fill, outline), brush)
+            self.brush_spans(self._unreserved(fill, outline) if outline else fill, brush)
             self.stroke_paths(paths)
             return
         # Wide combined paths exclude stroke coverage.
