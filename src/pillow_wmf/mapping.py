@@ -190,6 +190,8 @@ class Mapping:
     # The size of the pixels that the viewport's extents count, in those of the device. It has to be recorded as
     # an anisotropic page.
     pixel: tuple[Fraction, Fraction] = (1, 1)
+    # How many units there are to each one of the window. An edge that a layout moves by a unit still moves by all of them.
+    fineness: int = 1
 
     def __setattr__(self, name, value):
         """What was worked out from the mapping is out of date with any change of it."""
@@ -259,9 +261,18 @@ class Mapping:
             self.unsquared = False
             if self.mode == MM_ISOTROPIC:
                 self.viewport_extent = self.isotropic_viewport()
+        window = self.window_extent
+        if self.fineness != 1:
+            window = window[0] * self.fineness, window[1] * self.fineness
         if self.pixel != (1, 1):
-            return enlarged(self.window_extent, self.viewport_extent, self.pixel)
-        return self.window_extent, self.viewport_extent
+            return enlarged(window, self.viewport_extent, self.pixel)
+        return window, self.viewport_extent
+
+    @property
+    def origin(self) -> tuple[int, int]:
+        """The window's origin in units of the page."""
+        x, y = self.window_origin
+        return x * self.fineness, y * self.fineness
 
     @cached_property
     def turn_and_scale(self) -> tuple:
@@ -331,13 +342,14 @@ class Mapping:
         reflection origin is 126, not 127. A collapsed page has no such unit.
         """
         (window, _), (viewport, _) = self.extents
-        return trunc_div((width - 1) * window, viewport) if viewport else 0
+        return trunc_div((width - 1) * window, viewport * self.fineness) * self.fineness if viewport else 0
 
     def _axes(self):
         windows, viewports = self.extents
+        origins = self.origin
         for i in range(2):
             viewport, window = viewports[i], windows[i]
-            window_origin, viewport_origin = self.window_origin[i], self.viewport_origin[i]
+            window_origin, viewport_origin = origins[i], self.viewport_origin[i]
             if i == 0 and self.rtl:
                 window_origin += self.last_unit(self.surface_width)
                 viewport = -viewport
@@ -377,10 +389,10 @@ class Mapping:
             return tuple(
                 rounded(value * scale + origin) for value, (scale, origin) in zip((x, y), self._transform, strict=True)
             )
-        window, viewport = self.extents
+        (window, viewport), origin = self.extents, self.origin
         return (
-            rounded(self.viewport_origin[0] + (x - self.window_origin[0]) * viewport[0] / window[0]),
-            rounded(self.viewport_origin[1] + (y - self.window_origin[1]) * viewport[1] / window[1]),
+            rounded(self.viewport_origin[0] + (x - origin[0]) * viewport[0] / window[0]),
+            rounded(self.viewport_origin[1] + (y - origin[1]) * viewport[1] / window[1]),
         )
 
     def vector(self, x: int, y: int) -> tuple[int, int]:
@@ -439,7 +451,7 @@ class Mapping:
         where the pixel that they leave out is on the right again. GDI does
         that ``twice`` to a rectangle whose pen is wide.
         """
-        shift = self.rtl * (1 + twice)
+        shift = self.rtl * (1 + twice) * self.fineness
         return left - shift, right - shift
 
     def region_point(self, x: int, y: int) -> tuple[int, int]:

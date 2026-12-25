@@ -224,7 +224,7 @@ class Bitmaps(Regions):
             if clipped_box(state, self._transfer_bounds(state, *place)) is None:
                 return
             if (*source, a.get("src_width", place[2]), a.get("src_height", place[3])) != place:
-                copied = self.ground and self.ground.copied(a)
+                copied = self.ground and self.ground.copied(a, state.mapping.fineness)
                 if copied is None:
                     raise UnsupportedOperation("What this copies of the picture itself is too large, or isn't known")
                 self._record_dib_stretch_blt(copied, state, records)
@@ -370,6 +370,8 @@ class Bitmaps(Regions):
             mapping,
             mode=MM_ANISOTROPIC,
             window_extent=window,
+            window_origin=mapping.origin,
+            fineness=1,
             viewport_extent=viewport,
             viewport_origin=origin,
             surface_width=rounded(mapping.surface_width * scales[0]),

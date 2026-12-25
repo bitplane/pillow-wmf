@@ -121,39 +121,47 @@ def from_wmf(
             raise ValueError("The extents are too large for an EMF")
 
     width = None if as_windows else max(1, pixels[0])  # Windows mirrors a page at the device's, and loses it.
-    recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width)
-    recorder.hold_to(limits)
-    recorder.extend_limits(metafile.byte_count)
-    frame = None if size is None else (0, 0, *size)
-    if frame is not None and not as_windows:
-        recorder.played = frame_fit(recorder.metafile(frame=frame).header, (0, 0, *(max(1, side) for side in pixels)))
-        if recorder.played != IDENTITY_TRANSFORM:  # Playback takes a frame that is hardly larger as the same.
-            recorder.stretch = tuple(
-                Fraction(side * across, 100 * length * max(1, pixel))
-                for side, across, length, pixel in zip(size, device.pixels, device.millimetres, pixels, strict=True)
-            )
-    # Windows can give the WMF back from this comment, but not if it was itself made from an EMF.
-    commented = mode == MM_ANISOTROPIC and not (metafile.records and embedded.is_chunk(metafile.records[0]))
-    if commented:
-        recorder.records.append(_comment(metafile, source))
-    if mode != MM_TEXT or recorder.stretch != (1, 1):
-        recorder.set_map_mode(mode)
     shown = pixels = tuple(max(1, side) for side in pixels)
     bounds = box.bounds if box is not None and mode in SIZED_MODES and not as_windows else None
-    _set_page(recorder, pixels, bounds)
     if box is not None and not as_windows:
         # The picture of the WMF has 72 pixels in an inch, unless one is asked for in another size.
         shown = NaturalSize.placed(box).full
-        recorder.picture_pixel = tuple(map(Fraction, pixels, shown))
-    if not as_windows:
 
-        def prepare(context):
-            context.set_map_mode(mode)
-            _set_page(context, shown, bounds)
+    def prepare(context):
+        context.set_map_mode(mode)
+        _set_page(context, shown, bounds)
 
-        recorder.ground = WindowsGround(metafile, shown, prepare, limits=limits, fonts=recorder.fonts)
-    playback = Playback(metafile, recorder, strict=omissions is None and not as_windows, limits=limits)
-    play_all(playback, recorder, recorder._state.text_state.font)
+    fineness = 1  # In how many units the page has each of its own.
+    while True:
+        recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width, fineness=fineness)
+        recorder.hold_to(limits)
+        recorder.extend_limits(metafile.byte_count)
+        frame = None if size is None else (0, 0, *size)
+        if frame is not None and not as_windows:
+            recorder.played = frame_fit(
+                recorder.metafile(frame=frame).header, (0, 0, *(max(1, side) for side in pixels))
+            )
+            if recorder.played != IDENTITY_TRANSFORM:  # Playback takes a frame that is hardly larger as the same.
+                recorder.stretch = tuple(
+                    Fraction(side * across, 100 * length * max(1, pixel))
+                    for side, across, length, pixel in zip(size, device.pixels, device.millimetres, pixels, strict=True)
+                )
+        # Windows can give the WMF back from this comment, but not if it was itself made from an EMF.
+        commented = mode == MM_ANISOTROPIC and not (metafile.records and embedded.is_chunk(metafile.records[0]))
+        if commented:
+            recorder.records.append(_comment(metafile, source))
+        if mode != MM_TEXT or recorder.stretch != (1, 1) or fineness > 1:
+            recorder.set_map_mode(mode)
+        _set_page(recorder, pixels, bounds)
+        if box is not None and not as_windows:
+            recorder.picture_pixel = tuple(map(Fraction, pixels, shown))
+        if not as_windows:
+            recorder.ground = WindowsGround(metafile, shown, prepare, limits=limits, fonts=recorder.fonts)
+        playback = Playback(metafile, recorder, strict=omissions is None and not as_windows, limits=limits)
+        play_all(playback, recorder, recorder._state.text_state.font)
+        if as_windows or fineness > 1 or recorder.needed == 1:
+            break
+        fineness = recorder.needed  # An edge of a box lies between the units of the page.
     if omissions is not None:
         omissions.extend(playback.omissions.result())
     result = recorder.metafile(frame=frame)
