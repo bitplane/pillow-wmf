@@ -99,6 +99,9 @@ STARTS = (
     | {
         "program-1": 1,
         "program-5": 1,
+        "left-25": 1,
+        "remains-13": 1,
+        "remains-17": 1,
     }
     | {
         "sheet-emfplus-effects-limits": 1,

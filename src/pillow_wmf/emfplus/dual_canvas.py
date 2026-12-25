@@ -197,7 +197,7 @@ class Canvas:
         if not self.started:
             self.gdi.save_dc()
             self.gdi.set_icm_mode(1)
-            undone = self.left.undone(self.as_windows)
+            undone = self.left.undone(self.as_windows, within=self.within is not None)
             if self.as_windows:
                 for record in undone:
                     follow(self.gdi, record)

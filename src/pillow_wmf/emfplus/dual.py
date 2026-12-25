@@ -134,6 +134,7 @@ class Fallback(Texts, Pictures):
                 player.started = False
                 continue
             if self.as_windows:
+                self.left = player.leftovers
                 self._keep_font(len(player.saved))
             if isinstance(record, (fixed.Restore, fixed.EndContainer)):
                 continue
@@ -142,8 +143,6 @@ class Fallback(Texts, Pictures):
                 player.started, self.clipped, played = self.started, None, False
                 continue
             chosen = [player.gdi.selected.get(item.kind, item) for item in own]
-            if None in chosen and self.as_windows:
-                raise NoRecords("a drawing after a program has deleted what it has selected")
             self.pen, self.brush, self.font = (item or start for item, start in zip(chosen, own, strict=True))
             if isinstance(record, drawing.DrawImagePoints) and (effect := player.effect.take(used=record.effect)):
                 image = player.objects.get(record.image, Image)

@@ -118,8 +118,11 @@ class Leftovers:
                 return replace(self, brush_origin=(record.x, record.y))
         return self
 
-    def undone(self, as_windows: bool) -> list[Record]:
-        """The records that undo it, which are only those of GDI+ for a file ``as_windows`` writes it."""
+    def undone(self, as_windows: bool, *, within: bool = False) -> list[Record]:
+        """The records that undo it, which are only those of GDI+ for a file ``as_windows`` writes it.
+
+        ``within`` a metafile that is drawn as an image, those of GDI+ leave its transform.
+        """
         records: list[Record] = []
         if not as_windows:
             if self.path:
@@ -136,11 +139,11 @@ class Leftovers:
                 records.append(SetTextColor(BLACK))
             if self.paper != WHITE:
                 records.append(SetBkColor(WHITE))
-        if self.mode != MM_TEXT:
+        if self.mode != MM_TEXT and not within:
             records.append(SetMapMode(MM_TEXT))
-        if self.viewport != ORIGIN:
+        if self.viewport != ORIGIN and not within:
             records.append(SetViewportOrgEx(*ORIGIN))
-        if self.window != ORIGIN:
+        if self.window != ORIGIN and not within:
             records.append(SetWindowOrgEx(*ORIGIN))
         if self.rop != R2_COPYPEN:
             records.append(SetROP2(R2_COPYPEN))

@@ -64,7 +64,7 @@ from .dib import Dib, read_packed_dib, read_wmf_dib
 from .drawing import DrawImage, DrawImagePoints
 from .dual_bitmaps import Rows
 from .dual_images import LARGE
-from .dual_leftovers import BLACK, WHITE
+from .dual_leftovers import BLACK, WHITE, Leftovers
 from .dual_refusals import NoRecords
 from .fixed import EndContainer, GetDC, Restore, StrokeFillPath
 from .gdi_records import GdiRecords
@@ -121,8 +121,8 @@ CLIP_CALLS = {
 }
 
 
-def _without(gone: Handle, selected: dict[str, Handle | None]) -> dict[str, Handle | None]:
-    return {kind: None if handle == gone else handle for kind, handle in selected.items()}
+def _instead(gone: Handle, selected: dict[str, Handle | None], other: Handle | None) -> dict[str, Handle | None]:
+    return {kind: other if handle == gone else handle for kind, handle in selected.items()}
 
 
 def unknown(what: str) -> UnsupportedOperation:
@@ -222,6 +222,7 @@ class _Records(_Replayed, GdiRecords):
         self.changed: frozenset[str] = frozenset()  # By which calls, of those that ``undo`` knows.
         self.saved: list[tuple[dict[str, Handle | None], frozenset[str]]] = []
         self.left = 0  # How many saved states the end still finds.
+        self.creations: dict[Handle, tuple[str, dict]] = {}  # The calls that made the objects.
         self.failed = False  # Whether a record has ended the playback, after which Windows does not end the group.
 
     def on_device(self, rect: Rect) -> Rect:
@@ -238,10 +239,13 @@ class _Records(_Replayed, GdiRecords):
             return done, result
         if name == "select_object":
             self.selected = self.selected | {arguments["handle"].kind: arguments["handle"]}
+        elif isinstance(result, Handle) and name != "get_stock_object":
+            self.creations[result] = name, arguments
         elif name == "delete_object":
             gone = arguments["handle"]
-            self.selected = _without(gone, self.selected)
-            self.saved = [(_without(gone, selected), changed) for selected, changed in self.saved]
+            again = self._again(gone) if self.as_windows else None
+            self.selected = _instead(gone, self.selected, again)
+            self.saved = [(_instead(gone, selected, again), changed) for selected, changed in self.saved]
         elif name == "save_dc":
             self.saved.append((self.selected, self.changed))
         elif name == "restore_dc":
@@ -256,6 +260,17 @@ class _Records(_Replayed, GdiRecords):
         elif name in UNDONE or name == "set_brush_origin":
             self.changed |= {name}
         return done, result
+
+    def _again(self, deleted: Handle) -> Handle | None:
+        """Another object like one that is deleted while it is selected. GDI+ puts that back after a drawing."""
+        creation = self.creations.pop(deleted, None)
+        chosen = [self.selected, *(selected for selected, _ in self.saved)]
+        if creation is None or not any(deleted in selected.values() for selected in chosen):
+            return None
+        name, arguments = creation
+        again = getattr(self.backend, name)(**arguments)
+        self.creations[again] = creation
+        return again
 
     def undo(self) -> None:
         """Take back what the program has changed, which GDI+ does not notice when it draws after that."""
@@ -607,6 +622,7 @@ class Drawings(Player):
         self.state = State(replace(coordinates, device=Device.of(self.header)), clip=clip.contain())
         self.started = False  # If the drawings have saved the device context.
         self._starts: list[bool] = []  # The same at each saved state.
+        self.leftovers = Leftovers()  # Of its GDI records.
 
     def save(self, index: int, *, container: bool) -> None:
         super().save(index, container=container)
@@ -646,10 +662,12 @@ class Drawings(Player):
                 yield self.bitmap.take(clip, self.state.interpolation)
             if data is None:
                 self.drawn = self.lent and self.bitmap is not None
-                if self.lent and not gdi.play_record(index, record):
-                    if record_type(record) != RecordType.EOF:
-                        raise unknown("whose playback fails")
-                    break
+                if self.lent:
+                    if not gdi.play_record(index, record):
+                        if record_type(record) != RecordType.EOF:
+                            raise unknown("whose playback fails")
+                        break
+                    self.leftovers = self.leftovers.after(record_type(record), record)
                 continue
             for item in self.effective(index, data):
                 if item.kind in DRAWING or isinstance(item, StrokeFillPath):
