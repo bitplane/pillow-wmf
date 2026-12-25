@@ -690,7 +690,8 @@ class Fallback:
     def _limit(self, area: Area, shape: Shape | None, box: Box | None = None) -> None:
         """Clip to an area, by its path if it is that of only one, or by its pixels.
 
-        One without limits ends at the box, if there is one. A path whose pixels
+        One without limits ends at the box, if there is one, and so does a path
+        with points so far away that it is lost in playback. A path whose pixels
         happen to form a rectangle stays a path, as it has another form where
         the file is drawn larger, but Windows writes the rectangle.
         """
@@ -700,14 +701,17 @@ class Fallback:
         if area.bands is None and (self.as_windows or area.empty or not isinstance(shape, Figures)):
             self.gdi.intersect_clip_rect(*area.box)
             return
-        if not isinstance(shape, Figures):
-            figures = _figures(area & Area(box) if box is not None and _endless(area) else area)
+        points = []
+        if isinstance(shape, Figures):
+            points = shape.matrix.transform(shape.outline.points)
+            for across, down in shape.moves:
+                points = [(add(across, x), add(down, y)) for x, y in points]
+        far = box is not None and not self.as_windows and any(abs(edge) > REACH for point in points for edge in point)
+        if not isinstance(shape, Figures) or far:
+            figures = _figures(area & Area(box) if far or box is not None and _endless(area) else area)
             with self._clip_path(False):
                 self._polygons(figures)
             return
-        points = shape.matrix.transform(shape.outline.points)
-        for across, down in shape.moves:
-            points = [(add(across, x), add(down, y)) for x, y in points]
         outline = replace(shape.outline, points=tuple(points))
         scale = (
             1 if self.as_windows else _scale(pixels_around(bounds(points, IDENTITY)))

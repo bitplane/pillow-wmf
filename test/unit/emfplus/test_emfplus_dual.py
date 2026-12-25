@@ -1079,6 +1079,19 @@ def test_nothing_changes_where_windows_loses_nothing(name):
     assert default == windows
 
 
+def test_a_turned_clip_of_millions_of_pixels_still_cuts():
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.rotate_world_transform(3)
+    recorder.set_clip_rect((20, -1e8, 40, 2e8))
+    recorder.reset_world_transform()
+    recorder.fill_rectangle(RED, (10, 10, 70, 70))
+    both = [Image.frombytes("RGB", (100, 100), data) for data in pictures(recorder, "gdi", "gdi+window")]
+    assert [image.getpixel((40, 50)) for image in both] == [(255, 0, 0)] * 2
+    assert [image.getpixel((12, 12)) for image in both] == [(255, 255, 255)] * 2
+    difference = ImageChops.difference(*both).convert("L").point(lambda value: value and 255)
+    assert not difference.filter(ImageFilter.MinFilter(3)).getbbox()  # GDI has other pixels along a slope.
+
+
 @pytest.mark.parametrize("playback", ("gdi", "gdi+"))
 def test_a_damaged_terminal_clip_hides_what_follows(playback):
     image = Image.open(BytesIO(dual(sheet("records-terminal-clips")).to_bytes()))
