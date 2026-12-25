@@ -50,7 +50,8 @@ def from_wmf(
     ``device`` is the one that the EMF is for. Give the ``fonts`` that the
     picture is to be drawn with, as text is recorded with the places of its
     letters. An EMF in the comments of the WMF, as ``GetWinMetaFileBits`` puts
-    it there, is returned as it is.
+    it there, is returned as it is. Bitmaps and all else that a placeable WMF
+    counts in pixels are as large as in its own picture.
 
     What an EMF cannot hold raises ``UnsupportedOperation``, or, if there is a
     list of ``omissions``, goes into that and is left out. With ``as_windows``
@@ -59,6 +60,7 @@ def from_wmf(
     place of the placeable box, takes only extents above zero in the modes 7 and
     8, or else the size of the device, and leaves out calls that fail.
     """
+    from ..picture_size import NaturalSize
     from ..wmf import embedded, loader
     from ..wmf.player import Playback
 
@@ -112,6 +114,10 @@ def from_wmf(
         recorder.set_window_extent(right - left, bottom - top)
     else:
         recorder.set_window_extent(*(max(1, side) for side in pixels))
+    if box is not None and not as_windows:
+        # The picture of the WMF has 72 pixels in an inch, unless one is asked for in another size.
+        shown = NaturalSize.placed(box).full
+        recorder.picture_pixel = tuple(Fraction(max(1, side), own) for side, own in zip(pixels, shown, strict=True))
     playback = Playback(metafile, recorder, strict=omissions is None and not as_windows)
     play_all(playback, recorder, recorder._state.text_state.font)
     if omissions is not None:

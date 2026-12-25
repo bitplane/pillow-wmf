@@ -139,6 +139,14 @@ class ReferenceDevice:
 
 
 REFERENCE_DEVICE = ReferenceDevice()
+EXACT_BITS = 24  # Of an integer that a FLOAT holds, as GDI makes one of each extent.
+
+
+def enlarged(window, viewport, scales) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Extents of a page with a viewport larger by ``scales``, in units so fine that it can be by a part of a pixel."""
+    finer = 1 << max(0, EXACT_BITS - max(map(abs, (*window, *viewport))).bit_length())
+    larger = tuple(rounded(side * finer * scale) for side, scale in zip(viewport, scales, strict=True))
+    return tuple(side * finer for side in window), larger
 
 
 @dataclass
@@ -160,6 +168,9 @@ class Mapping:
     unsquared: bool = False
     # Whether a layout has made a page of a metric mode anisotropic since the mode was set.
     metric: bool = False
+    # The size of the pixels that the viewport's extents count, in those of the device. It has to be recorded as
+    # an anisotropic page.
+    pixel: tuple[Fraction, Fraction] = (1, 1)
 
     def __setattr__(self, name, value):
         """What was worked out from the mapping is out of date with any change of it."""
@@ -185,7 +196,7 @@ class Mapping:
     @property
     def upward(self) -> bool:
         """Whether text in GM_ADVANCED takes the page to count upwards: by the mode that was set, whatever its extents."""
-        return self.metric or MM_LOMETRIC <= self.mode <= MM_TWIPS
+        return self.pixel == (1, 1) and (self.metric or MM_LOMETRIC <= self.mode <= MM_TWIPS)
 
     @cached_property
     def device_world(self) -> tuple:
@@ -229,6 +240,8 @@ class Mapping:
             self.unsquared = False
             if self.mode == MM_ISOTROPIC:
                 self.viewport_extent = self.isotropic_viewport()
+        if self.pixel != (1, 1):
+            return enlarged(self.window_extent, self.viewport_extent, self.pixel)
         return self.window_extent, self.viewport_extent
 
     @cached_property

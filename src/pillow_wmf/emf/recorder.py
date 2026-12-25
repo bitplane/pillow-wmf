@@ -22,6 +22,7 @@ records as EMR_EXTTEXTOUTW, measured with the recorder's fonts.
 from __future__ import annotations
 
 import contextlib
+import re
 import struct
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -41,6 +42,7 @@ from ..constants import (
     BS_NULL,
     BS_PATTERN,
     BS_SOLID,
+    COLORONCOLOR,
     DEVICE_DEFAULT_FONT,
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
@@ -66,7 +68,7 @@ from ..constants import (
     TA_CENTER,
     TA_RTLREADING,
 )
-from ..dib_header import DIBHeader, dib_header
+from ..dib_header import RUNS, DIBHeader, dib_header
 from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure, circle_box
 from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
 from ..gdi import Call, Handle, InvalidOperation, UnsupportedOperation
@@ -81,6 +83,7 @@ from ..mapping import (
     REFERENCE_DEVICE,
     Mapping,
     ReferenceDevice,
+    enlarged,
     round_half_away,
     rounded,
 )
@@ -111,7 +114,7 @@ from ..text import STOCK_FONTS, FontCollection
 from ..text_layout import TextAlignment
 from ..text_preparation import accepted_texts, text_path_figures
 from ..trace import TraceContext
-from ..transfer import is_monochrome, monochrome_pattern
+from ..transfer import device_band, is_monochrome, monochrome_pattern
 from ..world import MWT_IDENTITY, MWT_SET, multiply
 from . import bitmaps, fixed, system, text, variable
 from .constants import PublicComment, public_comment
@@ -149,8 +152,6 @@ ICM_MODES = 1, 2, 4  # ICM_OFF, ICM_ON and ICM_DONE_OUTSIDEDC: the others ask, o
 # Native recordings on the reference display carry its size at 96 DPI in the
 # header's micrometre extension rather than the rounded millimetres.
 RECORDING_DEVICE = replace(REFERENCE_DEVICE, micrometres=(270933, 203200))
-
-EXACT_BITS = 24  # Of an integer that a FLOAT holds, as GDI makes one of each extent.
 
 Rect = tuple[int, int, int, int]
 EMPTY_BOX: Rect = (0, 0, -1, -1)
@@ -480,6 +481,8 @@ class Recorder(TraceContext):
         self.played = IDENTITY_TRANSFORM  # From the recording device to the pixels that the picture is made for.
         # How much larger than those pixels the frame is. The page is written that much larger, unless a mode sets it.
         self.stretch = (1, 1)
+        # The size, in pixels of the device, of those that a WMF counts its viewport, clip regions and SetDibToDev in.
+        self.picture_pixel = (1, 1)
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts if fonts is not None else FontCollection()
         self.device = device
@@ -833,27 +836,42 @@ class Recorder(TraceContext):
         return result
 
     def _stretched(self, state: _State) -> bool:
-        """Whether the page is written larger than it is, which one in millimetres or inches is not."""
-        return self.stretch != (1, 1) and not state.mapping.upward
+        """Whether the page is written with other extents, which one in millimetres or inches is not."""
+        return not self.stretch == state.mapping.pixel == (1, 1) and not state.mapping.upward
 
     def _written_extents(self, state: _State) -> tuple[tuple[int, int], tuple[int, int]]:
         """The extents of the page, in units so fine that the viewport can be a part of a pixel larger."""
         window, viewport = state.mapping.extents
         if not self._stretched(state):
             return window, viewport
-        finer = 1 << max(0, EXACT_BITS - max(map(abs, window + viewport)).bit_length())
-        larger = (rounded(side * finer * stretch) for side, stretch in zip(viewport, self.stretch, strict=True))
-        return tuple(side * finer for side in window), tuple(larger)
+        return enlarged(window, viewport, self.stretch)
 
-    @staticmethod
-    def _change_state(name: str, a: dict, state: _State) -> list:
+    def _change_state(self, name: str, a: dict, state: _State) -> list:
         """Change the DC, and record that as GDI does: also a call that fails, with its arguments as given."""
         if name == "set_map_mode" and a["mode"] == state.mapping.mode != MM_ISOTROPIC:
             return []  # Nothing changes, and only MM_ISOTROPIC is written again.
+        if self.picture_pixel != (1, 1):
+            a = self._in_picture_pixels(name, a, state.mapping)
         getattr(state, name)(**a)
         state.world_transformed |= state.mapping.world != IDENTITY_TRANSFORM
         record = _STATE_RECORDS.get(name)
         return record(a, state) if record is not None else []
+
+    def _in_picture_pixels(self, name: str, a: dict, mapping: Mapping) -> dict:
+        """The arguments of a call for the device, and in the mapping the size of the pixels that it counts in."""
+        if name in ("set_viewport_origin", "offset_viewport_origin"):
+            return {key: rounded(a[key] * scale) for key, scale in zip("xy", self.picture_pixel, strict=True)}
+        sized = mapping.mode in (MM_ISOTROPIC, MM_ANISOTROPIC)
+        if (
+            name == "set_map_mode"
+            and MM_TEXT <= a["mode"] < MM_ISOTROPIC
+            or name == "set_viewport_extent"
+            and sized
+            and a["x"]
+            and a["y"]
+        ):
+            mapping.pixel = self.picture_pixel
+        return a
 
     # Objects
 
@@ -1840,11 +1858,26 @@ class Recorder(TraceContext):
                 state.clip, state.clip_box = ClipRegion(), None
             return
         entry = self._object(state, a["region"])
+        if self.picture_pixel != (1, 1):
+            self._select_clip(state, records, entry.region.rectangles, a["mode"])
+            return
         records.append(variable.ExtSelectClipRgn(a["mode"], entry.region.data))
         if entry.mask is None:
             with self._budget.activate():
                 entry.mask = RegionMask.from_rectangles(entry.region.rectangles)
         self._combine_clip(state, entry.mask, a["mode"])
+
+    def _select_clip(self, state, records, rectangles, mode):
+        """Clip to rectangles in the pixels of the picture."""
+        across, down = self.picture_pixel
+        with self._budget.activate():
+            mask = RegionMask.from_rectangles(
+                (rounded(left * across), rounded(top * down), rounded(right * across), rounded(bottom * down))
+                for left, top, right, bottom in rectangles
+            )
+            region = RegionGeometry(tuple(mask.rectangles()))
+        records.append(variable.ExtSelectClipRgn(mode, region.data))
+        self._combine_clip(state, mask, mode)
 
     def _record_fill_region(self, a, state, records):
         geometry = self._region(state, a["region"])
@@ -2128,6 +2161,8 @@ class Recorder(TraceContext):
         self._transfer(bitmaps.PlgBlt, _spanned(map(_wrapped, corners)), values | fields, state, records, block, mask)
 
     def _record_set_dib_to_device(self, a, state, records):
+        if self.picture_pixel != (1, 1) and self._record_enlarged_dib(a, state, records):
+            return
         usage, first, count = a["color_usage"], a["start_scan"], a["scan_count"]
         height = dib_height(a["source"].data) or 0
         ends = [abs(height)]
@@ -2155,6 +2190,71 @@ class Recorder(TraceContext):
             records,
             (info, bits),
         )
+
+    def _record_enlarged_dib(self, a, state, records) -> bool:
+        """Record SetDIBitsToDevice with the pixels of the picture, by copying what it draws on a page of such pixels.
+
+        False if it draws nothing.
+        """
+        try:
+            layout = read_dib(a["source"], color_usage=a["color_usage"])
+        except RejectedBitmap:
+            return False
+        band = device_band(layout, a) if a["color_usage"] in (0, 1, 2) else None
+        if band is None:
+            return False
+        rows, top = band
+        mapping, clip, clip_box = state.mapping, state.clip, state.clip_box
+        window, viewport = mapping.extents
+        scales = tuple(1 / scale for scale in self.picture_pixel)
+        origin = tuple(rounded(value * scale) for value, scale in zip(mapping.viewport_origin, scales, strict=True))
+        window, viewport = enlarged(window, viewport, scales)
+        picture = replace(
+            mapping,
+            mode=MM_ANISOTROPIC,
+            window_extent=window,
+            viewport_extent=viewport,
+            viewport_origin=origin,
+            surface_width=rounded(mapping.surface_width * scales[0]),
+            pixel=(1, 1),
+        )
+        x, y = picture.device_point(a["x"], a["y"])
+        if mapping.rtl:
+            x -= a["width"] - 1
+        # The part that is in the bitmap.
+        left, right = max(0, -a["src_x"]), min(a["width"], layout.width - a["src_x"])
+        first, last = max(0, -top), min(a["height"], rows - top)
+        if left >= right or first >= last:
+            return True
+        x, y, src_x, width, height = x + left, y + first, a["src_x"] + left, right - left, last - first
+        page = Mapping.pixels(device=self.device, surface_width=mapping.surface_width)
+        page.pixel = self.picture_pixel
+        state.mapping = page
+        records.append(fixed.SaveDC())
+        if mapping.rtl:
+            records.append(fixed.SetLayout(0))
+        window, viewport = self._written_extents(state)
+        records += [
+            fixed.SetMapMode(MM_ANISOTROPIC),
+            fixed.SetWindowExtEx(*window),
+            fixed.SetViewportExtEx(*viewport),
+            fixed.SetWindowOrgEx(0, 0),
+            fixed.SetViewportOrgEx(0, 0),
+            fixed.SetStretchBltMode(COLORONCOLOR),
+        ]
+        if layout.compression in RUNS:  # What its runs skip stays as it was.
+            shown = _covered(layout.source(preserve_gaps=True, palette=state.palette.colors()))
+            if shown is not None:
+                across, down = x - src_x, y - top - first
+                moved = ((x0 + across, y0 + down, x1 + across, y1 + down) for x0, y0, x1, y1 in shown)
+                self._select_clip(state, records, moved, RGN_AND)
+        copy = {"x": x, "y": y, "width": width, "height": height, "src_x": src_x, "src_width": width}
+        copy["src_y"] = top + first if layout.top_down else rows - top - first - height
+        copy |= {"src_height": height, "rop": SRCCOPY, "color_usage": a["color_usage"], "source": a["source"]}
+        self._record_stretch_dib(copy, state, records)
+        records.append(fixed.RestoreDC(-1))
+        state.mapping, state.clip, state.clip_box = mapping, clip, clip_box
+        return True
 
     def _record_stretch_dib(self, a, state, records):
         keys = ("x", "y", "width", "height", "src_x", "src_y", "src_width", "src_height", "rop")
@@ -2319,6 +2419,15 @@ def _from_wmf(a) -> bool:
     """Whether these are the arguments of a transfer that a WMF record with a DIB asks for."""
     source = a.get("source")
     return isinstance(source, PlayedSource) and source.from_wmf
+
+
+def _covered(bitmap) -> list[Rect] | None:
+    """The runs of pixels that a compressed bitmap has colours for, or None if that is all of them."""
+    if bitmap.coverage is None or 0 not in bitmap.coverage:
+        return None
+    width = bitmap.width
+    rows = (bitmap.coverage[y * width : (y + 1) * width] for y in range(bitmap.height))
+    return [(run.start(), y, run.end(), y + 1) for y, row in enumerate(rows) for run in re.finditer(rb"[^\0]+", row)]
 
 
 def _copies_part(a, info: bytes) -> bool:
