@@ -38,7 +38,7 @@ from .dual_bitmaps import (
     rgb_image,
 )
 from .dual_compact import blended, half_transparent, pixel_parts
-from .dual_leftovers import WHITE, Leftovers
+from .dual_leftovers import KEEP_DESTINATION, WHITE, Leftovers
 from .dual_lines import Lines, area_figures, endless, finest_scale, shut_figure
 from .dual_metafiles import Drawings
 from .dual_refusals import NoRecords
@@ -57,7 +57,6 @@ from .state import State
 WHITE_BRUSH = 0
 UNPAINTED = 0x220326  # DSna, black where a mask is white.
 MASKED_BRUSH = 0xA000C9  # The brush where the picture is set, nothing elsewhere.
-NOTHING = 0xAA0029
 # The methods behind the records of a program that say where what is drawn after them is.
 PLACING = {
     EmfRecordType.ABORTPATH: "abort_path",
@@ -167,7 +166,7 @@ class Canvas:
         """The records at the end: one without effect for the bounds, x, y, width and height, of the drawing."""
         before = len(self.gdi.records)
         self._start()
-        self.gdi.pat_blt(*box, NOTHING)
+        self.gdi.pat_blt(*box, KEEP_DESTINATION)
         return tuple(self.gdi.records[before:]) + self.lend()
 
     def draw_rows(self, rows: Rows, state: State, box: Box) -> tuple:

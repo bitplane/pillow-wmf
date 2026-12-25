@@ -1,9 +1,9 @@
 """What an EMF recording knows of its device context, its objects and its file."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..clip import RegionMask
-from ..constants import PS_NULL, STOCK_OBJECT, SYSTEM_FONT
+from ..constants import PS_GEOMETRIC, PS_NULL, STOCK_OBJECT, SYSTEM_FONT
 from ..objects import FontRequest, RegionGeometry
 from ..palette import LogicalPalette
 from ..raster_state import STOCK_PENS, DrawingState, Pen, make_ext_pen, make_pen
@@ -41,6 +41,15 @@ class RecordedObject:
     # Palettes: the colours, which change with every edit of the palette.
     palette: LogicalPalette | None = None
 
+    @property
+    def geometric(self) -> bool:
+        """Whether it is a geometric pen, which only ExtCreatePen makes."""
+        return (
+            self.realize is not None
+            and self.realize[0] == "ext_create_pen"
+            and bool(self.realize[1]["style"] & PS_GEOMETRIC)
+        )
+
 
 def raster_pen(entry: RecordedObject) -> Pen:
     """A pen as raster has it, for the shapes of a path that it insets and for WidenPath.
@@ -55,7 +64,7 @@ def raster_pen(entry: RecordedObject) -> Pen:
             entry.raster = make_pen(entry.realize[1])
         else:
             arguments = entry.realize[1]
-            if arguments["style"] & 0x00010000 and arguments["bitmap"] is not None:
+            if entry.geometric and arguments["bitmap"] is not None:
                 arguments = arguments | {"brush_style": 0, "bitmap": None}
             entry.raster = make_ext_pen(arguments, None, 0)  # Only a bitmap needs a palette and a limit.
     return entry.raster
@@ -76,6 +85,12 @@ class RecordedFile:
     colours: dict = field(default_factory=dict)
     # The arc direction the file last recorded.
     arc_direction: int = 1
+
+    def slot_taken(self) -> tuple[int, "RecordedFile"]:
+        """The slot of the next object that is written, and the file without it."""
+        if self.free:
+            return self.free[-1], replace(self, free=self.free[:-1])
+        return self.capacity, replace(self, capacity=self.capacity + 1)
 
 
 @dataclass
@@ -137,13 +152,11 @@ class RecordingState(DrawingState):
         geometric pen reaches its one pixel.
         """
         pen = self.pen_object
-        geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
-        geometric = geometric and bool(pen.realize[1]["style"] & 0x00010000)
-        if geometric:
+        if pen.geometric:
             thin = abs(pen.width * self.mapping.linear_scale[0]) == 1 == abs(pen.width)
         else:
             thin = is_hairline(pen.width, self.mapping)
         if pen.style == PS_NULL or thin:
             return (0, 0)
-        miter_limit = self.miter_limit if pen.miter or (frame and not geometric) else None
+        miter_limit = self.miter_limit if pen.miter or (frame and not pen.geometric) else None
         return stroke_reach(pen.width, self.mapping, square=pen.square, miter_limit=miter_limit)

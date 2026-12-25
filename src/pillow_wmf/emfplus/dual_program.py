@@ -5,7 +5,7 @@ from dataclasses import replace
 
 from ..constants import STOCK_OBJECT
 from ..emf import RecordType as EmfRecordType
-from ..emf.player import calls_of
+from ..emf.calls import calls_of
 from ..emf.recorder import Recorder
 from ..emf.records import Record as EmfRecord
 from ..emf.records import UnknownRecord as EmfUnknownRecord

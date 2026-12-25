@@ -184,7 +184,7 @@ class Letters:
             start + Fraction(value) * scale for start, value, scale in zip(run.place, (x, y), scales, strict=True)
         )
 
-    def of_text(self, a, layout):
+    def of_text(self, a, layout, zoom=None):
         """The polygons that a whole text consists of, whatever the transform makes of it, or None if it has none.
 
         Its letters are where they are in the ``layout`` that the EMF has, but have no hints.
@@ -193,7 +193,7 @@ class Letters:
         em = self._em(dc)
         if em is None or layout is None:
             return None
-        zoom = ceil(OUTLINE_EM / max(1, hypot(*em[1::2])))
+        zoom = zoom or ceil(OUTLINE_EM / max(1, hypot(*em[1::2])))
         mapping = dc.mapping
         state = dc.state.snapshot()
         extent = tuple(size * zoom for size in mapping.viewport_extent)
@@ -215,6 +215,8 @@ class Letters:
             large, _ = context.prepare_text(a | {"x": 0, "y": 0, "options": options, "rectangle": None})
         except UnsupportedOperation:
             return None
+        if zoom > 1 and layout.glyphs and not large.glyphs:  # GDI can't make a font that is nearly a line so large.
+            return self.of_text(a, layout, 1)
         shape = _between(self._em(context), em)
         if len(large.glyphs) != len(layout.glyphs) or shape is None:
             return None

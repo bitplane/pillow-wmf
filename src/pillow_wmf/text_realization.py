@@ -13,7 +13,7 @@ from .constants import (
     GM_ADVANCED,
 )
 from .face_metrics import character_glyph
-from .font_scaler import default_em_height, fix
+from .font_scaler import default_em_height, without_traces
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
 from .mapping import CONVERSION_LIMIT, rounded
@@ -355,22 +355,16 @@ class TextRealization:
         same font with no requested width) the driver would refuse by its
         bitmap; such text draws nothing either.
         """
-        compatible = self._compatible_text()
         request, _, em_width, notional_matrix = self._glyph_frame(request, face)
-        angle = request.escapement if compatible else request.orientation
+        angle = self._glyph_angle(request)
         oblique = bool(request.italic) and not face.italic
 
-        def driven(em_width):
-            # An entry that vanishes in the font driver's 16.16 is none, so
-            # that a quarter turn not quite exact still lies along the axes.
-            return tuple(value if fix(value) else 0 for value in notional_matrix(angle, em_width=em_width))
-
-        matrix = driven(em_width)
+        matrix = without_traces(notional_matrix(angle))
         if not realizes(face.bounds, matrix) or not realizes_bitmap(face, matrix, oblique=oblique):
             return False
         if request.width and not self._ignores_width(request, face):
             _, plain_width = self._logical_em(replace(request, width=0), face)
-            plain = driven(plain_width * self._font_signs()[0])
+            plain = without_traces(notional_matrix(angle, em_width=plain_width * self._font_signs()[0]))
             if realizes(face.bounds, plain) and not realizes_bitmap(face, plain, oblique=oblique):
                 return False
         return True
@@ -399,6 +393,10 @@ class TextRealization:
             em_height = whole / m22
         return em_height, em_width
 
+    def _glyph_angle(self, request):
+        """How far a request turns an outline font's glyphs; its escapement does in GM_COMPATIBLE."""
+        return request.escapement if self._compatible_text() else request.orientation
+
     def _glyph_frame(self, request, face):
         """The request as an outline run lays it out, the linear transform it is laid out through, the em's logical
         width and ``notional_matrix(angle, rotation=glyph_rotation, em_width=...)``, notional units to device pixels
@@ -425,30 +423,14 @@ class TextRealization:
             request = replace(request, escapement=-request.escapement)
 
         def notional_matrix(angle, rotation=glyph_rotation, em_width=em_width):
-            if compatible:
-                # A compatible-mode font rotates by its escapement in device
-                # space, after the world transform scales it.
-                # The device angle is the requested one, mirrored or not.
-                mirrored = m11 * m22 - m12 * m21 < 0
-                sine, cosine = (Fraction(value) for value in rotation(-angle if mirrored else angle))
-                t11, t12 = m11 * em_width / upem, -m21 * em_height / upem
-                t21, t22 = m12 * em_width / upem, -m22 * em_height / upem
-                return (
-                    cosine * t11 + sine * t21,
-                    cosine * t12 + sine * t22,
-                    cosine * t21 - sine * t11,
-                    cosine * t22 - sine * t12,
-                )
-            # Notional (u, v), y up, to logical (x, y), y down, rotated by the angle.
-            sine, cosine = rotation(angle)
-            l11, l12 = em_width / upem * Fraction(cosine), -em_height / upem * Fraction(sine)
-            l21, l22 = -em_width / upem * Fraction(sine), -em_height / upem * Fraction(cosine)
-            return (
-                m11 * l11 + m21 * l21,
-                m11 * l12 + m21 * l22,
-                m12 * l11 + m22 * l21,
-                m12 * l12 + m22 * l22,
-            )
+            # Notional (u, v), y up, to logical (x, y), y down. A compatible-mode font turns in device space, after
+            # the world transform scales it, by the requested angle there, mirrored or not.
+            mirrored = compatible and m11 * m22 - m12 * m21 < 0
+            sine, cosine = map(Fraction, rotation(-angle if mirrored else angle))
+            turn, page = (cosine, sine, -sine, cosine), (m11, m21, m12, m22)
+            (a, b, c, d), (e, f, g, h) = (turn, page) if compatible else (page, turn)
+            across, up = em_width / upem, -em_height / upem
+            return (a * e + b * g) * across, (a * f + b * h) * up, (c * e + d * g) * across, (c * f + d * h) * up
 
         # GM_ADVANCED rotates glyphs by the orientation and lays the baseline
         # along the escapement; compatible records use the escapement for both.
@@ -473,8 +455,7 @@ class TextRealization:
         if not face.outline:
             return request, face, None
         request, (m11, m12, m21, m22), _, notional_matrix = self._glyph_frame(request, face)
-        angle = request.escapement if self._compatible_text() else request.orientation
-        rows = notional_matrix(angle)
+        rows = notional_matrix(self._glyph_angle(request))
         across, up = ([float(row) * face.units_per_em for row in rows[at::2]] for at in (0, 1))
         sine, cosine = sincos_degrees(request.escapement % 3600 / 10)
         along = float(m11) * cosine - float(m21) * sine, float(m12) * cosine - float(m22) * sine
