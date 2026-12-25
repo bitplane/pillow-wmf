@@ -77,6 +77,7 @@ def read(data: bytes, limits: Limits | None = None) -> Metafile:
     Keep codec validation strict for callers inspecting the wrapper. Native
     playback receives only the enclosed WMF, independent of wrapper checksum,
     physical units or suggested bounds. Byte limits still include the wrapper.
+    Records may end at an invalid one, as natively.
     """
     limits = limits if limits is not None else Limits()
     if not isinstance(data, bytes):
@@ -86,7 +87,7 @@ def read(data: bytes, limits: Limits | None = None) -> Metafile:
         if len(data) < PLACEABLE_SIZE:
             raise FormatError("Truncated placeable WMF header")
         data = data[PLACEABLE_SIZE:]
-    return Metafile.from_bytes(data, limits=limits)
+    return Metafile.from_bytes(data, limits=limits, stop_at_invalid_size=True)
 
 
 def picture(data: bytes, limits: Limits | None = None) -> tuple[Metafile, EnhancedMetafile | None]:

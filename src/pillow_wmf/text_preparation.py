@@ -20,6 +20,7 @@ from .constants import (
     ETO_RTLREADING,
     GM_ADVANCED,
     OPAQUE,
+    TA_CENTER,
 )
 from .dbcs import DecodedText, collapse_advances
 from .freetype_face import UnrealizedFont
@@ -230,10 +231,15 @@ class TextPreparation(LanguagePackText):
         general = turns is None and not vector and bool(self.general_text(request) or request.escapement % 900)
         if analysed and self.measuring and not explicit:
             # A recording DC bounds what the language pack draws.
-            drawn = replace(self, measuring=False)._layout(args, alignment)
+            background = replace(self, measuring=False)._layout(args, alignment).background
             layout = self._single_text(run, general)
             extents = self._language_pack_extents(run, general) or layout.extents
-            return replace(layout, extents=extents, background=drawn.background)
+            level = face.raster and background and not (run.turns or general)
+            # A font without a space would take that from another face.
+            spaced = level and all(one.first_char <= 0x20 <= one.last_char for one in face.strikes)
+            if spaced and not self._read(run, reversed_reading, False)[1]:
+                background = self._unslanted(run, background)
+            return replace(layout, extents=extents, background=background)
         analysed, parted = analysed and not self.measuring, False
         if analysed:
             for lack in lacking(characters, face):
@@ -271,6 +277,19 @@ class TextPreparation(LanguagePackText):
             if not run.advances and (blanks or any(one.glyphs for one in runs)):
                 run = replace(run, advances=tuple(self._placed_widths(run, general)[0]))
         return self._single_text(run, general, shaped_run)
+
+    def _unslanted(self, run, background):
+        """The bounds of a raster run that the language pack draws in one part.
+
+        They are those of a space over the run's width, whose slant reaches no
+        further than from its own cell.
+        """
+        space = self._part(run, " ", run.origin, (), run.alignment)
+        upright = replace(space, request=replace(space.request, italic=0))
+        lone, plain = (self._single_text(one, False).background for one in (space, upright))
+        slant = max(x for x, _ in lone) - max(x for x, _ in plain)
+        spanned = tuple((x - slant * (x == max(x for x, _ in background)), y) for x, y in background)
+        return max(spanned, lone, key=lambda box: max(x for x, _ in box) - min(x for x, _ in box))
 
     def _single_text(self, run, general, shaped_run=True):
         """Lay out a run that is drawn in one call, its glyphs along its orientation."""
@@ -398,7 +417,8 @@ class TextPreparation(LanguagePackText):
             vector = self._resolve_font(request).vector
             # A vector run under a transform that turns or shears off the
             # axes counts as a parallelogram even where its box lies square.
-            square = len(set(xs)) <= 2 and len(set(ys)) <= 2
+            edges = zip(layout.background, (*layout.background[1:], layout.background[0]), strict=True)
+            square = all(x == u or y == v for (x, y), (u, v) in edges)
             parallelogram = not square or (vector and not keeps_axes(self._linear_transform()))
             if layout.glyphs and parallelogram:
                 # A parallelogram counts its 28.4 bounds widened by two pixels.
@@ -410,4 +430,33 @@ class TextPreparation(LanguagePackText):
                 )
             else:
                 box = (math.floor(min(xs)), math.floor(min(ys)), math.ceil(max(xs)), math.ceil(max(ys)))
-        return characters, advances, box, layout.position, layout.fixed_position, layout.borrowed
+        position, fixed_position = layout.position, layout.fixed_position
+        if as_windows and position is not None and layout.extents and not args.get("advances"):
+            position, fixed_position = self._recorded_end(
+                args, characters, position, fixed_position, layout.extents[-1]
+            )
+        return characters, advances, box, position, fixed_position, layout.borrowed
+
+    def _recorded_end(self, args, characters, end, fixed_end, length):
+        """Where a recording DC leaves the current position.
+
+        Plain outline text along an axis moves it by the whole width that is
+        reported, to a logical point. Other text ends where it does when drawn.
+        """
+        request, text_state = self._current_font(), self.state.text_state
+        face = self._resolve_font(request)
+        if (
+            not face.outline
+            or face.turned is not None
+            or request.escapement % 900
+            or (request.escapement - request.orientation) % 3600
+            or text_state.character_extra
+            or any(text_state.justification)
+            or self.alignment.horizontal == TA_CENTER
+            or has_complex(characters, face, False)
+        ):
+            return end, fixed_end
+        start = list(self._reference_point(args, True)[0])
+        axis = request.escapement // 900 % 2
+        start[axis] += math.copysign(length, end[axis] - start[axis])
+        return tuple(start), None

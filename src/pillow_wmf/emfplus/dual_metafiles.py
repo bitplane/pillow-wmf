@@ -42,8 +42,8 @@ from ..emf.recorder import Recorder
 from ..emf.records import record_type
 from ..emf.system import CreateColorSpace, CreateColorSpaceW
 from ..emf.transform import frame_pixels
-from ..emf.variable import Comment, SetPaletteEntries
-from ..gdi import BitmapData, Handle, UnsupportedOperation
+from ..emf.variable import Comment
+from ..gdi import BitmapData, Handle, PaletteUpdate, UnsupportedOperation
 from ..mapping import Mapping
 from ..numeric import float32_down
 from ..paint import uses_source
@@ -216,6 +216,17 @@ class _Records(_Replayed, GdiRecords):
         gdi.select_object(gdi.get_stock_object(SYSTEM_FONT))
         gdi.delete_object(self.font)
 
+    def set_palette_entries(self, index, record):
+        """GDI+ never selects a palette, so the file has none. GDI writes what fails with an object of the file."""
+        super().set_palette_entries(index, record)
+        target = self.slots[record.object_index] if 0 < record.object_index < len(self.slots) else None
+        if isinstance(target, Handle) and target.kind != "palette":
+            self.backend.set_entries_of(target, PaletteUpdate(record.start, record.entries))
+
+    def resize_palette(self, index, record):
+        """This has no record in the file either, so it returns none."""
+        super().resize_palette(index, record)
+
     def create_pen(self, index, record):
         return self.recolored(index, record)
 
@@ -289,8 +300,6 @@ class _Records(_Replayed, GdiRecords):
             if not record.data.startswith(b"EMF+"):
                 self.invoke(index, record.kind, "gdi_comment", {"data": record.data})
             return True
-        if isinstance(record, SetPaletteEntries):
-            raise unknown("that changes a palette")
         if isinstance(record, CreateColorSpace | CreateColorSpaceW):
             raise unknown("with a colour space")  # Windows writes where it has the file of the space.
         if isinstance(record, ExtFloodFill):

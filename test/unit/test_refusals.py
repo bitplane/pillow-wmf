@@ -82,11 +82,6 @@ REFUSALS = {
         "No GDI records for a dual file yet: the dither of a cut image that GDI+ mirrors or turns",
     ): "#699",
     (
-        "emfplus/dual_images.py",
-        "_enlarged",
-        "No GDI records for a dual file yet: an enlarged image turned by 45 to 90 degrees",
-    ): "#699",
-    (
         "emfplus/dual_objects.py",
         "ObjectPlaces.use",
         "No GDI records for a dual file yet: an object that the file lacks",

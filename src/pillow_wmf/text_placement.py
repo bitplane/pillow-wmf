@@ -601,9 +601,9 @@ class _Run:
         if self.grows and ends:
             # The end of a whole run counts whole pixels alone, as an outline font's.
             ends = [*map(rounded, ends[:-1]), floor(ends[-1])]
-        # Between spaced letters the error of a float32 scale decides a half.
-        scale = Fraction(float32(self.scale)) if self._stretched_out else self.scale
-        return tuple(rounded(end / scale) for end in ends)
+        if self._stretched_out:
+            return tuple(map(self._logical, ends))
+        return tuple(rounded(end / self.scale) for end in ends)
 
     @cached_property
     def driver_spacing(self):
@@ -723,8 +723,9 @@ class _Run:
             # A face that goes by whole pixels keeps the letters' own length.
             return -(-total // 65536)
         if self.measured and not self.device_run:
-            # A recording DC bounds the run by its rounded logical extent.
-            return ceil(self._logical(Fraction(total, 65536), down=self.quarters == 2) * scale)
+            # A recording DC bounds the run by its rounded logical extent, in 28.4.
+            extent = self._logical(Fraction(total, 65536), down=self.quarters == 2)
+            return ceil(Fraction(rounded(extent * scale * 16), 16))
         if self.device_run or not self.mixed_run:
             # The cell takes the rounded logical extent, in 28.4.
             return ceil(Fraction(rounded(rounded(unscaled(Fraction(total // 65536), scale)) * scale * 16), 16))
@@ -752,14 +753,29 @@ class _Run:
         start, end = glyph.bearing[axis], glyph.bearing[axis] + glyph.size[axis]
         return (-end, -start) if self.quarters in (1, 2) else (start, end)
 
+    @property
+    def _ignores_ink(self):
+        """Whether a recording DC takes the advances alone for the box, as it does unless the font has all of
+        ``WHOLE_ADVANCE_CHARACTERS``. Where the text goes back, up or down, or by an extra, it looks at the ink."""
+        plain = min(self.advances, default=0) >= 0 and not self.extra and not any(self.vertical_advances)
+        return plain and self.measured and self.outline and not self.whole_advances
+
     def _cell_right(self):
         """The cell's right edge, which also covers protruding ink, even with negative spacing or a final explicit
         advance smaller than the black box. A raster font's run instead reaches past its end, and past each advance
         cell, by the font's fixed overhangs."""
         start, end = self.start_x, self.start_x + self.background_width
-        # A recording DC goes by the advances alone, of text without a width by a pixel.
+        if self.advances and self._ignores_ink:
+            return max(end, start + 1)
+        # A recording DC goes by the advances alone, of text without a width by a pixel. Where the driver measures whole
+        # pixels, it has the glyphs' ink too.
         plain = self.measured and not self.advances and not self.spaced
-        reaches = [end, start + 1] if plain else [end]
+        slant = self.font.background_overhang[0] if self.raster else 0
+        reaches = [end + slant, start + 1] if plain else [end]
+        if plain and self.whole_advances:
+            reaches += [
+                ceil(start + pen) + glyph.reach for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True)
+            ]
         for glyph, pen in () if plain else zip(self.glyphs, self.box_pens[:-1], strict=True):
             if not glyph.covered:
                 continue
@@ -798,7 +814,7 @@ class _Run:
         widened = (
             self.advances or self.spaced or not self.measured and (self.device_run or self.ansi_run or self.covers_ink)
         )
-        if self.raster or not widened:
+        if self.raster or not widened or self._ignores_ink:
             return start
         inks = [
             start + rounded(pen) + (self._reach(glyph)[0] if self.quarters else glyph.first_column)
@@ -1087,8 +1103,12 @@ class _SlantedRun(_Run):
         """A slanted run reports the driver's summed advances."""
         if self.advances:
             return ()
-        least = self.least_scale * self.device_scale
-        return self.strike.driver_extents(self.widths, self.escapement, least, self.fixed_steps[1])
+        least, spacing = self.least_scale * self.device_scale, self.fixed_steps[1]
+        if spacing is not None and self.strike.slant is not None:
+            # The driver's advances are as long as the page stretches them.
+            stretch = self.strike.baseline_stretch(self.escapement)
+            spacing = [space * stretch for space in spacing]
+        return self.strike.driver_extents(self.widths, self.escapement, least, spacing)
 
     @property
     def background(self):

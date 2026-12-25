@@ -121,15 +121,21 @@ class GdiRecords(GdiPlusRecords, Playback):
         self.palettes[record.object_index] = [entry[:3] for entry in record.entries]
         return record
 
+    def _palette_colors(self, record) -> list:
+        """The colours that a record changes. There are none if its slot now has another object."""
+        slot = record.object_index
+        made = slot in self.palettes and getattr(self.slots[slot], "kind", None) == "palette"
+        return self.palettes[slot] if made else []
+
     def set_palette_entries(self, index, record):
-        entries = self.palettes.get(record.object_index, [])
+        entries = self._palette_colors(record)
         for position, entry in enumerate(record.entries[: max(len(entries) - record.start, 0)], record.start):
             entries[position] = entry[:3]
         return record
 
     def resize_palette(self, index, record):
         """GDI refuses a size of no entries or of more than 1024, and the palette stays as it was."""
-        entries = self.palettes.get(record.object_index)
+        entries = self._palette_colors(record)
         if entries and 1 <= record.count <= 1024:
             entries[:] = entries[: record.count] + [(0, 0, 0)] * (record.count - len(entries))
         return record
