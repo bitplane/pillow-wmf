@@ -72,8 +72,8 @@ REFUSALS = {
         "No GDI records for a dual file yet: a metafile {} drawn as an image",
     ): "#699",
     (
-        "emfplus/dual.py",
-        "Fallback.changed_image",
+        "emfplus/dual_pictures.py",
+        "Pictures.changed_image",
         "No GDI records for a dual file yet: red eyes corrected by what is in memory",
     ): "#699",
     (
