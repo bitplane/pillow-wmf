@@ -6,7 +6,7 @@ from fractions import Fraction
 
 import pytest
 
-from pillow_wmf import FormatError, Metafile, emf, emfplus, wmf
+from pillow_wmf import FormatError, Limits, Metafile, ResourceLimitError, emf, emfplus, wmf
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.fixed import CreateBrushIndirect
 from pillow_wmf.emf.player import play
@@ -156,3 +156,20 @@ def test_a_flood_can_fill_an_endless_picture():
 
 def test_letters_on_one_spot_need_no_advance_between_them():
     assert _changes([[1.0, 0.0, 1.0]], [0, 1, 2], [0.0, 0.0, 5.0]) == {}
+
+
+def turned_picture(size, limits=None):
+    recorder = emfplus.Recorder(dual=True, limits=limits)
+    recorder.draw_image(PIXEL, [(0, size), (size, 0), (size, 2 * size)])
+    return recorder.metafile()
+
+
+def test_a_picture_with_a_billion_pixels_takes_too_much_memory():
+    with pytest.raises(ResourceLimitError, match="Memory limit"):
+        turned_picture(24000)
+
+
+def test_the_limits_of_a_recorder_hold_for_its_gdi_records():
+    turned_picture(60)
+    with pytest.raises(ResourceLimitError):
+        turned_picture(60, Limits(max_bitmap_pixels=1))

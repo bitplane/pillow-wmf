@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 from struct import unpack
 
-from ..budget import charge_bitmap_work
+from ..budget import charge_canvas
 from .areas import Box
 from .clipping import Combined, Figures, Shape, Tree, mapped_rectangle, moved_rectangle
 from .constants import InterpolationMode, PathPointFlag, RegionNodeType, WrapMode
@@ -61,7 +61,7 @@ class _Cells:
     """A bitmap to draw an image on, transparent at first."""
 
     def __init__(self, width: int, height: int):
-        charge_bitmap_work(width * height)
+        charge_canvas(width * height)
         self.width, self.height = width, height
         self.rows = [[0] * width for _ in range(height)]
 

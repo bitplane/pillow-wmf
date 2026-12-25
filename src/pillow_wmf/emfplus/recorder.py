@@ -298,7 +298,7 @@ class Recorder:
     ``frame`` is the picture frame in 0.01 mm, and is found from the bounds if
     there is none. It is given first since a region without an end stops there.
     ``fonts`` lay out texts, only for their bounds. ``limits`` are for the
-    metafiles that it has to read.
+    metafiles that it has to read, and for making the GDI records of ``dual``.
 
     With ``as_windows`` the file is what Windows writes. Without it, equal
     objects share a slot, points and bitmaps keep the form they are given in,
@@ -379,7 +379,9 @@ class Recorder:
         if self._as_windows:
             description = None  # GDI+ takes one and forgets it.
         result = Metafile.build(records, bounds=self.bounds, frame=frame, device=self.device, description=description)
-        return with_fallback(result, fonts=self.fonts, as_windows=self._as_windows) if self._dual else result
+        if not self._dual:
+            return result
+        return with_fallback(result, fonts=self.fonts, limits=self.limits, as_windows=self._as_windows)
 
     def to_bytes(self, *, description: str | None = None) -> bytes:
         return self.metafile(description=description).to_bytes()

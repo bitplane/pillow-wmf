@@ -7,7 +7,7 @@ from functools import partial
 from itertools import groupby
 from struct import unpack
 
-from ..budget import charge_bitmap_work
+from ..budget import charge_canvas
 from ..constants import ALTERNATE, GM_ADVANCED, R2_COPYPEN, R2_NOP, SRCCOPY, WINDING
 from ..constants import HALFTONE as HALFTONE_MODE
 from ..emf import RecordType as EmfRecordType
@@ -411,7 +411,7 @@ class Canvas:
     def _prepared(ink: PatternInk, box: Box) -> bool:
         """Find what a brush paints in a box. False if that is nothing."""
         left, top, right, bottom = box
-        charge_bitmap_work((right - left) * (bottom - top))
+        charge_canvas((right - left) * (bottom - top))
         if isinstance(ink.brush, HatchBrush):
             ink.origin = left, top
         ink.begin((left, top, right - left, bottom - top))
