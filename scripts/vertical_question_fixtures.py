@@ -1,7 +1,6 @@
 """Text for what nobody had asked Windows: replaced and low letters of vertical fonts, and mirrored parts of letters.
 
-At the top text in faces for vertical text: letters that fonts replace in three ways, then ideographs of a variable
-font whose tables disagree about their heights. Below them
+At the top are ideographs of a variable font for vertical text whose tables disagree about their heights. Below them
 are letters whose parts are mirrored: level at two sizes, and turned. At the lower left is a font whose cell is lower
 than its em, on its paper, level and in vertical text.
 """
@@ -28,8 +27,6 @@ MIRRORED = "GHBC"
 
 def questions():
     sheet = Sheet()
-    for x, face, run in ((4, BACK, "AC"), (52, LISTED, "AC"), (100, CODED, "A")):
-        sheet.cell(x, 24, BLACK, face=f"@{face}", height=20, run=run)
     sheet.records += fixed.SetBkMode(OPAQUE), fixed.SetBkColor(PAPER)
     for x, style in ((4, {}), (66, BOLD)):
         sheet.cell(x, 50, BLACK, face=f"@{AXIS}", height=20, run="\u4e00\u4e00", **style)
@@ -45,5 +42,19 @@ def questions():
     return Metafile.build(ink(*sheet.records), frame=(0, 0, 3200, 3200), device=SQUARE)
 
 
+def replaced(face):
+    """Letters, some of them replaced, small, smoothed, large and turned. Windows may refuse such a font, which then has
+    no picture."""
+    sheet = Sheet()
+    sheet.cell(4, 24, BLACK, face=f"@{face}", height=20, run="A\u4e00C")
+    sheet.cell(76, 24, GRAY, face=f"@{face}", height=20, run="AC")
+    sheet.cell(4, 64, BLACK, face=f"@{face}", height=30, run="A\u4e00C")
+    sheet.cell(24, 124, BLACK, 900, face=f"@{face}", height=20, run="AC")
+    sheet.cell(60, 90, BLACK, 3300, face=f"@{face}", height=20, run="AC")
+    return Metafile.build(ink(*sheet.records), frame=(0, 0, 3200, 3200), device=SQUARE)
+
+
 def cases():
     yield "emf-text-vertical-questions", questions()
+    for face in (BACK, LISTED, CODED):
+        yield f"emf-text-vertical-{face.split()[-1].lower()}", replaced(face)

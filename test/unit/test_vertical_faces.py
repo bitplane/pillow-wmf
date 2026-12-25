@@ -53,9 +53,10 @@ def drawn(fonts, name, text, **settings):
 
 def test_vertical_fonts_are_reproducible(load_script):
     files = load_script("vertical_font.py")["FILES"]
-    assert len(files) == 9
+    assert len(files) == 13
     for name, data in files.items():
         assert data() == (FONTS / name).read_bytes()
+    assert load_script("vertical_axis_font.py")["font_bytes"]() == (FONTS / "vertical-axis.ttf").read_bytes()
 
 
 @pytest.fixture
