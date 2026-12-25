@@ -29,6 +29,10 @@ from .numeric import float32, int32, trunc_div, wrapped_pixel
 CONVERSION_LIMIT = 2**32
 
 
+# How many answers about pens a mapping keeps, up to four for each pen.
+KEPT_PENS = 256
+
+
 def rounded(value: float) -> int:
     """Round half up; a result that is not finite converts to nothing, leaving zero."""
     try:
@@ -298,9 +302,19 @@ class Mapping:
         return x * _exact(self.world[0]), y * _exact(self.world[3])
 
     @cached_property
-    def pens(self) -> dict:
-        """What ``DrawingState`` has worked out about pens under this mapping."""
+    def _pens(self) -> dict:
         return {}
+
+    def kept(self, work, *of):
+        """What ``work`` makes of these values of a pen under this mapping, kept until the mapping changes: most calls
+        share a few pens."""
+        key = work, *of
+        if key not in self._pens:
+            answer = work(*of, self)
+            if len(self._pens) >= KEPT_PENS:
+                self._pens.clear()
+            self._pens[key] = answer
+        return self._pens[key]
 
     @cached_property
     def translation_only(self) -> bool:

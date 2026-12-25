@@ -46,7 +46,6 @@ from .stroke import (
     cosmetic_line,
     cosmetic_span,
     dash_is_foreground,
-    stroke_reach,
     widened_box,
 )
 from .surface import ZEROS, Surface
@@ -1114,9 +1113,7 @@ class RasterPainter:
             return True
         shape = self.widen_shape
         miter = miter or shape.join == JOIN_MITER
-        miter_limit = shape.miter_limit if miter else None
-        reach = stroke_reach(shape.width, self.state.mapping, square=shape.cap == CAP_SQUARE, miter_limit=miter_limit)
-        return widened_box(box, reach) is not None
+        return widened_box(box, self.state.stroke_reach(miter=miter)) is not None
 
     def _stroke_spans(self, paths: tuple[DevicePath, ...], *, miter=False) -> list[tuple[int, int, int]]:
         """The row runs that a stroke covers, in the order of their rows and columns."""
@@ -1133,13 +1130,6 @@ class RasterPainter:
         self._widen_visible(paths, outlines, miter=miter)
         return outlines.runs()
 
-    @cached_property
-    def _dash_reach(self):
-        """How far a dash can mark pixels beyond its line, for its width, caps and miters."""
-        reach = max(abs(value) for vertex in self.realized_pen.vertices for value in vertex)
-        limit = self.state.miter_limit
-        return reach * (limit if 2 < limit < float("inf") else 2) + 64
-
     def _surface_box(self, miter=False) -> Box:
         """Beyond this box nothing that a stroke or fill of a figure marks reaches the surface.
 
@@ -1154,10 +1144,9 @@ class RasterPainter:
             (JOIN_ROUND, CAP_ROUND),
             (JOIN_ROUND, CAP_FLAT),
         ):
-            across = down = self._dash_reach
+            across = down = self.widen_shape.dash_reach
         else:
-            vertices = self.realized_pen.vertices
-            across, down = (max(abs(vertex[axis]) for vertex in vertices) + 64 for axis in (0, 1))
+            across, down = self.widen_shape.reach
         return -across, -down, 16 * self._width + across, 16 * self._height + down
 
     def _near_surface(self, path: DevicePath, *, miter=False) -> DevicePath:
@@ -1177,7 +1166,7 @@ class RasterPainter:
 
     @cached_property
     def _dash_box(self) -> Box:
-        reach = self._dash_reach
+        reach = self.widen_shape.dash_reach
         return -reach, -reach, 16 * self._width + reach, 16 * self._height + reach
 
     def _dashes(self, segments, closed, visible=None):
@@ -1193,17 +1182,7 @@ class RasterPainter:
 
     @cached_property
     def widen_shape(self) -> PenShape:
-        """The pen as the native widener sees it: round caps and joins unless extended."""
-        pen, mapping = self.state.pen, self.state.mapping
-        return PenShape(
-            self.realized_pen,
-            tuple(map(float, mapping.linear_scale)),
-            pen.cap if pen.geometric else CAP_ROUND,
-            pen.join if pen.geometric else JOIN_ROUND,
-            self.state.miter_limit,
-            tuple(map(float, mapping.device_world[:4])) if mapping.rotated else None,
-            pen.width,
-        )
+        return self.state.pen_shape()
 
     def widened_outlines(self, paths: tuple[DevicePath, ...]) -> Iterator[Polygon]:
         """WidenPath's closed outlines, as the native widener builds them."""
@@ -1225,7 +1204,7 @@ class RasterPainter:
             for points, _, count in widen_dashes(self.widen_shape, dashes, box, picture):
                 outlines.add(points, count)
             return
-        shape = replace(self.widen_shape, join=JOIN_MITER) if miter else self.widen_shape
+        shape = self.widen_shape.mitred if miter else self.widen_shape
         for points, _ in widen(shape, paths, self._surface_box(miter), picture):
             outlines.add(points)
 
