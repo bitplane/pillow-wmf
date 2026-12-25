@@ -1,0 +1,487 @@
+"""Lines, figures and paths of an EMF as records of a WMF."""
+
+from contextlib import nullcontext
+from dataclasses import replace
+from fractions import Fraction
+from math import ceil, cos, floor, isfinite, radians, sin
+
+from ..binary import ResourceLimitError
+from ..constants import (
+    PS_INSIDEFRAME,
+    PS_NULL,
+    PS_SOLID,
+    WINDING,
+)
+from ..ellipse import BoxFigures
+from ..gdi import Call
+from ..geometry import Curves, DevicePath
+from ..mapping import round_half_away
+from ..numeric import float32
+from ..raster import RasterContext
+from ..raster_state import RecordedPath
+from . import fixed, variable
+from .bindings import RECORDS
+from .conversion_dashes import dashes
+from .conversion_objects import (
+    NULL_PEN,
+)
+from .conversion_reach import MANY, cut_area, cut_line, end_within_reach, in_parts, reached
+from .conversion_units import FARTHEST
+from .target_objects import NO_PEN, PEN_RECORDS, Objects
+
+FLAT_CAP = 2  # PS_ENDCAP_FLAT, as a pen of the state numbers it.
+MITER_JOIN = 2  # PS_JOIN_MITER, likewise.
+DASHED = range(PS_SOLID + 1, PS_NULL)  # The pen styles that have dashes.
+DASHES = 24  # Their patterns repeat after this many pixels, or a part of it.
+EXTENDING = "line_to", "polyline_to", "poly_bezier_to", "arc_to", "angle_arc"  # They go on with a pen's dashes.
+
+
+class Figures(Objects):
+    """Writes lines, figures and paths, and the outlines of pens that a WMF doesn't have."""
+
+    def invoke(self, call):
+        self._outlined = self._flat = False
+        self._drawing = call.name
+        before = None if self.as_windows or self._pen not in self._makers else self._state.snapshot()
+        start = len(self.records)
+        result = super().invoke(call)
+        if self._outlined:
+            self._outlined = False
+            if not self._outline(call, before):  # GDI doesn't fill it either.
+                self.records[start:] = [each for each in self.records[start:] if not isinstance(each, PEN_RECORDS)]
+        return result
+
+    def _outline(self, call, state):
+        """Fill the outlines of what a pen draws that no pen of a WMF does. False where it reaches too far for GDI."""
+        if call.name in ("stroke_path", "stroke_and_fill_path"):
+            calls = ()
+            if call.name == "stroke_and_fill_path" and state.path:
+                state.path = RecordedPath((commands, True) for commands, _ in state.path)
+        else:
+            calls = Call("begin_path", ()), call, Call("end_path", ())
+        if not state.pen.geometric and state.pen.pattern:
+            self._draw_dashes(calls, state, extend=call.name in EXTENDING)
+            return True
+        if call.name == "rectangle" and not state.pen.geometric:
+            state.pen = replace(state.pen, geometric=True, join=MITER_JOIN)  # Only a path rounds its corners.
+        if self._flat:
+            state.pen = replace(state.pen, cap=FLAT_CAP)
+        context = RasterContext.measuring(state, fonts=self.fonts)
+        try:
+            for each in calls:
+                context.invoke(each)
+            painter = context._painter()
+            if not painter.strokes(state.path_figures(close=False)):
+                return False
+            if not painter.widens():
+                return True
+            context.invoke(Call("widen_path", ()))
+        except ResourceLimitError:
+            self.lose("The outline that this pen draws has too many points")
+            return True
+        figures = [self.places.figure(figure, close=True) for figure in state.path_figures(close=True)]
+        # The same one again adds nothing, and tiny dashes have thousands of them.
+        figures = [figure for figure in dict.fromkeys(figures) if len(figure) > 2]
+        if not figures:
+            return True
+        self.write(fixed.SaveDC())
+        self.write(fixed.SetPolyFillMode(WINDING))
+        moved = state.pen.brush and self._moved(state.pen.brush, opaque=False)
+        self._show(self._pen, moved or self._pen_brush(self._pen))
+        if self._flat:
+            self.write(fixed.SelectObject(self._stock_slot(NULL_PEN)))
+        with self.own_objects():
+            self._polygons(figures)
+        self.write(fixed.RestoreDC(-1))
+        return True
+
+    def _draw_dashes(self, calls, state, *, extend):
+        """Draw the dashes of a thin pen one by one."""
+        context = RasterContext.measuring(state, fonts=self.fonts)
+        for each in calls:
+            context.invoke(each)
+        position = self._state.use_pen() if extend else 0
+        lines = []
+        for path in state.path_figures(close=False):
+            pieces, position = dashes(path.flattened().vertices, state.pen.pattern, position, self._bounds)
+            lines += pieces
+            self._state.dash, position = (self._state.pen, position), 0
+        if not lines:
+            return
+        self.write(fixed.SaveDC())
+        self._show(self._pen, fixed.CreatePenIndirect(PS_SOLID, 0, 0, self._pens[self._pen]["color"]))
+        with self.own_objects():
+            for line in lines:
+                self._polyline(map(self.places.whole, line))
+        self.write(fixed.RestoreDC(-1))
+
+    # Lines and figures
+
+    def _places(self, points, **how):
+        """Where the points of a figure go. One that GDI can't convert takes numbers of the point before it."""
+        if self.mapping.converts(points):
+            return self.places.all(points)
+        return tuple(map(self.places.whole, self._mapped_path(points, **how)))
+
+    def _polyline(self, points):
+        points = tuple(points)
+        if self.as_windows or reached(*points):
+            if len(points) > MANY and not self.as_windows and self._state.pen.style not in DASHED:
+                for first in range(0, len(points) - 1, MANY - 1):
+                    self.write(variable.Polyline(points[first : first + MANY]))
+                return
+            self.write(variable.Polyline(points))
+            return
+        if not self._cuts(points):
+            return
+        dashed = self._state.pen.style in DASHED and self._has_room(DASHES)
+        for piece in cut_line(points, float(DASHES * self.units.per_pixel[0]) if dashed else 0):
+            self.write(variable.Polyline(piece))
+
+    def _cuts(self, *figures):
+        """Whether figures can be cut to what a WMF reaches. It asks for coarser units if the pen would show where."""
+        most = FARTHEST * max(self.units.per_pixel)
+        if any(abs(value) >= most for figure in figures for point in figure for value in point):
+            self.lose("This figure goes farther out than GDI has numbers for")
+            return False
+        if not self._has_room(self.places.widest(self._pens.get(self._pen, {}).get("width", 0)) // 2 + 1):
+            self.too_far = True
+        return True
+
+    def _has_room(self, pixels):
+        """Whether a WMF has numbers for places this far outside the picture."""
+        left, top, right, bottom = self._bounds
+        box = self.units.box(left - pixels, top - pixels, right + pixels, bottom + pixels)
+        return reached(box)
+
+    def _recorded(self, call, prepared, result):
+        """Whether an open path takes the figure."""
+        if not self._state.recording_path:
+            return False
+        getattr(RasterContext, f"_apply_{call.name}")(self, call, prepared, result)
+        return True
+
+    def _move(self, x, y):
+        if self.write(fixed.MoveTo(y=y, x=x)):
+            self.position = x, y
+
+    def _apply_move_to(self, call, prepared, result):
+        super()._apply_move_to(call, prepared, result)
+        # Windows starts a metafile within the EMF at the origin of what surrounds it.
+        place = self._outer_origin if self.unwritten else self.places.at(**call.kwargs)
+        # What draws from a place too far away writes it, or loses it.
+        reached = self.as_windows or all(-0x8000 <= value <= 0x7FFF for value in place)
+        if not self._state.recording_path and place != self.position and reached:
+            self._move(*place)
+
+    def _start_place(self):
+        logical = self._state.current.logical
+        return self.places.end(self._start_point()) if logical is None else self.places.at(*logical)
+
+    def _starts_or_goes_too_far(self, *points):
+        return not self.as_windows and not reached(self._start_place(), *points)
+
+    def started(self, start=None):
+        """Move the WMF's position to where the EMF's is, unless it is there."""
+        start = start or self._start_place()
+        if start != self.position:
+            self._move(*start)
+        return start
+
+    def _apply_line_to(self, call, prepared, result):
+        if self._recorded(call, prepared, result):
+            return
+        a = call.kwargs
+        x, y = self.places.at(a["x"], a["y"])
+        if self._starts_or_goes_too_far((x, y)):
+            self._polyline((self._start_place(), (x, y)))
+        else:
+            self.started()
+            if self.write(fixed.LineTo(y=y, x=x)):
+                self.position = x, y
+        self._state.drawn_to(a["x"], a["y"])
+
+    def _apply_polyline(self, call, prepared, result):
+        if not self._recorded(call, prepared, result):
+            self._polyline(self._places(call.kwargs["points"], polyline=True))
+
+    def _apply_poly_polyline(self, call, prepared, result):
+        if not self._recorded(call, prepared, result):
+            for points in call.kwargs["polylines"]:
+                self._polyline(self._places(points, polyline=True))
+
+    def _apply_polygon(self, call, prepared, result):
+        if not self._recorded(call, prepared, result):
+            points = self._places(call.kwargs["points"])
+            if self.as_windows or len(points) < MANY and reached(*points):
+                self.write(variable.Polygon(points))
+            else:
+                self._polygons((points,))
+
+    def _apply_poly_polygon(self, call, prepared, result):
+        if not self._recorded(call, prepared, result):
+            self._polygons(map(self._places, call.kwargs["polygons"]))
+
+    def _polygons(self, figures):
+        figures = tuple(
+            figure if figure[:1] == figure[-1:] and len(figure) > 1 else figure + figure[:1]
+            for figure in figures
+            if figure
+        )
+        within = self.as_windows or all(reached(*figure) for figure in figures)
+        if self.as_windows or within and all(len(figure) <= MANY for figure in figures):
+            if figures:
+                self.write(variable.PolyPolygon(figures))
+            return
+        # The area is cut, and then the outline, which has no line along the cut.
+        if not within and not self._cuts(*figures):
+            return
+        areas = [part for area in map(cut_area, figures) for part in in_parts(area) if len(part) > 2]
+        outlined = not self._own_objects and self._state.pen.style != PS_NULL
+        if areas:
+            with self._no_pen() if outlined else nullcontext():
+                self.write(variable.PolyPolygon(tuple((*area, area[0]) for area in areas)))
+        for figure in figures if outlined else ():
+            self._polyline(figure)
+
+    def _apply_poly_bezier(self, call, prepared, result):
+        if not self._recorded(call, prepared, result):
+            self._polyline(self.places.figure(DevicePath(Curves(self._mapped_path(call.kwargs["points"])))))
+
+    def _apply_polyline_to(self, call, prepared, result):
+        points = call.kwargs["points"]
+        if self._recorded(call, prepared, result) or not points:
+            return
+        places = self._places(points, opened=False)
+        if self._starts_or_goes_too_far(*places):
+            self._polyline((self._start_place(), *places))
+            self._state.drawn_to(*points[-1])
+            return
+        start = self.started()
+        if self.as_windows and start != self.position:  # It is too far away.
+            return
+        self.write(fixed.LineTo(y=places[0][1], x=places[0][0]))
+        self._polyline(places)
+        self._move(*places[-1])
+        self._state.drawn_to(*points[-1])
+
+    def _apply_poly_bezier_to(self, call, prepared, result):
+        points = call.kwargs["points"]
+        if self._recorded(call, prepared, result) or not points:
+            return
+        curve = DevicePath(Curves((self._start_point(), *self._mapped_path(points))))
+        places = self.places.figure(curve)
+        self._polyline(places)
+        self._state.drawn_to(*points[-1])
+
+    def _apply_poly_draw(self, call, prepared, result):
+        """``_stroke_paths`` gets the figures."""
+        super()._apply_poly_draw(call, prepared, result)
+        points = call.kwargs["points"]
+        if self.as_windows and not self._state.recording_path and points:
+            self._state.drawn_to(*points[-1])  # Also where GDI is back at the start of a closed figure.
+
+    def _stroke_paths(self, paths, *, miter=False, extend=False):
+        if self._state.recording_path:
+            super()._stroke_paths(paths, miter=miter, extend=extend)
+            return
+        for path in paths:
+            self._polyline(self.places.figure(path))
+
+    def _apply_set_pixel(self, call, prepared, result):
+        a = call.kwargs
+        x, y = self.places.at(a["x"], a["y"])
+        if self.as_windows or reached((x, y)):
+            self.write(fixed.SetPixel(a["color"], y=y, x=x))
+
+    def _apply_ext_flood_fill(self, call, prepared, result):
+        a = call.kwargs
+        x, y = self.places.at(a["x"], a["y"])
+        if self.as_windows or reached((x, y)):  # It fills nothing from outside.
+            self.write(fixed.ExtFloodFill(a["mode"], a["color"], y=y, x=x))
+
+    # Boxes
+
+    def _thin_box(self, name, a):
+        """The box of a figure whose edges are not simply the nearest pixels, or None.
+
+        They are rounded up with a pen of one pixel around a rectangle and without a pen. A pen that stays inside
+        the box draws the pixels whose middle its line reaches.
+        """
+        pen = self._painter().realized_pen
+        inside = self._state.pen.style == PS_INSIDEFRAME and not pen.cosmetic
+        thin = pen.cosmetic and (name == "rectangle" or self._state.pen.style == PS_NULL)
+        figure = BoxFigures(self._state).figure(name, a, pen) if (thin or inside) and not self.as_windows else None
+        if figure is None:
+            return None
+        edges = figure.box.pixels
+        if inside:
+            if figure.covered or not figure.box.advanced:
+                return None
+            left, top, right, bottom = figure.box.advanced
+            across, down = (max(axis) for axis in zip(*pen.vertices, strict=True))
+            edges = -(across - left >> 4), -(down - top >> 4), (right + across >> 4) + 1, (bottom + down >> 4) + 1
+        if inside or self.units.fineness == 1:
+            box = self.units.box(*edges)
+        else:
+            meant = figure.box.advanced
+            if meant is None:
+                corners = self.mapping.fixed_points(((a["left"], a["top"]), (a["right"], a["bottom"])))
+                (left, right), (top, bottom) = map(sorted, zip(*corners, strict=True))
+                meant = left, top, right, bottom
+            box = [self.units.near(edge, place) for edge, place in zip(edges, meant, strict=True)]
+        return dict(zip(("left", "top", "right", "bottom"), box, strict=True))
+
+    @property
+    def _clockwise(self):
+        m11, m12, m21, m22 = self.mapping.device_world[:4]
+        return (self._state.arc_direction == 2) != (m11 * m22 - m12 * m21 < 0)
+
+    @property
+    def _dashed_clockwise(self):
+        """Whether dashes would start elsewhere around a figure of a WMF, as those run counterclockwise."""
+        return not self.as_windows and self._clockwise and self._state.pen.style in DASHED
+
+    def _radials(self, a, box):
+        """The ends of an arc in a box of the WMF, which always draws it counterclockwise."""
+        ends = [self.places.at(a[f"{end}_x"], a[f"{end}_y"]) for end in ("start", "end")]
+        if not self.as_windows:
+            middle = Fraction(box["left"] + box["right"], 2), Fraction(box["top"] + box["bottom"], 2)
+            ends = [end_within_reach(end, middle) for end in ends]
+        return self._ordered(ends)
+
+    def _ordered(self, ends):
+        if self._clockwise:
+            ends.reverse()
+        (start_x, start_y), (end_x, end_y) = ends
+        return {"start_x": start_x, "start_y": start_y, "end_x": end_x, "end_y": end_y}
+
+    def _apply_rectangle(self, call, prepared, result):
+        if self._recorded(call, prepared, result):
+            return
+        name, a = call.name, call.kwargs
+        pen, wide = self._state.pen, not self._painter().realized_pen.cosmetic
+        flat = name == "rectangle" and (a["left"] == a["right"]) != (a["top"] == a["bottom"])
+        if flat and wide and pen.style != PS_NULL and not self.as_windows and (self.mapping.rotated or self._outlined):
+            self._outlined = self._flat = True  # A line without the round ends that a pen of a WMF has.
+            return
+        fields = {} if self.mapping.rotated else self._thin_box(name, a) or self.places.figure_box(a)
+        far = not self.as_windows and not reached(fields.values())
+        # Without its pen, a box is filled up to the edges that the pen was to stay inside of.
+        inside = pen.style == PS_INSIDEFRAME and self._pen in self._makers and self._makers[self._pen]() is NO_PEN
+        if self.mapping.rotated or far or inside or self._dashed_clockwise:
+            self._state.recording_path = True  # A figure of a path is not cut to a pen's width.
+            figure = BoxFigures(self._state).figure(name, a, self._painter().realized_pen)
+            self._state.recording_path = False
+            if figure is None:
+                return
+            if name == "arc":
+                self._polyline(self.places.figure(figure.path))
+            else:
+                self._polygons((self.places.figure(figure.path, close=True),))
+            return
+        if name == "round_rect":
+            world = self.mapping.device_world
+            scales = (Fraction(world[index]) * unit for index, unit in zip((0, 3), self.units.per_pixel, strict=True))
+            for field, scale in zip(("ellipse_width", "ellipse_height"), scales, strict=True):
+                fields[field] = round_half_away(abs(a[field] * Fraction(scale)))
+        elif name in ("arc", "chord", "pie"):
+            fields |= self._radials(a, fields)
+        self.write(RECORDS[name](**fields))
+
+    _apply_ellipse = _apply_rectangle
+
+    _apply_round_rect = _apply_rectangle
+
+    _apply_arc = _apply_rectangle
+
+    _apply_chord = _apply_rectangle
+
+    _apply_pie = _apply_rectangle
+
+    def _apply_arc_to(self, call, prepared, result):
+        if self._recorded(call, prepared, result):
+            return
+        path = BoxFigures(self._state).arc_to_path(call.kwargs)
+        if path is not None:
+            self._arc_from_position(path, call.kwargs)
+
+    def _arc_from_position(self, path, a, *, swept=False):
+        """A line to an arc and the arc, which a WMF has no single record for."""
+        box = {} if self.mapping.rotated else self.places.figure_box(a)
+        radials = {}
+        if box and swept and not self.as_windows:  # Those of the angles can be far from whole logical points.
+            ends = [self.places.whole(end) for end in (path.commands[0][0], path.commands[-1][-1])]
+            if ends[0] != ends[1] and abs(self._angle["sweep"]) < 360:
+                radials = self._ordered(ends)
+            else:
+                box = {}  # The ends of an arc don't say how often it goes around, or whether it does.
+        elif box:
+            radials = self._radials(a, box)
+        if not box or self._dashed_clockwise or self._starts_or_goes_too_far(box.values()):
+            start = self._start_place() if box else self.started()
+            figure = self.places.figure(path)
+            if self.as_windows and not swept:
+                x, y = self.places.end(path.commands[0][0])
+                self.write(fixed.LineTo(y=y, x=x))
+                self._polyline(figure)
+            else:
+                self._polyline((start, *figure))
+        else:
+            self.started()
+            if swept and self.as_windows:  # It draws the arc between whole logical points, as ArcTo does.
+                path = BoxFigures(self._state).arc_to_path(a) or path
+            x, y = self.places.end(path.commands[0][0])
+            self.write(fixed.LineTo(y=y, x=x))
+            self.write(fixed.Arc(**box, **radials))
+        self._state.ended_at(path.commands[-1][-1])
+        if self.as_windows:
+            self._state.drawn_to(*self.mapping.text_end(path.commands[-1][-1]))
+            self._move(*self.places.at(*self._state.current.logical))
+
+    def _apply_angle_arc(self, call, prepared, result):
+        if not self._recorded(call, prepared, result):
+            self._angle = call.kwargs
+            super()._apply_angle_arc(call, prepared, result)
+
+    def stroke_from_position(self, path):
+        if self._state.recording_path:
+            super().stroke_from_position(path)
+            return
+        a = self._angle
+        x, y, radius = a["x"], a["y"], a["radius"]
+        ends = {}
+        for name, angle in (("start", a["start"]), ("end", a["start"] + a["sweep"])):
+            angle = radians(angle) if isfinite(angle) else 0.0
+            across, up = cos(angle), sin(angle)
+            if self.as_windows:  # One more than the nearest where that is negative, for some reason.
+                across, up = (floor(radius * float32(ratio) + 0.5) for ratio in (across, up))
+                across, up = across + (across < 0), up + (up < 0)
+            else:
+                across, up = ceil(radius * across), ceil(radius * up)
+            ends[f"{name}_x"], ends[f"{name}_y"] = x + across, y - up
+        box = {"left": x - radius, "top": y - radius, "right": x + radius, "bottom": y + radius}
+        direction, self._state.arc_direction = self._state.arc_direction, 1 if a["sweep"] >= 0 else 2
+        self._arc_from_position(path, box | ends, swept=True)
+        self._state.arc_direction = direction
+
+    # Paths
+
+    def _apply_stroke_path(self, call, prepared, result):
+        if self._completed_path():
+            figures, self._state.path = self._state.path_figures(close=False), None
+            self._stroke_paths(figures)
+
+    def _apply_stroke_and_fill_path(self, call, prepared, result):
+        if self._completed_path():
+            figures, self._state.path = self._state.path_figures(close=True), None
+            self._polygons(self.places.figure(figure, close=True) for figure in figures)
+
+    def _apply_fill_path(self, call, prepared, result):
+        if not self._completed_path():
+            return
+        if not self._state.path:
+            self._state.path = None
+            return
+        with self._no_pen():
+            self._apply_stroke_and_fill_path(call, prepared, result)
