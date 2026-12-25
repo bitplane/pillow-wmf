@@ -99,7 +99,7 @@ class Recorder(_Either):
         *,
         device: ReferenceDevice = ...,
         trace_calls: bool = False,
-        fonts: FontCollection | None = None,
+        fonts: "FontCollection | None" = None,
         as_windows: bool = False,
     ) -> emf.Recorder: ...
     @overload
