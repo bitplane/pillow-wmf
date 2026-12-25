@@ -64,13 +64,16 @@ class Metafile(_Either):
         A wrong checksum in the placeable header of a WMF doesn't affect the
         picture, so it is kept as it is and shows in ``placeable.checksum_valid``.
         ``validate_checksum`` refuses it instead.
-        ``stop_at_invalid_size`` ends an EMF at a record of an invalid size,
-        as native playback does, instead of raising.
+        ``stop_at_invalid_size`` ends the records at one of an invalid size, as
+        native playback does, instead of raising. A WMF ends so only at one
+        that is too small for its header, not where the file is cut.
         """
         data, limits = unwrapped(data, limits or DEFAULT_LIMITS)
         if isinstance(data, bytes) and emf.accepts(data):
             return emf.Metafile.from_bytes(data, limits=limits, stop_at_invalid_size=stop_at_invalid_size)
-        return wmf.Metafile.from_bytes(data, limits=limits, validate_checksum=validate_checksum)
+        return wmf.Metafile.from_bytes(
+            data, limits=limits, validate_checksum=validate_checksum, stop_at_invalid_size=stop_at_invalid_size
+        )
 
 
 Metafile.register(wmf.Metafile)

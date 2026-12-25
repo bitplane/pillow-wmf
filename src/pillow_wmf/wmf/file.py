@@ -133,12 +133,26 @@ def record_at(data: bytes, offset: int) -> Record | UnknownRecord:
     return decode_record(function, data[offset + ENVELOPE.size : offset + 2 * size])
 
 
+def _reaches_an_end(data: bytes, offset: int) -> bool:
+    """Whether Windows finds an end from this record on: it takes one of any size, and small steps on the way."""
+    while len(data) - offset >= ENVELOPE.size:
+        size, function = ENVELOPE.unpack_from(data, offset)
+        if not size or function == RecordType.EOF:
+            return True
+        if size * 2 > len(data) - offset:
+            return False
+        offset += size * 2
+    return False
+
+
 @dataclass(frozen=True)
 class Metafile:
     """Headers and records; ``byte_count`` is how many bytes they were read from, or were built to take.
 
     The ``records`` of a file are ``StoredRecords``, which read each when it is
-    used, and those of a metafile that was built are a tuple.
+    used, and those of a metafile that was built are a tuple. ``stopped_at`` is
+    the byte offset of an invalid record that ends them in place of an EOF, if
+    any; ``trailing`` starts with that one.
     """
 
     header: Header
@@ -146,6 +160,7 @@ class Metafile:
     placeable: PlaceableHeader | None = None
     trailing: bytes = b""
     byte_count: int = field(default=0, compare=False, repr=False)
+    stopped_at: int | None = None
 
     @classmethod
     def build(
@@ -170,10 +185,14 @@ class Metafile:
         return replace(result, header=header, byte_count=2 * header.size)
 
     def _encoded_records(self, canonical: bool) -> Iterator[bytes]:
-        if not self.records or not isinstance(self.records[-1], Eof):
+        records = self.records
+        if self.stopped_at is not None and canonical:
+            records = (*records, Eof())
+        ends = bool(records) and isinstance(records[-1], Eof)
+        if not ends and self.stopped_at is None:
             raise ValueError("WMF must end with EOF")
-        last = len(self.records) - 1
-        for index, record in enumerate(self.records):
+        last = len(records) - 1
+        for index, record in enumerate(records):
             if index < last and isinstance(record, Eof):
                 raise ValueError("EOF must be the last record")
             yield record.to_bytes(canonical=canonical)
@@ -192,6 +211,7 @@ class Metafile:
         """Preserve metadata by default; canonical=True recomputes file sizes.
 
         Trailing file bytes are retained but excluded from canonical stream size.
+        Records that end at an invalid one get an EOF in the canonical form.
         Reserved/padding bytes in records remain explicit data in either mode.
         """
         encoded = tuple(self._encoded_records(canonical))
@@ -200,7 +220,20 @@ class Metafile:
         return prefix + header.to_bytes() + b"".join(encoded) + self.trailing
 
     @classmethod
-    def from_bytes(cls, data: bytes, *, limits: Limits | None = None, validate_checksum: bool = False) -> "Metafile":
+    def from_bytes(
+        cls,
+        data: bytes,
+        *,
+        limits: Limits | None = None,
+        validate_checksum: bool = False,
+        stop_at_invalid_size: bool = False,
+    ) -> "Metafile":
+        """Read a file; the size of every record must be right.
+
+        With ``stop_at_invalid_size`` a record without a size, or of less than
+        its header, ends the records, and ``stopped_at`` names it. That is for
+        what ``SetMetaFileBitsEx`` takes: it still refuses a file that is cut.
+        """
         limits = limits if limits is not None else Limits()
         if not isinstance(data, bytes):
             raise TypeError("Input must be immutable bytes")
@@ -219,6 +252,8 @@ class Metafile:
                 raise FormatError(f"Truncated record header at byte {offset}")
             size, function = ENVELOPE.unpack_from(data, offset)
             if size < 3 or size * 2 > end - offset:
+                if stop_at_invalid_size and _reaches_an_end(data, offset):
+                    return cls(header, records, placeable, data[offset:], limits.stored(offset), offset)
                 raise FormatError(f"Invalid record size at byte {offset}")
             offsets.append(offset)
             offset += size * 2

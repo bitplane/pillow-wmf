@@ -1,8 +1,11 @@
 """``emf.from_wmf`` against SetWinMetaFileBits.
 
 ``wmf_conversions.json.gz`` holds what Windows made of the cases in ``scripts/wmf_to_emf_cases.py``: the EMF, the
-start of its SHA-256 for a sheet, or nothing if it refused. The cases that still differ are not there: mostly texts that
-Windows measures with fonts of its own, bounds and advances of some scaled or turned text, and a few damaged files.
+start of its SHA-256 for most, or nothing if it refused. The cases that still differ are not there: mostly texts that
+Windows measures with fonts of its own, and bounds or advances of some scaled, turned, spaced or slanted text.
+
+Windows leaves whatever its memory held in the padding after a text of odd length. For 63 cases the hash is that of the
+EMF with zeros there, and the checksum that goes with them.
 """
 
 import gzip
@@ -59,7 +62,7 @@ PRINTER = ReferenceDevice((5100, 6600), (216, 279), (600, 600), (215900, 279400)
 def converted(source: bytes, pict, device: str) -> bytes | None:
     options = {} if pict is None else {"mode": pict[0] or 8, "extents": pict[1:]}
     try:
-        metafile = WindowsMetafile.from_bytes(source)
+        metafile = WindowsMetafile.from_bytes(source, stop_at_invalid_size=True)
         device = PRINTER if device == "printer" else RECORDING_DEVICE
         return from_wmf(metafile, device=device, fonts=FONTS, as_windows=True, **options).to_bytes()
     except (FormatError, ValueError):
@@ -74,7 +77,7 @@ def test_a_wmf_becomes_the_emf_that_windows_makes(group):
             continue
         ours = converted(*CASES[name])
         if ours is not None:
-            ours = hashlib.sha256(ours).hexdigest()[:16] if group.startswith("sheet") else ours.hex()
+            ours = hashlib.sha256(ours).hexdigest()[:16] if native and len(native) == 16 else ours.hex()
         if ours != native:
             wrong.append(name)
     assert wrong == []

@@ -30,7 +30,6 @@ from ..mapping import ReferenceDevice
 from ..numeric import float32
 from ..playback import PlaybackError
 from ..text import FontCollection
-from ..world import MWT_IDENTITY
 from . import drawing, fixed
 from .brushes import Brush, SolidBrush
 from .clipping import UnknownNode
@@ -403,14 +402,18 @@ class Recorder:
         return gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(1), *undone, transfer, gdi_fixed.RestoreDC(-1)
 
     def _placed(self, transfer: gdi_bitmaps.BitBlt, undone: tuple) -> gdi_bitmaps.BitBlt:
-        """The transfer with its bounds under the clip and the layout that the program left, but in pixels."""
+        """The transfer with its bounds under the clip, the layout and the world transform that the program left.
+
+        They come from its records, as a replayed file is drawn with a state of its own.
+        """
         gdi = self._gdi
         before = len(gdi.records)
         gdi.save_dc()
         for record in undone:
             follow(gdi, record)
+        gdi.set_layout(self._left.layout)
         gdi.set_graphics_mode(GM_ADVANCED)
-        gdi.modify_world_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, MWT_IDENTITY)
+        gdi.set_world_transform(*self._left.world)
         gdi.set_map_mode(MM_TEXT)
         gdi.set_viewport_origin(0, 0)
         gdi.set_window_origin(0, 0)
