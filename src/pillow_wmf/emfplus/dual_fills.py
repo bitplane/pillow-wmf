@@ -1,6 +1,6 @@
 """The GDI records of filled shapes in dual files."""
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import partial
@@ -8,29 +8,26 @@ from itertools import groupby
 from operator import or_
 
 from ..emf.recorder import NULL_PEN
-from ..gdi import Handle, UnsupportedOperation
-from ..objects import BitmapData, RegionGeometry
+from ..gdi import Handle
+from ..objects import RegionGeometry
 from . import aliased, fixed
 from .antialias import grid_of
 from .areas import UNLIMITED, Area, Box
 from .brushes import Brush, HatchBrush, PathGradientBrush, SolidBrush, TextureBrush
 from .clipping import Clipping, UnknownNode, region_area
 from .constants import CompositingMode
-from .dual_bitmaps import DITHER, opaque
+from .dual_bitmaps import DITHER, halftone_bitmap, opaque, pattern_bitmap
 from .dual_canvas import (
-    HALFTONE,
-    HATCH,
     MASKED_BRUSH,
     OPAQUE,
-    WHITE_BRUSH,
     Canvas,
     Copied,
     Paint,
-    halftone_bits,
     pattern_level,
 )
 from .dual_leftovers import WHITE
 from .dual_lines import Lines, area_figures, cut_boxes, finest_scale
+from .dual_refusals import NoRecords
 from .gradients import LinearGradient
 from .hatches import PATTERNS
 from .inks import PatternInk
@@ -94,17 +91,14 @@ class Fills(Canvas):
             rows = (DITHER[(y + 1 + (count >> 3)) % 8] for y in range(8))
         else:
             rows, count = DITHER, 0
-        bits = halftone_bits(rows, level, count)
-        pattern = self.gdi.create_dib_pattern_brush(5, 0, BitmapData("dib", HALFTONE + bits))
+        pattern = self.gdi.create_dib_pattern_brush(5, 0, halftone_bitmap(rows, level, count))
         self._pattern = level, pattern
         return pattern
 
     def _hatch(self, brush: HatchBrush) -> Handle:
         """The two colours of a hatch in a square of 8 by 8, which starts at the origin of the device."""
-        rows = PATTERNS[8 * brush.style :][:8]
-        colors = b"".join((color & 0xFFFFFF).to_bytes(4, "little") for color in (brush.background, brush.foreground))
-        bits = b"".join(bytes((row, 0, 0, 0)) for row in reversed(rows))
-        return self.gdi.create_dib_pattern_brush(5, 0, BitmapData("dib", HATCH + colors + bits))
+        colors = (color & WHITE for color in (brush.background, brush.foreground))
+        return self.gdi.create_dib_pattern_brush(5, 0, pattern_bitmap(PATTERNS[8 * brush.style :][:8], colors))
 
     def _fill(
         self,
@@ -165,9 +159,7 @@ class Fills(Canvas):
         with self._clip(state, inner if self.as_windows and not even else box):
             if even:
                 with self._scaled(scale):
-                    self.gdi.select_object(
-                        self.stock(WHITE_BRUSH) if colour == white and not self._made else self._solid(colour)
-                    )
+                    self.gdi.select_object(self._solid_or_white(colour, white))
                     draw()
                     self.gdi.select_object(self.brush)
                 return
@@ -196,14 +188,10 @@ class Fills(Canvas):
             return
         scale = finest_scale(box)
         lines = Lines.of(outline, matrix, scale)
-        with self._clip(state, box):
-            if whole := state.clip.area.encloses(box):
-                self.gdi.save_dc()
+        with self._clip(state, box), self._saved(state, box):
             self._clip_lines(lines, scale)
             seen = None if self.as_windows else cut_boxes(lines.boxes(scale), state.clip.area.box)
             self._paint(ink, state, lines.pixels(scale), seen)
-            if whole:
-                self.gdi.restore_dc(-1)
 
     def _paint(self, ink: PatternInk, state: State, box: Box, parts: list[Box] | None = None) -> None:
         """Paint a box of pixels, or only some parts of it."""
@@ -211,7 +199,7 @@ class Fills(Canvas):
         if not self._prepared(ink, box):
             if not self.as_windows:
                 return
-            raise UnsupportedOperation("No GDI records for a dual file yet: a brush that paints nothing")
+            raise NoRecords("a brush that paints nothing")
         source, copied = ink.source, self._copied(state, box)
         if not self.as_windows and ink.copies(grid_of(state.smoothing)):
             copied = partial(or_, 0xFF000000)  # Even pixels that turn out to have no opacity.
@@ -290,8 +278,13 @@ class Fills(Canvas):
         dpi = coordinates.device.dpi_x, coordinates.device.dpi_y
         return PatternInk(brush, matrix, state.origin, centered=True, dpi=dpi, load=self._load)
 
-    def _fill_rectangles(self, rects: Iterable[RectF], color: Paint, state: State) -> None:
+    def _fill_rectangles(self, rects: Sequence[RectF], color: Paint, state: State) -> None:
         matrix = state.coordinates.matrix
+        opaque_ink = isinstance(color, int) and pattern_level(color) == OPAQUE
+        if len(rects) > 1 and not (opaque_ink or isinstance(color, int) and matrix.simple):
+            for rect in rects:
+                self._fill_rectangles([rect], color, state)
+            return
         outlines = [aliased.rectangle(rect) for rect in rects if rect[2] > 0 and rect[3] > 0]
         if not outlines:
             return
@@ -299,10 +292,6 @@ class Fills(Canvas):
         if not aliased.drawable(around):
             return
         if not matrix.simple:
-            if len(outlines) > 1 and isinstance(color, int) and pattern_level(color) < OPAQUE:
-                for rect in rects:
-                    self._fill_rectangles([rect], color, state)
-                return
             if isinstance(color, PatternInk):
                 (outline,) = outlines
                 self._paint_shape(color, state, pixels_around(around), outline, matrix)
@@ -379,14 +368,10 @@ class Fills(Canvas):
         if not pattern_level(color) or not state.clip.area.overlaps(area.box):
             return
         if isinstance(color, PatternInk):
-            with self._clip(state, area.box):
-                if whole := state.clip.area.encloses(area.box):
-                    self.gdi.save_dc()
+            with self._clip(state, area.box), self._saved(state, area.box):
                 with self._clip_path(False):
                     self._polygons(area_figures(area))
                 self._paint(color, state, area.box)
-                if whole:
-                    self.gdi.restore_dc(-1)
             return
         geometry = RegionGeometry(area.boxes)
 
@@ -402,7 +387,7 @@ class Fills(Canvas):
                 self.gdi.delete_object(hatch)
                 return
             if pattern_level(color) == OPAQUE:
-                fill(self.stock(WHITE_BRUSH) if colour == WHITE and not self._made else self._solid(colour))
+                fill(self._solid_or_white(colour))
             elif not self.as_windows:
 
                 def draw():

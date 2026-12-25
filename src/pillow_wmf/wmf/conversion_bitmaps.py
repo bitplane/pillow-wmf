@@ -97,7 +97,7 @@ class Transfers:
         if source is None or not uses_source(a.get("rop", SRCCOPY)):
             return False
         if "width" in a and self.dc.units.fineness <= COARSE:
-            place = self.dc.places.size(a["x"], a["y"], a["width"], a["height"]).values()
+            place = self._place(a).values()
             if not reached((*place, *(a.get(name, 0) for name in ("src_x", "src_y", "src_width", "src_height")))):
                 return True
         adjusted = self.dc.state.color_adjustment != NEUTRAL and self.dc.state.stretch_mode == HALFTONE
@@ -183,14 +183,11 @@ class Transfers:
             rows = mixed(*(self._drawn(plain, (0, 0), *size, mapping, rop=None, paper=paper) for paper in papers), size)
             smooth = a["blend"] >> 8 & 1 and size != shown
             if not smooth or all(pixel >= 0xFF000000 for row in rows for pixel in row):  # Masks aren't smoothed.
-                place = self.dc.places.size(a["x"], a["y"], a["width"], a["height"])
+                place = self._place(a)
                 self._write_mixed(rows, place, HALFTONE if smooth else COLORONCOLOR)
                 return
         left, top, width, height = box
-        both = None
-        if ground is not None:
-            below = sampled(ground, (left, top, left + width, top + height), self.dc._bounds, width, height)
-            both = self._drawn(call, (left, top), width, height, rop=None, paper=below, clip=self.dc.state.clip)
+        both = None if ground is None else self._stamped(call, left, top, width, height, ground)
         self._write_mixed(mixed(dark, light, both, (width, height)), self._pixels_place(left, top, width, height))
 
     def _write_mixed(self, rows, place, mode=COLORONCOLOR):
@@ -211,13 +208,25 @@ class Transfers:
             self._pass(place, rop, picture, src_width=len(rows[0]), src_height=len(rows))
         self.dc.write(fixed.RestoreDC(-1))
 
+    def _place(self, a):
+        return self.dc.places.size(a["x"], a["y"], a["width"], a["height"])
+
+    def _mask(self, a):
+        return read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.dc.max_bitmap_pixels)
+
+    def _context(self, surface):
+        return RasterContext.lent(surface, limits=self.dc.limits, geometry=self.dc.geometry)
+
     def _pixels_place(self, left, top, width, height):
         x, y = self.dc.units.unit(left, top)
         far = self.dc.units.unit(left + width, top + height)
         return {"x": x, "y": y, "width": far[0] - x, "height": far[1] - y}
 
     def _stamped(self, call, left, top, width, height, paper):
-        """What a call draws there. Where the dither of its colours starts depends on the place in the picture."""
+        """What a call draws there on a grey paper, or on a surface that is as large as the page.
+
+        Where the dither of its colours starts depends on the place in the picture.
+        """
         near, far = (left, top), (left + width, top + height)
         clip = self.dc.state.clip.within(self.dc._bounds)
         if clip.bounds and clip.rectangle is None:  # It matters how many rectangles it has, also elsewhere.
@@ -229,6 +238,8 @@ class Transfers:
             for edge, first, start, size in zip((left, top), near, self.dc._bounds, DITHER_SIZE, strict=False)
         )
         across, down = far[0] - left + x, far[1] - top + y
+        if not isinstance(paper, int):
+            paper = sampled(paper, (left - x, top - y, *far), self.dc._bounds, across, down)
         pixels = self._drawn(call, (left - x, top - y), across, down, rop=None, paper=paper, clip=self.dc.state.clip)
         rows = range(3 * (across * y + x), 3 * across * (y + height), 3 * across)
         return b"".join(pixels[at : at + 3 * width] for at in rows)
@@ -344,7 +355,7 @@ class Transfers:
 
         A mirrored one isn't mirrored, but begins at the same place.
         """
-        mask = read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.dc.max_bitmap_pixels)
+        mask = self._mask(a)
         size = a["src_size"] or (a["width"], a["height"])
         if mask.depth != 1 or not mask.complete:
             return {}
@@ -418,7 +429,7 @@ class Transfers:
         surface = Surface(width, height, (paper, paper, paper) if isinstance(paper, int) else BLACK_AND_WHITE[1])
         if not isinstance(paper, int):
             surface.paste(paper, (0, 0, width, height))
-        context = RasterContext.lent(surface, limits=self.dc.limits, geometry=self.dc.geometry)
+        context = self._context(surface)
         mapping = mapping or self.dc.mapping
         x, y = mapping.viewport_origin
         mapping = replace(mapping, viewport_origin=(x - origin[0], y - origin[1]))
@@ -438,7 +449,7 @@ class Transfers:
             return all(bitmap is None or DIBHeader.read(bitmap.data).height > 0 for bitmap in (a["mask"], a["source"]))
         if a["mask"] is None:
             return True
-        mask = read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.dc.max_bitmap_pixels)
+        mask = self._mask(a)
         chosen = a["rop"] >> 16 & 0xFF != a["rop"] >> 24
         size = a["src_size"] or (a["width"], a["height"])
         place = TransferMask(mask, a["mask_x"], a["mask_y"])
@@ -448,7 +459,7 @@ class Transfers:
         if not self._masks(a):
             return
         passes = self._passes("mask_blt", a)
-        place = self.dc.places.size(a["x"], a["y"], a["width"], a["height"])
+        place = self._place(a)
         across, down = a["src_size"] or (a["width"], a["height"])
         source, x, y = a["source"], a["src_x"], a["src_y"]
         if source is None and a["mask"] is not None:
@@ -474,7 +485,7 @@ class Transfers:
         layout = read_dib(BitmapData("dib", a["source"].data), max_pixels=self.dc.max_bitmap_pixels)
         size = layout.width, layout.height
         surface = Surface(*size, (0, 0, 0))
-        context = RasterContext.lent(surface, limits=self.dc.limits, geometry=self.dc.geometry)
+        context = self._context(surface)
         box = {"x": 0, "y": 0, "width": size[0], "height": size[1], "src_x": 0, "src_y": 0}
         if not self.dc.as_windows:
             context.set_text_color(colorref(self.dc.state.text_color))
@@ -488,7 +499,7 @@ class Transfers:
     def _transfer_pat_blt(self, a):
         if uses_source(a["rop"]):
             return  # There is no bitmap.
-        place = self.dc.places.size(a["x"], a["y"], a["width"], a["height"])
+        place = self._place(a)
         if not self.dc.as_windows and not reached(place.values()):
             place = self._shown(place)
             if place is None:
@@ -521,7 +532,7 @@ class Transfers:
         source, height = self._bitmap(a["source"], usage)
         src_y = height - a["src_y"] - a["src_height"] if bottom_up else a["src_y"]
         blit = self._blit_as_is if bottom_up else self._blit
-        blit(self.dc.places.size(a["x"], a["y"], a["width"], a["height"]), a, src_y, source)
+        blit(self._place(a), a, src_y, source)
 
     def _blit_as_is(self, place, a, src_y, source):
         """A WMF draws a bitmap in black and white in the colours of text, which this one doesn't take in an EMF."""

@@ -92,8 +92,8 @@ class _Part:
 
     def mirrored_place(self, x: int, y: int) -> int:
         """Where GDI has a point of a mirrored part across text that is turned or not smoothed, from where the size
-        alone puts it: it rounds that first, and then down after the part's scale. Windows was asked at 16 pixels per
-        em. Text of other sizes that is upright and smoothed is rounded once there, too."""
+        alone puts it: it rounds that first, and then down after the part's scale. Windows was asked at 16, 20 and
+        27 pixels per em. Text of other sizes that is upright and smoothed is rounded once there, too."""
         return floor(self.exact(x, y)[0])
 
     def rounded(self, x: int, y: int) -> tuple[int, int]:

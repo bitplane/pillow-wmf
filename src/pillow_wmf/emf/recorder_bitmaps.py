@@ -35,6 +35,16 @@ from .recorder_regions import Regions
 from .recorder_state import EMPTY_BOX, Rect
 
 
+def _copies(rop: int) -> bool:
+    """Whether a raster operation is SRCCOPY, whatever its low word."""
+    return rop >> 16 & 255 == SRCCOPY >> 16
+
+
+def _mask(a):
+    """The mask of a MaskBlt or PlgBlt; None for one that isn't a bitmap of 1 bit, with which GDI fails the call."""
+    return None if a["mask"] is None else mask_bitmap(a["mask"], a["mask_usage"])
+
+
 def _source_background(bitmap, state) -> int:
     """The background a transfer records: for an indexed source, the colour
     of its table entry nearest the DC's background colour (the first of any
@@ -93,7 +103,7 @@ def _monochrome_blit(a, state, *, as_windows: bool) -> dict:
     entry = "3B" if layout.header_size == 12 else "3Bx"
     table = b"".join(struct.pack(entry, *reversed(colour)) for colour in colours)
     data = data[: layout.header_size] + table + data[layout.header_size + len(table) :]
-    if layout.top_down and a["rop"] >> 16 & 255 != SRCCOPY >> 16:  # Playback counts its rows from the bottom.
+    if layout.top_down and not _copies(a["rop"]):  # Playback counts its rows from the bottom.
         a = {**a, "src_y": layout.height - a["src_y"] - a.get("src_height", a["height"])}
     return {**a, "source": BitmapData("dib", data), "source_background": 0xFFFFFF}
 
@@ -165,8 +175,8 @@ class Bitmaps(Regions):
         if read and (played or all(abs(edge) * 16 < CONVERSION_LIMIT for edge in (x, y, x + width, y + height))):
             part = transferred_part(source, *read)
         # Beside its bitmap a source is black, which some operations draw with. Those keep all of it.
-        code = a.get("rop", SRCCOPY) >> 16 & 255
-        draws = code & 0x33 != 0x22 and code != SRCCOPY >> 16
+        rop = a.get("rop", SRCCOPY)
+        draws = rop >> 16 & 0x33 != 0x22 and not _copies(rop)
         block = device_bitmap(source, part, played=played) if part or draws else None
         part = part or (0, 0)
         *scales, dx, dy = transform
@@ -220,23 +230,20 @@ class Bitmaps(Regions):
             a = {**a, "rop": black | black << 2 | white | white >> 2}
         self._record_pat_blt(a, state, records)
 
-    def _record_bit_blt(self, a, state, records):
-        """A legacy-bitmap BitBlt as a recording DC sees it (see ``_legacy_source``); without a source, PatBlt."""
+    def _record_legacy(self, record, a, state, records):
+        """A transfer of a legacy bitmap as a recording DC sees it (see ``_legacy_source``); without one, PatBlt."""
         if a["source"] is None:
             self._record_self_copy(a, state, records)
             return
         source = _legacy_source(a["source"])
         if source is not None:
-            self._record_dib_bit_blt({**a, "source": source}, state, records)
+            record({**a, "source": source}, state, records)
+
+    def _record_bit_blt(self, a, state, records):
+        self._record_legacy(self._record_dib_bit_blt, a, state, records)
 
     def _record_stretch_blt(self, a, state, records):
-        """A legacy-bitmap StretchBlt as a recording DC sees it (see ``_legacy_source``); without a source, PatBlt."""
-        if a["source"] is None:
-            self._record_self_copy(a, state, records)
-            return
-        source = _legacy_source(a["source"])
-        if source is not None:
-            self._record_dib_stretch_blt({**a, "source": source}, state, records)
+        self._record_legacy(self._record_dib_stretch_blt, a, state, records)
 
     def _record_dib_bit_blt(self, a, state, records):
         a = _monochrome_blit(a, state, as_windows=self._as_windows)
@@ -275,9 +282,9 @@ class Bitmaps(Regions):
     def _record_mask_blt(self, a, state, records):
         if a["source"] is None and not self.replaying:
             return  # Native recording writes nothing for a source-less MaskBlt.
-        mask = None if a["mask"] is None else mask_bitmap(a["mask"], a["mask_usage"])
+        mask = _mask(a)
         if mask is None and a["mask"] is not None:
-            return  # GDI fails a MaskBlt whose mask is not a 1-bpp bitmap.
+            return  # The call fails.
         extra = {"rop": a["rop"], "mask_x": a["mask_x"], "mask_y": a["mask_y"], "mask_usage": 2}
         transform = IDENTITY_TRANSFORM
         if a.get("src_size") is not None:
@@ -297,9 +304,9 @@ class Bitmaps(Regions):
         fields, block = self._source(a, ("src_width", "src_height"), IDENTITY_TRANSFORM, state)
         if block is None:
             records = []
-        mask = None if a["mask"] is None else mask_bitmap(a["mask"], a["mask_usage"])
+        mask = _mask(a)
         if mask is None and a["mask"] is not None:
-            return  # GDI fails a PlgBlt whose mask is not a 1-bpp bitmap.
+            return  # The call fails.
         self._transfer(
             bitmaps.PlgBlt, pixels_between(map(wrapped_point, corners)), values | fields, state, records, block, mask
         )
@@ -414,7 +421,7 @@ class Bitmaps(Regions):
             if self._as_windows and a["color_usage"] == DIB_PAL_INDICES and info_depth(block[0]) in (1, 32):
                 faults ^= {"usage"}  # Windows gives bounds to the one that draws nothing, and none to the other.
         stops = {"size", "planes", "masks", "usage", "order", "file"}
-        copies = a["rop"] >> 16 & 255 == SRCCOPY >> 16
+        copies = _copies(a["rop"])
         if copies and self.device.printer:
             stops -= {"file"}
         if copies:  # GDI has SetDIBitsToDevice copy a part of the bitmap at its own size.

@@ -44,9 +44,10 @@ from pillow_wmf.emfplus.constants import (
     WrapMode,
 )
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
-from pillow_wmf.emfplus.dual import NOTHING, Fallback
+from pillow_wmf.emfplus.dual import Fallback, frame_pixels
 from pillow_wmf.emfplus.dual_bitmaps import color_bitmap, masked_bitmaps
 from pillow_wmf.emfplus.dual_images import cut_axis
+from pillow_wmf.emfplus.dual_leftovers import KEEP_DESTINATION
 from pillow_wmf.emfplus.dual_objects import ObjectPlaces
 from pillow_wmf.emfplus.effects import RedEyeCorrection, Tint
 from pillow_wmf.emfplus.fixed import MultiplyWorldTransform, SetWorldTransform
@@ -145,7 +146,7 @@ def without_gdi(windows):
     end = next(
         index
         for index in range(len(windows.records) - 1, 0, -1)
-        if isinstance(windows.records[index], emf.bitmaps.BitBlt) and windows.records[index].rop == NOTHING
+        if isinstance(windows.records[index], emf.bitmaps.BitBlt) and windows.records[index].rop == KEEP_DESTINATION
     )
     extra = emf.fixed.SaveDC(), emf.fixed.SetICMMode(1), windows.records[end], emf.fixed.RestoreDC(-1)
     comments = [record for record in windows.records if (comment_data(record) or b"")[:4] == b"EMF+"]
@@ -322,6 +323,40 @@ def pictures(recorder, *playbacks, size=(100, 100)):
         image = render(recorder.to_bytes(), size, playback=playback)
         page = Image.new("RGB", image.size, "white")
         yield Image.composite(image, page, image.info.get("wmf_alpha", Image.new("L", image.size, 255))).tobytes()
+
+
+def test_a_dual_file_keeps_a_transfer_of_the_program_that_changes_nothing():
+    def draw(dc):
+        dc.rectangle(1, 1, 5, 5)
+        dc.ellipse(2, 2, 9, 9)
+        dc.pat_blt(0, 0, 4, 4, KEEP_DESTINATION)
+        dc.rectangle(3, 3, 8, 8)
+
+    recorder = Recorder(dual=True)
+    recorder.fill_rectangle(RED, (10, 10, 50, 40))
+    with recorder.get_dc() as dc:
+        draw(dc)
+    program = emf.Recorder()
+    draw(program)
+    kinds = [type(record) for record in recorder.metafile().records]
+    drawn = [type(record) for record in program.metafile().records[:-1]]
+    assert any(kinds[start : start + len(drawn)] == drawn for start in range(len(kinds)))
+
+
+def test_the_closing_transfer_after_a_changed_state_is_written_once():
+    recorder = Recorder(dual=True, as_windows=True)
+    recorder.fill_rectangle(RED, (10, 10, 50, 40))
+    with recorder.get_dc() as dc:
+        dc.set_rop2(7)
+        dc.set_viewport_origin(3, 3)
+    kinds = [type(record) for record in recorder.metafile().records]
+    assert kinds.count(emf.fixed.SetICMMode) == 2  # For the rectangle and for the transfer.
+    assert kinds.count(emf.fixed.SaveDC) == kinds.count(emf.fixed.RestoreDC) == 2
+    assert kinds.count(emf.bitmaps.BitBlt) == 1
+
+
+def test_a_frame_that_ends_at_a_whole_pixel_reaches_no_further():
+    assert frame_pixels((0, 0, 3220, 3220), (1000, 1000), (200, 200)) == (0, 0, 162, 162)  # The last one included.
 
 
 def test_a_recorder_makes_both_drawings():
@@ -831,6 +866,39 @@ def test_what_is_half_transparent_is_the_same_in_both_halves(draw, side):
     assert sum(levels[40:]) < 0.05 * side * side
 
 
+def opaque_with(shadow):
+    """An image of 100 by 100 pixels, opaque at the left, and those of ``shadow`` half transparent."""
+    pixels = [0xFF0000FF if x < 60 else 0 for _ in range(100) for x in range(100)]
+    for x, y in shadow:
+        pixels[100 * y + x] = 0x80000000
+    return Bitmap.create(100, 100, PixelFormat.ARGB_32BPP, struct.pack("<10000I", *pixels))
+
+
+def test_a_small_shadow_beside_much_that_is_opaque_is_blended():
+    recorder = small_recorder()
+    recorder.draw_image(opaque_with((x, y) for x in range(70, 80) for y in range(20, 40)), (0, 0, 100, 100))
+    (shadow,) = blends(recorder)
+    assert (shadow.x, shadow.y) == pytest.approx((70, 20), abs=1)
+    assert (shadow.width, shadow.height) == pytest.approx((10, 20), abs=2)
+    assert stored(recorder)
+    halves = [Image.frombytes("RGB", (100, 100), data).crop((72, 22, 78, 38)) for data in pictures(recorder)]
+    assert max(high for _, high in ImageChops.difference(*halves).getextrema()) <= 3
+
+
+def test_smoothed_edges_are_not_blended():
+    recorder = small_recorder()
+    recorder.draw_image(opaque_with((x, y) for x in (60, 61) for y in range(100)), (0, 0, 100, 100))
+    assert stored(recorder) and not blends(recorder)
+
+
+def test_shadows_that_are_far_apart_are_stored_without_what_is_between_them():
+    shadow = [(x + corner, y + corner) for corner in (0, 90) for x in range(5) for y in range(5)]
+    recorder = small_recorder()
+    recorder.draw_image(opaque_with(shadow), (0, 0, 100, 100))
+    assert len(blends(recorder)) == 2
+    assert sum(len(record.to_bytes()) for record in blends(recorder)) < 1000
+
+
 def test_windows_own_records_have_no_blended_ones():
     recorder = Recorder()
     recorder.fill_ellipse(HALF, (10, 10, 80, 60))
@@ -1081,6 +1149,16 @@ def test_thin_dashes_are_at_most_a_pixel_apart_in_both_halves(draw):
     for image, other in (images, images[::-1]):
         assert ImageChops.invert(image).getbbox()
         assert ImageChops.lighter(image, other.filter(ImageFilter.MinFilter(3))).tobytes() == image.tobytes()
+
+
+@pytest.mark.parametrize("width", [1.0, 1.5, 1.9])
+@pytest.mark.parametrize("scale", [(20, 1), (1, 20), (1.9, 1)])
+def test_a_thin_pen_is_as_uneven_as_the_scale(scale, width):
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.scale_world_transform(*scale)
+    corners = (10, 20), (50, 20), (50, 80), (10, 40)
+    recorder.draw_lines(Pen(width, SolidBrush(RED)), [(x / scale[0], y / scale[1]) for x, y in corners])
+    assert apart(recorder) < 5
 
 
 def test_a_thin_dashed_pen_keeps_its_width_under_a_scale():

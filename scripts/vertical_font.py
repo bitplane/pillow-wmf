@@ -23,6 +23,8 @@ OUTLINES = f"{VERTICAL} Outlines"
 OVER, OVER_CURVED = "Pillow WMF Over", "Pillow WMF Curved Over"
 LARGE, INSIDE = "Pillow WMF Large Box", "Pillow WMF Inside Box"
 LATIN_FIRST, JAPANESE_ONLY = f"{VERTICAL} Latin", f"{VERTICAL} Japanese"
+LOW_CELL = f"{VERTICAL} Low"
+BACK, LISTED, CODED = (f"{VERTICAL} {name}" for name in ("Back", "Listed", "Coded"))
 LATIN, JAPANESE, KOREAN = (1 << bit for bit in (0, 17, 19))
 # The numbers of glyphs of one byte.
 PADDED = 256
@@ -154,17 +156,34 @@ OUTLINE_METRICS = {
 }
 
 
-def outlines_font_bytes(family=OUTLINES, **metrics):
+def outlines_font_bytes(family=OUTLINES, *, glyphs=OUTLINE_GLYPHS, features=OUTLINE_FEATURES, **metrics):
     return font_bytes(
         family,
-        OUTLINE_GLYPHS,
-        OUTLINE_FEATURES,
+        glyphs,
+        features,
         pages=LATIN | JAPANESE,
         strikeout=(280, 50),
         cells={"ideograph": (940, 220), "kana": (800, 640), "comma.vert": (700, 40), "C.side": (700, 100)},
         cff=True,
         **(OUTLINE_METRICS | metrics),
     )
+
+
+# The replacements of fonts like the one above: a glyph by the one before it, two glyphs by ones a different number
+# before them, and a glyph by one after it that has a character of its own. Windows loads none with several lookups.
+REPLACED = {
+    BACK: (("C.side", "C"), "sub C by C.side;"),
+    LISTED: (("C.side", "C", "comma.vert", "A", "comma"), "sub C by C.side; sub comma by comma.vert;"),
+    CODED: ((), "sub A by C;"),
+}
+
+
+def replaced_font_bytes(family):
+    first, rules = REPLACED[family]
+    names = [".notdef", "space", *first]
+    names += [name for name in OUTLINE_GLYPHS if name not in names]
+    features = OUTLINE_FEATURES[: OUTLINE_FEATURES.index("feature")] + f"feature vrt2 {{ {rules} }} vrt2;"
+    return outlines_font_bytes(family, glyphs={name: OUTLINE_GLYPHS[name] for name in names}, features=features)
 
 
 def overhanging_font_bytes(family, *, curved, tags=("vert", "vrt2"), heights=True):
@@ -279,6 +298,11 @@ FILES = {
     "vertical.ttf": lambda: vertical_font_bytes(),
     "vertical-bare.ttf": lambda: vertical_font_bytes(BARE, features="", heights=False),
     "vertical-outlines.otf": outlines_font_bytes,
+    "vertical-back.otf": partial(replaced_font_bytes, BACK),
+    "vertical-listed.otf": partial(replaced_font_bytes, LISTED),
+    "vertical-coded.otf": partial(replaced_font_bytes, CODED),
+    # Its cell is 650 units high, less than the em.
+    "vertical-low.otf": partial(outlines_font_bytes, LOW_CELL, windows=(500, 150)),
     "vertical-over.ttf": partial(overhanging_font_bytes, OVER, curved=False),
     "vertical-over.otf": partial(overhanging_font_bytes, OVER_CURVED, curved=True),
     "vertical-large-box.otf": partial(boxed_font_bytes, LARGE, LARGE_BOX, **TYPICAL),

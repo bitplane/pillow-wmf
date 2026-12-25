@@ -59,6 +59,7 @@ from .coordinates import Coordinates, Device
 from .dib import read_packed_dib, read_wmf_dib
 from .drawing import DrawImage, DrawImagePoints
 from .dual_bitmaps import Rows
+from .dual_refusals import NoRecords
 from .fixed import EndContainer, GetDC, Restore, StrokeFillPath
 from .gdi_records import GdiRecords
 from .graphics import Graphics
@@ -96,7 +97,7 @@ THINNEST = 2  # GDI has no transform to a rectangle of a single pixel, and would
 
 
 def unknown(what: str) -> UnsupportedOperation:
-    return UnsupportedOperation(f"No GDI records for a dual file yet: a metafile {what} drawn as an image")
+    return NoRecords(f"a metafile {what} drawn as an image")
 
 
 def with_file(record: CreateColorSpace | CreateColorSpaceW) -> CreateColorSpace | CreateColorSpaceW:
@@ -272,8 +273,7 @@ class _Records(_Replayed, GdiRecords):
         self.invoke(
             index, kind, "intersect_clip_rect", {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
         )
-        fields = ("x", "y", "color", "mode")
-        self.invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
+        self._flood(index, kind, record)
         self.invoke(index, kind, "restore_dc", {"saved_dc": -1})
 
     def translate(self, record):

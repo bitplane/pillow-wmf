@@ -6,11 +6,14 @@ Converts the compact EMFs of ``wmf_conversion_cases.py`` and the EMF sheets of
 * ``screen-MODE``: with the screen as reference device, for each mapping mode;
 * ``memory``, ``printer``: MM_ANISOTROPIC with another reference device;
 * ``flag-BIT``: with one more bit set in the argument of the mapping mode;
-* ``plus-FLAGS``: GDI+'s EmfToWmfBits, by its flags.
+* ``plus-FLAGS``: GDI+'s EmfToWmfBits, by its flags;
+* ``limits``: like ``screen-8``, with the cases of ``wmf_conversion_limits.py`` instead.
 
 The comments that hold the EMF itself are taken out of all but ``screen-8`` of
 the compact cases, once they are found to hold it unchanged. ``index.json`` has
 the devices, and for each conversion [size, GetLastError, comments].
+
+With ``--limits`` only that kind runs, and the pictures of the texts that go with it are drawn.
 
 Each kind runs in its own process, begun again after an EMF that ends it.
 """
@@ -26,8 +29,9 @@ import zipfile
 from ctypes import wintypes
 from pathlib import Path
 
-from windows_wmf_render import bind, check, module_versions, private_fonts
+from windows_wmf_render import bind, check, module_versions, private_fonts, render_emf, render_wmf
 from wmf_conversion_cases import cases
+from wmf_conversion_limits import SIZE, limits, played
 
 ROOT = Path(__file__).resolve().parent.parent
 FONTS = ROOT / "test" / "fonts"
@@ -67,6 +71,9 @@ def split_comments(wmf):
 
 
 def sources(kind):
+    if kind == "limits":
+        yield from limits()
+        return
     yield from cases()
     if kind in SHEET_KINDS:
         for path in sorted((ROOT / "test" / "compatibility" / "emf").glob("*.emf")):
@@ -182,25 +189,47 @@ def run(kind, output, seconds):
     return {"device": device, "results": results}
 
 
+def fonts():
+    paths = [path for suffix in ("ttf", "otf", "fon") for path in sorted(FONTS.glob(f"*.{suffix}"))]
+    return [*paths, ROOT / "src" / "pillow_wmf" / "fonts" / "liberation" / "LiberationSans-Regular.ttf"]
+
+
+def draw(output):
+    """Pictures of the texts as Windows plays them, from the fonts of the tests alone."""
+    output.mkdir(exist_ok=True)
+    with private_fonts(fonts()):
+        for name, source in played():
+            render = render_wmf if name.endswith(".wmf") else render_emf
+            try:
+                image = render(source, *SIZE)
+            except OSError as error:
+                print(f"{name}: refused: {error}")
+                continue
+            image.save(output / f"{name}.png")
+            ground = image.point(lambda level: 255 * (level < 255)).convert("L").getbbox()
+            print(f"{name}: {ground}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=Path("wmf-conversion"))
+    parser.add_argument("--limits", action="store_true")
     parser.add_argument("--worker")
     parser.add_argument("--start", type=int, default=0)
     options = parser.parse_args()
     if options.worker:
-        fonts = [path for suffix in ("ttf", "otf", "fon") for path in sorted(FONTS.glob(f"*.{suffix}"))]
-        fonts.append(ROOT / "src" / "pillow_wmf" / "fonts" / "liberation" / "LiberationSans-Regular.ttf")
-        with private_fonts(fonts):
+        with private_fonts(fonts()):
             convert_all(options.worker, options.start, options.output / f"{options.worker}.lines")
         return
     options.output.mkdir(parents=True, exist_ok=True)
     print(f"Windows WMF conversion probe: {platform.platform()}")
     print(f"Module versions: {module_versions()}")
     index = {}
-    for kind in KINDS:
+    for kind in ["limits"] if options.limits else KINDS:
         index[kind] = run(kind, options.output, 180)
         (options.output / "index.json").write_text(json.dumps(index))
+    if options.limits:
+        draw(options.output / "played")
 
 
 if __name__ == "__main__":

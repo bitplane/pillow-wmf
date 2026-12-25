@@ -1,5 +1,7 @@
 """An EMF recording device context, without the records of its drawings."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import lru_cache
 
@@ -136,6 +138,16 @@ class RecorderBase(TraceContext):
             self.records.append(record)
         return self._as_windows
 
+    @contextmanager
+    def trial(self) -> Iterator[None]:
+        """Take back what is recorded within, once its records and the bounds have been read."""
+        count, state, saved = len(self.records), self._state, list(self._saved)
+        try:
+            yield
+        finally:
+            del self.records[count:]
+            self._state, self._saved[:] = state, saved
+
     def prepare(self, call: Call):
         token = super().prepare(call)
         state = self._state.snapshot()
@@ -204,14 +216,9 @@ class RecorderBase(TraceContext):
         if entry.create is None:
             return STOCK_OBJECT, entry  # GDI writes the first stock object for one that it cannot write.
         if entry.slot is None:
-            free, capacity = list(state.file.free), state.file.capacity
-            if free:
-                slot = free.pop()
-            else:
-                slot, capacity = capacity, capacity + 1
+            slot, file = state.file.slot_taken()
             entry = replace(entry, slot=slot)
-            objects = state.file.objects | {handle.serial: entry}
-            state.file = replace(state.file, objects=objects, free=tuple(free), capacity=capacity)
+            state.file = replace(file, objects=file.objects | {handle.serial: entry})
             record = entry.create(slot)
             if isinstance(record, variable.CreatePalette):
                 self._collect(state, record.entries)

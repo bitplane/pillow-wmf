@@ -45,7 +45,12 @@ def pixels_across(points) -> Rect | None:
 
 def pixels_between(points) -> Rect | None:
     """The pixels whose corners lie between 28.4 points, the far edges left out."""
-    left, top, right, bottom = ((edge + 15) >> 4 for edge in box_around(points))
+    return pixels_within(tuple((edge + 15) >> 4 for edge in box_around(points)))
+
+
+def pixels_within(edges: Rect) -> Rect | None:
+    """The pixels between the edges of a box, the far edges left out."""
+    left, top, right, bottom = edges
     return (left, top, right - 1, bottom - 1) if left < right and top < bottom else None
 
 
@@ -69,18 +74,23 @@ def device_pixel(state: RecordingState, x: int, y: int) -> tuple[int, int]:
     return pixel_at(state.mapping.device_point(x, y))
 
 
+def exact_box(state: RecordingState, points) -> Rect:
+    """The pixels that the exact 28.4 positions of logical points lie across."""
+    return pixels_across(wrapped_point(state.mapping.fixed_point(x, y)) for x, y in points)
+
+
 def device_box(state: RecordingState, points) -> Rect | None:
     """The device pixels points cover; under rotation or shear in
     GM_ADVANCED, the pixels their exact 28.4 positions lie across."""
     if state.mapping.rotated and state.mapping.graphics_mode == GM_ADVANCED:
-        return pixels_across(wrapped_point(state.mapping.fixed_point(x, y)) for x, y in points)
+        return exact_box(state, points)
     return box_around(device_pixel(state, x, y) for x, y in points)
 
 
 def path_box(state: RecordingState, points) -> Rect | None:
     """The pixels of lines through logical points, which GM_ADVANCED never rounds to whole ones."""
     if state.mapping.graphics_mode == GM_ADVANCED:
-        return pixels_across(wrapped_point(state.mapping.fixed_point(x, y)) for x, y in points)
+        return exact_box(state, points)
     return device_box(state, points)
 
 
@@ -168,7 +178,7 @@ def stroked_box(state: RecordingState, box: Rect | None, *, frame: bool = False,
     if (box is None and not fixed_points) or state.recording_path:
         return None
     reach = state.extent(frame=frame)
-    corners = [*(point for point in fixed_points)]
+    corners = [*fixed_points]
     if box is not None:
         corners += [(box[0] * 16, box[1] * 16), (box[2] * 16, box[3] * 16)]
     if reach == (0, 0):
@@ -181,7 +191,7 @@ def stroked_box(state: RecordingState, box: Rect | None, *, frame: bool = False,
 
 def strokes_wide(state: RecordingState) -> bool:
     """Whether lines reach past their figure. A path's are measured before the pen strokes them."""
-    return not state.recording_path and state.extent() != (0, 0)
+    return not state.recording_path and state.wide_pen
 
 
 def line_start(state: RecordingState, *, line=False) -> tuple[tuple, tuple, tuple]:
@@ -207,7 +217,7 @@ def line_start(state: RecordingState, *, line=False) -> tuple[tuple, tuple, tupl
 def line_box(state: RecordingState, points, start=((), (), ())) -> Rect | None:
     """The stroked device box of lines or curves through logical points.
 
-    ``start`` is what ``_start`` gives of the current position. In
+    ``start`` is what ``line_start`` gives of the current position. In
     GM_ADVANCED a wide stroke reaches out from the exact 28.4 points.
     """
     logical, exact, pixels = start
