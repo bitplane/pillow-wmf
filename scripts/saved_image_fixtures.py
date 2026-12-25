@@ -6,6 +6,7 @@ profile in which red and blue change places, which is to change nothing, and wit
 
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from colour_space_fixtures import profile
 from PIL import Image
@@ -62,9 +63,11 @@ def emf_cases():
         yield f"saved-image-{name}", saved_emf(image)
     _, image = next(images())
     yield "saved-image-profile", saved_emf(image, icc_profile=profile(), description=("pillow-wmf", "Swapped"))
-    layers = (
-        saved_emf(squares(), icc_profile=profile()),
-        saved_emf(translucent()),
-        saved_emf(translucent(), icc_profile=profile()),
-    )
+    # With the masks that Windows writes too, which LibreOffice takes for an opaque bitmap.
+    with patch("pillow_wmf.emf.recorder_bitmaps.without_masks", lambda *bitmap: bitmap):
+        layers = (
+            saved_emf(squares(), icc_profile=profile()),
+            saved_emf(translucent()),
+            saved_emf(translucent(), icc_profile=profile()),
+        )
     yield "saved-image-alpha", stacked(*layers)
