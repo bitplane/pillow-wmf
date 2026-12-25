@@ -14,7 +14,7 @@ from struct import pack
 from .. import emf, wmf
 from ..binary import FormatError, Limits, ResourceLimitError
 from ..bitmap import RejectedBitmap, decode_dib, encode_dib24
-from ..constants import BS_HATCHED, BS_PATTERN, BS_SOLID, R2_BLACK, R2_WHITE, SRCCOPY, STOCK_OBJECT
+from ..constants import BS_HATCHED, BS_PATTERN, BS_SOLID, SRCCOPY, STOCK_OBJECT
 from ..dib_header import Compression, DIBHeader, row_bytes
 from ..emf import bitmaps, system, variable
 from ..emf import fixed as gdi
@@ -32,44 +32,40 @@ from ..wmf import fixed as wmf_fixed
 from ..wmf import variable as wmf_variable
 from ..wmf.embedded import is_chunk
 from . import drawing, fixed
-from .brushes import BlendColors
+from .brushes import BlendColors, Brush
 from .constants import MetafileType, UnitType
 from .image_files import image_size, recorded_image
 from .image_geometry import units_to_pixels
 from .images import PLACEABLE_HEADER_SIZE, Bitmap, Image, MetafileImage
 from .interpreter import comment_data, interpreted
 from .objects import GraphicsObject
-from .pixels import UnreadableImage
+from .pens import Pen
+from .pixels import UnreadableImage, premultiply, unpremultiplied
 from .png_files import write_png
 from .stream import ObjectAssembler, Payload
 from .system import Header, Object, SerializableObject
 from .validation import file_header
 
 OPAQUE = 0xFF000000
-KEEPS_DESTINATION = 0xAA
-FILLS = {0x00: 0, 0xFF: 0xFFFFFF}  # The raster operations that need no brush, by their middle bytes.
-PIXEL_ALPHA = 1  # Of the format of a blend, its last byte.
 DEEPEST = 16  # Metafiles within metafiles.
 PIXELS = UnitType.WORLD, UnitType.DISPLAY, UnitType.PIXEL
 INFO_SIZE = 40
+ALPHA_STAYS = 0.0, 0.0, 0.0, 1.0, 0.0  # A row or a column of a matrix.
+KINDS = "bitmaps", "brushes", "pens", "texts"
 FORMAT = SIGNATURE, VERSION  # Of a metafile in a comment.
 DIRECT = 24, 32  # Bits of a pixel whose channels are bytes.
 RUNS = Compression.RLE4, Compression.RLE8
-WHITE_BRUSH, BLACK_PEN = STOCK_OBJECT, STOCK_OBJECT | 7
-# The colours of stock objects, as COLORREFs. The last two are the brush and the pen that a program can colour.
+# The colours of stock brushes, as COLORREFs. The last one is the brush that a program can colour.
 STOCK_BRUSHES = {0: 0xFFFFFF, 1: 0xC0C0C0, 2: 0x808080, 3: 0x404040, 4: 0, 18: 0xFFFFFF}
-STOCK_PENS = {6: 0xFFFFFF, 7: 0, 19: 0}
+WHITE_PEN = 6
+SRCPAINT = 0x00EE0086
+# GDI+ leaves the bitmaps of these as they are, as it does those of SetDibToDev and the colours of gradients.
+KEPT = bitmaps.AlphaBlend, bitmaps.TransparentBlt, bitmaps.MaskBlt, bitmaps.PlgBlt, bitmaps.SetDIBitsToDevice
 COLORS = {"color", "foreground", "background", "center_color", "clamp_color"}
-WMF_OBJECTS = {
-    wmf_fixed.SelectObject: ("object_index",),
-    wmf_fixed.DeleteObject: ("object_index",),
-    wmf_fixed.SelectPalette: ("palette",),
-    wmf_fixed.SelectClipRegion: ("region",),
-    wmf_fixed.PaintRegion: ("region",),
-    wmf_fixed.InvertRegion: ("region",),
-    wmf_fixed.FillRegion: ("region", "brush"),
-    wmf_fixed.FrameRegion: ("region", "brush"),
-}
+COLORED = (
+    ((gdi.CreatePen, wmf_fixed.CreatePenIndirect), "pens"),
+    ((gdi.SetTextColor, wmf_fixed.SetTextColor), "texts"),
+)
 
 
 def in_pixels(source, unit: int, before: Bitmap) -> tuple[tuple[float, float, float, float], int]:
@@ -85,35 +81,84 @@ def _level(value: float) -> int:
     return min(max(floor(value + 0.5), 0), 255)
 
 
+def _with_matrix(matrix: tuple[float, ...], values: tuple[int, ...]) -> tuple[int, ...]:
+    """GDI+ adds products that it has cut to 16 bits after the point, so a half can go down."""
+    values = *values, 255
+    return tuple(
+        min(
+            max(
+                sum(floor(value * matrix[5 * row + column] * 65536) for row, value in enumerate(values)) + 32768 >> 16,
+                0,
+            ),
+            255,
+        )
+        for column in range(4)
+    )
+
+
+def _matrix(name: str, matrix) -> tuple[float, ...]:
+    matrix = tuple(map(float32, matrix))
+    if len(matrix) != 25 or not all(abs(value) < float("inf") for value in matrix):
+        raise ValueError(f"{name} must have 25 finite numbers")
+    return matrix
+
+
+def _rounded(row: bytes) -> bytes:
+    """Straight pixels as they are after being premultiplied."""
+    if row[3::4].count(255) * 4 == len(row):
+        return row
+    row = premultiply(row)
+    return b"".join(unpremultiplied(row[at : at + 4]) for at in range(0, len(row), 4))
+
+
 @dataclass(frozen=True)
 class Recoloring:
-    """One change to the colours of an image, which are 0xAARRGGBB.
+    """Changes to the colours of an image, which are 0xAARRGGBB. GDI+ makes them in this order:
 
-    ``matrix`` has five rows of five numbers, one after the other: what red,
-    green, blue, alpha and the constant 1 add to each of them. ``gamma`` is an
-    exponent. ``color_key`` makes the colours between two others transparent,
-    and ``remap`` has pairs of an old colour and a new one.
+    ``remap`` has pairs of an old colour and a new one. ``color_key`` makes the
+    colours between two others transparent. ``matrix`` has five rows of five
+    numbers, one after the other: what red, green, blue, alpha and the constant
+    1 add to each of them. With ``keep_grays`` the colours whose red, green and
+    blue are equal don't get it, and with ``gray_matrix`` they become opaque and
+    get that one. ``gamma`` is an exponent. ``threshold``, from 0 to 1, leaves
+    of each channel but alpha only whether it reaches this part of its range.
+
+    The records of a metafile can have changes of their own by what they draw:
+    ``bitmaps``, ``brushes``, ``pens`` and ``texts``. Those count instead of
+    the others and not after them, so ``Recoloring()`` keeps the old colours.
+    GDI+ takes the text of EMF+ for its brush.
     """
 
     matrix: tuple[float, ...] | None = None
     gamma: float | None = None
     color_key: tuple[int, int] | None = None
     remap: tuple[tuple[int, int], ...] | None = None
+    threshold: float | None = None
+    keep_grays: bool = False
+    gray_matrix: tuple[float, ...] | None = None
+    bitmaps: "Recoloring | None" = None
+    brushes: "Recoloring | None" = None
+    pens: "Recoloring | None" = None
+    texts: "Recoloring | None" = None
 
     def __post_init__(self):
-        given = [name for name, value in vars(self).items() if value is not None]
-        if len(given) != 1:
-            if given:
-                raise UnsupportedOperation(
-                    f"recolor: it is not known in which order GDI+ applies {' and '.join(given)}; give one of them"
-                )
-            raise ValueError("Recoloring needs a matrix, a gamma, a color_key or a remap")
-        if self.matrix is not None:
-            object.__setattr__(self, "matrix", tuple(map(float32, self.matrix)))
-            if len(self.matrix) != 25 or not all(abs(value) < float("inf") for value in self.matrix):
-                raise ValueError("matrix must have 25 finite numbers")
+        for name in ("matrix", "gray_matrix"):
+            if (value := getattr(self, name)) is not None:
+                object.__setattr__(self, name, _matrix(name, value))
+        if self.keep_grays or self.gray_matrix is not None:
+            if self.matrix is None:
+                raise ValueError("keep_grays and gray_matrix need a matrix for the other colours")
+            if self.keep_grays and self.gray_matrix is not None:
+                raise ValueError("The grays have a gray_matrix or stay")
+        if self.gray_matrix is not None and (self.gray_matrix[3::5], self.gray_matrix[15:20]) != (
+            ALPHA_STAYS,
+            ALPHA_STAYS,
+        ):
+            raise UnsupportedOperation("recolor: a gray_matrix that uses alpha or changes it")
         if self.gamma is not None and not 0 < self.gamma < float("inf"):
             raise ValueError("gamma must be positive")
+        if self.threshold is not None and not 0 <= self.threshold <= 1:
+            raise ValueError("threshold must be from 0 to 1")
         colors = []
         if self.color_key is not None:
             object.__setattr__(self, "color_key", tuple(self.color_key))
@@ -127,29 +172,49 @@ class Recoloring:
             colors += (color for pair in self.remap for color in pair)
         if not all(isinstance(color, int) and 0 <= color <= 0xFFFFFFFF for color in colors):
             raise ValueError("Colours are integers, 0xAARRGGBB")
+        for name in KINDS:
+            change = getattr(self, name)
+            if change is not None and (not isinstance(change, Recoloring) or change.by_kind):
+                raise ValueError(f"{name} must be a Recoloring without others in it")
+
+    @property
+    def by_kind(self) -> bool:
+        return any(getattr(self, name) is not None for name in KINDS)
+
+    def of(self, kind: str) -> "Recoloring":
+        """What changes the bitmaps, brushes, pens or texts."""
+        change = getattr(self, kind)
+        return self if change is None else change
 
     def color(self, color: int) -> int:
         """What becomes of a colour."""
+        if self.remap is not None:
+            color = self._remapped.get(color, color)
         alpha, *channels = color.to_bytes(4, "big")
-        if self.matrix is not None:
-            values = *channels, alpha, 255
-            red, green, blue, alpha = (
-                _level(sum(value * self.matrix[5 * row + column] for row, value in enumerate(values)))
-                for column in range(4)
-            )
-            return int.from_bytes((alpha, red, green, blue), "big")
-        if self.gamma is not None:
-            return int.from_bytes((alpha, *(_level(255 * (level / 255) ** self.gamma) for level in channels)), "big")
         if self.color_key is not None:
             low, high = (key.to_bytes(4, "big")[1:] for key in self.color_key)
-            keyed = all(first <= level <= last for first, level, last in zip(low, channels, high, strict=True))
-            return color & 0xFFFFFF if keyed else color
-        return next((new for old, new in self.remap if old == color), color)
+            if all(first <= level <= last for first, level, last in zip(low, channels, high, strict=True)):
+                alpha = 0
+        gray = len(set(channels)) == 1
+        if gray and self.gray_matrix is not None:
+            *channels, alpha = _with_matrix(self.gray_matrix, (*channels, 255))
+        elif self.matrix is not None and not (gray and self.keep_grays):
+            *channels, alpha = _with_matrix(self.matrix, (*channels, alpha))
+        values = channels if self.gamma is None else [255 * (level / 255) ** self.gamma for level in channels]
+        if self.threshold is None:
+            channels = map(_level, values)
+        else:
+            channels = (255 * (float32(value / 255) >= float32(self.threshold)) for value in values)
+        return int.from_bytes((alpha, *channels), "big")
+
+    @cached_property
+    def _remapped(self) -> dict[int, int]:
+        return dict(reversed(self.remap))  # The first of two for the same colour counts.
 
     def image(self, image: Image, limits: Limits | None = None, depth: int = 0) -> Image:
         """The image with its new colours, or itself if it has none that change."""
         if isinstance(image, Bitmap):
-            return self._bitmap(image)
+            return self.of("bitmaps")._bitmap(image)
         if depth == DEEPEST:
             raise _too_deep()
         return _Metafiles(self, limits if limits is not None else Limits(), depth).image(image)
@@ -168,7 +233,8 @@ class Recoloring:
         convert = self._pixel
         return b"".join(convert(row[at : at + 4]) for at in range(0, len(row), 4))
 
-    def _bitmap(self, image: Bitmap) -> Bitmap:
+    def _bitmap(self, image: Bitmap, nested: bool = False) -> Bitmap:
+        """The image with new colours. GDI+ takes one within a metafile through premultiplied pixels, twice."""
         try:
             pixels = recorded_image(image)
         except UnreadableImage:
@@ -176,7 +242,10 @@ class Recoloring:
         if pixels.approximation is not None:
             raise UnsupportedOperation(f"recolor: {pixels.approximation}")
         before = [pixels.straight_row(y) for y in range(pixels.height)]
-        rows = [self.pixels(row) for row in before]
+        if nested:
+            rows = [_rounded(self.pixels(_rounded(row))) for row in before]
+        else:
+            rows = [self.pixels(row) for row in before]
         if rows == before:
             return image
         opaque = all(row[3::4].count(255) == pixels.width for row in rows)
@@ -204,13 +273,13 @@ class _Metafiles:
             # A metafile of the other kind in comments has the old colours, for programs that would take it instead.
             # An EMF can have one as well.
             kept = (record for record in file.records if not is_chunk(record))
-            records = self._with_wmf_defaults([self.record(record) for record in kept])
+            records = tuple(self.record(record) for record in kept)
             data = replace(file, records=records).to_bytes(canonical=True)
             return replace(image, data=data[PLACEABLE_HEADER_SIZE:], padding=None)
         header = file_header(file)
         if header is None:
             kept = (record for record in file.records if not _is_copy(record))
-            records = self._with_defaults([self.record(record) for record in kept], file.header.handle_count)
+            records = self._with_stock_brushes([self.record(record) for record in kept], file.header.handle_count)
         else:
             records = self._with_emf_plus(file, header)
             if header.dual:
@@ -243,8 +312,7 @@ class _Metafiles:
             records.append(variable.Comment(Payload(changed, payload.trailing).to_bytes()))
         if first is None:
             return records
-        # What the DC has at first counts from the first of its records on.
-        return [*records[:first], *self._with_defaults(records[first:], file.header.handle_count)]
+        return [*records[:first], *self._with_stock_brushes(records[first:], file.header.handle_count)]
 
     def emf_plus(self, record, objects: ObjectAssembler) -> Iterator:
         whole = objects.add(record)
@@ -267,74 +335,82 @@ class _Metafiles:
         if isinstance(known, Header) and known.dual:
             yield replace(known, dual=False)
         elif isinstance(known, fixed.Clear):
+            self.check_kind("clears")
             yield replace(known, color=self.change.color(known.color))
         elif isinstance(known, (drawing.DrawImage, drawing.DrawImagePoints)) and known.image in self.before:
             source, unit = in_pixels(known.source, known.unit, self.before[known.image])
             yield replace(known, source=source, unit=unit)
         elif getattr(known, "color_brush", False):
-            yield replace(known, brush=self.change.color(known.brush))
+            yield replace(known, brush=self.change.of("brushes").color(known.brush))
         else:
             yield record
 
-    def object(self, value: GraphicsObject) -> GraphicsObject:
+    def check_kind(self, name: str) -> None:
+        if self.change.by_kind:
+            raise UnsupportedOperation(
+                f"recolor: it is not known whether GDI+ changes {name} as brushes, pens or neither"
+            )
+
+    def object(self, value: GraphicsObject, change: Recoloring | None = None) -> GraphicsObject:
         """A brush, a pen, an image or attributes with new colours, and any other object as it is."""
-        if isinstance(value, Image):
+        if isinstance(value, MetafileImage):
+            self.check_kind("metafiles in others")
+        if change is None:
+            change = self.change.of(
+                "pens" if isinstance(value, Pen) else "brushes" if isinstance(value, Brush) else "bitmaps"
+            )
+        if isinstance(value, Bitmap):
+            return change._bitmap(value, nested=True)
+        if isinstance(value, MetafileImage):
             return self.change.image(value, self.limits, self.depth + 1)
         changes = {}
         for field in fields(value):
             item = getattr(value, field.name)
             if field.name in COLORS:
-                item = self.change.color(item)
+                item = change.color(item)
             elif field.name in ("colors", "surround_colors"):
-                item = tuple(map(self.change.color, item))
+                item = tuple(map(change.color, item))
             elif isinstance(item, BlendColors):
-                item = replace(item, colors=tuple(map(self.change.color, item.colors)))
+                item = replace(item, colors=tuple(map(change.color, item.colors)))
             elif isinstance(item, GraphicsObject):
-                item = self.object(item)
+                item = self.object(item, change)
             changes[field.name] = item
         return type(value)(**changes)
 
     # GDI
 
-    def rgb(self, red: int, green: int, blue: int) -> tuple[int, int, int]:
-        color = self.change.color(OPAQUE | red << 16 | green << 8 | blue)
-        if color < OPAQUE:
-            raise UnsupportedOperation(
-                "recolor: a colour in a record of GDI, which has no transparent ones, would become transparent"
-            )
+    def rgb(self, red: int, green: int, blue: int, kind: str = "bitmaps") -> tuple[int, int, int]:
+        """A colour of GDI has no alpha, so GDI+ drops that of the new one, and a colour key does nothing."""
+        color = self.change.of(kind).color(OPAQUE | red << 16 | green << 8 | blue)
         return color >> 16 & 0xFF, color >> 8 & 0xFF, color & 0xFF
 
-    def color(self, value: int) -> int:
+    def color(self, value: int, kind: str) -> int:
         """A COLORREF. One that names an entry of a palette with new colours stays."""
         color = logical_color(value)
         if isinstance(color, PaletteIndex) and self.selected:
             return value
         before = LogicalPalette.default().colorref(color)
-        after = self.rgb(*before)
+        after = self.rgb(*before, kind)
         return value if after == before else colorref(after)
 
     def entries(self, entries) -> tuple:
+        self.check_kind("palettes")
         return tuple((*self.rgb(*entry[:3]), entry[3]) for entry in entries)
 
     def record(self, record):
         """A record of either format with its new colours."""
-        fill = FILLS.get(rop >> 16 & 0xFF) if isinstance(rop := getattr(record, "rop", None), int) else None
-        if isinstance(record, (gdi.SetROP2, wmf_fixed.SetROP2)):
-            fill = {R2_BLACK: 0, R2_WHITE: 0xFFFFFF}.get(record.mode)
-        if fill is not None:
-            if self.color(fill) != fill:
-                raise UnsupportedOperation("recolor: a raster operation that fills with black or white itself")
-            return record
         if isinstance(record, (gdi.CreateBrushIndirect, wmf_fixed.CreateBrushIndirect)):
-            return replace(record, color=self.color(record.color)) if record.style in (BS_SOLID, BS_HATCHED) else record
+            return (
+                replace(record, color=self.color(record.color, "brushes"))
+                if record.style in (BS_SOLID, BS_HATCHED)
+                else record
+            )
         if isinstance(record, bitmaps.ExtCreatePen):
             if record.brush_style in (BS_SOLID, BS_HATCHED):
-                return replace(record, color=self.color(record.color))
+                return replace(record, color=self.color(record.color, "pens"))
             if record.brush_style == BS_PATTERN:
                 return record  # Its bitmap has the colours of the text and its background.
             return self.bitmap_record(record, record.color) if record.bitmap_size else record
-        if isinstance(record, variable.GradientFill):
-            return replace(record, vertices=tuple(map(self._vertex, record.vertices)))
         if isinstance(record, (variable.CreatePalette, variable.SetPaletteEntries)):
             return replace(record, entries=self.entries(record.entries))
         if isinstance(record, wmf_variable.PaletteRecord):
@@ -353,7 +429,7 @@ class _Metafiles:
             pass  # It has the colours of the text and its background.
         elif isinstance(record, bitmaps.BitmapRecord):
             return self.bitmap_record(record, record.usage)
-        elif isinstance(record, (wmf_bitmaps.Blit, wmf_bitmaps.StretchDib, wmf_bitmaps.SetDibToDev)):
+        elif isinstance(record, (wmf_bitmaps.Blit, wmf_bitmaps.StretchDib)):
             usage = getattr(record, "color_usage", 0)
             return self._wmf_bitmap(record, "source", usage, getattr(record, "rop", SRCCOPY))
         elif isinstance(record, wmf_variable.DibCreatePatternBrush) and (
@@ -363,7 +439,10 @@ class _Metafiles:
         elif isinstance(record, (wmf_variable.CreatePatternBrush, wmf_variable.DibCreatePatternBrush)):
             return self._wmf_bitmap(record, "bitmap", getattr(record, "color_usage", 0), SRCCOPY)
         elif isinstance(getattr(record, "color", None), int):
-            return replace(record, color=self.color(record.color))
+            kind = next((kind for types, kind in COLORED if isinstance(record, types)), None)
+            if kind is None:
+                self.check_kind("single pixels, floods and the background of text")
+            return replace(record, color=self.color(record.color, kind or "brushes"))
         return record
 
     def _embedded(self, record: variable.Comment) -> variable.Comment:
@@ -381,7 +460,7 @@ class _Metafiles:
             return record
         inner = _Metafiles(self.change, self.limits, self.depth + 1)
         records = [inner.record(old) for old in file.records if comment_data(old) is None]
-        records = inner._with_defaults(records, file.header.handle_count)
+        records = inner._with_stock_brushes(records, file.header.handle_count)
         data = replace(file, records=tuple(records)).to_bytes(canonical=True)
         start = 28 + 16
         head = pack(
@@ -389,16 +468,9 @@ class _Metafiles:
         )
         return variable.Comment(head + data)
 
-    def _vertex(self, vertex):
-        x, y, *channels, alpha = vertex
-        before = [channel >> 8 for channel in channels]
-        after = self.rgb(*before)
-        same = (channel if old == new else new << 8 for channel, old, new in zip(channels, before, after, strict=True))
-        return x, y, *same, alpha
-
     def bitmap_record(self, record, usage: int):
         """A record of an EMF with a bitmap, whose mask stays."""
-        if not record.bitmap_size or not record.bits_size:
+        if isinstance(record, KEPT) or not record.bitmap_size or not record.bits_size:
             return record
         try:
             info = record.bitmap_info
@@ -412,7 +484,8 @@ class _Metafiles:
         changed = self.dib(packed, usage)
         if changed == packed:
             return record
-        _check_transfer(record)
+        if _is_mask(packed, usage, getattr(record, "rop", SRCCOPY)):
+            return record
         if isinstance(record, (bitmaps.BitBlt, bitmaps.StretchBlt)) and _in_text_colors(packed, usage):
             if self.transformed:
                 raise UnsupportedOperation(
@@ -455,8 +528,8 @@ class _Metafiles:
         changed = self.dib(bitmap.data, usage)
         if changed == bitmap.data:
             return record
-        if uses_source(rop) and rop != SRCCOPY:
-            raise _mixed()
+        if _is_mask(bitmap.data, usage, rop):
+            return record
         if isinstance(record, wmf_bitmaps.Blit) and _in_text_colors(bitmap.data, usage):
             return record
         return replace(record, **{name: BitmapData("dib", changed)})
@@ -478,10 +551,10 @@ class _Metafiles:
         if header.compression == Compression.RGB and header.depth in DIRECT:
             start += 4 * header.colors
             return data[:start] + self._bits(data[start:], header)
+        if header.compression in (Compression.JPEG, Compression.PNG):
+            return data  # GDI+ leaves these as they are.
         if header.compression not in (Compression.RGB, Compression.BITFIELDS):
-            raise UnsupportedOperation(
-                "recolor: a bitmap in a record of GDI that holds a JPEG or PNG file or is in CMYK"
-            )
+            raise UnsupportedOperation("recolor: a bitmap in CMYK in a record of GDI")
         try:
             pixels = decode_dib(BitmapData("dib", data), max_pixels=DEFAULT_MAX_BITMAP_PIXELS)
         except (FormatError, RejectedBitmap) as error:
@@ -506,53 +579,29 @@ class _Metafiles:
             rows.append(row[end:])
         return b"".join(rows)
 
-    # What a device context has before any record says otherwise
+    def _with_stock_brushes(self, records: list, handles: int) -> list:
+        """Stock brushes can't change, so others take their place where a metafile selects them.
 
-    def _defaults(self) -> list[tuple[type, int, int]]:
-        """The colours of text and of its background that change, with the names of their calls."""
-        return [
-            (name, new)
-            for name, old in (("SetTextColor", 0), ("SetBkColor", 0xFFFFFF))
-            if (new := self.color(old)) != old
-        ]
-
-    def _with_defaults(self, records: list, handles: int) -> list:
-        """Stock objects can't change, so others take their place."""
-        named = {record.object_index for record in records if isinstance(record, gdi.SelectObject)}
-        made, places = [], {}
-        first = max(handles, emf.file.object_capacity(records), 1)
-        for stock in sorted({WHITE_BRUSH, BLACK_PEN, *(index for index in named if index & STOCK_OBJECT)}):
-            number, slot = stock & ~STOCK_OBJECT, first + len(places)
-            if (old := STOCK_BRUSHES.get(number, STOCK_PENS.get(number))) is None or (new := self.color(old)) == old:
-                continue
-            brush = number in STOCK_BRUSHES
-            made.append(gdi.CreateBrushIndirect(slot, 0, new, 0) if brush else gdi.CreatePen(slot, 0, 0, 0, new))
-            places[stock] = slot
-        made += (gdi.SelectObject(places[stock]) for stock in (WHITE_BRUSH, BLACK_PEN) if stock in places)
-        made += (getattr(gdi, name)(color) for name, color in self._defaults())
+        GDI+ leaves a black pen as it is, and all that a device context has before the metafile chooses.
+        """
+        selected = {record.object_index & ~STOCK_OBJECT for record in records if _selects_stock(record)}
+        if WHITE_PEN in selected and self.color(0xFFFFFF, "pens") != 0xFFFFFF:
+            raise UnsupportedOperation("recolor: it is not known whether GDI+ changes the white pen that GDI has")
+        first, made, places = max(handles, emf.file.object_capacity(records), 1), [], {}
+        for number in sorted(selected & STOCK_BRUSHES.keys()):
+            if (new := self.color(old := STOCK_BRUSHES[number], "brushes")) != old:
+                places[number | STOCK_OBJECT] = slot = first + len(places)
+                made.append(gdi.CreateBrushIndirect(slot, BS_SOLID, new, 0))
         return made + [
             replace(record, object_index=places.get(record.object_index, record.object_index))
-            if isinstance(record, gdi.SelectObject)
+            if _selects_stock(record)
             else record
             for record in records
         ]
 
-    def _with_wmf_defaults(self, records: list) -> tuple:
-        """A WMF numbers its objects by the first free place, so two more at its start move all others."""
-        made = [getattr(wmf_fixed, name)(color) for name, color in self._defaults()]
-        brush, pen = self.color(0xFFFFFF), self.color(0)
-        if (brush, pen) != (0xFFFFFF, 0):
-            made += (
-                wmf_fixed.CreateBrushIndirect(BS_SOLID, brush, 0),
-                wmf_fixed.SelectObject(0),
-                wmf_fixed.CreatePenIndirect(0, 0, 0, pen),
-                wmf_fixed.SelectObject(1),
-            )
-            records = [
-                replace(record, **{name: getattr(record, name) + 2 for name in WMF_OBJECTS.get(type(record), ())})
-                for record in records
-            ]
-        return *made, *records
+
+def _selects_stock(record) -> bool:
+    return isinstance(record, gdi.SelectObject) and bool(record.object_index & STOCK_OBJECT)
 
 
 def _is_copy(record) -> bool:
@@ -579,26 +628,16 @@ def _in_text_colors(data: bytes, usage: int) -> bool:
     return header.depth == 1 and _color_count(header) == 2 and usage == 0 and black_and_white
 
 
-def _mixed() -> UnsupportedOperation:
-    return UnsupportedOperation("recolor: a bitmap that a raster operation mixes with what is below it")
+def _is_mask(data: bytes, usage: int, rop: int) -> bool:
+    """Whether a raster operation adds a bitmap in black and white, which keeps its colours then."""
+    if not uses_source(rop) or rop == SRCCOPY or not _in_text_colors(data, usage):
+        return False
+    if rop != SRCPAINT:
+        raise UnsupportedOperation(
+            "recolor: a bitmap in black and white that a raster operation mixes with what is below it"
+        )
+    return True
 
 
 def _too_deep() -> UnsupportedOperation:
     return UnsupportedOperation("recolor: the metafiles in this one are too deep in each other")
-
-
-def _check_transfer(record) -> None:
-    """Refuse a transfer whose pixels can't change on their own."""
-    if isinstance(record, bitmaps.TransparentBlt):
-        raise UnsupportedOperation("recolor: a bitmap that is transparent in one of its colours")
-    if isinstance(record, bitmaps.AlphaBlend):
-        if record.blend >> 24 & PIXEL_ALPHA:
-            raise UnsupportedOperation("recolor: a bitmap that is blended by the alpha of its pixels")
-        return
-    rop = getattr(record, "rop", SRCCOPY)
-    if isinstance(record, bitmaps.MaskBlt):
-        mixed = rop & 0xFFFFFF != SRCCOPY or rop >> 24 not in (KEEPS_DESTINATION, SRCCOPY >> 16)
-    else:
-        mixed = uses_source(rop) and rop != SRCCOPY
-    if mixed:
-        raise _mixed()
