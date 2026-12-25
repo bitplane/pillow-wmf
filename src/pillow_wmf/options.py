@@ -3,11 +3,18 @@
 from .arguments import instance, integer, located, optional
 from .limits import Limits
 from .mapping import ReferenceDevice
-from .text import FontCollection
+
+
+def _fonts(value: object) -> None:
+    if value is not None:  # Else what has no text would load the font libraries.
+        from .text import FontCollection
+
+        instance({FontCollection: {}})(value)
+
 
 CHECKS = {
     "device": instance({ReferenceDevice: {}}),
-    "fonts": optional(instance({FontCollection: {}})),
+    "fonts": _fonts,
     "limits": optional(instance({Limits: {}})),
     "omissions": optional(instance({list: {}})),
     "page_width": optional(integer(32, signed=True)),
