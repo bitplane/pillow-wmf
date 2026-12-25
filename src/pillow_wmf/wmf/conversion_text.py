@@ -34,7 +34,7 @@ from ..raster import RasterContext
 from ..text_layout import TextLayout
 from ..text_preparation import TurnedRectangle
 from . import fixed, variable
-from .conversion_letters import DRIFT, Letters, clip_to, codepage, pen, whole_point
+from .conversion_letters import DRIFT, Letters, Run, clip_to, codepage, pen, whole_point
 from .conversion_reach import COARSE, LEAST, MOST, reached
 from .conversion_units import LARGEST_CLIP
 from .similar_characters import similar_characters
@@ -107,7 +107,7 @@ class Texts:
 
     def write(self, a):
         """Write a text whose letters are where the EMF has them, on a line that turns as its does."""
-        text, options = a["text"], a["options"] & ~ETO_IGNORELANGUAGE
+        text, options = a["text"], a["options"]
         state = self.dc.state.text_state
         layout = None
         try:
@@ -146,11 +146,8 @@ class Texts:
             else:  # The code page of OEM text is up to who plays the file, more than that of others.
                 form = replace(form, charset=0)
         self.dc.show_font(form)
-        lacked, order = self._lacked(text, page), 0
-        given = a["options"] & ETO_IGNORELANGUAGE and isinstance(text, UnicodeText) and len(text.text) > 1
-        if given and reorders(text.text, False):  # A WMF's player would order the letters as they are read.
-            lacked, order = range(len(text.text)), ETO_IGNORELANGUAGE
-        if lacked and not order and (charset := self.letters.charset_of_all(text.text, lacked)) is not None:
+        lacked = self._lacked(text, page)
+        if lacked and (charset := self.letters.charset_of_all(text.text, lacked)) is not None:
             page, lacked = codepage(charset), ()
             form = replace(form, charset=charset)
             self.dc.show_font(form)
@@ -163,7 +160,7 @@ class Texts:
         with self._ground(a, options, rectangle) as (options, box):
             runs, apart = (), ()
             if lacked:
-                runs = self._apart(a | {"x": x, "y": y, "options": options | order}, lacked, steps, form, along)
+                runs = self._apart(a | {"x": x, "y": y, "options": options}, lacked, steps, form, along)
                 apart = {place for run in runs for place in range(run.start, run.end)}
             data, steps = self._encoded(text, steps, page, apart)
             left, top = self.dc.places.at(x, y)
@@ -273,10 +270,11 @@ class Texts:
     def _apart(self, a, lacked, steps, form, along):
         """The runs of a text that are drawn apart from it, as the code page of its font lacks letters in them."""
         text, options = a["text"].text, a["options"]
-        reversed_reading = bool(options & ETO_RTLREADING or self.dc.state.text_state.alignment & TA_RTLREADING)
         pens = self.letters.pens(self._line(a["x"], a["y"], steps, along))
+        reads_right = options & ETO_RTLREADING or self.dc.state.text_state.alignment & TA_RTLREADING
+        whole = not options & ETO_IGNORELANGUAGE and reorders(text, bool(reads_right))
         runs = []
-        for run in self.letters.runs(text, lacked, reversed_reading):
+        for run in [Run(0, len(text), None)] if whole else self.letters.runs(text, lacked, options):
             part = slice(run.start, run.end)
             across, up = (sum(step[axis] for step in steps[: run.start]) for axis in (0, 1))
             data, spread = b"", steps[part]
