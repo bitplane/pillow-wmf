@@ -5,7 +5,7 @@ import struct
 from contextlib import contextmanager, nullcontext
 from dataclasses import fields, replace
 
-from ..constants import COLORONCOLOR, HALFTONE, SRCCOPY
+from ..constants import COLORONCOLOR, DEFAULT_GUI_FONT, HALFTONE, SRCCOPY
 from ..dib_header import Compression, with_fields
 from ..font_requests import OUT_TT_ONLY_PRECIS, STOCK_FONTS
 from ..numeric import float32 as single
@@ -17,7 +17,6 @@ from .constants import InterpolationMode
 from .dib import CMYK, CMYK_RLE4, CMYK_RLE8, Dib, table_size
 
 CLIP_STROKE_PRECIS = 2
-DEFAULT_GUI_FONT = 17
 PALETTEINDEX = 1  # The high byte of a COLORREF that names a palette entry.
 # GDI stretches bitmaps that become larger.
 MAX_SCALED_PIXELS = 0x7FFFFF

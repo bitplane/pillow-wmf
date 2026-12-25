@@ -24,12 +24,14 @@ from .constants import (
     BS_HATCHED,
     BS_NULL,
     BS_SOLID,
+    DEFAULT_PALETTE,
     DEVICE_DEFAULT_FONT,
     ETO_CLIPPED,
     ETO_OPAQUE,
     FLOODFILLBORDER,
     FLOODFILLSURFACE,
     GM_ADVANCED,
+    NULL_BRUSH,
     PS_NULL,
     PS_SOLID,
     R2_BLACK,
@@ -40,6 +42,7 @@ from .constants import (
     RGN_AND,
     RGN_COPY,
     RGN_DIFF,
+    STOCK_BRUSH_COLORS,
     STOCK_COLOR_SPACE,
     TA_UPDATECP,
     WINDING,
@@ -469,14 +472,13 @@ class RasterContext(ExecutionContext[DrawingState]):
     def _prepare_get_stock_object(self, a):
         """Stock brushes are ordinary objects; there is one of each pen and of the default palette."""
         index = a["index"]
-        brushes = {0: 0xFFFFFF, 1: 0xC0C0C0, 2: 0x808080, 3: 0x404040, 4: 0, 18: 0xFFFFFF}
-        if index in brushes:
-            return Brush(logical_color(brushes[index]), BS_SOLID)
-        if index == 5:
+        if index in STOCK_BRUSH_COLORS:
+            return Brush(logical_color(STOCK_BRUSH_COLORS[index]), BS_SOLID)
+        if index == NULL_BRUSH:
             return Brush((0, 0, 0), BS_NULL)
         if index in STOCK_PENS:
             return STOCK_PENS[index]
-        if index == 15:
+        if index == DEFAULT_PALETTE:
             if self._default_palette is None:
                 self._default_palette = LogicalPalette.default()
             return self._default_palette

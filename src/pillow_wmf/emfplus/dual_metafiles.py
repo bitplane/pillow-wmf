@@ -17,14 +17,19 @@ from ..binary import FormatError, Limits, ResourceLimitError
 from ..budget import charge_canvas
 from ..constants import (
     ALTERNATE,
+    BLACK_PEN,
     BLACKONWHITE,
     BS_HATCHED,
     BS_NULL,
     BS_SOLID,
     COLORONCOLOR,
+    DEFAULT_PALETTE,
+    DEVICE_DEFAULT_FONT,
     GM_ADVANCED,
     GM_COMPATIBLE,
     MM_ANISOTROPIC,
+    NULL_BRUSH,
+    NULL_PEN,
     OPAQUE,
     PS_GEOMETRIC,
     PS_INSIDEFRAME,
@@ -35,6 +40,7 @@ from ..constants import (
     SRCCOPY,
     STOCK_OBJECT,
     SYSTEM_FONT,
+    WHITE_BRUSH,
 )
 from ..dib_header import DIBHeader, row_bytes, with_fields
 from ..emf import Metafile, RecordType
@@ -90,9 +96,7 @@ from .wmf_records import WmfRecords
 from .writer import DRAWING
 
 # Those that GDI resets before it plays a file on another one's device context.
-RESET_OBJECTS = WHITE_BRUSH, BLACK_PEN, DEVICE_DEFAULT_FONT = 0, 7, 14
-DEFAULT_PALETTE = 15
-NULL_BRUSH, NULL_PEN = 5, 8
+RESET_OBJECTS = WHITE_BRUSH, BLACK_PEN, DEVICE_DEFAULT_FONT
 PALETTERGB = 0x02000000  # Black.
 FONT = true_type_stock_font(SYSTEM_FONT)
 # A LOGCOLORSPACE has its kind and its file at these places. GDI writes the file that it takes for sRGB.
