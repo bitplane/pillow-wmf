@@ -2035,5 +2035,23 @@
       "draw-escape": "fcd1c3615da8",
       "ext-escape": "fcd1c3615da8"
     }
+  },
+  "files": {
+    "emf-dib-malformed-extra-stretch_dib": "febcb068a095",
+    "emf-dib-malformed-set_dib_to_device": "a3b7ee274bee",
+    "emf-dib-malformed-stretch_blt": "b1c22a899361",
+    "emf-dib-malformed-stretch_dib": "b2bb0287965c",
+    "emf-dib-variants-unit": "7e8f80df2881",
+    "emf-palette-sources-unit": "9d679cf26d5c",
+    "emf-palettes-unit": "df7d23ab103b",
+    "emf-rle-bands-unit": "cbfe0cc2d458",
+    "emf-rle-cut-short-unit": "07e74989b16c",
+    "emf-scan-bands-unit": "45d8360cfb81",
+    "emf-scan-bands-up-2-5": "1dfc6433eae1",
+    "emfplus-get-dc-colors": "70d4828c711d",
+    "emfplus-get-dc-large-dibs": "99a0f3049480",
+    "emfplus-get-dc-palette-edges": "317501361a13",
+    "emfplus-images-bmp-cut-literals": "0d623b86602f",
+    "emfplus-images-bmp-gdi-runs": "dc57d6eb7d71"
   }
 }

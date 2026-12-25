@@ -3,11 +3,14 @@
 ``conversion.json`` holds what Windows wrote for the cases of ``scripts/wmf_conversion_cases.py``, as
 ``probe-windows-wmf-conversion.py`` kept it: the records of a few, and the start of the SHA-256 of the records of each,
 without the comments that hold the EMF. The kinds are a screen with MM_ANISOTROPIC (8), one with MM_LOMETRIC (2), and
-a printer. The cases that differ from Windows' are not in it.
+a printer. The cases that differ from Windows' are not in it. ``files`` has the same for some of the EMF files of the
+compatibility tests, on the first kind.
 """
 
 import json
 import re
+import struct
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -67,6 +70,23 @@ def test_the_records_are_those_of_windows(script, fonts, kind):
         if sha256(body).hexdigest()[:12] != digest:
             different.append(name)
     assert not different
+
+
+@pytest.mark.parametrize(("name", "digest"), NATIVE["files"].items())
+def test_the_records_of_whole_files_are_those_of_windows(fonts, name, digest):
+    metafile = Metafile.from_bytes((ROOT / f"test/compatibility/emf/{name}.emf").read_bytes())
+    found = wmf.from_emf(metafile, embed=False, as_windows=True, fonts=fonts)
+    assert sha256(b"".join(record.to_bytes() for record in found.records)).hexdigest()[:12] == digest
+
+
+@pytest.mark.parametrize("as_windows", [False, True])
+def test_a_bitmap_outside_its_record_ends_the_picture(make, script, as_windows):
+    info, bits = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 24, 0, 0, 0, 0, 0, 0), bytes(16)
+    record = script["blit"]("StretchBlt", 5, 5, 9, 9, 0xCC0020, 0, 0, info=info, bits=bits, tail=(2, 2))
+    outside = replace(record, bits_size=1 << 20)
+    shape = fixed.Rectangle(10, 20, 110, 70)
+    found = wmf.from_emf(make(shape, outside, shape), as_windows=as_windows, embed=False)
+    assert kinds(found).count(wmf_fixed.Rectangle) == 1
 
 
 @pytest.mark.parametrize(
