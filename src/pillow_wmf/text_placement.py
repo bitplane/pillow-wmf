@@ -723,8 +723,9 @@ class _Run:
             # A face that goes by whole pixels keeps the letters' own length.
             return -(-total // 65536)
         if self.measured and not self.device_run:
-            # A recording DC bounds the run by its rounded logical extent.
-            return ceil(self._logical(Fraction(total, 65536), down=self.quarters == 2) * scale)
+            # A recording DC bounds the run by its rounded logical extent, in 28.4.
+            extent = self._logical(Fraction(total, 65536), down=self.quarters == 2)
+            return ceil(Fraction(rounded(extent * scale * 16), 16))
         if self.device_run or not self.mixed_run:
             # The cell takes the rounded logical extent, in 28.4.
             return ceil(Fraction(rounded(rounded(unscaled(Fraction(total // 65536), scale)) * scale * 16), 16))
