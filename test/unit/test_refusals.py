@@ -129,11 +129,6 @@ REFUSALS = {
     ("emfplus/dual.py", "_text_color", "No GDI records for a dual file yet: text with a {}"): "#699",
     ("emfplus/dual.py", "Fallback._fill_region", "No GDI records for a dual file yet: an empty region"): "#699",
     ("emfplus/dual.py", "Fallback._paint", "No GDI records for a dual file yet: a brush that paints nothing"): "#699",
-    (
-        "emfplus/dual.py",
-        "Fallback._path_clip",
-        "No GDI records for a dual file yet: a clip of one path with curves or the winding rule",
-    ): "#699",
     ("emfplus/dual.py", "Fallback.draw", "No GDI records for a dual file yet: EMF+ {}"): "#699",
     (
         "emfplus/recorder.py",

@@ -44,15 +44,16 @@ from ..paint import uses_source
 from ..wmf.bitmaps import StretchDib
 from ..world import MWT_LEFTMULTIPLY
 from . import dib_scaling
-from .clipping import Clipping
+from .areas import Area
+from .clipping import Clipping, Shape
 from .constants import MetafileType
 from .coordinates import Coordinates, Device
 from .dib import read_packed_dib, read_wmf_dib
-from .drawing import DrawDriverString, DrawImage, DrawImagePoints, DrawString
-from .fixed import Clear, GetDC
+from .drawing import DrawImage, DrawImagePoints
+from .fixed import GetDC
 from .gdi_records import GdiRecords
 from .graphics import Graphics
-from .image_geometry import source_to_world
+from .image_geometry import bounding_box, pixels_around, reaches, source_to_world
 from .image_records import destination
 from .images import MetafileImage
 from .interpreter import comment_data
@@ -72,10 +73,9 @@ RESET_OBJECTS = WHITE_BRUSH, BLACK_PEN, DEVICE_DEFAULT_FONT = 0, 7, 14
 DEFAULT_PALETTE = 15
 NULL_PEN = 8
 PALETTERGB = 0x02000000  # Black.
-CLIP_STROKE_PRECIS = 2
-FONT = replace(true_type_stock_font(SYSTEM_FONT), clip_precision=CLIP_STROKE_PRECIS)
+FONT = true_type_stock_font(SYSTEM_FONT)
 # EMF+ records of which it isn't known what GDI+ makes in a metafile.
-UNKNOWN = {Clear, GetDC, DrawString, DrawDriverString, SerializableObject, MultiFormatStart}
+UNKNOWN = {SerializableObject, MultiFormatStart}
 
 
 def unknown(what: str) -> UnsupportedOperation:
@@ -117,6 +117,20 @@ class _Records(_Replayed, GdiRecords):
             metafile, recorder, strict=True, limits=limits, rect=rect, interpolation=dib_scaling.LEFT_TO_GDI
         )
         self.origin = rect[:2]
+        self.selected: dict[str, Handle] = {}  # The pen and the brush, if a record selects one.
+        self.saved: list[dict[str, Handle]] = []
+        self.left = 0  # How many saved states the end still finds.
+
+    def invoke(self, index, kind, name, arguments, *, fails=False):
+        done, result = super().invoke(index, kind, name, arguments, fails=fails)
+        if done and name == "select_object":
+            self.selected = self.selected | {arguments["handle"].kind: arguments["handle"]}
+        elif done and name == "save_dc":
+            self.saved.append(self.selected)
+        elif done and name == "restore_dc":
+            self.selected = self.saved[arguments["saved_dc"]]
+            del self.saved[arguments["saved_dc"] :]
+        return done, result
 
     def begin(self) -> bool:
         gdi = self.backend
@@ -147,8 +161,8 @@ class _Records(_Replayed, GdiRecords):
         self.begin()
         gdi.set_layout(0)
         gdi.set_brush_origin(*self.origin)
-        font = gdi.create_font(FONT)
-        gdi.select_object(font)
+        self.font = gdi.create_font(FONT)
+        gdi.select_object(self.font)
         box = frame_pixels(self.metafile.header)
         name = (self.metafile.header.description or "").encode("utf-16-le", "surrogatepass")
         begin = struct.pack("<II4iI", CommentIdentifier.PUBLIC, PublicComment.BEGINGROUP, *box, len(name) // 2)
@@ -161,9 +175,9 @@ class _Records(_Replayed, GdiRecords):
         for handle in self.slots:
             if isinstance(handle, Handle):
                 gdi.delete_object(handle)
-        gdi.restore_dc(-1)
+        gdi.restore_dc(-1 - self.left)
         gdi.select_object(gdi.get_stock_object(SYSTEM_FONT))
-        gdi.delete_object(font)
+        gdi.delete_object(self.font)
 
     def create_pen(self, index, record):
         return self.recolored(index, record)
@@ -343,27 +357,41 @@ class _Drawings(Player):
     """The EMF+ records of one, whose drawings are to be recorded."""
 
     def __init__(
-        self, metafile: Metafile, graphics: Graphics, limits: Limits, clip: Clipping, coordinates: Coordinates
+        self,
+        metafile: Metafile,
+        graphics: Graphics,
+        limits: Limits,
+        clip: Clipping,
+        coordinates: Coordinates,
+        gdi: _Records,
     ):
         super().__init__(metafile, graphics, strict=True, limits=limits)
+        self.gdi = gdi
         self.state = State(replace(coordinates, device=Device.of(self.header)), clip=clip.contain())
 
     def ignored(self, index: int, record: Record | UnknownRecord) -> None:
         raise unknown("with an EMF+ record that GDI+ refuses")
 
     def drawings(self) -> Iterator[Record]:
-        """Those that draw. ``state`` is what each is drawn in."""
+        """Those that draw, and GetDC, after which the GDI records play. ``state`` is what each is drawn in."""
         for index, record in enumerate(self.metafile.records):
             data = comment_data(record)
             if data is None:
+                if self.lent and not self.gdi.play_record(index, record):
+                    if record_type(record) != RecordType.EOF:
+                        raise unknown("whose playback fails")
+                    break
                 continue
             for item in self.effective(index, data):
                 if type(item) in UNKNOWN:
                     raise unknown(f"with EMF+ {item.kind.name}")
                 if item.kind in DRAWING:
                     yield item
-                else:
-                    self.play_emf_plus(index, item)
+                    continue
+                self.play_emf_plus(index, item)
+                if isinstance(item, GetDC):
+                    yield item
+        self.gdi.left = len(self.gdi.levels)
 
 
 class DualMetafile:
@@ -387,18 +415,15 @@ class DualMetafile:
         bounds, dpi = own_extent(image, self.metafile)
         # GDI+ writes this transform down, as if the program had multiplied it.
         area, self.matrix = source_to_world(record.source, destination(record), record.unit, dpi)
-        where = place(area, self.matrix, bounds, state.coordinates, state.clip, by_record=self.wmf)
+        self.clip, box = state.clip, bounding_box(self.matrix @ state.coordinates.matrix, area)
+        self.shown = reaches(box, self.clip.area.box) and self.clip.area.overlaps(pixels_around(box))
+        if not self.shown:
+            return
+        where = place(area, self.matrix, bounds, state.coordinates, state.clip, by_record=self.wmf, hidden=True)
         if where is None:
             raise unknown("of which nothing shows")
         if where.world is not None or where.bitmap is not None:
             raise unknown("that is turned or mirrored")
-        self.clip = state.clip
-        if self.clip.area.bands is not None or not self.clipped and not self.clip.area.unlimited:
-            raise unknown("within such a clip")
-        if self.clipped and self.clip.area.encloses(where.rect):
-            raise unknown("within such a clip")
-        if self.wmf and self.clipped:
-            raise unknown("with a placeable header, within a clip,")
         self.where, self.graphics, self.limits, self.area = where, graphics, limits, area
         self.emf_plus = not self.wmf and file_header(self.metafile) is not None
 
@@ -406,32 +431,41 @@ class DualMetafile:
     def clipped(self) -> bool:
         return not self.clip.area.unlimited
 
-    def record(self, recorder: Recorder, draw: Callable[[Iterable[Record], Player], bool]) -> None:
-        """Record it on a device context that is saved. ``draw`` gets its EMF+ drawings.
+    def record(
+        self,
+        recorder: Recorder,
+        draw: Callable[[Iterable[Record], Player], tuple[bool, Handle | None]],
+        limit: Callable[[Area, Shape | None], None],
+    ) -> None:
+        """Record it on a device context that is saved. ``draw`` gets its EMF+ drawings, and ``limit`` its clip.
 
-        They leave another state saved, unless none of them shows.
+        The drawings leave another state saved, unless none of them shows.
         """
-        saved = False
+        saved, font = False, None
         if not self.emf_plus:
             recorder.save_dc()
             recorder.set_icm_mode(1)
         if self.clipped:
             recorder.save_dc()
-            recorder.intersect_clip_rect(*self.clip.area.box)
+            limit(self.clip.area, None if self.emf_plus else self.clip.shape)
             recorder.set_meta_region()
         if self.wmf:
             bounds = tuple(map(rounded, self.area))
             _WmfRecords(self.metafile, recorder, self.limits, rect=self.where.rect, bounds=bounds).record()
+            if self.clipped:
+                recorder.restore_dc(-1)
             recorder.restore_dc(-1)
             return
         records = _Records(self.metafile, recorder, gdi_rectangle(self.where.rect), self.limits)
         with records.around():
             if self.emf_plus:
                 # They are drawn as if the metafile began at the origin, but within the clip, wherever it goes.
-                within = _Drawings(self.metafile, self.graphics, self.limits, self.clip, Coordinates())
-                saved = draw(within.drawings(), within)
+                within = _Drawings(self.metafile, self.graphics, self.limits, self.clip, Coordinates(), records)
+                saved, font = draw(within.drawings(), within)
             else:
                 records.play()
         if self.clipped:
             recorder.restore_dc(-1)
         recorder.restore_dc(-2 if saved else -1)
+        if font is not None:
+            recorder.delete_object(font)
