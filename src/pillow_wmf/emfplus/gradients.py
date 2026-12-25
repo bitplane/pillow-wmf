@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
 from itertools import accumulate
-from math import inf, pow
+from math import ceil, floor, inf, pow
 from struct import pack
 
 from ..budget import charge_bitmap_work
@@ -227,6 +227,26 @@ class LinearGradient:
         if ended and at % (self.mask + 1 << 7) == 0:
             at -= 1
         return self.colors[at >> 8 & self.mask]
+
+    def strips(self, start: int, end: int, scale: int) -> list[int]:
+        """The colours of a gradient along an axis from one pixel to another, in ``scale`` strips for each pixel.
+
+        A repetition that starts within the pixels at both ends is not looked at, as what is painted ends there.
+        """
+        step = self.place[0] if self.across else self.place[1]
+        ends = sorted((start * step + self.place[2], end * step + self.place[2]))
+        length, pixel = self.mask + 1 << 7, abs(step)
+        first, last = ceil(ends[0] / length) * length, floor(ends[1] / length) * length
+        low = first if first < ends[0] + pixel else ends[0]
+        high = last - 1 if last > ends[1] - pixel else ends[1]
+        if scale == 1:  # As Windows does it, which asks for the edges of the pixels.
+            places = [rounded(at * step + self.place[2]) for at in range(start, end)]
+            places[1:] = [place - (place % length == 0) for place in places[1:]]
+        else:
+            places = [(start + (index + 0.5) / scale) * step + self.place[2] for index in range((end - start) * scale)]
+        if low < high:
+            places = [min(max(place, low), high) for place in places]
+        return [self.colors[rounded(place) >> 8 & self.mask] for place in places]
 
     @staticmethod
     def _entries(brush: LinearGradientBrush, blend: Blend, half: int) -> list[int]:

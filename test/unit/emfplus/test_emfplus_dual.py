@@ -99,7 +99,7 @@ STARTS = (
         "again-21": 1,
         "held-349": 3,
     }
-    | dict.fromkeys(("left-5", "left-7", "left-12", "left-14", "left-16"), 1)
+    | dict.fromkeys(("left-5", "left-7", "left-10", "left-12", "left-14", "left-16"), 1)
 )
 SHEETS = FilePath(__file__).resolve().parents[2] / "compatibility" / "emf"
 RED = 0xFFFF0000
@@ -618,6 +618,50 @@ def test_a_part_of_a_metafile_under_a_transform_is_in_both_halves(angle):
     recorder.rotate_world_transform(angle)
     recorder.draw_image(green_metafile(), (-20, -20, 40, 40), source=(20, 20, 30, 30))
     assert apart(recorder) < 10
+
+
+@pytest.mark.parametrize("angle", (0, 30, 90))
+def test_a_metafile_thinner_than_a_pixel_does_not_become_large_or_disappear(angle):
+    recorder = small_recorder()
+    recorder.translate_world_transform(50, 50)
+    recorder.rotate_world_transform(angle)
+    recorder.draw_image(green_metafile(), (0, 0, 40, 0.4))
+    (gdi,) = pictures(recorder, "gdi")
+    assert 0 < sum(bytes(pixel) != b"\xff\xff\xff" for pixel in zip(*[iter(gdi)] * 3, strict=True)) <= 2 * 41
+
+
+def test_a_metafile_that_shows_nothing_has_no_records():
+    empty = MetafileImage(MetafileType.EMF, emf.Recorder().metafile().to_bytes())
+    plain = small_recorder().metafile().records
+    for image, options in ((empty, {}), (green_metafile(), {"source": (0, 0, 0, 0)})):
+        recorder = small_recorder()
+        recorder.draw_image(image, (10, 10, 40, 40), **options)
+        drawn = [type(record) for record in recorder.metafile().records if not isinstance(record, Comment)]
+        assert drawn == [type(record) for record in plain if not isinstance(record, Comment)]
+
+
+@pytest.mark.parametrize("across", (0, 30))
+def test_a_translucent_shape_in_a_part_of_a_metafile_is_in_both_halves(across):
+    inner = Recorder(device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    inner.fill_ellipse(0x80FF0000, (10, 10, 60, 60))
+    recorder = small_recorder()
+    recorder.translate_world_transform(across, 0)
+    image = MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes())
+    recorder.draw_image(image, (10, 10, 50, 50), source=(0, 0, 50, 50))
+    assert apart(recorder) < 10
+
+
+@pytest.mark.parametrize("end", (0xFFFFFF00, 0x40FFFF00))
+@pytest.mark.parametrize("angle", (0, 90, 180, 270))
+def test_a_small_gradient_is_smooth_and_does_not_start_with_its_last_color(angle, end):
+    recorder = small_recorder()
+    brush = LinearGradientBrush.create((0, 0, 5, 5), 0xFF0000FF, end)
+    recorder.translate_world_transform(50.4, 50.4)
+    recorder.rotate_world_transform(angle)
+    recorder.fill_ellipse(brush, (0, 0, 5, 5))
+    images = [Image.frombytes("RGB", (1010, 1010), data) for data in pictures(recorder, size=(1010, 1010))]
+    difference = ImageChops.difference(*(image.filter(ImageFilter.BoxBlur(5)) for image in images))
+    assert max(high for _, high in difference.crop((460, 460, 550, 550)).getextrema()) < 60
 
 
 def test_a_clip_path_with_the_pixels_of_a_rectangle_keeps_its_form_enlarged():

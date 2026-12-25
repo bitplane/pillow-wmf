@@ -9,7 +9,7 @@ that this cannot repeat is refused.
 """
 
 from collections.abc import Callable, Iterable, Iterator, Sequence, Set
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import astuple, dataclass, replace
 from functools import partial
 from itertools import chain, groupby, pairwise
@@ -35,6 +35,7 @@ from ..emf import Metafile
 from ..emf import RecordType as EmfRecordType
 from ..emf.file import Header as EmfHeader
 from ..emf.fixed import RestoreDC
+from ..emf.objects import region_rectangles
 from ..emf.player import calls_of
 from ..emf.recorder import BLACK_PEN, NULL_BRUSH, NULL_PEN, Recorder
 from ..emf.records import Record as EmfRecord
@@ -164,6 +165,29 @@ TEXT_QUALITY = {
     TextRenderingHint.CLEAR_TYPE_GRID_FIT: 5,
 }
 THIN_PEN = 0x10200
+# The methods behind the records of a program that say where what is drawn after them is.
+PLACING = {
+    EmfRecordType.ABORTPATH: "abort_path",
+    EmfRecordType.BEGINPATH: "begin_path",
+    EmfRecordType.ENDPATH: "end_path",
+    EmfRecordType.EXCLUDECLIPRECT: "exclude_clip_rect",
+    EmfRecordType.INTERSECTCLIPRECT: "intersect_clip_rect",
+    EmfRecordType.MODIFYWORLDTRANSFORM: "modify_world_transform",
+    EmfRecordType.OFFSETCLIPRGN: "offset_clip_region",
+    EmfRecordType.RESTOREDC: "restore_dc",
+    EmfRecordType.SAVEDC: "save_dc",
+    EmfRecordType.SCALEVIEWPORTEXTEX: "scale_viewport_extent",
+    EmfRecordType.SCALEWINDOWEXTEX: "scale_window_extent",
+    EmfRecordType.SETLAYOUT: "set_layout",
+    EmfRecordType.SETMAPMODE: "set_map_mode",
+    EmfRecordType.SETMETARGN: "set_meta_region",
+    EmfRecordType.SETVIEWPORTEXTEX: "set_viewport_extent",
+    EmfRecordType.SETVIEWPORTORGEX: "set_viewport_origin",
+    EmfRecordType.SETWINDOWEXTEX: "set_window_extent",
+    EmfRecordType.SETWINDOWORGEX: "set_window_origin",
+    EmfRecordType.SETWORLDTRANSFORM: "set_world_transform",
+}
+STRIPS = 64  # A small gradient along an axis has up to so many, to be smooth when the picture is enlarged.
 COLOR_CURVE_SIZE = 12
 HATCH = bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19)
 HALFTONE = HATCH + b"\0\0\0\0\xff\xff\xff\0"
@@ -402,6 +426,30 @@ class _Written:
         return UnicodeText(self.characters[first:last])
 
 
+def follow(gdi: Recorder, record: EmfRecord) -> None:
+    """Change the state of a recorder as a record does that is not written with one of its methods.
+
+    The bounds of what is drawn after it depend on that where the program's state stays.
+    """
+    kind = emf_record_type(record)
+    if kind not in PLACING and kind != EmfRecordType.EXTSELECTCLIPRGN:
+        return
+    before, mode = len(gdi.records), gdi.mapping.graphics_mode
+    gdi.set_graphics_mode(GM_ADVANCED)
+    with suppress(ValueError):  # Of what GDI refuses, too.
+        if kind in PLACING:
+            arguments = {name: value for name, value in vars(record).items() if name != "trailing"}
+            getattr(gdi, PLACING[kind])(*arguments.values())
+        elif not record.region:
+            gdi.ext_select_clip_region(None, record.mode)
+        else:
+            region = gdi.create_region(RegionGeometry(region_rectangles(record.region)))
+            gdi.ext_select_clip_region(region, record.mode)
+            gdi.delete_object(region)
+    gdi.set_graphics_mode(mode)
+    del gdi.records[before:]
+
+
 class Fallback:
     """Draws EMF+ records on a ``Recorder`` as GDI+ does, keeping its brushes from one to the next.
 
@@ -539,7 +587,11 @@ class Fallback:
         if not self.started:
             self.gdi.save_dc()
             self.gdi.set_icm_mode(1)
-            self.gdi.records += self.left.undone(self.as_windows)
+            undone = self.left.undone(self.as_windows)
+            if self.as_windows:
+                for record in undone:
+                    follow(self.gdi, record)
+            self.gdi.records += undone
             self.saves += 1
             self.started = True
 
@@ -896,23 +948,37 @@ class Fallback:
         self.gdi.gdi_comment(MASK_ENDS)
 
     def _paint_strips(self, source: LinearGradient, state: State, box: Box, copied: Copied | None) -> None:
-        """A gradient along an axis is a rectangle for each pixel."""
+        """A gradient along an axis is a rectangle for each pixel, or for each part of one in a small picture."""
         left, top, right, bottom = box
-        if source.across:
-            strips = [(x, top, x + 1, bottom) for x in range(left, right)]
+        start, end = (left, right) if source.across else (top, bottom)
+        scale = 1
+        if self.as_windows:
+            corners = ((at, top) if source.across else (left, at) for at in range(start, end))
+            pixels = [source.color(*corner, ended=index > 0) for index, corner in enumerate(corners)]
         else:
-            strips = [(left, y, right, y + 1) for y in range(top, bottom)]
+            while scale < _scale(box) and 2 * scale * (end - start) <= STRIPS:
+                scale *= 2
+            pixels = source.strips(start, end, scale)
+        runs, at = [], start * scale
+        for pixel, same in groupby(pixels):
+            count = len(list(same))
+            runs += [(at + index, 1, pixel) for index in range(count)] if self.as_windows else [(at, count, pixel)]
+            at += count
         with self._without_pen():
             old, self.pen = self.pen, self.stock(NULL_PEN)
             last, self._brush = self._brush, None
             self._moving = False
-            for strip in strips:
-                pixel = source.color(strip[0], strip[1], ended=strip != strips[0])
+            for at, count, pixel in runs:
                 if copied:
                     pixel = copied(pixel)
                 color = int.from_bytes(unpremultiplied(pixel.to_bytes(4, "little")), "little")
                 if _level(color):
-                    self._fill_places([strip], color, state, strip)
+                    first, after = at // scale, -(-(at + count) // scale)
+                    if source.across:
+                        strip, around = (at, top * scale, at + count, bottom * scale), (first, top, after, bottom)
+                    else:
+                        strip, around = (left * scale, at, right * scale, at + count), (left, first, right, after)
+                    self._fill_places([strip], color, state, around, scale)
             self.pen, self._moving = old, True
             self._forget_brush()
             self._brush = last
@@ -1153,7 +1219,7 @@ class Fallback:
             if style.world or not isinstance(ink, int):
                 raise UnsupportedOperation("No GDI records for a dual file yet: a thin line that covers no area")
         size = rounded(self._width(style, state) * (_across(matrix) if style.world else 1.0) * scale)
-        thin = size <= 0
+        thin = size <= 1
         mitered = not thin and style.join in (LineJoin.MITER, LineJoin.MITER_CLIPPED)
         self._start()
         if mitered:
@@ -1990,6 +2056,8 @@ class _Program:
         if isinstance(record, EmfUnknownRecord):
             return record
         self.fallback.left = self.fallback.left.after(kind, record)
+        if self.fallback.as_windows:
+            follow(self.fallback.gdi, record)
         if kind == EmfRecordType.SAVEDC:
             self.saved.append((self.fallback.pen, self.fallback.brush))
         elif kind == EmfRecordType.RESTOREDC:
