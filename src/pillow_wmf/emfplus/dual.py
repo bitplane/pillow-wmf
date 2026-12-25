@@ -192,13 +192,17 @@ def _text_color(brush: Brush) -> int:
     if isinstance(brush, SolidBrush):
         return _colour(brush.color)
     if isinstance(brush, HatchBrush):
-        pairs = zip(brush.foreground.to_bytes(4, "little"), brush.background.to_bytes(4, "little"), strict=True)
-        return _colour(int.from_bytes(bytes(one + other + 1 >> 1 for one, other in pairs), "little"))
+        return _colour(_mean(brush.foreground, brush.background))
     if isinstance(brush, LinearGradientBrush):
         return _colour(brush.colors[0])
-    if isinstance(brush, TextureBrush):
-        return 0x808080
-    raise UnsupportedOperation(f"No GDI records for a dual file yet: text with a {type(brush).__name__}")
+    if isinstance(brush, PathGradientBrush):
+        return _colour(_mean(brush.center_color, (*brush.surround_colors, 0xFFFFFFFF)[0]))
+    return 0x808080  # Whatever a texture is.
+
+
+def _mean(one: int, other: int) -> int:
+    pairs = zip(one.to_bytes(4, "little"), other.to_bytes(4, "little"), strict=True)
+    return int.from_bytes(bytes(first + second + 1 >> 1 for first, second in pairs), "little")
 
 
 @dataclass(frozen=True)

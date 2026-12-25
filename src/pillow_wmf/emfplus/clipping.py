@@ -11,7 +11,9 @@ outside which the pixels of a path do not matter. They are left out there.
 
 from dataclasses import dataclass, replace
 
-from ..budget import charge_painting
+from ..budget import charge_painting, recall
+from ..constants import ALTERNATE, WINDING
+from ..geometry import coverage_bands
 from .areas import BAND_WORK, EMPTY, UNLIMITED, Area, Box
 from .constants import CombineMode, RegionNodeType
 from .outline import Outline, path_outline, rectangle
@@ -123,7 +125,14 @@ def figures_area(outline: Outline, matrix: Matrix, window: Box) -> Area:
     if len(figures) == 1 and (corners := _upright(figures[0])) is not None:
         return Area.rectangle(*(value + 15 >> 4 for value in corners))
     charge_painting(sum(map(len, figures)))
-    return Area.rows(fill(figures, outline.winding, window))
+    if window != UNLIMITED.box:
+        return Area.rows(fill(figures, outline.winding, window))
+    mode = WINDING if outline.winding else ALTERNATE
+    return recall(
+        ("clip", tuple(map(tuple, figures)), mode),
+        lambda: Area.banded(coverage_bands(figures, *window, fill_mode=mode)),
+        lambda area: sum(map(len, figures)) + area.size // 8,
+    )
 
 
 def _upright(vertices: list[tuple[int, int]]) -> Box | None:

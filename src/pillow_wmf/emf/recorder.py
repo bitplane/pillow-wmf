@@ -474,7 +474,7 @@ class Recorder(TraceContext):
         self._page_width = page_width
         self._as_drawn = page_width is not None  # Also what Windows' own records lose.
         # Fonts lay out recorded text: its advances and bounds.
-        self.fonts = fonts
+        self.fonts = fonts if fonts is not None else FontCollection()
         self.device = device
         self.micrometres = device.micrometres
         self.records: list = []
@@ -841,7 +841,7 @@ class Recorder(TraceContext):
         index = a["index"]
         style = PS_NULL if index == NULL_PEN else BS_NULL if index == NULL_BRUSH else 0
         request = STOCK_FONTS.get(index)
-        if index == DEVICE_DEFAULT_FONT and self.fonts is not None:
+        if index == DEVICE_DEFAULT_FONT:
             request = self.fonts.device_default_font
         self._created(state, _Object(STOCK_OBJECT_KINDS[index], stock=index, style=style, request=request))
 

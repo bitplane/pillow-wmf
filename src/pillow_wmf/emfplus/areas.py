@@ -11,6 +11,7 @@ from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import chain
 
 from ..budget import charge_painting
 from ..numeric import int32
@@ -129,6 +130,14 @@ class Area:
             else:
                 ends.extend((start, end))
         bands.add(row, row + 1, ends)
+        return cls.of(bands)
+
+    @classmethod
+    def banded(cls, rows: Iterable[tuple[int, int, Iterable[tuple[int, int]]]]) -> "Area":
+        """The pixels of (top, bottom, spans) that are in order, without overlaps or spans that touch."""
+        bands = Bands()
+        for top, bottom, spans in rows:
+            bands.add(top, bottom, array("i", chain.from_iterable(spans)))
         return cls.of(bands)
 
     @classmethod
