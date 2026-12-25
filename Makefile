@@ -4,7 +4,7 @@
 
 
 PROJECT_NAME := pillow_wmf
-FONT := src/pillow_wmf/fonts/PillowWMFWingdingsFallback.ttf
+FONT := src/pillow_wmf/fonts/PillowWMFWingdingsFallback.ttf src/pillow_wmf/fonts/symbol/PillowWMFSymbol.ttf
 
 
 all: dev coverage  ## builds everything
@@ -48,10 +48,11 @@ dist: scripts/dist.sh .venv/.installed-dev font ## build the distributable files
 check-dist: dist scripts/check-dist.sh ## build the distributable files and try the installed wheel
 	scripts/check-dist.sh
 
-font: $(FONT) ## rebuild the packaged Wingdings subset when its inputs change
+font: $(FONT) ## rebuild the packaged Wingdings and Symbol fonts when their inputs change
 
 $(FONT): src/fonts/NotoSansSymbols2-Regular.ttf src/fonts/wingdings-metrics.txt \
-		scripts/build-font.py src/pillow_wmf/wingdings.py | .venv/.installed-dev
+		src/fonts/symbol.ttf src/pillow_wmf/fonts/symbol/symbol-metrics.txt \
+		scripts/build-font.py src/pillow_wmf/wingdings.py src/pillow_wmf/fonts/symbol/fit_symbol.py | .venv/.installed-dev
 	.venv/bin/python scripts/build-font.py
 
 release: scripts/release.sh ## publish to pypi

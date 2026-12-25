@@ -21,7 +21,7 @@ FONTS = Path(__file__).parents[1] / "fonts"
 PACKAGED = Path(tables.__file__).parent / "fonts"
 OUTLINES = (
     *sorted(FONTS.glob("*.[ot]tf")),
-    PACKAGED / "symbol/symbol.ttf",
+    PACKAGED / "symbol/PillowWMFSymbol.ttf",
     PACKAGED / "liberation/LiberationSans-Regular.ttf",
 )
 
@@ -152,6 +152,27 @@ def test_black_boxes_by_glyph(path):
         face.ink_heights[1 << 20]
     copied = pickle.loads(pickle.dumps(face))
     assert copied.ink_spans.get(1) == face.ink_spans.get(1) and copied.hinted == face.hinted
+
+
+@pytest.mark.parametrize("tag, name", [("glyf", "weights.ttf"), ("CFF ", "cff.otf"), ("CFF2", "weights.otf")])
+@pytest.mark.parametrize("flavor", [None, "woff"])
+def test_outlines_are_read_where_the_font_has_them(tag, name, flavor):
+    with TTFont(FONTS / name) as font:
+        font.flavor = flavor
+        font.save(file := BytesIO())
+    data = file.getvalue()
+    with TTFont(BytesIO(data), lazy=True) as font:
+        held, start, length = tables.table_place(font, tag)
+        assert (held is data) == (flavor is None)
+        assert held[start : start + length] == font.reader[tag]
+
+
+def test_a_part_reads_as_a_file():
+    part, file = tables._Part(b"-abcdef-", 1, 6), BytesIO(b"abcdef")
+    for place, size in ((0, 2), (4, 9), (6, 1), (8, 1), (8, -1), (1, -1)):
+        part.seek(place)
+        file.seek(place)
+        assert (part.read(size), part.tell()) == (file.read(size), file.tell())
 
 
 def test_instructions_at_the_end_of_a_glyph():

@@ -1,14 +1,21 @@
-"""Build the packaged, metric-compatible Wingdings subset from Noto outlines."""
+"""Build the packaged stand-ins for Wingdings, from Noto's outlines, and for Symbol, from Wine's."""
 
 import argparse
+from io import BytesIO
 from pathlib import Path
 
+from fontTools.ttLib import TTFont
+
+from pillow_wmf.fonts.symbol.fit_symbol import build_symbol
 from pillow_wmf.wingdings import FALLBACK_FAMILY, decode_wingdings
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src/fonts/NotoSansSymbols2-Regular.ttf"
 METRICS = ROOT / "src/fonts/wingdings-metrics.txt"
 OUTPUT = ROOT / "src/pillow_wmf/fonts/PillowWMFWingdingsFallback.ttf"
+SYMBOL_SOURCE = ROOT / "src/fonts/symbol.ttf"
+SYMBOL_METRICS = ROOT / "src/pillow_wmf/fonts/symbol/symbol-metrics.txt"
+SYMBOL_OUTPUT = ROOT / "src/pillow_wmf/fonts/symbol/PillowWMFSymbol.ttf"
 
 
 def build_font(data, metrics):
@@ -18,13 +25,10 @@ def build_font(data, metrics):
     requested size and canvas. This preserves legacy placement/advances, not
     the original artwork. The derivative is renamed and retains Noto's OFL.
     """
-    from io import BytesIO
-
     from fontTools.fontBuilder import FontBuilder
     from fontTools.pens.recordingPen import DecomposingRecordingPen
     from fontTools.pens.transformPen import TransformPen
     from fontTools.pens.ttGlyphPen import TTGlyphPen
-    from fontTools.ttLib import TTFont
 
     with TTFont(BytesIO(data)) as source:
         glyph_set = source.getGlyphSet()
@@ -100,17 +104,22 @@ def build_font(data, metrics):
         return output.getvalue()
 
 
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.read_bytes() != data:
+        path.write_bytes(data)
+    else:
+        path.touch()
+    print(f"{path}: {len(data)} bytes")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=OUTPUT)
+    parser.add_argument("--output", type=Path, default=OUTPUT, help="where the Wingdings font goes")
+    parser.add_argument("--symbol-output", type=Path, default=SYMBOL_OUTPUT, help="where the Symbol font goes")
     args = parser.parse_args()
-    data = build_font(SOURCE.read_bytes(), METRICS.read_text())
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    if not args.output.exists() or args.output.read_bytes() != data:
-        args.output.write_bytes(data)
-    else:
-        args.output.touch()
-    print(f"{args.output}: {len(data)} bytes")
+    write(args.output, build_font(SOURCE.read_bytes(), METRICS.read_text()))
+    write(args.symbol_output, build_symbol(SYMBOL_SOURCE.read_bytes(), SYMBOL_METRICS.read_text()))
 
 
 if __name__ == "__main__":

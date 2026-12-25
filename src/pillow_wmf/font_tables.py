@@ -21,7 +21,7 @@ from typing import NamedTuple
 from fontTools.misc.psCharStrings import T2OutlineExtractor
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.transformPen import TransformPen
-from fontTools.ttLib import TTFont, TTLibError
+from fontTools.ttLib import TTFont, TTLibError, newTable
 from fontTools.ttLib.tables._n_a_m_e import NameRecord, table__n_a_m_e
 from fontTools.ttLib.tables.otBase import BaseTable
 
@@ -248,6 +248,49 @@ class LaterTables(NumberedFont):
             raise damaged_table(self.family, self._latest) from error
 
 
+class _Part:
+    """A part of some data, read as a file."""
+
+    def __init__(self, data: bytes, start: int, length: int):
+        self._data, self._start, self._length, self._at = data, start, length, 0
+
+    def seek(self, place: int) -> None:
+        self._at = place
+
+    def tell(self) -> int:
+        return self._at
+
+    def read(self, size: int = -1) -> bytes:
+        start = self._at
+        self._at = max(start, self._length if size < 0 else min(start + size, self._length))
+        return self._data[self._start + start : self._start + self._at]
+
+
+def table_place(font: TTFont, tag: str) -> tuple[bytes, int, int]:
+    """The data that has a table, with where it starts there and its length: the font's own data where they can be.
+
+    A copy of the outlines alone takes many megabytes in fonts for Chinese.
+    """
+    entry, file = font.reader.tables[tag], font.reader.file
+    if not font.reader.flavor and isinstance(file, BytesIO):
+        data = file.getvalue()  # The same object as was opened.
+        if entry.offset + entry.length <= len(data):
+            return data, entry.offset, entry.length
+    data = font.reader[tag]
+    return data, 0, len(data)
+
+
+def _outline_table(font: TTFont, tag: str):
+    """The table of PostScript outlines, read as ``table_place`` has it."""
+    if not font.isLoaded(tag):
+        table = newTable(tag)
+        table.cff.decompile(_Part(*table_place(font, tag)), font, isCFF2=tag == "CFF2")
+        if len(table.cff) != 1:
+            raise TTLibError("A table of outlines for several fonts")
+        font[tag] = table
+    return font[tag]
+
+
 def post_header(font: TTFont | ListedFont) -> tuple[tuple[int, int], int]:
     """The underline's position and thickness, and whether the pitch is fixed, without the glyph names."""
     data = font.post if isinstance(font, ListedFont) else font.reader["post"]
@@ -294,7 +337,7 @@ class StandardStems:
         keeps its text where they cannot be read."""
         try:
             with reading_font():
-                top = font[tag].cff.topDictIndex[0]
+                top = _outline_table(font, tag).cff.topDictIndex[0]
                 if not hasattr(top, "FDArray"):
                     return cls._stated([top.Private])
                 chosen = tuple(top.FDSelect.gidArray) if getattr(top, "FDSelect", None) is not None else ()
@@ -437,7 +480,7 @@ class TrueTypeBoxes(_Boxes):
 
     def __init__(self, font: NumberedFont):
         super().__init__()
-        self._data = font.reader["glyf"]
+        self._data, self._place, length = table_place(font, "glyf")
         self._starts = font["loca"].locations
         self._metrics = font["hmtx"].metrics
         end = 0
@@ -445,14 +488,14 @@ class TrueTypeBoxes(_Boxes):
             if start < end:
                 raise TTLibError("Glyph data that end before they start")
             end = start
-        if end > len(self._data):
+        if end > length:
             raise TTLibError("Truncated glyph data")
         # FreeType finds damage only when it draws the glyph, too late for another face to stand in.
         if not all(_sound(self._glyph(index)) for index in range(len(self._starts) - 1)):
             raise TTLibError("Damaged glyph")
 
     def _glyph(self, index: int) -> bytes:
-        return self._data[self._starts[index] : self._starts[index + 1]]
+        return self._data[self._place + self._starts[index] : self._place + self._starts[index + 1]]
 
     def _bearing(self, index: int) -> int:
         return self._metrics[index][1] if index < len(self._metrics) else 0
@@ -488,7 +531,9 @@ class TrueTypeBoxes(_Boxes):
     def composites(self):
         """The font's composite glyphs and their components; None for a font without any."""
         count = len(self._starts) - 1
-        if not any(self._data[start] & 0x80 for start, end in pairwise(self._starts) if end - start >= 10):
+        if not any(
+            self._data[self._place + start] & 0x80 for start, end in pairwise(self._starts) if end - start >= 10
+        ):
             return None
         return Composites(self._glyph, count, self._bearing)
 
@@ -509,6 +554,39 @@ class OutlineExtractor(T2OutlineExtractor):
         super().execute(charString)
 
 
+class OpenedOutlines:
+    """A font with PostScript outlines, opened when the first of them is drawn, which all who draw them share.
+
+    To draw an outline parses it in place, so that only who holds the ``lock`` may.
+    """
+
+    def __init__(self, data: bytes, index: int):
+        self._data, self._index = data, index
+        self._opened = None
+        self.lock = Lock()
+
+    def __getstate__(self):
+        return self._data, self._index
+
+    def __setstate__(self, state):
+        self.__init__(*state)
+
+    def read(self) -> tuple:
+        """The names of the glyphs, their outlines and their metrics."""
+        if self._opened is None:
+            font = TTFont(BytesIO(self._data), fontNumber=font_number(self._index), lazy=True)
+            number = self._index >> 16
+            location = style_location(font, number) if number else None
+            for tag in ("vmtx", "VORG"):
+                if tag in font:
+                    del font[tag]  # fontTools would read it along, but nobody here needs anything of it.
+            for tag in ("CFF ", "CFF2"):
+                if tag in font:
+                    _outline_table(font, tag)
+            self._opened = font.getGlyphOrder(), font.getGlyphSet(location=location), font["hmtx"]
+        return self._opened
+
+
 class OutlineBoxes(_Boxes):
     """The bounds of PostScript outlines, which have to be drawn for it.
 
@@ -517,19 +595,10 @@ class OutlineBoxes(_Boxes):
     ``family`` and ``tag`` name the font and the outlines' table in the ``PlaybackError`` for a damaged one.
     """
 
-    def __init__(self, data: bytes, index: int, family: str, tag: str):
+    def __init__(self, outlines: OpenedOutlines, family: str, tag: str):
         super().__init__()
-        self._file, self._index = data, index
+        self._outlines = outlines
         self._family, self._tag = family, tag
-        self._opened = None
-        self._lock = Lock()
-
-    def __getstate__(self):
-        return super().__getstate__() | {"_opened": None, "_lock": None}
-
-    def __setstate__(self, state):
-        vars(self).update(state)
-        self._lock = Lock()
 
     def _measure(self, index):
         found = self.drawn(index)
@@ -550,15 +619,8 @@ class OutlineBoxes(_Boxes):
             raise damaged_table(self._family, self._tag) from error
 
     def _drawn(self, index, slant):
-        with self._lock:  # Drawing an outline parses it in place.
-            if self._opened is None:
-                font = TTFont(BytesIO(self._file), fontNumber=font_number(self._index), lazy=True)
-                number = self._index >> 16
-                location = style_location(font, number) if number else None
-                if "vmtx" in font:
-                    del font["vmtx"]  # fontTools would read it along, but these boxes need nothing of it.
-                self._opened = font.getGlyphOrder(), font.getGlyphSet(location=location), font["hmtx"]
-            names, glyphs, metrics = self._opened
+        with self._outlines.lock:
+            names, glyphs, metrics = self._outlines.read()
             if not 0 <= index < len(names):
                 return None
             name, pen = names[index], BoundsPen(glyphs)
