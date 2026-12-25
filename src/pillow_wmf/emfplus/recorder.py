@@ -22,6 +22,7 @@ from ..emf import fixed as gdi_fixed
 from ..emf.file import Metafile
 from ..emf.recorder import EMPTY_BOX, RECORDING_DEVICE
 from ..emf.recorder import Recorder as GdiRecorder
+from ..emf.records import record_type as emf_record_type
 from ..gdi import InvalidOperation, UnsupportedOperation
 from ..limits import DEFAULT_LIMITS, Limits
 from ..mapping import ReferenceDevice
@@ -50,6 +51,7 @@ from .constants import (
 from .coordinates import Coordinates, Device
 from .drawn_bounds import advanced_positions, image_bounds, region_bounds, shape_bounds, text_bounds, whole
 from .dual import dual as with_fallback
+from .dual_leftovers import Leftovers
 from .effects import Effect
 from .encodings import Points
 from .image_files import image_size
@@ -335,6 +337,7 @@ class Recorder:
         self.fonts = fonts
         self.text = TextEngine(fonts if fonts is not None else FontCollection())
         self._gdi: GdiRecorder | None = None
+        self._left = Leftovers()
         self._lent = False
         self._no_clip = Region.empty()
 
@@ -391,7 +394,8 @@ class Recorder:
             "src_m22": 1.0,
         }
         transfer = gdi_bitmaps.BitBlt(**values, data=b"")
-        return gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(1), transfer, gdi_fixed.RestoreDC(-1)
+        undone = self._left.undone(as_windows=True)
+        return gdi_fixed.SaveDC(), gdi_fixed.SetICMMode(1), *undone, transfer, gdi_fixed.RestoreDC(-1)
 
     def _ready(self, call: str = "play") -> None:
         if self._lent:
@@ -950,4 +954,6 @@ class Recorder:
 
     def _end_gdi(self, records: list) -> None:
         self._lent = False
+        for record in records:
+            self._left = self._left.after(emf_record_type(record), record)
         self._writer.get_dc(*records)

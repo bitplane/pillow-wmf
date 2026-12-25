@@ -2221,3 +2221,12 @@ def test_a_pen_of_a_monochrome_bitmap_is_recorded_with_its_bits():
 def test_the_monochrome_brush_of_a_wmf_is_recorded_as_one(height, kinds):
     source = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 4, -height, 1, 24, 0, 0, 0, 0, 0, 0) + bytes(48))
     assert recorded(lambda r: r.select_object(r.create_dib_pattern_brush(3, 0, source)))[0] == kinds
+
+
+def test_a_recorder_without_fonts_reads_the_bundled_one_once(monkeypatch):
+    made, read = [], FontFace.bundled_sans
+    monkeypatch.setattr(FontFace, "bundled_sans", lambda *given: made.append(given) or read(*given))
+    recorder = Recorder()
+    for y in range(5):
+        recorder.ext_text_out(0, 20 * y, "text")
+    assert len(made) <= 1

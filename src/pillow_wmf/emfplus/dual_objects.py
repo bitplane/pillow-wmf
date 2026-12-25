@@ -33,6 +33,7 @@ class ObjectPlaces:
         self._places: dict[int, int] = {}
         self._records: dict[int, list[Object]] = {}
         self._moved = False
+        self._changed: set[int] = set()
 
     def _take(self, owner: Hashable, slot: int | None = None) -> int:
         slot = next(iter(self._slots)) if slot is None else slot
@@ -53,6 +54,7 @@ class ObjectPlaces:
         else:
             self._records[index] = [record]
             self._places[index] = self._take(index, None if self._moved else index)
+            self._changed.discard(index)
         return self._at(record, self._places[index])
 
     @staticmethod
@@ -70,11 +72,18 @@ class ObjectPlaces:
             if self._holds(index):
                 self._slots.move_to_end(self._places[index])
             else:
-                slot = self._places[index] = self._take(index)
-                again += [self._at(part, slot) for part in self._records[index]]
+                self._places[index] = self._take(index)
+                self._changed.add(index)
+            if index in self._changed:
+                self._changed.discard(index)
+                again += [self._at(part, self._places[index]) for part in self._records[index]]
             if self._places[index] != index:
                 changed[name] = self._places[index]
         return *again, replace(record, **changed) if changed else record
+
+    def touch(self, index: int) -> None:
+        """Have an object stored again for its next use, as GDI+ takes it for one that has changed."""
+        self._changed.add(index)
 
     def add(self, value: GraphicsObject, *, once: bool) -> tuple[int, tuple[Object, ...]]:
         """The slot of an object that the file did not have, and its record unless an equal one is there."""

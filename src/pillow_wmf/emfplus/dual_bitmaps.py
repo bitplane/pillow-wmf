@@ -40,15 +40,23 @@ def straight(pixel: int) -> int:
 
 
 @lru_cache(maxsize=65536)
-def over_paper(pixel: int) -> int:
-    """A premultiplied pixel on white, which it makes opaque."""
-    return int.from_bytes(over(pixel.to_bytes(4, "little"), b"\xff" * 4), "little")
+def multiplied(color: int) -> int:
+    """A colour with its alpha multiplied in."""
+    return int.from_bytes(premultiplied(color.to_bytes(4, "little")), "little")
 
 
 @lru_cache(maxsize=65536)
 def on_paper(color: int) -> int:
-    """The same for a colour that is not premultiplied."""
-    return over_paper(int.from_bytes(premultiplied(color.to_bytes(4, "little")), "little"))
+    """A colour on white, which makes it opaque."""
+    return int.from_bytes(over(multiplied(color).to_bytes(4, "little"), b"\xff" * 4), "little")
+
+
+def on_screen(pixel: int, empty: int = 0) -> int:
+    """What a window keeps of a premultiplied pixel that is copied to it, ``empty`` for one without a colour.
+
+    A window has no opacity, so that the colour is as on black.
+    """
+    return 0xFF000000 | pixel if pixel >> 24 else empty
 
 
 def _color(pixel: int) -> int:
@@ -61,11 +69,17 @@ def color_bitmap(rows: Rows, *, image: bool = False) -> BitmapData:
     return _bitmap([[color(pixel) for pixel in row] for row in rows], image)
 
 
-def masked_bitmaps(rows: Rows, *, image: bool = False) -> tuple[BitmapData, BitmapData]:
-    """Where to paint pixels that are not opaque, in white, and their colours, with white where not to."""
+def masked_bitmaps(
+    rows: Rows, *, image: bool = False, start: tuple[int, int] = (0, 0)
+) -> tuple[BitmapData, BitmapData]:
+    """Where to paint pixels that are not opaque, in white, and their colours, with white where not to.
+
+    The dither begins at its column and row ``start``.
+    """
+    column, line = start
     painted = [
-        [pixel >> 24 > limits[x % 16] or pixel >= 0xFF000000 for x, pixel in enumerate(row)]
-        for limits, row in ((FINE_DITHER[y % 16], row) for y, row in enumerate(rows))
+        [pixel >> 24 > limits[x % 16] or pixel >= 0xFF000000 for x, pixel in enumerate(row, column)]
+        for limits, row in ((FINE_DITHER[y % 16], row) for y, row in enumerate(rows, line))
     ]
     color = _color if image else straight
     colors = [
