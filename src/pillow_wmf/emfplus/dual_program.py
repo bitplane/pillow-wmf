@@ -12,7 +12,7 @@ from ..emf.records import UnknownRecord as EmfUnknownRecord
 from ..emf.records import record_type as emf_record_type
 from ..gdi import Handle
 from .dual_canvas import Canvas, follow
-from .dual_refusals import refused
+from .dual_refusals import NoRecords
 
 
 class Program:
@@ -70,7 +70,7 @@ class Program:
         try:
             ((name, arguments),) = calls_of(creation, self.gdi.limits.max_bitmap_pixels)
         except ValueError:
-            raise refused("a damaged object that is deleted while it is selected") from None
+            raise NoRecords("a damaged object that is deleted while it is selected") from None
         again = getattr(self.gdi, name)(**arguments)
         self.creations[again] = creation
         pen, brush, *saved = (again if handle == deleted else handle for handle in used)

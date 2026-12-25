@@ -41,7 +41,7 @@ from .dual_compact import blended, half_transparent, pixel_parts
 from .dual_leftovers import WHITE, Leftovers
 from .dual_lines import Lines, area_figures, endless, finest_scale, shut_figure
 from .dual_metafiles import Drawings
-from .dual_refusals import refused
+from .dual_refusals import NoRecords
 from .gradients import LinearGradient
 from .image_files import load_image
 from .images import Bitmap
@@ -486,7 +486,7 @@ class Canvas:
             self._stretch_evenly(size, place, pattern_level(max(alphas) << 24), color_bitmap(rows, image=True))
             return
         if start is None and self.as_windows:
-            raise refused("the dither of a cut image that GDI+ mirrors or turns")
+            raise NoRecords("the dither of a cut image that GDI+ mirrors or turns")
         self._stretch_masked(*masked_bitmaps(rows, image=image, start=start or (0, 0)), place, size)
 
     def _stretch_masked(self, mask: BitmapData, colors: BitmapData, place: Box, size: tuple[int, int]) -> None:

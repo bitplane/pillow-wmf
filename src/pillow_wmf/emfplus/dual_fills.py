@@ -27,7 +27,7 @@ from .dual_canvas import (
 )
 from .dual_leftovers import WHITE
 from .dual_lines import Lines, area_figures, cut_boxes, finest_scale
-from .dual_refusals import refused
+from .dual_refusals import NoRecords
 from .gradients import LinearGradient
 from .hatches import PATTERNS
 from .inks import PatternInk
@@ -199,7 +199,7 @@ class Fills(Canvas):
         if not self._prepared(ink, box):
             if not self.as_windows:
                 return
-            raise refused("a brush that paints nothing")
+            raise NoRecords("a brush that paints nothing")
         source, copied = ink.source, self._copied(state, box)
         if not self.as_windows and ink.copies(grid_of(state.smoothing)):
             copied = partial(or_, 0xFF000000)  # Even pixels that turn out to have no opacity.

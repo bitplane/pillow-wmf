@@ -58,7 +58,7 @@ from .coordinates import Coordinates, Device
 from .dib import read_packed_dib, read_wmf_dib
 from .drawing import DrawImage, DrawImagePoints
 from .dual_bitmaps import Rows
-from .dual_refusals import refused
+from .dual_refusals import NoRecords
 from .fixed import EndContainer, GetDC, Restore, StrokeFillPath
 from .gdi_records import GdiRecords
 from .graphics import Graphics
@@ -96,7 +96,7 @@ THINNEST = 2  # GDI has no transform to a rectangle of a single pixel, and would
 
 
 def unknown(what: str) -> UnsupportedOperation:
-    return refused(f"a metafile {what} drawn as an image")
+    return NoRecords(f"a metafile {what} drawn as an image")
 
 
 def with_file(record: CreateColorSpace | CreateColorSpaceW) -> CreateColorSpace | CreateColorSpaceW:

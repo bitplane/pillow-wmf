@@ -4,7 +4,7 @@ from collections import OrderedDict
 from collections.abc import Hashable
 from dataclasses import replace
 
-from .dual_refusals import refused
+from .dual_refusals import NoRecords
 from .objects import GraphicsObject
 from .records import Record
 from .system import Object
@@ -67,7 +67,7 @@ class ObjectPlaces:
         for name, index in references(record).items():
             if index not in self._records:
                 if self._moved:
-                    raise refused("an object that the file lacks")
+                    raise NoRecords("an object that the file lacks")
                 continue
             if self._holds(index):
                 self._slots.move_to_end(self._places[index])

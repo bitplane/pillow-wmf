@@ -24,7 +24,7 @@ from .dual_images import (
     turned_rows,
 )
 from .dual_metafiles import DrawnBitmap, mirrored_pixels
-from .dual_refusals import refused
+from .dual_refusals import NoRecords
 from .effects import Effect
 from .image_effects import apply as apply_effect
 from .image_files import load_image
@@ -109,7 +109,7 @@ class Pictures(Canvas):
         if not state.clip.area.overlaps(box) or (changed := apply_effect(effect, pixels, area, self.red_eyes)) is None:
             return None
         if self.red_eyes.guessed and self.as_windows:
-            raise refused("red eyes corrected by what is in memory")
+            raise NoRecords("red eyes corrected by what is in memory")
         part, left, top = changed
         rows = [part.straight_row(y) for y in range(part.height)]
         made = Bitmap.from_file(write_png(part.width, rows, alpha=not part.without_alpha))

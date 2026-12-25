@@ -3,5 +3,6 @@
 from ..gdi import UnsupportedOperation
 
 
-def refused(what: str) -> UnsupportedOperation:
-    return UnsupportedOperation(f"No GDI records for a dual file yet: {what}")
+class NoRecords(UnsupportedOperation):
+    def __str__(self) -> str:
+        return f"No GDI records for a dual file yet: {self.args[0]}"
