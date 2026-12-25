@@ -1301,6 +1301,22 @@ def test_mirrored_text_is_mirrored_in_both_halves(scale):
     assert all(abs(one - other) <= 1 for one, other in zip(*boxes, strict=True))
 
 
+def test_a_font_is_made_under_the_transform_that_it_is_for():
+    """LibreOffice gives it another size otherwise."""
+
+    def draw(recorder, font, format):
+        for scale in (-1.0, 0.5, 3.0):
+            recorder.scale_world_transform(scale, 1.0)
+            recorder.draw_string("FL", font, (0, 0, 0, 0), 0xFF000000, format)
+
+    metafile, texts, fonts = drawn(draw)
+    assert len(texts) == len(fonts) == 3
+    transforms = emf.fixed.ModifyWorldTransform, emf.fixed.SetWorldTransform
+    ours = [each for each in metafile.records if isinstance(each, (*transforms, type(fonts[0]), type(texts[0])))]
+    before = [ours[index - 1] for index, each in enumerate(ours) if isinstance(each, type(fonts[0]))]
+    assert all(isinstance(each, transforms) for each in before)
+
+
 def test_a_line_under_text_goes_through_the_transform():
     def draw(recorder, font, format):
         recorder.translate_world_transform(30.0, 40.0)

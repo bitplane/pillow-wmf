@@ -611,6 +611,8 @@ class Transfers:
         layout = read_dib(BitmapData("dib", bitmap.data), color_usage=usage, max_pixels=self.dc.max_bitmap_pixels)
         if not layout.complete:
             raise RejectedBitmap("The bitmap ends early")
+        if layout.depth == 64 and not self.dc.as_windows:
+            raise RejectedBitmap("GDI doesn't draw it, and LibreOffice then nothing of the whole file")
         header = DIBHeader.read(bitmap.data)
         layout = layout.with_palette(self.dc.state.palette.colors())
         kept = layout.depth == 16 and not self.dc.as_windows and not (usage or header.size != 40)

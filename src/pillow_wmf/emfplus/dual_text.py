@@ -142,7 +142,7 @@ class _Written:
 
 
 # What a font was asked for, and its handle.
-MadeFont = tuple[tuple[FontRequest, float | None], Handle]
+MadeFont = tuple[tuple[object, ...], Handle]
 
 
 def _corners(matrix: Matrix, origin: PointF, across: PointF, up: PointF) -> list[PointF]:
@@ -498,21 +498,25 @@ class Texts(Strokes):
         gdi.set_background_mode(1)
         gdi.set_text_color(color)
         gdi.set_text_alignment(TA_BASELINE)
-        asked = request, None
         if self.as_windows:
             # Windows makes one again for another size, even if it comes to the same request, but not for another hint.
-            asked = replace(request, quality=0), text.size
-        if self._font is None or self._font[0] != asked:
-            if self._font is not None:
-                gdi.delete_object(self._font[1])
-            self._font = asked, gdi.create_font(request)
-        gdi.select_object(self._font[1])
+            self._select_font(request, (replace(request, quality=0), text.size))
         with self._clip(state, cells), self._placed(place) if place is not None else nullcontext():
+            if not self.as_windows:
+                # LibreOffice scales a font by the transform with which it is made.
+                self._select_font(request, (request, place))
             for first, last, x, y, steps in lines(shapes):
                 options = ETO_RTLREADING if text.backward else 0
                 gdi.ext_text_out(x, y, run.part(first, last), options, None, steps)
         gdi.select_object(self.font)
         return shapes
+
+    def _select_font(self, request: FontRequest, asked: tuple[object, ...]) -> None:
+        if self._font is None or self._font[0] != asked:
+            if self._font is not None:
+                self.gdi.delete_object(self._font[1])
+            self._font = asked, self.gdi.create_font(request)
+        self.gdi.select_object(self._font[1])
 
     @staticmethod
     def _lines(
