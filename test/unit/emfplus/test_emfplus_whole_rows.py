@@ -10,7 +10,15 @@ from pillow_wmf.emfplus import sampling
 from pillow_wmf.emfplus.constants import WrapMode
 from pillow_wmf.emfplus.image_geometry import Extent
 from pillow_wmf.emfplus.row_sums import PixelWeights, shifted, weighted, within_alpha
-from pillow_wmf.emfplus.sampling import SHARP_CUBIC, TENT, BilinearSampler, NearestSampler, StretchSampler, Tiles
+from pillow_wmf.emfplus.sampling import (
+    SHARP_CUBIC,
+    TENT,
+    BicubicSampler,
+    BilinearSampler,
+    NearestSampler,
+    StretchSampler,
+    Tiles,
+)
 from pillow_wmf.emfplus.single import Matrix
 
 PIXEL_BY_PIXEL = 1 << 30
@@ -56,7 +64,8 @@ def test_stretches(monkeypatch, wrap, kernel):
 
 
 @pytest.mark.parametrize("wrap", WrapMode)
-def test_level_runs(monkeypatch, wrap):
+@pytest.mark.parametrize("filtered", (BilinearSampler, BicubicSampler))
+def test_level_runs(monkeypatch, wrap, filtered):
     numbers = random.Random(wrap)
     for _ in range(25):
         width, height = numbers.choice((1, 2, numbers.randint(3, 60))), numbers.randint(1, 5)
@@ -65,7 +74,7 @@ def test_level_runs(monkeypatch, wrap):
         inverse = Matrix(scale, 0.0, 0.0, 0.3, numbers.uniform(-width, width), numbers.uniform(-2, 2))
 
         def draw(image=image, inverse=inverse):
-            sampler = BilinearSampler(image, inverse)
+            sampler = filtered(image, inverse)
             return [sampler.span(y, -5, 100) for y in range(12)] + [sampler.part(3, -5, 100, 7, 50) for _ in range(2)]
 
         plain, whole = both_ways(monkeypatch, draw)
@@ -111,7 +120,8 @@ def test_colors_within_their_alpha():
 def test_whole_rows_charge_less(monkeypatch, width, kernel):
     long_row, image = sampling.LONG_ROW, tiles(random.Random(1), 40, 8, WrapMode.CLAMP)
     stretch = Extent(0.0, 0.0, 40.0, 8.0), Extent(0.0, 0.0, float(width), 40.0)
-    samplers = (lambda: StretchSampler(image, *stretch, kernel), lambda: BilinearSampler(image, Matrix(0.4, dy=0.2)))
+    level = [lambda kind=kind: kind(image, Matrix(0.4, dy=0.2)) for kind in (BilinearSampler, BicubicSampler)]
+    samplers = (lambda: StretchSampler(image, *stretch, kernel), *level)
     for sampler in samplers:
         charged = []
         for at_least in (PIXEL_BY_PIXEL, long_row):
