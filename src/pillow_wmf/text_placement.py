@@ -235,6 +235,8 @@ class _Run:
             return _Pens(totals[-1], [total, *(total * self.scale for total in totals)])
         scale, total, exact, spaced, device = self.scale, 0, [0], [0], [0]
         ends, begun, measured = self.item_ends, 0, 0
+        # A recording DC has the exact pens of a turned outline run, not their whole pixels.
+        turned = self.measured and not self.raster and self.quarters
         for number, (glyph, space) in enumerate(zip(self.glyphs, self.rounded_spaces, strict=True), 1):
             total += glyph.advance * 65536 + space * 4096
             if number in ends:
@@ -252,8 +254,9 @@ class _Run:
                 spaced.append(Fraction(total, 65536))
                 device.append(rounded(spaced[-1]))
                 # Halves round up on the page: down along a run that goes back over it.
-                exact.append(self._logical(device[-1], down=self.quarters == 2) * scale)
-        if len(device) > 1 and not self.part:
+                pen = spaced[-1] if turned else device[-1]
+                exact.append(self._logical(pen, down=self.quarters == 2) * scale)
+        if len(device) > 1 and not self.part and not turned:
             # The extent of a whole run counts whole pixels alone.
             device[-1] = total // 65536
             exact[-1] = self._logical(device[-1], down=self.quarters == 2) * scale
@@ -708,7 +711,7 @@ class _Run:
             return -(-total // 65536)
         if self.measured and not self.device_run:
             # A recording DC bounds the run by its rounded logical extent.
-            return ceil(rounded(Fraction(total, 65536) / scale) * scale)
+            return ceil(self._logical(Fraction(total, 65536), down=self.quarters == 2) * scale)
         if self.whole_advances:
             # A face that goes by whole pixels keeps the letters' own length.
             return -(-total // 65536)
@@ -744,8 +747,10 @@ class _Run:
         advance smaller than the black box. A raster font's run instead reaches past its end, and past each advance
         cell, by the font's fixed overhangs."""
         start, end = self.start_x, self.start_x + self.background_width
-        reaches = [end]
-        for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True):
+        # A recording DC goes by the advances alone, of text without a width by a pixel.
+        plain = self.measured and not self.advances and not self.spaced
+        reaches = [end, start + 1] if plain else [end]
+        for glyph, pen in () if plain else zip(self.glyphs, self.box_pens[:-1], strict=True):
             if not glyph.covered:
                 continue
             if self.raster:

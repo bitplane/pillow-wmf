@@ -1225,8 +1225,10 @@ class Recorder(TraceContext):
             options, advances, end = self._as_replayed(state, a, drawn, units, advances)
             position, fixed_position = drawn.position, drawn.fixed_position
         # Text in a path paints nothing and records no bounds.
-        bounds = None if state.recording_path or borrowed else self._clipped(state, self._text_box(state, a, box))
-        records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, advances, bounds))
+        bounds = None if state.recording_path else self._clipped(state, self._text_box(state, a, box))
+        # Only the header has the bounds of a text that the language pack takes another font for.
+        written = None if borrowed else bounds
+        records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, advances, written))
         if position is not None and end not in (None, position):
             records.append(fixed.MoveToEx(*position))
         self._settle(state, bounds)
