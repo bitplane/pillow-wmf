@@ -23,6 +23,7 @@ from ..emf import fixed as gdi_fixed
 from ..emf.file import Metafile
 from ..emf.recorder import EMPTY_BOX, RECORDING_DEVICE
 from ..emf.recorder import Recorder as GdiRecorder
+from ..emf.recorder_bounds import united
 from ..emf.records import record_type as emf_record_type
 from ..gdi import InvalidOperation, UnsupportedOperation
 from ..limits import DEFAULT_LIMITS, Limits
@@ -348,18 +349,11 @@ class Recorder:
     @property
     def bounds(self) -> Box:
         """The pixels that the drawing may reach, the last ones included, whatever the clip is."""
-        boxes = [] if self._gdi is None or self._gdi.bounds == EMPTY_BOX else [self._gdi.bounds]
+        box = None if self._gdi is None or self._gdi.bounds == EMPTY_BOX else self._gdi.bounds
         if self._drawn is not None:
-            boxes.append(self._last_included)
-        if not boxes:
-            return EMPTY_BOX
-        left, top, right, bottom = zip(*boxes, strict=True)
-        return min(left), min(top), max(right), max(bottom)
-
-    @property
-    def _last_included(self) -> Box:
-        left, top, right, bottom = self._drawn
-        return left, top, right - 1, bottom - 1
+            left, top, right, bottom = self._drawn
+            box = united(box, (left, top, right - 1, bottom - 1))
+        return EMPTY_BOX if box is None else box
 
     @_call()
     def metafile(self, *, description: str | None = None) -> Metafile:
@@ -480,10 +474,7 @@ class Recorder:
             box = whole(box)
         if box[0] >= box[2] or box[1] >= box[3]:
             return self._drawn
-        if self._drawn is None:
-            return box
-        left, top, right, bottom = zip(self._drawn, box, strict=True)
-        return min(left), min(top), max(right), max(bottom)
+        return united(self._drawn, box)
 
     def _shape(self, record: Record, **objects) -> None:
         """Draw what ``aliased`` does."""
@@ -687,10 +678,9 @@ class Recorder:
             corners = tuple(to_world(*corner) for corner in _corners(source))
         if not all(isfinite(value) for corner in corners for value in corner):
             raise InvalidOperation("draw_image: place is too large")
-        attributes_index = {} if attributes is None else {"attributes": attributes}
         record = drawing.DrawImagePoints(NO_OBJECT, unit, source, short_or_float(corners), image=0)
         box = image_bounds(record, self._state.coordinates)
-        self._draw(record, box, image=image, **attributes_index, effect=effect)
+        self._draw(record, box, image=image, attributes=attributes, effect=effect)
 
     def _extent_of(self, image: Image) -> tuple[Extent, tuple[float, float]]:
         """All of an image in its pixels, and how many of those make an inch."""
