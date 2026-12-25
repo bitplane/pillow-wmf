@@ -66,6 +66,7 @@ from .object_table import ObjectTable, short_or_float, written
 from .objects import Font, GraphicsObject, ImageAttributes, StringFormat
 from .paths import Path
 from .pens import Pen
+from .recolor import Recoloring, in_pixels
 from .records import Record
 from .regions import Region
 from .single import Matrix, divide, f32
@@ -644,6 +645,7 @@ class Recorder:
         source=optional(_rect),
         unit=_physical,
         attributes=optional(_object(ImageAttributes)),
+        recolor=optional(instance({Recoloring: {}})),
         effect=optional(_effect),
     )
     def draw_image(
@@ -654,15 +656,23 @@ class Recorder:
         *,
         unit: int = UnitType.PIXEL,
         attributes: ImageAttributes | None = None,
+        recolor: Recoloring | None = None,
         effect: Effect | None = None,
     ) -> None:
         """Draw an image, or the ``source`` part of it, whose rectangle is in ``unit``.
 
         ``place`` is a rectangle, the top left, top right and bottom left
         corner of a parallelogram, or a point, for an image in its own size.
+        ``recolor`` changes its colours before an ``effect`` does. The file
+        gets the image that has the new ones, as from GDI+.
         """
         if effect is not None and self.version == VERSION_1:
             raise UnsupportedOperation("draw_image: version 1.0 has no effects")
+        if recolor is not None and self._as_windows:
+            raise UnsupportedOperation(
+                "draw_image: recolor: Windows writes a bitmap with new colours as a PNG file of its own encoder, "
+                "and records a metafile again; give an image that has them, or record without as_windows"
+            )
         matrix = None
         if source is None or len(place) == 2:
             extent, dpi = self._extent_of(image)
@@ -682,6 +692,10 @@ class Recorder:
             corners = tuple(to_world(*corner) for corner in _corners(source))
         if not all(isfinite(value) for corner in corners for value in corner):
             raise InvalidOperation("draw_image: place is too large")
+        if recolor is not None:
+            image, before = recolor.image(image, self.limits), image
+            if isinstance(before, Bitmap) and image is not before:
+                source, unit = in_pixels(source, unit, before)
         record = drawing.DrawImagePoints(NO_OBJECT, unit, source, short_or_float(corners), image=0)
         box = image_bounds(record, self._state.coordinates)
         self._draw(record, box, image=image, attributes=attributes, effect=effect)

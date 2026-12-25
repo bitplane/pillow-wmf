@@ -30,6 +30,7 @@ from .dual import dual
 from .encodings import ClipRects, PathTypes, PointEncoding, Points
 from .graphics import Graphics, WindowGraphics
 from .objects import OBJECT_CLASSES, GraphicsObject, UnknownObject, decode_object, interpret_object
+from .recolor import Recoloring
 from .recorder import Recorder
 from .records import RECORD_CLASSES, Record, UnknownRecord, decode_record, interpret_record, record_type
 from .stream import ObjectAssembler, Payload, assemble, payloads
@@ -49,6 +50,7 @@ __all__ = [
     "Payload",
     "PointEncoding",
     "Points",
+    "Recoloring",
     "Record",
     "RecordType",
     "Recorder",
