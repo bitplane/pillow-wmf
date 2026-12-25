@@ -1,7 +1,7 @@
 """An EMF converted to a WMF, as GetWinMetaFileBits does it.
 
 The EMF plays into a DC whose drawing calls write WMF records, with every point
-in the pixels of the reference device. So the WMF has no transforms, paths or
+in pixels of the reference device or fractions of them. So the WMF has no transforms, paths or
 curves: they are worked out here as they are for drawing.
 """
 
@@ -32,6 +32,7 @@ from ..constants import (
     ETO_OPAQUE,
     ETO_PDY,
     GM_ADVANCED,
+    GM_COMPATIBLE,
     HALFTONE,
     MM_ANISOTROPIC,
     MM_ISOTROPIC,
@@ -75,12 +76,13 @@ from . import bitmaps, fixed, variable
 from .adapters import font_record, region_record
 from .bindings import RECORDS
 from .embedded import comments
-from .file import Metafile
+from .file import Metafile, PlaceableHeader
 from .objects import Font, Palette
 from .recorder import _device_pattern, _region
 
 LARGEST_CLIP = -30000, -30000, 30000, 30000  # What a change of the clip starts from where there is none.
 LARGEST_UNIT = 32000
+FINEST = 32  # Units of a pixel. Drawing itself places points to 1/16 of one.
 NO_CLIP = ClipRegion()
 DEVICE_DEFAULT_FONT = 14
 SLANTED = "No font of a WMF is mirrored or slanted by a transform"
@@ -123,28 +125,68 @@ def from_emf(
 ) -> Metafile:
     """Convert an EMF to a WMF, as GetWinMetaFileBits does.
 
-    The WMF is in the units of the mapping ``mode`` on the reference ``device``. With ``embed`` its first comments hold
-    the EMF itself, which Windows and this library then read instead of the converted records. Give the ``fonts`` that
-    the picture is to be drawn with, as some text is recorded with the places of its letters.
+    The WMF is in the units of the mapping ``mode`` on the reference ``device``. MM_ISOTROPIC and MM_ANISOTROPIC
+    have none of their own: there, a unit is a fraction of a pixel, and a placeable header tells the size of the
+    picture. With ``embed`` its first comments hold the EMF itself, which Windows and this library then read instead
+    of the converted records. Give the ``fonts`` that the picture is to be drawn with, as some text is recorded with
+    the places of its letters.
 
     What a WMF cannot hold raises ``UnsupportedOperation``, or, if there is a list of ``omissions``, goes into that and
     is left out. With ``as_windows`` the file is the one that Windows writes, without a word about what it loses.
     """
     if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
         raise ValueError(f"Unknown mapping mode: {mode}")
-    target = _Target(mode, device, as_windows=as_windows, fonts=fonts)
-    target.extend_limits(metafile.byte_count)
-    target.source_device = metafile.header.device, metafile.header.millimetres
-    found = _Converter(metafile, target, strict=omissions is None and not as_windows).run()
+    fineness = 1 if as_windows or mode < MM_ISOTROPIC else _fineness(metafile.header, device)
+    while True:
+        target = _Target(mode, device, as_windows=as_windows, fonts=fonts, fineness=fineness)
+        target.extend_limits(metafile.byte_count)
+        target.source_device = metafile.header.device, metafile.header.millimetres
+        found = _Converter(metafile, target, strict=omissions is None and not as_windows).run()
+        if fineness == 1 or not target.too_far:
+            break
+        fineness //= 2  # Something lies farther out than the picture does.
     if target.lost and omissions is None and not as_windows:
         index, _, reason = target.lost
         raise UnsupportedOperation(f"Record {index}: {reason}")
     if omissions is not None:
         omissions.extend(found)
-    records = [*target.frame(metafile.header), *target.records]
-    if embed:
-        return comments(metafile.to_bytes(), records)
-    return Metafile.build(records)
+    frame = target.frame(metafile.header)
+    records = [*frame, *target.records]
+    found = comments(metafile.to_bytes(), records) if embed else Metafile.build(records)
+    if as_windows or target.page is not None:
+        return found
+    return replace(found, placeable=_placeable(*frame[1:], fineness, device))
+
+
+def _placeable(origin, extent, fineness, device):
+    """The header that says how large the picture is, as the units of its window don't."""
+    left, top = origin.x, origin.y
+    if max(left + extent.x, top + extent.y) > 0x7FFF:
+        left = top = 0
+    inch = round(Fraction(fineness * device.pixels[0] * 254, device.millimetres[0] * 10))
+    return PlaceableHeader(left, top, left + extent.x, top + extent.y, min(inch, 0xFFFF))
+
+
+def _fineness(header, device):
+    """How many units a pixel has, so that a drawing twice as large as the picture still has 16-bit numbers."""
+    reach = max(map(abs, _frame_edges(header, device)))
+    fineness = FINEST
+    while fineness > 1 and 2 * reach * fineness > 0x7FFF:
+        fineness //= 2
+    return fineness
+
+
+def _frame_edges(header, device):
+    """The edges of an EMF's frame in pixels of a device."""
+    return tuple(
+        Fraction(edge * pixels, millimetres * 100)
+        for edge, pixels, millimetres in zip(header.frame, device.pixels * 2, device.millimetres * 2, strict=True)
+    )
+
+
+def _meant_edge(edge, step):
+    """The whole pixel that an edge stands for, unless it is farther away than one of the steps edges are told in."""
+    return round(edge) if abs(edge - round(edge)) <= step else edge
 
 
 DITHER_SIZE = 65, 65  # Of the table that Windows dithers colours by as it adjusts them.
@@ -155,6 +197,7 @@ MASK = 0x00FF0000  # MaskBlt's operation that draws the mask: white where it is 
 
 # The one selected for a pen that no pen of a WMF can stand for. Its outlines are filled then.
 FLAT_CAP = 2  # PS_ENDCAP_FLAT, as a pen of the state numbers it.
+MITER_JOIN = 2  # PS_JOIN_MITER, likewise.
 DASHED = range(PS_SOLID + 1, PS_NULL)  # The pen styles that have dashes.
 DRIFT = 1  # How many pixels too far a line may end before its letters are placed one by one.
 NO_PEN = fixed.CreatePenIndirect(PS_NULL, 0, 0, 0)
@@ -315,7 +358,7 @@ OWN_HANDLERS = {
 class _Target(RasterContext):
     """The DC that the EMF plays into. It follows the DC's state, and drawing writes records."""
 
-    def __init__(self, mode, device, *, as_windows, fonts):
+    def __init__(self, mode, device, *, as_windows, fonts, fineness):
         self._start(
             Surface(1, 1, (255, 255, 255)),
             DEFAULT_LIMITS,
@@ -333,6 +376,8 @@ class _Target(RasterContext):
         self.lost = None  # The first thing that it was told.
         self.mode = mode
         self.page = None
+        self.fineness = fineness  # How many units a pixel has where the page doesn't say it.
+        self.too_far = False  # Some number was too large for a WMF.
         self._page_box = None  # The pixels of the picture.
         if MM_TEXT < mode < MM_ISOTROPIC:
             window, viewport = replace(device, dpi=None).extents(mode)  # Windows takes the size, not the resolution.
@@ -347,6 +392,7 @@ class _Target(RasterContext):
         self._font = None
         self._makers = {}  # What gives the record for the pen of a handle under the transform of the moment.
         self._pens = {}  # The arguments that they were made of.
+        self._form = None  # The font that a text of the WMF is written with.
         self._fonts = {}  # The fonts of handles in logical units.
         self._first = {}  # The records that they were made with.
         self._shown = {}  # The records of the pen and the font that the WMF has selected.
@@ -384,6 +430,8 @@ class _Target(RasterContext):
             calls = Call("begin_path", ()), call, Call("end_path", ())
         if self._flat:
             state.pen = replace(state.pen, geometric=True, cap=FLAT_CAP)
+        elif call.name == "rectangle" and not state.pen.geometric:
+            state.pen = replace(state.pen, geometric=True, join=MITER_JOIN)  # Only a path rounds its corners.
         context = RasterContext.measuring(state, fonts=self.fonts)
         for each in (*calls, Call("widen_path", ())):
             context.invoke(each)
@@ -405,7 +453,13 @@ class _Target(RasterContext):
 
     def _unit(self, x, y):
         """A pixel of the device in the units of the WMF."""
-        return (x, y) if self.page is None else self.page.device_logical_point(x, y)
+        if self.page is None:
+            return x * self.fineness, y * self.fineness
+        return self.page.device_logical_point(x, y)
+
+    def _fixed_unit(self, point):
+        """A 28.4 point in the finer units of a page. They are rounded down, so that they stay on their pixel."""
+        return tuple(value * self.fineness >> 4 for value in point)
 
     def _unit_box(self, left, top, right, bottom):
         (left, top), (right, bottom) = self._unit(left, top), self._unit(right, bottom)
@@ -413,23 +467,35 @@ class _Target(RasterContext):
 
     def _pixel(self, x, y, half=0.5):
         """The nearest pixel. Drawing finds the nearest sixteenth of one first."""
+        return tuple(floor(value + half) if isfinite(value) else 1 << 31 for value in self._point(x, y))
+
+    def _point(self, x, y):
         m11, m12, m21, m22, dx, dy = self.mapping.device_world
-        point = x * m11 + y * m21 + dx, x * m12 + y * m22 + dy
-        return tuple(floor(value + half) if isfinite(value) else 1 << 31 for value in point)
+        return x * m11 + y * m21 + dx, x * m12 + y * m22 + dy
 
     def _place(self, x, y):
+        if self.fineness > 1:
+            return self._fixed_unit(self.mapping.fixed_point(x, y))
         if self.page is None or self._unscaled:
             return self._unit(*self._pixel(x, y))
         return self.page.fixed_logical_point(*self.mapping.fixed_point(x, y))
 
+    def _corner(self, x, y):
+        """A corner of a bitmap, which drawing takes to the nearest pixel at once."""
+        if self.fineness == 1:
+            return self._place(x, y)
+        return tuple(floor(value * self.fineness) if isfinite(value) else 1 << 31 for value in self._point(x, y))
+
     def _size(self, x, y, width, height):
         """The place and the size of a box, which a mirroring transform makes negative."""
-        left, top = self._place(x, y)
-        right, bottom = self._place(x + width, y + height)
+        left, top = self._corner(x, y)
+        right, bottom = self._corner(x + width, y + height)
         return {"x": left, "y": top, "width": right - left, "height": bottom - top}
 
     def _whole(self, point):
         """A 28.4 point in the units of the WMF. A transform takes it back to a logical point first."""
+        if self.fineness > 1:
+            return self._fixed_unit(point)
         if self._unscaled:
             return self._unit(*(value + 8 >> 4 for value in point))
         return self._place(*self.mapping.fixed_logical_point(*point))
@@ -448,18 +514,9 @@ class _Target(RasterContext):
             points.append(points[0])  # GDI closes a figure whose last curve ends at its start once more.
         return tuple(points)
 
-    def _frame_edges(self, header):
-        """The edges of the frame in pixels."""
-        return tuple(
-            Fraction(edge * pixels, millimetres * 100)
-            for edge, pixels, millimetres in zip(
-                header.frame, self.device.pixels * 2, self.device.millimetres * 2, strict=True
-            )
-        )
-
     def show_page(self, header):
         """The clip box that a picture of the frame has as it starts. It is None for an empty one."""
-        left, top, right, bottom = self._frame_edges(header)
+        left, top, right, bottom = _frame_edges(header, self.device)
         width, height = (int(abs(size) + Fraction(1, 2)) for size in (right - left, bottom - top))
         left, top = (int(edge + Fraction(1, 2)) for edge in (min(left, right), min(top, bottom)))
         self._page_box = left, top, left + width, top + height
@@ -467,10 +524,15 @@ class _Target(RasterContext):
 
     def frame(self, header):
         """The records that all others stand on."""
-        left, top, right, bottom = self._frame_edges(header)
-        width, height = (int(size + Fraction(1, 2)) for size in (right - left, bottom - top))
+        left, top, right, bottom = _frame_edges(header, self.device)
+        scale = self.fineness
+        if scale > 1:
+            steps = [Fraction(*pair) / 100 for pair in zip(self.device.pixels, self.device.millimetres, strict=True)]
+            edges = zip((left, top, right, bottom), steps * 2, strict=True)
+            left, top, right, bottom = (_meant_edge(edge, step) for edge, step in edges)
+        width, height = (int(size * scale + Fraction(1, 2)) for size in (right - left, bottom - top))
         if self.page is None:
-            x, y = (int(edge + Fraction(1, 2)) for edge in (left, top))
+            x, y = (int(edge * scale + Fraction(1, 2)) for edge in (left, top))
         else:
             x, y = self.page.fixed_logical_point(*(floor(edge * 16) for edge in (left, top)))
         if max(abs(x), abs(y), width, height) > 0x7FFF:
@@ -492,6 +554,7 @@ class _Target(RasterContext):
             if isinstance(record, PEN_RECORDS) and not self.as_windows:
                 self._fit_pen(self._pen)
         except FieldError:
+            self.too_far = True
             if not self.as_windows:
                 self.lose(f"A WMF has only 16 bits for a number, and one of this {type(record).__name__} needs more")
             return False
@@ -505,7 +568,7 @@ class _Target(RasterContext):
 
     def _apply_state_call(self, call, prepared, result):
         super()._apply_state_call(call, prepared, result)
-        if call.name in KEPT_STATE:
+        if call.name in KEPT_STATE and (self.as_windows or call.name != "set_text_character_extra"):
             record = RECORDS[call.name]
             value, *_ = call.kwargs.values()
             size = 0xFFFFFFFF if call.name in ("set_text_color", "set_background_color", "set_mapper_flags") else 0xFFFF
@@ -552,7 +615,10 @@ class _Target(RasterContext):
         return round_half_away(abs(width) * self._scales()[0])
 
     def _widest(self, width):
-        return round_half_away(abs(width) * max(self._scales()))
+        """How many pixels wide a pen is at most."""
+        return round_half_away(
+            abs(width) * max(scale / unit for scale, unit in zip(self._scales(), self._units, strict=True))
+        )
 
     def _scales(self):
         """How much longer the transform makes something across and something upright."""
@@ -566,7 +632,7 @@ class _Target(RasterContext):
     def _units(self):
         """How many units of the WMF a pixel is across and upright."""
         if self.page is None:
-            return Fraction(1), Fraction(1)
+            return Fraction(self.fineness), Fraction(self.fineness)
         extents = zip(self.page.window_extent, self.page.viewport_extent, strict=True)
         return tuple(abs(Fraction(window, viewport)) for window, viewport in extents)
 
@@ -699,10 +765,10 @@ class _Target(RasterContext):
 
         It gives what a logical unit along the line of the text is in pixels, or None for text as it is upright.
         """
-        self._growth = 0  # How much wider a letter of the WMF is, as its size is a whole number.
         font = self._fonts.get(self._font) or self._stock_font(self._stock.get(self._font))
         first = self._first.get(self._font) or variable.CreateFontIndirect(self._stock_font())
         form, along = self._font_form(font)
+        self._form = form
         record = variable.CreateFontIndirect(form)
         if record != self._shown.get("font", first):
             self._show(self._font, record)
@@ -738,7 +804,7 @@ class _Target(RasterContext):
             cell = (face.ascent + face.descent) / face.units_per_em if request.height > 0 else 1
             size = max(1, round_half_away(high * cell))
             height = size if request.height > 0 else -size
-            if not request.height and abs(size - 16) < 2:
+            if not request.height and abs(size - 16 * self._units[1]) < 2 * self._units[1]:
                 height = 0  # The default is as high.
             high = size / cell
         average = face.average_width / face.units_per_em
@@ -750,7 +816,6 @@ class _Target(RasterContext):
                 width = nearest
         elif width and average > 0:
             width = max(1, round_half_away(wide * average))
-        self._growth = (width / average if width else high) / wide - 1 if average > 0 and wide else 0
         turn = angle if angle or font.escapement else 0
         form = replace(simple, height=height, width=width, escapement=turn, orientation=turn)
         return form, None if not angle and upright else along
@@ -1041,11 +1106,21 @@ class _Target(RasterContext):
 
     def _box(self, a):
         """The box of a figure, whose far edges a WMF's leave out."""
+        if self.fineness > 1:
+            corners = self.mapping.fixed_point(a["left"], a["top"]), self.mapping.fixed_point(a["right"], a["bottom"])
+            (left, right), (top, bottom) = map(sorted, zip(*corners, strict=True))
+            left, top = self._fixed_unit((left, top))
+            right, bottom = self._far_edges(right + 8 >> 4, bottom + 8 >> 4)
+            return {"left": left, "top": top, "right": right, "bottom": bottom}
         corners = self._pixel(a["left"], a["top"]), self._pixel(a["right"], a["bottom"])
         (left, right), (top, bottom) = map(sorted, zip(*corners, strict=True))
         left, top = self._unit(left, top)
         right, bottom = self._unit(right + 1, bottom + 1)
         return {"left": left, "top": top, "right": right, "bottom": bottom}
+
+    def _far_edges(self, right, bottom):
+        """The far edges of a figure that ends on these pixels, in units that round to the next."""
+        return ((2 * edge + 1) * self.fineness // 2 for edge in (right, bottom))
 
     def _thin_box(self, name, a):
         """The box of a figure whose edges are not simply the nearest pixels, or None.
@@ -1228,7 +1303,7 @@ class _Target(RasterContext):
 
     def _clip_record(self, record, box):
         left, top, right, bottom = box
-        if self.page is not None:  # A unit is less than a pixel, so the farthest edges have no numbers.
+        if self.page is not None or self.fineness > 1:  # The farthest edges have no numbers in units this small.
             left, top, right, bottom = (max(-30000, min(30000, edge)) for edge in self._unit_box(*box))
         return record(left=left, top=top, right=right, bottom=bottom)
 
@@ -1674,13 +1749,15 @@ class _Target(RasterContext):
         steps = [(advance, 0) for advance in a["advances"]]
         if options & ETO_PDY:
             steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
+        if steps and state.character_extra:
+            extra = self._extra(steps)
+            steps = [(across + extra, up) for across, up in steps]
         data, steps = self._encoded(text, steps, options)
         along = self._fit_font()
         if not steps:
             measured = [(advance, 0) for advance in self.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
             spaced = any(state.justification) or state.character_extra
-            drift = sum(self._lengths(measured, along or (self.mapping.device_world[0], 0), 0)) * self._growth
-            if spaced or self.mapping.rotated or self._warped or abs(drift) > DRIFT:
+            if spaced or self.mapping.rotated or self._warped or self._strays(a, layout):
                 steps = measured
         x, y = a["x"], a["y"]
         moved = state.alignment & TA_UPDATECP
@@ -1718,6 +1795,31 @@ class _Target(RasterContext):
                 self.lose("Where the text ends is not known")
             else:
                 self._state.text_ended(layout.position, layout.fixed_position)
+
+    def _extra(self, advances):
+        """What the space between letters adds to these advances. A WMF's font would always add it."""
+        preparation = self._text_preparation()
+        try:
+            _, face, _ = preparation.device_em()
+        except UnsupportedOperation:
+            return 0
+        return preparation.character_extra(face, advances)
+
+    def _strays(self, a, layout):
+        """Whether the letters of a line without advances lie elsewhere with the WMF's font, which rounds them anew."""
+        if layout is None or max(abs(self._form.height), abs(self._form.width)) > 0x7FFF:
+            return False
+        page = self.page or Mapping(window_extent=(self.fineness,) * 2, viewport_extent=(1, 1), device=self.device)
+        state = self._state.snapshot()
+        state.mapping = replace(page, graphics_mode=GM_COMPATIBLE)
+        context = RasterContext.measuring(state, fonts=self.fonts)
+        context.select_object(context.create_font(self._form))
+        x, y = self._place(a["x"], a["y"])
+        placed, _ = context.prepare_text(a | {"x": x, "y": y, "options": 0, "rectangle": None})
+        if len(placed.glyphs) != len(layout.glyphs):
+            return True
+        pairs = zip(placed.glyphs, layout.glyphs, strict=True)
+        return any(abs(ours[0] - theirs[0]) > DRIFT for ours, theirs in pairs)
 
     def _fill_region(self, drawn, color):
         color = 0x01000000 | color.index if isinstance(color, PaletteIndex) else int.from_bytes(bytes(color), "little")

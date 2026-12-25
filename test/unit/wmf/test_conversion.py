@@ -119,9 +119,54 @@ def test_the_picture_stays_where_a_wmf_can_hold_it(script, name):
 def test_the_picture_of_a_committed_emf_stays(name):
     metafile = Metafile.from_bytes((ROOT / f"test/compatibility/emf/emf-{name}.emf").read_bytes())
     found = wmf.from_emf(metafile, embed=False)
-    extent = next(record for record in found.records if isinstance(record, wmf_fixed.SetWindowExt))
-    size = abs(extent.x), abs(extent.y)
+    size = pixels(found)
     assert drawn(found, size) == drawn(metafile, size)
+
+
+def pixels(metafile):
+    """The size of a picture on a screen of 1024 by 768 pixels and 271 by 203 mm, which its header tells."""
+    header = metafile.placeable
+    pixel = header.inch * 271 / 1024 / 25.4
+    return tuple(
+        round((far - near) / pixel) for near, far in ((header.left, header.right), (header.top, header.bottom))
+    )
+
+
+def test_a_drawing_keeps_the_fractions_of_its_pixels(make, script):
+    size = 800, 600
+    quarter = fixed.SetWorldTransform(0.25, 0.0, 0.0, 0.25, 0.0, 0.0)
+    metafile = make(*script["pen"](width=10), quarter, *script["line"](), fixed.LineTo(41, 285))
+    windows = drawn(wmf.from_emf(metafile, embed=False, as_windows=True), size)
+    found = wmf.from_emf(metafile, embed=False)
+    assert drawn(found, size) == drawn(metafile, size) != windows
+
+
+def test_a_far_drawing_has_coarser_units(make):
+    def unit(far):
+        found = wmf.from_emf(make(variable.Polyline((0, 0, -1, -1), ((0, 0), (far, 5)))), embed=False)
+        return found.placeable.inch
+
+    assert unit(100) > unit(5000) > unit(30000) == 96
+    with pytest.raises(UnsupportedOperation):
+        unit(40000)
+
+
+@pytest.mark.parametrize("embed", [False, True])
+def test_a_header_tells_the_size(make, embed):
+    metafile = make(fixed.Rectangle(10, 20, 110, 70))
+    found = wmf.from_emf(metafile, embed=embed)
+    assert pixels(found) == (200, 150)
+    bare = wmf.from_emf(metafile, embed=embed).to_bytes()[22:]  # Its comments are those of a WMF without a header.
+    held = enhanced_metafile(bare, wmf.Metafile.from_bytes(bare))
+    assert held == (metafile.to_bytes() if embed else None)
+    assert wmf.from_emf(metafile, embed=embed, as_windows=True).placeable is None
+    assert wmf.from_emf(metafile, embed=embed, mode=2).placeable is None  # Its units are 0.1 mm.
+
+
+def test_a_rectangle_keeps_its_corners_when_its_pen_is_stretched(make, script):
+    stretched = fixed.SetWorldTransform(3.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    metafile = make(*script["pen"](width=8), stretched, fixed.Rectangle(10, 20, 50, 90))
+    assert drawn(wmf.from_emf(metafile, embed=False)) == drawn(metafile)
 
 
 def test_a_line_of_text_takes_one_record_however_it_is_turned(make, script):
@@ -158,7 +203,7 @@ def test_a_pen_takes_the_width_it_has_where_it_is_used(make, script):
         for as_windows in (False, True)
     }
     assert pens[True] == [4]
-    assert pens[False][-1] == 12
+    assert pens[False][-1] == 12 * 32
 
 
 def test_text_turns_with_the_transform(make, script):
