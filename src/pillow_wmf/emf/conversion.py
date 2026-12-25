@@ -9,7 +9,17 @@ from fractions import Fraction
 from typing import TYPE_CHECKING
 
 from ..arguments import group, integer, located, mapping_mode, optional
-from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, RGN_COPY, SYSTEM_FONT
+from ..constants import (
+    BLACK_PEN,
+    DEFAULT_PALETTE,
+    DEVICE_DEFAULT_FONT,
+    MM_ANISOTROPIC,
+    MM_ISOTROPIC,
+    MM_TEXT,
+    RGN_COPY,
+    SYSTEM_FONT,
+    WHITE_BRUSH,
+)
 from ..gdi import UnsupportedOperation
 from ..mapping import IDENTITY_TRANSFORM, ReferenceDevice, rounded
 from ..playback import Omission
@@ -29,7 +39,6 @@ if TYPE_CHECKING:
 
 EXTENTS = optional(group(*[integer(32, signed=True)] * 2))
 SIZED_MODES = (MM_ISOTROPIC, MM_ANISOTROPIC)
-WHITE_BRUSH, BLACK_PEN, DEFAULT_PALETTE = 0, 7, 15
 # Its identifiers, the version and the checksum of the WMF, flags and its size.
 WINDOWS_METAFILE = struct.Struct("<6I")
 
