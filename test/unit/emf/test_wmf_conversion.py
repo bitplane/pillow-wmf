@@ -1,9 +1,8 @@
 """``emf.from_wmf`` against SetWinMetaFileBits.
 
 ``wmf_conversions.json.gz`` holds what Windows made of the cases in ``scripts/wmf_to_emf_cases.py``: the EMF, the
-start of its SHA-256 for a sheet, or nothing if it refused. The cases that still differ are not there: mostly the bounds
-of text, what is recorded of right-to-left strings and texts that Windows measures with fonts of its own, and a few
-damaged files.
+start of its SHA-256 for a sheet, or nothing if it refused. The cases that still differ are not there: mostly texts that
+Windows measures with fonts of its own, bounds and advances of some scaled or turned text, and a few damaged files.
 """
 
 import gzip
