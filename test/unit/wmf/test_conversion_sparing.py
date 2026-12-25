@@ -18,7 +18,10 @@ WHOLE = fixed.SelectClipRegion(0)
 CLIP = fixed.IntersectClipRect(bottom=10, right=10, top=0, left=0)
 GAP = fixed.ExcludeClipRect(bottom=5, right=5, top=0, left=0)
 CORNERS = emf.MoveToEx(20, 20), emf.LineTo(150, 47), emf.LineTo(70, 119)
-PATH = emf.BeginPath(), *CORNERS, emf.EndPath(), emf.SelectClipPath(5)
+CURVE = (emf.Ellipse(20, 20, 160, 120),)
+# As EMF+ gives them: the lines that a curve consists of end between pixels.
+FINE = emf.SetMapMode(8), emf.SetWindowExtEx(3200, 3200), emf.SetViewportExtEx(200, 200)
+FINE_CORNERS = *FINE, emf.MoveToEx(327, 331), emf.LineTo(2407, 757), emf.LineTo(1129, 1899), emf.SetMapMode(1)
 
 
 def select(slot):
@@ -81,7 +84,12 @@ def translucent(load_script):
     colour = script["blit"](
         "AlphaBlend", 20, 20, 140, 100, 0x800000, 0, 0, info=info, bits=pack("<I", 0xC04020), tail=(1, 1)
     )
-    return lambda *before: Metafile.from_bytes(script["emf"](*before, *PATH, colour))
+
+    def make(*before, figure=CORNERS):
+        path = emf.BeginPath(), *figure, emf.EndPath(), emf.SelectClipPath(5)
+        return Metafile.from_bytes(script["emf"](*before, *path, colour))
+
+    return make
 
 
 def drawn(metafile, size=(200, 150)):
@@ -97,6 +105,14 @@ def test_a_translucent_path_on_an_even_ground_is_filled(translucent):
         assert drawn(found, size) == drawn(metafile, size)
     assert len(drawn(found).getcolors()) == 2
     assert not {fixed.ExcludeClipRect, DibStretchBlt} & set(map(type, found.records))
+
+
+@pytest.mark.parametrize("figure", [CURVE, FINE_CORNERS])
+def test_the_clip_stays_where_a_fill_would_have_other_pixels(translucent, figure):
+    metafile = translucent(figure=figure)
+    found = wmf.from_emf(metafile, embed=False)
+    assert drawn(found) == drawn(metafile)
+    assert {fixed.ExcludeClipRect, DibStretchBlt} <= set(map(type, found.records))
 
 
 def test_a_translucent_path_on_other_colours_is_a_picture_in_runs(translucent):

@@ -193,13 +193,18 @@ class Transfers:
         self._write_mixed(mixed(dark, light, both, (width, height)), self._pixels_place(left, top, width, height))
 
     def _fill_clip(self, rows, place):
-        """Fill the path that is the clip, if a picture of one colour covers it, as it is larger in rectangles."""
-        clip, figures, mode = self.dc.clip_outline
+        """Fill the path that is the clip, if a picture of one colour covers it, as it is larger in rectangles.
+
+        Only if this gives the same pixels: the edges of a curve would differ at the size of the EMF.
+        """
+        clip, figures, mode, _ = self.dc.clip_outline
         colors = {pixel for row in rows for pixel in row}
         if clip is not self.dc.state.clip or len(colors) > 1 or not all(pixel >= 0xFF000000 for pixel in colors):
             return False
         left, top, width, height = place.values()
         if not all(left <= x <= left + width and top <= y <= top + height for figure in figures for x, y in figure):
+            return False
+        if not self.dc.fills_as_clip():
             return False
         self.dc.write(fixed.SaveDC())
         self.dc.write(fixed.SelectClipRegion(0))
