@@ -188,6 +188,17 @@ def _escapement_split(font, ux, uy):
     return f(f(f(sx * uy) - f(ux * sy)) / cross), f(f(f(ux * by) - f(bx * uy)) / cross)
 
 
+def _ink_span(drawn, index, width, centre, alpha):
+    """Where a letter's ink lies along the glyphs' own baseline: 28.4, and a quarter pixel more at either end.
+
+    Its ``centre``, that of its ``width``, is a length along an escapement
+    that runs ``alpha`` along that baseline for each unit.
+    """
+    start = half_away(float32(float32(centre) * alpha)) - int(width / 2)
+    left, right = drawn.ink_reach(index)
+    return start + left - 4, start + right + 4
+
+
 def _escapement_positions(font, letters, advances, baseline, spaces, rises=None):
     """28.4 glyph origins along an escapement that differs from the glyph orientation, and the cell they fill.
 
@@ -205,7 +216,7 @@ def _escapement_positions(font, letters, advances, baseline, spaces, rises=None)
     frame = font.frame()
     alpha, beta = _escapement_split(font, ux, uy) if font.advance_matrix is not None else (1.0, 0.0)
     positions, carry, logical, spaced, risen, up, lift = [], 0, 0, 0, 0, 0, (0, 0)
-    lefts, rights, heights = [], [], []
+    inks, heights = [], []
     for number, (drawn, index) in enumerate(letters):
         width, (dx, dy) = drawn.glyph_advance(index)
         top, bottom = drawn.ink_extent(index)
@@ -221,10 +232,7 @@ def _escapement_positions(font, letters, advances, baseline, spaces, rises=None)
                 half_away(float32(float32(centre) * uy)) - int(dy / 2) + lift[1],
             )
         )
-        start = half_away(float32(float32(centre) * alpha)) - int(width / 2)
-        left, right = drawn.ink_reach(index)
-        lefts.append(start + left - 4)
-        rights.append(start + right + 4)
+        inks.append(_ink_span(drawn, index, width, centre, alpha))
         heights.append(half_away(float32(float32(centre) * beta)) + up)
         if rises is not None:
             steps, (vx, vy, side_scale) = rises
@@ -240,8 +248,7 @@ def _escapement_positions(font, letters, advances, baseline, spaces, rises=None)
         carry = half_away(float32(float32(half_away(float32(carry / scale))) * float32(scale)))
     end = (half_away(float32(carry * ux)), half_away(float32(carry * uy)))
     positions.append((end[0] + lift[0], end[1] + lift[1]))
-    if not heights:
-        return positions, None
+    lefts, rights = zip(*inks, strict=True)
     return positions, (min(lefts), max(rights), max(heights) + frame.ascent, min(heights) - frame.descent)
 
 
@@ -277,17 +284,14 @@ def escapement_extents(font, letters, baseline, spacing):
     ux, uy, _ = baseline
     frame = font.frame()
     alpha, beta = _escapement_split(font, ux, uy)
-    reach, extents, starts, ends = 0, [], [], []
+    reach, extents, inks = 0, [], []
     for (drawn, index), extra in zip(letters, spacing, strict=True):
         width, _ = drawn.glyph_advance(index)
         back, forward = _gen_widths(alpha, beta, width, *drawn.ink_extent(index), frame.ascent)
-        start = half_away(float32(float32(reach + back) * alpha)) - int(width / 2)
-        left, right = drawn.ink_reach(index)
-        starts.append(start + left - 4)
-        ends.append(start + right + 4)
+        inks.append(_ink_span(drawn, index, width, reach + back, alpha))
         reach += back + forward + extra
         extents.append(reach)
-    return extents, max(ends) - min(starts)
+    return extents, max(end for _, end in inks) - min(start for start, _ in inks)
 
 
 def _round_product(value, factor) -> int:
