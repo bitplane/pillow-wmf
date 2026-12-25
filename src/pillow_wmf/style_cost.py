@@ -43,7 +43,7 @@ def style_cost(data: bytes, index: int, characters: int) -> StyleCost:
         # Tables may share their bytes, and then each gets a copy.
         size = sum(table.length for table in font.reader.tables.values())
         sets = [0]
-        for tag in ("avar", "GDEF", "MVAR", *(ADVANCES if "CFF2" in font else ())):
+        for tag in ("GDEF", "MVAR", *(ADVANCES if "CFF2" in font else ())):
             table = font.getTableData(tag) if tag in font else b""
             if table and (at := variation_store(tag, table)):
                 sets.append(stored_numbers(table, at, axes))

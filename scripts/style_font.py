@@ -79,6 +79,10 @@ class Styled:
     # What ``avar`` makes of the normalized places on an axis, and which places on all axes it moves together, and where to.
     bends: dict = field(default_factory=dict)
     joint: tuple = ()
+    # How much more the advances vary by ``HVAR`` than by the outlines, which say so too.
+    apart: int = 1
+    # What the lightest and the heaviest design have instead: the ascents of the cell and of the line, and the descent.
+    cells: dict = field(default_factory=dict)
 
 
 FONTS = {
@@ -399,6 +403,8 @@ BENDS = {
     "bent-moved": bent("Bent Moved", {-1: -1, 0: 0.2, 1: 1}, *ALL),
     "bent-short": bent("Bent Short", {-1: -0.5, 0: 0, 1: 0.6}, *ALL),
     "bent-back": bent("Bent Back", {-1: -1, -0.5: -0.9, -0.25: -0.1, 0: 0, 0.4: 0.8, 0.8: 0.3, 1: 1}, *ALL),
+    "apart": bent("Apart", {}, 400, 600, 700, apart=2),
+    "cells": bent("Cells", {}, 400, 100, 900, postscript=True, cells={100: (770, 830, 240), 900: (780, 860, 170)}),
     "bent-none": bent("Bent None", {}, *ALL),
     "bent-width": Styled(
         "Styles Bent Width",
@@ -461,6 +467,9 @@ def _master(styled, place):
         font["OS/2"].ulCodePageRange1 = 1 << 0 | 1 << 6  # Latin 1 and Arabic.
         for table in font["cmap"].tables:
             table.cmap |= {0x627: "A", 0x62F: "B"}
+    if measures["wght"] in styled.cells:
+        table = font["OS/2"]
+        table.usWinAscent, table.sTypoAscender, table.usWinDescent = styled.cells[measures["wght"]]
     if styled.alike:
         font["OS/2"].ulCodePageRange1 = 1 << 0 | 1 << 5  # Latin 1 and Hebrew.
         for table in font["cmap"].tables:
@@ -523,6 +532,10 @@ def style_font(key):
     for instance in font["fvar"].instances:
         if moved := styled.moved.get(font["name"].getDebugName(instance.subfamilyNameID)):
             instance.coordinates = dict(zip((axis[1] for axis in styled.axes), moved, strict=True))
+    if styled.apart != 1:
+        for part in font["HVAR"].table.VarStore.VarData:
+            part.Item = [[styled.apart * change for change in changes] for changes in part.Item]
+            part.calculateNumShorts()
     if styled.bends:
         if "avar" not in font:
             font["avar"] = newTable("avar")

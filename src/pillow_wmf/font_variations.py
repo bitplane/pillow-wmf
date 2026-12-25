@@ -14,6 +14,7 @@ from fontTools.ttLib.tables.DefaultTable import DefaultTable
 from fontTools.ttLib.tables.otBase import OTTableReader, OTTableWriter
 from fontTools.ttLib.tables.otTables import VarStore
 from fontTools.varLib.builder import buildVarData, buildVarRegionList, buildVarStore
+from fontTools.varLib.models import normalizeLocation
 from fontTools.varLib.varStore import VarStoreInstancer
 
 from .binary import FormatError
@@ -179,30 +180,78 @@ def styled(data: bytes, index: int) -> tuple[bytes, int, NamedStyle | None]:
         try:
             with reading_font():
                 location = style_location(font, number)
-                if all(location[axis.axisTag] == axis.defaultValue for axis in font["fvar"].axes):
+                place = _place(font, location)
+                if not any(place.values()):
                     return data, index, style
-                return *_instance(font, location, number), style
+                return *_instance(font, location, place, number), style
         except FormatError:
             return data, index, style
 
 
-def _instance(font: NumberedFont, location: dict[str, float], number: int) -> tuple[bytes, int]:
+def _place(font: NumberedFont, location: dict[str, float]) -> dict[str, float]:
+    """A place on the axes from -1 to 1, as ``avar`` bends them.
+
+    In version 2 of the table, places on some axes also move those on others. Windows leaves that out.
+    """
+    axes, table = font["fvar"].getAxes(), font.getTableData("avar") if "avar" in font else b""
+    # Windows keeps a place to 16 bits, before it is bent and after. The table has 14.
+    place = {tag: otRound(value * 0x10000) for tag, value in normalizeLocation(location, axes).items()}
+    at = 8
+    for tag in list(axes)[: struct.unpack_from(">H", table, 6)[0]] if table else ():
+        (count,) = struct.unpack_from(">H", table, at)
+        numbers = struct.unpack_from(f">{2 * count}h", table, at + 2)
+        place[tag] = _bent(place[tag], [4 * number for number in numbers])
+        at += 2 + 4 * count
+    return {tag: value / 0x10000 for tag, value in place.items()}
+
+
+def _bent(place: int, numbers: list[int]) -> int:
+    """Where ``avar`` has a place on an axis, by pairs of places that it names.
+
+    They need not reach to the ends of the axis: Windows goes on as between the first two before those, and leaves
+    alone what comes after the last. Of a single pair it makes nothing that is always the same.
+    """
+    pairs = list(zip(numbers[::2], numbers[1::2], strict=True))
+    if len(pairs) < 2 or place > pairs[-1][0]:
+        return place
+    (start, low), (end, high) = next(
+        (part for part in zip(pairs, pairs[1:], strict=False) if place <= part[1][0]), pairs[-2:]
+    )
+    bent = low + otRound((high - low) * (place - start) / (end - start)) if end > start else high
+    return min(max(bent, -0x10000), 0x10000)
+
+
+def _straight(font: NumberedFont, place: dict[str, float], number: int) -> bytes:
+    """The ``fvar`` table with a style where it is without ``avar``, which FreeType has rules of its own for."""
+    data = bytearray(font.getTableData("fvar"))
+    start, _, count, size, _, step = struct.unpack_from(">6H", data, 4)
+    numbers = []
+    for tag, (least, default, most) in font["fvar"].getAxes().items():
+        value = place[tag]
+        numbers.append(otRound((default + value * (most - default if value > 0 else default - least)) * 0x10000))
+    struct.pack_into(f">{count}i", data, start + count * size + (number - 1) * step + 4, *numbers)
+    return bytes(data)
+
+
+def _instance(
+    font: NumberedFont, location: dict[str, float], place: dict[str, float], number: int
+) -> tuple[bytes, int]:
     from fontTools.varLib import instancer  # It takes a while, and few pictures have use for it.
 
-    normalized = instancer.AxisLimits(location).limitAxesAndPopulateDefaults(font).normalize(font)
-    # Windows keeps a place on an axis to 16 bits, which the instancer rounds to 14, as conditions in layout tables are.
-    place = {tag: otRound(value * 0x10000) / 0x10000 for tag, value in font.normalizeLocation(location).items()}
     # FreeType varies the outlines of a CFF2 font as they are drawn. To do it for all glyphs here can take many seconds.
-    outlines = ("CFF2", "fvar", "avar") if "CFF2" in font else ()
+    outlines = ("CFF2", "fvar") if "CFF2" in font else ()
     post = newTable("post")
     # Another format would list the names of the glyphs, which have none here.
     post.decompile(b"\0\3\0\0" + font.getTableData("post")[4:32], font)
     font["post"] = post
     # To take the layout tables apart takes longer than all the others.
     kept = {tag: font.getTableData(tag) for tag in (*LAYOUT, *outlines) if tag in font}
-    kept |= _fixed_layout(kept, font, normalized.pinnedLocation())
-    for tag in (*kept, *UNUSED, *(() if outlines else ADVANCES)):
-        if tag in font and tag not in ("fvar", "avar"):
+    if outlines:
+        kept["fvar"] = _straight(font, place, number)
+    # Conditions in them have 14 bits.
+    kept |= _fixed_layout(kept, font, {tag: otRound(value * 0x4000) / 0x4000 for tag, value in place.items()})
+    for tag in (*kept, *UNUSED, "avar", *(() if outlines else ADVANCES)):
+        if tag in font and tag != "fvar":
             del font[tag]
     limits = instancer.NormalizedAxisLimits({tag: (value,) * 3 for tag, value in place.items()})
     for tag, vary in VARYING.items():
@@ -284,14 +333,7 @@ def variation_store(tag: str, data: bytes) -> int:
         return struct.unpack_from(">I", data, 14)[0] if data[:4] == b"\0\1\0\3" else 0
     if tag == "MVAR":
         return struct.unpack_from(">H", data, 10)[0]
-    if tag != "avar":
-        return struct.unpack_from(">I", data, 4)[0]
-    if data[:2] < b"\0\2":
-        return 0
-    at = 8
-    for _ in range(struct.unpack_from(">H", data, 6)[0]):
-        at += 2 + 4 * struct.unpack_from(">H", data, at)[0]
-    return struct.unpack_from(">I", data, at + 4)[0]
+    return struct.unpack_from(">I", data, 4)[0]
 
 
 def _fixed_store(data: bytes, at: int, font: NumberedFont, location: dict[str, float]) -> bytes:
