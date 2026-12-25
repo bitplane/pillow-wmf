@@ -267,16 +267,16 @@ class Letters:
         dc.write(fixed.SetROP2(R2_COPYPEN))
         with dc.own_objects():
             dc._polygons(polygons)
-        lines = self._hairlines(polygons) if thin else ()
-        if any(len(line) > 1 for line in lines):
-            pen = fixed.CreatePenIndirect(PS_SOLID, 0, 0, colorref(color))
-            dc.write(fixed.SelectObject(dc.slots.make("strokes", pen)))
-        for line in lines:
-            if len(line) > 1:
-                dc.write(variable.Polyline((*line, *line[-2::-1])))  # Back, as a line has no last pixel.
-            else:
-                ((x, y),) = line
-                dc.write(fixed.SetPixel(colorref(color), y=y, x=x))
+            lines = self._hairlines(polygons) if thin else ()
+            if any(len(line) > 1 for line in lines):
+                pen = fixed.CreatePenIndirect(PS_SOLID, 0, 0, colorref(color))
+                dc.write(fixed.SelectObject(dc.slots.make("strokes", pen)))
+            for line in lines:
+                if len(line) > 1:
+                    dc.write(variable.Polyline((*line, *line[-2::-1])))  # Back, as a line has no last pixel.
+                else:
+                    ((x, y),) = line
+                    dc.write(fixed.SetPixel(colorref(color), y=y, x=x))
         dc.write(fixed.RestoreDC(-1))
         dc.slots.delete("letters")
         dc.slots.delete_all("strokes")

@@ -8,6 +8,9 @@ which are those that Windows draws the letters with, at their sizes. The metrics
 fonts with other bits, for fonts with one western character or with all but one, and the fewest characters that a font
 has to have, first of all of them and then again without those that were found.
 
+With ``--pages`` it asks only for ``pages.json.gz``: the same for a letter that a font lacks where the page or the
+world is not in pixels, drawn directly and by the replays of a WMF and of an EMF.
+
 Only names and numbers are kept, and none of the fonts.
 """
 
@@ -26,7 +29,7 @@ from pathlib import Path
 from arabic_font import marks_font_bytes
 from default_fallback_cases import SPACED_GLYPHS
 from kerning_font import GLYPHS, font_bytes
-from windows_wmf_render import private_fonts, reference_surface
+from windows_wmf_render import bind, check, private_fonts, reference_surface
 
 FOLDER = Path(__file__).parent
 FALLBACK = runpy.run_path(str(FOLDER / "probe-windows-default-fallback.py"))
@@ -68,6 +71,13 @@ BESIDE = {
 # After this long no other search begins, as the workflow ends the job after twenty minutes.
 SECONDS = 600
 SIGNS = "\u2010\u2011\u2013\u2014\u2022\u2026\u2122\u2190\u2212\u25a0\u2713"
+
+# The units of a page to a pixel, across and down.
+PAGES = (1, 1), (2, 2), (10, 10), (32, 32), (0.5, 0.5), (1.25, 1.25), (1.25, 0.83), (2, 1), (-2, 2), (2, -2)
+PAGE_CELLS = "low", "even", "sans", "tall", "high"
+PAGE_HEIGHTS = 11, 24, -16, -31, -40
+WAYS = "direct", "advanced", "world", "wmf", "emf"
+GM_ADVANCED, MM_ANISOTROPIC = 2, 8
 
 
 def with_cells(data, family, windows, horizontal, typographic, device):
@@ -205,13 +215,156 @@ def ask_kept(native, folder):
     return result
 
 
+class Pages:
+    """A missing letter drawn in each of ``WAYS`` on a page of ``units`` to a pixel."""
+
+    def __init__(self, native):
+        gdi, self.dc, self.bits = native
+        self.api = FALLBACK["Gdi"](gdi)
+        ptr, integer, boolean, uint = ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_uint
+        for name, result, *arguments in (
+            ("SetGraphicsMode", integer, ptr, integer),
+            ("SetWorldTransform", boolean, ptr, ptr),
+            ("SetMapMode", integer, ptr, integer),
+            ("SetWindowExtEx", boolean, ptr, integer, integer, ptr),
+            ("SetViewportExtEx", boolean, ptr, integer, integer, ptr),
+            ("SetViewportOrgEx", boolean, ptr, integer, integer, ptr),
+            ("SaveDC", integer, ptr),
+            ("RestoreDC", boolean, ptr, integer),
+            ("GetDeviceCaps", integer, ptr, integer),
+            ("SetMetaFileBitsEx", ptr, uint, ptr),
+            ("PlayMetaFile", boolean, ptr, ptr),
+            ("DeleteMetaFile", boolean, ptr),
+            ("PlayEnhMetaFile", boolean, ptr, ptr, ptr),
+        ):
+            setattr(self.api, name, bind(gdi, name, result, *arguments))
+        # HORZSIZE, VERTSIZE and HORZRES, VERTRES, for a frame that is the surface.
+        across, down, wide, high = (self.api.GetDeviceCaps(self.dc, index) for index in (4, 6, 8, 10))
+        self.frame = (ctypes.c_long * 4)(0, 0, round(SIZE[0] * across * 100 / wide), round(SIZE[1] * down * 100 / high))
+        self.target = (ctypes.c_long * 4)(0, 0, *SIZE)
+
+    def _mapped(self, dc, way, units):
+        api, (across, down) = self.api, units
+        origin = [size if unit < 0 else 0 for size, unit in zip(SIZE, units, strict=True)]
+        if way in ("advanced", "world"):
+            api.SetGraphicsMode(dc, GM_ADVANCED)
+        if way == "world":
+            api.SetWorldTransform(dc, (ctypes.c_float * 6)(1 / across, 0, 0, 1 / down, *origin))
+            return
+        api.SetMapMode(dc, MM_ANISOTROPIC)
+        api.SetWindowExtEx(dc, *(round(size * abs(unit)) for size, unit in zip(SIZE, units, strict=True)), None)
+        api.SetViewportExtEx(dc, *(-size if unit < 0 else size for size, unit in zip(SIZE, units, strict=True)), None)
+        api.SetViewportOrgEx(dc, *origin, None)
+
+    def _place(self, units):
+        return [
+            round(((size if unit < 0 else 0) + (at if unit > 0 else -at)) * abs(unit))
+            for at, size, unit in zip((60, 70), SIZE, units, strict=True)
+        ]
+
+    def _text(self, dc, fields, units, text):
+        font, previous = FALLBACK["select_font"](self.api, dc, fields)
+        self.api.SetBkMode(dc, 1)
+        self.api.ExtTextOutW(dc, *self._place(units), 0, None, text, len(text), None)
+        self.api.SelectObject(dc, previous)
+        self.api.DeleteObject(font)
+
+    def _enhanced(self, draw):
+        api = self.api
+        dc = check(api.CreateEnhMetaFileW(self.dc, None, self.frame, None), "CreateEnhMetaFileW")
+        try:
+            draw(dc)
+        finally:
+            metafile = check(api.CloseEnhMetaFile(dc), "CloseEnhMetaFile")
+        return metafile
+
+    def _wmf(self, fields, units, text):
+        from pillow_wmf import Font, Recorder
+
+        recorder = Recorder()
+        recorder.set_map_mode(MM_ANISOTROPIC)
+        recorder.set_window_extent(*(round(size * abs(unit)) for size, unit in zip(SIZE, units, strict=True)))
+        recorder.set_viewport_extent(*(-size if unit < 0 else size for size, unit in zip(SIZE, units, strict=True)))
+        recorder.set_viewport_origin(*(size if unit < 0 else 0 for size, unit in zip(SIZE, units, strict=True)))
+        recorder.set_background_mode(1)
+        face = fields["face"].encode().ljust(32, b"\0")
+        font = Font(face_name=face, height=fields["height"], quality=fields["quality"], weight=400)
+        recorder.select_object(recorder.create_font(font))
+        recorder.text_out(*self._place(units), text.encode("cp1252"))
+        source = recorder.to_bytes()
+        return check(self.api.SetMetaFileBitsEx(len(source), source), "SetMetaFileBitsEx")
+
+    def __call__(self, way, fields, units, text):
+        """The metrics of the font and of the one asked for in its place, the fonts and texts of a metafile, the ink."""
+        api, source = self.api, None
+
+        def draw(dc):
+            if way == "wmf":
+                check(api.PlayMetaFile(dc, source), "PlayMetaFile")
+            elif way == "emf":
+                api.PlayEnhMetaFile(dc, source, self.target)
+            else:
+                self._mapped(dc, way, units)
+                self._text(dc, fields, units, text)
+
+        def record(dc):
+            self._mapped(dc, "direct", units)
+            self._text(dc, fields, units, text)
+
+        measured, saved = None, api.SaveDC(self.dc)
+        try:
+            if way == "wmf":
+                source = self._wmf(fields, units, text)
+            elif way == "emf":
+                source = self._enhanced(record)
+            copy = self._enhanced(draw)
+            length = api.GetEnhMetaFileBits(copy, 0, None)
+            data = ctypes.create_string_buffer(length)
+            api.GetEnhMetaFileBits(copy, length, data)
+            api.DeleteEnhMetaFile(copy)
+            api.PatBlt(self.dc, 0, 0, *SIZE, 0x00FF0062)
+            draw(self.dc)
+            api.GdiFlush()
+            runs, _ = FALLBACK["ink_runs"](FALLBACK["capture"](self.bits, *SIZE), *SIZE)
+            if source is None:
+                measured = [
+                    metrics(api, self.dc, fields),
+                    metrics(api, self.dc, fields | {"face": "Microsoft Sans Serif"}),
+                ]
+        finally:
+            if way == "wmf" and source:
+                api.DeleteMetaFile(source)
+            elif source:
+                api.DeleteEnhMetaFile(source)
+            # The world goes back before the mode, which is not of the state that is restored.
+            api.RestoreDC(self.dc, saved)
+            api.SetGraphicsMode(self.dc, 1)
+        return measured, FALLBACK["records"](data.raw), runs
+
+
+def ask_pages(native, folder):
+    pages, result = Pages(native), []
+    plain = {name: GLYPHS[name] for name in (".notdef", "space", "A", "B")}
+    for number, name in enumerate(PAGE_CELLS):
+        family, path = f"Pillow WMF Cell {number}", Path(folder) / f"page{number}.ttf"
+        path.write_bytes(with_cells(font_bytes("Plain", plain, ""), family, *CELLS[name]))
+        with private_fonts([path]):
+            for units, height, way, text in product(PAGES, PAGE_HEIGHTS, WAYS, ("B!B", "!")):
+                fields = {"face": family, "height": round(height * abs(units[1])), "quality": 3}
+                result.append([name, units, height, way, text, *pages(way, fields, units, text)])
+        print(name, len(result), flush=True)
+    return {"cells": {name: CELLS[name] for name in PAGE_CELLS}, "texts": result}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--pages", action="store_true", help="Only letters on pages that are not in pixels")
     args = parser.parse_args()
+    questions = (("pages", ask_pages),) if args.pages else (("sizes", ask_sizes), ("kept", ask_kept))
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder, reference_surface(*SIZE) as native:
-        for name, ask in (("sizes", ask_sizes), ("kept", ask_kept)):
+        for name, ask in questions:
             try:
                 text = json.dumps(ask(native, folder), separators=(",", ":"))
             except Exception:  # Reported, so the other question is still asked.

@@ -25,6 +25,7 @@ from ..trace import TraceContext
 from . import fixed, text, variable
 from .dib import recorded_dib
 from .recorder_bounds import clipped_box, region_pixels, united
+from .recorder_boxes import finer_page
 from .recorder_fineness import refined
 from .recorder_paths import follow_path
 from .recorder_state import RecordedObject, RecordingState, Rect
@@ -137,7 +138,9 @@ class RecorderBase(TraceContext):
         self.played = IDENTITY_TRANSFORM  # From the recording device to the pixels that the picture is made for.
         # How much larger than those pixels the frame is. The page is written that much larger, unless a mode sets it.
         self.stretch = (1, 1)
-        self.needed = 1  # The fineness of a page on which each box is drawn as it was, if this one's isn't enough.
+        self.needed = 1  # The fineness of a page that has boxes as they were, if this one's isn't enough.
+        self.needed_by_letters = 1
+        self.resized = 0  # How many letters a replay has in another size.
         # The size, in pixels of the device, of those that a WMF counts its viewport, clip regions and SetDibToDev in.
         self.picture_pixel = (1, 1)
         self.ground = None  # What a WMF that is converted has drawn, for its copies of that.
@@ -362,8 +365,10 @@ class RecorderBase(TraceContext):
         if edges != -state.edge_shift:
             state.edge_shift = -edges
             result.append(shifted_viewport(state))
+        saved = 0  # A text between these has a page of its own.
         for record in records:
-            if isinstance(record, text.ExtTextOutW):
+            saved += isinstance(record, fixed.SaveDC) - isinstance(record, fixed.RestoreDC)
+            if isinstance(record, text.ExtTextOutW) and not saved:
                 alignment, options = written_reading(state, record.options)
                 if alignment != state.written_alignment:
                     state.written_alignment = alignment
@@ -375,6 +380,16 @@ class RecorderBase(TraceContext):
     def _stretched(self, state: RecordingState) -> bool:
         """Whether the page is written with other extents, which one in millimetres or inches is not."""
         return not self.stretch == state.mapping.pixel == (1, 1) and not state.mapping.upward
+
+    def _fine_enough(self, state, fine: bool) -> None:
+        if not fine:
+            self.needed = max(self.needed, state.mapping.fineness * finer_page(state))
+
+    def _place_letters_finer(self, state, missed: float) -> None:
+        """Ask for a finer page if its units can be why letters are ``missed`` by so many pixels."""
+        unit = max(map(abs, state.mapping.linear_scale))
+        if unit > 1 and 1 <= missed <= unit + 1:
+            self.needed_by_letters = max(self.needed_by_letters, state.mapping.fineness * finer_page(state))
 
     def _written_extents(self, state: RecordingState) -> tuple[tuple[int, int], tuple[int, int]]:
         """The extents of the page, in units so fine that the viewport can be a part of a pixel larger."""
