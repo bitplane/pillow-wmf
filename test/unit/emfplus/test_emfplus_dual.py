@@ -80,6 +80,8 @@ STARTS = (
         "even-16": 57,
         "even-78": 53,
         "veiled-14": 1,
+        "veiled-34": 60,
+        "veiled-49": 44,
         "veiled-27": 1,
         "held-245": 5,
     }
@@ -431,18 +433,6 @@ def test_a_turned_image_with_a_mirrored_source_is_beside_its_points():
     assert picture.bitmap_size == 392
 
 
-def metafile_image(draw, corners=(0, 0, 20, 20)):
-    """Draws a metafile image, whose own records ``draw`` makes, into a recorder."""
-    content = emf.Recorder()
-    draw(content)
-    image = MetafileImage(MetafileType.EMF, content.metafile().to_bytes())
-    return lambda recorder: recorder.draw_image(image, corners)
-
-
-def rectangle(content):
-    content.rectangle(0, 0, 10, 10)
-
-
 @pytest.mark.parametrize(
     ("draw", "message"),
     (
@@ -455,8 +445,6 @@ def rectangle(content):
             ),
             "red eyes corrected by what is in memory",
         ),
-        (metafile_image(rectangle, ((0, 0), (20, 5), (-5, 20))), "a metafile that is turned or mirrored"),
-        (metafile_image(rectangle, ((20, 0), (0, 0), (20, 20))), "a metafile that is turned or mirrored"),
     ),
 )
 def test_what_has_no_records_yet_is_refused(draw, message):

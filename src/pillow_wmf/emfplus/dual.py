@@ -74,7 +74,7 @@ from .dual_images import (
     turned_rows,
 )
 from .dual_leftovers import DEFAULT_MITER_LIMIT, WHITE, Leftovers
-from .dual_metafiles import Drawings, DualMetafile
+from .dual_metafiles import Drawings, DrawnBitmap, DualMetafile, mirrored_pixels
 from .dual_objects import ObjectPlaces
 from .effects import ColorCurve, ColorLookupTable, Effect, read_effect
 from .gradients import LinearGradient
@@ -168,10 +168,11 @@ def _scale(box: Box) -> int:
     return scale
 
 
-def _pixels_within(box: RectF) -> Box:
+def _pixels_within(box: RectF, *, mirrored: bool = False) -> Box:
     """The pixels of an upright rectangle: from a corner that is rounded towards zero, as many as its size takes."""
     x, y, width, height = box
-    left, top = int(sixteenth(x) / 16), int(sixteenth(y) / 16)
+    parts = (pixel_edge(x * 16), pixel_edge(y * 16)) if mirrored else (sixteenth(x), sixteenth(y))
+    left, top = (int(part / 16) for part in parts)
     return left, top, left + ceiling_int(width), top + ceiling_int(height)
 
 
@@ -359,10 +360,29 @@ class Fallback:
         if metafile.emf_plus:
             self.lend()
         self._start()
+        if metafile.turned and not metafile.emf_plus:
+            self.gdi.save_dc()
+            self.gdi.set_icm_mode(1)
+            self._drawn_bitmap(metafile.drawn())
+            self.clipped = None
+            self.gdi.restore_dc(-1)
+            return tuple(self.gdi.records[before:])
         metafile.record(self.gdi, self._draw_within, self._limit)
         # What EMF+ records draw in it restores the device context for the file around it, too.
         self.started = not metafile.emf_plus
         return tuple(self.gdi.records[before:])
+
+    def _drawn_bitmap(self, drawn: DrawnBitmap) -> None:
+        area = Extent(*drawn.record.source)
+        _, matrix = source_to_world(area, destination(drawn.record))
+        matrix, pixels = matrix @ drawn.state.coordinates.matrix, drawn.pixels
+        if matrix.simple and abs(matrix.m11) == abs(matrix.m22) == 1:
+            # GDI+ mirrors it as a whole, before it takes the margin off.
+            across, down = matrix.m11 < 0, matrix.m22 < 0
+            pixels = mirrored_pixels(pixels, across=across, down=down)
+            matrix = Matrix(1.0, 0.0, 0.0, 1.0, matrix.dx - pixels.width * across, matrix.dy - pixels.height * down)
+        draw = self._upright_image if matrix.simple else self._turned_image
+        draw(pixels, drawn.record, area, matrix, drawn.state, None)
 
     def _draw_within(self, records: Iterable[Record], player: Drawings) -> tuple[int, Handle | None]:
         """Draw the records of a metafile, with the objects that it begins with.
@@ -378,6 +398,10 @@ class Fallback:
             if isinstance(record, fixed.GetDC):
                 self.lend()
                 player.started = False
+                continue
+            if isinstance(record, DrawnBitmap):
+                self._drawn_bitmap(record)
+                player.started, self.clipped = self.started, None
                 continue
             chosen = (player.gdi.selected.get(item.kind, item) for item in (self.pen, self.brush, self.font))
             self.pen, self.brush, self.font = chosen
@@ -585,7 +609,7 @@ class Fallback:
             self.gdi.select_object(self._halftone_brush(color))
             with self._without_pen():
                 for left, top, right, bottom in places:
-                    self.gdi.pat_blt(min(left, right), top, abs(right - left), bottom - top, MASKED_BRUSH)
+                    self.gdi.pat_blt(left, top, right - left, bottom - top, MASKED_BRUSH)
             self.gdi.select_object(self._solid(colour))
 
     # Figures
@@ -846,7 +870,7 @@ class Fallback:
             box = pixels_around(around)
             self._fill(self._shown(color, state, box), state, box, turned)
             return
-        box = _pixels_within(around)
+        box = _pixels_within(around, mirrored=matrix.m11 < 0 or matrix.m22 < 0)
         self._fill_upright(outlines, matrix, self._shown(color, state, box), state, box)
 
     def _fill_upright(
@@ -868,7 +892,7 @@ class Fallback:
         places = []
         for outline in outlines:
             (left, top), _, (right, bottom), _ = _Lines.of(outline, matrix, scale).points
-            places.append((left, top, right, bottom))
+            places.append((min(left, right), min(top, bottom), max(left, right), max(top, bottom)))
         self._fill_places(places, color, state, box, scale, white)
 
     def _fill_places(

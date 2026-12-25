@@ -7,7 +7,9 @@ picture (see ``metafile_images``), and GDI writes the calls down.
 import struct
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
+
+from PIL import Image, ImageOps
 
 from .. import compressed, wmf
 from ..binary import Limits
@@ -41,12 +43,13 @@ from ..emf.transform import frame_pixels
 from ..emf.variable import Comment, SetPaletteEntries
 from ..gdi import BitmapData, Handle, UnsupportedOperation
 from ..paint import uses_source
+from ..raster import RasterContext
 from ..wmf.bitmaps import StretchDib
 from ..world import MWT_LEFTMULTIPLY
 from . import dib_scaling
 from .areas import Area
 from .clipping import Clipping, Shape
-from .constants import MetafileType
+from .constants import MetafileType, UnitType
 from .coordinates import Coordinates, Device
 from .dib import read_packed_dib, read_wmf_dib
 from .drawing import DrawImage, DrawImagePoints
@@ -57,14 +60,18 @@ from .image_geometry import bounding_box, pixels_around, reaches, source_to_worl
 from .image_records import destination
 from .images import MetafileImage
 from .interpreter import comment_data
+from .metafile_bitmap import MetafileBitmap, with_margin
 from .metafile_images import own_extent, place
+from .nesting import Placement
+from .pixels import StoredPixels
 from .placement import Rect, gdi_rectangle
 from .player import Player
 from .records import Record, UnknownRecord
 from .shared_records import no_operation, rounded, true_type_stock_font
 from .state import State
 from .system import MultiFormatStart
-from .validation import file_header
+from .validation import NO_OBJECT, file_header
+from .wmf_picture import play_placeable
 from .wmf_records import WmfRecords
 from .writer import DRAWING
 
@@ -353,6 +360,40 @@ class _WmfRecords(_Replayed, WmfRecords):
         gdi.delete_object(font)
 
 
+@dataclass(frozen=True)
+class KeptBitmap(MetafileBitmap):
+    """A bitmap that GDI records are played on. What they draw is kept for the file that is being made."""
+
+    kept: list[bytes] = field(default_factory=list)
+
+    def draw(self, graphics: Graphics, context: RasterContext, state: State) -> None:
+        self.kept.append(graphics.taken(context))
+
+    def take(self, clip: Clipping, interpolation: int) -> "DrawnBitmap":
+        width, height = self.size
+        pixels = StoredPixels(width, height, 4 * width, self.kept.pop(), lambda row, _: row)
+        source = -1.0, -1.0, width + 2.0, height + 2.0  # With a margin of nothing.
+        record = DrawImage(NO_OBJECT, UnitType.PIXEL, source, tuple(with_margin(self.area, self.matrix)), image=0)
+        state = State(Coordinates(world=self.matrix), clip=clip, interpolation=interpolation)
+        return DrawnBitmap(pixels, record, state)
+
+
+@dataclass(frozen=True)
+class DrawnBitmap:
+    """What GDI records of a metafile have drawn on a bitmap, to be drawn as an image."""
+
+    pixels: StoredPixels
+    record: DrawImage
+    state: State
+
+
+def mirrored_pixels(source: StoredPixels, *, across: bool, down: bool) -> StoredPixels:
+    image = Image.frombytes("RGBA", (source.width, source.height), b"".join(map(source.row, range(source.height))))
+    image = ImageOps.mirror(image) if across else image
+    image = ImageOps.flip(image) if down else image
+    return StoredPixels(source.width, source.height, 4 * source.width, image.tobytes(), lambda row, _: row)
+
+
 class Drawings(Player):
     """The EMF+ records of one, whose drawings are to be recorded."""
 
@@ -364,9 +405,12 @@ class Drawings(Player):
         clip: Clipping,
         coordinates: Coordinates,
         gdi: _Records,
+        bitmap: KeptBitmap | None = None,
     ):
-        super().__init__(metafile, graphics, strict=True, limits=limits)
-        self.gdi = gdi
+        """GDI records play on ``bitmap`` if there is one."""
+        whole = Placement((0, 0, *bitmap.size), clip, bitmap=bitmap) if bitmap is not None else None
+        super().__init__(metafile, graphics, strict=True, limits=limits, placement=whole)
+        self.on_bitmap, self.gdi = self.gdi, gdi
         self.state = State(replace(coordinates, device=Device.of(self.header)), clip=clip.contain())
         self.started = False  # If the drawings have saved the device context.
         self._starts: list[bool] = []  # The same at each saved state.
@@ -385,12 +429,20 @@ class Drawings(Player):
     def ignored(self, index: int, record: Record | UnknownRecord) -> None:
         raise unknown("with an EMF+ record that GDI+ refuses")
 
-    def drawings(self) -> Iterator[Record]:
+    def drawings(self) -> Iterator[Record | DrawnBitmap]:
         """Those that draw, and GetDC, after which the GDI records play. ``state`` is what each is drawn in."""
+        clip, gdi = self.state.clip, self.gdi
+        if self.bitmap is not None:
+            gdi = self.on_bitmap
+            gdi.begin()
         for index, record in enumerate(self.metafile.records):
             data = comment_data(record)
+            if self.drawn and (data is not None or record_type(record) == RecordType.EOF):
+                self.release_dc()
+                yield self.bitmap.take(clip, self.state.interpolation)
             if data is None:
-                if self.lent and not self.gdi.play_record(index, record):
+                self.drawn = self.lent and self.bitmap is not None
+                if self.lent and not gdi.play_record(index, record):
                     if record_type(record) != RecordType.EOF:
                         raise unknown("whose playback fails")
                     break
@@ -435,10 +487,26 @@ class DualMetafile:
         where = place(area, self.matrix, bounds, state.coordinates, state.clip, by_record=self.wmf, hidden=True)
         if where is None:
             raise unknown("of which nothing shows")
-        if where.world is not None or where.bitmap is not None:
-            raise unknown("that is turned or mirrored")
-        self.where, self.graphics, self.limits, self.area = where, graphics, limits, area
         self.emf_plus = not self.wmf and file_header(self.metafile) is not None
+        self.turned = where.world is not None or where.bitmap is not None
+        self.bitmap = None
+        if self.turned:
+            # A turned one that GDI would play as it is needs a bitmap here, too.
+            self.bitmap = KeptBitmap.of(where.bitmap.area if where.bitmap else area, where.world or where.bitmap.matrix)
+            if self.bitmap is None:
+                raise unknown("of which nothing shows")
+        self.where, self.graphics, self.limits, self.area = where, graphics, limits, area
+        self.interpolation = state.interpolation
+
+    def drawn(self) -> DrawnBitmap:
+        """What one without EMF+ records draws on a bitmap."""
+        where = replace(self.where, rect=(0, 0, *self.bitmap.size), world=None, bitmap=self.bitmap)
+        options = {"strict": True, "limits": self.limits, "placement": where}
+        if self.wmf:
+            play_placeable(self.metafile, self.graphics, bounds=tuple(map(rounded, self.area)), **options)
+        else:
+            Player(self.metafile, self.graphics, **options).run()
+        return self.bitmap.take(self.clip, self.interpolation)
 
     @property
     def clipped(self) -> bool:
@@ -470,6 +538,18 @@ class DualMetafile:
             recorder.restore_dc(-1)
             return
         records = _Records(self.metafile, recorder, gdi_rectangle(self.where.rect), self.limits)
+        if self.turned:
+            records.font = recorder.get_stock_object(SYSTEM_FONT)
+            within = Drawings(
+                self.metafile, self.graphics, self.limits, self.clip, self.where.coordinates, records, self.bitmap
+            )
+            saves, font = draw(within.drawings(), within)
+            if saves or self.clipped:
+                recorder.restore_dc(-(saves or 1))
+            recorder.restore_dc(-2 if saves and self.clipped else -1)
+            if font is not None:
+                recorder.delete_object(font)
+            return
         with records.around():
             if self.emf_plus:
                 # They are drawn as if the metafile began at the origin, but within the clip, wherever it goes.
