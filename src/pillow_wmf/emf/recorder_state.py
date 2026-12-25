@@ -1,6 +1,6 @@
 """What an EMF recording knows of its device context, its objects and its file."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..clip import RegionMask
 from ..constants import PS_GEOMETRIC, PS_NULL, STOCK_OBJECT, SYSTEM_FONT
@@ -85,6 +85,12 @@ class RecordedFile:
     colours: dict = field(default_factory=dict)
     # The arc direction the file last recorded.
     arc_direction: int = 1
+
+    def slot_taken(self) -> tuple[int, "RecordedFile"]:
+        """The slot of the next object that is written, and the file without it."""
+        if self.free:
+            return self.free[-1], replace(self, free=self.free[:-1])
+        return self.capacity, replace(self, capacity=self.capacity + 1)
 
 
 @dataclass

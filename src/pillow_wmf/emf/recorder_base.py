@@ -202,14 +202,9 @@ class RecorderBase(TraceContext):
         if entry.create is None:
             return STOCK_OBJECT, entry  # GDI writes the first stock object for one that it cannot write.
         if entry.slot is None:
-            free, capacity = list(state.file.free), state.file.capacity
-            if free:
-                slot = free.pop()
-            else:
-                slot, capacity = capacity, capacity + 1
+            slot, file = state.file.slot_taken()
             entry = replace(entry, slot=slot)
-            objects = state.file.objects | {handle.serial: entry}
-            state.file = replace(state.file, objects=objects, free=tuple(free), capacity=capacity)
+            state.file = replace(file, objects=file.objects | {handle.serial: entry})
             record = entry.create(slot)
             if isinstance(record, variable.CreatePalette):
                 self._collect(state, record.entries)

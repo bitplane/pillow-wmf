@@ -206,19 +206,16 @@ class Texts(RecorderBase):
 
     def _record_borrowed_fonts(self, state, steps, records):
         """Fonts that the language pack makes and deletes itself, in the slots that the file has free."""
-        slots, free, capacity = {0: state.font_index}, list(state.file.free), state.file.capacity
+        slots, file = {0: state.font_index}, state.file
         for step in steps:
             if step.request is not None:
-                if free:
-                    slots[step.number] = free.pop()
-                else:
-                    slots[step.number], capacity = capacity, capacity + 1
+                slots[step.number], file = file.slot_taken()
                 records.append(
                     variable.ExtCreateFontIndirectW(slots[step.number], log_font(step.request), FONT_EXTENSION)
                 )
             elif step.deleted:
                 records.append(fixed.DeleteObject(slots[step.number]))
-                free.append(slots[step.number])
+                file = replace(file, free=(*file.free, slots[step.number]))
             else:
                 records.append(fixed.SelectObject(slots[step.number]))
-        state.file = replace(state.file, free=tuple(free), capacity=capacity)
+        state.file = file
