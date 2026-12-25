@@ -598,6 +598,26 @@ def test_an_emf_with_emf_plus_records_alone_is_converted_from_them():
     assert not any(kind is wmf_variable.PolyPolygon for kind in kinds(wmf.from_emf(metafile, as_windows=True)))
 
 
+def test_a_dual_emf_without_gdi_records_is_converted_from_its_emf_plus_ones():
+    recorder = emfplus.Recorder(frame=(0, 0, 2000, 1500))
+    recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
+    alone, size = recorder.metafile(), (76, 57)
+    data = bytearray(alone.to_bytes())
+    data[data.index(b"EMF+") + 6] |= 1  # Dual, says the header of EMF+.
+    metafile = Metafile.from_bytes(bytes(data))
+    first, *others = metafile.records
+    assert emfplus.dual(metafile).to_bytes() == emfplus.dual(alone).to_bytes()
+    expected = drawn(emfplus.dual(alone), size)
+    saves = replace(metafile, records=(first, fixed.SaveDC(), *others))
+    for given in (metafile, saves):
+        assert drawn(wmf.from_emf(given, embed=False), size) == expected
+    # What GDI draws may be all that is meant for it.
+    given = replace(metafile, records=(first, fixed.SetPixelV(1, 1, RED), *others))
+    with pytest.raises(ValueError, match="EMF. records alone"):
+        emfplus.dual(given)
+    assert sorted(drawn(wmf.from_emf(given, embed=False), size).getcolors())[0] == (1, (255, 0, 0))
+
+
 def test_emf_plus_records_without_gdi_ones_are_reported(monkeypatch):
     def refuses(metafile, **options):
         raise UnsupportedOperation("No GDI records for this")

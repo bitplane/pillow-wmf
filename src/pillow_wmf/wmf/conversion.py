@@ -109,8 +109,7 @@ def _with_gdi(metafile, fonts, limits, *, strict):
     """The EMF with GDI records for what its EMF+ ones draw, if it has none, and the omission if that is refused."""
     from .. import emfplus  # It imports this package.
 
-    header = emfplus.validation.file_header(metafile)
-    if header is None or header.dual:
+    if emfplus.validation.has_fallback(metafile):
         return metafile, None
     try:
         return emfplus.dual(metafile, fonts=fonts, limits=limits), None

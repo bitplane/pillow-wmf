@@ -62,7 +62,7 @@ from .single import EPSILON, IDENTITY, RectF, add, pixels_around
 from .state import State
 from .stream import Payload
 from .table import ObjectTable
-from .validation import accepted, file_header
+from .validation import accepted, file_header, has_fallback
 from .writer import DRAWING, Writer
 
 MOST_STARTS = 4  # Of a conversion again, each with one more metafile as pixels.
@@ -258,7 +258,7 @@ class _Conversion:
         self.flat = flat
         header = file_header(metafile)
         fonts = SystemFontCollection() if fonts is None else fonts
-        if header is None or header.dual:
+        if header is None or has_fallback(metafile):
             raise ValueError("Only a file with EMF+ records alone can become a dual one")
         check_device(metafile.header)
         self.source, self.header, self.as_windows = metafile, header, as_windows
