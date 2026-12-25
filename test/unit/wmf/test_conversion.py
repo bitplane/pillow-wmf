@@ -482,7 +482,9 @@ def test_a_stock_font_stays_upright_where_a_quarter_turn_leaves_it_so(make, scri
 
 
 def test_text_of_an_oem_font_is_written_for_one_of_ansi(make, script, fonts):
-    found = wmf.from_emf(make(*script["font"](charset=255), script["words"]("A\xc4\u20ac")), fonts=fonts)
+    found = wmf.from_emf(
+        make(*script["font"](charset=255, face="Liberation Sans"), script["words"]("A\xc4\u20ac")), fonts=fonts
+    )
     made = [record.font.charset for record in found.records if isinstance(record, wmf_variable.CreateFontIndirect)]
     (text,) = (record.text for record in found.records if isinstance(record, wmf_variable.ExtTextOut))
     assert (made[-1], text) == (0, b"A\xc4\x80")

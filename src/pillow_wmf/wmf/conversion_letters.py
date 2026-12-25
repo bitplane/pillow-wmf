@@ -15,8 +15,6 @@ from ..constants import (
     ETO_IGNORELANGUAGE,
     ETO_OPAQUE,
     ETO_PDY,
-    ETO_RTLREADING,
-    GM_COMPATIBLE,
     PS_SOLID,
     R2_COPYPEN,
     TA_BASELINE,
@@ -30,8 +28,7 @@ from ..face_metrics import character_glyph
 from ..font_requests import DEFAULT_FONT
 from ..font_scaler import driver_matrix
 from ..gdi import UnsupportedOperation
-from ..mapping import Mapping, round_half_away
-from ..objects import UnicodeText
+from ..mapping import round_half_away
 from ..palette import colorref
 from ..raster import RasterContext
 from ..text_encoding import SINGLE_BYTE_CHARSETS, TEXT_CHARSETS
@@ -58,7 +55,7 @@ class Run:
     charset: int | None
     text: str = ""
     place: tuple | None = None  # Where it starts, in units of the WMF.
-    based: bool = False  # Whether that lies on the baseline, whatever the alignment is.
+    based: bool = False  # Whether that lies on the baseline, whatever the alignment is, as its font may be higher.
     data: bytes = b""  # The text in the code page of the charset.
     advances: tuple[int, ...] = ()
     outlines: tuple = ()
@@ -97,7 +94,7 @@ class Letters:
         for charset in _charsets(text):
             if _covers(face, charset) and all(_has(face, letter) for letter in missing):
                 return charset
-            if not kept and not any(_has(face, letter) for letter in missing):
+            if not kept and not self._symbolic(face) and not any(_has(face, letter) for letter in missing):
                 return charset
         return None
 
@@ -126,6 +123,8 @@ class Letters:
         """The charsets in whose font a letter looks as it does in the EMF, or any if the face there has none."""
         if self._symbolic(face) and _private(letter):
             return [SYMBOL_CHARSET]
+        if self._symbolic(face):
+            return []  # Any other font has it.
         charsets = _charsets(letter)
         return [charset for charset in charsets if _covers(face, charset)] if _has(face, letter) else charsets
 
@@ -138,60 +137,11 @@ class Letters:
         share = {0: 0, TA_CENTER: Fraction(1, 2)}.get(self.dc.state.text_state.alignment & TA_CENTER, 1)
         return [(left - (right - x) * share, top - (bottom - y) * share) for left, top in line]
 
-    def prepared(self, run, form, options):
-        """A run with its outlines, or None if it needs them and the font has none.
+    def of_text(self, a, layout, places=None, zoom=None):
+        """The polygons that a text consists of, whatever the transform makes of it, or None if it has none.
 
-        One in a font that isn't that of the text gets the place of its baseline instead, as it may be higher.
-        """
-        face = self.face()
-        if run.charset is not None and (self._symbolic(face) or _covers(face, run.charset)):
-            return run
-        layout, place = self._enlarged(run, form, options)
-        if run.charset is not None:
-            for x, y, _ in layout.glyphs[:1] if layout else ():
-                return replace(run, place=place(x, y), based=True)
-            return run
-        if layout is None:
-            return None
-        figures = text_path_figures(replace(layout, background=None), None, 0)
-        if figures is None or not all(figure.closed for figure in figures):
-            return None  # Of a raster font, or the strokes of a vector font.
-        outlines = _polygons([place(x / 16, y / 16) for x, y in figure.vertices] for figure in figures)
-        return replace(run, outlines=outlines)
-
-    def _enlarged(self, run, form, options):
-        """The layout of some letters in a large size, and what takes its pixels to units of the WMF."""
-        units = self.dc.units
-        page = units.page or Mapping(window_extent=(units.fineness,) * 2, viewport_extent=(1, 1), device=units.device)
-        zoom = ceil(OUTLINE_EM / max(1, abs(form.height) / units.per_pixel[1]))
-        extent = tuple(size * zoom for size in page.viewport_extent)
-        state = self.dc.state.snapshot()
-        state.mapping = replace(page, viewport_extent=extent, graphics_mode=GM_COMPATIBLE)
-        alignment = state.text_state.alignment & (TA_BASELINE | TA_RTLREADING)
-        state.text_state = replace(state.text_state, alignment=alignment, character_extra=0, justification=(0, 0))
-        context = RasterContext.measuring(state, fonts=self.dc.fonts)
-        context.select_object(context.create_font(_bare(form, options)))
-        call = {
-            "text": UnicodeText(run.text),
-            "x": 0,
-            "y": 0,
-            "options": options & (ETO_RTLREADING | ETO_IGNORELANGUAGE | (ETO_PDY if run.charset is None else 0)),
-            "rectangle": None,
-            "advances": run.advances if run.charset is None else None,
-        }
-        scales = [Fraction(window, size) for window, size in zip(page.window_extent, extent, strict=True)]
-        try:
-            layout, _ = context.prepare_text(call)
-        except UnsupportedOperation:
-            layout = None
-        return layout, lambda x, y: tuple(
-            start + Fraction(value) * scale for start, value, scale in zip(run.place, (x, y), scales, strict=True)
-        )
-
-    def of_text(self, a, layout, zoom=None):
-        """The polygons that a whole text consists of, whatever the transform makes of it, or None if it has none.
-
-        Its letters are where they are in the ``layout`` that the EMF has, but have no hints.
+        Its letters are where they are in the ``layout`` that the EMF has, but have no hints. With ``places`` they are
+        only the glyphs there, without the lines of the text.
         """
         dc = self.dc
         em = self._em(dc)
@@ -221,7 +171,7 @@ class Letters:
             return None
         # GDI can't make a font that is nearly a line so large, and a script can be written otherwise in that size.
         if zoom > 1 and len(large.glyphs) != len(layout.glyphs):
-            return self.of_text(a, layout, 1)
+            return self.of_text(a, layout, places, 1)
         shape = _between(self._em(context), em)
         if len(large.glyphs) != len(layout.glyphs) or shape is None:
             return None
@@ -237,7 +187,9 @@ class Letters:
         ]
         moved = any(abs(value) > DRIFT for shift in shifts for value in shift)
         polygons = []
-        for glyph, shift, own in zip(large.glyphs, shifts, layout.glyphs, strict=True):
+        for index, (glyph, shift, own) in enumerate(zip(large.glyphs, shifts, layout.glyphs, strict=True)):
+            if places is not None and index not in places:
+                continue
             figures = text_path_figures(TextLayout(glyphs=(glyph,)), None, 0)
             if figures is None or not all(figure.closed for figure in figures):
                 return None
@@ -250,7 +202,8 @@ class Letters:
                 points = ((Fraction(x, 16) - start_x, Fraction(y, 16) - start_y) for x, y in figure.vertices)
                 points = [(left + x * shape[0] + y * shape[1], top + x * shape[2] + y * shape[3]) for x, y in points]
                 polygons.append((area_within(points, *box) or [(left, top)]) if box else points)
-        polygons += layout.decorations  # The others are too thin for a pixel.
+        if places is None:
+            polygons += layout.decorations  # The others are too thin for a pixel.
         return _polygons(map(dc.units.exact, polygon) for polygon in polygons)
 
     @staticmethod
@@ -267,6 +220,15 @@ class Letters:
         matrix, _, _ = driver_matrix([Fraction(value) / units for value in (across[0], up[0], across[1], up[1])], units)
         return [Fraction(value) * units for value in matrix]
 
+    def covers(self, charset):
+        """Whether the face of the text is also that of a font with this charset."""
+        face = self.face()
+        return self._symbolic(face) or _covers(face, charset)
+
+    def alignment(self, run):
+        """How a run lies that has a charset."""
+        return TA_BASELINE if run.based else self.dc.state.text_state.alignment & (TA_BASELINE | TA_RTLREADING)
+
     def draw(self, runs, form, options, box):
         """Draw prepared runs, with the bytes and the advances of those that have a charset."""
         dc = self.dc
@@ -277,10 +239,9 @@ class Letters:
         if written:
             dc.write(fixed.SetBkMode(TRANSPARENT))
         for run in written:
-            font = _bare(form, options, charset=run.charset)
+            font = bare(form, options, charset=run.charset)
             dc._show(dc._font, variable.CreateFontIndirect(font))
-            alignment = TA_BASELINE if run.based else dc.state.text_state.alignment & (TA_BASELINE | TA_RTLREADING)
-            dc.write(fixed.SetTextAlign(alignment))
+            dc.write(fixed.SetTextAlign(self.alignment(run)))
             options &= ETO_PDY | ETO_CLIPPED | ETO_IGNORELANGUAGE
             place = whole_point(run.place)
             dc.write(variable.ExtTextOut(*place, run.data, options, box if clipped else None, run.advances))
@@ -340,7 +301,7 @@ def codepage(charset):
     return None if charset == SYMBOL_CHARSET else font_codepage(charset)
 
 
-def _bare(form, options, **changes):
+def bare(form, options, **changes):
     """A font without lines, as the blanks have them already. Where letters rise, each has its own, and a blank none."""
     return replace(form, **changes) if options & ETO_PDY else replace(form, **changes, underline=0, strikeout=0)
 
