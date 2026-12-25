@@ -71,11 +71,11 @@ class PixelWeights:
         return _total(rows, weights)
 
 
-def shifted(total: Image.Image, bits: int) -> bytes:
+def shifted(total: Image.Image, bits: int, bias: float = 0.5) -> bytes:
     """A sum over a power of two as bytes: halves rounded up, and what a byte cannot hold cut off."""
     scale = 1 / (1 << bits)
     # The fraction is dropped towards zero, where negative values end up anyway.
-    return total.point(lambda value: value * scale + 0.5).convert("L").tobytes()
+    return total.point(lambda value: value * scale + bias).convert("L").tobytes()
 
 
 def within_alpha(pixels: bytes) -> bytes:

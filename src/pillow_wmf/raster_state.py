@@ -48,10 +48,11 @@ from .limits import PATH_POINT_BYTES
 from .mapping import IDENTITY_TRANSFORM, Mapping
 from .numeric import float32, int32
 from .objects import FontRequest
-from .palette import DEFAULT_COLORS, LogicalPalette, PaletteIndex, logical_color
+from .palette import DEVICE_COLORS, LogicalPalette, PaletteIndex, logical_color
 from .position import CurrentPosition
-from .stroke import PenGeometry, is_hairline, realize_pen, realize_transformed_pen
+from .stroke import PenGeometry, is_hairline, realize_pen, realize_transformed_pen, stroke_reach
 from .transfer import accepts_pattern, monochrome_pattern
+from .widen import CAP_ROUND, CAP_SQUARE, JOIN_ROUND, PenShape
 from .world import MWT_SET, modified
 
 
@@ -105,8 +106,6 @@ GEOMETRIC_DASHES = {1: (3, 1), 2: (1, 1), 3: (3, 1, 1, 1), 4: (3, 1, 1, 1, 1, 1)
 LOGCOLORSPACEA_SIZE, LOGCOLORSPACEW_SIZE = 328, 588
 COLOR_SPACES = 0, 0x73524742, 0x57696E20  # LCS_CALIBRATED_RGB, LCS_sRGB, LCS_WINDOWS_COLOR_SPACE
 PATTERN_STYLES = BS_PATTERN, BS_DIBPATTERN, BS_DIBPATTERNPT
-# How many answers about pens a mapping keeps.
-KEPT_PENS = 64
 
 
 def ext_pen_created(a) -> bool:
@@ -174,6 +173,22 @@ def _pen_outline(width: int, geometric: bool, mapping: Mapping) -> PenGeometry:
     return replace(pen, cosmetic=False) if geometric else pen
 
 
+def _pen_shape(width: int, geometric: bool, cap: int, join: int, miter_limit: float, mapping: Mapping) -> PenShape:
+    return PenShape(
+        mapping.kept(_pen_outline, width, geometric),
+        tuple(map(float, mapping.linear_scale)),
+        cap,
+        join,
+        miter_limit,
+        tuple(map(float, mapping.device_world[:4])) if mapping.rotated else None,
+        width,
+    )
+
+
+def _stroke_reach(width: int, square: bool, miter_limit: float | None, mapping: Mapping) -> tuple[int, int] | None:
+    return stroke_reach(width, mapping, square=square, miter_limit=miter_limit)
+
+
 def pen_style(style: int) -> int:
     """The style that CreatePen gives a pen: a solid one for those that it doesn't know, as with join or cap bits."""
     return style if style in range(PS_SOLID, PS_INSIDEFRAME + 1) else PS_SOLID
@@ -238,8 +253,7 @@ def make_pattern_brush(a, max_pixels) -> Brush | None:
     bitmap = layout.device_bitmap()
     pattern = None
     if bitmap.depth in (1, 8, 32):
-        colors = DEFAULT_COLORS[:10] + ((0, 0, 0),) * 236 + DEFAULT_COLORS[10:]
-        pattern = bitmap.decode(colors=colors if bitmap.depth == 8 else None)
+        pattern = bitmap.decode(colors=DEVICE_COLORS if bitmap.depth == 8 else None)
     return Brush(
         (0, 0, 0),
         style=BS_PATTERN,
@@ -507,19 +521,21 @@ class DrawingState:
             self.dash = (self.pen, 0)
         return self.dash[1]
 
-    def _under_mapping(self, work):
-        """What ``work`` makes of the pen's width, kept until the mapping changes: most calls share a few pens."""
-        pens = self.mapping.pens
-        key = work, self.pen.width, self.pen.geometric
-        if key not in pens:
-            if len(pens) >= KEPT_PENS:
-                pens.clear()
-            pens[key] = work(*key[1:], self.mapping)
-        return pens[key]
-
     def realize_pen(self) -> PenGeometry:
         """The pen's outline under the mapping."""
-        return self._under_mapping(_pen_outline)
+        return self.mapping.kept(_pen_outline, self.pen.width, self.pen.geometric)
+
+    def pen_shape(self) -> PenShape:
+        """The pen as the native widener sees it: round caps and joins unless extended."""
+        pen = self.pen
+        style = (pen.cap, pen.join) if pen.geometric else (CAP_ROUND, JOIN_ROUND)
+        return self.mapping.kept(_pen_shape, pen.width, pen.geometric, *style, self.miter_limit)
+
+    def stroke_reach(self, *, miter: bool) -> tuple[int, int] | None:
+        """``stroke_reach`` for the pen, with joins that are mitred or not."""
+        shape = self.pen_shape()
+        limit = shape.miter_limit if miter else None
+        return self.mapping.kept(_stroke_reach, shape.width, shape.cap == CAP_SQUARE, limit)
 
     def snapshot(self):
         return replace(self, mapping=copy(self.mapping))
@@ -639,7 +655,7 @@ class DrawingState:
     @property
     def _hairline(self) -> bool:
         """Whether the pen draws one-pixel lines, which a geometric one never does, however thin it is across."""
-        return self._under_mapping(_draws_hairline)
+        return self.mapping.kept(_draws_hairline, self.pen.width, self.pen.geometric)
 
     @property
     def wide_pen(self) -> bool:

@@ -21,6 +21,7 @@ from .constants import (
     GM_ADVANCED,
     OPAQUE,
     TA_CENTER,
+    TEXT_OPTIONS,
 )
 from .dbcs import DecodedText, collapse_advances
 from .freetype_face import UnrealizedFont
@@ -81,8 +82,8 @@ def text_path_figures(layout, rectangle, options, *, outlines=True):
     if not outlines:
         return figures
     placed = set()
-    for left, top, glyph in layout.glyphs:
-        x, y = 16 * (left - glyph.bearing[0]), 16 * (top - glyph.bearing[1])
+    for x, y, glyph in layout.glyphs:
+        x, y = 16 * x, 16 * y
         if (x, y, id(glyph)) in placed:
             continue  # The copies of a glyph drawn in one place are one.
         placed.add((x, y, id(glyph)))
@@ -94,20 +95,6 @@ def text_path_figures(layout, rectangle, options, *, outlines=True):
             return None  # A glyph without outlines fails the call.
     figures += [polygon(contour) for contour in layout.decorations]
     return figures
-
-
-# The options that GDI uses or ignores. Reading order and numeral substitution
-# do not alter left-to-right code pages.
-TEXT_OPTIONS = (
-    ETO_OPAQUE
-    | ETO_CLIPPED
-    | ETO_RTLREADING
-    | ETO_NUMERICSLOCAL
-    | ETO_NUMERICSLATIN
-    | ETO_GLYPH_INDEX
-    | ETO_IGNORELANGUAGE
-    | ETO_PDY
-)
 
 
 def accepted_texts(texts):
@@ -399,7 +386,7 @@ class TextPreparation(LanguagePackText):
         """
         # The covered box is the opaque cell.
         state = replace(self.state, background_mode=OPAQUE)
-        layout, _ = replace(self, measuring=True, borrowing=as_windows, state=state).prepare(args)
+        layout, _ = replace(self, measuring=True, cutting=False, borrowing=as_windows, state=state).prepare(args)
         text, advances = args["text"], tuple(args.get("advances", ()))
         if isinstance(text, EncodedText):
             request = self._current_font()

@@ -15,7 +15,7 @@ from ..emf.objects import region_rectangles
 from ..emf.recorder import BLACK_PEN, NULL_PEN, Recorder
 from ..emf.records import Record as EmfRecord
 from ..emf.records import record_type as emf_record_type
-from ..gdi import Handle
+from ..gdi import Handle, UnsupportedOperation
 from ..objects import BitmapData, RegionGeometry
 from ..saving import AC_SRC_OVER_ALPHA
 from ..world import MWT_LEFTMULTIPLY
@@ -152,6 +152,17 @@ class Canvas:
         # What a drawing selects again when it is done. A program that has had the device context can change them.
         self.pen, self.brush = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH)
         self.left = Leftovers()
+
+    @contextmanager
+    def attempt(self) -> Iterator[None]:
+        """Go back to what is selected and saved here now if a drawing within is refused."""
+        before = {name: value.copy() if isinstance(value, dict | list) else value for name, value in vars(self).items()}
+        try:
+            with self.gdi.attempt():
+                yield
+        except UnsupportedOperation:
+            vars(self).update(before)
+            raise
 
     def lend(self) -> tuple:
         """The records before a GetDC, after which the program draws with GDI itself."""

@@ -23,13 +23,11 @@ from math import isfinite
 from operator import xor
 from struct import unpack_from
 
-from ..emf import RecordType as EmfRecordType
-from ..emf.records import record_type as emf_record_type
-from ..emf.variable import Comment
+from ..emf.file import Metafile
+from ..emf.plus_header import plus_header, version_accepted
 from ..wmf import loader as wmf_loader
 from .brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
 from .constants import (
-    VERSION_SIGNATURE,
     LineJoin,
     MetafileType,
     PathPointFlag,
@@ -70,70 +68,10 @@ PIXEL_FORMATS = frozenset(PixelFormat) - {PixelFormat.UNDEFINED} | {0x00021810, 
 LINE_JOINS = frozenset(LineJoin)
 
 
-def version_accepted(version: int) -> bool:
-    """Every revision under the EMF+ signature will do."""
-    return version & 0xFFFFF000 == VERSION_SIGNATURE
-
-
-STATE_RECORDS = frozenset(
-    {
-        EmfRecordType.EOF,
-        EmfRecordType.MODIFYWORLDTRANSFORM,
-        EmfRecordType.MOVETOEX,
-        EmfRecordType.RESTOREDC,
-        EmfRecordType.SAVEDC,
-        EmfRecordType.SELECTOBJECT,
-        EmfRecordType.SELECTPALETTE,
-        EmfRecordType.SETBKCOLOR,
-        EmfRecordType.SETBKMODE,
-        EmfRecordType.SETBRUSHORGEX,
-        EmfRecordType.SETICMMODE,
-        EmfRecordType.SETLAYOUT,
-        EmfRecordType.SETMAPMODE,
-        EmfRecordType.SETMITERLIMIT,
-        EmfRecordType.SETPOLYFILLMODE,
-        EmfRecordType.SETROP2,
-        EmfRecordType.SETSTRETCHBLTMODE,
-        EmfRecordType.SETTEXTALIGN,
-        EmfRecordType.SETTEXTCOLOR,
-        EmfRecordType.SETVIEWPORTEXTEX,
-        EmfRecordType.SETVIEWPORTORGEX,
-        EmfRecordType.SETWINDOWEXTEX,
-        EmfRecordType.SETWINDOWORGEX,
-        EmfRecordType.SETWORLDTRANSFORM,
-    }
-)
-
-
-def file_header(metafile) -> Header | None:
-    """The EMF+ header that makes GDI+ play an ``emf.Metafile`` as EMF+, or None.
-
-    It must be the first record of an EMF+ comment right after the EMF header.
-    """
-    # GDI+ looks past the comment's own size here, so this reads the body.
-    record = metafile.records[0] if metafile.records else None
-    body = record.body() if getattr(record, "emf_plus", False) else b""
-    if len(body) < 36:
-        return None
-    kind, flags, size, data_size, *fields = unpack_from("<HHII2I2i", body, 8)
-    header = Header(*fields, dual=bool(flags & 1), reserved_flags=flags & ~1)
-    valid = kind == R.HEADER and size >= 28 and data_size == size - 12
-    valid = valid and version_accepted(header.version) and header.dpi_x > 0 and header.dpi_y > 0
-    return header if valid else None
-
-
-def has_fallback(metafile) -> bool:
-    """Whether GDI may draw something of a file with EMF+ records. The header of some says so of a file without any."""
-    header = file_header(metafile)
-    return header is None or (header.dual and any(_may_draw(record) for record in metafile.records))
-
-
-def _may_draw(record) -> bool:
-    from ..emf.player import embedded_metafile
-
-    if isinstance(record, Comment):
-        return not record.emf_plus and embedded_metafile(record) is not None
-    return emf_record_type(record) not in STATE_RECORDS
+def file_header(metafile: Metafile) -> Header | None:
+    """The EMF+ header that makes GDI+ play an ``emf.Metafile`` as EMF+, or None."""
+    header = plus_header(metafile)
+    return header and Header(**header._asdict())
 
 
 def object_slot_accepted(object_id: int) -> bool:

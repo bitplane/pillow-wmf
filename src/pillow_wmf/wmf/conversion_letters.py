@@ -6,8 +6,8 @@ from fractions import Fraction
 from itertools import groupby
 from math import ceil, floor, hypot
 
-from ..bidi import combining, reorders
-from ..bitmap_font import SYMBOL_CHARSET, font_characters, font_codepage
+from ..bidi import combining
+from ..bitmap_font import SYMBOL_CHARSET, font_codepage
 from ..complex_text import _whole
 from ..constants import (
     BS_SOLID,
@@ -27,13 +27,13 @@ from ..constants import (
     WINDING,
 )
 from ..face_metrics import character_glyph
+from ..font_requests import DEFAULT_FONT
 from ..font_scaler import driver_matrix
 from ..gdi import UnsupportedOperation
 from ..mapping import Mapping, round_half_away
 from ..objects import UnicodeText
 from ..palette import colorref
 from ..raster import RasterContext
-from ..text import DEFAULT_FONT
 from ..text_encoding import SINGLE_BYTE_CHARSETS, TEXT_CHARSETS
 from ..text_layout import TextLayout
 from ..text_preparation import text_path_figures
@@ -101,16 +101,13 @@ class Letters:
                 return charset
         return None
 
-    def runs(self, text, lacked, reversed_reading):
+    def runs(self, text, lacked, options):
         """The runs of the letters, each with its charset, or None for outlines.
 
-        Text that reads from right to left is one run of outlines, as its letters go by their neighbours. So is one in
-        which a mark would come apart from the letter that it is on.
+        Text in which a mark would come apart from the letter that it is on is one run of outlines, unless GDI doesn't
+        join them in the EMF either.
         """
-        whole, all_outlines = _whole(text), [Run(0, len(text), None)]
-        if reorders(text, reversed_reading):
-            return all_outlines
-        face = self.face()
+        whole, face = _whole(text), self.face()
         choices = {letter: self._choices(letter, face) for letter in {whole[place] for place in lacked}}
         ranks = Counter(charset for charsets in choices.values() for charset in charsets)
         chosen = {letter: max(charsets, key=ranks.get, default=None) for letter, charsets in choices.items()}
@@ -122,7 +119,8 @@ class Letters:
             else:
                 runs.append(Run(place, place + 1, charset))
         edges = {place for run in runs for place in (run.start, run.end) if place < len(text)}
-        return all_outlines if any(combining(whole[place]) for place in edges) else runs
+        apart = not options & ETO_IGNORELANGUAGE and any(combining(whole[place]) for place in edges)
+        return [Run(0, len(text), None)] if apart else runs
 
     def _choices(self, letter, face):
         """The charsets in whose font a letter looks as it does in the EMF, or any if the face there has none."""
@@ -150,8 +148,8 @@ class Letters:
             return run
         layout, place = self._enlarged(run, form, options)
         if run.charset is not None:
-            for left, top, glyph in layout.glyphs[:1] if layout else ():
-                return replace(run, place=place(left - glyph.bearing[0], top - glyph.bearing[1]), based=True)
+            for x, y, _ in layout.glyphs[:1] if layout else ():
+                return replace(run, place=place(x, y), based=True)
             return run
         if layout is None:
             return None
@@ -177,7 +175,7 @@ class Letters:
             "text": UnicodeText(run.text),
             "x": 0,
             "y": 0,
-            "options": options & (ETO_RTLREADING | (ETO_PDY | ETO_IGNORELANGUAGE if run.charset is None else 0)),
+            "options": options & (ETO_RTLREADING | ETO_IGNORELANGUAGE | (ETO_PDY if run.charset is None else 0)),
             "rectangle": None,
             "advances": run.advances if run.charset is None else None,
         }
@@ -221,7 +219,8 @@ class Letters:
             large, _ = context.prepare_text(a | {"x": 0, "y": 0, "options": options, "rectangle": None})
         except UnsupportedOperation:
             return None
-        if zoom > 1 and layout.glyphs and not large.glyphs:  # GDI can't make a font that is nearly a line so large.
+        # GDI can't make a font that is nearly a line so large, and a script can be written otherwise in that size.
+        if zoom > 1 and len(large.glyphs) != len(layout.glyphs):
             return self.of_text(a, layout, 1)
         shape = _between(self._em(context), em)
         if len(large.glyphs) != len(layout.glyphs) or shape is None:
@@ -282,7 +281,7 @@ class Letters:
             dc._show(dc._font, variable.CreateFontIndirect(font))
             alignment = TA_BASELINE if run.based else dc.state.text_state.alignment & (TA_BASELINE | TA_RTLREADING)
             dc.write(fixed.SetTextAlign(alignment))
-            options &= ETO_PDY | ETO_CLIPPED
+            options &= ETO_PDY | ETO_CLIPPED | ETO_IGNORELANGUAGE
             place = whole_point(run.place)
             dc.write(variable.ExtTextOut(*place, run.data, options, box if clipped else None, run.advances))
         outlines = tuple(polygon for run in runs for polygon in run.outlines)
@@ -293,7 +292,7 @@ class Letters:
             self.fill(outlines, dc.state.text_color, thin=True)
         dc.write(fixed.RestoreDC(-1))
 
-    def fill(self, polygons, color, *, thin=False):
+    def fill(self, polygons, color, *, mode=WINDING, thin=False):
         """Fill polygons as text is drawn, with no regard to the brush and the operation of the moment.
 
         With ``thin``, strokes between two pixels have one of them, as those of letters do.
@@ -303,7 +302,7 @@ class Letters:
         brush = fixed.CreateBrushIndirect(BS_SOLID, colorref(color), 0)
         dc.write(fixed.SelectObject(dc.slots.make("letters", brush)))
         dc.write(fixed.SelectObject(dc._stock_slot(NULL_PEN)))
-        dc.write(fixed.SetPolyFillMode(WINDING))
+        dc.write(fixed.SetPolyFillMode(mode))
         dc.write(fixed.SetROP2(R2_COPYPEN))
         with dc.own_objects():
             dc._polygons(polygons)
@@ -370,24 +369,20 @@ def _covers(face, charset):
 
 
 def _has(face, letter):
-    if face is None:
-        return True
-    if not face.outline:
-        return ord(letter) in font_characters(face.strikes[0], font_codepage(face.charset), face.symbol)
-    return character_glyph(face, letter, None) != 0
+    return face is None or character_glyph(face, letter, None) != 0
 
 
 def pen(placed):
     """Where the pen is for a glyph of a layout."""
-    left, top, glyph = placed
-    return left - glyph.bearing[0], top - glyph.bearing[1]
+    return placed[:2]
 
 
 def _cutting(placed):
     """The corners of the box that GDI shows a glyph in, if that cuts it."""
-    left, top, glyph = placed
+    x, y, glyph = placed
     if glyph.clip is None:
         return None
+    left, top = x + glyph.bearing[0], y + glyph.bearing[1]
     low, high = glyph.clip[:2], glyph.clip[2:]
     ends = left + glyph.size[0], top + glyph.size[1]
     return (low, high) if low[0] > left or low[1] > top or high[0] < ends[0] or high[1] < ends[1] else None

@@ -34,12 +34,14 @@ from ..numeric import float32, int32, wrapped_pixel
 from ..objects import PaletteUpdate, PlayedSource, RegionGeometry, RegionOutline
 from ..playback import DrawingError, Omissions, PlaybackError, Player, SaveLevels
 from ..playback import Omission as Omission
+from ..signatures import EMF_SIGNATURE
 from . import bitmaps, fixed, system, variable
 from .calls import TRANSLATIONS, calls_of
-from .constants import CREATION_TYPES, SIGNATURE, CommentIdentifier, PublicComment, RecordType, public_comment
+from .constants import CREATION_TYPES, CommentIdentifier, PublicComment, RecordType, public_comment
 from .dib import DEFAULT_MEMORY_BITMAP
 from .file import VERSION, Metafile
 from .objects import region_rectangles
+from .plus_header import plus_header
 from .records import UnknownRecord, interpret_record, record_type
 from .transform import PlaybackTransform, frame_pixels, natural_size
 from .validation import accepted
@@ -193,9 +195,7 @@ def _converted_together(loop) -> list[list[tuple[int, int]]]:
 
 def emf_plus_only(metafile) -> bool:
     """Whether the file draws with EMF+ and gives GDI no fallback for it."""
-    from .. import emfplus  # Never a module of it first: a thread that loads the whole then waits for this one.
-
-    header = emfplus.validation.file_header(metafile)
+    header = plus_header(metafile)
     return header is not None and not header.dual
 
 
@@ -219,7 +219,7 @@ def embedded_metafile(record: variable.Comment):
         return None
     for index in range(min(count, (len(data) - 28) // 16)):
         signature, version, size, offset = struct.unpack_from("<4I", data, 28 + 16 * index)
-        if signature == SIGNATURE and version <= VERSION and offset + size <= len(data):
+        if signature == EMF_SIGNATURE and version <= VERSION and offset + size <= len(data):
             return tuple(output), data[offset : offset + size]
     return None
 
@@ -674,12 +674,16 @@ class EmbeddedPlayback(Playback):
         super().__init__(metafile, backend, **options)
         self.kept_bytes = kept_bytes
         self.waiting = None
+        self.pauses = False
 
     def play_embedded(self, index, kind, output, data):
         self.waiting = self.embedded(index, kind, output, data)
 
     def steps(self):
-        """Play as ``run`` does, but yield each embedded metafile, to be played before the next record."""
+        """Play as ``run`` does, but yield each embedded metafile, to be played before the next record.
+
+        If it ``pauses``, it also yields the number of each record before it plays that.
+        """
         if not self.begin():
             return
         # A comment has a copy of all that lies within it, so the bytes of none are kept once it has been read.
@@ -687,6 +691,8 @@ class EmbeddedPlayback(Playback):
         self.metafile = replace(self.metafile, records=())
         count = len(pieces)
         for index in range(count):
+            if self.pauses:
+                yield index
             if not self.play_record(index, read(pieces.popleft(), 0)):
                 return
             if self.waiting is not None:

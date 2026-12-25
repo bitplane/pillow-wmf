@@ -62,6 +62,9 @@ DEFAULT_COLORS = (
     (255, 255, 255),
 )
 
+# Of a device with 256 colours. The default palette is its first and last ten.
+DEVICE_COLORS = DEFAULT_COLORS[:10] + ((0, 0, 0),) * 236 + DEFAULT_COLORS[10:]
+
 
 PC_EXPLICIT = 2  # The entry's flag that makes it name one of the hardware palette.
 

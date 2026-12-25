@@ -2,8 +2,6 @@
 
 from enum import IntEnum
 
-SIGNATURE = 0x464D4520  # " EMF", MS-EMF 2.1.14 FormatSignature.ENHMETA_SIGNATURE
-
 
 class RecordType(IntEnum):
     HEADER = 1

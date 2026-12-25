@@ -7,8 +7,9 @@ follows all the comments of a metafile.
 
 import struct
 from array import array
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from .._values import freeze_fields
 from ..binary import FormatError, Limits, ResourceLimitError
@@ -16,6 +17,9 @@ from ..stored_records import StoredRecords
 from .constants import RecordType
 from .records import ENVELOPE_SIZE, Record, UnknownRecord, decode_record, record_type
 from .system import Object
+
+if TYPE_CHECKING:
+    from ..emf.file import Metafile
 
 IDENTIFIER = b"EMF+"
 ENVELOPE = struct.Struct("<HHII")  # The type, the flags, the size and that of the data.
@@ -39,7 +43,7 @@ class Payload:
     records: Sequence[Record | UnknownRecord]
     trailing: bytes = b""
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     @property
@@ -75,7 +79,7 @@ class Payload:
         return cls(StoredRecords(data, offsets, record_at), data[offset:])
 
 
-def payloads(metafile, limits: Limits | None = None) -> Iterator[tuple[int, Payload]]:
+def payloads(metafile: "Metafile", limits: Limits | None = None) -> Iterator[tuple[int, Payload]]:
     """The EMF+ comments of an ``emf.Metafile``, with the index of each in its records."""
     for index, record in enumerate(metafile.records):
         if getattr(record, "emf_plus", False):
@@ -89,11 +93,11 @@ class ObjectAssembler:
     between two parts play as usual and do not disturb the object.
     """
 
-    def __init__(self, limits: Limits | None = None):
+    def __init__(self, limits: Limits | None = None) -> None:
         self.limits = limits if limits is not None else Limits()
         self._reset()
 
-    def _reset(self):
+    def _reset(self) -> None:
         self._parts: list[bytes] = []
         self._first: Object | None = None
         self._missing = 0
@@ -142,7 +146,9 @@ class ObjectAssembler:
         return whole
 
 
-def assemble(records, limits: Limits | None = None) -> Iterator[Record | UnknownRecord]:
+def assemble(
+    records: Iterable[Record | UnknownRecord], limits: Limits | None = None
+) -> Iterator[Record | UnknownRecord]:
     """The records with every split object whole, in the place of its last part."""
     assembler = ObjectAssembler(limits)
     for record in records:

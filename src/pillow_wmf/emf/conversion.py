@@ -12,6 +12,7 @@ from ..arguments import group, integer, located, optional
 from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, RGN_COPY, SYSTEM_FONT
 from ..gdi import UnsupportedOperation
 from ..mapping import IDENTITY_TRANSFORM, UNITS_PER_INCH, ReferenceDevice, rounded
+from ..playback import Omission
 from . import variable
 from .constants import CommentIdentifier, PublicComment
 from .file import Metafile
@@ -20,6 +21,7 @@ from .recorder import RECORDING_DEVICE, Recorder
 from .transform import frame_fit
 
 if TYPE_CHECKING:
+    from ..limits import Limits
     from ..placement import Placement
     from ..text import FontCollection
     from ..wmf import Metafile as WindowsMetafile
@@ -39,8 +41,9 @@ def from_wmf(
     extents: tuple[int, int] | None = None,
     device: ReferenceDevice = RECORDING_DEVICE,
     fonts: FontCollection | None = None,
+    limits: Limits | None = None,
     as_windows: bool = False,
-    omissions: list | None = None,
+    omissions: list[Omission] | None = None,
 ) -> Metafile:
     """The picture of a WMF as an EMF.
 
@@ -53,9 +56,10 @@ def from_wmf(
 
     ``device`` is the one that the EMF is for. Give the ``fonts`` that the
     picture is to be drawn with, as text is recorded with the places of its
-    letters. An EMF in the comments of the WMF, as ``GetWinMetaFileBits`` puts
-    it there, is returned as it is. Bitmaps and all else that a placeable WMF
-    counts in pixels are as large as in its own picture.
+    letters. The ``limits`` are those that hold for drawing it. An EMF in the
+    comments of the WMF, as ``GetWinMetaFileBits`` puts it there, is returned as
+    it is. Bitmaps and all else that a placeable WMF counts in pixels are as
+    large as in its own picture.
 
     What an EMF cannot hold raises ``UnsupportedOperation``, or, if there is a
     list of ``omissions``, goes into that and is left out. With ``as_windows``
@@ -64,15 +68,17 @@ def from_wmf(
     place of the placeable box, takes only extents above zero in the modes 7 and
     8, or else the size of the device, and leaves out calls that fail.
     """
-    from ..limits import Limits
+    from ..limits import DEFAULT_LIMITS, Limits
     from ..options import check_metafile, check_options
     from ..picture_size import NaturalSize
     from ..wmf import Metafile as WindowsMetafile
     from ..wmf import embedded, loader
     from ..wmf.player import Playback
+    from .conversion_ground import WindowsGround
 
     check_metafile(metafile, WindowsMetafile)
-    check_options(device=device, fonts=fonts, omissions=omissions)
+    check_options(device=device, fonts=fonts, limits=limits, omissions=omissions)
+    limits = DEFAULT_LIMITS if limits is None else limits
     try:
         extents = EXTENTS(extents)
     except (TypeError, ValueError) as error:
@@ -108,6 +114,7 @@ def from_wmf(
 
     width = None if as_windows else max(1, pixels[0])  # Windows mirrors a page at the device's, and loses it.
     recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width)
+    recorder.hold_to(limits)
     recorder.extend_limits(metafile.byte_count)
     frame = None if size is None else (0, 0, *size)
     if frame is not None and not as_windows:
@@ -123,19 +130,22 @@ def from_wmf(
         recorder.records.append(_comment(metafile, source))
     if mode != MM_TEXT or recorder.stretch != (1, 1):
         recorder.set_map_mode(mode)
-    recorder.set_viewport_extent(*(max(1, side) for side in pixels))
-    if box is not None and mode in SIZED_MODES and not as_windows:
-        left, top, right, bottom = box.bounds
-        recorder.set_window_origin(left, top)
-        recorder.set_window_extent(right - left, bottom - top)
-    else:
-        window = None if as_windows or mode != MM_ANISOTROPIC else _first_window(metafile)
-        recorder.set_window_extent(*(window or (max(1, side) for side in pixels)))
+    shown = pixels = tuple(max(1, side) for side in pixels)
+    bounds = box.bounds if box is not None and mode in SIZED_MODES and not as_windows else None
+    window = None if as_windows or mode != MM_ANISOTROPIC else _first_window(metafile)
+    _set_page(recorder, pixels, bounds, window)
     if box is not None and not as_windows:
         # The picture of the WMF has 72 pixels in an inch, unless one is asked for in another size.
         shown = NaturalSize.placed(box).full
-        recorder.picture_pixel = tuple(Fraction(max(1, side), own) for side, own in zip(pixels, shown, strict=True))
-    playback = Playback(metafile, recorder, strict=omissions is None and not as_windows)
+        recorder.picture_pixel = tuple(map(Fraction, pixels, shown))
+    if not as_windows:
+
+        def prepare(context):
+            context.set_map_mode(mode)
+            _set_page(context, shown, bounds, window)
+
+        recorder.ground = WindowsGround(metafile, shown, prepare, limits=limits, fonts=recorder.fonts)
+    playback = Playback(metafile, recorder, strict=omissions is None and not as_windows, limits=limits)
     play_all(playback, recorder, recorder._state.text_state.font)
     if omissions is not None:
         omissions.extend(playback.omissions.result())
@@ -144,6 +154,17 @@ def from_wmf(
         total = sum(struct.unpack(f"<{result.header.size // 4}I", result.to_bytes()))
         result = replace(result, records=(_comment(metafile, source, -total & 0xFFFFFFFF), *result.records[1:]))
     return result
+
+
+def _set_page(context, size, bounds, window=None) -> None:
+    """The viewport and the window that the records of a WMF find, by the bounds of its placeable box if it has one."""
+    context.set_viewport_extent(*size)
+    if bounds is None:
+        context.set_window_extent(*(window or size))
+    else:
+        left, top, right, bottom = bounds
+        context.set_window_origin(left, top)
+        context.set_window_extent(right - left, bottom - top)
 
 
 def _first_window(metafile: WindowsMetafile) -> tuple[int, int] | None:
@@ -209,6 +230,8 @@ def play_all(playback, recorder: Recorder, font=None) -> None:
     for index, record in enumerate(playback.metafile.records):
         if isinstance(record, PolyPolygon) and not record.polygons and not record.trailing:
             continue  # Windows leaves out a count of zero that ends the record, but not one with more after it.
+        if recorder.ground is not None:
+            recorder.ground.index = index
         if not playback.play_record(index, record):
             break
     for index in BLACK_PEN, WHITE_BRUSH:

@@ -4,28 +4,34 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from functools import lru_cache
+from typing import TYPE_CHECKING
 
 from ..bitmap import RejectedBitmap
-from ..budget import GeometryBudget
+from ..budget import GeometryBudget, Recent
 from ..clip import ClipRegion
 from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, STOCK_OBJECT
 from ..execution import CREATED_KINDS
-from ..gdi import Call, Handle
-from ..limits import DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
+from ..font_requests import FontsWhenNeeded, no_fonts, ready
+from ..gdi import Call, Handle, PreparedCall, UnsupportedOperation
+from ..limits import Limits
 from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, enlarged, rounded
 from ..numeric import float32, trunc_div
 from ..objects import PlayedSource
 from ..options import check_options
+from ..paint import uses_source
 from ..raster import RasterContext
 from ..raster_state import STATE_CALLS, TEXT_CALLS
-from ..text import FontCollection
 from ..trace import TraceContext
 from . import fixed, text, variable
 from .dib import recorded_dib
 from .recorder_bounds import clipped_box, region_pixels, united
 from .recorder_paths import follow_path
 from .recorder_state import RecordedObject, RecordingState, Rect
-from .recorder_state_records import STATE_RECORDS, placed_record, shifted_origin, written_reading
+from .recorder_state_records import STATE_RECORDS, placed_record, shifted_origin, shifted_viewport, written_reading
+from .records import Record, UnknownRecord
+
+if TYPE_CHECKING:
+    from ..text import FontCollection
 
 # Native recordings on the reference display carry its size at 96 DPI in the
 # header's micrometre extension rather than the rounded millimetres.
@@ -54,6 +60,9 @@ _CLIP_CALLS = frozenset(
 _EXTENT_CALLS = frozenset(
     ("set_map_mode", "set_window_extent", "set_viewport_extent", "scale_window_extent", "scale_viewport_extent")
 )
+# Calls whose places are edges between pixels, where a layout mirrors the page.
+_EDGE_CALLS = frozenset(("intersect_clip_rect", "exclude_clip_rect", "pat_blt"))
+_TRANSFERS = frozenset(("bit_blt", "stretch_blt", "dib_bit_blt", "dib_stretch_blt", "stretch_dib"))
 # Calls that build the open path.
 _PATH_CALLS = frozenset(
     (
@@ -88,6 +97,17 @@ def from_wmf(a) -> bool:
     return isinstance(source, PlayedSource) and source.from_wmf
 
 
+def _counts_in_edges(call: Call, record, state: RecordingState) -> bool:
+    """Whether what a call draws with its ``record`` has edges as its place, on a page that a layout mirrors."""
+    if not state.mapping.rtl or call.name not in _TRANSFERS:
+        return state.mapping.rtl and call.name in _EDGE_CALLS
+    if not uses_source(record.rop):
+        return True
+    # A bitmap that runs along with the page keeps its pixels, and so does what StretchBlt copies from the page itself.
+    itself = call.name == "stretch_blt" and call.kwargs["source"] is None
+    return not itself and (state.mapping.page_scale[0] < 0) == (record.width < 0)
+
+
 class RecorderBase(TraceContext):
     """Turns calls into records by its ``_record_*`` methods, and keeps the state, the handle table and the bounds."""
 
@@ -99,10 +119,10 @@ class RecorderBase(TraceContext):
         *,
         device: ReferenceDevice = RECORDING_DEVICE,
         trace_calls: bool = False,
-        fonts: FontCollection | None = None,
+        fonts: "FontCollection | None" = None,
         as_windows: bool = False,
         page_width: int | None = None,
-    ):
+    ) -> None:
         check_options(device=device, fonts=fonts, page_width=page_width)
         super().__init__(trace_calls=trace_calls)
         self._as_windows = as_windows
@@ -115,23 +135,36 @@ class RecorderBase(TraceContext):
         self.stretch = (1, 1)
         # The size, in pixels of the device, of those that a WMF counts its viewport, clip regions and SetDibToDev in.
         self.picture_pixel = (1, 1)
+        self.ground = None  # What a WMF that is converted has drawn, for its copies of that.
         # Fonts lay out recorded text: its advances and bounds.
-        self.fonts = fonts if fonts is not None else FontCollection()
+        self.fonts = fonts
         self.device = device
         self.micrometres = device.micrometres
-        self.records: list = []
+        self.records: list[Record | UnknownRecord] = []
         mapping = Mapping.pixels(device=device)
         mapping.surface_width = device.pixels[0] if page_width is None else page_width
         self._state = RecordingState(mapping)
         if device.printer:
             self._state.font_index = STOCK_OBJECT | DEVICE_DEFAULT_FONT
-        # What changing the clip region may cost.
-        self._budget = GeometryBudget.for_picture(
-            *device.pixels, DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_PAINTED_PIXELS
-        )
+        self.hold_to(self.limits)
+        self._budget.memory = None  # What a program draws itself may take what it likes.
+        self._recent = Recent()
         self._turned_pixels = lru_cache(4)(region_pixels)  # A loop often sets the same large clip rectangle again.
 
-    def copy_record(self, record) -> bool:
+    def hold_to(self, limits: Limits) -> None:
+        """Set what a file that is about to be played here may cost."""
+        self.limits = limits
+        self._budget = GeometryBudget.within(limits, *self.device.pixels)  # For changes of the clip region.
+
+    @property
+    def fonts(self) -> "FontCollection":
+        return ready(self._given_fonts)
+
+    @fonts.setter
+    def fonts(self, fonts: "FontCollection | None") -> None:
+        self._given_fonts = fonts if fonts is not None else FontsWhenNeeded(no_fonts)
+
+    def copy_record(self, record: Record | UnknownRecord) -> bool:
         if self._as_windows:
             self._check_usable()
             self._budget.grow(len(record.to_bytes()))
@@ -148,7 +181,18 @@ class RecorderBase(TraceContext):
             del self.records[count:]
             self._state, self._saved[:] = state, saved
 
-    def prepare(self, call: Call):
+    @contextmanager
+    def attempt(self) -> Iterator[None]:
+        """Take back what is recorded within if it is refused, with the objects that it made and deleted."""
+        count, state, saved, live = len(self.records), self._state, list(self._saved), dict(self._live)
+        try:
+            yield
+        except UnsupportedOperation:
+            del self.records[count:]
+            self._state, self._saved[:], self._live = state, saved, live
+            raise
+
+    def prepare(self, call: Call) -> PreparedCall:
         token = super().prepare(call)
         state = self._state.snapshot()
         try:
@@ -287,11 +331,14 @@ class RecorderBase(TraceContext):
         if name == "arc_to":
             state.transform_changed = False  # Used once the line to the arc has its start.
         if records and self._page_width is not None:
-            records = self._follow_layout(state, records)
+            records = self._follow_layout(state, records, edges=_counts_in_edges(call, records[-1], state))
         return records
 
-    def _follow_layout(self, state: RecordingState, records: list) -> list:
-        """The records of a drawing call, after what they need written as the layout has changed since it was."""
+    def _follow_layout(self, state: RecordingState, records: list, *, edges: bool) -> list:
+        """The records of a drawing call, after what they need written as the layout has changed since it was.
+
+        Between pixels a mirrored page is one further than at them, which playback leaves out.
+        """
         mapping, result = state.mapping, []
         if state.extents_due and not (mapping.unsquared and mapping.mode == MM_ISOTROPIC):
             state.extents_due = False
@@ -305,6 +352,9 @@ class RecorderBase(TraceContext):
         if shift != state.mirror_shift:
             state.mirror_shift = shift
             result.append(shifted_origin(state))
+        if edges != -state.edge_shift:
+            state.edge_shift = -edges
+            result.append(shifted_viewport(state))
         for record in records:
             if isinstance(record, text.ExtTextOutW):
                 alignment, options = written_reading(state, record.options)

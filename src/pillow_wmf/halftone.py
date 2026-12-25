@@ -14,7 +14,7 @@ from .bitmap import RGBBitmap
 from .budget import charge_bitmap_work
 from .color_engine import ONE, antilog, div, log10
 from .color_engine import mul as fixed_mul
-from .halftone_rows import reduced_rows
+from .halftone_rows import expanded_rows, reduced_rows
 from .halftone_scan import ExpansionSamples, ExpansionWindow, ReductionScanReader, has_source
 from .limits import FILTERED_PIXEL_WORK, MAX_HALFTONE_CACHE, SAMPLED_PIXEL_WORK
 from .limits import MAX_FILTER_TAPS as MAX_FILTER_TAPS
@@ -341,6 +341,21 @@ class HalftoneExpansion(Source):
     def _fetch(self, axis, window, index):
         weights = axis.weights(index)
         return weights if self.fast else window.fetch(weights)
+
+    def column_samples(self, x):
+        """The source columns that a column is made of, with their weights."""
+        samples = self._fetch(self.x_axis, self.x_window, x)
+        if self.fast:
+            samples = [(max(self.source_left, min(self.source_right - 1, scan)), weight) for scan, weight in samples]
+        return [(scan, weight) for scan, weight in samples if weight and scan is not None]
+
+    def row_samples(self, y):
+        """The same for a row. The fast ones may be next to the source."""
+        samples = self._fetch(self.y_axis, self.y_window, y)
+        return [(scan, weight) for scan, weight in samples if weight and scan is not None]
+
+    def reduced_rows(self, columns: range, rows: range):
+        return expanded_rows(self, columns, rows)
 
     def pixel(self, x, y):
         if not (0 <= x < self.width and 0 <= y < self.height):

@@ -7,11 +7,14 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from operator import xor
+from typing import Self
 
 from ..binary import DamagedEndError, FormatError, Limits, Reader, check_size, invalid_size, pack
 from ..stored_records import StoredRecords
+from . import bitmaps, fixed, variable  # noqa: F401 -- They register the records that a file may have.
 from .constants import RecordType
 from .fixed import Eof
+from .records import RECORD_CLASSES as RECORD_CLASSES
 from .records import Record, UnknownRecord, decode_record
 
 ENVELOPE = struct.Struct("<IH")  # The size in words, and the function.
@@ -97,7 +100,7 @@ class PlaceableHeader:
         return prefix + pack("H", checksum if canonical or self.checksum is None else self.checksum)
 
     @classmethod
-    def read(cls, reader: Reader, validate_checksum: bool):
+    def read(cls, reader: Reader, validate_checksum: bool) -> Self:
         raw = reader.take(22)
         key, handle, left, top, right, bottom, inch, reserved, checksum = Reader(raw).unpack("IH4hHIH")
         if key != 0x9AC6CDD7:

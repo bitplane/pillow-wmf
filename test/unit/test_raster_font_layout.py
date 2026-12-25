@@ -42,8 +42,8 @@ import raster_font
 
 from pillow_wmf import FontCollection, RasterContext, render
 from pillow_wmf.bitmap_font import BitmapFontFace
+from pillow_wmf.font_requests import substitutions_drawn
 from pillow_wmf.objects import GlyphIndices, UnicodeText
-from pillow_wmf.text import substitutions_drawn
 from pillow_wmf.winfnt import fon_resources, read_fnt
 from pillow_wmf.wmf.objects import Font
 

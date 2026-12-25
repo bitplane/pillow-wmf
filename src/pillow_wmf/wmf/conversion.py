@@ -16,6 +16,7 @@ from ..constants import (
     MM_TEXT,
 )
 from ..emf.file import Metafile as EnhancedMetafile
+from ..emf.plus_header import has_fallback
 from ..emf.records import record_type
 from ..emf.transform import check_device
 from ..gdi import UnsupportedOperation
@@ -25,6 +26,7 @@ from ..options import check_metafile, check_options
 from ..playback import Omission
 from ..text import FontCollection
 from .conversion_playback import Converter
+from .conversion_sparing import spared
 from .conversion_target import Target
 from .conversion_units import FINEST, frame_edges
 from .embedded import comments
@@ -40,7 +42,7 @@ def from_emf(
     fonts: FontCollection | None = None,
     limits: Limits | None = None,
     as_windows: bool = False,
-    omissions: list | None = None,
+    omissions: list[Omission] | None = None,
 ) -> Metafile:
     """Convert an EMF to a WMF, as GetWinMetaFileBits does.
 
@@ -98,7 +100,7 @@ def from_emf(
     frame = target.units.frame(metafile.header, as_windows=as_windows)
     # A page of MM_ISOTROPIC would count upwards until its viewport is set, and that is up to who plays the file.
     start = frame[1:] if mode == MM_ISOTROPIC and not as_windows else frame
-    records = [*start, *target.records]
+    records = [*start, *(target.records if as_windows else spared(target.records))]
     found = comments(source.to_bytes(), records) if embed else Metafile.build(records)
     if as_windows or mode < MM_ISOTROPIC:
         return found
@@ -107,10 +109,10 @@ def from_emf(
 
 def _with_gdi(metafile, fonts, limits, *, strict):
     """The EMF with GDI records for what its EMF+ ones draw, if it has none, and the omission if that is refused."""
+    if has_fallback(metafile):
+        return metafile, None
     from .. import emfplus  # It imports this package.
 
-    if emfplus.validation.has_fallback(metafile):
-        return metafile, None
     try:
         return emfplus.dual(metafile, fonts=fonts, limits=limits), None
     except ResourceLimitError:

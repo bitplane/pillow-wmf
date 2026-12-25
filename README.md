@@ -149,7 +149,7 @@ A WMF can be converted to an EMF, and an EMF to a WMF:
 ```python
 from pillow_wmf import emf, wmf
 
-windows = wmf.from_emf(metafile)
+windows = wmf.from_emf(recorder.metafile())
 enhanced = emf.from_wmf(windows)
 
 with open("converted.wmf", "wb") as file:

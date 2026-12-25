@@ -76,5 +76,5 @@ class Shaper:
             own = getattr(glyph.path_source, "data", face.data) == face.data
             if not own or glyph.index in face.ink_spans:
                 whole = own and _whole(face, glyph.index)
-                drawn.append((glyph.index if whole else -1, x - glyph.bearing[0], y - glyph.bearing[1]))
+                drawn.append((glyph.index if whole else -1, x, y))
         return sorted(drawn)

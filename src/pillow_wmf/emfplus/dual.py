@@ -19,6 +19,7 @@ from ..binary import FormatError, Limits
 from ..emf import Metafile
 from ..emf import RecordType as EmfRecordType
 from ..emf.fixed import RestoreDC
+from ..emf.plus_header import has_fallback
 from ..emf.recorder import BLACK_PEN, Recorder
 from ..emf.records import record_type as emf_record_type
 from ..emf.transform import check_device
@@ -26,6 +27,7 @@ from ..emf.variable import Comment
 from ..gdi import Handle, UnsupportedOperation
 from ..mapping import ReferenceDevice
 from ..options import check_metafile, check_options
+from ..playback import Omission
 from ..system_fonts import SystemFontCollection
 from ..text import FontCollection
 from . import aliased, drawing, fixed, system
@@ -62,7 +64,7 @@ from .single import EPSILON, IDENTITY, RectF, add, pixels_around
 from .state import State
 from .stream import Payload
 from .table import ObjectTable
-from .validation import accepted, file_header, has_fallback
+from .validation import accepted, file_header
 from .writer import DRAWING, Writer
 
 MOST_STARTS = 4  # Of a conversion again, each with one more metafile as pixels.
@@ -254,8 +256,10 @@ class _Conversion:
         limits: Limits | None,
         as_windows: bool,
         flat: frozenset[bytes] | None = frozenset(),
+        strict: bool = True,
     ):
-        self.flat = flat
+        self.flat, self.strict = flat, strict
+        self.omissions: list[Omission] = []
         header = file_header(metafile)
         fonts = SystemFontCollection() if fonts is None else fonts
         if header is None or has_fallback(metafile):
@@ -288,7 +292,7 @@ class _Conversion:
 
     def run(self) -> Metafile:
         records, box = self._records()
-        for record in records:
+        for index, record in records:
             data = comment_data(record)
             if data is not None:
                 payload = Payload.from_bytes(data, limits=self.player.limits)
@@ -296,7 +300,7 @@ class _Conversion:
                     raise FormatError("An EMF+ comment is damaged")
                 self.player.lent = False
                 for item in self.player.within_budget(payload.records):
-                    self._play(item)
+                    self._try(index, item)
                 self._write_effect()
             elif self.player.lent and emf_record_type(record) != EmfRecordType.EOF:
                 if self.as_windows or not without_runs(record):
@@ -309,14 +313,26 @@ class _Conversion:
         return self._file(self.fallback.lend() + ((RestoreDC(-saves),) if saves else ()))
 
     def _records(self) -> tuple[tuple, tuple[int, int, int, int] | None]:
-        """The records without the closing ones, and the bounds of the drawing if those have them."""
+        """The records without the closing ones, each with its number, and the bounds of the drawing if those have them."""
         records = self.source.records
+        numbered = tuple(enumerate(records))
         end = max(index for index, record in enumerate(records) if comment_data(record) is not None)
         for start in range(max(end - CLOSING, 0), end):
             if transfer := closing_transfer(records[start:end]):
                 box = transfer.x, transfer.y, transfer.width, transfer.height
-                return records[:start] + records[end:], box
-        return records, None
+                return numbered[:start] + numbered[end:], box
+        return numbered, None
+
+    def _try(self, index: int, record: Record | UnknownRecord) -> None:
+        """Play an EMF+ record of one of the comments. One that is refused has no GDI records, if that is allowed."""
+        if self.strict:
+            self._play(record)
+            return
+        try:
+            with self.fallback.attempt():
+                self._play(record)
+        except UnsupportedOperation as error:
+            self.omissions.append(Omission(index, record_type(record), str(error)))
 
     def _play(self, record: Record | UnknownRecord) -> None:
         player, kind = self.player, record_type(record)
@@ -499,6 +515,7 @@ def dual(
     fonts: FontCollection | None = None,
     limits: Limits | None = None,
     as_windows: bool = False,
+    omissions: list[Omission] | None = None,
 ) -> Metafile:
     """The file with GDI records beside its EMF+ ones, which must be all that it has.
 
@@ -506,14 +523,20 @@ def dual(
     those that GDI+ makes, which lose some of it: a ``Clear`` is one pixel, for
     example. Text is laid out with ``fonts``, by default those of the system.
 
-    Raises ``UnsupportedOperation`` for a drawing whose GDI records are not known.
+    A drawing whose GDI records are not known raises ``UnsupportedOperation``,
+    or, if there is a list of ``omissions``, goes into that and gets none.
     """
     check_metafile(metafile, Metafile)
-    check_options(fonts=fonts, limits=limits)
+    check_options(fonts=fonts, limits=limits, omissions=omissions)
     flat = frozenset()
     while True:
         try:
-            return _Conversion(metafile, fonts, limits, as_windows, flat).run()
+            conversion = _Conversion(metafile, fonts, limits, as_windows, flat, strict=omissions is None)
+            result = conversion.run()
         except _NeedsPixels as needs:
             # Each time everything starts again, which is too much for many.
             flat = flat | {needs.data} if len(flat) < MOST_STARTS else None
+        else:
+            if omissions is not None:
+                omissions.extend(conversion.omissions)
+            return result

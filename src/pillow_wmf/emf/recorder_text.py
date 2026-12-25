@@ -4,6 +4,7 @@ import struct
 from dataclasses import replace
 from fractions import Fraction
 
+from ..budget import recalling
 from ..constants import (
     ETO_CLIPPED,
     ETO_GLYPH_INDEX,
@@ -18,7 +19,6 @@ from ..mapping import IDENTITY_TRANSFORM, Mapping
 from ..numeric import float32
 from ..objects import EncodedText, GlyphIndices, UnicodeText
 from ..raster import RasterContext
-from ..text_preparation import accepted_texts
 from ..world import multiply
 from . import fixed, text, variable
 from .objects import FONT_EXTENSION, log_font
@@ -101,10 +101,10 @@ class Texts(RecorderBase):
             given, a["options"] = given | ETO_IGNORELANGUAGE, options | ETO_IGNORELANGUAGE
 
         def replay(advances):
-            return context.prepare_text(a | {"advances": advances})[0]
+            return context.prepare_text(a | {"advances": advances}, cutting=False)[0]
 
-        advances = fitted_advances(drawn, replay, advances, pixels, step=2 if options & ETO_PDY else 1)
-        return given, advances, replay(advances).position
+        advances, layout = fitted_advances(drawn, replay, advances, pixels, step=2 if options & ETO_PDY else 1)
+        return given, advances, layout.position
 
     def _text_rectangle(self, state, rectangle) -> Rect | None:
         """A text rectangle as the inclusive device box it fills."""
@@ -125,12 +125,18 @@ class Texts(RecorderBase):
         return bounds
 
     def _record_poly_text_out(self, a, state, records):
+        with recalling(self._recent):
+            self._record_poly_text(a, state, records)
+
+    def _record_poly_text(self, a, state, records):
         """Windows writes a text record for each, and gives the last the bounds of all.
 
         It writes the texts from a rejected one on too, which a replay draws, and
         has the language pack draw them. They are kept as they were drawn, unless
         it is ``as_windows``.
         """
+        from ..text_preparation import accepted_texts
+
         accepted, bounds, written = list(accepted_texts(a["texts"])), None, []
         for index, given in enumerate(a["texts"] if self._as_windows else accepted):
             drawn = index < len(accepted)
@@ -167,6 +173,10 @@ class Texts(RecorderBase):
         self._settle(state, bounds)
 
     def _record_ext_text_out(self, a, state, records):
+        with recalling(self._recent):
+            self._record_text(a, state, records)
+
+    def _record_text(self, a, state, records):
         content, options = a["text"], a.get("options", 0)
         rectangle, advances = a.get("rectangle"), tuple(a.get("advances", ()))
         opaque = self._text_rectangle(state, rectangle) if rectangle is not None and options & ETO_OPAQUE else None
@@ -190,7 +200,7 @@ class Texts(RecorderBase):
         )
         end = position
         if self._as_drawn and advances and state.mapping.graphics_mode == GM_COMPATIBLE:
-            drawn, _ = self._text_context(state).prepare_text(a)
+            drawn, _ = self._text_context(state).prepare_text(a, cutting=False)
             options, advances, end = self._as_replayed(state, a, drawn, units, advances)
             position, fixed_position = drawn.position, drawn.fixed_position
         # Text in a path paints nothing and records no bounds.

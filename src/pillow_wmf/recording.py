@@ -61,7 +61,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     makes.
     """
 
-    def __init__(self, drawing: ExecutionContext, recorder: ExecutionContext, *, trace_calls: bool = False):
+    def __init__(self, drawing: ExecutionContext, recorder: ExecutionContext, *, trace_calls: bool = False) -> None:
         if drawing is recorder:
             raise ValueError("Drawing and recording require distinct contexts")
         for backend in (drawing, recorder):
@@ -97,7 +97,7 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     def keeps_undrawn(self) -> bool:
         return self.recorder.keeps_undrawn
 
-    def copy_record(self, record) -> bool:
+    def copy_record(self, record: object) -> bool:
         self._check_usable()
         return self.recorder.copy_record(record)
 

@@ -85,17 +85,17 @@ def test_path_is_closed_after_loading(tmp_path):
 
 
 def test_font_default_and_explicit_override(monkeypatch):
-    from pillow_wmf import plugin
+    from pillow_wmf import system_fonts
 
     font_path = Path(__file__).parents[1] / "fonts/layout.ttf"
     request = Font(height=-20, face_name=b"Pillow WMF Test", quality=3)
     fonts = FontCollection([FontFace.from_path(font_path)], default_font=request)
 
-    class InstalledFonts(plugin.SystemFontCollection):
+    class InstalledFonts(system_fonts.SystemFontCollection):
         def __init__(self):
             super().__init__(paths=[font_path], default_font=request)
 
-    monkeypatch.setattr(plugin, "SystemFontCollection", InstalledFonts)
+    monkeypatch.setattr(system_fonts, "SystemFontCollection", InstalledFonts)
     recorder = Recorder()
     recorder.text_out(1, 2, b"AB")
     with Image.open(BytesIO(recorder.to_bytes())) as image:

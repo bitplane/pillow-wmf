@@ -8,9 +8,11 @@ decoded fields stay in ``trailing``, and a record of an unknown type, or whose
 fields do not fit or cannot reproduce its bytes, stays an ``UnknownRecord``.
 """
 
-from dataclasses import dataclass, field, make_dataclass
-from typing import ClassVar, NamedTuple
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, ClassVar, NamedTuple, Self, dataclass_transform
 
+from .._layouts import checked_names, code_type
 from .._values import freeze_fields
 from ..binary import FormatError, Reader, ResourceLimitError, pack
 from .constants import RecordType
@@ -46,7 +48,7 @@ COMPRESSED = Bits(14)
 COLOR_BRUSH = Bits(15)
 
 
-def register(cls):
+def register[Class: type[Record]](cls: Class) -> Class:
     if cls.kind in RECORD_CLASSES:
         raise RuntimeError(f"Duplicate EMF+ record registration: {cls.kind}")
     RECORD_CLASSES[cls.kind] = cls
@@ -64,7 +66,7 @@ class Record:
     kind: ClassVar[RecordType]
     flag_fields: ClassVar[dict[str, Bits]] = {}
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def payload(self) -> bytes:
@@ -100,7 +102,7 @@ class Record:
         return envelope(int(self.kind), self.flags, self.body())
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         raise NotImplementedError
 
 
@@ -115,12 +117,23 @@ class Field(NamedTuple):
         return int(self.layout[:-1] or 1)
 
 
-def parse_fields(spec: str) -> tuple[Field, ...]:
-    """Fields from a string of ``name:layout`` items, such as ``"brush:I rect:4f"``."""
-    return tuple(Field(*item.split(":")) for item in spec.split())
+def annotation(item: Field) -> object:
+    kind = code_type(item.layout[-1])
+    if item.size == 1:
+        return kind
+    return tuple[(kind,) * item.size] if item.size <= 6 else tuple[kind, ...]
 
 
-def read_fields(reader: Reader, fields: tuple[Field, ...]) -> dict:
+def layout_fields(cls: type, layout: str, rest: dict[str, object]) -> tuple[Field, ...]:
+    """The wire fields of a class: the first that it declares, one for each item of a layout such as ``"I 4f"``.
+    After them come the fields of ``rest``.
+    """
+    layouts = [Field("", item) for item in layout.split()]
+    names = checked_names(cls, map(annotation, layouts), rest)
+    return tuple(item._replace(name=name) for name, item in zip(names, layouts, strict=True))
+
+
+def read_fields(reader: Reader, fields: tuple[Field, ...]) -> dict[str, Any]:
     values = {}
     for item in fields:
         found = reader.unpack(item.layout)
@@ -136,49 +149,38 @@ def pack_fields(instance, fields: tuple[Field, ...]) -> bytes:
     return b"".join(parts)
 
 
-def annotation(item: Field) -> type:
-    if item.size > 1:
-        return tuple
-    return float if item.layout == "f" else int
-
-
 class FixedRecord(Record):
     """Fixed fields at the start of the data."""
 
     fields: ClassVar[tuple[Field, ...]]
+    variable_fields: ClassVar[dict[str, object]] = {}
 
     def payload(self) -> bytes:
         return pack_fields(self, self.fields)
 
     @classmethod
-    def read(cls, flags: int, reader: Reader):
+    def read(cls, flags: int, reader: Reader) -> Self:
         return cls(**read_fields(reader, cls.fields), **cls.split_flags(flags), trailing=reader.rest())
 
 
-def define(module: str, name: str, kind: RecordType, spec: str, bits: dict[str, Bits] | None = None, base=FixedRecord):
-    """Declare and register a record class from its data fields and flag bits.
+@dataclass_transform(frozen_default=True)
+def fixed_record[Class: type[FixedRecord]](
+    kind: RecordType, layout: str = "", /, **flags: Bits
+) -> Callable[[Class], Class]:
+    """Declare and register a record of the ``layout`` that its data fields have, in their order.
 
-    Data fields come first, in wire order, then any fields of ``base``'s
-    variable part. Flag fields are keywords; single bits default to False.
+    After them come any fields of its base's variable part, and then those that are stored in the flags,
+    the base's first. These are keywords; single bits are booleans.
     """
-    bits = base.flag_fields | (bits or {})
-    wire = parse_fields(spec)
-    declared = [(item.name, annotation(item)) for item in wire]
-    declared += getattr(base, "variable_fields", ())
-    for flag, position in bits.items():
-        if position.width == 1:
-            declared.append((flag, bool, field(default=False, kw_only=True)))
-        else:
-            declared.append((flag, int, field(kw_only=True)))
-    cls = make_dataclass(
-        name,
-        declared,
-        bases=(base,),
-        frozen=True,
-        namespace={"kind": kind, "fields": wire, "flag_fields": bits},
-        module=module,
-    )
-    return register(cls)
+
+    def declare(cls: Class) -> Class:
+        cls.kind, cls.flag_fields = kind, cls.flag_fields | flags
+        cls = dataclass(frozen=True)(cls)
+        stored = {name: bool if bits.width == 1 else int for name, bits in cls.flag_fields.items()}
+        cls.fields = layout_fields(cls, layout, cls.variable_fields | stored)
+        return register(cls)
+
+    return declare
 
 
 @dataclass(frozen=True)
@@ -187,7 +189,7 @@ class UnknownRecord:
     flags: int = 0
     data: bytes = b""
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def to_bytes(self) -> bytes:

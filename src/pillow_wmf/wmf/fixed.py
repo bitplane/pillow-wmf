@@ -1,81 +1,331 @@
-"""Fixed-field records, declared as a table. Field order follows MS-WMF, not the GDI argument order."""
+"""Fixed-field records. Field order follows MS-WMF, not the GDI argument order."""
 
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from .binary import Reader, pack
 from .constants import RecordType
-from .records import FixedRecord, define, register
+from .records import FixedRecord, fixed_record, register
 
-POINT = ("y", "x")
-RECT = ("bottom", "right", "top", "left")
 
-# (class name, record type, struct layout, field names)
-TABLE = (
-    ("Eof", RecordType.EOF, "", ()),
-    ("SaveDC", RecordType.SAVEDC, "", ()),
-    ("RealizePalette", RecordType.REALIZEPALETTE, "", ()),
-    ("SetRelAbs", RecordType.SETRELABS, "", ()),
-    ("SetBkMode", RecordType.SETBKMODE, "H", ("mode",)),
-    ("SetMapMode", RecordType.SETMAPMODE, "H", ("mode",)),
-    ("SetROP2", RecordType.SETROP2, "H", ("mode",)),
-    ("SetPolyFillMode", RecordType.SETPOLYFILLMODE, "H", ("mode",)),
-    ("SetStretchBltMode", RecordType.SETSTRETCHBLTMODE, "H", ("mode",)),
-    ("SetTextCharExtra", RecordType.SETTEXTCHAREXTRA, "H", ("extra",)),
-    ("RestoreDC", RecordType.RESTOREDC, "h", ("saved_dc",)),
-    ("ResizePalette", RecordType.RESIZEPALETTE, "H", ("count",)),
-    ("DeleteObject", RecordType.DELETEOBJECT, "H", ("object_index",)),
-    ("SelectObject", RecordType.SELECTOBJECT, "H", ("object_index",)),
-    ("SelectPalette", RecordType.SELECTPALETTE, "H", ("palette",)),
-    ("SelectClipRegion", RecordType.SELECTCLIPREGION, "H", ("region",)),
-    ("PaintRegion", RecordType.PAINTREGION, "H", ("region",)),
-    ("InvertRegion", RecordType.INVERTREGION, "H", ("region",)),
-    ("SetTextAlign", RecordType.SETTEXTALIGN, "H", ("alignment",)),
-    ("SetBkColor", RecordType.SETBKCOLOR, "I", ("color",)),
-    ("SetTextColor", RecordType.SETTEXTCOLOR, "I", ("color",)),
-    ("SetMapperFlags", RecordType.SETMAPPERFLAGS, "I", ("flags",)),
-    ("LineTo", RecordType.LINETO, "hh", POINT),
-    ("MoveTo", RecordType.MOVETO, "hh", POINT),
-    ("SetWindowOrg", RecordType.SETWINDOWORG, "hh", POINT),
-    ("SetWindowExt", RecordType.SETWINDOWEXT, "hh", POINT),
-    ("SetViewportOrg", RecordType.SETVIEWPORTORG, "hh", POINT),
-    ("SetViewportExt", RecordType.SETVIEWPORTEXT, "hh", POINT),
-    ("OffsetWindowOrg", RecordType.OFFSETWINDOWORG, "hh", POINT),
-    ("OffsetViewportOrg", RecordType.OFFSETVIEWPORTORG, "hh", POINT),
-    ("OffsetClipRgn", RecordType.OFFSETCLIPRGN, "hh", POINT),
-    (
-        "ScaleWindowExt",
-        RecordType.SCALEWINDOWEXT,
-        "hhhh",
-        ("y_denominator", "y_numerator", "x_denominator", "x_numerator"),
-    ),
-    (
-        "ScaleViewportExt",
-        RecordType.SCALEVIEWPORTEXT,
-        "hhhh",
-        ("y_denominator", "y_numerator", "x_denominator", "x_numerator"),
-    ),
-    ("ExcludeClipRect", RecordType.EXCLUDECLIPRECT, "hhhh", RECT),
-    ("IntersectClipRect", RecordType.INTERSECTCLIPRECT, "hhhh", RECT),
-    ("Rectangle", RecordType.RECTANGLE, "hhhh", RECT),
-    ("Ellipse", RecordType.ELLIPSE, "hhhh", RECT),
-    ("Arc", RecordType.ARC, "hhhhhhhh", ("end_y", "end_x", "start_y", "start_x", *RECT)),
-    ("Chord", RecordType.CHORD, "hhhhhhhh", ("end_y", "end_x", "start_y", "start_x", *RECT)),
-    ("Pie", RecordType.PIE, "hhhhhhhh", ("end_y", "end_x", "start_y", "start_x", *RECT)),
-    ("RoundRect", RecordType.ROUNDRECT, "hhhhhh", ("ellipse_height", "ellipse_width", *RECT)),
-    ("SetPixel", RecordType.SETPIXEL, "Ihh", ("color", *POINT)),
-    ("FloodFill", RecordType.FLOODFILL, "Ihh", ("color", *POINT)),
-    ("ExtFloodFill", RecordType.EXTFLOODFILL, "HIhh", ("mode", "color", *POINT)),
-    ("PatBlt", RecordType.PATBLT, "Ihhhh", ("rop", "height", "width", *POINT)),
-    ("FillRegion", RecordType.FILLREGION, "HH", ("region", "brush")),
-    ("FrameRegion", RecordType.FRAMEREGION, "HHhh", ("region", "brush", "height", "width")),
-    ("SetTextJustification", RecordType.SETTEXTJUSTIFICATION, "HH", ("break_count", "break_extra")),
-    ("CreatePenIndirect", RecordType.CREATEPENINDIRECT, "HhhI", ("style", "width", "unused_y", "color")),
-    ("CreateBrushIndirect", RecordType.CREATEBRUSHINDIRECT, "HIH", ("style", "color", "hatch")),
-)
+@fixed_record(RecordType.EOF)
+class Eof(FixedRecord): ...
 
-for _row in TABLE:
-    globals()[_row[0]] = define(__name__, *_row)
+
+@fixed_record(RecordType.SAVEDC)
+class SaveDC(FixedRecord): ...
+
+
+@fixed_record(RecordType.REALIZEPALETTE)
+class RealizePalette(FixedRecord): ...
+
+
+@fixed_record(RecordType.SETRELABS)
+class SetRelAbs(FixedRecord): ...
+
+
+@fixed_record(RecordType.SETBKMODE, "H")
+class SetBkMode(FixedRecord):
+    mode: int
+
+
+@fixed_record(RecordType.SETMAPMODE, "H")
+class SetMapMode(FixedRecord):
+    mode: int
+
+
+@fixed_record(RecordType.SETROP2, "H")
+class SetROP2(FixedRecord):
+    mode: int
+
+
+@fixed_record(RecordType.SETPOLYFILLMODE, "H")
+class SetPolyFillMode(FixedRecord):
+    mode: int
+
+
+@fixed_record(RecordType.SETSTRETCHBLTMODE, "H")
+class SetStretchBltMode(FixedRecord):
+    mode: int
+
+
+@fixed_record(RecordType.SETTEXTCHAREXTRA, "H")
+class SetTextCharExtra(FixedRecord):
+    extra: int
+
+
+@fixed_record(RecordType.RESTOREDC, "h")
+class RestoreDC(FixedRecord):
+    saved_dc: int
+
+
+@fixed_record(RecordType.RESIZEPALETTE, "H")
+class ResizePalette(FixedRecord):
+    count: int
+
+
+@fixed_record(RecordType.DELETEOBJECT, "H")
+class DeleteObject(FixedRecord):
+    object_index: int
+
+
+@fixed_record(RecordType.SELECTOBJECT, "H")
+class SelectObject(FixedRecord):
+    object_index: int
+
+
+@fixed_record(RecordType.SELECTPALETTE, "H")
+class SelectPalette(FixedRecord):
+    palette: int
+
+
+@fixed_record(RecordType.SELECTCLIPREGION, "H")
+class SelectClipRegion(FixedRecord):
+    region: int
+
+
+@fixed_record(RecordType.PAINTREGION, "H")
+class PaintRegion(FixedRecord):
+    region: int
+
+
+@fixed_record(RecordType.INVERTREGION, "H")
+class InvertRegion(FixedRecord):
+    region: int
+
+
+@fixed_record(RecordType.SETTEXTALIGN, "H")
+class SetTextAlign(FixedRecord):
+    alignment: int
+
+
+@fixed_record(RecordType.SETBKCOLOR, "I")
+class SetBkColor(FixedRecord):
+    color: int
+
+
+@fixed_record(RecordType.SETTEXTCOLOR, "I")
+class SetTextColor(FixedRecord):
+    color: int
+
+
+@fixed_record(RecordType.SETMAPPERFLAGS, "I")
+class SetMapperFlags(FixedRecord):
+    flags: int
+
+
+@fixed_record(RecordType.LINETO, "hh")
+class LineTo(FixedRecord):
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.MOVETO, "hh")
+class MoveTo(FixedRecord):
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.SETWINDOWORG, "hh")
+class SetWindowOrg(FixedRecord):
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.SETWINDOWEXT, "hh")
+class SetWindowExt(FixedRecord):
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.SETVIEWPORTORG, "hh")
+class SetViewportOrg(FixedRecord):
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.SETVIEWPORTEXT, "hh")
+class SetViewportExt(FixedRecord):
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.OFFSETWINDOWORG, "hh")
+class OffsetWindowOrg(FixedRecord):
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.OFFSETVIEWPORTORG, "hh")
+class OffsetViewportOrg(FixedRecord):
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.OFFSETCLIPRGN, "hh")
+class OffsetClipRgn(FixedRecord):
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.SCALEWINDOWEXT, "hhhh")
+class ScaleWindowExt(FixedRecord):
+    y_denominator: int
+    y_numerator: int
+    x_denominator: int
+    x_numerator: int
+
+
+@fixed_record(RecordType.SCALEVIEWPORTEXT, "hhhh")
+class ScaleViewportExt(FixedRecord):
+    y_denominator: int
+    y_numerator: int
+    x_denominator: int
+    x_numerator: int
+
+
+@fixed_record(RecordType.EXCLUDECLIPRECT, "hhhh")
+class ExcludeClipRect(FixedRecord):
+    bottom: int
+    right: int
+    top: int
+    left: int
+
+
+@fixed_record(RecordType.INTERSECTCLIPRECT, "hhhh")
+class IntersectClipRect(FixedRecord):
+    bottom: int
+    right: int
+    top: int
+    left: int
+
+
+@fixed_record(RecordType.RECTANGLE, "hhhh")
+class Rectangle(FixedRecord):
+    bottom: int
+    right: int
+    top: int
+    left: int
+
+
+@fixed_record(RecordType.ELLIPSE, "hhhh")
+class Ellipse(FixedRecord):
+    bottom: int
+    right: int
+    top: int
+    left: int
+
+
+@fixed_record(RecordType.ARC, "hhhhhhhh")
+class Arc(FixedRecord):
+    end_y: int
+    end_x: int
+    start_y: int
+    start_x: int
+    bottom: int
+    right: int
+    top: int
+    left: int
+
+
+@fixed_record(RecordType.CHORD, "hhhhhhhh")
+class Chord(FixedRecord):
+    end_y: int
+    end_x: int
+    start_y: int
+    start_x: int
+    bottom: int
+    right: int
+    top: int
+    left: int
+
+
+@fixed_record(RecordType.PIE, "hhhhhhhh")
+class Pie(FixedRecord):
+    end_y: int
+    end_x: int
+    start_y: int
+    start_x: int
+    bottom: int
+    right: int
+    top: int
+    left: int
+
+
+@fixed_record(RecordType.ROUNDRECT, "hhhhhh")
+class RoundRect(FixedRecord):
+    ellipse_height: int
+    ellipse_width: int
+    bottom: int
+    right: int
+    top: int
+    left: int
+
+
+@fixed_record(RecordType.SETPIXEL, "Ihh")
+class SetPixel(FixedRecord):
+    color: int
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.FLOODFILL, "Ihh")
+class FloodFill(FixedRecord):
+    color: int
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.EXTFLOODFILL, "HIhh")
+class ExtFloodFill(FixedRecord):
+    mode: int
+    color: int
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.PATBLT, "Ihhhh")
+class PatBlt(FixedRecord):
+    rop: int
+    height: int
+    width: int
+    y: int
+    x: int
+
+
+@fixed_record(RecordType.FILLREGION, "HH")
+class FillRegion(FixedRecord):
+    region: int
+    brush: int
+
+
+@fixed_record(RecordType.FRAMEREGION, "HHhh")
+class FrameRegion(FixedRecord):
+    region: int
+    brush: int
+    height: int
+    width: int
+
+
+@fixed_record(RecordType.SETTEXTJUSTIFICATION, "HH")
+class SetTextJustification(FixedRecord):
+    break_count: int
+    break_extra: int
+
+
+@fixed_record(RecordType.CREATEPENINDIRECT, "HhhI")
+class CreatePenIndirect(FixedRecord):
+    style: int
+    width: int
+    unused_y: int
+    color: int
+
+
+@fixed_record(RecordType.CREATEBRUSHINDIRECT, "HIH")
+class CreateBrushIndirect(FixedRecord):
+    style: int
+    color: int
+    hatch: int
 
 
 @register
@@ -94,7 +344,7 @@ class SetLayout(FixedRecord):
         return super().payload() if self.reserved is not None else pack("H", self.layout)
 
     @classmethod
-    def read(cls, reader: Reader, function: int):
+    def read(cls, reader: Reader, function: int) -> Self:
         if reader.remaining == 2:
             return cls(reader.unpack("H")[0], None, wire_function=function)
         return super().read(reader, function)

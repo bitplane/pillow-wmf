@@ -1,11 +1,13 @@
 """Logical-to-device coordinate state; the default device is the Windows reference bitmap."""
 
+from array import array
 from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import cached_property
-from itertools import chain, repeat, starmap
+from itertools import chain, cycle, repeat, starmap
 from math import floor, hypot, isfinite
+from operator import mul
 from typing import Self
 
 from .arguments import group, integer, located
@@ -27,6 +29,10 @@ from .numeric import float32, int32, trunc_div, wrapped_pixel
 
 # GDI converts single-precision results to integers only below this magnitude.
 CONVERSION_LIMIT = 2**32
+
+
+# How many answers about pens a mapping keeps, up to four for each pen.
+KEPT_PENS = 256
 
 
 def rounded(value: float) -> int:
@@ -117,7 +123,7 @@ class ReferenceDevice:
     micrometres: tuple[int, int] | None = None
     printer: bool = False
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         for name in ("pixels", "millimetres"):
             try:
                 SIZE(getattr(self, name))
@@ -298,9 +304,19 @@ class Mapping:
         return x * _exact(self.world[0]), y * _exact(self.world[3])
 
     @cached_property
-    def pens(self) -> dict:
-        """What ``DrawingState`` has worked out about pens under this mapping."""
+    def _pens(self) -> dict:
         return {}
+
+    def kept(self, work, *of):
+        """What ``work`` makes of these values of a pen under this mapping, kept until the mapping changes: most calls
+        share a few pens."""
+        key = work, *of
+        if key not in self._pens:
+            answer = work(*of, self)
+            if len(self._pens) >= KEPT_PENS:
+                self._pens.clear()
+            self._pens[key] = answer
+        return self._pens[key]
 
     @cached_property
     def translation_only(self) -> bool:
@@ -449,7 +465,7 @@ class Mapping:
         world = self.device_world
         if not self.rotated and world[0] == world[3] == 1:
             return True
-        reach = max((abs(value) for point in points for value in point), default=0)
+        reach = max(map(abs, chain.from_iterable(points)), default=0)
         return reach * max(map(abs, world[:4])) * 32 < CONVERSION_LIMIT
 
     def each_fixed_point(self, points, *, opened=False) -> Iterable[tuple[int, int]]:
@@ -468,10 +484,10 @@ class Mapping:
             scale_x, scale_y, origin_x, origin_y = self._fixed_transform
             if scale_x == scale_y == 1:
                 return ((_sixteenths(x) + origin_x, _sixteenths(y) + origin_y) for x, y in points)
-            return (
-                (fixed(float32(float32(x) * scale_x)) + origin_x, fixed(float32(float32(y) * scale_y)) + origin_y)
-                for x, y in points
-            )
+            # An array rounds many numbers to single precision at once.
+            products = map(mul, array("f", chain.from_iterable(points)), cycle((scale_x, scale_y)))
+            values = map(fixed, array("f", products))
+            return ((x + origin_x, y + origin_y) for x, y in zip(values, values, strict=True))
         if opened:
             return chain(self._each_converted(points[:1]), self._each_converted(points[1:]))
         return self._each_converted(points)

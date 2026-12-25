@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import astuple, replace
 from functools import partial
 from itertools import chain, pairwise, starmap
+from typing import TYPE_CHECKING, Any
 
 from PIL import Image
 
@@ -49,8 +51,9 @@ from .ellipse import (
     circle_box,
 )
 from .execution import CREATED_KINDS, ExecutionContext
+from .font_requests import STOCK_FONTS, FontsWhenNeeded, no_fonts, ready
 from .gdi import Call, Handle, InvalidOperation, PreparedCall, UnsupportedOperation
-from .geometry import Curves, DevicePath, extent, made, union
+from .geometry import MANY_FIGURES, Curves, DevicePath, Point, extent, kept, made, union
 from .gradient import mesh_triangles
 from .limits import (
     DEFAULT_LIMITS,
@@ -66,6 +69,7 @@ from .numeric import float32, int32
 from .objects import FontRequest, RegionOutline
 from .palette import LogicalPalette, logical_color
 from .points import PointArray
+from .position import CurrentPosition
 from .raster_paint import RasterPainter
 from .raster_state import (
     STATE_CALLS,
@@ -85,13 +89,18 @@ from .raster_state import Pen as Pen
 from .raster_state import TextState as TextState
 from .stroke import frame_footprint, frame_pen
 from .surface import Surface
-from .text import STOCK_FONTS, FontCollection
-from .text_preparation import TextPreparation, TurnedRectangle, accepted_texts, text_path_figures
 from .transfer import (
     TRANSFER_CALLS,
     FailedTransfer,
     TransferPreparation,
 )
+
+# The modules for text are imported by the methods that need them, as with their libraries they take long to load.
+if TYPE_CHECKING:
+    from fractions import Fraction
+
+    from .text import FontCollection
+    from .text_layout import TextLayout
 
 # Escapes, printer operations and embedded metadata alike, have no effect on
 # the native RGB memory device: GDI fails the ones it does not support.
@@ -122,8 +131,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         background: str | tuple[int, ...] = (255, 255, 255),
         limits: Limits | None = None,
         trace_calls: bool = False,
-        fonts: FontCollection | None = None,
-    ):
+        fonts: FontCollection | FontsWhenNeeded | None = None,
+    ) -> None:
         limits = limits if limits is not None else DEFAULT_LIMITS
         self._start(
             Surface(width, height, background), limits, GeometryBudget.within(limits, width, height), fonts, trace_calls
@@ -134,7 +143,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         self.surface = surface
         self.limits = limits
         self._geometry_budget = geometry
-        self.fonts = fonts if fonts is not None else FontCollection()
+        self._given_fonts = fonts if fonts is not None else FontsWhenNeeded(no_fonts)
         width, height = surface.width, surface.height
         self._objects: dict[Handle, Pen | Brush | FontRequest | Region | LogicalPalette | None] = {}
         self._state = DrawingState(
@@ -154,7 +163,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         return context
 
     @classmethod
-    def measuring(cls, state: DrawingState, *, fonts: FontCollection | None = None) -> RasterContext:
+    def measuring(cls, state: DrawingState, *, fonts: FontCollection | FontsWhenNeeded | None = None) -> RasterContext:
         """A context without a picture for the DC state given, which its calls change: to build a path or lay out text."""
         context = cls(1, 1, trace_calls=False, fonts=fonts)
         context._state = state
@@ -198,11 +207,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         return self.surface.width, self.surface.height
 
     @property
-    def mapping(self):
+    def mapping(self) -> Mapping:
         return self._state.mapping
 
     @mapping.setter
-    def mapping(self, value):
+    def mapping(self, value: Mapping) -> None:
         self._state.mapping = value
 
     def _point(self, x: int, y: int) -> tuple[int, int]:
@@ -235,7 +244,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         x, y = self._point(x, y)
         return int32(x * 16), int32(y * 16)
 
-    def _mapped_path(self, points, *, polyline=False, opened=True) -> PointArray:
+    def _mapped_path(self, points, *, polyline=False, opened=True, many=False) -> Sequence[Point]:
+        """The 28.4 vertices of a figure, as an array if the figure is one of ``many`` or is kept in a path."""
         mapped = partial(self.mapping.each_fixed_point, opened=opened)
         if polyline and not self._state.recording_path:
             pen = self._painter().realized_pen
@@ -247,8 +257,10 @@ class RasterContext(ExecutionContext[DrawingState]):
 
         points = mapped(points)
         if self.mapping.graphics_mode != GM_ADVANCED:
-            points = ((x + 8 & ~15, y + 8 & ~15) for x, y in points)
-        return PointArray((int32(x), int32(y)) for x, y in points)
+            points = ((int32(x + 8 & ~15), int32(y + 8 & ~15)) for x, y in points)
+        else:
+            points = ((int32(x), int32(y)) for x, y in points)
+        return PointArray(points) if many or self._state.recording_path else kept(points, "i")
 
     def _prepare_effect(self, call):
         """Preparation lives beside its handler; simple calls need none."""
@@ -257,7 +269,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         prepare = getattr(self, f"_prepare_{call.name}", None)
         return prepare(call.kwargs) if prepare is not None else None
 
-    def prepare(self, call: Call):
+    def prepare(self, call: Call) -> PreparedCall:
         self._check_usable()
         call = self._prepare(call)
         if call.name in STATE_CALLS:
@@ -320,6 +332,14 @@ class RasterContext(ExecutionContext[DrawingState]):
     _apply_set_pixel_format = _apply_escape
     _apply_add_gls_record = _apply_escape
 
+    @property
+    def fonts(self) -> FontCollection:
+        return ready(self._given_fonts)
+
+    @fonts.setter
+    def fonts(self, fonts: FontCollection) -> None:
+        self._given_fonts = fonts
+
     def _prepare_text_out(self, a):
         try:
             return self.prepare_text(a)
@@ -336,6 +356,8 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _text_to_path(self, layout, rectangle, options):
         """Add text to the open path instead of painting it; see ``text_path_figures``."""
+        from .text_preparation import text_path_figures
+
         figures = text_path_figures(layout, rectangle, options)
         if figures is None:
             return
@@ -353,10 +375,12 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _prepare_poly_text_out(self, a):
         """Lay out the texts in turn on a copy of the DC, as each can start where the last one ended."""
-        context = type(self).measuring(self._state.snapshot(), fonts=self.fonts)
+        context = type(self).measuring(self._state.snapshot(), fonts=self._given_fonts)
         context._font_xform = self._font_xform
         context._state.realized_fonts = set(self._state.realized_fonts)
         calls = []
+        from .text_preparation import accepted_texts
+
         for text in accepted_texts(a["texts"]):
             layout, _ = prepared = context._prepare_ext_text_out(vars(text))
             context._state.use_transform("ext_text_out")
@@ -401,7 +425,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         self._state.palette.resize(a["count"])
 
-    def stroke_from_position(self, path):
+    def stroke_from_position(self, path: DevicePath) -> None:
         """Stroke a line from the current position into ``path``; move to where it ends."""
         self._stroke_path(DevicePath(((self._start_point(), path.commands[0][0]), *path.commands)), extend=True)
         self._state.ended_at(path.commands[-1][-1])
@@ -459,7 +483,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if index == STOCK_COLOR_SPACE:
             return b""  # Selecting it changes nothing.
         if index == DEVICE_DEFAULT_FONT:
-            return self.fonts.device_default_font
+            return self._given_fonts.device_default_font
         font = STOCK_FONTS.get(index)
         if font is None:
             raise InvalidOperation(f"Stock object {index}")
@@ -517,7 +541,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         self._select_region(self._objects[a["region"]] if a["region"] is not None else None, a["mode"])
 
-    def get_clip_box(self):
+    def get_clip_box(self) -> tuple[int, int, int, int] | None:
         """GetClipBox: the effective clip's bounding box in logical units, or None when empty.
 
         Each corner of the device box maps back as DPtoLP maps a pixel; a
@@ -574,18 +598,16 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _prepare_line_to(self, a):
         # LineTo fails once its device end point's next 28.4 pixel overflows.
-        exact = self.mapping.fixed_point(a["x"], a["y"])
-        if self.mapping.graphics_mode != GM_ADVANCED:
-            exact = tuple(value * 16 for value in self._point(a["x"], a["y"]))
-        if any(not -(2**31) <= value + 16 <= 0x7FFFFFFF for value in exact):
+        end = self.mapping.figure_point(a["x"], a["y"])
+        if any(not -(2**31) <= value + 16 <= 0x7FFFFFFF for value in end):
             return NATIVE_FAILURE
-        return None
+        return end
 
     def _apply_line_to(self, call, prepared, result):
         a = call.kwargs
-        start = self._start_point(line=True)
-        self._stroke_path(DevicePath.polyline((start, self._path_point(a["x"], a["y"]))), extend=True)
-        self._state.drawn_to(a["x"], a["y"])
+        end = tuple(map(int32, prepared))
+        self._stroke_path(DevicePath.polyline((self._start_point(line=True), end)), extend=True)
+        self._state.current = CurrentPosition((a["x"], a["y"]), prepared)
 
     def _apply_polyline(self, call, prepared, result):
         a = call.kwargs
@@ -752,7 +774,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if any(len(points) < 2 for points in polygons):
             return
         hold_memory(POLYGON_BYTES * len(polygons))
-        paths = tuple(self._mapped_path(points) for points in polygons)
+        paths = tuple(self._mapped_path(points, many=len(polygons) > MANY_FIGURES) for points in polygons)
         self._paint_polygons(made(partial(DevicePath.polyline, closed=True), paths))
 
     _apply_poly_polygon = _apply_polygon
@@ -1032,6 +1054,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._painter().flood_fill(seed, color, mode)
 
     def _text_preparation(self):
+        from .text_preparation import TextPreparation
+
         return TextPreparation(self._text_state(), self.fonts, self.max_bitmap_pixels, self._font_xform)
 
     def _text_state(self) -> DrawingState:
@@ -1040,13 +1064,25 @@ class RasterContext(ExecutionContext[DrawingState]):
         state.use_transform("text_out")
         return state
 
-    def prepare_text(self, args):
-        return self._text_preparation().prepare(args)
+    def prepare_text(
+        self, args: dict[str, Any], *, cutting: bool = True
+    ) -> tuple[TextLayout, tuple[int, int, int, int] | None]:
+        """See ``TextPreparation.prepare``; not ``cutting`` is for the places of the glyphs only."""
+        return replace(self._text_preparation(), cutting=cutting).prepare(args)
 
-    def language_pack_draws(self, args):
+    def language_pack_draws(self, args: dict[str, Any]) -> bool:
         return self._text_preparation().language_pack_draws(args)
 
-    def measure_text(self, args, *, as_windows=False, spaced=False):
+    def measure_text(
+        self, args: dict[str, Any], *, as_windows: bool = False, spaced: bool = False
+    ) -> tuple[
+        str,
+        tuple[int, ...],
+        tuple[int, int, int, int] | None,
+        tuple[float | Fraction, float | Fraction] | None,
+        tuple[int, int] | None,
+        tuple[Any, ...],
+    ]:
         """What a recording DC derives from text output; see ``TextPreparation.measure``."""
         return self._text_preparation().measure(args, as_windows=as_windows, spaced=spaced)
 
@@ -1056,6 +1092,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         self._font_xform = None if a["x_scale"] is None else (float32(a["x_scale"]), float32(a["y_scale"]))
 
     def _draw_text(self, layout, rectangle, options):
+        from .text_preparation import TurnedRectangle
+
         if isinstance(rectangle, TurnedRectangle) and options & (ETO_OPAQUE | ETO_CLIPPED):
             # The parallelogram is filled by winding, or becomes a region that
             # clips the run and its opaque box for the call.

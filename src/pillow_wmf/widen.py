@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cached_property
 
 from .geometry import Point
 from .numeric import float32, int32, round_away
@@ -25,6 +26,26 @@ class PenShape:
     # The linear world transform and logical width, under a rotating transform.
     transform: tuple[float, float, float, float] | None = None
     width: int = 0
+
+    @cached_property
+    def record(self) -> list[Point]:
+        return pen_record(self.pen)
+
+    @cached_property
+    def mitred(self) -> PenShape:
+        """The same pen with mitred joins."""
+        return replace(self, join=JOIN_MITER)
+
+    @cached_property
+    def reach(self) -> tuple[int, int]:
+        """How far the pen itself can mark pixels beyond a line, on each axis."""
+        return tuple(max(abs(vertex[axis]) for vertex in self.pen.vertices) + 64 for axis in (0, 1))
+
+    @cached_property
+    def dash_reach(self) -> float:
+        """How far a dash can mark pixels beyond its line, for its width, caps and miters."""
+        limit = self.miter_limit
+        return (max(self.reach) - 64) * (limit if 2 < limit < math.inf else 2) + 64
 
 
 def pen_record(pen: PenGeometry) -> list[Point]:

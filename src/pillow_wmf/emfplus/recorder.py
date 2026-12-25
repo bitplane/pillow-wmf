@@ -7,7 +7,7 @@ finds the bounds in its header.
 """
 
 from bisect import bisect_left
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 from functools import wraps
@@ -222,7 +222,7 @@ _frame = optional(group(*[_int32] * 4))
 _dpi = group(*[integer(31)] * 2)
 
 
-def _call(**checks: Check) -> Callable:
+def _call[Method: Callable[..., object]](**checks: Check) -> Callable[[Method], Method]:
     """A call with the checks of its arguments. None is possible while GDI has the picture."""
 
     def decorate(method):
@@ -326,7 +326,7 @@ class Recorder:
         as_windows: bool = False,
         fonts: FontCollection | None = None,
         limits: Limits | None = None,
-    ):
+    ) -> None:
         check_options(device=device, fonts=fonts, limits=limits)
         if version not in (VERSION_1, VERSION_1_1):
             raise InvalidOperation("version must be VERSION_1 or VERSION_1_1")
@@ -524,11 +524,11 @@ class Recorder:
         self.draw_lines(pen, (start, end))
 
     @_call(pen=_pen, points=_at_least(2))
-    def draw_lines(self, pen: Pen, points) -> None:
+    def draw_lines(self, pen: Pen, points: Iterable[Point]) -> None:
         self._shape(drawing.DrawLines(short_or_float(points), pen=0), pen=pen)
 
     @_call(pen=_pen, points=_at_least(2))
-    def draw_polygon(self, pen: Pen, points) -> None:
+    def draw_polygon(self, pen: Pen, points: Iterable[Point]) -> None:
         self._shape(drawing.DrawLines(short_or_float(points), pen=0, closed=True), pen=pen)
 
     @_call(pen=_pen, rect=_rect)
@@ -536,7 +536,7 @@ class Recorder:
         self.draw_rectangles(pen, (rect,))
 
     @_call(pen=_pen, rects=_rects)
-    def draw_rectangles(self, pen: Pen, rects) -> None:
+    def draw_rectangles(self, pen: Pen, rects: Iterable[Rect]) -> None:
         if not rects:
             raise InvalidOperation("draw_rectangles: rects must not be empty")
         self._shape(drawing.DrawRects(**_boxes(rects), pen=0), pen=pen)
@@ -559,14 +559,16 @@ class Recorder:
         self.draw_beziers(pen, (start, first, second, end))
 
     @_call(pen=_pen, points=_at_least(4))
-    def draw_beziers(self, pen: Pen, points) -> None:
+    def draw_beziers(self, pen: Pen, points: Iterable[Point]) -> None:
         """Curves that each begin where the one before ends."""
         if len(points) % 3 != 1:
             raise InvalidOperation("draw_beziers: points must be 4, or 3 more for each further curve")
         self._shape(drawing.DrawBeziers(short_or_float(points), pen=0), pen=pen)
 
     @_call(pen=_pen, points=_at_least(2), tension=_real, offset=integer(31), segments=optional(integer(31)))
-    def draw_curve(self, pen: Pen, points, tension: float = 0.5, offset: int = 0, segments: int | None = None) -> None:
+    def draw_curve(
+        self, pen: Pen, points: Iterable[Point], tension: float = 0.5, offset: int = 0, segments: int | None = None
+    ) -> None:
         """A spline through the points, or so many of its segments from that at ``offset`` on."""
         most = len(points) - 1 - offset
         segments = most if segments is None else segments
@@ -575,7 +577,7 @@ class Recorder:
         self._shape(drawing.DrawCurve(tension, offset, segments, short_or_float(points), pen=0), pen=pen)
 
     @_call(pen=_pen, points=_at_least(3), tension=_real)
-    def draw_closed_curve(self, pen: Pen, points, tension: float = 0.5) -> None:
+    def draw_closed_curve(self, pen: Pen, points: Iterable[Point], tension: float = 0.5) -> None:
         self._shape(drawing.DrawClosedCurve(tension, short_or_float(points), pen=0), pen=pen)
 
     @_call(pen=_pen, path=_object(Path, empty=True))
@@ -595,7 +597,7 @@ class Recorder:
         self.fill_rectangles(brush, (rect,))
 
     @_call(brush=_brush, rects=_rects)
-    def fill_rectangles(self, brush: int | Brush, rects) -> None:
+    def fill_rectangles(self, brush: int | Brush, rects: Iterable[Rect]) -> None:
         """Those with a negative size are left out."""
         if not rects:
             raise InvalidOperation("fill_rectangles: rects must not be empty")
@@ -603,7 +605,7 @@ class Recorder:
             self._shape(drawing.FillRects(0, **_boxes(rects)), brush=brush)
 
     @_call(brush=_brush, points=_points)
-    def fill_polygon(self, brush: int | Brush, points, winding: bool = False) -> None:
+    def fill_polygon(self, brush: int | Brush, points: Iterable[Point], winding: bool = False) -> None:
         if len(points) > 2:
             self._shape(drawing.FillPolygon(0, short_or_float(points), winding=bool(winding)), brush=brush)
 
@@ -616,7 +618,9 @@ class Recorder:
         self._shape(drawing.FillPie(0, start, sweep, **_box(rect)), brush=brush)
 
     @_call(brush=_brush, points=_points, tension=_real)
-    def fill_closed_curve(self, brush: int | Brush, points, tension: float = 0.5, winding: bool = False) -> None:
+    def fill_closed_curve(
+        self, brush: int | Brush, points: Iterable[Point], tension: float = 0.5, winding: bool = False
+    ) -> None:
         if len(points) > 2:
             record = drawing.FillClosedCurve(0, tension, short_or_float(points), winding=bool(winding))
             self._shape(record, brush=brush)
@@ -660,7 +664,7 @@ class Recorder:
     def draw_image(
         self,
         image: Image,
-        place,
+        place: Point | Rect | tuple[Point, Point, Point],
         source: Rect | None = None,
         *,
         unit: int = UnitType.PIXEL,
@@ -731,7 +735,12 @@ class Recorder:
 
     @_call(text=_string, font=_object(Font), layout=_layout, brush=_brush, format=optional(_object(StringFormat)))
     def draw_string(
-        self, text: str, font: Font, layout, brush: int | Brush, format: StringFormat | None = None
+        self,
+        text: str,
+        font: Font,
+        layout: Point | Rect,
+        brush: int | Brush,
+        format: StringFormat | None = None,
     ) -> None:
         """Text in a rectangle, or from a point on."""
         if not text:
@@ -750,9 +759,9 @@ class Recorder:
     )
     def draw_driver_string(
         self,
-        glyphs,
+        glyphs: str | Iterable[int],
         font: Font,
-        positions,
+        positions: Iterable[Point],
         brush: int | Brush,
         options: int = DriverStringOption.CMAP_LOOKUP,
         matrix: Transform | None = None,

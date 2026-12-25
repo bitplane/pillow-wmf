@@ -11,6 +11,7 @@ from PIL import ImageChops
 
 from pillow_wmf import FontCollection, FontFace, RasterContext
 from pillow_wmf.constants import TA_BASELINE
+from pillow_wmf.font_tables import OpenedOutlines
 from pillow_wmf.objects import UnicodeText
 from pillow_wmf.postscript_outline import PlainOutline
 from pillow_wmf.stem_hints import StemGrid, StemHints, Zones
@@ -450,7 +451,7 @@ def test_a_letter_with_an_accent_has_the_stems_of_both():
 @pytest.mark.parametrize("program", [["callsubr", "endchar"], [1, 2, "rmoveto", 5, 5, "rlineto", "endchar"]])
 def test_hints_that_do_not_fit_the_outline_leave_it_as_it_is(program):
     outline = PlainOutline([(0, 0), (0, 100), (100, 100)], [1] * 3, [2])
-    hints = StemHints(with_letter(program).data, 0)
+    hints = StemHints(OpenedOutlines(with_letter(program).data, 0))
     assert hints.fitted(TTFont(BARS).getGlyphID("A"), outline, 0.02, 0.02, smoothed=True) is outline
 
 

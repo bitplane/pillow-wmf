@@ -13,13 +13,14 @@ from .constants import (
     GM_ADVANCED,
 )
 from .face_metrics import character_glyph
+from .font_requests import DEFAULT_FONT, StockFont
 from .font_scaler import default_em_height, without_traces
 from .freetype_face import UnrealizedFont
 from .gdi_math import sincos_degrees
 from .mapping import CONVERSION_LIMIT, rounded
 from .numeric import float32
 from .raster_state import DrawingState
-from .text import DEFAULT_FONT, FontCollection, StockFont
+from .text import FontCollection
 from .text_encoding import private_use
 from .text_math import glyph_rotation
 from .transformed_font import (
@@ -45,6 +46,8 @@ class TextRealization:
     font_xform: tuple[float, float] | None = None
     # Whether a recording DC measures the text.
     measuring: bool = False
+    # Whether the glyphs of the layout are cut at the run's box, which takes their masks.
+    cutting: bool = True
     # Whether to find the fonts that the language pack makes for the text too, as Windows records them.
     borrowing: bool = False
     # The face of a part of a run the language pack has laid out.

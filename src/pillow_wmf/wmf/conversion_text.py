@@ -19,22 +19,24 @@ from ..constants import (
     ETO_PDY,
     ETO_RTLREADING,
     GM_COMPATIBLE,
+    OPAQUE,
     RGN_AND,
     TA_CENTER,
     TA_RIGHT,
     TA_RTLREADING,
     TA_UPDATECP,
+    TRANSPARENT,
     WINDING,
 )
 from ..emf.text import ExtTextOutRecord
-from ..gdi import UnsupportedOperation
+from ..gdi import Call, UnsupportedOperation
 from ..mapping import Mapping, round_half_away
 from ..objects import GlyphIndices, UnicodeText
 from ..raster import RasterContext
 from ..text_layout import TextLayout
 from ..text_preparation import TurnedRectangle
 from . import fixed, variable
-from .conversion_letters import DRIFT, Letters, clip_to, codepage, pen, whole_point
+from .conversion_letters import DRIFT, Letters, Run, clip_to, codepage, pen, whole_point
 from .conversion_reach import COARSE, LEAST, MOST, reached
 from .conversion_units import LARGEST_CLIP
 from .similar_characters import similar_characters
@@ -107,7 +109,7 @@ class Texts:
 
     def write(self, a):
         """Write a text whose letters are where the EMF has them, on a line that turns as its does."""
-        text, options = a["text"], a["options"] & ~ETO_IGNORELANGUAGE
+        text, options = a["text"], a["options"]
         state = self.dc.state.text_state
         layout = None
         try:
@@ -116,6 +118,7 @@ class Texts:
             rectangle = a["rectangle"]
         if layout == TextLayout() and rectangle is None:
             return  # GDI can't make the font or fails otherwise.
+        self._laid_out = layout is not None
         steps = _steps(a["advances"], options)
         if steps and state.character_extra:
             extra = self._extra(steps)
@@ -136,6 +139,9 @@ class Texts:
                     self.dc.position = None
                     self.dc.state.text_ended(layout.position, layout.fixed_position)
                 return
+            if lost and layout is not None:
+                self._pictured(layout, moved)
+                return
         for reason in lost:
             self.dc.lose(reason)
         page = self._page()
@@ -146,11 +152,11 @@ class Texts:
             else:  # The code page of OEM text is up to who plays the file, more than that of others.
                 form = replace(form, charset=0)
         self.dc.show_font(form)
-        lacked, order = self._lacked(text, page), 0
-        given = a["options"] & ETO_IGNORELANGUAGE and isinstance(text, UnicodeText) and len(text.text) > 1
-        if given and reorders(text.text, False):  # A WMF's player would order the letters as they are read.
-            lacked, order = range(len(text.text)), ETO_IGNORELANGUAGE
-        if lacked and not order and (charset := self.letters.charset_of_all(text.text, lacked)) is not None:
+        lacked = self._lacked(text, page)
+        if lacked and layout is not None and (face := self.letters.face()) is not None and not face.outline:
+            self._pictured(layout, moved)
+            return
+        if lacked and (charset := self.letters.charset_of_all(text.text, lacked)) is not None:
             page, lacked = codepage(charset), ()
             form = replace(form, charset=charset)
             self.dc.show_font(form)
@@ -163,20 +169,35 @@ class Texts:
         with self._ground(a, options, rectangle) as (options, box):
             runs, apart = (), ()
             if lacked:
-                runs = self._apart(a | {"x": x, "y": y, "options": options | order}, lacked, steps, form, along)
+                runs = self._apart(a | {"x": x, "y": y, "options": options}, lacked, steps, form, along)
                 apart = {place for run in runs for place in range(run.start, run.end)}
             data, steps = self._encoded(text, steps, page, apart)
             left, top = self.dc.places.at(x, y)
             advances = self._spaced(x, y, steps, along, options)
-            self.dc.write(variable.ExtTextOut(left, top, data, options, box, advances))
+            written = variable.ExtTextOut(left, top, data, options, box, advances)
+            strays = layout is not None and self._background_strays(layout, form, written)
+            if strays:
+                with self._boxed(options, box):
+                    self._draw_background(layout)
+                written = replace(written, options=options & ~ETO_OPAQUE)
+                self.dc.write(fixed.SetBkMode(TRANSPARENT))
+            self.dc.write(written)
             if any(run.data or run.outlines for run in runs):
                 self.letters.draw(runs, form, options, box)
+            if strays:
+                self.dc.write(fixed.SetBkMode(OPAQUE))
         if moved:
             self.dc.position = None  # The letters of a WMF end somewhere near.
             if layout is None:
                 self.dc.lose("Where the text ends is not known")
             else:
                 self.dc.state.text_ended(layout.position, layout.fixed_position)
+
+    def _pictured(self, layout, moved):
+        """Hold a text as pixels that a WMF can't write, in a font that has no outlines."""
+        self.dc.picture()
+        if moved:
+            self.dc.state.text_ended(layout.position, layout.fixed_position)
 
     def _box(self, rectangle):
         left, top, right, bottom = rectangle
@@ -232,8 +253,9 @@ class Texts:
                 return True
         return False
 
-    def _draw_outlines(self, polygons, layout, options, box):
-        """Draw a text whose letters are these polygons, with its background."""
+    @contextmanager
+    def _boxed(self, options, box):
+        """Fill the box of a text, or clip to it."""
         dc = self.dc
         if options & ETO_OPAQUE and box is not None:
             dc.write(variable.ExtTextOut(*box[:2], b"", ETO_OPAQUE, box))
@@ -241,14 +263,35 @@ class Texts:
         if clipped:
             dc.write(fixed.SaveDC())
             dc.write(clip_to(box))
-        if layout.background:
-            self.letters.fill(
-                (tuple(map(whole_point, map(dc.units.exact, layout.background))),), dc.state.background_color
-            )
-        if polygons:
-            self.letters.fill(polygons, dc.state.text_color, thin=True)
+        yield
         if clipped:
             dc.write(fixed.RestoreDC(-1))
+
+    def _draw_background(self, layout):
+        corners = tuple(map(whole_point, map(self.dc.units.exact, layout.background)))
+        self.letters.fill((corners,), self.dc.state.background_color)
+
+    def _draw_outlines(self, polygons, layout, options, box):
+        """Draw a text whose letters are these polygons, with its background."""
+        with self._boxed(options, box):
+            if layout.background:
+                self._draw_background(layout)
+            if polygons:
+                self.letters.fill(polygons, self.dc.state.text_color, thin=True)
+
+    def _background_strays(self, layout, form, written):
+        """Whether the background that a player gives the written text lies elsewhere than that of its ``layout``."""
+        if not (layout.background and self.dc.state.opaque_background and _storable(form)):
+            return False
+        options = written.options & ~(ETO_OPAQUE | ETO_CLIPPED)
+        call = Call.unchecked(
+            "ext_text_out", x=written.x, y=written.y, text=written.text, options=options, advances=written.advances
+        )
+        placed = self._played(form, dict(call.arguments))
+        if len(placed.background or ()) != len(layout.background):
+            return True
+        corners = zip(sorted(placed.background), sorted(layout.background), strict=True)
+        return any(max(abs(x - left), abs(y - top)) > DRIFT for (x, y), (left, top) in corners)
 
     def _upward(self):
         page = self.dc.units.page
@@ -273,10 +316,11 @@ class Texts:
     def _apart(self, a, lacked, steps, form, along):
         """The runs of a text that are drawn apart from it, as the code page of its font lacks letters in them."""
         text, options = a["text"].text, a["options"]
-        reversed_reading = bool(options & ETO_RTLREADING or self.dc.state.text_state.alignment & TA_RTLREADING)
         pens = self.letters.pens(self._line(a["x"], a["y"], steps, along))
+        reads_right = options & ETO_RTLREADING or self.dc.state.text_state.alignment & TA_RTLREADING
+        whole = not options & ETO_IGNORELANGUAGE and reorders(text, bool(reads_right))
         runs = []
-        for run in self.letters.runs(text, lacked, reversed_reading):
+        for run in [Run(0, len(text), None)] if whole else self.letters.runs(text, lacked, options):
             part = slice(run.start, run.end)
             across, up = (sum(step[axis] for step in steps[: run.start]) for axis in (0, 1))
             data, spread = b"", steps[part]
@@ -337,10 +381,19 @@ class Texts:
 
     def _strays(self, a, layout, form):
         """Whether the letters of a line without advances lie elsewhere with the WMF's font, which rounds them anew."""
-        if layout is None or max(abs(form.height), abs(form.width)) > 0x7FFF:
+        if layout is None or not _storable(form):
             return False
         x, y = self.dc.places.at(a["x"], a["y"])
-        a = a | {"x": x, "y": y, "options": 0}
+        placed = self._played(form, a | {"x": x, "y": y, "options": 0})
+        if len(placed.glyphs) != len(layout.glyphs):
+            return True
+        return any(
+            abs(pen(ours)[0] - pen(theirs)[0]) > DRIFT
+            for ours, theirs in zip(placed.glyphs, layout.glyphs, strict=True)
+        )
+
+    def _played(self, form, a):
+        """The layout of a text of the WMF with this font."""
         page = self.dc.units.page or Mapping(
             window_extent=(self.dc.units.fineness,) * 2, viewport_extent=(1, 1), device=self.dc.units.device
         )
@@ -349,13 +402,8 @@ class Texts:
         context = RasterContext.measuring(state, fonts=self.dc.fonts)
         context.set_text_character_extra(0)
         context.select_object(context.create_font(form))
-        placed, _ = context.prepare_text(a | {"rectangle": None})
-        if len(placed.glyphs) != len(layout.glyphs):
-            return True
-        return any(
-            abs(pen(ours)[0] - pen(theirs)[0]) > DRIFT
-            for ours, theirs in zip(placed.glyphs, layout.glyphs, strict=True)
-        )
+        context.set_text_alignment(state.text_state.alignment & ~TA_UPDATECP)
+        return context.prepare_text(a | {"rectangle": None}, cutting=False)[0]
 
     def _spaced(self, x, y, steps, along, options):
         """The advances of a line, or of a part of it that starts here."""
@@ -389,7 +437,9 @@ class Texts:
             if index < len(steps):
                 # A character of two bytes has all of its advance on the first.
                 spread += [steps[index], *[(0, 0)] * (len(code) - 1)]
-        if lost and not self.dc.as_windows:
+        if lost and not self.dc.as_windows and self._laid_out:
+            self.dc.picture()  # With the box that the font has for them.
+        elif lost and not self.dc.as_windows:
             self.dc.lose(f"The code page of the font has no {ascii(''.join(lost))}")
         return bytes(data), spread
 
@@ -402,6 +452,11 @@ class Texts:
         up = 1 if self._upward() else -1  # A rise is up on any page.
         rounded = [value for start, end in pairwise(places) for value in (end[0] - start[0], (end[1] - start[1]) * up)]
         return tuple(rounded[::2] if single else rounded)
+
+
+def _storable(form):
+    """Whether the size of a font has numbers in a WMF."""
+    return max(abs(form.height), abs(form.width)) <= 0x7FFF
 
 
 def _square(corners):

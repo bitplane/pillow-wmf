@@ -431,7 +431,7 @@ class VectorStrike(CodedGlyphs):
         **placement,
     ):
         """The strike of a font at its scales; ``metrics`` are the ascent and descent, unless the scale gives them."""
-        cmap = font_characters(font, codepage, symbol)
+        cmap = font_characters(font.codes, codepage, symbol)
         break_character = font_break_character(font, codepage, symbol)
         thickness = 1 + int(bold)
         decorations, rules = [], []

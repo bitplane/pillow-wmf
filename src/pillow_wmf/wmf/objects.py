@@ -1,6 +1,7 @@
 """Wire-level graphics structures. Bitmap pixels are deliberately undecoded."""
 
 from dataclasses import dataclass, field
+from typing import Self
 
 from .._values import freeze_fields
 from ..objects import BitmapData, FontRequest, PaletteEntries, PaletteUpdate, RegionGeometry
@@ -24,7 +25,7 @@ class Font:
     pitch_and_family: int = 0
     face_name: bytes = bytes(32)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         freeze_fields(self)
 
     def to_bytes(self) -> bytes:
@@ -33,12 +34,12 @@ class Font:
         values = tuple(getattr(self, name) for name in self.__dataclass_fields__ if name != "face_name")
         return pack("5h8B", *values) + self.face_name
 
-    def to_gdi(self, operation):
+    def to_gdi(self, operation: str) -> FontRequest:
         self.to_bytes()
         return FontRequest(**vars(self))
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         values = reader.unpack("5h8B")
         return cls(*values, face_name=reader.take(min(32, reader.remaining)))
 
@@ -60,7 +61,7 @@ class Palette:
         count = len(self.entries) if self.declared_count is None else self.declared_count
         return pack("HH", self.start, count) + b"".join(pack("4B", *entry) for entry in self.entries)
 
-    def to_gdi(self, operation):
+    def to_gdi(self, operation: str) -> PaletteEntries | PaletteUpdate | None:
         self.to_bytes()
         if operation == "create_palette":
             if self.start != 0x300:
@@ -69,7 +70,7 @@ class Palette:
         return PaletteUpdate(self.start, self.entries)
 
     @classmethod
-    def read(cls, reader: Reader, *, allow_incomplete=False):
+    def read(cls, reader: Reader, *, allow_incomplete: bool = False) -> Self:
         start, count = reader.unpack("HH")
         if count > reader.remaining // 4:
             if not allow_incomplete:
@@ -95,7 +96,7 @@ class Scan:
         )
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         # Playback ignores an unpaired endpoint and the repeated count.
         count, top, bottom = reader.unpack("HHH")
         if count * 2 > reader.remaining:
@@ -118,7 +119,7 @@ class Region:
     def __post_init__(self):
         freeze_fields(self)
 
-    def to_gdi(self, operation):
+    def to_gdi(self, operation: str) -> RegionGeometry | None:
         # No scans fail native creation; a zero-area scan succeeds.
         if not self.scans:
             return None
@@ -153,7 +154,7 @@ class Region:
         )
 
     @classmethod
-    def read(cls, reader: Reader):
+    def read(cls, reader: Reader) -> Self:
         """Read a region under native playback's checks.
 
         The object type is ignored. The record must hold at least one scan's

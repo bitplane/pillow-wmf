@@ -11,18 +11,14 @@ import struct
 from collections.abc import Iterator
 
 from ..binary import FormatError, Limits, check_size
-from ..embedded_fonts import NO_FONTS, SIGNATURES, CarriedDesign, CarriedFont, CarriedFonts, FontReader
+from ..carried_fonts import NO_FONTS, SIGNATURES, CarriedDesign, CarriedFont, CarriedFonts
 from ..placement import Placement
-from ..type1_font import Type1Metrics
-from ..type1_program import is_program
+from ..signatures import SPOOL_HEADER, is_spool
 from . import loader
 from .constants import CommentIdentifier, RecordType
 
 logger = logging.getLogger("pillow_wmf")
 
-VERSION = 0x00010000
-# The version, the size with the names after it, and the offsets of those of the document and of the port.
-HEADER = struct.Struct("<4I")
 # The kind and the size of what follows, up to a multiple of 4.
 RECORD = struct.Struct("<II")
 # Those of Windows NT 4, then that of Windows 2000 and later. All hold an EMF. The kinds that say where it is differ
@@ -40,34 +36,25 @@ FONT_ID = 8  # The bytes that say which font a part belongs to.
 LEADING = 4096
 
 
-def accepts(prefix: bytes) -> bool:
-    """Whether the first 16 bytes of a file may be those of a spool file. Icons have the same version."""
-    if len(prefix) < HEADER.size:
-        return False
-    version, size, *names = HEADER.unpack_from(prefix)
-    possible = version == VERSION and size >= HEADER.size and size % 4 == 0
-    return possible and all(not name or HEADER.size <= name < size for name in names)
-
-
 class SpoolFile:
     """The pages of a spool file, from 0, found as they are asked for. The stream has to stay open."""
 
     def __init__(self, stream):
         self.stream = stream
-        _, self._next, *_ = HEADER.unpack(self._at(0, HEADER.size))
+        _, self._next, *_ = SPOOL_HEADER.unpack(self._at(0, SPOOL_HEADER.size))
         self._pages: list[tuple[int, int]] = []
         self._cut = None  # The number of the page that the file ends in.
         self.ended = False  # Whether all of the pages are known.
         # The font records that are in the file itself, each with the page from which on it counts.
         self._loose: list[tuple[int, int, int, int]] = []
         self._fonts: list[tuple[CarriedFont | CarriedDesign, ...]] = []
-        self._reader = FontReader()
+        self._reader = None  # Of the fonts, once there is one.
 
     @classmethod
     def opened(cls, stream) -> "SpoolFile | None":
         """The pages of a stream, or None if it is no spool file. That takes a whole header of an EMF in the first."""
         stream.seek(0)
-        if not accepts(stream.read(HEADER.size)):
+        if not is_spool(stream.read(SPOOL_HEADER.size)):
             return None
         file = cls(stream)
         try:
@@ -138,7 +125,13 @@ class SpoolFile:
         while len(self._fonts) <= page:
             self._fonts.append(tuple(self._fonts_of(len(self._fonts), limits)))
         fonts = [font for found in self._fonts[: page + 1] for font in found]
-        return self._reader.read(fonts, limits) if fonts else NO_FONTS
+        if not fonts:
+            return NO_FONTS
+        if self._reader is None:
+            from ..embedded_fonts import FontReader
+
+            self._reader = FontReader()
+        return self._reader.read(fonts, limits)
 
     def _fonts_of(self, page: int, limits: Limits) -> Iterator[CarriedFont | CarriedDesign]:
         for counts_from, kind, start, size in self._loose:
@@ -201,6 +194,12 @@ def _files(data: bytes) -> Iterator[CarriedFont]:
 
 def _type1_files(data: bytes) -> Iterator[CarriedFont]:
     """The fonts in a record of Type 1 files. Which of them has the outlines and which the metrics, they tell."""
+    from ..type1_font import Type1Metrics
+    from ..type1_program import is_program
+
+    def is_type1(file: bytes) -> bool:
+        return is_program(file) or Type1Metrics.accepts(file)
+
     try:
         _, count = struct.unpack_from("<II", data)
         ends = struct.unpack_from(f"<{count}I", data, 8)
@@ -211,7 +210,7 @@ def _type1_files(data: bytes) -> Iterator[CarriedFont]:
         return
     at = 8 + 4 * len(ends)
     # As in ``_files``, they may start after a padding.
-    if not _is_type1(data[at:]) and _is_type1(data[at + 4 :]):
+    if not is_type1(data[at:]) and is_type1(data[at + 4 :]):
         at += 4
     cut = "It is cut off" if len(data) < at + ends[-1] else ""
     metrics, outlines = [], []
@@ -225,10 +224,6 @@ def _type1_files(data: bytes) -> Iterator[CarriedFont]:
         yield CarriedFont(b"", problem=cut or "It has no outlines")
     for place, file in enumerate(outlines):
         yield CarriedFont(file, metrics=metrics[place] if place < len(metrics) else b"", problem=cut)
-
-
-def _is_type1(data: bytes) -> bool:
-    return is_program(data) or Type1Metrics.accepts(data)
 
 
 def _designs(data: bytes) -> Iterator[CarriedFont | CarriedDesign]:

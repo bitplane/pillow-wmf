@@ -16,8 +16,8 @@ from kerning_font import font_bytes
 
 from pillow_wmf import FontCollection, FontFace, FontSubstitution, RasterContext, UnsupportedOperation
 from pillow_wmf.constants import ETO_IGNORELANGUAGE, ETO_PDY
+from pillow_wmf.font_requests import substitutions_drawn
 from pillow_wmf.objects import GlyphIndices, UnicodeText
-from pillow_wmf.text import substitutions_drawn
 from pillow_wmf.wmf.objects import Font
 
 NATIVE = json.loads(Path(__file__).with_name("letter_fallback.json").read_text())

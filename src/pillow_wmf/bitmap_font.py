@@ -78,8 +78,8 @@ def font_codepage(charset, ansi=1252):
     return 1252 if ansi in LEAD_RANGES or ansi == UTF8_CODEPAGE else ansi
 
 
-def font_characters(font, codepage, symbol=False):
-    """Character -> one-based position in the font's code range.
+def font_characters(codes, codepage, symbol=False):
+    """Character -> one-based position in the range of a font's codes.
 
     Each byte code stands for its character; a double-byte page's lead bytes
     stand for none. Johab and UTF-8 convert the whole range as one string, and
@@ -88,7 +88,6 @@ def font_characters(font, codepage, symbol=False):
     symbol font answers to its codes' ANSI characters and, from 0x20, to
     U+F000 plus the code.
     """
-    codes = range(font.first_char, font.last_char + 1)
     if codepage in (932, 936, 949, 950):
         characters = [ord(glyph_code_character(code, codepage)) for code in codes]
     else:
@@ -221,7 +220,7 @@ class BitmapFontFace:
     substituted_scripts = frozenset()
     bold_from = inf
 
-    def __init__(self, fonts: Iterable[FntFont]):
+    def __init__(self, fonts: Iterable[FntFont]) -> None:
         fonts = tuple(fonts)
         if not fonts:
             raise ValueError("A raster face needs at least one strike")
@@ -577,7 +576,7 @@ class BitmapRaster(CodedGlyphs):
         missing_glyph,
         scripted=False,
     ):
-        cmap = font_characters(font, codepage, symbol)
+        cmap = font_characters(font.codes, codepage, symbol)
         break_character = font_break_character(font, codepage, symbol)
         thickness, underline_offset, strikeout_offset = font_decorations(font)
         decorations = []

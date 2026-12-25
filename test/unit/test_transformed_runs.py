@@ -97,12 +97,11 @@ def test_an_outline_at_45_degrees_moves_off_the_pixel_centres():
 def test_a_reflected_run_reflects_its_origins_and_box_about_the_reference_point():
     # GDI's general box takes the reference pixel and one past the run's end:
     # along x it reflects about that pixel's centre, across y about the point.
-    # Each glyph's strokes are already reflected about its pen, one pixel
-    # left and two up from its mask: only the pens move.
+    # Each glyph's strokes are already reflected about its pen: only the pens move.
     glyph = Glyph((2, 3), (1, -2), b"\xff" * 6, 4)
-    layout = TextLayout(((11, 6, glyph), (15, 6, glyph)), background=_box(10, 0, 19, 10))
+    layout = TextLayout(((10, 8, glyph), (14, 8, glyph)), background=_box(10, 0, 19, 10))
     reflected = reflected_run(layout, (-1, -1), 10, 8)
-    assert [(left, top) for left, top, _ in reflected.glyphs] == [(11, 6), (7, 6)]
+    assert [(x, y) for x, y, _ in reflected.glyphs] == [(10, 8), (6, 8)]
     assert reflected.background == _box(2, 6, 11, 16)
 
 
@@ -112,7 +111,7 @@ def test_a_turned_run_keeps_every_sample_of_a_smoothed_glyph():
     glyph = Glyph((2, 1), (0, 0), b"\1\2\3\4\5\6", 2, channels=3)
     layout = TextLayout(((10, 20, glyph),))
     turned = [transformed_run(layout, False, turns, 10, 20).glyphs[0] for turns in range(4)]
-    assert [(left, top, *g.size) for left, top, g in turned] == [
+    assert [(x + g.bearing[0], y + g.bearing[1], *g.size) for x, y, g in turned] == [
         (10, 20, 2, 1),
         (10, 18, 1, 2),
         (8, 19, 2, 1),
