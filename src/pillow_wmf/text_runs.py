@@ -541,6 +541,7 @@ class TextRuns(TextRealization):
         glyphs = placed.glyphs
         # The glyphs show only within the run's box.
         spacing = sum(spaces)
+        stretched = bool(extra) and not explicit_advances
         cell = pixels(opaque_area(font, placed, letters, explicit=True, drawn=True, spacing=spacing))
         a, b, c, d = matrix
         baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
@@ -555,11 +556,14 @@ class TextRuns(TextRealization):
                     letters,
                     # As upright, the cell widens over protruding ink with explicit advances, for characters that the
                     # ANSI code page holds or the language pack draws, and in vertical faces of PostScript outlines.
-                    explicit=explicit_advances and face.whole_advances
-                    if self.measuring
-                    else explicit_advances or protruding,
-                    drawn=not self.measuring,
-                    recorded_scale=scale if self.measuring and not explicit_advances and rotating else None,
+                    explicit=stretched
+                    or (
+                        explicit_advances and face.whole_advances if self.measuring else explicit_advances or protruding
+                    ),
+                    drawn=not self.measuring or stretched,
+                    recorded_scale=scale
+                    if self.measuring and not explicit_advances and rotating and not stretched
+                    else None,
                     spacing=spacing,
                 )
             )

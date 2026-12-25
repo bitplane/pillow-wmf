@@ -11,6 +11,7 @@ from pathlib import Path
 from embedded_emf_cases import cases as embedded_cases
 from embedded_emf_cases import emf
 from verbatim_recorder import EagerRecorder as Recorder
+from wmf_conversion_edge_cases import cases as edge_cases
 
 from pillow_wmf.objects import FontRequest, RegionGeometry
 from pillow_wmf.wmf.embedded import word_sum
@@ -387,3 +388,4 @@ def cases():
     yield from embedded()
     yield from texts()
     yield from sheets()
+    yield from edge_cases()

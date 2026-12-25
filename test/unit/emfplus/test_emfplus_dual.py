@@ -10,13 +10,15 @@ import struct
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path as FilePath
+from zlib import crc32
 
 import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from pillow_wmf import FontCollection, Metafile, emf, render, wmf
 from pillow_wmf.emf.bitmaps import StretchDIBits
-from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
+from pillow_wmf.emf.fixed import CreateBrushIndirect, Rectangle, SelectObject, SelectPalette
+from pillow_wmf.emf.variable import Comment, CreatePalette, ExtCreateFontIndirectW, Polygon16, SetPaletteEntries
 from pillow_wmf.emfplus import Points, Recorder, dual
 from pillow_wmf.emfplus.brushes import (
     BlendColors,
@@ -110,8 +112,9 @@ STARTS = (
         "held-213": 15,
         "held-228": 15,
         "held-230": 13,
+        "held-261": 11,
     }
-    | dict.fromkeys(("left-5", "left-7", "left-10", "left-12", "left-14", "left-16"), 1)
+    | dict.fromkeys(("left-5", "left-7", "left-10", "left-12", "left-14", "left-16", "left-19", "left-21"), 1)
 )
 SHEETS = FilePath(__file__).resolve().parents[2] / "compatibility" / "emf"
 RED = 0xFFFF0000
@@ -210,7 +213,6 @@ def test_a_part_of_a_metafile_has_the_transform_of_the_points_of_the_program(nam
 @pytest.mark.parametrize(
     ("name", "message"),
     (
-        ("emf-palettes-unit", "that changes a palette"),
         ("emf-state-color-space-unit", "with a colour space"),
         ("emf-scan-bands-unit", "with SetDIBitsToDevice for more lines than its bitmap has"),
         ("emf-state-color-match-unit", "whose playback fails"),
@@ -230,13 +232,41 @@ def test_what_windows_plays_otherwise_in_a_metafile_becomes_pixels(name, message
 
 
 def test_many_metafiles_without_equal_records_become_pixels():
-    (path,) = COMPATIBILITY.rglob("emf-palettes-unit.emf")
+    (path,) = COMPATIBILITY.rglob("emf-state-color-space-unit.emf")
     recorder = large_recorder()
     for column in range(7):  # Each a file of its own.
         data = path.read_bytes() + bytes(4 * column)
         recorder.draw_image(MetafileImage(MetafileType.EMF, data), (56 * column, 0, 52, 360))
     assert len(stored(recorder)) >= 7
     assert apart(recorder, 401) < 6  # The patterns of a brush differ.
+
+
+def test_the_colors_of_palettes_in_a_metafile_are_in_its_brushes():
+    colors = ((255, 0, 0, 0), (0, 160, 0, 0))
+    changed = ((128, 0, 128, 0),)
+    records = (
+        CreatePalette(1, colors),
+        CreatePalette(2, colors),
+        SelectPalette(1),
+        CreateBrushIndirect(1, 0, 0x1000001, 0),  # In the place of the first palette, as Windows allows.
+        SelectObject(1),
+        SetPaletteEntries(1, 1, changed),
+        SelectPalette(2),
+        SetPaletteEntries(2, 1, changed),
+        CreateBrushIndirect(3, 0, 0x1000001, 0),
+        SelectObject(3),
+        Rectangle(0, 0, 40, 40),
+    )
+    recorder = Recorder(dual=True, as_windows=True)
+    content = Metafile.build(records, bounds=(0, 0, 40, 40), frame=(0, 0, 1000, 1000))
+    recorder.draw_image(MetafileImage(MetafileType.EMF, content.to_bytes()), (0, 0, 50, 50))
+    file = Metafile.from_bytes(recorder.to_bytes())
+    assert not [record for record in file.records if isinstance(record, CreatePalette | SelectPalette)]
+    brushes = [record for record in file.records if isinstance(record, CreateBrushIndirect)]
+    assert [brush.color for brush in brushes] == [160 << 8, 0x800080]
+    (update,) = (record for record in file.records if isinstance(record, SetPaletteEntries))
+    assert (update.object_index, update.entries) == (brushes[0].object_index, changed)
+    assert (file.records[-1].entries, file.header.palette_count) == (changed, 1)
 
 
 def pictures(recorder, *playbacks, size=(100, 100)):
@@ -396,7 +426,7 @@ def test_a_destination_is_cut_with_its_source(length, first, last, size, expecte
     assert cut_axis(length, first, last, size) == expected
 
 
-def test_the_objects_of_a_turned_image_take_the_places_that_were_not_used_for_longest():
+def test_the_clip_paths_of_turned_images_take_one_place():
     recorder = Recorder()
     matrix = 0.0, 1.0, -1.0, 0.0, 50.0, 0.0
     for left in range(40):
@@ -410,7 +440,7 @@ def test_the_objects_of_a_turned_image_take_the_places_that_were_not_used_for_lo
             objects[record.object_id] = record.object_type
         elif isinstance(record, (DrawImage, DrawImagePoints)):
             drawn.append(objects[record.image])
-    assert len(objects) > 40
+    assert objects == {0: ObjectType.IMAGE, 1: ObjectType.PATH, 2: ObjectType.REGION}
     assert drawn == [ObjectType.IMAGE] * 40
 
 
@@ -510,9 +540,41 @@ def test_a_turned_image_with_a_mirrored_source_is_beside_its_points():
 
 
 @pytest.mark.parametrize(
+    ("matrix", "place", "size", "pixels"),
+    (
+        ((0.5, 0.8660254, -0.8660254, 0.5, 60, 50), (47, 50, 21, 22), (23, 23), 2079299941),
+        ((1, 1.7320508, -1.7320508, 1, 60, 50), (33, 50, 43, 44), (26, 26), 1591766752),
+    ),
+)
+def test_a_turned_image_has_the_pixels_of_windows(matrix, place, size, pixels):
+    """The file stores one without its enlargement, dithered to 16 bits. The checksums are of what Windows wrote."""
+    colors = (0xFF000000 | 8 * x << 16 | 16 * y << 8 | x * y for y in range(16) for x in range(16))
+    image = Bitmap.create(16, 16, PixelFormat.ARGB_32BPP, struct.pack("<256I", *colors))
+    recorder = Recorder()
+    recorder.set_world_transform(matrix)
+    recorder.draw_image(image, (0, 0, 16, 16))
+    *_, record = (
+        item for item in dual(recorder.metafile(), as_windows=True).records if isinstance(item, StretchDIBits)
+    )
+    assert (record.x, record.y, record.width, record.height) == place
+    assert (record.src_width, record.src_height) == size
+    start = record.bits_offset
+    assert crc32(record.to_bytes()[start : start + record.bits_size]) == pixels
+
+
+@pytest.mark.parametrize(("clip", "written"), (((0, 0, 30, 100), True), ((0, 0, 29, 100), False)))
+def test_a_turned_image_that_touches_its_clip_is_written(clip, written):
+    """GDI+ keeps one beside the clip, which shows nothing, but not one a pixel farther away."""
+    recorder = Recorder()
+    recorder.set_clip_rect(clip)
+    turned_image(recorder, (0.9, 0.1, -0.1, 0.9, 32, 10))
+    records = dual(recorder.metafile(), as_windows=True).records
+    assert any(isinstance(record, StretchDIBits) for record in records) == written
+
+
+@pytest.mark.parametrize(
     ("draw", "message"),
     (
-        (lambda recorder: turned_image(recorder, (1.0, 2.0, -2.0, 1.0, 50.0, 0.0)), "turned by 45 to 90 degrees"),
         (
             lambda recorder: recorder.draw_image(
                 Bitmap.create(30, 30, PixelFormat.ARGB_32BPP, bytes((0, 0, 90, 255)) * 900),
@@ -1217,6 +1279,15 @@ def test_windows_keeps_a_font_for_another_hint():
         recorder.draw_image(image, (0, 0, 100, 100))
         fonts = [r.font for r in recorder.metafile().records if isinstance(r, ExtCreateFontIndirectW)]
         assert [font.quality for font in fonts if font.height < 0] == qualities
+
+
+def test_white_in_a_metafile_has_a_brush_of_its_own():
+    inner = Recorder()
+    inner.fill_rectangles(0xFFFFFFFF, [(0, 0, 40, 40)])
+    recorder = Recorder(dual=True, as_windows=True)
+    recorder.draw_image(MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes()), (0, 0, 100, 100))
+    colors = [record.color for record in recorder.metafile().records if isinstance(record, CreateBrushIndirect)]
+    assert colors == [0xFFFFFF]
 
 
 def extra(*names):

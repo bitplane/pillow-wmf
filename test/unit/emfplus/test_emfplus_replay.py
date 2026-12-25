@@ -11,8 +11,9 @@ from test_emfplus_recorder import RECORDINGS, objects, read, recorded, without_s
 from pillow_wmf import Metafile, UnsupportedOperation, emf, play
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf.bitmaps import StretchDIBits
+from pillow_wmf.emf.system import CreateColorSpace
 from pillow_wmf.emf.transform import natural_size
-from pillow_wmf.emf.variable import Comment, SetPaletteEntries
+from pillow_wmf.emf.variable import Comment
 from pillow_wmf.emfplus import Graphics, Points, Recorder, UnknownRecord, Writer, fixed, player, replay, system
 from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import VERSION_1, CompositingMode, PixelFormat, SmoothingMode, UnitType
@@ -415,11 +416,11 @@ def test_the_transform_of_a_rectangle_turns_nothing_for_a_dual_recorder():
 
 def test_a_dual_recorder_refuses_a_file_that_it_takes_as_an_image():
     writer = Writer()
-    writer.get_dc(SetPaletteEntries(1, 0))
+    writer.get_dc(CreateColorSpace(1, bytes(328)))
     file = finish(writer)
     recorder = recorder_like(file, dual=True, as_windows=True)
     play(file, recorder, rect=(0, 0, 8, 8))
-    with pytest.raises(UnsupportedOperation, match="a metafile that changes a palette drawn as an image"):
+    with pytest.raises(UnsupportedOperation, match="a metafile with a colour space drawn as an image"):
         recorder.to_bytes()
 
 

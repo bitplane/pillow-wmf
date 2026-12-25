@@ -293,7 +293,7 @@ def test_errors_name_the_format_and_the_mode_that_helps():
         assert image.info["wmf_playback"] == "gdi+" and image.getpixel((4, 4)) == (255, 0, 0)
         with pytest.raises(ValueError, match="EMF is already loaded"):
             image.load(playback="gdi")
-    damaged = BytesIO(Recorder().to_bytes()[:-6] + b"\1\0\0\0\0\0")
+    damaged = BytesIO(Recorder().to_bytes()[:-6] + b"\1\0\0\0\1\2")
     with Image.open(damaged) as image, pytest.raises(OSError, match="Cannot render WMF"):
         image.load()
 
@@ -361,7 +361,7 @@ def test_open_reads_headers_and_load_parses_records(monkeypatch):
 
 def test_corrupt_records_are_reported_by_load():
     data = bytearray(Recorder().to_bytes())
-    data[18:22] = (1).to_bytes(4, "little")  # A record smaller than its header.
+    data[18:24] = (1).to_bytes(4, "little") + b"\1\2"  # A record smaller than its header.
     with Image.open(BytesIO(bytes(data))) as image, pytest.raises(OSError, match="Invalid record size") as caught:
         assert image.size == (128, 128)
         image.load()
