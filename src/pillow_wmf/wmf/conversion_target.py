@@ -59,7 +59,7 @@ from .conversion_objects import (
     stock_font,
     stock_record,
 )
-from .conversion_reach import LEAST, MANY, MOST, cut_area, cut_line, end_within_reach, in_parts, reached
+from .conversion_reach import LEAST, MANY, MOST, cut_area, cut_line, end_within_reach, in_parts, low_word, reached
 from .conversion_text import Texts
 from .conversion_units import FARTHEST, LARGEST_CLIP, Places, Units
 from .objects import Palette
@@ -119,6 +119,7 @@ class Target(RasterContext):
         self.as_windows = as_windows
         self._ended = False  # What a comment held has just been played.
         self.unwritten = ()  # Kinds of records that Windows leaves out here.
+        self.nested = 0  # How many metafiles within one another play at the moment.
         self._outer_clips = []  # The meta regions of metafiles within the EMF, as they start.
         self._outer_stretch = self._outer_origin = None  # Of the transform that the last of them starts in.
         self.device_bits = False  # The bitmap comes from SetDIBitsToDevice.
@@ -277,6 +278,8 @@ class Target(RasterContext):
         if call.name in KEPT_STATE and (self.as_windows or call.name != "set_text_character_extra"):
             record = RECORDS[call.name]
             value, *_ = call.kwargs.values()
+            if self.as_windows and self.nested and record is fixed.SetMapperFlags:
+                return
             size = 0xFFFFFFFF if call.name in ("set_text_color", "set_background_color", "set_mapper_flags") else 0xFFFF
             self.write(record(value & size))
 
@@ -428,7 +431,7 @@ class Target(RasterContext):
                 return NO_PEN
             if width > MOST and not self.as_windows:
                 return NO_PEN
-            return fixed.CreatePenIndirect(style, width, 0, color)
+            return fixed.CreatePenIndirect(style, low_word(width) if self.as_windows else width, 0, color)
 
         self._make(result, prepared, maker, call.kwargs)
 
@@ -639,6 +642,7 @@ class Target(RasterContext):
     def start_nested(self):
         """A metafile within the EMF starts from a state of its own. Windows doesn't write all of it."""
         self.place = None
+        self.nested += 1
         if self.as_windows:
             self.write(fixed.SetMapMode(self.units.mode))
             self.write(fixed.SaveDC())
@@ -655,6 +659,7 @@ class Target(RasterContext):
 
     def end_nested(self, handles):
         self._ended = self.as_windows
+        self.nested -= 1
         if self.as_windows:
             self.write(fixed.RestoreDC(-1))
         for handle in handles:
@@ -1123,7 +1128,7 @@ class Target(RasterContext):
             box = self.clip_units(box)
         elif self.units.page is not None or self.units.ahead is not None and not self.as_windows:
             box = (max(-30000, min(30000, edge)) for edge in self.units.box(*box))
-        left, top, right, bottom = ((edge + 0x8000 & 0xFFFF) - 0x8000 for edge in box)
+        left, top, right, bottom = map(low_word, box)
         return record(left=left, top=top, right=right, bottom=bottom)
 
     def _apply_intersect_clip_rect(self, call, prepared, result):

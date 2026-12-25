@@ -767,7 +767,7 @@ def test_a_bitmap_that_changes_nothing_is_left_out(make, script):
 
 def test_a_metafile_within_a_turned_picture_starts_at_the_origin_of_that(make, script):
     inner = script["emf"](fixed.Rectangle(*BOX))
-    comment = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 200, 150, 1)
+    comment = struct.pack("<II4iI", 0x43494447, 0x40000004, 30, 20, 200, 150, 1)
     comment += struct.pack("<IIII", 0x464D4520, 0x10000, len(inner), len(comment) + 16) + inner
     metafile = make(fixed.SetWorldTransform(*TURN), variable.Comment(comment))
     found = wmf.from_emf(metafile, embed=False, as_windows=True)

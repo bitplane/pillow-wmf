@@ -1,7 +1,7 @@
 """The texts of an EMF in a WMF made of it."""
 
 import struct
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from fractions import Fraction
 from itertools import accumulate, pairwise
@@ -20,6 +20,8 @@ from ..constants import (
     ETO_RTLREADING,
     GM_COMPATIBLE,
     RGN_AND,
+    TA_CENTER,
+    TA_RIGHT,
     TA_RTLREADING,
     TA_UPDATECP,
     WINDING,
@@ -35,6 +37,7 @@ from . import fixed, variable
 from .conversion_letters import DRIFT, Letters, codepage, pen, whole_point
 from .conversion_reach import COARSE, LEAST, MOST, reached
 from .conversion_units import LARGEST_CLIP
+from .similar_characters import similar_characters
 
 
 class Texts:
@@ -49,7 +52,12 @@ class Texts:
         record = self.dc.record
         if isinstance(record, ExtTextOutRecord):
             options |= record.options & ETO_NO_RECT
-            if not given:  # Windows takes the start of the record for them, where the offset of none leads to.
+            if not given and self.dc.nested:
+                with suppress(UnsupportedOperation):
+                    given = self.dc.measure_text(a, as_windows=True)[1]
+                if not any(given):
+                    return
+            elif not given:  # Windows takes the start of the record for them, where the offset of none leads to.
                 count = record.chars * (2 if options & ETO_PDY else 1)
                 given = struct.unpack(f"<{count}i", record.to_bytes()[: 4 * count].ljust(4 * count, b"\0"))
         else:
@@ -64,24 +72,33 @@ class Texts:
             return
         if moved:
             layout, _ = self.dc.prepare_text(a | {"advances": given})
-            self.dc.started()
+            start = self.dc.started()
             x, y = self.dc.mapping.text_end(self.dc._start_point())
         rectangle = None
         if a["rectangle"] is not None and options & (ETO_OPAQUE | ETO_CLIPPED):
             left, top, right, bottom = a["rectangle"]
             rectangle = *self.dc.places.at(left, top), *self.dc.places.at(right, bottom)
-        if self.dc.mapping.rotated and steps:
-            for index, step in enumerate(steps):
-                left, top = self.dc.places.at(x, y)
+        if options & ETO_PDY:  # Windows takes the numbers one by one from the pairs.
+            steps = [(value, 0) for step in steps for value in step][: len(steps)]
+        by_letter = self.dc.mapping.rotated and steps
+        alignment, length = self.dc.state.text_state.alignment, sum(across for across, _ in steps)
+        from_right = by_letter and alignment & TA_RIGHT
+        if from_right:  # It puts each letter where it would be from the left.
+            x -= length // 2 if alignment & TA_CENTER == TA_CENTER else length
+            self.dc.write(fixed.SetTextAlign(alignment & ~TA_CENTER))
+        places = [self.dc.places.at(x + across, y) for across in accumulate((across for across, _ in steps), initial=0)]
+        if moved and not from_right:
+            places[0] = start
+        if by_letter:
+            for index, (left, top) in enumerate(places[:-1]):
                 self.dc.write(variable.ExtTextOut(left, top, data[index : index + 1], options, rectangle))
-                x, y = x + step[0], y - step[1]
         else:
-            left, top = self.dc.places.at(x, y)
-            if options & ETO_PDY:  # Windows takes the numbers one by one from the pairs.
-                steps = [(value, 0) for step in steps for value in step][: len(steps)]
-            advances = self._advances(x, y, steps, single=True)
-            self.dc.write(variable.ExtTextOut(left, top, data, options, rectangle, advances))
+            advances = tuple(after - before for (before, _), (after, _) in pairwise(places))
+            self.dc.write(variable.ExtTextOut(*places[0], data, options, rectangle, advances))
+        if from_right:
+            self.dc.write(fixed.SetTextAlign(alignment))
         if moved:
+            self.dc.position = None  # Windows writes the next one also where it is that from before the text.
             self.dc.state.text_ended(layout.position, layout.fixed_position)
 
     def write(self, a):
@@ -351,17 +368,15 @@ class Texts:
 
     def _encoded(self, text, steps, page, apart=()):
         """The bytes of the text in a code page, and an advance for each. Blanks stand for letters drawn ``apart``."""
-        if isinstance(text, GlyphIndices):
-            if self.dc.as_windows:
-                return bytes(index & 0xFF for index in text.indices), steps
+        if isinstance(text, GlyphIndices) and self.dc.as_windows:  # Windows takes them for characters.
+            text = UnicodeText("".join(map(chr, text.indices)))
+        elif isinstance(text, GlyphIndices):
             return b"".join(index.to_bytes(2, "little") for index in text.indices), steps + [(0, 0)] * len(steps)
         if not isinstance(text, UnicodeText):
             return text.data, steps
         data, spread, lost = bytearray(), [], []
         for index, character in enumerate(text.text):
-            code = b" " if index in apart else _character(character, page)
-            if self.dc.as_windows and page is None and ord(character) < 0xF000:
-                code = b"\0"
+            code = b" " if index in apart else _character(character, page, as_windows=self.dc.as_windows)
             if code is None:
                 lost.append(character)
                 code = b"??" if ord(character) > 0xFFFF else b"?"
@@ -397,10 +412,13 @@ def _exact(character, page):
         return None
 
 
-def _character(character, page):
+def _character(character, page, *, as_windows=False):
     """A character in a code page, or one that stands for the same, or None."""
     code = ord(character)
     if page is None:
-        return bytes((code & 0xFF if code >> 8 in (0, 0xF0) else 0,))
+        return bytes((code & 0xFF if code >> 8 == 0xF0 or not (code >> 8 or as_windows) else 0,))
     data = _exact(character, page)
+    if data is None and as_windows:
+        similar = similar_characters(page)
+        return bytes((similar[character],)) if character in similar else None
     return _exact(normalize("NFKD", character)[:1], page) if data is None else data

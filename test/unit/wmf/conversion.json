@@ -719,7 +719,8 @@
       "text-no-advances": "e8ddc384d8c7",
       "text-options-100": "93b6bc0a943a",
       "text-options-1000": "0935959c85c2",
-      "text-spaced": "4740976b5a6f"
+      "text-spaced": "4740976b5a6f",
+      "text-greek": "99e609c2c165"
     },
     "screen-2": {
       "plain": "bc36732f27b4",
@@ -1361,7 +1362,8 @@
       "text-no-advances": "4a46ecd79422",
       "text-options-100": "590c56d715cf",
       "text-options-1000": "f099c46589b1",
-      "text-spaced": "55e6e11566af"
+      "text-spaced": "55e6e11566af",
+      "text-greek": "a8e3ca632c6e"
     },
     "printer": {
       "plain": "fcd1c3615da8",
@@ -2046,7 +2048,8 @@
       "text-options-100": "6056d2e3c241",
       "text-options-1000": "81981623bb52",
       "text-spaced": "cb6976a52331",
-      "text-long": "025d57dde172"
+      "text-long": "025d57dde172",
+      "text-greek": "87adfed507eb"
     }
   },
   "files": {
@@ -2110,6 +2113,15 @@
     "emf-hebrew-unit": "85460d7ccab5",
     "emf-text-control-characters-unit": "2ef7ee814249",
     "emf-text-minimum-em-unit": "4ec5aa062914",
-    "emf-text-moves-turns": "951ec612bf42"
+    "emf-text-moves-turns": "951ec612bf42",
+    "emf-text-turned-cell-alignment": "8e1c26aa783e",
+    "emf-arabic-transform-styles-unit": "30e635cf1de6",
+    "emf-letter-forms-unit": "ee86399184b5",
+    "emf-beside-scripts-unit": "8de50f1a971d",
+    "emf-text-separators-unit": "31e29d35235c",
+    "emf-font-huge-ems": "36fdb7fc0dee",
+    "emf-text-widths-styles": "d235c6364f66",
+    "emf-text-raster-turned-twice": "7388759882a9",
+    "emf-text-metric-pages-unit": "eaa24ee4aaca"
   }
 }
