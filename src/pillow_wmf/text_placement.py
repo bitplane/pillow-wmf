@@ -757,9 +757,14 @@ class _Run:
         advance smaller than the black box. A raster font's run instead reaches past its end, and past each advance
         cell, by the font's fixed overhangs."""
         start, end = self.start_x, self.start_x + self.background_width
-        # A recording DC goes by the advances alone, of text without a width by a pixel.
+        # A recording DC goes by the advances alone, of text without a width by a pixel. Where the driver measures whole
+        # pixels, it has the glyphs' ink too.
         plain = self.measured and not self.advances and not self.spaced
         reaches = [end, start + 1] if plain else [end]
+        if plain and self.whole_advances:
+            reaches += [
+                ceil(start + pen) + glyph.reach for glyph, pen in zip(self.glyphs, self.box_pens[:-1], strict=True)
+            ]
         for glyph, pen in () if plain else zip(self.glyphs, self.box_pens[:-1], strict=True):
             if not glyph.covered:
                 continue

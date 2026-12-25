@@ -391,7 +391,7 @@ class RasterFont(RealizedFont):
         else:
             last_column = bearing[0] + size[0] - 1 if sampled_end is None else sampled_end
         # The points between the ends of PostScript curves don't count.
-        reach = 0 if cleartype or bold or self.postscript else rounded(Fraction(max(xs)) / 64)
+        reach = 0 if bold or self.postscript else rounded(Fraction(max(xs)) / 64)
         if window is not None:
             # What the bitmap leaves out is no ink to the background either.
             start, end, _ = window
