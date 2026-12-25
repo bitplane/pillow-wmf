@@ -441,10 +441,11 @@ def test_a_font_of_the_file_is_drawn_into_every_target():
         return raster.image, graphics.image, pair.image, *texts
 
     assert drawn(file) == drawn(page, face) != drawn(page)
-    # A recorder needs no fonts of its own.
+    # A recorder needs not be given fonts.
     bare = Recorder("emf")
+    fonts = bare.fonts
     play(file, bare)
-    assert bare.fonts is None
+    assert bare.fonts is fonts
 
 
 def test_the_fonts_are_put_back_after_an_error(monkeypatch):
