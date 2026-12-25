@@ -139,7 +139,7 @@ class Texts:
                     self.dc.position = None
                     self.dc.state.text_ended(layout.position, layout.fixed_position)
                 return
-            if lost and layout is not None:
+            if (lost or self.dc.units.fineness == 1) and layout is not None:
                 self._pictured(layout, moved)
                 return
         for reason in lost:
@@ -166,6 +166,9 @@ class Texts:
             rotated = self.dc.mapping.rotated or self.dc.places.warped
             if lacked or spaced or rotated or self._strays(a, layout, form):
                 steps = measured
+                if layout is not None and self.dc.units.fineness == 1 and not self._reached(x, y, steps, form):
+                    self._pictured(layout, moved)
+                    return
         with self._ground(a, options, rectangle) as (options, box):
             runs, apart = (), ()
             if lacked:
@@ -179,7 +182,8 @@ class Texts:
             if strays:
                 with self._boxed(options, box):
                     self._draw_background(layout)
-                written = replace(written, options=options & ~ETO_OPAQUE)
+                clipped = options & ETO_CLIPPED
+                written = replace(written, options=options & ~ETO_OPAQUE, rectangle=box if clipped else None)
                 self.dc.write(fixed.SetBkMode(TRANSPARENT))
             self.dc.write(written)
             if any(run.data or run.outlines for run in runs):

@@ -17,7 +17,18 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 
-from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, emf, emfplus, play, render, wmf
+from pillow_wmf import (
+    FontCollection,
+    FontFace,
+    RasterContext,
+    SystemFontCollection,
+    UnsupportedOperation,
+    emf,
+    emfplus,
+    play,
+    render,
+    wmf,
+)
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf import bitmaps as emf_bitmaps
 from pillow_wmf.mapping import ReferenceDevice
@@ -166,6 +177,14 @@ def test_the_picture_of_a_committed_emf_stays(name):
     found = wmf.from_emf(metafile, embed=False)
     size = pixels(found)
     assert drawn(found, size) == drawn(metafile, size)
+
+
+@pytest.mark.parametrize("name", ["arabic-deleted-unit", "extreme-transform-raster-pages"])
+def test_the_letters_of_a_committed_emf_are_kept(name):
+    """Also in a font too large for a WMF, and with a ground that lies elsewhere."""
+    fonts = SystemFontCollection(paths=sorted((ROOT / "test/fonts").glob("*.*f*")))
+    metafile = Metafile.from_bytes((ROOT / f"test/compatibility/emf/emf-{name}.emf").read_bytes())
+    assert near(wmf.from_emf(metafile, embed=False, fonts=fonts), metafile, fonts)
 
 
 @pytest.mark.parametrize("name", ["StretchDIBits", "SetDIBitsToDevice", "BitBlt", "StretchBlt", "MaskBlt", "masked"])

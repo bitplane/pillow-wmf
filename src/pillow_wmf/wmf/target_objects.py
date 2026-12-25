@@ -182,7 +182,8 @@ class Objects(RasterContext):
         return self._dib_brush(BS_DIBPATTERN, compact(pixels), 0)
 
     def _show(self, handle, record):
-        self.write(fixed.SelectObject(self._slot_for(handle, record)))
+        if (slot := self._slot_for(handle, record)) is not None:
+            self.write(fixed.SelectObject(slot))
 
     def _slot_for(self, handle, record):
         """The slot of what stands for an object at the moment."""
