@@ -18,7 +18,7 @@ from PIL import Image, ImageChops, ImageFilter, ImageStat
 from pillow_wmf import FontCollection, Metafile, emf, render, wmf
 from pillow_wmf.constants import R2_NOP
 from pillow_wmf.dib_header import DIBHeader
-from pillow_wmf.emf.bitmaps import AlphaBlend, StretchDIBits
+from pillow_wmf.emf.bitmaps import AlphaBlend, ExtCreatePen, StretchDIBits
 from pillow_wmf.emf.fixed import CreateBrushIndirect, Rectangle, SelectObject, SelectPalette, SetROP2
 from pillow_wmf.emf.variable import Comment, CreatePalette, ExtCreateFontIndirectW, Polygon16, SetPaletteEntries
 from pillow_wmf.emfplus import Points, Recorder, dual
@@ -1130,6 +1130,16 @@ def test_thin_short_and_invisible_drawings_are_alike_in_both_halves(draw):
     draw(recorder)
     by_gdi, by_gdi_plus = figures(recorder)
     assert by_gdi == by_gdi_plus
+
+
+def test_a_thin_line_that_lets_white_through_ends_with_its_colour_on_paper():
+    """Some readers take every mode of a pen for R2_COPYPEN."""
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.fill_rectangles(0xFFFFFFFF, ((0, 0, 100, 100),))
+    recorder.draw_lines(pen(1.0, 0x80404040), ((10, 10), (60, 10)))
+    pens = [each.color for each in recorder.metafile().records if isinstance(each, ExtCreatePen)]
+    by_gdi, _ = (Image.frombytes("RGB", (101, 101), data) for data in pictures(recorder, size=(101, 101)))
+    assert (pens[-1] & 0xFF,) * 3 == by_gdi.getpixel((30, 10)) == (0x9F,) * 3
 
 
 @pytest.mark.parametrize(
