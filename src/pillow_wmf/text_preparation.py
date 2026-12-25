@@ -234,7 +234,10 @@ class TextPreparation(LanguagePackText):
             background = replace(self, measuring=False)._layout(args, alignment).background
             layout = self._single_text(run, general)
             extents = self._language_pack_extents(run, general) or layout.extents
-            if face.raster and background and not (run.turns or general or self._read(run, reversed_reading, False)[1]):
+            level = face.raster and background and not (run.turns or general)
+            # A font without a space would take that from another face.
+            spaced = level and all(one.first_char <= 0x20 <= one.last_char for one in face.strikes)
+            if spaced and not self._read(run, reversed_reading, False)[1]:
                 background = self._unslanted(run, background)
             return replace(layout, extents=extents, background=background)
         analysed, parted = analysed and not self.measuring, False
@@ -427,14 +430,13 @@ class TextPreparation(LanguagePackText):
             else:
                 box = (math.floor(min(xs)), math.floor(min(ys)), math.ceil(max(xs)), math.ceil(max(ys)))
         position, fixed_position = layout.position, layout.fixed_position
-        plain = not args.get("advances") and not has_complex(
-            characters, self._resolve_font(self._current_font()), False
-        )
-        if as_windows and position is not None and layout.extents and plain:
-            position, fixed_position = self._recorded_end(args, position, fixed_position, layout.extents[-1])
+        if as_windows and position is not None and layout.extents and not args.get("advances"):
+            position, fixed_position = self._recorded_end(
+                args, characters, position, fixed_position, layout.extents[-1]
+            )
         return characters, advances, box, position, fixed_position, layout.borrowed
 
-    def _recorded_end(self, args, end, fixed_end, length):
+    def _recorded_end(self, args, characters, end, fixed_end, length):
         """Where a recording DC leaves the current position.
 
         Plain outline text along an axis moves it by the whole width that is
@@ -450,6 +452,7 @@ class TextPreparation(LanguagePackText):
             or text_state.character_extra
             or any(text_state.justification)
             or self.alignment.horizontal == TA_CENTER
+            or has_complex(characters, face, False)
         ):
             return end, fixed_end
         start = list(self._reference_point(args, True)[0])

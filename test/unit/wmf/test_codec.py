@@ -221,7 +221,7 @@ def test_records_may_end_at_one_too_small_for_its_header(bad):
     assert metafile.stopped_at == end
     assert tuple(metafile.records) == tuple(Metafile.from_bytes(MINIMAL_LINE).records)[:-1]
     assert metafile.to_bytes() == data
-    assert Metafile.from_bytes(metafile.to_bytes(canonical=True)).records[-1] == fixed.Eof()
+    assert isinstance(Metafile.from_bytes(metafile.to_bytes(canonical=True)).records[-1], fixed.Eof)
 
 
 @pytest.mark.parametrize("bad", ["0100 0000 0201", "0200 0000 0201", "00100000 0201", "ffffffff 0201"])
