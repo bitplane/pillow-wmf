@@ -574,5 +574,7 @@ class Texts(Strokes):
         self.gdi.save_dc()
         self.gdi.set_graphics_mode(GM_ADVANCED)
         self.gdi.modify_world_transform(*astuple(matrix), MWT_LEFTMULTIPLY)
-        yield
-        self.gdi.restore_dc(-1)
+        try:
+            yield
+        finally:
+            self.gdi.restore_dc(-1)
