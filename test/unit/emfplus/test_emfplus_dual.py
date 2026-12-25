@@ -109,8 +109,9 @@ STARTS = (
         "held-213": 15,
         "held-228": 15,
         "held-230": 13,
+        "held-261": 11,
     }
-    | dict.fromkeys(("left-5", "left-7", "left-10", "left-12", "left-14", "left-16"), 1)
+    | dict.fromkeys(("left-5", "left-7", "left-10", "left-12", "left-14", "left-16", "left-19", "left-21"), 1)
 )
 SHEETS = FilePath(__file__).resolve().parents[2] / "compatibility" / "emf"
 RED = 0xFFFF0000
@@ -422,7 +423,7 @@ def test_a_destination_is_cut_with_its_source(length, first, last, size, expecte
     assert cut_axis(length, first, last, size) == expected
 
 
-def test_the_objects_of_a_turned_image_take_the_places_that_were_not_used_for_longest():
+def test_the_clip_paths_of_turned_images_take_one_place():
     recorder = Recorder()
     matrix = 0.0, 1.0, -1.0, 0.0, 50.0, 0.0
     for left in range(40):
@@ -436,7 +437,7 @@ def test_the_objects_of_a_turned_image_take_the_places_that_were_not_used_for_lo
             objects[record.object_id] = record.object_type
         elif isinstance(record, (DrawImage, DrawImagePoints)):
             drawn.append(objects[record.image])
-    assert len(objects) > 40
+    assert objects == {0: ObjectType.IMAGE, 1: ObjectType.PATH, 2: ObjectType.REGION}
     assert drawn == [ObjectType.IMAGE] * 40
 
 
