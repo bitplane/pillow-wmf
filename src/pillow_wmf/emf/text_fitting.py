@@ -129,6 +129,14 @@ def strays(drawn, layout, *, ends=True):
     return max(missed, _score(_misses(_ends(drawn), _ends(layout)))[0]) if ends else missed
 
 
+def resized(drawn, layout):
+    """How many letters of a layout have another size than as they are ``drawn``."""
+    pair = _paired(drawn, layout)
+    if pair is None:
+        return len(drawn.glyphs)
+    return sum(one.size != other.size for (*_, one), (*_, other) in zip(*(each.glyphs for each in pair), strict=True))
+
+
 def _turned(one, other):
     """Whether two boxes of the same letter differ by more than hints make up. One that is empty has no direction."""
     if not (any(one.size) and any(other.size)):

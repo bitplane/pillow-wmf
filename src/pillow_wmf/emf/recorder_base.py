@@ -137,7 +137,9 @@ class RecorderBase(TraceContext):
         self.played = IDENTITY_TRANSFORM  # From the recording device to the pixels that the picture is made for.
         # How much larger than those pixels the frame is. The page is written that much larger, unless a mode sets it.
         self.stretch = (1, 1)
-        self.needed = 1  # The fineness of a page that has boxes and texts as they were, if this one's isn't enough.
+        self.needed = 1  # The fineness of a page that has boxes as they were, if this one's isn't enough.
+        self.needed_by_letters = 1
+        self.resized = 0  # How many letters a replay has in another size.
         # The size, in pixels of the device, of those that a WMF counts its viewport, clip regions and SetDibToDev in.
         self.picture_pixel = (1, 1)
         self.ground = None  # What a WMF that is converted has drawn, for its copies of that.
@@ -381,6 +383,12 @@ class RecorderBase(TraceContext):
     def _fine_enough(self, state, fine: bool) -> None:
         if not fine:
             self.needed = max(self.needed, state.mapping.fineness * finer_page(state))
+
+    def _place_letters_finer(self, state, missed: float) -> None:
+        """Ask for a finer page if its units can be why letters are ``missed`` by so many pixels."""
+        unit = max(map(abs, state.mapping.linear_scale))
+        if unit > 1 and 1 <= missed <= unit + 1:
+            self.needed_by_letters = max(self.needed_by_letters, state.mapping.fineness * finer_page(state))
 
     def _written_extents(self, state: RecordingState) -> tuple[tuple[int, int], tuple[int, int]]:
         """The extents of the page, in units so fine that the viewport can be a part of a pixel larger."""

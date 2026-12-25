@@ -195,3 +195,17 @@ def test_polygons_of_a_text_stay_in_their_places_at_another_resolution(fonts, ca
     metafile = written(wmf.Recorder(), text, **fields)
     metafile = replace(metafile, placeable=wmf.PlaceableHeader(0, 0, *SIZE, inch=inch))
     assert misplaced(metafile, emf.from_wmf(metafile, fonts=fonts), fonts) <= 5
+
+
+def test_a_letter_between_the_units_of_a_page_leaves_borrowed_letters_their_size(fonts):
+    recorder = wmf.Recorder()
+    text, fields = TO_EMF["letters-between-the-units-of-a-coarse-page"]
+    written(recorder, text, **fields)
+    font = FontRequest(height=5, weight=400, quality=5, face_name="Pillow WMF Hebrew")
+    recorder.select_object(recorder.create_font(font))
+    recorder.ext_text_out(8, 58, EncodedText(b"Hw"))
+    metafile = recorder.metafile()
+    found = emf.from_wmf(metafile, extents=(8467, 6350), fonts=fonts)
+    before, after = (render(m.to_bytes(), SIZE, fonts=fonts).crop((0, 150, 60, 240)) for m in (metafile, found))
+    assert before.getcolors() != [(before.width * before.height, before.getpixel((0, 0)))]
+    assert before.tobytes() == after.tobytes()

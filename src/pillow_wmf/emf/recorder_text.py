@@ -36,7 +36,7 @@ from .recorder_fineness import coarser, coarser_text, refined_point
 from .recorder_paths import follow_text
 from .recorder_state import EMPTY_BOX, RecordingState, Rect
 from .recorder_state_records import written_reading
-from .text_fitting import distances, fitted_advances, strays
+from .text_fitting import distances, fitted_advances, resized, strays
 
 SIXTEENTHS = 16
 ASTRAY = (
@@ -383,9 +383,9 @@ class Texts(RecorderBase):
             options, advances, layout = self._as_replayed(state, a, drawn, units, advances)
             if layout is not None:
                 end = layout.position
-                if max(map(abs, state.mapping.linear_scale)) > 1:
-                    # Between units larger than a pixel no advance puts some letters where they are.
-                    self._fine_enough(state, not 1 <= strays(drawn, layout, ends=False) < float("inf"))
+                # Between units larger than a pixel no advance puts some letters where they are.
+                self._place_letters_finer(state, strays(drawn, layout, ends=False))
+                self.resized += resized(drawn, layout)
                 missed = strays(drawn, layout)
                 if missed > ASTRAY:
                     instead = self._on_plain_page(state, a, drawn, units, advances, missed)

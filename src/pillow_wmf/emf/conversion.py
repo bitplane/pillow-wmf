@@ -132,7 +132,7 @@ def from_wmf(
         context.set_map_mode(mode)
         _set_page(context, shown, bounds, window)
 
-    fineness = 1  # In how many units the page has each of its own.
+    fineness, first = 1, None  # In how many units the page has each of its own.
     while True:
         recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width, fineness=fineness)
         recorder.hold_to(limits)
@@ -160,9 +160,14 @@ def from_wmf(
             recorder.ground = WindowsGround(metafile, shown, prepare, limits=limits, fonts=recorder.fonts)
         playback = Playback(metafile, recorder, strict=omissions is None and not as_windows, limits=limits)
         play_all(playback, recorder, recorder._state.text_state.font)
-        if as_windows or fineness > 1 or recorder.needed == 1:
+        if first is not None and recorder.resized > first[0].resized:
+            recorder, playback = first  # A font without outlines may have others stand in, which are smaller there.
+        needed = max(recorder.needed, recorder.needed_by_letters)
+        if as_windows or fineness > 1 or needed == 1:
             break
-        fineness = recorder.needed  # An edge of a box lies between the units of the page.
+        if recorder.needed == 1:
+            first = recorder, playback
+        fineness = needed  # An edge of a box or a letter lies between the units of the page.
     if omissions is not None:
         omissions.extend(playback.omissions.result())
     result = recorder.metafile(frame=frame)
