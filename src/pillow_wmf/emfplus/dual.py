@@ -927,7 +927,7 @@ class Fallback:
         rows = [] if strips and self.as_windows else self._rows(source, box)
         if copied:
             rows = [tuple(map(copied, row)) for row in rows]
-        if strips and opaque(rows):
+        if strips and (opaque(rows) or self._strip_scale(source, box) > 1):
             self._paint_strips(source, replace(state, clip=Clipping.within(UNLIMITED)), box, copied)
         elif not self.as_windows:
             for x, y, right, bottom in [box] if parts is None else parts:
@@ -1022,17 +1022,23 @@ class Fallback:
         self.gdi.stretch_dib(*place, 0, 0, *size, SRCINVERT, 0, colors)
         self.gdi.gdi_comment(MASK_ENDS)
 
+    def _strip_scale(self, source: LinearGradient, box: Box) -> int:
+        """How many strips a gradient along an axis has for each pixel."""
+        left, top, right, bottom = box
+        size, scale = right - left if source.across else bottom - top, 1
+        while not self.as_windows and scale < _scale(box) and 2 * scale * size <= STRIPS:
+            scale *= 2
+        return scale
+
     def _paint_strips(self, source: LinearGradient, state: State, box: Box, copied: Copied | None) -> None:
         """A gradient along an axis is a rectangle for each pixel, or for each part of one in a small picture."""
         left, top, right, bottom = box
         start, end = (left, right) if source.across else (top, bottom)
-        scale = 1
+        scale = self._strip_scale(source, box)
         if self.as_windows:
             corners = ((at, top) if source.across else (left, at) for at in range(start, end))
             pixels = [source.color(*corner, ended=index > 0) for index, corner in enumerate(corners)]
         else:
-            while scale < _scale(box) and 2 * scale * (end - start) <= STRIPS:
-                scale *= 2
             pixels = source.strips(start, end, scale)
         runs, at = [], start * scale
         for pixel, same in groupby(pixels):
