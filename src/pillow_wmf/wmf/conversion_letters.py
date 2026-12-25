@@ -291,7 +291,7 @@ class Letters:
             self.fill(outlines, dc.state.text_color, thin=True)
         dc.write(fixed.RestoreDC(-1))
 
-    def fill(self, polygons, color, *, thin=False):
+    def fill(self, polygons, color, *, mode=WINDING, thin=False):
         """Fill polygons as text is drawn, with no regard to the brush and the operation of the moment.
 
         With ``thin``, strokes between two pixels have one of them, as those of letters do.
@@ -301,7 +301,7 @@ class Letters:
         brush = fixed.CreateBrushIndirect(BS_SOLID, colorref(color), 0)
         dc.write(fixed.SelectObject(dc.slots.make("letters", brush)))
         dc.write(fixed.SelectObject(dc._stock_slot(NULL_PEN)))
-        dc.write(fixed.SetPolyFillMode(WINDING))
+        dc.write(fixed.SetPolyFillMode(mode))
         dc.write(fixed.SetROP2(R2_COPYPEN))
         with dc.own_objects():
             dc._polygons(polygons)

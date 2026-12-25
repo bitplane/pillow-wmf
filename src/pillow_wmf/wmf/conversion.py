@@ -21,6 +21,7 @@ from ..gdi import UnsupportedOperation
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
 from ..playback import Omission
 from .conversion_playback import Converter
+from .conversion_sparing import spared
 from .conversion_target import Target
 from .conversion_units import FINEST, frame_edges
 from .embedded import comments
@@ -82,7 +83,7 @@ def from_emf(
     frame = target.units.frame(metafile.header, as_windows=as_windows)
     # A page of MM_ISOTROPIC would count upwards until its viewport is set, and that is up to who plays the file.
     start = frame[1:] if mode == MM_ISOTROPIC and not as_windows else frame
-    records = [*start, *target.records]
+    records = [*start, *(target.records if as_windows else spared(target.records))]
     found = comments(source.to_bytes(), records) if embed else Metafile.build(records)
     if as_windows or mode < MM_ISOTROPIC:
         return found

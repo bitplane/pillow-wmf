@@ -4,7 +4,7 @@ from dataclasses import replace
 from fractions import Fraction
 
 from ..clip import MOST_ROWS, ClipRegion, PolygonRegion, RegionMask
-from ..constants import BS_SOLID, RGN_AND, RGN_DIFF
+from ..constants import BS_SOLID, RGN_AND, RGN_COPY, RGN_DIFF
 from ..mapping import round_half_away
 from ..palette import colorref
 from ..raster import RasterContext
@@ -23,6 +23,8 @@ class Regions(Objects):
     """Writes the clip as rectangles, and draws regions."""
 
     # The clip
+
+    clip_outline = None, (), None  # A clip that is one path, with its figures in units and how they are filled.
 
     def write_clip(self, clip=None):
         """Write a whole clip, or the one there is, as rectangles: a WMF has no other region that it could combine."""
@@ -155,6 +157,8 @@ class Regions(Objects):
             if self.fine_clips is not None:
                 contours = [self.places.figure(figure, close=True) for figure in figures]
                 self.fine_clips.add(clip, self._state.clip, contours, call.kwargs["mode"])
+                if self._state.clip.meta is None and (clip.mask is None or call.kwargs["mode"] == RGN_COPY):
+                    self.clip_outline = self._state.clip, contours, self._state.polygon_fill_mode
             self.write_clip()
 
     def _apply_set_meta_region(self, call, prepared, result):

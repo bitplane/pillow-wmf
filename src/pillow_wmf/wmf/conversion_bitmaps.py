@@ -184,11 +184,28 @@ class Transfers:
             smooth = a["blend"] >> 8 & 1 and size != shown
             if not smooth or all(pixel >= 0xFF000000 for row in rows for pixel in row):  # Masks aren't smoothed.
                 place = self._place(a)
+                if self._fill_clip(rows, place):
+                    return
                 self._write_mixed(rows, place, HALFTONE if smooth else COLORONCOLOR)
                 return
         left, top, width, height = box
         both = None if ground is None else self._stamped(call, left, top, width, height, ground)
         self._write_mixed(mixed(dark, light, both, (width, height)), self._pixels_place(left, top, width, height))
+
+    def _fill_clip(self, rows, place):
+        """Fill the path that is the clip, if a picture of one colour covers it, as it is larger in rectangles."""
+        clip, figures, mode = self.dc.clip_outline
+        colors = {pixel for row in rows for pixel in row}
+        if clip is not self.dc.state.clip or len(colors) > 1 or not all(pixel >= 0xFF000000 for pixel in colors):
+            return False
+        left, top, width, height = place.values()
+        if not all(left <= x <= left + width and top <= y <= top + height for figure in figures for x, y in figure):
+            return False
+        self.dc.write(fixed.SaveDC())
+        self.dc.write(fixed.SelectClipRegion(0))
+        self.dc.texts.letters.fill(figures, tuple(colors.pop().to_bytes(4)[1:]), mode=mode)
+        self.dc.write(fixed.RestoreDC(-1))
+        return True
 
     def _write_mixed(self, rows, place, mode=COLORONCOLOR):
         from ..emfplus.dual_bitmaps import color_bitmap, masked_bitmaps  # It imports this package.
@@ -196,12 +213,13 @@ class Transfers:
         kept = {pixel >> 24 for row in rows for pixel in row}
         if kept == {0}:
             return
+        form = {"image": True, "compact": True, "exact": True}
         if kept == {255}:
-            passes = [(SRCCOPY, color_bitmap(rows, image=True, exact=True))]
+            passes = [(SRCCOPY, color_bitmap(rows, **form))]
         else:
             if kept - {0, 255}:
                 self.dc.lose("What is below this picture isn't known, and a WMF has none that lets it shine through")
-            passes = zip((SRCPAINT, SRCAND), masked_bitmaps(rows, image=True, exact=True), strict=True)
+            passes = zip((SRCPAINT, SRCAND), masked_bitmaps(rows, **form), strict=True)
         self.dc.write(fixed.SaveDC())
         self.dc.write(fixed.SetStretchBltMode(mode))
         for rop, picture in passes:
