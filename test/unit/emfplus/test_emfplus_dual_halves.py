@@ -1,12 +1,15 @@
 """The GDI records of a dual file show what its EMF+ records show, after programs, in metafiles and for copies."""
 
 import struct
+from dataclasses import replace
 
 import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from pillow_wmf import emf, render
 from pillow_wmf.constants import R2_XORPEN
+from pillow_wmf.emf.fixed import Rectangle
+from pillow_wmf.emf.variable import Comment, Polygon16
 from pillow_wmf.emfplus import Recorder, dual
 from pillow_wmf.emfplus.constants import CompositingMode, MetafileType, PixelFormat, WrapMode
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
@@ -145,6 +148,33 @@ def test_a_damaged_metafile_is_an_omission(at, as_windows):
     made = dual(emf.Metafile.from_bytes(bytes(data)), omissions=omissions, as_windows=as_windows)
     assert len(omissions) == 1
     assert any(comment_data(record) is None for record in made.records[1:-1])
+
+
+def test_a_metafile_without_equal_records_is_the_only_one_with_pixels():
+    """Also if there are many, and where it is drawn a second time."""
+    confined = metafile(lambda recorder: program(recorder, confine), drawings)
+    plain = metafile(drawings)
+    recorder = Recorder(dual=True, **WHOLE)
+    for row in range(3):
+        recorder.draw_image(confined, (0, 50 * row, 50, 50))
+        recorder.draw_image(plain, (60, 50 * row, 50, 50))
+    assert apart(recorder) < 0.5
+    polygons = [record for record in recorder.metafile().records if isinstance(record, Polygon16)]
+    assert len(polygons) == 3
+
+
+def test_the_comments_of_other_programs_stay_where_they_are():
+    recorder = Recorder(**WHOLE)
+    recorder.fill_rectangle(RED, (0, 0, 20, 20))
+    first = recorder.metafile()
+    begin, picture = (struct.pack("<II", 0x43494447, kind) + bytes(28) for kind in (2, 0x40000004))
+    *before, end, last = first.records
+    comments = [Comment(b"mine"), Comment(begin)]
+    others = [Comment(picture), Rectangle(0, 0, 90, 90)]
+    file = replace(first, records=(before[0], comments[0], *before[1:], *others, comments[1], end, last))
+    records = dual(file).records
+    assert [record for record in records if isinstance(record, Comment) and not record.emf_plus] == comments
+    assert not any(isinstance(record, Rectangle) for record in records)
 
 
 def copied(alpha):

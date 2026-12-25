@@ -18,6 +18,7 @@ from math import ceil, floor
 from ..binary import FormatError, Limits
 from ..emf import Metafile
 from ..emf import RecordType as EmfRecordType
+from ..emf.constants import PublicComment, public_comment
 from ..emf.fixed import RestoreDC
 from ..emf.recorder import BLACK_PEN, Recorder
 from ..emf.records import record_type as emf_record_type
@@ -66,8 +67,9 @@ from .table import ObjectTable
 from .validation import accepted, file_header
 from .writer import DRAWING, Writer
 
-MOST_STARTS = 4  # Of a conversion again, each with one more metafile as pixels.
 COLOR_CURVE_SIZE = 12
+# Of these comments, GDI plays or converts one that GDI+ passes over.
+PICTURES = PublicComment.MULTIFORMATS, PublicComment.WINDOWS_METAFILE
 
 
 class Fallback(Texts, Pictures):
@@ -236,19 +238,8 @@ def _ordered(rect: RectF) -> RectF:
     return x, y, width, height
 
 
-class _NeedsPixels(Exception):
-    """A metafile whose records have no equal in GDI, by its ``data``."""
-
-    def __init__(self, data: bytes):
-        super().__init__()
-        self.data = data
-
-
 class _Conversion:
-    """One file becoming a dual one.
-
-    The metafiles in it that are in ``flat``, or all if that is None, become pixels.
-    """
+    """One file becoming a dual one."""
 
     def __init__(
         self,
@@ -256,10 +247,9 @@ class _Conversion:
         fonts: FontCollection | None,
         limits: Limits | None,
         as_windows: bool,
-        flat: frozenset[bytes] | None = frozenset(),
-        strict: bool = True,
+        strict: bool,
     ):
-        self.flat, self.strict = flat, strict
+        self.strict = strict
         self.omissions: list[Omission] = []
         header = file_header(metafile)
         fonts = SystemFontCollection() if fonts is None else fonts
@@ -306,6 +296,8 @@ class _Conversion:
             elif self.player.lent and emf_record_type(record) != EmfRecordType.EOF:
                 if self.as_windows or not without_runs(record):
                     self.writer.gdi(self.program.copy(record))
+            elif not self.as_windows and isinstance(record, Comment) and public_comment(record.data) not in PICTURES:
+                self.writer.gdi(record)
         if box is not None:
             self.writer.gdi(*self.fallback.finish(box))
         # Without bounds, GDI+ only notices after the last comment that the device context has to be restored.
@@ -456,21 +448,21 @@ class _Conversion:
 
     def _draw_metafile(self, record: drawing.DrawImage | drawing.DrawImagePoints, image: MetafileImage) -> None:
         player = self.player
-        if self.flat is None or image.data in self.flat:
+        try:
+            with self.fallback.attempt():
+                metafile = DualMetafile(
+                    record, image, player.state, player.graphics, player.limits, as_windows=self.as_windows
+                )
+                records = self.fallback.draw_metafile(metafile)
+        except UnsupportedOperation:
+            if self.as_windows:
+                raise
             box = (player.state.clip.area & Area(self.fallback.surface)).box
             if box[0] < box[2] and box[1] < box[3]:
                 rows = metafile_rows(record, image, player, box)
                 self.writer.gdi(*self.fallback.draw_rows(rows, player.state, box))
             return
-        try:
-            metafile = DualMetafile(
-                record, image, player.state, player.graphics, player.limits, as_windows=self.as_windows
-            )
-            self.writer.gdi(*self.fallback.draw_metafile(metafile))
-        except UnsupportedOperation as error:
-            if self.as_windows:
-                raise
-            raise _NeedsPixels(image.data) from error
+        self.writer.gdi(*records)
         if not metafile.shown:
             return
         matrix = astuple(metafile.matrix)
@@ -522,6 +514,9 @@ def dual(
 ) -> Metafile:
     """The file with GDI records beside its EMF+ ones, which must be all that it has.
 
+    GDI records that it has outside of a ``GetDC``, which GDI+ never draws, are
+    left out. The comments of other programs stay, but not ``as_windows``.
+
     The GDI records show what the EMF+ ones do. With ``as_windows`` they are
     those that GDI+ makes, which lose some of it: a ``Clear`` is one pixel, for
     example. Text is laid out with ``fonts``, by default those of the system.
@@ -531,15 +526,8 @@ def dual(
     """
     check_metafile(metafile, Metafile)
     check_options(fonts=fonts, limits=limits, omissions=omissions)
-    flat = frozenset()
-    while True:
-        try:
-            conversion = _Conversion(metafile, fonts, limits, as_windows, flat, strict=omissions is None)
-            result = conversion.run()
-        except _NeedsPixels as needs:
-            # Each time everything starts again, which is too much for many.
-            flat = flat | {needs.data} if len(flat) < MOST_STARTS else None
-        else:
-            if omissions is not None:
-                omissions.extend(conversion.omissions)
-            return result
+    conversion = _Conversion(metafile, fonts, limits, as_windows, strict=omissions is None)
+    result = conversion.run()
+    if omissions is not None:
+        omissions.extend(conversion.omissions)
+    return result
