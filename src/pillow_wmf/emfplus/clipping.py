@@ -41,6 +41,12 @@ class Figures:
     matrix: Matrix
     moves: tuple[PointF, ...] = ()
 
+    def points(self) -> list[PointF]:
+        points = self.matrix.transform(self.outline.points)
+        for across, down in self.moves:
+            points = [(add(across, x), add(down, y)) for x, y in points]
+        return points
+
 
 @dataclass(frozen=True)
 class Tree:

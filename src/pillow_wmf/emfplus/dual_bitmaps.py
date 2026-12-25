@@ -1,6 +1,6 @@
 """The bitmaps that GDI+ gives to GDI for what is no single colour."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from functools import lru_cache
 from itertools import chain
 from operator import or_
@@ -55,7 +55,7 @@ def multiplied(color: int) -> int:
 @lru_cache(maxsize=65536)
 def on_paper(color: int) -> int:
     """A colour on white, which makes it opaque."""
-    return int.from_bytes(over(multiplied(color).to_bytes(4, "little"), b"\xff" * 4), "little")
+    return over_paper(multiplied(color))
 
 
 def on_screen(pixel: int, empty: int = 0) -> int:
@@ -92,14 +92,16 @@ def colors_of(rows: Rows, *, image: bool = False) -> Rows:
     return mapped(straight, rows)
 
 
+def as_bytes(rows: Rows) -> bytes:
+    return b"".join(pack(f"<{len(row)}I", *row) for row in rows)
+
+
 def rgb_image(rows: Rows) -> Image.Image:
-    size = len(rows[0]), len(rows)
-    return Image.frombytes("RGB", size, b"".join(pack(f"<{size[0]}I", *row) for row in rows), "raw", "BGRX")
+    return Image.frombytes("RGB", (len(rows[0]), len(rows)), as_bytes(rows), "raw", "BGRX")
 
 
 def alpha_image(rows: Rows) -> Image.Image:
-    data = b"".join(pack(f"<{len(row)}I", *row) for row in rows)
-    return Image.frombytes("L", (len(rows[0]), len(rows)), data[3::4])
+    return Image.frombytes("L", (len(rows[0]), len(rows)), as_bytes(rows)[3::4])
 
 
 def _repeated(levels: Sequence[Sequence[int]], size: tuple[int, int], start: tuple[int, int]) -> Image.Image:
@@ -157,7 +159,7 @@ def bitmap_of(rows: Rows, *, image: bool, compact: bool = False, exact: bool = F
     """``color_bitmap`` of what ``colors_of`` returns."""
     width, palette = len(rows[0]), dict.fromkeys((BLACK, WHITE)) | _different(rows)
     if len(palette) > 256 and exact:
-        return _dib(in_rows(rgb_image(rows).tobytes("raw", "BGR"), 3 * width), width, 24)
+        return exact_bitmap(rgb_image(rows))
     if len(palette) > 256:
         first = (3 - len(rows)) % 4 if image else 0  # The dither of an image is counted from its last row.
         return _dib(in_rows(_dithered(rgb_image(rows), first), 2 * width), width, 16)
@@ -165,6 +167,23 @@ def bitmap_of(rows: Rows, *, image: bool, compact: bool = False, exact: bool = F
     depth = next(bits for bits in (1, 4, 8) if len(palette) <= 1 << bits)
     indices = [bytes(map(places.__getitem__, row)) for row in rows]
     return _indexed(indices, depth, pack(f"<{len(palette)}I", *palette), len(palette), compact)
+
+
+def exact_bitmap(image: Image.Image) -> BitmapData:
+    """The colours of an image in 24 bits, or in 32 with their alpha, which is multiplied in."""
+    count, order = (3, "BGR") if image.mode == "RGB" else (4, "BGRa")
+    return _dib(in_rows(image.tobytes("raw", order), count * image.width), image.width, 8 * count)
+
+
+def halftone_bitmap(rows: Iterable[Iterable[int]], level: int, start: int) -> BitmapData:
+    """A pattern that is black in as many of its 64 pixels as a level has. The ``rows`` of the dither are from below."""
+    bits = [sum((row[(x + start) % 8] >= level) << 7 - x for x in range(8)) for row in rows]
+    return pattern_bitmap(reversed(bits), (BLACK, WHITE))
+
+
+def pattern_bitmap(rows: Iterable[int], colors: Iterable[int]) -> BitmapData:
+    """A square of 8 by 8 pixels of two colours, with the bits of each row from the top."""
+    return _dib([bytes((row,)) for row in rows], 8, 1, pack("<2I", *colors))
 
 
 def _dithered(colors: Image.Image, first: int) -> bytes:
