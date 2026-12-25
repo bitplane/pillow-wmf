@@ -204,12 +204,12 @@ def ceiling_int(value: float) -> int:
     return -floor_int(-value)
 
 
-def _colour(argb: int) -> int:
+def gdi_color(argb: int) -> int:
     """What GDI takes for a colour, which has no alpha there."""
     return argb >> 16 & 255 | argb & 0xFF00 | (argb & 255) << 16
 
 
-def _scale(box: Box) -> int:
+def finest_scale(box: Box) -> int:
     """The finest part of a pixel, up to a sixteenth, with which GDI can still have a box in 16 bits."""
     scale = SCALE
     while scale > 1 and not all(-0x8000 <= edge * scale <= 0x7FFF for edge in box):
@@ -257,14 +257,14 @@ def _apart(boxes: list[Box], axis: int) -> list[list[Box]]:
     return result
 
 
-def _level(color: Paint) -> int:
+def pattern_level(color: Paint) -> int:
     """How many of the 64 pixels of the pattern a colour paints. Other brushes don't use the pattern."""
     if not isinstance(color, int):
         return OPAQUE
     return (color >> 24) + 2 >> 2
 
 
-def _halftone(rows: Iterable[Iterable[int]], level: int, start: int) -> bytes:
+def halftone_bits(rows: Iterable[Iterable[int]], level: int, start: int) -> bytes:
     """The bits of a pattern that is black in as many of its 64 pixels as a level has."""
     return b"".join(bytes((sum((row[(x + start) % 8] >= level) << 7 - x for x in range(8)), 0, 0, 0)) for row in rows)
 
@@ -272,13 +272,13 @@ def _halftone(rows: Iterable[Iterable[int]], level: int, start: int) -> bytes:
 def _text_color(brush: Brush) -> int:
     """The one colour that text has in GDI."""
     if isinstance(brush, SolidBrush):
-        return _colour(brush.color)
+        return gdi_color(brush.color)
     if isinstance(brush, HatchBrush):
-        return _colour(_mean(brush.foreground, brush.background))
+        return gdi_color(_mean(brush.foreground, brush.background))
     if isinstance(brush, LinearGradientBrush):
-        return _colour(brush.colors[0])
+        return gdi_color(brush.colors[0])
     if isinstance(brush, PathGradientBrush):
-        return _colour(_mean(brush.center_color, (*brush.surround_colors, 0xFFFFFFFF)[0]))
+        return gdi_color(_mean(brush.center_color, (*brush.surround_colors, 0xFFFFFFFF)[0]))
     return 0x808080  # Whatever a texture is.
 
 
@@ -336,7 +336,7 @@ def _crooked(matrix: Matrix, units: int) -> int:
     return ceil(max(wide, high)) if max(abs(wide - high), abs(lean)) >= 0.5 else 0
 
 
-def _shut(points: Sequence[Point]) -> Sequence[Point]:
+def shut_figure(points: Sequence[Point]) -> Sequence[Point]:
     return points if points[0] == points[-1] else (*points, points[0])
 
 
@@ -346,14 +346,14 @@ def _mean(one: int, other: int) -> int:
 
 
 @dataclass(frozen=True)
-class _Lines:
+class Lines:
     """The figures of an outline in whole numbers of ``scale`` to a pixel."""
 
     points: tuple[Point, ...]
     outline: Outline
 
     @classmethod
-    def of(cls, outline: Outline, matrix: Matrix, scale: int) -> "_Lines":
+    def of(cls, outline: Outline, matrix: Matrix, scale: int) -> "Lines":
         points = matrix.transform(outline.points)
         return cls(tuple((pixel_edge(f32(x * scale)), pixel_edge(f32(y * scale))) for x, y in points), outline)
 
@@ -366,13 +366,13 @@ class _Lines:
     def boxes(self, scale: int) -> list[Box]:
         """Boxes that hold all pixels and don't overlap, such as one for each glyph of a line."""
         whole = self.pixels(scale)
-        figures = [_Lines(points, self.outline).pixels(scale) for points, _, _ in self.figures()]
+        figures = [Lines(points, self.outline).pixels(scale) for points, _, _ in self.figures()]
         result = []
         for line in _apart(figures, 1):
             for part in _apart(line, 0):
                 sides = list(zip(*part, strict=True))
                 result.append((*map(min, sides[:2]), *map(max, sides[2:])))
-        result = _cut(result, whole)
+        result = cut_boxes(result, whole)
         return result if 2 * sum(map(_extent, result)) < _extent(whole) else [whole]
 
     @property
@@ -394,21 +394,21 @@ class _Lines:
         ]
 
 
-def _cut(boxes: list[Box], limits: Box) -> list[Box]:
+def cut_boxes(boxes: list[Box], limits: Box) -> list[Box]:
     """The parts of boxes that lie within limits."""
     left, top, right, bottom = limits
     parts = [(max(x, left), max(y, top), min(a, right), min(b, bottom)) for x, y, a, b in boxes]
     return [part for part in parts if part[0] < part[2] and part[1] < part[3]]
 
 
-def _endless(area: Area) -> bool:
+def endless(area: Area) -> bool:
     return not all(-REACH < edge < REACH for edge in area.box)
 
 
-def _figures(area: Area) -> list:
+def area_figures(area: Area) -> list:
     """The outline of pixels as polygons. One without limits is traced only around its other edges."""
     far = {}
-    if _endless(area):
+    if endless(area):
         near: list[int] = []
         for low in range(2):
             edges = {edge for box in area.boxes for edge in box[low::2]} - {-REACH, REACH} or {0}
@@ -708,15 +708,15 @@ class Fallback:
                 points = [(add(across, x), add(down, y)) for x, y in points]
         far = box is not None and not self.as_windows and any(abs(edge) > REACH for point in points for edge in point)
         if not isinstance(shape, Figures) or far:
-            figures = _figures(area & Area(box) if far or box is not None and _endless(area) else area)
+            figures = area_figures(area & Area(box) if far or box is not None and endless(area) else area)
             with self._clip_path(False):
                 self._polygons(figures)
             return
         outline = replace(shape.outline, points=tuple(points))
         scale = (
-            1 if self.as_windows else _scale(pixels_around(bounds(points, IDENTITY)))
+            1 if self.as_windows else finest_scale(pixels_around(bounds(points, IDENTITY)))
         )  # Windows writes whole pixels.
-        self._clip_lines(_Lines.of(outline, IDENTITY, scale), scale)
+        self._clip_lines(Lines.of(outline, IDENTITY, scale), scale)
 
     @contextmanager
     def _scaled(self, scale: int) -> Iterator[None]:
@@ -751,7 +751,7 @@ class Fallback:
 
     def _prepare(self, color: int) -> int:
         """Delete the brush of the last drawing if it has another colour. Returns the colour for GDI."""
-        colour = _colour(color)
+        colour = gdi_color(color)
         if self._brush is not None and self._brush[0] != colour:
             self._forget_brush()
         return colour
@@ -793,13 +793,13 @@ class Fallback:
         """A pattern that is black wherever the colour is painted. It moves from one drawing to the next."""
         if self._pattern is not None:
             return self._pattern[1]
-        level, count = _level(color), self._patterns
+        level, count = pattern_level(color), self._patterns
         if self._moving:
             self._patterns += 1
             rows = (DITHER[(y + 1 + (count >> 3)) % 8] for y in range(8))
         else:
             rows, count = DITHER, 0
-        bits = _halftone(rows, level, count)
+        bits = halftone_bits(rows, level, count)
         pattern = self.gdi.create_dib_pattern_brush(5, 0, BitmapData("dib", HALFTONE + bits))
         self._pattern = level, pattern
         return pattern
@@ -825,9 +825,9 @@ class Fallback:
 
         The colour ``white`` needs no brush of its own.
         """
-        if not _level(color) or not state.clip.area.overlaps(box):
+        if not pattern_level(color) or not state.clip.area.overlaps(box):
             return
-        scale = scale or _scale(box)
+        scale = scale or finest_scale(box)
         inner, draw = shape(scale)
         if isinstance(color, HatchBrush):
             with self._clip(state, box):
@@ -839,7 +839,7 @@ class Fallback:
                 self.gdi.delete_object(hatch)
             return
         colour = self._prepare(color)
-        even = _level(color) == OPAQUE
+        even = pattern_level(color) == OPAQUE
         with self._clip(state, inner if self.as_windows and not even else box):
             if even:
                 with self._scaled(scale):
@@ -849,7 +849,7 @@ class Fallback:
                     draw()
                     self.gdi.select_object(self.brush)
                 return
-            with self._masked(colour, _level(color), inner), self._scaled(scale):
+            with self._masked(colour, pattern_level(color), inner), self._scaled(scale):
                 self.gdi.select_object(self._halftone_brush(color))
                 draw()
                 self.gdi.select_object(self._solid(colour))
@@ -857,7 +857,11 @@ class Fallback:
     def _fill_masked_rectangles(self, color: Paint, state: State, box: Box, scale: int, places: list[Box]) -> None:
         """Upright rectangles need no shape."""
         colour = self._prepare(color)
-        with self._clip(state, box), self._masked(colour, _level(color), box, combined=False), self._scaled(scale):
+        with (
+            self._clip(state, box),
+            self._masked(colour, pattern_level(color), box, combined=False),
+            self._scaled(scale),
+        ):
             self.gdi.select_object(self._halftone_brush(color))
             with self._without_pen():
                 for left, top, right, bottom in places:
@@ -892,7 +896,7 @@ class Fallback:
             if closed:
                 gdi.close_figure()
 
-    def _filled(self, lines: _Lines, parts: int = 1) -> None:
+    def _filled(self, lines: Lines, parts: int = 1) -> None:
         figures = lines.figures()
         with self._fill_mode(lines.outline.winding):
             if lines.outline.curved:
@@ -910,7 +914,7 @@ class Fallback:
         elif len(figures) == 1:
             self.gdi.polygon(figures[0][0])
         else:
-            self.gdi.poly_polygon(tuple(_shut(points) for points, _, _ in figures))
+            self.gdi.poly_polygon(tuple(shut_figure(points) for points, _, _ in figures))
 
     # Pixels
 
@@ -918,18 +922,18 @@ class Fallback:
         """Paint a box of pixels within the clip of a shape."""
         if not state.clip.area.overlaps(box):
             return
-        scale = _scale(box)
-        lines = _Lines.of(outline, matrix, scale)
+        scale = finest_scale(box)
+        lines = Lines.of(outline, matrix, scale)
         with self._clip(state, box):
             if whole := state.clip.area.encloses(box):
                 self.gdi.save_dc()
             self._clip_lines(lines, scale)
-            seen = None if self.as_windows else _cut(lines.boxes(scale), state.clip.area.box)
+            seen = None if self.as_windows else cut_boxes(lines.boxes(scale), state.clip.area.box)
             self._paint(ink, state, lines.pixels(scale), seen)
             if whole:
                 self.gdi.restore_dc(-1)
 
-    def _clip_lines(self, lines: _Lines, scale: int = 1) -> None:
+    def _clip_lines(self, lines: Lines, scale: int = 1) -> None:
         with self._clip_path(lines.outline.winding), self._scaled(scale):
             if lines.outline.curved:
                 self._trace(lines.figures())
@@ -995,7 +999,7 @@ class Fallback:
             box = left + part.left, top + part.top, part.width, part.height
             whole = 0, 0, *part.size
             if part.alpha is not None:
-                self._stretch_evenly(part.size, box, _level(part.alpha << 24), part.colors)
+                self._stretch_evenly(part.size, box, pattern_level(part.alpha << 24), part.colors)
             elif part.mask is None:
                 self.gdi.stretch_dib(*box, *whole, SRCCOPY, 0, part.colors)
             elif part.beyond:  # What is not painted has colours, too, and takes them twice.
@@ -1025,7 +1029,7 @@ class Fallback:
             self.gdi.stretch_dib(*place, 0, 0, *size, SRCCOPY, 0, color_bitmap(rows, image=image))
             return
         if alphas and max(alphas) - min(alphas) < 4:
-            self._stretch_evenly(size, place, _level(max(alphas) << 24), color_bitmap(rows, image=True))
+            self._stretch_evenly(size, place, pattern_level(max(alphas) << 24), color_bitmap(rows, image=True))
             return
         if start is None and self.as_windows:
             raise UnsupportedOperation(
@@ -1042,7 +1046,7 @@ class Fallback:
     def _stretch_evenly(self, size: tuple[int, int], place: Box, level: int, colors: BitmapData) -> None:
         """Pixels that are all as transparent go over the place with XOR twice, and a pattern keeps some in between."""
         count, self._patterns = self._patterns, self._patterns + 1  # It moves from one drawing to the next.
-        bits = _halftone((DITHER[(y + 1 + (count >> 3)) % 8] for y in range(8)), level, count)
+        bits = halftone_bits((DITHER[(y + 1 + (count >> 3)) % 8] for y in range(8)), level, count)
         self.gdi.gdi_comment(MASK_BEGINS)
         self.gdi.stretch_dib(*place, 0, 0, *size, SRCINVERT, 0, colors)
         pattern = self.gdi.create_dib_pattern_brush(5, 0, BitmapData("dib", HALFTONE + bits))
@@ -1057,7 +1061,7 @@ class Fallback:
         """How many strips a gradient along an axis has for each pixel."""
         left, top, right, bottom = box
         size, scale = right - left if source.across else bottom - top, 1
-        while not self.as_windows and scale < _scale(box) and 2 * scale * size <= STRIPS:
+        while not self.as_windows and scale < finest_scale(box) and 2 * scale * size <= STRIPS:
             scale *= 2
         return scale
 
@@ -1084,7 +1088,7 @@ class Fallback:
                 if copied:
                     pixel = copied(pixel)
                 color = int.from_bytes(unpremultiplied(pixel.to_bytes(4, "little")), "little")
-                if _level(color):
+                if pattern_level(color):
                     first, after = at // scale, -(-(at + count) // scale)
                     if source.across:
                         strip, around = (at, top * scale, at + count, bottom * scale), (first, top, after, bottom)
@@ -1102,7 +1106,7 @@ class Fallback:
             return brush.color
         if (
             isinstance(brush, HatchBrush)
-            and _level(brush.foreground) == _level(brush.background) == OPAQUE
+            and pattern_level(brush.foreground) == pattern_level(brush.background) == OPAQUE
             and 8 * brush.style < len(PATTERNS)
         ):
             return brush
@@ -1136,7 +1140,7 @@ class Fallback:
                 elif len(figures.points) > 2 and aliased.drawable(box := bounds(figures.points, matrix)):
 
                     def filled(scale):
-                        lines = _Lines.of(figures, matrix, scale)
+                        lines = Lines.of(figures, matrix, scale)
                         return lines.pixels(scale), lambda: self._filled(lines)
 
                     around = pixels_around(box)
@@ -1165,7 +1169,7 @@ class Fallback:
         if not aliased.drawable(around):
             return
         if not matrix.simple:
-            if len(outlines) > 1 and isinstance(color, int) and _level(color) < OPAQUE:
+            if len(outlines) > 1 and isinstance(color, int) and pattern_level(color) < OPAQUE:
                 for rect in rects:
                     self._fill_rectangles([rect], color, state)
                 return
@@ -1175,8 +1179,8 @@ class Fallback:
                 return
 
             def turned(scale):
-                shapes = [_Lines.of(outline, matrix, scale) for outline in outlines]
-                whole = _Lines(tuple(point for lines in shapes for point in lines.points), outlines[0])
+                shapes = [Lines.of(outline, matrix, scale) for outline in outlines]
+                whole = Lines(tuple(point for lines in shapes for point in lines.points), outlines[0])
                 return whole.pixels(scale), lambda: [self._filled(lines) for lines in shapes]
 
             box = pixels_around(around)
@@ -1194,23 +1198,23 @@ class Fallback:
         box: Box,
         white: int | None = WHITE,
     ) -> None:
-        if not _level(color) or not state.clip.area.overlaps(box):
+        if not pattern_level(color) or not state.clip.area.overlaps(box):
             return
         if isinstance(color, PatternInk):
             with self._clip(state, box):
                 self._paint(color, state, box)
             return
-        scale = _scale(box)
+        scale = finest_scale(box)
         places = []
         for outline in outlines:
-            (left, top), _, (right, bottom), _ = _Lines.of(outline, matrix, scale).points
+            (left, top), _, (right, bottom), _ = Lines.of(outline, matrix, scale).points
             places.append((min(left, right), min(top, bottom), max(left, right), max(top, bottom)))
         self._fill_places(places, color, state, box, scale, white)
 
     def _fill_places(
         self, places: list[Box], color: Paint, state: State, box: Box, scale: int = 1, white: int | None = WHITE
     ) -> None:
-        if _level(color) != OPAQUE:
+        if pattern_level(color) != OPAQUE:
             self._fill_masked_rectangles(color, state, box, scale, places)
             return
 
@@ -1236,14 +1240,14 @@ class Fallback:
         if area.empty:
             return
         color = self._shown(color, state, area.box)
-        if not _level(color) or not state.clip.area.overlaps(area.box):
+        if not pattern_level(color) or not state.clip.area.overlaps(area.box):
             return
         if isinstance(color, PatternInk):
             with self._clip(state, area.box):
                 if whole := state.clip.area.encloses(area.box):
                     self.gdi.save_dc()
                 with self._clip_path(False):
-                    self._polygons(_figures(area))
+                    self._polygons(area_figures(area))
                 self._paint(color, state, area.box)
                 if whole:
                     self.gdi.restore_dc(-1)
@@ -1261,10 +1265,10 @@ class Fallback:
                 fill(hatch := self._hatch(color))
                 self.gdi.delete_object(hatch)
                 return
-            if _level(color) == OPAQUE:
+            if pattern_level(color) == OPAQUE:
                 fill(self.stock(WHITE_BRUSH) if colour == WHITE and not self._made else self._solid(colour))
             else:
-                with self._masked(colour, _level(color), area.box):
+                with self._masked(colour, pattern_level(color), area.box):
                     fill(self._halftone_brush(color))
 
     def _clear(self, record: fixed.Clear, state: State, objects: ObjectTable) -> None:
@@ -1314,19 +1318,19 @@ class Fallback:
         x, y, width, height = bounds(outline.points, matrix)
         box = pixels_around((x - reach, y - reach, width + 2 * reach, height + 2 * reach))
         ink = self._shown(ink, state, box)
-        if not _level(ink) or not state.clip.area.overlaps(box):
+        if not pattern_level(ink) or not state.clip.area.overlaps(box):
             return
         hairline = style.plain_caps and style.hairline(matrix, coordinates.device.dpi_x)
-        opaque_ink = isinstance(ink, int) and _level(ink) == OPAQUE
-        scale = _scale(box)
-        lines = _Lines.of(outline, matrix, scale)
+        opaque_ink = isinstance(ink, int) and pattern_level(ink) == OPAQUE
+        scale = finest_scale(box)
+        lines = Lines.of(outline, matrix, scale)
         if not self.as_windows and not style.inset and lines.dots:
             # GDI draws the caps of a line without a length, and GDI+ nothing.
             parts = [outline.figure(part) for part in outline.figures()]
             outline = sum((part for part in parts if len(set(part.points)) > 1), Outline(winding=outline.winding))
             if not outline.points:
                 return
-            lines = _Lines.of(outline, matrix, scale)
+            lines = Lines.of(outline, matrix, scale)
         # Whether a pen of GDI draws like this one.
         if self.as_windows:
             alike = opaque_ink and self._plain(style)
@@ -1353,7 +1357,7 @@ class Fallback:
             self.gdi.set_miter_limit(int(style.miter_limit))
         with self._clip(state, box, end=end), self._scaled(scale):
             kind = GEOMETRIC_PEN | PEN_CAPS.get(style.start_cap, 0x200) | (0 if thin else PEN_JOINS[style.join])
-            handle = self.gdi.ext_create_pen(kind, max(size, 1), _colour(ink))
+            handle = self.gdi.ext_create_pen(kind, max(size, 1), gdi_color(ink))
             self.gdi.select_object(handle)
             self.gdi.select_object(self.stock(NULL_BRUSH))
             self._stroked(lines)
@@ -1385,8 +1389,8 @@ class Fallback:
         box = pixels_around((x - 2, y - 2, width + 4, height + 4))
         if not state.clip.area.overlaps(box):
             return True
-        scale = _scale(box)
-        lines = _Lines.of(line, matrix, scale)
+        scale = finest_scale(box)
+        lines = Lines.of(line, matrix, scale)
         size = rounded(self._width(style, state) * (_across(matrix) if style.world else 1.0) * scale)
         kind = GEOMETRIC_PEN | PEN_CAPS.get(style.start_cap, 0x200) | PEN_JOINS[LineJoin.BEVEL]
 
@@ -1407,11 +1411,11 @@ class Fallback:
         if isinstance(ink, int):
             self._start()
             with self._clip(state, box):
-                if _level(ink) == OPAQUE or not self._drawn(box):
-                    draw(_colour(on_paper(ink)))
+                if pattern_level(ink) == OPAQUE or not self._drawn(box):
+                    draw(gdi_color(on_paper(ink)))
                 else:  # This is right on white and on black, and not far from it on others.
-                    draw(_colour(on_paper(ink)), MASK_PEN)
-                    draw(_colour(multiplied(ink)), MERGE_PEN)
+                    draw(gdi_color(on_paper(ink)), MASK_PEN)
+                    draw(gdi_color(multiplied(ink)), MERGE_PEN)
             return True
         visible = Area(box) & Area(self.surface)
         if visible.empty:
@@ -1440,7 +1444,7 @@ class Fallback:
                         (y, x, x + 1)
                         for y, row in enumerate(rows, top)
                         for x, pixel in enumerate(row, left)
-                        if _level(pixel)
+                        if pattern_level(pixel)
                     ]
                     if not seen:
                         return True
@@ -1456,7 +1460,7 @@ class Fallback:
             if seen is not None:  # Half a pixel back, as a pixel is within a path if its corner is.
                 places = [
                     (tuple((x * SCALE - SCALE // 2, y * SCALE - SCALE // 2) for x, y in points), *rest)
-                    for points, *rest in _figures(Area.rows(_merged(seen)))
+                    for points, *rest in area_figures(Area.rows(_merged(seen)))
                 ]
                 with self._clip_path(False), self._scaled(SCALE):
                     self._polygons(places)
@@ -1505,22 +1509,22 @@ class Fallback:
         whole = sum(area or (), Outline(winding=True))
         if not whole.points:
             return False
-        if not self.as_windows and _Lines.of(whole, IDENTITY, SCALE).narrow:
+        if not self.as_windows and Lines.of(whole, IDENTITY, SCALE).narrow:
             self._stroke_pixels(outline, style, color, matrix, state)
             return True
         if isinstance(color, PatternInk):
             self._paint_shape(color, state, box, whole, IDENTITY)
             return True
-        if not self.as_windows or isinstance(color, HatchBrush) or _level(color) != OPAQUE:
+        if not self.as_windows or isinstance(color, HatchBrush) or pattern_level(color) != OPAQUE:
 
             def masked(scale):
-                lines = _Lines.of(whole, IDENTITY, scale)
+                lines = Lines.of(whole, IDENTITY, scale)
                 return lines.pixels(scale), lambda: self._filled(lines, 1 if style.inset else 8)
 
             self._fill(color, state, box, masked)
             return True
-        scale = _scale(box)
-        lines = _Lines.of(whole, IDENTITY, scale)
+        scale = finest_scale(box)
+        lines = Lines.of(whole, IDENTITY, scale)
         colour = self._prepare(color)
         with self._clip(state, box, end=end), self._scaled(scale):
             size = rounded(_across(matrix) * scale)
@@ -1562,7 +1566,7 @@ class Fallback:
         ends = style.start_cap == style.end_cap and (style.start_cap in PEN_CAPS or style.start_cap == LineCap.FLAT)
         return (ends or False not in closed) and not (style.inset and True in closed)
 
-    def _stroked(self, lines: _Lines) -> None:
+    def _stroked(self, lines: Lines) -> None:
         figures = lines.figures()
         points, types, closed = figures[0]
         shut = len(figures) == 1 and closed and lines.outline.curved and points[0] != points[-1]
@@ -1571,10 +1575,10 @@ class Fallback:
             if not any(closed for _, _, closed in figures):
                 self.gdi.poly_polyline(every)
             elif self._together(figures):
-                self.gdi.poly_polygon(tuple(_shut(points) if closed else points for points, _, closed in figures))
+                self.gdi.poly_polygon(tuple(shut_figure(points) if closed else points for points, _, closed in figures))
             else:
                 for points, _, closed in figures:
-                    self.gdi.polygon(_shut(points)) if closed else self.gdi.polyline(points)
+                    self.gdi.polygon(shut_figure(points)) if closed else self.gdi.polyline(points)
         elif len(figures) > 1 or len({kind & KIND for kind in types[1:]}) > 1 or shut:
             self._path(figures, shut=shut)
             self.gdi.stroke_path()
@@ -1659,14 +1663,14 @@ class Fallback:
                 continue  # GDI+ draws no such text.
             within = state if boxed.clip.area.encloses(self._ink_box(item, realization)) else boxed
             shown = self._shown(paint, within, cells)
-            if isinstance(shown, int) and (_size(item) < SMALL or not self._drawn(cells)) and _level(shown):
+            if isinstance(shown, int) and (_size(item) < SMALL or not self._drawn(cells)) and pattern_level(shown):
                 shown = on_paper(shown)  # The pixels of a pattern would leave little of thin strokes.
-            if not _level(shown) or not within.clip.area.overlaps(cells):
+            if not pattern_level(shown) or not within.clip.area.overlaps(cells):
                 continue
-            plain = isinstance(shown, int) and _level(shown) == OPAQUE and _fits(family, item.upright)
+            plain = isinstance(shown, int) and pattern_level(shown) == OPAQUE and _fits(family, item.upright)
             shapes = self._other_glyphs(item, run) & inked if plain else inked
             if inked - shapes or not inked:
-                color = _colour(shown)
+                color = gdi_color(shown)
                 edges = tuple(zip(self._texts or cells, cells, strict=True))
                 self._texts = *map(min, edges[:2]), *map(max, edges[2:])
                 shapes = self._run(item, realization, run, points, cells, string, family, color, mode, within, shapes)
@@ -1735,7 +1739,7 @@ class Fallback:
             return
 
         def filled(scale):
-            lines = _Lines.of(outline, matrix, scale)
+            lines = Lines.of(outline, matrix, scale)
             return lines.pixels(scale), lambda: self._filled(lines)
 
         around = pixels_around(box)
@@ -2219,7 +2223,7 @@ def _surface(header: EmfHeader) -> Box:
     return floor(left), floor(top), ceil(right) + 1, ceil(bottom) + 1
 
 
-class _Program:
+class Program:
     """Copies the GDI records of a program, whose objects share the handle table with those of the fallback."""
 
     def __init__(self, fallback: Fallback):
@@ -2401,7 +2405,7 @@ class _Conversion:
             self.images.pixels,
             as_windows,
         )
-        self.program = _Program(self.fallback)
+        self.program = Program(self.fallback)
         self.player.state = State(Coordinates(device=Device.of(header)), clip=Clipping.within(UNLIMITED))
         self.writer = Writer(dual=True)
         self.places = ObjectPlaces()
