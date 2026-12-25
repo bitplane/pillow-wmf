@@ -4,7 +4,7 @@
 ``probe-windows-wmf-conversion.py`` kept it: the records of a few, and the start of the SHA-256 of the records of each,
 without the comments that hold the EMF. The kinds are a screen with MM_ANISOTROPIC (8), one with MM_LOMETRIC (2), and
 a printer. The cases that differ from Windows' are not in it. ``files`` has the same for some of the EMF files of the
-compatibility tests, on the first kind.
+compatibility tests, on the first kind, and ``limits`` for some of ``scripts/wmf_conversion_limits.py``.
 """
 
 import json
@@ -93,6 +93,16 @@ def test_the_records_of_whole_files_are_those_of_windows(fonts, name, digest):
     metafile = Metafile.from_bytes((ROOT / f"test/compatibility/emf/{name}.emf").read_bytes())
     found = wmf.from_emf(metafile, embed=False, as_windows=True, fonts=fonts)
     assert sha256(b"".join(record.to_bytes() for record in found.records)).hexdigest()[:12] == digest
+
+
+def test_far_places_and_clips_that_were_taken_away_are_those_of_windows(load_script):
+    cases = dict(load_script("wmf_conversion_limits.py")["limits"]())
+    different = []
+    for name, digest in NATIVE["limits"].items():
+        found = wmf.from_emf(Metafile.from_bytes(cases[name]), embed=False, as_windows=True)
+        if sha256(b"".join(record.to_bytes() for record in found.records)).hexdigest()[:12] != digest:
+            different.append(name)
+    assert not different
 
 
 @pytest.mark.parametrize("as_windows", [False, True])

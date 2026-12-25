@@ -113,8 +113,7 @@ class _Records:
             super().flood_fill(index, kind, record)
             return
         # Windows doesn't keep it within the frame.
-        fields = ("x", "y", "color", "mode")
-        self.invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
+        self._flood(index, kind, record)
 
     def change_palette(self, index, kind, record):
         """Playback selects the palette that it changes, which Windows doesn't write."""

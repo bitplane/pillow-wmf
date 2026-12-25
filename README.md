@@ -181,4 +181,4 @@ What isn't supported yet is tracked in the
 [Wine Symbol](src/pillow_wmf/fonts/symbol/COPYING.LIB) ·
 [Liberation Sans](src/pillow_wmf/fonts/liberation/LICENSE) ·
 [FOGRA39L profile](src/pillow_wmf/profiles/README.md) ·
-[Thai and Lao word lists](src/pillow_wmf/emfplus/dictionaries/LICENSE)
+[Thai and Lao word lists and the table of similar characters](src/pillow_wmf/emfplus/dictionaries/LICENSE)

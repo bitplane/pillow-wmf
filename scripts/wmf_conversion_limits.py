@@ -134,7 +134,10 @@ def limits():
 
 
 def played():
-    """Letters of the font of the tests, some of them Hebrew ones."""
+    """Letters, some of them Hebrew ones, once in each format.
+
+    The font of the tests has no Hebrew, so that Windows takes one of its own: only the two formats can be compared.
+    """
     lines = [("\u05d0\u05d1A", "read"), ("A\u05d1\u05d0", "drawn")]
     for string, order in lines:
         for options in (0, 0x1000):
