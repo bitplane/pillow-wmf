@@ -101,6 +101,14 @@ def test_an_arc_goes_on_from_where_the_last_line_ended():
     assert off(drawing(draw)) == 0
 
 
+def test_an_arc_before_any_move_starts_at_the_origin_of_the_new_mapping():
+    def draw(dc):
+        dc.set_window_origin(-60, -40)
+        dc.arc_to(100, 20, 200, 80, 100, 50, 200, 50)
+
+    assert off(drawing(draw)) == 0
+
+
 @pytest.mark.parametrize("name", ["rectangle", "round_rect", "ellipse"])
 def test_a_box_no_wider_than_the_pen_inside_of_it_is_only_filled(name):
     box = 30, 40, 200, 45
@@ -122,6 +130,24 @@ def test_a_box_no_wider_than_the_pen_inside_of_it_is_only_filled(name):
 def test_a_figure_is_filled_beside_its_outline(figure, pen, rop2):
     # The outline is placed at whole pixels.
     assert off(outlined(FIGURES[figure], pen, rop2), near=3) < 100
+
+
+@pytest.mark.parametrize("rop2", [XOR_PEN, 11, COPY_PEN])
+@pytest.mark.parametrize("figure", ["line", "arc"])
+def test_what_follows_a_line_goes_on_from_its_end(figure, rop2):
+    def draw(dc):
+        dc.set_rop2(rop2)
+        dc.set_background_mode(1)
+        dc.select_object(dc.ext_create_pen(0x12200, 15, 0x2040FF, 2, 3, ()))
+        if figure == "line":
+            dc.line_to(200, 100)
+        else:
+            dc.arc_to(100, 20, 200, 80, 100, 50, 200, 50)
+        dc.set_rop2(COPY_PEN)
+        dc.select_object(dc.create_pen(0, 0, 0))
+        dc.line_to(60, 200)
+
+    assert off(drawing(draw), near=3) < 5  # The outline is placed at whole pixels.
 
 
 @pytest.mark.parametrize("rop2", [XOR_PEN, COPY_PEN])

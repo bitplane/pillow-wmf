@@ -32,6 +32,7 @@ CURVES = "poly_bezier", "poly_bezier_to", "poly_draw"
 MITERS = 1 << 20  # Limits past this can reach farther than GDI has numbers for.
 DASHES = 24  # Their patterns repeat after this many pixels, or a part of it.
 BOXES = "rectangle", "round_rect", "ellipse"
+LINES = fixed.LineTo, fixed.Arc, variable.Polyline  # The records that draw, but don't fill.
 EXTENDING = "line_to", "polyline_to", "poly_bezier_to", "arc_to", "angle_arc"  # They go on with a pen's dashes.
 
 
@@ -179,7 +180,7 @@ class Figures(Objects):
         return region.offset(left, top)
 
     def _fills(self, start):
-        return any(isinstance(record, DRAWING_RECORDS) for record in self.records[start:])
+        return any(isinstance(each, DRAWING_RECORDS) and not isinstance(each, LINES) for each in self.records[start:])
 
     def _fills_beside(self, start):
         """Whether it shows that GDI fills a figure only beside its outline, and not below it."""
@@ -298,6 +299,10 @@ class Figures(Objects):
         reached = self.as_windows or all(-0x8000 <= value <= 0x7FFF for value in place)
         if not self._state.recording_path and place != self.position and reached:
             self._move(*place)
+
+    def start_position(self):
+        """Playback starts with a MoveTo the logical origin, which follows changes of the mapping."""
+        self._state.move_to(0, 0)
 
     def _start_place(self):
         logical, device = self._state.current.logical, self._state.current.device
