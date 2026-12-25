@@ -406,11 +406,13 @@ case(
     ),
 )(held)
 
-RED_EYE = (ctypes.c_int * 4)(2, 2, 8, 9)
 
-
-class RedEye(ctypes.Structure):
-    _fields_ = [("count", ctypes.c_uint32), ("areas", ctypes.c_void_p)]
+def red_eyes(*areas):
+    """The areas follow the count and the pointer to them, as GDI+ counts both in the size."""
+    data = ctypes.create_string_buffer(16 + 16 * len(areas))
+    places = b"".join(struct.pack("4i", *area) for area in areas)
+    struct.pack_into(f"I4xQ{len(places)}s", data, 0, len(areas), ctypes.addressof(data) + 16, places)
+    return data
 
 
 def identity_table(change):
@@ -436,7 +438,7 @@ ALL_EFFECTS = EFFECTS | {
     "balance": (str(constants.COLOR_BALANCE_EFFECT), integers(30, -20, 40)),
     "curve": (str(constants.COLOR_CURVE_EFFECT), integers(0, 0, 40)),
     "table": (str(constants.COLOR_LOOKUP_TABLE_EFFECT), (ctypes.c_ubyte * 1024)(*TABLE)),
-    "red-eye": (str(constants.RED_EYE_CORRECTION_EFFECT), RedEye(1, ctypes.addressof(RED_EYE))),
+    "red-eye": (str(constants.RED_EYE_CORRECTION_EFFECT), red_eyes((2, 2, 8, 9))),
     "blur-large": (BLUR, (ctypes.c_uint32 * 2)(0x41200000, 1)),
 }
 case(
