@@ -15,7 +15,7 @@ from ..emf.objects import region_rectangles
 from ..emf.recorder import BLACK_PEN, NULL_PEN, Recorder
 from ..emf.records import Record as EmfRecord
 from ..emf.records import record_type as emf_record_type
-from ..gdi import Handle, UnsupportedOperation
+from ..gdi import Handle
 from ..objects import BitmapData, RegionGeometry
 from ..saving import AC_SRC_OVER_ALPHA
 from ..world import MWT_LEFTMULTIPLY
@@ -28,6 +28,8 @@ from .dual_bitmaps import (
     Rows,
     alpha_image,
     color_bitmap,
+    exact_bitmap,
+    halftone_bitmap,
     masked_bitmaps,
     multiplied,
     on_paper,
@@ -35,10 +37,11 @@ from .dual_bitmaps import (
     opaque,
     rgb_image,
 )
-from .dual_compact import blended, half_transparent, pixel_parts, smooth_bitmap
-from .dual_leftovers import KEEP_DESTINATION, Leftovers
+from .dual_compact import blended, half_transparent, pixel_parts
+from .dual_leftovers import KEEP_DESTINATION, WHITE, Leftovers
 from .dual_lines import Lines, area_figures, endless, finest_scale, shut_figure
 from .dual_metafiles import Drawings
+from .dual_refusals import NoRecords
 from .gradients import LinearGradient
 from .image_files import load_image
 from .images import Bitmap
@@ -48,7 +51,7 @@ from .outline import BEZIER, KIND, bounds, path_outline
 from .paths import Path
 from .pixels import PixelSource
 from .regions import Region, RegionNode
-from .single import IDENTITY, add, pixels_around
+from .single import IDENTITY, pixels_around
 from .state import State
 
 WHITE_BRUSH = 0
@@ -76,8 +79,6 @@ PLACING = {
     EmfRecordType.SETWINDOWORGEX: "set_window_origin",
     EmfRecordType.SETWORLDTRANSFORM: "set_world_transform",
 }
-HATCH = bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19)
-HALFTONE = HATCH + b"\0\0\0\0\xff\xff\xff\0"
 OPAQUE = 64
 PAPER = 0xFFFFFFFF
 SRCPAINT, SRCAND, SRCINVERT = 0x00EE0086, 0x008800C6, 0x00660046
@@ -97,11 +98,6 @@ def pattern_level(color: Paint) -> int:
     if not isinstance(color, int):
         return OPAQUE
     return (color >> 24) + 2 >> 2
-
-
-def halftone_bits(rows: Iterable[Iterable[int]], level: int, start: int) -> bytes:
-    """The bits of a pattern that is black in as many of its 64 pixels as a level has."""
-    return b"".join(bytes((sum((row[(x + start) % 8] >= level) << 7 - x for x in range(8)), 0, 0, 0)) for row in rows)
 
 
 def follow(gdi: Recorder, record: EmfRecord) -> None:
@@ -219,6 +215,15 @@ class Canvas:
         yield
         self.gdi.restore_dc(-1)
 
+    @contextmanager
+    def _saved(self, state: State, box: Box) -> Iterator[None]:
+        """Save the device context for one more clip in a box, unless ``_clip`` has done so."""
+        if whole := state.clip.area.encloses(box):
+            self.gdi.save_dc()
+        yield
+        if whole:
+            self.gdi.restore_dc(-1)
+
     def _limit(self, area: Area, shape: Shape | None, box: Box | None = None) -> None:
         """Clip to an area, by its path if it is that of only one, or by its pixels.
 
@@ -235,9 +240,7 @@ class Canvas:
             return
         points = []
         if isinstance(shape, Figures):
-            points = shape.matrix.transform(shape.outline.points)
-            for across, down in shape.moves:
-                points = [(add(across, x), add(down, y)) for x, y in points]
+            points = shape.points()
         far = box is not None and not self.as_windows and any(abs(edge) > REACH for point in points for edge in point)
         if not isinstance(shape, Figures) or far:
             figures = area_figures(area & Area(box) if far or box is not None and endless(area) else area)
@@ -297,6 +300,10 @@ class Canvas:
         if self._brush is None:
             self._brush, self._made = (colour, self.gdi.create_brush(0, colour, 0)), True
         return self._brush[1]
+
+    def _solid_or_white(self, colour: int, white: int | None = WHITE) -> Handle:
+        """The brush of a colour, for which ``white`` has that of the system until GDI+ makes the first one."""
+        return self.stock(WHITE_BRUSH) if colour == white and not self._made else self._solid(colour)
 
     # Figures
 
@@ -385,7 +392,7 @@ class Canvas:
         for left, top, right, bottom in places:
             if left < right and top < bottom:
                 place = left, top, right - left, bottom - top
-                self._mix((1, 1), place, smooth_bitmap(rgb_image([(color,)])), color >> 24)
+                self._mix((1, 1), place, exact_bitmap(rgb_image([(color,)])), color >> 24)
         if clip is not None:
             self.gdi.restore_dc(-1)
 
@@ -405,6 +412,12 @@ class Canvas:
         self._mix(size, (x, y, width, height), colors, alpha)
 
     # Pixels
+
+    def _shown_rows(self, rows: Rows, state: State, box: Box) -> Rows:
+        """The pixels of an image as they are drawn, which a window has without their opacity if they are copied."""
+        if copied := self._copied(state, box):
+            return [tuple(copied(multiplied(pixel)) for pixel in row) for row in rows]
+        return rows
 
     @staticmethod
     def _prepared(ink: PatternInk, box: Box) -> bool:
@@ -462,7 +475,8 @@ class Canvas:
             self._blend_pixels(rows, place, image=image)
             return
         self.gdi.set_stretch_mode(HALFTONE_MODE)
-        self.gdi.set_stretch_mode(HALFTONE_MODE)
+        if self.as_windows:  # GDI+ sets it twice.
+            self.gdi.set_stretch_mode(HALFTONE_MODE)
         alphas = {pixel >> 24 for row in rows for pixel in row} if image else ()
         if alphas and min(alphas) >= 252 or opaque(rows):  # GDI+ takes a little less for all.
             self.gdi.stretch_dib(*place, 0, 0, *size, SRCCOPY, 0, color_bitmap(rows, image=image))
@@ -471,9 +485,7 @@ class Canvas:
             self._stretch_evenly(size, place, pattern_level(max(alphas) << 24), color_bitmap(rows, image=True))
             return
         if start is None and self.as_windows:
-            raise UnsupportedOperation(
-                "No GDI records for a dual file yet: the dither of a cut image that GDI+ mirrors or turns"
-            )
+            raise NoRecords("the dither of a cut image that GDI+ mirrors or turns")
         self._stretch_masked(*masked_bitmaps(rows, image=image, start=start or (0, 0)), place, size)
 
     def _stretch_masked(self, mask: BitmapData, colors: BitmapData, place: Box, size: tuple[int, int]) -> None:
@@ -485,10 +497,10 @@ class Canvas:
     def _stretch_evenly(self, size: tuple[int, int], place: Box, level: int, colors: BitmapData) -> None:
         """Pixels that are all as transparent go over the place with XOR twice, and a pattern keeps some in between."""
         count, self._patterns = self._patterns, self._patterns + 1  # It moves from one drawing to the next.
-        bits = halftone_bits((DITHER[(y + 1 + (count >> 3)) % 8] for y in range(8)), level, count)
+        rows = (DITHER[(y + 1 + (count >> 3)) % 8] for y in range(8))
         self.gdi.gdi_comment(MASK_BEGINS)
         self.gdi.stretch_dib(*place, 0, 0, *size, SRCINVERT, 0, colors)
-        pattern = self.gdi.create_dib_pattern_brush(5, 0, BitmapData("dib", HALFTONE + bits))
+        pattern = self.gdi.create_dib_pattern_brush(5, 0, halftone_bitmap(rows, level, count))
         self.gdi.select_object(pattern)
         self.gdi.pat_blt(*place, MASKED_BRUSH)
         self.gdi.select_object(self.brush)

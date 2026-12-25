@@ -1,6 +1,6 @@
 """The GDI records of text in dual files."""
 
-from collections.abc import Callable, Iterator, Sequence, Set
+from collections.abc import Callable, Iterable, Iterator, Sequence, Set
 from contextlib import contextmanager, nullcontext
 from dataclasses import astuple, dataclass, replace
 from functools import partial
@@ -145,6 +145,24 @@ class _Written:
 MadeFont = tuple[tuple[FontRequest, float | None], Handle]
 
 
+def _corners(matrix: Matrix, origin: PointF, across: PointF, up: PointF) -> list[PointF]:
+    """The corners of a part of a glyph that stands at a pixel, from its design units."""
+    x, y = origin
+    return [(x + a * matrix.m11 - u * matrix.m21, y + a * matrix.m12 - u * matrix.m22) for a in across for u in up]
+
+
+def _pixels_of(points: Iterable[PointF]) -> Box:
+    (left, right), (top, bottom) = ((min(edges), max(edges)) for edges in zip(*points, strict=True))
+    return pixels_around((left, top, right - left, bottom - top))
+
+
+def _origins(text: Text, realization: Realization) -> list[PointF]:
+    """The pixels where GDI+ draws the glyphs of a text."""
+    if realization.source is None:
+        return text.stage.matrix.transform(text.world_origins(realization))
+    return text.origins(realization)
+
+
 class Texts(Strokes):
     """Draws text with the fonts of GDI, and as shapes where those have other glyphs."""
 
@@ -180,8 +198,7 @@ class Texts(Strokes):
             self._font = self._fonts.pop()
 
     def _text(self, record: drawing.DrawString | drawing.DrawDriverString, state: State, objects: ObjectTable) -> None:
-        brush = SolidBrush(record.brush) if getattr(record, "color_brush", False) else objects.get(record.brush, Brush)
-        if brush is None or (font := objects.get(record.font, Font)) is None:
+        if (brush := objects.brush(record)) is None or (font := objects.get(record.font, Font)) is None:
             return
         if not self.as_windows and self._transparent(brush):
             return
@@ -340,36 +357,31 @@ class Texts(Strokes):
         matrix, metrics = _along(text), text.face.design_metrics
         beside = text.face.units_per_em / 6 if characters else 0
         corners = [
-            (x + across * matrix.m11 + down * matrix.m21, y + across * matrix.m12 + down * matrix.m22)
-            for index, (x, y) in zip(glyphs, points, strict=True)
-            for across in (-beside, text.drawn_design_advance(index) + beside)
-            for down in (-metrics.ascent, metrics.descent)
+            corner
+            for index, point in zip(glyphs, points, strict=True)
+            for corner in _corners(
+                matrix,
+                point,
+                (-beside, text.drawn_design_advance(index) + beside),
+                (metrics.ascent, -metrics.descent),
+            )
         ]
-        (left, right), (top, bottom) = ((min(edges), max(edges)) for edges in zip(*corners, strict=True))
-        return pixels_around((left, top, right - left, bottom - top))
+        return _pixels_of(corners)
 
     @staticmethod
     def _ink_box(text: Text, realization: Realization) -> Box:
         """The pixels that the ink of glyphs can reach."""
         matrix, face = text.turned, text.face
-        if realization.source is None:
-            points = text.stage.matrix.transform(text.world_origins(realization))
-        else:
-            points = text.origins(realization)
+        points = _origins(text, realization)
         corners = []
-        for index, (x, y) in zip(text.glyphs, points, strict=True):
+        for index, point in zip(text.glyphs, points, strict=True):
             if index in face.ink_spans:
                 (left, right), (bottom, top) = face.ink_spans[index], face.ink_heights[index]
                 more = (
                     face.units_per_em / 40 * text.bold + 0.34 * max(map(abs, (left, right, bottom, top))) * text.italic
                 )
-                corners += [
-                    (x + across * matrix.m11 - up * matrix.m21, y + across * matrix.m12 - up * matrix.m22)
-                    for across in (left - more, right + more)
-                    for up in (bottom - more, top + more)
-                ]
-        (left, right), (top, bottom) = ((min(edges), max(edges)) for edges in zip(*corners or [(0, 0)], strict=True))
-        return pixels_around((left, top, right - left, bottom - top))
+                corners += _corners(matrix, point, (left - more, right + more), (bottom - more, top + more))
+        return _pixels_of(corners or [(0, 0)])
 
     @staticmethod
     def _recorded_box(text: Text, points: Sequence[PointF]) -> Box:
@@ -382,11 +394,10 @@ class Texts(Strokes):
             whole = text.stage.matrix.times(text.size / face.units_per_em)
             matrix = Matrix(whole.m11, whole.m12, whole.m21, whole.m22)
         corners = [
-            (x + across * matrix.m11 - up * matrix.m21, y + across * matrix.m12 - up * matrix.m22)
-            for index, (x, y) in zip(text.glyphs, points, strict=False)
+            corner
+            for index, point in zip(text.glyphs, points, strict=False)
             if index in face.ink_spans
-            for across in face.ink_spans[index]
-            for up in face.ink_heights[index]
+            for corner in _corners(matrix, point, face.ink_spans[index], face.ink_heights[index])
         ]
         (left, right), (top, bottom) = ((min(edges), max(edges)) for edges in zip(*corners or points, strict=True))
         return rounded(left), rounded(top), rounded(right), rounded(bottom)
@@ -394,10 +405,7 @@ class Texts(Strokes):
     @staticmethod
     def _drawn_origins(text: Text, realization: Realization, place: Matrix | None) -> dict[int, PointF]:
         """Where the glyphs of a string begin that GDI+ draws, by their places in its run."""
-        if realization.source is None:
-            points = text.stage.matrix.transform(text.world_origins(realization))
-        else:
-            points = text.origins(realization)
+        points = _origins(text, realization)
         if place is not None:
             points = place.inverse().transform(points)
         return dict(zip(text.shown, points, strict=True))

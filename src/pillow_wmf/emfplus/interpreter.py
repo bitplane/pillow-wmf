@@ -13,7 +13,7 @@ from ..emf.variable import Comment
 from ..playback import Omissions
 from . import fixed, system
 from .areas import Area
-from .brushes import Brush, SolidBrush
+from .brushes import Brush
 from .constants import RecordType, SmoothingMode
 from .coordinates import Coordinates
 from .encodings import ClipRects
@@ -110,9 +110,7 @@ class Interpreter:
         self.omissions.omit(index, EmfRecordType.COMMENT, f"EMF+ {record.kind.name}: {reason}")
 
     def brush(self, record: Record) -> Brush | None:
-        if getattr(record, "color_brush", False):
-            return SolidBrush(record.brush)
-        return self.objects.get(record.brush, Brush)
+        return self.objects.brush(record)
 
     # The parts of the state that a record changes
 
