@@ -158,7 +158,7 @@ def blended(rows: Rows, place: tuple[int, int], *, image: bool) -> tuple[tuple[i
         rows = colors_of(rows, image=image)
         colors, small = bitmap_of(rows, image=image), rgb_image(rows)
     else:
-        colors, small = None, _multiplied_image(mapped(multiplied, rows) if image else rows)
+        colors, small = None, multiplied_image(mapped(multiplied, rows) if image else rows)
     if fewer != size:
         small, size, colors = small.resize(fewer, Image.Resampling.BOX), fewer, None
     if size[0] * size[1] >= SMALL:
@@ -170,7 +170,7 @@ def blended(rows: Rows, place: tuple[int, int], *, image: bool) -> tuple[tuple[i
     return size, exact_bitmap(small), None
 
 
-def _multiplied_image(rows: Rows) -> Image.Image:
+def multiplied_image(rows: Rows) -> Image.Image:
     return Image.frombytes("RGBa", (len(rows[0]), len(rows)), as_bytes(rows), "raw", "BGRa")
 
 

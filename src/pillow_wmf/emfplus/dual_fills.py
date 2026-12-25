@@ -74,12 +74,14 @@ class Fills(Canvas):
         if combined:
             self.gdi.set_rop2(MASK_PEN)
         self.gdi.set_text_color(self.kept.paper)
-        yield
-        self.gdi.set_text_color(self.kept.text)
-        if combined:
-            self.gdi.set_rop2(COPY_PEN)
-        self.gdi.pat_blt(*place, XOR_BRUSH)
-        self.gdi.select_object(self.brush)
+        try:
+            yield
+        finally:
+            self.gdi.set_text_color(self.kept.text)
+            if combined:
+                self.gdi.set_rop2(COPY_PEN)
+            self.gdi.pat_blt(*place, XOR_BRUSH)
+            self.gdi.select_object(self.brush)
 
     def _halftone_brush(self, color: int) -> Handle:
         """A pattern that is black wherever the colour is painted. It moves from one drawing to the next."""
@@ -356,7 +358,7 @@ class Fills(Canvas):
         # In a metafile that is drawn as an image, Windows fills as far as the device goes.
         far = (0, 0, *self.gdi.device.pixels) if self.as_windows and self.within else self.surface
         try:
-            area = region_area(region, state.coordinates.matrix, UNLIMITED.box) & Area(far)
+            area = region_area(region, state.coordinates.matrix, far) & Area(far)
         except UnknownNode:
             return
         self._fill_area(area, color, state)

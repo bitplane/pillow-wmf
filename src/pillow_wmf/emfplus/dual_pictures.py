@@ -12,12 +12,14 @@ from . import drawing
 from .areas import Area, Box
 from .constants import CombineMode, UnitType, WrapMode
 from .coordinates import SHIFTED
+from .dual_bitmaps import as_bytes, exact_bitmap
 from .dual_canvas import Canvas
+from .dual_compact import multiplied_image
 from .dual_images import (
     cut_axis,
     dither_start,
     enlarged_visibly,
-    image_rows,
+    image_cells,
     parallelogram,
     same_size,
     shape_region,
@@ -38,6 +40,7 @@ from .pixels import PixelSource
 from .png_files import write_png
 from .records import Record
 from .red_eye import Memory
+from .row_sums import within_alpha
 from .single import IDENTITY, Matrix, PointF, add, pixel_edge, pixels_around, rounded, sub
 from .state import State
 from .table import ObjectTable
@@ -226,7 +229,7 @@ class Pictures(Canvas):
         )
         if visible.empty:
             return False
-        rows = image_rows(
+        cells = image_cells(
             source,
             record.source,
             destination(record),
@@ -236,12 +239,19 @@ class Pictures(Canvas):
             interpolation=state.interpolation,
             attributes=attributes,
         )
-        rows = self._shown_rows(rows, state, visible.box)
+        if copied := self._copied(state, visible.box):
+            rows = cells.copied_rows(copied)
+        else:
+            rows = cells.straight_rows()
         if not any(pixel >> 26 for row in rows for pixel in row):  # GDI+ takes less for nothing.
             return False
         left, top, right, bottom = visible.box
         with self._clip(state, visible.box):
-            self._draw_pixels(rows, left, top, image=True)
+            if not copied and within_alpha(data := as_bytes(cells.rows)) != data:
+                size = right - left, bottom - top
+                self._mix(size, (left, top, *size), exact_bitmap(multiplied_image(cells.rows)), None)
+            else:
+                self._draw_pixels(rows, left, top, image=True)
         return True
 
     def _turned_image(

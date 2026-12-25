@@ -18,6 +18,7 @@ from emfplus_dual_cases import (
     EFFECTS,
     GRAY,
     GREEN,
+    LEFT,
     OUTSIDE,
     PIXEL,
     POINT,
@@ -43,6 +44,10 @@ RECORDED = Path("emfplus-dual")
 IMAGES = RECORDED / "images"
 UPRIGHT = 0.5, 0.0, 0.0, 0.5, 10.0, 12.0
 WHOLE = 0.0, 0.0, 128.0, 128.0
+REMAINS = (
+    *("map-8-far", "window", "clip", "clip-meta", "rop", "modes", "filling", "origin", "layout", "advanced", "world"),
+    *("saved", "path", "all", "adjusted"),
+)
 LARGEST = 30000
 
 
@@ -404,6 +409,13 @@ case(
             "emfplus-get-dc-offset",
         )
     ),
+)(held)
+
+# What programs left behind within them
+case(
+    "remains",
+    *({"name": f"left-{list(LEFT).index(what)}-only"} for what in REMAINS),
+    *({"name": f"program-{number}-only"} for number in (1, 3, 5)),
 )(held)
 
 
