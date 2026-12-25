@@ -44,7 +44,7 @@ from pillow_wmf.emfplus.constants import (
     WrapMode,
 )
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
-from pillow_wmf.emfplus.dual import Fallback
+from pillow_wmf.emfplus.dual import Fallback, frame_pixels
 from pillow_wmf.emfplus.dual_bitmaps import color_bitmap, masked_bitmaps
 from pillow_wmf.emfplus.dual_images import cut_axis
 from pillow_wmf.emfplus.dual_leftovers import KEEP_DESTINATION
@@ -353,6 +353,10 @@ def test_the_closing_transfer_after_a_changed_state_is_written_once():
     assert kinds.count(emf.fixed.SetICMMode) == 2  # For the rectangle and for the transfer.
     assert kinds.count(emf.fixed.SaveDC) == kinds.count(emf.fixed.RestoreDC) == 2
     assert kinds.count(emf.bitmaps.BitBlt) == 1
+
+
+def test_a_frame_that_ends_at_a_whole_pixel_reaches_no_further():
+    assert frame_pixels((0, 0, 3220, 3220), (1000, 1000), (200, 200)) == (0, 0, 162, 162)  # The last one included.
 
 
 def test_a_recorder_makes_both_drawings():

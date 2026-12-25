@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, fields, replace
 from functools import wraps
 from inspect import signature
-from math import ceil, floor, isfinite
+from math import isfinite
 from operator import attrgetter
 
 from ..arguments import Check, group, instance, integer, located, number, octets, optional, several
@@ -53,6 +53,7 @@ from .constants import (
 from .coordinates import Coordinates, Device
 from .drawn_bounds import advanced_positions, image_bounds, region_bounds, shape_bounds, text_bounds, whole
 from .dual import dual as with_fallback
+from .dual import frame_pixels
 from .dual_canvas import follow
 from .dual_leftovers import KEEP_DESTINATION, Leftovers
 from .effects import Effect
@@ -624,12 +625,7 @@ class Recorder:
         """The pixels of the frame, or of the device, where regions end."""
         if self._frame is None:
             return 0, 0, *self.device.pixels
-        axes = zip(self.device.pixels, self.device.millimetres, strict=True)
-        across, down = ((pixels, 100 * size) for pixels, size in axes)
-        left, top, right, bottom = (
-            edge * pixels / size for edge, (pixels, size) in zip(self._frame, (across, down) * 2, strict=True)
-        )
-        return floor(left), floor(top), ceil(right) + 1, ceil(bottom) + 1
+        return frame_pixels(self._frame, self.device.pixels, self.device.millimetres)
 
     # Images
 

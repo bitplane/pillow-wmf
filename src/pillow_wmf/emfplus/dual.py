@@ -18,7 +18,6 @@ from math import ceil, floor
 from ..binary import Limits
 from ..emf import Metafile
 from ..emf import RecordType as EmfRecordType
-from ..emf.file import Header as EmfHeader
 from ..emf.fixed import RestoreDC
 from ..emf.recorder import BLACK_PEN, Recorder
 from ..emf.records import record_type as emf_record_type
@@ -220,11 +219,10 @@ class Fallback(Texts, Pictures):
     }
 
 
-def _surface(header: EmfHeader) -> Box:
-    """The pixels that the picture frame reaches."""
+def frame_pixels(frame: Box, pixels: tuple[int, int], millimetres: tuple[int, int]) -> Box:
+    """The pixels that a picture frame reaches on a device of that size."""
     left, top, right, bottom = (
-        edge / 100 * pixels / size
-        for edge, pixels, size in zip(header.frame, header.device * 2, header.millimetres * 2, strict=True)
+        edge * count / (100 * size) for edge, count, size in zip(frame, pixels * 2, millimetres * 2, strict=True)
     )
     return floor(left), floor(top), ceil(right) + 1, ceil(bottom) + 1
 
@@ -279,7 +277,7 @@ class _Conversion:
         self.images = ImagePainter(self.player.graphics, recorded_image)
         self.fallback = Fallback(
             self.recorder,
-            _surface(source),
+            frame_pixels(source.frame, source.device, source.millimetres),
             self.player.graphics.text,
             self.images.pixels,
             as_windows,
@@ -444,7 +442,7 @@ class _Conversion:
     def _draw_metafile(self, record: drawing.DrawImage | drawing.DrawImagePoints, image: MetafileImage) -> None:
         player = self.player
         if self.flat is None or image.data in self.flat:
-            box = (player.state.clip.area & Area(_surface(self.source.header))).box
+            box = (player.state.clip.area & Area(self.fallback.surface)).box
             if box[0] < box[2] and box[1] < box[3]:
                 rows = metafile_rows(record, image, player, box)
                 self.writer.gdi(*self.fallback.draw_rows(rows, player.state, box))
