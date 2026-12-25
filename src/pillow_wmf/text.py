@@ -235,6 +235,18 @@ class _Unavailable(Exception):
         self.substitute, self.reason = substitute, reason
 
 
+class Relations:
+    """What fonts are to each other in their families, by what each is a member of."""
+
+    def __init__(self, faces: Iterable):
+        self.weights: dict[tuple, set[int]] = {}
+        self.alike: dict[tuple, dict] = {}
+        for face in faces:
+            self.weights.setdefault(face.member.group, set()).add(face.member.weight)
+            alike = self.alike.setdefault((face.family.casefold(), face.member.family), {})
+            alike.setdefault((face.member, face.italic), face)
+
+
 class FontCollection:
     """Supplied faces and explicit aliases; never discover faces.
 
@@ -836,31 +848,19 @@ class FontCollection:
         faces, others = _listed(tuple(faces))
         carrying._faces, carrying._others = self._faces | faces, (*others, *self._others)
         families = {family for family, _, _ in faces}
-        for known in "_weights", "_alike":
-            vars(carrying).pop(known, None)
+        vars(carrying).pop("_relations", None)
         carrying.aliases = {name: target for name, target in self.aliases.items() if name not in families}
         return carrying
 
-    def _listed_faces(self) -> Iterable:
-        """What has a member of a family. DirectWrite lists no default design beside named styles."""
+    @cached_property
+    def _relations(self) -> Relations:
+        # DirectWrite lists no default design beside named styles.
         faces = (*self._faces.values(), *self._others)
-        return (face for face in faces if face.outline and not getattr(face, "styles", ()))
+        return Relations(face for face in faces if face.outline and not getattr(face, "styles", ()))
 
-    @cached_property
-    def _weights(self) -> dict[tuple, set[int]]:
-        weights = {}
-        for face in self._listed_faces():
-            weights.setdefault(face.member.group, set()).add(face.member.weight)
-        return weights
-
-    @cached_property
-    def _alike(self) -> dict[tuple, dict]:
-        alike = {}
-        for face in self._listed_faces():
-            alike.setdefault((face.family.casefold(), face.member.family), {}).setdefault(
-                (face.member, face.italic), face
-            )
-        return alike
+    def _related(self, member: Member) -> Relations:
+        """The relations of the fonts among which are all those of the member's family."""
+        return self._relations
 
     def heaviest(self, member: Member) -> int:
         """The greatest weight that a family has in the width and slope of one of its fonts."""
@@ -868,11 +868,11 @@ class FontCollection:
 
     def weights(self, member: Member, slope: int) -> Collection[int]:
         """The weights that a family has in the width of one of its fonts and in a slope."""
-        return self._weights.get(replace(member, slope=slope).group, (0,))
+        return self._related(member).weights.get(replace(member, slope=slope).group, (0,))
 
     def alike(self, face: FontFace) -> dict:
         """The fonts that have the name and the family of one, by what they are in it and whether GDI has them as italic."""
-        found = self._alike.get((face.family.casefold(), face.member.family), {})
+        found = self._related(face.member).alike.get((face.family.casefold(), face.member.family), {})
         return found | {(face.member, face.italic): face}
 
     def face_alike(self, face: FontFace, kind: tuple[Member, bool]) -> FontFace:
