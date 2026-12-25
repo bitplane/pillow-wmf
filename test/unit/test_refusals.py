@@ -131,11 +131,6 @@ REFUSALS = {
         "_Metafiles.shared",
         "recolor: a colour of a palette or a flood that would have to change in another way for each kind",
     ): "caller choice: the same change for every kind; one entry of a palette cannot have two colours",
-    (
-        "emfplus/recolor.py",
-        "_Metafiles.check_palette",
-        "recolor: colours of a palette that are chosen before the file selects its own",
-    ): "caller choice: a metafile that selects its palette first; the entry would name another colour by then",
     ("emfplus/dual.py", "Fallback.draw", "EMF+ {}"): "structural: every record that draws has a method of its own",
     (
         "emfplus/recorder.py",

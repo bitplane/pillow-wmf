@@ -31,12 +31,12 @@ from pillow_wmf.emfplus.stream import Payload, assemble
 from pillow_wmf.emfplus.system import Object
 from pillow_wmf.emfplus.validation import file_header
 from pillow_wmf.gdi import UnsupportedOperation
-from pillow_wmf.objects import BitmapData, PaletteEntries
+from pillow_wmf.objects import BitmapData, PaletteEntries, PaletteUpdate
 from pillow_wmf.wmf.embedded import is_chunk
 from pillow_wmf.wmf.file import PlaceableHeader
 
 RECORDINGS = FilePath(__file__).resolve().parent / "recordings" / "recolor"
-PATCOPY, SRCAND = 0x00F00021, 0x008800C6
+PATCOPY, SRCAND, SRCPAINT = 0x00F00021, 0x008800C6, 0x00EE0086
 COMPATIBILITY = FilePath(__file__).resolve().parents[2] / "compatibility"
 GRAY = (0.3, 0.3, 0.3, 0, 0, 0.6, 0.6, 0.6, 0, 0, 0.1, 0.1, 0.1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1)
 # The channels change places, so nothing is rounded. Black and white stay.
@@ -201,7 +201,6 @@ def test_a_metafile_is_drawn_for_gdi_as_by_windows(name):
         "emfplus-images-large-metafiles.emf",
         "emf-nested-state-unit.emf",
         "pie-wide-collapsed.wmf",
-        "usage-colorrefs.wmf",
         # Bitmaps of every kind that GDI reads.
         "bitmap16-bit_blt-embedded-depth-rop-atlas.wmf",
         "core-dib-pattern-brushes.wmf",
@@ -217,15 +216,119 @@ def test_the_picture_of_a_metafile_has_its_new_colors(name):
     assert expected.tobytes() == picture(file_of(change.image(image))).tobytes()
 
 
-def test_bitmaps_with_indexes_of_the_selected_palette_have_its_new_colors_in_an_image():
-    image, change = fixture("emf-palette-sources-unit.emf"), Recoloring(matrix=TURN)
-    pictures = []
-    for recolor in None, change:
-        recorder = Recorder(frame=(0, 0, 3000, 3000), dual=True)
-        recorder.draw_image(image, (0, 0, 100, 100), recolor=recolor)
-        pictures.append(picture(recorder.to_bytes(), (100, 100), playback="gdi"))
-    old, new = pictures
-    assert recolored(old, change).tobytes() == new.tobytes() != old.tobytes()
+# GDI+ gives GDI the bitmaps of a WMF with colours in place of indexes, but still says that they are indexes.
+READ_INDEXES = ("gdi+",)
+
+
+def check_in_a_drawing(image, change, playbacks=("gdi", "gdi+")):
+    """That GDI+ draws the image with the new colours of what it draws without."""
+    for playback in playbacks:
+        pictures = []
+        for recolor in None, change:
+            recorder = Recorder(frame=(0, 0, 3000, 3000), dual=True)
+            recorder.draw_image(image, (0, 0, 100, 100), recolor=recolor)
+            page = render(recorder.to_bytes(), (100, 100), playback=playback)
+            pictures.append((page.convert("RGB"), page.info.get("wmf_alpha")))
+        (old, _), (new, _) = pictures
+        assert recolored(old, change).tobytes() == new.tobytes() != old.tobytes(), playback
+
+
+@pytest.mark.parametrize("name", ["emf-palette-sources-unit.emf", "palette-state-1-brush.wmf", "usage-colorrefs.wmf"])
+def test_indexes_of_a_palette_have_its_new_colors_in_an_image(name):
+    check_in_a_drawing(
+        fixture(name), Recoloring(matrix=TURN), READ_INDEXES if name.endswith(".wmf") else ("gdi", "gdi+")
+    )
+
+
+def index_bitmap(*entries):
+    """One of a row, a pixel for each entry."""
+    header = pack("<IiiHHIIiiII", 40, len(entries), 1, 1, 8, 0, 0, 0, 0, len(entries), 0)
+    bits = bytes(range(len(entries))) + bytes(-len(entries) % 4)
+    return BitmapData("dib", header + pack(f"<{len(entries)}H", *entries) + bits)
+
+
+def draw_with_palettes(recorder, stock):
+    """Cells with colours of palettes that are chosen, changed, deleted and restored."""
+    recorder.set_stretch_mode(3)
+    cells = iter([(x, y) for y in range(0, 100, 10) for x in range(0, 100, 10)])
+
+    def cell():
+        recorder.pat_blt(*next(cells), 10, 10, PATCOPY)
+
+    def choose(entry):
+        recorder.select_object(recorder.create_brush(0, 0x01000000 | entry, 0))
+
+    def draw(*entries):
+        for entry in entries:
+            choose(entry)
+            cell()
+        x, y = next(cells)
+        recorder.stretch_dib(x, y, len(entries), 1, 0, 0, len(entries), 1, SRCCOPY, 1, index_bitmap(*entries))
+
+    choose(1)
+    first, second = (
+        recorder.create_palette(PaletteEntries(tuple((*color, 0) for color in colors)))
+        for colors in (((200, 10, 60), (30, 180, 90)), ((90, 40, 210), (220, 200, 20), (10, 150, 170)))
+    )
+    recorder.select_palette(first)
+    cell()
+    draw(0, 1, 5, 300)
+    recorder.resize_palette(6)
+    draw(1, 5)
+    recorder.set_palette_entries(PaletteUpdate(1, ((250, 120, 30, 0), (70, 80, 90, 0))))
+    draw(1, 2)
+    recorder.save_dc()
+    recorder.select_palette(second)
+    draw(0, 2, 5)
+    recorder.restore_dc(-1)
+    cell()
+    draw(0, 2, 5)
+    recorder.select_palette(second)
+    recorder.delete_object(first)
+    recorder.select_palette(recorder.create_palette(PaletteEntries(((140, 160, 240, 0),))))
+    draw(0, 1)
+    choose(0)
+    if stock:
+        recorder.select_palette(recorder.get_stock_object(15))
+        cell()
+        draw(1, 4, 15, 40)
+
+
+@pytest.mark.parametrize("matrix", [TURN, LIGHTER], ids=["turn", "lighter"])
+@pytest.mark.parametrize("kind", ["emf", "comment", "wmf"])
+def test_colors_of_palettes_are_the_new_ones_of_what_they_were(kind, matrix):
+    recorder = (wmf if kind == "wmf" else emf).Recorder()
+    if kind == "wmf":
+        recorder.set_window_origin(0, 0)
+        recorder.set_window_extent(100, 100)
+    draw_with_palettes(recorder, kind != "wmf")
+    data = recorder.to_bytes()
+    if kind == "comment":
+        recorder = emf.Recorder()
+        recorder.select_object(recorder.create_brush(0, 0x40C0E0, 0))
+        recorder.pat_blt(0, 0, 100, 100, PATCOPY)
+        head = pack("<II4iI", CommentIdentifier.PUBLIC, PublicComment.MULTIFORMATS, 0, 0, 99, 99, 1)
+        recorder.gdi_comment(head + pack("<4I", 0x464D4520, 0x10000, len(data), 44) + data)
+        data = recorder.to_bytes()
+    image, change = metafile_image(data), Recoloring(matrix=matrix)
+    check_in_a_drawing(image, change, READ_INDEXES if kind == "wmf" else ("gdi", "gdi+"))
+
+
+@pytest.mark.parametrize("rop", [SRCCOPY, SRCAND, SRCPAINT])
+def test_a_black_and_white_bitmap_of_a_wmf_takes_the_colors_of_the_default_palette(rop):
+    recorder = wmf.Recorder()
+    recorder.set_window_origin(0, 0)
+    recorder.set_window_extent(100, 100)
+    recorder.select_object(recorder.create_brush(0, 0x40C0E0, 0))
+    recorder.pat_blt(0, 0, 100, 100, PATCOPY)
+    recorder.select_palette(recorder.create_palette(PaletteEntries(((200, 100, 20, 0), (20, 100, 200, 0)))))
+    recorder.set_text_color(0x01000001)
+    recorder.set_background_color(0x01000002)
+    header = pack("<IiiHHIIiiII", 40, 8, 8, 1, 1, 0, 0, 0, 0, 0, 0)
+    source = BitmapData("dib", header + pack("<2I", 0, 0xFFFFFF) + bytes([0x55, 0, 0, 0]) * 8)
+    for x in 0, 20:
+        recorder.dib_bit_blt(x, 10, 8, 8, 0, 0, rop, source)
+    check_in_a_drawing(metafile_image(recorder.to_bytes()), Recoloring(matrix=TURN))
 
 
 def drawn_with(choose):
@@ -372,14 +475,9 @@ def test_colors_of_the_default_palette_are_written_out():
     assert turned(recorder)[1].getpixel((50, 50)) == (0, 128, 0)
 
 
-def test_a_brush_that_would_take_its_color_from_a_palette_selected_later_is_refused():
-    with pytest.raises(UnsupportedOperation, match="before the file selects its own"):
-        Recoloring(matrix=TURN).image(fixture("palette-state-1-brush.wmf"))
-
-
 def test_a_color_that_must_change_in_another_way_for_each_kind_is_refused():
     recorder = emf.Recorder()
-    recorder.select_palette(recorder.create_palette(PaletteEntries(((255, 0, 0, 0),))))
+    recorder.ext_flood_fill(5, 5, 255, 1)
     image = metafile_image(recorder.to_bytes())
     with pytest.raises(UnsupportedOperation, match="another way for each kind"):
         Recoloring(pens=Recoloring(matrix=TURN)).image(image)

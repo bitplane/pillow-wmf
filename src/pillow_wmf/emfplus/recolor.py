@@ -6,7 +6,8 @@ already: a bitmap as another PNG file, and a metafile with other records.
 what GDI draws with the old one, also where Windows loses something of that.
 """
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
+from contextlib import suppress
 from dataclasses import dataclass, fields, replace
 from functools import cached_property, lru_cache
 from math import floor
@@ -17,28 +18,44 @@ from ..binary import FormatError, Limits, ResourceLimitError
 from ..bitmap import DIBLayout, bitfield_color, encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import read_bitmap16
 from ..constants import BS_DIBPATTERN, BS_HATCHED, BS_PATTERN, BS_SOLID, PS_SOLID, SRCCOPY, STOCK_OBJECT
-from ..dib_header import Compression, DIBHeader, dib_header, row_bytes, with_fields
+from ..dib_header import INFO_SIZE, Compression, DIBHeader, dib_header, row_bytes, with_fields
 from ..emf import bitmaps, variable
 from ..emf import fixed as gdi
-from ..emf.constants import CommentIdentifier, PublicComment
+from ..emf.constants import CREATION_TYPES, CommentIdentifier, PublicComment, RecordType
 from ..emf.dib import DIB_PAL_COLORS, DIB_RGB_COLORS, Fails, info_header, pen_dib, record_dib, source_dib
-from ..emf.player import MAX_EMBEDDED_BYTES, VERSION, embedded_metafile
+from ..emf.player import MAX_EMBEDDED_BYTES, SLOT_BYTES, VERSION, Playback, embedded_metafile
+from ..emf.records import record_type
 from ..emf.transform import PlaybackTransform, natural_size
 from ..gdi import UnsupportedOperation
 from ..numeric import float32
 from ..objects import BitmapData
 from ..paint import uses_destination, uses_source
-from ..palette import DEVICE_COLORS, PC_EXPLICIT, LogicalPalette, PaletteIndex, colorref, logical_color
+from ..palette import (
+    DEFAULT_COLORS,
+    DEVICE_COLORS,
+    PC_EXPLICIT,
+    LogicalPalette,
+    PaletteIndex,
+    colorref,
+    logical_color,
+    rgb,
+)
 from ..playback import PlaybackError, saved_index
+from ..raster import RasterContext
 from ..signatures import EMF_SIGNATURE
 from ..transfer import accepts_dib, accepts_pattern, is_monochrome
 from ..wmf import bitmaps as wmf_bitmaps
 from ..wmf import fixed as wmf_fixed
 from ..wmf import variable as wmf_variable
+from ..wmf.constants import RecordType as WmfRecordType
 from ..wmf.embedded import is_chunk
+from ..wmf.file import CREATION_TYPES as WMF_CREATION_TYPES
 from . import drawing, fixed
 from .brushes import BlendColors, Brush
 from .constants import MetafileType, UnitType
+from .dib import read_dib as read_record_dib
+from .dib import read_wmf_dib
+from .gdi_records import DEFAULT_PALETTE, GdiRecords
 from .image_files import image_size, recorded_image
 from .image_geometry import units_to_pixels
 from .images import PLACEABLE_HEADER_SIZE, Bitmap, Image, MetafileImage
@@ -47,9 +64,11 @@ from .objects import GraphicsObject
 from .pens import Pen
 from .pixels import UnreadableImage, premultiply, unpremultiplied
 from .png_files import write_png
+from .shared_records import PALETTEINDEX, looked_up
 from .stream import ObjectAssembler, Payload
 from .system import Header, Object, SerializableObject
 from .validation import file_header
+from .wmf_records import MONOCHROME_TABLE, WmfRecords
 
 OPAQUE = 0xFF000000
 PIXELS = UnitType.WORLD, UnitType.DISPLAY, UnitType.PIXEL
@@ -70,7 +89,16 @@ COLORED = (
     ((gdi.SetTextColor, wmf_fixed.SetTextColor), "texts"),
 )
 FLOODS = gdi.ExtFloodFill, wmf_fixed.FloodFill, wmf_fixed.ExtFloodFill
-PIXEL_RECORDS = gdi.SetPixelV, wmf_fixed.SetPixel
+# What a player needs of an EMF to know its palettes, and the DC that the metafiles in its comments find.
+PALETTE_TYPES = CREATION_TYPES | {
+    RecordType.DELETEOBJECT,
+    RecordType.SELECTPALETTE,
+    RecordType.SETPALETTEENTRIES,
+    RecordType.RESIZEPALETTE,
+    RecordType.SAVEDC,
+    RecordType.RESTOREDC,
+}
+WMF_PALETTE_TYPES = WMF_CREATION_TYPES | {WmfRecordType.DELETEOBJECT, WmfRecordType.SELECTPALETTE}
 
 
 def in_pixels(source, unit: int, before: Bitmap) -> tuple[tuple[float, float, float, float], int]:
@@ -273,33 +301,69 @@ def _finished(steps: Generator):
 
 
 class _Metafiles:
-    """Gives the records of one metafile the new colours, so that both halves of a dual file have them."""
+    """Gives the records of one metafile the new colours, so that both halves of a dual file have them.
 
-    def __init__(self, change: Recoloring, limits: Limits, kept_bytes: int = 0):
-        self.change, self.limits = change, limits
+    GDI+ looks a colour up in the palette when it plays the record, so each
+    one is written as what it was then. GDI, which plays a metafile in a
+    comment, does so when it draws. There the palettes have the new colours,
+    if the file selects one of its own.
+    """
+
+    def __init__(self, change: Recoloring, limits: Limits, kept_bytes: int = 0, around: "_Metafiles | None" = None):
+        """``around`` is the metafile that has this one in a comment."""
+        self.change, self.limits, self.around = change, limits, around
         self.kept_bytes = kept_bytes  # Of the metafiles around this one.
-        # Whether a palette of the file is selected, whose entries have new colours. The default one keeps its own.
-        self.selected = False
-        self.selects = False  # Whether one ever is.
+        self.player: Playback | WmfRecords | None = None  # Follows the palettes, if the file selects one.
+        self.renewed = False  # Whether the palettes have the new colours.
+        self.indexed = False  # Whether something has kept a colour of theirs.
         self.transform: PlaybackTransform | None = None
         self.saved: list[tuple] = []  # By SaveDC.
         self.before: dict[int, Bitmap] = {}  # The images with their old colours, by their slots.
 
-    def within(self, data: bytes) -> "_Metafiles":
+    def within(self, data: bytes, *, comment: bool = False) -> "_Metafiles":
         """For a metafile in this one."""
-        kept = self.kept_bytes + len(data)
-        if kept > MAX_EMBEDDED_BYTES:
+        inner = _Metafiles(self.change, self.limits, self.kept_bytes, self if comment else None)
+        inner.keep(len(data))
+        return inner
+
+    def keep(self, size: int) -> None:
+        self.kept_bytes += size
+        if self.kept_bytes > MAX_EMBEDDED_BYTES:
             raise ResourceLimitError("Metafiles nest too deeply for the memory they may take")
-        return _Metafiles(self.change, self.limits, kept)
 
     def begin(self, file, rect=None, parent=None) -> None:
-        self.selects = any(map(_makes_palette, file.records)) and any(map(_selects_palette, file.records))
+        self.renewed = self.around is not None and self.around.renewed
+        if self.renewed or any(map(_makes_palette, file.records)) and any(map(_selects_palette, file.records)):
+            self.renewed = self.around is not None
+            with suppress(PlaybackError):  # Nothing is drawn after one.
+                self.player = self._player(file)
         if isinstance(file, emf.Metafile):
             try:
                 rect = (0, 0, *natural_size(file.header)) if rect is None else rect
                 self.transform = PlaybackTransform(file.header, rect, parent=parent)
             except PlaybackError:
                 pass  # Nothing is drawn.
+
+    def _player(self, file) -> Playback | WmfRecords:
+        """What plays the records that make and select palettes, as it does to draw the file."""
+        whole, context = (0, 0, 1, 1), RasterContext(1, 1, limits=self.limits)
+        if isinstance(file, wmf.Metafile):
+            self.keep(SLOT_BYTES * file.header.object_count)
+            return WmfRecords(file, context, rect=whole, bounds=whole, limits=self.limits)
+        self.keep(SLOT_BYTES * file.header.handle_count)
+        if self.around is None:
+            return GdiRecords(file, context, rect=whole, limits=self.limits)
+        if self.around.player is not None:
+            context.state.palette = self.around.player.backend.state.palette
+        return Playback(file, context, rect=whole, limits=self.limits)
+
+    def follow(self, record) -> None:
+        if self.player is None:
+            return
+        legacy = isinstance(self.player, WmfRecords)
+        kind = getattr(record, "kind", None) if legacy else record_type(record)
+        if kind in (WMF_PALETTE_TYPES if legacy else PALETTE_TYPES):
+            self.player.play_record(0, record)
 
     @property
     def turned(self) -> bool:
@@ -317,7 +381,7 @@ class _Metafiles:
             # A metafile of the other kind in comments has the old colours, for programs that would take it instead.
             # An EMF can have one as well.
             kept = (record for record in file.records if not is_chunk(record))
-            records = tuple(map(self.record, kept))
+            records = tuple(self._wmf_records(kept))
             data = replace(file, records=records).to_bytes(canonical=True)
             return replace(image, data=data[PLACEABLE_HEADER_SIZE:], padding=None)
         header = file_header(file)
@@ -427,26 +491,21 @@ class _Metafiles:
             )
         return color
 
-    def color(self, value: int, kind: str | None, *, flood: bool = False, lasts: bool = False) -> int:
-        """A COLORREF. One that names an entry of a palette with new colours stays.
-
-        If it ``lasts``, its entry is that of the palette which is selected later.
-        """
-        color = logical_color(value)
-        named = isinstance(color, PaletteIndex)
-        if named and self.selected:
-            return value
-        before = LogicalPalette.default().colorref(color)
+    def color(self, value: int, kind: str | None, *, flood: bool = False) -> int:
+        """A COLORREF. One that names an entry of a palette with new colours stays."""
+        if self.around is None:
+            before = rgb(self.looked_up(value))
+        else:
+            color = logical_color(value)
+            if self.renewed and isinstance(color, PaletteIndex):
+                self.indexed = True
+                return value
+            before = _default_color(value)
         after = self.shared(*before) if flood else self.rgb(*before, kind)
-        if after == before:
-            return value
-        if named and lasts:
-            self.check_palette()
-        return colorref(after)
+        return value if after == before else colorref(after)
 
-    def check_palette(self) -> None:
-        if self.selects:
-            raise UnsupportedOperation("recolor: colours of a palette that are chosen before the file selects its own")
+    def looked_up(self, value: int) -> int:
+        return looked_up(value, DEFAULT_COLORS if self.player is None else self.player.palette)
 
     def entries(self, entries) -> tuple:
         result = []
@@ -460,33 +519,81 @@ class _Metafiles:
         changed = []
         for record in records:
             found = embedded_metafile(record) if isinstance(record, variable.Comment) else None
-            changed.append(self.record(record) if found is None else (yield from self._embedded(record, *found)))
+            if found is not None:
+                changed.append((yield from self._embedded(record, *found)))
+                continue
+            if self.renewed and isinstance(record, gdi.ResizePalette):
+                changed += self._resized(record)
+            else:
+                changed.append(self.record(record))
         return changed
+
+    def _wmf_records(self, records) -> Iterator:
+        """GDI gives the colours of the text to a black and white bitmap. It reads them as they were recorded."""
+        chosen, written = {}, {}  # The colours of the text and its background, before and after.
+        for record in records:
+            changed = self.record(record)
+            if isinstance(record, (wmf_fixed.SetTextColor, wmf_fixed.SetBkColor)):
+                chosen[type(record)], written[type(record)] = record.color, changed.color
+            elif chosen and isinstance(record, wmf_bitmaps.Blit) and _takes_text_colors(record):
+                colors = {
+                    kind: self.rgb(*_default_color(value), "texts" if kind is wmf_fixed.SetTextColor else None)
+                    for kind, value in chosen.items()
+                }
+                if colors != {kind: _default_color(value) for kind, value in written.items()}:
+                    written = {kind: colorref(color) for kind, color in colors.items()}
+                    set_colors = (kind(color) for kind, color in written.items())
+                    yield from (wmf_fixed.SaveDC(), *set_colors, changed, wmf_fixed.RestoreDC(-1))
+                    continue
+            yield changed
+
+    def _resized(self, record: gdi.ResizePalette) -> list:
+        """With new colours for the entries that this adds to a palette, which are black."""
+        before = self._palette_size(record.object_index)
+        self.follow(record)
+        added = self._palette_size(record.object_index) - before
+        black = self.shared(0, 0, 0)
+        if added <= 0 or not any(black):
+            return [record]
+        return [record, variable.SetPaletteEntries(record.object_index, before, ((*black, 0),) * added)]
+
+    def _palette_size(self, slot: int) -> int:
+        """How many entries the palette in a slot has; none if there isn't one."""
+        slots = self.player.slots if self.player is not None else ()
+        handle = slots[slot] if slot < len(slots) else None
+        if getattr(handle, "kind", None) != "palette":
+            return 0
+        context = self.player.backend
+        selected = context.state.palette
+        context.select_palette(handle)
+        size, context.state.palette = len(context.state.palette.entries), selected
+        return size
 
     def record(self, record):
         """A record of either format with its new colours, but for a metafile in a comment."""
+        changed = self._changed(record)
+        self.follow(record)
+        return changed
+
+    def _changed(self, record):
         if isinstance(record, (gdi.CreateBrushIndirect, wmf_fixed.CreateBrushIndirect)) and (
             record.style not in (BS_SOLID, BS_HATCHED)
         ):
             return record
         if isinstance(record, bitmaps.ExtCreatePen):
             if record.brush_style in (BS_SOLID, BS_HATCHED):
-                return replace(record, color=self.color(record.color, "pens", lasts=True))
+                return replace(record, color=self.color(record.color, "pens"))
             # One of BS_PATTERN has the colours of the text and its background.
             return record if record.brush_style == BS_PATTERN else self.bitmap_record(record, record.color)
-        if isinstance(record, (variable.CreatePalette, variable.SetPaletteEntries)):
+        if self.renewed and isinstance(record, (variable.CreatePalette, variable.SetPaletteEntries)):
             return replace(record, entries=self.entries(record.entries))
-        if isinstance(record, wmf_variable.PaletteRecord):
-            return replace(record, palette=replace(record.palette, entries=self.entries(record.palette.entries)))
         if isinstance(record, PlaybackTransform.MAPPING_RECORDS):
             if self.transform is not None:
                 self.transform.apply(record)
         elif isinstance(record, (gdi.SaveDC, wmf_fixed.SaveDC)):
-            self.saved.append((self.transform and self.transform.state(), self.selected))
+            self.saved.append(self.transform and self.transform.state())
         elif isinstance(record, (gdi.RestoreDC, wmf_fixed.RestoreDC)):
             self._restore(record.saved_dc, relative=isinstance(record, gdi.RestoreDC))
-        elif isinstance(record, (gdi.SelectPalette, wmf_fixed.SelectPalette)):
-            self.selected = self.selects and _selects_palette(record)
         elif isinstance(record, bitmaps.CreateMonoBrush):
             pass  # It has the colours of the text and its background.
         elif isinstance(record, bitmaps.BitmapRecord):
@@ -502,8 +609,7 @@ class _Metafiles:
         elif isinstance(getattr(record, "color", None), int):
             kind = next((kind for types, kind in COLORED if isinstance(record, types)), None)
             flood = isinstance(record, FLOODS)
-            lasts = not flood and not isinstance(record, PIXEL_RECORDS)
-            return replace(record, color=self.color(record.color, kind, flood=flood, lasts=lasts))
+            return replace(record, color=self.color(record.color, kind, flood=flood))
         return record
 
     def _restore(self, level: int, *, relative: bool) -> None:
@@ -511,7 +617,7 @@ class _Metafiles:
         index = None if relative and level > 0 else saved_index(level, len(self.saved))
         if index is None:
             return
-        state, self.selected = self.saved[index]
+        state = self.saved[index]
         del self.saved[index:]
         if state:
             self.transform.restore(state)
@@ -524,7 +630,7 @@ class _Metafiles:
             raise
         except FormatError:
             return record
-        inner = self.within(data)
+        inner = self.within(data, comment=True)
         inner.begin(file, output, self.transform and self.transform.device)
         records = yield inner.records(old for old in file.records if comment_data(old) is None)
         records = inner._with_stock_objects(records, file.header.handle_count)
@@ -538,8 +644,13 @@ class _Metafiles:
     def bitmap_record(self, record, usage: int):
         """A record of an EMF with a bitmap, whose mask stays."""
         rop = getattr(record, "rop", SRCCOPY)
+        if self.renewed and usage == DIB_PAL_COLORS and isinstance(record, bitmaps.SetDIBitsToDevice):
+            return self._without_indexes(record)
         if isinstance(record, KEPT) or not record.bitmap_size or not record.bits_size or not uses_source(rop):
             return record
+        transfer = isinstance(record, (bitmaps.BitBlt, bitmaps.StretchBlt, bitmaps.StretchDIBits))
+        if transfer and usage == DIB_PAL_COLORS and self.around is None and read_record_dib(record) is None:
+            return record  # GDI+ wants four bytes for each index, and draws nothing without.
         pen, blit = (
             isinstance(record, types) for types in (bitmaps.ExtCreatePen, (bitmaps.BitBlt, bitmaps.StretchBlt))
         )
@@ -550,7 +661,7 @@ class _Metafiles:
                 packed = pen_dib(record).data
             elif brush:
                 packed = info_header(old, usage) + record.bits
-            elif blit and not (usage == DIB_PAL_COLORS and self.selected):
+            elif blit and (usage != DIB_PAL_COLORS or self.around is not None):
                 # GDI itself takes its indexes from the default palette, but in an image GDI+ takes the selected one.
                 packed, known = source_dib(record).data, DIB_RGB_COLORS
             else:
@@ -565,6 +676,24 @@ class _Metafiles:
         info, bits, used = changed
         record = self._in_place(record, info if brush else info + old[len(info) :], bits)
         return record if used == usage else replace(record, **{"color" if pen else "usage": used})
+
+    def _without_indexes(self, record: bitmaps.SetDIBitsToDevice):
+        """The record with the old colours of its palette, as GDI+ leaves them as they are."""
+        try:
+            info = info_header(record.bitmap_info, record.usage)
+            layout = read_dib(
+                record_dib(record, info), color_usage=record.usage, max_pixels=self.limits.max_bitmap_pixels
+            )
+        except ResourceLimitError:
+            raise
+        except (FormatError, Fails):
+            return record  # GDI draws nothing with it.
+        if layout.depth > 8 or self.player is None:
+            return record
+        colors = layout.with_palette(self.player.backend.state.palette.colors()).colors
+        header = with_fields(layout.data[: layout.header_size], colors=len(colors))
+        table = b"".join(bytes((*color[::-1], 0)) for color in colors)
+        return replace(self._in_place(record, header + table, record.bits), usage=DIB_RGB_COLORS)
 
     @staticmethod
     def _in_place(record, info: bytes, bits: bytes):
@@ -588,7 +717,14 @@ class _Metafiles:
         bitmap, blit = getattr(record, name), isinstance(record, wmf_bitmaps.Blit)
         if bitmap is None or bitmap.format != "dib" or not uses_source(rop):
             return record  # GDI draws nothing with a bitmap of a device.
-        changed = self.dib(bitmap.data, usage, rop, brush=name == "bitmap", blit=blit, legacy=True)
+        data = bitmap.data
+        if usage == DIB_PAL_COLORS and len(data) >= INFO_SIZE:
+            found, native = read_wmf_dib(data, usage)
+            if found is not None and found.fields.depth <= 8:
+                data = found.packed.data  # GDI+ has the bits start at a multiple of four bytes.
+            elif found is None and not native:
+                return record  # It draws nothing with it.
+        changed = self.dib(data, usage, rop, brush=name == "bitmap", blit=blit, legacy=True)
         if changed is None:
             return record
         info, bits, used = changed
@@ -639,21 +775,23 @@ class _Metafiles:
         if is_monochrome(layout) and (uses_destination(rop) or blit and not self.turned):
             return None  # A mask, or it has the colours of the text and its background.
         if layout.depth <= 8:
-            return self._table(layout, brush=brush, blit=blit)
+            return self._table(layout, blit=blit)
         return self._direct(layout, legacy=legacy)
 
-    def _table(self, layout: DIBLayout, *, brush: bool, blit: bool) -> tuple[bytes, bytes, int] | None:
+    def _table(self, layout: DIBLayout, *, blit: bool) -> tuple[bytes, bytes, int] | None:
         """A bitmap with another table."""
         usage, count = layout.color_usage, 1 << layout.depth
-        if usage and self.selected:
+        if usage and self.renewed:
+            self.indexed = True
             return None  # It has the colours of the palette.
-        old = layout.with_palette(LogicalPalette.default().colors()).colors
+        if usage == DIB_PAL_COLORS and self.around is None:
+            old = tuple(rgb(self.looked_up(PALETTEINDEX << 24 | index)) for index in layout.colors)
+        else:
+            old = layout.with_palette(LogicalPalette.default().colors()).colors
         old += ((0, 0, 0),) * (count - len(old))
         new = tuple(self.rgb(*color, "bitmaps") for color in old)
         if new == old:
             return None
-        if usage and brush:
-            self.check_palette()
         header, bits = layout.data[: layout.header_size], layout.data[layout.offset :]
         if blit and new == BLACK_AND_WHITE:  # Which would be the colours of the text.
             new, bits = new[::-1], bytes(byte ^ 0xFF for byte in bits)
@@ -700,7 +838,8 @@ class _Metafiles:
     def _with_stock_objects(self, records: list, handles: int) -> list:
         """Stock objects can't change, so others take their place where a metafile selects them.
 
-        GDI+ leaves a black pen as it is, and all that a device context has before the metafile chooses.
+        GDI+ leaves a black pen as it is, and all that a device context has before the metafile chooses, but for the
+        default palette: one with its new colours is selected from the start.
         """
         selected = {record.object_index & ~STOCK_OBJECT for record in records if _selects_stock(record)}
         first, made, places = max(handles, emf.file.object_capacity(records), 1), [], {}
@@ -713,12 +852,28 @@ class _Metafiles:
                     if number == WHITE_PEN
                     else gdi.CreateBrushIndirect(slot, BS_SOLID, new, 0)
                 )
+        if self.renewed and self.indexed:
+            places[DEFAULT_PALETTE] = slot = first + len(places)
+            made.append(variable.CreatePalette(slot, self.entries((*color, 0) for color in DEFAULT_COLORS)))
+            if not self.around.renewed:
+                made.append(gdi.SelectPalette(slot))
         return made + [
             replace(record, object_index=places.get(record.object_index, record.object_index))
-            if _selects_stock(record)
+            if _selects_stock(record) or isinstance(record, gdi.SelectPalette)
             else record
             for record in records
         ]
+
+
+def _default_color(value: int) -> tuple[int, int, int]:
+    """What GDI makes of a COLORREF with the default palette."""
+    return LogicalPalette.default().colorref(logical_color(value))
+
+
+def _takes_text_colors(record: wmf_bitmaps.Blit) -> bool:
+    data = record.source.data if record.source is not None and record.source.format == "dib" else b""
+    dib = read_wmf_dib(data, DIB_RGB_COLORS)[0] if len(data) >= INFO_SIZE else None
+    return dib is not None and dib.fields.depth == 1 and dib.table[:8] == MONOCHROME_TABLE
 
 
 def _selects_stock(record) -> bool:
