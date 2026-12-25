@@ -3,6 +3,9 @@
 ``wmf_conversions.json.gz`` holds what Windows made of the cases in ``scripts/wmf_to_emf_cases.py``: the EMF, the
 start of its SHA-256 for most, or nothing if it refused. The cases that still differ are not there: mostly texts that
 Windows measures with fonts of its own, and bounds or advances of some scaled, turned, spaced or slanted text.
+
+Windows leaves whatever its memory held in the padding after a text of odd length. For 63 cases the hash is that of the
+EMF with zeros there, and the checksum that goes with them.
 """
 
 import gzip
