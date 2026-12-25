@@ -32,7 +32,7 @@ from ..dib_header import DIBHeader, row_bytes, with_fields
 from ..emf import Metafile, RecordType
 from ..emf.bitmaps import SetDIBitsToDevice
 from ..emf.constants import CommentIdentifier, PublicComment
-from ..emf.dib import RUNS, is_device_header
+from ..emf.dib import DIB_PAL_INDICES, RUNS, is_device_header
 from ..emf.fixed import ExtFloodFill, ModifyWorldTransform
 from ..emf.recorder import Recorder
 from ..emf.records import record_type
@@ -47,7 +47,7 @@ from . import dib_scaling
 from .clipping import Clipping
 from .constants import MetafileType
 from .coordinates import Coordinates, Device
-from .dib import read_wmf_dib
+from .dib import read_packed_dib, read_wmf_dib
 from .drawing import DrawDriverString, DrawImage, DrawImagePoints, DrawString
 from .fixed import Clear, GetDC
 from .gdi_records import GdiRecords
@@ -169,12 +169,19 @@ class _Records(_Replayed, GdiRecords):
         return self.recolored(index, record)
 
     def ext_create_pen(self, index, record):
-        if record.brush_style == BS_NULL:
+        if record.brush_style == BS_NULL and 0 < record.object_index < len(self.slots):
             # A cosmetic pen is not made at all.
             pen = self.backend.get_stock_object(NULL_PEN) if record.style & PS_GEOMETRIC else None
             self.slots[record.object_index] = pen
             return None
         return self.recolored(index, record) if record.brush_style in (BS_SOLID, BS_HATCHED) else record
+
+    def create_pattern_brush(self, index, record):
+        dib = read_packed_dib(record) if 0 < record.object_index < len(self.slots) else None
+        if record.usage == DIB_PAL_INDICES and dib is not None and dib.fields.depth in (16, 32):
+            self.slots[record.object_index] = None  # No brush is made, so the one before stays selected.
+            return None
+        return super().create_pattern_brush(index, record)
 
     def rectangle(self, index, record):
         return record
