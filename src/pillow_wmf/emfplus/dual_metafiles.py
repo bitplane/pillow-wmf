@@ -498,8 +498,6 @@ class DualMetafile:
         self.metafile, self.wmf = image.metafile(limits), image.metafile_type == MetafileType.WMF_PLACEABLE
         if not self.wmf and self.metafile.header.empty:
             raise unknown("without anything in it")
-        if state.coordinates.world.kind or state.coordinates.container.kind or state.coordinates.direct is not None:
-            raise unknown("under a transform")
         bounds, dpi = own_extent(image, self.metafile)
         # GDI+ writes this transform down, as if the program had multiplied it.
         area, self.matrix = source_to_world(record.source, destination(record), record.unit, dpi)

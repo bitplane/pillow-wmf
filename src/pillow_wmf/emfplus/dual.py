@@ -24,7 +24,6 @@ from ..constants import (
     COLORONCOLOR,
     ETO_RTLREADING,
     GM_ADVANCED,
-    GM_COMPATIBLE,
     SRCCOPY,
     STOCK_OBJECT,
     SYSTEM_FONT,
@@ -575,11 +574,12 @@ class Fallback:
         if scale == 1:
             yield
             return
+        mode = self.gdi.mapping.graphics_mode  # That of a metafile around the drawing stays.
         self.gdi.set_graphics_mode(GM_ADVANCED)
         self.gdi.modify_world_transform(1 / scale, 0, 0, 1 / scale, 0, 0, MWT_LEFTMULTIPLY)
         yield
         self.gdi.modify_world_transform(scale, 0, 0, scale, 0, 0, MWT_LEFTMULTIPLY)
-        self.gdi.set_graphics_mode(GM_COMPATIBLE)
+        self.gdi.set_graphics_mode(mode)
 
     def stock(self, index: int) -> Handle:
         if index not in self._stock:
