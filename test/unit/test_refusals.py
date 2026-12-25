@@ -34,6 +34,11 @@ REFUSALS = {
         "Bitmaps._record_self_copy",
         "What this copies of the picture itself is too large, or isn't known",
     ): "structural: an EMF has no such record, so it holds the pixels, and a WMF can ask for any number of copies",
+    (
+        "emf/recorder_base.py",
+        "RecorderBase.prepare",
+        "An EMF has only 32 bits for a number, and one of this {} needs more",
+    ): NO_RECORD,
     ("wmf/recorder.py", "_check_binding", "A WMF has no record for {}"): NO_RECORD,
     ("wmf/recorder.py", "_too_large", "A WMF has only 16 bits for a number, and one of this {} needs more"): NO_RECORD,
     (

@@ -6,6 +6,7 @@ from dataclasses import replace
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
+from ..binary import FieldError
 from ..bitmap import RejectedBitmap
 from ..budget import GeometryBudget, Recent
 from ..clip import ClipRegion
@@ -215,7 +216,13 @@ class RecorderBase(TraceContext):
             saved = self._saved[self._saved_index(token.call.kwargs["saved_dc"])]
             state = replace(saved.snapshot(), file=state.file)
         # Validate before anything is committed.
-        self._budget.grow(sum(len(record.to_bytes()) for record in records))
+        try:
+            size = sum(len(record.to_bytes()) for record in records)
+        except FieldError as error:
+            raise UnsupportedOperation(
+                f"An EMF has only 32 bits for a number, and one of this {token.call.name} needs more"
+            ) from error
+        self._budget.grow(size)
         created = state.file.objects.get(self._next_handle) if token.call.name in CREATED_KINDS else None
         return replace(token, payload=(records, state), null_object=created is not None and created.null)
 

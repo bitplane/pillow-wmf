@@ -8,6 +8,7 @@ from PIL import ImageChops, ImageFilter
 
 from pillow_wmf import RasterContext, emf, play, wmf
 from pillow_wmf.constants import RGN_COPY
+from pillow_wmf.emf.fixed import Pie
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.objects import BitmapData, RegionGeometry
 
@@ -188,3 +189,19 @@ def test_a_clip_to_nothing_hides_what_follows(path):
         dc.rectangle(80, 80, 200, 200)
 
     assert off(drawing(draw)) == 0
+
+
+@pytest.mark.parametrize("width", [100, 3000, 16382])
+def test_a_pie_on_a_large_scale_keeps_its_sweep(width):
+    """The EMF has its ends as far out as fits in 32 bits."""
+    dc = wmf.Recorder()
+    dc.set_map_mode(8)
+    dc.set_window_extent(1, 1)
+    dc.set_viewport_extent(width, 1)
+    dc.pie(0, 0, 8194, 10, 8194, 0, 0, 10)
+    metafile = emf.from_wmf(dc.metafile())
+    (pie,) = (record for record in metafile.records if isinstance(record, Pie))
+    middle = pie.left + pie.right, pie.top + pie.bottom
+    # From the corner above on the right to that below on the left.
+    assert 2 * pie.start_x > middle[0] and 2 * pie.start_y < middle[1]
+    assert 2 * pie.end_x < middle[0] and 2 * pie.end_y > middle[1]
