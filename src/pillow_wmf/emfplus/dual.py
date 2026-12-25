@@ -74,6 +74,7 @@ from .image_records import destination
 from .images import Bitmap, Image, MetafileImage
 from .inks import NOTHING as NO_PIXELS
 from .inks import PatternInk, SolidInk
+from .interpreter import interpreted
 from .object_table import written
 from .objects import Font, ImageAttributes, StringFormat
 from .outline import BEZIER, KIND, Outline, bounds, polyline
@@ -83,7 +84,7 @@ from .penstyle import PenStyle
 from .pixel_outlines import pixel_outlines
 from .pixels import PixelSource, unpremultiplied
 from .player import Player, comment_data
-from .records import Record, UnknownRecord, interpret_record, record_type
+from .records import Record, UnknownRecord, record_type
 from .regions import Region
 from .scripts import code_units
 from .single import (
@@ -1292,7 +1293,7 @@ class _Conversion:
             player.objects.add(record)
             self.writer.add(self.places.store(record, more=more) if isinstance(record, system.Object) else record)
             return
-        read = interpret_record(record.type, record.flags, record.data) if isinstance(record, UnknownRecord) else record
+        read = interpreted(record)
         if isinstance(read, UnknownRecord):
             self.writer.add(record)
         else:

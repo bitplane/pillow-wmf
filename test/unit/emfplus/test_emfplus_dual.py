@@ -333,3 +333,10 @@ def test_what_has_no_records_yet_is_refused(draw, message):
     draw(recorder)
     with pytest.raises(UnsupportedOperation, match=message):
         recorder.metafile()
+
+
+@pytest.mark.parametrize("playback", ("gdi", "gdi+"))
+def test_a_damaged_terminal_clip_hides_what_follows(playback):
+    image = Image.open(BytesIO(dual(sheet("records-terminal-clips")).to_bytes()))
+    image.load(playback=playback, size=(128, 128))
+    assert [image.convert("RGB").getpixel((90, y)) for y in (57, 121)] == [(255, 255, 255)] * 2
