@@ -87,8 +87,8 @@ REFUSALS = {
         "No GDI records for a dual file yet: an object that the file lacks",
     ): "#699",
     (
-        "emfplus/dual.py",
-        "Fallback._stroke",
+        "emfplus/dual_strokes.py",
+        "Strokes._stroke",
         "No GDI records for a dual file yet: a thin line that covers no area",
     ): "#699",
     (
@@ -97,8 +97,8 @@ REFUSALS = {
         "No GDI records for a dual file yet: a damaged object that is deleted while it is selected",
     ): "#699",
     (
-        "emfplus/dual.py",
-        "Fallback._stroke_area",
+        "emfplus/dual_strokes.py",
+        "Strokes._stroke_area",
         "No GDI records for a dual file yet: an inset pen with several lines",
     ): "#699",
     (
