@@ -71,8 +71,13 @@ class Units:
 
     def near(self, edge, place):
         """The unit nearest to a 28.4 place that still rounds to a pixel."""
-        first = edge * self.fineness - self.fineness // 2
-        return max(first, min(first + self.fineness - 1, place * self.fineness >> 4))
+        first, last = self.near_range(edge)
+        return max(first, min(last, place * self.fineness >> 4))
+
+    def near_range(self, edge):
+        """The first and the last unit that round to a pixel. GDI rounds to sixteenths before."""
+        middle, half = edge * self.fineness, self.fineness // 2
+        return middle - half, middle + half - max(1, self.fineness // 16)
 
     @property
     def per_pixel(self):

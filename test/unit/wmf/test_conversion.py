@@ -259,6 +259,36 @@ def test_a_clip_keeps_its_place_between_pixels_when_it_is_enlarged(script, kind)
     assert enlarged(script, *HALVES, *clip, *after, **options) < 700  # And up to 8,600 for clips of whole pixels.
 
 
+ROUND = fixed.BeginPath(), fixed.Ellipse(3, 2, 42, 37), fixed.EndPath()
+SLANTED = fixed.BeginPath(), variable.Polygon((0, 0, -1, -1), ((5, 40), (24, 3), (43, 30))), fixed.EndPath()
+CLIPS = {
+    "round": (*ROUND, fixed.SelectClipPath(5)),
+    "slanted": (*SLANTED, fixed.SelectClipPath(5)),
+    "both": (*ROUND, fixed.SelectClipPath(5), *SLANTED, fixed.SelectClipPath(1)),
+    "either": (*ROUND, fixed.SelectClipPath(5), *SLANTED, fixed.SelectClipPath(3)),
+    "in a box": (*ROUND, fixed.SelectClipPath(5), fixed.IntersectClipRect(4, 0, 50, 50)),
+    "without a box": (*ROUND, fixed.SelectClipPath(5), fixed.ExcludeClipRect(10, 6, 30, 30)),
+    "restored": (
+        *ROUND,
+        fixed.SelectClipPath(5),
+        fixed.SaveDC(),
+        fixed.IntersectClipRect(0, 0, 9, 9),
+        fixed.RestoreDC(-1),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", CLIPS)
+def test_a_clip_with_curves_has_finer_rows_than_pixels(make, script, name):
+    metafile = make(*CLIPS[name], *script["brush"](), fixed.Rectangle(0, 0, 50, 50))
+    found = wmf.from_emf(metafile, embed=False)
+    size = pixels(found)
+    assert drawn(found, size) == drawn(metafile, size)
+    large = tuple(8 * side for side in size)
+    differ = sum(map(int.__ne__, drawn(found, large).tobytes()[::3], drawn(metafile, large).tobytes()[::3]))
+    assert differ < 2000  # And 2,400 to 6,400 for clips of whole pixels.
+
+
 @pytest.mark.parametrize("left, top", [(12000, 11000), (-20000, 300), (31000, -32000)])
 def test_a_picture_far_from_the_origin_is_as_fine_as_one_near_it(script, left, top):
     near, far = (wmf.from_emf(tiny(script, *corner), embed=False) for corner in ((0, 0), (left, top)))

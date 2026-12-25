@@ -237,9 +237,12 @@ class Transfers:
                 self._pass(place, rop, source, src_width=width, src_height=height)
             self.dc.write(fixed.RestoreDC(-1))
             return
-        corners = tuple((x + 8 & -16, y + 8 & -16) for x, y in corners)
-        outline = PolygonRegion((corners,)).clipped(LARGEST_CLIP)
+        whole_corners = tuple((x + 8 & -16, y + 8 & -16) for x, y in corners)
+        outline = PolygonRegion((whole_corners,)).clipped(LARGEST_CLIP)
         inside = self.dc.state.clip.combine(outline, RGN_AND, LARGEST_CLIP)
+        if self.dc.fine_clips is not None:
+            contour = [tuple(value * self.dc.units.fineness >> 4 for value in corner) for corner in corners]
+            self.dc.fine_clips.add(self.dc.state.clip, inside, (contour,), RGN_AND)
         for rop, source in passes:
             self.dc.write(fixed.SaveDC())
             self.dc.write_clip(inside)
