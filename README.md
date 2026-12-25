@@ -145,8 +145,8 @@ as far as an EMF can hold it. With `as_windows=True` it is the one that Windows'
 `SetWinMetaFileBits` makes.
 `pillow_wmf.wmf.from_emf(metafile)` makes a WMF of an EMF, which it also keeps
 in the comments of the WMF unless `embed=False`. What a WMF can't hold is an
-error, or goes into a list given as `omissions=`. A placeable header tells its
-size. With `as_windows=True` it is the one that `GetWinMetaFileBits` makes, in
+error, or goes into a list given as `omissions=`. An EMF with EMF+ records alone
+is converted from those. A placeable header tells its size. With `as_windows=True` it is the one that `GetWinMetaFileBits` makes, in
 whole pixels and without that header.
 
 `emfplus.Recorder` makes an EMF of the records of EMF+, with the calls of a

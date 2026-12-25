@@ -16,9 +16,11 @@ from pathlib import Path
 
 import pytest
 
-from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, play, wmf
+from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, emfplus, play, wmf
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf import bitmaps as emf_bitmaps
+from pillow_wmf.emfplus.constants import MetafileType
+from pillow_wmf.emfplus.images import MetafileImage
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.wmf import fixed as wmf_fixed
 from pillow_wmf.wmf import variable as wmf_variable
@@ -298,7 +300,6 @@ def test_text_turns_with_the_transform(make, script):
     ("name", "reason"),
     [
         ("alpha-blend-24-800000", "alpha_blend"),
-        ("emf-plus-only", r"EMF\+"),
         ("text-surrogates", "code page"),
     ],
 )
@@ -310,6 +311,35 @@ def test_what_a_wmf_cannot_hold_is_reported(script, name, reason):
     wmf.from_emf(metafile, omissions=omissions)
     assert any(re.search(reason, omission.reason) for omission in omissions)
     wmf.from_emf(metafile, as_windows=True)  # Windows says nothing.
+
+
+def test_an_emf_with_emf_plus_records_alone_is_converted_from_them():
+    recorder = emfplus.Recorder(frame=(0, 0, 2000, 1500))
+    recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
+    metafile = recorder.metafile()
+    omissions = []
+    bare = wmf.from_emf(metafile, omissions=omissions).to_bytes()[22:]
+    assert not omissions
+    assert enhanced_metafile(bare, wmf.Metafile.from_bytes(bare)) == metafile.to_bytes()
+    size = 76, 57  # Of the reference device.
+    colors = drawn(wmf.from_emf(metafile, embed=False), size).getcolors()
+    assert colors == drawn(emfplus.dual(metafile), size).getcolors() == [(3332, (255, 255, 255)), (1000, (0, 0, 255))]
+    assert not any(kind is wmf_variable.PolyPolygon for kind in kinds(wmf.from_emf(metafile, as_windows=True)))
+
+
+def test_emf_plus_records_without_gdi_ones_are_reported():
+    inner = emfplus.Recorder()
+    inner.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
+    recorder = emfplus.Recorder(frame=(0, 0, 2000, 1500))
+    recorder.rotate_world_transform(30)
+    recorder.draw_image(MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes()), (0, 0, 50, 50))
+    metafile, omissions = recorder.metafile(), []
+    with pytest.raises(UnsupportedOperation, match="No GDI records"):
+        wmf.from_emf(metafile)
+    wmf.from_emf(metafile, omissions=omissions)
+    assert [omission.record_index for omission in omissions] == [0]
+    assert "EMF+ records are left out" in omissions[0].reason
+    wmf.from_emf(metafile, as_windows=True)
 
 
 def test_the_origin_of_a_pattern_is_reported(make, script):
