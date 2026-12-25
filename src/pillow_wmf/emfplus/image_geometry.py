@@ -123,7 +123,7 @@ def without_last_pixel(source: Extent, matrix: Matrix) -> Matrix:
     return onto(source._replace(width=sub(source.width, 1), height=sub(source.height, 1)), (start, *ends))
 
 
-def _units_to_pixels(unit: int, dpi: tuple[float, float]) -> tuple[float, float]:
+def units_to_pixels(unit: int, dpi: tuple[float, float]) -> tuple[float, float]:
     per_inch = PER_INCH.get(unit, 1.0)  # A number that is no unit counts as inches here, unlike for a page.
     return divide(f32(dpi[0]), per_inch), divide(f32(dpi[1]), per_inch)
 
@@ -152,7 +152,7 @@ def source_to_world(
     else:
         matrix = onto(area, tuple((f32(x), f32(y)) for x, y in destination))
     if unit not in (UnitType.WORLD, UnitType.DISPLAY, UnitType.PIXEL):
-        across, down = _units_to_pixels(unit, dpi)
+        across, down = units_to_pixels(unit, dpi)
         x, y, width, height = area
         area = Extent(f32(x * across), f32(y * down), f32(width * across), f32(height * down))
         matrix = matrix.scaled(divide(1.0, across), divide(1.0, down), append=False)
