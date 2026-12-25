@@ -63,11 +63,6 @@ REFUSALS = {
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
     (
         "emfplus/dual.py",
-        "Fallback._characters",
-        "No GDI records for a dual file yet: glyphs that are not those of single characters",
-    ): "#699",
-    (
-        "emfplus/dual.py",
         "Fallback._masked",
         "No GDI records for a dual file yet: transparent colours in a metafile drawn as an image",
     ): "#699",
@@ -107,9 +102,6 @@ REFUSALS = {
         "ObjectPlaces.use",
         "No GDI records for a dual file yet: an object that the file lacks",
     ): "#699",
-    ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: mirrored text"): "#699",
-    ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: text from right to left"): "#699",
-    ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: vertical text"): "#699",
     (
         "emfplus/dual.py",
         "Fallback._stroke_area",

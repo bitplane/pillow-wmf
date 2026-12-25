@@ -25,7 +25,7 @@ from pillow_wmf.emfplus.dual_images import cut_axis
 from pillow_wmf.emfplus.dual_objects import ObjectPlaces
 from pillow_wmf.emfplus.fixed import MultiplyWorldTransform, SetWorldTransform
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
-from pillow_wmf.emfplus.objects import Font, StringFormat
+from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.player import comment_data
 from pillow_wmf.emfplus.stream import Payload
 from pillow_wmf.emfplus.system import Object
@@ -261,12 +261,6 @@ def rectangle(content):
     (
         (lambda recorder: turned_image(recorder, (1.0, 2.0, -2.0, 1.0, 50.0, 0.0)), "turned by 45 to 90 degrees"),
         (lambda recorder: recorder.draw_image(BITMAP, (0, 0, 21, 20), (-1, 0, 3, 1)), "starts before its first pixel"),
-        (
-            lambda recorder: recorder.draw_string(
-                "A", Font(20.0, 2, 0, "Arial"), (0, 0, 50, 50), RED, StringFormat(flags=2)
-            ),
-            "vertical text",
-        ),
         (metafile_image(rectangle, ((0, 0), (20, 5), (-5, 20))), "a metafile that is turned or mirrored"),
         (metafile_image(rectangle, ((20, 0), (0, 0), (20, 20))), "a metafile that is turned or mirrored"),
     ),

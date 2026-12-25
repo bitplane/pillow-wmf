@@ -217,6 +217,8 @@ class Text:
     vertical = False
     # Whether the glyphs of vertical text are not turned, as those of East Asia.
     upright = False
+    # Whether the text of the glyphs runs from right to left.
+    backward = False
     # A transform of the glyphs themselves, without a translation.
     shape: Matrix | None = None
 
