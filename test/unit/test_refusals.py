@@ -68,7 +68,7 @@ REFUSALS = {
     ): "#699",
     (
         "emfplus/dual.py",
-        "Fallback._draw_within",
+        "Fallback._masked",
         "No GDI records for a dual file yet: transparent colours in a metafile drawn as an image",
     ): "#699",
     (
