@@ -9,7 +9,7 @@ that this cannot repeat is refused.
 """
 
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import astuple, dataclass, replace
 from itertools import groupby, pairwise
 from math import atan2, ceil, degrees, floor, hypot
@@ -89,7 +89,6 @@ from .player import Player, comment_data
 from .png_files import write_png
 from .records import Record, UnknownRecord, record_type
 from .regions import Region
-from .scripts import code_units
 from .single import (
     EPSILON,
     IDENTITY,
@@ -110,7 +109,7 @@ from .state import State
 from .stream import Payload
 from .string_layout import Rule
 from .table import ObjectTable
-from .text_engine import Text, TextEngine
+from .text_engine import MEDIUM, Text, TextEngine, TextMode
 from .validation import accepted, file_header
 from .writer import DRAWING, Writer
 
@@ -253,6 +252,30 @@ def _figures(area: Area) -> list:
     if far:
         outlines = ([(far[0].get(x, x), far[1].get(y, y)) for x, y in outline] for outline in outlines)
     return [(tuple(outline), b"", True) for outline in outlines]
+
+
+@dataclass(frozen=True)
+class _Written:
+    """The glyphs of a run and the characters that they are for, if those are known."""
+
+    glyphs: Sequence[int]
+    characters: str | None
+    clusters: Sequence[int]  # The first glyph of each character.
+
+    def pieces(self) -> list[tuple[int, int, int, int]]:
+        """What stays together: the first glyph and the one after the last, and the same of the characters."""
+        starts = [
+            at for at, first in enumerate(self.clusters) if not at or self.clusters[at - 1] != first < len(self.glyphs)
+        ]
+        firsts = [self.clusters[at] for at in starts]
+        return list(
+            zip(firsts, [*firsts[1:], len(self.glyphs)], starts, [*starts[1:], len(self.clusters)], strict=True)
+        )
+
+    def part(self, first: int, last: int) -> UnicodeText | GlyphIndices:
+        if self.characters is None:
+            return GlyphIndices(tuple(self.glyphs[first:last]))
+        return UnicodeText(self.characters[first:last])
 
 
 class Fallback:
@@ -985,71 +1008,85 @@ class Fallback:
         for item, realization in parts:
             if isinstance(item, Rule):
                 style = PenStyle(item.width, UnitType.PIXEL, miter_limit=DEFAULT_MITER_LIMIT)
-                self._stroke(self._ink(brush, state), polyline((item.start, item.end)), style, IDENTITY, state)
+                self._stroke(
+                    self._ink(brush, state), polyline((item.start, item.end)), style, coordinates.matrix, state
+                )
                 continue
-            if realization.source is None:
-                points = [item.stage.matrix.mapper()(*point) for point in item.world_origins(realization)]
-            else:
-                points = item.origins(realization)
-            string, texts = isinstance(record, drawing.DrawString), None
+            string = isinstance(record, drawing.DrawString)
+            points = item.track if string else item.places(realization)
+            if string and realization.source is None:
+                points = [item.stage.matrix.mapper()(*point) for point in points]
             if string:
-                texts = self._characters(item, characters)
+                run = _Written(item.every, item.characters, item.clusters)
             elif record.options & DriverStringOption.CMAP_LOOKUP:
-                texts = characters
-            self._run(item, texts, points, string, color, mode, state)
-
-    def _characters(self, text: Text, characters: str) -> str:
-        """The characters that a run of glyphs is for."""
-        units = code_units(characters)
-        known = dict(zip(self.engine.character_glyphs(text.face, units), units, strict=True))
-        if any(index not in known for index in text.glyphs):
-            raise UnsupportedOperation(
-                "No GDI records for a dual file yet: glyphs that are not those of single characters"
-            )
-        return "".join(known[index] for index in text.glyphs)
+                run = _Written(item.glyphs, characters[: len(item.glyphs)], range(len(item.glyphs)))
+                characters = characters[len(item.glyphs) :]
+            else:
+                run = _Written(item.glyphs, None, range(len(item.glyphs)))
+            self._run(item, run, points, string, color, mode, state)
 
     @staticmethod
-    def _advance(text: Text, index: int) -> int:
-        """How far a glyph goes in whole pixels."""
+    def _advance(text: Text, index: int, mode: TextMode) -> int:
+        """How far a glyph goes in whole pixels, which GDI+ has from GDI's font of whole pixels if it fits text."""
         matrix = text.baseline
-        return rounded(text.drawn_design_advance(index) * hypot(matrix.m11, matrix.m12)) + text.bold
+        wide = text.drawn_design_advance(index) * hypot(matrix.m11, matrix.m12)
+        if not mode.fitted:
+            return rounded(wide)
+        height = hypot(matrix.m21, matrix.m22) * text.face.units_per_em
+        return ceil(wide / height * rounded(height) - 0.5) + text.bold
 
     @staticmethod
-    def _cells(text: Text, points: Sequence[PointF], characters: bool) -> Box:
+    def _cells(matrix: Matrix, text: Text, glyphs: Sequence[int], points: Sequence[PointF], characters: bool) -> Box:
         """The pixels of the cells of glyphs, with the space beside them that a string has."""
-        matrix, metrics = text.baseline, text.face.design_metrics
+        metrics = text.face.design_metrics
         beside = text.face.units_per_em / 6 if characters else 0
         corners = [
             (x + across * matrix.m11 + down * matrix.m21, y + across * matrix.m12 + down * matrix.m22)
-            for index, (x, y) in zip(text.glyphs, points, strict=True)
+            for index, (x, y) in zip(glyphs, points, strict=True)
             for across in (-beside, text.drawn_design_advance(index) + beside)
             for down in (-metrics.ascent, metrics.descent)
         ]
         (left, right), (top, bottom) = ((min(edges), max(edges)) for edges in zip(*corners, strict=True))
         return pixels_around((left, top, right - left, bottom - top))
 
-    def _run(self, text: Text, characters: str | None, points: Sequence[PointF], string: bool, color, mode, state):
+    def _run(self, text: Text, run: _Written, points: Sequence[PointF], string: bool, color, mode, state):
         """Glyphs of one font: together if they stand on a line across, or else one by one."""
         matrix = text.baseline
-        determinant = matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21
-        if determinant <= 0:
-            raise UnsupportedOperation("No GDI records for a dual file yet: mirrored text")
+        if not matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21:
+            return
+        if string and not any(index in text.face.ink_spans for index in run.glyphs):
+            return  # Nothing but spaces.
+        area, along = abs(matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21), hypot(matrix.m11, matrix.m12)
         if text.vertical:
-            raise UnsupportedOperation("No GDI records for a dual file yet: vertical text")
-        backward = getattr(text, "backward", False)
-        if backward and len(points) > 1:
-            raise UnsupportedOperation("No GDI records for a dual file yet: text from right to left")
-        height = rounded(hypot(matrix.m21, matrix.m22) * text.face.units_per_em)
+            matrix = Matrix(matrix.m21, matrix.m22, -matrix.m11, -matrix.m12)
+            if not text.upright:
+                along = hypot(matrix.m11, matrix.m12)
+        cells = self._cells(matrix, text, run.glyphs, points, string)
+        # GDI+ writes a font with a positive height for mirrored text, which GDI turns and doesn't mirror.
+        mirrored = matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21 < 0
+        if mirrored:
+            matrix = Matrix(-matrix.m11, matrix.m12, -matrix.m21, matrix.m22)
+            points = [(-x, y) for x, y in points]
         angle = rounded(-degrees(atan2(matrix.m12, matrix.m11)) * 10) % 3600
+        # A style that the fonts can't have is not asked of GDI, which would make it.
+        style, member = text.font.style, text.face.member
+        heavy = style & FontStyle.BOLD and (text.wider or member is not None and member.weight > MEDIUM)
+        sloped = style & FontStyle.ITALIC and not (style & FontStyle.BOLD and text.italic and not text.bold)
+        name = "@" * text.upright + text.face.family
+        if len(name.encode("utf-16-le")) > 62:  # Windows writes no text then.
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: text in a font with a name of over 31 characters"
+            )
         request = FontRequest(
-            height=-height,
+            height=-rounded(area / along * text.face.units_per_em),
             escapement=angle,
             orientation=angle,
-            weight=700 if text.font.style & FontStyle.BOLD else 400,
-            italic=int(bool(text.font.style & FontStyle.ITALIC)),
+            weight=700 if heavy else 400,
+            italic=int(bool(sloped)),
+            charset=2 if self.engine.fonts.symbolic(text.face) else int(not text.face.truetype),
             out_precision=OUT_TT_ONLY_PRECIS,
             quality=TEXT_QUALITY.get(mode.hint, 3),
-            face_name=text.face.family,
+            face_name=name,
         )
         gdi = self.gdi
         self._start()
@@ -1061,22 +1098,54 @@ class Fallback:
                 gdi.delete_object(self._font[1])
             self._font = request, gdi.create_font(request)
         gdi.select_object(self._font[1])
-        world, last = state.coordinates.matrix, self._advance(text, text.glyphs[-1]) if string else 0
-        alone = not world.simple
-        whole = [(rounded(x), rounded(y)) for x, y in points]
-        starts = [0, *(i for i in range(1, len(points)) if alone or whole[i][1] != whole[i - 1][1]), len(points)]
-        steps = [abs(rounded(x1 - x0)) for (x0, _), (x1, _) in pairwise(points)] + [last]
-        if alone and string:
-            steps = [self._advance(text, index) for index in text.glyphs]
-        with self._clip(state, self._cells(text, points, string)):
-            for start, end in pairwise(starts):
-                if characters is None:
-                    run = GlyphIndices(tuple(text.glyphs[start:end]))
-                else:
-                    run = UnicodeText(characters[start:end])
-                options = ETO_RTLREADING if backward else 0
-                gdi.ext_text_out(*whole[start], run, options, None, tuple(steps[start:end]))
+        with self._clip(state, cells), self._mirrored() if mirrored else nullcontext():
+            for first, last, x, y, steps in self._lines(text, run, points, string, mode, state):
+                options = ETO_RTLREADING if text.backward else 0
+                gdi.ext_text_out(x, y, run.part(first, last), options, None, steps)
         gdi.select_object(self.font)
+
+    def _lines(
+        self, text: Text, run: _Written, points: Sequence[PointF], string: bool, mode: TextMode, state: State
+    ) -> Iterator[tuple[int, int, int, int, tuple[int, ...]]]:
+        """What of a run goes into a record: from a character to another, where, and how far each goes."""
+        pieces, backward = run.pieces(), text.backward
+        alone = text.vertical or not state.coordinates.matrix.simple
+        places = [points[first] for first, *_ in pieces]
+        if backward:
+            # The left end of what comes before is the right one of a piece.
+            places = [points[last - 1] for _, last, *_ in pieces]
+        whole = [(rounded(x), rounded(y)) for x, y in places]
+        steps = [abs(rounded(x1 - x0)) for (x0, _), (x1, _) in pairwise(places)]
+        own = [sum(self._advance(text, index, mode) for index in run.glyphs[first:last]) for first, last, *_ in pieces]
+        level = len({rounded(y) for _, y in points}) == 1
+        apart = alone or (string and not level)
+        if alone and (string or run.characters is None):
+            steps = own
+        elif backward:
+            steps = [own[0], *steps]
+        else:
+            steps = [*steps, own[-1] if string else 0]
+        # In a string off the line each cluster is on its own, in a driver string each part that is level.
+        breaks = (
+            at
+            for at in range(1, len(pieces))
+            if not backward and (apart or (not string and places[at][1] != places[at - 1][1]))
+        )
+        for start, end in pairwise([0, *breaks, len(pieces)]):
+            widths = []
+            for step, (_, _, first, last) in zip(steps[start:end], pieces[start:end], strict=True):
+                each, count = step // (last - first), last - first
+                widths += [each] * (count - 1) + [step - each * (count - 1)]
+            yield pieces[start][2], pieces[end - 1][3], *whole[end - 1 if backward else start], tuple(widths)
+
+    @contextmanager
+    def _mirrored(self) -> Iterator[None]:
+        """Coordinates that count from right to left."""
+        self.gdi.set_graphics_mode(GM_ADVANCED)
+        self.gdi.modify_world_transform(-1, 0, 0, 1, 0, 0, MWT_LEFTMULTIPLY)
+        yield
+        self.gdi.modify_world_transform(-1, 0, 0, 1, 0, 0, MWT_LEFTMULTIPLY)
+        self.gdi.set_graphics_mode(GM_COMPATIBLE)
 
     def _image(self, record: Record, state: State, objects: ObjectTable) -> None:
         image = objects.get(record.image, Image)
