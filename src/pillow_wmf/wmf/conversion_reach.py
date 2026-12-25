@@ -1,8 +1,15 @@
 """Figures that go farther out than the 16 bits of a WMF's numbers, cut to what those reach."""
 
+from fractions import Fraction
+from functools import partial
 from itertools import pairwise
+from math import floor
+from operator import ge, le
 
 LEAST, MOST = -0x8000, 0x7FFF
+MANY = 0x7FFF  # The most points that a figure has.
+COARSE = 8  # How many units a pixel has at least before what goes too far is drawn in another way.
+_HALF = Fraction(1, 2)
 
 
 def reached(*points):
@@ -21,23 +28,39 @@ def end_within_reach(end, middle):
 
 def cut_area(points):
     """What a WMF reaches of an area. Its outline then runs along the farthest numbers where it left them."""
+    return tuple((floor(x + _HALF), floor(y + _HALF)) for x, y in area_within(points, (LEAST, LEAST), (MOST, MOST)))
+
+
+def area_within(points, low, high):
+    """What a box has of an area, whose outline then runs along the edges of the box where it left that."""
     for axis in (0, 1):
-        for edge, inside in ((LEAST, lambda value: value >= LEAST), (MOST, lambda value: value <= MOST)):
+        for edge, inside in ((low[axis], partial(le, low[axis])), (high[axis], partial(ge, high[axis]))):
             left = []
             for start, end in pairwise((*points[-1:], *points)):
                 if inside(start[axis]) != inside(end[axis]):
-                    left.append(_crossing(start, end, axis, edge))
+                    share = Fraction(edge - start[axis]) / (end[axis] - start[axis])
+                    other = start[1 - axis] + share * (end[1 - axis] - start[1 - axis])
+                    left.append((other, edge) if axis else (edge, other))
                 if inside(end[axis]):
                     left.append(end)
             points = left
-    return tuple(points)
+    return points
 
 
-def _crossing(start, end, axis, edge):
-    first, last = start[1 - axis], end[1 - axis]
-    length = end[axis] - start[axis]
-    other = first + (2 * (last - first) * (edge - start[axis]) + length) // (2 * length)
-    return (other, edge) if axis else (edge, other)
+def in_parts(points):
+    """A closed figure as areas that have no more points than a WMF has numbers for."""
+    points = [point for point, before in zip(points, (None, *points), strict=False) if point != before]
+    if len(points) <= MANY:
+        return [tuple(points)]
+    low, high = (tuple(map(edge, zip(*points, strict=True))) for edge in (min, max))
+    axis = int(high[1] - low[1] > high[0] - low[0])
+    middle = (low[axis] + high[axis]) // 2
+    if middle == low[axis]:
+        return []  # It is no wider than the smallest unit.
+    first, second = list(high), list(low)
+    first[axis] = second[axis] = middle
+    halves = area_within(points, low, first), area_within(points, second, high)
+    return [part for half in halves for part in in_parts([(floor(x + _HALF), floor(y + _HALF)) for x, y in half])]
 
 
 def cut_line(points, period=0):
