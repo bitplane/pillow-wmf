@@ -13,10 +13,11 @@ import pytest
 from PIL import Image
 
 from pillow_wmf import Metafile, emf
-from pillow_wmf.emf.variable import Comment
+from pillow_wmf.emf.bitmaps import StretchDIBits
+from pillow_wmf.emf.variable import Comment, Polygon16
 from pillow_wmf.emfplus import Recorder, dual
 from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
-from pillow_wmf.emfplus.constants import MetafileType, ObjectType, PixelFormat, UnitType
+from pillow_wmf.emfplus.constants import LineCap, LineStyle, MetafileType, ObjectType, PixelFormat, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
 from pillow_wmf.emfplus.dual import NOTHING, Fallback
 from pillow_wmf.emfplus.dual_bitmaps import color_bitmap, masked_bitmaps
@@ -164,6 +165,32 @@ def test_what_draws_nothing_leaves_the_device_context_alone():
     assert {type(record).__name__ for record in recorder.metafile().records} == {"Comment", "Eof"}
 
 
+def created_pens(pen):
+    recorder = Recorder(dual=True)
+    recorder.draw_lines(pen, ((3, 75), (18, 78)))
+    return [
+        (record.style, record.width, record.color)
+        for record in recorder.metafile().records
+        if isinstance(record, emf.bitmaps.ExtCreatePen)
+    ]
+
+
+def test_a_thin_line_in_physical_units_is_a_plain_pen():
+    """As Windows records those of the sheet ``shapes-pen-transforms``, without dashes and opaque."""
+    red = SolidBrush(0x80FF0000)
+    assert created_pens(Pen(0.75, SolidBrush(0xFF000000), UnitType.POINT, line_style=LineStyle.DASH)) == [
+        (74240, 16, 0)
+    ]
+    assert created_pens(Pen(0.6, red, UnitType.POINT, start_cap=LineCap.ROUND)) == [(73728, 13, 0xFF)]
+    # GDI+ widens no line in these units, and so draws nothing of a wide one from the EMF+ records.
+    assert created_pens(Pen(3.0, red, UnitType.POINT)) == []
+
+
+def test_a_thin_line_that_covers_no_area_is_refused():
+    with pytest.raises(UnsupportedOperation, match="covers no area"):
+        created_pens(Pen(0.75, HatchBrush(0, RED, 0xFF000000), UnitType.POINT))
+
+
 def test_a_drawing_of_nothing_has_the_reversed_frame_of_windows():
     header = Recorder(dual=True).metafile().header
     assert (header.bounds, header.frame) == ((0, 0, -1, -1), (0, 0, -26, -26))
@@ -252,6 +279,20 @@ def test_what_gdi_plus_skips_or_draws_with_rare_records_has_a_dual_file(name):
 def test_text_with_an_unknown_hint_is_refused(name):
     with pytest.raises(UnsupportedOperation, match="unknown rendering hint"):
         dual(sheet(name))
+
+
+def test_a_compressed_metafile_is_refused():
+    with pytest.raises(UnsupportedOperation, match="a metafile that is compressed"):
+        dual(sheet("images-other-formats"))
+
+
+def test_a_turned_image_with_a_mirrored_source_is_beside_its_points():
+    """The place and the number of colours are those of Windows, for the points (84, 100), (120, 103) and (88, 124)."""
+    records = dual(sheet("images-sources")).records
+    polygon = [record for record in records if isinstance(record, Polygon16)][-1]
+    picture = [record for record in records if isinstance(record, StretchDIBits)][-1]
+    assert polygon.points == ((96, 101), (132, 104), (136, 128), (100, 125))
+    assert picture.bitmap_size == 392
 
 
 def metafile_image(draw, corners=(0, 0, 20, 20)):

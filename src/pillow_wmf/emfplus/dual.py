@@ -788,8 +788,13 @@ class Fallback:
         if not _level(ink) or not state.clip.area.overlaps(box):
             return
         if not isinstance(ink, int) or _level(ink) != OPAQUE or not self._plain(style):
-            self._stroke_area(outline, style, ink, matrix, state, box)
-            return
+            if self._stroke_area(outline, style, ink, matrix, state, box):
+                return
+            if not (style.plain_caps and style.hairline(matrix, coordinates.device.dpi_x)):
+                return  # GDI+ draws nothing for the EMF+ record either.
+            # Without an area, GDI+ turns to a pen of GDI, which has no dashes and is opaque.
+            if style.world or not isinstance(ink, int):
+                raise UnsupportedOperation("No GDI records for a dual file yet: a thin line that covers no area")
         scale = _scale(box)
         lines = _Lines.of(outline, matrix, scale)
         width = style.width
@@ -817,8 +822,8 @@ class Fallback:
 
     def _stroke_area(
         self, outline: Outline, style: PenStyle, color: Paint, matrix: Matrix, state: State, box: Box
-    ) -> None:
-        """Draw what a pen covers as an area, with an outline of a pixel if it is opaque."""
+    ) -> bool:
+        """Draw what a pen covers as an area, with an outline of a pixel if it is opaque. False if that is nothing."""
         device = state.coordinates.device
         stage = aliased.Stage(matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
         if style.inset and any(part.closed for part in outline.figures()):
@@ -834,10 +839,10 @@ class Fallback:
             area = aliased.stroke_area(outline, style, stage)
         whole = sum(area or (), Outline(winding=True))
         if not whole.points:
-            return
+            return False
         if isinstance(color, PatternInk):
             self._paint_shape(color, state, box, whole, IDENTITY)
-            return
+            return True
         if isinstance(color, HatchBrush) or _level(color) != OPAQUE:
 
             def masked(scale):
@@ -845,7 +850,7 @@ class Fallback:
                 return lines.pixels(scale), lambda: self._filled(lines, 1 if style.inset else 8)
 
             self._fill(color, state, box, masked)
-            return
+            return True
         scale = _scale(box)
         lines = _Lines.of(whole, IDENTITY, scale)
         colour = self._prepare(color)
@@ -863,6 +868,7 @@ class Fallback:
             self.gdi.select_object(self.brush)
             self.gdi.select_object(self.pen)
         self.gdi.delete_object(pen)
+        return True
 
     @staticmethod
     def _plain(style: PenStyle) -> bool:
@@ -1089,10 +1095,14 @@ class Fallback:
             ):
                 raise UnsupportedOperation("No GDI records for a dual file yet: a turned image that touches its clip")
             return
-        rows = turned_rows(
-            source, record.source, record.unit, area, matrix, attributes, pixel_offset=coordinates.pixel_offset
-        )
-        path = parallelogram(destination(record), coordinates.matrix, shifted=coordinates.pixel_offset in SHIFTED)
+        rows = turned_rows(source, area, matrix, attributes, pixel_offset=coordinates.pixel_offset)
+        place = destination(record)
+        if len(place) == 3 and min(record.source[2:]) < 0:
+            # GDI+ doesn't mirror such an image where it is, but beside the three points.
+            _, world = source_to_world(record.source, place, record.unit, source.dpi)
+            first, second, _, third = world.transform(area.corners)
+            place = first, second, third
+        path = parallelogram(place, coordinates.matrix, shifted=coordinates.pixel_offset in SHIFTED)
         clip = state.clip.set_path(path, CombineMode.INTERSECT, coordinates.matrix)
         with self._clip(replace(state, clip=clip), box, always=True):
             self._stretch_pixels(rows, (left, top, right - left, bottom - top), image=True)

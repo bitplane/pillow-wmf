@@ -107,6 +107,11 @@ REFUSALS = {
         "ObjectPlaces.use",
         "No GDI records for a dual file yet: an object that the file lacks",
     ): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._stroke",
+        "No GDI records for a dual file yet: a thin line that covers no area",
+    ): "#699",
     ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: mirrored text"): "#699",
     ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: text from right to left"): "#699",
     ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: vertical text"): "#699",
