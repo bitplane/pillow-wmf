@@ -77,8 +77,8 @@ REFUSALS = {
         "No GDI records for a dual file yet: red eyes corrected by what is in memory",
     ): "#699",
     (
-        "emfplus/dual.py",
-        "Fallback._stretch_pixels",
+        "emfplus/dual_canvas.py",
+        "Canvas._stretch_pixels",
         "No GDI records for a dual file yet: the dither of a cut image that GDI+ mirrors or turns",
     ): "#699",
     (
