@@ -17,6 +17,11 @@ from ..constants import (
     BS_SOLID,
     DEVICE_DEFAULT_FONT,
     HS_API_MAX,
+    PS_ENDCAP_MASK,
+    PS_ENDCAP_SQUARE,
+    PS_GEOMETRIC,
+    PS_JOIN_MASK,
+    PS_JOIN_MITER,
     PS_NULL,
     RGN_COPY,
 )
@@ -129,7 +134,7 @@ class Objects(Regions):
                 padding + info + bits,
             )
 
-        geometric = bool(style & 0x00010000)
+        geometric = bool(style & PS_GEOMETRIC)
         self._created(
             state,
             RecordedObject(
@@ -137,8 +142,8 @@ class Objects(Regions):
                 create,
                 width=width if geometric else 0,
                 style=style & 15,
-                miter=geometric and style & 0x0000F000 == 0x00002000,
-                square=geometric and style & 0x00000F00 == 0x00000100,
+                miter=geometric and style & PS_JOIN_MASK == PS_JOIN_MITER,
+                square=geometric and style & PS_ENDCAP_MASK == PS_ENDCAP_SQUARE,
                 realize=("ext_create_pen", dict(a)),
             ),
         )

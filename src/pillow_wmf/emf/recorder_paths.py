@@ -34,10 +34,8 @@ def arc_to_path(state, a):
     """
     box, inner = shape_box(state, a)
     width, pen = 0, state.pen_object
-    if pen.style == PS_INSIDEFRAME:
-        geometric = pen.realize is not None and pen.realize[0] == "ext_create_pen"
-        if geometric or not is_hairline(pen.width, state.mapping):
-            width, inner = pen.width, box
+    if pen.style == PS_INSIDEFRAME and (pen.geometric or not is_hairline(pen.width, state.mapping)):
+        width, inner = pen.width, box
     if state.mapping.graphics_mode == GM_COMPATIBLE and not width:
         if not state.world_transformed:
             return box_figures(state).compatible_arc(a)
