@@ -63,6 +63,17 @@ def too_short(record) -> bool:
     return ENVELOPE_SIZE + len(record.data) < MINIMUM_SIZES.get(record_type(record), 0)
 
 
+BITMAPS = bitmaps.BitBlt, bitmaps.StretchBlt, bitmaps.StretchDIBits
+
+
+def without_runs(record) -> bool:
+    """Whether it is a bitmap of runs without any, of which GDI+ draws nothing."""
+    empty = (
+        isinstance(record, BITMAPS) and not record.bits_size and record.bitmap_size >= 20 and uses_source(record.rop)
+    )
+    return empty and header_compression(record) == Compression.RLE8
+
+
 class GdiRecords(GdiPlusRecords, Playback):
     """Plays the records that GDI+ leaves to GDI, fitting the frame onto ``rect`` under ``parent``.
 
@@ -247,9 +258,7 @@ class GdiRecords(GdiPlusRecords, Playback):
         if no_operation(record.rop):
             return None
         if not record.bits_size or not record.bitmap_size or not uses_source(record.rop):
-            if record.bitmap_size >= 20 and header_compression(record) == Compression.RLE8 and uses_source(record.rop):
-                return None  # Runs without any draw nothing.
-            return record
+            return None if without_runs(record) else record
         dib = read_dib(record)
         if dib is not None and dib.usage <= 1:
             self._draw_dib(index, record, dib, source(record, dib))
