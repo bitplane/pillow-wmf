@@ -24,7 +24,7 @@ from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.borrowed_fonts import system_cell
 from pillow_wmf.complex_text import FALLBACK_FACE
 from pillow_wmf.constants import MM_ISOTROPIC, MM_TEXT
-from pillow_wmf.emf import Metafile, from_wmf
+from pillow_wmf.emf import Metafile, conversion, from_wmf
 from pillow_wmf.emf.recorder import RECORDING_DEVICE
 from pillow_wmf.emf.text import ExtTextOutW
 from pillow_wmf.font import FontFace
@@ -650,6 +650,33 @@ def test_copies_of_the_picture_itself_have_a_limit(monkeypatch):
     kept = []
     from_wmf(copying(0xCC0020, 0, 0), omissions=kept)
     assert not kept
+
+
+def test_an_omission_names_its_record_also_on_a_finer_page(monkeypatch):
+    def draw(r):
+        r.set_map_mode(8)
+        r.set_window_extent(50, 50)
+        r.set_viewport_extent(150, 150)
+        r.select_object(r.create_pen(5, 0, 0))
+        r.ellipse(3, 3, 20, 20)
+        r.bit_blt(5, 6, 20, 18, 17, 13, 0xCC0020, None)
+
+    pages, made = [], conversion.Recorder
+
+    def recorder(**options):
+        pages.append(options["fineness"])
+        return made(**options)
+
+    source = drawing(draw, (0, 0, 50, 50), 96)
+    index = next(i for i, record in enumerate(source.records) if isinstance(record, BitBlt))
+    monkeypatch.setattr(conversion, "Recorder", recorder)
+    monkeypatch.setattr("pillow_wmf.emf.conversion_ground.COPIED_BITMAPS", 0)
+    omissions = []
+    from_wmf(source, omissions=omissions)
+    assert len(pages) == 2 and pages[1] > 1
+    assert [(omission.record_index, omission.function) for omission in omissions] == [
+        (index, source.records[index].function())
+    ]
 
 
 def pixels(size: int) -> BitmapData:

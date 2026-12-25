@@ -10,21 +10,32 @@ from ..emf.recorder import Recorder
 from ..emf.records import Record as EmfRecord
 from ..emf.records import UnknownRecord as EmfUnknownRecord
 from ..emf.records import record_type as emf_record_type
+from ..emf.variable import ExtSelectClipRgn
 from ..gdi import Handle
 from .dual_canvas import Canvas, follow
+from .dual_meta_regions import MetaRegions
 from .dual_refusals import NoRecords
 
 
 class Program:
     """Copies the GDI records of a program, whose objects share the handle table with those of the fallback."""
 
-    def __init__(self, fallback: Canvas):
-        self.fallback, self.gdi = fallback, fallback.gdi
+    def __init__(self, fallback: Canvas, regions: MetaRegions | None = None):
+        """``regions`` leaves the SetMetaRgn out, if there are any."""
+        self.fallback, self.gdi, self.regions = fallback, fallback.gdi, regions
         self.objects: dict[int, tuple[int, Handle | None]] = {}
         self.creations: dict[Handle, EmfRecord] = {}
         self.saved: list[tuple[Handle, Handle]] = []
 
-    def copy(self, record):
+    def copy(self, index: int, record: EmfRecord | EmfUnknownRecord) -> list[EmfRecord | EmfUnknownRecord]:
+        """The records for one of the program."""
+        if self.regions is None:
+            return [self._copied(record)]
+        stays, regions = self.regions.after(index, record)
+        clips = [ExtSelectClipRgn(mode, region.data) for mode, region in regions]
+        return [self._copied(each) for each in ([record] if stays else []) + clips]
+
+    def _copied(self, record):
         kind = emf_record_type(record)
         if isinstance(record, EmfUnknownRecord):
             return record

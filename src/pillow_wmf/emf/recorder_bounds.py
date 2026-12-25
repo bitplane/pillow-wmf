@@ -8,6 +8,11 @@ from ..stroke import widened_box
 from .recorder_state import RecordingState, Rect
 
 
+def reversed_box(box: Rect) -> bool:
+    """Whether a box or a frame ends before it starts, as those of a drawing of nothing do."""
+    return box[0] > box[2] or box[1] > box[3]
+
+
 def united(first: Rect | None, second: Rect | None) -> Rect | None:
     if first is None:
         return second

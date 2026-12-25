@@ -21,14 +21,15 @@ from ..emf import RecordType as EmfRecordType
 from ..emf.constants import PublicComment, public_comment
 from ..emf.fixed import RestoreDC
 from ..emf.plus_header import has_fallback
-from ..emf.recorder import BLACK_PEN, Recorder
+from ..emf.recorder import BLACK_PEN, EMPTY_BOX, Recorder
+from ..emf.recorder_bounds import reversed_box, united
 from ..emf.records import record_type as emf_record_type
 from ..emf.transform import check_device
 from ..emf.variable import Comment
 from ..gdi import Handle, UnsupportedOperation
-from ..mapping import ReferenceDevice
+from ..mapping import IDENTITY_TRANSFORM, ReferenceDevice
 from ..options import check_metafile, check_options
-from ..playback import Omission
+from ..playback import Omission, Omissions
 from ..system_fonts import SystemFontCollection
 from ..text import FontCollection
 from . import aliased, drawing, fixed, system
@@ -40,8 +41,10 @@ from .dual_canvas import WHITE_BRUSH
 from .dual_fills import Fills
 from .dual_leftovers import CLOSING, Leftovers, closing_transfer
 from .dual_lines import Lines
+from .dual_meta_regions import MetaRegions
 from .dual_metafiles import Drawings, DrawnBitmap, DualMetafile, metafile_rows
 from .dual_objects import ObjectPlaces
+from .dual_origins import DualFile, Origin
 from .dual_pictures import Pictures
 from .dual_program import Program
 from .dual_refusals import NoRecords
@@ -175,6 +178,8 @@ class Fallback(Texts, Pictures):
                 self._fill_rectangles(figures, color, state)
             elif shape.fill is aliased.fill_region:
                 self._fill_region(figures, color, state)
+            elif isinstance(record, drawing.FillEllipse) and min(source.rect[2:]) == 0:
+                pass  # GDI+ takes no notice of an ellipse without area.
             elif len(figures.points) > 2 and aliased.drawable(box := bounds(figures.points, matrix)):
 
                 def filled(scale):
@@ -250,7 +255,7 @@ class _Conversion:
         strict: bool,
     ):
         self.strict = strict
-        self.omissions: list[Omission] = []
+        self.lost: list[tuple[Origin, str]] = []  # The drawings without GDI records, and why.
         header = file_header(metafile)
         fonts = SystemFontCollection() if fonts is None else fonts
         if header is None or has_fallback(metafile):
@@ -263,8 +268,8 @@ class _Conversion:
             fonts=fonts,
             as_windows=as_windows,
         )
-        left, top, right, bottom = source.frame
-        if right < left or bottom < top:  # Of a drawing of nothing, which cannot be played. The frame does not matter.
+        self.recorder.keeps_font_scales = True  # GDI+ sizes the letters of a metafile by them.
+        if reversed_box(source.frame):  # Of a drawing of nothing, which cannot be played. The frame does not matter.
             metafile = replace(metafile, header=replace(source, frame=(0, 0, 1, 1)))
         self.player = Player(metafile, Graphics(1, 1, fonts=fonts, limits=limits), strict=True, limits=limits)
         self.images = ImagePainter(self.player.graphics, recorded_image)
@@ -275,7 +280,10 @@ class _Conversion:
             self.images.pixels,
             as_windows,
         )
-        self.program = Program(self.fallback)
+        confined = not as_windows and MetaRegions.among(metafile)
+        limits = self.player.limits
+        regions = MetaRegions(metafile, self.recorder, limits, IDENTITY_TRANSFORM) if confined else None
+        self.program = Program(self.fallback, regions)
         clip = Clipping.within(UNLIMITED, None if as_windows else self.fallback.surface)
         self.player.state = State(Coordinates(device=Device.of(header)), clip=clip)
         self.writer = Writer(dual=True)
@@ -285,18 +293,20 @@ class _Conversion:
     def run(self) -> Metafile:
         records, box = self._records()
         for index, record in records:
+            self.writer.origin = Origin(index)
             data = comment_data(record)
             if data is not None:
                 payload = Payload.from_bytes(data, limits=self.player.limits)
                 if not payload.valid:
                     raise FormatError("An EMF+ comment is damaged")
                 self.player.lent = False
-                for item in self.player.within_budget(payload.records):
-                    self._try(index, item)
+                for number, item in enumerate(self.player.within_budget(payload.records)):
+                    self.writer.origin = Origin(index, number, record_type(item))
+                    self._try(item)
                 self._write_effect()
             elif self.player.lent and emf_record_type(record) != EmfRecordType.EOF:
                 if self.as_windows or not without_runs(record):
-                    self.writer.gdi(self.program.copy(record))
+                    self.writer.gdi(*self.program.copy(index, record))
             elif not self.as_windows and isinstance(record, Comment) and public_comment(record.data) not in PICTURES:
                 self.writer.gdi(record)
         if box is not None:
@@ -317,7 +327,7 @@ class _Conversion:
                 return numbered[:start] + numbered[end:], box
         return numbered, None
 
-    def _try(self, index: int, record: Record | UnknownRecord) -> None:
+    def _try(self, record: Record | UnknownRecord) -> None:
         """Play an EMF+ record of one of the comments. One that is refused has no GDI records, if that is allowed."""
         if self.strict:
             self._play(record)
@@ -326,7 +336,7 @@ class _Conversion:
             with self.fallback.attempt():
                 self._play(record)
         except UnsupportedOperation as error:
-            self.omissions.append(Omission(index, record_type(record), str(error)))
+            self.lost.append((self.writer.origin, str(error)))
 
     def _play(self, record: Record | UnknownRecord) -> None:
         player, kind = self.player, record_type(record)
@@ -365,8 +375,6 @@ class _Conversion:
             self.writer.add(record if changed is read else changed)
             if restores:
                 return
-        if draws and self.fallback.left.confined and not self.as_windows:
-            raise NoRecords("a drawing after a program has clipped to a meta region")
         if not accepted(read):
             player.effect.refused(record)
             if draws:
@@ -509,16 +517,18 @@ class _Conversion:
 
     def _file(self, rest: tuple) -> Metafile:
         drawn, source = self.recorder.bounds, self.source.header
-        old = source.bounds
-        if drawn is None or (old[0] <= old[2] and old[1] <= old[3]):
-            drawn = old if drawn is None else (*map(min, old[:2], drawn[:2]), *map(max, old[2:], drawn[2:]))
-        made = self.writer.metafile(bounds=drawn, frame=source.frame)
+        drawn = united(*(None if reversed_box(box) else box for box in (source.bounds, drawn))) or EMPTY_BOX
+        frame = source.frame
+        if reversed_box(frame) and drawn != EMPTY_BOX:  # GDI draws what GDI+ doesn't see.
+            frame = self.recorder.frame(drawn)
+        made = self.writer.metafile(bounds=drawn, frame=frame)
         first = Comment(Payload((replace(self.header, dual=True),)).to_bytes())
         end = replace(made.records[-1], entries=self.recorder.palette_colors)
         added = sum(len(record.to_bytes()) for record in (*rest, end)) - len(made.records[-1].to_bytes())
         header = replace(
             source,
             bounds=drawn,
+            frame=frame,
             size=made.header.size - made.header.record_size + source.record_size + added,
             record_count=made.header.record_count + len(rest),
             handle_count=made.header.handle_count,
@@ -545,12 +555,32 @@ def dual(
     example. Text is laid out with ``fonts``, by default those of the system.
 
     A drawing whose GDI records are not known raises ``UnsupportedOperation``,
-    or, if there is a list of ``omissions``, goes into that and gets none.
+    or, if there is a list of ``omissions``, goes into that and gets none. Each
+    names the comment in ``metafile`` that has the EMF+ record.
     """
     check_metafile(metafile, Metafile)
     check_options(fonts=fonts, limits=limits, omissions=omissions)
-    conversion = _Conversion(metafile, fonts, limits, as_windows, strict=omissions is None)
-    result = conversion.run()
+    made = with_origins(metafile, fonts=fonts, limits=limits, as_windows=as_windows, strict=omissions is None)
     if omissions is not None:
-        omissions.extend(conversion.omissions)
-    return result
+        omissions.extend(made.omissions())
+    return made.metafile
+
+
+def with_origins(
+    metafile: Metafile,
+    *,
+    fonts: FontCollection | None = None,
+    limits: Limits | None = None,
+    as_windows: bool = False,
+    strict: bool = True,
+) -> DualFile:
+    """What ``dual`` makes, with where its records come from. Unless it is ``strict``, drawings can be lost."""
+    conversion = _Conversion(metafile, fonts, limits, as_windows, strict)
+    made = conversion.run()
+    origins = conversion.writer.origins
+    origins[0] = (Origin(0),)  # Without its header first, a file is no EMF+ one.
+    # The last ones only close the file.
+    ending = [(Origin(len(metafile.records) - 1),)] * (len(made.records) - len(origins))
+    stop = Omissions(strict=strict)
+    metafile.report_stop(stop, len(metafile.records))
+    return DualFile(made, metafile, (*origins, *ending), tuple(conversion.lost), stop.result())

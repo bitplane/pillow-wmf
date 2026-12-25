@@ -1802,6 +1802,10 @@ def test_text_is_laid_out_with_the_fonts_of_the_system(monkeypatch):
     assert dual(file).to_bytes() != dual(file, fonts=FONTS).to_bytes()
 
 
+def kinds_in(comment):
+    return [record.kind for record in Payload.from_bytes(comment_data(comment)).records]
+
+
 def test_a_drawing_without_known_records_is_an_omission():
     unknown = Pen(0.75, HatchBrush(0, RED, 0xFF000000), UnitType.POINT)
     inner = Recorder()
@@ -1826,8 +1830,11 @@ def test_a_drawing_without_known_records_is_an_omission():
         dual(whole, as_windows=True)
     omissions = []
     result = dual(whole, as_windows=True, omissions=omissions)
-    assert [omission.function for omission in omissions] == [RecordType.DRAWRECTS, RecordType.DRAWIMAGEPOINTS]
-    assert all("a thin line that covers no area" in omission.reason for omission in omissions)
+    # They name comments of the file given, also if the dual one has others before them.
+    for omission, name in zip(omissions, ("DRAWRECTS", "DRAWIMAGEPOINTS"), strict=True):
+        assert omission.function == emf.RecordType.COMMENT
+        assert omission.reason.startswith(f"EMF+ {name}: ") and "a thin line that covers no area" in omission.reason
+        assert RecordType[name] in kinds_in(whole.records[omission.record_index])
     # The others are those of a file without it, and the EMF+ records are all there.
     expected = dual(drawing(lambda recorder: None, lambda recorder: None), as_windows=True)
     assert [x for x in result.records if comment_data(x) is None] == [

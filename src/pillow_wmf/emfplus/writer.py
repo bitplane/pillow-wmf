@@ -1,5 +1,7 @@
 """Writes EMF files with EMF+ records, grouped into comments as GDI+ records them."""
 
+from collections.abc import Hashable
+
 from ..emf import Metafile
 from ..emf.records import Record as EmfRecord
 from ..emf.records import UnknownRecord as UnknownEmfRecord
@@ -42,6 +44,9 @@ class Writer:
         self.dual = dual
         self._records = [self._encode(Header(version, int(display), *dpi, dual=dual))]
         self._pending: list[Record | UnknownRecord] = []
+        self.origin: Hashable = None  # What the records that are added come from, if a caller wants to know it later.
+        self.origins: list[tuple] = [()]  # Those of each EMF record so far. A comment can have several.
+        self._pending_origins: dict = {}
         self._size = 0
         self.written = 0  # Bytes of all EMF+ records after the header
 
@@ -51,7 +56,8 @@ class Writer:
     def _flush(self):
         if self._pending:
             self._records.append(self._encode(*self._pending))
-            self._pending, self._size = [], 0
+            self.origins.append(tuple(self._pending_origins))
+            self._pending, self._pending_origins, self._size = [], {}, 0
 
     def add(self, *records: Record | UnknownRecord) -> None:
         """Append EMF+ records. An object too large for one record is split."""
@@ -67,6 +73,7 @@ class Writer:
         if size > MAX_RECORD_SIZE - self._size:
             self._flush()
         self._pending.append(record)
+        self._pending_origins[self.origin] = None
         self._size += size
         self.written += size
         kind = record_type(record)
@@ -86,11 +93,12 @@ class Writer:
     def gdi(self, *records: EmfRecord | UnknownEmfRecord) -> None:
         """Append EMF records: the fallback of the drawing before them in a dual file."""
         self._flush()
-        self._records.extend(records)
+        self.gdi_before(*records)
 
     def gdi_before(self, *records: EmfRecord | UnknownEmfRecord) -> None:
         """Append EMF records that GDI+ writes before the comment that is still open."""
         self._records.extend(records)
+        self.origins.extend([(self.origin,)] * len(records))
 
     def get_dc(self, *records: EmfRecord | UnknownEmfRecord) -> None:
         """Append EMF records that GDI+ plays too, in a dual file or any other."""
