@@ -65,7 +65,7 @@ def record_all(recording):
             path = OUTPUT / f"{name}-{suffix}.emf"
             try:
                 record(gp, dc, path, kind, draw)
-                print(f"{path.name}: {path.stat().st_size} bytes {getattr(draw, 'keywords', '')}")
+                print(f"{path.name}: {path.stat().st_size} bytes {getattr(draw, 'keywords', '')!a}")
             except (OSError, AttributeError, ctypes.ArgumentError, KeyError) as error:
                 failed += 1
                 print(f"{path.name}: FAILED {error!r}")
