@@ -1040,17 +1040,20 @@ class Playback(Player):
                 self.invoke(index, kind, "color_correct_palette", arguments)
 
     def make_calls(self, index, kind, record):
-        for name, arguments in calls_of(record, self.max_bitmap_pixels):
+        for name, arguments in self.translate(record):
             # Windows records a transfer from the bitmap that a DC has at first, but draws nothing.
             source = arguments.get("source")
             fails = isinstance(source, PlayedSource) and source.bitmap is DEFAULT_MEMORY_BITMAP
             self.invoke(index, kind, name, arguments, fails=fails)
 
+    def translate(self, record) -> list[tuple[str, dict[str, object]]]:
+        return calls_of(record, self.max_bitmap_pixels)
+
     def create_object(self, index, kind, record):
         if not 0 < record.object_index < len(self.slots):
             return  # Native playback cannot store the object.
         result = None
-        for name, arguments in calls_of(record, self.max_bitmap_pixels):
+        for name, arguments in self.translate(record):
             ok, result = self.invoke(index, kind, name, arguments)
             if ok and not isinstance(result, Handle):
                 raise PlaybackError(f"Record {index}: object creation did not return a handle")
@@ -1183,7 +1186,7 @@ class Playback(Player):
     def set_dib_to_device(self, index, kind, record):
         """The page and the world transform give the bitmap's place, in pixels of the reference device, not its size."""
         fitted = not self.transform.fit == self.transform.device == IDENTITY_TRANSFORM
-        for name, arguments in calls_of(record, self.max_bitmap_pixels):
+        for name, arguments in self.translate(record):
             if fitted:
                 arguments |= zip(("x", "y"), self.transform.reference_pixel(record.x, record.y), strict=True)
                 self.set_transform(index, kind, self.transform.fit)
