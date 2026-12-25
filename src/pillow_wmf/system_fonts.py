@@ -50,6 +50,7 @@ from .text_encoding import decode_codepage, private_use
 
 # Windows raster font modules and bare raster fonts.
 RASTER_SUFFIXES = {".fon", ".fnt"}
+FONT_SUFFIXES = {".ttf", ".ttc", ".otf", ".otc", *RASTER_SUFFIXES}
 
 
 def _in_order(paths: Iterable[Path]) -> list[Path]:
@@ -121,37 +122,47 @@ LISTING = "fc-list", "--format=%{file}\x1f%{variable}%{[]family{\x1f%{family}}}\
 
 
 def font_files() -> FontFiles:
-    """Use Fontconfig's configured inventory, or conventional system directories."""
-    try:
-        result = subprocess.run(LISTING, capture_output=True, check=True, timeout=10)
-        if result.stdout:
-            return FontFiles.listed(result.stdout)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    """The host's fonts, by Fontconfig or in the folders that its system keeps them in.
+
+    Windows and macOS have font services of their own. A Fontconfig there belongs to some other program and may know
+    that program's fonts alone. Windows would also look for ``fc-list`` in the current folder, among a user's files.
+    """
+    if sys.platform not in ("win32", "darwin"):
+        try:
+            result = subprocess.run(LISTING, capture_output=True, check=True, timeout=10)
+            if result.stdout:
+                return FontFiles.listed(result.stdout)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return FontFiles(path for root in _font_folders() for path in _fonts_below(root))
+
+
+def _font_folders() -> list[Path]:
     try:
         home = Path.home()
     except RuntimeError:
         home = None  # A service's user may have none.
     if sys.platform == "win32":
-        roots = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"]
+        folders = [Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"]
         if local := os.environ.get("LOCALAPPDATA"):
-            roots.append(Path(local) / "Microsoft/Windows/Fonts")
+            folders.append(Path(local) / "Microsoft/Windows/Fonts")
     elif sys.platform == "darwin":
-        roots = [Path("/System/Library/Fonts"), Path("/Library/Fonts")]
+        folders = [Path("/System/Library/Fonts"), Path("/Library/Fonts")]
         if home:
-            roots.append(home / "Library/Fonts")
+            folders.append(home / "Library/Fonts")
     else:
-        roots = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts")]
+        folders = [Path("/usr/share/fonts"), Path("/usr/local/share/fonts")]
         if home:
-            roots.append(home / ".fonts")
+            folders.append(home / ".fonts")
         if data := os.environ.get("XDG_DATA_HOME") or home and home / ".local/share":
-            roots.append(Path(data) / "fonts")
-    return FontFiles(
-        p
-        for root in roots
-        for p in root.rglob("*")
-        if p.suffix.lower() in {".ttf", ".ttc", ".otf", ".otc", *RASTER_SUFFIXES}
-    )
+            folders.append(Path(data) / "fonts")
+    return folders
+
+
+def _fonts_below(root: Path) -> Iterator[str]:
+    """The font files in a folder and those in it. One that is absent or cannot be read counts as empty."""
+    for folder, _, names in os.walk(root):
+        yield from (os.path.join(folder, name) for name in names if os.path.splitext(name)[1].lower() in FONT_SUFFIXES)
 
 
 class Coverage:
@@ -272,6 +283,12 @@ class InstalledFace:
         return self._read_coverage or Coverage()
 
 
+@lru_cache(maxsize=256)
+def _raster_coverage(codes, codepage, symbol):
+    """What a raster font maps, the same for the many with a code page and codes in common."""
+    return Coverage(font_characters(codes, codepage, symbol))
+
+
 def _raster_faces(path):
     """Installed entries for each face of a raster font module."""
     for index, face in enumerate(BitmapFontFace.from_path(path)):
@@ -281,7 +298,6 @@ def _raster_faces(path):
             category = "mono"
         elif face.family_bits == 0x10:
             category = "serif"
-        characters = Coverage(font_characters(strike, font_codepage(face.charset), face.symbol))
         yield InstalledFace(
             path,
             index,
@@ -291,8 +307,13 @@ def _raster_faces(path):
             face.symbol,
             category,
             raster=True,
-            characters=characters,
+            characters=_raster_coverage(strike.codes, font_codepage(face.charset), face.symbol),
         )
+
+
+def _last_resort(family: str) -> bool:
+    """Whether a font is macOS's or Unicode's with a box for every character, which would hide those that have it."""
+    return _squeezed(family).lstrip(".").startswith("lastresort")
 
 
 def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
@@ -303,7 +324,7 @@ def _outline_faces(path, index, data=None) -> tuple[InstalledFace, ...]:
             return ()
         named = named_styles(font)
         family = family_name(font, styled=bool(named))
-        if not family:
+        if not family or _last_resort(family):
             return ()
         os2 = font["OS/2"]
         category = "sans"
