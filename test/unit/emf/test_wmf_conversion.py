@@ -26,6 +26,7 @@ from pillow_wmf.complex_text import FALLBACK_FACE
 from pillow_wmf.constants import MM_ISOTROPIC, MM_TEXT
 from pillow_wmf.emf import Metafile, from_wmf
 from pillow_wmf.emf.recorder import RECORDING_DEVICE
+from pillow_wmf.emf.text import ExtTextOutW
 from pillow_wmf.font import FontFace
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
@@ -410,6 +411,22 @@ def test_text_is_as_large_as_in_the_picture_of_the_wmf(page):
 
     source = drawing(draw, (0, 0, 1000, 1000), 720)
     assert_same_box(from_wmf(source, fonts=FONTS), source, (100, 100))
+
+
+def test_hinted_letters_are_those_of_the_wmf():
+    """The pixels of the reference device aren't quite square, which must not stretch the letters: that turns off hints."""
+
+    def draw(r):
+        r.set_window_extent(1500, 1500)
+        r.select_object(r.create_font(FontRequest(-240, face_name="Calibri")))
+        r.ext_text_out(30, 30, EncodedText(b"Hamburg"), advances=[135] * 7)
+
+    source = drawing(draw, (0, 0, 1500, 1500))
+    result = from_wmf(source)
+    (text,) = (record for record in result.records if isinstance(record, ExtTextOutW))
+    assert text.ex_scale == text.ey_scale
+    pictures = [render(x.to_bytes(), (100, 100), playback="gdi") for x in (result, source)]
+    assert ImageChops.difference(*pictures).getbbox() is None
 
 
 def test_a_bitmap_keeps_its_pixels_as_windows_has_it():

@@ -30,8 +30,8 @@ UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Window
 
 REFUSALS = {
     (
-        "emf/recorder.py",
-        "Recorder._record_self_copy",
+        "emf/recorder_bitmaps.py",
+        "Bitmaps._record_self_copy",
         "An EMF cannot copy a part of its own picture",
     ): "structural: an EMF has no such record, and only the conversion of a WMF asks for one",
     ("wmf/recorder.py", "_check_binding", "A WMF has no record for {}"): NO_RECORD,
@@ -72,13 +72,13 @@ REFUSALS = {
         "No GDI records for a dual file yet: a metafile {} drawn as an image",
     ): "#699",
     (
-        "emfplus/dual.py",
-        "Fallback.changed_image",
+        "emfplus/dual_pictures.py",
+        "Pictures.changed_image",
         "No GDI records for a dual file yet: red eyes corrected by what is in memory",
     ): "#699",
     (
-        "emfplus/dual.py",
-        "Fallback._stretch_pixels",
+        "emfplus/dual_canvas.py",
+        "Canvas._stretch_pixels",
         "No GDI records for a dual file yet: the dither of a cut image that GDI+ mirrors or turns",
     ): "#699",
     (
@@ -87,18 +87,18 @@ REFUSALS = {
         "No GDI records for a dual file yet: an object that the file lacks",
     ): "#699",
     (
-        "emfplus/dual.py",
-        "Fallback._stroke",
+        "emfplus/dual_strokes.py",
+        "Strokes._stroke",
         "No GDI records for a dual file yet: a thin line that covers no area",
     ): "#699",
     (
-        "emfplus/dual.py",
-        "_Program._replace",
+        "emfplus/dual_program.py",
+        "Program._replace",
         "No GDI records for a dual file yet: a damaged object that is deleted while it is selected",
     ): "#699",
     (
-        "emfplus/dual.py",
-        "Fallback._stroke_area",
+        "emfplus/dual_strokes.py",
+        "Strokes._stroke_area",
         "No GDI records for a dual file yet: an inset pen with several lines",
     ): "#699",
     (
@@ -106,7 +106,11 @@ REFUSALS = {
         "_Conversion._play",
         "No GDI records for a dual file yet: an EMF+ record {} that GDI+ refuses",
     ): "#699",
-    ("emfplus/dual.py", "Fallback._paint", "No GDI records for a dual file yet: a brush that paints nothing"): "#699",
+    (
+        "emfplus/dual_fills.py",
+        "Fills._paint",
+        "No GDI records for a dual file yet: a brush that paints nothing",
+    ): "#699",
     ("emfplus/dual.py", "Fallback.draw", "No GDI records for a dual file yet: EMF+ {}"): "#699",
     (
         "emfplus/recorder.py",

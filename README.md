@@ -91,6 +91,9 @@ Its records are read as they are drawn, so the largest of them says how much
 memory it takes: a plain line of a million points takes about 40 MB, and a smooth,
 wide or curved one of GDI+ up to about 400 MB.
 
+A file that is cut off raises an `OSError`. As for Pillow's own formats, set
+`PIL.ImageFile.LOAD_TRUNCATED_IMAGES = True` to get what comes before the cut.
+
 A file over a limit raises `ResourceLimitError` in `render`, and an `OSError` with
 that as its cause in `load`. The limits are wide, so that ordinary files don't run
 into them, and one made to be slow can keep a process busy: for seconds with

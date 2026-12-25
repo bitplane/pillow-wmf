@@ -4,12 +4,13 @@ import copy
 import pickle
 import subprocess
 import sys
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
 import freetype
 import pytest
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageFile, ImageOps, UnidentifiedImageError
 
 import pillow_wmf.plugin
 from pillow_wmf import (
@@ -21,6 +22,7 @@ from pillow_wmf import (
     PlaceableHeader,
     Recorder,
     UnsupportedOperation,
+    compressed,
     render,
 )
 from pillow_wmf.binary import ResourceLimitError
@@ -369,3 +371,65 @@ def test_corrupt_records_are_reported_by_load():
     for header in (bytes(data[:10]), b"\x01\x00\x09\x00\x00\x02" + bytes(12)):
         with pytest.raises(UnidentifiedImageError):
             Image.open(BytesIO(header), formats=["WMF"])
+
+
+def two_boxes(kind):
+    recorder = Recorder("emf" if kind == "emf" else "wmf")
+    recorder.rectangle(2, 2, 40, 40)
+    recorder.rectangle(50, 50, 90, 90)
+    if kind == "emf":
+        return Metafile.build(recorder.metafile().records, bounds=(0, 0, 99, 99), frame=(0, 0, 2600, 2600))
+    return recorder.metafile(placeable=PlaceableHeader(0, 0, 100, 100, 72) if kind == "placeable" else None)
+
+
+@pytest.mark.parametrize("pack", (bytes, compressed.packed))
+@pytest.mark.parametrize("kind", ("wmf", "placeable", "emf"))
+def test_a_file_that_is_cut_is_an_error_unless_pillow_takes_those(monkeypatch, kind, pack):
+    metafile = two_boxes(kind)
+    data = metafile.to_bytes()
+    lengths = [len(record.to_bytes()) for record in metafile.records]
+    ends = [len(data) - sum(lengths[at:]) for at in range(len(lengths) + 1)]
+    ahead = {
+        end: render(replace(metafile, records=(*metafile.records[:count], metafile.records[-1])).to_bytes(), (100, 100))
+        for count, end in enumerate(ends[:-1])
+    }
+    assert len({picture.tobytes() for picture in ahead.values()}) == 3
+    for size in range(ends[0], len(data)):
+        cut = pack(data[:size])
+        with Image.open(BytesIO(cut)) as image, pytest.raises(OSError, match="Cannot render .*: the file is truncated"):
+            image.load(size=(100, 100))
+        with monkeypatch.context() as patch, Image.open(BytesIO(cut)) as image:
+            patch.setattr(ImageFile, "LOAD_TRUNCATED_IMAGES", True)
+            image.load(size=(100, 100))
+        assert image.tobytes() == ahead[max(end for end in ahead if end <= size)].tobytes()
+
+
+@pytest.mark.parametrize(
+    ("kind", "size", "cut"), (("wmf", 1, False), ("wmf", 999, True), ("emf", 3, False), ("emf", 9996, True))
+)
+def test_a_record_of_a_wrong_size_ends_a_file_that_may_be_truncated(monkeypatch, kind, size, cut):
+    metafile = two_boxes(kind)
+    data = bytearray(metafile.to_bytes())
+    at = data.index([record.to_bytes() for record in metafile.records if type(record).__name__ == "Rectangle"][1])
+    start = at + 4 * (kind == "emf")
+    data[start : start + 4] = size.to_bytes(4, "little")
+    # Nothing in the rest is an end for the small sizes to come to.
+    data = bytes(data[: at + 12])
+    with (
+        Image.open(BytesIO(data)) as image,
+        pytest.raises(OSError, match=f"Invalid record size at byte {at}") as caught,
+    ):
+        image.load()
+    assert ("the file is truncated" in str(caught.value)) == cut
+    monkeypatch.setattr(ImageFile, "LOAD_TRUNCATED_IMAGES", True)
+    with Image.open(BytesIO(data)) as image:
+        image.load(size=(100, 100))
+        left, top, right, bottom = ImageOps.invert(image).getbbox()
+    assert max(left, top) < 5 and min(right, bottom) > 35 and max(right, bottom) < 45
+
+
+def test_the_limits_hold_for_files_that_may_be_truncated(monkeypatch):
+    monkeypatch.setattr(ImageFile, "LOAD_TRUNCATED_IMAGES", True)
+    whole = two_boxes("emf").to_bytes()
+    with Image.open(BytesIO(whole)) as image, pytest.raises(OSError, match="File byte limit"):
+        image.load(limits=Limits(max_bytes=len(whole) - 1))

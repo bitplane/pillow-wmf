@@ -5,7 +5,7 @@ from array import array
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 
-from ..binary import FormatError, Limits, Reader, check_size, pack
+from ..binary import DamagedEndError, FormatError, Limits, Reader, check_size, invalid_size, pack
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
 from ..stored_records import StoredRecords
 from .constants import CREATION_TYPES, SIGNATURE, RecordType
@@ -239,6 +239,14 @@ class Metafile:
     stopped_at: int | None = None
     byte_count: int = field(default=0, compare=False, repr=False)
 
+    @property
+    def stop_reason(self) -> str | None:
+        """Why playback ends at ``stopped_at``, if it does."""
+        if self.stopped_at is None:
+            return None
+        _, size = ENVELOPE.unpack_from(self.trailing)
+        return f"{invalid_size(self.stopped_at, size, len(self.trailing))}; playback stops"
+
     def records_unless(self, skipped: Callable[[int], bool]) -> Iterator[Record | UnknownRecord | None]:
         """The records in turn, with None for one of a type that is ``skipped`` by then: those of a file are not read."""
         if isinstance(self.records, StoredRecords):
@@ -320,14 +328,14 @@ class Metafile:
         records = StoredRecords(data, offsets, record_at)
         while offset < end:
             if end - offset < ENVELOPE_SIZE:
-                raise FormatError(f"Truncated record header at byte {offset}")
+                raise DamagedEndError(f"Truncated record header at byte {offset}: the file is truncated", offset)
             kind, size = ENVELOPE.unpack_from(data, offset)
             if size < ENVELOPE_SIZE or size % 4 or size > end - offset:
                 if stop_at_invalid_size:
                     return cls(header, records, data[offset:], stopped_at=offset, byte_count=limits.stored(offset))
-                raise FormatError(f"Invalid record size at byte {offset}")
+                raise DamagedEndError(invalid_size(offset, size, end - offset), offset)
             offsets.append(offset)
             offset += size
             if kind == RecordType.EOF:
                 return cls(header, records, data[offset:], byte_count=limits.stored(offset))
-        raise FormatError("Missing EOF record")
+        raise DamagedEndError("Missing EOF record: the file is truncated", offset)
