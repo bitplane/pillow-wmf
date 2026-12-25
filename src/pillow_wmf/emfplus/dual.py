@@ -606,6 +606,7 @@ class Fallback:
         Tell how many states they leave saved, and the font that is to be deleted after them.
         """
         before = self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within
+        outer, self.surface = self.surface, player.surface or self.surface
         self.within = player
         self._made = True  # GDI+ creates a white brush here, too.
         self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
@@ -644,6 +645,7 @@ class Fallback:
         self._keep_font(0, fonts)
         made, saves = self._font, self.saves
         self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within = before
+        self.surface = outer
         return saves, made and made[1]
 
     def _keep_font(self, depth: int, outer: list[MadeFont | None]) -> None:
@@ -2011,6 +2013,12 @@ class Fallback:
         """The image that GDI+ makes of the pixels that an effect changes, and how it draws that, if any of it shows."""
         if (pixels := self._load(image)) is None:
             return None
+        shifted = state.coordinates.pixel_offset in SHIFTED
+        if self.as_windows and self.within and shifted:
+            # Those of a program are recorded with a source that GDI+ has moved. It moves those of a metafile, too.
+            x, y, *size = record.source
+            moves = (0 if side < 0 else 0.5 for side in size)
+            record = replace(record, source=(sub(x, next(moves)), sub(y, next(moves)), *size))
         area, matrix = source_to_world(record.source, destination(record), record.unit, pixels.dpi)
         box = pixels_around(bounding_box(matrix @ state.coordinates.matrix, area))
         if not state.clip.area.overlaps(box) or (changed := apply_effect(effect, pixels, area, self.red_eyes)) is None:
@@ -2022,14 +2030,18 @@ class Fallback:
         made = Bitmap.from_file(write_png(part.width, rows, alpha=not part.without_alpha))
         x, y, *size = record.source
         # GDI+ has moved the first source by half a pixel already, and moves that again.
-        offset = 0.5 if state.coordinates.pixel_offset in SHIFTED else 0
-        if not self.as_windows:
+        across = down = 0.5 if shifted else 0
+        mirrored = self.as_windows and self.within and min(size) < 0
+        if mirrored:
+            across, down = (0 if side < 0 else offset for side, offset in zip(size, (across, down), strict=True))
+        if not self.as_windows or mirrored:
             # In a mirrored part, or in units other than pixels, Windows' own records do not show what EMF+ records do.
+            # In a metafile they do, and a mirrored part is beside its points.
             x, y, *size = area
             top_left, top_right, _, bottom_left = matrix.transform(area.corners)
             points = short_or_float((top_left, top_right, bottom_left))
             record = replace(record, unit=UnitType.PIXEL, points=points)
-        return replace(record, effect=False, source=(_within(x, left, offset), _within(y, top, offset), *size)), made
+        return replace(record, effect=False, source=(_within(x, left, across), _within(y, top, down), *size)), made
 
     def draw_bitmap(self, record: drawing.DrawImagePoints, image: Bitmap, state: State, objects: ObjectTable) -> tuple:
         """The GDI records of a bitmap that GDI+ made, in the place of the one that a record names."""
