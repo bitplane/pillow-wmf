@@ -16,8 +16,8 @@ from PIL import Image, ImageChops, ImageFilter
 from pillow_wmf import FontCollection, Metafile, emf, render
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
-from pillow_wmf.emfplus import Recorder, dual
-from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, SolidBrush
+from pillow_wmf.emfplus import Points, Recorder, dual
+from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush
 from pillow_wmf.emfplus.constants import (
     CompositingMode,
     LineCap,
@@ -259,6 +259,16 @@ def test_what_draws_nothing_leaves_the_device_context_alone():
     recorder.set_clip_rect((5, 5, 30, 30))
     recorder.fill_region(RED, Region.combined(7, Region.rect(10, 10, 5, 5), Region.rect(20, 10, 5, 5)))
     assert {type(record).__name__ for record in recorder.metafile().records} == {"Comment", "Eof"}
+
+
+@pytest.mark.parametrize(("surrounding", "expected"), [((RED, 0x800000FF), 0x8080FF), ((), 0xFFFFFF)])
+def test_text_with_a_path_gradient_has_a_colour_halfway(surrounding, expected):
+    """The first is what Windows records for the sheets ``text-brushes`` and ``string-brushes``."""
+    brush = PathGradientBrush(0, 0xFFFFFFFF, (20, 20), surrounding, Points.floats([(0, 0), (40, 0), (0, 40)]))
+    recorder = Recorder(dual=True)
+    recorder.draw_string("A", Font(12.0, 2, 0, "Liberation Sans"), (0, 0, 60, 30), brush)
+    colours = [record.color for record in recorder.metafile().records if isinstance(record, emf.fixed.SetTextColor)]
+    assert expected in colours
 
 
 def created_pens(pen):

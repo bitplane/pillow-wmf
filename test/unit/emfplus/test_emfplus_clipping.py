@@ -492,3 +492,14 @@ def test_rectangles_of_an_area_must_be_in_rows():
     # Sizes are 32-bit integers.
     assert Area.rectangles([(-(2**30), -(2**30), 2**30, 2**30)]).unlimited
     assert Area.rectangles([(-(2**31), 0, 2**31 - 1, 4)]).empty
+
+
+def test_a_path_that_reaches_far_is_cut_like_one_nearby():
+    """A clip without a window looks at the rows that change alone."""
+    far = 3e6
+    corner = [(-far, -far), (20, -far), (20, 30), (far, 30), (far, far), (-far, far)]
+    path = Path.create(corner, (0, 1, 1, 1, 1, 0x81))
+    with GeometryBudget(100, painting=1000).activate():
+        area = Clipping.within(UNLIMITED).set_path(path, REPLACE, IDENTITY).area
+    assert len(area.bands) == 2
+    assert area & TARGET == Clipping.within(TARGET).set_path(path, REPLACE, IDENTITY).area

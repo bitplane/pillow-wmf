@@ -6,7 +6,7 @@ import tracemalloc
 import pytest
 
 from pillow_wmf import RasterContext
-from pillow_wmf.geometry import contains, coverage_box, coverage_spans
+from pillow_wmf.geometry import contains, coverage_bands, coverage_box, coverage_spans
 
 
 def _pixels(polygons, bounds, fill_mode):
@@ -127,3 +127,31 @@ def test_the_box_of_a_polygon_with_very_many_rows_is_measured_at_once():
     box, area = coverage_box((triangle,))
     assert box == (1 - 2 * edge, 1 - edge, 2 * edge - 1, edge)
     assert area == 4 * edge**2 - 2 * edge
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_bands_have_the_rows_of_the_spans(seed):
+    generator = random.Random(seed)
+    slopes = generator.choice((3, 40, 400))
+    polygons = []
+    for _ in range(generator.randint(1, 3)):
+        x, y = generator.randint(-90, 400), generator.randint(-900, 900)
+        polygons.append([(x + generator.randint(0, slopes), y + generator.randint(0, 900)) for _ in range(4)])
+    bounds = -9, -60, 24, 120
+    for fill_mode in (1, 2):
+        bands = coverage_bands(polygons, *bounds, fill_mode=fill_mode)
+        rows = [(y, *run) for top, bottom, runs in bands for y in range(top, bottom) for run in runs]
+        assert rows == coverage_spans(polygons, *bounds, fill_mode=fill_mode)
+
+
+def test_rows_without_a_change_are_one_band():
+    far = 16 * 5_000_000
+    corner = [(-far, -far), (32, -far), (32, 48), (far, 48), (far, far), (-far, far)]
+    last = [(0, 2 * far), (1600, 2 * far), (1600, 2 * far + 16)]
+    limits = -(1 << 30), -(1 << 30), 1 << 30, 1 << 30
+    bands = [band for band in coverage_bands([corner, last], *limits) if band[2]]
+    assert bands == [
+        (-5_000_000, 3, [(-5_000_000, 2)]),
+        (3, 5_000_000, [(-5_000_000, 5_000_000)]),
+        (10_000_000, 10_000_001, [(0, 100)]),
+    ]
