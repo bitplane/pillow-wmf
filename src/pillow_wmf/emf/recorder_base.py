@@ -7,7 +7,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING
 
 from ..bitmap import RejectedBitmap
-from ..budget import GeometryBudget
+from ..budget import GeometryBudget, Recent
 from ..clip import ClipRegion
 from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, STOCK_OBJECT
 from ..execution import CREATED_KINDS
@@ -148,6 +148,7 @@ class RecorderBase(TraceContext):
             self._state.font_index = STOCK_OBJECT | DEVICE_DEFAULT_FONT
         self.hold_to(self.limits)
         self._budget.memory = None  # What a program draws itself may take what it likes.
+        self._recent = Recent()
         self._turned_pixels = lru_cache(4)(region_pixels)  # A loop often sets the same large clip rectangle again.
 
     def hold_to(self, limits: Limits) -> None:

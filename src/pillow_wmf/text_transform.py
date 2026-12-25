@@ -130,7 +130,7 @@ def place_run(
         glyph = drawn.glyph(index, max_pixels)
         x = (origin_x + px - shift[0] + 8) >> 4
         y = (origin_y + py - shift[1] + 8) >> 4
-        glyphs.append((x + glyph.bearing[0], y + glyph.bearing[1], glyph))
+        glyphs.append((x, y, glyph))
     start = origin_x - shift[0], origin_y - shift[1]
     return TransformedRun(tuple(glyphs), total, start, tuple(positions), length, bounds, tuple(starts[:-1]))
 
@@ -477,8 +477,8 @@ def decoration_areas(font: TransformedFont, run: TransformedRun, metrics, *, who
         # Letters that turn otherwise than their run are ruled along their own baseline.
         ux, uy = font.frame().base if run.bounds is None else unit_vector(*matrix_column(font, 0))[1]
         spans = []
-        for (drawn, index), (left, top, glyph) in zip(paired, run.glyphs, strict=True):
-            ox, oy = (left - glyph.bearing[0]) * 16, (top - glyph.bearing[1]) * 16
+        for (drawn, index), (x, y, _) in zip(paired, run.glyphs, strict=True):
+            ox, oy = x * 16, y * 16
             start, end = drawn.ink_reach(index)
             sx, sy = _round_product(start, ux), _round_product(start, uy)
             spans.append((ox + sx, oy + sy, _round_product(end, ux) - sx, _round_product(end, uy) - sy))

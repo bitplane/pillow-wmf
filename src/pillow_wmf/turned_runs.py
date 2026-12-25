@@ -63,16 +63,17 @@ def transformed_run(layout, bold, turns, x, y):
     page mapping, which draws the run upright.
     """
     glyphs = []
-    for left, top, glyph in layout.glyphs:
+    for pen_x, pen_y, glyph in layout.glyphs:
         if glyph.outline is not None and not turns:
             # A vector glyph too large for a mask of its own keeps its strokes.
-            glyphs.append((left, top, glyph))
+            glyphs.append((pen_x, pen_y, glyph))
             continue
-        width, height = glyph.size
+        (width, height), bearing = glyph.size, glyph.bearing
+        left, top = pen_x + bearing[0], pen_y + bearing[1]
         box = _turned_box(((left, top), (left + width, top + height)), turns, x, y)
         size = (width, height) if turns % 2 == 0 else (height, width)
         pixels = _turned_pixels(glyph, turns)
-        glyphs.append((box[0], box[1], replace(glyph, size=size, pixels=pixels)))
+        glyphs.append((box[0] - bearing[0], box[1] - bearing[1], replace(glyph, size=size, pixels=pixels)))
     background = None
     if layout.background is not None:
         left, top = layout.background[0]
@@ -122,11 +123,10 @@ def reflected_run(layout, reflection, x, y):
         (left, right), (top, bottom) = across(left, right), down(top, bottom)
         return _box(left, top, right, bottom)
 
-    glyphs = []
-    for left, top, glyph in layout.glyphs:
-        pen = left - glyph.bearing[0], top - glyph.bearing[1]
-        pen = (2 * x - pen[0] if rx < 0 else pen[0]), (2 * y - pen[1] if ry < 0 else pen[1])
-        glyphs.append((pen[0] + glyph.bearing[0], pen[1] + glyph.bearing[1], glyph))
+    glyphs = [
+        (2 * x - pen_x if rx < 0 else pen_x, 2 * y - pen_y if ry < 0 else pen_y, glyph)
+        for pen_x, pen_y, glyph in layout.glyphs
+    ]
     background = None if layout.background is None else box(layout.background)
     decorations = tuple(box(contour) for contour in layout.decorations)
     position = layout.position
@@ -158,7 +158,7 @@ def paired_turn(strike, glyphs, pens, turns, start, alignment, opaque):
             _box(x + shift, y + baseline - above, x + shift + glyph.advance + slant, y + baseline - above + thickness)
             for above, thickness, shift in ((*decoration, 0)[:3] for decoration in strike.decorations)
         ]
-        upright = TextLayout(((x, y + baseline + glyph.bearing[1], glyph),), decorations=tuple(rules))
+        upright = TextLayout(((x - glyph.bearing[0], y + baseline, glyph),), decorations=tuple(rules))
         turned = transformed_run(upright, False, turns, x, y)
         placed += turned.glyphs
         decorations += turned.decorations

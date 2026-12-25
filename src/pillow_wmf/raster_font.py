@@ -1,8 +1,9 @@
 """A face at a size: its glyphs as GDI draws and measures them, upright or at an escapement."""
 
 from ctypes import byref
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from fractions import Fraction
+from functools import partial
 from math import ceil, floor, inf
 from threading import Lock
 
@@ -27,7 +28,7 @@ from .freetype_face import (
     unpack_bitmap,
 )
 from .gdi import UnsupportedOperation
-from .glyph import Glyph, GlyphCache, RealizedFont, cleartype_end, cleartype_start, pixel_mask
+from .glyph import Glyph, GlyphCache, PendingMask, RealizedFont, cleartype_end, cleartype_start, pixel_mask
 from .mapping import rounded
 from .numeric import float32, half_away
 from .outline_scan import (
@@ -208,12 +209,12 @@ class RasterFont(RealizedFont):
         if glyph is None:
             glyph = self._drawn(index, max_pixels)
             self._glyphs.store(index, glyph)
-        if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
+        if not glyph.fits(max_pixels):
             raise ResourceLimitError("Glyph pixel limit exceeded")
         if abs(glyph.advance) > LONGEST_ADVANCE:
             # Past it the run's background is one pixel wide, and covers none of the ink that it covers
             # otherwise; the ink is drawn.
-            return replace(glyph, advance=1, background_ink_span=(0, 0), overflow=0, covered=False)
+            return glyph.changed(advance=1, background_ink_span=(0, 0), overflow=0, covered=False)
         return glyph
 
     def _drawn(self, index, max_pixels):
@@ -221,7 +222,7 @@ class RasterFont(RealizedFont):
         if source is None and self.turned_masks is not None and index in self.turned_masks.turned:
             source = self.turned_masks
         if source is not None:
-            return replace(self._outline(index, max_pixels, source), path_source=self.path_outlines)
+            return self._outline(index, max_pixels, source).changed(path_source=self.path_outlines)
         advance, masks = self._advance(index)
         glyph = self._strike_glyph(index, advance, max_pixels)
         return self._hinted_glyph(index, advance, masks, max_pixels) if glyph is None else glyph
@@ -369,14 +370,26 @@ class RasterFont(RealizedFont):
         if (max(1, bounds.xMax - bounds.xMin) + padding) * max(1, bounds.yMax - bounds.yMin) > max_pixels:
             raise ResourceLimitError("Glyph pixel limit exceeded")
         channels = 3 if cleartype else 1
-        size, bearing, pixels = self._mask(index, samples, masks, ppem, max_pixels, repeats)
-        if repeats and pixels and not self.smoothing:
-            image = repeated(Image.frombytes("L", size, pixels), repeats)
-            size, pixels = image.size, image.tobytes()
-        size, bearing, pixels = _within_cell(size, bearing, pixels, channels, self.ascent, self.descent, ppem)
-        window = self.ink_window if channels == 1 and pixels else None
-        if window is not None:
-            size, bearing, pixels = _windowed(size, bearing, pixels, *window)
+        cell = channels, self.ascent, self.descent, ppem
+        window = pending = None
+        if cleartype and not self.postscript and not self.blank:
+            # Nothing that follows needs the mask itself.
+            draw, (across, down) = (
+                self._smoothed(index, samples, ppem, max_pixels, repeats),
+                samples[1] if samples else (0, 0),
+            )
+            width, height = bounds.xMax - bounds.xMin, bounds.yMax - bounds.yMin
+            most = (width + 4 + 2 * abs(across)) * (height + 4 + 2 * abs(down))
+            pending = PendingMask(lambda: _within_cell(*draw(), *cell), most, 64 * len(xs))
+        else:
+            size, bearing, pixels = self._mask(index, samples, masks, ppem, max_pixels, repeats)
+            if repeats and pixels and not self.smoothing:
+                image = repeated(Image.frombytes("L", size, pixels), repeats)
+                size, pixels = image.size, image.tobytes()
+            size, bearing, pixels = _within_cell(size, bearing, pixels, *cell)
+            window = self.ink_window if channels == 1 and pixels else None
+            if window is not None:
+                size, bearing, pixels = _windowed(size, bearing, pixels, *window)
         ink_span = rounded(Fraction(ink_bounds.xMin, 64)), rounded(Fraction(ink_bounds.xMax, 64)) + repeats
         if not self.smoothing:
             # GDI's monochrome bitmap starts at the first pixel centre
@@ -397,13 +410,12 @@ class RasterFont(RealizedFont):
             start, end, _ = window
             ink_span = _within(ink_span, start, end)
             first_column, last_column = min(max(first_column, start), end - 1), max(min(last_column, end - 1), start)
-        return Glyph(
-            size,
-            bearing,
-            pixels,
-            advance,
-            index,
-            channels,
+        made = Glyph.pending if pending else partial(Glyph, size, bearing)
+        return made(
+            pending or pixels,
+            advance=advance,
+            index=index,
+            channels=channels,
             source=None if self.smoothing else masks,
             ink_span=ink_span,
             background_ink_span=ink_span,
@@ -430,36 +442,44 @@ class RasterFont(RealizedFont):
         if not self.smoothing and masks is not None:
             styled = masks.glyph(index, max_pixels)
             return styled.size, styled.bearing, styled.pixels
-        box = slot.outline.get_bbox()
+        if self.smoothing:
+            return self._smoothed(index, samples, ppem, max_pixels, repeats)()
+        control = self._scan_control(index, ppem, max_pixels)
+        if self.postscript:
+            control["thin"] = loses_edges(self.standard_stems.widest(index), self.advance_fixed)
+        contours, (right, down) = samples or (device_contours(slot.outline), (0, 0))
+        covered = scan_outline(
+            contours, closed=True, oriented=not self.postscript, room=(sign(right), sign(down)), **control
+        )
+        if self.postscript:
+            start, end, _ = self.gray_window
+            covered = {(column, row) for column, row in covered if start <= column < end}
+        # Bold widens the finished bitmap.
+        covered = spread(spread(covered, (1, 0), right), (0, sign(down)), abs(down))
+        mask = pixel_mask(covered, index, max_pixels)
+        return mask.size, mask.bearing, mask.pixels
+
+    def _scan_control(self, index, ppem, max_pixels):
+        """How the glyph in the slot is scanned, if it isn't too large for that."""
+        box = self.font.glyph.outline.get_bbox()
         if (box.xMax - box.xMin) * (box.yMax - box.yMin) > min(max_pixels, most_pixels(self.smoothing)) << 12:
             # The scan holds every pixel the glyph covers.
             raise ResourceLimitError("Glyph pixel limit exceeded")
         source = self.path_outlines
         across, italic = self.font.size.x_ppem, self.synthetic_italic
         stretched = italic or not self.square_em
-        control = {"postscript": True, "touched": self._touched(ppem)}
-        if not self.postscript:
-            control = dropout_control(
-                source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched
-            )
-        if not self.smoothing:
-            if self.postscript:
-                control["thin"] = loses_edges(self.standard_stems.widest(index), self.advance_fixed)
-            contours, (right, down) = samples or (device_contours(slot.outline), (0, 0))
-            covered = scan_outline(
-                contours, closed=True, oriented=not self.postscript, room=(sign(right), sign(down)), **control
-            )
-            if self.postscript:
-                start, end, _ = self.gray_window
-                covered = {(column, row) for column, row in covered if start <= column < end}
-            # Bold widens the finished bitmap.
-            covered = spread(spread(covered, (1, 0), right), (0, sign(down)), abs(down))
-            mask = pixel_mask(covered, index, max_pixels)
-            return mask.size, mask.bearing, mask.pixels
+        if self.postscript:
+            return {"postscript": True, "touched": self._touched(ppem)}
+        return dropout_control(source.data, source.index, index, across, ppem, rotated=italic, stretched=stretched)
+
+    def _smoothed(self, index, samples, ppem, max_pixels, repeats):
+        """What draws the smoothed mask of the glyph in the slot, which it doesn't need any more."""
+        control = self._scan_control(index, ppem, max_pixels)
         # Smoothed ink is sampled as GDI samples it.
         rows = self.cleartype_rows if self.smoothing == "cleartype" else None
-        contours, bold = samples or (device_contours(slot.outline, rows=rows, gray=rows is None), (0, 0))
-        return smoothed_mask(
+        contours, bold = samples or (device_contours(self.font.glyph.outline, rows=rows, gray=rows is None), (0, 0))
+        return partial(
+            smoothed_mask,
             contours,
             self.smoothing,
             closed=True,
@@ -593,8 +613,7 @@ class RasterFont(RealizedFont):
             advance = self._scaled_advance(index)
         start, end = (Fraction(self.advance_scale) * value for value in source.ink_spans.get(index, (0, 0)))
         ink_span = rounded(start), rounded(end)
-        return replace(
-            glyph,
+        return glyph.changed(
             advance=advance + bool(self.widened and advance),
             ink_span=ink_span,
             background_ink_span=ink_span,

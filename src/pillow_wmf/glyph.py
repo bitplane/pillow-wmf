@@ -9,6 +9,26 @@ from .binary import ResourceLimitError
 from .smoothing import CLEARTYPE_SAMPLES
 
 
+class PendingMask:
+    """The size, bearing and pixels of a glyph, drawn when they are first asked for: much text is only measured.
+
+    They are at most ``most`` pixels, and drawing them takes ``held`` bytes until then.
+    """
+
+    def __init__(self, draw, most, held=0):
+        self._draw, self._drawn, self.most, self.held = draw, None, most, held
+
+    def drawn(self):
+        # Two threads can draw it at once, and make the same.
+        if (draw := self._draw) is not None:
+            self._drawn = draw()
+            self._draw = None
+        return self._drawn
+
+
+_MASK = "size", "bearing", "pixels"
+
+
 @dataclass(frozen=True)
 class Glyph:
     size: tuple[int, int]
@@ -47,9 +67,43 @@ class Glyph:
     # ink (see ``smoothing``).
     smoothing: str | None = None
 
+    @classmethod
+    def pending(cls, mask: PendingMask, **fields):
+        """A glyph with a mask that isn't drawn yet."""
+        glyph = cls((0, 0), (0, 0), b"", **fields)
+        for name in _MASK:
+            del glyph.__dict__[name]
+        glyph.__dict__["_mask"] = mask
+        return glyph
+
+    def __getattr__(self, name):
+        mask = self.__dict__.get("_mask")
+        if name not in _MASK or mask is None:
+            raise AttributeError(name)
+        self.__dict__.update(zip(_MASK, mask.drawn(), strict=True))
+        return self.__dict__[name]
+
+    def changed(self, **changes):
+        """As ``dataclasses.replace``, but a mask that isn't drawn yet stays so."""
+        if "size" in self.__dict__:
+            return replace(self, **changes)
+        glyph = object.__new__(type(self))
+        glyph.__dict__.update(self.__dict__ | changes)
+        return glyph
+
+    def fits(self, max_pixels) -> bool:
+        """Whether the mask has at most so many pixels."""
+        mask = self.__dict__.get("_mask")
+        if self.outline is not None or mask is not None and mask.most <= max_pixels:
+            return True
+        return self.size[0] * self.size[1] <= max_pixels
+
     @property
     def cost(self) -> int:
         """Roughly the bytes held for drawing."""
+        mask = self.__dict__.get("_mask")
+        if mask is not None:
+            return mask.most * self.channels + mask.held
         return len(self.pixels) + 64 * sum(map(len, self.outline or ()))
 
     def reflected(self, across, down):

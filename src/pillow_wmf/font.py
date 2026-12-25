@@ -36,6 +36,7 @@ from .font_tables import (
     LaterTables,
     LeanedBoxes,
     NumberedFont,
+    OpenedOutlines,
     OutlineBoxes,
     StandardStems,
     TrueTypeBoxes,
@@ -56,7 +57,7 @@ from .shaping import ArabicShaper
 from .smoothing import CLEARTYPE_ROWS
 from .stem_hints import StemHints
 from .strikes import lent_sizes, strike_sizes
-from .symbol import WINDOWS_SYMBOL_BYTES, fitted_symbol
+from .symbol import WINDOWS_SYMBOL_BYTES
 from .text_math import glyph_rotation
 from .transformed_font import TransformedFont, device_box, fills_outlines, pixels_per_em
 from .vertical_face import VERTICAL_CODEPAGES, TurnedExtents, TurnedGlyphs, vertical_feature
@@ -201,9 +202,10 @@ class FontFace:
                 if maxp.tableVersion >= 0x10000:
                     self.overflowing = boxes.exceeding(maxp.maxPoints, maxp.maxContours)
             else:
-                boxes = OutlineBoxes(self.data, self.index, self.family, outlines)
+                opened = OpenedOutlines(self.data, self.index)
+                boxes = OutlineBoxes(opened, self.family, outlines)
                 self.standard_stems = StandardStems.read(font, outlines)
-                self.stem_hints = StemHints(self.data, self.index)
+                self.stem_hints = StemHints(opened)
                 self.leaned_spans = Extents(LeanedBoxes(boxes), 0)
                 # FreeType's own CFF engine draws horizontal glyphs at every quality.
                 self.hinted = True
@@ -266,6 +268,11 @@ class FontFace:
                 face = self
             self._designs[number] = face
         return self._designs[number]
+
+    @property
+    def file(self) -> bytes:
+        """The font's file, which has all designs of a variable font and all fonts of a collection."""
+        return self._varied[0]
 
     @property
     def style_number(self) -> int:
@@ -521,7 +528,7 @@ class FontFace:
     @classmethod
     def bundled_symbol(cls) -> "FontFace":
         """Wine's Symbol face with the measures of Windows' one, retaining its legacy symbol cmap."""
-        face = cls(fitted_symbol())
+        face = cls(files("pillow_wmf").joinpath("fonts", "symbol", "PillowWMFSymbol.ttf").read_bytes())
         face.cmap = {0xF000 | byte: face.cmap[0xF000 | byte] for byte in WINDOWS_SYMBOL_BYTES}
         return face
 

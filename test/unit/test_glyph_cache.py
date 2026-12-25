@@ -8,7 +8,10 @@ import pytest
 
 from pillow_wmf.font import FontFace
 from pillow_wmf.freetype_face import unpack_bitmap
-from pillow_wmf.glyph import GLYPH_CACHE_BYTES, Glyph, GlyphCache
+from pillow_wmf.glyph import GLYPH_CACHE_BYTES, Glyph, GlyphCache, PendingMask
+from pillow_wmf.objects import FontRequest, UnicodeText
+from pillow_wmf.raster import RasterContext
+from pillow_wmf.text import FontCollection
 from pillow_wmf.wmf.objects import Font
 
 FONTS = Path(__file__).resolve().parents[1] / "fonts"
@@ -83,3 +86,34 @@ def test_turned_glyphs_are_cached_within_the_same_budget(copied):
     held = sum(glyph.cost for glyph in font._glyphs.values())
     assert held <= GLYPH_CACHE_BYTES < sum(glyph.cost for glyph in drawn)
     assert indices[0] not in font._glyphs and font.glyph(indices[0], 1 << 20) == first
+
+
+def test_a_mask_is_drawn_once_and_only_for_who_looks_at_it():
+    drawn = []
+
+    def draw():
+        drawn.append(1)
+        return (2, 1), (1, -1), b"\1\2"
+
+    glyph = Glyph.pending(PendingMask(draw, 6, held=100), advance=3, index=7)
+    moved = glyph.changed(advance=4)
+    assert (glyph.advance, moved.advance, moved.index, moved.fits(6)) == (3, 4, 7, True)
+    assert moved.cost == 106
+    assert not drawn
+    # Only the bound of the mask is known before, and the mask counts where that is too large.
+    assert not moved.fits(1)
+    assert moved.fits(2)
+    assert moved == Glyph((2, 1), (1, -1), b"\1\2", 4, 7)
+    assert glyph.size == (2, 1)
+    assert glyph.changed(advance=4) == moved
+    assert drawn == [1]
+
+
+def test_measuring_text_draws_no_mask_that_its_width_does_not_take(face):
+    request = FontRequest(height=-32, quality=5, face_name=face.family)
+    dc = RasterContext(96, 96, fonts=FontCollection([face]))
+    dc.select_object(dc.create_font(request))
+    dc.set_background_mode(1)
+    layout, _ = dc.prepare_text({"x": 0, "y": 0, "text": UnicodeText("AB")}, cutting=False)
+    assert [glyph.channels for *_, glyph in layout.glyphs] == [3, 3]
+    assert not any("pixels" in vars(glyph) for *_, glyph in layout.glyphs)

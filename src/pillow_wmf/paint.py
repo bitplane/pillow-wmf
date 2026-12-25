@@ -22,6 +22,11 @@ def uses_source(rop: int) -> bool:
     return bool((rop << 2 ^ rop) & 0xCCCC0000)
 
 
+def uses_destination(rop: int) -> bool:
+    """Whether a ternary raster operation reads what is there already."""
+    return bool((rop << 1 ^ rop) & 0xAAAA0000)
+
+
 def uses_brush(rop: int) -> bool:
     """Whether a ternary raster operation reads the brush."""
     return bool((rop << 4 ^ rop) & 0xF0F00000)

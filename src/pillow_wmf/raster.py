@@ -1064,8 +1064,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         state.use_transform("text_out")
         return state
 
-    def prepare_text(self, args: dict[str, Any]) -> tuple[TextLayout, tuple[int, int, int, int] | None]:
-        return self._text_preparation().prepare(args)
+    def prepare_text(
+        self, args: dict[str, Any], *, cutting: bool = True
+    ) -> tuple[TextLayout, tuple[int, int, int, int] | None]:
+        """See ``TextPreparation.prepare``; not ``cutting`` is for the places of the glyphs only."""
+        return replace(self._text_preparation(), cutting=cutting).prepare(args)
 
     def language_pack_draws(self, args: dict[str, Any]) -> bool:
         return self._text_preparation().language_pack_draws(args)

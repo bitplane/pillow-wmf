@@ -73,4 +73,5 @@ def test_fractional_right_alignment_rounds_after_subtracting_run_width(face, wid
     layout, _ = dc.prepare_text(text_arguments())
     # The 88.5-pixel run is aligned at different fractional reference points.
     # These ink origins are measured in the native PNGs at both canvas widths.
-    assert layout.glyphs[-1][:2] == (last_glyph_x, 63)
+    x, y, glyph = layout.glyphs[-1]
+    assert (x + glyph.bearing[0], y + glyph.bearing[1]) == (last_glyph_x, 63)

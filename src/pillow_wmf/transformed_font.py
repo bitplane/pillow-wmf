@@ -19,7 +19,7 @@ from .embolden import postscript_repeats
 from .font_scaler import OBLIQUE, driver_matrix, equal_scales, fix, fix_mul, hypotenuse, scaler, whole_em
 from .freetype_face import FREETYPE, Face, hinting_target, load_placed
 from .gdi import UnsupportedOperation
-from .glyph import Glyph, GlyphCache, cleartype_end, cleartype_start
+from .glyph import Glyph, GlyphCache, PendingMask, cleartype_end, cleartype_start
 from .mapping import rounded
 from .numeric import efloat_sqrt, float32, half_away
 from .outline_font import OutlineFont
@@ -249,9 +249,9 @@ class TransformedFont(OutlineFont):
                     glyph = Glyph(*drawn, 0, index, 1)
                 else:
                     glyph = self._draw(index, max_pixels)
-                glyph = replace(glyph, path_source=self)
+                glyph = glyph.changed(path_source=self)
                 self._glyphs.store(index, glyph)
-        if glyph.outline is None and glyph.size[0] * glyph.size[1] > max_pixels:
+        if not glyph.fits(max_pixels):
             raise ResourceLimitError("Glyph pixel limit exceeded")
         return glyph
 
@@ -342,16 +342,37 @@ class TransformedFont(OutlineFont):
         if not contours:
             return empty
         xs, ys = ([point[axis] for contour in contours for point in contour] for axis in (0, 1))
-        most = min(max_pixels, most_pixels(self.smoothing))
-        if ((max(xs) - min(xs)) // 64 + 3) * ((max(ys) - min(ys)) // 64 + 1) > most:
+        width, height = (max(xs) - min(xs)) // 64, (max(ys) - min(ys)) // 64
+        if (width + 3) * (height + 1) > min(max_pixels, most_pixels(self.smoothing)):
             raise ResourceLimitError("Glyph pixel limit exceeded")
+        # Text in PostScript outlines is gray, never ClearType.
+        repeats = self._repeats() if self.postscript and self._smeared() else 0
+        bold = (0, 0)
+        if self._smeared() and not self.postscript:
+            bold = sampled_bold(self._strength(), self._glyph_matrix(index))
+        most = (width + 4 + repeats + 2 * abs(bold[0])) * (height + 4 + 2 * abs(bold[1]))
+
+        def draw():
+            with self._lock:
+                return self._sampled_mask(index, contours, closed, xs, ys, bold, repeats)
+
+        return Glyph.pending(
+            PendingMask(draw, most, 64 * len(xs)),
+            advance=0,
+            index=index,
+            channels=empty.channels,
+            smoothing=self.smoothing,
+        )
+
+    def _sampled_mask(self, index, contours, closed, xs, ys, bold, repeats):
+        """The size, bearing and pixels of ``_sampled``'s glyph, whose ``contours`` have points at ``xs`` and ``ys``."""
+        gray = self.smoothing == "gray"
+        samples, rows = (GRAY_SAMPLES, GRAY_SAMPLES) if gray else (CLEARTYPE_SAMPLES, self.cleartype_rows)
+        empty = (0, 0), (0, 0), b""
         scale = self._glyph_scaler(index)
         if scale.diagonal and not self.postscript:
             # ClearType's scan moves the overscaled outline, so by a 64th of a sample; gray moves by a pixel's.
             contours = contours.moved(1 if gray else Fraction(1, samples))
-        bold = (0, 0)
-        if self._smeared() and not self.postscript:
-            bold = sampled_bold(self._strength(), self._glyph_matrix(index))
         a, b, c, d = self.matrix
         across = down = None
         if self.bounds is not None and (self.postscript or b or c or self._sideways(index)):
@@ -367,8 +388,7 @@ class TransformedFont(OutlineFont):
             bold=bold,
             window=across,
             covering=self._covering(index),
-            # Text in PostScript outlines is gray, never ClearType.
-            repeats=self._repeats() if self.postscript and self._smeared() else 0,
+            repeats=repeats,
         )
         if down is not None and pixels:
             low, high, most = down
@@ -377,7 +397,7 @@ class TransformedFont(OutlineFont):
             first, last = max(low, top), min(high, top + height)
             if last <= first:
                 return empty
-            pitch = empty.channels * width
+            pitch = (1 if gray else 3) * width
             pixels = pixels[(first - top) * pitch : (last - top) * pitch]
             moves = (
                 self._raised(index, axis, at, cut[0])
@@ -394,7 +414,7 @@ class TransformedFont(OutlineFont):
             left += rounded_over(extent, samples) - extent // samples
             extent = floor((-rows * highest + 32) / 64)
             top += -(-extent // rows) - rounded_over(extent, rows)
-        return replace(empty, size=(width, height), bearing=(left, top), pixels=pixels)
+        return (width, height), (left, top), pixels
 
     def _upright_box(self, index):
         """The pixels that PostScript outlines along the device axes keep, as ``bitmap_box`` gives them: across the text

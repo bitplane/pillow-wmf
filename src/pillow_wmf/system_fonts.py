@@ -16,6 +16,7 @@ from io import BytesIO
 from itertools import takewhile
 from math import inf
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from fontTools.ttLib.sfnt import readTTCHeader
 
@@ -389,13 +390,20 @@ def _stamped(path):
     return path, (status.st_size, status.st_mtime_ns)
 
 
+_in_use: WeakValueDictionary[tuple, FontFace] = WeakValueDictionary()
+
+
 @lru_cache(maxsize=32)
 def _parsed_face(path, stamp, index, raster):
     """A face as parsed from a file, None if it cannot be; shared, so never realized itself."""
     try:
         if raster:
             return BitmapFontFace.from_path(path)[index]
-        return FontFace.from_path(path, index=index)
+        # The fonts of a collection have one file, of 20 MB and more for Chinese.
+        other = _in_use.get((path, stamp))
+        face = FontFace(path.read_bytes() if other is None else other.file, index=index)
+        _in_use[path, stamp] = face
+        return face
     except (OSError, UnsupportedOperation, FormatError):
         return None
 
@@ -554,6 +562,7 @@ class SystemFontCollection(FontCollection):
         _file_snapshot.cache_clear()
         _catalogue_snapshot.cache_clear()
         _parsed_face.cache_clear()
+        _in_use.clear()
 
     def carrying(self, faces: Iterable[FontFace]) -> "SystemFontCollection":
         carrying = copy(self)

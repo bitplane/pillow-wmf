@@ -97,7 +97,7 @@ def test_alignment_and_explicit_advances_use_metrics_and_protruding_ink(horizont
     result = layout_text(
         MetricFont(), "A B", 30, 30, aligned(horizontal | vertical), (9, 3, 7), opaque=True, max_pixels=10
     )
-    assert [(x, y) for x, y, _ in result.glyphs] == [(origin_x + n - 1, baseline - 7) for n in (0, 9, 12)]
+    assert [(x, y) for x, y, _ in result.glyphs] == [(origin_x + n, baseline) for n in (0, 9, 12)]
     # The cell spans the advances and widens over ink protruding past them.
     assert result.background == (
         (origin_x - 1, baseline - 9),
@@ -207,12 +207,12 @@ def test_explicit_signed_advances_override_justification_but_keep_character_extr
         justification=(1, 100),
         scale=Fraction(3, 2),
     )
-    assert [x for x, _, _ in result.glyphs] == [19, 36, 39]
+    assert [x for x, _, _ in result.glyphs] == [20, 37, 40]
     assert result.position == (32, 30)
 
 
 @pytest.mark.parametrize(
-    "text,scale,justification,last_x", [("A B", 1, (2, 9), 14), ("AB B", 1, (2, 9), 19), ("AB", 2, (0, 0), 5)]
+    "text,scale,justification,last_x", [("A B", 1, (2, 9), 15), ("AB B", 1, (2, 9), 20), ("AB", 2, (0, 0), 6)]
 )
 def test_device_advances_round_halves_up_before_logical_conversion(text, scale, justification, last_x):
     result = layout_text(
@@ -262,7 +262,7 @@ def test_text_beyond_the_ansi_code_page_is_justified_item_by_item():
         for options in ({"justification": (2, 5), "ansi_run": ansi} for ansi in (True, False))
     ]
     # Every space ends at a half: one pen rounds it up, and the next item starts below it.
-    assert left == [[-1, 4, 12, 17, 24], [-1, 4, 11, 16, 23]]
+    assert left == [[0, 5, 13, 18, 25], [0, 5, 12, 17, 24]]
 
 
 def test_default_quality_is_rgb_coverage_with_independent_cache(face):
