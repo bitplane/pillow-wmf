@@ -393,7 +393,8 @@ class _Block(ShapedLines):
             points = font.hung(run, points, as_path=as_path)
         shown = [at for at in range(len(glyphs)) if at not in hidden]
         placed = text.placed(tuple(glyphs[at] for at in shown), [points[at] for at in shown])
-        placed.backward, placed.track, placed.every = backward, track, glyphs
+        placed.backward, placed.track, placed.every, placed.shown = backward, track, glyphs, shown
+        placed.moved = {at for at, offset in enumerate(offsets or ()) if any(offset)}
         drawn: list[Drawn] = [placed]
         rules, places = [], list(accumulate(span.advances, initial=0)) if keys else []
         for at, stop in keys:

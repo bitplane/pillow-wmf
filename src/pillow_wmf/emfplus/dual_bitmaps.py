@@ -59,6 +59,11 @@ def on_screen(pixel: int, empty: int = 0) -> int:
     return 0xFF000000 | pixel if pixel >> 24 else empty
 
 
+def over_paper(pixel: int) -> int:
+    """A premultiplied pixel on white, which makes it opaque."""
+    return int.from_bytes(over(pixel.to_bytes(4, "little"), b"\xff" * 4), "little")
+
+
 def _color(pixel: int) -> int:
     return pixel & WHITE
 
