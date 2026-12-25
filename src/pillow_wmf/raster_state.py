@@ -48,7 +48,7 @@ from .limits import PATH_POINT_BYTES
 from .mapping import IDENTITY_TRANSFORM, Mapping
 from .numeric import float32, int32
 from .objects import FontRequest
-from .palette import DEFAULT_COLORS, LogicalPalette, PaletteIndex, logical_color
+from .palette import DEVICE_COLORS, LogicalPalette, PaletteIndex, logical_color
 from .position import CurrentPosition
 from .stroke import PenGeometry, is_hairline, realize_pen, realize_transformed_pen
 from .transfer import accepts_pattern, monochrome_pattern
@@ -238,8 +238,7 @@ def make_pattern_brush(a, max_pixels) -> Brush | None:
     bitmap = layout.device_bitmap()
     pattern = None
     if bitmap.depth in (1, 8, 32):
-        colors = DEFAULT_COLORS[:10] + ((0, 0, 0),) * 236 + DEFAULT_COLORS[10:]
-        pattern = bitmap.decode(colors=colors if bitmap.depth == 8 else None)
+        pattern = bitmap.decode(colors=DEVICE_COLORS if bitmap.depth == 8 else None)
     return Brush(
         (0, 0, 0),
         style=BS_PATTERN,
