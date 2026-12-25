@@ -29,6 +29,7 @@ from ..gdi import InvalidOperation, UnsupportedOperation
 from ..limits import DEFAULT_LIMITS, Limits
 from ..mapping import ReferenceDevice
 from ..numeric import float32
+from ..options import check_options
 from ..playback import PlaybackError
 from ..text import FontCollection
 from . import drawing, fixed
@@ -218,6 +219,7 @@ _any_pen, _any_brush, _region = map(_object, (Pen, Brush, Region))
 _combine = _one_of(CombineMode)
 _physical = _one_of([unit for unit in UnitType if unit not in (UnitType.WORLD, UnitType.DISPLAY)])
 _frame = optional(group(*[_int32] * 4))
+_dpi = group(*[integer(31)] * 2)
 
 
 def _call(**checks: Check) -> Callable:
@@ -280,6 +282,13 @@ class _Saved:
     state: State
 
 
+def _option(name, check, value):
+    try:
+        return check(value)
+    except (TypeError, ValueError) as error:
+        raise located(error, name) from None
+
+
 class Recorder:
     """A ``Graphics`` whose drawing goes into a metafile of EMF+ records.
 
@@ -291,7 +300,7 @@ class Recorder:
     ``frame`` is the picture frame in 0.01 mm, and is found from the bounds if
     there is none. It is given first since a region without an end stops there.
     ``fonts`` lay out texts, only for their bounds. ``limits`` are for the
-    metafiles that it has to read.
+    metafiles that it has to read, and for making the GDI records of ``dual``.
 
     With ``as_windows`` the file is what Windows writes. Without it, equal
     objects share a slot, points and bitmaps keep the form they are given in,
@@ -316,19 +325,17 @@ class Recorder:
         dual: bool = False,
         as_windows: bool = False,
         fonts: FontCollection | None = None,
-        limits: Limits = DEFAULT_LIMITS,
+        limits: Limits | None = None,
     ):
+        check_options(device=device, fonts=fonts, limits=limits)
         if version not in (VERSION_1, VERSION_1_1):
             raise InvalidOperation("version must be VERSION_1 or VERSION_1_1")
         if as_windows and version != VERSION_1_1:
             raise UnsupportedOperation("Windows writes version 1.1 alone, also for a program that asks for 1.0")
-        try:
-            self._frame = _frame(frame)
-            across, down = group(*[integer(31)] * 2)(dpi)
-        except (TypeError, ValueError) as error:
-            raise located(error, "Recorder: frame or dpi") from None
+        self._frame = _option("frame", _frame, frame)
+        across, down = _option("dpi", _dpi, dpi)
         if not (across and down):
-            raise InvalidOperation("Recorder: dpi must be above zero")
+            raise InvalidOperation("dpi must be above zero")
         self.version, self.device, self._as_windows = version, device, as_windows
         self._dual = dual
         self._writer = Writer(dual=False, dpi=(across, down), display=display, version=version)
@@ -337,7 +344,7 @@ class Recorder:
         self._saved: list[_Saved] = []
         self._token = 0  # The last one given
         self._drawn: Box | None = None  # The right and bottom edges are not in it.
-        self.limits = limits
+        self.limits = limits if limits is not None else DEFAULT_LIMITS
         self.fonts = fonts
         self.text = TextEngine(fonts if fonts is not None else FontCollection())
         self._gdi: GdiRecorder | None = None
@@ -368,7 +375,9 @@ class Recorder:
         if self._as_windows:
             description = None  # GDI+ takes one and forgets it.
         result = Metafile.build(records, bounds=bounds, frame=frame, device=self.device, description=description)
-        return with_fallback(result, fonts=self.fonts, as_windows=self._as_windows) if self._dual else result
+        if not self._dual:
+            return result
+        return with_fallback(result, fonts=self.fonts, limits=self.limits, as_windows=self._as_windows)
 
     def to_bytes(self, *, description: str | None = None) -> bytes:
         return self.metafile(description=description).to_bytes()

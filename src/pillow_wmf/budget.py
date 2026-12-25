@@ -235,6 +235,12 @@ def charge_painting(pixels: int):
             budget.clock.spend(pixels * PAINTED_PIXEL_WORK)
 
 
+def charge_canvas(pixels: int) -> None:
+    """Charge for a canvas in lists, which has all of its pixels in memory at once: 8 bytes for each even where it is empty."""
+    hold_memory(8 * pixels)
+    charge_bitmap_work(pixels)
+
+
 @contextmanager
 def bounded_geometry():
     """Charge the active allowance, or a default one for a caller that has none."""

@@ -12,7 +12,7 @@ from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
 from .emf import opengl
 from .emf.color_profile import profile_of
-from .emf.player import emf_plus_header
+from .emf.plus_header import plus_header
 from .emf.records import record_type
 from .font_requests import FontsWhenNeeded, host_fonts, substitutions_drawn
 from .gdi import UnsupportedOperation
@@ -70,7 +70,7 @@ def draw(
         raise ValueError("Specify transparent or background, not both")
     checked_gdiplus_version(gdiplus_version)
     metafile = emf_loader.read(data, limits) if loader is emf_loader else None
-    header = emf_plus_header(metafile) if metafile is not None else None
+    header = plus_header(metafile) if metafile is not None else None
     fonts = carried.over(fonts if fonts is not None else FontsWhenNeeded(host_fonts))
     refusals = []
 

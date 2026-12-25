@@ -8,6 +8,7 @@ from itertools import chain, repeat, starmap
 from math import floor, hypot, isfinite
 from typing import Self
 
+from .arguments import group, integer, located
 from .constants import (
     GM_ADVANCED,
     GM_COMPATIBLE,
@@ -93,6 +94,9 @@ UNITS_PER_INCH = {
 IDENTITY_TRANSFORM = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 
 
+SIZE = group(*[integer(32, signed=True)] * 2)
+
+
 @dataclass(frozen=True)
 class ReferenceDevice:
     """Device capabilities behind the physical mapping modes.
@@ -114,6 +118,11 @@ class ReferenceDevice:
     printer: bool = False
 
     def __post_init__(self):
+        for name in ("pixels", "millimetres"):
+            try:
+                SIZE(getattr(self, name))
+            except (TypeError, ValueError) as error:
+                raise located(error, name) from None
         if any(value <= 0 for value in (*self.pixels, *self.millimetres, *(self.dpi or ()))):
             raise ValueError("Device capabilities must be positive")
 
@@ -146,8 +155,11 @@ EXACT_BITS = 24  # Of an integer that a FLOAT holds, as GDI makes one of each ex
 def enlarged(window, viewport, scales) -> tuple[tuple[int, int], tuple[int, int]]:
     """Extents of a page with a viewport larger by ``scales``, in units so fine that it can be by a part of a pixel."""
     finer = 1 << max(0, EXACT_BITS - max(map(abs, (*window, *viewport))).bit_length())
-    larger = tuple(rounded(side * finer * scale) for side, scale in zip(viewport, scales, strict=True))
-    return tuple(side * finer for side in window), larger
+    larger = [side * finer * scale for side, scale in zip(viewport, scales, strict=True)]
+    if (reach := max(map(abs, larger))) >= 2**31 - 1:  # Then coarser units have to do.
+        coarser = Fraction(2**30) / Fraction(reach)
+        larger, finer = [side * coarser for side in larger], finer * coarser
+    return tuple(rounded(side * finer) or 1 for side in window), tuple(rounded(side) or 1 for side in larger)
 
 
 @dataclass

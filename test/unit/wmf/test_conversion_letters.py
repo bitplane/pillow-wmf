@@ -182,12 +182,17 @@ def test_turned_and_raised_text_goes_up_on_a_page_that_counts_upwards(make, font
     assert text.advances[1] > 0
 
 
-def test_letters_in_a_given_order_are_drawn_in_it(make, fonts):
-    """The Hebrew code page has all of them, but a player of its text would turn them round."""
-    metafile = make("aשקb", options=0x1000)
+@pytest.mark.parametrize("charset", [177, 0])
+@pytest.mark.parametrize("alignment", [0, 0x100])
+def test_letters_in_a_given_order_stay_text(make, fonts, charset, alignment):
+    """A player of the WMF would turn the Hebrew ones round if the option weren't there."""
+    page = fixed.SetTextAlign(alignment)
+    fields = {"font": {"charset": charset}, "advances": (12, 11, 13, 12)}
+    metafile = make("aשקb", page, options=0x1000, **fields)
     result = wmf.from_emf(metafile, fonts=fonts, embed=False)
-    assert drawn(result, fonts) == drawn(metafile, fonts)
-    assert drawn(metafile, fonts) != drawn(make("aשקb"), fonts)
+    assert not shapes(result)
+    assert all(record.options == 0x1000 for record in result.records if type(record) is wmf_variable.ExtTextOut)
+    assert drawn(result, fonts) == drawn(metafile, fonts) != drawn(make("aשקb", page, **fields), fonts)
 
 
 @pytest.mark.parametrize("first", ["aaaa", "aΔДc"])
@@ -221,3 +226,8 @@ def test_only_strokes_that_rounding_removes_get_hairlines():
         [(2.0, 3.4375), (2.0, 8.4375)],
         [(3.4375, 8.4375), (8.4375, 8.4375)],
     ]
+
+
+def test_only_the_reach_of_a_wmf_is_searched_for_thin_strokes():
+    wide = [[(-1e9, 2.1), (1e9, 2.1), (1e9, 2.4), (-1e9, 2.4)]]
+    assert hairlines(wide, 50) == [[(-49.5625, 2.25), (49.4375, 2.25)]]

@@ -5,6 +5,7 @@ import sys
 from dataclasses import replace
 from typing import TYPE_CHECKING, BinaryIO
 
+from .arguments import group, integer, located
 from .carried_fonts import NO_FONTS
 from .constants import MM_ANISOTROPIC
 from .emf import Metafile as EnhancedMetafile
@@ -19,6 +20,8 @@ from .wrapped import only_page, opened, read_file
 
 if TYPE_CHECKING:
     from .emfplus import Graphics, Recorder
+
+RECT = group(*[integer(32, signed=True)] * 4)
 
 
 def play(
@@ -70,6 +73,11 @@ def play(
     carries an intact embedded EMF plays as that, as ``render`` draws it; as a
     ``Metafile`` it plays its own records into a ``GDI``.
     """
+    if rect is not None:
+        try:
+            rect = RECT(rect)
+        except (TypeError, ValueError) as error:
+            raise located(error, "rect") from None
     if not isinstance(target, GDI):
         # A third of the package's import time.
         from . import emfplus

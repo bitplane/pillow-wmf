@@ -237,16 +237,48 @@ def _cubic_blend_inside(down: tuple[int, ...], across: tuple[int, ...], lines: l
     return bytes((*(min(max(color, 0), alpha) for color in (blue, green, red)), alpha))
 
 
+class _Quads:
+    """The four neighbours along a row of the pixels at some positions, and their weights."""
+
+    def __init__(self, positions: list[int]):
+        columns = [(at >> 16) - 1 for at in positions]
+        self.begin, self.end = min(columns), max(columns) + 4
+        self._first = itemgetter(*(column - self.begin for column in columns))
+        self._weights = PixelWeights(list(zip(*(CUBIC_WEIGHTS[at >> 10 & 63] for at in positions), strict=True)))
+        self.scattered = self.end - self.begin > LONGER_ROWS * len(columns)
+
+    def blend(self, row: bytes) -> bytes:
+        """``row`` has the columns from ``begin`` to ``end``."""
+        pixels = memoryview(row).cast("I")
+        picked = b"".join(array("I", self._first(pixels[index:])).tobytes() for index in range(4))
+        return _truncated(self._weights.total(picked))
+
+
+@lru_cache(maxsize=4)
+def _quads(at: int, step: int, begin: int, end: int) -> _Quads:
+    return _Quads(_stepped(at, step, begin, end))
+
+
+def _truncated(total: Image.Image) -> bytes:
+    """``_cubic_blend`` for a whole row."""
+    return within_alpha(shifted(total, 16, 0))
+
+
 class BicubicSampler(_FixedPointSampler):
     """A Catmull-Rom kernel over 4x4 pixels, in steps of 1/64 pixel; columns first."""
 
     def part(self, y: int, left: int, right: int, begin: int, end: int) -> bytes:
-        tiles = self._tiles
+        tiles, axes = self._tiles, self.steps(y, left, right)
+        level = end - begin >= LONG_ROW and not axes[1][1] and tiles.width <= LONGER_ROWS * (end - begin)
+        if level:
+            row = self._level(axes[1][0], _quads(*axes[0], begin - left, end - left), end - begin)
+            if row is not None:
+                return row
         charge_bitmap_work(START_WORK + (end - begin) * BICUBIC_WORK)
         rows = lru_cache(maxsize=8)(tiles.row)
         pixels = []
         last = tiles.width - 3
-        for at_x, at_y in self.positions(y, left, right, begin, end):
+        for at_x, at_y in _positions(axes, begin - left, end - left):
             column, line = at_x >> 16, at_y >> 16
             lines = [rows(line + index) for index in range(-1, 3)]
             weights = CUBIC_WEIGHTS[at_y >> 10 & 63]
@@ -262,6 +294,17 @@ class BicubicSampler(_FixedPointSampler):
                 across.append(_cubic_blend(weights, [tiles.pixel(row, at) for row in lines]))
             pixels.append(_cubic_blend(CUBIC_WEIGHTS[at_x >> 10 & 63], across))
         return b"".join(pixels)
+
+    def _level(self, at: int, quads: _Quads, pixels: int) -> bytes | None:
+        """A run of many pixels that stays on one line of the image, by whole rows. Not all sources have them."""
+        tiles, at = self._tiles, int32(at)
+        rows = [tiles.row((at >> 16) + index) for index in range(-1, 3)]
+        if quads.scattered or not all(row is None or isinstance(row, bytes) for row in rows):
+            return None
+        count = quads.end - quads.begin
+        charge_bitmap_work(2 * (LONG_ROW_WORK + (count + pixels) * LONG_LEVEL_WORK))
+        lines = [tiles.border * count if row is None else tiles.columns(row, quads.begin, quads.end) for row in rows]
+        return quads.blend(_truncated(weighted(lines, CUBIC_WEIGHTS[at >> 10 & 63])))
 
 
 @lru_cache(maxsize=64)

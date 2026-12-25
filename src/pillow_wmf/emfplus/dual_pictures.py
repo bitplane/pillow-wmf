@@ -221,8 +221,8 @@ class Pictures(Canvas):
         attributes: ImageAttributes | None,
     ) -> bool:
         """Draw an image as its record does, pixel by pixel. False if there are none."""
-        visible = (
-            state.clip.area & Area(self.surface) & Area(pixels_around(bounds(matrix.transform(area.corners), IDENTITY)))
+        visible = state.clip.area & (
+            Area(self.surface) & Area(pixels_around(bounds(matrix.transform(area.corners), IDENTITY)))
         )
         if visible.empty:
             return False

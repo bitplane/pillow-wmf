@@ -563,6 +563,7 @@ class Texts(Strokes):
                 continue
             widths = []
             for step, (_, _, first, last) in zip(steps[start:end], pieces[start:end], strict=True):
+                step = min(step, 2**31 - 1)  # As far as a record can say.
                 each, count = step // (last - first), last - first
                 widths += [each] * (count - 1) + [step - each * (count - 1)]
             yield pieces[start][2], pieces[end - 1][3], *whole[end - 1 if backward else start], tuple(widths)
