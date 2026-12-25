@@ -15,15 +15,17 @@ from collections.abc import Iterable
 from dataclasses import astuple, replace
 from math import ceil, floor
 
-from ..binary import Limits
+from ..binary import FormatError, Limits
 from ..emf import Metafile
 from ..emf import RecordType as EmfRecordType
 from ..emf.fixed import RestoreDC
 from ..emf.recorder import BLACK_PEN, Recorder
 from ..emf.records import record_type as emf_record_type
+from ..emf.transform import check_device
 from ..emf.variable import Comment
 from ..gdi import Handle, UnsupportedOperation
 from ..mapping import ReferenceDevice
+from ..options import check_metafile, check_options
 from ..system_fonts import SystemFontCollection
 from ..text import FontCollection
 from . import aliased, drawing, fixed, system
@@ -214,11 +216,12 @@ class Fallback(Texts, Pictures):
 
 
 def frame_pixels(frame: Box, pixels: tuple[int, int], millimetres: tuple[int, int]) -> Box:
-    """The pixels that a picture frame reaches on a device of that size."""
+    """The pixels that a picture frame reaches on a device of that size, as far as its size has 32 bits too."""
     left, top, right, bottom = (
         edge * count / (100 * size) for edge, count, size in zip(frame, pixels * 2, millimetres * 2, strict=True)
     )
-    return floor(left), floor(top), ceil(right) + 1, ceil(bottom) + 1
+    box = floor(left), floor(top), ceil(right) + 1, ceil(bottom) + 1
+    return tuple(max(-(2**30), min(side, 2**30 - 1)) for side in box)
 
 
 def _ordered(rect: RectF) -> RectF:
@@ -257,6 +260,7 @@ class _Conversion:
         fonts = SystemFontCollection() if fonts is None else fonts
         if header is None or header.dual:
             raise ValueError("Only a file with EMF+ records alone can become a dual one")
+        check_device(metafile.header)
         self.source, self.header, self.as_windows = metafile, header, as_windows
         source = metafile.header
         self.recorder = Recorder(
@@ -289,7 +293,7 @@ class _Conversion:
             if data is not None:
                 payload = Payload.from_bytes(data, limits=self.player.limits)
                 if not payload.valid:
-                    raise ValueError("An EMF+ comment is damaged")
+                    raise FormatError("An EMF+ comment is damaged")
                 self.player.lent = False
                 for item in self.player.within_budget(payload.records):
                     self._play(item)
@@ -504,6 +508,8 @@ def dual(
 
     Raises ``UnsupportedOperation`` for a drawing whose GDI records are not known.
     """
+    check_metafile(metafile, Metafile)
+    check_options(fonts=fonts, limits=limits)
     flat = frozenset()
     while True:
         try:

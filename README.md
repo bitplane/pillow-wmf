@@ -101,7 +101,8 @@ into them, and one made to be slow can keep a process busy: for seconds with
 them:
 
 ```python
-image.load(limits=Limits(max_bytes=8 << 20, max_painted_pixels=1 << 24))
+with Image.open("survey.emf") as image:
+    image.load(limits=Limits(max_bytes=8 << 20, max_painted_pixels=1 << 24))
 ```
 
 A thousand ordinary files all open with these, at up to 1024 by 1024 pixels. But
@@ -143,34 +144,48 @@ play(metafile, canvas, rect=(5, 5, 95, 65))  # or on all of it, without rect
 canvas.image.save("drawing.png")
 ```
 
-`pillow_wmf.emf.from_wmf(metafile)` makes an EMF of a WMF, with the same picture
-as far as an EMF can hold it. What it can't is an error, or goes into a list
-given as `omissions=`. With `as_windows=True` it is the one that Windows'
-`SetWinMetaFileBits` makes.
-`pillow_wmf.wmf.from_emf(metafile)` makes a WMF of an EMF, which it also keeps
-in the comments of the WMF unless `embed=False`. What a WMF can't hold is an
-error, or goes into a list given as `omissions=`. An EMF with EMF+ records alone
-is converted from those. A placeable header tells its size. With `as_windows=True` it is the one that `GetWinMetaFileBits` makes, in
-whole pixels and without that header.
-
-`emfplus.Recorder` makes an EMF of the records of EMF+, with the calls of a
-`Graphics` of GDI+, or of another EMF+ file that `play` plays into it. A brush can be a colour with its alpha, as here:
+A WMF can be converted to an EMF, and an EMF to a WMF:
 
 ```python
-from pillow_wmf.emfplus import Recorder
+from pillow_wmf import emf, wmf
 
-recorder = Recorder()
+windows = wmf.from_emf(metafile)
+enhanced = emf.from_wmf(windows)
+
+with open("converted.wmf", "wb") as file:
+    file.write(windows.to_bytes())
+```
+
+The picture stays the same as far as the other format can hold it. What it can't
+is an error, or goes into a list given as `omissions=`. The WMF also keeps the
+EMF in its comments, from where `from_wmf` takes it back, unless `embed=False`.
+With `as_windows=True` the files are those that Windows makes with
+`GetWinMetaFileBits` and `SetWinMetaFileBits`.
+
+`emfplus.Recorder` writes the records of EMF+, with the calls of a `Graphics` of
+GDI+. A brush can be a colour with its alpha:
+
+```python
+from pillow_wmf import emfplus
+
+recorder = emfplus.Recorder()
 recorder.set_smoothing_mode(4)
 recorder.fill_ellipse(0x8000_66CC, (10, 10, 80, 50))
 
-with open("drawing.emf", "wb") as file:
+with open("smooth.emf", "wb") as file:
     file.write(recorder.to_bytes())
 ```
 
-`Recorder(dual=True)` also writes GDI records of the drawing, for programs that
-don't know EMF+, and `emfplus.dual` adds them to a file that has none. Those show
-what the EMF+ records do; `as_windows=True` makes the ones of Windows, which
-leave some of it out.
+Programs that don't know EMF+ need GDI records of the same drawing. A dual file
+has both. `Recorder(dual=True)` writes one, and `emfplus.dual` makes one of a file
+that has only EMF+ records:
+
+```python
+dual = emfplus.dual(recorder.metafile())
+```
+
+With `as_windows=True` the GDI records are those of Windows, which leave some of
+the drawing out.
 
 What isn't supported yet is tracked in the
 [issues](https://github.com/bitplane/pillow-wmf/issues).
