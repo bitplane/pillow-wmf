@@ -4,14 +4,10 @@ A run's ``font`` is its face's, a ``TransformedFont``, which gives the baseline,
 the cell and the decorations. Its ``letters`` are ``(font, glyph index)`` pairs:
 another face's font draws a character that the run's own face lacks, and gives
 its width and ink. Glyph origins are placed in 28.4 device units as native
-general-transform placement does:
-
-- without explicit advances, each glyph's advance vector is the notional
-  advance through the matrix, in 32.32 fixed point; the vectors accumulate
-  and each origin takes the accumulator's whole part;
-- with explicit advances, the running logical sum is scaled to 28.4 along
-  the baseline in single precision and rounded, then multiplied by the
-  unit baseline vector and rounded again, both half away from zero.
+general-transform placement does: the running sum of the logical advances is
+scaled to 28.4 along the baseline in single precision and rounded, then
+multiplied by the unit baseline vector and rounded again, both half away from
+zero. A run without explicit advances is given its letters' own.
 
 The vertical alignment moves the origin by the ascent or descent vector, the
 horizontal alignment by the whole or half total advance (halved toward zero),
@@ -115,9 +111,9 @@ def place_run(
         # Paired advances, too, place each glyph by its centre.
         rises = (vertical_advances, side) if vertical_advances else None
         positions, bounds = _escapement_positions(font, letters, advances, baseline, spaces, rises)
-    elif advances:
+    else:
         ux, uy, scale = baseline
-        total = 0
+        total = along = 0
         for value, spaced in zip(advances, accumulate(spaces), strict=True):
             total += value
             along = half_away(float32(float32(total) * float32(scale))) + spaced
@@ -126,14 +122,7 @@ def place_run(
             positions.append((x, y))
             starts.append(start_rounding(along) if start_rounding else along)
         length = None if start_rounding else along
-    else:
-        sx = sy = 0
-        base = font.frame().base
-        unit = tuple(int(value * (1 << 32)) for value in base)
-        for (drawn, index), space in zip(letters, spaces, strict=True):
-            dx, dy = drawn.advance(index)
-            sx, sy = sx + dx + unit[0] * space, sy + dy + unit[1] * space
-            positions.append((sx >> 32, sy >> 32))
+
     total = positions.pop()
     shift = alignment.back(total)
     glyphs = []
