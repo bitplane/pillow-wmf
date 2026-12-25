@@ -175,6 +175,10 @@ class GDI:
         """
         return False
 
+    def copy_record(self, record) -> bool:
+        """Take a record of an EMF that no call makes, as it is; False from a backend that doesn't."""
+        return False
+
     def invoke(self, call: Call) -> Handle | int | None:
         raise UnsupportedOperation(call.name)
 
@@ -999,7 +1003,17 @@ OPERATION_NAMES = frozenset(
     if callable(method)
     and not name.startswith("_")
     and name
-    not in {"invoke", "fail", "is_null_object", "prepare", "apply", "get_clip_box", "extend_limits", "charge_work"}
+    not in {
+        "invoke",
+        "fail",
+        "is_null_object",
+        "prepare",
+        "apply",
+        "get_clip_box",
+        "extend_limits",
+        "charge_work",
+        "copy_record",
+    }
 )
 
 _INT, _DWORD, _WORD, _BYTE = integer(32, signed=True), integer(32), integer(16), integer(8)

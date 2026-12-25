@@ -73,13 +73,21 @@ def whole_pixels(extent: Extent) -> Extent:
 
 
 def place(
-    area: Extent, matrix: Matrix, bounds: Extent, outer: Coordinates, clip: Clipping, *, by_record: bool = False
+    area: Extent,
+    matrix: Matrix,
+    bounds: Extent,
+    outer: Coordinates,
+    clip: Clipping,
+    *,
+    by_record: bool = False,
+    hidden: bool = False,
 ) -> Placement | None:
     """Where the part ``area`` of a metafile with these bounds plays. None if nothing shows.
 
     ``matrix`` takes the part to world units of ``outer``. A pixel offset mode
     moves what is drawn, but not the part, unlike that of a bitmap. ``by_record``
-    is for a WMF, which GDI cannot play under a world transform.
+    is for a WMF, which GDI cannot play under a world transform. With ``hidden``
+    a metafile at the edge of its clip has a place, though it draws no pixels.
     """
     if not area.width or not area.height or not reaches(bounding_box(matrix @ outer.matrix, area), clip.area.box):
         return None
@@ -103,7 +111,7 @@ def place(
     elif bounds != area or not on_bitmap:
         # A bitmap ends where the metafile does, so only a part on one needs a clip.
         clip = clip.set_rectangle(with_margin(area, drawn.matrix), CombineMode.INTERSECT, drawn.matrix)
-    if inner is None or clip.area.empty:
+    if inner is None or clip.area.empty and not hidden:
         return None
     world = bitmap = None
     if on_bitmap:

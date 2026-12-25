@@ -14,10 +14,11 @@ import pytest
 from PIL import Image
 
 from pillow_wmf import FontCollection, Metafile, emf
-from pillow_wmf.emf.variable import Comment
+from pillow_wmf.emf.bitmaps import StretchDIBits
+from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
 from pillow_wmf.emfplus import Recorder, dual
-from pillow_wmf.emfplus.brushes import HatchBrush
-from pillow_wmf.emfplus.constants import MetafileType, ObjectType, PixelFormat, UnitType
+from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
+from pillow_wmf.emfplus.constants import LineCap, LineStyle, MetafileType, ObjectType, PixelFormat, UnitType
 from pillow_wmf.emfplus.drawing import DrawImage, DrawImagePoints
 from pillow_wmf.emfplus.dual import NOTHING, Fallback
 from pillow_wmf.emfplus.dual_bitmaps import color_bitmap, masked_bitmaps
@@ -26,7 +27,9 @@ from pillow_wmf.emfplus.dual_objects import ObjectPlaces
 from pillow_wmf.emfplus.fixed import MultiplyWorldTransform, SetWorldTransform
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.objects import Font, StringFormat
+from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.player import comment_data
+from pillow_wmf.emfplus.regions import Region
 from pillow_wmf.emfplus.stream import Payload
 from pillow_wmf.emfplus.system import Object
 from pillow_wmf.emfplus.validation import file_header
@@ -52,7 +55,11 @@ FONTS = FontCollection(
 )
 NAMES = sorted(path.stem for path in (RECORDINGS / "dual").glob("*.emf"))
 # The dither of half-transparent shapes moves on through all that a process draws, so a file starts anywhere in it.
-STARTS = {"gdi": 1, "pens": 1, "regions": 27}
+STARTS = {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1} | {
+    "program-1": 1,
+    "program-5": 1,
+}
+SHEETS = FilePath(__file__).resolve().parents[2] / "compatibility" / "emf"
 RED = 0xFFFF0000
 # The corners at which a program drew a part of a metafile, and those in the file.
 CORNERS = struct.pack("<6f", 10, 12, 35, 12, 10, 42)
@@ -187,7 +194,42 @@ def test_what_draws_nothing_leaves_the_device_context_alone():
     recorder = Recorder(dual=True)
     recorder.fill_rectangle(0x00FF0000, (0, 0, 30, 30))
     recorder.fill_rectangle(0x01FF0000, (0, 0, 30, 30))
+    recorder.fill_region(RED, Region.empty())
+    recorder.draw_lines(Pen(5.0, SolidBrush(RED)), ((10, 10), (10, 10)))
+    recorder.set_clip_rect((5, 5, 30, 30))
+    recorder.fill_region(RED, Region.combined(7, Region.rect(10, 10, 5, 5), Region.rect(20, 10, 5, 5)))
     assert {type(record).__name__ for record in recorder.metafile().records} == {"Comment", "Eof"}
+
+
+def created_pens(pen):
+    recorder = Recorder(dual=True)
+    recorder.draw_lines(pen, ((3, 75), (18, 78)))
+    return [
+        (record.style, record.width, record.color)
+        for record in recorder.metafile().records
+        if isinstance(record, emf.bitmaps.ExtCreatePen)
+    ]
+
+
+def test_a_thin_line_in_physical_units_is_a_plain_pen():
+    """As Windows records those of the sheet ``shapes-pen-transforms``, without dashes and opaque."""
+    red = SolidBrush(0x80FF0000)
+    assert created_pens(Pen(0.75, SolidBrush(0xFF000000), UnitType.POINT, line_style=LineStyle.DASH)) == [
+        (74240, 16, 0)
+    ]
+    assert created_pens(Pen(0.6, red, UnitType.POINT, start_cap=LineCap.ROUND)) == [(73728, 13, 0xFF)]
+    # GDI+ widens no line in these units, and so draws nothing of a wide one from the EMF+ records.
+    assert created_pens(Pen(3.0, red, UnitType.POINT)) == []
+
+
+def test_a_thin_line_that_covers_no_area_is_refused():
+    with pytest.raises(UnsupportedOperation, match="covers no area"):
+        created_pens(Pen(0.75, HatchBrush(0, RED, 0xFF000000), UnitType.POINT))
+
+
+def test_a_drawing_of_nothing_has_the_reversed_frame_of_windows():
+    header = Recorder(dual=True).metafile().header
+    assert (header.bounds, header.frame) == ((0, 0, -1, -1), (0, 0, -26, -26))
 
 
 def row(*pixels):
@@ -258,6 +300,37 @@ def turned_image(recorder, matrix=(0.0, 1.0, -1.0, 0.0, 50.0, 0.0)):
     recorder.draw_image(BITMAP, (0, 0, 20, 20), (0, 0, 2, 1))
 
 
+def sheet(name):
+    return Metafile.from_bytes((SHEETS / f"emfplus-{name}.emf").read_bytes())
+
+
+@pytest.mark.parametrize("name", ("clipping-unknown-nodes", "shapes-draw-records", "shapes-pen-transforms"))
+def test_what_gdi_plus_skips_or_draws_with_rare_records_has_a_dual_file(name):
+    made = dual(sheet(name))
+    assert file_header(made).dual
+    assert len(made.records) > len(sheet(name).records)
+
+
+@pytest.mark.parametrize("name", ("text-refused", "records-unknown-modes"))
+def test_text_with_an_unknown_hint_has_the_quality_that_windows_writes(name):
+    fonts = [record for record in dual(sheet(name)).records if isinstance(record, ExtCreateFontIndirectW)]
+    assert any(record.font.quality == 3 for record in fonts)  # Not smoothed.
+
+
+def test_a_compressed_metafile_is_refused():
+    with pytest.raises(UnsupportedOperation, match="a metafile that is compressed"):
+        dual(sheet("images-other-formats"))
+
+
+def test_a_turned_image_with_a_mirrored_source_is_beside_its_points():
+    """The place and the number of colours are those of Windows, for the points (84, 100), (120, 103) and (88, 124)."""
+    records = dual(sheet("images-sources")).records
+    polygon = [record for record in records if isinstance(record, Polygon16)][-1]
+    picture = [record for record in records if isinstance(record, StretchDIBits)][-1]
+    assert polygon.points == ((96, 101), (132, 104), (136, 128), (100, 125))
+    assert picture.bitmap_size == 392
+
+
 def metafile_image(draw, corners=(0, 0, 20, 20)):
     """Draws a metafile image, whose own records ``draw`` makes, into a recorder."""
     content = emf.Recorder()
@@ -284,6 +357,13 @@ def test_what_has_no_records_yet_is_refused(draw, message):
     draw(recorder)
     with pytest.raises(UnsupportedOperation, match=message):
         recorder.metafile()
+
+
+@pytest.mark.parametrize("playback", ("gdi", "gdi+"))
+def test_a_damaged_terminal_clip_hides_what_follows(playback):
+    image = Image.open(BytesIO(dual(sheet("records-terminal-clips")).to_bytes()))
+    image.load(playback=playback, size=(128, 128))
+    assert [image.convert("RGB").getpixel((90, y)) for y in (57, 121)] == [(255, 255, 255)] * 2
 
 
 def drawn(draw, family="Liberation Sans", fonts=None, **format):

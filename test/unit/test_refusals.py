@@ -104,8 +104,13 @@ REFUSALS = {
     ): "#699",
     (
         "emfplus/dual.py",
-        "Fallback._stroke_area",
-        "No GDI records for a dual file yet: a pen that covers nothing",
+        "Fallback._stroke",
+        "No GDI records for a dual file yet: a thin line that covers no area",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "_Program._replace",
+        "No GDI records for a dual file yet: a damaged object that is deleted while it is selected",
     ): "#699",
     (
         "emfplus/dual.py",
@@ -124,13 +129,7 @@ REFUSALS = {
         "Fallback._run",
         "No GDI records for a dual file yet: text in a font with a name of over 31 characters",
     ): "#699",
-    ("emfplus/dual.py", "Fallback._fill_region", "No GDI records for a dual file yet: an empty region"): "#699",
     ("emfplus/dual.py", "Fallback._paint", "No GDI records for a dual file yet: a brush that paints nothing"): "#699",
-    (
-        "emfplus/dual.py",
-        "Fallback._path_clip",
-        "No GDI records for a dual file yet: a clip of one path with curves or the winding rule",
-    ): "#699",
     ("emfplus/dual.py", "Fallback.draw", "No GDI records for a dual file yet: EMF+ {}"): "#699",
     (
         "emfplus/recorder.py",

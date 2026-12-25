@@ -97,6 +97,10 @@ class RecordingContext(ExecutionContext[tuple[int, int]]):
     def keeps_undrawn(self) -> bool:
         return self.recorder.keeps_undrawn
 
+    def copy_record(self, record) -> bool:
+        self._check_usable()
+        return self.recorder.copy_record(record)
+
     def extend_limits(self, size: int) -> None:
         self.drawing.extend_limits(size)
 

@@ -400,12 +400,20 @@ def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage) -> It
             yield from spans
 
 
+def unmeasured(region: Region, clip: Area) -> bool:
+    """Whether GDI+ leaves out a region because of an unknown combination at its root.
+
+    It measures the region as if it were empty, and draws nothing if that box is clipped. The box
+    reaches a pixel further than it should, which is the first one of the target.
+    """
+    root = region.nodes[0]
+    return not root.leaf and root.type not in KEEPS and not any(clip.runs(0, 0, 1))
+
+
 def fill_region(region: Region, stage: Stage) -> Iterator[Drawn]:
     """The pixels of a region, whole ones even with anti-aliasing."""
     root = region.nodes[0]
-    if not root.leaf and root.type not in KEEPS and not any(stage.area.runs(0, 0, 1)):
-        # GDI+ measures a tree with such a root as if it were empty, and draws nothing if that box is
-        # clipped. The box reaches a pixel further than it should, which is the first one of the target.
+    if unmeasured(region, stage.area):
         return iter(())
     if root.type == RegionNodeType.RECT:
         x, y, width, height = root.value
