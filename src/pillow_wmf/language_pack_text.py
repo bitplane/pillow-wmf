@@ -269,7 +269,7 @@ class LanguagePackText(TextRuns):
         steps = (b - a for a, b in pairwise((0, *extents)))
         return tuple(next(steps) if drawn else 0 for drawn in shown)
 
-    def _placed_widths(self, run, general):
+    def _placed_widths(self, run, general, reported=False):
         """Each character's logical advance and the run's width, as the language pack places it by itself.
 
         Its font's advances are whole pixels unless a ``general`` transform or a baseline off the axes turns it; a
@@ -277,7 +277,7 @@ class LanguagePackText(TextRuns):
         """
         if general and (not self._compatible_text() or self.mapping.rotated or run.request.escapement % 900):
             return self._transformed_widths(run)
-        widths = self._reading_widths(run)
+        widths = self._reading_widths(run, reported)
         return widths, sum(widths)
 
     def _language_pack_extents(self, run, general):
@@ -303,7 +303,7 @@ class LanguagePackText(TextRuns):
             blanks = blank_positions(face, characters)
             runs = tuple(script_runs(face, characters))
             read = replace(run, characters=with_blanks(characters, blanks), advances=(), runs=runs, blanks=blanks)
-        widths = self._placed_widths(read, general)[0]
+        widths = self._placed_widths(read, general, reported=True)[0]
         if read.face.vector and (run.request.escapement - run.request.orientation) % 3600:
             for one in read.runs:
                 indices = [index for index in one.indices if index not in read.blanks]
@@ -316,7 +316,7 @@ class LanguagePackText(TextRuns):
         placed = dict(zip(order, widths, strict=True))
         return tuple(accumulate(placed[index] for index in range(len(characters))))
 
-    def _reading_widths(self, run):
+    def _reading_widths(self, run, reported=False):
         """Each character's logical advance as Uniscribe places the language pack's runs, by visual position.
 
         A vector face takes GetCharWidth's widths. Otherwise the language
@@ -338,7 +338,9 @@ class LanguagePackText(TextRuns):
         horizontal scale even where the run is turned.
 
         Justification widens the breaks: those that GDI measures by 28.4 units,
-        those that Uniscribe places by whole logical ones.
+        those that Uniscribe places from left to right by whole logical ones.
+        The extents ``reported`` of characters between which GDI widened a
+        break come of whole pixels, the last one's of those it fills.
         """
         request, face, characters, blanks = run.request, run.face, run.characters, run.blanks
         if face.vector:
@@ -387,6 +389,7 @@ class LanguagePackText(TextRuns):
         else:
             inverse = self.pixel_units(request)
             cached = [math.trunc(float32(advance * inverse)) for advance in advances]
+        justified = any(self.state.text_state.justification)
         shares = self._break_shares(font, characters, cached)
         spaces = self._break_shares(font, characters, [advance * 16 for advance in advances], along * 16)
         widths = [0] * len(characters)
@@ -398,8 +401,11 @@ class LanguagePackText(TextRuns):
                     end = round_away(round_away(total * page) / page)
                 else:
                     total += advances[index] + Fraction(spaces[index], 16)
-                    end = logical(total)
-                widths[index], placed = end - placed + (shares[index] if one.glyphs else 0), end
+                    whole = total
+                    if reported and justified:
+                        whole = math.floor(total) if index == one.indices[-1] else rounded(total)
+                    end = logical(whole)
+                widths[index], placed = end - placed + (shares[index] if one.glyphs and not one.backward else 0), end
         return widths
 
     def _break_shares(self, font, characters, widths, scale=1):

@@ -16,6 +16,12 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+# The beginnings of the names in wmf_conversion_edge_cases.py.
+EDGES = (
+    "frame/", "postscript/", "smoothed/", "centred/", "italic/", "justified/", "updating/", "spaced/", "whole/",
+    "picture/", "damaged/",
+)  # fmt: skip
+
 
 @dataclass(frozen=True)
 class Probe:
@@ -235,6 +241,11 @@ PROBES = {
     "face-metrics": Probe("probe-windows-face-metrics.py", output="face-metrics"),
     **_family("probe-windows-wmf-conversion.py", "wmf-conversion", {"wmf-conversion": ()}),
     "wmf-to-emf": Probe("probe-windows-wmf-to-emf.py", output="wmf-to-emf"),
+    "wmf-to-emf-edges": Probe(
+        "probe-windows-wmf-to-emf.py",
+        ("--output", "wmf-to-emf-edges", "--only", *EDGES),
+        "wmf-to-emf-edges",
+    ),
     "missing-styles": Probe("probe-windows-missing-styles.py", ("--output", "missing-styles"), "missing-styles"),
 }
 

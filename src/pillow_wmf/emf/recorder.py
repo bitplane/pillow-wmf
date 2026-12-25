@@ -566,8 +566,7 @@ class Recorder(TraceContext):
         a = call.kwargs
         if call.name in ("stretch_dib", "set_dib_to_device") or _from_wmf(a):
             try:
-                png = self._as_windows and call.name == "stretch_dib"
-                *_, faults = recorded_dib(a["source"], a.get("color_usage", 0), png=png)
+                *_, faults = recorded_dib(a["source"], a.get("color_usage", 0), compressed=self._as_windows)
             except RejectedBitmap:
                 return
             if faults:  # Otherwise it is only the player that makes nothing of the bitmap.
@@ -2193,7 +2192,7 @@ class Recorder(TraceContext):
         lines = min([count, *((end - first) & 0xFFFFFFFF for end in ends)])
         if _from_wmf(a):
             count = lines
-        info, bits, faults = recorded_dib(a["source"], usage, lines)
+        info, bits, faults = recorded_dib(a["source"], usage, lines, compressed=self._as_windows)
         if not lines:
             return
         if not isinstance(a["source"], PlayedSource):
@@ -2203,9 +2202,10 @@ class Recorder(TraceContext):
         x, y = state.mapping.device_point(a["x"], a["y"])  # Its size is in pixels.
         left, top, right, bottom = _box(map(_wrapped, ((x, y), (x + a["width"], y + a["height"]))))
         bounds = (left, top, right - 1, bottom - 1)
+        stops = {"size", "planes", "order"} | ({"file"} if not self.device.printer else set())
         self._transfer(
             bitmaps.SetDIBitsToDevice,
-            None if faults & {"size", "planes", "order"} else bounds,
+            None if faults & stops else bounds,
             values,
             state,
             records,
@@ -2284,13 +2284,15 @@ class Recorder(TraceContext):
         if uses_source(a["rop"]):
             if a["source"] is None or isinstance(a["source"], UnsizedLines):
                 return  # The call fails.
-            *block, faults = recorded_dib(a["source"], a["color_usage"], png=self._as_windows)
+            *block, faults = recorded_dib(a["source"], a["color_usage"], compressed=self._as_windows)
             if not isinstance(a["source"], PlayedSource):
                 block = with_every_colour(a["source"], a["color_usage"], *block)
             if self._as_windows and a["color_usage"] == DIB_PAL_INDICES and _depth(block[0]) in (1, 32):
                 faults ^= {"usage"}  # Windows gives bounds to the one that draws nothing, and none to the other.
-        stops = {"size", "planes", "masks", "usage", "order"}
+        stops = {"size", "planes", "masks", "usage", "order", "file"}
         copies = a["rop"] >> 16 & 255 == SRCCOPY >> 16
+        if copies and self.device.printer:
+            stops -= {"file"}
         if copies:  # GDI has SetDIBitsToDevice copy a part of the bitmap at its own size.
             stops -= {"masks"} if _copies_part(a, block[0]) else {"order"}
         mirrored = copies and not state.mapping.rotated

@@ -163,6 +163,7 @@ on:
           - face-metrics
           - wmf-conversion
           - wmf-to-emf
+          - wmf-to-emf-edges
   push:
     branches: [master]
     paths:

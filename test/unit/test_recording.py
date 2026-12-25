@@ -403,7 +403,7 @@ class NotedFailures(RasterContext):
 
 @pytest.mark.parametrize("path", SHEETS, ids=lambda path: path.stem)
 def test_a_pair_draws_what_a_drawing_draws_and_records_what_a_recorder_records(path):
-    metafile = Metafile.from_bytes(path.read_bytes())
+    metafile = Metafile.from_bytes(path.read_bytes(), stop_at_invalid_size=True)
     emf = isinstance(metafile, EmfMetafile)
     options = {"rect": (0, 0, 128, 128)} if emf else {}
     alone, live = (NotedFailures(128, 128, fonts=sheet_fonts()) for _ in range(2))
