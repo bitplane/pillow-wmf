@@ -21,6 +21,7 @@ from pillow_wmf import (
     RecordingContext,
     RegionGeometry,
     TraceContext,
+    UnsupportedOperation,
     binary,
     play,
 )
@@ -83,7 +84,7 @@ def test_logical_coordinates_are_not_limited_to_wmf_words():
     context.create_font(FontRequest(height=-100_000, face_name="Example"))
     recorder = Recorder(trace_calls=True)
     for call in context.calls:
-        with pytest.raises(ValueError):
+        with pytest.raises(UnsupportedOperation):
             recorder.invoke(call)
     assert not recorder.calls and not recorder.records
 

@@ -66,6 +66,9 @@ def add(first: float, second: float) -> float:
     total = first + second
     result = f32(total)
     if result == total:
+        if not total:
+            # Numbers that cancel out leave a negative zero when rounding goes down.
+            return total if not first and copysign(1.0, first) == copysign(1.0, second) else -0.0
         # The double may have been rounded up to a single. What it lost is a double again.
         part = total - first
         if (first - (total - part)) + (second - part) < 0:

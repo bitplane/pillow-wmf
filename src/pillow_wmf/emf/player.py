@@ -941,7 +941,7 @@ class Playback(Player):
         kept = self.kept_bytes + PLAYER_BYTES + SLOT_BYTES * metafile.header.handle_count
         if kept > MAX_EMBEDDED_BYTES:
             raise ResourceLimitError("Embedded metafiles nest too deeply for the memory they may take")
-        return EmbeddedPlayback(
+        return self.nested(
             metafile,
             self.backend,
             strict=self.strict,
@@ -950,6 +950,9 @@ class Playback(Player):
             parent=self.transform.device,
             kept_bytes=kept,
         )
+
+    def nested(self, metafile, backend, **options):
+        return EmbeddedPlayback(metafile, backend, **options)
 
     def begin(self) -> bool:
         """Prepare the DC before the first record; False when nothing is visible, and so no record plays."""

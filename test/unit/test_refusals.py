@@ -30,6 +30,13 @@ UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Window
 
 REFUSALS = {
     ("wmf/recorder.py", "_check_binding", "A WMF has no record for {}"): NO_RECORD,
+    ("wmf/recorder.py", "_too_large", "A WMF has only 16 bits for a number, and one of this {} needs more"): NO_RECORD,
+    (
+        "wmf/conversion.py",
+        "_Target.frame",
+        "A WMF has no window as large as the frame of this EMF: {} x {}",
+    ): NO_RECORD,
+    ("wmf/conversion.py", "from_emf", "Record {}: {}"): WRAPPED,
     ("text_realization.py", "TextRealization._selected", "GDI cannot realize the font"): UNREALIZED,
     (
         "text_realization.py",
@@ -59,7 +66,26 @@ REFUSALS = {
         "Fallback._characters",
         "No GDI records for a dual file yet: glyphs that are not those of single characters",
     ): "#699",
-    ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: a metafile drawn as an image"): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._draw_within",
+        "No GDI records for a dual file yet: transparent colours in a metafile drawn as an image",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._image",
+        "No GDI records for a dual file yet: a metafile in another one drawn as an image",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "_Conversion._draw_metafile",
+        "No GDI records for a dual file yet: a metafile drawn with image attributes",
+    ): "#699",
+    (
+        "emfplus/dual_metafiles.py",
+        "unknown",
+        "No GDI records for a dual file yet: a metafile {} drawn as an image",
+    ): "#699",
     ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: an image with an effect"): "#699",
     (
         "emfplus/dual.py",
