@@ -2052,6 +2052,20 @@
     "emfplus-get-dc-large-dibs": "99a0f3049480",
     "emfplus-get-dc-palette-edges": "317501361a13",
     "emfplus-images-bmp-cut-literals": "0d623b86602f",
-    "emfplus-images-bmp-gdi-runs": "dc57d6eb7d71"
+    "emfplus-images-bmp-gdi-runs": "dc57d6eb7d71",
+    "emf-maskblt-brush-clipped-unit": "d586f94e311e",
+    "emf-maskblt-brush-modes-unit": "012ba3d6abfc",
+    "emf-maskblt-brush-scaled-unit": "baee4b16d121",
+    "emf-maskblt-brush-turned-unit": "be9fabf7ca7f",
+    "emf-maskblt-partial-unit": "a1e0a93a055f",
+    "emf-maskblt-turned-modes-unit": "92913b342056",
+    "emf-rotated-color-adjustment-unit": "0e2cccf7f70c",
+    "emf-rotation-unit": "722ae99dc130",
+    "emf-rotation-up-2-5": "19cef6b3d04c",
+    "emf-turned-halftone-unit": "dc05ead53292",
+    "emf-turned-masks": "43022cbd176f",
+    "emf-turned-odd-sources": "5bd80ec93a1b",
+    "emf-turned-palette-bits": "c85bca1bcc3b",
+    "emf-turned-two-colours": "9acf0f357450"
   }
 }
