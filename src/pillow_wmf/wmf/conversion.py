@@ -128,12 +128,14 @@ def _placeable(origin, extent, fineness, device):
     """
     across, down = (Fraction(*pair) for pair in zip(device.pixels, device.millimetres, strict=True))
     left, top, width, height = origin.x, origin.y, extent.x, max(1, round(extent.y * across / down))
+    inch = fineness * across * Fraction(127, 5)
+    # The records set the window themselves, so a box that is too large for the header can have coarser units.
+    scale = min(1, 0x7FFF / Fraction(height), 0xFFFF / inch)
+    if scale < 1:
+        width, height = (max(1, round(side * scale)) for side in (width, height))
     if max(left + width, top + height) > 0x7FFF:
         left = top = 0
-    height = min(height, 0x7FFF)
-    return PlaceableHeader(
-        left, top, left + width, top + height, min(round(fineness * across * Fraction(127, 5)), 0xFFFF)
-    )
+    return PlaceableHeader(left, top, left + width, top + height, round(inch * scale))
 
 
 def _fineness(*sizes):
