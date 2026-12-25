@@ -7,11 +7,21 @@ from math import ceil, cos, floor, isfinite, radians, sin
 from typing import NamedTuple
 
 from ..binary import ResourceLimitError
-from ..constants import BS_HATCHED, PS_INSIDEFRAME, PS_NULL, PS_SOLID, R2_COPYPEN, RGN_DIFF, TRANSPARENT, WINDING
+from ..constants import (
+    BS_HATCHED,
+    MM_ANISOTROPIC,
+    PS_INSIDEFRAME,
+    PS_NULL,
+    PS_SOLID,
+    R2_COPYPEN,
+    RGN_DIFF,
+    TRANSPARENT,
+    WINDING,
+)
 from ..ellipse import BoxFigures
 from ..gdi import Call
 from ..geometry import Curves, DevicePath
-from ..mapping import round_half_away
+from ..mapping import Mapping, round_half_away
 from ..numeric import float32
 from ..raster import RasterContext
 from ..raster_paint import RasterPainter
@@ -469,12 +479,10 @@ class Figures(Objects):
             return None
         edges = figure.box.pixels
         if inside:
-            if figure.covered or not figure.box.advanced:
+            if figure.covered or not figure.box.corners:
                 return None
-            left, top, right, bottom = figure.box.advanced
-            across, down = (max(axis) for axis in zip(*pen.vertices, strict=True))
-            edges = -(across - left >> 4), -(down - top >> 4), (right + across >> 4) + 1, (bottom + down >> 4) + 1
-        if inside or self.units.fineness == 1:
+            box = self._box_inside(figure.box.corners[::2], pen, a)
+        elif self.units.fineness == 1:
             box = self.units.box(*edges)
         else:
             meant = figure.box.advanced
@@ -484,6 +492,30 @@ class Figures(Objects):
                 meant = left, top, right, bottom
             box = [self.units.near(edge, place) for edge, place in zip(edges, meant, strict=True)]
         return dict(zip(("left", "top", "right", "bottom"), box, strict=True))
+
+    def _box_inside(self, corners, pen, a):
+        """The edges with which a pen that stays inside of a box draws the same pixels from a WMF.
+
+        GDI rounds the edges to pixels and moves the corners of the pen's line in by half of the width. Which pixels it
+        reaches then is up to the width that the pen has in the WMF.
+        """
+        fineness, width = self.units.fineness, self.places.pen_width(self._state.pen.width)
+        page = self.units.page or Mapping(
+            mode=MM_ANISOTROPIC, window_extent=(fineness, fineness), viewport_extent=(1, 1)
+        )
+        written = replace(self._state, mapping=page, pen=replace(self._state.pen, width=width)).realize_pen()
+        any_box = page.shape_box(0, 0, *page.window_extent)
+        whole, inset = (page.shape_corners(any_box, inside_frame=each) for each in (0, width))
+        meant = [sorted(axis) for axis in zip(*self._corners(a), strict=True)]
+        box = []
+        for axis, (low, high) in enumerate(map(sorted, zip(*corners, strict=True))):
+            reach, goes = (max(vertex[axis] for vertex in each.vertices) for each in (pen, written))
+            near, far = (abs(inset[corner][axis] - whole[corner][axis]) for corner in (0, 2))
+            box.append((-(reach - low >> 4) + (goes - near >> 4), -(-(high + reach) >> 4) + (far - goes >> 4)))
+        if fineness > 1:
+            box = [list(map(self.units.near, *each)) for each in zip(box, meant, strict=True)]
+        (left, right), (top, bottom) = box
+        return (left, top, right, bottom) if fineness > 1 else self.units.box(left, top, right, bottom)
 
     @property
     def _clockwise(self):

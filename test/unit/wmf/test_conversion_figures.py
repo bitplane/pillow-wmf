@@ -120,6 +120,25 @@ def test_a_box_no_wider_than_the_pen_inside_of_it_is_only_filled(name):
     assert off(metafile, near=3) <= 1  # The outline is placed at whole pixels.
 
 
+@pytest.mark.parametrize("width", [2, 3, 4, 5, 8, 12, 20])
+@pytest.mark.parametrize("name", ["rectangle", "ellipse"])
+def test_a_pen_inside_of_a_box_reaches_the_same_pixels(name, width):
+    dc = wmf.Recorder()
+    dc.set_map_mode(8)
+    dc.set_window_origin(0, 0)
+    dc.set_window_extent(700, 500)
+    dc.select_object(dc.create_pen(6, width, 0x2040FF))
+    getattr(dc, name)(21, 33, 660, 450)
+    metafile = emf.from_wmf(dc.metafile())
+    size = 1024, 731  # Its own: a unit isn't a whole number of pixels.
+    pictures = []
+    for each in metafile, wmf.from_emf(metafile, embed=False):
+        screen = RasterContext(*size)
+        play(each, screen, rect=(0, 0, *size))
+        pictures.append(screen.image.convert("RGB"))
+    assert ImageChops.difference(*pictures).getbbox() is None
+
+
 @pytest.mark.parametrize("figure", FIGURES)
 @pytest.mark.parametrize(
     "pen, rop2",
