@@ -1,7 +1,6 @@
 """Legacy Symbol mapping stays in the face, not an approximate Unicode alias."""
 
 import hashlib
-import runpy
 from dataclasses import replace
 from importlib.resources import files
 from io import BytesIO
@@ -19,10 +18,11 @@ from pillow_wmf import (
     SystemFontCollection,
     render,
 )
+from pillow_wmf.fonts.symbol import fit_symbol
+from pillow_wmf.fonts.symbol.fit_symbol import AVERAGE_WIDTH, STRAIGHT_PIECES, symbol_metrics
 from pillow_wmf.symbol import WINDOWS_SYMBOL_BYTES
 
-BUILD = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/build-font.py"))
-AVERAGE_WIDTH, STRAIGHT_PIECES = BUILD["AVERAGE_WIDTH"], BUILD["STRAIGHT_PIECES"]
+METRICS = Path(fit_symbol.__file__).with_name("symbol-metrics.txt")
 
 
 @pytest.fixture(scope="module")
@@ -70,7 +70,7 @@ def tables(symbol):
     """The stand-in's tables, the glyph of each byte, and the measures of Windows' Symbol."""
     with TTFont(BytesIO(symbol.data)) as font:
         glyphs = {code & 0xFF: font["glyf"][name] for code, name in font["cmap"].getcmap(3, 0).cmap.items()}
-        yield font, glyphs, BUILD["symbol_metrics"](BUILD["SYMBOL_METRICS"].read_text())
+        yield font, glyphs, symbol_metrics(METRICS.read_text())
 
 
 def test_every_character_has_the_advance_and_the_box_of_windows_symbol(symbol, tables):

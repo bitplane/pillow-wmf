@@ -52,7 +52,7 @@ font: $(FONT) ## rebuild the packaged Wingdings and Symbol fonts when their inpu
 
 $(FONT): src/fonts/NotoSansSymbols2-Regular.ttf src/fonts/wingdings-metrics.txt \
 		src/fonts/symbol.ttf src/pillow_wmf/fonts/symbol/symbol-metrics.txt \
-		scripts/build-font.py src/pillow_wmf/wingdings.py | .venv/.installed-dev
+		scripts/build-font.py src/pillow_wmf/wingdings.py src/pillow_wmf/fonts/symbol/fit_symbol.py | .venv/.installed-dev
 	.venv/bin/python scripts/build-font.py
 
 release: scripts/release.sh ## publish to pypi
