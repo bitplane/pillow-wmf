@@ -9,11 +9,6 @@ PREFIX = 16  # The bytes that tell a packed file.
 PACKERS = compressed, compress_exe
 
 
-def accepts(prefix: bytes) -> bool:
-    """Whether the first 16 bytes of a file are those of a packed one, whatever is in it."""
-    return any(packer.accepts(prefix) for packer in PACKERS)
-
-
 class Unpacked:
     """A stream of what is in a packed file, which is unpacked as far as it is read.
 

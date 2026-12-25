@@ -102,6 +102,65 @@ with ThreadPoolExecutor(8) as pool:
     )
 
 
+def test_a_program_that_opens_other_images_loads_next_to_nothing():
+    fresh("""
+import sys
+from io import BytesIO
+from PIL import Image
+import pillow_wmf
+
+file = BytesIO()
+Image.new("RGB", (3, 3)).save(file, "PNG")
+Image.open(file).load()
+loaded = {name.removeprefix("pillow_wmf.") for name in sys.modules if name.startswith("pillow_wmf.")}
+assert loaded == {"registration", "signatures", "compressed", "compress_exe", "constants"}, loaded
+assert not {"fontTools", "freetype"} & sys.modules.keys()
+""")
+
+
+@pytest.mark.parametrize("format", ["WMF", "EMF"])
+def test_pillow_can_open_the_first_metafiles_in_several_threads(format):
+    fresh(
+        f"format = {format!r}"
+        + """
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from threading import Barrier
+from PIL import Image
+import pillow_wmf
+
+barrier = Barrier(8)
+
+def use(number):
+    file = BytesIO()
+    barrier.wait()
+    if number == 0:
+        return pillow_wmf.render, pillow_wmf.Recorder(format.lower()) and (3, 3)
+    if number == 1:
+        return pillow_wmf.render, pillow_wmf.emf.Metafile and pillow_wmf.wmf.Metafile and (3, 3)
+    Image.new("RGB", (3, 3)).save(file, format)
+    return pillow_wmf.render, Image.open(file).size
+
+with ThreadPoolExecutor(8) as pool:
+    assert set(pool.map(use, range(8))) == {(pillow_wmf.render, (3, 3))}
+"""
+    )
+
+
+def test_every_public_name_has_its_place():
+    import pillow_wmf
+
+    assert sorted(pillow_wmf._MODULES) == sorted(pillow_wmf.__all__)
+    fresh("""
+import pillow_wmf
+import pillow_wmf.rendering
+from pillow_wmf import *
+
+assert render is pillow_wmf.rendering.render
+assert callable(play)
+""")
+
+
 def test_dir_lists_the_public_names_only():
     import pillow_wmf
 

@@ -65,7 +65,7 @@ from pillow_wmf import FontCollection, FontRequest, RasterContext
 from pillow_wmf.bitmap_font import BitmapFontFace
 from pillow_wmf.emf import Recorder
 from pillow_wmf.objects import EncodedText, GlyphIndices, UnicodeText
-from pillow_wmf.render import render
+from pillow_wmf.rendering import render
 from pillow_wmf.text_layout import TextAlignment
 from pillow_wmf.vector_font import VectorFontFace
 from pillow_wmf.wmf.objects import Font

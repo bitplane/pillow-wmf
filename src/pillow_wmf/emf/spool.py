@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from ..binary import FormatError, Limits, check_size
 from ..embedded_fonts import NO_FONTS, SIGNATURES, CarriedDesign, CarriedFont, CarriedFonts, FontReader
 from ..placement import Placement
+from ..signatures import SPOOL_HEADER, is_spool
 from ..type1_font import Type1Metrics
 from ..type1_program import is_program
 from . import loader
@@ -20,9 +21,6 @@ from .constants import CommentIdentifier, RecordType
 
 logger = logging.getLogger("pillow_wmf")
 
-VERSION = 0x00010000
-# The version, the size with the names after it, and the offsets of those of the document and of the port.
-HEADER = struct.Struct("<4I")
 # The kind and the size of what follows, up to a multiple of 4.
 RECORD = struct.Struct("<II")
 # Those of Windows NT 4, then that of Windows 2000 and later. All hold an EMF. The kinds that say where it is differ
@@ -40,21 +38,12 @@ FONT_ID = 8  # The bytes that say which font a part belongs to.
 LEADING = 4096
 
 
-def accepts(prefix: bytes) -> bool:
-    """Whether the first 16 bytes of a file may be those of a spool file. Icons have the same version."""
-    if len(prefix) < HEADER.size:
-        return False
-    version, size, *names = HEADER.unpack_from(prefix)
-    possible = version == VERSION and size >= HEADER.size and size % 4 == 0
-    return possible and all(not name or HEADER.size <= name < size for name in names)
-
-
 class SpoolFile:
     """The pages of a spool file, from 0, found as they are asked for. The stream has to stay open."""
 
     def __init__(self, stream):
         self.stream = stream
-        _, self._next, *_ = HEADER.unpack(self._at(0, HEADER.size))
+        _, self._next, *_ = SPOOL_HEADER.unpack(self._at(0, SPOOL_HEADER.size))
         self._pages: list[tuple[int, int]] = []
         self._cut = None  # The number of the page that the file ends in.
         self.ended = False  # Whether all of the pages are known.
@@ -67,7 +56,7 @@ class SpoolFile:
     def opened(cls, stream) -> "SpoolFile | None":
         """The pages of a stream, or None if it is no spool file. That takes a whole header of an EMF in the first."""
         stream.seek(0)
-        if not accepts(stream.read(HEADER.size)):
+        if not is_spool(stream.read(SPOOL_HEADER.size)):
             return None
         file = cls(stream)
         try:

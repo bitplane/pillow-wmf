@@ -1,4 +1,4 @@
-"""Pillow's entry point for the metafile formats rendered here: WMF and EMF.
+"""The images that Pillow opens and saves as WMF and EMF, which ``registration`` tells it of.
 
 Pillow's own plugin has one stub, and one name, for both.
 """
@@ -16,14 +16,13 @@ from .gdi import UnsupportedOperation
 from .limits import DEFAULT_LIMITS
 from .picture_size import NaturalSize, chosen_size, resolution
 from .playback import PlaybackError, PlaybackMode
-from .render import draw
+from .registration import CLIPBOARD_EXTENSION, COMPRESSED_EXTENSIONS, SPOOL_EXTENSION
+from .rendering import draw
 from .saving import DEFAULT_DPI, emf_bytes, wmf_bytes
 from .system_fonts import SystemFontCollection
 from .wmf import FormatError
 from .wmf import loader as wmf_loader
 
-COMPRESSED_EXTENSIONS = (".wmz", ".emz")
-CLIPBOARD_EXTENSION, SPOOL_EXTENSION = ".clp", ".spl"
 # What these hold can be opened, but is not written.
 READ_ONLY = {CLIPBOARD_EXTENSION: "clipboard files", SPOOL_EXTENSION: "print spool files"}
 
@@ -42,11 +41,6 @@ class WmfImageFile(ImageFile.ImageFile):
     _loader = wmf_loader
     # As Office names it in its documents. Pillow has room for one type for each format, that of a plain file.
     _compressed_mime = "image/x-wmz"
-
-    @classmethod
-    def _accepts(cls, prefix):
-        # What is compressed or in a wrapper shows when it is opened.
-        return cls._loader.accepts(prefix) or wrapped.accepts(prefix)
 
     def _open(self):
         try:
@@ -297,8 +291,12 @@ def _emf_bytes(image, dpi):
     return emf_bytes(image, dpi, description=options.get("description"), icc_profile=profile)
 
 
-def _save(encode, image, fp, filename):
-    """Write the image as ``encode`` does, unless the application gave Pillow's own plugin a handler that saves.
+# How each format is written.
+_ENCODERS = {"WMF": wmf_bytes, "EMF": _emf_bytes}
+
+
+def save(format, image, fp, filename):
+    """Write the image in one of the two formats, unless the application gave Pillow's own plugin a handler that saves.
 
     It is compressed if the option ``compressed`` or else the name of the file says so, whatever its format.
     """
@@ -311,7 +309,7 @@ def _save(encode, image, fp, filename):
     dpi = image.encoderinfo.get("dpi")
     dpi = DEFAULT_DPI if dpi is None else resolution(dpi)
     try:
-        data = encode(image, dpi)
+        data = _ENCODERS[format](image, dpi)
     except ValueError as error:
         raise OSError(f"Cannot save the image: {error}") from error
     compress = image.encoderinfo.get("compressed")
@@ -320,29 +318,9 @@ def _save(encode, image, fp, filename):
     fp.write(compressed.packed(data) if compress else data)
 
 
-def _save_all(format, save, image, fp, filename):
+def save_all(format, image, fp, filename):
     """Write the only frame of an image. An application's own handler decides for itself what to do with several."""
     frames = getattr(image, "n_frames", 1) + len(list(image.encoderinfo.get("append_images") or ()))
     if frames > 1 and not _handler_saves():
         raise OSError(f"Cannot save {frames} images: {format} holds one picture. Save each to a file of its own")
-    save(image, fp, filename)
-
-
-def register():
-    # Importing the built-in module above first prevents lazy Pillow plugin
-    # initialization from subsequently replacing these registry entries.
-    for kind, encode, extensions, mime in (
-        (WmfImageFile, wmf_bytes, [".wmf", ".wmz", CLIPBOARD_EXTENSION], "image/wmf"),
-        (EmfImageFile, _emf_bytes, [".emf", ".emz", SPOOL_EXTENSION], "image/emf"),
-    ):
-        Image.register_open(kind.format, kind, kind._accepts)
-        save = partial(_save, encode)
-        Image.register_save(kind.format, save)
-        Image.register_save_all(kind.format, partial(_save_all, kind.format, save))
-        Image.register_extensions(kind.format, extensions)
-        Image.register_mime(kind.format, mime)
-    # A spool file starts as an icon does. Pillow's plugin for those comes to an error in most, after which no other is
-    # asked, while this one leaves icons alone.
-    if "ICO" in Image.ID and Image.ID.index("ICO") < Image.ID.index(EmfImageFile.format):
-        Image.ID.remove(EmfImageFile.format)
-        Image.ID.insert(Image.ID.index("ICO"), EmfImageFile.format)
+    save(format, image, fp, filename)

@@ -15,30 +15,17 @@ right beside the spool file.
 import os
 import re
 import stat
-import struct
 from functools import cached_property
 
 from ..binary import FormatError, Limits
 from ..embedded_fonts import NO_FONTS, CarriedFonts
 from ..placement import Placement
+from ..signatures import END, METAFILE, SPOOL_LIST_HEADER_SIZE, SPOOL_LIST_RECORD, is_spool_list
 from . import loader
 
-HEADER_SIZE = 8
-# What the record is, a byte that is said to be always 2, and the size of the whole record.
-RECORD = struct.Struct("<3sBI")
-DEVMODE, START_DOCUMENT, START_PAGE, METAFILE, END_PAGE, END = b"\5\0\0", b"STD", b"STP", b"FTM", b"ENP", b"END"
-KINDS = frozenset((DEVMODE, START_DOCUMENT, START_PAGE, METAFILE, END_PAGE, END))
 # The number of a page has 16 bits, and a page takes four records or so.
 MOST_RECORDS = 8 << 16
 LONGEST_PATH = 1024  # Windows allows 260 characters.
-
-
-def accepts(prefix: bytes) -> bool:
-    """Whether the first 16 bytes of a file may be those of a list. Only its first record shows that."""
-    if len(prefix) < HEADER_SIZE + RECORD.size:
-        return False
-    kind, _, size = RECORD.unpack_from(prefix, HEADER_SIZE)
-    return kind in KINDS and size >= RECORD.size
 
 
 class SpoolList:
@@ -60,19 +47,19 @@ class SpoolList:
         stream.seek(0)
         start = stream.read(loader.HEADER_BYTES)
         # An EMF has the left edge of its bounds where the kind of the first record would be.
-        if not accepts(start) or loader.accepts(start):
+        if not is_spool_list(start) or loader.accepts(start):
             return None
-        paths, at = [], HEADER_SIZE
+        paths, at = [], SPOOL_LIST_HEADER_SIZE
         for _ in range(MOST_RECORDS):
             stream.seek(at)
-            record = stream.read(RECORD.size)
-            if len(record) < RECORD.size:
+            record = stream.read(SPOOL_LIST_RECORD.size)
+            if len(record) < SPOOL_LIST_RECORD.size:
                 return None
-            kind, _, size = RECORD.unpack(record)
-            if size < RECORD.size:
+            kind, _, size = SPOOL_LIST_RECORD.unpack(record)
+            if size < SPOOL_LIST_RECORD.size:
                 return None
             if kind == METAFILE:
-                paths.append(stream.read(min(size - RECORD.size, LONGEST_PATH)))
+                paths.append(stream.read(min(size - SPOOL_LIST_RECORD.size, LONGEST_PATH)))
             at += size
             if kind == END:
                 stream.seek(at - 1)

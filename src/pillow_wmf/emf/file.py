@@ -8,8 +8,10 @@ from dataclasses import dataclass, field, replace
 from ..binary import DamagedEndError, FormatError, Limits, Reader, check_size, invalid_size, pack
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
 from ..playback import Omissions
+from ..signatures import EMF_SIGNATURE
+from ..signatures import is_emf as accepts  # noqa: F401
 from ..stored_records import StoredRecords
-from .constants import CREATION_TYPES, SIGNATURE, RecordType
+from .constants import CREATION_TYPES, RecordType
 from .records import ENVELOPE_SIZE, Record, UnknownRecord, decode_record, envelope, record_type
 from .variable import Eof
 
@@ -20,13 +22,6 @@ EXTENSION1_SIZE = HEADER_SIZE + 12  # cbPixelFormat, offPixelFormat, bOpenGL
 EXTENSION2_SIZE = EXTENSION1_SIZE + 8  # MicrometersX, MicrometersY
 VERSION = 0x00010000
 NO_BOUNDS = (0, 0, -1, -1)
-
-
-def accepts(prefix: bytes) -> bool:
-    """Whether bytes start with an EMR_HEADER record, with the EMF signature once the prefix reaches it."""
-    if prefix[:4] != b"\x01\0\0\0":
-        return False
-    return len(prefix) < 44 or struct.unpack_from("<I", prefix, 40)[0] == SIGNATURE
 
 
 @dataclass(frozen=True)
@@ -40,7 +35,7 @@ class Header:
 
     bounds: tuple[int, int, int, int]
     frame: tuple[int, int, int, int]
-    signature: int = SIGNATURE
+    signature: int = EMF_SIGNATURE
     version: int = VERSION
     size: int = HEADER_SIZE
     record_count: int = 1
@@ -184,7 +179,7 @@ class Header:
             device=tuple(values[17:19]),
             millimetres=tuple(values[19:21]),
         )
-        if header.signature != SIGNATURE:
+        if header.signature != EMF_SIGNATURE:
             raise FormatError("Invalid EMF signature")
         return header, size
 
