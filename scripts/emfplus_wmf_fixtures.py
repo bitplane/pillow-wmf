@@ -475,6 +475,21 @@ def metric_pages(dc):
             dc.ellipse(50 * unit, top, 95 * unit, top - 32 * unit)
 
 
+def fixed_modes(dc, origin):
+    """A box of 128 pixels at 96 DPI, and pages in millimetres, inches and twips: do they follow the box?"""
+    for index, (mode, inch) in enumerate(((2, 254), (3, 2540), (4, 100), (5, 1000), (6, 1440))):
+        dc.set_map_mode(mode)
+        if origin is not None:
+            dc.set_window_origin(*(edge * inch // 96 for edge in origin))
+        dc.brush((RED, BLUE, LIME, COLORREF_ORANGE, 0)[index])
+        for up in (-1, 1):
+            left, top = 6 + 22 * index, 8 + 16 * index + (30 if up > 0 else 0)
+            pixels = left, up * top, left + 18, up * (top + 14), left + 6, up * (top + 18), 9, up * 5
+            units = [edge * inch // 96 for edge in pixels]
+            dc.rectangle(*units[:4])
+            dc.pat_blt(*units[4:], PATCOPY)
+
+
 def far(dc):
     """A window at the end of its range, so that the picture is far from the display."""
     dc.set_map_mode(8)
@@ -507,6 +522,16 @@ def cases():
     ):
         dc = Drawing(bounds)
         draw(dc)
+        yield f"emfplus-wmf-{name}", dc
+    box = 0, 0, 3387, 3387
+    for name, bounds, inch, origin in (
+        ("fixed-modes", box, 2540, None),
+        ("fixed-modes-half", box, 1270, None),
+        ("fixed-modes-moved", (-60, 30, 3327, 3417), 2540, None),
+        ("fixed-modes-window", box, 1270, (-20, 30)),
+    ):
+        dc = Drawing((*bounds, inch))
+        fixed_modes(dc, origin)
         yield f"emfplus-wmf-{name}", dc
     # An embedded EMF replaces the records, unless the file has placeable bounds.
     wrapped = embedded.wmf([*embedded.chunks(embedded.emf()), embedded.red_square])

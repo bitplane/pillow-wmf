@@ -12,7 +12,7 @@ axes.
 import struct
 
 from emf_feature_fixtures import ext_text_w
-from style_font import CURVED, DRAWN, SEPARATE, WEIGHTS
+from style_font import CURVED, DRAWN, DRAWN_BENT, SEPARATE, WEIGHTS
 
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf.objects import LogFont
@@ -130,6 +130,7 @@ def cases():
     yield "emf-text-axis-values", picture(records, (128, 128))
     yield "emf-text-named-styles", named_styles()
     yield "emf-text-slanted-styles", slanted_styles()
+    yield "emf-text-bent-axes", bent_axes()
     yield "emf-text-static-weights", static_weights()
     yield "emf-text-separate-files", separate_files()
 
@@ -153,6 +154,26 @@ def named_styles():
         *((CURVED, {"weight": weight, "charset": 178}, letters) for weight in (400, 700)),
     )
     return sheet(cells, 40, (56, 42), (224, 256))
+
+
+def bent_axes():
+    """Styles of fonts whose weight and width axes ``avar`` bends: not smoothed, in gray and in colour."""
+    lines, letters = {"underline": 1, "strikeout": 1}, "\u0627\u062f\u0627"
+    drawn, curved = (font.family for font in DRAWN_BENT.values())
+    cells = (
+        *(
+            (family, {"weight": 700, "quality": quality}, "AB")
+            for quality in (NONANTIALIASED, 4, 5)
+            for family in (drawn, f"{drawn} Condensed", curved)
+        ),
+        *((f"{drawn} {name}", {}, "AB") for name in ("Light", "Medium", "SemiBold", "Condensed")),
+        (f"{curved} SemiBold", {}, "AB"),
+        (drawn, {"weight": 700, "italic": 1}, "AB"),
+        (drawn, {"weight": 900}, "AB"),
+        *((family, {"weight": 700, "charset": 178}, letters) for family in (drawn, curved)),
+        *((family, {"weight": 700} | lines, "BA") for family in (drawn, curved)),
+    )
+    return sheet(cells, 24, (32, 25), (128, 128))
 
 
 def slanted_styles():

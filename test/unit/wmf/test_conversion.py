@@ -8,7 +8,6 @@ compatibility tests, on the first kind.
 """
 
 import json
-import re
 import struct
 from dataclasses import replace
 from hashlib import sha256
@@ -16,7 +15,7 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, emf, emfplus, play, render, wmf
 from pillow_wmf.bitmap_font import BitmapFontFace
@@ -406,6 +405,55 @@ def test_letters_that_no_font_of_a_wmf_has_are_drawn_as_outlines(make, script, f
         assert near(found, metafile, fonts)
 
 
+def far(first, second):
+    """The share of pixels that differ much from all those round the same place in the other picture, in percent."""
+    first, second = first.convert("L"), second.convert("L")
+    over = ImageChops.subtract(second, first.filter(ImageFilter.MaxFilter(3)))
+    under = ImageChops.subtract(first.filter(ImageFilter.MinFilter(3)), second)
+    histogram = ImageChops.lighter(over, under).histogram()
+    return 100 * sum(histogram[65:]) / sum(histogram)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "emf-text-transform-styles-unit",  # A font of no height under transforms that only turn or mirror.
+        "emf-text-record-scales-unit",
+        "emf-vertical-outlines",  # Letters of two bytes, or numbers of glyphs, with advances that the EMF hasn't.
+        "emf-vertical-boxes",
+        "emf-extreme-reflected",  # GDI cuts mirrored letters off, or leaves them out.
+        "emf-extreme-fonts",
+        "emf-malformed-text",  # Playback ends at a font of the wrong size.
+        "emf-transfer-refused-blends",  # Operations that need a brush without one, or that don't read their picture.
+        "emf-transfer-refused-sources",
+    ],
+)
+def test_a_sheet_is_the_same_as_a_wmf(fonts, name):
+    (path,) = (ROOT / "test").rglob(f"{name}.emf")
+    metafile = Metafile.from_bytes(path.read_bytes())
+    found = wmf.from_emf(metafile, embed=False, omissions=[], fonts=fonts)
+    assert far(*(render(each.to_bytes(), (128, 128), fonts=fonts) for each in (metafile, found))) < 0.05
+
+
+def test_a_stock_font_stays_upright_where_a_quarter_turn_leaves_it_so(make, script, fonts):
+    turned = fixed.SelectObject(0x8000000D), fixed.SetWorldTransform(0.0, 1.0, -1.0, 0.0, 90.0, 0.0)
+    found = wmf.from_emf(make(*turned, script["words"]("AB", mode=1)), embed=False, fonts=fonts)
+    texts = [record for record in found.records if isinstance(record, wmf_variable.CreateFontIndirect)]
+    assert texts[-1].font.escapement == 0
+
+
+def test_text_of_an_oem_font_is_written_for_one_of_ansi(make, script, fonts):
+    found = wmf.from_emf(make(*script["font"](charset=255), script["words"]("A\xc4\u20ac")), fonts=fonts)
+    made = [record.font.charset for record in found.records if isinstance(record, wmf_variable.CreateFontIndirect)]
+    (text,) = (record.text for record in found.records if isinstance(record, wmf_variable.ExtTextOut))
+    assert (made[-1], text) == (0, b"A\xc4\x80")
+
+
+def test_a_character_that_only_looks_alike_is_not_written_for_another(make, script, fonts):
+    metafile = make(*script["font"](), script["words"]("A\ufb03B"))
+    assert near(wmf.from_emf(metafile, embed=False, fonts=fonts), metafile, fonts)
+
+
 def test_letters_turned_against_their_line_are_drawn_as_outlines(make, script, fonts):
     metafile = make(*script["font"](escapement=300, orientation=0), script["words"]("ABC", y=80))
     assert near(wmf.from_emf(metafile, embed=False, fonts=fonts), metafile, fonts)
@@ -425,12 +473,17 @@ def test_mirrored_letters_of_a_vector_font_are_reported(make, script):
         wmf.from_emf(mirrored, fonts=FontCollection([face]))
 
 
-@pytest.mark.parametrize("figure", [fixed.Rectangle, fixed.Ellipse])
-def test_dashes_that_run_clockwise_are_reported(make, script, figure):
-    records = *script["pen"](style=1), figure(10, 20, 110, 70)
-    wmf.from_emf(make(*records))
-    with pytest.raises(UnsupportedOperation, match="counterclockwise"):
-        wmf.from_emf(make(fixed.SetArcDirection(2), *records))
+def test_dashes_run_clockwise_around_a_figure_as_lines(make, script):
+    metafile = make(fixed.SetArcDirection(2), *script["pen"](style=1), fixed.Rectangle(10, 20, 110, 70))
+    assert drawn(wmf.from_emf(metafile)).tobytes() == drawn(metafile).tobytes()
+
+
+@pytest.mark.parametrize(("style", "entries"), [(8, ()), (7, (1, 2, 4, 1))])
+def test_dashes_that_no_pen_of_a_wmf_has_are_lines(make, style, entries):
+    pen = emf_bitmaps.ExtCreatePen(1, 0, 0, 0, 0, style, 1, 0, 0x4020C0, 0, entries), fixed.SelectObject(1)
+    lines = fixed.MoveToEx(10, 10), fixed.LineTo(60, 31), fixed.LineTo(20, 90), fixed.Rectangle(70, 20, 110, 70)
+    metafile = make(*pen, *lines, variable.Polyline(ALL, ((5, 100), (-90000, 110), (150, 120), (150, 90000))))
+    assert far(drawn(wmf.from_emf(metafile)), drawn(metafile)) == 0
 
 
 def test_a_pen_takes_the_width_it_has_where_it_is_used(make, script):
@@ -461,22 +514,6 @@ def test_text_turns_with_the_transform(make, script):
     assert upright == [0]
 
 
-@pytest.mark.parametrize(
-    ("name", "reason"),
-    [
-        ("text-surrogates", "code page"),
-    ],
-)
-def test_what_a_wmf_cannot_hold_is_reported(script, name, reason):
-    metafile = Metafile.from_bytes(dict(script["cases"]())[name])
-    with pytest.raises(UnsupportedOperation, match=reason):
-        wmf.from_emf(metafile)
-    omissions = []
-    wmf.from_emf(metafile, omissions=omissions)
-    assert any(re.search(reason, omission.reason) for omission in omissions)
-    wmf.from_emf(metafile, as_windows=True)  # Windows says nothing.
-
-
 @pytest.mark.parametrize("name", ["alpha-blend-32-1ff0000", "alpha-blend-24-800000", "alpha-blend-on-drawing"])
 def test_what_mixes_with_the_ground_is_written_in_its_final_colours(script, name):
     metafile = Metafile.from_bytes(dict(script["cases"]())[name])
@@ -500,8 +537,17 @@ def test_an_icon_stays_sharp_in_a_larger_picture(make, script):
 def test_what_mixes_with_an_unknown_ground_is_dithered(make, script, monkeypatch):
     metafile = make(icon(script, (16, 16), 128))
     monkeypatch.setattr("pillow_wmf.wmf.conversion_ground.Ground.before", lambda *_: None)
-    colors = dict((color, count) for count, color in drawn(wmf.from_emf(metafile, embed=False)).getcolors())
+    found = wmf.from_emf(metafile, embed=False, omissions=[])
+    colors = dict((color, count) for count, color in drawn(found).getcolors())
     assert colors == {(255, 255, 255): 200 * 150 - 128, (0, 0, 255): 128}
+
+
+def test_what_mixes_with_an_unknown_ground_is_reported(make, script, monkeypatch):
+    metafile = make(icon(script, (16, 16), 0, 128, 255))
+    monkeypatch.setattr("pillow_wmf.wmf.conversion_ground.Ground.before", lambda *_: None)
+    with pytest.raises(UnsupportedOperation, match="below this picture"):
+        wmf.from_emf(metafile)
+    wmf.from_emf(make(icon(script, (16, 16), 0, 255)))  # A mask is enough.
 
 
 def test_an_emf_with_emf_plus_records_alone_is_converted_from_them():
@@ -534,17 +580,26 @@ def test_emf_plus_records_without_gdi_ones_are_reported(monkeypatch):
     wmf.from_emf(metafile, as_windows=True)
 
 
-def test_the_origin_of_a_pattern_is_reported(make, script):
-    hatched = *script["brush"](style=2, hatch=4), fixed.SetBrushOrgEx(3, 2)
+def test_a_pattern_starts_at_the_origin_of_its_brush(make, script):
+    hatched, moved = script["brush"](style=2, hatch=4), fixed.SetBrushOrgEx(3, 2)
+    figures = fixed.Rectangle(10, 20, 60, 70), moved, fixed.Rectangle(70, 20, 110, 70), fixed.SetBrushOrgEx(8, 16)
+    metafile = make(*hatched, *figures, fixed.Ellipse(20, 80, 100, 120))
+    assert drawn(wmf.from_emf(metafile)).tobytes() == drawn(metafile).tobytes()
+
+
+def test_a_pattern_without_a_background_cannot_be_moved(make, script):
+    see_through = fixed.SetBkMode(1), *script["brush"](style=2, hatch=4), fixed.SetBrushOrgEx(3, 2)
     with pytest.raises(UnsupportedOperation, match="origin"):
-        wmf.from_emf(make(*hatched, fixed.Rectangle(10, 20, 110, 70)))
+        wmf.from_emf(make(*see_through, fixed.Rectangle(10, 20, 110, 70)))
     wmf.from_emf(make(*script["brush"](), fixed.SetBrushOrgEx(3, 2), fixed.Rectangle(10, 20, 110, 70)))
 
 
-def test_a_number_beyond_16_bits_is_reported(script):
-    omissions = []
-    wmf.from_emf(Metafile.from_bytes(dict(script["cases"]())["polygon-many-points"]), omissions=omissions)
-    assert [omission.reason[:20] for omission in omissions] == ["A WMF has only 16 bi"]
+@pytest.mark.parametrize("figure", [variable.Polyline, variable.Polygon])
+def test_figures_with_too_many_points_are_split(make, script, figure):
+    zigzag = [(10 + index // 400, 20 + index % 2 * 90) for index in range(0, 70000)]
+    metafile = make(*script["brush"](), figure(ALL, (*zigzag, (185, 140), (10, 140))))
+    found = wmf.from_emf(metafile)
+    assert drawn(found).tobytes() == drawn(metafile).tobytes()
 
 
 FAR = (-90000, -20000), (60, 70), (120000, 40), (90000, 90000)
@@ -633,3 +688,50 @@ def test_the_outline_of_dashes_has_each_figure_once(make, script):
     found = wmf.from_emf(metafile, embed=False)
     ((figures,),) = ([record.polygons] for record in found.records if isinstance(record, wmf_variable.PolyPolygon))
     assert len(set(figures)) == len(figures)
+
+
+BOX = 40, 30, 90, 70
+
+
+def pen(style, width, entries=()):
+    made = emf_bitmaps.ExtCreatePen(1, 0, 0, 0, 0, 0x10000 | style, width, 0, RED, 0, entries)
+    return made, fixed.SelectObject(1)
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [*pen(0, 12), fixed.Rectangle(*BOX)],
+        [fixed.SetWorldTransform(*TURN), fixed.CreatePen(1, 0, 12, 0, RED), fixed.SelectObject(1)]
+        + [fixed.Rectangle(*BOX)],
+        [fixed.SetWorldTransform(*TURN), fixed.CreatePen(1, 6, 12, 0, RED), fixed.SelectObject(1)]
+        + [fixed.Rectangle(*BOX)],
+        [fixed.MoveToEx(20, 20), fixed.AngleArc(80, 60, 30, 20.0, 800.0)],
+        [fixed.MoveToEx(20, 20), fixed.AngleArc(80, 60, 30, 20.0, 360.0)],
+    ],
+)
+def test_what_a_pen_draws_keeps_its_shape(make, records):
+    metafile, size = make(*records), (800, 600)
+    assert far(drawn(metafile, size), drawn(wmf.from_emf(metafile, embed=False), size)) < 0.01
+
+
+def test_a_curve_keeps_dashes_of_its_own(make):
+    metafile = make(*pen(7, 6, (12, 9)), fixed.Ellipse(*BOX))
+    assert far(drawn(metafile), drawn(wmf.from_emf(metafile, embed=False))) < 0.05
+
+
+def test_a_figure_that_its_pen_takes_too_far_is_not_drawn(make):
+    """GDI fills nothing of it either."""
+    metafile = make(*pen(0x2000, 1 << 27), fixed.SelectObject(0x80000004), fixed.Ellipse(*BOX))
+    assert drawn(metafile).getcolors() == drawn(wmf.from_emf(metafile, embed=False)).getcolors()
+
+
+@pytest.mark.parametrize("record", [variable.Polygon16, variable.Polyline16, variable.PolylineTo16])
+def test_a_point_too_far_for_gdi_takes_numbers_of_the_one_before(make, record):
+    metafile = make(
+        fixed.SetWorldTransform(16384, 0, 0, 1, -16345, 0),
+        fixed.SelectObject(0x80000004),
+        record((0, 0, 199, 149), ((1, 100), (-32768, 60), (1, 20), (-32768, 90), (1, 10))),
+    )
+    assert len(drawn(metafile).getcolors()) > 1
+    assert far(drawn(metafile), drawn(wmf.from_emf(metafile, embed=False))) < 0.05
