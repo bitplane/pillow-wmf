@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 
 from ..binary import DamagedEndError, FormatError, Limits, Reader, check_size, invalid_size, pack
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
+from ..playback import Omissions
 from ..stored_records import StoredRecords
 from .constants import CREATION_TYPES, SIGNATURE, RecordType
 from .records import ENVELOPE_SIZE, Record, UnknownRecord, decode_record, envelope, record_type
@@ -239,13 +240,20 @@ class Metafile:
     stopped_at: int | None = None
     byte_count: int = field(default=0, compare=False, repr=False)
 
-    @property
-    def stop_reason(self) -> str | None:
-        """Why playback ends at ``stopped_at``, if it does."""
+    def report_stop(self, omissions: Omissions, index: int) -> None:
+        """Say why playback ends at ``stopped_at``, if it does.
+
+        What is ahead is all that Windows draws of a whole file too, so that is
+        only refused for one that is cut off: the record goes past the end, or
+        the file has fewer bytes than its header says.
+        """
         if self.stopped_at is None:
-            return None
+            return
+        left = len(self.trailing)
         _, size = ENVELOPE.unpack_from(self.trailing)
-        return f"{invalid_size(self.stopped_at, size, len(self.trailing))}; playback stops"
+        cut = size > left or self.header.size > self.stopped_at + left
+        tell = omissions.omit if cut else omissions.note
+        tell(index, 0, f"{invalid_size(self.stopped_at, size, left, cut=cut)}; playback stops")
 
     def records_unless(self, skipped: Callable[[int], bool]) -> Iterator[Record | UnknownRecord | None]:
         """The records in turn, with None for one of a type that is ``skipped`` by then: those of a file are not read."""

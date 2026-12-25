@@ -162,8 +162,8 @@ class Replay(Interpreter):
             if not self.intact or not (self.lend(section) if self.lent else self.pass_over(section)):
                 return
             comment = self.following
-        if not self.ended and self.metafile.stop_reason is not None:
-            self.omissions.omit(len(self.metafile.records), 0, self.metafile.stop_reason)
+        if not self.ended:
+            self.metafile.report_stop(self.omissions, len(self.metafile.records))
 
     # The GDI records
 
