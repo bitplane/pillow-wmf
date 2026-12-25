@@ -100,6 +100,9 @@ STARTS = (
     | {
         "program-1": 1,
         "program-5": 1,
+        "left-25": 1,
+        "remains-13": 1,
+        "remains-17": 1,
     }
     | {
         "sheet-emfplus-effects-limits": 1,
@@ -1767,7 +1770,9 @@ def test_runs_of_any_length_are_recorded(spare, as_windows):
         recorder.draw_image(MetafileImage(MetafileType.EMF, content.to_bytes()), (0, 0, 60, 60))
         pictures.append(render(recorder.to_bytes(), (80, 80), playback="gdi"))
     assert pictures[0].tobytes() == pictures[1].tobytes()
-    assert {color for _, color in pictures[0].getcolors()} == {(0xCC, 0x44, 0x22), (0x22, 0x66, 0xAA)}
+    colors = {color for _, color in pictures[0].getcolors(6400)}
+    assert colors >= {(0xCC, 0x44, 0x22), (0x22, 0x66, 0xAA)}
+    assert len(colors) == 2 or not as_windows  # GDI+ blends the enlarged pixels.
 
 
 def test_text_is_laid_out_with_the_fonts_of_the_system(monkeypatch):

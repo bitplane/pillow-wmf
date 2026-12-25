@@ -1,6 +1,6 @@
 """Where GDI+ puts the images of a dual file, and the bitmaps, paths and regions that it makes for them."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from struct import unpack
 
@@ -57,16 +57,26 @@ def dither_start(
     return width - right if across else left, height - bottom if down else top
 
 
-class _Cells:
+class Cells:
     """A bitmap to draw an image on, transparent at first."""
 
     def __init__(self, width: int, height: int):
         charge_canvas(width * height)
         self.width, self.height = width, height
         self.rows = [[0] * width for _ in range(height)]
+        self.runs: list[tuple[int, int, int]] = []  # What the image covers: the row, the first column and the end.
 
     def blend(self, x: int, y: int, pixels: bytes) -> None:
-        self.rows[y][x : x + len(pixels) // 4] = unpack(f"<{len(pixels) // 4}I", pixels)
+        end = x + len(pixels) // 4
+        self.rows[y][x:end] = unpack(f"<{end - x}I", pixels)
+        self.runs.append((y, x, end))
+
+    def copied_rows(self, copied: Callable[[int], int]) -> Rows:
+        """What each pixel of the image becomes, and nothing beside it."""
+        rows = [[0] * self.width for _ in range(self.height)]
+        for y, start, end in self.runs:
+            rows[y][start:end] = map(copied, self.rows[y][start:end])
+        return rows
 
     def straight_rows(self) -> Rows:
         if opaque(self.rows):
@@ -101,7 +111,7 @@ def turned_rows(
     corners = small.transform(area.corners)
     left, top = (min(axis) for axis in zip(*corners, strict=True))
     right, bottom = (max(axis) for axis in zip(*corners, strict=True))
-    cells = _Cells(rounded(right - left) + 1, rounded(bottom - top) + 1)
+    cells = Cells(rounded(right - left) + 1, rounded(bottom - top) + 1)
     move = 0.5 if pixel_offset in SHIFTED else 0.0
     first, second, _, last = corners
     # GDI+ moves the image to its place and back, in single precision.
@@ -125,20 +135,20 @@ def turned_rows(
     return cells.straight_rows()
 
 
-def image_rows(
+def image_cells(
     image: PixelSource,
     source: RectF,
     place: RectF | tuple[PointF, PointF, PointF],
     box: Box,
     coordinates: Coordinates,
     **how,
-) -> Rows:
+) -> Cells:
     """The pixels of an image as its record draws them, in a box of the target."""
     left, top, right, bottom = box
-    cells = _Cells(right - left, bottom - top)
+    cells = Cells(right - left, bottom - top)
     matrix = coordinates.matrix.translated(-left, -top, append=True)
     draw_image(cells, image, source, place, world_to_device=matrix, pixel_offset=coordinates.pixel_offset, **how)
-    return cells.straight_rows()
+    return cells
 
 
 # The clip around a turned image

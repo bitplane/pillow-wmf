@@ -483,6 +483,19 @@ def test_the_dc_must_be_back():
         play(file_of(), recorder)
 
 
+@pytest.mark.parametrize("moved", (False, True))
+def test_a_clear_in_a_rectangle_reaches_all_of_it(moved):
+    writer = Writer()
+    writer.add(fixed.Clear(BLUE), fill((2, 2, 4, 4)))
+    file = finish(writer)
+    recorder = recorder_like(file, frame=None)
+    if moved:
+        recorder.translate_world_transform(10, 5)
+        recorder.begin_container()
+    play(file, recorder, rect=(50, 60, 100, 120))
+    assert recorder.bounds == ((60, 65, 109, 124) if moved else (50, 60, 99, 119))
+
+
 def test_a_copy_of_an_emf_has_its_picture_in_the_same_frame():
     gdi_file = emf.Recorder(device=DEVICE)
     gdi_file.select_object(gdi_file.create_brush(0, 0x3366CC, 0))

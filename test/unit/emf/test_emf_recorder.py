@@ -2254,3 +2254,11 @@ def test_a_turned_run_whose_last_step_is_0_has_the_box_windows_records(
     text_font(recorder, height, face, escapement=escapement, orientation=escapement)
     recorder.ext_text_out(*place, text, advances=advances)
     assert recorder.bounds == expected
+
+
+def test_text_in_a_font_past_any_size_has_no_advances():
+    recorder = Recorder()
+    text_font(recorder, 0x7FFFFFFF, TEXT_FACE)
+    recorder.ext_text_out(5, 5, "AB")
+    (record,) = (record for record in recorder.records if type(record).__name__ == "ExtTextOutW")
+    assert record.dx_offset == 0

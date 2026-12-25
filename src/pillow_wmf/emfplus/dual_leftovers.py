@@ -13,6 +13,7 @@ from ..emf.fixed import (
     SaveDC,
     SetBkColor,
     SetBrushOrgEx,
+    SetColorAdjustment,
     SetICMMode,
     SetLayout,
     SetMapMode,
@@ -28,6 +29,7 @@ from ..world import IDENTITY_TRANSFORM, MWT_IDENTITY, modified
 ORIGIN = 0, 0
 DEFAULT_MITER_LIMIT = 10
 WHITE, BLACK = 0xFFFFFF, 0
+NO_ADJUSTMENT = SetColorAdjustment(24, 0, 0, 10000, 10000, 10000, 0, 10000, 0, 0, 0, 0)
 KEEP_DESTINATION = 0x00AA0029  # The raster operation that leaves everything as it is.
 # By which GDI+ undoes what a program left, once each.
 UNDOING = SetMapMode, SetViewportOrgEx, SetWindowOrgEx, SetROP2, ExtSelectClipRgn
@@ -61,6 +63,8 @@ class Leftovers:
     world: tuple[float, ...] = IDENTITY_TRANSFORM
     path: bool = False
     brush_origin: tuple[int, int] = ORIGIN
+    adjusted: bool = False  # The colours of bitmaps.
+    confined: bool = False  # To a meta region, which only the program itself can undo.
     saved: "tuple[Leftovers, ...]" = ()
 
     def after(self, kind: RecordType, record: Record) -> "Leftovers":
@@ -96,7 +100,7 @@ class Leftovers:
             case RecordType.SELECTCLIPPATH:
                 return replace(self, clipped=True, path=False)
             case RecordType.SETMETARGN:
-                return replace(self, clipped=False)
+                return replace(self, clipped=False, confined=self.confined or self.clipped)
             case RecordType.SETLAYOUT:
                 mirrored = record.layout & LAYOUT_RTL
                 return replace(self, layout=record.layout, mode=MM_ANISOTROPIC if mirrored else self.mode)
@@ -108,12 +112,17 @@ class Leftovers:
                 return replace(self, path=True)
             case RecordType.ENDPATH | RecordType.ABORTPATH:
                 return replace(self, path=False)
+            case RecordType.SETCOLORADJUSTMENT:
+                return replace(self, adjusted=True)
             case RecordType.SETBRUSHORGEX:
                 return replace(self, brush_origin=(record.x, record.y))
         return self
 
-    def undone(self, as_windows: bool) -> list[Record]:
-        """The records that undo it, which are only those of GDI+ for a file ``as_windows`` writes it."""
+    def undone(self, as_windows: bool, *, within: bool = False) -> list[Record]:
+        """The records that undo it, which are only those of GDI+ for a file ``as_windows`` writes it.
+
+        ``within`` a metafile that is drawn as an image, those of GDI+ leave its transform.
+        """
         records: list[Record] = []
         if not as_windows:
             if self.path:
@@ -124,15 +133,17 @@ class Leftovers:
                 records.append(ModifyWorldTransform(*IDENTITY_TRANSFORM, MWT_IDENTITY))
             if self.brush_origin != ORIGIN:
                 records.append(SetBrushOrgEx(*ORIGIN))
+            if self.adjusted:
+                records.append(NO_ADJUSTMENT)
             if self.text != BLACK:
                 records.append(SetTextColor(BLACK))
             if self.paper != WHITE:
                 records.append(SetBkColor(WHITE))
-        if self.mode != MM_TEXT:
+        if self.mode != MM_TEXT and not within:
             records.append(SetMapMode(MM_TEXT))
-        if self.viewport != ORIGIN:
+        if self.viewport != ORIGIN and not within:
             records.append(SetViewportOrgEx(*ORIGIN))
-        if self.window != ORIGIN:
+        if self.window != ORIGIN and not within:
             records.append(SetWindowOrgEx(*ORIGIN))
         if self.rop != R2_COPYPEN:
             records.append(SetROP2(R2_COPYPEN))
