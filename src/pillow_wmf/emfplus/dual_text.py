@@ -5,7 +5,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import astuple, dataclass, replace
 from functools import partial
 from itertools import chain, pairwise
-from math import atan2, ceil, degrees, floor, hypot
+from math import atan2, ceil, degrees, floor, hypot, inf
 
 from ..constants import ETO_RTLREADING, GM_ADVANCED, SYSTEM_FONT, TA_BASELINE
 from ..emf.recorder import Recorder
@@ -24,7 +24,7 @@ from .dual_bitmaps import on_paper
 from .dual_canvas import OPAQUE, Paint, gdi_color, pattern_level
 from .dual_leftovers import DEFAULT_MITER_LIMIT
 from .dual_lines import SCALE, Lines
-from .dual_shaping import SPACES, Shaper
+from .dual_shaping import NO_CHARACTER, SPACES, Shaper
 from .dual_strokes import Strokes
 from .glyphs import Smoothing
 from .image_files import load_image
@@ -34,6 +34,7 @@ from .objects import Font, StringFormat
 from .outline import Outline, bounds, polyline
 from .penstyle import PenStyle
 from .pixels import PixelSource
+from .scan import polygons
 from .single import IDENTITY, Matrix, PointF, f32, pixels_around, rounded
 from .state import State
 from .string_layout import Rule
@@ -50,7 +51,9 @@ TEXT_QUALITY = {
 }
 TINY = 5  # The em of text whose letters end up elsewhere if they stand on whole pixels.
 SMALL = 20  # The em of text whose strokes are about a pixel wide.
+THIN = 1.5  # The pixels of strokes that need the hints of the font to look alike, and from less than one, to show.
 MIRRORED = Matrix(-1.0, 0.0, 0.0, 1.0)
+HALF_BACK = Matrix(1.0, 0.0, 0.0, 1.0, -0.5, -0.5)  # Shapes have the middle of a pixel where letters have its corner.
 
 
 def _text_color(brush: Brush) -> int:
@@ -178,6 +181,7 @@ class Texts(Strokes):
         super().__init__(recorder, surface, load, as_windows)
         self.engine = engine
         self.shaper = Shaper(engine.fonts)
+        self._characters: dict[int, tuple[FontFace, dict[int, str]]] = {}  # Those of glyphs, by the identity of a face.
         self._font: MadeFont | None = None
         self._fonts: list[MadeFont | None] = []  # Those of the states around, which are saved.
         self.font = self.stock(SYSTEM_FONT)
@@ -212,12 +216,9 @@ class Texts(Strokes):
 
             format = objects.get(record.format, StringFormat)
             characters = record.text
-            first, items, box = placed_string(self.engine, record, format, font, stage, mode, page, simple=False)
-            if not self.as_windows and any(isinstance(item, Rule) for item in items):
-                # The lines as GDI+ draws them, which can be longer than those that it records.
-                _, others, _ = placed_string(self.engine, record, format, font, stage, mode, page)
-                items = [item for item in items if not isinstance(item, Rule)]
-                items += [item for item in others if isinstance(item, Rule)]
+            # Windows records a simple line with kerning, but draws it without.
+            simple = not self.as_windows
+            first, items, box = placed_string(self.engine, record, format, font, stage, mode, page, simple)
             if box is not None:
                 clip = state.clip.set_rectangle(box, CombineMode.INTERSECT, coordinates.matrix)
                 boxed = replace(state, clip=clip)
@@ -242,7 +243,7 @@ class Texts(Strokes):
                 run = _Written(item.glyphs, characters[: len(item.glyphs)], range(len(item.glyphs)))
                 characters = characters[len(item.glyphs) :]
             else:
-                run = _Written(item.glyphs, None, range(len(item.glyphs)))
+                run = _Written(item.glyphs, self._named(item), range(len(item.glyphs)))
             inked = run.inked(item.face)
             if not _area(_along(item)) or string and not inked:
                 continue
@@ -289,6 +290,26 @@ class Texts(Strokes):
                 return request.face_name
         return text.face.family
 
+    def _named(self, text: Text) -> str | None:
+        """Characters for glyphs that a file has only the numbers of, or None if its font is missing.
+
+        Programs can search them, and those that aren't Windows take the numbers for characters. Glyphs that no
+        character has get ``NO_CHARACTER``.
+        """
+        fonts, face = self.engine.fonts, text.face
+        if self.as_windows or fonts.symbolic(face):
+            return None
+        asked = text.font.family.split("\0", 1)[0]
+        supplied = fonts.supplied_face(FontRequest(face_name=asked[:31], charset=1))
+        if asked.casefold() != face.family.casefold() and (supplied is None or supplied.family != face.family):
+            return None
+        if id(face) not in self._characters:
+            # The first of several is the usual one, but for controls.
+            codes = sorted((code for code in face.cmap if 0x20 <= code < 0xFFFF), reverse=True)
+            self._characters[id(face)] = face, {face.cmap[code]: chr(code) for code in codes}
+        known = self._characters[id(face)][1]
+        return "".join(known.get(index, NO_CHARACTER) for index in text.glyphs)
+
     def _transparent(self, brush: Brush) -> bool:
         if not isinstance(brush, TextureBrush):
             return not any(color >> 24 for color in _colours(brush))
@@ -318,13 +339,15 @@ class Texts(Strokes):
     def _glyph_shapes(
         self, text: Text, realization: Realization, places: set[int], paint: Paint, mode: TextMode, state: State
     ) -> None:
-        """Fill the outlines of the glyphs at these places, or their pixels if they are so small that parts would be lost."""
+        """Fill the outlines of the glyphs at these places, or their pixels if they are small or have thin strokes."""
         outline, pixels = None, None
-        if realization.source is not None and _size(text) < SMALL:
+        if realization.source is not None and (_size(text) < SMALL or self._thinnest(text, realization, places) < THIN):
             hint = "SINGLE_BIT_PER_PIXEL_GRID_FIT" if mode.fitted else "SINGLE_BIT_PER_PIXEL"
             pixels = self.engine.pixels(text, replace(mode, hint=TextRenderingHint[hint]), places)
         if pixels is None:
             outline, matrix = self.engine.outline(text, realization, places)
+            if realization.source is not None:
+                matrix = matrix @ HALF_BACK
         else:
             boxes = pixels.boxes  # The outline of all has slopes, which show when a program enlarges it.
             corners = (((x0, y0), (x1, y0), (x1, y1), (x0, y1)) for x0, y0, x1, y1 in boxes)
@@ -340,6 +363,19 @@ class Texts(Strokes):
             self._paint_shape(paint, state, around, outline, matrix)
         else:
             self._fill(paint, state, around, filled)
+
+    def _thinnest(self, text: Text, realization: Realization, places: set[int]) -> float:
+        """The pixels across the strokes of the glyph that has the thinnest: twice its area for its edge."""
+        result = inf
+        for place in {text.glyphs[place]: place for place in places}.values():
+            area = edge = 0.0
+            for points, _ in polygons(*self.engine.outline(text, realization, {place})):
+                for (x0, y0), (x1, y1) in pairwise([*points, points[0]]):
+                    area += (x0 * y1 - x1 * y0) / 2
+                    edge += hypot(x1 - x0, y1 - y0)
+            if edge:
+                result = min(result, 2 * abs(area) / edge / 16)
+        return result
 
     @staticmethod
     def _advance(text: Text, index: int, mode: TextMode, turned: bool) -> int:
@@ -405,11 +441,11 @@ class Texts(Strokes):
 
     @staticmethod
     def _drawn_origins(text: Text, realization: Realization, place: Matrix | None) -> dict[int, PointF]:
-        """Where the glyphs of a string begin that GDI+ draws, by their places in its run."""
+        """Where the glyphs begin that GDI+ draws, by their places in the run."""
         points = _origins(text, realization)
         if place is not None:
             points = place.inverse().transform(points)
-        return dict(zip(text.shown, points, strict=True))
+        return dict(zip(getattr(text, "shown", range(len(points))), points, strict=True))
 
     def _run(
         self,
@@ -480,18 +516,33 @@ class Texts(Strokes):
             wide = {index: self._advance(text, index, mode, turned) for index in {*run.glyphs}}
         else:
             wide = {index: rounded(text.drawn_design_advance(index) * matrix.m11) for index in {*run.glyphs}}
-        shared = self.as_windows and string and text.upright
-        lines = partial(self._lines, run, points, string, wide, alone=alone, backward=text.backward, shared=shared)
-        if string and not self.as_windows and not text.upright:
+        lines = partial(self._lines, run, points, string, wide, alone=alone, backward=text.backward)
+        if self.as_windows:
+            lines = partial(lines, shared=string and text.upright, leftward=True)
+        if run.characters is not None and not self.as_windows and not text.upright:
             drawn = self._drawn_origins(text, realization, place)
             firsts = {start: first for first, _, start, _ in run.pieces()}
-            for start, end, *at, steps in lines(shapes, words=True):
-                word = range(firsts[start], firsts.get(end, len(run.glyphs)))
-                own = [(run.glyphs[index], *drawn[index]) for index in word if index in drawn]
-                if not self.shaper.draws(
-                    request, text.face, run.characters[start:end], at, steps, own, backward=text.backward
-                ):
-                    shapes = shapes | {*word}
+
+            def otherwise(words: bool) -> Iterator[range]:
+                """The glyphs of the records that GDI would draw others for."""
+                for start, end, *at, steps in lines(shapes, words=words):
+                    part = range(firsts[start], firsts.get(end, len(run.glyphs)))
+                    own = [(run.glyphs[index], *drawn[index]) for index in part if index in drawn]
+                    characters = run.characters[start:end]
+                    if not self.shaper.draws(request, text.face, characters, at, steps, own, backward=text.backward):
+                        yield part
+
+            if not string:
+                # GDI+ took each character by itself, and GDI may do so too with the words or characters apart.
+                cuts: set[int] = set()
+                lines = partial(lines, cuts=cuts)
+                for part in [*otherwise(False)]:
+                    cuts |= {part.start, part.stop}
+                    cuts |= {at for at in part[1:] if run.characters[at - 1] in SPACES}
+                for part in [*otherwise(False)] if cuts else ():
+                    cuts |= {*part, part.stop}
+            if string or cuts:
+                shapes = shapes.union(*otherwise(string))
             if not run.inked(text.face) - shapes:
                 return shapes
         gdi = self.gdi
@@ -530,16 +581,24 @@ class Texts(Strokes):
         alone: bool,
         backward: bool,
         shared: bool = False,
+        leftward: bool = False,
         words: bool = False,
+        cuts: Set[int] = frozenset(),
     ) -> Iterator[tuple[int, int, int, int, tuple[int, ...]]]:
-        """What of a run goes into a record: from a character to another, where, and how far each goes."""
+        """What of a run goes into a record: from a character to another, where, and how far each goes.
+
+        Windows writes a step to the left (``leftward``) as one to the right. Or else another record begins there, as
+        one does before the glyphs at the ``cuts``.
+        """
         pieces = run.pieces()
         places = [points[first] for first, *_ in pieces]
         if backward:
             # The left end of what comes before is the right one of a piece.
             places = [points[last - 1] for _, last, *_ in pieces]
         whole = [(rounded(x), rounded(y)) for x, y in places]
-        steps = [abs(rounded(x1 - x0)) for (x0, _), (x1, _) in pairwise(places)]
+        steps = [rounded(x1 - x0) for (x0, _), (x1, _) in pairwise(places)]
+        turns = {at for at, step in enumerate(steps, 1) if step < 0} if not (leftward or backward) else ()
+        steps = [0 if at in turns else abs(step) for at, step in enumerate(steps, 1)]
         own = [sum(wide[index] for index in run.glyphs[first:last]) for first, last, *_ in pieces]
         if shared:  # GDI+ divides what a piece of upright text takes among its glyphs, and then goes that far once.
             own = [rounded(width / (last - first)) for width, (first, last, *_) in zip(own, pieces, strict=True)]
@@ -557,6 +616,8 @@ class Texts(Strokes):
             at
             for at in range(1, len(pieces))
             if drawn[at] != drawn[at - 1]
+            or at in turns
+            or pieces[at][0] in cuts
             or words
             and run.characters[pieces[at - 1][2]] in SPACES
             or not backward
@@ -565,6 +626,9 @@ class Texts(Strokes):
         for start, end in pairwise([0, *breaks, len(pieces)]):
             if drawn[start]:
                 continue
+            if end - start == 1 and pieces[start][0] in cuts:
+                # GDI puts a letter that runs to the left at the right end of its step.
+                steps[start] = own[start]
             widths = []
             for step, (_, _, first, last) in zip(steps[start:end], pieces[start:end], strict=True):
                 step = min(step, 2**31 - 1)  # As far as a record can say.
