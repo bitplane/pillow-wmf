@@ -21,7 +21,7 @@ from .pixels import PixelSource
 from .regions import Region
 from .single import EPSILON, IDENTITY, TOLERANCE, Matrix, PointF, RectF, add, divide, f32, rounded, sub
 
-LARGE = 4  # Pixels of the target across one of the image.
+LARGE = 1.05  # Pixels of the target across one of the image, from which GDI's blocks look different.
 
 
 def cut_axis(length: int, first: int, last: int, size: int) -> tuple[int, int]:

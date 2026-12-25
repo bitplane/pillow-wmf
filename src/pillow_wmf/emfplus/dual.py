@@ -62,6 +62,7 @@ from .constants import (
     RegionNodeType,
     TextRenderingHint,
     UnitType,
+    WrapMode,
 )
 from .coordinates import SHIFTED, Coordinates, Device
 from .driver_strings import placed_driver_string
@@ -201,6 +202,14 @@ SMALL = 20  # The em of text whose strokes are about a pixel wide.
 MIRRORED = Matrix(-1.0, 0.0, 0.0, 1.0)
 SRCPAINT, SRCAND, SRCINVERT = 0x00EE0086, 0x008800C6, 0x00660046
 MASK_BEGINS, MASK_ENDS = b"TNPP\x06\1\0\0", b"TNPP\7\1\0\0"
+
+
+def _reaches_beyond(image: PixelSource, area: Extent) -> bool:
+    """Whether the source of an image has pixels beside it, which are what its attributes say."""
+    (left, right), (top, bottom) = (
+        sorted((rounded(start), rounded(start + size))) for start, size in ((area.x, area.width), (area.y, area.height))
+    )
+    return left < 0 or top < 0 or right > image.width or bottom > image.height
 
 
 def _level(color: Paint) -> int:
@@ -1559,7 +1568,8 @@ class Fallback:
         state: State,
         attributes: ImageAttributes | None,
     ) -> None:
-        if not self.as_windows and enlarged_visibly(matrix):
+        wrapped = attributes is not None and (attributes.wrap_mode != WrapMode.CLAMP or attributes.clamp_color >> 24)
+        if not self.as_windows and (enlarged_visibly(matrix) or wrapped and _reaches_beyond(source, area)):
             # GDI+ blends large pixels with those beside them, up to half a pixel from the edges.
             self._image_pixels(source, record, matrix, area, state, attributes)
             return
@@ -1670,7 +1680,8 @@ class Fallback:
         place = destination(record)
         mirrored = len(place) == 3 and min(record.source[2:]) < 0
         beside = mirrored and _edges(coordinates.matrix.transform(_corners(*place))) != box
-        if not self.as_windows and (beside or enlarged_visibly(matrix) or not limits.meets(box)):
+        exact = beside or enlarged_visibly(matrix) or _reaches_beyond(source, area) or not limits.meets(box)
+        if not self.as_windows and exact:
             self._image_pixels(source, record, matrix, area, state, attributes)
             return
         if not limits.meets(box):
