@@ -112,7 +112,7 @@ from ..text_layout import TextAlignment
 from ..text_preparation import accepted_texts, text_path_figures
 from ..trace import TraceContext
 from ..transfer import is_monochrome, monochrome_pattern
-from ..world import MWT_IDENTITY, MWT_SET
+from ..world import MWT_IDENTITY, MWT_SET, multiply
 from . import bitmaps, fixed, system, text, variable
 from .constants import PublicComment, public_comment
 from .dib import (
@@ -134,6 +134,7 @@ from .dib import (
 from .file import Metafile
 from .objects import FACE_NAME_BYTES, LogFont
 from .records import ENVELOPE_SIZE
+from .text_fitting import fitted_advances
 
 NULL_PEN = 8
 BLACK_PEN = 7
@@ -467,6 +468,7 @@ class Recorder(TraceContext):
         self._as_windows = as_windows
         self._page_width = page_width
         self._as_drawn = page_width is not None  # Also what Windows' own records lose.
+        self.played = IDENTITY_TRANSFORM  # From the recording device to the pixels that the picture is made for.
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts
         self.device = device
@@ -1085,6 +1087,34 @@ class Recorder(TraceContext):
             data,
         )
 
+    def _as_replayed(self, state, a, drawn, units, advances):
+        """The options and advances with which a replay, which is in GM_ADVANCED, places the letters as they are
+        ``drawn``, and the current position that it leaves."""
+        given = a.get("options", 0)
+        packed = self._text_context(state).language_pack_draws(a)
+        pixels = float(max(map(abs, state.mapping.linear_scale)))
+        world = multiply(tuple(map(float32, state.mapping.device_world)), self.played)
+        if not pixels or world is None:
+            return given, advances, drawn.position
+        # Playback has the page in its world transform, no layout, and no record of the extra spacing.
+        alignment, options = _reading(state, given)
+        lettering = replace(state.text_state, alignment=alignment, character_extra=0)
+        mapping = Mapping.pixels(world=world, graphics_mode=GM_ADVANCED, device=state.mapping.device)
+        context = RasterContext.measuring(
+            replace(state.snapshot(), path=None, recording_path=False, mapping=mapping, text_state=lettering),
+            fonts=self.fonts,
+        )
+        context.set_font_xform(*self._text_scales(state))
+        a = a | {"text": UnicodeText(units), "options": options, "advances": advances}
+        if context.language_pack_draws(a) and not packed:
+            given, a["options"] = given | ETO_IGNORELANGUAGE, options | ETO_IGNORELANGUAGE
+
+        def replay(advances):
+            return context.prepare_text(a | {"advances": advances})[0]
+
+        advances = fitted_advances(drawn, replay, advances, pixels, step=2 if options & ETO_PDY else 1)
+        return given, advances, replay(advances).position
+
     def _text_rectangle(self, state, rectangle) -> Rect | None:
         """A text rectangle as the inclusive device box it fills."""
         (x0, y0), (x1, y1) = (state.mapping.device_point(*rectangle[:2]), state.mapping.device_point(*rectangle[2:]))
@@ -1169,9 +1199,16 @@ class Recorder(TraceContext):
         units, advances, box, position, fixed_position, borrowed = self._text_context(state).measure_text(
             a, as_windows=self._as_windows, spaced=self._as_drawn
         )
+        end = position
+        if self._as_drawn and advances and state.mapping.graphics_mode == GM_COMPATIBLE:
+            drawn, _ = self._text_context(state).prepare_text(a)
+            options, advances, end = self._as_replayed(state, a, drawn, units, advances)
+            position, fixed_position = drawn.position, drawn.fixed_position
         # Text in a path paints nothing and records no bounds.
         bounds = None if state.recording_path or borrowed else self._clipped(state, self._text_box(state, a, box))
         records.append(self._text_record(state, a["x"], a["y"], units, options, rectangle, advances, bounds))
+        if position is not None and end not in (None, position):
+            records.append(fixed.MoveToEx(*position))
         self._settle(state, bounds)
         self._record_borrowed_fonts(state, borrowed, records)
         state.text_ended(position, fixed_position)

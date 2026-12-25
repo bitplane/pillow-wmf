@@ -13,6 +13,7 @@ from .constants import CommentIdentifier, PublicComment
 from .file import Metafile
 from .loader import FRAME_UNITS_PER_INCH
 from .recorder import RECORDING_DEVICE, Recorder
+from .transform import frame_fit
 
 if TYPE_CHECKING:
     from ..placement import Placement
@@ -87,6 +88,9 @@ def from_wmf(
     width = None if as_windows else max(1, pixels[0])  # Windows mirrors a page at the device's, and loses it.
     recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width)
     recorder.extend_limits(metafile.byte_count)
+    frame = None if size is None else (0, 0, *size)
+    if frame is not None and not as_windows:
+        recorder.played = frame_fit(recorder.metafile(frame=frame).header, (0, 0, *(max(1, side) for side in pixels)))
     # Windows can give the WMF back from this comment, but not if it was itself made from an EMF.
     commented = mode == MM_ANISOTROPIC and not (metafile.records and embedded.is_chunk(metafile.records[0]))
     if commented:
@@ -101,7 +105,6 @@ def from_wmf(
     else:
         recorder.set_window_extent(*(max(1, side) for side in pixels))
     _play(Playback(metafile, recorder, strict=not as_windows), recorder)
-    frame = None if size is None else (0, 0, *size)
     result = recorder.metafile(frame=frame)
     if commented:
         total = sum(struct.unpack(f"<{result.header.size // 4}I", result.to_bytes()))
