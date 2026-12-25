@@ -7,7 +7,17 @@ import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from pillow_wmf import emf, render
-from pillow_wmf.constants import PS_DASH, PS_INSIDEFRAME, R2_XORPEN, RGN_COPY, RGN_DIFF, RGN_OR, RGN_XOR, SRCCOPY
+from pillow_wmf.constants import (
+    MM_ANISOTROPIC,
+    PS_DASH,
+    PS_INSIDEFRAME,
+    R2_XORPEN,
+    RGN_COPY,
+    RGN_DIFF,
+    RGN_OR,
+    RGN_XOR,
+    SRCCOPY,
+)
 from pillow_wmf.emf.bitmaps import SetDIBitsToDevice, StretchBlt
 from pillow_wmf.emf.dib import DIB_PAL_INDICES
 from pillow_wmf.emf.fixed import Rectangle, SelectClipPath, SetMetaRgn
@@ -29,7 +39,7 @@ from pillow_wmf.emfplus.system import SetTSClip, SetTSGraphics
 from pillow_wmf.emfplus.writer import Writer
 from pillow_wmf.gdi import BitmapData, UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
-from pillow_wmf.objects import RegionGeometry
+from pillow_wmf.objects import FontRequest, RegionGeometry
 
 SIDE = 161
 WHOLE = {"device": ReferenceDevice((160, 160), (160, 160)), "frame": (0, 0, 16000, 16000)}
@@ -426,6 +436,16 @@ def device_lines(dc):
     dc.set_dib_to_device(10, 10, 60, 50, 0, 0, 0, 50, 0, bitmap(60, 50))
 
 
+def letters(dc):
+    """Text on a page that is stretched, which its letters are not."""
+    dc.set_map_mode(MM_ANISOTROPIC)
+    dc.set_window_extent(160, 160)
+    dc.set_viewport_extent(320, 160)
+    dc.select_object(dc.create_font(FontRequest(height=-48, weight=700, face_name="Liberation Sans")))
+    dc.text_out(0, 8, "HEH")
+    dc.text_out(0, 72, "LTL")
+
+
 def sized(width, height):
     """Give the bitmaps of records another size."""
 
@@ -457,6 +477,7 @@ PLAYED = {
     "a bitmap without columns": by_gdi(shapes, transferred, change=sized(0, 7)),
     "a bitmap without rows": by_gdi(shapes, transferred, change=sized(9, 0)),
     "lines without a height": by_gdi(shapes, device_lines, change=sized(60, 0)),
+    "letters": by_gdi(letters),
 }
 
 
@@ -464,6 +485,12 @@ PLAYED = {
 @pytest.mark.parametrize("image", PLAYED.values(), ids=PLAYED)
 def test_the_records_of_gdi_in_a_metafile_look_as_gdi_plus_plays_them(image, place):
     assert apart(showing(image, place)) < 1
+
+
+def test_letters_after_a_metafile_within_theirs_keep_their_size():
+    within = by_gdi(lambda dc: dc.rectangle(100, 100, 150, 150))
+    image = metafile(lambda recorder: recorder.draw_image(within, UPRIGHT), lambda recorder: program(recorder, letters))
+    assert apart(showing(image, UPRIGHT)) < 1
 
 
 @pytest.mark.parametrize("width", (0.7, 1.3, 3.0))

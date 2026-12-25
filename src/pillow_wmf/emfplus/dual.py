@@ -264,6 +264,7 @@ class _Conversion:
             fonts=fonts,
             as_windows=as_windows,
         )
+        self.recorder.keeps_font_scales = True  # GDI+ sizes the letters of a metafile by them.
         left, top, right, bottom = source.frame
         if right < left or bottom < top:  # Of a drawing of nothing, which cannot be played. The frame does not matter.
             metafile = replace(metafile, header=replace(source, frame=(0, 0, 1, 1)))
