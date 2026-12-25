@@ -1,0 +1,129 @@
+"""What ``wmf.from_emf`` writes for figures and bitmaps that a WMF has no such record for, against the EMF's picture."""
+
+import struct
+from dataclasses import replace
+
+import pytest
+from PIL import ImageChops, ImageFilter
+
+from pillow_wmf import RasterContext, emf, play, wmf
+from pillow_wmf.objects import BitmapData
+
+SIZE = 319, 239
+COPY, INVERT, XOR_PEN, COPY_PEN = 0xCC0020, 0x660046, 7, 13
+
+
+def picture(metafile):
+    dc = RasterContext(*SIZE)
+    play(metafile, dc, rect=(0, 0, *SIZE))
+    return dc.image.convert("RGB")
+
+
+def off(metafile, near=1):
+    """How many pixels have no like in the other picture, or no pixel near them."""
+    pictures = picture(metafile), picture(wmf.from_emf(metafile, embed=False))
+    assert len(pictures[0].getcolors(1 << 17)) > 1
+    worst = None
+    for one, other in (pictures, pictures[::-1]):
+        low, high = (other.filter(kind(near)) for kind in (ImageFilter.MinFilter, ImageFilter.MaxFilter))
+        beyond = ImageChops.lighter(ImageChops.subtract(one, high), ImageChops.subtract(low, one))
+        worst = beyond if worst is None else ImageChops.lighter(worst, beyond)
+    red, green, blue = worst.split()
+    return SIZE[0] * SIZE[1] - ImageChops.lighter(ImageChops.lighter(red, green), blue).histogram()[0]
+
+
+def drawing(draw):
+    dc = emf.Recorder()
+    draw(dc)
+    return dc.metafile(frame=dc.frame((0, 0, *SIZE)))
+
+
+def outlined(figure, pen, rop2=COPY_PEN, mode=1):
+    def draw(dc):
+        dc.rectangle(0, 0, 130, 239)
+        dc.set_rop2(rop2)
+        dc.set_background_mode(mode)
+        dc.select_object(dc.ext_create_pen(*pen))
+        dc.select_object(dc.create_brush(0, 0xFF80, 0))
+        figure(dc)
+
+    return drawing(draw)
+
+
+FIGURES = {
+    "rectangle": lambda dc: dc.rectangle(20, 20, 250, 190),
+    "ellipse": lambda dc: dc.ellipse(20, 20, 250, 190),
+    "polygon": lambda dc: dc.polygon(((20, 20), (250, 60), (100, 200))),
+}
+
+
+@pytest.mark.parametrize("rop", [COPY, INVERT, 0x330008])
+@pytest.mark.parametrize("record", ["stretch_dib", "dib_stretch_blt", "dib_bit_blt"])
+def test_a_part_of_a_top_down_bitmap_keeps_its_rows(record, rop):
+    pixels = bytes(value * 37 % 251 for value in range(4 * 12 * 12))
+    bitmap = BitmapData("dib", struct.pack("<IiiHHIIiiII", 40, 12, 12, 1, 32, 0, len(pixels), 0, 0, 0, 0) + pixels)
+
+    def draw(dc):
+        if record == "stretch_dib":
+            dc.stretch_dib(40, 60, 36, 15, 0, 0, 12, 12, rop, 0, bitmap)
+        elif record == "dib_stretch_blt":
+            dc.dib_stretch_blt(40, 60, 36, 15, 0, 0, 12, 12, rop, bitmap)
+        else:
+            dc.dib_bit_blt(40, 60, 12, 12, 0, 0, rop, bitmap)
+
+    metafile = drawing(draw)
+    header = struct.pack("<3i", 40, 12, 12)
+    records = []
+    for each in metafile.records:
+        if hasattr(each, "src_y"):  # The recorder keeps the rows from the bottom up, and all of them.
+            assert header in each.data
+            rows = "src_height" if hasattr(each, "src_height") else "height"
+            each = replace(each, data=each.data.replace(header, struct.pack("<3i", 40, 12, -12)), src_y=7, **{rows: 5})
+        records.append(each)
+    assert off(replace(metafile, records=tuple(records))) == 0
+
+
+@pytest.mark.parametrize("mode", [0, 1])
+def test_a_sheared_gradient_has_all_corners(mode):
+    def draw(dc):
+        dc.set_world_transform(1, 0.3, 0, 1, 43, 29)
+        dc.gradient_fill(mode, ((32, 79, 0xFF00, 0, 0, 0), (206, 63, 0, 0xFF00, 0, 0)), ((0, 1),))
+
+    assert off(drawing(draw)) == 0
+
+
+def test_an_arc_goes_on_from_where_the_last_line_ended():
+    def draw(dc):
+        dc.line_to(200, 100)
+        dc.set_window_origin(-60, -40)
+        dc.arc_to(100, 20, 200, 80, 100, 50, 200, 50)
+
+    assert off(drawing(draw)) == 0
+
+
+@pytest.mark.parametrize("name", ["rectangle", "round_rect", "ellipse"])
+def test_a_box_no_wider_than_the_pen_inside_of_it_is_only_filled(name):
+    box = 30, 40, 200, 45
+    corners = (9, 5) if name == "round_rect" else ()
+    metafile = outlined(lambda dc: getattr(dc, name)(*box, *corners), (0x10006, 8, 0x2040FF, 0, 0, ()))
+    assert off(metafile, near=3) <= 1  # The outline is placed at whole pixels.
+
+
+@pytest.mark.parametrize("figure", FIGURES)
+@pytest.mark.parametrize(
+    "pen, rop2",
+    [
+        ((0x12200, 15, 0x2040FF, 0, 0, ()), XOR_PEN),
+        ((0x12200, 15, 0x2040FF, 0, 0, ()), 6),
+        ((0x12200, 15, 0x2040FF, 2, 3, ()), COPY_PEN),
+    ],
+    ids=["xor", "not", "gaps of a hatched pen"],
+)
+def test_a_figure_is_filled_beside_its_outline(figure, pen, rop2):
+    # The outline is placed at whole pixels.
+    assert off(outlined(FIGURES[figure], pen, rop2), near=3) < 100
+
+
+@pytest.mark.parametrize("rop2", [XOR_PEN, COPY_PEN])
+def test_a_rectangle_is_not_filled_between_its_dashes(rop2):
+    assert off(outlined(FIGURES["rectangle"], (7, 1, 0x2040FF, 0, 0, (5, 3)), rop2)) == 0

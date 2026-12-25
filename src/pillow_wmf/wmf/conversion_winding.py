@@ -18,6 +18,12 @@ def paints_again(rop2):
     return all(bits >> pen & 3 != 1 for pen in (0, 2))
 
 
+def paints_over(rop2):
+    """Whether it doesn't matter to a mode what is there before."""
+    bits = rop2 - 1
+    return all(bits >> pen & 3 in (0, 3) for pen in (0, 2))
+
+
 def layers(contours):
     """Contours that wind, in as few groups as it takes that filling each by turns gives the same, if possible.
 
