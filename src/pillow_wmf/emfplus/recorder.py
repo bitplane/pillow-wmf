@@ -299,7 +299,8 @@ class Recorder:
     ``version`` is the one of GDI+ in the file, ``VERSION_1`` or ``VERSION_1_1``.
     ``dpi`` and ``display`` say of the device what ``Writer`` says of them.
     ``frame`` is the picture frame in 0.01 mm, and is found from the bounds if
-    there is none. It is given first since a region without an end stops there.
+    there is none, for ``as_windows`` from those of the GDI records too. It is
+    given first since a region without an end stops there.
     ``fonts`` lay out texts, for their bounds and the GDI records of a ``dual``
     file, which has those of the system by default. ``limits`` are for the
     metafiles that it has to read, and for making those GDI records.
@@ -336,6 +337,12 @@ class Recorder:
         if as_windows and version != VERSION_1_1:
             raise UnsupportedOperation("Windows writes version 1.1 alone, also for a program that asks for 1.0")
         self._frame = _option("frame", _frame, frame)
+        if self._frame is not None:
+            left, top, right, bottom = self._frame
+            if right < left or bottom < top:
+                raise InvalidOperation("frame must not be reversed")
+            if as_windows and (right == left or bottom == top):
+                raise InvalidOperation("frame must have a width and a height, or Windows writes no file")
         across, down = _option("dpi", _dpi, dpi)
         if not (across and down):
             raise InvalidOperation("dpi must be above zero")
@@ -373,19 +380,22 @@ class Recorder:
         """The file so far. More can be recorded afterwards, for another one."""
         check_options(omissions=omissions)
         gdi = self._gdi if self._gdi is not None else GdiRecorder(device=self.device)
-        frame = self._frame if self._frame is not None else gdi.frame(self.bounds)
         # What the GDI recorder adds to its own records at the end closes this file too.
-        ending = gdi.metafile(frame=frame).records[len(gdi.records) :]
+        ending = gdi.metafile().records[len(gdi.records) :]
         reaching, bounds = self._reaching()
+        frame = self._frame if self._frame is not None else gdi.frame(bounds)
         records = (*self._writer.records(reaching), *ending)
         if self._as_windows:
             description = None  # GDI+ takes one and forgets it.
         result = Metafile.build(records, bounds=bounds, frame=frame, device=self.device, description=description)
         if not self._dual:
             return result
-        return with_fallback(
+        result = with_fallback(
             result, fonts=self.fonts, limits=self.limits, as_windows=self._as_windows, omissions=omissions
         )
+        if self._frame is None and self._as_windows:  # GDI's records can reach further, without anything to see there.
+            result = replace(result, header=replace(result.header, frame=gdi.frame(result.header.bounds)))
+        return result
 
     def to_bytes(self, *, description: str | None = None, omissions: list[Omission] | None = None) -> bytes:
         return self.metafile(description=description, omissions=omissions).to_bytes()

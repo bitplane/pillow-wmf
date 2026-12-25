@@ -226,6 +226,9 @@ class TextPreparation(LanguagePackText):
             run = replace(run, advances=self._measured_advances(run))
         # GDI places outline text off the axes in one way, in either graphics mode.
         general = turns is None and not vector and bool(self.general_text(request) or request.escapement % 900)
+        if analysed and self.measuring and explicit:
+            # The language pack draws blanks for these, whatever glyphs the font has for them.
+            run = replace(run, characters=with_blanks(run.characters, blank_positions(face, run.characters)))
         if analysed and self.measuring and not explicit:
             # A recording DC bounds what the language pack draws.
             background = replace(self, measuring=False)._layout(args, alignment).background

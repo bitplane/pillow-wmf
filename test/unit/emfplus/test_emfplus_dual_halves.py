@@ -2,11 +2,12 @@
 
 import struct
 from dataclasses import replace
+from importlib import resources
 
 import pytest
-from PIL import Image, ImageChops, ImageFilter, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
-from pillow_wmf import emf, render
+from pillow_wmf import FontCollection, emf, render
 from pillow_wmf.constants import (
     MM_ANISOTROPIC,
     PS_DASH,
@@ -22,21 +23,31 @@ from pillow_wmf.emf.bitmaps import SetDIBitsToDevice, StretchBlt
 from pillow_wmf.emf.dib import DIB_PAL_INDICES
 from pillow_wmf.emf.fixed import Rectangle, SelectClipPath, SetMetaRgn
 from pillow_wmf.emf.records import UnknownRecord
-from pillow_wmf.emf.variable import Comment, Polygon16
+from pillow_wmf.emf.text import ExtTextOutW
+from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
 from pillow_wmf.emfplus import Recorder, dual
 from pillow_wmf.emfplus.brushes import SolidBrush
-from pillow_wmf.emfplus.constants import CompositingMode, MetafileType, PixelFormat, RecordType, UnitType, WrapMode
+from pillow_wmf.emfplus.constants import (
+    CompositingMode,
+    FontStyle,
+    MetafileType,
+    PixelFormat,
+    RecordType,
+    UnitType,
+    WrapMode,
+)
 from pillow_wmf.emfplus.drawing import FillRects
 from pillow_wmf.emfplus.dual import Fallback
 from pillow_wmf.emfplus.dual_metafiles import DualMetafile
 from pillow_wmf.emfplus.encodings import ClipRects
 from pillow_wmf.emfplus.fixed import Restore, Save
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
-from pillow_wmf.emfplus.objects import ImageAttributes
+from pillow_wmf.emfplus.objects import Font, ImageAttributes
 from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.player import comment_data
 from pillow_wmf.emfplus.system import SetTSClip, SetTSGraphics
 from pillow_wmf.emfplus.writer import Writer
+from pillow_wmf.font import FontFace
 from pillow_wmf.gdi import BitmapData, UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.objects import FontRequest, RegionGeometry
@@ -510,3 +521,22 @@ def test_the_state_of_a_terminal_server_is_in_pixels_of_its_metafile():
     writer.add(FillRects(RED, ((0, 0, 160, 160),), color_brush=True))
     file = writer.metafile(bounds=(0, 0, 159, 159), frame=WHOLE["frame"], device=WHOLE["device"])
     assert apart(showing(MetafileImage(MetafileType.EMF_PLUS_ONLY, file.to_bytes()), UPRIGHT)) < 0.1
+
+
+@pytest.mark.parametrize(("em", "quality"), [(30, 0), (150, 4)])
+def test_large_letters_that_gdi_makes_bold_are_as_high_as_those_of_gdi_plus(em, quality):
+    """ClearType makes them some pixels lower. Real bold letters and small ones keep the hint of the program."""
+    with resources.as_file(resources.files("pillow_wmf") / "fonts/liberation/LiberationSans-Regular.ttf") as path:
+        fonts = FontCollection([FontFace.from_path(path)])
+    gc = Recorder(dual=True, fonts=fonts, frame=(0, 0, 5000, 5000))
+    gc.draw_string("E", Font(float(em), UnitType.PIXEL, FontStyle.BOLD, "Liberation Sans"), (10.0, 0.0), 0xFF000000)
+    file = gc.metafile()
+    (font,) = (record.font for record in file.records if isinstance(record, ExtCreateFontIndirectW))
+    assert (font.weight, font.quality) == (700, quality)
+    assert any(isinstance(record, ExtTextOutW) for record in file.records)
+    heights = []
+    for playback in "gdi", "gdi+":
+        ink = ImageOps.invert(render(file.to_bytes(), (189, 189), fonts=fonts, playback=playback).convert("L"))
+        _, top, _, bottom = ink.point(lambda value: 255 * (value > 127)).getbbox()
+        heights.append(bottom - top)
+    assert abs(heights[0] - heights[1]) <= 2

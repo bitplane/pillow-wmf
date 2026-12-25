@@ -137,7 +137,7 @@ def _placeable(origin, extent, fineness, device):
     It has one inch for both directions, though a pixel of the device may be higher than wide.
     """
     across, down = (Fraction(*pair) for pair in zip(device.pixels, device.millimetres, strict=True))
-    left, top, width, height = origin.x, origin.y, extent.x, max(1, round(extent.y * across / down))
+    left, top, width, height = origin.x, origin.y, max(1, extent.x), max(1, round(extent.y * across / down))
     inch = fineness * across * Fraction(127, 5)
     # The records set the window themselves, so a box that is too large for the header can have coarser units.
     scale = min(1, 0x7FFF / Fraction(height), 0xFFFF / inch)

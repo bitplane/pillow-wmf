@@ -21,7 +21,8 @@ from ..emf import RecordType as EmfRecordType
 from ..emf.constants import PublicComment, public_comment
 from ..emf.fixed import RestoreDC
 from ..emf.plus_header import has_fallback
-from ..emf.recorder import BLACK_PEN, Recorder
+from ..emf.recorder import BLACK_PEN, EMPTY_BOX, Recorder
+from ..emf.recorder_bounds import reversed_box, united
 from ..emf.records import record_type as emf_record_type
 from ..emf.transform import check_device
 from ..emf.variable import Comment
@@ -176,6 +177,8 @@ class Fallback(Texts, Pictures):
                 self._fill_rectangles(figures, color, state)
             elif shape.fill is aliased.fill_region:
                 self._fill_region(figures, color, state)
+            elif isinstance(record, drawing.FillEllipse) and min(source.rect[2:]) == 0:
+                pass  # GDI+ takes no notice of an ellipse without area.
             elif len(figures.points) > 2 and aliased.drawable(box := bounds(figures.points, matrix)):
 
                 def filled(scale):
@@ -265,8 +268,7 @@ class _Conversion:
             as_windows=as_windows,
         )
         self.recorder.keeps_font_scales = True  # GDI+ sizes the letters of a metafile by them.
-        left, top, right, bottom = source.frame
-        if right < left or bottom < top:  # Of a drawing of nothing, which cannot be played. The frame does not matter.
+        if reversed_box(source.frame):  # Of a drawing of nothing, which cannot be played. The frame does not matter.
             metafile = replace(metafile, header=replace(source, frame=(0, 0, 1, 1)))
         self.player = Player(metafile, Graphics(1, 1, fonts=fonts, limits=limits), strict=True, limits=limits)
         self.images = ImagePainter(self.player.graphics, recorded_image)
@@ -512,16 +514,18 @@ class _Conversion:
 
     def _file(self, rest: tuple) -> Metafile:
         drawn, source = self.recorder.bounds, self.source.header
-        old = source.bounds
-        if drawn is None or (old[0] <= old[2] and old[1] <= old[3]):
-            drawn = old if drawn is None else (*map(min, old[:2], drawn[:2]), *map(max, old[2:], drawn[2:]))
-        made = self.writer.metafile(bounds=drawn, frame=source.frame)
+        drawn = united(*(None if reversed_box(box) else box for box in (source.bounds, drawn))) or EMPTY_BOX
+        frame = source.frame
+        if reversed_box(frame) and drawn != EMPTY_BOX:  # GDI draws what GDI+ doesn't see.
+            frame = self.recorder.frame(drawn)
+        made = self.writer.metafile(bounds=drawn, frame=frame)
         first = Comment(Payload((replace(self.header, dual=True),)).to_bytes())
         end = replace(made.records[-1], entries=self.recorder.palette_colors)
         added = sum(len(record.to_bytes()) for record in (*rest, end)) - len(made.records[-1].to_bytes())
         header = replace(
             source,
             bounds=drawn,
+            frame=frame,
             size=made.header.size - made.header.record_size + source.record_size + added,
             record_count=made.header.record_count + len(rest),
             handle_count=made.header.handle_count,
