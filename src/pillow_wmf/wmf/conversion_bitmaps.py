@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from math import ceil
-from operator import ge, lt, xor
+from operator import ge, lt
 from struct import pack, unpack
 
 from PIL import Image, ImageChops
@@ -50,8 +50,13 @@ class Transfers:
         self.dc = dc
 
     def write_gradient(self, call):
-        if not self.dc.as_windows and call.kwargs["meshes"]:
-            self._stamp(call, self.dc._mapped_path(tuple(vertex[:2] for vertex in call.kwargs["vertices"])))
+        points = tuple(vertex[:2] for vertex in call.kwargs["vertices"])
+        if self.dc.as_windows or not call.kwargs["meshes"]:
+            return
+        if self.dc.overflows(points):
+            self.stamp_page(call)
+        else:
+            self._stamp(call, self.dc._mapped_path(points))
 
     def write(self, call):
         a = call.kwargs
@@ -66,6 +71,9 @@ class Transfers:
         if not self.dc.as_windows and all(rop >> 16 == NO_CHANGE for rop in drawing):
             return
         if not self.dc.as_windows and self.dc.state.brush.style == BS_NULL and any(map(uses_brush, drawing)):
+            return
+        if not self.dc.as_windows and self.dc.overflows(self._logical_corners(a)):
+            self.stamp_page(call)
             return
         if not self.dc.as_windows and self._needs_picture(call):
             self._stamp(call, self._transfer_corners(a))
@@ -114,11 +122,20 @@ class Transfers:
         x, y, width, height = a["x"], a["y"], a["width"], a["height"]
         return (x, y), (x + width, y), (x + width, y + height), (x, y + height)
 
-    def _stamp(self, call, corners):
+    def stamp_page(self, call):
+        """Write what a call draws on the page as a picture, wherever that is.
+
+        How its numbers overflow depends on where the page starts, so all of the page is drawn.
+        """
+        left, top, right, bottom = (edge * 16 for edge in self.dc._bounds)  # In 28.4, as corners are.
+        self._stamp(call, ((left, top), (right, bottom)), box=self.dc._bounds)
+
+    def _stamp(self, call, corners, *, box=None):
         """Write what a call without a record of a WMF draws as a picture, if that doesn't depend on what is below."""
         clip = self.dc.state.clip.within(self.dc._bounds).bounds
         if clip is None:
             return
+        clip = box or clip
         left, top, right, bottom = _around(corners)
         # A turned one can reach a pixel further.
         left, top = max(left - 1, clip[0]), max(top - 1, clip[1])
@@ -133,7 +150,7 @@ class Transfers:
             passes = [(SRCCOPY, dark)]
         else:
             # Every operation gives a bit of the paper, its opposite, 0 or 1.
-            kept = bytes(map(xor, dark, light))
+            kept = (int.from_bytes(dark) ^ int.from_bytes(light)).to_bytes(len(dark))
             if call.name == "alpha_blend" and set(kept) - {0, 255}:
                 self._blend(call, corners, (left, top, width, height), dark, light)
                 return
@@ -171,8 +188,8 @@ class Transfers:
         whole = _around(corners)
         shown = whole[2] - whole[0], whole[3] - whole[1]
         ground = None
-        if self.dc.ground is not None and self.dc.place is not None:
-            ground = self.dc.ground.before(self.dc.place)
+        if self.dc.ground is not None:
+            ground = self.dc.ground.before(*self.dc.place)
         upright = not self.dc.mapping.rotated and all(map(lt, corners[0], corners[2]))
         fine = all(map(ge, size, shown)) or ground is not None and is_even(ground, whole, self.dc._bounds)
         if upright and fine and size[0] * size[1] <= self.dc.max_bitmap_pixels:
@@ -182,7 +199,7 @@ class Transfers:
             papers = 0, 255, None if ground is None else sampled(ground, whole, self.dc._bounds, *size)
             rows = mixed(*(self._drawn(plain, (0, 0), *size, mapping, rop=None, paper=paper) for paper in papers), size)
             smooth = a["blend"] >> 8 & 1 and size != shown
-            if not smooth or all(pixel >= 0xFF000000 for row in rows for pixel in row):  # Masks aren't smoothed.
+            if not smooth or min(map(min, rows)) >= 0xFF000000:  # Masks aren't smoothed.
                 place = self._place(a)
                 if self._fill_clip(rows, place):
                     return
@@ -198,7 +215,7 @@ class Transfers:
         Only if this gives the same pixels: the edges of a curve would differ at the size of the EMF.
         """
         clip, figures, mode, _ = self.dc.clip_outline
-        colors = {pixel for row in rows for pixel in row}
+        colors = set().union(*rows)
         if clip is not self.dc.state.clip or len(colors) > 1 or not all(pixel >= 0xFF000000 for pixel in colors):
             return False
         left, top, width, height = place.values()
@@ -215,7 +232,7 @@ class Transfers:
     def _write_mixed(self, rows, place, mode=COLORONCOLOR):
         from ..emfplus.dual_bitmaps import color_bitmap, masked_bitmaps  # It imports this package.
 
-        kept = {pixel >> 24 for row in rows for pixel in row}
+        kept = {pixel >> 24 for pixel in set().union(*rows)}
         if kept == {0}:
             return
         form = {"image": True, "compact": True, "exact": True}
@@ -238,7 +255,7 @@ class Transfers:
         return read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.dc.max_bitmap_pixels)
 
     def _context(self, surface):
-        return RasterContext.lent(surface, limits=self.dc.limits, geometry=self.dc.geometry)
+        return RasterContext.lent(surface, limits=self.dc.limits, geometry=self.dc.geometry, fonts=self.dc.fonts)
 
     def _pixels_place(self, left, top, width, height):
         x, y = self.dc.units.unit(left, top)
@@ -281,7 +298,10 @@ class Transfers:
             ]
             left, top, right, bottom = (edge(axis) for edge in (min, max) for axis in zip(*places, strict=True))
         if max(-left, -top, right, bottom) > 0x7FFF:
-            self.dc.lose(f"The place of this {call.name} is too far away for a WMF")
+            if self.dc.as_windows:
+                self.dc.lose(f"The place of this {call.name} is too far away for a WMF")
+            else:
+                self._stamp(call, corners)
             return
         whole = call.name == "plg_blt"
         more = self.dc.as_windows and whole  # The box has a row and a column too many.

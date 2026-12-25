@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cached_property
 from itertools import chain, islice, pairwise, repeat
-from operator import attrgetter, itemgetter
+from operator import attrgetter, eq, itemgetter
 
 from .binary import ResourceLimitError
 from .budget import charge_geometry_points, charge_painting, recall
@@ -40,8 +40,11 @@ class StrokeSegment:
         return cls(start, end, (end[0] - start[0], end[1] - start[1]))
 
 
-def extent(points: Iterable[Point]) -> Box:
-    """The box of one or more points, which are gone through four times."""
+def extent(points: Sequence[Point]) -> Box:
+    """The box of one or more points, which are gone through four times if they are many."""
+    if len(points) <= SHORT_PATH:
+        xs, ys = zip(*points, strict=True)
+        return min(xs), min(ys), max(xs), max(ys)
     x, y = itemgetter(0), itemgetter(1)
     return min(map(x, points)), min(map(y, points)), max(map(x, points)), max(map(y, points))
 
@@ -189,6 +192,10 @@ class DevicePath:
     @cached_property
     def vertices(self) -> Polygon:
         """The points between which the path has lines once its curves are flattened."""
+        if self.straight and 0 < len(self.commands) <= SHORT_PATH:
+            points = [*self.commands.points, *self.commands.points[: self.closed]]
+            if not any(map(eq, points, points[1:])):
+                return points
         return PointArray(self._vertices(), "q") if len(self.commands) > SHORT_PATH else list(self._vertices())
 
     def _vertices(self):
