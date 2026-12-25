@@ -7,12 +7,15 @@ bitmap or the metafile of the test with ``ImageAttributes``.
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path as FilePath
+from struct import pack
 
 import pytest
 from PIL import Image
 
 from pillow_wmf import emf, render, wmf
 from pillow_wmf.binary import Limits, ResourceLimitError
+from pillow_wmf.constants import BS_DIBPATTERN, BS_PATTERN, SRCCOPY
+from pillow_wmf.emf.bitmaps import CreateDIBPatternBrushPt, ExtCreatePen, MaskBlt, StretchDIBits
 from pillow_wmf.emf.constants import CommentIdentifier, PublicComment
 from pillow_wmf.emf.variable import Comment
 from pillow_wmf.emfplus import Recoloring, Recorder
@@ -28,10 +31,12 @@ from pillow_wmf.emfplus.stream import Payload, assemble
 from pillow_wmf.emfplus.system import Object
 from pillow_wmf.emfplus.validation import file_header
 from pillow_wmf.gdi import UnsupportedOperation
+from pillow_wmf.objects import BitmapData
 from pillow_wmf.wmf.embedded import is_chunk
 from pillow_wmf.wmf.file import PlaceableHeader
 
 RECORDINGS = FilePath(__file__).resolve().parent / "recordings" / "recolor"
+PATCOPY, SRCAND = 0x00F00021, 0x008800C6
 COMPATIBILITY = FilePath(__file__).resolve().parents[2] / "compatibility"
 GRAY = (0.3, 0.3, 0.3, 0, 0, 0.6, 0.6, 0.6, 0, 0, 0.1, 0.1, 0.1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1)
 # The channels change places, so nothing is rounded. Black and white stay.
@@ -190,7 +195,6 @@ def test_a_metafile_is_drawn_for_gdi_as_by_windows(name):
     [
         "emf-shapes-unit.emf",
         "emf-extended-pens-unit.emf",
-        "emf-usage-pattern-brushes.emf",
         "emf-invalid-modes-unit.emf",
         "emfplus-brushes-linear-wraps.emf",
         "emfplus-images-exif-types.emf",
@@ -247,6 +251,119 @@ def test_each_kind_can_have_its_own_change(kind):
     new = picture(file_of(Recoloring(**{kind: Recoloring(matrix=TURN)}).image(image)), (100, 100))
     places = {"brushes": (10, 10), "pens": (30, 10), "bitmaps": (60, 10)}
     assert {name for name, at in places.items() if new.getpixel(at) == (0, 255, 0)} == {kind}
+
+
+def dib(depth, colors, *, masks=None, size=40, height=None, usage=3):
+    """A bitmap of one pixel in a row, with the masks in a header of ``size`` bytes or after one of 40."""
+    header = pack("<IiiHHIIiiII", size, 1, height or len(colors), 1, depth, usage if masks else 0, 0, 0, 0, 0, 0)
+    masks = pack("<3I", *masks) if masks else b""
+    return BitmapData("dib", (header + masks).ljust(size, b"\0") + b"".join(pack("<I", color) for color in colors))
+
+
+def turned(recorder, change=TURN):
+    """The metafile of the recorder and its picture after the change."""
+    image = Recoloring(matrix=change).image(metafile_image(recorder.to_bytes()))
+    return image.metafile().records, picture(file_of(image), (100, 100))
+
+
+RGB565, RGB555, RGB888 = (0xF800, 0x7E0, 0x1F), (0x7C00, 0x3E0, 0x1F), (0xFF0000, 0xFF00, 0xFF)
+TEN = 0x3FF, 0xFFC00, 0x3FF00000
+
+
+@pytest.mark.parametrize(
+    "size, depth, masks, color, expected",
+    [
+        # Red becomes green. A header of 52 or 56 bytes has its masks for nothing.
+        (108, 16, RGB565, 0xF800, (0, 255, 0)),
+        (124, 16, RGB555, 0x7C00, (0, 255, 0)),
+        (52, 16, RGB565, 0x7C00, (0, 255, 0)),
+        (56, 16, RGB565, 0x7C00, (0, 255, 0)),
+        (52, 32, TEN, 0xFF0000, (0, 255, 0)),
+        (108, 32, RGB888, 0xFF0000, (0, 255, 0)),
+        (108, 32, TEN, 0x3FF00080, (128, 128, 128)),
+        (124, 32, TEN, 0x3FF00080, (128, 128, 128)),
+    ],
+)
+def test_a_brush_of_a_bitmap_with_masks_has_the_colors_that_gdi_plus_reads(size, depth, masks, color, expected):
+    recorder = wmf.Recorder()
+    recorder.select_object(recorder.create_dib_pattern_brush(BS_DIBPATTERN, 0, dib(24, [0])))
+    recorder.pat_blt(0, 0, 100, 100, PATCOPY)
+    file = recorder.metafile()
+    # GDI makes no brush of it, so neither does the recorder.
+    brush = replace(file.records[0], bitmap=dib(depth, [color], masks=masks, size=size))
+    image = metafile_image(replace(file, records=(brush, *file.records[1:])).to_bytes(canonical=True))
+    assert picture(file_of(image), (100, 100)).getpixel((50, 50)) == (255, 255, 255)
+    new = Recoloring(matrix=TURN).image(image)
+    assert picture(file_of(new), (100, 100)).getpixel((50, 50)) == expected
+
+
+@pytest.mark.parametrize(
+    "bitmap, message",
+    [
+        (dib(16, [0x7C00], masks=(0xF000, 0xF00, 0xF0)), "with these masks"),
+        (dib(32, [0xFF], masks=TEN), "with these masks"),
+        (dib(16, [0x7C00]), "16 bits without masks"),
+    ],
+)
+def test_bitmaps_that_gdi_plus_may_read_otherwise_are_refused(bitmap, message):
+    recorder = wmf.Recorder()
+    recorder.dib_stretch_blt(0, 0, 100, 100, 0, 0, 1, 1, SRCCOPY, bitmap)
+    with pytest.raises(UnsupportedOperation, match=message):
+        turned(recorder)
+
+
+def test_emf_brushes_of_bitmaps_with_masks_are_refused():
+    image = fixture("emf-usage-pattern-brushes.emf")  # One after a header of 40 bytes, and one in a header of 124.
+    with pytest.raises(UnsupportedOperation, match="with these masks"):
+        Recoloring(matrix=TURN).image(image)
+    file = image.metafile()
+    brushes = [r for r in file.records if isinstance(r, CreateDIBPatternBrushPt) and r.bitmap_info[0] == 124]
+    with pytest.raises(UnsupportedOperation, match="header has masks"):
+        Recoloring(matrix=TURN).image(
+            replace(image, data=replace(file, records=(*brushes, file.records[-1])).to_bytes())
+        )
+
+
+def test_a_part_of_a_bitmap_that_starts_with_its_first_row_comes_from_the_right_rows():
+    recorder = wmf.Recorder()
+    recorder.dib_stretch_blt(0, 0, 100, 100, 0, 0, 1, 1, SRCCOPY, dib(24, [0xFF0000, 0xFF, 0xFF, 0xFF], height=-4))
+    image = metafile_image(recorder.to_bytes())
+    new = Recoloring(matrix=TURN).image(image)
+
+    def color(image, playback):
+        return picture(file_of(image), (100, 100), playback=playback).getpixel((50, 50))
+
+    assert color(image, "gdi") == (255, 0, 0) != color(image, "gdi+")
+    assert color(new, "gdi") == color(new, "gdi+") == (0, 255, 0)
+
+
+def test_a_pen_of_a_bitmap_without_colors_is_lost():
+    recorder = emf.Recorder()
+    pattern = BitmapData("dib", pack("<IiiHHIIiiII2I", 40, 8, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0xFFFFFF) + bytes(4))
+    recorder.select_object(recorder.ext_create_pen(0x10000, 20, 0, BS_PATTERN, 0, (), pattern))
+    recorder.move_to(0, 50)
+    recorder.line_to(100, 50)
+    assert any(isinstance(record, ExtCreatePen) for record in recorder.metafile().records)
+    assert picture(recorder.to_bytes(), (100, 100)).getpixel((50, 45)) == (0, 0, 0)
+    assert turned(recorder)[1].getpixel((50, 45)) == (255, 255, 255)
+
+
+def test_transfers_that_gdi_plus_does_not_record_again_are_lost():
+    recorder = emf.Recorder()
+    bitmap = dib(16, [0x7C00])
+    recorder.stretch_dib(0, 0, 9, 9, 0, 0, 1, 1, SRCAND, 0, bitmap)
+    recorder.stretch_dib(0, 0, 9, 9, 0, 0, 1, 1, SRCAND, 0, dib(24, [0xFF]))
+    kept = [record for record in turned(recorder)[0] if isinstance(record, StretchDIBits)]
+    assert [record.bitmap_info[14] for record in kept] == [24]
+
+
+def test_a_mask_blt_from_a_turned_bitmap_is_lost():
+    file = emf.Metafile.from_bytes(next(COMPATIBILITY.rglob("emf-rare-compressed.emf")).read_bytes())
+    old = [record for record in file.records if isinstance(record, MaskBlt)]
+    new = Recoloring(matrix=TURN).image(metafile_image(file.to_bytes())).metafile().records
+    new = [record for record in new if isinstance(record, MaskBlt)]
+    assert any(record.src_m12 for record in old)
+    assert len(new) == sum(not record.src_m12 for record in old) and not any(record.src_m12 for record in new)
 
 
 def test_a_kind_that_is_not_known_for_a_record_is_refused():

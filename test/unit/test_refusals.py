@@ -130,6 +130,11 @@ REFUSALS = {
     ): "#699",
     (
         "emfplus/recolor.py",
+        "_Metafiles.bitmap_record",
+        "recolor: it is not known whether an EMF gets a brush of a bitmap whose header has masks",
+    ): "#699",
+    (
+        "emfplus/recolor.py",
         "_Metafiles.check_kind",
         "recolor: it is not known whether GDI+ changes {} as brushes, pens or neither",
     ): "#699",
@@ -139,6 +144,16 @@ REFUSALS = {
     ("emfplus/recolor.py", "_Metafiles.dib", "recolor: a bitmap with the colours of the default palette"): "#699",
     ("emfplus/recolor.py", "_Metafiles.emf_plus", "recolor: a metafile whose own images have effects"): "#699",
     ("emfplus/recolor.py", "_Metafiles.record", "recolor: a drawing of OpenGL"): "#699",
+    (
+        "emfplus/recolor.py",
+        "_as_read",
+        "recolor: it is not known how GDI+ reads a bitmap with these masks",
+    ): "#699",
+    (
+        "emfplus/recolor.py",
+        "_as_read",
+        "recolor: it is not known whether GDI+ keeps a bitmap in 16 bits without masks",
+    ): "#699",
     (
         "emfplus/recolor.py",
         "_is_mask",

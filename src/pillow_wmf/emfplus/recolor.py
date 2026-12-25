@@ -9,17 +9,17 @@ from collections.abc import Iterator
 from dataclasses import dataclass, fields, replace
 from functools import cached_property, lru_cache
 from math import floor
-from struct import pack
+from struct import pack, unpack
 
 from .. import emf, wmf
 from ..binary import FormatError, Limits, ResourceLimitError
 from ..bitmap import RejectedBitmap, decode_dib, encode_dib24
 from ..constants import BS_HATCHED, BS_PATTERN, BS_SOLID, SRCCOPY, STOCK_OBJECT
-from ..dib_header import Compression, DIBHeader, row_bytes
+from ..dib_header import Compression, DIBHeader, row_bytes, with_fields
 from ..emf import bitmaps, system, variable
 from ..emf import fixed as gdi
 from ..emf.constants import CommentIdentifier, PublicComment
-from ..emf.dib import pen_dib, record_dib
+from ..emf.dib import BRUSH_MARKER, pen_dib, record_dib
 from ..emf.player import SIGNATURE, VERSION, embedded_metafile
 from ..gdi import UnsupportedOperation
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS
@@ -59,6 +59,10 @@ RUNS = Compression.RLE4, Compression.RLE8
 STOCK_BRUSHES = {0: 0xFFFFFF, 1: 0xC0C0C0, 2: 0x808080, 3: 0x404040, 4: 0, 18: 0xFFFFFF}
 WHITE_PEN = 6
 SRCPAINT = 0x00EE0086
+SRCAND = 0x008800C6
+MASKED_HEADERS = 40, 108, 124  # Those where GDI+ looks for masks. It passes over the ones in 52 or 56 bytes.
+TEN_BITS = 0x3FF, 0xFFC00, 0x3FF00000
+MASKS = {16: ((0xF800, 0x7E0, 0x1F), (0x7C00, 0x3E0, 0x1F)), 32: ((0xFF0000, 0xFF00, 0xFF),)}
 # GDI+ leaves the bitmaps of these as they are, as it does those of SetDibToDev and the colours of gradients.
 KEPT = bitmaps.AlphaBlend, bitmaps.TransparentBlt, bitmaps.MaskBlt, bitmaps.PlgBlt, bitmaps.SetDIBitsToDevice
 COLORS = {"color", "foreground", "background", "center_color", "clamp_color"}
@@ -273,13 +277,13 @@ class _Metafiles:
             # A metafile of the other kind in comments has the old colours, for programs that would take it instead.
             # An EMF can have one as well.
             kept = (record for record in file.records if not is_chunk(record))
-            records = tuple(self.record(record) for record in kept)
+            records = tuple(self.records(kept))
             data = replace(file, records=records).to_bytes(canonical=True)
             return replace(image, data=data[PLACEABLE_HEADER_SIZE:], padding=None)
         header = file_header(file)
         if header is None:
             kept = (record for record in file.records if not _is_copy(record))
-            records = self._with_stock_brushes([self.record(record) for record in kept], file.header.handle_count)
+            records = self._with_stock_brushes(self.records(kept), file.header.handle_count)
         else:
             records = self._with_emf_plus(file, header)
             if header.dual:
@@ -301,7 +305,8 @@ class _Metafiles:
             if data is None:
                 if lent and not isinstance(record, variable.Eof):
                     first = len(records) if first is None else first
-                    record = self.record(record)
+                    records += self.records([record])
+                    continue
                 elif header.dual and not isinstance(record, variable.Eof):
                     continue
                 records.append(record)
@@ -397,6 +402,9 @@ class _Metafiles:
         self.check_kind("palettes")
         return tuple((*self.rgb(*entry[:3]), entry[3]) for entry in entries)
 
+    def records(self, records) -> list:
+        return [self.record(record) for record in records if not _is_lost(record)]
+
     def record(self, record):
         """A record of either format with its new colours."""
         if isinstance(record, (gdi.CreateBrushIndirect, wmf_fixed.CreateBrushIndirect)):
@@ -409,7 +417,7 @@ class _Metafiles:
             if record.brush_style in (BS_SOLID, BS_HATCHED):
                 return replace(record, color=self.color(record.color, "pens"))
             if record.brush_style == BS_PATTERN:
-                return record  # Its bitmap has the colours of the text and its background.
+                return self._pattern_pen(record)
             return self.bitmap_record(record, record.color) if record.bitmap_size else record
         if isinstance(record, (variable.CreatePalette, variable.SetPaletteEntries)):
             return replace(record, entries=self.entries(record.entries))
@@ -432,10 +440,8 @@ class _Metafiles:
         elif isinstance(record, (wmf_bitmaps.Blit, wmf_bitmaps.StretchDib)):
             usage = getattr(record, "color_usage", 0)
             return self._wmf_bitmap(record, "source", usage, getattr(record, "rop", SRCCOPY))
-        elif isinstance(record, wmf_variable.DibCreatePatternBrush) and (
-            record.style == BS_PATTERN or _paints_nothing(record.bitmap.data)
-        ):
-            pass  # The same, or nothing to see.
+        elif isinstance(record, wmf_variable.DibCreatePatternBrush) and record.style == BS_PATTERN:
+            pass  # The same.
         elif isinstance(record, (wmf_variable.CreatePatternBrush, wmf_variable.DibCreatePatternBrush)):
             return self._wmf_bitmap(record, "bitmap", getattr(record, "color_usage", 0), SRCCOPY)
         elif isinstance(getattr(record, "color", None), int):
@@ -459,7 +465,7 @@ class _Metafiles:
         except FormatError:
             return record
         inner = _Metafiles(self.change, self.limits, self.depth + 1)
-        records = [inner.record(old) for old in file.records if comment_data(old) is None]
+        records = inner.records(old for old in file.records if comment_data(old) is None)
         records = inner._with_stock_brushes(records, file.header.handle_count)
         data = replace(file, records=tuple(records)).to_bytes(canonical=True)
         start = 28 + 16
@@ -479,7 +485,13 @@ class _Metafiles:
             raise
         except FormatError:
             return record  # GDI draws nothing with it.
-        if isinstance(record, (bitmaps.ExtCreatePen, bitmaps.CreateDIBPatternBrushPt)) and _paints_nothing(packed):
+        if isinstance(record, (bitmaps.ExtCreatePen, bitmaps.CreateDIBPatternBrushPt)):
+            header = DIBHeader.read(packed)
+            if header.size > INFO_SIZE and header.compression == Compression.BITFIELDS:
+                raise UnsupportedOperation(
+                    "recolor: it is not known whether an EMF gets a brush of a bitmap whose header has masks"
+                )
+        if not uses_source(getattr(record, "rop", SRCCOPY)):
             return record
         changed = self.dib(packed, usage)
         if changed == packed:
@@ -497,6 +509,14 @@ class _Metafiles:
         if header.depth <= 8:
             return self._in_place(record, (changed[:start] + info[start:])[: len(info)], record.bits)
         return self._in_place(record, changed[:start], changed[start:])
+
+    @staticmethod
+    def _pattern_pen(record: bitmaps.ExtCreatePen) -> bitmaps.ExtCreatePen:
+        """A pen of a bitmap without colours, as GDI records it again: with a mark that it makes no pen of."""
+        if not record.bitmap_size:
+            return record
+        start = record.bitmap_offset - record.data_offset()
+        return replace(record, data=record.data[:start] + BRUSH_MARKER + record.data[start + len(BRUSH_MARKER) :])
 
     @staticmethod
     def _in_place(record, info: bytes, bits: bytes):
@@ -525,7 +545,11 @@ class _Metafiles:
             if planes * depth == 1:
                 return record  # It has the colours of the text and its background.
             raise UnsupportedOperation("recolor: a bitmap of a device, whose colours only that knows")
+        if not uses_source(rop):
+            return record
         changed = self.dib(bitmap.data, usage)
+        if isinstance(record, wmf_bitmaps.Blit):
+            changed = _upright(changed, usage)
         if changed == bitmap.data:
             return record
         if _is_mask(bitmap.data, usage, rop):
@@ -555,13 +579,14 @@ class _Metafiles:
             return data  # GDI+ leaves these as they are.
         if header.compression not in (Compression.RGB, Compression.BITFIELDS):
             raise UnsupportedOperation("recolor: a bitmap in CMYK in a record of GDI")
+        read = _as_read(data, header)
         try:
-            pixels = decode_dib(BitmapData("dib", data), max_pixels=DEFAULT_MAX_BITMAP_PIXELS)
+            pixels = decode_dib(BitmapData("dib", read), max_pixels=DEFAULT_MAX_BITMAP_PIXELS)
         except (FormatError, RejectedBitmap) as error:
             raise UnsupportedOperation(f"recolor: a bitmap that has not all of its pixels: {error}") from None
         before = encode_dib24(pixels, top_down=header.height < 0).data
         after = before[:INFO_SIZE] + self._bits(before[INFO_SIZE:], DIBHeader.read(before))
-        return data if after == before else after
+        return data if after == before and read is data else after
 
     def _quad(self, color: bytes) -> bytes:
         """Blue, green, red, and a byte that stays."""
@@ -614,10 +639,57 @@ def _color_count(header: DIBHeader) -> int:
     return min(header.colors or 1 << header.depth, 1 << header.depth)
 
 
-def _paints_nothing(data: bytes) -> bool:
-    """Whether GDI makes no brush of a bitmap, as of one with masks in a longer header. One in 24 bits would paint."""
+def _as_read(data: bytes, header: DIBHeader) -> bytes:
+    """A bitmap in 16 or 32 bits whose pixels say what GDI+ reads there, which with some masks isn't what GDI does."""
+    start = header.size
+    if header.compression == Compression.RGB:
+        raise UnsupportedOperation("recolor: it is not known whether GDI+ keeps a bitmap in 16 bits without masks")
+    if header.size not in MASKED_HEADERS:
+        return with_fields(data[:INFO_SIZE], size=INFO_SIZE, compression=Compression.RGB) + data[start:]
+    masks = unpack("<3I", data[INFO_SIZE:].ljust(12, b"\0")[:12])
+    if masks in MASKS.get(header.depth, ()):
+        return data
+    if header.depth != 32 or masks != TEN_BITS or header.size == INFO_SIZE:
+        raise UnsupportedOperation("recolor: it is not known how GDI+ reads a bitmap with these masks")
+    # The lowest byte is all three channels.
+    start += 4 * header.colors
+    grays = b"".join(bytes((low, low, low, 0)) for low in data[start::4])
+    return with_fields(data[:INFO_SIZE], size=INFO_SIZE, compression=Compression.RGB, colors=0) + grays
+
+
+def _upright(data: bytes, usage: int) -> bytes:
+    """The same bitmap, starting with its last row.
+
+    Where one in a WMF starts with its first row, GDI+ takes a part of it from the wrong rows, but not if it has
+    recorded it with new colours.
+    """
     header = DIBHeader.read(data)
-    return header.size > INFO_SIZE and header.compression == Compression.BITFIELDS
+    if header.height >= 0 or header.compression not in (Compression.RGB, Compression.BITFIELDS):
+        return data
+    height, stride = -header.height, row_bytes(header.width, header.depth)
+    count = _color_count(header) if header.depth <= 8 else header.colors
+    start = header.size + count * {0: 4, 1: 2}.get(usage, 0)
+    if header.compression == Compression.BITFIELDS and header.size == INFO_SIZE:
+        start += 12
+    end = start + height * stride
+    if len(data) < end:
+        return data
+    rows = (data[at : at + stride] for at in range(end - stride, start - 1, -stride))
+    return with_fields(data[:start], height=height) + b"".join(rows)
+
+
+def _is_lost(record) -> bool:
+    """Whether GDI+ has no record for this one in the metafile with the new colours, and GDI would draw it."""
+    if isinstance(record, bitmaps.MaskBlt):
+        # GDI doesn't record one whose bitmap is turned, but plays it where the bitmap isn't used.
+        return bool(record.bits_size and (record.src_m12 or record.src_m21))
+    if isinstance(record, bitmaps.StretchDIBits) and record.rop == SRCAND and record.bits_size:
+        try:
+            header = DIBHeader.read(record.bitmap_info)
+        except FormatError:
+            return False
+        return (header.size, header.depth, header.compression) == (INFO_SIZE, 16, Compression.RGB)
+    return False
 
 
 def _in_text_colors(data: bytes, usage: int) -> bool:
