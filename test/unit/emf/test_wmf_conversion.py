@@ -240,6 +240,31 @@ def in_pixels_and_back(r):
     r.set_viewport_extent(2, 2)
 
 
+@pytest.mark.parametrize("known", (False, True))
+def test_the_window_of_the_wmf_is_there_before_its_fonts(known):
+    """Other readers scale a font by the window that there is when it is made."""
+
+    def draw(r):
+        if not known:
+            r.pat_blt(0, 0, 50, 50, 0x42)  # Drawn with the window that was there before.
+        r.select_object(r.create_font(Font(height=-240, face_name=b"Arial")))
+        r.set_window_origin(-100, 0)
+        r.set_window_extent(4000, 2000)
+        r.rectangle(0, 0, 3000, 1000)
+
+    def windows(metafile):
+        kinds = [type(record).__name__ for record in metafile.records]
+        extents = [(record.cx, record.cy) for record in metafile.records if type(record).__name__ == "SetWindowExtEx"]
+        return extents, kinds.index("SetWindowExtEx") < kinds.index("ExtCreateFontIndirectW")
+
+    source = drawing(draw)
+    result, native = from_wmf(source), from_wmf(source, as_windows=True)
+    extents, early = windows(result)
+    assert early and (extents[0] == (4000, 2000)) == known
+    assert windows(native)[0][0] != (4000, 2000)
+    assert_same_box(result, source, (400, 200))
+
+
 def in_millimetres_between(r):
     r.set_window_extent(20, 40)
     r.set_map_mode(2)
