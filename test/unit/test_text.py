@@ -74,7 +74,8 @@ class MetricFont:
 
 
 def test_opaque_cell_covers_ink_left_of_the_origin():
-    """With and without explicit advances; a recording DC only sees the former.
+    """With and without explicit advances; a recording DC only sees the former, in a font with all of
+    ``WHOLE_ADVANCE_CHARACTERS``, or with an extra.
 
     Without advances, only a run of ANSI characters, whose logical extent is
     rounded, covers it.
@@ -84,7 +85,9 @@ def test_opaque_cell_covers_ink_left_of_the_origin():
         result = layout_text(MetricFont(), "A B", 30, 30, aligned(0), advances, opaque=True, max_pixels=10, **options)
         return result.background[0][0]
 
-    assert left((9, 3, 7)) == left((), ansi_run=True) == left((9, 3, 7), measured=True) == 29
+    assert left((9, 3, 7)) == left((), ansi_run=True) == 29
+    assert left((9, 3, 7), measured=True, whole_advances=True) == left((9, 3, 7), measured=True, extra=1) == 29
+    assert left((9, 3, 7), measured=True) == 30
     assert left((), measured=True, ansi_run=True) == left(()) == 30
 
 

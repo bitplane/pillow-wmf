@@ -518,7 +518,9 @@ class Fallback:
         self._pattern: tuple[int, Handle] | None = None
         self._patterns, self._moving = 0, True
         self._stock: dict[int, Handle] = {}
-        self._font: tuple[FontRequest, Handle] | None = None
+        self._font: tuple[tuple[FontRequest, float | None], Handle] | None = None
+        # Around the texts, whose letters can go beyond the bounds that are recorded for them.
+        self._texts: Box | None = None
         # What a drawing selects again when it is done. A program that has had the device context can change them.
         self.pen, self.brush = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH)
         self.font = self.stock(SYSTEM_FONT)
@@ -1260,7 +1262,8 @@ class Fallback:
     def _drawn(self, box: Box) -> bool:
         """Whether there may be a drawing in a box."""
         left, top, right, bottom = self.gdi.bounds  # The last pixels included.
-        return left <= right and Area((left, top, right + 1, bottom + 1)).meets(box)
+        shapes = (left, top, right + 1, bottom + 1) if left <= right else None
+        return any(drawn and Area(drawn).meets(box) for drawn in (shapes, self._texts))
 
     def _shown(self, color: Paint, state: State, box: Box) -> Paint:
         if isinstance(color, int) and (copied := self._copied(state, box)):
@@ -1585,7 +1588,7 @@ class Fallback:
             format = objects.get(record.format, StringFormat)
             characters = record.text
             first, items, box = placed_string(self.engine, record, format, font, stage, mode, page, simple=False)
-            if box is not None and not self.as_windows:
+            if box is not None:
                 clip = state.clip.set_rectangle(box, CombineMode.INTERSECT, coordinates.matrix)
                 boxed = replace(state, clip=clip)
             parts = [(item, getattr(item, "realization", None)) for item in items]
@@ -1617,7 +1620,8 @@ class Fallback:
             family = self._family(item, first)
             if self.as_windows:
                 if _fits(family, item.vertical):
-                    self._run(item, realization, run, points, cells, string, family, _text_color(brush), mode, state)
+                    box, color = self._recorded_box(item, points), _text_color(brush)
+                    self._run(item, realization, run, points, box, string, family, color, mode, boxed)
                 continue
             if state.blend.copy and mode.smoothing is Smoothing.CLEAR_TYPE:
                 continue  # GDI+ draws no such text.
@@ -1631,6 +1635,8 @@ class Fallback:
             shapes = self._other_glyphs(item, run) & inked if plain else inked
             if inked - shapes or not inked:
                 color = _colour(shown)
+                edges = tuple(zip(self._texts or cells, cells, strict=True))
+                self._texts = *map(min, edges[:2]), *map(max, edges[2:])
                 shapes = self._run(item, realization, run, points, cells, string, family, color, mode, within, shapes)
                 shapes &= inked
             if shapes:
@@ -1755,6 +1761,26 @@ class Fallback:
         return pixels_around((left, top, right - left, bottom - top))
 
     @staticmethod
+    def _recorded_box(text: Text, points: Sequence[PointF]) -> Box:
+        """The ink of glyphs that stand at some pixels, as Windows takes it to tell whether a clip cuts any off.
+
+        It takes upright glyphs as they are before it turns them.
+        """
+        matrix, face = text.turned, text.face
+        if text.upright:
+            whole = text.stage.matrix.times(text.size / face.units_per_em)
+            matrix = Matrix(whole.m11, whole.m12, whole.m21, whole.m22)
+        corners = [
+            (x + across * matrix.m11 - up * matrix.m21, y + across * matrix.m12 - up * matrix.m22)
+            for index, (x, y) in zip(text.glyphs, points, strict=False)
+            if index in face.ink_spans
+            for across in face.ink_spans[index]
+            for up in face.ink_heights[index]
+        ]
+        (left, right), (top, bottom) = ((min(edges), max(edges)) for edges in zip(*corners or points, strict=True))
+        return rounded(left), rounded(top), rounded(right), rounded(bottom)
+
+    @staticmethod
     def _drawn_origins(text: Text, realization: Realization, place: Matrix | None) -> dict[int, PointF]:
         """Where the glyphs of a string begin that GDI+ draws, by their places in its run."""
         if realization.source is None:
@@ -1834,7 +1860,8 @@ class Fallback:
             wide = {index: self._advance(text, index, mode, turned) for index in {*run.glyphs}}
         else:
             wide = {index: rounded(text.drawn_design_advance(index) * matrix.m11) for index in {*run.glyphs}}
-        lines = partial(self._lines, run, points, string, wide, alone=alone, backward=text.backward)
+        shared = self.as_windows and string and text.upright
+        lines = partial(self._lines, run, points, string, wide, alone=alone, backward=text.backward, shared=shared)
         if string and not self.as_windows and not text.upright:
             drawn = self._drawn_origins(text, realization, place)
             firsts = {start: first for first, _, start, _ in run.pieces()}
@@ -1852,10 +1879,12 @@ class Fallback:
         gdi.set_background_mode(1)
         gdi.set_text_color(color)
         gdi.set_text_alignment(TA_BASELINE)
-        if self._font is None or self._font[0] != request:
+        # Windows makes a font again for another size, even one that comes to the same request.
+        asked = request, text.size if self.as_windows else None
+        if self._font is None or self._font[0] != asked:
             if self._font is not None:
                 gdi.delete_object(self._font[1])
-            self._font = request, gdi.create_font(request)
+            self._font = asked, gdi.create_font(request)
         gdi.select_object(self._font[1])
         with self._clip(state, cells), self._placed(place) if place is not None else nullcontext():
             for first, last, x, y, steps in lines(shapes):
@@ -1874,6 +1903,7 @@ class Fallback:
         *,
         alone: bool,
         backward: bool,
+        shared: bool = False,
         words: bool = False,
     ) -> Iterator[tuple[int, int, int, int, tuple[int, ...]]]:
         """What of a run goes into a record: from a character to another, where, and how far each goes."""
@@ -1885,6 +1915,8 @@ class Fallback:
         whole = [(rounded(x), rounded(y)) for x, y in places]
         steps = [abs(rounded(x1 - x0)) for (x0, _), (x1, _) in pairwise(places)]
         own = [sum(wide[index] for index in run.glyphs[first:last]) for first, last, *_ in pieces]
+        if shared:  # GDI+ divides what a piece of upright text takes among its glyphs, and then goes that far once.
+            own = [rounded(width / (last - first)) for width, (first, last, *_) in zip(own, pieces, strict=True)]
         level = len({rounded(y) for _, y in points}) == 1
         apart = alone or (string and not level)
         if alone and (string or run.characters is None):
