@@ -71,11 +71,10 @@ from .nesting import Placement
 from .pixels import StoredPixels
 from .placement import Rect, gdi_rectangle
 from .player import Player, play_steps
-from .records import Record, UnknownRecord
+from .records import Record
 from .shared_records import no_operation, rounded, true_type_stock_font
 from .single import Matrix, pixel_edge
 from .state import State
-from .system import MultiFormatStart
 from .validation import NO_OBJECT, file_header
 from .wmf_picture import play_placeable
 from .wmf_records import WmfRecords
@@ -87,15 +86,25 @@ DEFAULT_PALETTE = 15
 NULL_PEN = 8
 PALETTERGB = 0x02000000  # Black.
 FONT = true_type_stock_font(SYSTEM_FONT)
-# EMF+ records of which it isn't known what GDI+ makes in a metafile.
-UNKNOWN = {MultiFormatStart}
-
+# A LOGCOLORSPACE has its kind and its file at these places. GDI writes the file that it takes for sRGB.
+COLOR_SPACE_KIND, COLOR_SPACE_FILE = slice(12, 16), 68
+SRGB = b"BGRs"
+SRGB_FILE = "C:\\Windows\\system32\\spool\\drivers\\color\\sRGB Color Space Profile.icm"
 
 THINNEST = 2  # GDI has no transform to a rectangle of a single pixel, and would play a metafile at its own size.
 
 
 def unknown(what: str) -> UnsupportedOperation:
     return UnsupportedOperation(f"No GDI records for a dual file yet: a metafile {what} drawn as an image")
+
+
+def with_file(record: CreateColorSpace | CreateColorSpaceW) -> CreateColorSpace | CreateColorSpaceW:
+    """The colour space with the file that Windows has for it, which is known for sRGB without a file."""
+    space = record.color_space
+    if space[COLOR_SPACE_KIND] != SRGB or any(space[COLOR_SPACE_FILE:]):
+        raise unknown("with a colour space other than sRGB")
+    name = SRGB_FILE.encode("utf-16-le" if isinstance(record, CreateColorSpaceW) else "ascii")
+    return replace(record, color_space=space[:COLOR_SPACE_FILE] + name.ljust(len(space) - COLOR_SPACE_FILE, b"\0"))
 
 
 class _Replayed:
@@ -149,6 +158,7 @@ class _Records(_Replayed, GdiRecords):
         self.selected: dict[str, Handle] = {}  # The pen and the brush, if a record selects one.
         self.saved: list[dict[str, Handle]] = []
         self.left = 0  # How many saved states the end still finds.
+        self.failed = False  # Whether a record has ended the playback, after which Windows does not end the group.
 
     def on_device(self, rect: Rect) -> Rect:
         """Where the pixels ``rect`` of this metafile are, for a WMF, whose viewport the transform would scale."""
@@ -207,7 +217,8 @@ class _Records(_Replayed, GdiRecords):
         gdi.replaying = True
         yield
         gdi.replaying = False
-        gdi.gdi_comment(struct.pack("<II", CommentIdentifier.PUBLIC, PublicComment.ENDGROUP))
+        if not self.failed:
+            gdi.gdi_comment(struct.pack("<II", CommentIdentifier.PUBLIC, PublicComment.ENDGROUP))
         gdi.restore_dc(-1)
         for handle in self.slots:
             if isinstance(handle, Handle):
@@ -301,7 +312,7 @@ class _Records(_Replayed, GdiRecords):
                 self.invoke(index, record.kind, "gdi_comment", {"data": record.data})
             return True
         if isinstance(record, CreateColorSpace | CreateColorSpaceW):
-            raise unknown("with a colour space")  # Windows writes where it has the file of the space.
+            record = with_file(record)
         if isinstance(record, ExtFloodFill):
             self.flood_fill(index, record.kind, record)
             return True
@@ -310,8 +321,7 @@ class _Records(_Replayed, GdiRecords):
     def play(self) -> None:
         for index, record in enumerate(self.metafile.records):
             if not self.play_record(index, record):
-                if record_type(record) != RecordType.EOF:
-                    raise unknown("whose playback fails")
+                self.failed = record_type(record) != RecordType.EOF
                 break
         if self.levels:
             self.backend.restore_dc(-len(self.levels))
@@ -386,8 +396,6 @@ class _WmfRecords(_Replayed, WmfRecords):
         gdi.replaying = True
         for index, record in enumerate(self.metafile.records):
             if not self.play_record(index, record):
-                if getattr(record, "kind", None) != wmf.RecordType.EOF:
-                    raise unknown("whose playback fails")
                 break
         gdi.replaying = False
         self.select_stock(BLACK_PEN, WHITE_BRUSH)
@@ -480,9 +488,6 @@ class Drawings(Player):
         if len(undone) > 1:
             self.started = undone[-1]
 
-    def ignored(self, index: int, record: Record | UnknownRecord) -> None:
-        raise unknown("with an EMF+ record that GDI+ refuses")
-
     def drawings(self) -> Iterator[Record | DrawnBitmap]:
         """Those that draw, and GetDC, after which the GDI records play. ``state`` is what each is drawn in."""
         clip, gdi = self.state.clip, self.gdi
@@ -502,14 +507,14 @@ class Drawings(Player):
                     break
                 continue
             for item in self.effective(index, data):
-                if type(item) in UNKNOWN:
-                    raise unknown(f"with EMF+ {item.kind.name}")
                 if item.kind in DRAWING or isinstance(item, StrokeFillPath):
                     yield item
                     continue
                 self.play_emf_plus(index, item)
                 if isinstance(item, GetDC):
                     yield item
+            if self.choosing and self.lent:
+                yield GetDC()  # It counts though it does not play.
         self.gdi.left = len(self.gdi.levels)
 
 
