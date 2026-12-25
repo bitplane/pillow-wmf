@@ -30,8 +30,8 @@ UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Window
 
 REFUSALS = {
     (
-        "emf/recorder.py",
-        "Recorder._record_self_copy",
+        "emf/recorder_bitmaps.py",
+        "Bitmaps._record_self_copy",
         "An EMF cannot copy a part of its own picture",
     ): "structural: an EMF has no such record, and only the conversion of a WMF asks for one",
     ("wmf/recorder.py", "_check_binding", "A WMF has no record for {}"): NO_RECORD,
