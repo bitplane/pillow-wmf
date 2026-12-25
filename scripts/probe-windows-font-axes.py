@@ -425,7 +425,8 @@ def styles(output, add, gdi):
         }
         for face in listed:
             enumerated(api, dc, face)
-        for face in *listed, *sorted(named.difference(listed)):
+        # A request holds no longer names.
+        for face in filter(lambda name: len(name) < 32, (*listed, *sorted(named.difference(listed)))):
             for italic in (0, 1):
                 for weight in WEIGHTS if face in listed else (400, 700):
                     line = direct(api, dc, {"face": face, "weight": weight, "italic": italic}, extension())

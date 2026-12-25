@@ -30,7 +30,8 @@ COMPARED = 1 << 20
 LAYOUT = ("GDEF", "GSUB", "GPOS", "BASE", "JSTF")
 # What nothing here reads, and fontTools would vary too. Tables in capitals come before their usual ones to it.
 UNUSED = ("STAT", "COLR", "VARC", "GLYF", "GVAR", "LOCA", "MAXP", "HHEA", "HMTX", "VHEA", "VMTX")
-# How the advances vary, which the outlines of a TrueType font say themselves.
+# How the advances vary. The outlines of a TrueType font say it too, and may say something else: Windows believes
+# ``HVAR``. Nobody has asked it about upright advances, which are those of the outlines here.
 ADVANCES = ("HVAR", "VVAR")
 # The tables that vary outlines, the values of instructions, metrics and advances, by fontTools' functions for them.
 VARYING = {
@@ -221,6 +222,17 @@ def _bent(place: int, numbers: list[int]) -> int:
     return min(max(bent, -0x10000), 0x10000)
 
 
+def _advances(font: NumberedFont, place: dict[str, float]) -> dict[str, int]:
+    """The advances of the glyphs at a place, by ``HVAR``."""
+    table = font["HVAR"].table
+    changes = VarStoreInstancer(table.VarStore, font["fvar"].axes, place)
+    parts = table.AdvWidthMap.mapping if table.AdvWidthMap else None
+    return {
+        name: max(0, advance + otRound(changes[parts[name] if parts else font.getGlyphID(name)]))
+        for name, (advance, _) in font["hmtx"].metrics.items()
+    }
+
+
 def _straight(font: NumberedFont, place: dict[str, float], number: int) -> bytes:
     """The ``fvar`` table with a style where it is without ``avar``, which FreeType has rules of its own for."""
     data = bytearray(font.getTableData("fvar"))
@@ -250,13 +262,16 @@ def _instance(
         kept["fvar"] = _straight(font, place, number)
     # Conditions in them have 14 bits.
     kept |= _fixed_layout(kept, font, {tag: otRound(value * 0x4000) / 0x4000 for tag, value in place.items()})
-    for tag in (*kept, *UNUSED, "avar", *(() if outlines else ADVANCES)):
+    for tag in (*kept, *UNUSED, "avar", *(() if outlines else ("VVAR",))):
         if tag in font and tag != "fvar":
             del font[tag]
+    advances = None if outlines or "HVAR" not in font else _advances(font, place)
     limits = instancer.NormalizedAxisLimits({tag: (value,) * 3 for tag, value in place.items()})
     for tag, vary in VARYING.items():
         if tag in font:
             getattr(instancer, vary)(font, limits)
+    for name, advance in (advances or {}).items():
+        font["hmtx"][name] = advance, font["hmtx"][name][1]
     instancer.instantiateVariableFont(
         font, location, inplace=True, overlap=instancer.OverlapMode.KEEP_AND_DONT_SET_FLAGS
     )
