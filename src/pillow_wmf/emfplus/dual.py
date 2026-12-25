@@ -93,6 +93,7 @@ from .dual_images import (
     turned_rows,
 )
 from .dual_leftovers import DEFAULT_MITER_LIMIT, WHITE, Leftovers
+from .dual_lines import SCALE, Lines, area_figures, cut_boxes, endless, finest_scale, shut_figure
 from .dual_metafiles import Drawings, DrawnBitmap, DualMetafile, metafile_rows, mirrored_pixels
 from .dual_objects import ObjectPlaces
 from .dual_shaping import SPACES, Shaper
@@ -116,7 +117,6 @@ from .outline import BEZIER, DASH, KIND, Outline, bounds, path_outline, polyline
 from .paths import Path
 from .pens import Pen
 from .penstyle import PenStyle
-from .pixel_outlines import pixel_outlines
 from .pixels import PixelSource, unpremultiplied
 from .player import Player, comment_data
 from .png_files import write_png
@@ -149,7 +149,6 @@ from .validation import accepted, file_header
 from .writer import DRAWING, Writer
 
 WHITE_BRUSH = 0
-SCALE = 16  # GDI gets the shapes in sixteenths of a pixel, with a world transform that divides by it.
 XOR_BRUSH = 0x5A0049
 MOST_STARTS = 4  # Of a conversion again, each with one more metafile as pixels.
 UNPAINTED = 0x220326  # DSna, black where a mask is white.
@@ -195,7 +194,6 @@ COLOR_CURVE_SIZE = 12
 HATCH = bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19)
 HALFTONE = HATCH + b"\0\0\0\0\xff\xff\xff\0"
 
-type Point = tuple[int, int]
 type Paint = int | HatchBrush | PatternInk
 type Copied = Callable[[int], int]
 
@@ -207,14 +205,6 @@ def ceiling_int(value: float) -> int:
 def gdi_color(argb: int) -> int:
     """What GDI takes for a colour, which has no alpha there."""
     return argb >> 16 & 255 | argb & 0xFF00 | (argb & 255) << 16
-
-
-def finest_scale(box: Box) -> int:
-    """The finest part of a pixel, up to a sixteenth, with which GDI can still have a box in 16 bits."""
-    scale = SCALE
-    while scale > 1 and not all(-0x8000 <= edge * scale <= 0x7FFF for edge in box):
-        scale >>= 1
-    return scale
 
 
 def _pixels_within(box: RectF, *, mirrored: bool = False) -> Box:
@@ -240,21 +230,6 @@ def _reaches_beyond(image: PixelSource, area: Extent) -> bool:
         sorted((rounded(start), rounded(start + size))) for start, size in ((area.x, area.width), (area.y, area.height))
     )
     return left < 0 or top < 0 or right > image.width or bottom > image.height
-
-
-def _extent(box: Box) -> int:
-    return (box[2] - box[0]) * (box[3] - box[1])
-
-
-def _apart(boxes: list[Box], axis: int) -> list[list[Box]]:
-    """Boxes in groups with a gap between them along an axis."""
-    result, end = [], None
-    for box in sorted(boxes, key=lambda box: box[axis]):
-        if end is None or box[axis] >= end:
-            result.append([])
-        result[-1].append(box)
-        end = box[axis + 2] if end is None else max(end, box[axis + 2])
-    return result
 
 
 def pattern_level(color: Paint) -> int:
@@ -336,89 +311,9 @@ def _crooked(matrix: Matrix, units: int) -> int:
     return ceil(max(wide, high)) if max(abs(wide - high), abs(lean)) >= 0.5 else 0
 
 
-def shut_figure(points: Sequence[Point]) -> Sequence[Point]:
-    return points if points[0] == points[-1] else (*points, points[0])
-
-
 def _mean(one: int, other: int) -> int:
     pairs = zip(one.to_bytes(4, "little"), other.to_bytes(4, "little"), strict=True)
     return int.from_bytes(bytes(first + second + 1 >> 1 for first, second in pairs), "little")
-
-
-@dataclass(frozen=True)
-class Lines:
-    """The figures of an outline in whole numbers of ``scale`` to a pixel."""
-
-    points: tuple[Point, ...]
-    outline: Outline
-
-    @classmethod
-    def of(cls, outline: Outline, matrix: Matrix, scale: int) -> "Lines":
-        points = matrix.transform(outline.points)
-        return cls(tuple((pixel_edge(f32(x * scale)), pixel_edge(f32(y * scale))) for x, y in points), outline)
-
-    def pixels(self, scale: int) -> Box:
-        """What a transparent colour covers: from a corner that is rounded towards zero, a pixel more than needed."""
-        (left, right), (top, bottom) = ((min(axis), max(axis)) for axis in zip(*self.points, strict=True))
-        x, y = int(left / scale), int(top / scale)
-        return x, y, x + ceil((right - left) / scale) + 1, y + ceil((bottom - top) / scale) + 1
-
-    def boxes(self, scale: int) -> list[Box]:
-        """Boxes that hold all pixels and don't overlap, such as one for each glyph of a line."""
-        whole = self.pixels(scale)
-        figures = [Lines(points, self.outline).pixels(scale) for points, _, _ in self.figures()]
-        result = []
-        for line in _apart(figures, 1):
-            for part in _apart(line, 0):
-                sides = list(zip(*part, strict=True))
-                result.append((*map(min, sides[:2]), *map(max, sides[2:])))
-        result = cut_boxes(result, whole)
-        return result if 2 * sum(map(_extent, result)) < _extent(whole) else [whole]
-
-    @property
-    def dots(self) -> bool:
-        """Whether a figure is a single point, which a pen of GDI draws by its caps alone."""
-        return any(len(set(points)) < 2 for points, _, _ in self.figures())
-
-    @property
-    def narrow(self) -> bool:
-        """Whether a figure is narrower than a pixel, in lines of ``SCALE``."""
-        return any(
-            min(max(axis) - min(axis) for axis in zip(*points, strict=True)) < SCALE for points, _, _ in self.figures()
-        )
-
-    def figures(self) -> list[tuple[tuple[Point, ...], bytes, bool]]:
-        return [
-            (self.points[part.first : part.last + 1], self.outline.types[part.first : part.last + 1], part.closed)
-            for part in self.outline.figures()
-        ]
-
-
-def cut_boxes(boxes: list[Box], limits: Box) -> list[Box]:
-    """The parts of boxes that lie within limits."""
-    left, top, right, bottom = limits
-    parts = [(max(x, left), max(y, top), min(a, right), min(b, bottom)) for x, y, a, b in boxes]
-    return [part for part in parts if part[0] < part[2] and part[1] < part[3]]
-
-
-def endless(area: Area) -> bool:
-    return not all(-REACH < edge < REACH for edge in area.box)
-
-
-def area_figures(area: Area) -> list:
-    """The outline of pixels as polygons. One without limits is traced only around its other edges."""
-    far = {}
-    if endless(area):
-        near: list[int] = []
-        for low in range(2):
-            edges = {edge for box in area.boxes for edge in box[low::2]} - {-REACH, REACH} or {0}
-            near += min(edges) - 2, max(edges) + 2
-            far[low] = dict(zip(near[-2:], (-REACH, REACH), strict=True))
-        area &= Area((near[0], near[2], near[1], near[3]))
-    outlines = pixel_outlines(area, winding=False)
-    if far:
-        outlines = ([(far[0].get(x, x), far[1].get(y, y)) for x, y in outline] for outline in outlines)
-    return [(tuple(outline), b"", True) for outline in outlines]
 
 
 @dataclass(frozen=True)
