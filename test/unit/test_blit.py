@@ -440,6 +440,18 @@ def test_mirror_follows_source_clipping_without_restarting_dda():
     ]
 
 
+def test_a_mirrored_copy_of_the_same_size_within_a_clip():
+    source = RGBBitmap(9, 4, bytes(range(1, 109)))
+    context = RasterContext(12, 5, background=(255, 255, 255))
+    context.set_stretch_mode(3)
+    context.intersect_clip_rect(2, 1, 10, 4)
+    context.exclude_clip_rect(5, 2, 7, 3)
+    context.dib_stretch_blt(10, 0, -9, 4, 0, 0, 9, 4, 0xCC0020, encode_dib24(source))
+    for y, x in product(range(5), range(12)):
+        shown = 2 <= x < 10 and 1 <= y < 4 and not (5 <= x < 7 and y == 2)
+        assert context.image.getpixel((x, y)) == (source.pixel(10 - x, y) if shown else (255, 255, 255))
+
+
 def test_reduction_clips_work_to_bitmap_and_requires_selected_scan():
     axis = StretchAxis.create(0, 1, -16000, 32001, 1)
     assert tuple(axis.samples(0, 1)) == (0,)
