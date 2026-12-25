@@ -1,9 +1,11 @@
 """Fixed-point pen construction, guarded end-to-end by native pen-radius probes."""
 
+from dataclasses import replace
 from fractions import Fraction
 
 import pytest
 
+from pillow_wmf.raster import RasterContext
 from pillow_wmf.stroke import realize_pen
 
 
@@ -111,3 +113,33 @@ def test_geometric_pens_are_never_hairlines():
     assert not pen.cosmetic and max(x for x, _ in pen.vertices) == 10 and max(y for _, y in pen.vertices) == 18
     # Otherwise it is realized as a CreatePen pen.
     assert realize_pen(3, 2, 2, hairline=False) == realize_pen(3, 2, 2)
+
+
+def test_what_is_kept_of_a_pen_goes_with_whatever_it_depends_on() -> None:
+    context = RasterContext(64, 64)
+    context.set_map_mode(8)
+    pens = [
+        context.ext_create_pen(0x10000 | cap | join, 9, 0) for cap in (0, 0x100, 0x200) for join in (0, 0x1000, 0x2000)
+    ]
+    pens.append(context.create_pen(0, 9, 0))
+    changes = (
+        lambda: context.set_miter_limit(3.0),
+        lambda: context.set_viewport_extent(2, 1),
+        lambda: context.set_miter_limit(1.0),
+        lambda: context.set_graphics_mode(2),
+        lambda: context.set_world_transform(0.8, 0.6, -0.6, 0.8, 0.0, 0.0),
+        lambda: context.save_dc(),
+        lambda: context.modify_world_transform(1.0, 0.0, 0.5, 1.0, 0.0, 0.0, 2),
+        lambda: context.restore_dc(-1),
+    )
+    for change in changes:
+        for _ in range(2):  # The second time, all of it is kept.
+            for pen in pens:
+                context.select_object(pen)
+                state = context._state
+                anew = replace(state, mapping=replace(state.mapping))
+                assert state.pen_shape() == anew.pen_shape()
+                assert state.pen_shape().dash_reach == anew.pen_shape().dash_reach
+                for miter in (False, True):
+                    assert state.stroke_reach(miter=miter) == anew.stroke_reach(miter=miter)
+        change()

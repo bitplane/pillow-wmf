@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import astuple, replace
 from functools import partial
 from itertools import chain, pairwise, starmap
@@ -52,7 +53,7 @@ from .ellipse import (
 from .execution import CREATED_KINDS, ExecutionContext
 from .font_requests import STOCK_FONTS, FontsWhenNeeded, no_fonts, ready
 from .gdi import Call, Handle, InvalidOperation, PreparedCall, UnsupportedOperation
-from .geometry import Curves, DevicePath, extent, made, union
+from .geometry import MANY_FIGURES, Curves, DevicePath, Point, extent, kept, made, union
 from .gradient import mesh_triangles
 from .limits import (
     DEFAULT_LIMITS,
@@ -68,6 +69,7 @@ from .numeric import float32, int32
 from .objects import FontRequest, RegionOutline
 from .palette import LogicalPalette, logical_color
 from .points import PointArray
+from .position import CurrentPosition
 from .raster_paint import RasterPainter
 from .raster_state import (
     STATE_CALLS,
@@ -239,7 +241,8 @@ class RasterContext(ExecutionContext[DrawingState]):
         x, y = self._point(x, y)
         return int32(x * 16), int32(y * 16)
 
-    def _mapped_path(self, points, *, polyline=False, opened=True) -> PointArray:
+    def _mapped_path(self, points, *, polyline=False, opened=True, many=False) -> Sequence[Point]:
+        """The 28.4 vertices of a figure, as an array if the figure is one of ``many`` or is kept in a path."""
         mapped = partial(self.mapping.each_fixed_point, opened=opened)
         if polyline and not self._state.recording_path:
             pen = self._painter().realized_pen
@@ -251,8 +254,10 @@ class RasterContext(ExecutionContext[DrawingState]):
 
         points = mapped(points)
         if self.mapping.graphics_mode != GM_ADVANCED:
-            points = ((x + 8 & ~15, y + 8 & ~15) for x, y in points)
-        return PointArray((int32(x), int32(y)) for x, y in points)
+            points = ((int32(x + 8 & ~15), int32(y + 8 & ~15)) for x, y in points)
+        else:
+            points = ((int32(x), int32(y)) for x, y in points)
+        return PointArray(points) if many or self._state.recording_path else kept(points, "i")
 
     def _prepare_effect(self, call):
         """Preparation lives beside its handler; simple calls need none."""
@@ -590,18 +595,16 @@ class RasterContext(ExecutionContext[DrawingState]):
 
     def _prepare_line_to(self, a):
         # LineTo fails once its device end point's next 28.4 pixel overflows.
-        exact = self.mapping.fixed_point(a["x"], a["y"])
-        if self.mapping.graphics_mode != GM_ADVANCED:
-            exact = tuple(value * 16 for value in self._point(a["x"], a["y"]))
-        if any(not -(2**31) <= value + 16 <= 0x7FFFFFFF for value in exact):
+        end = self.mapping.figure_point(a["x"], a["y"])
+        if any(not -(2**31) <= value + 16 <= 0x7FFFFFFF for value in end):
             return NATIVE_FAILURE
-        return None
+        return end
 
     def _apply_line_to(self, call, prepared, result):
         a = call.kwargs
-        start = self._start_point(line=True)
-        self._stroke_path(DevicePath.polyline((start, self._path_point(a["x"], a["y"]))), extend=True)
-        self._state.drawn_to(a["x"], a["y"])
+        end = tuple(map(int32, prepared))
+        self._stroke_path(DevicePath.polyline((self._start_point(line=True), end)), extend=True)
+        self._state.current = CurrentPosition((a["x"], a["y"]), prepared)
 
     def _apply_polyline(self, call, prepared, result):
         a = call.kwargs
@@ -768,7 +771,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         if any(len(points) < 2 for points in polygons):
             return
         hold_memory(POLYGON_BYTES * len(polygons))
-        paths = tuple(self._mapped_path(points) for points in polygons)
+        paths = tuple(self._mapped_path(points, many=len(polygons) > MANY_FIGURES) for points in polygons)
         self._paint_polygons(made(partial(DevicePath.polyline, closed=True), paths))
 
     _apply_poly_polygon = _apply_polygon

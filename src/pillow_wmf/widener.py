@@ -34,7 +34,6 @@ from .widen import (
     JOIN_ROUND,
     PenShape,
     miter_in_limit,
-    pen_record,
     square_vector,
     world_vector,
 )
@@ -74,7 +73,7 @@ class _Widener:
     def __init__(self, shape: PenShape, visible: Box | None = None, picture: Box | None = None):
         self.shape = shape
         self.visible = visible
-        self.record = pen_record(shape.pen)
+        self.record = shape.record
         # Only the walks of a large pen are worth culling.
         self.picture = picture if len(self.record) > ORDINARY_JOINT_POINTS else None
         self._ranges: dict[tuple[int, bool], list[list[int]]] = {}
