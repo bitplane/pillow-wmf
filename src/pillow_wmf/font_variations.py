@@ -31,7 +31,7 @@ LAYOUT = ("GDEF", "GSUB", "GPOS", "BASE", "JSTF")
 # What nothing here reads, and fontTools would vary too. Tables in capitals come before their usual ones to it.
 UNUSED = ("STAT", "COLR", "VARC", "GLYF", "GVAR", "LOCA", "MAXP", "HHEA", "HMTX", "VHEA", "VMTX")
 # How the advances vary. The outlines of a TrueType font say it too, and may say something else: Windows believes
-# ``HVAR``. Nobody has asked it about upright advances, which are those of the outlines here.
+# ``HVAR``, but not ``VVAR`` about upright advances.
 ADVANCES = ("HVAR", "VVAR")
 # The tables that vary outlines, the values of instructions, metrics and advances, by fontTools' functions for them.
 VARYING = {

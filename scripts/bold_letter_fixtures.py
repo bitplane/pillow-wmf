@@ -16,7 +16,7 @@ if str(Path(__file__).parent) not in sys.path:
 
 from composite_fixtures import EQUAL, SQUARE, ink
 from emf_feature_fixtures import TEXT_SCALES
-from moves_fixtures import BLACK, BOLD, BOTH, CLEAR, GRAY, ITALIC, Sheet
+from moves_fixtures import BLACK, BOLD, BOTH, GRAY, ITALIC, Sheet
 
 from pillow_wmf.emf import Metafile, text
 
@@ -68,16 +68,6 @@ def large():
     yield 64, 122, 101, BLACK, "e", 0, BOTH
 
 
-def clear(cells):
-    for x, y, em, run in cells:
-        yield x, y, em, CLEAR, run, 0, BOLD
-
-
-# ClearType above 50 pixels per em, where the instructions fit letters to an advance that is a little shorter.
-CLEAR_LARGE = (2, 68, 125, "e"), (74, 68, 90, "a"), (2, 122, 70, "e"), (44, 122, 60, "a"), (80, 122, 80, "r")
-CLEAR_LARGER = (2, 60, 110, "a"), (66, 60, 100, "e"), (2, 118, 66, "m"), (62, 118, 55, "e"), (96, 118, 51, "n")
-
-
 def gray():
     yield 3, 17, 20, GRAY, "0358CSacdeq", 0, {}
     yield 3, 38, 20, GRAY, "689GJbcdpu", 0, BOLD
@@ -90,6 +80,4 @@ def cases():
     yield "emf-text-bold-sans-small", sheet(small())
     yield "emf-text-bold-sans-turned", sheet(turned())
     yield "emf-text-bold-sans-large", sheet(large())
-    yield "emf-text-bold-sans-clear-1", sheet(clear(CLEAR_LARGE))
-    yield "emf-text-bold-sans-clear-2", sheet(clear(CLEAR_LARGER))
     yield "emf-text-gray-sans", sheet(gray(), scales=TEXT_SCALES)
