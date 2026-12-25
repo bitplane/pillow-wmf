@@ -8,6 +8,7 @@ from functools import partial
 from PIL import Image
 
 from ..budget import GeometryBudget, WorkClock, charge_bitmap_work, charge_painting
+from ..font_requests import FontsWhenNeeded, ready
 from ..limits import DEFAULT_LIMITS, IMAGE_SHARE, MAX_EMBEDDED_BYTES, Limits
 from ..playback import checked_gdiplus_version
 from ..raster import RasterContext
@@ -70,7 +71,7 @@ class Graphics:
         height: int,
         *,
         background=(255, 255, 255),
-        fonts: FontCollection | None = None,
+        fonts: FontCollection | FontsWhenNeeded | None = None,
         gdiplus_version: int = 1,
         limits: Limits | None = None,
     ):
@@ -80,7 +81,7 @@ class Graphics:
         self.approximations: list[str] = []
         self.refused = False
         self.red_eyes = Memory()
-        self.fonts = fonts if fonts is not None else FontCollection()
+        self.fonts = ready(fonts) if fonts is not None else FontCollection()
         self.text = TextEngine(self.fonts, self.approximate)
         self.limits = limits if limits is not None else DEFAULT_LIMITS
         self.geometry = GeometryBudget.within(self.limits, width, height)

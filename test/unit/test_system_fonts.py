@@ -20,8 +20,9 @@ from pillow_wmf import (
     render,
 )
 from pillow_wmf.font import FontFace
+from pillow_wmf.font_requests import STOCK_FONTS, drawn_substitutions
 from pillow_wmf.system_fonts import UNBUNDLED_LETTERS, Ranking, catalogue, font_paths
-from pillow_wmf.text import STOCK_FONTS, TEXT_CHARSETS, _drawn_substitutions, keeps_family
+from pillow_wmf.text import TEXT_CHARSETS, keeps_family
 from pillow_wmf.text_encoding import decode_codepage
 from pillow_wmf.wingdings import FALLBACK_FAMILY
 
@@ -738,16 +739,16 @@ def test_equal_requests_choose_a_face_once_and_each_picture_hears_of_it(monkeypa
     fonts = SystemFontCollection(paths=[installed("Liberation Sans")])
     face = fonts.resolve(request("Missing"))
     monkeypatch.setattr(fonts, "_choose_installed", None)
-    token = _drawn_substitutions.set([])
+    token = drawn_substitutions.set([])
     try:
         assert fonts.resolve(request("Missing", underline=1)) is face
         assert (
-            _drawn_substitutions.get()
+            drawn_substitutions.get()
             == fonts.substitutions
             == [FontSubstitution("Missing", "Liberation Sans", "family")]
         )
     finally:
-        _drawn_substitutions.reset(token)
+        drawn_substitutions.reset(token)
 
 
 @pytest.fixture

@@ -13,12 +13,13 @@ from struct import pack
 import pytest
 from PIL import Image, UnidentifiedImageError
 
-from pillow_wmf import FormatError, Limits, Metafile, PlaceableHeader, Recorder, emf, render, wmf, wrapped
+from pillow_wmf import FormatError, Limits, Metafile, PlaceableHeader, Recorder, emf, render, wmf
 from pillow_wmf.binary import ResourceLimitError
 from pillow_wmf.constants import MM_ANISOTROPIC, MM_ISOTROPIC
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import REFERENCE_DEVICE
 from pillow_wmf.plugin import EmfImageFile, WmfImageFile
+from pillow_wmf.signatures import is_wrapper
 
 EMBEDDED = Path(__file__).parents[1] / "compatibility" / "wmf" / "embedded-emf-native.wmf"
 METAFILEPICT, ENHMETAFILE = 3, 14
@@ -617,5 +618,5 @@ def test_no_plugin_of_pillow_has_the_extension():
 
 def test_a_prefix_alone_never_decides():
     for name, file, wrap in CASES:
-        assert wrapped.accepts(wrap(FILES[file])[:16]), name
-    assert not any(wrapped.accepts(prefix) for prefix in (b"", b"\x89PNG\r\n\x1a\n" + bytes(8), b"BM" + bytes(14)))
+        assert is_wrapper(wrap(FILES[file])[:16]), name
+    assert not any(is_wrapper(prefix) for prefix in (b"", b"\x89PNG\r\n\x1a\n" + bytes(8), b"BM" + bytes(14)))

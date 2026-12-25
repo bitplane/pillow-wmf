@@ -27,12 +27,12 @@ from ..emf import bitmaps, fixed, variable
 from ..emf.constants import RecordType
 from ..emf.player import Playback
 from ..emf.records import ENVELOPE_SIZE, UnknownRecord, interpret_record, record_type
+from ..font_requests import STOCK_FONTS
 from ..mapping import Mapping
 from ..numeric import float32 as single
 from ..numeric import float32_down, int32
 from ..paint import uses_source
 from ..palette import DEFAULT_COLORS
-from ..text import STOCK_FONTS
 from .dib import header_compression, read_dib, read_packed_dib
 from .shared_records import GdiPlusRecords, no_operation, rounded, true_type_stock_font
 

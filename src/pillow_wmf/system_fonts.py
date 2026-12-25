@@ -21,6 +21,7 @@ from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
 from .font import FontFace, StyledFace
 from .font_family import FontNames, Member, family_name
+from .font_requests import OUTLINE_PRECISIONS
 from .font_tables import (
     ListedFont,
     NumberedFont,
@@ -41,14 +42,7 @@ from .font_weight import (
 )
 from .gdi import UnsupportedOperation
 from .objects import FontRequest, FormatFont
-from .text import (
-    OUTLINE_PRECISIONS,
-    FontCollection,
-    FontRun,
-    hinted_category,
-    keeps_family,
-    symbol_substitute,
-)
+from .text import FontCollection, FontRun, hinted_category, keeps_family, symbol_substitute
 from .text_encoding import decode_codepage, private_use
 
 # Windows raster font modules and bare raster fonts.

@@ -95,3 +95,16 @@ RGN_COPY = 5
 
 # The escape that carries a comment in a WMF.
 MFCOMMENT = 0x000F
+
+# The options that GDI uses or ignores. Reading order and numeral substitution
+# do not alter left-to-right code pages.
+TEXT_OPTIONS = (
+    ETO_OPAQUE
+    | ETO_CLIPPED
+    | ETO_RTLREADING
+    | ETO_NUMERICSLOCAL
+    | ETO_NUMERICSLATIN
+    | ETO_GLYPH_INDEX
+    | ETO_IGNORELANGUAGE
+    | ETO_PDY
+)

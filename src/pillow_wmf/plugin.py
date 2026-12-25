@@ -1,31 +1,23 @@
-"""Pillow's entry point for the metafile formats rendered here: WMF and EMF.
+"""The images that Pillow opens as WMF and EMF, as ``registration`` tells it.
 
 Pillow's own plugin has one stub, and one name, for both.
 """
 
-import os
 from functools import partial
 
-from PIL import Image, ImageFile, WmfImagePlugin
+from PIL import Image, ImageFile
 from PIL._util import DeferredError
 
-from . import compressed, wrapped
+from . import wrapped
 from .binary import ResourceLimitError
 from .emf import loader as emf_loader
 from .gdi import UnsupportedOperation
 from .limits import DEFAULT_LIMITS
-from .picture_size import NaturalSize, chosen_size, resolution
+from .picture_size import NaturalSize, chosen_size
 from .playback import PlaybackError, PlaybackMode
-from .render import draw
-from .saving import DEFAULT_DPI, emf_bytes, wmf_bytes
-from .system_fonts import SystemFontCollection
+from .rendering import draw
 from .wmf import FormatError
 from .wmf import loader as wmf_loader
-
-COMPRESSED_EXTENSIONS = (".wmz", ".emz")
-CLIPBOARD_EXTENSION, SPOOL_EXTENSION = ".clp", ".spl"
-# What these hold can be opened, but is not written.
-READ_ONLY = {CLIPBOARD_EXTENSION: "clipboard files", SPOOL_EXTENSION: "print spool files"}
 
 
 class WmfImageFile(ImageFile.ImageFile):
@@ -42,11 +34,6 @@ class WmfImageFile(ImageFile.ImageFile):
     _loader = wmf_loader
     # As Office names it in its documents. Pillow has room for one type for each format, that of a plain file.
     _compressed_mime = "image/x-wmz"
-
-    @classmethod
-    def _accepts(cls, prefix):
-        # What is compressed or in a wrapper shows when it is opened.
-        return cls._loader.accepts(prefix) or wrapped.accepts(prefix)
 
     def _open(self):
         try:
@@ -161,7 +148,6 @@ class WmfImageFile(ImageFile.ImageFile):
             return Image.Image.load(self)
         target = chosen_size(size, dpi, self._natural)
         Image._decompression_bomb_check(target)
-        fonts = SystemFontCollection() if fonts is None else fonts
         playback = None if playback is None else PlaybackMode(playback)
         try:
             # Bound the read before parsing; header sizes are only advisory.
@@ -285,64 +271,3 @@ class EmfImageFile(WmfImageFile):
         else:
             self._pages = None
             super()._finish_reading()
-
-
-def _handler_saves() -> bool:
-    return hasattr(WmfImagePlugin.WmfStubImageFile._handler, "save")
-
-
-def _emf_bytes(image, dpi):
-    options = image.encoderinfo
-    profile = options.get("icc_profile", image.info.get("icc_profile"))
-    return emf_bytes(image, dpi, description=options.get("description"), icc_profile=profile)
-
-
-def _save(encode, image, fp, filename):
-    """Write the image as ``encode`` does, unless the application gave Pillow's own plugin a handler that saves.
-
-    It is compressed if the option ``compressed`` or else the name of the file says so, whatever its format.
-    """
-    if _handler_saves():
-        WmfImagePlugin._save(image, fp, filename)
-        return
-    extension = os.path.splitext(os.fsdecode(filename))[1].lower()
-    if extension in READ_ONLY:
-        raise OSError(f"Cannot save the image: {READ_ONLY[extension]} ({extension}) can only be opened")
-    dpi = image.encoderinfo.get("dpi")
-    dpi = DEFAULT_DPI if dpi is None else resolution(dpi)
-    try:
-        data = encode(image, dpi)
-    except ValueError as error:
-        raise OSError(f"Cannot save the image: {error}") from error
-    compress = image.encoderinfo.get("compressed")
-    if compress is None:
-        compress = extension in COMPRESSED_EXTENSIONS
-    fp.write(compressed.packed(data) if compress else data)
-
-
-def _save_all(format, save, image, fp, filename):
-    """Write the only frame of an image. An application's own handler decides for itself what to do with several."""
-    frames = getattr(image, "n_frames", 1) + len(list(image.encoderinfo.get("append_images") or ()))
-    if frames > 1 and not _handler_saves():
-        raise OSError(f"Cannot save {frames} images: {format} holds one picture. Save each to a file of its own")
-    save(image, fp, filename)
-
-
-def register():
-    # Importing the built-in module above first prevents lazy Pillow plugin
-    # initialization from subsequently replacing these registry entries.
-    for kind, encode, extensions, mime in (
-        (WmfImageFile, wmf_bytes, [".wmf", ".wmz", CLIPBOARD_EXTENSION], "image/wmf"),
-        (EmfImageFile, _emf_bytes, [".emf", ".emz", SPOOL_EXTENSION], "image/emf"),
-    ):
-        Image.register_open(kind.format, kind, kind._accepts)
-        save = partial(_save, encode)
-        Image.register_save(kind.format, save)
-        Image.register_save_all(kind.format, partial(_save_all, kind.format, save))
-        Image.register_extensions(kind.format, extensions)
-        Image.register_mime(kind.format, mime)
-    # A spool file starts as an icon does. Pillow's plugin for those comes to an error in most, after which no other is
-    # asked, while this one leaves icons alone.
-    if "ICO" in Image.ID and Image.ID.index("ICO") < Image.ID.index(EmfImageFile.format):
-        Image.ID.remove(EmfImageFile.format)
-        Image.ID.insert(Image.ID.index("ICO"), EmfImageFile.format)

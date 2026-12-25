@@ -2,14 +2,16 @@
 
 from abc import ABCMeta
 from collections.abc import Iterable
-from typing import Any, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, overload
 
 from . import emf, wmf
 from .emf.records import UnknownRecord as UnknownEmfRecord
 from .limits import DEFAULT_LIMITS
 from .mapping import ReferenceDevice
-from .text import FontCollection
 from .wrapped import unwrapped
+
+if TYPE_CHECKING:
+    from .text import FontCollection
 
 RECORDERS = {"wmf": wmf.Recorder, "emf": emf.Recorder}
 
@@ -97,7 +99,7 @@ class Recorder(_Either):
         *,
         device: ReferenceDevice = ...,
         trace_calls: bool = False,
-        fonts: FontCollection | None = None,
+        fonts: "FontCollection | None" = None,
         as_windows: bool = False,
     ) -> emf.Recorder: ...
     @overload
