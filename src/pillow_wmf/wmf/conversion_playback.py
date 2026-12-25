@@ -23,7 +23,7 @@ from ..objects import BitmapData, PlayedSource
 from ..paint import uses_source
 from ..palette import colorref
 from . import fixed
-from .conversion_ground import Ground
+from .conversion_ground import EnhancedGround
 from .conversion_objects import (
     PEN_STYLES,
 )
@@ -244,7 +244,7 @@ class Converter(_Records, Playback):
         target = self.backend
         if not target.as_windows and (box := target.show_page(self.metafile.header)) is not None:
             self.cull = culling_box(box, self.metafile.header)
-            target.ground = Ground(self.metafile, self.transform.fit, target._bounds, target)
+            target.ground = EnhancedGround(self.metafile, self.transform.fit, target._bounds, target)
         return True
 
 

@@ -1,6 +1,9 @@
 """What an EMF has drawn before a record, for pictures of what mixes its colours with those below."""
 
-from PIL import Image
+from itertools import batched
+from struct import unpack
+
+from PIL import Image, ImageChops
 
 from ..binary import ResourceLimitError
 from ..emf.player import Playback
@@ -11,15 +14,15 @@ from ..raster import RasterContext
 class Ground:
     """The picture on white paper, played in step with the records that ask for it, and not at all if none does."""
 
-    def __init__(self, metafile, transform, box, target):
+    def __init__(self, metafile, size, *, limits, fonts):
         self.metafile = metafile
-        self.box = box
-        self.transform = transform
-        self.target = target
+        self.size = size
+        self.limits = limits
+        self.fonts = fonts
         self.player = None
         self.records = enumerate(metafile.records)
         self.next = 0
-        self.lost = (box[2] - box[0]) * (box[3] - box[1]) > target.max_bitmap_pixels
+        self.lost = size[0] * size[1] > limits.max_bitmap_pixels
 
     def before(self, index):
         """The picture's surface as the record finds it, or None if it isn't known."""
@@ -27,7 +30,7 @@ class Ground:
             return None
         try:
             if self.player is None:
-                self._start()
+                self.player = self._started(RasterContext(*self.size, limits=self.limits, fonts=self.fonts))
             while self.next < index:
                 self.player.play_record(*next(self.records))
                 self.next += 1
@@ -36,13 +39,24 @@ class Ground:
             return None
         return self.player.backend.surface
 
-    def _start(self):
-        left, top, right, bottom = self.box
-        context = RasterContext(right - left, bottom - top, limits=self.target.limits, fonts=self.target.fonts)
-        self.player = Playback(self.metafile, context)
-        *scales, x, y = self.transform
-        self.player.transform.fit = self.player.transform.device = (*scales, x - left, y - top)
-        self.player.begin()
+    def _started(self, context):
+        """What plays the records into the context, once it is ready for the first."""
+        raise NotImplementedError
+
+
+class EnhancedGround(Ground):
+    """That of an EMF, as far as it is in a box of the page."""
+
+    def __init__(self, metafile, transform, box, target):
+        super().__init__(metafile, (box[2] - box[0], box[3] - box[1]), limits=target.limits, fonts=target.fonts)
+        *scales, x, y = transform
+        self.transform = (*scales, x - box[0], y - box[1])
+
+    def _started(self, context):
+        player = Playback(self.metafile, context)
+        player.transform.fit = player.transform.device = self.transform
+        player.begin()
+        return player
 
 
 def is_even(ground, box, page):
@@ -66,17 +80,27 @@ def mixed(dark, light, final, size):
 
     The ``final`` pixels are those on the ground. Without them, the colours are those before they are mixed.
     """
-    width, height = size
-    pixels = []
-    for at in range(0, 3 * width * height, 3):
-        colors = dark[at : at + 3]
-        alpha = 255 - max(white - black for white, black in zip(light[at : at + 3], colors, strict=True))
-        if not alpha:
-            pixels.append(0)
-            continue
-        if final is None:
-            red, green, blue = (min((color * 255 + alpha // 2) // alpha, 255) for color in colors)
-        else:
-            alpha, (red, green, blue) = 255, final[at : at + 3]
-        pixels.append(alpha << 24 | red << 16 | green << 8 | blue)
-    return [tuple(pixels[at : at + width]) for at in range(0, len(pixels), width)]
+    from ..emfplus.dual_bitmaps import mapped  # It imports this package.
+
+    dark, light = (Image.frombytes("RGB", size, bytes(pixels)) for pixels in (dark, light))
+    red, green, blue = ImageChops.subtract(light, dark).split()
+    alphas = ImageChops.invert(ImageChops.lighter(ImageChops.lighter(red, green), blue))
+    if final is None:
+        return mapped(_unmixed, _argb(dark, alphas))
+    alphas = alphas.point(lambda alpha: 255 * (alpha > 0))
+    final = Image.composite(Image.frombytes("RGB", size, bytes(final)), Image.new("RGB", size), alphas)
+    return _argb(final, alphas)
+
+
+def _argb(colors, alphas):
+    """Rows of 0xAARRGGBB pixels."""
+    data = Image.merge("RGBA", (*colors.split(), alphas)).tobytes("raw", "BGRA")
+    return list(batched(unpack(f"<{len(data) // 4}I", data), colors.width, strict=True))
+
+
+def _unmixed(pixel):
+    """An 0xAARRGGBB pixel with its colour, which is that on black, as it was before it was mixed with that."""
+    alpha, *colors = pixel.to_bytes(4)
+    if not alpha:
+        return 0
+    return int.from_bytes((alpha, *(min((color * 255 + alpha // 2) // alpha, 255) for color in colors)))

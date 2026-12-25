@@ -16,6 +16,7 @@ from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDe
 from ..numeric import float32, trunc_div
 from ..objects import PlayedSource
 from ..options import check_options
+from ..paint import uses_source
 from ..raster import RasterContext
 from ..raster_state import STATE_CALLS, TEXT_CALLS
 from ..text import FontCollection
@@ -25,7 +26,7 @@ from .dib import recorded_dib
 from .recorder_bounds import clipped_box, region_pixels, united
 from .recorder_paths import follow_path
 from .recorder_state import RecordedObject, RecordingState, Rect
-from .recorder_state_records import STATE_RECORDS, placed_record, shifted_origin, written_reading
+from .recorder_state_records import STATE_RECORDS, placed_record, shifted_origin, shifted_viewport, written_reading
 
 # Native recordings on the reference display carry its size at 96 DPI in the
 # header's micrometre extension rather than the rounded millimetres.
@@ -54,6 +55,9 @@ _CLIP_CALLS = frozenset(
 _EXTENT_CALLS = frozenset(
     ("set_map_mode", "set_window_extent", "set_viewport_extent", "scale_window_extent", "scale_viewport_extent")
 )
+# Calls whose places are edges between pixels, where a layout mirrors the page.
+_EDGE_CALLS = frozenset(("intersect_clip_rect", "exclude_clip_rect", "pat_blt"))
+_TRANSFERS = frozenset(("bit_blt", "stretch_blt", "dib_bit_blt", "dib_stretch_blt", "stretch_dib"))
 # Calls that build the open path.
 _PATH_CALLS = frozenset(
     (
@@ -88,6 +92,17 @@ def from_wmf(a) -> bool:
     return isinstance(source, PlayedSource) and source.from_wmf
 
 
+def _counts_in_edges(call: Call, record, state: RecordingState) -> bool:
+    """Whether what a call draws with its ``record`` has edges as its place, on a page that a layout mirrors."""
+    if not state.mapping.rtl or call.name not in _TRANSFERS:
+        return state.mapping.rtl and call.name in _EDGE_CALLS
+    if not uses_source(record.rop):
+        return True
+    # A bitmap that runs along with the page keeps its pixels, and so does what StretchBlt copies from the page itself.
+    itself = call.name == "stretch_blt" and call.kwargs["source"] is None
+    return not itself and (state.mapping.page_scale[0] < 0) == (record.width < 0)
+
+
 class RecorderBase(TraceContext):
     """Turns calls into records by its ``_record_*`` methods, and keeps the state, the handle table and the bounds."""
 
@@ -115,6 +130,7 @@ class RecorderBase(TraceContext):
         self.stretch = (1, 1)
         # The size, in pixels of the device, of those that a WMF counts its viewport, clip regions and SetDibToDev in.
         self.picture_pixel = (1, 1)
+        self.ground = None  # What a WMF that is converted has drawn, for its copies of that.
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts if fonts is not None else FontCollection()
         self.device = device
@@ -287,11 +303,14 @@ class RecorderBase(TraceContext):
         if name == "arc_to":
             state.transform_changed = False  # Used once the line to the arc has its start.
         if records and self._page_width is not None:
-            records = self._follow_layout(state, records)
+            records = self._follow_layout(state, records, edges=_counts_in_edges(call, records[-1], state))
         return records
 
-    def _follow_layout(self, state: RecordingState, records: list) -> list:
-        """The records of a drawing call, after what they need written as the layout has changed since it was."""
+    def _follow_layout(self, state: RecordingState, records: list, *, edges: bool) -> list:
+        """The records of a drawing call, after what they need written as the layout has changed since it was.
+
+        Between pixels a mirrored page is one further than at them, which playback leaves out.
+        """
         mapping, result = state.mapping, []
         if state.extents_due and not (mapping.unsquared and mapping.mode == MM_ISOTROPIC):
             state.extents_due = False
@@ -305,6 +324,9 @@ class RecorderBase(TraceContext):
         if shift != state.mirror_shift:
             state.mirror_shift = shift
             result.append(shifted_origin(state))
+        if edges != -state.edge_shift:
+            state.edge_shift = -edges
+            result.append(shifted_viewport(state))
         for record in records:
             if isinstance(record, text.ExtTextOutW):
                 alignment, options = written_reading(state, record.options)

@@ -518,6 +518,9 @@ def share_that_differs(source: WindowsMetafile, **options) -> float:
         ("arabic-extra", 0.001),
         ("bitmap16-malformed-pattern", 0),
         ("bitmap16-native-pattern-device-palette", 0),
+        ("bitmap16-selfcopy-identity-bit_blt-mode3-overlap", 0),
+        ("bitmap16-selfcopy-negative-stretch_blt-mode3-signed", 0),
+        ("bitmap16-selfcopy-rtl-fractional-stretch_blt-mode4-clip", 0),
         ("brushes", 0),
         ("chord-edge-same-ray", 0.001),
         ("coords-isotropic-when-used", 0.005),
@@ -571,25 +574,102 @@ def copying(rop, *source):
     return drawing(draw, (0, 0, 50, 50), 96)
 
 
-def test_a_copy_of_the_picture_itself_is_refused():
-    with pytest.raises(UnsupportedOperation, match="a part of its own picture"):
-        from_wmf(copying(0xCC0020, 10, 0))
-    assert from_wmf(copying(0xCC0020, 10, 0), as_windows=True)
+@pytest.mark.parametrize("page", ("plain", "leftward", "scaled", "leftward, scaled", "leftward, turned"))
+@pytest.mark.parametrize("rop", (0xCC0020, 0x660046))
+@pytest.mark.parametrize(
+    "copy",
+    (
+        (5, 6, 20, 18, 17, 13),
+        (25, 26, -20, -18, 17, 13),
+        (3, 4, 30, 25, 20, -5),
+        (5, 6, 30, 28, 17, 13, 11, 12),
+        (35, 6, -30, 28, 17, 13, 11, -9),
+    ),
+)
+def test_a_copy_of_the_picture_itself_is_in_the_picture(page, rop, copy):
+    def draw(r, copies=True):
+        r.set_layout("leftward" in page)
+        if "scaled" in page or "turned" in page:
+            r.set_map_mode(8)
+            r.set_window_extent(50, 50)
+            r.set_viewport_extent(-50 if "turned" in page else 100, 50)
+            r.set_viewport_origin(50 if "turned" in page else 0, 0)
+        for index in range(49):
+            r.select_object(r.create_brush(0, 0x1B2F43 * (index + 1) & 0xFFFFFF, 0))
+            r.pat_blt(index % 7 * 7, index // 7 * 7, 7, 7, 0xF00021)
+        if copies and len(copy) == 6:
+            r.bit_blt(*copy, rop, None)
+        elif copies:
+            r.stretch_blt(*copy, rop, None)
+
+    source = drawing(draw)
+    assert share_that_differs(source, extents=(1323, 1323)) == 0
+    # Windows' own recording has only what the brush would draw there.
+    assert from_wmf(source, as_windows=True)
+    plain = drawing(lambda r: draw(r, copies=False))
+    assert render(source.to_bytes(), (50, 50)).tobytes() != render(plain.to_bytes(), (50, 50)).tobytes()
 
 
-def test_a_copy_of_the_picture_itself_is_left_out_with_a_list_of_omissions():
+def test_copies_of_the_picture_itself_have_a_limit(monkeypatch):
     source = copying(0xCC0020, 10, 0)
     index = next(i for i, record in enumerate(source.records) if isinstance(record, BitBlt))
+    reason = "What this copies of the picture itself is too large, or isn't known"
+    monkeypatch.setattr("pillow_wmf.emf.conversion_ground.COPIED_BITMAPS", 0)
+    with pytest.raises(UnsupportedOperation, match=reason):
+        from_wmf(source)
     omissions = []
     result = from_wmf(source, omissions=omissions)
-    assert omissions == [
-        Omission(index, source.records[index].function(), "An EMF cannot copy a part of its own picture")
-    ]
+    assert omissions == [Omission(index, source.records[index].function(), reason)]
     without = replace(source, records=(*source.records[:index], *source.records[index + 1 :]))
     assert result.records[1:] == from_wmf(without).records[1:]  # The first has the WMF itself.
     kept = []
     from_wmf(copying(0xCC0020, 0, 0), omissions=kept)
     assert not kept
+
+
+def pixels(size: int) -> BitmapData:
+    return BitmapData("dib", struct.pack("<3I2H6I", 40, size, size, 1, 24, *[0] * 6) + bytes(range(size * size * 3)))
+
+
+@pytest.mark.parametrize(
+    ("call", "scale"),
+    (
+        # The box of a shape ends a pixel early, which its record can't have where a unit is two.
+        (lambda r: r.rectangle(3, 2, 30, 20), 1),
+        (lambda r: (r.select_object(r.create_pen(0, 5, 0x800000)), r.rectangle(8, 9, 35, 30)), 1),
+        (lambda r: r.ellipse(3, 2, 30, 20), 1),
+        (lambda r: r.pie(3, 2, 30, 20, 33, 5, 4, 30), 1),
+        (lambda r: r.pat_blt(3, 2, 20, 30, 0xF00021), 2),
+        (lambda r: r.dib_stretch_blt(3, 2, 20, 13, 0, 0, 8, 8, 0xCC0020, pixels(8)), 2),
+        (lambda r: r.dib_stretch_blt(23, 2, -20, 13, 0, 0, 8, 8, 0x660046, pixels(8)), 2),
+        (lambda r: r.set_dib_to_device(23, 12, 7, 5, 1, 1, 0, 8, 0, pixels(8)), 2),
+        (lambda r: (r.intersect_clip_rect(3, 2, 30, 20), r.offset_clip_region(3, 4), r.pat_blt(0, 0, 50, 50, 0x42)), 2),
+        (lambda r: (r.exclude_clip_rect(3, 2, 30, 20), r.pat_blt(0, 0, 50, 50, 0x42)), 2),
+        (
+            lambda r: (
+                r.select_clip_region(r.create_region(RegionGeometry(((9, 5, 30, 20), (12, 20, 35, 33))))),
+                r.pat_blt(0, 0, 50, 50, 0x42),
+            ),
+            2,
+        ),
+    ),
+)
+@pytest.mark.parametrize("across", (1, -1))
+def test_a_page_that_runs_leftward_has_each_pixel_in_its_place(across, call, scale):
+    def draw(r):
+        r.set_layout(1)
+        r.set_map_mode(8)
+        r.set_window_extent(50, 50)
+        r.set_viewport_extent(across * scale * 50, 50)
+        r.set_viewport_origin(50 if across < 0 else 0, 0)
+        r.select_object(r.create_pen(0, 0, 0))
+        r.select_object(r.create_brush(0, 0x3060C0, 0))
+        r.save_dc()
+        call(r)
+        r.restore_dc(-1)
+        r.polyline(((3, 40), (30, 45)))
+
+    assert share_that_differs(drawing(draw), extents=(1323, 1323)) == 0
 
 
 @pytest.mark.parametrize("rop", (0xCC0020, 0x330008, 0x660046, 0x8800C6, 0xEE0086, 0xC000CA, 0xB8074A, 0x5A0049))

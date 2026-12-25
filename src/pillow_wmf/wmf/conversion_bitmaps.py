@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from math import ceil
-from operator import ge, lt, xor
+from operator import ge, lt
 from struct import pack, unpack
 
 from PIL import Image, ImageChops
@@ -133,7 +133,7 @@ class Transfers:
             passes = [(SRCCOPY, dark)]
         else:
             # Every operation gives a bit of the paper, its opposite, 0 or 1.
-            kept = bytes(map(xor, dark, light))
+            kept = (int.from_bytes(dark) ^ int.from_bytes(light)).to_bytes(len(dark))
             if call.name == "alpha_blend" and set(kept) - {0, 255}:
                 self._blend(call, corners, (left, top, width, height), dark, light)
                 return
@@ -182,7 +182,7 @@ class Transfers:
             papers = 0, 255, None if ground is None else sampled(ground, whole, self.dc._bounds, *size)
             rows = mixed(*(self._drawn(plain, (0, 0), *size, mapping, rop=None, paper=paper) for paper in papers), size)
             smooth = a["blend"] >> 8 & 1 and size != shown
-            if not smooth or all(pixel >= 0xFF000000 for row in rows for pixel in row):  # Masks aren't smoothed.
+            if not smooth or min(map(min, rows)) >= 0xFF000000:  # Masks aren't smoothed.
                 place = self._place(a)
                 if self._fill_clip(rows, place):
                     return
@@ -198,7 +198,7 @@ class Transfers:
         Only if this gives the same pixels: the edges of a curve would differ at the size of the EMF.
         """
         clip, figures, mode, _ = self.dc.clip_outline
-        colors = {pixel for row in rows for pixel in row}
+        colors = set().union(*rows)
         if clip is not self.dc.state.clip or len(colors) > 1 or not all(pixel >= 0xFF000000 for pixel in colors):
             return False
         left, top, width, height = place.values()
@@ -215,7 +215,7 @@ class Transfers:
     def _write_mixed(self, rows, place, mode=COLORONCOLOR):
         from ..emfplus.dual_bitmaps import color_bitmap, masked_bitmaps  # It imports this package.
 
-        kept = {pixel >> 24 for row in rows for pixel in row}
+        kept = {pixel >> 24 for pixel in set().union(*rows)}
         if kept == {0}:
             return
         form = {"image": True, "compact": True, "exact": True}

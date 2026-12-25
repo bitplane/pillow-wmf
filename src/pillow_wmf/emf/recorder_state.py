@@ -119,6 +119,8 @@ class RecordingState(DrawingState):
     # With ``Recorder``'s ``page_width``: what the window's origin is written with beside its own, and the alignment
     # as it is written.
     mirror_shift: int = 0
+    # The same of the viewport's, while what is drawn counts in edges.
+    edge_shift: int = 0
     written_alignment: int = 0
     # Whether the extents are to be written once drawing has used them: those of a page with a ``stretch``, and of
     # MM_ISOTROPIC. A replay makes the latter square after each record, which turns out otherwise if the window's
