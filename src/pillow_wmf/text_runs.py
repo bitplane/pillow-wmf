@@ -255,7 +255,7 @@ class TextRuns(TextRealization):
             # The glyphs show only within the run's box.
             return replace(
                 layout,
-                glyphs=shown_within(layout.glyphs, (), layout.background, 0),
+                glyphs=self._cut(layout.glyphs, (), layout.background, 0),
                 background=layout.background if self.state.opaque_background else None,
             )
         if not bounded:
@@ -264,17 +264,16 @@ class TextRuns(TextRealization):
         if flipped:
             # Each glyph reflects about its origin, but the run keeps its
             # direction and its cell.
-            glyphs = []
-            for left, top, glyph in layout.glyphs:
-                reflection = glyph.reflected(*(sign < 0 for sign in signs))
-                pen = left - glyph.bearing[0], top - glyph.bearing[1]
-                glyphs.append((pen[0] + reflection.bearing[0], pen[1] + reflection.bearing[1], reflection))
+            glyphs = [(x, y, glyph.reflected(*(sign < 0 for sign in signs))) for x, y, glyph in layout.glyphs]
         baseline = None if request.escapement % 900 else request.escapement // 900 % 2
         return replace(
             layout,
-            glyphs=shown_within(glyphs, layout.glyphs, layout.background, baseline),
+            glyphs=self._cut(glyphs, layout.glyphs, layout.background, baseline),
             background=layout.background if self.state.opaque_background else None,
         )
+
+    def _cut(self, glyphs, *box):
+        return shown_within(glyphs, *box) if self.cutting else tuple(glyphs)
 
     def _turned_raster_text(self, run, language_pack=True):
         """Lay a raster run out upright at its device scale, then turn it about its reference point."""
@@ -398,8 +397,8 @@ class TextRuns(TextRealization):
             left, top = (x + dx + 8) >> 4, (y + dy + 8) >> 4
             if clip is not None:
                 # The copies of one glyph stay one object, which is drawn once in a place.
-                glyph = clipped.setdefault(id(glyph), replace(glyph, clip=clip))
-            placed.append((left + glyph.bearing[0], top + glyph.bearing[1], glyph))
+                glyph = clipped.setdefault(id(glyph), glyph.changed(clip=clip))
+            placed.append((left, top, glyph))
             # Each glyph carries its own rules from its pixel origin.
             for (rx, ry), along, across in rules[index] if rules else ():
                 decorations.append(parallelogram(left * 16 + rx, top * 16 + ry, along, across))
@@ -471,7 +470,7 @@ class TextRuns(TextRealization):
         baseline_axis = 0 if not (b or c) else 1 if not (a or d) else None
         # Another face's glyphs may be taller than the run's cell, and show whole, as upright.
         linked = [glyph for glyph, (drawn, _) in zip(placed.glyphs, letters, strict=True) if drawn is not font]
-        glyphs = shown_within(placed.glyphs, placed.glyphs, pixels(cell), baseline_axis, linked)
+        glyphs = self._cut(placed.glyphs, placed.glyphs, pixels(cell), baseline_axis, linked)
         background = None
         if self.state.opaque_background:
             if self.measuring and (explicit or not extra):

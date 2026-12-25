@@ -5,17 +5,20 @@ as the font is.
 """
 
 from io import BytesIO
+from pathlib import Path
 
 import pytest
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
-from PIL import ImageOps
+from PIL import ImageChops, ImageOps
 
 from pillow_wmf import FontCollection, FontFace, RasterContext, play, wmf
+from pillow_wmf.constants import TA_RTLREADING
 from pillow_wmf.emf import Metafile, fixed
 from pillow_wmf.wmf import variable as wmf_variable
 from pillow_wmf.wmf.conversion_strokes import hairlines
 
+ROOT = Path(__file__).parents[3]
 FAMILY = "Letters"
 LETTERS = "abc xΔДЖқשל\U0001f600"
 LATIN, CYRILLIC, GREEK, HEBREW = (1 << bit for bit in (0, 2, 3, 5))
@@ -67,7 +70,7 @@ def make(script):
     """An EMF with a text in the font of the tests after some records."""
 
     def make(string, *records, after=(), font=None, **fields):
-        chosen = script["font"](face=FAMILY, quality=3, **(font or {}))
+        chosen = script["font"](**{"face": FAMILY, "quality": 3} | (font or {}))
         return Metafile.from_bytes(script["emf"](*chosen, *records, script["words"](string, **fields), *after))
 
     return make
@@ -231,3 +234,25 @@ def test_only_strokes_that_rounding_removes_get_hairlines():
 def test_only_the_reach_of_a_wmf_is_searched_for_thin_strokes():
     wide = [[(-1e9, 2.1), (1e9, 2.1), (1e9, 2.4), (-1e9, 2.4)]]
     assert hairlines(wide, 50) == [[(-49.5625, 2.25), (49.4375, 2.25)]]
+
+
+@pytest.mark.parametrize("escapement", [0, 1800])
+def test_a_background_stays_where_that_of_the_text_was(make, escapement):
+    """A player lays the text of a WMF out anew, and gives a line that goes back another background."""
+    font = FontFace.from_path(ROOT / "test/fonts/layout.ttf")
+    fonts = FontCollection([font])
+    turned = {"face": font.family, "height": -12, "escapement": escapement, "orientation": escapement}
+    metafile = make(
+        "AB ",
+        fixed.SetBkMode(2),
+        fixed.SetBkColor(0x00C0F0),
+        fixed.SetTextAlign(TA_RTLREADING),
+        fixed.SetWorldTransform(0.8660254, 0.5, -0.5, 0.8660254, 60.0, 60.0),
+        x=0,
+        y=0,
+        font=turned,
+        advances=(-6, -7, -8),
+    )
+    converted = wmf.from_emf(metafile, fonts=fonts, embed=False)
+    changed = ImageChops.difference(drawn(converted, fonts), drawn(metafile, fonts)).convert("L")
+    assert sum(changed.histogram()[1:]) < 50  # Of some 220 pixels; the edges lie within one.
