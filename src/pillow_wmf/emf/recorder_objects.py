@@ -29,7 +29,6 @@ from ..dib_header import dib_header
 from ..execution import STOCK_OBJECT_KINDS
 from ..font_requests import STOCK_FONTS
 from ..gdi import Handle, PaletteUpdate
-from ..limits import DEFAULT_MAX_BITMAP_PIXELS
 from ..numeric import int32
 from ..objects import RegionGeometry
 from ..palette import PC_EXPLICIT, LogicalPalette
@@ -194,7 +193,7 @@ class Objects(Regions):
 
     def _other_brush(self, a) -> RecordedObject:
         """What a brush of a bitmap in another format than the display's draws: that of 8 bits, or nothing."""
-        pattern = make_pattern_brush(a, DEFAULT_MAX_BITMAP_PIXELS).pattern
+        pattern = make_pattern_brush(a, self.limits.max_bitmap_pixels).pattern
         if pattern is None:
             # One of 24 bits with DIB_PAL_INDICES doesn't draw either.
             block = dib_header(1, 1, 24, image_size=4), bytes(4)

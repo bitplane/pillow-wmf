@@ -21,6 +21,7 @@ from .recorder import RECORDING_DEVICE, Recorder
 from .transform import frame_fit
 
 if TYPE_CHECKING:
+    from ..limits import Limits
     from ..placement import Placement
     from ..text import FontCollection
     from ..wmf import Metafile as WindowsMetafile
@@ -40,6 +41,7 @@ def from_wmf(
     extents: tuple[int, int] | None = None,
     device: ReferenceDevice = RECORDING_DEVICE,
     fonts: FontCollection | None = None,
+    limits: Limits | None = None,
     as_windows: bool = False,
     omissions: list[Omission] | None = None,
 ) -> Metafile:
@@ -54,9 +56,10 @@ def from_wmf(
 
     ``device`` is the one that the EMF is for. Give the ``fonts`` that the
     picture is to be drawn with, as text is recorded with the places of its
-    letters. An EMF in the comments of the WMF, as ``GetWinMetaFileBits`` puts
-    it there, is returned as it is. Bitmaps and all else that a placeable WMF
-    counts in pixels are as large as in its own picture.
+    letters. The ``limits`` are those that hold for drawing it. An EMF in the
+    comments of the WMF, as ``GetWinMetaFileBits`` puts it there, is returned as
+    it is. Bitmaps and all else that a placeable WMF counts in pixels are as
+    large as in its own picture.
 
     What an EMF cannot hold raises ``UnsupportedOperation``, or, if there is a
     list of ``omissions``, goes into that and is left out. With ``as_windows``
@@ -65,7 +68,7 @@ def from_wmf(
     place of the placeable box, takes only extents above zero in the modes 7 and
     8, or else the size of the device, and leaves out calls that fail.
     """
-    from ..limits import Limits
+    from ..limits import DEFAULT_LIMITS, Limits
     from ..options import check_metafile, check_options
     from ..picture_size import NaturalSize
     from ..wmf import Metafile as WindowsMetafile
@@ -74,7 +77,8 @@ def from_wmf(
     from .conversion_ground import WindowsGround
 
     check_metafile(metafile, WindowsMetafile)
-    check_options(device=device, fonts=fonts, omissions=omissions)
+    check_options(device=device, fonts=fonts, limits=limits, omissions=omissions)
+    limits = DEFAULT_LIMITS if limits is None else limits
     try:
         extents = EXTENTS(extents)
     except (TypeError, ValueError) as error:
@@ -110,6 +114,7 @@ def from_wmf(
 
     width = None if as_windows else max(1, pixels[0])  # Windows mirrors a page at the device's, and loses it.
     recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width)
+    recorder.hold_to(limits)
     recorder.extend_limits(metafile.byte_count)
     frame = None if size is None else (0, 0, *size)
     if frame is not None and not as_windows:
@@ -138,8 +143,8 @@ def from_wmf(
             context.set_map_mode(mode)
             _set_page(context, shown, bounds)
 
-        recorder.ground = WindowsGround(metafile, shown, prepare, fonts=recorder.fonts)
-    playback = Playback(metafile, recorder, strict=omissions is None and not as_windows)
+        recorder.ground = WindowsGround(metafile, shown, prepare, limits=limits, fonts=recorder.fonts)
+    playback = Playback(metafile, recorder, strict=omissions is None and not as_windows, limits=limits)
     play_all(playback, recorder, recorder._state.text_state.font)
     if omissions is not None:
         omissions.extend(playback.omissions.result())

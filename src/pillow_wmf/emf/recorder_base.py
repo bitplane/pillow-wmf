@@ -13,7 +13,7 @@ from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TE
 from ..execution import CREATED_KINDS
 from ..font_requests import FontsWhenNeeded, no_fonts, ready
 from ..gdi import Call, Handle, PreparedCall
-from ..limits import DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_PAINTED_PIXELS
+from ..limits import Limits
 from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, enlarged, rounded
 from ..numeric import float32, trunc_div
 from ..objects import PlayedSource
@@ -146,11 +146,13 @@ class RecorderBase(TraceContext):
         self._state = RecordingState(mapping)
         if device.printer:
             self._state.font_index = STOCK_OBJECT | DEVICE_DEFAULT_FONT
-        # What changing the clip region may cost.
-        self._budget = GeometryBudget.for_picture(
-            *device.pixels, DEFAULT_MAX_GEOMETRY_POINTS, DEFAULT_MAX_BITMAP_PIXELS, DEFAULT_MAX_PAINTED_PIXELS
-        )
+        self.hold_to(self.limits)
         self._turned_pixels = lru_cache(4)(region_pixels)  # A loop often sets the same large clip rectangle again.
+
+    def hold_to(self, limits: Limits) -> None:
+        """Set what a file that is about to be played here may cost."""
+        self.limits = limits
+        self._budget = GeometryBudget.within(limits, *self.device.pixels)  # For changes of the clip region.
 
     @property
     def fonts(self) -> "FontCollection":
