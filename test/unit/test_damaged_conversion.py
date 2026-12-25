@@ -2,13 +2,16 @@
 
 import struct
 from dataclasses import replace
+from fractions import Fraction
 
 import pytest
 
 from pillow_wmf import FormatError, Metafile, emf, emfplus, wmf
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.fixed import CreateBrushIndirect
+from pillow_wmf.emf.player import play
 from pillow_wmf.emf.records import UnknownRecord
+from pillow_wmf.emf.text_fitting import _changes
 from pillow_wmf.emf.variable import Comment
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import TextureBrush
@@ -20,6 +23,7 @@ from pillow_wmf.emfplus.metafile_bitmap import MetafileBitmap
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.regions import Region
 from pillow_wmf.emfplus.single import Matrix
+from pillow_wmf.mapping import enlarged
 from pillow_wmf.playback import PlaybackError
 from pillow_wmf.smoothing import gray_levels
 from pillow_wmf.wmf.conversion_strokes import _straight
@@ -126,3 +130,29 @@ def test_letters_can_be_farther_apart_than_32_bits():
 def test_a_metafile_can_be_placed_endlessly_far():
     endless = Matrix(3e38, 3e38, -3e38, 3e38, 0.0, 0.0)
     assert MetafileBitmap.of(Extent(0.0, 0.0, 9.0, 9.0), endless) is None
+
+
+@pytest.mark.parametrize("mode", (2, 3, 4, 5, 6))
+def test_a_page_in_a_metric_mode_can_be_far_larger_than_the_picture(mode):
+    recorder = wmf.Recorder()
+    recorder.set_map_mode(mode)
+    recorder.rectangle(15, -22, 63, -59)
+    metafile = replace(recorder.metafile(), placeable=wmf.PlaceableHeader(0, 0, 3387, 3387, 1270))
+    emf.from_wmf(metafile, mode=1, extents=(5000, 90000)).to_bytes()
+
+
+@pytest.mark.parametrize("window, viewport", (((3, 1), (2**31 - 1, 9)), ((-(2**31), 7), (9, -(2**31)))))
+def test_the_extents_of_an_enlarged_page_have_32_bits(window, viewport):
+    for extents in enlarged(window, viewport, (5000, Fraction(1, 3))):
+        assert all(side and -(2**31) <= side < 2**31 for side in extents)
+
+
+def test_a_flood_can_fill_an_endless_picture():
+    recorder = emf.Recorder()
+    recorder.ext_flood_fill(5, 5, 0, 0)
+    far = with_header(recorder.metafile(), frame=(-(2**31), -(2**31), 2**31 - 1, 2**31 - 1), millimetres=(1, 1))
+    play(far, emf.Recorder(), strict=False)
+
+
+def test_letters_on_one_spot_need_no_advance_between_them():
+    assert _changes([[1.0, 0.0, 1.0]], [0, 1, 2], [0.0, 0.0, 5.0]) == {}

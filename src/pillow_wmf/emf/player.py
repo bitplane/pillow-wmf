@@ -1178,7 +1178,8 @@ class Playback(Player):
         names = ("m11", "m12", "m21", "m22", "dx", "dy")
         self.invoke(index, kind, "set_world_transform", dict(zip(names, self.transform.fit, strict=True)))
         left, top, right, bottom = frame_pixels(self.metafile.header)
-        box = {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
+        edges = {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
+        box = {name: max(-(2**31), min(edge, 2**31 - 1)) for name, edge in edges.items()}
         self.invoke(index, kind, "intersect_clip_rect", box)
         self.set_transform(index, kind)
         fields = ("x", "y", "color", "mode")
