@@ -6,12 +6,7 @@ from fractions import Fraction
 from math import ceil, cos, floor, isfinite, radians, sin
 
 from ..binary import ResourceLimitError
-from ..constants import (
-    PS_INSIDEFRAME,
-    PS_NULL,
-    PS_SOLID,
-    WINDING,
-)
+from ..constants import PS_INSIDEFRAME, PS_NULL, PS_SOLID, WINDING
 from ..ellipse import BoxFigures
 from ..gdi import Call
 from ..geometry import Curves, DevicePath
@@ -22,9 +17,7 @@ from ..raster_state import RecordedPath
 from . import fixed, variable
 from .bindings import RECORDS
 from .conversion_dashes import dashes
-from .conversion_objects import (
-    NULL_PEN,
-)
+from .conversion_objects import NULL_PEN
 from .conversion_reach import MANY, cut_area, cut_line, end_within_reach, in_parts, reached
 from .conversion_units import FARTHEST
 from .target_objects import NO_PEN, PEN_RECORDS, Objects
