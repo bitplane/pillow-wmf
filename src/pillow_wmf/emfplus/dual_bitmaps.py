@@ -61,11 +61,17 @@ def color_bitmap(rows: Rows, *, image: bool = False) -> BitmapData:
     return _bitmap([[color(pixel) for pixel in row] for row in rows], image)
 
 
-def masked_bitmaps(rows: Rows, *, image: bool = False) -> tuple[BitmapData, BitmapData]:
-    """Where to paint pixels that are not opaque, in white, and their colours, with white where not to."""
+def masked_bitmaps(
+    rows: Rows, *, image: bool = False, start: tuple[int, int] = (0, 0)
+) -> tuple[BitmapData, BitmapData]:
+    """Where to paint pixels that are not opaque, in white, and their colours, with white where not to.
+
+    The dither begins at its column and row ``start``.
+    """
+    column, line = start
     painted = [
-        [pixel >> 24 > limits[x % 16] or pixel >= 0xFF000000 for x, pixel in enumerate(row)]
-        for limits, row in ((FINE_DITHER[y % 16], row) for y, row in enumerate(rows))
+        [pixel >> 24 > limits[x % 16] or pixel >= 0xFF000000 for x, pixel in enumerate(row, column)]
+        for limits, row in ((FINE_DITHER[y % 16], row) for y, row in enumerate(rows, line))
     ]
     color = _color if image else straight
     colors = [
