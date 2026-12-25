@@ -17,6 +17,10 @@ header summarizes the drawing.
 
 The recording DC starts in MM_TEXT and GM_COMPATIBLE on ``device``. Text
 records as EMR_EXTTEXTOUTW, measured with the recorder's fonts.
+
+``Recorder`` is put together from classes for the objects, the text, the
+figures and the bitmaps, each in a module ``recorder_...``. They share the DC
+in ``recorder_base``.
 """
 
 from __future__ import annotations
