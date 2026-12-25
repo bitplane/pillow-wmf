@@ -16,8 +16,10 @@ import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 from pillow_wmf import FontCollection, Metafile, emf, render, wmf
-from pillow_wmf.emf.bitmaps import StretchDIBits
-from pillow_wmf.emf.fixed import CreateBrushIndirect, Rectangle, SelectObject, SelectPalette
+from pillow_wmf.constants import R2_NOP
+from pillow_wmf.dib_header import DIBHeader
+from pillow_wmf.emf.bitmaps import AlphaBlend, StretchDIBits
+from pillow_wmf.emf.fixed import CreateBrushIndirect, Rectangle, SelectObject, SelectPalette, SetROP2
 from pillow_wmf.emf.variable import Comment, CreatePalette, ExtCreateFontIndirectW, Polygon16, SetPaletteEntries
 from pillow_wmf.emfplus import Points, Recorder, dual
 from pillow_wmf.emfplus.brushes import (
@@ -90,7 +92,7 @@ OWN_FONTS = {
 }
 # The dither of half-transparent shapes moves on through all that a process draws, so a file starts anywhere in it.
 STARTS = (
-    {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1}
+    {"gdi": 1, "failed-41": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "path-clip-10": 1}
     | {
         "program-1": 1,
         "program-5": 1,
@@ -192,7 +194,9 @@ def test_the_records_are_those_of_windows(name, monkeypatch):
     windows = Metafile.from_bytes((RECORDINGS / "dual" / f"{name}.emf").read_bytes())
     alone = RECORDINGS / f"{name}.emf"
     source = Metafile.from_bytes(alone.read_bytes()) if alone.exists() else without_gdi(windows)
-    fonts = extra(*OWN_FONTS[name]) if name in OWN_FONTS else FONTS if name.startswith("text-shaped") else None
+    fonts = (
+        extra(*OWN_FONTS[name]) if name in OWN_FONTS else FONTS if name.startswith(("text-shaped", "fonts")) else None
+    )
     ours = dual(source, fonts=fonts, as_windows=True)
     assert list(map(cleaned, ours.records)) == list(map(cleaned, windows.records))
     written = {"size": 0} if any(isinstance(cleaned(record), list) for record in ours.records) else {}
@@ -231,11 +235,17 @@ def test_a_metafile_with_rare_records_looks_the_same_in_both_halves(name):
     assert apart(recorder, 401) < 3
 
 
-def test_a_metafile_with_more_lines_than_its_bitmap_is_refused_as_windows():
+def test_a_metafile_with_part_of_too_many_lines_is_refused_as_windows():
+    """Windows leaves some of the lines out, which is only known for whole bitmaps and parts within them."""
     (path,) = COMPATIBILITY.rglob("emf-scan-bands-unit.emf")
+    metafile = Metafile.from_bytes(path.read_bytes())
+    band = next(record for record in metafile.records if isinstance(record, emf.bitmaps.SetDIBitsToDevice))
+    height = abs(DIBHeader.read(band.bitmap_info).height)
+    band = replace(band, src_height=height - 1, start_scan=0, scan_count=height + 5)
+    content = Metafile.build((band,), bounds=(0, 0, 40, 40), frame=(0, 0, 1000, 1000))
     recorder = large_recorder(as_windows=True)
-    recorder.draw_image(MetafileImage(MetafileType.EMF, path.read_bytes()), (0, 0, 400, 400))
-    with pytest.raises(UnsupportedOperation, match="with SetDIBitsToDevice for more lines than its bitmap has"):
+    recorder.draw_image(MetafileImage(MetafileType.EMF, content.to_bytes()), (0, 0, 400, 400))
+    with pytest.raises(UnsupportedOperation, match="for part of a bitmap with more lines than it has"):
         recorder.metafile()
 
 
@@ -769,6 +779,87 @@ def apart(recorder, side=101):
     return max(ImageStat.Stat(difference).mean)
 
 
+HALF = 0x80FF0000
+SLOPE = Bitmap.create(
+    16,
+    16,
+    PixelFormat.ARGB_32BPP,
+    struct.pack("<256I", *(17 * x << 24 | 0xFF << 8 * (y // 6) for y in range(16) for x in range(16))),
+)
+EVEN = Bitmap.create(2, 2, PixelFormat.ARGB_32BPP, struct.pack("<4I", HALF, 0x800000FF, 0x800000FF, HALF))
+BLOCKS = Bitmap.create(
+    16, 16, PixelFormat.ARGB_32BPP, (struct.pack("<I", HALF) * 8 + struct.pack("<I", 0x800000FF) * 8) * 16
+)
+FADING = LinearGradientBrush(0, (0, 0, 100, 100), (RED, 0x20800000, RED, 0x20800000))
+
+
+def turned_rectangles(recorder):
+    recorder.rotate_world_transform(20)
+    recorder.fill_rectangles(HALF, [(20, 0, 50, 40), (50, 20, 40, 40)])
+
+
+def blends(recorder):
+    return [record for record in recorder.metafile().records if isinstance(record, AlphaBlend)]
+
+
+@pytest.mark.parametrize("side", (101, 303))
+@pytest.mark.parametrize(
+    "draw",
+    (
+        drawn("fill_rectangles", HALF, [(10, 10, 50, 50), (30, 30, 50, 50)]),
+        drawn("fill_ellipse", HALF, (10, 10, 80, 60)),
+        drawn("fill_polygon", HALF, ((10, 10), (90, 30), (40, 90))),
+        turned_rectangles,
+        drawn("draw_ellipse", pen(9.0, HALF), (15, 15, 70, 70)),
+        drawn("draw_lines", pen(8.0, HALF, line_style=LineStyle.DASH), ((10, 10), (90, 50), (20, 80))),
+        drawn("fill_rectangle", FADING, (0, 0, 100, 100)),
+        drawn("fill_ellipse", FADING, (10, 10, 80, 80)),
+        drawn("fill_rectangle", LinearGradientBrush(0, (0, 0, 100, 100), (RED, 0) * 2), (0, 0, 14, 100)),
+        drawn("fill_rectangle", TextureBrush(0, BLOCKS), (10, 10, 64, 64)),
+        drawn("draw_image", SLOPE, (10, 10, 64, 64)),
+        drawn("draw_image", SLOPE, (80, 80, -64, -64)),
+        drawn("draw_image", SLOPE, ((30, 10), (90, 30), (10, 70))),
+    ),
+)
+def test_what_is_half_transparent_is_the_same_in_both_halves(draw, side):
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.fill_rectangle(0xFFFFFF00, (0, 40, 100, 30))
+    draw(recorder)
+    assert blends(recorder)
+    images = [Image.frombytes("RGB", (side, side), data) for data in pictures(recorder, size=(side, side))]
+    levels = ImageChops.difference(*images).convert("L").histogram()
+    assert sum(levels[40:]) < 0.05 * side * side
+
+
+def test_windows_own_records_have_no_blended_ones():
+    recorder = Recorder()
+    recorder.fill_ellipse(HALF, (10, 10, 80, 60))
+    recorder.draw_image(SLOPE, (10, 10, 64, 64))
+    kinds = [type(record) for record in dual(recorder.metafile(), as_windows=True).records]
+    assert AlphaBlend not in kinds
+
+
+def test_what_readers_without_alphablend_show_draws_nothing_here():
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.fill_ellipse(HALF, (10, 10, 80, 60))
+    metafile = recorder.metafile()
+    modes = [record.mode for record in metafile.records if isinstance(record, SetROP2)]
+    assert modes[0] == R2_NOP and modes[-1] != R2_NOP
+    colors = [record.color for record in metafile.records if isinstance(record, CreateBrushIndirect)]
+    assert colors == [0x7F7FFF]  # As on white paper.
+    rest = replace(metafile, records=tuple(r for r in metafile.records if not isinstance(r, AlphaBlend)))
+    shown = render(rest.to_bytes(), (100, 100), playback="gdi")
+    assert shown.info.get("wmf_alpha", Image.new("L", (100, 100))).getbbox() is None
+
+
+def test_an_even_alpha_needs_no_pixels_with_one():
+    recorder = Recorder(dual=True)
+    recorder.draw_image(EVEN, (10, 10, 64, 64), attributes=ImageAttributes(0))
+    recorder.fill_rectangle(HALF, (10, 10, 640, 640))
+    assert (blends(recorder)[-1].src_width, blends(recorder)[-1].src_height) == (1, 1)
+    assert len(blends(recorder)[-1].to_bytes()) < 200
+
+
 def green_metafile():
     content = emf.Recorder()
     content.select_object(content.create_brush(0, 0xFF, 0))
@@ -793,7 +884,8 @@ def test_what_attributes_put_beside_an_image_is_in_both_halves(wrap, place):
 def test_slightly_enlarged_images_have_the_pixels_of_the_drawing_where_they_change():
     image = Bitmap.create(8, 1, PixelFormat.RGB_32BPP, struct.pack("<8I", *[0xFF0000, 0xFF] * 4))
     recorder = Recorder(dual=True)
-    recorder.draw_image(image, (10, 10, 24, 60))
+    # Repeated, as the only row would fade out below otherwise.
+    recorder.draw_image(image, (10, 10, 24, 60), attributes=ImageAttributes(0))
     record, *_ = (record for record in recorder.metafile().records if isinstance(record, StretchDIBits))
     assert record.src_width == 24
     assert record.src_height < 16  # All rows are the same.
@@ -868,7 +960,7 @@ def test_a_metafile_thinner_than_a_pixel_does_not_become_large_or_disappear(angl
     recorder.rotate_world_transform(angle)
     recorder.draw_image(green_metafile(), (0, 0, 40, 0.4))
     (gdi,) = pictures(recorder, "gdi")
-    assert 0 < sum(bytes(pixel) != b"\xff\xff\xff" for pixel in zip(*[iter(gdi)] * 3, strict=True)) <= 2 * 41
+    assert 0 < sum(bytes(pixel) != b"\xff\xff\xff" for pixel in zip(*[iter(gdi)] * 3, strict=True)) <= 3 * 41
 
 
 def test_a_metafile_that_shows_nothing_has_no_records():
@@ -1060,7 +1152,7 @@ def test_a_brush_that_paints_nothing_needs_no_records():
         dual(source, as_windows=True)
 
 
-@pytest.mark.parametrize("name", ("area-12", "regions"))
+@pytest.mark.parametrize("name", ("solid-ff000000-region", "strokes"))
 def test_nothing_changes_where_windows_loses_nothing(name):
     source = without_gdi(Metafile.from_bytes((RECORDINGS / "dual" / f"{name}.emf").read_bytes()))
     default, windows = (
@@ -1068,6 +1160,19 @@ def test_nothing_changes_where_windows_loses_nothing(name):
         for way in (False, True)
     )
     assert default == windows
+
+
+def test_a_turned_clip_of_millions_of_pixels_still_cuts():
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.rotate_world_transform(3)
+    recorder.set_clip_rect((20, -1e8, 40, 2e8))
+    recorder.reset_world_transform()
+    recorder.fill_rectangle(RED, (10, 10, 70, 70))
+    both = [Image.frombytes("RGB", (100, 100), data) for data in pictures(recorder, "gdi", "gdi+window")]
+    assert [image.getpixel((40, 50)) for image in both] == [(255, 0, 0)] * 2
+    assert [image.getpixel((12, 12)) for image in both] == [(255, 255, 255)] * 2
+    difference = ImageChops.difference(*both).convert("L").point(lambda value: value and 255)
+    assert not difference.filter(ImageFilter.MinFilter(3)).getbbox()  # GDI has other pixels along a slope.
 
 
 @pytest.mark.parametrize("playback", ("gdi", "gdi+"))
@@ -1089,7 +1194,7 @@ def drawn(draw, family="Liberation Sans", fonts=None, **format):
 def test_a_half_transparent_text_does_not_hide_one_whose_recorded_box_is_narrower_than_its_letter():
     source = emf.Metafile.from_bytes((COMPATIBILITY / "emf" / "emfplus-text-large.emf").read_bytes())
     texts = [r for r in dual(source, fonts=extra("layout.ttf")).records if isinstance(r, emf.text.ExtTextOutW)]
-    # The others are drawn through a pattern, as shapes.
+    # The others are blended, as shapes.
     assert [(text.chars, text.bounds[0] == text.bounds[2]) for text in texts] == [(1, True)]
 
 

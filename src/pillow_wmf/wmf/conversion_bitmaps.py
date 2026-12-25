@@ -39,6 +39,7 @@ DITHER_SIZE = 65, 65  # Of the table that Windows dithers colours by as it adjus
 SRCAND = 0x008800C6
 SRCINVERT = 0x00660046
 SRCPAINT = 0x00EE0086
+NO_CHANGE = 0xAA  # The ROP3 that leaves what is there.
 MASK = 0x00FF0000  # MaskBlt's operation that draws the mask: white where it is set, black elsewhere.
 
 
@@ -62,6 +63,8 @@ class Transfers:
             return
         both = _both(a.get("rop", 0))
         drawing = both if a.get("mask") else both[:1]
+        if not self.dc.as_windows and all(rop >> 16 == NO_CHANGE for rop in drawing):
+            return
         if not self.dc.as_windows and self.dc.state.brush.style == BS_NULL and any(map(uses_brush, drawing)):
             return
         if not self.dc.as_windows and self._needs_picture(call):
@@ -199,6 +202,8 @@ class Transfers:
         if kept == {255}:
             passes = [(SRCCOPY, color_bitmap(rows, image=True, exact=True))]
         else:
+            if kept - {0, 255}:
+                self.dc.lose("What is below this picture isn't known, and a WMF has none that lets it shine through")
             passes = zip((SRCPAINT, SRCAND), masked_bitmaps(rows, image=True, exact=True), strict=True)
         self.dc.write(fixed.SaveDC())
         self.dc.write(fixed.SetStretchBltMode(mode))

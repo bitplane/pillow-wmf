@@ -173,6 +173,20 @@ def _cut(points: Polygon) -> Polygon:
     return [*kept, first, last]
 
 
+def _joined(outline: Polygon) -> Polygon:
+    """A closed outline without the points on straight lines. Only a slope that it begins with stays apart."""
+    points = [point for point, _ in groupby(outline)]
+    if len(points) > 1 and points[0] == points[-1]:
+        points.pop()
+    return [
+        (x, y)
+        for i, ((x0, y0), (x, y), (x1, y1)) in enumerate(
+            zip(points[-1:] + points[:-1], points, points[1:] + points[:1], strict=True)
+        )
+        if (x - x0) * (y1 - y) != (x1 - x) * (y - y0) or i == 1 and x0 != x and y0 != y
+    ]
+
+
 def _turned(figures: list[Polygon]) -> list[Polygon]:
     """Reverse holes, for the winding rule. GDI+ finds them by the boxes around the figures.
 
@@ -209,5 +223,5 @@ def pixel_outlines(spans: Iterable[Span], *, winding: bool = True) -> list[Polyg
     if tracer.rectangle:
         (top, (left, right)), bottom = tracer.rows[0], tracer.rows[-1][0] + 1
         return [[(left, top), (right, top), (right, bottom), (left, bottom)]]
-    figures = [_cut(outline) for outline in tracer.outlines()]
+    figures = [_joined(_cut(outline)) for outline in tracer.outlines()]
     return _turned(figures) if winding else figures

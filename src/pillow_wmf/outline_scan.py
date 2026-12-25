@@ -1,5 +1,6 @@
 """The font driver's scan converter: outlines as rows of whole or sampled pixels."""
 
+from bisect import bisect_right
 from collections import defaultdict
 from fractions import Fraction
 from functools import cache, lru_cache, partial
@@ -613,21 +614,21 @@ def _by_orientation(contours, closed):
 
 
 def _centres(segments, unit, *, closed, alternate=False):
-    """The pixels whose centres are inside ``segments``, or on them if they are ``closed``."""
+    """The pixels whose centres are inside ``segments``, or on them if they are ``closed``: the columns by row."""
     half, whole = 32 * unit, 64 * unit
-    covered = set()
+    covered = defaultdict(set)
     # Exact edge centres are owned according to orientation, even on an edge
     # inside another contour. Record them independently of the winding spans.
-    mark_edge = covered.add if closed else covered.discard
+    mark = set.update if closed else set.difference_update
     for row, crossings in _crossings_by_line(segments, 1, unit).items():
         for start, end in _spans(crossings, alternate):
             first = (start - half) // whole + 1
             stop = -((half - end) // whole)
-            covered.update((column, row) for column in range(first, stop))
+            covered[row].update(range(first, stop))
         for position, _ in crossings:
             column, remainder = divmod(position - half, whole)
             if remainder == 0:
-                mark_edge((column, row))
+                mark(covered[row], (column,))
 
     # Crossings use half-open edges and skip horizontals. Include every
     # centre-aligned vertex and the full width of each horizontal edge.
@@ -635,8 +636,7 @@ def _centres(segments, unit, *, closed, alternate=False):
         row, remainder = divmod(y - half, whole)
         if remainder == 0:
             left, right = sorted((x, next_x)) if y == next_y else (x, x)
-            for column in range(-((half - left) // whole), (right - half) // whole + 1):
-                mark_edge((column, row))
+            mark(covered[row], range(-((half - left) // whole), (right - half) // whole + 1))
     return covered
 
 
@@ -657,7 +657,8 @@ def _without_edges(covered, segments, unit):
             take = min(EDGE_UPRIGHT + Fraction(abs(next_x - x), abs(next_y - y)), EDGE_MOST)
             for row, ((position, _),) in _crossings_by_line([segment], 1, unit).items():
                 takes[row, position] = max(take, takes.get((row, position), 0))
-    before, covered = covered, set(covered)
+    before = {(column, row) for row, columns in covered.items() for column in columns}
+    covered = set(before)
     for row, crossings in rows.items():
         for start, end in _spans(crossings):
             first, stop = (start - half) // whole + 1, -((half - end) // whole)
@@ -674,10 +675,18 @@ def _without_edges(covered, segments, unit):
             held = {(column, row) for row in range(first - 1, stop + 1)} & before
             if end - start < UPRIGHT * whole and held and not held & covered:
                 covered.add((column, floor((start + end) / (2 * whole))))
-    return covered
+    result = defaultdict(set)
+    for column, row in covered:
+        result[row].add(column)
+    return result
 
 
-def scan_outline(
+def scan_outline(contours, **control):
+    """The pixels of ``scan_rows``, as pairs of a column and a row."""
+    return {(column, row) for row, columns in scan_rows(contours, **control).items() for column in columns}
+
+
+def scan_rows(
     contours,
     *,
     closed,
@@ -694,7 +703,9 @@ def scan_outline(
     halved=True,
     room=(0, 0),
 ):
-    """Pixels a TrueType outline of 26.6 device points covers, y down; its contours are as in ``turning_arcs``.
+    """The columns of the pixels in each row that a TrueType outline of 26.6 device points covers, y down.
+
+    Its contours are as in ``turning_arcs``.
 
     A pixel is covered when its centre lies inside the outline by the nonzero
     rule. A centre exactly on the outline is covered when ``closed`` (the
@@ -723,20 +734,25 @@ def scan_outline(
     """
     points = points or getattr(contours, "points", ())
     if touched:
-        return {(column, row) for row, start, stop in touched_runs(contours, scale) for column in range(start, stop)}
+        covered = defaultdict(set)
+        for row, start, stop in touched_runs(contours, scale):
+            covered[row].update(range(start, stop))
+        return covered
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
     segments = _segments(contours)
     if not segments:
-        return set()
+        return {}
     xs = [p[0] for p, *_ in segments]
     ys = [p[1] for p, *_ in segments]
     columns = range(min(xs) // whole - 1, max(xs) // whole + 2)
     rows = range(min(ys) // whole - 1, max(ys) // whole + 2)
     charge_painting(len(rows) * len(segments) // 4)
-    covered = set()
+    covered = defaultdict(set)
     for part, way in _by_orientation(contours, closed) if oriented else [(contours, closed)]:
-        covered |= _centres(segments if part is contours else _segments(part), unit, closed=way, alternate=alternate)
+        inside = _centres(segments if part is contours else _segments(part), unit, closed=way, alternate=alternate)
+        for row, found in inside.items():
+            covered[row] |= found
     if thin:
         covered = _without_edges(covered, segments, unit)
     if not dropout:
@@ -836,14 +852,14 @@ def scan_outline(
             first = after(start, end)
             if first is None or not stubs and stub(1, row, first):
                 continue
-            if not covered & {(first - 1, row), (first, row)}:
+            if covered[row].isdisjoint((first - 1, first)):
                 chosen = first if smart and beyond(1, row, start, end, first) > 0 else first - 1
                 if chosen < left:
                     chosen = first if room[0] >= 0 else None
                 elif chosen > right:
                     chosen = first - 1 if room[0] <= 0 else None
                 if chosen is not None:
-                    covered.add((chosen, row))
+                    covered[row].add(chosen)
     for column in columns:
         for start, end in sorted(
             _dropout_spans(whole * column + half, 0, *lines[0], column, closed=closed, alternate=alternate)
@@ -851,14 +867,14 @@ def scan_outline(
             first = after(start, end)
             if first is None or not stubs and stub(0, column, first):
                 continue
-            if not covered & {(column, first - 1), (column, first)}:
+            if column not in covered[first - 1] and column not in covered[first]:
                 chosen = first - 1 if smart is True and beyond(0, column, start, end, first) < 0 else first
                 if chosen < top:
                     chosen = first if room[1] >= 0 else None
                 elif chosen > bottom:
                     chosen = first - 1 if room[1] <= 0 else None
                 if chosen is not None:
-                    covered.add((column, chosen))
+                    covered[chosen].add(column)
     return covered
 
 
@@ -961,20 +977,16 @@ def covered_runs(contours, *, closed, oriented=False, dropout=True, touched=Fals
             return _merged(pieces)
         ((contours, closed),) = parts
     if dropout or not closed:
-        # Sorting the pixels themselves would take most of the time of a large glyph.
-        columns = defaultdict(list)
-        for column, row in scan_outline(
-            contours, closed=closed, oriented=oriented, dropout=dropout, scale=scale, **control
-        ):
-            columns[row].append(column)
+        rows = scan_rows(contours, closed=closed, oriented=oriented, dropout=dropout, scale=scale, **control)
         runs = []
-        for row in sorted(columns):
-            for column in sorted(columns[row]):
-                if runs and runs[-1][0] == row and runs[-1][2] == column:
-                    runs[-1][2] += 1
-                else:
-                    runs.append([row, column, column + 1])
-        return [tuple(run) for run in runs]
+        for row in sorted(rows):
+            found, at = sorted(rows[row]), 0
+            while at < len(found):
+                # Along a run a column is as far ahead of its place in the row.
+                start = found[at]
+                at = bisect_right(range(len(found)), start - at, at, key=lambda place: found[place] - place)  # noqa: B023
+                runs.append((row, start, found[at - 1] + 1))
+        return runs
     contours, unit = _integral(contours, scale)
     half, whole = 32 * unit, 64 * unit
     segments = _segments(contours)

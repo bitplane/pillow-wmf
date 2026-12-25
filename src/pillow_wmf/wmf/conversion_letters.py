@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from itertools import groupby
-from math import ceil, hypot
+from math import ceil, floor, hypot
 
 from ..bidi import combining, reorders
 from ..bitmap_font import SYMBOL_CHARSET, font_codepage
@@ -12,10 +12,12 @@ from ..complex_text import _whole
 from ..constants import (
     BS_SOLID,
     ETO_CLIPPED,
+    ETO_IGNORELANGUAGE,
     ETO_OPAQUE,
     ETO_PDY,
     ETO_RTLREADING,
     GM_COMPATIBLE,
+    PS_SOLID,
     R2_COPYPEN,
     TA_BASELINE,
     TA_CENTER,
@@ -37,7 +39,8 @@ from ..text_layout import TextLayout
 from ..text_preparation import text_path_figures
 from . import fixed, variable
 from .conversion_objects import NULL_PEN
-from .conversion_reach import area_within
+from .conversion_reach import area_within, reached
+from .conversion_strokes import hairlines
 
 SHIFTJIS_CHARSET = 128
 # The ideographs of all are in the code page of the first, so that texts beside each other get one font.
@@ -150,9 +153,6 @@ class Letters:
         if figures is None or not all(figure.closed for figure in figures):
             return None  # Of a raster font, or the strokes of a vector font.
         outlines = _polygons([place(x / 16, y / 16) for x, y in figure.vertices] for figure in figures)
-        missing = "".join(letter for letter in run.text if not _has(face, letter))
-        if missing and not all(glyph.index for _, _, glyph in layout.glyphs):
-            self.dc.lose(f"The font has no {ascii(missing)}, which another may have")
         return replace(run, outlines=outlines)
 
     def _enlarged(self, run, form, options):
@@ -171,7 +171,7 @@ class Letters:
             "text": UnicodeText(run.text),
             "x": 0,
             "y": 0,
-            "options": options & (ETO_PDY | ETO_RTLREADING if run.charset is None else ETO_RTLREADING),
+            "options": options & (ETO_RTLREADING | (ETO_PDY | ETO_IGNORELANGUAGE if run.charset is None else 0)),
             "rectangle": None,
             "advances": run.advances if run.charset is None else None,
         }
@@ -283,11 +283,14 @@ class Letters:
             dc.write(fixed.IntersectClipRect(bottom=bottom, right=right, top=top, left=left))
         dc._pen = pen
         if outlines:
-            self.fill(outlines, dc.state.text_color)
+            self.fill(outlines, dc.state.text_color, thin=True)
         dc.write(fixed.RestoreDC(-1))
 
-    def fill(self, polygons, color):
-        """Fill polygons as text is drawn, with no regard to the brush and the operation of the moment."""
+    def fill(self, polygons, color, *, thin=False):
+        """Fill polygons as text is drawn, with no regard to the brush and the operation of the moment.
+
+        With ``thin``, strokes between two pixels have one of them, as those of letters do.
+        """
         dc = self.dc
         dc.write(fixed.SaveDC())
         brush = fixed.CreateBrushIndirect(BS_SOLID, colorref(color), 0)
@@ -297,8 +300,32 @@ class Letters:
         dc.write(fixed.SetROP2(R2_COPYPEN))
         with dc.own_objects():
             dc._polygons(polygons)
+        lines = self._hairlines(polygons) if thin else ()
+        if any(len(line) > 1 for line in lines):
+            pen = fixed.CreatePenIndirect(PS_SOLID, 0, 0, colorref(color))
+            dc.write(fixed.SelectObject(dc.slots.make("strokes", pen)))
+        for line in lines:
+            if len(line) > 1:
+                dc.write(variable.Polyline((*line, *line[-2::-1])))  # Back, as a line has no last pixel.
+            else:
+                ((x, y),) = line
+                dc.write(fixed.SetPixel(colorref(color), y=y, x=x))
         dc.write(fixed.RestoreDC(-1))
         dc.slots.delete("letters")
+        dc.slots.delete_all("strokes")
+
+    def _hairlines(self, polygons):
+        """Lines through what a player leaves out of thin strokes at the size of the picture, in units."""
+        units = self.dc.units
+        if units.page is not None:
+            pixels = [[(x / 16, y / 16) for x, y in units.page.fixed_points(polygon)] for polygon in polygons]
+        else:  # GDI rounds to sixteenths.
+            scale = units.fineness
+            pixels = [
+                [tuple(floor(v * 16 / scale + 0.5) / 16 for v in point) for point in polygon] for polygon in polygons
+            ]
+        lines = ([whole_point(units.exact(point)) for point in line] for line in hairlines(pixels))
+        return [line for line in lines if reached(*line)]
 
 
 def codepage(charset):

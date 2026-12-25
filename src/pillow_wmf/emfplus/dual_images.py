@@ -9,7 +9,7 @@ from .areas import Box
 from .clipping import Combined, Figures, Shape, Tree, mapped_rectangle, moved_rectangle
 from .constants import InterpolationMode, PathPointFlag, RegionNodeType, WrapMode
 from .coordinates import SHIFTED, Coordinates
-from .dual_bitmaps import Rows, straight
+from .dual_bitmaps import Rows, mapped, opaque, straight
 from .encodings import PathTypes, Points
 from .image_drawing import draw_image
 from .image_geometry import Extent
@@ -69,7 +69,9 @@ class _Cells:
         self.rows[y][x : x + len(pixels) // 4] = unpack(f"<{len(pixels) // 4}I", pixels)
 
     def straight_rows(self) -> Rows:
-        return [tuple(pixel & 0xFF000000 | straight(pixel) for pixel in row) for row in self.rows]
+        if opaque(self.rows):
+            return self.rows
+        return mapped(lambda pixel: pixel & 0xFF000000 | straight(pixel), self.rows)
 
 
 def _enlarged(first: float, second: float) -> float:
@@ -101,7 +103,13 @@ def turned_rows(
     right, bottom = (max(axis) for axis in zip(*corners, strict=True))
     cells = _Cells(rounded(right - left) + 1, rounded(bottom - top) + 1)
     move = 0.5 if pixel_offset in SHIFTED else 0.0
-    first, second, _, last = ((x - left - move, y - top - move) for x, y in corners)
+    first, second, _, last = corners
+    # GDI+ moves the image to its place and back, in single precision.
+    places = Matrix(small.m11, small.m12, small.m21, small.m22, matrix.dx, matrix.dy).transform(area.corners)
+    moved = (
+        sub(sub(at, min(axis)), move)
+        for at, axis in zip((matrix.dx, matrix.dy), zip(*places, strict=True), strict=True)
+    )
     # GDI+ mirrors the image beyond its edges, whatever the attributes say.
     attributes = replace(attributes or ImageAttributes(WrapMode.CLAMP), wrap_mode=WrapMode.TILE_FLIP_XY)
     draw_image(
@@ -109,6 +117,7 @@ def turned_rows(
         image,
         area,
         (first, second, last),
+        world_to_device=Matrix(1.0, 0.0, 0.0, 1.0, *moved),
         interpolation=InterpolationMode.BILINEAR,
         attributes=attributes,
         pixel_offset=pixel_offset,

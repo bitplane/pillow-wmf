@@ -11,7 +11,7 @@ from ..bitmap import RGBBitmap
 from ..halftone import classify_content
 from ..objects import BitmapData
 from .areas import Box
-from .dual_bitmaps import Rows, color_bitmap, masked_bitmaps, straight
+from .dual_bitmaps import Rows, alpha_image, bitmap_of, color_bitmap, colors_of, mapped, masks_of, multiplied, rgb_image
 
 # How many target pixels a stored one may stand for in each direction.
 REDUCTIONS = 16, 12, 8, 6, 5, 4, 3, 2, 1.5, 1.25
@@ -25,23 +25,16 @@ AVERAGE, MOST, SHARE = 2, 10, 0.03
 DETAIL, SEEN, PART = 4, 32, 0.25
 
 
-def color_image(rows: Rows, *, image: bool) -> Image.Image:
-    """The colours of pixels, premultiplied except for those of an image."""
-    if not image:
-        rows = [tuple(map(straight, row)) for row in rows]
-    size = len(rows[0]), len(rows)
-    return Image.frombytes("RGB", size, b"".join(pack(f"<{size[0]}I", *row) for row in rows), "raw", "BGRX")
-
-
-def reduced(colors: Image.Image, shown: Image.Image | None = None) -> Image.Image | None:
+def reduced(colors: Image.Image, shown: Image.Image | None = None, *, repeated: bool = False) -> Image.Image | None:
     """The fewest pixels that look the same once stretched, None if those are too many.
 
-    What is not ``shown`` may have any colour.
+    What is not ``shown`` may have any colour. AlphaBlend only has its pixels ``repeated``: for that, the colours of
+    an image in mode RGBa have their alpha multiplied in, which has to look the same, too.
     """
     if shown is not None:
         colors = colors.copy()
         colors.putalpha(shown)
-    result, wanted = None, colors.convert("RGB")
+    result, wanted = None, _seen(colors)
     size = colors.size
     for axes in ((0, 1), (0,), (1,)):  # Both, and then more in only one.
         for reduction in REDUCTIONS:
@@ -54,14 +47,27 @@ def reduced(colors: Image.Image, shown: Image.Image | None = None) -> Image.Imag
             small = colors.resize(fewer, Image.Resampling.BOX)
             if shown is not None:
                 small = _filled(small)
-            if _alike(_enlarged(small, colors.size), wanted, shown):
+            if all(
+                _alike(_enlarged(one, colors.size, repeated), other, shown)
+                for one, other in zip(_seen(small), wanted, strict=True)
+            ):
                 size, result = fewer, small
                 break
     return result
 
 
-def _enlarged(small: Image.Image, size: tuple[int, int]) -> Image.Image:
+def _seen(image: Image.Image) -> list[Image.Image]:
+    """The colours, and apart from them the alpha that is multiplied into them."""
+    if image.mode != "RGBa":
+        return [image.convert("RGB")]
+    red, green, blue, alpha = image.split()
+    return [Image.merge("RGB", (red, green, blue)), Image.merge("RGB", (alpha, alpha, alpha))]
+
+
+def _enlarged(small: Image.Image, size: tuple[int, int], repeated: bool) -> Image.Image:
     """About what GDI makes of an image. It repeats the pixels of small ones and of some with few colours."""
+    if repeated:
+        return small.resize(size, Image.Resampling.NEAREST)
     content = classify_content(RGBBitmap(*small.size, small.tobytes()), 0, 0, *small.size)
     return small.resize(size, Image.Resampling.NEAREST if content.replicate else Image.Resampling.BILINEAR)
 
@@ -109,19 +115,55 @@ class Pixels:
     colors: BitmapData
     mask: BitmapData | None = None  # White for what is painted, unless that is all.
     beyond: bool = False  # Whether what the mask leaves out has colours, too, rather than white.
-    alpha: int | None = None  # That of all, unless they are opaque.
+    blended: bool = False  # Whether AlphaBlend draws them, by the alpha of all or else of each.
+    alpha: int | None = None  # That of all.
+
+
+def half_transparent(alphas: Image.Image) -> bool:
+    """Whether that is much of what is painted, and not only smoothed edges."""
+    levels = alphas.histogram()
+    return sum(levels[4:NEARLY]) * 4 > sum(levels[NEARLY:])
+
+
+def blended(rows: Rows, place: tuple[int, int], *, image: bool) -> tuple[tuple[int, int], BitmapData, int | None]:
+    """Pixels for AlphaBlend, no more than those of their place: the size, the bitmap, and the alpha if all have one."""
+    size = len(rows[0]), len(rows)
+    low, high = alpha_image(rows).getextrema()
+    fewer = tuple(map(min, size, place))
+    if high - low < 4:
+        rows = colors_of(rows, image=image)
+        colors, small = bitmap_of(rows, image=image), rgb_image(rows)
+    else:
+        colors, small = None, _multiplied_image(mapped(multiplied, rows) if image else rows)
+    if fewer != size:
+        small, size, colors = small.resize(fewer, Image.Resampling.BOX), fewer, None
+    if size[0] * size[1] >= SMALL:
+        less = reduced(small, repeated=True)
+        if less is not None and (colors is None or 3 * less.width * less.height < len(colors.data)):
+            small, size, colors = less, less.size, None
+    if small.mode == "RGB":
+        return size, colors or smooth_bitmap(small), high
+    header = pack("<IiiHHIIiiII", 40, *size, 1, 32, 0, 0, 0, 0, 0, 0)
+    return size, BitmapData("dib", header + small.tobytes("raw", "BGRa", 0, -1)), None
+
+
+def _multiplied_image(rows: Rows) -> Image.Image:
+    size = len(rows[0]), len(rows)
+    return Image.frombytes("RGBa", size, b"".join(pack(f"<{size[0]}I", *row) for row in rows), "raw", "BGRa")
 
 
 def pixel_parts(rows: Rows, *, image: bool) -> Iterator[Pixels]:
     """Pixels without the empty ones around them, and apart from them those at the edges that are not opaque."""
-    size = width, height = len(rows[0]), len(rows)
-    alphas = Image.frombytes("L", size, bytes(pixel >> 24 for row in rows for pixel in row))
-    low, high = alphas.getextrema()
-    if image and high - low < 4 and low < NEARLY:
-        yield Pixels(0, 0, width, height, *_stretched(rows, image), alpha=high)
-        return
+    alphas = alpha_image(rows)
     if (box := alphas.getbbox()) is None:
         return
+    if half_transparent(alphas):
+        left, top, right, bottom = box
+        place = right - left, bottom - top
+        size, colors, alpha = blended([row[left:right] for row in rows[top:bottom]], place, image=image)
+        yield Pixels(left, top, *place, size, colors, blended=True, alpha=alpha)
+        return
+    rows = colors_of(rows, image=image)
     solid = alphas.point(lambda alpha: 255 * (alpha >= (NEARLY if image else 255)))
     core = _core(solid, box)
     if core is None:
@@ -168,25 +210,26 @@ def _masked(rows: Rows, alphas: Image.Image, box: Box, image: bool) -> Pixels:
     left, top, right, bottom = box
     rows = [row[left:right] for row in rows[top:bottom]]
     size = right - left, bottom - top
-    mask, colors = masked_bitmaps(rows, image=image, start=(left % 16, top % 16), compact=True)
-    smooth = _reduced_bitmap(rows, alphas.crop(box).point(lambda alpha: 255 * (alpha > 0)), image)
+    alphas = alphas.crop(box)
+    mask, colors = masks_of(rows, alphas, image=image, start=(left % 16, top % 16), compact=True)
+    smooth = _reduced_bitmap(rows, alphas.point(lambda alpha: 255 * (alpha > 0)))
     if smooth and 2 * len(smooth[1].data) < len(colors.data):
         return Pixels(left, top, *size, *smooth, mask, beyond=True)
     return Pixels(left, top, *size, size, colors, mask)
 
 
 def _stretched(rows: Rows, image: bool) -> tuple[tuple[int, int], BitmapData]:
-    colors = color_bitmap(rows, image=image, compact=True)
-    smooth = _reduced_bitmap(rows, None, image)
+    colors = bitmap_of(rows, image=image, compact=True)
+    smooth = _reduced_bitmap(rows, None)
     if smooth and len(smooth[1].data) < len(colors.data):
         return smooth
     return (len(rows[0]), len(rows)), colors
 
 
-def _reduced_bitmap(rows: Rows, shown: Image.Image | None, image: bool) -> tuple[tuple[int, int], BitmapData] | None:
+def _reduced_bitmap(rows: Rows, shown: Image.Image | None) -> tuple[tuple[int, int], BitmapData] | None:
     if len(rows) * len(rows[0]) < SMALL:
         return None
-    small = reduced(color_image(rows, image=image), shown)
+    small = reduced(rgb_image(rows), shown)
     if small is None:
         return None
     if shown is not None and small.width * small.height * FINE > len(rows) * len(rows[0]):
