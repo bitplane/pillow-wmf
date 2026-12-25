@@ -28,8 +28,10 @@ from fractions import Fraction
 from functools import lru_cache
 from math import isfinite
 
+from PIL import Image
+
 from ..bitmap import RejectedBitmap, read_dib, read_pattern_dib
-from ..bitmap16 import monochrome_layout, read_bitmap16
+from ..bitmap16 import Bitmap16Layout, monochrome_layout, read_bitmap16
 from ..budget import GeometryBudget
 from ..clip import ClipRegion, PolygonRegion, Region, RegionMask, outline_region, region_outlines, too_far
 from ..constants import (
@@ -64,16 +66,24 @@ from ..constants import (
     TA_CENTER,
     TA_RTLREADING,
 )
-from ..dib_header import DIBHeader
+from ..dib_header import DIBHeader, dib_header
 from ..ellipse import BoxFigures, advanced_arc, angle_arc_figure, circle_box
 from ..execution import CREATED_KINDS, STOCK_OBJECT_KINDS
-from ..gdi import Call, Handle, InvalidOperation
+from ..gdi import Call, Handle, InvalidOperation, UnsupportedOperation
 from ..limits import (
     DEFAULT_MAX_BITMAP_PIXELS,
     DEFAULT_MAX_GEOMETRY_POINTS,
     DEFAULT_MAX_PAINTED_PIXELS,
 )
-from ..mapping import CONVERSION_LIMIT, IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
+from ..mapping import (
+    CONVERSION_LIMIT,
+    IDENTITY_TRANSFORM,
+    REFERENCE_DEVICE,
+    Mapping,
+    ReferenceDevice,
+    round_half_away,
+    rounded,
+)
 from ..numeric import float32, int32
 from ..objects import BitmapData, EncodedText, FontRequest, GlyphIndices, PlayedSource, RegionGeometry, UnicodeText
 from ..paint import uses_source
@@ -92,6 +102,7 @@ from ..raster_state import (
     color_space_created,
     ext_pen_created,
     make_ext_pen,
+    make_pattern_brush,
     make_pen,
     pen_style,
 )
@@ -379,6 +390,9 @@ class _State(DrawingState):
     # as it is written.
     mirror_shift: int = 0
     written_alignment: int = 0
+    # Whether those of MM_ISOTROPIC are to be written once drawing has used them. A replay makes them square
+    # after each record, which turns out otherwise if the window's comes after the viewport's.
+    extents_due: bool = False
 
     transform_changed: bool = False
     recording = True
@@ -433,6 +447,8 @@ class Recorder(TraceContext):
     the width of the device, where playback mirrors it, unless given: then the
     page is written so that it plays as the calls draw it, which takes another
     origin, arc direction, text alignment and reading order than Windows writes.
+    What Windows' records lose is then written another way, such as changes of
+    the selected palette, or raises ``UnsupportedOperation``.
     """
 
     scale_rounding = staticmethod(float32)
@@ -450,6 +466,7 @@ class Recorder(TraceContext):
         super().__init__(trace_calls=trace_calls)
         self._as_windows = as_windows
         self._page_width = page_width
+        self._as_drawn = page_width is not None  # Also what Windows' own records lose.
         # Fonts lay out recorded text: its advances and bounds.
         self.fonts = fonts
         self.device = device
@@ -742,6 +759,9 @@ class Recorder(TraceContext):
             return [fixed.SaveDC()]
         if name in STATE_CALLS:
             records = self._change_state(name, a, state)
+            if self._as_drawn and state.mapping.mode == MM_ISOTROPIC and name in _EXTENT_CALLS:
+                state.extents_due = True
+                records = [fixed.SetMapMode(MM_ANISOTROPIC)] if name == "set_map_mode" else []
             return records if self._page_width is None else [_placed(record, state) for record in records]
         handler = getattr(self, f"_record_{name}", None)
         if handler is None:
@@ -769,6 +789,10 @@ class Recorder(TraceContext):
     def _follow_layout(self, state: _State, records: list) -> list:
         """The records of a drawing call, after what they need written as the layout has changed since it was."""
         mapping, result = state.mapping, []
+        if state.extents_due and not mapping.unsquared:
+            state.extents_due = False
+            window, viewport = mapping.extents
+            result += fixed.SetWindowExtEx(*window), fixed.SetViewportExtEx(*viewport)
         shift = mapping.last_unit(self._page_width) - mapping.last_unit(self.device.pixels[0]) if mapping.rtl else 0
         if shift != state.mirror_shift:
             state.mirror_shift = shift
@@ -885,6 +909,12 @@ class Recorder(TraceContext):
         if not brush_created(a):
             self._created(state, _Object("brush", null=True))  # CreateBrushIndirect returns NULL.
             return
+        if style == BS_HATCHED and hatch >= 8 and self._as_drawn:
+            # The hatches 8 to 11 are plain in the colour of the text or the background, as a monochrome bitmap is.
+            bit = 255 * (hatch >= 10)
+            plain = Bitmap16Layout(8, 8, 1, 2, bytes((bit,)) * 16, 0, device=1, complete=True)
+            self._created(state, self._device_brush(plain))
+            return
         if style == BS_HATCHED and hatch >= HS_API_MAX:
             style = BS_SOLID  # GDI's internal hatches are solid brushes, recorded as such.
         if style == BS_SOLID:
@@ -909,10 +939,21 @@ class Recorder(TraceContext):
         if layout.device is None:
             entry = _Object("brush", null=True)  # CreateBitmap fails, so no brush is created.
         elif (layout := layout.device_bitmap()).device not in (1, 32):
-            entry = _Object("brush")  # A brush that a DC of the display's depth does not take.
+            entry = self._other_brush(a) if self._as_drawn else _Object("brush")  # The display does not take it.
         else:
             entry = self._device_brush(layout)
         self._created(state, entry)
+
+    def _other_brush(self, a) -> _Object:
+        """What a brush of a bitmap in another format than the display's draws: that of 8 bits, or nothing."""
+        pattern = make_pattern_brush(a, DEFAULT_MAX_BITMAP_PIXELS).pattern
+        if pattern is None:
+            # One of 24 bits with DIB_PAL_INDICES doesn't draw either.
+            block = dib_header(1, 1, 24, image_size=4), bytes(4)
+            return _Object("brush", lambda slot: _dib_brush(slot, 2, block, BRUSH_MARKER))
+        size = pattern.width, pattern.height
+        data = Image.frombytes("RGB", size, pattern.rows(0, pattern.height)).tobytes("raw", "BGRX")
+        return self._device_brush(Bitmap16Layout(*size, 32, 4 * size[0], data, 0, device=32, complete=True))
 
     @staticmethod
     def _device_brush(layout) -> _Object:
@@ -936,11 +977,7 @@ class Recorder(TraceContext):
             return
         marker = pattern_marker(a["bitmap"], usage)
 
-        def create(slot):
-            values = {"object_index": slot, "usage": usage}
-            return _offset_record(bitmaps.CreateDIBPatternBrushPt, values, block, lead=marker)
-
-        self._created(state, _Object("brush", create))
+        self._created(state, _Object("brush", lambda slot: _dib_brush(slot, usage, block, marker)))
 
     def _entries(self, palette) -> tuple:
         """The entries as GDI writes them, without flags; but an explicit one, which draws black, has to stay one."""
@@ -1130,7 +1167,7 @@ class Recorder(TraceContext):
         if options & ETO_PDY and not advances:
             return  # The call fails.
         units, advances, box, position, fixed_position, borrowed = self._text_context(state).measure_text(
-            a, as_windows=self._as_windows
+            a, as_windows=self._as_windows, spaced=self._as_drawn
         )
         # Text in a path paints nothing and records no bounds.
         bounds = None if state.recording_path or borrowed else self._clipped(state, self._text_box(state, a, box))
@@ -1188,7 +1225,16 @@ class Recorder(TraceContext):
             records.append(fixed.ResizePalette(slot, a["count"]))
 
     def _record_animate_palette(self, a, state, records):
-        pass  # AnimatePalette is not recorded natively.
+        slot = self._selected_palette_slot(state)
+        if slot is None or not self._as_drawn:
+            return  # AnimatePalette is not recorded natively.
+        before, update = state.palette.entries, a["palette"]
+        after = LogicalPalette(before)
+        after.update(update.start, update.entries, animate=True)
+        changed = [i for i, pair in enumerate(zip(before, after.entries, strict=True)) if pair[0] != pair[1]]
+        if changed:
+            edit = replace(update, start=changed[0], entries=after.entries[changed[0] : changed[-1] + 1])
+            self._record_set_palette_entries({"palette": edit}, state, records)
 
     def _record_color_correct_palette(self, a, state, records):
         entry = self._object(state, a["palette"])
@@ -1304,8 +1350,39 @@ class Recorder(TraceContext):
         _, inner = self._shape_box(state, a)
         self._arc_direction(state, records)
         if inner is not None:
-            records.append(record_type(*inner, a["start_x"], a["start_y"], a["end_x"], a["end_y"]))
+            radials = a["start_x"], a["start_y"], a["end_x"], a["end_y"]
+            if self._as_drawn and state.mapping.graphics_mode == GM_COMPATIBLE:
+                if inner[0] == inner[2] or inner[1] == inner[3]:
+                    self._flat_arc(a, state, records, name)
+                    return
+                radials = self._moved_radials(a, inner)
+            records.append(record_type(*inner, *radials))
         self._draw_figure(state, name, a)
+
+    def _flat_arc(self, a, state, records, name):
+        """The part of a line that is drawn in a box a pixel wide, where a replay draws all of it."""
+        figures = self._box_figures(state)
+        figure = figures.figure(name, a, figures.state.realize_pen())
+        if figure is not None:
+            curves = figure.path.commands
+            corners = curves[0][0], *(curve[-1] for curve in curves)
+            line = {"points": tuple(state.mapping.fixed_logical_point(*corner) for corner in corners)}
+            (self._record_polyline if name == "arc" else self._record_polygon)(line, state, records)
+
+    @staticmethod
+    def _moved_radials(a, box) -> tuple[int, int, int, int]:
+        """Points in the same directions from the centre of the recorded ``box`` as those of the call have from its own.
+
+        They are far out, so that rounding turns them little.
+        """
+        result = []
+        for x, y in ((a["start_x"], a["start_y"]), (a["end_x"], a["end_y"])):
+            across = Fraction(2 * x - a["left"] - a["right"], abs(a["right"] - a["left"]))
+            down = Fraction(2 * y - a["top"] - a["bottom"], abs(a["bottom"] - a["top"]))
+            longest = max(abs(across), abs(down)) or 1
+            for part, near, far in ((across, box[0], box[2]), (down, box[1], box[3])):
+                result.append(rounded(Fraction(near + far, 2) + part / longest * RADIAL_LENGTH * abs(far - near)))
+        return tuple(result)
 
     def _record_arc(self, a, state, records):
         self._radial(a, state, records, fixed.Arc, "arc")
@@ -1814,10 +1891,23 @@ class Recorder(TraceContext):
     def _record_pat_blt(self, a, state, records):
         self._blit(bitmaps.BitBlt, a, state, records, extra={"rop": a["rop"]})
 
+    def _record_self_copy(self, a, state, records):
+        """A transfer from the picture itself, which an EMF has no record for: there it is PatBlt, or fails."""
+        if self._as_drawn and uses_source(a["rop"]):
+            place, source = (a["x"], a["y"], a["width"], a["height"]), (a["src_x"], a["src_y"])
+            if self._clipped(state, self._transfer_bounds(state, *place)) is None:
+                return
+            if (*source, a.get("src_width", place[2]), a.get("src_height", place[3])) != place:
+                raise UnsupportedOperation("An EMF cannot copy a part of its own picture")
+            # Copied onto itself, a pixel is both the source and the destination.
+            black, white = a["rop"] & 0x110000, a["rop"] & 0x880000
+            a = {**a, "rop": black | black << 2 | white | white >> 2}
+        self._record_pat_blt(a, state, records)
+
     def _record_bit_blt(self, a, state, records):
         """A legacy-bitmap BitBlt as a recording DC sees it (see ``_legacy_source``); without a source, PatBlt."""
         if a["source"] is None:
-            self._record_pat_blt(a, state, records)
+            self._record_self_copy(a, state, records)
             return
         source = _legacy_source(a["source"])
         if source is not None:
@@ -1826,7 +1916,7 @@ class Recorder(TraceContext):
     def _record_stretch_blt(self, a, state, records):
         """A legacy-bitmap StretchBlt as a recording DC sees it (see ``_legacy_source``); without a source, PatBlt."""
         if a["source"] is None:
-            self._record_pat_blt(a, state, records)
+            self._record_self_copy(a, state, records)
             return
         source = _legacy_source(a["source"])
         if source is not None:
@@ -2098,6 +2188,9 @@ _CLIP_CALLS = frozenset(
     )
 )
 # Calls that build the open path.
+_EXTENT_CALLS = frozenset(
+    ("set_map_mode", "set_window_extent", "set_viewport_extent", "scale_window_extent", "scale_viewport_extent")
+)
 _PATH_CALLS = frozenset(
     (
         "move_to",
@@ -2126,6 +2219,7 @@ _PATH_CALLS = frozenset(
 
 # The reference display's colour depth.
 REFERENCE_BITS = 32
+RADIAL_LENGTH = 1024  # In boxes.
 
 
 def _from_wmf(a) -> bool:
@@ -2176,6 +2270,12 @@ def _legacy_source(bitmap: BitmapData) -> BitmapData | None:
     if read_bitmap16(bitmap).device in (1, REFERENCE_BITS):
         return None
     return DEFAULT_MEMORY_BITMAP
+
+
+def _dib_brush(slot: int, usage: int, block: tuple[bytes, bytes], marker: bytes):
+    """The record of a brush of a DIB."""
+    values = {"object_index": slot, "usage": usage}
+    return _offset_record(bitmaps.CreateDIBPatternBrushPt, values, block, lead=marker)
 
 
 def _depth(info: bytes) -> int:

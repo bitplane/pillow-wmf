@@ -367,7 +367,7 @@ class TextPreparation(LanguagePackText):
         args = {"x": x, "y": y, "text": text, "options": options, "advances": advances}
         return replace(self, state=state, plain_face=strike.face)._layout(args, alignment)
 
-    def measure(self, args, *, as_windows=False):
+    def measure(self, args, *, as_windows=False, spaced=False):
         """What a recording DC derives from text output.
 
         Returns the UTF-16 text, the logical advance of each character (the
@@ -375,7 +375,8 @@ class TextPreparation(LanguagePackText):
         the exclusive device box the run covers, and the logical and 28.4
         current position it leaves. With ``as_windows`` come the fonts that the
         language pack makes for what the text's own lacks (``borrowed_fonts``),
-        and such a text has no box.
+        and such a text has no box. ``spaced`` adds the character extra to
+        explicit advances, as GM_COMPATIBLE does: a replay doesn't know of it.
         """
         # The covered box is the opaque cell.
         state = replace(self.state, background_mode=OPAQUE)
@@ -393,6 +394,9 @@ class TextPreparation(LanguagePackText):
             characters = text.text
         else:
             characters = "".join(map(chr, text.indices))
+        if advances and spaced and not self._resolve_font(self._current_font()).vector:
+            step, extra = 1 + bool(args.get("options", 0) & ETO_PDY), self.state.text_state.character_extra
+            advances = tuple(value + extra * (i % step == 0) for i, value in enumerate(advances))
         if not advances:
             extents = layout.extents
             advances = tuple(b - a for a, b in zip((0, *extents), extents, strict=False))
