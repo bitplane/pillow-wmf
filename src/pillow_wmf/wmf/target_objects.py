@@ -237,7 +237,6 @@ class Objects(RasterContext):
                 and style != PS_NULL
                 and (
                     self.places.distorts(a["width"])
-                    and style != PS_INSIDEFRAME
                     # What stands for a turned rectangle has round corners with the pens of a WMF.
                     or self.mapping.rotated
                     and self._drawing == "rectangle"

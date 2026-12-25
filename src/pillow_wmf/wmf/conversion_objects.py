@@ -22,6 +22,7 @@ from ..constants import (
     STOCK_BRUSH_COLORS,
     WHITE_PEN,
 )
+from ..font_scaler import whole_em
 from ..gdi import UnsupportedOperation
 from ..mapping import round_half_away
 from . import fixed, variable
@@ -160,11 +161,15 @@ def font_form(font, simple, preparation, places, lose):
     if not places.unscaled or not height:
         cell = (face.ascent + face.descent) / face.units_per_em if request.height > 0 else 1
         size = max(1, round_half_away(high * cell))
-        near = simple.height and abs(size - abs(simple.height)) < 2 * per_pixel[1]
-        if near and per_pixel[1] > 1 and not mapping.rotated:
-            # The font is this size only in whole pixels of this device, and GDI rounds it again for each other one.
-            wide, high, exact = (float(value * abs(simple.height) / size) for value in (wide, high, exact))
-            size = abs(simple.height)
+        if high and request.height > 0 and face.rounds_scales and not (angle or font.escapement):
+            # GDI rounds the cell to pixels and finds a smaller em for it, so this one's own cell gives a smaller one.
+            size = _cell_for(face, high / per_pixel[1], abs(simple.height) / per_pixel[1]) * per_pixel[1]
+            wide, high, exact = (value * float(size / (high * cell)) for value in (wide, high, exact))
+            size = max(1, round(size))
+        elif request.height < 0 and face.rounds_scales and not (angle or font.escapement):
+            # GDI rounds the em to pixels, and a unit too many can take a half of one to the next.
+            whole, found = (whole_em(each / per_pixel[1], face.units_per_em) for each in (high, size))
+            size = max(1, size + (whole > found) - (whole < found))
         height = size if request.height > 0 else -size
         if not request.height and abs(size - 16 * per_pixel[1]) < 2 * per_pixel[1]:
             height = 0  # The default is as high.
@@ -181,6 +186,15 @@ def font_form(font, simple, preparation, places, lose):
     turn = angle if angle or font.escapement else 0
     form = _turned(replace(simple, height=height, width=width), turn, places.units)
     return form, None if not angle and upright else along
+
+
+def _cell_for(face, em, cell):
+    """The height of an upright cell in pixels that GDI finds this em for: ``cell`` if it does, or the nearest one."""
+    if face.em_for_cell(max(1, round_half_away(cell)))[0] == round(em):
+        return cell
+    middle = em * (face.ascent + face.descent) / face.units_per_em
+    cells = range(max(1, int(middle * 0.9)), int(middle * 1.1) + 3)
+    return min(cells, key=lambda each: (abs(face.em_for_cell(each)[0] - em), abs(each - middle)))
 
 
 def _turned(font, angle, units):

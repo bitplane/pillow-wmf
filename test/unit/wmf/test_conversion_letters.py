@@ -323,3 +323,41 @@ def test_a_font_keeps_its_height_on_a_finer_page():
     (font,) = (record.font for record in records if type(record).__name__ == "CreateFontIndirect")
     assert window.x > 2000
     assert abs(font.height / 28 - window.x / 200 * 0.75) < 0.1
+
+
+def test_a_font_with_device_metrics_is_rounded_the_same_way():
+    letters = face(ascent=950)
+    letters.rounds_scales = True
+    fonts = FontCollection([letters])
+    dc = Recorder(fonts=fonts)
+    dc.set_map_mode(8)
+    dc.set_window_extent(988, 988)
+    dc.set_viewport_extent(1024, 1024)
+    dc.select_object(dc.create_font(Font(height=-13, face_name=FAMILY.encode())))
+    dc.text_out(10, 10, b"abc")
+    metafile = dc.metafile(frame=dc.frame((0, 0, 493, 1024)))
+    records = wmf.from_emf(metafile, embed=False, fonts=fonts).records
+    (window,) = (record for record in records if isinstance(record, wmf_fixed.SetWindowExt))
+    (font,) = (record.font for record in records if type(record).__name__ == "CreateFontIndirect")
+    assert round(-font.height * 493 / window.x, 1) == 13.4  # It is 13.47, and 13.5 would become 14.
+
+
+@pytest.mark.parametrize("height", [30, 80, 200])
+def test_a_font_with_device_metrics_keeps_its_size(height):
+    """GDI finds the em in a table, where it is smaller than the cell of the font would have it."""
+    letters = face(ascent=950)
+    letters.rounds_scales = True
+    down = letters.descent * 100 // letters.units_per_em
+    letters.device_metrics = {em: (em * 98 // 100, -(em * down // 100) - 1) for em in range(8, 255)}
+    fonts = FontCollection([letters])
+    dc = Recorder(fonts=fonts)
+    dc.set_map_mode(8)
+    dc.set_window_extent(100, 100)
+    dc.set_viewport_extent(103, 103)
+    dc.select_object(dc.create_font(Font(height=height, face_name=FAMILY.encode())))
+    dc.text_out(10, 10, b"abc")
+    metafile = dc.metafile(frame=dc.frame((0, 0, 400, 300)))
+    records = wmf.from_emf(metafile, embed=False, fonts=fonts).records
+    (window,) = (record for record in records if isinstance(record, wmf_fixed.SetWindowExt))
+    (font,) = (record.font for record in records if type(record).__name__ == "CreateFontIndirect")
+    assert abs(font.height * 400 / window.x - height * 1.03) < 0.1

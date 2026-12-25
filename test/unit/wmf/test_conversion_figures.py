@@ -140,6 +140,18 @@ def test_a_pen_inside_of_a_box_reaches_the_same_pixels(name, width):
 
 
 @pytest.mark.parametrize("figure", FIGURES)
+def test_a_pen_inside_of_figures_is_as_flat_as_a_stretched_page(figure):
+    def draw(dc):
+        dc.set_map_mode(8)
+        dc.set_window_extent(300, 300)
+        dc.set_viewport_extent(300, 100)
+        dc.select_object(dc.create_pen(6, 20, 0x2040FF))
+        FIGURES[figure](dc)
+
+    assert off(drawing(draw), near=3) == 0
+
+
+@pytest.mark.parametrize("figure", FIGURES)
 @pytest.mark.parametrize(
     "pen, rop2",
     [
