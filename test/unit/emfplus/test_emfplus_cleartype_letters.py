@@ -1,4 +1,4 @@
-"""ClearType letters by the ink of Windows' pictures of them: its box around the origin and the sum of its channels."""
+"""PostScript letters, mostly in ClearType, by the ink of Windows' pictures of them: its box around the origin and the sum of its channels."""
 
 from math import cos, radians, sin
 from pathlib import Path
@@ -29,8 +29,10 @@ def turn(degrees):
     return c, s, -s, c
 
 
-def measured(fonts, family, text, style, size, matrix=LEVEL, *, vertical=False):
-    writer = sheet(hint=TextRenderingHint.CLEAR_TYPE_GRID_FIT)
+def measured(
+    fonts, family, text, style, size, matrix=LEVEL, *, vertical=False, hint=TextRenderingHint.CLEAR_TYPE_GRID_FIT
+):
+    writer = sheet(hint=hint)
     font = writer.define(0, Font(float(size), 0, style, family))
     options = CHARACTERS | (DriverStringOption.VERTICAL if vertical else 0)
     matrix = None if matrix == LEVEL else (*map(float, matrix), 0.0, 0.0)
@@ -61,6 +63,25 @@ def measured(fonts, family, text, style, size, matrix=LEVEL, *, vertical=False):
 )
 def test_hints_move_stems_of_level_letters_between_samples(fonts, text, style, size, box, darkness):
     assert measured(fonts, BARS, text, style, size) == (box, darkness)
+
+
+@pytest.mark.parametrize(
+    "hint, text, style, size, box, darkness",
+    [
+        # Gray stems move up and down alone, and keep the edge that is nearer to a pixel's.
+        (TextRenderingHint.ANTIALIAS, "H", 0, 20, (1, -8, 12, 0), 25596),
+        (TextRenderingHint.ANTIALIAS, "6", 0, 36, (2, -19, 23, 0), 181299),
+        (TextRenderingHint.ANTIALIAS, "4", BOLD, 28, (2, -20, 18, 0), 121206),
+        (TextRenderingHint.ANTIALIAS, "4", ITALIC, 36, (3, -26, 31, 0), 182895),
+        (TextRenderingHint.ANTIALIAS_GRID_FIT, "H", 0, 20, (1, -8, 12, 0), 25596),
+        (TextRenderingHint.SINGLE_BIT_PER_PIXEL_GRID_FIT, "6", 0, 12, (1, -6, 7, 0), 15300),
+        (TextRenderingHint.SINGLE_BIT_PER_PIXEL_GRID_FIT, "h", 0, 48, (0, -27, 18, -3), 165240),
+        (TextRenderingHint.SINGLE_BIT_PER_PIXEL_GRID_FIT, "h", BOLD, 48, (0, -27, 19, -3), 183600),
+        (TextRenderingHint.SINGLE_BIT_PER_PIXEL_GRID_FIT, "4", ITALIC, 48, (4, -34, 40, 0), 315945),
+    ],
+)
+def test_hints_move_stems_of_gray_and_unsmoothed_letters(fonts, hint, text, style, size, box, darkness):
+    assert measured(fonts, BARS, text, style, size, hint=hint) == (box, darkness)
 
 
 @pytest.mark.parametrize(

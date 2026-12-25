@@ -4,18 +4,24 @@ Each of ``missing_accent_cases.cases`` is drawn, and recorded in a metafile. ``w
 fonts and the texts recorded, and the bounds and sizes of the ink's parts and of the paper, with Windows' own font for
 the accents. No picture of it is kept. Then one of ``stand_ins`` is loaded by that font's name; where Windows takes it
 for the name, which its bytes tell, ``NAME.json.gz`` has the same and ``NAME.zip`` the pictures.
+
+``--kana`` asks about ``missing_kana_cases`` instead. Its marks and kana may come from a font that Windows links to
+its own, which ``windows.json.gz`` names. The last stand-in has a made-up font linked to it. ``--controls`` asks about
+``missing_control_cases``, with a second stand-in beside each.
 """
 
 import argparse
 import ctypes
 import importlib.util
-import re
 import tempfile
 import zipfile
 from io import BytesIO
 from pathlib import Path
 
 import missing_accent_cases as asked
+import missing_control_cases
+import missing_kana_cases
+from missing_accent_cases import SIDE, parts
 from PIL import Image
 from windows_wmf_render import bind, private_fonts, reference_surface
 
@@ -28,40 +34,8 @@ def _script(name):
 
 
 faces, fallback = _script("probe-windows-vertical-faces"), _script("probe-windows-default-fallback")
-SIDE, CENTER, EM = 320, 160, 40
+CENTER, EM = 160, 40
 TAGS = "GDEF", "GPOS", "GSUB", "kern", "morx"
-
-
-def parts(data):
-    """The bounds of each piece of ink and its number of pixels, and the same of all that is not white."""
-    ink = {found.start() for found in re.finditer(rb"[\x00-\x3f]", data)}
-    paper = [divmod(found.start(), SIDE) for found in re.finditer(rb"[^\xff]", data)]
-    found = []
-    while ink:
-        piece, edge = [], [ink.pop()]
-        while edge:
-            at = edge.pop()
-            piece.append(divmod(at, SIDE))
-            for near in (
-                at - SIDE - 1,
-                at - SIDE,
-                at - SIDE + 1,
-                at - 1,
-                at + 1,
-                at + SIDE - 1,
-                at + SIDE,
-                at + SIDE + 1,
-            ):
-                if near in ink:
-                    ink.remove(near)
-                    edge.append(near)
-        found.append(_bounds(piece))
-    return sorted(found), _bounds(paper) if paper else None
-
-
-def _bounds(places):
-    rows, columns = zip(*places, strict=True)
-    return [min(columns), min(rows), max(columns) + 1, max(rows) + 1, len(places)]
 
 
 class Asking:
@@ -71,6 +45,7 @@ class Asking:
         integer, pointer = ctypes.c_int, ctypes.c_void_p
         self.graphics = bind(gdi, "SetGraphicsMode", integer, pointer, integer)
         self.world = bind(gdi, "SetWorldTransform", integer, pointer, pointer)
+        self.justify = bind(gdi, "SetTextJustification", integer, pointer, integer, integer)
         self.modify = bind(gdi, "ModifyWorldTransform", integer, pointer, pointer, ctypes.c_uint32)
 
     def bytes_of(self, family, charset):
@@ -89,7 +64,7 @@ class Asking:
             metric = fallback.TextMetric()
             self.api.GetTextMetricsW(self.dc, ctypes.byref(metric))
             tables = {tag: self.fonts.data(self.dc, int.from_bytes(tag.encode(), "little"), 0, None, 0) for tag in TAGS}
-            letters = "ABe \u00e9\u0438\u0300\u0301\u0306\u0323\u304b\u3099"
+            letters = "ABe \u00e9\u0438\u0300\u0301\u0306\u0323\u304b\u3099\u309a\u304c\u4e00\u302a"
             indices = (ctypes.c_uint16 * len(letters))()
             self.fonts.numbers(self.dc, letters, len(letters), indices, 1)
             boxes = {letter: self.fonts.glyph_metrics(ord(letter)) for letter in letters}
@@ -104,8 +79,8 @@ class Asking:
     def put(self, dc, case):
         """Draw a text; the name of the font chosen for it."""
         family, vertical, turn, text, alignment = case
-        mode, world, angle = asked.TURNS[turn]
-        text, widths = (asked.TEXTS | asked.KANA)[text]
+        mode, world, angle, *orientation = asked.TURNS[turn]
+        text, widths, *breaks = (asked.TEXTS | asked.KANA)[text]
         self.graphics(dc, 2 if world else mode)
         if world:
             self.world(dc, (ctypes.c_float * 6)(*world, CENTER, CENTER))
@@ -114,12 +89,12 @@ class Asking:
         fonts.align(dc, alignment)
         fonts.mode(dc, 2)
         fonts.paper(dc, 0x808080)
-        height = 14 if family == asked.BITMAP else -EM
+        height = asked.height(family)
         handle = fonts.create(
             height,
             0,
             angle,
-            angle,
+            *(orientation or (angle,)),
             400,
             0,
             0,
@@ -135,10 +110,12 @@ class Asking:
         try:
             name = ctypes.create_unicode_buffer(64)
             fonts.face(dc, 64, name)
+            self.justify(dc, *(breaks[0][::-1] if breaks else (0, 0)))
             given = (ctypes.c_int * len(widths))(*widths) if widths else None
             fonts.draw(dc, at, at, 0, None, text, len(text), given)
             return name.value
         finally:
+            self.justify(dc, 0, 0)
             fonts.select(dc, previous)
             fonts.delete(handle)
             if world:
@@ -155,7 +132,8 @@ class Asking:
         self.api.DeleteEnhMetaFile(metafile)
         return fallback.records(buffer.raw)
 
-    def answers(self, archive=None):
+    def answers(self, archive=None, solid=False, ours=()):
+        """The answers to all cases, and pictures. ``solid`` says that no kana come from a font of Windows."""
         result = []
         for number, case in enumerate(asked.cases()):
             ctypes.memset(self.bits, 255, SIDE * SIDE * 4)
@@ -164,19 +142,68 @@ class Asking:
             data = ctypes.string_at(self.bits, SIDE * SIDE * 4)[::4]
             records = self.recorded(case)
             result.append([*case, face.removeprefix("@") == case[0], records, *parts(data)])
-            own = {case[0], asked.WINDOWS}
+            own = {case[0], asked.WINDOWS, *ours}
             names = {record[1].removeprefix("@") for record in records if record[0] == "font"}
-            if archive is not None and names <= own and "kana" not in case[3]:
+            if archive is not None and names <= own and (solid or case[3] in getattr(asked, "WEST", asked.TEXTS)):
                 stream = BytesIO()
                 Image.frombytes("L", (SIDE, SIDE), data).save(stream, "PNG")
                 archive.writestr(f"{number}.png", stream.getvalue())
         return result
 
+    def solid(self):
+        """Whether each letter of East Asia that Windows' own font draws is one full box, as only ours are."""
+        result = []
+        for letter in getattr(asked, "BOXES", "\u304b\u306f\u30ab\u4e00\u3105\uac00"):
+            ctypes.memset(self.bits, 255, SIDE * SIDE * 4)
+            with self.fonts.chosen(asked.WINDOWS, EM):
+                self.fonts.align(self.dc, 24)
+                self.fonts.mode(self.dc, 1)
+                self.fonts.draw(self.dc, CENTER, CENTER, 0, None, letter, 1, None)
+            self.fonts.flush()
+            found, _ = parts(ctypes.string_at(self.bits, SIDE * SIDE * 4)[::4])
+            result.append(len(found) == 1 and boxed(found[0]))
+        return result
+
+
+def boxed(part):
+    left, top, right, bottom, count = part
+    return count == (right - left) * (bottom - top)
+
+
+def system_links(asking):
+    """What the registry links to Windows' own font, and the boxes of kana in it and in fonts for Japanese."""
+    import winreg
+
+    with winreg.OpenKey(
+        winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink"
+    ) as key:
+        links = winreg.QueryValueEx(key, asked.WINDOWS)[0]
+    print("links", links, flush=True)
+    families = asked.WINDOWS, "MS UI Gothic", "MS PGothic", "MS Gothic", "Yu Gothic UI", "Meiryo UI", "Yu Gothic"
+    boxes = {}
+    for family in families:
+        with asking.fonts.chosen(family, 2048) as face:
+            boxes[family] = [face, *(asking.fonts.glyph_metrics(ord(one)) for one in "\u304b\u3099\u309a\u4e00")]
+        print(family, boxes[family], flush=True)
+    return {"links": links, "boxes": boxes}
+
+
+def link(gdi, path):
+    """Link a font file to Windows' own font for this session."""
+    load = bind(gdi, "EudcLoadLinkW", ctypes.c_int, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int, ctypes.c_int)
+    print("linked:", load(asked.WINDOWS, str(path), 0, 0), flush=True)
+
 
 def main():
+    global asked
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    output = parser.parse_args().output
+    parser.add_argument("--kana", action="store_true")
+    parser.add_argument("--controls", action="store_true")
+    arguments = parser.parse_args()
+    output, kana = arguments.output, arguments.kana or arguments.controls
+    if kana:
+        asked = missing_control_cases if arguments.controls else missing_kana_cases
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder, reference_surface(SIDE, SIDE) as native:
         paths = []
@@ -186,18 +213,32 @@ def main():
         with private_fonts(paths):
             asking = Asking(*native)
             numbers = asking.numbers(asked.WINDOWS)
+            if kana:
+                numbers |= system_links(asking)
             faces.save(output / "windows.json.gz", {"font": numbers, "cases": asking.answers()})
             for name, data in asked.stand_ins().items():
                 path = Path(folder) / f"{name}.ttf"
                 path.write_bytes(data)
-                with private_fonts([path]):
+                others = asked.beside(name) if arguments.controls else {}
+                more = [Path(folder) / f"{name}{number}.ttf" for number in range(len(others))]
+                for other, data_beside in zip(more, others.values(), strict=True):
+                    other.write_bytes(data_beside)
+                with private_fonts([path, *more]):
                     asking = Asking(*native)
                     taken = [asking.bytes_of(asked.WINDOWS, charset) for charset in (0, 1, 204)]
                     ours = [found == data for _, found in taken]
                     print(name, "taken for its name:", ours, [(face, len(found)) for face, found in taken], flush=True)
+                    made = [family for family, other in others.items() if asking.bytes_of(family, 1)[1] == other]
+                    print(name, "beside it:", made, flush=True)
+                    if name == "linked":
+                        path = Path(folder) / "link.ttf"
+                        path.write_bytes(asked.linked())
+                        link(native[0], path)
+                    solid = asking.solid() if kana else []
+                    print(name, "draws boxes:", solid, flush=True)
                     if all(ours):
                         with zipfile.ZipFile(output / f"{name}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
-                            answers = asking.answers(archive)
+                            answers = asking.answers(archive, kana and all(solid), made)
                         faces.save(output / f"{name}.json.gz", {"font": numbers, "cases": answers})
     print(f"{len(asked.cases())} cases", flush=True)
 

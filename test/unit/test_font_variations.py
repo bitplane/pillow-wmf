@@ -3,6 +3,7 @@
 import pickle
 import re
 import tracemalloc
+from dataclasses import replace
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -56,7 +57,7 @@ def request(family, weight=400, italic=0):
 
 def test_the_fonts_of_the_sheets_are_reproducible(load_script):
     script = load_script("style_font.py")
-    for name in ("styles.ttf", "styles.otf", *script["WEIGHTS"]):
+    for name in ("styles.ttf", "styles.otf", *script["WEIGHTS"], *script["DRAWN_BENT"]):
         assert script["style_font"](name) == (FONTS / name).read_bytes()
 
 
@@ -303,6 +304,105 @@ def test_places_on_an_axis_have_16_bits(load_script, postscript, weight, advance
     assert (face.design_advances[glyph], face.ink_spans[glyph]) == (advance, ink)
 
 
+def drawn(face):
+    """The weights that the A has by its advance and by its ink, which in the fonts of the probe are the same."""
+    glyph = face.cmap[ord("A")]
+    left, right = face.ink_spans[glyph]
+    return 2 * face.design_advances[glyph] - 400, 5 * (right - left) - 100
+
+
+@pytest.mark.parametrize(
+    "key, expected",
+    [
+        ("bent", {100: 100, 200: 300, 300: 366, 400: 400, 450: 488, 500: 574, 600: 750, 700: 800, 800: 850, 900: 900}),
+        # Before the first place it goes on as after it, and beyond the last nothing is bent.
+        (
+            "bent-inner",
+            {100: 300, 200: 334, 300: 366, 400: 400, 450: 488, 500: 574, 600: 750, 700: 700, 800: 800, 900: 900},
+        ),
+        (
+            "bent-low",
+            {100: 100, 200: 134, 300: 266, 400: 400, 450: 426, 500: 450, 600: 500, 700: 700, 800: 800, 900: 900},
+        ),
+        # The regular design is moved, by a map that says so or by one that does not say where it stays.
+        (
+            "bent-default",
+            {100: 100, 200: 300, 300: 420, 400: 570, 450: 614, 500: 660, 600: 750, 700: 800, 800: 850, 900: 900},
+        ),
+        (
+            "bent-moved",
+            {100: 100, 200: 220, 300: 340, 400: 500, 450: 540, 500: 580, 600: 660, 700: 740, 800: 820, 900: 900},
+        ),
+        (
+            "bent-short",
+            {100: 250, 200: 300, 300: 350, 400: 400, 450: 430, 500: 460, 600: 520, 700: 580, 800: 640, 900: 700},
+        ),
+        (
+            "bent-back",
+            {100: 100, 200: 120, 300: 290, 400: 400, 450: 500, 500: 600, 600: 800, 700: 674, 800: 550, 900: 900},
+        ),
+    ],
+)
+@pytest.mark.parametrize("postscript", [False, True])
+def test_the_places_of_styles_are_bent(load_script, key, expected, postscript):
+    script = load_script("style_font.py")
+    script["FONTS"]["test"] = replace(script["FONTS"][key], postscript=postscript)
+    faces = {face.weight: face.face for face in FontFace(script["style_font"]("test")).listed()}
+    for weight, bent in expected.items():
+        assert drawn(faces[weight]) == (bent, pytest.approx(bent, abs=5)), weight
+
+
+@pytest.mark.parametrize("key", ["bent-joint", "bent-joint-curves"])
+def test_places_on_one_axis_do_not_move_those_on_another(build, key):
+    """Version 2 of ``avar`` can say that they do. Windows draws what version 1 would."""
+    font = FontFace(build(key))
+    found = {(face.family.split(" PS")[-1].split("Joint")[-1], face.weight): face.face for face in font.listed()}
+    usual = font.design_advances[font.cmap[ord("B")]]
+    widths = {name: face.design_advances[face.cmap[ord("B")]] - usual for name, face in found.items()}
+    assert widths == {("", 400): 0, ("", 700): 0, (" Condensed", 400): -192, (" Wide", 400): 157, (" Wide", 700): 157}
+    assert {name: drawn(face)[0] for name, face in found.items() if name[1] == 700} == {
+        ("", 700): 800,
+        (" Wide", 700): 800,
+    }
+
+
+def test_a_map_of_one_place_bends_nothing(build):
+    """GDI makes something else of it at each weight, and GDI+ refuses the font."""
+    assert [drawn(face.face)[0] for face in FontFace(build("bent-lone")).listed()] == [
+        400,
+        100,
+        200,
+        300,
+        450,
+        500,
+        600,
+        700,
+        800,
+        900,
+    ]
+
+
+def test_advances_are_those_that_the_font_says_and_not_those_of_the_outlines(build):
+    faces = {face.weight: face.face for face in FontFace(build("apart")).listed()}
+    assert {weight: drawn(face) for weight, face in faces.items()} == {
+        400: (400, 400),
+        600: (800, 600),
+        700: (1000, 700),
+    }
+
+
+@pytest.mark.parametrize(
+    "key, expected",
+    [
+        ("cells", {100: (770, 240), 400: (800, 200), 900: (830, 170)}),
+        ("bent-curves", {100: (800, 200), 300: (800, 200), 500: (817, 200), 700: (840, 200)}),
+    ],
+)
+def test_the_cell_of_a_postscript_style_is_no_lower_than_the_em(build, key, expected):
+    faces = {face.weight: face.face for face in FontFace(build(key)).listed()}
+    assert {weight: (faces[weight].ascent, faces[weight].descent) for weight in expected} == expected
+
+
 def test_a_font_of_one_design_is_thickened_and_slanted_as_it_is(build):
     fonts = FontCollection([FontFace(build("fvar")), FontFace.from_path(FONTS / "weight-500.ttf")])
     assert designs(fonts, "Styles Fvar") == ["400 400", "400++ 400", "400/ 400", "400++/ 400"]
@@ -395,7 +495,9 @@ def test_a_damaged_table_leaves_the_default_design(build, tag, size):
     assert FontFace(data, index=3 << 16).design_advances[2] == 400
 
 
-@pytest.mark.parametrize("key, tag", [("stat", "gvar"), ("curves", "HVAR"), ("curves", "MVAR")])
+@pytest.mark.parametrize(
+    "key, tag", [("stat", "gvar"), ("stat", "HVAR"), ("bent", "avar"), ("curves", "HVAR"), ("curves", "MVAR")]
+)
 def test_a_design_that_cannot_be_made_is_the_default_one(build, key, tag):
     def damage(font):
         table = DefaultTable(tag)

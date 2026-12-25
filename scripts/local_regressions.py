@@ -416,6 +416,10 @@ emfplus-wmf-damaged-dibs
 emfplus-wmf-conversion-points
 emfplus-wmf-conversion-shapes
 emfplus-wmf-metric-pages
+emfplus-wmf-fixed-modes
+emfplus-wmf-fixed-modes-half
+emfplus-wmf-fixed-modes-moved
+emfplus-wmf-fixed-modes-window
 emfplus-wmf-far
 emfplus-wmf-embedded
 emfplus-wmf-embedded-placeable
