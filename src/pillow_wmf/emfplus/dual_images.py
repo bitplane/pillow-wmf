@@ -41,7 +41,7 @@ def same_size(matrix: Matrix) -> bool:
     """Whether a pixel stays a pixel, though the image may be mirrored or turned by quarters."""
     m11, m12, m21, m22 = (abs(factor) for factor in (matrix.m11, matrix.m12, matrix.m21, matrix.m22))
     scales, others = ((m11, m22), (m12, m21)) if m11 > m12 else ((m12, m21), (m11, m22))
-    return not any(others) and all(abs(scale - 1) <= EPSILON for scale in scales)
+    return not any(others) and all(abs(scale - 1) < EPSILON for scale in scales)
 
 
 def dither_start(

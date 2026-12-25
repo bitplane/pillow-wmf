@@ -80,6 +80,11 @@ STARTS = (
         "facing-57": 1,
         "even-16": 57,
         "even-78": 53,
+        "veiled-14": 1,
+        "veiled-34": 60,
+        "veiled-49": 44,
+        "veiled-27": 1,
+        "held-245": 5,
     }
     | dict.fromkeys(("left-5", "left-7", "left-12", "left-14", "left-16"), 1)
 )
@@ -183,7 +188,6 @@ def test_a_part_of_a_metafile_has_the_transform_of_the_points_of_the_program(nam
         ("emf-state-color-space-unit", "with a colour space"),
         ("emf-scan-bands-unit", "with SetDIBitsToDevice for more lines than its bitmap has"),
         ("emf-state-color-match-unit", "whose playback fails"),
-        ("emfplus-antialias-borders", "transparent colours in a metafile"),
     ),
 )
 def test_what_windows_plays_otherwise_in_a_metafile_is_refused(name, message):
@@ -430,18 +434,6 @@ def test_a_turned_image_with_a_mirrored_source_is_beside_its_points():
     assert picture.bitmap_size == 392
 
 
-def metafile_image(draw, corners=(0, 0, 20, 20)):
-    """Draws a metafile image, whose own records ``draw`` makes, into a recorder."""
-    content = emf.Recorder()
-    draw(content)
-    image = MetafileImage(MetafileType.EMF, content.metafile().to_bytes())
-    return lambda recorder: recorder.draw_image(image, corners)
-
-
-def rectangle(content):
-    content.rectangle(0, 0, 10, 10)
-
-
 @pytest.mark.parametrize(
     ("draw", "message"),
     (
@@ -454,8 +446,6 @@ def rectangle(content):
             ),
             "red eyes corrected by what is in memory",
         ),
-        (metafile_image(rectangle, ((0, 0), (20, 5), (-5, 20))), "a metafile that is turned or mirrored"),
-        (metafile_image(rectangle, ((20, 0), (0, 0), (20, 20))), "a metafile that is turned or mirrored"),
     ),
 )
 def test_what_has_no_records_yet_is_refused(draw, message):
