@@ -12,7 +12,7 @@ from ..clip import ClipRegion
 from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, STOCK_OBJECT
 from ..execution import CREATED_KINDS
 from ..font_requests import FontsWhenNeeded, no_fonts, ready
-from ..gdi import Call, Handle, PreparedCall
+from ..gdi import Call, Handle, PreparedCall, UnsupportedOperation
 from ..limits import Limits
 from ..mapping import IDENTITY_TRANSFORM, REFERENCE_DEVICE, Mapping, ReferenceDevice, enlarged, rounded
 from ..numeric import float32, trunc_div
@@ -178,6 +178,17 @@ class RecorderBase(TraceContext):
         finally:
             del self.records[count:]
             self._state, self._saved[:] = state, saved
+
+    @contextmanager
+    def attempt(self) -> Iterator[None]:
+        """Take back what is recorded within if it is refused, with the objects that it made and deleted."""
+        count, state, saved, live = len(self.records), self._state, list(self._saved), dict(self._live)
+        try:
+            yield
+        except UnsupportedOperation:
+            del self.records[count:]
+            self._state, self._saved[:], self._live = state, saved, live
+            raise
 
     def prepare(self, call: Call) -> PreparedCall:
         token = super().prepare(call)
