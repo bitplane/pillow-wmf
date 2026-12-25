@@ -1,6 +1,6 @@
 """The text of ``DrawDriverString`` and of ``DrawString`` alike: its face, its glyphs in their places, and their pixels."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Container, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
 from math import cos, floor, isfinite, pi, sin, sqrt
@@ -552,25 +552,43 @@ class TextEngine:
     # Paths
 
     def _paths(self, text: Text, realization: Realization) -> list[Layer]:
-        """Glyphs as one path in world units, anti-aliased if the hint smooths other than by ClearType."""
-        design = self._design(text)
-        origins = text.world_origins(realization)
-        matrix = Matrix()
-        if text.vertical and not text.upright:
-            matrix = _quarter_turn(matrix)
-        unit = text.unit
-        values = matrix.m11, matrix.m12, matrix.m21, matrix.m22
-        matrix = Matrix(*(f32(value * unit) for value in values))
-        if text.shape is not None:
-            matrix = (matrix @ text.shape).linear()
-        mapped, to_pixels = matrix.mapper(), text.stage.matrix.mapper()
+        """Glyphs as one path, anti-aliased if the hint smooths other than by ClearType."""
+        outline, _ = self.outline(text, realization)
+        grid = EIGHT_BY_FOUR if realization.smoothing is Smoothing.GRAY else None
+        stage = replace(text.stage, grid=grid)
+        return [Layer(aliased.fill_shape(outline, stage), stage.ink, grid)]
+
+    def outline(
+        self, text: Text, realization: Realization, glyphs: Container[int] | None = None
+    ) -> tuple[Outline, Matrix]:
+        """The glyphs, or those of a set, as one path, and its transform to pixels.
+
+        It is in world units if GDI+ draws the text as a path, and else in pixels, without hints.
+        """
+        as_path = realization.source is None
+        if as_path:
+            design, origins, to_pixels = self._design(text), text.world_origins(realization), text.stage.matrix
+            matrix = Matrix()
+            if text.vertical and not text.upright:
+                matrix = _quarter_turn(matrix)
+            unit = text.unit
+            values = matrix.m11, matrix.m12, matrix.m21, matrix.m22
+            matrix = Matrix(*(f32(value * unit) for value in values))
+            if text.shape is not None:
+                matrix = (matrix @ text.shape).linear()
+        else:
+            design, origins = self._design(text, upright=text.upright), text.origins(realization)
+            matrix, to_pixels = text.turned, Matrix()
+        mapped, placed = matrix.mapper(), to_pixels.mapper()
         points, types = [], bytearray()
         figures: dict[int, Outline] = {}
         for index, (x, y) in zip(text.glyphs, origins, strict=True):
             if (
                 index == NO_GLYPH
+                or glyphs is not None
+                and index not in glyphs
                 or not isfinite(x + y)
-                or not text.visible(index, text.turned, to_pixels(x, y), as_path=True)
+                or not text.visible(index, text.turned, placed(x, y), as_path=as_path)
             ):
                 continue
             if index not in figures:
@@ -579,20 +597,18 @@ class TextEngine:
             charge_painting(len(outline.points))
             points += [(add(x, u), add(y, v)) for u, v in outline.points]
             types += outline.types
-        grid = EIGHT_BY_FOUR if realization.smoothing is Smoothing.GRAY else None
-        stage = replace(text.stage, grid=grid)
-        return [Layer(aliased.fill_shape(Outline(tuple(points), bytes(types), True), stage), stage.ink, grid)]
+        return Outline(tuple(points), bytes(types), True), to_pixels
 
-    def _design(self, text: Text) -> GlyphSource:
+    def _design(self, text: Text, *, upright: bool = False) -> GlyphSource:
         """The face's outlines at one pixel per font unit.
 
-        A simulated italic slants those of upright characters as any others: across the column, unlike their bitmaps.
+        In a path a simulated italic slants ``upright`` characters as any others: across the column, unlike in bitmaps.
         """
         face = text.outlined_face
-        key = id(face.data), face.index, text.bold, text.italic
+        key = id(face.data), face.index, text.bold, text.italic, upright
         if key not in self._designs:
             whole = fix(face.units_per_em)
-            options = {"fitted": False, "oblique": text.italic, "embolden": text.bold}
+            options = {"fitted": False, "oblique": text.italic, "embolden": text.bold, "upright": upright}
             self._designs[key] = GlyphSource.create(face, (whole, 0, 0, whole), **options)
             if len(self._designs) > DESIGNS:
                 self._designs.pop(next(iter(self._designs)))
