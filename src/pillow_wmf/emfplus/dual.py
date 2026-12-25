@@ -160,6 +160,7 @@ TEXT_QUALITY = {
     TextRenderingHint.CLEAR_TYPE_GRID_FIT: 5,
 }
 THIN_PEN = 0x10200
+STRIPS = 64  # A small gradient along an axis has up to so many, to be smooth when the picture is enlarged.
 COLOR_CURVE_SIZE = 12
 HATCH = bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19)
 HALFTONE = HATCH + b"\0\0\0\0\xff\xff\xff\0"
@@ -886,23 +887,37 @@ class Fallback:
         self.gdi.gdi_comment(MASK_ENDS)
 
     def _paint_strips(self, source: LinearGradient, state: State, box: Box, copied: Copied | None) -> None:
-        """A gradient along an axis is a rectangle for each pixel."""
+        """A gradient along an axis is a rectangle for each pixel, or for each part of one in a small picture."""
         left, top, right, bottom = box
-        if source.across:
-            strips = [(x, top, x + 1, bottom) for x in range(left, right)]
+        start, end = (left, right) if source.across else (top, bottom)
+        scale = 1
+        if self.as_windows:
+            corners = ((at, top) if source.across else (left, at) for at in range(start, end))
+            pixels = [source.color(*corner, ended=index > 0) for index, corner in enumerate(corners)]
         else:
-            strips = [(left, y, right, y + 1) for y in range(top, bottom)]
+            while scale < _scale(box) and 2 * scale * (end - start) <= STRIPS:
+                scale *= 2
+            pixels = source.strips(start, end, scale)
+        runs, at = [], start * scale
+        for pixel, same in groupby(pixels):
+            count = len(list(same))
+            runs += [(at + index, 1, pixel) for index in range(count)] if self.as_windows else [(at, count, pixel)]
+            at += count
         with self._without_pen():
             old, self.pen = self.pen, self.stock(NULL_PEN)
             last, self._brush = self._brush, None
             self._moving = False
-            for strip in strips:
-                pixel = source.color(strip[0], strip[1], ended=strip != strips[0])
+            for at, count, pixel in runs:
                 if copied:
                     pixel = copied(pixel)
                 color = int.from_bytes(unpremultiplied(pixel.to_bytes(4, "little")), "little")
                 if _level(color):
-                    self._fill_places([strip], color, state, strip)
+                    first, after = at // scale, -(-(at + count) // scale)
+                    if source.across:
+                        strip, around = (at, top * scale, at + count, bottom * scale), (first, top, after, bottom)
+                    else:
+                        strip, around = (left * scale, at, right * scale, at + count), (left, first, right, after)
+                    self._fill_places([strip], color, state, around, scale)
             self.pen, self._moving = old, True
             self._forget_brush()
             self._brush = last
