@@ -32,7 +32,7 @@ from ..limits import DEFAULT_LIMITS
 from ..mapping import Mapping, round_half_away
 from ..numeric import float32
 from ..objects import BitmapData
-from ..palette import PaletteIndex
+from ..palette import colorref
 from ..raster import RasterContext
 from ..raster_state import RecordedPath, pen_style
 from ..surface import Surface
@@ -1015,8 +1015,7 @@ class Target(RasterContext):
     _apply_text_out = _apply_ext_text_out
 
     def fill_pixels(self, drawn, color):
-        color = 0x01000000 | color.index if isinstance(color, PaletteIndex) else int.from_bytes(bytes(color), "little")
-        slot = self.slots.make("filling", fixed.CreateBrushIndirect(BS_SOLID, color, 0))
+        slot = self.slots.make("filling", fixed.CreateBrushIndirect(BS_SOLID, colorref(color), 0))
         self._draw_region("fill_region", drawn, slot)
         self.slots.delete("filling")
 

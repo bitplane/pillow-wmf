@@ -20,9 +20,10 @@ from ..gdi import Call
 from ..mapping import rounded
 from ..objects import BitmapData
 from ..paint import uses_source
+from ..palette import colorref
 from ..raster import RasterContext
 from ..surface import Surface
-from ..transfer import TransferMask
+from ..transfer import TransferMask, is_monochrome
 from . import bitmaps, fixed
 from .conversion_units import LARGEST_CLIP
 
@@ -193,11 +194,13 @@ class Transfers:
             self._pass(place, rop, source, src_width=width, src_height=height)
             self.dc.write(fixed.RestoreDC(-1))
 
-    def _pass(self, place, rop, source, src_x=0, src_y=0, *, src_width, src_height):
+    def _pass(self, place, rop, source, src_x=0, src_y=0, *, src_width, src_height, as_is=True):
         if source is None:
             self.dc.write(bitmaps.DibBitBlt(**place, src_x=0, src_y=0, rop=rop))
             return
-        self._blit(place, {"src_x": src_x, "src_width": src_width, "src_height": src_height, "rop": rop}, src_y, source)
+        a = {"src_x": src_x, "src_width": src_width, "src_height": src_height, "rop": rop}
+        blit = self._blit_as_is if as_is else self._blit
+        blit(place, a, src_y, source)
 
     def _passes(self, name, a):
         """The operations that make up a transfer, each with how its picture is drawn.
@@ -364,7 +367,8 @@ class Transfers:
                 picture = source
                 if a["source"] is not None and a["mask"] is not None:
                     picture = self._masked(a, drawing["rop"], across, down)
-            self._pass(place, rop, picture, x, y, src_width=across, src_height=down)
+            as_is = a["source"] is None or a["mask"] is not None
+            self._pass(place, rop, picture, x, y, src_width=across, src_height=down, as_is=as_is)
 
     def _masked(self, a, rop, across, down):
         """The source, with the part that is not wanted in black or white."""
@@ -373,6 +377,9 @@ class Transfers:
         surface = Surface(*size, (0, 0, 0))
         context = RasterContext.lent(surface, limits=self.dc.limits, geometry=self.dc.geometry)
         box = {"x": 0, "y": 0, "width": size[0], "height": size[1], "src_x": 0, "src_y": 0}
+        if not self.dc.as_windows:
+            context.set_text_color(colorref(self.dc.state.text_color))
+            context.set_background_color(colorref(self.dc.state.background_color))
         context.dib_bit_blt(**box, rop=SRCCOPY, source=a["source"])
         place = {"x": a["src_x"], "y": a["src_y"], "width": across, "height": down, "src_size": None}
         context.mask_blt(**(a | place | {"rop": rop}))
@@ -396,7 +403,28 @@ class Transfers:
             return
         source, height = self._bitmap(a["source"], usage)
         src_y = height - a["src_y"] - a["src_height"] if bottom_up else a["src_y"]
-        self._blit(self.dc.places.size(a["x"], a["y"], a["width"], a["height"]), a, src_y, source)
+        blit = self._blit_as_is if bottom_up else self._blit
+        blit(self.dc.places.size(a["x"], a["y"], a["width"], a["height"]), a, src_y, source)
+
+    def _blit_as_is(self, place, a, src_y, source):
+        """A WMF draws a bitmap in black and white in the colours of text, which this one doesn't take in an EMF."""
+        state = self.dc.state
+        colors = state.text_color, state.background_color
+        if self.dc.as_windows or colors == BLACK_AND_WHITE or not self._is_monochrome(source):
+            self._blit(place, a, src_y, source)
+            return
+        self._show_colors(*BLACK_AND_WHITE)
+        self._blit(place, a, src_y, source)
+        self._show_colors(*colors)
+
+    def _is_monochrome(self, bitmap):
+        if DIBHeader.read(bitmap.data).depth != 1:
+            return False
+        return is_monochrome(read_dib(bitmap, max_pixels=self.dc.max_bitmap_pixels))
+
+    def _show_colors(self, text, background):
+        self.dc.write(fixed.SetTextColor(colorref(text)))
+        self.dc.write(fixed.SetBkColor(colorref(background)))
 
     def _blit(self, place, a, src_y, source):
         self.dc.write(

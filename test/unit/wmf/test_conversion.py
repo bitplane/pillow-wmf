@@ -18,6 +18,7 @@ import pytest
 
 from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, play, wmf
 from pillow_wmf.emf import Metafile, fixed, variable
+from pillow_wmf.emf import bitmaps as emf_bitmaps
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.wmf import fixed as wmf_fixed
 from pillow_wmf.wmf import variable as wmf_variable
@@ -141,6 +142,31 @@ def test_the_picture_of_a_committed_emf_stays(name):
     found = wmf.from_emf(metafile, embed=False)
     size = pixels(found)
     assert drawn(found, size) == drawn(metafile, size)
+
+
+@pytest.mark.parametrize("name", ["StretchDIBits", "SetDIBitsToDevice", "BitBlt", "StretchBlt", "MaskBlt", "masked"])
+def test_black_and_white_bitmaps_keep_their_colours(make, script, name):
+    info, bits = script["dib"](1)
+    info = info[:40] + bytes(4) + b"\xff\xff\xff\0"
+    held = {"info": info, "bits": bits}
+    if name == "StretchDIBits":
+        record = script["stretch_dib"](10, 20, 80, 60, (0, 0, 8, 6), info, bits)
+    elif name == "SetDIBitsToDevice":
+        record = script["dib_to_device"](10, 20, (0, 0, 8, 6), info, bits, 0, 6)
+    elif name == "masked":
+        start = 8 + struct.calcsize("<" + emf_bitmaps.MaskBlt.wire_layout) + len(info) + len(bits)
+        held["bits"] += info + bytes([0xF0, 0, 0, 0]) * 6
+        tail = 0, 0, 0, start, len(info), start + len(info), 24
+        record = script["blit"]("MaskBlt", 10, 20, 8, 6, 0xAACC0020, 0, 0, tail=tail, **held)
+        record = replace(record, bits_size=len(bits))
+    else:
+        tail = {"BitBlt": (), "StretchBlt": (4, 3), "MaskBlt": (0,) * 7}[name]
+        record = script["blit"](name, 10, 20, 8, 6, 0xCC0020, 0, 0, tail=tail, **held)
+    metafile = make(fixed.SetTextColor(0xFF), fixed.SetBkColor(0xFF00), record, fixed.Rectangle(100, 20, 120, 30))
+    found = drawn(wmf.from_emf(metafile, embed=False))
+    assert found == drawn(metafile)
+    in_colour = name not in ("StretchDIBits", "SetDIBitsToDevice")
+    assert ((255, 0, 0) in {color for _, color in found.getcolors()}) == in_colour
 
 
 def pixels(metafile):
