@@ -150,9 +150,6 @@ class Letters:
         if figures is None or not all(figure.closed for figure in figures):
             return None  # Of a raster font, or the strokes of a vector font.
         outlines = _polygons([place(x / 16, y / 16) for x, y in figure.vertices] for figure in figures)
-        missing = "".join(letter for letter in run.text if not _has(face, letter))
-        if missing and not all(glyph.index for _, _, glyph in layout.glyphs):
-            self.dc.lose(f"The font has no {ascii(missing)}, which another may have")
         return replace(run, outlines=outlines)
 
     def _enlarged(self, run, form, options):
