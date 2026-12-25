@@ -1,7 +1,7 @@
 """Pens. MS-EMFPLUS 2.2.1.7."""
 
 from dataclasses import KW_ONLY, dataclass
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from ..binary import Reader, pack
 from .brushes import Brush, Matrix
@@ -103,7 +103,7 @@ class Pen(GraphicsObject):
         return pack("IIIf", self.pen_type, self.flags, self.unit, self.width) + optional + self.brush.to_bytes()
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         pen_type, flags, unit, width = reader.unpack("IIIf")
         values = {name: read_optional(layout, name, reader) for name, flag, layout in OPTIONAL if flags & flag}
         return values | {

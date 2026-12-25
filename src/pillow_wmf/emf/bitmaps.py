@@ -6,7 +6,7 @@ Both stay undecoded bytes here.
 
 import struct
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 
 from ..binary import FormatError, Reader, pack
 from .constants import RecordType
@@ -17,7 +17,9 @@ SOURCE = ("bitmap_offset", "bitmap_size", "bits_offset", "bits_size")
 SOURCE_XFORM = ("src_m11", "src_m12", "src_m21", "src_m22", "src_dx", "src_dy")
 
 
-def offset_record(cls, values: dict, *blocks, lead: bytes = b""):
+def offset_record[Class: OffsetRecord](
+    cls: type[Class], values: dict[str, Any], *blocks: tuple[bytes, bytes] | None, lead: bytes = b""
+) -> Class:
     """Place (info, bits) blocks after the fixed fields, as native records do. Each half of one starts
     at a DWORD, and fields without a value are zero.
 

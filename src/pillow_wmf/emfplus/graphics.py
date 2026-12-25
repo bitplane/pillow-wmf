@@ -70,7 +70,7 @@ class Graphics:
         width: int,
         height: int,
         *,
-        background=(255, 255, 255),
+        background: str | tuple[int, ...] = (255, 255, 255),
         fonts: FontCollection | FontsWhenNeeded | None = None,
         gdiplus_version: int = 1,
         limits: Limits | None = None,

@@ -124,7 +124,7 @@ class RecorderBase(TraceContext):
         self.fonts = fonts
         self.device = device
         self.micrometres = device.micrometres
-        self.records: list = []
+        self.records: list[Record | UnknownRecord] = []
         mapping = Mapping.pixels(device=device)
         mapping.surface_width = device.pixels[0] if page_width is None else page_width
         self._state = RecordingState(mapping)

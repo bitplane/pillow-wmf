@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import astuple, replace
 from functools import partial
 from itertools import chain, pairwise, starmap
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from PIL import Image
 
@@ -97,7 +97,10 @@ from .transfer import (
 
 # The modules for text are imported by the methods that need them, as with their libraries they take long to load.
 if TYPE_CHECKING:
+    from fractions import Fraction
+
     from .text import FontCollection
+    from .text_layout import TextLayout
 
 # Escapes, printer operations and embedded metadata alike, have no effect on
 # the native RGB memory device: GDI fails the ones it does not support.
@@ -204,11 +207,11 @@ class RasterContext(ExecutionContext[DrawingState]):
         return self.surface.width, self.surface.height
 
     @property
-    def mapping(self):
+    def mapping(self) -> Mapping:
         return self._state.mapping
 
     @mapping.setter
-    def mapping(self, value):
+    def mapping(self, value: Mapping) -> None:
         self._state.mapping = value
 
     def _point(self, x: int, y: int) -> tuple[int, int]:
@@ -422,7 +425,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         self._state.palette.resize(a["count"])
 
-    def stroke_from_position(self, path):
+    def stroke_from_position(self, path: DevicePath) -> None:
         """Stroke a line from the current position into ``path``; move to where it ends."""
         self._stroke_path(DevicePath(((self._start_point(), path.commands[0][0]), *path.commands)), extend=True)
         self._state.ended_at(path.commands[-1][-1])
@@ -538,7 +541,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         a = call.kwargs
         self._select_region(self._objects[a["region"]] if a["region"] is not None else None, a["mode"])
 
-    def get_clip_box(self):
+    def get_clip_box(self) -> tuple[int, int, int, int] | None:
         """GetClipBox: the effective clip's bounding box in logical units, or None when empty.
 
         Each corner of the device box maps back as DPtoLP maps a pixel; a
@@ -1061,13 +1064,22 @@ class RasterContext(ExecutionContext[DrawingState]):
         state.use_transform("text_out")
         return state
 
-    def prepare_text(self, args):
+    def prepare_text(self, args: dict[str, Any]) -> tuple[TextLayout, tuple[int, int, int, int] | None]:
         return self._text_preparation().prepare(args)
 
-    def language_pack_draws(self, args):
+    def language_pack_draws(self, args: dict[str, Any]) -> bool:
         return self._text_preparation().language_pack_draws(args)
 
-    def measure_text(self, args, *, as_windows=False, spaced=False):
+    def measure_text(
+        self, args: dict[str, Any], *, as_windows: bool = False, spaced: bool = False
+    ) -> tuple[
+        str,
+        tuple[int, ...],
+        tuple[int, int, int, int] | None,
+        tuple[float | Fraction, float | Fraction] | None,
+        tuple[int, int] | None,
+        tuple[Any, ...],
+    ]:
         """What a recording DC derives from text output; see ``TextPreparation.measure``."""
         return self._text_preparation().measure(args, as_windows=as_windows, spaced=spaced)
 

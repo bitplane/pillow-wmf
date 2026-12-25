@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import ClassVar, TypeVar
+from typing import Any, ClassVar, TypeVar
 
 from .._values import freeze_fields
 from ..binary import FormatError, Reader, pack
@@ -112,7 +112,7 @@ class Region(GraphicsObject):
         raise ValueError("Region nodes do not form one tree")
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         children = reader.unpack("I")[0]
         if children >= reader.remaining // 4:
             raise FormatError("Invalid region node count")

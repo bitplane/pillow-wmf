@@ -42,8 +42,6 @@ from .objects import (
 )
 
 if TYPE_CHECKING:
-    from .emf.records import Record as EmfRecord
-    from .emf.records import UnknownRecord as UnknownEmfRecord
     from .objects import FormatFont
 
 
@@ -179,7 +177,7 @@ class GDI:
         """
         return False
 
-    def copy_record(self, record: EmfRecord | UnknownEmfRecord) -> bool:
+    def copy_record(self, record: object) -> bool:
         """Take a record of an EMF that no call makes, as it is; False from a backend that doesn't."""
         return False
 

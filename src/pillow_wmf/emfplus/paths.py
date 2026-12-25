@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable
 from dataclasses import KW_ONLY, dataclass
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from ..binary import Reader, pack
 from .constants import CustomLineCapFlag, CustomLineCapType, ObjectType, PathFlag
@@ -58,7 +58,7 @@ class Path(GraphicsObject):
         )
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         count, flags = reader.unpack("II")
         points = Points.read(reader, count, flags)
         points_padding = read_padding(reader, len(points.data))
@@ -121,7 +121,7 @@ class CustomLineCap(GraphicsObject):
         )
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         flags, base_cap, base_inset, start_cap, end_cap, join, miter, scale, *spots = reader.unpack("IIfIIIff2f2f")
         paths = {}
         for name, flag in ("fill_path", CustomLineCapFlag.FILL_PATH), ("line_path", CustomLineCapFlag.LINE_PATH):
@@ -179,7 +179,7 @@ class AdjustableArrowCap(GraphicsObject):
         )
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         names = (
             "width",
             "height",

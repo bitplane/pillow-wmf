@@ -8,7 +8,7 @@ reproduce, is an ``UnknownObject``.
 """
 
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from .._values import freeze_fields
 from ..binary import FormatError, Reader, ResourceLimitError, pack
@@ -51,7 +51,7 @@ class GraphicsObject:
         return prefix + self.payload() + self.trailing
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         """Constructor arguments from the data after the version and type."""
         raise NotImplementedError
 
@@ -139,7 +139,7 @@ class Font(GraphicsObject):
         return fields + family + pack_padding(len(family), self.padding)
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         em_size, unit, style, reserved, length = reader.unpack("fIiII")
         family = read_text(reader, length)
         return {
@@ -201,7 +201,7 @@ class StringFormat(GraphicsObject):
         )
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         names = (
             "flags",
             "language",
@@ -241,7 +241,7 @@ class ImageAttributes(GraphicsObject):
         return pack("IIIiI", before, self.wrap_mode, self.clamp_color, self.object_clamp, after)
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         before, wrap_mode, clamp_color, object_clamp, after = reader.unpack("IIIiI")
         return {
             "wrap_mode": wrap_mode,

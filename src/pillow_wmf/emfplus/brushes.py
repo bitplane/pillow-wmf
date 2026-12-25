@@ -95,7 +95,7 @@ class SolidBrush(Brush):
         return pack("I", self.color)
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         return {"color": reader.unpack("I")[0]}
 
 
@@ -111,7 +111,7 @@ class HatchBrush(Brush):
         return pack("III", self.style, self.foreground, self.background)
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         return dict(zip(("style", "foreground", "background"), reader.unpack("III"), strict=True))
 
 
@@ -145,7 +145,7 @@ class TextureBrush(Brush):
         return pack("Ii", flags, self.wrap_mode) + pack_matrix(self.transform) + image
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         flags, wrap_mode = reader.unpack("Ii")
         transform = read_when(flags, BrushFlag.TRANSFORM, reader.unpack, "6f")
         return {
@@ -211,7 +211,7 @@ class LinearGradientBrush(Brush):
         )
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         flags, wrap_mode = reader.unpack("Ii")
         return {
             "wrap_mode": wrap_mode,
@@ -284,7 +284,7 @@ class PathGradientBrush(Brush):
         return data
 
     @classmethod
-    def read_payload(cls, reader: Reader) -> dict:
+    def read_payload(cls, reader: Reader) -> dict[str, Any]:
         flags, wrap_mode, center_color, *center = reader.unpack("IiI2f")
         count = check_count(reader.unpack("I")[0], reader, 4, "surround colour")
         colors = reader.unpack(f"{count}I")

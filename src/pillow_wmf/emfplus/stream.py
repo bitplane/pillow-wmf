@@ -9,6 +9,7 @@ import struct
 from array import array
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING
 
 from .._values import freeze_fields
 from ..binary import FormatError, Limits, ResourceLimitError
@@ -16,6 +17,9 @@ from ..stored_records import StoredRecords
 from .constants import RecordType
 from .records import ENVELOPE_SIZE, Record, UnknownRecord, decode_record, record_type
 from .system import Object
+
+if TYPE_CHECKING:
+    from ..emf.file import Metafile
 
 IDENTIFIER = b"EMF+"
 ENVELOPE = struct.Struct("<HHII")  # The type, the flags, the size and that of the data.
@@ -75,7 +79,7 @@ class Payload:
         return cls(StoredRecords(data, offsets, record_at), data[offset:])
 
 
-def payloads(metafile, limits: Limits | None = None) -> Iterator[tuple[int, Payload]]:
+def payloads(metafile: "Metafile", limits: Limits | None = None) -> Iterator[tuple[int, Payload]]:
     """The EMF+ comments of an ``emf.Metafile``, with the index of each in its records."""
     for index, record in enumerate(metafile.records):
         if getattr(record, "emf_plus", False):
