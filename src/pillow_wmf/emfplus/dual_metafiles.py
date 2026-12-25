@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 
-from .. import wmf
+from .. import compressed, wmf
 from ..binary import Limits
 from ..constants import (
     ALTERNATE,
@@ -379,6 +379,8 @@ class DualMetafile:
     ):
         if getattr(record, "effect", False):
             raise unknown("with an effect")
+        if compressed.accepts(image.data):
+            raise unknown("that is compressed")
         self.metafile, self.wmf = image.metafile(limits), image.metafile_type == MetafileType.WMF_PLACEABLE
         if not self.wmf and self.metafile.header.empty:
             raise unknown("without anything in it")
