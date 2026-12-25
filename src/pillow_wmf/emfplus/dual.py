@@ -225,20 +225,6 @@ def _pixels_within(box: RectF, *, mirrored: bool = False) -> Box:
     return left, top, left + ceiling_int(width), top + ceiling_int(height)
 
 
-def _joined(outline: Iterable[Point]) -> tuple[Point, ...]:
-    """A closed outline without the points on straight lines. Only a slope that it begins with stays apart."""
-    points = [point for point, _ in groupby(outline)]
-    if len(points) > 1 and points[0] == points[-1]:
-        points.pop()
-    return tuple(
-        (x, y)
-        for i, ((x0, y0), (x, y), (x1, y1)) in enumerate(
-            zip(points[-1:] + points[:-1], points, points[1:] + points[:1], strict=True)
-        )
-        if (x - x0) * (y1 - y) != (x1 - x) * (y - y0) or i == 1 and x0 != x and y0 != y
-    )
-
-
 OPAQUE = 64
 PAPER = 0xFFFFFFFF
 TINY = 5  # The em of text whose letters end up elsewhere if they stand on whole pixels.
@@ -429,7 +415,7 @@ def _figures(area: Area) -> list:
             near += min(edges) - 2, max(edges) + 2
             far[low] = dict(zip(near[-2:], (-REACH, REACH), strict=True))
         area &= Area((near[0], near[2], near[1], near[3]))
-    outlines = map(_joined, pixel_outlines(area, winding=False))
+    outlines = pixel_outlines(area, winding=False)
     if far:
         outlines = ([(far[0].get(x, x), far[1].get(y, y)) for x, y in outline] for outline in outlines)
     return [(tuple(outline), b"", True) for outline in outlines]
@@ -523,6 +509,7 @@ class Fallback:
         self._patterns, self._moving = 0, True
         self._stock: dict[int, Handle] = {}
         self._font: MadeFont | None = None
+        self._fonts: list[MadeFont | None] = []  # Those of the states around, which are saved.
         # Around the texts, whose letters can go beyond the bounds that are recorded for them.
         self._texts: Box | None = None
         # What a drawing selects again when it is done. A program that has had the device context can change them.
@@ -566,7 +553,8 @@ class Fallback:
         if metafile.turned and not metafile.emf_plus:
             self.gdi.save_dc()
             self.gdi.set_icm_mode(1)
-            self._drawn_bitmap(metafile.drawn())
+            if not self.as_windows or metafile.played():
+                self._drawn_bitmap(metafile.drawn())
             self.clipped = None
             self.gdi.restore_dc(-1)
             return tuple(self.gdi.records[before:])
@@ -606,14 +594,14 @@ class Fallback:
         Tell how many states they leave saved, and the font that is to be deleted after them.
         """
         before = self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within
+        outer_fonts = self._fonts
         outer, self.surface = self.surface, player.surface or self.surface
         self.within = player
         self._made = True  # GDI+ creates a white brush here, too.
         self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
         self.started, self.saves, self._font, self.left = False, 0, None, Leftovers()
         self._load = player.images.pixels  # GDI+ decodes images again to play them.
-        fonts: list[MadeFont | None] = []
-        played = False
+        self._fonts, played = [], False
         for record in records:
             self.started = player.started
             if isinstance(record, fixed.GetDC):
@@ -623,7 +611,7 @@ class Fallback:
                 player.started = False
                 continue
             if self.as_windows:
-                self._keep_font(len(player.saved), fonts)
+                self._keep_font(len(player.saved))
             if isinstance(record, (fixed.Restore, fixed.EndContainer)):
                 continue
             if isinstance(record, DrawnBitmap):
@@ -642,21 +630,27 @@ class Fallback:
             self.draw(record, player.state, player.objects)
             played = isinstance(player.objects.get(getattr(record, "image", None), Image), MetafileImage)
             player.started, self.clipped = self.started, None
-        self._keep_font(0, fonts)
+        self._keep_font(0)
         made, saves = self._font, self.saves
         self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within = before
-        self.surface = outer
+        self.surface, self._fonts = outer, outer_fonts
         return saves, made and made[1]
 
-    def _keep_font(self, depth: int, outer: list[MadeFont | None]) -> None:
+    def at_depth(self, depth: int) -> tuple:
+        """The records when the file itself saves or restores a state, so that this many are saved."""
+        before = len(self.gdi.records)
+        self._keep_font(depth)
+        return tuple(self.gdi.records[before:])
+
+    def _keep_font(self, depth: int) -> None:
         """Go to the font of the state at this depth: each saved state has its own, which Windows deletes with it."""
-        while len(outer) < depth:
-            outer.append(self._font)
+        while len(self._fonts) < depth:
+            self._fonts.append(self._font)
             self._font = None
-        while len(outer) > depth:
+        while len(self._fonts) > depth:
             if self._font is not None:
                 self.gdi.delete_object(self._font[1])
-            self._font = outer.pop()
+            self._font = self._fonts.pop()
 
     # The device context
 
@@ -1495,15 +1489,11 @@ class Fallback:
         device = state.coordinates.device
         stage = aliased.Stage(matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
         if style.inset and not (self.as_windows and all(not part.closed for part in outline.figures())):
-            if self.as_windows and (style.dashed or style.compound):
-                raise UnsupportedOperation(
-                    "No GDI records for a dual file yet: an inset pen with dashes or several lines"
-                )
+            if self.as_windows and style.compound:
+                raise UnsupportedOperation("No GDI records for a dual file yet: an inset pen with several lines")
             parts = aliased.inset_area(outline, style, stage)
             area = parts and (
-                part
-                if isinstance(part, Outline)
-                else polyline(((x / SCALE, y / SCALE) for x, y in _joined(part)), closed=True)
+                part if isinstance(part, Outline) else polyline(((x / SCALE, y / SCALE) for x, y in part), closed=True)
                 for part in parts
             )
         else:
@@ -2472,10 +2462,16 @@ class _Conversion:
         if isinstance(read, UnknownRecord):
             self.writer.add(record)
         else:
+            if restores := self.as_windows and isinstance(read, fixed.Restore | fixed.EndContainer) and accepted(read):
+                player.play_emf_plus(0, read)
+                if deleted := self.fallback.at_depth(len(player.saved)):
+                    self.writer.gdi(*deleted)
             *again, changed = self.places.use(read)
             self.writer.add(*again)
             self._write_effect()
             self.writer.add(record if changed is read else changed)
+            if restores:
+                return
         if not accepted(read):
             player.effect.refused(record)
             if draws:
@@ -2494,6 +2490,8 @@ class _Conversion:
                 self._record_clip()
         elif not (isinstance(read, fixed.SetClipRect | fixed.SetClipRegion) and self._clip_reversed(read)):
             player.play_emf_plus(0, read)
+            if self.as_windows:
+                self.fallback.at_depth(len(player.saved))
 
     def _clip_reversed(self, record: fixed.SetClipRect | fixed.SetClipRegion) -> bool:
         """Clip to rectangles with negative sizes, if there are any.

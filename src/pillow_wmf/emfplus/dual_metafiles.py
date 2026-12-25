@@ -283,9 +283,13 @@ class _Records(_Replayed, GdiRecords):
         header = DIBHeader.read(info)
         if not header.height or not record.scan_count:
             return super().translate(record)
-        rows = min(record.scan_count, abs(header.height))
-        if record.start_scan and record.start_scan + record.scan_count > abs(header.height) + 4:
-            raise unknown("with SetDIBitsToDevice for more lines than its bitmap has")
+        rows, most = record.scan_count, header.height + 4 - record.start_scan
+        if rows > most and header.height > 0:
+            whole = record.src_y == 0 and record.src_height == header.height
+            if record.src_x == 0 or record.src_width >= header.width:
+                if record.src_x or record.src_width != header.width or not whole or most <= 0:
+                    raise unknown("with SetDIBitsToDevice for part of a bitmap with more lines than it has")
+                rows = most
         if header.compression not in RUNS:
             bits = bits[: row_bytes(header.width, header.depth) * rows]
         info = with_fields(info, height=rows if header.height > 0 else -rows, image_size=len(bits))
@@ -318,13 +322,15 @@ class _Records(_Replayed, GdiRecords):
             return True
         return super().play_record(index, record)
 
-    def play(self) -> None:
+    def play(self) -> bool:
+        """Whether no record has ended the playback before the last one."""
         for index, record in enumerate(self.metafile.records):
             if not self.play_record(index, record):
                 self.failed = record_type(record) != RecordType.EOF
                 break
         if self.levels:
             self.backend.restore_dc(-len(self.levels))
+        return not self.failed
 
 
 class _WmfRecords(_Replayed, WmfRecords):
@@ -376,6 +382,13 @@ class _WmfRecords(_Replayed, WmfRecords):
         for stock in objects:
             self.backend.select_object(self.backend.get_stock_object(stock))
 
+    def play(self) -> bool:
+        """Whether no record has ended the playback before the last one."""
+        for index, record in enumerate(self.metafile.records):
+            if not self.play_record(index, record):
+                return record.kind == wmf.RecordType.EOF
+        return True
+
     def record(self) -> None:
         gdi = self.backend
         gdi.set_graphics_mode(GM_COMPATIBLE)  # Also under the transform of a metafile around it.
@@ -394,9 +407,7 @@ class _WmfRecords(_Replayed, WmfRecords):
         font = gdi.create_font(FONT)
         gdi.select_object(font)
         gdi.replaying = True
-        for index, record in enumerate(self.metafile.records):
-            if not self.play_record(index, record):
-                break
+        self.play()
         gdi.replaying = False
         self.select_stock(BLACK_PEN, WHITE_BRUSH)
         gdi.select_palette(gdi.get_stock_object(DEFAULT_PALETTE))
@@ -634,6 +645,19 @@ class DualMetafile:
         else:
             Player(self.metafile, self.graphics, **options).run()
         return self.bitmap.take(self.clip, self.interpolation)
+
+    def played(self) -> bool:
+        """Whether GDI+ plays all of one without EMF+ records. It draws no bitmap of another one."""
+        gdi = Recorder(fonts=self.graphics.fonts)
+        if self.wmf:
+            bounds = tuple(map(rounded, self.area))
+            records = _WmfRecords(self.metafile, gdi, self.limits, rect=self.where.rect, bounds=bounds)
+        else:
+            records = _Records(self.metafile, gdi, gdi_rectangle((0, 0, *self.bitmap.size)), self.limits)
+        try:
+            return records.play()
+        except UnsupportedOperation:
+            return True  # What has no records yet can still be drawn.
 
     @property
     def clipped(self) -> bool:

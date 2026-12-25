@@ -99,7 +99,7 @@ REFUSALS = {
     (
         "emfplus/dual.py",
         "Fallback._stroke_area",
-        "No GDI records for a dual file yet: an inset pen with dashes or several lines",
+        "No GDI records for a dual file yet: an inset pen with several lines",
     ): "#699",
     (
         "emfplus/dual.py",
