@@ -202,6 +202,8 @@ class Canvas:
                 for record in undone:
                     follow(self.gdi, record)
             self.gdi.records += undone
+            if self.within and not self.as_windows:
+                self.within.gdi.undo()
             self.saves += 1
             self.started = True
 

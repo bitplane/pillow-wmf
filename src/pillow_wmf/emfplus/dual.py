@@ -119,7 +119,7 @@ class Fallback(Texts, Pictures):
         outer, self.surface = self.surface, player.surface or self.surface
         self.within = player
         self._made = True  # GDI+ creates a white brush here, too.
-        self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
+        self.pen, self.brush, self.font = own = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
         self.started, self.saves, self._font, self.left = False, 0, None, Leftovers()
         self._load = player.images.pixels  # GDI+ decodes images again to play them.
         self._fonts, played = [], False
@@ -139,8 +139,10 @@ class Fallback(Texts, Pictures):
                 self._drawn_bitmap(record)
                 player.started, self.clipped, played = self.started, None, False
                 continue
-            chosen = (player.gdi.selected.get(item.kind, item) for item in (self.pen, self.brush, self.font))
-            self.pen, self.brush, self.font = chosen
+            chosen = [player.gdi.selected.get(item.kind, item) for item in own]
+            if None in chosen and self.as_windows:
+                raise NoRecords("a drawing after a program has deleted what it has selected")
+            self.pen, self.brush, self.font = (item or start for item, start in zip(chosen, own, strict=True))
             if isinstance(record, drawing.DrawImagePoints) and (effect := player.effect.take(used=record.effect)):
                 image = player.objects.get(record.image, Image)
                 if isinstance(image, Bitmap):
@@ -370,6 +372,8 @@ class _Conversion:
             self.writer.add(record if changed is read else changed)
             if restores:
                 return
+        if draws and self.fallback.left.confined and not self.as_windows:
+            raise NoRecords("a drawing after a program has clipped to a meta region")
         if not accepted(read):
             player.effect.refused(record)
             if draws:

@@ -13,7 +13,7 @@ from math import hypot
 from PIL import Image, ImageOps
 
 from .. import compressed, wmf
-from ..binary import Limits
+from ..binary import FormatError, Limits, ResourceLimitError
 from ..budget import charge_canvas
 from ..constants import (
     ALTERNATE,
@@ -59,6 +59,7 @@ from .coordinates import Coordinates, Device
 from .dib import read_packed_dib, read_wmf_dib
 from .drawing import DrawImage, DrawImagePoints
 from .dual_bitmaps import Rows
+from .dual_leftovers import BLACK, WHITE
 from .dual_refusals import NoRecords
 from .fixed import EndContainer, GetDC, Restore, StrokeFillPath
 from .gdi_records import GdiRecords
@@ -94,6 +95,28 @@ SRGB = b"BGRs"
 SRGB_FILE = "C:\\Windows\\system32\\spool\\drivers\\color\\sRGB Color Space Profile.icm"
 
 THINNEST = 2  # GDI has no transform to a rectangle of a single pixel, and would play a metafile at its own size.
+
+# What a program's calls change that GDI+ does not notice when it draws after them, with the calls that undo it.
+UNDONE = {
+    "begin_path": ("abort_path",),
+    "set_text_color": ("set_text_color", BLACK),
+    "set_background_color": ("set_background_color", WHITE),
+    "set_rop2": ("set_rop2", R2_COPYPEN),
+    "set_color_adjustment": ("set_color_adjustment",),
+    "set_text_justification": ("set_text_justification", 0, 0),
+}
+CLIP_CALLS = {
+    "select_clip_region",
+    "ext_select_clip_region",
+    "select_clip_path",
+    "offset_clip_region",
+    "intersect_clip_rect",
+    "exclude_clip_rect",
+}
+
+
+def _without(gone: Handle, selected: dict[str, Handle | None]) -> dict[str, Handle | None]:
+    return {kind: None if handle == gone else handle for kind, handle in selected.items()}
 
 
 def unknown(what: str) -> UnsupportedOperation:
@@ -157,8 +180,10 @@ class _Records(_Replayed, GdiRecords):
         self.origin = rect[:2]
         if parent is not None:
             self.origin = Mapping.pixels(graphics_mode=GM_ADVANCED, world=parent).device_point(*rect[:2])
-        self.selected: dict[str, Handle] = {}  # The pen and the brush, if a record selects one.
-        self.saved: list[dict[str, Handle]] = []
+        # The pen, the brush and the font, if a record selects one. None for one that is deleted since.
+        self.selected: dict[str, Handle | None] = {}
+        self.changed: frozenset[str] = frozenset()  # By which calls, of those that ``undo`` knows.
+        self.saved: list[tuple[dict[str, Handle | None], frozenset[str]]] = []
         self.left = 0  # How many saved states the end still finds.
         self.failed = False  # Whether a record has ended the playback, after which Windows does not end the group.
 
@@ -172,14 +197,43 @@ class _Records(_Replayed, GdiRecords):
 
     def invoke(self, index, kind, name, arguments, *, fails=False):
         done, result = super().invoke(index, kind, name, arguments, fails=fails)
-        if done and name == "select_object":
+        if not done:
+            return done, result
+        if name == "select_object":
             self.selected = self.selected | {arguments["handle"].kind: arguments["handle"]}
-        elif done and name == "save_dc":
-            self.saved.append(self.selected)
-        elif done and name == "restore_dc":
-            self.selected = self.saved[arguments["saved_dc"]]
+        elif name == "delete_object":
+            gone = arguments["handle"]
+            self.selected = _without(gone, self.selected)
+            self.saved = [(_without(gone, selected), changed) for selected, changed in self.saved]
+        elif name == "save_dc":
+            self.saved.append((self.selected, self.changed))
+        elif name == "restore_dc":
+            self.selected, self.changed = self.saved[arguments["saved_dc"]]
             del self.saved[arguments["saved_dc"] :]
+        elif name in ("end_path", "abort_path"):
+            self.changed -= {"begin_path"}
+        elif name == "set_meta_region" and "clip" in self.changed:
+            self.changed = self.changed - {"clip"} | {name}
+        elif name in CLIP_CALLS:
+            self.changed |= {"clip"}
+        elif name in UNDONE or name == "set_brush_origin":
+            self.changed |= {name}
         return done, result
+
+    def undo(self) -> None:
+        """Take back what the program has changed, which GDI+ does not notice when it draws after that."""
+        gdi, changed = self.backend, self.changed
+        if "set_meta_region" in changed:
+            raise unknown("whose program clips to a meta region")
+        if self.transform.device != self.transform.fit:
+            gdi.set_world_transform(*self.transform.fit)
+        if "set_brush_origin" in changed:
+            gdi.set_brush_origin(*self.origin)
+        if "clip" in changed:
+            gdi.ext_select_clip_region(None, RGN_COPY)
+        for name, (undo, *arguments) in UNDONE.items():
+            if name in changed:
+                getattr(gdi, undo)(*arguments)
 
     def begin(self) -> bool:
         gdi = self.backend
@@ -591,7 +645,12 @@ class DualMetafile:
         self.outer, self.as_windows = outer, as_windows
         if compressed.accepts(image.data):
             raise unknown("that is compressed")
-        self.metafile, self.wmf = image.metafile(limits), image.metafile_type == MetafileType.WMF_PLACEABLE
+        try:
+            self.metafile, self.wmf = image.metafile(limits), image.metafile_type == MetafileType.WMF_PLACEABLE
+        except ResourceLimitError:
+            raise
+        except FormatError as error:
+            raise unknown(f"that is damaged ({error})") from error
         if not self.wmf and self.metafile.header.empty:
             self._hide("without anything in it")
             return
@@ -606,9 +665,9 @@ class DualMetafile:
         if where is None:
             self._hide("of which nothing shows")
             return
-        if area != bounds and not as_windows:
-            self.clip = where.clip
         self.emf_plus = not self.wmf and file_header(self.metafile) is not None
+        if (self.emf_plus or area != bounds) and not as_windows:
+            self.clip = where.clip
         self.turned = where.world is not None or where.bitmap is not None
         if self.turned and not self.emf_plus and where.clip.area.empty:  # Only its bounding box is in the clip.
             self._hide("of which nothing shows")
