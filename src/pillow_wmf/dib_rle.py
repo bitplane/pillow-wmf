@@ -1,4 +1,6 @@
-"""Bounded RLE4/RLE8 command decoding in bottom-up storage coordinates."""
+"""Bounded RLE4/RLE8 command decoding, and encoding, in bottom-up storage coordinates."""
+
+SHORTEST, LONGEST = 4, 255  # Encoded runs, in bytes of pixels and in pixels.
 
 
 def rle_commands(data, depth):
@@ -97,3 +99,46 @@ def truncate_rle(data, depth, rows):
         if y >= rows:
             return data[:at] + b"\0\1"
     return data
+
+
+def encode_rle(rows, depth, limit):
+    """Encode rows of pixels, from the bottom, as a stream. None if it has ``limit`` bytes or more."""
+    data = bytearray()
+    for row in rows:
+        data += (b"\0\0" if data else b"") + _runs(row, depth)
+        if len(data) + 2 >= limit:
+            return None
+    return bytes(data + b"\0\1")
+
+
+def _runs(row, depth):
+    """A row of indices as runs, which are of two that take turns with 4 bits, and as literal ones between those."""
+    apart = 8 // depth
+    result, at, literal = bytearray(), 0, 0
+    while at < len(row):
+        end = min(at + apart, len(row))
+        while end < len(row) and end - at < LONGEST and row[end] == row[end - apart]:
+            end += 1
+        if end - at < SHORTEST * apart:
+            at += 1
+            continue
+        result += _literal(row[literal:at], depth) + _run(row[at:end], depth)
+        at = literal = end
+    return bytes(result + _literal(row[literal:], depth))
+
+
+def _run(indices, depth):
+    first, *rest = indices
+    return bytes((len(indices), first if depth == 8 else first << 4 | (rest[0] if rest else 0)))
+
+
+def _literal(indices, depth):
+    result = b""
+    while len(indices) > 2:
+        some, indices = indices[: LONGEST - 1], indices[LONGEST - 1 :]
+        data = bytes(some)
+        if depth == 4:
+            data = bytes(high << 4 | low for high, low in zip(data[::2], data[1::2] + b"\0", strict=False))
+        result += bytes((0, len(some))) + data + b"\0" * (len(data) % 2)
+    step = 8 // depth
+    return result + b"".join(_run(indices[at : at + step], depth) for at in range(0, len(indices), step))
