@@ -73,7 +73,7 @@ from .placement import Rect, gdi_rectangle
 from .player import Player, play_steps
 from .records import Record, UnknownRecord
 from .shared_records import no_operation, rounded, true_type_stock_font
-from .single import Matrix
+from .single import Matrix, pixel_edge
 from .state import State
 from .system import MultiFormatStart
 from .validation import NO_OBJECT, file_header
@@ -459,11 +459,12 @@ class Drawings(Player):
         coordinates: Coordinates,
         gdi: _Records,
         bitmap: KeptBitmap | None = None,
+        surface: Box | None = None,
     ):
-        """GDI records play on ``bitmap`` if there is one."""
+        """GDI records play on ``bitmap`` if there is one. ``surface`` is the picture, if it has its own pixels."""
         whole = Placement((0, 0, *bitmap.size), clip, bitmap=bitmap) if bitmap is not None else None
         super().__init__(metafile, graphics, strict=True, limits=limits, placement=whole)
-        self.on_bitmap, self.gdi = self.gdi, gdi
+        self.on_bitmap, self.gdi, self.surface = self.gdi, gdi, surface
         self.state = State(replace(coordinates, device=Device.of(self.header)), clip=clip.contain())
         self.started = False  # If the drawings have saved the device context.
         self._starts: list[bool] = []  # The same at each saved state.
@@ -587,6 +588,9 @@ class DualMetafile:
             self.clip = where.clip
         self.emf_plus = not self.wmf and file_header(self.metafile) is not None
         self.turned = where.world is not None or where.bitmap is not None
+        if self.turned and not self.emf_plus and where.clip.area.empty:  # Only its bounding box is in the clip.
+            self._hide("of which nothing shows")
+            return
         self.bitmap = None
         if self.turned:
             # A turned one that GDI would play as it is needs a bitmap here, too.
@@ -595,10 +599,18 @@ class DualMetafile:
             if self.bitmap is None:
                 raise unknown("thinner than a pixel")
         elif not self.wmf and not as_windows:
-            left, top, right, bottom = where.rect
+            left, top, right, bottom = self._as_drawn(where, bounds) if self.emf_plus else where.rect
             where = replace(where, rect=(left, top, max(right, left + THINNEST), max(bottom, top + THINNEST)))
         self.where, self.graphics, self.limits, self.area = where, graphics, limits, area
+        self.surface = pixels_around(bounds)
         self.interpolation = state.interpolation
+
+    @staticmethod
+    def _as_drawn(where: Placement, bounds: Extent) -> Rect:
+        """The rectangle of the EMF+ drawing, which lacks one unit of the page. Windows gives GDI all of it."""
+        corners = (bounds.x, bounds.y), (bounds.right - 1, bounds.bottom - 1)  # The last pixel is where it was.
+        (left, top), (right, bottom) = where.coordinates.container.transform(corners)
+        return pixel_edge(left), pixel_edge(top), pixel_edge(right + 1), pixel_edge(bottom + 1)
 
     def _hide(self, what: str) -> None:
         if self.as_windows:
@@ -665,7 +677,9 @@ class DualMetafile:
                 # They are drawn as if the metafile began at the origin. In the files of Windows they are within the
                 # clip, wherever that goes there, though GDI has that already.
                 clip = self.clip if self.as_windows else Clipping.within(UNLIMITED)
-                within = Drawings(self.metafile, self.graphics, self.limits, clip, Coordinates(), records)
+                within = Drawings(
+                    self.metafile, self.graphics, self.limits, clip, Coordinates(), records, surface=self.surface
+                )
                 saves, font = draw(within.drawings(), within)
             else:
                 records.play()

@@ -602,6 +602,7 @@ class Fallback:
         Tell how many states they leave saved, and the font that is to be deleted after them.
         """
         before = self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within
+        outer, self.surface = self.surface, player.surface or self.surface
         self.within = player
         self._made = True  # GDI+ creates a white brush here, too.
         self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
@@ -630,6 +631,7 @@ class Fallback:
             player.started, self.clipped = self.started, None
         made, saves = self._font, self.saves
         self.pen, self.brush, self.font, self._font, self.left, self._load, self.saves, self.within = before
+        self.surface = outer
         return saves, made and made[1]
 
     # The device context

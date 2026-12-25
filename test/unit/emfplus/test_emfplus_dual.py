@@ -513,6 +513,38 @@ def test_a_metafile_larger_than_the_clip_around_it_is_whole(start):
     assert apart(recorder, 401) < 0.5
 
 
+@pytest.mark.parametrize("unit, pixels", ((UnitType.MILLIMETER, 100 / 25.4), (UnitType.INCH, 100.0)))
+def test_a_metafile_in_other_units_has_the_size_of_the_emf_plus_drawing(unit, pixels):
+    """It lacks one unit of the page, a whole inch here."""
+    inner = Recorder(**LARGE)
+    inner.fill_rectangle(0xFFFF0000, (40, 40, 320, 320))
+    recorder = large_recorder()
+    recorder.set_page_unit(unit)
+    image = MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes())
+    recorder.draw_image(image, tuple(side / pixels for side in (20, 20, 360, 360)))
+    assert apart(recorder, 401) < 2
+
+
+def test_an_image_in_a_metafile_away_from_the_origin_is_drawn():
+    """It lies outside the pixels of the picture around the metafile."""
+    inner = Recorder(device=LARGE["device"], frame=(10000, 10000, 20000, 20000))
+    output = BytesIO()
+    Image.new("RGB", (30, 30), "red").save(output, "PNG")
+    inner.draw_image(Bitmap.from_file(output.getvalue()), (440, 440, 320, 320))
+    recorder = large_recorder()
+    recorder.draw_image(MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes()), (0, 0, 400, 400))
+    assert apart(recorder, 401) < 1
+    assert next(iter(pictures(recorder, "gdi", size=(401, 401)))).count(b"\xff\0\0") > 90000
+
+
+def test_a_turned_metafile_with_only_its_bounding_box_in_the_clip_is_not_drawn():
+    recorder = large_recorder()
+    recorder.set_clip_rect((0, 0, 40, 40))
+    recorder.set_world_transform((0.7, 0.7, -0.7, 0.7, 200, 0))
+    recorder.draw_image(green_metafile(), (0, 0, 280, 280))
+    assert not apart(recorder, 401)
+
+
 def test_a_wmf_in_a_metafile_is_where_that_puts_it():
     """The viewport of the WMF, half as large as its window, does not move it."""
     content = wmf.Recorder()
