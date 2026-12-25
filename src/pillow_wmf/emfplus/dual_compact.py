@@ -2,10 +2,11 @@
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import batched
 from math import ceil
 from struct import pack, unpack
 
-from PIL import Image, ImageChops, ImageFilter, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
 from ..bitmap import RGBBitmap
 from ..halftone import classify_content
@@ -18,6 +19,8 @@ REDUCTIONS = 16, 12, 8, 6, 5, 4, 3, 2, 1.5, 1.25
 EDGE = 4  # How many pixels at each edge may be drawn apart from the opaque ones between them.
 NEARLY = 252  # GDI+ takes a little less for all.
 FINE = 10  # Pixels for each stored one, from which those have 24 bits.
+RECORD = 108  # Bytes of an AlphaBlend without its bitmap.
+TILE = 64  # Pixels at each side of the parts of an image that is blended only here and there.
 SMALL = 1024  # Pixels, of which fewer are kept as they are.
 # How far stretched pixels may be from those that they stand for: on average, and all but some of them.
 AVERAGE, MOST, SHARE = 2, 10, 0.03
@@ -119,10 +122,27 @@ class Pixels:
     alpha: int | None = None  # That of all.
 
 
-def half_transparent(alphas: Image.Image) -> bool:
-    """Whether that is much of what is painted, and not only smoothed edges."""
-    levels = alphas.histogram()
-    return sum(levels[4:NEARLY]) * 4 > sum(levels[NEARLY:])
+def half_transparent(alphas: Image.Image) -> Image.Image | None:
+    """White for the pixels that AlphaBlend has to draw, None if only smoothed edges are half transparent.
+
+    Those don't fill a square of 3 by 3. If much of what is painted is half transparent, it is all blended.
+    """
+    half = alphas.point(lambda alpha: 255 * (4 <= alpha < NEARLY))
+    if half.histogram()[255] * 4 > sum(alphas.histogram()[NEARLY:]):
+        return alphas.point(lambda alpha: 255 * (alpha > 0))
+    middles = ImageOps.expand(half, 1, 0).filter(ImageFilter.MinFilter(3))
+    return ImageOps.crop(middles.filter(ImageFilter.MaxFilter(3)), 1) if middles.getbbox() else None
+
+
+def _tiles(shown: Image.Image, box: Box) -> list[Box]:
+    """The boxes that hold what is white in one of them."""
+    left, top, right, bottom = box
+    boxes = []
+    for y in range(top, bottom, TILE):
+        for x in range(left, right, TILE):
+            if inner := shown.crop((x, y, min(x + TILE, right), min(y + TILE, bottom))).getbbox():
+                boxes.append((x + inner[0], y + inner[1], x + inner[2], y + inner[3]))
+    return boxes
 
 
 def blended(rows: Rows, place: tuple[int, int], *, image: bool) -> tuple[tuple[int, int], BitmapData, int | None]:
@@ -153,15 +173,12 @@ def _multiplied_image(rows: Rows) -> Image.Image:
 
 
 def pixel_parts(rows: Rows, *, image: bool) -> Iterator[Pixels]:
-    """Pixels without the empty ones around them, and apart from them those at the edges that are not opaque."""
+    """Pixels without the empty ones around them, and apart from them those that are not opaque."""
     alphas = alpha_image(rows)
+    if shown := half_transparent(alphas):
+        yield from _blended_parts(rows, shown, image)
+        alphas = ImageChops.subtract(alphas, shown)
     if (box := alphas.getbbox()) is None:
-        return
-    if half_transparent(alphas):
-        left, top, right, bottom = box
-        place = right - left, bottom - top
-        size, colors, alpha = blended([row[left:right] for row in rows[top:bottom]], place, image=image)
-        yield Pixels(left, top, *place, size, colors, blended=True, alpha=alpha)
         return
     rows = colors_of(rows, image=image)
     solid = alphas.point(lambda alpha: 255 * (alpha >= (NEARLY if image else 255)))
@@ -182,6 +199,24 @@ def pixel_parts(rows: Rows, *, image: bool) -> Iterator[Pixels]:
         if part[0] < part[2] and part[1] < part[3] and (inner := alphas.crop(part).getbbox()):
             x, y = part[:2]
             yield _masked(rows, alphas, (x + inner[0], y + inner[1], x + inner[2], y + inner[3]), image)
+
+
+def _blended_parts(rows: Rows, shown: Image.Image, image: bool) -> list[Pixels]:
+    """All that is ``shown``, in one part or in the tiles that have something of it, whichever is less."""
+    box = shown.getbbox()
+    whole, *parts = (_blended_part(rows, shown.crop(part), part, image) for part in (box, *_tiles(shown, box)))
+    return min([whole], parts, key=lambda some: sum(len(part.colors.data) + RECORD for part in some))
+
+
+def _blended_part(rows: Rows, shown: Image.Image, box: Box, image: bool) -> Pixels:
+    left, top, right, bottom = box
+    size = right - left, bottom - top
+    part = [
+        tuple(pixel if seen else 0 for pixel, seen in zip(row[left:right], line, strict=True))
+        for row, line in zip(rows[top:bottom], batched(shown.tobytes(), size[0]), strict=True)
+    ]
+    fewer, colors, alpha = blended(part, size, image=image)
+    return Pixels(left, top, *size, fewer, colors, blended=True, alpha=alpha)
 
 
 def _core(solid: Image.Image, box: Box) -> Box | None:

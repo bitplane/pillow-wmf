@@ -831,6 +831,39 @@ def test_what_is_half_transparent_is_the_same_in_both_halves(draw, side):
     assert sum(levels[40:]) < 0.05 * side * side
 
 
+def opaque_with(shadow):
+    """An image of 100 by 100 pixels, opaque at the left, and those of ``shadow`` half transparent."""
+    pixels = [0xFF0000FF if x < 60 else 0 for _ in range(100) for x in range(100)]
+    for x, y in shadow:
+        pixels[100 * y + x] = 0x80000000
+    return Bitmap.create(100, 100, PixelFormat.ARGB_32BPP, struct.pack("<10000I", *pixels))
+
+
+def test_a_small_shadow_beside_much_that_is_opaque_is_blended():
+    recorder = small_recorder()
+    recorder.draw_image(opaque_with((x, y) for x in range(70, 80) for y in range(20, 40)), (0, 0, 100, 100))
+    (shadow,) = blends(recorder)
+    assert (shadow.x, shadow.y) == pytest.approx((70, 20), abs=1)
+    assert (shadow.width, shadow.height) == pytest.approx((10, 20), abs=2)
+    assert stored(recorder)
+    halves = [Image.frombytes("RGB", (100, 100), data).crop((72, 22, 78, 38)) for data in pictures(recorder)]
+    assert max(high for _, high in ImageChops.difference(*halves).getextrema()) <= 3
+
+
+def test_smoothed_edges_are_not_blended():
+    recorder = small_recorder()
+    recorder.draw_image(opaque_with((x, y) for x in (60, 61) for y in range(100)), (0, 0, 100, 100))
+    assert stored(recorder) and not blends(recorder)
+
+
+def test_shadows_that_are_far_apart_are_stored_without_what_is_between_them():
+    shadow = [(x + corner, y + corner) for corner in (0, 90) for x in range(5) for y in range(5)]
+    recorder = small_recorder()
+    recorder.draw_image(opaque_with(shadow), (0, 0, 100, 100))
+    assert len(blends(recorder)) == 2
+    assert sum(len(record.to_bytes()) for record in blends(recorder)) < 1000
+
+
 def test_windows_own_records_have_no_blended_ones():
     recorder = Recorder()
     recorder.fill_ellipse(HALF, (10, 10, 80, 60))
