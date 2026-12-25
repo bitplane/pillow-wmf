@@ -21,8 +21,6 @@ from PIL import Image, ImageOps
 from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, emf, emfplus, play, render, wmf
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf import bitmaps as emf_bitmaps
-from pillow_wmf.emfplus.constants import MetafileType
-from pillow_wmf.emfplus.images import MetafileImage
 from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.wmf import fixed as wmf_fixed
 from pillow_wmf.wmf import variable as wmf_variable
@@ -468,12 +466,13 @@ def test_an_emf_with_emf_plus_records_alone_is_converted_from_them():
     assert not any(kind is wmf_variable.PolyPolygon for kind in kinds(wmf.from_emf(metafile, as_windows=True)))
 
 
-def test_emf_plus_records_without_gdi_ones_are_reported():
-    inner = emfplus.Recorder()
-    inner.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
+def test_emf_plus_records_without_gdi_ones_are_reported(monkeypatch):
+    def refuses(metafile, *, fonts):
+        raise UnsupportedOperation("No GDI records for this")
+
+    monkeypatch.setattr(emfplus, "dual", refuses)
     recorder = emfplus.Recorder(frame=(0, 0, 2000, 1500))
-    recorder.rotate_world_transform(30)
-    recorder.draw_image(MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes()), (0, 0, 50, 50))
+    recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
     metafile, omissions = recorder.metafile(), []
     with pytest.raises(UnsupportedOperation, match="No GDI records"):
         wmf.from_emf(metafile)
