@@ -25,12 +25,14 @@ from pillow_wmf.emf.recorder import RECORDING_DEVICE
 from pillow_wmf.font import FontFace
 from pillow_wmf.gdi import UnsupportedOperation
 from pillow_wmf.mapping import ReferenceDevice
+from pillow_wmf.playback import Omission
 from pillow_wmf.playing import play
 from pillow_wmf.raster import RasterContext
 from pillow_wmf.render import render
 from pillow_wmf.text import FontCollection
 from pillow_wmf.wmf import FormatError, Recorder, loader
 from pillow_wmf.wmf import Metafile as WindowsMetafile
+from pillow_wmf.wmf.bitmaps import BitBlt
 from pillow_wmf.wmf.file import PlaceableHeader
 from pillow_wmf.wmf.fixed import SetWindowExt
 from pillow_wmf.wmf.variable import PolyPolygon
@@ -276,6 +278,7 @@ def share_that_differs(source: WindowsMetafile, **options) -> float:
 @pytest.mark.parametrize(
     ("sheet", "limit"),
     (
+        ("arabic-extra", 0.001),
         ("bitmap16-malformed-pattern", 0),
         ("bitmap16-native-pattern-device-palette", 0),
         ("brushes", 0),
@@ -288,7 +291,13 @@ def share_that_differs(source: WindowsMetafile, **options) -> float:
         ("palette-state-1-device", 0),
         ("palettes", 0),
         ("pie-wide-collapsed", 0.001),
+        ("text-fitted-turned", 0.01),
+        ("text-shaped-slanted", 0.01),
         ("text-slanted-spaced", 0.015),
+        ("text-vertical-arabic", 0.01),
+        ("text-vertical-charsets", 0.01),
+        ("text-vertical-reading", 0.005),
+        ("text-vertical-ruled", 0.005),
     ),
 )
 def test_what_windows_loses_is_in_the_picture(sheet, limit):
@@ -297,6 +306,23 @@ def test_what_windows_loses_is_in_the_picture(sheet, limit):
     options = {} if sized else {"extents": (3387, 3387)}  # 128 pixels
     assert share_that_differs(source, **options) <= limit
     assert share_that_differs(source, **options, as_windows=True) > limit
+
+
+def test_text_after_turned_text_goes_on_where_the_wmf_has_it():
+    def draw(r):
+        r.set_window_origin(0, 0)
+        r.set_window_extent(40, 40)
+        r.set_viewport_extent(120, 120)
+        r.select_object(
+            r.create_font(Font(height=-4, escapement=2700, orientation=2700, face_name=b"Pillow WMF Encoding"))
+        )
+        r.set_text_alignment(1)  # TA_UPDATECP
+        r.move_to(35, 2)
+        r.text_out(0, 0, b"ilil")
+        r.line_to(2, 38)
+
+    source = drawing(draw)
+    assert share_that_differs(source, extents=(3175, 3175)) == 0
 
 
 def copying(rop, *source):
@@ -312,6 +338,21 @@ def test_a_copy_of_the_picture_itself_is_refused():
     with pytest.raises(UnsupportedOperation, match="a part of its own picture"):
         from_wmf(copying(0xCC0020, 10, 0))
     assert from_wmf(copying(0xCC0020, 10, 0), as_windows=True)
+
+
+def test_a_copy_of_the_picture_itself_is_left_out_with_a_list_of_omissions():
+    source = copying(0xCC0020, 10, 0)
+    index = next(i for i, record in enumerate(source.records) if isinstance(record, BitBlt))
+    omissions = []
+    result = from_wmf(source, omissions=omissions)
+    assert omissions == [
+        Omission(index, source.records[index].function(), "An EMF cannot copy a part of its own picture")
+    ]
+    without = replace(source, records=(*source.records[:index], *source.records[index + 1 :]))
+    assert result.records[1:] == from_wmf(without).records[1:]  # The first has the WMF itself.
+    kept = []
+    from_wmf(copying(0xCC0020, 0, 0), omissions=kept)
+    assert not kept
 
 
 @pytest.mark.parametrize("rop", (0xCC0020, 0x330008, 0x660046, 0x8800C6, 0xEE0086, 0xC000CA, 0xB8074A, 0x5A0049))

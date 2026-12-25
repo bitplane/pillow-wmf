@@ -13,6 +13,7 @@ from .constants import CommentIdentifier, PublicComment
 from .file import Metafile
 from .loader import FRAME_UNITS_PER_INCH
 from .recorder import RECORDING_DEVICE, Recorder
+from .transform import frame_fit
 
 if TYPE_CHECKING:
     from ..placement import Placement
@@ -34,6 +35,7 @@ def from_wmf(
     device: ReferenceDevice = RECORDING_DEVICE,
     fonts: FontCollection | None = None,
     as_windows: bool = False,
+    omissions: list | None = None,
 ) -> Metafile:
     """The picture of a WMF as an EMF.
 
@@ -49,11 +51,12 @@ def from_wmf(
     letters. An EMF in the comments of the WMF, as ``GetWinMetaFileBits`` puts
     it there, is returned as it is.
 
-    A record that cannot be converted raises ``UnsupportedOperation``. With
-    ``as_windows`` the EMF is what ``SetWinMetaFileBits`` makes: it has no use
-    for the page or the place of the placeable box, takes only extents above
-    zero in the modes 7 and 8, or else the size of the device, and leaves out
-    calls that fail.
+    What an EMF cannot hold raises ``UnsupportedOperation``, or, if there is a
+    list of ``omissions``, goes into that and is left out. With ``as_windows``
+    the file is the one that Windows writes, without a word about what it loses.
+    That is what ``SetWinMetaFileBits`` makes: it has no use for the page or the
+    place of the placeable box, takes only extents above zero in the modes 7 and
+    8, or else the size of the device, and leaves out calls that fail.
     """
     from ..wmf import embedded, loader
     from ..wmf.player import Playback
@@ -87,6 +90,9 @@ def from_wmf(
     width = None if as_windows else max(1, pixels[0])  # Windows mirrors a page at the device's, and loses it.
     recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width)
     recorder.extend_limits(metafile.byte_count)
+    frame = None if size is None else (0, 0, *size)
+    if frame is not None and not as_windows:
+        recorder.played = frame_fit(recorder.metafile(frame=frame).header, (0, 0, *(max(1, side) for side in pixels)))
     # Windows can give the WMF back from this comment, but not if it was itself made from an EMF.
     commented = mode == MM_ANISOTROPIC and not (metafile.records and embedded.is_chunk(metafile.records[0]))
     if commented:
@@ -100,8 +106,10 @@ def from_wmf(
         recorder.set_window_extent(right - left, bottom - top)
     else:
         recorder.set_window_extent(*(max(1, side) for side in pixels))
-    play_all(Playback(metafile, recorder, strict=not as_windows), recorder, recorder._state.text_state.font)
-    frame = None if size is None else (0, 0, *size)
+    playback = Playback(metafile, recorder, strict=omissions is None and not as_windows)
+    play_all(playback, recorder, recorder._state.text_state.font)
+    if omissions is not None:
+        omissions.extend(playback.omissions.result())
     result = recorder.metafile(frame=frame)
     if commented:
         total = sum(struct.unpack(f"<{result.header.size // 4}I", result.to_bytes()))

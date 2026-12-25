@@ -141,7 +141,8 @@ canvas.image.save("drawing.png")
 ```
 
 `pillow_wmf.emf.from_wmf(metafile)` makes an EMF of a WMF, with the same picture
-as far as an EMF can hold it. With `as_windows=True` it is the one that Windows'
+as far as an EMF can hold it. What it can't is an error, or goes into a list
+given as `omissions=`. With `as_windows=True` it is the one that Windows'
 `SetWinMetaFileBits` makes.
 `pillow_wmf.wmf.from_emf(metafile)` makes a WMF of an EMF, which it also keeps
 in the comments of the WMF unless `embed=False`. What a WMF can't hold is an
