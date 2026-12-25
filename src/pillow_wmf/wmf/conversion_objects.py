@@ -16,7 +16,6 @@ from ..constants import (
 )
 from ..gdi import UnsupportedOperation
 from ..mapping import round_half_away
-from ..palette import PaletteIndex
 from . import fixed, variable
 from .objects import Font
 
@@ -169,11 +168,6 @@ def _turned(font, angle, units):
     if units.page is not None and units.page.upward:
         angle = -angle
     return replace(font, escapement=angle, orientation=angle)
-
-
-def color_number(color):
-    """A colour of the DC as the number of a record."""
-    return 0x01000000 | color.index if isinstance(color, PaletteIndex) else int.from_bytes(bytes(color), "little")
 
 
 def _along(mapping, escapement):

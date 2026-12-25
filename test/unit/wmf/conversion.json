@@ -2080,6 +2080,11 @@
     "emfplus-get-dc-edges": "46ae80a59a77",
     "emfplus-get-dc-scales": "652c84a6250f",
     "emfplus-window-get-dc-edges": "46ae80a59a77",
-    "emfplus-window-get-dc-scales": "652c84a6250f"
+    "emfplus-window-get-dc-scales": "652c84a6250f",
+    "emf-after-arc-unit": "a79b570642d6",
+    "emf-invalid-modes-unit": "4d3b48b4b1b0",
+    "emf-lines-after-arcs-down": "4883499252f7",
+    "emf-lines-after-arcs-unit": "8584dfb4fb04",
+    "emf-lines-from-the-start-unit": "dd1b0e1c4ed2"
   }
 }

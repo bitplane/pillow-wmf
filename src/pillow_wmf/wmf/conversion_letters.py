@@ -26,11 +26,12 @@ from ..face_metrics import character_glyph
 from ..gdi import UnsupportedOperation
 from ..mapping import Mapping, round_half_away
 from ..objects import UnicodeText
+from ..palette import colorref
 from ..raster import RasterContext
 from ..text_encoding import SINGLE_BYTE_CHARSETS, TEXT_CHARSETS
 from ..text_preparation import text_path_figures
 from . import fixed, variable
-from .conversion_objects import NULL_PEN, color_number
+from .conversion_objects import NULL_PEN
 
 SHIFTJIS_CHARSET = 128
 # The ideographs of all are in the code page of the first, so that texts beside each other get one font.
@@ -206,7 +207,7 @@ class Letters:
             if clipped and box is not None:
                 left, top, right, bottom = box
                 dc.write(fixed.IntersectClipRect(bottom=bottom, right=right, top=top, left=left))
-            brush = fixed.CreateBrushIndirect(BS_SOLID, color_number(dc.state.text_color), 0)
+            brush = fixed.CreateBrushIndirect(BS_SOLID, colorref(dc.state.text_color), 0)
             dc.write(fixed.SelectObject(dc.slots.make("letters", brush)))
             dc.write(fixed.SelectObject(dc._stock_slot(NULL_PEN)))
             dc.write(fixed.SetPolyFillMode(WINDING))

@@ -7,15 +7,19 @@ curves: they are worked out here as they are for drawing.
 
 from dataclasses import replace
 from fractions import Fraction
+from math import floor
 
+from ..binary import ResourceLimitError
 from ..constants import (
     MM_ANISOTROPIC,
     MM_ISOTROPIC,
     MM_TEXT,
 )
 from ..emf.file import Metafile as EnhancedMetafile
+from ..emf.records import record_type
 from ..gdi import UnsupportedOperation
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
+from ..playback import Omission
 from .conversion_playback import Converter
 from .conversion_target import Target
 from .conversion_units import FINEST, frame_edges
@@ -42,15 +46,26 @@ def from_emf(
     the places of its letters.
 
     What a WMF cannot hold raises ``UnsupportedOperation``, or, if there is a list of ``omissions``, goes into that and
-    is left out. With ``as_windows`` the file is the one that Windows writes, without a word about what it loses.
+    is left out. An EMF with EMF+ records alone is converted from what they draw, by ``emfplus.dual``, and one that this
+    refuses is such a loss. With ``as_windows`` the file is the one that Windows writes, without a word about what it loses.
     """
     if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
         raise ValueError(f"Unknown mapping mode: {mode}")
-    fineness = 1 if as_windows or mode < MM_ISOTROPIC else _fineness(metafile.header, device)
+    source, refused = (metafile, None) if as_windows else _with_gdi(metafile, fonts, strict=omissions is None)
+    fractions = not as_windows and mode >= MM_ISOTROPIC
+    edges = frame_edges(metafile.header, device)
+    fineness = _fineness(edges[2] - edges[0], edges[3] - edges[1]) if fractions else 1
     while True:
-        target = Target(mode, device, metafile.header, as_windows=as_windows, fonts=fonts, fineness=fineness)
-        target.extend_limits(metafile.byte_count)
-        found = Converter(metafile, target, strict=omissions is None and not as_windows).run()
+        # A picture far from the origin has numbers too large for units this small, so it is moved there.
+        moved = fractions and (fineness > _fineness(*edges) or max(map(abs, edges)) > 0x7FFF)
+        origin = tuple(floor(min(pair)) for pair in (edges[::2], edges[1::2])) if moved else (0, 0)
+        target = Target(
+            mode, device, metafile.header, as_windows=as_windows, fonts=fonts, fineness=fineness, origin=origin
+        )
+        target.extend_limits(source.byte_count)
+        converter = Converter(source, target, strict=omissions is None and not as_windows)
+        converter.plus_only &= refused is None  # Which says it already.
+        found = converter.run()
         if fineness == 1 or not target.too_far:
             break
         fineness //= 2  # Something lies farther out than the picture does.
@@ -58,6 +73,7 @@ def from_emf(
         index, _, reason = target.lost
         raise UnsupportedOperation(f"Record {index}: {reason}")
     if omissions is not None:
+        omissions.extend((refused,) if refused else ())
         omissions.extend(found)
     frame = target.units.frame(metafile.header)
     records = [*frame, *target.records]
@@ -65,6 +81,24 @@ def from_emf(
     if as_windows or target.units.page is not None:
         return found
     return replace(found, placeable=_placeable(*frame[1:], fineness, device))
+
+
+def _with_gdi(metafile, fonts, *, strict):
+    """The EMF with GDI records for what its EMF+ ones draw, if it has none, and the omission if that is refused."""
+    from .. import emfplus  # It imports this package.
+
+    header = emfplus.validation.file_header(metafile)
+    if header is None or header.dual:
+        return metafile, None
+    try:
+        return emfplus.dual(metafile, fonts=fonts), None
+    except ResourceLimitError:
+        raise
+    except (UnsupportedOperation, ValueError) as error:
+        if strict:
+            raise
+        reason = f"The EMF+ records are left out, for there are no GDI records for them: {error}"
+        return metafile, Omission(0, record_type(metafile.records[0]), reason)
 
 
 def _placeable(origin, extent, fineness, device):
@@ -76,10 +110,10 @@ def _placeable(origin, extent, fineness, device):
     return PlaceableHeader(left, top, left + extent.x, top + extent.y, min(inch, 0xFFFF))
 
 
-def _fineness(header, device):
-    """How many units a pixel has, so that a drawing twice as large as the picture still has 16-bit numbers."""
-    reach = max(map(abs, frame_edges(header, device)))
+def _fineness(*sizes):
+    """How many units a pixel has, so that as many pixels as these still have 16 bits."""
+    reach = max(map(abs, sizes))
     fineness = FINEST
-    while fineness > 1 and 2 * reach * fineness > 0x7FFF:
+    while fineness > 1 and reach * fineness > 0x7FFF:
         fineness //= 2
     return fineness
