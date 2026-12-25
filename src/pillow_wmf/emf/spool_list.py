@@ -18,7 +18,7 @@ import stat
 from functools import cached_property
 
 from ..binary import FormatError, Limits
-from ..embedded_fonts import NO_FONTS, CarriedFonts
+from ..carried_fonts import NO_FONTS, CarriedFonts
 from ..placement import Placement
 from ..signatures import END, METAFILE, SPOOL_LIST_HEADER_SIZE, SPOOL_LIST_RECORD, is_spool_list
 from . import loader

@@ -11,8 +11,10 @@ from ..playback import Omissions
 from ..signatures import EMF_SIGNATURE
 from ..signatures import is_emf as accepts  # noqa: F401
 from ..stored_records import StoredRecords
+from . import bitmaps, fixed, system, text, variable  # noqa: F401 -- They register the records that a file may have.
 from .constants import CREATION_TYPES, RecordType
 from .records import ENVELOPE_SIZE, Record, UnknownRecord, decode_record, envelope, record_type
+from .records import RECORD_CLASSES as RECORD_CLASSES
 from .variable import Eof
 
 HEADER_LAYOUT = "4i4iIIIIHHIII2i2i"

@@ -11,11 +11,9 @@ import struct
 from collections.abc import Iterator
 
 from ..binary import FormatError, Limits, check_size
-from ..embedded_fonts import NO_FONTS, SIGNATURES, CarriedDesign, CarriedFont, CarriedFonts, FontReader
+from ..carried_fonts import NO_FONTS, SIGNATURES, CarriedDesign, CarriedFont, CarriedFonts
 from ..placement import Placement
 from ..signatures import SPOOL_HEADER, is_spool
-from ..type1_font import Type1Metrics
-from ..type1_program import is_program
 from . import loader
 from .constants import CommentIdentifier, RecordType
 
@@ -50,7 +48,7 @@ class SpoolFile:
         # The font records that are in the file itself, each with the page from which on it counts.
         self._loose: list[tuple[int, int, int, int]] = []
         self._fonts: list[tuple[CarriedFont | CarriedDesign, ...]] = []
-        self._reader = FontReader()
+        self._reader = None  # Of the fonts, once there is one.
 
     @classmethod
     def opened(cls, stream) -> "SpoolFile | None":
@@ -127,7 +125,13 @@ class SpoolFile:
         while len(self._fonts) <= page:
             self._fonts.append(tuple(self._fonts_of(len(self._fonts), limits)))
         fonts = [font for found in self._fonts[: page + 1] for font in found]
-        return self._reader.read(fonts, limits) if fonts else NO_FONTS
+        if not fonts:
+            return NO_FONTS
+        if self._reader is None:
+            from ..embedded_fonts import FontReader
+
+            self._reader = FontReader()
+        return self._reader.read(fonts, limits)
 
     def _fonts_of(self, page: int, limits: Limits) -> Iterator[CarriedFont | CarriedDesign]:
         for counts_from, kind, start, size in self._loose:
@@ -190,6 +194,12 @@ def _files(data: bytes) -> Iterator[CarriedFont]:
 
 def _type1_files(data: bytes) -> Iterator[CarriedFont]:
     """The fonts in a record of Type 1 files. Which of them has the outlines and which the metrics, they tell."""
+    from ..type1_font import Type1Metrics
+    from ..type1_program import is_program
+
+    def is_type1(file: bytes) -> bool:
+        return is_program(file) or Type1Metrics.accepts(file)
+
     try:
         _, count = struct.unpack_from("<II", data)
         ends = struct.unpack_from(f"<{count}I", data, 8)
@@ -200,7 +210,7 @@ def _type1_files(data: bytes) -> Iterator[CarriedFont]:
         return
     at = 8 + 4 * len(ends)
     # As in ``_files``, they may start after a padding.
-    if not _is_type1(data[at:]) and _is_type1(data[at + 4 :]):
+    if not is_type1(data[at:]) and is_type1(data[at + 4 :]):
         at += 4
     cut = "It is cut off" if len(data) < at + ends[-1] else ""
     metrics, outlines = [], []
@@ -214,10 +224,6 @@ def _type1_files(data: bytes) -> Iterator[CarriedFont]:
         yield CarriedFont(b"", problem=cut or "It has no outlines")
     for place, file in enumerate(outlines):
         yield CarriedFont(file, metrics=metrics[place] if place < len(metrics) else b"", problem=cut)
-
-
-def _is_type1(data: bytes) -> bool:
-    return is_program(data) or Type1Metrics.accepts(data)
 
 
 def _designs(data: bytes) -> Iterator[CarriedFont | CarriedDesign]:

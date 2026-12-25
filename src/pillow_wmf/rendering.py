@@ -2,27 +2,30 @@
 
 import logging
 import os
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO
 
 from PIL import Image
 
 from .binary import ResourceLimitError
-from .embedded_fonts import NO_FONTS, CarriedFonts
+from .carried_fonts import NO_FONTS, CarriedFonts
 from .emf import RecordType as EmfRecordType
 from .emf import loader as emf_loader
 from .emf import opengl
 from .emf.color_profile import profile_of
+from .emf.player import emf_plus_header
 from .emf.records import record_type
+from .font_requests import FontsWhenNeeded, host_fonts, substitutions_drawn
 from .gdi import UnsupportedOperation
 from .limits import Limits
 from .picture_size import NaturalSize, chosen_size
 from .playback import PlaybackMode, checked_gdiplus_version
 from .raster import RasterContext
-from .system_fonts import SystemFontCollection
-from .text import FontCollection, substitutions_drawn
 from .transparency import ROUNDED, WHITE, see_through
 from .wmf import loader as wmf_loader
 from .wrapped import opened, read_file
+
+if TYPE_CHECKING:
+    from .text import FontCollection
 
 logger = logging.getLogger("pillow_wmf")
 
@@ -37,12 +40,6 @@ NOT_GDI = frozenset({EmfRecordType.HEADER, EmfRecordType.COMMENT, EmfRecordType.
 def _gdi_records(metafile) -> bool:
     """Whether an EMF has records besides its header, comments and end, which GDI could draw."""
     return any(record_type(record) not in NOT_GDI for record in metafile.records)
-
-
-def _file_header(metafile):
-    from . import emfplus  # Never a module of it first: a thread that loads the whole then waits for this one.
-
-    return emfplus.validation.file_header(metafile)
 
 
 def draw(
@@ -67,14 +64,14 @@ def draw(
     on a bitmap, unless something in it is missing and it has a GDI fallback.
     Other files play as GDI draws them. Without a ``background`` the page is white.
     A WMF starts in ``map_mode`` if the clipboard has given it one. The fonts
-    that are ``carried`` in the file come before ``fonts``.
+    that are ``carried`` in the file come before ``fonts``, by default the host's.
     """
     if transparent and background is not None:
         raise ValueError("Specify transparent or background, not both")
     checked_gdiplus_version(gdiplus_version)
     metafile = emf_loader.read(data, limits) if loader is emf_loader else None
-    header = _file_header(metafile) if metafile is not None else None
-    fonts = carried.over(fonts)
+    header = emf_plus_header(metafile) if metafile is not None else None
+    fonts = carried.over(fonts if fonts is not None else FontsWhenNeeded(host_fonts))
     refusals = []
 
     def drawn(playback: PlaybackMode, page, approximations: list):
@@ -171,7 +168,7 @@ def render(
     dpi: float | tuple[float, float] | None = None,
     playback: PlaybackMode | str | None = None,
     gdiplus_version: int = 1,
-    fonts: FontCollection | None = None,
+    fonts: "FontCollection | None" = None,
     background: str | tuple[int, ...] | None = None,
     transparent: bool = False,
     limits: Limits | None = None,
@@ -267,7 +264,6 @@ def render(
     a ``RasterContext``, or into an ``emfplus.Graphics`` to do the same as GDI+.
     """
     limits = limits if limits is not None else Limits()
-    fonts = fonts if fonts is not None else SystemFontCollection()
     with opened(source) as stream:
         data, limits, pict, carried, warning = read_file(stream, limits, page)
     loader = emf_loader if emf_loader.accepts(data[: emf_loader.HEADER_BYTES]) else wmf_loader

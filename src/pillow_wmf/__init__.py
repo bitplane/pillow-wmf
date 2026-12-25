@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING
 
-from .registration import loaded as _loaded
+from .loading import on_demand as _on_demand
 from .registration import register as _register
 
 if TYPE_CHECKING:
@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from . import emfplus as emfplus
     from . import wmf as wmf
     from .binary import ResourceLimitError
+    from .font_requests import FontSubstitution
     from .formats import Metafile, Recorder
     from .gdi import GDI, Call, Handle, InvalidOperation, PreparedCall, UnsupportedOperation
     from .objects import (
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
     from .recording import RecordingContext
     from .rendering import render
     from .system_fonts import SystemFontCollection
-    from .text import BitmapFontFace, FontCollection, FontFace, FontSubstitution
+    from .text import BitmapFontFace, FontCollection, FontFace
     from .trace import TraceContext
     from .wmf import FormatError, Limits, PlaceableHeader
     from .wmf.objects import Font
@@ -39,6 +40,7 @@ _register()
 
 # Where the public names are. A program that only opens other images with Pillow pays for none of it.
 _SOURCES = {
+    "font_requests": ("FontSubstitution",),
     "binary": ("ResourceLimitError",),
     "formats": ("Metafile", "Recorder"),
     "gdi": ("GDI", "Call", "Handle", "InvalidOperation", "PreparedCall", "UnsupportedOperation"),
@@ -60,29 +62,12 @@ _SOURCES = {
     "recording": ("RecordingContext",),
     "rendering": ("render",),
     "system_fonts": ("SystemFontCollection",),
-    "text": ("BitmapFontFace", "FontCollection", "FontFace", "FontSubstitution"),
+    "text": ("BitmapFontFace", "FontCollection", "FontFace"),
     "trace": ("TraceContext",),
     "wmf": ("FormatError", "Limits", "PlaceableHeader"),
     "wmf.objects": ("Font",),
 }
-_MODULES = {name: module for module, names in _SOURCES.items() for name in names}
-_PACKAGES = ("emf", "emfplus", "wmf")
-
-
-def __getattr__(name):
-    """Load what a public name stands for when it is first asked for."""
-    if name in _PACKAGES:
-        return _loaded(name)
-    if name not in _MODULES:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = globals()[name] = getattr(_loaded(_MODULES[name]), name)
-    return value
-
-
-def __dir__():
-    """The public names, without the modules that they come from."""
-    return sorted([*__all__, *_PACKAGES])
-
+__getattr__, __dir__ = _on_demand(__name__, _SOURCES, ("emf", "emfplus", "wmf"))
 
 __all__ = [
     "BitmapData",

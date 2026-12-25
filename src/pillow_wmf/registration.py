@@ -2,7 +2,6 @@
 
 from functools import partial
 from importlib import import_module
-from threading import RLock
 
 from PIL import Image
 from PIL import WmfImagePlugin as WmfImagePlugin  # First, as its entries would else replace those made here.
@@ -12,18 +11,9 @@ from .signatures import is_emf, is_wmf, is_wrapper
 COMPRESSED_EXTENSIONS = (".wmz", ".emz")
 CLIPBOARD_EXTENSION, SPOOL_EXTENSION = ".clp", ".spl"
 
-# Threads that each load a part of the package which another part needs would wait for one another.
-_loading = RLock()
 
-
-def loaded(module):
-    """A module of this package, by its name in it."""
-    with _loading:
-        return import_module(f".{module}", __package__)
-
-
-def _in_plugin(name, *arguments):
-    return getattr(loaded("plugin"), name)(*arguments)
+def _call(module, name, *arguments):
+    return getattr(import_module(f".{module}", __package__), name)(*arguments)
 
 
 def _may_be_wmf(prefix):
@@ -40,9 +30,9 @@ def register():
         ("WMF", "WmfImageFile", _may_be_wmf, [".wmf", ".wmz", CLIPBOARD_EXTENSION]),
         ("EMF", "EmfImageFile", _may_be_emf, [".emf", ".emz", SPOOL_EXTENSION]),
     ):
-        Image.register_open(format, partial(_in_plugin, kind), accepts)
-        Image.register_save(format, partial(_in_plugin, "save", format))
-        Image.register_save_all(format, partial(_in_plugin, "save_all", format))
+        Image.register_open(format, partial(_call, "plugin", kind), accepts)
+        Image.register_save(format, partial(_call, "saving", "save", format))
+        Image.register_save_all(format, partial(_call, "saving", "save_all", format))
         Image.register_extensions(format, extensions)
         Image.register_mime(format, f"image/{format.lower()}")
     # A spool file starts as an icon does. Pillow's plugin for those comes to an error in most, after which no other is

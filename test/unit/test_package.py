@@ -1,7 +1,12 @@
+import ast
 import subprocess
 import sys
+from graphlib import TopologicalSorter
+from pathlib import Path
 
 import pytest
+
+import pillow_wmf
 
 
 def fresh(code: str) -> None:
@@ -10,8 +15,6 @@ def fresh(code: str) -> None:
 
 
 def test_package_imports() -> None:
-    import pillow_wmf
-
     assert pillow_wmf.__name__ == "pillow_wmf"
 
 
@@ -113,7 +116,7 @@ file = BytesIO()
 Image.new("RGB", (3, 3)).save(file, "PNG")
 Image.open(file).load()
 loaded = {name.removeprefix("pillow_wmf.") for name in sys.modules if name.startswith("pillow_wmf.")}
-assert loaded == {"registration", "signatures", "compressed", "compress_exe", "constants"}, loaded
+assert loaded == {"registration", "signatures", "compressed", "compress_exe", "constants", "loading"}, loaded
 assert not {"fontTools", "freetype"} & sys.modules.keys()
 """)
 
@@ -148,9 +151,9 @@ with ThreadPoolExecutor(8) as pool:
 
 
 def test_every_public_name_has_its_place():
-    import pillow_wmf
-
-    assert sorted(pillow_wmf._MODULES) == sorted(pillow_wmf.__all__)
+    for package in (pillow_wmf, pillow_wmf.emf, pillow_wmf.wmf):
+        assert not set(package.__all__) - set(dir(package))
+        assert all(hasattr(package, name) for name in package.__all__)
     fresh("""
 import pillow_wmf
 import pillow_wmf.rendering
@@ -186,3 +189,41 @@ def test_type_checkers_read_the_annotations_of_the_package():
     from importlib.resources import files
 
     assert files("pillow_wmf").joinpath("py.typed").is_file()
+
+
+@pytest.mark.parametrize("module", [pillow_wmf.wmf, pillow_wmf.emf])
+def test_drawing_without_text_loads_no_font_libraries(module, tmp_path):
+    recorder = module.Recorder()
+    recorder.rectangle(10, 10, 60, 60)
+    path = tmp_path / "picture"
+    path.write_bytes(recorder.to_bytes())
+    fresh(f"""
+import sys
+from PIL import Image
+import pillow_wmf
+
+with Image.open({str(path)!r}) as image:
+    image.load()
+assert not {{"fontTools", "freetype", "pillow_wmf.text"}} & sys.modules.keys()
+""")
+
+
+def test_no_modules_need_each_other():
+    """Else threads that load them at the same time could get one that isn't complete."""
+    root = Path(pillow_wmf.__file__).parent
+    paths = {".".join(path.relative_to(root.parent).with_suffix("").parts): path for path in root.rglob("*.py")}
+    paths = {name.removesuffix(".__init__"): path for name, path in paths.items()}
+    needs = {}
+    for module, path in paths.items():
+        package = module if path.name == "__init__.py" else module.rpartition(".")[0]
+        needs[module] = set()
+        for node in ast.parse(path.read_text(encoding="utf-8")).body:
+            if not isinstance(node, ast.ImportFrom) or not node.level:
+                continue
+            base = ".".join(package.split(".")[: len(package.split(".")) - node.level + 1])
+            base = f"{base}.{node.module}" if node.module else base
+            for name in {f"{base}.{alias.name}" for alias in node.names} | {base}:
+                while name in paths and not f"{module}.".startswith(f"{name}."):
+                    needs[module].add(name)
+                    name = name.rpartition(".")[0]
+    tuple(TopologicalSorter(needs).static_order())

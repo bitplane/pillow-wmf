@@ -19,8 +19,8 @@ from typing import NamedTuple
 
 from . import unpacking
 from .binary import FormatError, Limits
+from .carried_fonts import NO_FONTS, CarriedFonts
 from .constants import MM_ANISOTROPIC
-from .embedded_fonts import NO_FONTS, CarriedFonts
 from .emf import loader as emf_loader
 from .emf import spool, spool_list
 from .limits import DEFAULT_LIMITS

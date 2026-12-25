@@ -192,11 +192,18 @@ def _converted_together(loop) -> list[list[tuple[int, int]]]:
     return [loop[:1], loop[1:2], *(loop[index : index + 2] for index in range(2, len(loop), 2))]
 
 
-def emf_plus_only(metafile) -> bool:
-    """Whether the file draws with EMF+ and gives GDI no fallback for it."""
+def emf_plus_header(metafile):
+    """The header that makes GDI+ play the file as EMF+, or None. Without EMF+ records, nothing of ``emfplus`` is loaded."""
+    if not metafile.records or not getattr(metafile.records[0], "emf_plus", False):
+        return None
     from .. import emfplus  # Never a module of it first: a thread that loads the whole then waits for this one.
 
-    header = emfplus.validation.file_header(metafile)
+    return emfplus.validation.file_header(metafile)
+
+
+def emf_plus_only(metafile) -> bool:
+    """Whether the file draws with EMF+ and gives GDI no fallback for it."""
+    header = emf_plus_header(metafile)
     return header is not None and not header.dual
 
 

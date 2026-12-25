@@ -17,11 +17,11 @@ from ..constants import (
     ETO_REVERSE_INDEX_MAP,
     GM_ADVANCED,
     SRCCOPY,
+    TEXT_OPTIONS,
 )
 from ..dib_header import RUNS, DIBHeader, dib_header, with_fields
 from ..objects import BitmapData, EncodedText, FontRequest, GlyphIndices, PaletteEntries, PlayedSource, UnicodeText
 from ..paint import uses_source
-from ..text_preparation import TEXT_OPTIONS
 from . import bitmaps, fixed, system, text, variable
 from .dib import (
     DIB_PAL_INDICES,

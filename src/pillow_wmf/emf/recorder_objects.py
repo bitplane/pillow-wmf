@@ -27,6 +27,7 @@ from ..constants import (
 )
 from ..dib_header import dib_header
 from ..execution import STOCK_OBJECT_KINDS
+from ..font_requests import STOCK_FONTS
 from ..gdi import Handle, PaletteUpdate
 from ..limits import DEFAULT_MAX_BITMAP_PIXELS
 from ..objects import RegionGeometry
@@ -39,7 +40,6 @@ from ..raster_state import (
     make_pattern_brush,
     pen_style,
 )
-from ..text import STOCK_FONTS
 from ..transfer import monochrome_pattern
 from . import bitmaps, fixed, system, variable
 from .bitmaps import offset_record

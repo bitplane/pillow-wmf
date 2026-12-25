@@ -5,8 +5,8 @@ import sys
 from dataclasses import replace
 from typing import TYPE_CHECKING, BinaryIO
 
+from .carried_fonts import NO_FONTS
 from .constants import MM_ANISOTROPIC
-from .embedded_fonts import NO_FONTS
 from .emf import Metafile as EnhancedMetafile
 from .emf import loader as emf_loader
 from .emf.player import play as play_enhanced
