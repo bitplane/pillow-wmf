@@ -24,7 +24,6 @@ from ..constants import (
     COLORONCOLOR,
     ETO_RTLREADING,
     GM_ADVANCED,
-    GM_COMPATIBLE,
     SRCCOPY,
     STOCK_OBJECT,
     SYSTEM_FONT,
@@ -304,6 +303,10 @@ def _crooked(matrix: Matrix, units: int) -> int:
     return ceil(max(wide, high)) if max(abs(wide - high), abs(lean)) >= 0.5 else 0
 
 
+def _shut(points: Sequence[Point]) -> Sequence[Point]:
+    return points if points[0] == points[-1] else (*points, points[0])
+
+
 def _mean(one: int, other: int) -> int:
     pairs = zip(one.to_bytes(4, "little"), other.to_bytes(4, "little"), strict=True)
     return int.from_bytes(bytes(first + second + 1 >> 1 for first, second in pairs), "little")
@@ -555,9 +558,11 @@ class Fallback:
     def _limit(self, area: Area, shape: Shape | None, box: Box | None = None) -> None:
         """Clip to an area, by its path if it is that of only one, or by its pixels.
 
-        One without limits ends at the box, if there is one.
+        One without limits ends at the box, if there is one. A path whose pixels
+        happen to form a rectangle stays a path, as it has another form where
+        the file is drawn larger, but Windows writes the rectangle.
         """
-        if area.bands is None:
+        if area.bands is None and (self.as_windows or area.empty or not isinstance(shape, Figures)):
             self.gdi.intersect_clip_rect(*area.box)
             return
         if not isinstance(shape, Figures):
@@ -568,18 +573,23 @@ class Fallback:
         points = shape.matrix.transform(shape.outline.points)
         for across, down in shape.moves:
             points = [(add(across, x), add(down, y)) for x, y in points]
-        self._clip_lines(_Lines.of(replace(shape.outline, points=tuple(points)), IDENTITY, 1))
+        outline = replace(shape.outline, points=tuple(points))
+        scale = (
+            1 if self.as_windows else _scale(pixels_around(bounds(points, IDENTITY)))
+        )  # Windows writes whole pixels.
+        self._clip_lines(_Lines.of(outline, IDENTITY, scale), scale)
 
     @contextmanager
     def _scaled(self, scale: int) -> Iterator[None]:
         if scale == 1:
             yield
             return
+        mode = self.gdi.mapping.graphics_mode  # That of a metafile around the drawing stays.
         self.gdi.set_graphics_mode(GM_ADVANCED)
         self.gdi.modify_world_transform(1 / scale, 0, 0, 1 / scale, 0, 0, MWT_LEFTMULTIPLY)
         yield
         self.gdi.modify_world_transform(scale, 0, 0, scale, 0, 0, MWT_LEFTMULTIPLY)
-        self.gdi.set_graphics_mode(GM_COMPATIBLE)
+        self.gdi.set_graphics_mode(mode)
 
     def stock(self, index: int) -> Handle:
         if index not in self._stock:
@@ -759,7 +769,7 @@ class Fallback:
         elif len(figures) == 1:
             self.gdi.polygon(figures[0][0])
         else:
-            self.gdi.poly_polygon(tuple((*points, points[0]) for points, _, _ in figures))
+            self.gdi.poly_polygon(tuple(_shut(points) for points, _, _ in figures))
 
     # Pixels
 
@@ -1357,10 +1367,10 @@ class Fallback:
             if not any(closed for _, _, closed in figures):
                 self.gdi.poly_polyline(every)
             elif self._together(figures):
-                self.gdi.poly_polygon(every)
+                self.gdi.poly_polygon(tuple(_shut(points) if closed else points for points, _, closed in figures))
             else:
                 for points, _, closed in figures:
-                    (self.gdi.polygon if closed else self.gdi.polyline)(points)
+                    self.gdi.polygon(_shut(points)) if closed else self.gdi.polyline(points)
         elif len(figures) > 1 or len({kind & KIND for kind in types[1:]}) > 1:
             self._path(figures)
             self.gdi.stroke_path()
@@ -1378,7 +1388,10 @@ class Fallback:
         """
         if all(points[0] == points[-1] for points, _, _ in figures):
             return False
-        return (self.as_windows and figures[0][2]) or all(closed or len(points) < 3 for points, _, closed in figures)
+        first, _, begins = figures[0]
+        if self.as_windows and begins and first[0] == first[-1]:
+            return True  # The figure is a single point.
+        return all(closed or len(points) < 3 for points, _, closed in figures)
 
     # Text
 
@@ -1653,7 +1666,10 @@ class Fallback:
             return
         if not isinstance(image, Bitmap):
             player = self.within
-            self.draw_metafile(DualMetafile(record, image, state, player.graphics, player.limits, player.gdi))
+            metafile = DualMetafile(
+                record, image, state, player.graphics, player.limits, player.gdi, as_windows=self.as_windows
+            )
+            self.draw_metafile(metafile)
             return
         self._bitmap(record, self._load(image), state, objects)
 
@@ -2167,7 +2183,9 @@ class _Conversion:
 
     def _draw_metafile(self, record: drawing.DrawImage | drawing.DrawImagePoints, image: MetafileImage) -> None:
         player = self.player
-        metafile = DualMetafile(record, image, player.state, player.graphics, player.limits)
+        metafile = DualMetafile(
+            record, image, player.state, player.graphics, player.limits, as_windows=self.fallback.as_windows
+        )
         self.writer.gdi(*self.fallback.draw_metafile(metafile))
         if not metafile.shown:
             return

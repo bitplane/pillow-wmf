@@ -1126,13 +1126,21 @@ UNSEEN = {
 }
 
 
-@case("unseen", *({"kind": kind, "width": width} for kind in UNSEEN for width in (0.0, 1.0)))
-def unseen(gp, g, kind, width):
+@case(
+    "unseen",
+    *({"kind": kind, "width": width} for kind in UNSEEN for width in (0.0, 1.0)),
+    *({"kind": kind, "width": 0.96, "color": 0, "round": True} for kind in UNSEEN),
+    *({"kind": kind, "width": 0.96, "color": 0, "round": True, "times": 2} for kind in ("open", "figures")),
+    {"kind": "open", "width": 0.96, "color": 0},
+    {"kind": "open", "width": 1.0, "color": 0x01FF0000},
+)
+def unseen(gp, g, kind, width, color=0x00FF0000, round=False, times=1):
     path = path_of(gp, *UNSEEN[kind])
     if kind == "clipped":
         gp("SetClipRect", g, 20.0, 0.0, 20.0, 40.0, 0)
-    for color in (0x00FF0000, BLUE):
-        gp("DrawPath", g, gp.pen(color, width, WORLD), path)
+    look = {"join": 2, "caps": (2, 2, 0)} if round else {}
+    for shade in (*(color,) * times, BLUE):
+        gp("DrawPath", g, styled(gp, shade, width, **look), path)
 
 
 # Last, as the most likely to stop the probe.

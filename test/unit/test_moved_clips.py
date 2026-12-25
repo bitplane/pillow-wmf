@@ -444,3 +444,10 @@ def test_the_corners_of_a_clip_rectangle_wrap(rectangle, transform, box):
     dc.set_world_transform(*transform)
     assert _box(dc._state.clip_shape("intersect_clip_rect", *rectangle)) == box
     assert _box(dc._state.clip_shape("exclude_clip_rect", *rectangle)) == box
+
+
+@pytest.mark.parametrize(("loose", "bottom"), ((True, 93), (False, 92)))
+def test_the_box_of_a_path_that_goes_down_twice_counts_rows_without_pixels(loose, bottom):
+    # A mitred line, whose last row has no pixel's centre inside. Windows gives this box for the path.
+    points = ((201, 281), (1696, 621), (504, 1473), (457, 1408), (1577, 608), (1592, 679), (184, 359))
+    assert PolygonRegion((points,), fill_mode=WINDING, loose=loose).box[3] == bottom
