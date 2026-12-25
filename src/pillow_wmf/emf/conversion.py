@@ -100,7 +100,7 @@ def from_wmf(
         recorder.set_window_extent(right - left, bottom - top)
     else:
         recorder.set_window_extent(*(max(1, side) for side in pixels))
-    _play(Playback(metafile, recorder, strict=not as_windows), recorder)
+    play_all(Playback(metafile, recorder, strict=not as_windows), recorder, recorder._state.text_state.font)
     frame = None if size is None else (0, 0, *size)
     result = recorder.metafile(frame=frame)
     if commented:
@@ -128,11 +128,13 @@ def _comment(metafile: WindowsMetafile, source: bytes, checksum: int = 0) -> var
     return variable.Comment(WINDOWS_METAFILE.pack(*kinds, metafile.header.version, checksum, 0, len(source)) + source)
 
 
-def _play(playback, recorder: Recorder) -> None:
-    """Play all of the WMF, then undo what it left behind, in the order that Windows does."""
+def play_all(playback, recorder: Recorder, font=None) -> None:
+    """Play all of the WMF, then undo what it left behind, in the order that Windows does.
+
+    ``font`` is the one in the state of the recorder that is the system font.
+    """
     from ..wmf.variable import PolyPolygon
 
-    font = recorder._state.text_state.font
     for index, record in enumerate(playback.metafile.records):
         if isinstance(record, PolyPolygon) and not record.polygons and not record.trailing:
             continue  # Windows leaves out a count of zero that ends the record, but not one with more after it.

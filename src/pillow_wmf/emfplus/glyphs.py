@@ -29,7 +29,7 @@ from ..glyph import Glyph, GlyphCache, pixel_mask
 from ..numeric import float32
 from ..outline_font import OutlineFont
 from ..outline_scan import arc_lines, bold_strength, from_on_curve, raw_contours, scan_outline, sign, turning_arcs
-from ..postscript_outline import PlainOutline, paints_touched, reaches_a_row, stem_darkening
+from ..postscript_outline import LARGE, PlainOutline, bent_lines, reaches_a_row, stem_darkening
 from ..stem_hints import StemHints
 from .outline import Builder, Outline
 from .single import Matrix, divide, f32
@@ -157,6 +157,8 @@ def _extent(contours) -> tuple[tuple[int, int], tuple[int, int]]:
 
 # Parts of a 64th of a sample in which bold outlines are moved.
 FINER = 256
+# As many 64ths of a sample as decide about centres on edges, and nothing else.
+NUDGE = Fraction(1, 1024)
 
 # How much bolder PostScript letters get at an angle, and upwards if they are slanted, in thousandths of the em. Found by
 # measuring.
@@ -297,14 +299,23 @@ class GlyphSource(OutlineFont):
 
     def _touched(self) -> bool:
         """Larger PostScript letters paint every sample that they touch, bold ones before others."""
-        if not self.embolden and self._cleartype_postscript():
+        if self.postscript and not self.embolden:
             xx, xy, yx, yy = (abs(value) for value in self._leaned())
-            return paints_touched(Fraction(max(SIXTHS * xx + xy, SIXTHS * yx + yy), 1 << 16), 1)
-        if not self.postscript or not self.embolden or self._smeared():
+            across, down = self.smoothing.samples
+            samples = max(across * xx + down * xy, across * yx + down * yy)
+            # Not yet at the size where GDI's letters start to, which turned text may miss by the last bits of its matrix.
+            return samples + 0x200 >> 10 > LARGE << 6
+        if not self.postscript or self._smeared():
             return False
         if self._grows_by_axes():
             return True
         return self.fitted or self._placed_first()
+
+    @property
+    def touched_samples(self) -> int:
+        """The samples a pixel, both ways, of letters that paint all that they touch at their own weight; else 0."""
+        across, down = self.smoothing.samples
+        return across if across == down and self._touched() and not self.embolden else 0
 
     def _placed_first(self) -> bool:
         """Whether PostScript letters are turned or slanted before they get bolder."""
@@ -496,7 +507,7 @@ class GlyphSource(OutlineFont):
         return tuple(value + 0x8000 & ~0xFFFF for value in size) if self.whole else size
 
     def _exact(self, index: int) -> PlainOutline | None:
-        """The outline of a PostScript glyph in ClearType, in 26.6 pixels that are not rounded."""
+        """The outline of a PostScript glyph, in 26.6 pixels that are not rounded, with ClearType's hints."""
         scale = self._scaler()
         if scale is None:
             return None
@@ -508,7 +519,7 @@ class GlyphSource(OutlineFont):
                 plain = PlainOutline.load(self._ft_face(), index)
         except UnrealizedFont:
             return None
-        if self.hinted and self.fitted and not self.em[1] and not self.em[2]:
+        if self._cleartype_postscript() and self.hinted and self.fitted and not self.em[1] and not self.em[2]:
             # The stems of level letters move as in GDI's unsmoothed text, with samples in place of pixels.
             scales = (
                 Fraction(em * samples, self.units_per_em << 16)
@@ -559,11 +570,18 @@ class GlyphSource(OutlineFont):
         if bold and not self._smeared() and self._placed_first():
             contours = self._sample_contours(index, across, down, bold=False)
             return self._bolder_on_device(index, contours, across, down) if contours else []
-        exact = self._cleartype_postscript()
-        if exact or self.hinted and self.fitted:
+        instructed = self.hinted and self.fitted
+        # Hints move nothing in gray and unsmoothed letters that paint all that they touch.
+        exact = self.postscript and not self.embolden and (self._touched() or not instructed)
+        exact = exact or self._cleartype_postscript()
+        if exact or instructed:
             outline = self._exact(index) if exact else (self._load(index, bold=bold) or (0, None))[1]
-            contours = [] if outline is None else raw_contours(outline, 0 if cubic else self.pieces)
-            return [[((x * across, -y * down), on) for (x, y), on in contour] for contour in contours]
+            if outline is None:
+                return []
+            halved = self.postscript and not bold and not cubic
+            contours = raw_contours(outline, 0 if cubic or halved else self.pieces)
+            contours = [[((x * across, -y * down), on) for (x, y), on in contour] for contour in contours]
+            return [bent_lines(contour) for contour in contours] if halved else contours
         _, contours, _ = self._device_contours(index, bold=bold)
         return [[((x * across, y * down), on) for (x, y), on in contour] for contour in contours]
 
@@ -574,13 +592,24 @@ class GlyphSource(OutlineFont):
         in a bitmap with room for the points off the outline's curves.
         """
         points = [point for contour in contours for point, _ in contour]
-        if self.postscript and not self._touched():
+        by_centres = self.postscript and not self._touched()
+        if by_centres:
             contours = [contour for contour in contours if reaches_a_row([y for (_, y), _ in contour], 1 / 64)]
         arcs = [contour for contour in map(turning_arcs, contours) if contour]
         if self._scaler().diagonal and not self.postscript:
             arcs = [[(x + 1, *rest) for x, *rest in contour] for contour in arcs]
+        if by_centres and not self.embolden:
+            # A sample whose centre is on an edge is covered if the inside is to its left, or below a level edge.
+            arcs = [[(x + NUDGE, y - NUDGE / 2, *rest) for x, y, *rest in contour] for contour in arcs]
         # Two of GDI+'s own pictures have wide arcs whose crossings are not those that halving finds.
-        return scan_outline(arcs, closed=self._closed(), points=points, halved=False, **self._dropout_control(index))
+        return scan_outline(
+            arcs,
+            closed=self._closed(),
+            points=points,
+            halved=False,
+            alternate=by_centres,
+            **self._dropout_control(index),
+        )
 
     def _sampled(self, index: int, max_pixels: int) -> Glyph:
         """A glyph as a mask of samples, which its positions within a pixel share."""

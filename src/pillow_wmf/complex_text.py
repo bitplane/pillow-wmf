@@ -731,7 +731,13 @@ def _joined(before, after):
     return before if after in weak else None
 
 
-class _Strike:
+def whole_cell(ascent, descent):
+    """An ascent and descent in logical units as TEXTMETRIC reports them, the descent as what the height leaves."""
+    top, height = (math.floor(value + Fraction(1, 2)) for value in (ascent, ascent + descent))
+    return top, height - top
+
+
+class Strike:
     """A face realized for the run: cached glyph widths and whole-pixel metrics."""
 
     def __init__(self, context, request, face):
@@ -888,10 +894,13 @@ class _Strike:
         if self.request.escapement % 3600 or self.context.general_text(self.request):
             spans = self.context.plain_text((0, 0), GlyphIndices((self.blank,)), self, BASELINE).cell
         if spans is None:
-            inverse = float32(1 / float32(16 * float(abs(self.scale[1]))))
-            spans = tuple(16 * value * inverse for value in (self.font.ascent, self.font.descent))
-        ascent, height = (math.floor(value + Fraction(1, 2)) for value in (spans[0], sum(spans)))
-        return ascent, height - ascent
+            return self.logical_cell(self.font.ascent, self.font.descent)
+        return whole_cell(*spans)
+
+    def logical_cell(self, ascent, descent):
+        """A cell in pixels as TEXTMETRIC reports it, in logical units."""
+        inverse = float32(1 / float32(16 * float(abs(self.scale[1]))))
+        return whole_cell(*(16 * value * inverse for value in (ascent, descent)))
 
 
 def _joined_glyphs(strike, shaper, text, backward, forms=joining_forms):
@@ -1042,6 +1051,23 @@ PLAIN_ENGINES = {
 WESTERN_ENGINE = _Engine("latn", _apart("latin"), Without.ENGINE, wide_marks=False)
 
 
+def fallback_ratio(cell, fallback):
+    """The size over a font's, in 1024ths, that Uniscribe gives another that stands in for it, from the cells of both."""
+    (ascent, descent), (own_ascent, own_descent) = cell, fallback
+    if own_ascent <= 0 or own_descent <= 0:
+        return 1024
+    up, down = ascent * 1024 // own_ascent, descent * 1024 // own_descent
+    if up != down:
+        # The cells may trade one unit between ascent and descent.
+        step = 1 if up < down else -1
+        up = (ascent + step) * 1024 // own_ascent
+        down = (descent - step) * 1024 // own_descent
+    ratio = min(up, down)
+    if 1000 <= ratio <= 1048:
+        return 1024
+    return max(ratio, 768)
+
+
 class ComplexRun:
     """One ExtTextOut call that ``has_complex`` picks; ``context`` is the ``TextPreparation`` laying it out."""
 
@@ -1054,7 +1080,7 @@ class ComplexRun:
         self.alignment = run.alignment
         self.opaque = bool(run.options & ETO_OPAQUE)
         self.explicit = list(run.advances)
-        self.strike = _Strike(context, request, run.face)
+        self.strike = Strike(context, request, run.face)
         self._fallback, self._letters, self._others = None, {}, {}
         runs = level_runs(characters, reversed_reading)
         self.items = [item for backward, clusters, control in runs for item in self._items(backward, clusters, control)]
@@ -1104,14 +1130,15 @@ class ComplexRun:
             pieces = []
             for index in members:
                 missing = self._missing(script, index)
-                if missing is None and not (pieces and pieces[-1][0]) and self._only_fallback_has(script, index):
-                    # The letter that a mark is on goes to the fallback face with it.
+                lacked = missing is None and not (pieces and pieces[-1][0]) and self._lacked_mark(script, index)
+                if lacked:
+                    # The letter that a mark is on goes to the other face with it.
                     owner = pieces.pop()[1] if pieces else []
                     start = max((at for at, one in enumerate(owner) if not _is_mark(self.whole[one])), default=0)
                     if start:
                         pieces.append((False, owner[:start]))
                     if start or not pieces:
-                        pieces.append((True, []))
+                        pieces.append((lacked, []))
                     pieces[-1][1].extend(owner[start:])
                 if pieces and missing in (None, pieces[-1][0]):
                     pieces[-1][1].append(index)
@@ -1171,15 +1198,20 @@ class ComplexRun:
             return None
         return self._scaled(replace(request, face_name=face.family), face)
 
-    def _only_fallback_has(self, script, index):
-        """Whether a mark of a script whose letters do not join is in the fallback face and not in the run's.
+    def _lacked_mark(self, script, index):
+        """What draws a mark that the run's face lacks, as ``_missing`` has it, or False where that face does.
 
-        So is an accent that a bitmap or vector font lacks.
+        It is the fallback face for a script whose letters do not join, if that has the mark, and for an accent the one
+        that draws a letter which an outline face lacks. In vertical text one on a space or a kana stays with it.
         """
         engine, character = ENGINES.get(script), self.whole[index]
-        unshaped = engine is None and (script != COMMON or self.strike.face.outline)
-        if unshaped or (engine and engine.joins) or not _is_mark(character) or self.strike.cmap.get(ord(character)):
+        if (engine and engine.joins) or not _is_mark(character) or self.strike.cmap.get(ord(character)):
             return False
+        if engine is None:
+            letter = next((one for one in reversed(self.whole[:index]) if not _is_mark(one)), None)
+            if self.strike.face.turned and (letter == " " or script in _WITH_LOOSE_MARKS - {WESTERN}):
+                return False
+            return self._letter(character) or False
         return self.fallback is not None and bool(self.fallback.cmap.get(ord(character)))
 
     def _shape(self, backward, script, missing, indices):
@@ -1201,6 +1233,9 @@ class ComplexRun:
             backward = True  # Signs without a letter are of no direction, but its engine shows them from right to left.
         if backward:
             text = "".join(map(mirrored, text))
+        accented = any(_is_mark(one) and one not in VARIATIONS for one in text) and max(_whole(text)) <= "\uffff"
+        if engine is None and strike is not self.strike and accented:
+            return self._shape_accented(strike, text, indices, backward)
         ruled = False
         if engine is None and strike.face.outline:
             engine = _plain_engine(script, strike.face, text)
@@ -1325,6 +1360,20 @@ class ComplexRun:
             alone=alone,
         )
 
+    def _shape_accented(self, strike, text, indices, backward):
+        """Letters with accents in another face than the run's, which draws a letter and its only accent as one glyph."""
+        letters, starts = [], []
+        firsts = [at for at, character in enumerate(text) if not at or not _is_mark(character)]
+        for first, end in pairwise((*firsts, len(text))):
+            cluster = text[first:end]
+            whole = unicodedata.normalize("NFC", cluster) if len(cluster) == 2 else cluster
+            whole = whole if len(whole) == 1 and strike.cmap.get(ord(whole)) else cluster
+            starts += [len(letters)] * len(cluster)
+            letters += whole
+        item = self._shape_plain(strike, "".join(letters), indices, backward)
+        item.clusters = [len(letters) - 1 - start for start in starts] if backward else starts
+        return item
+
     def _shape_raw(self, strike, text, indices):
         """An item read left to right, which GDI measures and draws as characters."""
         layout = self.context.plain_text((0, 0), UnicodeText(text), strike, BASELINE)
@@ -1398,8 +1447,8 @@ class ComplexRun:
 
     def _scaled(self, request, face):
         """The strike of a face that Uniscribe falls back to, scaled to the run's."""
-        strike = _Strike(self.context, request, face)
-        ratio = self._fallback_ratio(strike)
+        strike = Strike(self.context, request, face)
+        ratio = fallback_ratio(self.strike.cell, strike.cell)
         if ratio == 1024:
             return strike
         # A stock font's logical size may be a fraction of a unit.
@@ -1407,23 +1456,7 @@ class ComplexRun:
             int(size * ratio / 1024) if size.denominator == 1 else size * ratio / 1024
             for size in (request.height, request.width)
         )
-        return _Strike(self.context, replace(request, height=height, width=width), face)
-
-    def _fallback_ratio(self, strike):
-        """The fallback's size over the face's, in 1024ths."""
-        (ascent, descent), (own_ascent, own_descent) = self.strike.cell, strike.cell
-        if own_ascent <= 0 or own_descent <= 0:
-            return 1024
-        up, down = ascent * 1024 // own_ascent, descent * 1024 // own_descent
-        if up != down:
-            # The cells may trade one unit between ascent and descent.
-            step = 1 if up < down else -1
-            up = (ascent + step) * 1024 // own_ascent
-            down = (descent - step) * 1024 // own_descent
-        ratio = min(up, down)
-        if 1000 <= ratio <= 1048:
-            return 1024
-        return max(ratio, 768)
+        return Strike(self.context, replace(request, height=height, width=width), face)
 
     def _apart(self, item):
         """Whether an item goes to GDI in a call of its own."""
@@ -1470,7 +1503,7 @@ class ComplexRun:
             # A space as wide as the glyphs carries the rules and the background.
             layouts.append(context.plain_text(point, UnicodeText(" "), strike, alignment, (sum(steps),)))
             plain = replace(request, underline=False, strikeout=False)
-            strike = _Strike(context, plain, strike.face)
+            strike = Strike(context, plain, strike.face)
         layouts.append(context.plain_text(point, GlyphIndices(tuple(glyphs)), strike, alignment, steps, rises))
         return _merged(layouts)
 
@@ -1546,8 +1579,6 @@ class ComplexRun:
         for width in self._logical_widths():
             total += width
             extents.append(total)
-        if self.context.unbounded_fallback and any(item.strike is not self.strike for item in self.items):
-            layout = replace(layout, background=None)
         if not self.alignment.updates:
             layout = replace(layout, position=None, fixed_position=None)
         return replace(layout, extents=tuple(extents))

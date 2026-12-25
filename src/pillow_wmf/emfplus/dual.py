@@ -1,0 +1,1658 @@
+"""The GDI records that GDI+ writes beside its own in a dual file, for programs that know only GDI.
+
+``Fallback`` makes them for one drawing record at a time, from the state and
+the objects in force. ``dual`` makes a dual file of one with EMF+ records only.
+
+GDI+ draws the fallback as it draws on any device context, so the calls go to
+an ``emf.Recorder``, which writes what GDI does when it records them. A drawing
+that this cannot repeat is refused.
+"""
+
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager, nullcontext
+from dataclasses import astuple, dataclass, replace
+from itertools import groupby, pairwise
+from math import atan2, ceil, degrees, floor, hypot
+from struct import unpack
+
+from ..binary import Limits
+from ..budget import charge_bitmap_work
+from ..constants import (
+    ALTERNATE,
+    COLORONCOLOR,
+    ETO_RTLREADING,
+    GM_ADVANCED,
+    GM_COMPATIBLE,
+    SRCCOPY,
+    STOCK_OBJECT,
+    SYSTEM_FONT,
+    TA_BASELINE,
+    WINDING,
+)
+from ..constants import HALFTONE as HALFTONE_MODE
+from ..emf import Metafile
+from ..emf import RecordType as EmfRecordType
+from ..emf.file import Header as EmfHeader
+from ..emf.player import calls_of
+from ..emf.recorder import BLACK_PEN, NULL_BRUSH, NULL_PEN, Recorder
+from ..emf.records import Record as EmfRecord
+from ..emf.records import UnknownRecord as EmfUnknownRecord
+from ..emf.records import record_type as emf_record_type
+from ..emf.variable import Comment
+from ..gdi import Handle, UnsupportedOperation
+from ..mapping import ReferenceDevice
+from ..objects import BitmapData, FontRequest, GlyphIndices, RegionGeometry, UnicodeText
+from ..text import OUT_TT_ONLY_PRECIS, FontCollection
+from ..world import MWT_LEFTMULTIPLY
+from . import aliased, drawing, fixed, system
+from .areas import REACH, UNLIMITED, Area, Box
+from .brushes import Brush, HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
+from .clipping import Clipping, Figures, Shape, UnknownNode, region_area
+from .constants import (
+    CombineMode,
+    CompositingMode,
+    DriverStringOption,
+    FontStyle,
+    LineCap,
+    LineJoin,
+    RecordType,
+    RegionNodeType,
+    TextRenderingHint,
+    UnitType,
+)
+from .coordinates import SHIFTED, Coordinates, Device
+from .driver_strings import placed_driver_string
+from .dual_bitmaps import DITHER, Rows, color_bitmap, masked_bitmaps, on_paper, opaque, over_paper
+from .dual_images import Uncertain, cut_axis, enlarged_visibly, image_rows, parallelogram, shape_region, turned_rows
+from .dual_metafiles import DualMetafile
+from .dual_objects import ObjectPlaces
+from .gradients import LinearGradient
+from .graphics import Graphics
+from .hatches import PATTERNS
+from .image_files import load_image
+from .image_geometry import Extent, source_to_world
+from .image_records import destination
+from .images import Bitmap, Image, MetafileImage
+from .inks import NOTHING as NO_PIXELS
+from .inks import PatternInk, SolidInk
+from .interpreter import interpreted
+from .object_table import written
+from .objects import Font, ImageAttributes, StringFormat
+from .outline import BEZIER, KIND, Outline, bounds, polyline
+from .paths import Path
+from .pens import Pen
+from .penstyle import PenStyle
+from .pixel_outlines import pixel_outlines
+from .pixels import PixelSource, unpremultiplied
+from .player import Player, comment_data
+from .records import Record, UnknownRecord, record_type
+from .regions import Region
+from .single import (
+    EPSILON,
+    IDENTITY,
+    Matrix,
+    PointF,
+    RectF,
+    add,
+    device_length,
+    f32,
+    floor_int,
+    pixel_edge,
+    pixels_around,
+    rounded,
+    sixteenth,
+    sub,
+)
+from .state import State
+from .stream import Payload
+from .string_layout import Rule
+from .table import ObjectTable
+from .text_engine import MEDIUM, Text, TextEngine, TextMode
+from .validation import accepted, file_header
+from .writer import DRAWING, Writer
+
+WHITE_BRUSH = 0
+SCALE = 16  # GDI gets the shapes in sixteenths of a pixel, with a world transform that divides by it.
+XOR_BRUSH = 0x5A0049
+MASKED_BRUSH = 0xA000C9  # The brush where the picture is set, nothing elsewhere.
+NOTHING = 0xAA0029
+MASK_PEN, COPY_PEN = 9, 13
+GEOMETRIC_PEN = 0x10000
+PEN_CAPS = {LineCap.SQUARE: 0x100, LineCap.ROUND: 0}  # The others are flat.
+PEN_JOINS = {LineJoin.MITER: 0x2000, LineJoin.BEVEL: 0x1000, LineJoin.ROUND: 0, LineJoin.MITER_CLIPPED: 0x2000}
+TEXT_QUALITY = {
+    TextRenderingHint.SYSTEM_DEFAULT: 0,
+    TextRenderingHint.SINGLE_BIT_PER_PIXEL_GRID_FIT: 3,
+    TextRenderingHint.SINGLE_BIT_PER_PIXEL: 3,
+    TextRenderingHint.ANTIALIAS_GRID_FIT: 4,
+    TextRenderingHint.ANTIALIAS: 4,
+    TextRenderingHint.CLEAR_TYPE_GRID_FIT: 5,
+}
+THIN_PEN = 0x10200
+ROUND_PEN = 0x11200  # Of the outline around an area that stands for a stroke.
+DEFAULT_MITER_LIMIT = 10
+WHITE, BLACK = 0xFFFFFF, 0
+HATCH = bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19)
+HALFTONE = HATCH + b"\0\0\0\0\xff\xff\xff\0"
+
+type Point = tuple[int, int]
+type Paint = int | HatchBrush | PatternInk
+
+
+def ceiling_int(value: float) -> int:
+    return -floor_int(-value)
+
+
+def _colour(argb: int) -> int:
+    """What GDI takes for a colour, which has no alpha there."""
+    return argb >> 16 & 255 | argb & 0xFF00 | (argb & 255) << 16
+
+
+def _scale(box: Box) -> int:
+    """The finest part of a pixel, up to a sixteenth, with which GDI can still have a box in 16 bits."""
+    scale = SCALE
+    while scale > 1 and not all(-0x8000 <= edge * scale <= 0x7FFF for edge in box):
+        scale >>= 1
+    return scale
+
+
+def _pixels_within(box: RectF) -> Box:
+    """The pixels of an upright rectangle: from a corner that is rounded towards zero, as many as its size takes."""
+    x, y, width, height = box
+    left, top = int(sixteenth(x) / 16), int(sixteenth(y) / 16)
+    return left, top, left + ceiling_int(width), top + ceiling_int(height)
+
+
+def _joined(outline: Iterable[Point]) -> tuple[Point, ...]:
+    """A closed outline without the points on straight lines. Only a slope that it begins with stays apart."""
+    points = list(outline)
+    return tuple(
+        (x, y)
+        for i, ((x0, y0), (x, y), (x1, y1)) in enumerate(
+            zip(points[-1:] + points[:-1], points, points[1:] + points[:1], strict=True)
+        )
+        if (x - x0) * (y1 - y) != (x1 - x) * (y - y0) or i == 1 and x0 != x and y0 != y
+    )
+
+
+OPAQUE = 64
+SRCPAINT, SRCAND = 0x00EE0086, 0x008800C6
+MASK_BEGINS, MASK_ENDS = b"TNPP\x06\1\0\0", b"TNPP\7\1\0\0"
+
+
+def _level(color: Paint) -> int:
+    """How many of the 64 pixels of the pattern a colour paints. Other brushes don't use the pattern."""
+    if not isinstance(color, int):
+        return OPAQUE
+    return (color >> 24) + 2 >> 2
+
+
+def _text_color(brush: Brush) -> int:
+    """The one colour that text has in GDI."""
+    if isinstance(brush, SolidBrush):
+        return _colour(brush.color)
+    if isinstance(brush, HatchBrush):
+        pairs = zip(brush.foreground.to_bytes(4, "little"), brush.background.to_bytes(4, "little"), strict=True)
+        return _colour(int.from_bytes(bytes(one + other + 1 >> 1 for one, other in pairs), "little"))
+    if isinstance(brush, LinearGradientBrush):
+        return _colour(brush.colors[0])
+    if isinstance(brush, TextureBrush):
+        return 0x808080
+    raise UnsupportedOperation(f"No GDI records for a dual file yet: text with a {type(brush).__name__}")
+
+
+@dataclass(frozen=True)
+class _Lines:
+    """The figures of an outline in whole numbers of ``scale`` to a pixel."""
+
+    points: tuple[Point, ...]
+    outline: Outline
+
+    @classmethod
+    def of(cls, outline: Outline, matrix: Matrix, scale: int) -> "_Lines":
+        points = matrix.transform(outline.points)
+        return cls(tuple((pixel_edge(f32(x * scale)), pixel_edge(f32(y * scale))) for x, y in points), outline)
+
+    def pixels(self, scale: int) -> Box:
+        """What a transparent colour covers: from a corner that is rounded towards zero, a pixel more than needed."""
+        (left, right), (top, bottom) = ((min(axis), max(axis)) for axis in zip(*self.points, strict=True))
+        x, y = int(left / scale), int(top / scale)
+        return x, y, x + ceil((right - left) / scale) + 1, y + ceil((bottom - top) / scale) + 1
+
+    def figures(self) -> list[tuple[tuple[Point, ...], bytes, bool]]:
+        return [
+            (self.points[part.first : part.last + 1], self.outline.types[part.first : part.last + 1], part.closed)
+            for part in self.outline.figures()
+        ]
+
+
+def _endless(area: Area) -> bool:
+    return not all(-REACH < edge < REACH for edge in area.box)
+
+
+def _figures(area: Area) -> list:
+    """The outline of pixels as polygons. One without limits is traced only around its other edges."""
+    far = {}
+    if _endless(area):
+        near: list[int] = []
+        for low in range(2):
+            edges = {edge for box in area.boxes for edge in box[low::2]} - {-REACH, REACH} or {0}
+            near += min(edges) - 2, max(edges) + 2
+            far[low] = dict(zip(near[-2:], (-REACH, REACH), strict=True))
+        area &= Area((near[0], near[2], near[1], near[3]))
+    outlines = map(_joined, pixel_outlines(area, winding=False))
+    if far:
+        outlines = ([(far[0].get(x, x), far[1].get(y, y)) for x, y in outline] for outline in outlines)
+    return [(tuple(outline), b"", True) for outline in outlines]
+
+
+@dataclass(frozen=True)
+class _Written:
+    """The glyphs of a run and the characters that they are for, if those are known."""
+
+    glyphs: Sequence[int]
+    characters: str | None
+    clusters: Sequence[int]  # The first glyph of each character.
+
+    def pieces(self) -> list[tuple[int, int, int, int]]:
+        """What stays together: the first glyph and the one after the last, and the same of the characters."""
+        starts = [
+            at for at, first in enumerate(self.clusters) if not at or self.clusters[at - 1] != first < len(self.glyphs)
+        ]
+        firsts = [self.clusters[at] for at in starts]
+        return list(
+            zip(firsts, [*firsts[1:], len(self.glyphs)], starts, [*starts[1:], len(self.clusters)], strict=True)
+        )
+
+    def part(self, first: int, last: int) -> UnicodeText | GlyphIndices:
+        if self.characters is None:
+            return GlyphIndices(tuple(self.glyphs[first:last]))
+        return UnicodeText(self.characters[first:last])
+
+
+class Fallback:
+    """Draws EMF+ records on a ``Recorder`` as GDI+ does, keeping its brushes from one to the next.
+
+    ``surface`` is the picture in pixels, for what has no other limits. Without
+    ``as_windows``, what GDI+ loses on the way is drawn as its EMF+ record shows it.
+    """
+
+    def __init__(
+        self,
+        recorder: Recorder,
+        surface: Box,
+        engine: TextEngine,
+        load: Callable[[Bitmap], PixelSource | None] = load_image,
+        as_windows: bool = False,
+    ):
+        self.gdi, self.as_windows = recorder, as_windows
+        self.surface = surface
+        self.engine = engine
+        self._load = load
+        self.started = False
+        # The path to which the last drawing was clipped, if GDI+ records that, and the clip before.
+        self.clipped: tuple[Path, Region] | None = None
+        self._brush: tuple[int, Handle] | None = None
+        self._pattern: tuple[int, Handle] | None = None
+        self._patterns, self._moving = 0, True
+        self.within = False  # A metafile that is drawn as an image.
+        self._stock: dict[int, Handle] = {}
+        self._font: tuple[FontRequest, Handle] | None = None
+        # What a drawing selects again when it is done. A program that has had the device context can change them.
+        self.pen, self.brush = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH)
+        self.font = self.stock(SYSTEM_FONT)
+
+    def draw(self, record: Record, state: State, objects: ObjectTable) -> tuple:
+        """The GDI records of a drawing record. ``state`` has a clip without the limits of a target."""
+        before = len(self.gdi.records)
+        draw = self._DRAW.get(type(record))
+        if draw is None:
+            raise UnsupportedOperation(f"No GDI records for a dual file yet: EMF+ {record.kind.name}")
+        draw(self, record, state, objects)
+        return tuple(self.gdi.records[before:])
+
+    def lend(self) -> tuple:
+        """The records before a GetDC, after which the program draws with GDI itself."""
+        before = len(self.gdi.records)
+        if self.started:
+            self.gdi.restore_dc(-1)
+            self.started = False
+        return tuple(self.gdi.records[before:])
+
+    def finish(self, box: tuple[int, int, int, int]) -> tuple:
+        """The records at the end: one without effect for the bounds, x, y, width and height, of the drawing."""
+        before = len(self.gdi.records)
+        self._start()
+        self.gdi.pat_blt(*box, NOTHING)
+        return tuple(self.gdi.records[before:]) + self.lend()
+
+    def draw_metafile(self, metafile: DualMetafile) -> tuple:
+        """The GDI records of a metafile that is drawn as an image."""
+        before = len(self.gdi.records)
+        if not metafile.shown:
+            return ()
+        self._start()
+        metafile.record(self.gdi, self._draw_within, self._limit)
+        # What EMF+ records draw in it restores the device context for the file around it, too.
+        self.started = not metafile.emf_plus
+        return tuple(self.gdi.records[before:])
+
+    def _draw_within(self, records: Iterable[Record], player: Player) -> tuple[bool, Handle | None]:
+        """Draw the records of a metafile, with the objects that it begins with.
+
+        Tell if they leave a state saved, and the font that is to be deleted after it.
+        """
+        before, self.within = (self.pen, self.brush, self.font, self._font), True
+        self.pen, self.brush, self.font = self.stock(BLACK_PEN), self.stock(WHITE_BRUSH), player.gdi.font
+        self.started, self._font = False, None
+        for record in records:
+            if isinstance(record, fixed.GetDC):
+                self.lend()
+                continue
+            chosen = (player.gdi.selected.get(item.kind, item) for item in (self.pen, self.brush, self.font))
+            self.pen, self.brush, self.font = chosen
+            self.draw(record, player.state, player.objects)
+            self.clipped = None
+        made, self.within = self._font, False
+        self.pen, self.brush, self.font, self._font = before
+        return self.started, made and made[1]
+
+    # The device context
+
+    def _start(self) -> None:
+        if not self.started:
+            self.gdi.save_dc()
+            self.gdi.set_icm_mode(1)
+            self.started = True
+
+    @contextmanager
+    def _clip(self, state: State, box: Box, *, always: bool = False) -> Iterator[None]:
+        """Clip what is drawn in a box, which some of the clip must overlap."""
+        self._start()
+        clip = state.clip
+        if not always and clip.area.encloses(box):
+            yield
+            return
+        self.gdi.save_dc()
+        self._limit(clip.area, clip.shape, box)
+        yield
+        self.gdi.restore_dc(-1)
+
+    def _limit(self, area: Area, shape: Shape | None, box: Box | None = None) -> None:
+        """Clip to an area, by its path if it is that of only one, or by its pixels.
+
+        One without limits ends at the box, if there is one.
+        """
+        if area.bands is None:
+            self.gdi.intersect_clip_rect(*area.box)
+            return
+        if not isinstance(shape, Figures):
+            figures = _figures(area & Area(box) if box is not None and _endless(area) else area)
+            with self._clip_path(False):
+                self._polygons(figures)
+            return
+        points = shape.matrix.transform(shape.outline.points)
+        for across, down in shape.moves:
+            points = [(add(across, x), add(down, y)) for x, y in points]
+        self._clip_lines(_Lines.of(replace(shape.outline, points=tuple(points)), IDENTITY, 1))
+
+    @contextmanager
+    def _scaled(self, scale: int) -> Iterator[None]:
+        if scale == 1:
+            yield
+            return
+        self.gdi.set_graphics_mode(GM_ADVANCED)
+        self.gdi.modify_world_transform(1 / scale, 0, 0, 1 / scale, 0, 0, MWT_LEFTMULTIPLY)
+        yield
+        self.gdi.modify_world_transform(scale, 0, 0, scale, 0, 0, MWT_LEFTMULTIPLY)
+        self.gdi.set_graphics_mode(GM_COMPATIBLE)
+
+    def stock(self, index: int) -> Handle:
+        if index not in self._stock:
+            self._stock[index] = self.gdi.get_stock_object(index)
+        return self._stock[index]
+
+    @contextmanager
+    def _without_pen(self) -> Iterator[None]:
+        self.gdi.select_object(self.stock(NULL_PEN))
+        yield
+        self.gdi.select_object(self.pen)
+
+    @contextmanager
+    def _fill_mode(self, winding: bool) -> Iterator[None]:
+        self.gdi.set_polygon_fill_mode(WINDING if winding else ALTERNATE)
+        yield
+        self.gdi.set_polygon_fill_mode(ALTERNATE)
+
+    # Brushes
+
+    def _prepare(self, color: int) -> int:
+        """Delete the brush of the last drawing if it has another colour. Returns the colour for GDI."""
+        colour = _colour(color)
+        if self._brush is not None and self._brush[0] != colour:
+            self._forget_brush()
+        return colour
+
+    def _forget_brush(self) -> None:
+        if self._brush is not None:
+            self.gdi.delete_object(self._brush[1])
+            self._brush = None
+
+    def _solid(self, colour: int) -> Handle:
+        if self._brush is None:
+            self._brush = colour, self.gdi.create_brush(0, colour, 0)
+        return self._brush[1]
+
+    @contextmanager
+    def _masked(self, colour: int, level: int, box: Box, *, combined: bool = True) -> Iterator[None]:
+        """Paint a part of the pixels of a shape: those where the brush of the pattern is black.
+
+        The colour goes over the ``box`` with XOR twice, and what the shape makes black in between keeps it.
+        """
+        if self.within:
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: transparent colours in a metafile drawn as an image"
+            )
+        left, top, right, bottom = box
+        place = left, top, right - left, bottom - top
+        if self._pattern is not None and (self._moving or self._pattern[0] != level):
+            self.gdi.delete_object(self._pattern[1])
+            self._pattern = None
+        self.gdi.select_object(self._solid(colour))
+        self.gdi.pat_blt(*place, XOR_BRUSH)
+        if combined:
+            self.gdi.set_rop2(MASK_PEN)
+        self.gdi.set_text_color(WHITE)
+        yield
+        self.gdi.set_text_color(BLACK)
+        if combined:
+            self.gdi.set_rop2(COPY_PEN)
+        self.gdi.pat_blt(*place, XOR_BRUSH)
+        self.gdi.select_object(self.brush)
+
+    def _halftone_brush(self, color: int) -> Handle:
+        """A pattern that is black wherever the colour is painted. It moves from one drawing to the next."""
+        if self._pattern is not None:
+            return self._pattern[1]
+        level, count = _level(color), self._patterns
+        if self._moving:
+            self._patterns += 1
+            rows = (DITHER[(y + 1 + (count >> 3)) % 8] for y in range(8))
+        else:
+            rows, count = DITHER, 0
+        bits = b"".join(
+            bytes((sum((row[(x + count) % 8] >= level) << 7 - x for x in range(8)), 0, 0, 0)) for row in rows
+        )
+        pattern = self.gdi.create_dib_pattern_brush(5, 0, BitmapData("dib", HALFTONE + bits))
+        self._pattern = level, pattern
+        return pattern
+
+    def _hatch(self, brush: HatchBrush) -> Handle:
+        """The two colours of a hatch in a square of 8 by 8, which starts at the origin of the device."""
+        rows = PATTERNS[8 * brush.style :][:8]
+        colors = b"".join((color & 0xFFFFFF).to_bytes(4, "little") for color in (brush.background, brush.foreground))
+        bits = b"".join(bytes((row, 0, 0, 0)) for row in reversed(rows))
+        return self.gdi.create_dib_pattern_brush(5, 0, BitmapData("dib", HATCH + colors + bits))
+
+    def _fill(
+        self,
+        color: Paint,
+        state: State,
+        box: Box,
+        shape: Callable[[int], tuple[Box, Callable[[], None]]],
+        white: int | None = WHITE,
+        *,
+        scale: int | None = None,
+    ) -> None:
+        """Fill within a box what ``shape`` returns for a scale, after the box that its transparent colour takes.
+
+        The colour ``white`` needs no brush of its own.
+        """
+        if not _level(color) or not state.clip.area.overlaps(box):
+            return
+        scale = scale or _scale(box)
+        inner, draw = shape(scale)
+        if isinstance(color, HatchBrush):
+            with self._clip(state, box):
+                with self._scaled(scale):
+                    hatch = self._hatch(color)
+                    self.gdi.select_object(hatch)
+                    draw()
+                    self.gdi.select_object(self.brush)
+                self.gdi.delete_object(hatch)
+            return
+        colour = self._prepare(color)
+        with self._clip(state, box):
+            if _level(color) == OPAQUE:
+                with self._scaled(scale):
+                    self.gdi.select_object(self.stock(WHITE_BRUSH) if colour == white else self._solid(colour))
+                    draw()
+                    self.gdi.select_object(self.brush)
+                return
+            with self._masked(colour, _level(color), inner), self._scaled(scale):
+                self.gdi.select_object(self._halftone_brush(color))
+                draw()
+                self.gdi.select_object(self._solid(colour))
+
+    def _fill_masked_rectangles(self, color: Paint, state: State, box: Box, scale: int, places: list[Box]) -> None:
+        """Upright rectangles need no shape."""
+        colour = self._prepare(color)
+        with self._clip(state, box), self._masked(colour, _level(color), box, combined=False), self._scaled(scale):
+            self.gdi.select_object(self._halftone_brush(color))
+            with self._without_pen():
+                for left, top, right, bottom in places:
+                    self.gdi.pat_blt(left, top, right - left, bottom - top, MASKED_BRUSH)
+            self.gdi.select_object(self._solid(colour))
+
+    # Figures
+
+    def _path(self, figures) -> None:
+        """Draw figures into a path."""
+        self.gdi.begin_path()
+        self._trace(figures)
+        self.gdi.end_path()
+
+    def _trace(self, figures) -> None:
+        gdi = self.gdi
+        for points, types, closed in figures:
+            if len(figures) == 1 and len(points) > 1 and all(kind & KIND == BEZIER for kind in types[1:]):
+                gdi.poly_bezier(points)
+                break
+            gdi.move_to(*points[0])
+            rest = iter(points[1:])
+            for curved, run in groupby(types[1:], lambda kind: kind & KIND == BEZIER):
+                part = tuple(next(rest) for _ in run)
+                if curved:
+                    gdi.poly_bezier_to(part)
+                elif len(part) == 1:
+                    gdi.line_to(*part[0])
+                else:
+                    gdi.polyline_to(part)
+            if closed:
+                gdi.close_figure()
+
+    def _filled(self, lines: _Lines, parts: int = 1) -> None:
+        figures = lines.figures()
+        with self._fill_mode(lines.outline.winding):
+            if lines.outline.curved:
+                self._path(figures)
+                self.gdi.fill_path()
+            else:
+                with self._without_pen():
+                    self._polygons(figures, parts)
+
+    def _polygons(self, figures, parts: int = 1) -> None:
+        """Fill all figures at once, or many in equal parts of which the last takes the rest."""
+        if (count := len(figures) // parts) > 3 and parts > 1:
+            for start in range(0, count * parts, count):
+                self._polygons(figures[start : None if start == count * (parts - 1) else start + count])
+        elif len(figures) == 1:
+            self.gdi.polygon(figures[0][0])
+        else:
+            self.gdi.poly_polygon(tuple((*points, points[0]) for points, _, _ in figures))
+
+    # Pixels
+
+    def _paint_shape(self, ink: PatternInk, state: State, box: Box, outline: Outline, matrix: Matrix) -> None:
+        """Paint a box of pixels within the clip of a shape."""
+        if not state.clip.area.overlaps(box):
+            return
+        scale = _scale(box)
+        lines = _Lines.of(outline, matrix, scale)
+        with self._clip(state, box):
+            if whole := state.clip.area.encloses(box):
+                self.gdi.save_dc()
+            self._clip_lines(lines, scale)
+            self._paint(ink, state, lines.pixels(scale))
+            if whole:
+                self.gdi.restore_dc(-1)
+
+    def _clip_lines(self, lines: _Lines, scale: int = 1) -> None:
+        with self._clip_path(lines.outline.winding), self._scaled(scale):
+            if lines.outline.curved:
+                self._trace(lines.figures())
+            else:
+                self._polygons(lines.figures())
+
+    @contextmanager
+    def _clip_path(self, winding: bool) -> Iterator[None]:
+        self.gdi.begin_path()
+        with self._fill_mode(winding):
+            yield
+            self.gdi.end_path()
+            self.gdi.select_clip_path(1)
+
+    def _paint(self, ink: PatternInk, state: State, box: Box) -> None:
+        left, top, right, bottom = box
+        width, height = right - left, bottom - top
+        charge_bitmap_work(width * height)
+        if isinstance(ink.brush, HatchBrush):
+            ink.origin = left, top
+        ink.begin((left, top, width, height))
+        if ink.source is NO_PIXELS:
+            if not self.as_windows:
+                return
+            raise UnsupportedOperation("No GDI records for a dual file yet: a brush that paints nothing")
+        source, rows, replaces = ink.source, [], self._replaces(state, box)
+        if isinstance(source, LinearGradient) and not (source.across and source.down):
+            self._paint_strips(source, replace(state, clip=Clipping.within(UNLIMITED)), box, replaces)
+            return
+        if isinstance(source, LinearGradient):
+            rows = source.rows(box)
+            self._paint_pixels([tuple(map(over_paper, row)) for row in rows] if replaces else rows, left, top)
+            return
+        for y in range(top, bottom):
+            start, data = source.run(y, left, right) or (left, b"")
+            pixels = unpack(f"<{len(data) // 4}I", data)
+            if replaces:
+                pixels = map(over_paper, pixels)
+            row = (*[0] * (start - left), *pixels)
+            rows.append(row + (0,) * (width - len(row)))
+        if any(pixel >> 24 for row in rows for pixel in row):
+            self._paint_pixels(rows, left, top)
+
+    def _paint_pixels(self, rows: Rows, left: int, top: int) -> None:
+        self._stretch_pixels(rows, (left, top, len(rows[0]), len(rows)))
+
+    def _stretch_pixels(self, rows: Rows, place: Box, *, image: bool = False) -> None:
+        """Give GDI pixels for a place, x, y, width and height, that may be mirrored."""
+        self.gdi.set_stretch_mode(HALFTONE_MODE)
+        self.gdi.set_stretch_mode(HALFTONE_MODE)
+        size = len(rows[0]), len(rows)
+        if opaque(rows):
+            self.gdi.stretch_dib(*place, 0, 0, *size, SRCCOPY, 0, color_bitmap(rows, image=image))
+            return
+        mask, colors = masked_bitmaps(rows, image=image)
+        self.gdi.gdi_comment(MASK_BEGINS)
+        self.gdi.stretch_dib(*place, 0, 0, *size, SRCPAINT, 0, mask)
+        self.gdi.stretch_dib(*place, 0, 0, *size, SRCAND, 0, colors)
+        self.gdi.gdi_comment(MASK_ENDS)
+
+    def _paint_strips(self, source: LinearGradient, state: State, box: Box, replaces: bool) -> None:
+        """A gradient along an axis is a rectangle for each pixel."""
+        left, top, right, bottom = box
+        if source.across:
+            strips = [(x, top, x + 1, bottom) for x in range(left, right)]
+        else:
+            strips = [(left, y, right, y + 1) for y in range(top, bottom)]
+        with self._without_pen():
+            old, self.pen = self.pen, self.stock(NULL_PEN)
+            last, self._brush = self._brush, None
+            self._moving = False
+            for strip in strips:
+                pixel = source.color(strip[0], strip[1], ended=strip != strips[0])
+                color = int.from_bytes(unpremultiplied(pixel.to_bytes(4, "little")), "little")
+                if replaces:
+                    color = on_paper(color)
+                if _level(color):
+                    self._fill_places([strip], color, state, strip)
+            self.pen, self._moving = old, True
+            self._forget_brush()
+            self._brush = last
+
+    # Drawing records
+
+    def _ink(self, brush: Brush, state: State) -> Paint:
+        if isinstance(brush, SolidBrush):
+            return brush.color
+        if (
+            isinstance(brush, HatchBrush)
+            and _level(brush.foreground) == _level(brush.background) == OPAQUE
+            and 8 * brush.style < len(PATTERNS)
+        ):
+            return brush
+        coordinates = state.coordinates
+        matrix = coordinates.matrix
+        if isinstance(brush, PathGradientBrush | TextureBrush):  # GDI+ asks for the middle of a pixel.
+            matrix = replace(matrix, dx=sub(matrix.dx, 0.5), dy=sub(matrix.dy, 0.5))
+        dpi = coordinates.device.dpi_x, coordinates.device.dpi_y
+        return PatternInk(brush, matrix, state.origin, centered=True, dpi=dpi, load=self._load)
+
+    def _shape(self, record: Record, state: State, objects: ObjectTable) -> None:
+        shape, source = aliased.SHAPES[type(record)], record
+        if shape.names is not None:
+            field, kind = shape.names
+            if (source := objects.get(getattr(record, field), kind)) is None:
+                return
+        figures = shape.figures(source)
+        matrix = state.coordinates.matrix
+        if shape.fill is not None:
+            brush = (
+                SolidBrush(record.brush) if getattr(record, "color_brush", False) else objects.get(record.brush, Brush)
+            )
+            if brush is not None:
+                color = self._ink(brush, state)
+                if shape.fill is aliased.fill_rectangles:
+                    # Brushes with more than a colour paint one rectangle after the other.
+                    for rects in [figures] if isinstance(color, int) else [[rect] for rect in figures]:
+                        self._fill_rectangles(rects, color, state)
+                elif shape.fill is aliased.fill_region:
+                    self._fill_region(figures, color, state)
+                elif len(figures.points) > 2 and aliased.drawable(box := bounds(figures.points, matrix)):
+
+                    def filled(scale):
+                        lines = _Lines.of(figures, matrix, scale)
+                        return lines.pixels(scale), lambda: self._filled(lines)
+
+                    around = pixels_around(box)
+                    if isinstance(color, PatternInk):
+                        self._paint_shape(color, state, around, figures, matrix)
+                    else:
+                        self._fill(self._shown(color, state, around), state, around, filled)
+        if shape.stroke is not None and (pen := objects.get(record.pen, Pen)) is not None:
+            ink, style = self._ink(pen.brush, state), PenStyle.of(pen)
+            if shape.stroke is aliased.stroke_rectangles:
+                for rect in figures:
+                    if rect[2] > EPSILON and rect[3] > EPSILON:
+                        self._stroke(ink, aliased.rectangle(rect), style, matrix, state)
+            elif figures.points and aliased.drawable(bounds(figures.points, matrix)):
+                self._stroke(ink, figures, style, matrix, state)
+
+    def _fill_rectangles(self, rects: Iterable[RectF], color: Paint, state: State) -> None:
+        matrix = state.coordinates.matrix
+        outlines = [aliased.rectangle(rect) for rect in rects if rect[2] > 0 and rect[3] > 0]
+        if not outlines:
+            return
+        around = bounds([point for outline in outlines for point in outline.points], matrix)
+        if not aliased.drawable(around):
+            return
+        if not matrix.simple:
+            if isinstance(color, PatternInk):
+                (outline,) = outlines
+                self._paint_shape(color, state, pixels_around(around), outline, matrix)
+                return
+
+            def turned(scale):
+                shapes = [_Lines.of(outline, matrix, scale) for outline in outlines]
+                whole = _Lines(tuple(point for lines in shapes for point in lines.points), outlines[0])
+                return whole.pixels(scale), lambda: [self._filled(lines) for lines in shapes]
+
+            box = pixels_around(around)
+            self._fill(self._shown(color, state, box), state, box, turned)
+            return
+        box = _pixels_within(around)
+        self._fill_upright(outlines, matrix, self._shown(color, state, box), state, box)
+
+    def _fill_upright(
+        self,
+        outlines: list[Outline],
+        matrix: Matrix,
+        color: int,
+        state: State,
+        box: Box,
+        white: int | None = WHITE,
+    ) -> None:
+        if not _level(color) or not state.clip.area.overlaps(box):
+            return
+        if isinstance(color, PatternInk):
+            with self._clip(state, box):
+                self._paint(color, state, box)
+            return
+        scale = _scale(box)
+        places = []
+        for outline in outlines:
+            (left, top), _, (right, bottom), _ = _Lines.of(outline, matrix, scale).points
+            places.append((left, top, right, bottom))
+        self._fill_places(places, color, state, box, scale, white)
+
+    def _fill_places(
+        self, places: list[Box], color: Paint, state: State, box: Box, scale: int = 1, white: int | None = WHITE
+    ) -> None:
+        if _level(color) != OPAQUE:
+            self._fill_masked_rectangles(color, state, box, scale, places)
+            return
+
+        def draw():
+            with self._without_pen():
+                for left, top, right, bottom in places:
+                    self.gdi.polygon(((left, top), (left, bottom), (right, bottom), (right, top), (left, top)))
+
+        self._fill(color, state, box, lambda _: (box, draw), white, scale=scale)
+
+    def _fill_region(self, region: Region, color: Paint, state: State) -> None:
+        if aliased.unmeasured(region, state.clip.area):
+            return
+        try:
+            area = region_area(region, state.coordinates.matrix, UNLIMITED.box) & Area(self.surface)
+        except UnknownNode:
+            return
+        self._fill_area(area, color, state)
+
+    def _fill_area(self, area: Area, color: Paint, state: State) -> None:
+        if area.empty:
+            return
+        color = self._shown(color, state, area.box)
+        if not _level(color) or not state.clip.area.overlaps(area.box):
+            return
+        if isinstance(color, PatternInk):
+            with self._clip(state, area.box):
+                if whole := state.clip.area.encloses(area.box):
+                    self.gdi.save_dc()
+                with self._clip_path(False):
+                    self._polygons(_figures(area))
+                self._paint(color, state, area.box)
+                if whole:
+                    self.gdi.restore_dc(-1)
+            return
+        geometry = RegionGeometry(area.boxes)
+
+        def fill(brush):
+            region = self.gdi.create_region(geometry)
+            self.gdi.fill_region(region, brush)
+            self.gdi.delete_object(region)
+
+        colour = WHITE if isinstance(color, HatchBrush) else self._prepare(color)
+        with self._clip(state, area.box):
+            if isinstance(color, HatchBrush):
+                fill(hatch := self._hatch(color))
+                self.gdi.delete_object(hatch)
+                return
+            if _level(color) == OPAQUE:
+                fill(self.stock(WHITE_BRUSH) if colour == WHITE else self._solid(colour))
+            else:
+                with self._masked(colour, _level(color), area.box):
+                    fill(self._halftone_brush(color))
+
+    def _clear(self, record: fixed.Clear, state: State, objects: ObjectTable) -> None:
+        # On the device context of a metafile, everything is a single pixel.
+        box = (0, 0, 1, 1) if self.as_windows else self.surface
+        left, top, right, bottom = map(float, box)
+        whole = aliased.rectangle((left, top, right - left, bottom - top))
+        color = self._shown(record.color, replace(state, compositing=CompositingMode.SOURCE_COPY), box)
+        self._fill_upright([whole], IDENTITY, color, state, box, None)
+
+    def _replaces(self, state: State, box: Box) -> bool:
+        """Whether a drawing in a box removes what is below, for which GDI has to paint the paper again."""
+        if self.as_windows or not state.blend.copy:
+            return False
+        left, top, right, bottom = self.gdi.bounds  # The last pixels included.
+        return left <= right and Area((left, top, right + 1, bottom + 1)).meets(box)
+
+    def _shown(self, color: Paint, state: State, box: Box) -> Paint:
+        if isinstance(color, int) and self._replaces(state, box):
+            return on_paper(color)
+        return color
+
+    def _stroke(self, ink: Paint, outline: Outline, style: PenStyle, matrix: Matrix, state: State) -> None:
+        if len(set(outline.points)) < 2:
+            return
+        coordinates = state.coordinates
+        reach = style.reach(matrix, coordinates.device.dpi_x, len(outline.points))
+        x, y, width, height = bounds(outline.points, matrix)
+        box = pixels_around((x - reach, y - reach, width + 2 * reach, height + 2 * reach))
+        ink = self._shown(ink, state, box)
+        if not _level(ink) or not state.clip.area.overlaps(box):
+            return
+        hairline = style.plain_caps and style.hairline(matrix, coordinates.device.dpi_x)
+        plain = isinstance(ink, int) and _level(ink) == OPAQUE and self._plain(style)
+        exact = not (hairline or self.as_windows or self._even(style, outline, matrix))
+        if exact or not plain:
+            # A thin line has no inner half.
+            shown = replace(style, inset=False) if hairline and not self.as_windows else style
+            thin = style.world and (style.transform @ matrix).axes()[1] * style.width < 2  # An area of gaps.
+            if self._stroke_area(outline, shown, ink, matrix, state, box, exact and not thin):
+                return
+            if not hairline:
+                return  # GDI+ draws nothing for the EMF+ record either.
+            if not self.as_windows:
+                self._stroke_pixels(outline, style, ink, matrix, state)
+                return
+            # Without an area, GDI+ turns to a pen of GDI, which has no dashes and is opaque.
+            if style.world or not isinstance(ink, int):
+                raise UnsupportedOperation("No GDI records for a dual file yet: a thin line that covers no area")
+        scale = _scale(box)
+        lines = _Lines.of(outline, matrix, scale)
+        width = style.width
+        if not style.world:
+            width = device_length(width, style.unit, coordinates.device.dpi_x)
+        elif matrix.kind > 1:
+            width *= matrix.axes()[0]
+        size = rounded(width * scale)
+        thin = size <= 0
+        mitered = not thin and style.join in (LineJoin.MITER, LineJoin.MITER_CLIPPED)
+        self._start()
+        if mitered:
+            self.gdi.set_miter_limit(int(style.miter_limit))
+        with self._clip(state, box), self._scaled(scale):
+            kind = THIN_PEN if thin else GEOMETRIC_PEN | PEN_CAPS.get(style.start_cap, 0x200) | PEN_JOINS[style.join]
+            handle = self.gdi.ext_create_pen(kind, max(size, 1), _colour(ink))
+            self.gdi.select_object(handle)
+            self.gdi.select_object(self.stock(NULL_BRUSH))
+            self._stroked(lines)
+            self.gdi.select_object(self.pen)
+            self.gdi.select_object(self.brush)
+        self.gdi.delete_object(handle)
+        if mitered:
+            self.gdi.set_miter_limit(DEFAULT_MITER_LIMIT)
+
+    def _stroke_pixels(self, outline: Outline, style: PenStyle, ink: Paint, matrix: Matrix, state: State) -> None:
+        """Draw the pixels of a thin line that covers no area."""
+        device, clip = state.coordinates.device, state.clip.area & Area(self.surface)
+        color = ink if isinstance(ink, PatternInk) else SolidInk(0xFF000000 if isinstance(ink, HatchBrush) else ink)
+        stage = aliased.Stage(matrix, clip, color, device.dpi_x, dpi_y=device.dpi_y)
+        spans: list[tuple[int, int, int]] = []
+        for y, start, end in sorted(aliased.stroke_shape(outline, style, stage)):
+            if spans and spans[-1][0] == y and start <= spans[-1][2]:  # Where the line crosses itself.
+                _, start, last = spans.pop()
+                end = max(end, last)
+            spans.append((y, start, end))
+        self._fill_area(Area.rows(spans), ink, state)
+
+    def _stroke_area(
+        self,
+        outline: Outline,
+        style: PenStyle,
+        color: Paint,
+        matrix: Matrix,
+        state: State,
+        box: Box,
+        exact: bool,
+    ) -> bool:
+        """Draw what a pen covers as an area. False if that is nothing.
+
+        GDI+ gives it an outline of a pixel if it is opaque, unless ``exact``.
+        """
+        device = state.coordinates.device
+        stage = aliased.Stage(matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
+        if style.inset and any(part.closed for part in outline.figures()):
+            if self.as_windows and (style.dashed or style.compound):
+                raise UnsupportedOperation(
+                    "No GDI records for a dual file yet: an inset pen with dashes or several lines"
+                )
+            polygons = aliased.inset_area(outline, style, stage)
+            area = polygons and (
+                polyline(((x / SCALE, y / SCALE) for x, y in _joined(points)), closed=True) for points in polygons
+            )
+        else:
+            area = aliased.stroke_area(outline, style, stage)
+        whole = sum(area or (), Outline(winding=True))
+        if not whole.points:
+            return False
+        if isinstance(color, PatternInk):
+            self._paint_shape(color, state, box, whole, IDENTITY)
+            return True
+        if exact or isinstance(color, HatchBrush) or _level(color) != OPAQUE:
+
+            def masked(scale):
+                lines = _Lines.of(whole, IDENTITY, scale)
+                return lines.pixels(scale), lambda: self._filled(lines, 1 if style.inset else 8)
+
+            self._fill(color, state, box, masked)
+            return True
+        scale = _scale(box)
+        lines = _Lines.of(whole, IDENTITY, scale)
+        colour = self._prepare(color)
+        with self._clip(state, box), self._scaled(scale):
+            pen = self.gdi.ext_create_pen(ROUND_PEN, scale, colour)
+            self.gdi.select_object(pen)
+            self.gdi.select_object(self._solid(colour))
+            with self._fill_mode(True):
+                figures = lines.figures()
+                if lines.outline.curved:
+                    self._path(figures)
+                    self.gdi.stroke_and_fill_path()
+                else:
+                    self._polygons(figures)
+            self.gdi.select_object(self.brush)
+            self.gdi.select_object(self.pen)
+        self.gdi.delete_object(pen)
+        return True
+
+    @staticmethod
+    def _plain(style: PenStyle) -> bool:
+        """Whether a pen of GDI draws like this one."""
+        return not (style.dashed or style.compound or style.anchored)
+
+    @staticmethod
+    def _even(style: PenStyle, outline: Outline, matrix: Matrix) -> bool:
+        """Whether a wide line of GDI, which has one width and one kind of end, covers the same."""
+        major, minor = matrix.axes()
+        if not style.world or style.transform.kind or (major - minor) * style.width >= 1:
+            return False
+        closed = {part.closed for part in outline.figures()}
+        ends = style.start_cap == style.end_cap and (style.start_cap in PEN_CAPS or style.start_cap == LineCap.FLAT)
+        return (ends or False not in closed) and not (style.inset and True in closed)
+
+    def _stroked(self, lines: _Lines) -> None:
+        figures = lines.figures()
+        points, types, closed = figures[0]
+        if len(figures) > 1 and not lines.outline.curved:
+            draw = self.gdi.poly_polygon if closed else self.gdi.poly_polyline
+            draw(tuple(points for points, _, _ in figures))
+        elif len(figures) > 1 or len({kind & KIND for kind in types[1:]}) > 1:
+            self._path(figures)
+            self.gdi.stroke_path()
+        elif lines.outline.curved:
+            self.gdi.poly_bezier(points)
+        elif closed:
+            self.gdi.polygon(points)
+        else:
+            self.gdi.polyline(points)
+
+    # Text
+
+    def _text(self, record: drawing.DrawString | drawing.DrawDriverString, state: State, objects: ObjectTable) -> None:
+        brush = SolidBrush(record.brush) if getattr(record, "color_brush", False) else objects.get(record.brush, Brush)
+        if brush is None or (font := objects.get(record.font, Font)) is None:
+            return
+        coordinates, mode = state.coordinates, state.text
+        device = coordinates.device
+        page, _ = device.page(coordinates.unit, coordinates.scale)
+        stage = aliased.Stage(coordinates.matrix, state.clip.area, SolidInk(0), device.dpi_x, None, device.dpi_y)
+        if isinstance(record, drawing.DrawString):
+            from .strings import placed_string  # Most files have none to lay out.
+
+            format = objects.get(record.format, StringFormat)
+            characters = record.text
+            _, items, _ = placed_string(self.engine, record, format, font, stage, mode, page, simple=False)
+            parts = [(item, getattr(item, "realization", None)) for item in items]
+        else:
+            characters = "".join(map(chr, record.glyphs))
+            parts = placed_driver_string(self.engine, record, font, stage, mode, page)
+        color = _text_color(brush)
+        for item, realization in parts:
+            if isinstance(item, Rule):
+                style = PenStyle(item.width, UnitType.PIXEL, miter_limit=DEFAULT_MITER_LIMIT)
+                self._stroke(
+                    self._ink(brush, state), polyline((item.start, item.end)), style, coordinates.matrix, state
+                )
+                continue
+            string = isinstance(record, drawing.DrawString)
+            points = item.track if string else item.places(realization)
+            if string and realization.source is None:
+                points = [item.stage.matrix.mapper()(*point) for point in points]
+            if string:
+                run = _Written(item.every, item.characters, item.clusters)
+            elif record.options & DriverStringOption.CMAP_LOOKUP:
+                run = _Written(item.glyphs, characters[: len(item.glyphs)], range(len(item.glyphs)))
+                characters = characters[len(item.glyphs) :]
+            else:
+                run = _Written(item.glyphs, None, range(len(item.glyphs)))
+            self._run(item, run, points, string, color, mode, state)
+
+    @staticmethod
+    def _advance(text: Text, index: int, mode: TextMode) -> int:
+        """How far a glyph goes in whole pixels, which GDI+ has from GDI's font of whole pixels if it fits text."""
+        matrix = text.baseline
+        wide = text.drawn_design_advance(index) * hypot(matrix.m11, matrix.m12)
+        if not mode.fitted:
+            return rounded(wide)
+        height = hypot(matrix.m21, matrix.m22) * text.face.units_per_em
+        return ceil(wide / height * rounded(height) - 0.5) + text.bold
+
+    @staticmethod
+    def _cells(matrix: Matrix, text: Text, glyphs: Sequence[int], points: Sequence[PointF], characters: bool) -> Box:
+        """The pixels of the cells of glyphs, with the space beside them that a string has."""
+        metrics = text.face.design_metrics
+        beside = text.face.units_per_em / 6 if characters else 0
+        corners = [
+            (x + across * matrix.m11 + down * matrix.m21, y + across * matrix.m12 + down * matrix.m22)
+            for index, (x, y) in zip(glyphs, points, strict=True)
+            for across in (-beside, text.drawn_design_advance(index) + beside)
+            for down in (-metrics.ascent, metrics.descent)
+        ]
+        (left, right), (top, bottom) = ((min(edges), max(edges)) for edges in zip(*corners, strict=True))
+        return pixels_around((left, top, right - left, bottom - top))
+
+    def _run(self, text: Text, run: _Written, points: Sequence[PointF], string: bool, color, mode, state):
+        """Glyphs of one font: together if they stand on a line across, or else one by one."""
+        matrix = text.baseline
+        if not matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21:
+            return
+        if string and not any(index in text.face.ink_spans for index in run.glyphs):
+            return  # Nothing but spaces.
+        area, along = abs(matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21), hypot(matrix.m11, matrix.m12)
+        if text.vertical:
+            matrix = Matrix(matrix.m21, matrix.m22, -matrix.m11, -matrix.m12)
+            if not text.upright:
+                along = hypot(matrix.m11, matrix.m12)
+        cells = self._cells(matrix, text, run.glyphs, points, string)
+        # GDI+ writes a font with a positive height for mirrored text, which GDI turns and doesn't mirror.
+        mirrored = matrix.m11 * matrix.m22 - matrix.m12 * matrix.m21 < 0
+        if mirrored:
+            matrix = Matrix(-matrix.m11, matrix.m12, -matrix.m21, matrix.m22)
+            points = [(-x, y) for x, y in points]
+        angle = rounded(-degrees(atan2(matrix.m12, matrix.m11)) * 10) % 3600
+        # A style that the fonts can't have is not asked of GDI, which would make it.
+        style, member = text.font.style, text.face.member
+        heavy = style & FontStyle.BOLD and (text.wider or member is not None and member.weight > MEDIUM)
+        sloped = style & FontStyle.ITALIC and not (style & FontStyle.BOLD and text.italic and not text.bold)
+        name = "@" * text.upright + text.face.family
+        if len(name.encode("utf-16-le")) > 62:  # Windows writes no text then.
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: text in a font with a name of over 31 characters"
+            )
+        request = FontRequest(
+            height=-rounded(area / along * text.face.units_per_em),
+            escapement=angle,
+            orientation=angle,
+            weight=700 if heavy else 400,
+            italic=int(bool(sloped)),
+            charset=2 if self.engine.fonts.symbolic(text.face) else int(not text.face.truetype),
+            out_precision=OUT_TT_ONLY_PRECIS,
+            quality=TEXT_QUALITY.get(mode.hint, 3),
+            face_name=name,
+        )
+        gdi = self.gdi
+        self._start()
+        gdi.set_background_mode(1)
+        gdi.set_text_color(color)
+        gdi.set_text_alignment(TA_BASELINE)
+        if self._font is None or self._font[0] != request:
+            if self._font is not None:
+                gdi.delete_object(self._font[1])
+            self._font = request, gdi.create_font(request)
+        gdi.select_object(self._font[1])
+        with self._clip(state, cells), self._mirrored() if mirrored else nullcontext():
+            for first, last, x, y, steps in self._lines(text, run, points, string, mode, state):
+                options = ETO_RTLREADING if text.backward else 0
+                gdi.ext_text_out(x, y, run.part(first, last), options, None, steps)
+        gdi.select_object(self.font)
+
+    def _lines(
+        self, text: Text, run: _Written, points: Sequence[PointF], string: bool, mode: TextMode, state: State
+    ) -> Iterator[tuple[int, int, int, int, tuple[int, ...]]]:
+        """What of a run goes into a record: from a character to another, where, and how far each goes."""
+        pieces, backward = run.pieces(), text.backward
+        alone = text.vertical or not state.coordinates.matrix.simple
+        places = [points[first] for first, *_ in pieces]
+        if backward:
+            # The left end of what comes before is the right one of a piece.
+            places = [points[last - 1] for _, last, *_ in pieces]
+        whole = [(rounded(x), rounded(y)) for x, y in places]
+        steps = [abs(rounded(x1 - x0)) for (x0, _), (x1, _) in pairwise(places)]
+        own = [sum(self._advance(text, index, mode) for index in run.glyphs[first:last]) for first, last, *_ in pieces]
+        level = len({rounded(y) for _, y in points}) == 1
+        apart = alone or (string and not level)
+        if alone and (string or run.characters is None):
+            steps = own
+        elif backward:
+            steps = [own[0], *steps]
+        else:
+            steps = [*steps, own[-1] if string else 0]
+        # In a string off the line each cluster is on its own, in a driver string each part that is level.
+        breaks = (
+            at
+            for at in range(1, len(pieces))
+            if not backward and (apart or (not string and places[at][1] != places[at - 1][1]))
+        )
+        for start, end in pairwise([0, *breaks, len(pieces)]):
+            widths = []
+            for step, (_, _, first, last) in zip(steps[start:end], pieces[start:end], strict=True):
+                each, count = step // (last - first), last - first
+                widths += [each] * (count - 1) + [step - each * (count - 1)]
+            yield pieces[start][2], pieces[end - 1][3], *whole[end - 1 if backward else start], tuple(widths)
+
+    @contextmanager
+    def _mirrored(self) -> Iterator[None]:
+        """Coordinates that count from right to left."""
+        self.gdi.set_graphics_mode(GM_ADVANCED)
+        self.gdi.modify_world_transform(-1, 0, 0, 1, 0, 0, MWT_LEFTMULTIPLY)
+        yield
+        self.gdi.modify_world_transform(-1, 0, 0, 1, 0, 0, MWT_LEFTMULTIPLY)
+        self.gdi.set_graphics_mode(GM_COMPATIBLE)
+
+    def _image(self, record: Record, state: State, objects: ObjectTable) -> None:
+        image = objects.get(record.image, Image)
+        if image is None:
+            return
+        if not isinstance(image, Bitmap):
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: a metafile in another one drawn as an image"
+            )
+        if getattr(record, "effect", False):
+            raise UnsupportedOperation("No GDI records for a dual file yet: an image with an effect")
+        source = self._load(image)
+        if source is None:
+            return
+        attributes = objects.get(record.attributes, ImageAttributes)
+        area, matrix = source_to_world(record.source, destination(record), record.unit, source.dpi)
+        matrix = matrix @ state.coordinates.matrix
+        if matrix.simple:
+            self._upright_image(source, record, area, matrix, state, attributes)
+        else:
+            self._turned_image(source, record, area, matrix, state, attributes)
+
+    def _upright_image(
+        self,
+        source: PixelSource,
+        record: drawing.DrawImage | drawing.DrawImagePoints,
+        area: Extent,
+        matrix: Matrix,
+        state: State,
+        attributes: ImageAttributes | None,
+    ) -> None:
+        (x, y), _, (right, bottom), _ = (
+            (pixel_edge(across), pixel_edge(down)) for across, down in matrix.transform(area.corners)
+        )
+        left, top = rounded(area.x), rounded(area.y)
+        columns, lines = (left, left + rounded(area.width)), (top, top + rounded(area.height))
+        (left, last), (top, end) = (
+            (max(edges[0], 0), min(edges[1], size)) for edges, size in ((columns, source.width), (lines, source.height))
+        )
+        if left >= last or top >= end:
+            if not self.as_windows and self._image_pixels(source, record, matrix, area, state, attributes):
+                return
+            if (
+                columns[0] < columns[1]
+                and lines[0] < lines[1]
+                and state.clip.area.overlaps((min(x, right), min(y, bottom), max(x, right), max(y, bottom)))
+            ):
+                self._start()
+                self.gdi.set_stretch_mode(COLORONCOLOR)  # All that Windows does then.
+            return
+        try:
+            across, width = cut_axis(right - x, *columns, source.width)
+            down, height = cut_axis(bottom - y, *lines, source.height)
+        except Uncertain:
+            if not self.as_windows:
+                self._image_pixels(source, record, matrix, area, state, attributes)
+                return
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: an image that starts before its first pixel and ends on an edge"
+            ) from None
+        x, y = x + across, y + down
+        box = min(x, x + width), min(y, y + height), max(x, x + width), max(y, y + height)
+        if not width or not height or not state.clip.area.overlaps(box):
+            return
+        charge_bitmap_work((last - left) * (end - top))
+        cells = slice(4 * left, 4 * last)
+        rows = [unpack(f"<{last - left}I", source.straight_row(line)[cells]) for line in range(top, end)]
+        if self._replaces(state, box):
+            rows = [tuple(map(on_paper, row)) for row in rows]
+        if any(map(any, rows)):
+            with self._clip(state, box):
+                self._stretch_pixels(rows, (x, y, width, height), image=True)
+
+    def _image_pixels(
+        self,
+        source: PixelSource,
+        record: drawing.DrawImage | drawing.DrawImagePoints,
+        matrix: Matrix,
+        area: Extent,
+        state: State,
+        attributes: ImageAttributes | None,
+    ) -> bool:
+        """Draw an image as its record does, pixel by pixel. False if there are none."""
+        visible = (
+            state.clip.area & Area(self.surface) & Area(pixels_around(bounds(matrix.transform(area.corners), IDENTITY)))
+        )
+        if visible.empty:
+            return False
+        rows = image_rows(
+            source,
+            record.source,
+            destination(record),
+            visible.box,
+            state.coordinates,
+            unit=record.unit,
+            interpolation=state.interpolation,
+            attributes=attributes,
+        )
+        if self._replaces(state, visible.box):
+            rows = [tuple(map(on_paper, row)) for row in rows]
+        if not any(map(any, rows)):
+            return False
+        left, top, right, bottom = visible.box
+        with self._clip(state, visible.box):
+            self._stretch_pixels(rows, (left, top, right - left, bottom - top), image=True)
+        return True
+
+    def _turned_image(
+        self,
+        source: PixelSource,
+        record: drawing.DrawImage | drawing.DrawImagePoints,
+        area: Extent,
+        matrix: Matrix,
+        state: State,
+        attributes: ImageAttributes | None,
+    ) -> None:
+        """GDI only has to stretch the turned image, to which GDI+ clips.
+
+        GDI+ does that with the methods that programs use, which it records, too.
+        """
+        coordinates = state.coordinates
+        box = left, top, right, bottom = _edges(matrix.transform(area.corners))
+        if not matrix.determinant:
+            return
+        limits, shape = state.clip.area, state.clip.shape
+        place = destination(record)
+        mirrored = len(place) == 3 and min(record.source[2:]) < 0
+        beside = mirrored and _edges(coordinates.matrix.transform(_corners(*place))) != box
+        if not self.as_windows and (beside or enlarged_visibly(matrix) or not limits.meets(box)):
+            self._image_pixels(source, record, matrix, area, state, attributes)
+            return
+        if not limits.meets(box):
+            if not isinstance(shape, tuple | RegionNodeType) and limits.meets(
+                (left - 1, top - 1, right + 1, bottom + 1)
+            ):
+                raise UnsupportedOperation("No GDI records for a dual file yet: a turned image that touches its clip")
+            return
+        rows = turned_rows(source, area, matrix, attributes, pixel_offset=coordinates.pixel_offset)
+        if self._replaces(state, box):
+            rows = [tuple(map(on_paper, row)) for row in rows]
+        if mirrored:
+            # GDI+ doesn't mirror such an image where it is, but beside the three points.
+            _, world = source_to_world(record.source, place, record.unit, source.dpi)
+            first, second, _, third = world.transform(area.corners)
+            place = first, second, third
+        path = parallelogram(place, coordinates.matrix, shifted=coordinates.pixel_offset in SHIFTED)
+        clip = state.clip.set_path(path, CombineMode.INTERSECT, coordinates.matrix)
+        with self._clip(replace(state, clip=clip), box, always=True):
+            self._stretch_pixels(rows, (left, top, right - left, bottom - top), image=True)
+        self.clipped = path, shape_region(shape, coordinates.matrix.inverse() or IDENTITY)
+
+    _DRAW = {
+        fixed.Clear: _clear,
+        **dict.fromkeys(aliased.SHAPES, _shape),
+        drawing.DrawString: _text,
+        drawing.DrawDriverString: _text,
+        drawing.DrawImage: _image,
+        drawing.DrawImagePoints: _image,
+    }
+
+
+# Whole files
+
+
+def _surface(header: EmfHeader) -> Box:
+    """The pixels that the picture frame reaches."""
+    left, top, right, bottom = (
+        edge / 100 * pixels / size
+        for edge, pixels, size in zip(header.frame, header.device * 2, header.millimetres * 2, strict=True)
+    )
+    return floor(left), floor(top), ceil(right) + 1, ceil(bottom) + 1
+
+
+class _Program:
+    """Copies the GDI records of a program, whose objects share the handle table with those of the fallback."""
+
+    def __init__(self, fallback: Fallback):
+        self.fallback, self.gdi = fallback, fallback.gdi
+        self.objects: dict[int, tuple[int, Handle | None]] = {}
+        self.creations: dict[Handle, EmfRecord] = {}
+        self.saved: list[tuple[Handle, Handle]] = []
+
+    def copy(self, record):
+        kind = emf_record_type(record)
+        if isinstance(record, EmfUnknownRecord):
+            return record
+        if kind == EmfRecordType.SAVEDC:
+            self.saved.append((self.fallback.pen, self.fallback.brush))
+        elif kind == EmfRecordType.RESTOREDC:
+            self._restore(record.saved_dc)
+        elif kind == EmfRecordType.SELECTOBJECT:
+            self._select(record.object_index)
+        elif kind in CREATIONS:
+            self.objects[record.object_index] = slot, handle = self._new(CREATIONS[kind])
+            self.creations[handle] = record
+        slot, handle = self.objects.get(getattr(record, "object_index", 0), (None, None))
+        if kind in (EmfRecordType.DELETEOBJECT, EmfRecordType.DELETECOLORSPACE) and handle is not None:
+            del self.objects[record.object_index]
+            self.gdi.delete_object(handle)
+            self._replace(handle)
+        if slot is not None:
+            record = replace(record, object_index=slot)
+        if getattr(record, "brush", 0) in self.objects:
+            record = replace(record, brush=self.objects[record.brush][0])
+        return record
+
+    def _new(self, create: Callable[[Recorder], Handle]) -> tuple[int, Handle]:
+        """An object that stands for the program's, and its slot, which it gets when it is selected first."""
+        handle = create(self.gdi)
+        before = len(self.gdi.records)
+        self.gdi.select_object(handle)
+        slot = self.gdi.records[before].object_index
+        self.gdi.select_object(self.fallback.pen)
+        self.gdi.select_object(self.fallback.brush)
+        return slot, handle
+
+    def _replace(self, deleted: Handle) -> None:
+        """An object that is deleted while it is selected stays so, and is created again when it is put back."""
+        creation = self.creations.pop(deleted)
+        used = self.fallback.pen, self.fallback.brush, *(handle for pair in self.saved for handle in pair)
+        if deleted not in used:
+            return
+        try:
+            ((name, arguments),) = calls_of(creation, self.gdi.limits.max_bitmap_pixels)
+        except ValueError:
+            raise UnsupportedOperation(
+                "No GDI records for a dual file yet: a damaged object that is deleted while it is selected"
+            ) from None
+        again = getattr(self.gdi, name)(**arguments)
+        self.creations[again] = creation
+        pen, brush, *saved = (again if handle == deleted else handle for handle in used)
+        self.fallback.pen, self.fallback.brush = pen, brush
+        self.saved = list(zip(saved[::2], saved[1::2], strict=True))
+
+    def _select(self, index: int) -> None:
+        if index & STOCK_OBJECT:
+            handle = self.fallback.stock(index & ~STOCK_OBJECT)
+        elif (handle := self.objects.get(index, (0, None))[1]) is None:
+            return
+        self.gdi.select_object(handle)
+        if handle.kind == "pen":
+            self.fallback.pen = handle
+        elif handle.kind == "brush":
+            self.fallback.brush = handle
+
+    def _restore(self, level: int) -> None:
+        level = len(self.saved) + level if level < 0 else level - 1
+        if 0 <= level < len(self.saved):
+            self.fallback.pen, self.fallback.brush = self.saved[level]
+            del self.saved[level:]
+            self.gdi.select_object(self.fallback.pen)
+            self.gdi.select_object(self.fallback.brush)
+
+
+def _any_pen(gdi: Recorder) -> Handle:
+    return gdi.create_pen(0, 1, 0)
+
+
+def _any_brush(gdi: Recorder) -> Handle:
+    return gdi.create_brush(0, 0, 0)
+
+
+# All slots are alike, so a brush stands for the objects that a drawing of the fallback does not put back.
+CREATIONS = {kind: _any_brush for kind in EmfRecordType if "CREATE" in kind.name} | {
+    EmfRecordType.CREATEPEN: _any_pen,
+    EmfRecordType.EXTCREATEPEN: _any_pen,
+}
+
+
+def _corners(first: PointF, second: PointF, third: PointF) -> tuple[PointF, ...]:
+    return first, second, third, tuple(sub(add(b, c), a) for a, b, c in zip(first, second, third, strict=True))
+
+
+def _edges(corners: Iterable[PointF]) -> Box:
+    across, down = zip(*corners, strict=True)
+    return pixel_edge(min(across)), pixel_edge(min(down)), pixel_edge(max(across)), pixel_edge(max(down))
+
+
+def _ordered(rect: RectF) -> RectF:
+    x, y, width, height = rect
+    if width < 0:
+        x, width = add(x, width), -width
+    if height < 0:
+        y, height = add(y, height), -height
+    return x, y, width, height
+
+
+class _Conversion:
+    """One file becoming a dual one."""
+
+    def __init__(self, metafile: Metafile, fonts: FontCollection | None, limits: Limits | None, as_windows: bool):
+        header = file_header(metafile)
+        if header is None or header.dual:
+            raise ValueError("Only a file with EMF+ records alone can become a dual one")
+        self.source, self.header, self.as_windows = metafile, header, as_windows
+        source = metafile.header
+        self.recorder = Recorder(
+            device=ReferenceDevice(tuple(source.device), tuple(source.millimetres), micrometres=source.micrometres),
+            fonts=fonts,
+            as_windows=True,
+        )
+        left, top, right, bottom = source.frame
+        if right < left or bottom < top:  # Of a drawing of nothing, which cannot be played. The frame does not matter.
+            metafile = replace(metafile, header=replace(source, frame=(0, 0, 1, 1)))
+        self.player = Player(metafile, Graphics(1, 1, fonts=fonts, limits=limits), strict=True, limits=limits)
+        self.fallback = Fallback(
+            self.recorder, _surface(source), self.player.graphics.text, self.player.images.pixels, as_windows
+        )
+        self.program = _Program(self.fallback)
+        self.player.state = State(Coordinates(device=Device.of(header)), clip=Clipping.within(UNLIMITED))
+        self.writer = Writer(dual=True)
+        self.places = ObjectPlaces()
+
+    def run(self) -> Metafile:
+        records, box = self._records()
+        for record in records:
+            data = comment_data(record)
+            if data is not None:
+                payload = Payload.from_bytes(data, limits=self.player.limits)
+                if not payload.valid:
+                    raise ValueError("An EMF+ comment is damaged")
+                for item in self.player.within_budget(payload.records):
+                    self._play(item)
+            elif self.player.lent and emf_record_type(record) != EmfRecordType.EOF:
+                self.writer.gdi(self.program.copy(record))
+        if box is not None:
+            self.writer.gdi(*self.fallback.finish(box))
+        # Without bounds, GDI+ only notices after the last comment that the device context has to be restored.
+        return self._file(self.fallback.lend())
+
+    def _records(self) -> tuple[tuple, tuple[int, int, int, int] | None]:
+        """The records without those of the end, which have the bounds of the drawing if there is one."""
+        records = self.source.records
+        for index in range(len(records) - 1, 1, -1):
+            record = records[index]
+            if emf_record_type(record) == EmfRecordType.BITBLT and getattr(record, "rop", None) == NOTHING:
+                box = record.x, record.y, record.width, record.height
+                return records[: index - 2] + records[index + 2 :], box
+        return records, None
+
+    def _play(self, record: Record | UnknownRecord) -> None:
+        player, kind = self.player, record_type(record)
+        draws = kind in DRAWING or kind == RecordType.STROKEFILLPATH  # Which GDI+ reads and never writes.
+        if kind in (RecordType.HEADER, RecordType.ENDOFFILE):
+            return
+        if kind == RecordType.GETDC and (waiting := self.fallback.lend()):
+            self.writer.gdi(*waiting)
+        player.lent = False
+        if kind == RecordType.OBJECT:
+            more = player.objects.pending
+            player.objects.add(record)
+            self.writer.add(self.places.store(record, more=more) if isinstance(record, system.Object) else record)
+            return
+        read = interpreted(record)
+        if isinstance(read, UnknownRecord):
+            self.writer.add(record)
+        else:
+            *again, changed = self.places.use(read)
+            self.writer.add(*again, record if changed is read else changed)
+        if not accepted(read):
+            if draws:
+                raise UnsupportedOperation(
+                    f"No GDI records for a dual file yet: an EMF+ record {kind:#x} that GDI+ refuses"
+                )
+        elif isinstance(read, system.SerializableObject | system.MultiFormatStart):
+            raise UnsupportedOperation(f"No GDI records for a dual file yet: EMF+ {read.kind.name}")
+        elif isinstance(image := self._image(read), MetafileImage):
+            self._draw_metafile(read, image)
+        elif draws:
+            with player.graphics.geometry.activate():
+                self.writer.gdi(*self.fallback.draw(read, player.state, player.objects))
+                self._record_clip()
+        elif not (isinstance(read, fixed.SetClipRect | fixed.SetClipRegion) and self._clip_reversed(read)):
+            player.play_emf_plus(0, read)
+
+    def _clip_reversed(self, record: fixed.SetClipRect | fixed.SetClipRegion) -> bool:
+        """Clip to rectangles with negative sizes, if there are any.
+
+        GDI+ clips to nothing then, unless there is a transform. A player that
+        makes the picture larger or smaller has one.
+        """
+        state = self.player.state
+        if self.as_windows or state.coordinates.matrix.kind:
+            return False
+        if isinstance(record, fixed.SetClipRect):
+            old = Region.rect(*record.rect)
+        elif (old := self.player.objects.get(record.region, Region)) is None:
+            return False
+        nodes = tuple(
+            replace(node, value=_ordered(node.value)) if node.type == RegionNodeType.RECT else node
+            for node in old.nodes
+        )
+        if nodes == old.nodes:
+            return False
+        if isinstance(record, fixed.SetClipRect):
+            clip = state.clip.set_rectangle(nodes[0].value, record.combine, IDENTITY)
+        else:
+            clip = state.clip.set_region(replace(old, nodes=nodes), record.combine, IDENTITY)
+        self.player.state = replace(state, clip=clip)
+        return True
+
+    def _image(self, record: Record) -> Image | None:
+        if not isinstance(record, drawing.DrawImage | drawing.DrawImagePoints):
+            return None
+        return self.player.objects.get(record.image, Image)
+
+    def _draw_metafile(self, record: drawing.DrawImage | drawing.DrawImagePoints, image: MetafileImage) -> None:
+        player = self.player
+        if player.objects.get(record.attributes, ImageAttributes) is not None:
+            raise UnsupportedOperation("No GDI records for a dual file yet: a metafile drawn with image attributes")
+        metafile = DualMetafile(record, image, player.state, player.graphics, player.limits)
+        self.writer.gdi(*self.fallback.draw_metafile(metafile))
+        if not metafile.shown:
+            return
+        self.writer.add(
+            fixed.MultiplyWorldTransform(matrix=astuple(metafile.matrix), append=False),
+            fixed.SetWorldTransform(matrix=astuple(player.state.coordinates.world)),
+        )
+
+    def _record_clip(self) -> None:
+        """Clip to a path, and undo that, which has no effect on what follows."""
+        if self.fallback.clipped is None:
+            return
+        path, region = (written(value, self.header.version, as_windows=True) for value in self.fallback.clipped)
+        self.fallback.clipped = None
+        slot, objects = self.places.add(path, once=False)
+        self.writer.add(*objects, fixed.SetClipPath(path=slot, combine=CombineMode.INTERSECT))
+        slot, objects = self.places.add(region, once=True)
+        self.writer.add(*objects, fixed.SetClipRegion(region=slot, combine=CombineMode.REPLACE))
+
+    def _file(self, rest: tuple) -> Metafile:
+        drawn, source = self.recorder.bounds, self.source.header
+        old = source.bounds
+        if drawn is None or (old[0] <= old[2] and old[1] <= old[3]):
+            drawn = old if drawn is None else (*map(min, old[:2], drawn[:2]), *map(max, old[2:], drawn[2:]))
+        made = self.writer.metafile(bounds=drawn, frame=source.frame)
+        first = Comment(Payload((replace(self.header, dual=True),)).to_bytes())
+        header = replace(
+            source,
+            bounds=drawn,
+            size=made.header.size - made.header.record_size + source.record_size + sum(len(r.to_bytes()) for r in rest),
+            record_count=made.header.record_count + len(rest),
+            handle_count=made.header.handle_count,
+        )
+        return replace(
+            made, header=header, records=(first, *made.records[1:-1], *rest, made.records[-1]), byte_count=header.size
+        )
+
+
+def dual(
+    metafile: Metafile,
+    *,
+    fonts: FontCollection | None = None,
+    limits: Limits | None = None,
+    as_windows: bool = False,
+) -> Metafile:
+    """The file with GDI records beside its EMF+ ones, which must be all that it has.
+
+    The GDI records show what the EMF+ ones do. With ``as_windows`` they are
+    those that GDI+ makes, which lose some of it: a ``Clear`` is one pixel, for
+    example.
+
+    Raises ``UnsupportedOperation`` for a drawing whose GDI records are not known.
+    """
+    return _Conversion(metafile, fonts, limits, as_windows).run()

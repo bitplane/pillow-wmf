@@ -646,6 +646,17 @@ SIZED_RECORDS = (
 )
 
 
+def calls_of(record, max_bitmap_pixels: int) -> list[tuple[str, dict[str, object]]]:
+    """The calls that a record stands for. If its data is no good for one of them there are none."""
+    limit = (max_bitmap_pixels,) if isinstance(record, SIZED_RECORDS) else ()
+    try:
+        return list(TRANSLATIONS[type(record)](record, *limit))
+    except ResourceLimitError:
+        raise
+    except (Fails, FormatError):
+        return []  # FormatError: offset-addressed data lies outside the record.
+
+
 # The records that paint a region of their own.
 REGION_CALLS = {
     variable.FillRgn: "fill_region",
@@ -974,9 +985,9 @@ class Playback(Player):
         if isinstance(record, UnknownRecord):
             # Native playback ignores types it does not know, and fails valid
             # records whose contents it cannot use.
-            record = interpret_record(kind, record.data)
+            given, record = record, interpret_record(kind, record.data)
             if record is None:
-                if kind not in RecordType:
+                if kind not in RecordType and not self.backend.copy_record(given):
                     self.lose(index, kind, f"a record of the unknown type {kind}")
                 return True
         if self.cull is not None and isinstance(record, CULLED_RECORDS) and culled(record, self.cull):
@@ -1036,14 +1047,7 @@ class Playback(Player):
             self.invoke(index, kind, name, arguments, fails=fails)
 
     def translate(self, record) -> list[tuple[str, dict[str, object]]]:
-        """The calls that a record stands for. If its data is no good for one of them there are none."""
-        limit = (self.max_bitmap_pixels,) if isinstance(record, SIZED_RECORDS) else ()
-        try:
-            return list(TRANSLATIONS[type(record)](record, *limit))
-        except ResourceLimitError:
-            raise
-        except (Fails, FormatError):
-            return []  # FormatError: offset-addressed data lies outside the record.
+        return calls_of(record, self.max_bitmap_pixels)
 
     def create_object(self, index, kind, record):
         if not 0 < record.object_index < len(self.slots):
@@ -1191,6 +1195,8 @@ class Playback(Player):
                 self.set_transform(index, kind)
 
     def comment(self, index, kind, record):
+        if record.emf_plus and self.backend.copy_record(record):
+            return
         if index == 0 and self.plus_only:
             self.omissions.omit(index, kind, 'EMF+ drawing without a GDI fallback needs playback="gdi+"')
         embedded = embedded_metafile(record)

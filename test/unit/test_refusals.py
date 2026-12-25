@@ -62,10 +62,75 @@ REFUSALS = {
     # The refusal an image's first decoding gave, kept with the image and raised again.
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
     (
-        "emfplus/recorder.py",
-        "gdi_fallback",
-        "Dual files, with GDI records beside those of EMF+, are not written yet",
+        "emfplus/dual.py",
+        "Fallback._masked",
+        "No GDI records for a dual file yet: transparent colours in a metafile drawn as an image",
     ): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._image",
+        "No GDI records for a dual file yet: a metafile in another one drawn as an image",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "_Conversion._draw_metafile",
+        "No GDI records for a dual file yet: a metafile drawn with image attributes",
+    ): "#699",
+    (
+        "emfplus/dual_metafiles.py",
+        "unknown",
+        "No GDI records for a dual file yet: a metafile {} drawn as an image",
+    ): "#699",
+    ("emfplus/dual.py", "Fallback._image", "No GDI records for a dual file yet: an image with an effect"): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._upright_image",
+        "No GDI records for a dual file yet: an image that starts before its first pixel and ends on an edge",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._turned_image",
+        "No GDI records for a dual file yet: a turned image that touches its clip",
+    ): "#699",
+    (
+        "emfplus/dual_images.py",
+        "_enlarged",
+        "No GDI records for a dual file yet: an enlarged image turned by 45 to 90 degrees",
+    ): "#699",
+    (
+        "emfplus/dual_objects.py",
+        "ObjectPlaces.use",
+        "No GDI records for a dual file yet: an object that the file lacks",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._stroke",
+        "No GDI records for a dual file yet: a thin line that covers no area",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "_Program._replace",
+        "No GDI records for a dual file yet: a damaged object that is deleted while it is selected",
+    ): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._stroke_area",
+        "No GDI records for a dual file yet: an inset pen with dashes or several lines",
+    ): "#699",
+    ("emfplus/dual.py", "_Conversion._play", "No GDI records for a dual file yet: EMF+ {}"): "#699",
+    (
+        "emfplus/dual.py",
+        "_Conversion._play",
+        "No GDI records for a dual file yet: an EMF+ record {} that GDI+ refuses",
+    ): "#699",
+    ("emfplus/dual.py", "_text_color", "No GDI records for a dual file yet: text with a {}"): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._run",
+        "No GDI records for a dual file yet: text in a font with a name of over 31 characters",
+    ): "#699",
+    ("emfplus/dual.py", "Fallback._paint", "No GDI records for a dual file yet: a brush that paints nothing"): "#699",
+    ("emfplus/dual.py", "Fallback.draw", "No GDI records for a dual file yet: EMF+ {}"): "#699",
     (
         "emfplus/recorder.py",
         "Recorder.__init__",
@@ -74,19 +139,11 @@ REFUSALS = {
     ("emfplus/recorder.py", "Recorder.draw_image", "draw_image: version 1.0 has no effects"): NO_RECORD,
     (
         "emfplus/recorder.py",
-        "Recorder.draw_image",
-        "draw_image: a metafile needs a source, since its own size is not found yet",
-    ): "#699",
-    (
-        "emfplus/recorder.py",
-        "Recorder._own_size",
-        "draw_image: a point as place needs a bitmap, and its source in pixels",
-    ): "#699",
-    (
-        "emfplus/recorder.py",
         "Recorder.set_smoothing_mode",
         "set_smoothing_mode: version 1.0 has only one kind of anti-aliasing",
     ): NO_RECORD,
+    ("emfplus/replay.py", "Replay.draw_image", "version 1.0 has no effects"): NO_RECORD,
+    ("emfplus/replay.py", "Replay.smoothing_record", "version 1.0 has only one kind of anti-aliasing"): NO_RECORD,
     (
         "emfplus/object_table.py",
         "_Form._of_windows",

@@ -86,6 +86,7 @@ PROBES = {
         "default-fallback",
         {"default-fallback": (), "letter-fallback": ("--letters",)},
     ),
+    **_family("probe-windows-missing-accents.py", "missing-accents", {"missing-accents": ()}),
     **_family("probe-windows-letter-sizes.py", "letter-sizes", {"letter-sizes": ()}),
     **_family("probe-windows-vector-fonts.py", "vector-fonts", {"vector-fonts": ()}),
     **_family(
@@ -217,6 +218,7 @@ PROBES = {
         "probe-windows-postscript-faces.py", ("--output", "postscript-faces"), "postscript-faces"
     ),
     "emfplus-recording": Probe("probe-windows-emfplus-recording.py", output="emfplus-recording"),
+    "emfplus-dual": Probe("probe-windows-emfplus-dual.py", output="emfplus-dual"),
     "emfplus-text": Probe("probe-windows-emfplus-text.py", output="emfplus-text"),
     "emfplus-codecs": Probe("probe-windows-emfplus-codecs.py", output="emfplus-codecs"),
     "emfplus-dc-target": Probe("probe-windows-emfplus-dc-target.py", output="emfplus-dc-target"),

@@ -70,7 +70,8 @@ def _with_text(name: str, arguments: dict[str, object]) -> dict[str, object]:
         text = bytes(text)
         if arguments.get("options", 0) & ETO_GLYPH_INDEX:
             # Compatibility with the original byte-oriented API.
-            text = GlyphIndices(tuple(int.from_bytes(text[i : i + 2], "little") for i in range(0, len(text) - 1, 2)))
+            indices = tuple(int.from_bytes(text[i : i + 2], "little") for i in range(0, len(text) - 1, 2))
+            text = GlyphIndices(indices, encoded=True)
             stride = 2 if arguments.get("options", 0) & ETO_PDY else 1
             arguments["advances"] = arguments.get("advances", ())[: len(text.indices) * stride]
         else:
@@ -172,6 +173,10 @@ class GDI:
         WMF playback uses this result to preserve native file-slot allocation.
         Non-emulating backends may retain the default successful-creation model.
         """
+        return False
+
+    def copy_record(self, record) -> bool:
+        """Take a record of an EMF that no call makes, as it is; False from a backend that doesn't."""
         return False
 
     def invoke(self, call: Call) -> Handle | int | None:
@@ -998,7 +1003,17 @@ OPERATION_NAMES = frozenset(
     if callable(method)
     and not name.startswith("_")
     and name
-    not in {"invoke", "fail", "is_null_object", "prepare", "apply", "get_clip_box", "extend_limits", "charge_work"}
+    not in {
+        "invoke",
+        "fail",
+        "is_null_object",
+        "prepare",
+        "apply",
+        "get_clip_box",
+        "extend_limits",
+        "charge_work",
+        "copy_record",
+    }
 )
 
 _INT, _DWORD, _WORD, _BYTE = integer(32, signed=True), integer(32), integer(16), integer(8)

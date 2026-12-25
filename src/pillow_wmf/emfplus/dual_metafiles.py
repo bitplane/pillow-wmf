@@ -1,0 +1,473 @@
+"""The GDI records of a metafile that a dual file has as an image.
+
+GDI+ plays the metafile on the device context of the new file as it does on a
+picture (see ``metafile_images``), and GDI writes the calls down.
+"""
+
+import struct
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import replace
+
+from .. import compressed, wmf
+from ..binary import Limits
+from ..constants import (
+    ALTERNATE,
+    BLACKONWHITE,
+    BS_HATCHED,
+    BS_NULL,
+    BS_SOLID,
+    COLORONCOLOR,
+    GM_ADVANCED,
+    MM_ANISOTROPIC,
+    OPAQUE,
+    PS_GEOMETRIC,
+    R2_COPYPEN,
+    RGN_COPY,
+    SRCCOPY,
+    STOCK_OBJECT,
+    SYSTEM_FONT,
+)
+from ..dib_header import DIBHeader, row_bytes, with_fields
+from ..emf import Metafile, RecordType
+from ..emf.bitmaps import SetDIBitsToDevice
+from ..emf.constants import CommentIdentifier, PublicComment
+from ..emf.dib import DIB_PAL_INDICES, RUNS, is_device_header
+from ..emf.fixed import ExtFloodFill, ModifyWorldTransform
+from ..emf.recorder import Recorder
+from ..emf.records import record_type
+from ..emf.system import CreateColorSpace, CreateColorSpaceW
+from ..emf.transform import frame_pixels
+from ..emf.variable import Comment, SetPaletteEntries
+from ..gdi import BitmapData, Handle, UnsupportedOperation
+from ..paint import uses_source
+from ..wmf.bitmaps import StretchDib
+from ..world import MWT_LEFTMULTIPLY
+from . import dib_scaling
+from .areas import Area
+from .clipping import Clipping, Shape
+from .constants import MetafileType
+from .coordinates import Coordinates, Device
+from .dib import read_packed_dib, read_wmf_dib
+from .drawing import DrawImage, DrawImagePoints
+from .fixed import GetDC
+from .gdi_records import GdiRecords
+from .graphics import Graphics
+from .image_geometry import bounding_box, pixels_around, reaches, source_to_world
+from .image_records import destination
+from .images import MetafileImage
+from .interpreter import comment_data
+from .metafile_images import own_extent, place
+from .placement import Rect, gdi_rectangle
+from .player import Player
+from .records import Record, UnknownRecord
+from .shared_records import no_operation, rounded, true_type_stock_font
+from .state import State
+from .system import MultiFormatStart, SerializableObject
+from .validation import file_header
+from .wmf_records import WmfRecords
+from .writer import DRAWING
+
+# Those that GDI resets before it plays a file on another one's device context.
+RESET_OBJECTS = WHITE_BRUSH, BLACK_PEN, DEVICE_DEFAULT_FONT = 0, 7, 14
+DEFAULT_PALETTE = 15
+NULL_PEN = 8
+PALETTERGB = 0x02000000  # Black.
+FONT = true_type_stock_font(SYSTEM_FONT)
+# EMF+ records of which it isn't known what GDI+ makes in a metafile.
+UNKNOWN = {SerializableObject, MultiFormatStart}
+
+
+def unknown(what: str) -> UnsupportedOperation:
+    return UnsupportedOperation(f"No GDI records for a dual file yet: a metafile {what} drawn as an image")
+
+
+class _Replayed:
+    """What the records of either format have in common when GDI+ plays them on a metafile."""
+
+    own_stretch_mode = False
+    given = 0xFFFFFF, 0  # The background and text colour that the DC has.
+
+    def background_color(self, index, record):
+        record = super().background_color(index, record)
+        self.given = record.color, self.given[1]
+        return record
+
+    def text_color(self, index, record):
+        record = super().text_color(index, record)
+        self.given = self.given[0], record.color
+        return record
+
+    @contextmanager
+    def recorded_colors(self, index, kind):
+        self._colors(index, kind, self.background, self.foreground)
+        yield
+        self._colors(index, kind, *self.given)
+
+    def _colors(self, index, kind, background, foreground) -> None:
+        self.invoke(index, kind, "set_background_color", {"color": background})
+        self.invoke(index, kind, "set_text_color", {"color": foreground})
+
+
+class _Records(_Replayed, GdiRecords):
+    """An EMF whose records GDI writes into the file that is being made, as they are, also those outside the clip."""
+
+    def __init__(self, metafile: Metafile, recorder: Recorder, rect: Rect, limits: Limits):
+        super().__init__(
+            metafile, recorder, strict=True, limits=limits, rect=rect, interpolation=dib_scaling.LEFT_TO_GDI
+        )
+        self.origin = rect[:2]
+        self.selected: dict[str, Handle] = {}  # The pen and the brush, if a record selects one.
+        self.saved: list[dict[str, Handle]] = []
+        self.left = 0  # How many saved states the end still finds.
+
+    def invoke(self, index, kind, name, arguments, *, fails=False):
+        done, result = super().invoke(index, kind, name, arguments, fails=fails)
+        if done and name == "select_object":
+            self.selected = self.selected | {arguments["handle"].kind: arguments["handle"]}
+        elif done and name == "save_dc":
+            self.saved.append(self.selected)
+        elif done and name == "restore_dc":
+            self.selected = self.saved[arguments["saved_dc"]]
+            del self.saved[arguments["saved_dc"] :]
+        return done, result
+
+    def begin(self) -> bool:
+        gdi = self.backend
+        gdi.set_graphics_mode(GM_ADVANCED)
+        gdi.set_layout(0)
+        gdi.set_meta_region()
+        for stock in RESET_OBJECTS:
+            gdi.select_object(self.lookup(-1, RecordType.HEADER, STOCK_OBJECT | stock))
+        gdi.set_background_color(0xFFFFFF)
+        gdi.set_text_color(0)
+        gdi.set_background_mode(OPAQUE)
+        gdi.set_polygon_fill_mode(ALTERNATE)
+        gdi.set_rop2(R2_COPYPEN)
+        gdi.set_stretch_mode(BLACKONWHITE)
+        gdi.set_text_alignment(0)
+        gdi.set_brush_origin(0, 0)
+        gdi.set_miter_limit(10)
+        gdi.move_to(0, 0)
+        self.set_transform(-1, RecordType.HEADER)
+        return True
+
+    @contextmanager
+    def around(self) -> Iterator[None]:
+        """What comes before and after the records, or what GDI+ draws instead of them."""
+        gdi = self.backend
+        gdi.save_dc()
+        gdi.save_dc()
+        self.begin()
+        gdi.set_layout(0)
+        gdi.set_brush_origin(*self.origin)
+        self.font = gdi.create_font(FONT)
+        gdi.select_object(self.font)
+        box = frame_pixels(self.metafile.header)
+        name = (self.metafile.header.description or "").encode("utf-16-le", "surrogatepass")
+        begin = struct.pack("<II4iI", CommentIdentifier.PUBLIC, PublicComment.BEGINGROUP, *box, len(name) // 2)
+        gdi.gdi_comment(begin + name)
+        gdi.replaying = True
+        yield
+        gdi.replaying = False
+        gdi.gdi_comment(struct.pack("<II", CommentIdentifier.PUBLIC, PublicComment.ENDGROUP))
+        gdi.restore_dc(-1)
+        for handle in self.slots:
+            if isinstance(handle, Handle):
+                gdi.delete_object(handle)
+        gdi.restore_dc(-1 - self.left)
+        gdi.select_object(gdi.get_stock_object(SYSTEM_FONT))
+        gdi.delete_object(self.font)
+
+    def create_pen(self, index, record):
+        return self.recolored(index, record)
+
+    def ext_create_pen(self, index, record):
+        if record.brush_style == BS_NULL and 0 < record.object_index < len(self.slots):
+            # A cosmetic pen is not made at all.
+            pen = self.backend.get_stock_object(NULL_PEN) if record.style & PS_GEOMETRIC else None
+            self.slots[record.object_index] = pen
+            return None
+        return self.recolored(index, record) if record.brush_style in (BS_SOLID, BS_HATCHED) else record
+
+    def create_pattern_brush(self, index, record):
+        dib = read_packed_dib(record) if 0 < record.object_index < len(self.slots) else None
+        if record.usage == DIB_PAL_INDICES and dib is not None and dib.fields.depth in (16, 32):
+            self.slots[record.object_index] = None  # No brush is made, so the one before stays selected.
+            return None
+        return super().create_pattern_brush(index, record)
+
+    def rectangle(self, index, record):
+        return record
+
+    def _stretch_dib(self, index, record, dib, source):
+        self.invoke(index, record.kind, "set_stretch_mode", {"mode": COLORONCOLOR})
+        super()._stretch_dib(index, record, dib, source)
+
+    def flood_fill(self, index, kind, record):
+        """The seed is where the record says, but under the transform of the whole picture."""
+        self.invoke(index, kind, "save_dc", {})
+        self.set_transform(index, kind, self.transform.fit)
+        left, top, right, bottom = frame_pixels(self.metafile.header)
+        self.invoke(
+            index, kind, "intersect_clip_rect", {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
+        )
+        fields = ("x", "y", "color", "mode")
+        self.invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
+        self.invoke(index, kind, "restore_dc", {"saved_dc": -1})
+
+    def translate(self, record):
+        """SetDIBitsToDevice stretches the lines that the record has, counted from the first of them."""
+        if not isinstance(record, SetDIBitsToDevice) or not is_device_header(record.bitmap_info):
+            return super().translate(record)
+        info, bits = record.bitmap_info, record.bits
+        header = DIBHeader.read(info)
+        if not header.height or not record.scan_count:
+            return super().translate(record)
+        rows = min(record.scan_count, abs(header.height))
+        if record.start_scan and record.start_scan + record.scan_count > abs(header.height) + 4:
+            raise unknown("with SetDIBitsToDevice for more lines than its bitmap has")
+        if header.compression not in RUNS:
+            bits = bits[: row_bytes(header.width, header.depth) * rows]
+        info = with_fields(info, height=rows if header.height > 0 else -rows, image_size=len(bits))
+        size = {"width": record.src_width, "height": record.src_height}
+        arguments = {"x": record.x, "y": record.y} | size
+        arguments |= {"src_x": record.src_x, "src_y": record.src_y - record.start_scan}
+        arguments |= {f"src_{name}": value for name, value in size.items()}
+        arguments |= {"rop": SRCCOPY, "color_usage": record.usage, "source": BitmapData("dib", info + bits)}
+        return [("stretch_dib", arguments)]
+
+    def play_record(self, index, record):
+        if (
+            isinstance(record, ModifyWorldTransform)
+            and record.mode == MWT_LEFTMULTIPLY
+            and self.transform.apply(record)
+        ):
+            fields = ("m11", "m12", "m21", "m22", "dx", "dy", "mode")
+            arguments = {field: getattr(record, field) for field in fields}
+            self.invoke(index, record.kind, "modify_world_transform", arguments)
+            return True
+        if isinstance(record, Comment):
+            # A metafile keeps them all, except EMF+.
+            if not record.data.startswith(b"EMF+"):
+                self.invoke(index, record.kind, "gdi_comment", {"data": record.data})
+            return True
+        if isinstance(record, SetPaletteEntries):
+            raise unknown("that changes a palette")
+        if isinstance(record, CreateColorSpace | CreateColorSpaceW):
+            raise unknown("with a colour space")  # Windows writes where it has the file of the space.
+        if isinstance(record, ExtFloodFill):
+            self.flood_fill(index, record.kind, record)
+            return True
+        return super().play_record(index, record)
+
+    def play(self) -> None:
+        for index, record in enumerate(self.metafile.records):
+            if not self.play_record(index, record):
+                if record_type(record) != RecordType.EOF:
+                    raise unknown("whose playback fails")
+                break
+        if self.levels:
+            self.backend.restore_dc(-len(self.levels))
+
+
+class _WmfRecords(_Replayed, WmfRecords):
+    """A placeable WMF whose records GDI+ hands to GDI one by one."""
+
+    def __init__(self, metafile: wmf.Metafile, recorder: Recorder, limits: Limits, **place):
+        super().__init__(metafile, recorder, strict=True, limits=limits, interpolation=dib_scaling.LEFT_TO_GDI, **place)
+
+    def create_brush(self, index, record):
+        brush = super().create_brush(index, record)
+        return replace(brush, color=PALETTERGB) if brush.style != record.style else brush
+
+    def create_pattern_brush(self, index, record):
+        brush = super().create_pattern_brush(index, record)
+        return brush if brush is record else replace(brush, color=PALETTERGB)
+
+    def stretch_dib(self, index, record):
+        """With palette-index colours GDI gets RGB ones, but reads them as if they were the indices."""
+        if no_operation(record.rop):
+            return None
+        data = record.source.data
+        dib = read_wmf_dib(data, record.color_usage)[0] if len(data) >= 40 else None
+        if not uses_source(record.rop) or dib is None or (resolved := self.resolve_palette(dib)) is dib:
+            return super().stretch_dib(index, record)
+        source = BitmapData("dib", dib.header + resolved.table + dib.bits)
+        arguments = {name: getattr(record, name) for name in ("x", "y", "width", "height", "rop", "color_usage")}
+        arguments |= {name: getattr(record, name) for name in ("src_x", "src_y", "src_width", "src_height")}
+        self.invoke(index, record.kind, "stretch_dib", arguments | {"source": source})
+        return None
+
+    def _draw_dib(self, index, record, dib, source):
+        """The part of the bitmap is what the record says, wherever that ends."""
+        if isinstance(record, StretchDib):
+            self._stretch_dib(index, record, dib, source)
+        elif dib.fields.depth == 1 and record.rop != SRCCOPY:
+            super()._draw_dib(index, record, dib, source)
+        elif source[2] and source[3]:
+            if dib.fields.height < 0:
+                source = source[0], source[1] - 2 * dib.fields.height, *source[2:]
+            self._stretch_dib(index, record, self.resolve_palette(dib), source)
+
+    def _device_points(self, *points):
+        return [self.backend.mapping.device_point(*point) for point in points]
+
+    def select_stock(self, *objects: int) -> None:
+        for stock in objects:
+            self.backend.select_object(self.backend.get_stock_object(stock))
+
+    def record(self) -> None:
+        gdi = self.backend
+        (left, top, width, height), (x, y, across, down) = self.bounds, self.target
+        gdi.set_map_mode(MM_ANISOTROPIC)
+        gdi.set_window_origin(left, top)
+        gdi.set_window_extent(width, height)
+        gdi.set_viewport_origin(x, y)
+        gdi.set_viewport_extent(across, down)
+        gdi.save_dc()
+        self.select_stock(BLACK_PEN, WHITE_BRUSH)
+        gdi.set_text_alignment(0)
+        gdi.set_text_color(0)
+        gdi.set_background_color(0xFFFFFF)
+        gdi.set_rop2(R2_COPYPEN)
+        font = gdi.create_font(FONT)
+        gdi.select_object(font)
+        gdi.replaying = True
+        for index, record in enumerate(self.metafile.records):
+            if not self.play_record(index, record):
+                if getattr(record, "kind", None) != wmf.RecordType.EOF:
+                    raise unknown("whose playback fails")
+                break
+        gdi.replaying = False
+        self.select_stock(BLACK_PEN, WHITE_BRUSH)
+        gdi.select_palette(gdi.get_stock_object(DEFAULT_PALETTE))
+        self.select_stock(SYSTEM_FONT)
+        gdi.ext_select_clip_region(None, RGN_COPY)
+        for handle in self.slots:
+            if isinstance(handle, Handle):
+                gdi.delete_object(handle)
+        self.select_stock(WHITE_BRUSH, BLACK_PEN)
+        gdi.restore_dc(-1 - len(self.levels))
+        self.select_stock(SYSTEM_FONT)
+        gdi.delete_object(font)
+
+
+class _Drawings(Player):
+    """The EMF+ records of one, whose drawings are to be recorded."""
+
+    def __init__(
+        self,
+        metafile: Metafile,
+        graphics: Graphics,
+        limits: Limits,
+        clip: Clipping,
+        coordinates: Coordinates,
+        gdi: _Records,
+    ):
+        super().__init__(metafile, graphics, strict=True, limits=limits)
+        self.gdi = gdi
+        self.state = State(replace(coordinates, device=Device.of(self.header)), clip=clip.contain())
+
+    def ignored(self, index: int, record: Record | UnknownRecord) -> None:
+        raise unknown("with an EMF+ record that GDI+ refuses")
+
+    def drawings(self) -> Iterator[Record]:
+        """Those that draw, and GetDC, after which the GDI records play. ``state`` is what each is drawn in."""
+        for index, record in enumerate(self.metafile.records):
+            data = comment_data(record)
+            if data is None:
+                if self.lent and not self.gdi.play_record(index, record):
+                    if record_type(record) != RecordType.EOF:
+                        raise unknown("whose playback fails")
+                    break
+                continue
+            for item in self.effective(index, data):
+                if type(item) in UNKNOWN:
+                    raise unknown(f"with EMF+ {item.kind.name}")
+                if item.kind in DRAWING:
+                    yield item
+                    continue
+                self.play_emf_plus(index, item)
+                if isinstance(item, GetDC):
+                    yield item
+        self.gdi.left = len(self.gdi.levels)
+
+
+class DualMetafile:
+    """A metafile in a dual file at the place where a record draws it."""
+
+    def __init__(
+        self,
+        record: DrawImage | DrawImagePoints,
+        image: MetafileImage,
+        state: State,
+        graphics: Graphics,
+        limits: Limits,
+    ):
+        if getattr(record, "effect", False):
+            raise unknown("with an effect")
+        if compressed.accepts(image.data):
+            raise unknown("that is compressed")
+        self.metafile, self.wmf = image.metafile(limits), image.metafile_type == MetafileType.WMF_PLACEABLE
+        if not self.wmf and self.metafile.header.empty:
+            raise unknown("without anything in it")
+        if state.coordinates.world.kind or state.coordinates.container.kind or state.coordinates.direct is not None:
+            raise unknown("under a transform")
+        bounds, dpi = own_extent(image, self.metafile)
+        # GDI+ writes this transform down, as if the program had multiplied it.
+        area, self.matrix = source_to_world(record.source, destination(record), record.unit, dpi)
+        self.clip, box = state.clip, bounding_box(self.matrix @ state.coordinates.matrix, area)
+        self.shown = reaches(box, self.clip.area.box) and self.clip.area.overlaps(pixels_around(box))
+        if not self.shown:
+            return
+        where = place(area, self.matrix, bounds, state.coordinates, state.clip, by_record=self.wmf, hidden=True)
+        if where is None:
+            raise unknown("of which nothing shows")
+        if where.world is not None or where.bitmap is not None:
+            raise unknown("that is turned or mirrored")
+        self.where, self.graphics, self.limits, self.area = where, graphics, limits, area
+        self.emf_plus = not self.wmf and file_header(self.metafile) is not None
+
+    @property
+    def clipped(self) -> bool:
+        return not self.clip.area.unlimited
+
+    def record(
+        self,
+        recorder: Recorder,
+        draw: Callable[[Iterable[Record], Player], tuple[bool, Handle | None]],
+        limit: Callable[[Area, Shape | None], None],
+    ) -> None:
+        """Record it on a device context that is saved. ``draw`` gets its EMF+ drawings, and ``limit`` its clip.
+
+        The drawings leave another state saved, unless none of them shows.
+        """
+        saved, font = False, None
+        if not self.emf_plus:
+            recorder.save_dc()
+            recorder.set_icm_mode(1)
+        if self.clipped:
+            recorder.save_dc()
+            limit(self.clip.area, None if self.emf_plus else self.clip.shape)
+            recorder.set_meta_region()
+        if self.wmf:
+            bounds = tuple(map(rounded, self.area))
+            _WmfRecords(self.metafile, recorder, self.limits, rect=self.where.rect, bounds=bounds).record()
+            if self.clipped:
+                recorder.restore_dc(-1)
+            recorder.restore_dc(-1)
+            return
+        records = _Records(self.metafile, recorder, gdi_rectangle(self.where.rect), self.limits)
+        with records.around():
+            if self.emf_plus:
+                # They are drawn as if the metafile began at the origin, but within the clip, wherever it goes.
+                within = _Drawings(self.metafile, self.graphics, self.limits, self.clip, Coordinates(), records)
+                saved, font = draw(within.drawings(), within)
+            else:
+                records.play()
+        if self.clipped:
+            recorder.restore_dc(-1)
+        recorder.restore_dc(-2 if saved else -1)
+        if font is not None:
+            recorder.delete_object(font)

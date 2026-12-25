@@ -79,6 +79,12 @@ class PlacedText(Text):
 
     points: Sequence[PointF] = ()
     realization: Realization | None = None
+    # For GDI's records: the characters with the first glyph of each, and all glyphs, also those that are not drawn, with
+    # their places on the baseline before anything moves them.
+    characters = ""
+    clusters: Sequence[int] = ()
+    every: Sequence[int] = ()
+    track: Sequence[PointF] = ()
 
     def __init__(self, *args, vertical: bool = False):
         super().__init__(*args)

@@ -16,6 +16,8 @@ from .areas import Box
 from .constants import InterpolationMode
 from .dib import CMYK, CMYK_RLE4, CMYK_RLE8, Dib, table_size
 
+CLIP_STROKE_PRECIS = 2
+DEFAULT_GUI_FONT = 17
 PALETTEINDEX = 1  # The high byte of a COLORREF that names a palette entry.
 # GDI stretches bitmaps that become larger.
 MAX_SCALED_PIXELS = 0x7FFFFF
@@ -46,7 +48,8 @@ def _clamp(position: int, extent: int, size: int) -> tuple[int, int]:
 def true_type_stock_font(stock: int) -> FontRequest:
     """The TrueType font that GDI+ takes for a stock one, of the same description."""
     values = {item.name: getattr(STOCK_FONTS[stock], item.name) for item in fields(FontRequest)}
-    return FontRequest(**values | {"out_precision": OUT_TT_ONLY_PRECIS})
+    clip_precision = 0 if stock == DEFAULT_GUI_FONT else CLIP_STROKE_PRECIS
+    return FontRequest(**values | {"out_precision": OUT_TT_ONLY_PRECIS, "clip_precision": clip_precision})
 
 
 class GdiPlusRecords:
@@ -55,6 +58,8 @@ class GdiPlusRecords:
     ``interpolation`` is the mode of the target when playback starts. GDI+
     scales bitmaps in it.
     """
+
+    own_stretch_mode = True  # Each bitmap gets the mode that suits it.
 
     def __init__(self, *args, interpolation: int = InterpolationMode.BILINEAR, **options):
         super().__init__(*args, **options)
@@ -176,7 +181,8 @@ class GdiPlusRecords:
         if fields.depth == 1 and rop != SRCCOPY:
             with self.recorded_colors(index, kind):
                 self._stretch_dib(index, record, resolved, source)
-            self.invoke(index, kind, "set_stretch_mode", {"mode": COLORONCOLOR})
+            if self.own_stretch_mode:
+                self.invoke(index, kind, "set_stretch_mode", {"mode": COLORONCOLOR})
             return
         rows = abs(fields.height)
         size = abs(width), abs(height)
@@ -214,7 +220,8 @@ class GdiPlusRecords:
 
     def _stretch_dib(self, index, record, dib, source):
         mode = HALFTONE if record.rop == SRCCOPY else COLORONCOLOR
-        self.invoke(index, record.kind, "set_stretch_mode", {"mode": mode})
+        if self.own_stretch_mode:
+            self.invoke(index, record.kind, "set_stretch_mode", {"mode": mode})
         arguments = {
             "x": record.x,
             "y": record.y,

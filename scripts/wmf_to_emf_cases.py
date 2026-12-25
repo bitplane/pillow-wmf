@@ -238,6 +238,138 @@ def embedded():
         yield f"embedded/{name}-printer", data, None, "printer"
 
 
+def _written(face, height, *texts, setup=None, options=0, rectangle=None, advances=False, **font):
+    """A WMF of strings in one font, each followed by a letter and a line from where that leaves off."""
+
+    def draw(dc):
+        dc.set_text_alignment(25)
+        if setup:
+            setup(dc)
+        name = f"Pillow WMF {face}"
+        dc.select_object(dc.create_font(FontRequest(height=height, **({"quality": 3} | font), face_name=name)))
+        for row, content in enumerate(texts):
+            dc.move_to(20, 40 + 30 * row)
+            count = len(content) // 2 if options & 16 else len(content)
+            dc.ext_text_out(0, 0, content, options, rectangle, (15,) * count if advances else ())
+            dc.line_to(100, 100)
+            dc.text_out(0, 0, b"A")
+        dc.select_object(dc.create_pen(0, 1, BLUE))
+        dc.rectangle(1, 2, 3, 4)
+
+    return recorded(draw)
+
+
+def _page(mode=8, window=(100, 100), viewport=(100, 100), layout=0):
+    def setup(dc):
+        dc.set_map_mode(mode)
+        dc.set_window_extent(*window)
+        dc.set_viewport_extent(*viewport)
+        if layout:
+            dc.set_layout(layout)
+
+    return setup
+
+
+PAGES = {
+    "double": _page(viewport=(200, 200)),
+    "half": _page(viewport=(50, 50)),
+    "uneven": _page(window=(70, 90), viewport=(110, 60)),
+    "upward": _page(viewport=(150, -150)),
+    "metric": lambda dc: dc.set_map_mode(2),
+    "leftward": _page(layout=1),
+}
+STYLES = {
+    "bold": {"weight": 700},
+    "black": {"weight": 900},
+    "italic": {"italic": 1},
+    "lined": {"underline": 1, "strikeout": 1},
+    "narrow": {"width": 5},
+    "wide": {"width": 13},
+    "turned": {"escapement": 900, "orientation": 900},
+    "slanted": {"escapement": 300, "orientation": 300},
+    "apart": {"escapement": 900},
+    "draft": {"quality": 1},
+    "smooth": {"quality": 4},
+    "cleartype": {"quality": 5},
+    "pitch": {"pitch_and_family": 0x31, "out_precision": 4, "clip_precision": 2},
+}
+
+
+def fallbacks():
+    """Strings with characters that the font lacks, for which another is selected."""
+    faces = {"Encoding": b"A\tB", "Symbols": b"A\x01B"}
+    for face, content in faces.items():
+        for height in (-1, -5, -8, -10, -12, -13, -16, -20, -24, -31, -47, -90, -200, 12, 19, 30, 0):
+            yield f"{face}{height}", _written(face, height, content)
+        for name, style in STYLES.items():
+            yield f"{face}-{name}", _written(face, -16, content, **style)
+        for name, setup in PAGES.items():
+            yield f"{face}-{name}", _written(face, -16, content, setup=setup)
+        yield f"{face}-advances", _written(face, -16, content, advances=True)
+        yield f"{face}-twice", _written(face, -16, content, content, b"AB", content)
+        yield (
+            f"{face}-items",
+            _written(face, -16, b"A\x01B\x01A", b"\x01", b"\x01\x01A", b"A\x01 \x01B", b"\x01\x02\x81A"),
+        )
+        yield f"{face}-opaque", _written(face, -16, content, options=2, rectangle=(5, 5, 90, 60))
+        yield f"{face}-clipped", _written(face, -16, content, options=4, rectangle=(5, 5, 90, 60))
+        yield f"{face}-reversed", _written(face, -16, content, options=0x80)
+        yield f"{face}-hidden", _written(face, -16, content, setup=lambda dc: dc.intersect_clip_rect(90, 90, 91, 91))
+    for charset in (0, 1, 2, 77, 128, 129, 161, 177, 178, 204, 222, 238, 255):
+        yield f"charset{charset}", _written("Encoding", -16, b"A\tB", b"A\xe0B", b"1", charset=charset)
+    for face in ("Test", "Hebrew", "Arabic", "Digits", "Device Metrics", "Raster", "Several"):
+        for height in (-13, -24):
+            for name, content in {
+                "control": b"A\x01B",
+                "letter": b"A\xe9B",
+                "sign": b"A\x95B",
+                "digit": b"A7B",
+            }.items():
+                yield f"{face}{height}-{name}", _written(face, height, content)
+    for charset, content in ((177, b"A\xe0\xe1B"), (178, b"A\xc8\xc8B"), (178, b"\xc8\x01"), (222, b"A\xa1B")):
+        yield f"Test-charset{charset}-{content.hex()}", _written("Test", -16, content, content, charset=charset)
+
+
+def widths():
+    """Strings in fonts of a given width, for some of which no bounds are recorded."""
+    for face in ("Stubs", "Stubs Sized", "Stubs Slivers", "Stubs Smart", "Test"):
+        for height, width in (
+            (-14, 0),
+            (-14, 3),
+            (-14, 5),
+            (-14, 7),
+            (-14, 8),
+            (-14, 10),
+            (-14, 11),
+            (-14, 12),
+            (-14, 20),
+        ):
+            for advances in (False, True):
+                content = b"ABAB" if face == "Test" else b"ABDEF"
+                name = f"{face}{height}x{width}" + "-advances" * advances
+                yield name, _written(face, height, content, advances=advances, width=width)
+    for content in (b"OPQ", b"ABC", b"A", b"D", b"F", b"abdef"):
+        yield f"Slivers-{content.decode()}", _written("Stubs Slivers", -14, content, width=8)
+
+
+def glyphs():
+    """Strings of glyph indices, which are drawn but not recorded."""
+    content = b"\2\0\3\0"
+    for options, rectangle in ((16, None), (18, (5, 5, 90, 60)), (20, (5, 5, 90, 60)), (16 + 0x80, None)):
+        for advances in (False, True):
+            name = f"glyphs{options}" + "-advances" * advances
+            yield name, _written("Test", -16, content, options=options, rectangle=rectangle, advances=advances)
+    yield "glyphs-odd", _written("Test", -16, b"\2\0\3", options=16)
+    yield "glyphs-raster", _written("Raster", -13, content, options=16)
+    yield "glyphs-empty", _written("Test", -16, b"", options=18, rectangle=(5, 5, 90, 60))
+
+
+def texts():
+    for kind, drawn in (("fallback", fallbacks), ("width", widths), ("glyph", glyphs)):
+        for name, data in drawn():
+            yield f"{kind}/{name}", data, None, "none"
+
+
 def sheets():
     for path in sorted(SHEETS.rglob("*.wmf")):
         data = path.read_bytes()
@@ -253,4 +385,5 @@ def cases():
     yield from drawings()
     yield from headers()
     yield from embedded()
+    yield from texts()
     yield from sheets()

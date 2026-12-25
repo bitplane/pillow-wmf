@@ -150,7 +150,7 @@ size. With `as_windows=True` it is the one that `GetWinMetaFileBits` makes, in
 whole pixels and without that header.
 
 `emfplus.Recorder` makes an EMF of the records of EMF+, with the calls of a
-`Graphics` of GDI+. A brush can be a colour with its alpha, as here:
+`Graphics` of GDI+, or of another EMF+ file that `play` plays into it. A brush can be a colour with its alpha, as here:
 
 ```python
 from pillow_wmf.emfplus import Recorder
@@ -162,6 +162,11 @@ recorder.fill_ellipse(0x8000_66CC, (10, 10, 80, 50))
 with open("drawing.emf", "wb") as file:
     file.write(recorder.to_bytes())
 ```
+
+`Recorder(dual=True)` also writes GDI records of the drawing, for programs that
+don't know EMF+, and `emfplus.dual` adds them to a file that has none. Those show
+what the EMF+ records do; `as_windows=True` makes the ones of Windows, which
+leave some of it out.
 
 What isn't supported yet is tracked in the
 [issues](https://github.com/bitplane/pillow-wmf/issues).

@@ -107,7 +107,7 @@ class WmfRecords(GdiPlusRecords, Playback):
             return True
         handler = HANDLERS.get(type(record))
         if handler is not None:
-            record = handler(self, index, record)
+            record = getattr(self, handler)(index, record)
             if isinstance(record, bool):
                 return record
             if record is None:
@@ -283,30 +283,30 @@ class WmfRecords(GdiPlusRecords, Playback):
         return [self.backend.mapping.point(*point) for point in points]
 
 
-# What GDI+ does with a record before GDI sees it. A handler returns the record
+# What GDI+ does with a record before GDI sees it. A handler, named here, returns the record
 # for GDI to play, None if there is nothing left to do, or whether to go on.
 HANDLERS = {
-    fixed.SetTextColor: WmfRecords.text_color,
-    fixed.SetBkColor: WmfRecords.background_color,
-    fixed.SetPixel: WmfRecords.recolored,
-    fixed.FloodFill: WmfRecords.recolored,
-    fixed.ExtFloodFill: WmfRecords.recolored,
-    fixed.RestoreDC: WmfRecords.restore_dc,
-    fixed.SetWindowOrg: WmfRecords.set_window_origin,
-    fixed.SetWindowExt: WmfRecords.set_window_extent,
-    fixed.SetViewportOrg: WmfRecords.set_viewport_origin,
-    fixed.SetViewportExt: WmfRecords.set_viewport_extent,
-    fixed.SelectPalette: WmfRecords.select_palette,
-    fixed.DeleteObject: WmfRecords.delete_object,
-    fixed.CreatePenIndirect: WmfRecords.create_pen,
-    fixed.CreateBrushIndirect: WmfRecords.create_brush,
-    variable.CreatePalette: WmfRecords.create_palette,
-    variable.CreateFontIndirect: WmfRecords.create_font,
-    variable.CreatePatternBrush: WmfRecords.create_pattern_brush,
-    variable.DibCreatePatternBrush: WmfRecords.create_dib_pattern_brush,
-    bitmaps.BitBlt: WmfRecords.bitmap_transfer,
-    bitmaps.StretchBlt: WmfRecords.bitmap_transfer,
-    bitmaps.DibBitBlt: WmfRecords.dib_transfer,
-    bitmaps.DibStretchBlt: WmfRecords.dib_transfer,
-    bitmaps.StretchDib: WmfRecords.stretch_dib,
+    fixed.SetTextColor: "text_color",
+    fixed.SetBkColor: "background_color",
+    fixed.SetPixel: "recolored",
+    fixed.FloodFill: "recolored",
+    fixed.ExtFloodFill: "recolored",
+    fixed.RestoreDC: "restore_dc",
+    fixed.SetWindowOrg: "set_window_origin",
+    fixed.SetWindowExt: "set_window_extent",
+    fixed.SetViewportOrg: "set_viewport_origin",
+    fixed.SetViewportExt: "set_viewport_extent",
+    fixed.SelectPalette: "select_palette",
+    fixed.DeleteObject: "delete_object",
+    fixed.CreatePenIndirect: "create_pen",
+    fixed.CreateBrushIndirect: "create_brush",
+    variable.CreatePalette: "create_palette",
+    variable.CreateFontIndirect: "create_font",
+    variable.CreatePatternBrush: "create_pattern_brush",
+    variable.DibCreatePatternBrush: "create_dib_pattern_brush",
+    bitmaps.BitBlt: "bitmap_transfer",
+    bitmaps.StretchBlt: "bitmap_transfer",
+    bitmaps.DibBitBlt: "dib_transfer",
+    bitmaps.DibStretchBlt: "dib_transfer",
+    bitmaps.StretchDib: "stretch_dib",
 }

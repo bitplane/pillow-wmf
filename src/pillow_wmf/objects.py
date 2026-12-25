@@ -1,6 +1,6 @@
 """Immutable GDI inputs, independent of metafile record layouts."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Protocol
 
@@ -43,6 +43,8 @@ class GlyphIndices:
     """Font-local glyph IDs; advances index glyphs, not encoded bytes."""
 
     indices: tuple[int, ...]
+    # Whether they came in a string of bytes, as ExtTextOutA receives them.
+    encoded: bool = field(default=False, repr=False, compare=False)
 
     def __post_init__(self):
         freeze_fields(self)

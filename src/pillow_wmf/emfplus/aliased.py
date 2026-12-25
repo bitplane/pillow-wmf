@@ -106,7 +106,8 @@ class Stage:
         return spans if self.area.bands is None else self.area.clip(spans)
 
 
-def _within(box: RectF) -> bool:
+def drawable(box: RectF) -> bool:
+    """Whether GDI+ draws something with these bounds at all, wherever it is."""
     x, y, width, height = box
     return -LIMIT <= x <= LIMIT and -LIMIT <= y <= LIMIT and 0 <= width <= LIMIT and 0 <= height <= LIMIT
 
@@ -114,7 +115,7 @@ def _within(box: RectF) -> bool:
 def _visible(box: RectF, stage: Stage) -> bool:
     """Whether GDI+ draws something with these bounds at all."""
     x, y, width, height = box
-    if width < EPSILON or height < EPSILON or not _within(box):
+    if width < EPSILON or height < EPSILON or not drawable(box):
         return False
     left, top, right, bottom = stage.clip
     return (
@@ -182,7 +183,7 @@ def fill_rectangles(rects: Iterable[RectF], stage: Stage) -> Iterator[Drawn]:
         return
     area = rectangles_box(boxes, stage.matrix)
     if stage.matrix.simple and stage.grid is None:
-        if _within(area):
+        if drawable(area):
             stage.ink.begin(area, whole=True)
             for x, y, width, height in boxes:
                 if width > 0 and height > 0:
@@ -231,7 +232,7 @@ def _near(pen: PenStyle, stage: Stage, *, inset: bool) -> Clip | None:
     return left - grown, top - grown, right + grown, bottom + grown
 
 
-def _widened(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = False) -> Iterator[Outline] | None:
+def stroke_area(figures: Outline, pen: PenStyle, stage: Stage, *, inset: bool = False) -> Iterator[Outline] | None:
     """The area of a wide stroke on the device, in pieces to fill together, or None where GDI+ fails and draws nothing."""
     matrix = stage.matrix
     inverse = matrix.inverse()
@@ -295,20 +296,30 @@ def _inner_pixels(figures: Outline, area: Iterable[Outline], stage: Stage) -> li
     return [[(16 * x, 16 * y) for x, y in outline] for outline in outlines]
 
 
-def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
-    """An inset pen draws the inner half of twice its width, but only along closed figures."""
+def inset_area(figures: Outline, pen: PenStyle, stage: Stage) -> list[Polygon] | None:
+    """What an inset pen covers, as polygons in sixteenths to fill together. None where GDI+ fails.
+
+    It draws the inner half of twice its width, but only along closed figures.
+    """
     centered = replace(pen, inset=False, centered=True)
     doubled = replace(centered, width=f32(pen.width * 2))
     # All parts are one path for the winding rule, so that those which turn in opposite ways can cancel out.
     parts: list[Polygon] = []
     for part in figures.figures():
-        area = _widened(figures.figure(part), doubled if part.closed else centered, stage, inset=part.closed)
+        area = stroke_area(figures.figure(part), doubled if part.closed else centered, stage, inset=part.closed)
         if area is None:
-            return ()
+            return None
         if part.closed:
             parts += _inner_pixels(figures, area, stage)
         else:
             parts += _filled(area, stage.clip)
+    return parts
+
+
+def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
+    parts = inset_area(figures, pen, stage)
+    if parts is None:
+        return ()
     stage.ink.begin(bounds([(f32(x) / 16, f32(y) / 16) for part in parts for x, y in part], IDENTITY))
     return _fill_figures(parts, True, stage)
 
@@ -316,7 +327,7 @@ def _inset(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
 def _wide(figures: Outline, pen: PenStyle, stage: Stage) -> Iterable[Drawn]:
     if pen.inset:
         return _inset(figures, pen, stage)
-    area = _widened(figures, pen, stage)
+    area = stroke_area(figures, pen, stage)
     if area is None:
         return ()
     corners: list[PointF] = []  # Of all points so far, for the brushes that depend on them.
@@ -389,12 +400,20 @@ def stroke_rectangles(rects: Iterable[RectF], pen: PenStyle, stage: Stage) -> It
             yield from spans
 
 
+def unmeasured(region: Region, clip: Area) -> bool:
+    """Whether GDI+ leaves out a region because of an unknown combination at its root.
+
+    It measures the region as if it were empty, and draws nothing if that box is clipped. The box
+    reaches a pixel further than it should, which is the first one of the target.
+    """
+    root = region.nodes[0]
+    return not root.leaf and root.type not in KEEPS and not any(clip.runs(0, 0, 1))
+
+
 def fill_region(region: Region, stage: Stage) -> Iterator[Drawn]:
     """The pixels of a region, whole ones even with anti-aliasing."""
     root = region.nodes[0]
-    if not root.leaf and root.type not in KEEPS and not any(stage.area.runs(0, 0, 1)):
-        # GDI+ measures a tree with such a root as if it were empty, and draws nothing if that box is
-        # clipped. The box reaches a pixel further than it should, which is the first one of the target.
+    if unmeasured(region, stage.area):
         return iter(())
     if root.type == RegionNodeType.RECT:
         x, y, width, height = root.value
@@ -403,7 +422,7 @@ def fill_region(region: Region, stage: Stage) -> Iterator[Drawn]:
         box = bounds(path_outline(root.value).points, stage.matrix)
     else:
         box = 0.0, 0.0, 0.0, 0.0  # GDI+ measures the pixels of the others, which are always within its limits.
-    if not _within(box):
+    if not drawable(box):
         return iter(())
     with bounded_geometry():
         try:

@@ -197,6 +197,8 @@ class _Block(ShapedLines):
             if line.narrowed < end:
                 glyphs = self._narrowed(glyphs, shaped.clusters[max(line.narrowed, start)] - shaped.clusters[start])
             glyph_run, moved, short, shift = self._glyph_run(run.font, placed, part, first, y, glyphs, cuts, keys)
+            clusters = [index - shaped.clusters[start] for index in shaped.clusters[start:end]]
+            _name(glyph_run, self.characters[start:end], clusters)
             shifted = shifted or shift
             drawn += glyph_run
             if styles:
@@ -206,7 +208,9 @@ class _Block(ShapedLines):
             glyphs, advances = self.ellipsis
             keys = [(at + 1, at + 2) for at in self.hotkeys if at + 1 < len(glyphs)]
             dots = Glyphs(glyphs, advances)
-            yield from self._glyph_run(self.font, placed, main, placed.ellipsis, y, dots, [], keys)[0]
+            glyph_run = self._glyph_run(self.font, placed, main, placed.ellipsis, y, dots, [], keys)[0]
+            _name(glyph_run, "\u2026" if len(glyphs) == 1 else "." * len(glyphs), range(len(glyphs)))
+            yield from glyph_run
 
     def _part(self, line: Line, at: int, level: int, parts: list[_Part]) -> _Part:
         """What the characters of a run on a line are in. ``parts`` are those around the run before."""
@@ -374,16 +378,23 @@ class _Block(ShapedLines):
             offsets = font.side_by_side(run, offsets)
         if not (offsets and any(map(any, offsets))):
             offsets = None
+        track = None
         if backward:
+            if offsets:  # The left end of the text is where it would be without them.
+                track = self._backward(font, points, glyphs, None, as_path=as_path, upright=run.upright)
             points = self._backward(font, points, glyphs, offsets, as_path=as_path, upright=run.upright)
         elif offsets:
             points = [self._shifted(point, offset) for point, offset in zip(points, offsets, strict=True)]
         if not as_path:
             points = self.matrix.transform(points)
+            track = track and self.matrix.transform(track)
+        track = track or points
         if run.upright:
             points = font.hung(run, points, as_path=as_path)
         shown = [at for at in range(len(glyphs)) if at not in hidden]
-        drawn: list[Drawn] = [text.placed(tuple(glyphs[at] for at in shown), [points[at] for at in shown])]
+        placed = text.placed(tuple(glyphs[at] for at in shown), [points[at] for at in shown])
+        placed.backward, placed.track, placed.every = backward, track, glyphs
+        drawn: list[Drawn] = [placed]
         rules, places = [], list(accumulate(span.advances, initial=0)) if keys else []
         for at, stop in keys:
             before, width = places[at], places[stop] - places[at]
@@ -649,6 +660,13 @@ class _Block(ShapedLines):
                 wider -= 1
 
 
+def _name(drawn: Sequence[Drawn], characters: str, clusters: Sequence[int]) -> None:
+    """Note which characters glyphs are for."""
+    for item in drawn:
+        if isinstance(item, PlacedText):
+            item.characters, item.clusters = characters, clusters
+
+
 # Painting
 
 
@@ -671,38 +689,11 @@ def string_layers(
     """
     if copy and mode.smoothing is Smoothing.CLEAR_TYPE:
         return []  # GDI+ refuses the record, whatever the font.
-    left, top, right, bottom = stage.clip
-    if left >= right or top >= bottom or not record.text:
-        return []
-    if format is not None and not (format.tracking >= 0 and isfinite(format.tracking)):
-        format = None  # GDI+ does not make an object of such a format.
-    x, y, width, height = record.layout
-    flags = format.flags if format is not None else 0
-    clips = bool(width and height and not flags & Flag.NO_CLIP)
-    if clips and not (width > 0 and height > 0 and _reaches(record.layout, stage)):
-        return []
-    request, face = resolve(engine.fonts, font)
-    text = _placed(engine, face, format, font, stage, page)
-    if not text.size > 0 or not isfinite(text.size) or stage.matrix.inverse() is None:
-        return []
-    parts = _parts(engine, record, format, font, text, mode)
-    layout = string_layout.Line(*parts)
-    result = layout.draw()
-    if result is not None:
-        drawn, clip = result
-    else:
-        layout = _Block(*parts, shaping=engine.shaping, stand_ins=Fallback(engine.fonts, face, request))
-        drawn, clip = layout.draw(), clips
-        for other in layout.substitutes.values():
-            engine.fonts.report_fallback(request, other.face)
+    text, drawn, clip = placed_string(engine, record, format, font, stage, mode, page)
     if not drawn:
         return []
-    if layout.guessed:
-        engine.approximate(THAI_AND_LAO)
-    if any(isinstance(item, PlacedText) and item.face is face and 0 in item.glyphs for item in drawn):
-        engine.fonts.report_missing(request, face)
-    if clip:
-        stage = replace(stage, area=clipped(layout.rect))
+    if clip is not None:
+        stage = replace(stage, area=clipped(clip))
         if stage.clip[0] >= stage.clip[2] or stage.clip[1] >= stage.clip[3]:
             return []
     layers = []
@@ -729,6 +720,54 @@ def _parts(engine: TextEngine, record: DrawString, format: StringFormat | None, 
     charge_bitmap_work(STRING_WORK + CHARACTER_WORK * len(record.text))
     sized = SizedFace(engine, text, mode, (format or PLAIN).tracking)
     return code_units(record.text), record.layout, format, font.style, sized
+
+
+def placed_string(
+    engine: TextEngine,
+    record: DrawString,
+    format: StringFormat | None,
+    font: Font,
+    stage: aliased.Stage,
+    mode: TextMode,
+    page: float,
+    simple: bool = True,
+) -> tuple[PlacedText | None, Sequence[Drawn], RectF | None]:
+    """The font of a string, its glyphs and lines in their places, and the rectangle that clips them if any does.
+
+    GDI+ lays a ``simple`` line out without kerning, but not while it records.
+    """
+    nothing = None, (), None
+    left, top, right, bottom = stage.clip
+    if left >= right or top >= bottom or not record.text:
+        return nothing
+    if format is not None and not (format.tracking >= 0 and isfinite(format.tracking)):
+        format = None  # GDI+ does not make an object of such a format.
+    x, y, width, height = record.layout
+    flags = format.flags if format is not None else 0
+    clips = bool(width and height and not flags & Flag.NO_CLIP)
+    if clips and not (width > 0 and height > 0 and _reaches(record.layout, stage)):
+        return nothing
+    request, face = resolve(engine.fonts, font)
+    text = _placed(engine, face, format, font, stage, page)
+    if not text.size > 0 or not isfinite(text.size) or stage.matrix.inverse() is None:
+        return nothing
+    parts = _parts(engine, record, format, font, text, mode)
+    layout = string_layout.Line(*parts)
+    result = layout.draw() if simple else None
+    if result is not None:
+        drawn, clip = result
+    else:
+        layout = _Block(*parts, shaping=engine.shaping, stand_ins=Fallback(engine.fonts, face, request))
+        drawn, clip = layout.draw(), clips
+        for other in layout.substitutes.values():
+            engine.fonts.report_fallback(request, other.face)
+    if not drawn:
+        return nothing
+    if layout.guessed:
+        engine.approximate(THAI_AND_LAO)
+    if any(isinstance(item, PlacedText) and item.face is face and 0 in item.glyphs for item in drawn):
+        engine.fonts.report_missing(request, face)
+    return text, drawn, layout.rect if clip else None
 
 
 def string_box(

@@ -30,7 +30,7 @@ from .dbcs import DecodedText
 from .environment_codepages import MAC_CODECS, OEM_CODECS, OEM_COVERAGE_BITS
 from .font import FontFace, StyledFace
 from .font_family import Member
-from .font_weight import mapper_slant_cost, mapper_weight_cost
+from .font_weight import mapper_slant_cost, mapper_weight_cost, usual_place
 from .glyph import Glyph
 from .mac_dbcs import CODECS as MAC_DBCS_CODECS
 from .mapping import rounded
@@ -276,9 +276,13 @@ def _listed(faces) -> tuple[dict[tuple[str, int, bool], "FontFace | BitmapFontFa
 
     GDI never draws with the rest, but GDI+ goes by the weight that a font has in its family, which may be another.
     """
-    # Of fonts with one key the last stays: where only their widths differ, the first in the order of widths.
-    faces = sorted(faces, key=_stretched, reverse=True)
-    listed, others = {_key(face): face for face in faces if not (face.outline and face.styles)}, []
+    listed, others = {}, []
+    for face in faces:
+        if face.outline and face.styles:
+            continue
+        # Of several widths the first stays, but of two that are the same the last.
+        if _stretched(listed.setdefault(_key(face), face)) == _stretched(face):
+            listed[_key(face)] = face
     for face in faces:
         for each in face.listed() if face.outline else ():
             if listed.setdefault(_key(each), each) is not each:
@@ -289,16 +293,15 @@ def _listed(faces) -> tuple[dict[tuple[str, int, bool], "FontFace | BitmapFontFa
 def _nearest(faces, weight, italic) -> "FontFace | BitmapFontFace":
     """The face of a family that costs GDI's mapper the least, where one that will be emboldened counts as bolder.
 
-    Of faces that cost the same, one of the requested slant wins, then an
-    upright one that is lighter, and a slanted one that is heavier, as in the
-    order Windows lists its default faces: Regular, Bold, Bold Italic and
-    Italic. The styles of a variable font are in the order of the font.
+    Of faces that cost the same, one of the requested slant wins, then the
+    first by ``usual_place``, then the one supplied first. The styles of a
+    variable font are in the order of the font.
     """
 
     def cost(key):
         face, (nearby, slanted) = faces[key], key
         penalty = mapper_weight_cost(nearby, weight, bold_from=face.bold_from) + mapper_slant_cost(slanted, italic)
-        return penalty, slanted != italic, not isinstance(face, StyledFace) and (nearby < weight) == slanted
+        return penalty, slanted != italic, 0 if isinstance(face, StyledFace) else usual_place(face)
 
     return _made(faces[min(faces, key=cost)])
 
@@ -329,6 +332,10 @@ class FontCollection:
     and is reported: the Wingdings or Symbol fallback for those faces, and
     Liberation Sans for the others. A linked family the collection lacks is
     left out of the links, and reported.
+
+    Of two faces that are equally near to a request, the one supplied first is
+    drawn, as Windows draws the one installed first; the regular, bold, bold
+    italic and italic faces of a family count in this order, however supplied.
 
     Each distinct substitution is recorded in ``substitutions`` and logged
     once, as a warning of the ``pillow_wmf`` logger; ``render`` lists those
