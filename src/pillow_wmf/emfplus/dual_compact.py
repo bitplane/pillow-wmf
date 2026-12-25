@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import batched
 from math import ceil
-from struct import pack, unpack
+from struct import unpack
 
 from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
@@ -12,7 +12,19 @@ from ..bitmap import RGBBitmap
 from ..halftone import classify_content
 from ..objects import BitmapData
 from .areas import Box
-from .dual_bitmaps import Rows, alpha_image, bitmap_of, color_bitmap, colors_of, mapped, masks_of, multiplied, rgb_image
+from .dual_bitmaps import (
+    Rows,
+    alpha_image,
+    as_bytes,
+    bitmap_of,
+    color_bitmap,
+    colors_of,
+    exact_bitmap,
+    mapped,
+    masks_of,
+    multiplied,
+    rgb_image,
+)
 
 # How many target pixels a stored one may stand for in each direction.
 REDUCTIONS = 16, 12, 8, 6, 5, 4, 3, 2, 1.5, 1.25
@@ -98,14 +110,6 @@ def _alike(one: Image.Image, other: Image.Image, shown: Image.Image | None) -> b
     return True
 
 
-def smooth_bitmap(small: Image.Image) -> BitmapData:
-    """The colours of an image in 24 bits, as a dither would show once it is stretched."""
-    width, height = small.size
-    line = -(3 * width) % 4 + 3 * width
-    header = pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, 0, 0, 0, 0, 0)
-    return BitmapData("dib", header + small.tobytes("raw", "BGR", line, -1))
-
-
 @dataclass(frozen=True, slots=True)
 class Pixels:
     """Pixels of the target, as bitmaps for GDI."""
@@ -162,14 +166,12 @@ def blended(rows: Rows, place: tuple[int, int], *, image: bool) -> tuple[tuple[i
         if less is not None and (colors is None or 3 * less.width * less.height < len(colors.data)):
             small, size, colors = less, less.size, None
     if small.mode == "RGB":
-        return size, colors or smooth_bitmap(small), high
-    header = pack("<IiiHHIIiiII", 40, *size, 1, 32, 0, 0, 0, 0, 0, 0)
-    return size, BitmapData("dib", header + small.tobytes("raw", "BGRa", 0, -1)), None
+        return size, colors or exact_bitmap(small), high
+    return size, exact_bitmap(small), None
 
 
 def _multiplied_image(rows: Rows) -> Image.Image:
-    size = len(rows[0]), len(rows)
-    return Image.frombytes("RGBa", size, b"".join(pack(f"<{size[0]}I", *row) for row in rows), "raw", "BGRa")
+    return Image.frombytes("RGBa", (len(rows[0]), len(rows)), as_bytes(rows), "raw", "BGRa")
 
 
 def pixel_parts(rows: Rows, *, image: bool) -> Iterator[Pixels]:
@@ -272,4 +274,4 @@ def _reduced_bitmap(rows: Rows, shown: Image.Image | None) -> tuple[tuple[int, i
         width, data = small.width, small.tobytes("raw", "BGRX")
         pixels = unpack(f"<{len(data) // 4}I", data)
         return small.size, color_bitmap([pixels[at : at + width] for at in range(0, len(pixels), width)], image=True)
-    return small.size, smooth_bitmap(small)
+    return small.size, exact_bitmap(small)

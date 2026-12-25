@@ -9,24 +9,21 @@ from operator import or_
 
 from ..emf.recorder import NULL_PEN
 from ..gdi import Handle
-from ..objects import BitmapData, RegionGeometry
+from ..objects import RegionGeometry
 from . import aliased, fixed
 from .antialias import grid_of
 from .areas import UNLIMITED, Area, Box
 from .brushes import Brush, HatchBrush, PathGradientBrush, SolidBrush, TextureBrush
 from .clipping import Clipping, UnknownNode, region_area
 from .constants import CompositingMode
-from .dual_bitmaps import DITHER, opaque
+from .dual_bitmaps import DITHER, halftone_bitmap, opaque, pattern_bitmap
 from .dual_canvas import (
-    HALFTONE,
-    HATCH,
     MASKED_BRUSH,
     OPAQUE,
     WHITE_BRUSH,
     Canvas,
     Copied,
     Paint,
-    halftone_bits,
     pattern_level,
 )
 from .dual_leftovers import WHITE
@@ -95,17 +92,14 @@ class Fills(Canvas):
             rows = (DITHER[(y + 1 + (count >> 3)) % 8] for y in range(8))
         else:
             rows, count = DITHER, 0
-        bits = halftone_bits(rows, level, count)
-        pattern = self.gdi.create_dib_pattern_brush(5, 0, BitmapData("dib", HALFTONE + bits))
+        pattern = self.gdi.create_dib_pattern_brush(5, 0, halftone_bitmap(rows, level, count))
         self._pattern = level, pattern
         return pattern
 
     def _hatch(self, brush: HatchBrush) -> Handle:
         """The two colours of a hatch in a square of 8 by 8, which starts at the origin of the device."""
-        rows = PATTERNS[8 * brush.style :][:8]
-        colors = b"".join((color & 0xFFFFFF).to_bytes(4, "little") for color in (brush.background, brush.foreground))
-        bits = b"".join(bytes((row, 0, 0, 0)) for row in reversed(rows))
-        return self.gdi.create_dib_pattern_brush(5, 0, BitmapData("dib", HATCH + colors + bits))
+        colors = (color & WHITE for color in (brush.background, brush.foreground))
+        return self.gdi.create_dib_pattern_brush(5, 0, pattern_bitmap(PATTERNS[8 * brush.style :][:8], colors))
 
     def _fill(
         self,

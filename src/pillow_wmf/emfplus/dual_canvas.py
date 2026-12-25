@@ -28,6 +28,8 @@ from .dual_bitmaps import (
     Rows,
     alpha_image,
     color_bitmap,
+    exact_bitmap,
+    halftone_bitmap,
     masked_bitmaps,
     multiplied,
     on_paper,
@@ -35,7 +37,7 @@ from .dual_bitmaps import (
     opaque,
     rgb_image,
 )
-from .dual_compact import blended, half_transparent, pixel_parts, smooth_bitmap
+from .dual_compact import blended, half_transparent, pixel_parts
 from .dual_leftovers import Leftovers
 from .dual_lines import Lines, area_figures, endless, finest_scale, shut_figure
 from .dual_metafiles import Drawings
@@ -78,8 +80,6 @@ PLACING = {
     EmfRecordType.SETWINDOWORGEX: "set_window_origin",
     EmfRecordType.SETWORLDTRANSFORM: "set_world_transform",
 }
-HATCH = bytes((40, 0, 0, 0, 8, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 32)) + bytes(19)
-HALFTONE = HATCH + b"\0\0\0\0\xff\xff\xff\0"
 OPAQUE = 64
 PAPER = 0xFFFFFFFF
 SRCPAINT, SRCAND, SRCINVERT = 0x00EE0086, 0x008800C6, 0x00660046
@@ -99,11 +99,6 @@ def pattern_level(color: Paint) -> int:
     if not isinstance(color, int):
         return OPAQUE
     return (color >> 24) + 2 >> 2
-
-
-def halftone_bits(rows: Iterable[Iterable[int]], level: int, start: int) -> bytes:
-    """The bits of a pattern that is black in as many of its 64 pixels as a level has."""
-    return b"".join(bytes((sum((row[(x + start) % 8] >= level) << 7 - x for x in range(8)), 0, 0, 0)) for row in rows)
 
 
 def follow(gdi: Recorder, record: EmfRecord) -> None:
@@ -387,7 +382,7 @@ class Canvas:
         for left, top, right, bottom in places:
             if left < right and top < bottom:
                 place = left, top, right - left, bottom - top
-                self._mix((1, 1), place, smooth_bitmap(rgb_image([(color,)])), color >> 24)
+                self._mix((1, 1), place, exact_bitmap(rgb_image([(color,)])), color >> 24)
         if clip is not None:
             self.gdi.restore_dc(-1)
 
@@ -485,10 +480,10 @@ class Canvas:
     def _stretch_evenly(self, size: tuple[int, int], place: Box, level: int, colors: BitmapData) -> None:
         """Pixels that are all as transparent go over the place with XOR twice, and a pattern keeps some in between."""
         count, self._patterns = self._patterns, self._patterns + 1  # It moves from one drawing to the next.
-        bits = halftone_bits((DITHER[(y + 1 + (count >> 3)) % 8] for y in range(8)), level, count)
+        rows = (DITHER[(y + 1 + (count >> 3)) % 8] for y in range(8))
         self.gdi.gdi_comment(MASK_BEGINS)
         self.gdi.stretch_dib(*place, 0, 0, *size, SRCINVERT, 0, colors)
-        pattern = self.gdi.create_dib_pattern_brush(5, 0, BitmapData("dib", HALFTONE + bits))
+        pattern = self.gdi.create_dib_pattern_brush(5, 0, halftone_bitmap(rows, level, count))
         self.gdi.select_object(pattern)
         self.gdi.pat_blt(*place, MASKED_BRUSH)
         self.gdi.select_object(self.brush)
