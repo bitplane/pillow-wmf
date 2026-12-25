@@ -1,8 +1,9 @@
 """The bitmaps, masks and gradients of an EMF in a WMF made of it."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from math import ceil
-from operator import ge, lt
+from operator import ge, gt, lt
 from struct import pack, unpack
 
 from PIL import Image, ImageChops
@@ -36,9 +37,18 @@ from .conversion_units import LARGEST_CLIP
 BLACK_AND_WHITE = (0, 0, 0), (255, 255, 255)
 NO_CLIP = ClipRegion()
 DITHER_SIZE = 65, 65  # Of the table that Windows dithers colours by as it adjusts them.
+LARGE = 1 << 18  # Pixels of a picture that is written in runs, which ImageMagick doesn't read in a WMF.
 SRCAND = 0x008800C6
 SRCINVERT = 0x00660046
 SRCPAINT = 0x00EE0086
+# The operations that have a name, by their ROP3. Windows doesn't look at the low word, but other programs do.
+NAMED = {
+    rop >> 16: rop
+    for rop in (
+        *(0x000042, 0x1100A6, 0x330008, 0x440328, 0x550009, 0x5A0049, 0xBB0226, 0xC000CA, 0xF00021, 0xFB0A09),
+        *(0xFF0062, SRCAND, SRCCOPY, SRCINVERT, SRCPAINT),
+    )
+}
 NO_CHANGE = 0xAA  # The ROP3 that leaves what is there.
 MASK = 0x00FF0000  # MaskBlt's operation that draws the mask: white where it is set, black elsewhere.
 
@@ -48,6 +58,7 @@ class Transfers:
 
     def __init__(self, dc):
         self.dc = dc
+        self._restored = None  # The last record after a bitmap that took other colours of text.
 
     def write_gradient(self, call):
         points = tuple(vertex[:2] for vertex in call.kwargs["vertices"])
@@ -158,7 +169,19 @@ class Transfers:
                 return
             left, top, width, height, dark, kept = _changed(left, top, width, height, dark, kept)
             passes = [(SRCAND, kept), (SRCINVERT, dark)] if any(kept) else [(SRCCOPY, dark)]
-        self._write_passes(self._pixels_place(left, top, width, height), passes, width, height)
+        with self._clipped_pixels():
+            self._write_passes(self._pixels_place(left, top, width, height), passes, width, height)
+
+    @contextmanager
+    def _clipped_pixels(self):
+        """Take a clip away that is long in rectangles, for pictures that have only its pixels already."""
+        ragged = self.dc.ragged_clip() is not None
+        if ragged:
+            self.dc.write(fixed.SaveDC())
+            self.dc.write(fixed.SelectClipRegion(0))
+        yield
+        if ragged:
+            self.dc.write(fixed.RestoreDC(-1))
 
     def _write_passes(self, place, passes, width, height):
         """Draw pictures one after the other, with one row or column of them where all are the same."""
@@ -201,31 +224,41 @@ class Transfers:
             smooth = a["blend"] >> 8 & 1 and size != shown
             if not smooth or min(map(min, rows)) >= 0xFF000000:  # Masks aren't smoothed.
                 place = self._place(a)
-                if self._fill_clip(rows, place):
+                if self._fill_clip(rows, place, whole):
                     return
-                self._write_mixed(rows, place, HALFTONE if smooth else COLORONCOLOR)
-                return
+                # In pixels of the page it can have the clip, unless it is finer than these.
+                if any(map(gt, size, shown)) or self.dc.ragged_clip() is None:
+                    self._write_mixed(rows, place, HALFTONE if smooth else COLORONCOLOR)
+                    return
         left, top, width, height = box
         both = None if ground is None else self._stamped(call, left, top, width, height, ground)
-        self._write_mixed(mixed(dark, light, both, (width, height)), self._pixels_place(left, top, width, height))
+        with self._clipped_pixels():
+            self._write_mixed(mixed(dark, light, both, (width, height)), self._pixels_place(left, top, width, height))
 
-    def _fill_clip(self, rows, place):
+    def _fill_clip(self, rows, place, box):
         """Fill the path that is the clip, if a picture of one colour covers it, as it is larger in rectangles.
 
         Only if this gives the same pixels: the edges of a curve would differ at the size of the EMF.
         """
-        clip, figures, mode, _ = self.dc.clip_outline
         colors = set().union(*rows)
-        if clip is not self.dc.state.clip or len(colors) > 1 or not all(pixel >= 0xFF000000 for pixel in colors):
+        if len(colors) > 1 or not all(pixel >= 0xFF000000 for pixel in colors):
             return False
+        color = tuple(colors.pop().to_bytes(4)[1:])
+        clip, figures, mode, _ = self.dc.clip_outline
         left, top, width, height = place.values()
-        if not all(left <= x <= left + width and top <= y <= top + height for figure in figures for x, y in figure):
-            return False
-        if not self.dc.fills_as_clip():
-            return False
+        inside = all(left <= x <= left + width and top <= y <= top + height for figure in figures for x, y in figure)
+        ragged = None
+        if clip is not self.dc.state.clip or not inside or not self.dc.fills_as_clip():
+            ragged = self.dc.ragged_clip()
+            if ragged is None:
+                return False
+            ragged = ragged.clipped(box)
         self.dc.write(fixed.SaveDC())
         self.dc.write(fixed.SelectClipRegion(0))
-        self.dc.texts.letters.fill(figures, tuple(colors.pop().to_bytes(4)[1:]), mode=mode)
+        if ragged is None:
+            self.dc.texts.letters.fill(figures, color, mode=mode)
+        else:
+            self.dc.fill_pixels(ragged, color)
         self.dc.write(fixed.RestoreDC(-1))
         return True
 
@@ -235,7 +268,7 @@ class Transfers:
         kept = {pixel >> 24 for pixel in set().union(*rows)}
         if kept == {0}:
             return
-        form = {"image": True, "compact": True, "exact": True}
+        form = {"image": True, "compact": len(rows) * len(rows[0]) > LARGE, "exact": True}
         if kept == {255}:
             passes = [(SRCCOPY, color_bitmap(rows, **form))]
         else:
@@ -333,10 +366,11 @@ class Transfers:
         if self.dc.fine_clips is not None:
             contour = [tuple(value * self.dc.units.fineness >> 4 for value in corner) for corner in corners]
             self.dc.fine_clips.add(self.dc.state.clip, inside, (contour,), RGN_AND)
-        for rop, source in passes:
+        for part in [[each] for each in passes] if self.dc.as_windows else [passes] if passes else []:
             self.dc.write(fixed.SaveDC())
             self.dc.write_clip(inside)
-            self._pass(place, rop, source, src_width=width, src_height=height)
+            for rop, source in part:
+                self._pass(place, rop, source, src_width=width, src_height=height)
             self.dc.write(fixed.RestoreDC(-1))
 
     def _pass(self, place, rop, source, src_x=0, src_y=0, *, src_width, src_height, as_is=True):
@@ -364,9 +398,9 @@ class Transfers:
         else:
             fore, back = a["rop"] >> 16 & 0xFF, a["rop"] >> 24
             if a["mask"] is None or fore == back and not self.dc.as_windows:  # The same on both sides needs no mask.
-                return [(fore << 16, {"rop": SRCCOPY})]
+                return [(self._named(fore << 16), {"rop": SRCCOPY})]
             if a["source"] is None:  # The mask is the picture.
-                return [(_halves(fore)[0], {"rop": MASK}), (_halves(back)[1], {"rop": MASK})]
+                return [(self._named(rop), {"rop": MASK}) for rop in (_halves(fore)[0], _halves(back)[1])]
             passes = [
                 (
                     rop,
@@ -379,7 +413,12 @@ class Transfers:
                 for wanted, rop_is_fore in ((fore, True), (back, False))
                 for rop, other in zip(_halves(wanted), (0x00, 0xFF), strict=True)
             ]
-        return passes if self.dc.as_windows else [each for each in passes if each[0] != 0xAA0000]
+        if self.dc.as_windows:
+            return passes
+        return [(self._named(rop), drawing) for rop, drawing in passes if rop != 0xAA0000]
+
+    def _named(self, rop):
+        return rop if self.dc.as_windows else NAMED.get(rop >> 16, rop)
 
     def _picture(self, call, origin, width, height, mapping, **drawing):
         if self.dc.as_windows:
@@ -578,15 +617,23 @@ class Transfers:
         blit(self._place(a), a, src_y, source)
 
     def _blit_as_is(self, place, a, src_y, source):
-        """A WMF draws a bitmap in black and white in the colours of text, which this one doesn't take in an EMF."""
+        """A WMF draws a bitmap in black and white in the colours of text, which this one doesn't take in an EMF.
+
+        A mask and its picture stay next to each other, as other programs only then see that they belong together.
+        """
         state = self.dc.state
         colors = state.text_color, state.background_color
-        if self.dc.as_windows or colors == BLACK_AND_WHITE or not self._is_monochrome(source):
+        follows = self._restored is not None and self.dc.records[-1] is self._restored and not uses_brush(a["rop"])
+        if follows:
+            del self.dc.records[-2:]
+        elif self.dc.as_windows or colors == BLACK_AND_WHITE or not self._is_monochrome(source):
             self._blit(place, a, src_y, source)
             return
-        self._show_colors(*BLACK_AND_WHITE)
+        else:
+            self._show_colors(*BLACK_AND_WHITE)
         self._blit(place, a, src_y, source)
         self._show_colors(*colors)
+        self._restored = self.dc.records[-1]
 
     def _is_monochrome(self, bitmap):
         if DIBHeader.read(bitmap.data).depth != 1:
@@ -631,6 +678,8 @@ class Transfers:
         layout = read_dib(BitmapData("dib", bitmap.data), color_usage=usage, max_pixels=self.dc.max_bitmap_pixels)
         if not layout.complete:
             raise RejectedBitmap("The bitmap ends early")
+        if layout.depth == 64 and not self.dc.as_windows:
+            raise RejectedBitmap("GDI doesn't draw it, and LibreOffice then nothing of the whole file")
         header = DIBHeader.read(bitmap.data)
         layout = layout.with_palette(self.dc.state.palette.colors())
         kept = layout.depth == 16 and not self.dc.as_windows and not (usage or header.size != 40)
@@ -638,8 +687,12 @@ class Transfers:
             encode = encode_dib24 if self.dc.as_windows else compact
             return encode(layout.decode()), layout.height
         given = colors is not None
+        profile = header.size == 124 and not usage and bitmap.data[56:60] in (b"DEBM", b"KNIL")
+        # Many programs know only the header of 40 bytes, and no more colours than the pixels can name.
+        named = 1 << layout.depth if layout.depth <= 8 else 0
+        plain = not self.dc.as_windows and (not profile and header.size != 40 or header.colors > named)
         colors = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colors or layout.colors)
-        if usage or header.size < 40 or given:
+        if usage or header.size < 40 or given or plain:
             info = dib_header(layout.width, layout.height, layout.depth)
             if self.dc.as_windows and usage == DIB_PAL_INDICES:
                 colors = b""
@@ -657,7 +710,7 @@ class Transfers:
         signed = -height if layout.top_down else height
         size = header.image_size if self.dc.as_windows and not (usage or self.dc.device_bits) else stride * height
         info = b"".join((info[:8], pack("<i", signed), info[12:20], pack("<I", size), info[24:]))
-        if header.size == 124 and not usage and info[56:60] in (b"DEBM", b"KNIL"):
+        if profile and not plain:
             offset, count = unpack("<II", info[112:120])
             bits += bitmap.data[offset : offset + count]  # The colour profile, or the name of one.
         data = info + colors + bits

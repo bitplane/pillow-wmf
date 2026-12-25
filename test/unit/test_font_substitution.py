@@ -18,7 +18,7 @@ SIZE = (160, 48)
 
 
 @pytest.fixture
-def host_without_fonts(monkeypatch, tmp_path):
+def host_without_fonts(monkeypatch, tmp_path, registered_fonts):
     """No fontconfig, and font directories that do not exist."""
 
     def absent(*args, **kwargs):

@@ -114,6 +114,7 @@ STYLES = {
     "raised": ((), {"options": 0x2000, "advances": (12, 0, 14, 5, 12, 5, 13, -5, 12, 0, 12, 2)}),
     "moving": ((fixed.SetTextAlign(1), fixed.MoveToEx(20, 30)), {}),
     "raster-operation": ((fixed.SetROP2(7), fixed.SetPolyFillMode(1)), {}),
+    "operation-that-does-nothing": ((fixed.SetROP2(11),), {}),
 }
 
 
@@ -167,6 +168,16 @@ def test_outline_turns_with_the_font(make, fonts):
     boxes = (ImageOps.invert(drawn(each, fonts)).getbbox() for each in (result, metafile))
     # An edge of a turned letter is rounded otherwise than that of a polygon.
     assert all(abs(outline - text) <= 1 for outline, text in zip(*boxes, strict=True))
+
+
+@pytest.mark.parametrize("operation", [6, 11, 13])
+def test_the_turned_ground_of_a_text_has_its_colour_with_any_operation(make, fonts, operation):
+    turned = (fixed.SetWorldTransform(0.8, 0.6, -0.6, 0.8, 40.0, 0.0),)
+    style = fixed.SetROP2(operation), fixed.SetBkColor(0x80FFFF)
+    metafile = make(" ", *turned, *style, options=2, rectangle=(10, 10, 75, 46))
+    result = wmf.from_emf(metafile, fonts=fonts, embed=False)
+    assert (255, 255, 128) in dict((color, count) for count, color in drawn(result, fonts).getcolors())
+    assert drawn(result, fonts) == drawn(metafile, fonts)
 
 
 def test_windows_way_keeps_the_question_marks(make, fonts):
