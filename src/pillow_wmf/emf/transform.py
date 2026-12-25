@@ -36,7 +36,12 @@ def _check_device(header: Header) -> None:
 
 
 def frame_fit(
-    header: Header, rect: tuple[int, int, int, int], parent: Transform = IDENTITY_TRANSFORM, *, rounded=float32
+    header: Header,
+    rect: tuple[int, int, int, int],
+    parent: Transform = IDENTITY_TRANSFORM,
+    *,
+    rounded=float32,
+    combined=float32,
 ) -> Transform:
     """Map reference-device logical units onto ``rect`` through the picture frame.
 
@@ -69,7 +74,7 @@ def frame_fit(
         axes.append((scale, origin))
     (sx, ox), (sy, oy) = axes
     p11, p12, p21, p22, pdx, pdy = parent
-    f = float32  # The transforms are combined in the kernel, which always rounds to nearest.
+    f = combined  # Of a device context the kernel does this, which always rounds to nearest.
     if parent == IDENTITY_TRANSFORM:
         fit = [sx, 0.0, 0.0, sy, ox, oy]
     else:
@@ -142,9 +147,10 @@ class PlaybackTransform:
         *,
         parent: Transform | None = None,
         rounded=float32,
+        combined=float32,
     ):
         # An embedded metafile's rectangle is in its parent's logical units.
-        self.fit = frame_fit(header, rect, parent or IDENTITY_TRANSFORM, rounded=rounded)
+        self.fit = frame_fit(header, rect, parent or IDENTITY_TRANSFORM, rounded=rounded, combined=combined)
         device = ReferenceDevice(tuple(header.device), tuple(header.millimetres), None, header.micrometres)
         # Playback realizes a right-to-left layout in the hidden DC's page,
         # mirrored about the metafile's reference device width as a DC
