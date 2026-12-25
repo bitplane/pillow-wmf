@@ -48,6 +48,7 @@ on:
           - missing-kana
           - missing-controls
           - letter-sizes
+          - letter-pages
           - vector-fonts
           - text-quality
           - wingdings
