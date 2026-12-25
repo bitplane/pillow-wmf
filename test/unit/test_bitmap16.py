@@ -290,7 +290,7 @@ def test_playback_gives_bitmap16_only_what_it_can_decode(monkeypatch):
     its recording of a WMF writes only monochrome brushes, which play as 1-bit patterns, and DIB ones. So no file of
     any depth reaches the guards of ``decode`` or ``read_bitmap16``."""
     from pillow_wmf import bitmap16, play, raster_state, transfer
-    from pillow_wmf.emf import recorder
+    from pillow_wmf.emf import recorder, recorder_objects
     from pillow_wmf.emfplus import Graphics
     from pillow_wmf.emfplus.wmf_picture import converted
     from pillow_wmf.wmf import Limits
@@ -306,7 +306,7 @@ def test_playback_gives_bitmap16_only_what_it_can_decode(monkeypatch):
         decoded.add((layout.depth, colors is not None))
         return decode(layout, colors=colors)
 
-    for module in (raster_state, transfer, recorder):
+    for module in (raster_state, transfer, recorder, recorder_objects):
         monkeypatch.setattr(module, "read_bitmap16", reading)
     monkeypatch.setattr(bitmap16.Bitmap16Layout, "decode", decoding)
 
