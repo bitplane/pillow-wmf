@@ -1,5 +1,7 @@
 """An EMF recording device context, without the records of its drawings."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from functools import lru_cache
 
@@ -133,6 +135,16 @@ class RecorderBase(TraceContext):
             self._budget.grow(len(record.to_bytes()))
             self.records.append(record)
         return self._as_windows
+
+    @contextmanager
+    def trial(self) -> Iterator[None]:
+        """Take back what is recorded within, once its records and the bounds have been read."""
+        count, state, saved = len(self.records), self._state, list(self._saved)
+        try:
+            yield
+        finally:
+            del self.records[count:]
+            self._state, self._saved[:] = state, saved
 
     def prepare(self, call: Call):
         token = super().prepare(call)

@@ -12,6 +12,7 @@ import pytest
 
 import pillow_wmf
 from pillow_wmf import Metafile, PlaceableHeader, emf, emfplus, render
+from pillow_wmf.constants import GM_ADVANCED, LAYOUT_RTL
 from pillow_wmf.emfplus import Recorder, assemble, payloads
 from pillow_wmf.emfplus.brushes import HatchBrush, SolidBrush
 from pillow_wmf.emfplus.constants import (
@@ -795,3 +796,22 @@ def test_saves_and_containers_are_not_mixed_up():
 def test_the_library_does_not_load_emf_plus():
     code = "import sys, pillow_wmf; sys.exit(any('emfplus' in name for name in sys.modules))"
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "change",
+    (
+        lambda dc: (dc.set_graphics_mode(GM_ADVANCED), dc.set_world_transform(3, 0, 0, 3, 7, 7)),
+        lambda dc: dc.set_layout(LAYOUT_RTL),
+    ),
+    ids=("world", "layout"),
+)
+def test_a_recorder_gives_the_same_file_again(change):
+    recorder = Recorder(as_windows=True)
+    recorder.fill_rectangle(0xFF112233, (10, 10, 50, 40))
+    with recorder.get_dc() as gdi:
+        gdi.rectangle(5, 5, 20, 20)
+        change(gdi)
+    recorder.fill_rectangle(0xFF112233, (100, 10, 50, 40))
+    once = recorder.to_bytes()
+    assert recorder.to_bytes() == once
