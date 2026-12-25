@@ -111,11 +111,7 @@ REFUSALS = {
         "Fills._paint",
         "a brush that paints nothing",
     ): "#699",
-    (
-        "emfplus/recolor.py",
-        "Recoloring.__post_init__",
-        "recolor: it is not known in which order GDI+ applies {}; give one of them",
-    ): "#699",
+    ("emfplus/recolor.py", "Recoloring.__post_init__", "recolor: a gray_matrix that uses alpha or changes it"): "#699",
     ("emfplus/recolor.py", "Recoloring._bitmap", "recolor: {}"): "#699",
     (
         "emfplus/recolor.py",
@@ -124,14 +120,20 @@ REFUSALS = {
     ): "#699",
     (
         "emfplus/recolor.py",
+        "_Metafiles._with_stock_brushes",
+        "recolor: it is not known whether GDI+ changes the white pen that GDI has",
+    ): "#699",
+    (
+        "emfplus/recolor.py",
         "_Metafiles.bitmap_record",
         "recolor: a bitmap in black and white whose colours depend on how it is turned",
     ): "#699",
     (
         "emfplus/recolor.py",
-        "_Metafiles.dib",
-        "recolor: a bitmap in a record of GDI that holds a JPEG or PNG file or is in CMYK",
+        "_Metafiles.check_kind",
+        "recolor: it is not known whether GDI+ changes {} as brushes, pens or neither",
     ): "#699",
+    ("emfplus/recolor.py", "_Metafiles.dib", "recolor: a bitmap in CMYK in a record of GDI"): "#699",
     ("emfplus/recolor.py", "_Metafiles.dib", "recolor: a bitmap that has not all of its pixels: {}"): "#699",
     ("emfplus/recolor.py", "_Metafiles.dib", "recolor: a bitmap with a header of OS/2"): "#699",
     ("emfplus/recolor.py", "_Metafiles.dib", "recolor: a bitmap with the colours of the default palette"): "#699",
@@ -139,17 +141,9 @@ REFUSALS = {
     ("emfplus/recolor.py", "_Metafiles.record", "recolor: a drawing of OpenGL"): "#699",
     (
         "emfplus/recolor.py",
-        "_Metafiles.record",
-        "recolor: a raster operation that fills with black or white itself",
+        "_is_mask",
+        "recolor: a bitmap in black and white that a raster operation mixes with what is below it",
     ): "#699",
-    (
-        "emfplus/recolor.py",
-        "_Metafiles.rgb",
-        "recolor: a colour in a record of GDI, which has no transparent ones, would become transparent",
-    ): "#699",
-    ("emfplus/recolor.py", "_check_transfer", "recolor: a bitmap that is blended by the alpha of its pixels"): "#699",
-    ("emfplus/recolor.py", "_check_transfer", "recolor: a bitmap that is transparent in one of its colours"): "#699",
-    ("emfplus/recolor.py", "_mixed", "recolor: a bitmap that a raster operation mixes with what is below it"): "#699",
     ("emfplus/recolor.py", "_too_deep", "recolor: the metafiles in this one are too deep in each other"): "#699",
     (
         "emfplus/recorder.py",

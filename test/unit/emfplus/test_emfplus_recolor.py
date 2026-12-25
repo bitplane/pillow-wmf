@@ -16,11 +16,13 @@ from pillow_wmf.binary import Limits, ResourceLimitError
 from pillow_wmf.emf.constants import CommentIdentifier, PublicComment
 from pillow_wmf.emf.variable import Comment
 from pillow_wmf.emfplus import Recoloring, Recorder
+from pillow_wmf.emfplus.brushes import SolidBrush
 from pillow_wmf.emfplus.constants import MetafileType, UnitType
 from pillow_wmf.emfplus.drawing import DrawImagePoints
 from pillow_wmf.emfplus.image_files import recorded_image
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
 from pillow_wmf.emfplus.interpreter import comment_data
+from pillow_wmf.emfplus.pens import Pen
 from pillow_wmf.emfplus.png_files import write_png
 from pillow_wmf.emfplus.stream import Payload, assemble
 from pillow_wmf.emfplus.system import Object
@@ -36,13 +38,29 @@ GRAY = (0.3, 0.3, 0.3, 0, 0, 0.6, 0.6, 0.6, 0, 0, 0.1, 0.1, 0.1, 0, 0, 0, 0, 0, 
 TURN = (0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1)
 # Black becomes 0x336699, and white stays.
 LIGHTER = (0.8, 0, 0, 0, 0, 0, 0.6, 0, 0, 0, 0, 0, 0.4, 0, 0, 0, 0, 0, 1, 0, 0.2, 0.4, 0.6, 0, 1)
-# Black becomes white, and white black.
-NEGATIVE = (-1, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1)
+MIX = (0.5, 0.1, 0.2, 0, 0, 0.2, 0.6, 0.1, 0, 0, 0.1, 0.2, 0.4, 0, 0, 0, 0, 0, 0.8, 0, 0.1, 0.05, 0.15, 0, 1)
+WIDE = (3, 0, 0, 0, 0, 0, -2, 0, 0, 0, 0, 0, 1.5, 0, 0, 0, 0, 0, 1, 0, -0.7, 1.4, -0.2, 0, 1)
+KEY = 0xFF302010, 0xFF90A0B0
 CHANGES = {
     "matrix": Recoloring(matrix=GRAY),
     "gamma": Recoloring(gamma=2.0),
     "color-key": Recoloring(color_key=(0xFF000000, 0xFF404040)),
     "remap": Recoloring(remap=((0xFF3C5040, 0xFFFF0000),)),
+}
+SEEDS = 0xFF20A0E0, 0xFFC05070, 0xFF606060, 0x80406080, 0xFF405060
+# Windows had more pairs, but none for another colour of the chart.
+PAIRS = (
+    (0xFF20A0E0, 0xFF0000FF),
+    (0xFFC05070, 0xFF28D8E7),
+    (0xFF606060, 0xFF2B55D2),
+    (0xFF242424, 0xFF750BCC),
+    (0x80406080, 0xFF9DE3B4),
+    (0xFF405060, 0xFF0F7196),
+)
+CHARTS = {
+    "all": Recoloring(matrix=MIX, gamma=2.0, color_key=KEY, remap=PAIRS),
+    "gray-matrix": Recoloring(matrix=MIX, gray_matrix=WIDE, gamma=2.0),
+    "threshold": Recoloring(gamma=2.0, threshold=0.4),
 }
 
 
@@ -50,6 +68,19 @@ def bitmap():
     """12 rows of 10 pixels with alpha, as in the recordings."""
     rows = [b"".join(bytes((64, 20 * y, 20 * x, 255)) for x in range(10)) for y in range(12)]
     return Bitmap.from_file(write_png(10, rows, alpha=True))
+
+
+def shade(x, y):
+    """A pixel of the chart in the recordings: the grays, many colours, some of them translucent, and the seeds."""
+    if y < 8:
+        return 0xFF000000 | (32 * y + x) * 0x010101
+    if y == 31:
+        return SEEDS[x % len(SEEDS)]
+    alpha = 255 if y < 20 else 37 * x + 11 * y & 255
+    red, green, blue = 83 * x + 29 * y & 255, 41 * x + 137 * y & 255, 199 * x + 53 * y & 255
+    if y >= 28:
+        green = blue = red
+    return alpha << 24 | red << 16 | green << 8 | blue
 
 
 def metafile_image(data):
@@ -107,6 +138,37 @@ def test_a_bitmap_gets_the_pixels_of_windows(name):
     assert pixels(ours) == pixels(theirs) != pixels(bitmap())
 
 
+@pytest.mark.parametrize("name", CHARTS)
+def test_several_changes_have_the_order_of_windows(name):
+    windows = emf.Metafile.from_bytes((RECORDINGS / f"chart-{name}.emf").read_bytes())
+    theirs = pixels(next(image for image in images(windows) if isinstance(image, Bitmap)))
+    colors = ([shade(x, y).to_bytes(4, "little") for x in range(32)] for y in range(32))
+    assert [CHARTS[name].pixels(b"".join(row)) for row in colors] == theirs
+
+
+def test_translucent_images_in_a_metafile_are_rounded_as_by_windows():
+    change = Recoloring(matrix=MIX, color_key=KEY)
+    ours = change.image(MetafileImage(MetafileType.EMF_PLUS_ONLY, (RECORDINGS / "mixed.emf").read_bytes()))
+    windows = emf.Metafile.from_bytes((RECORDINGS / "mixed-matrix-and-key.emf").read_bytes())
+    theirs = next(image for image in images(windows) if isinstance(image, MetafileImage))
+    ours, theirs = (
+        [pixels(image) for image in images(item.metafile()) if isinstance(image, Bitmap)] for item in (ours, theirs)
+    )
+    assert ours == theirs
+    assert any(0 < alpha < 255 for row in ours[0] for alpha in row[3::4])
+
+
+@pytest.mark.parametrize("name", ["emf-blend-sources", "emf-transparentblt", "emf-gradientfill"])
+def test_blends_and_gradients_of_gdi_keep_their_colors_as_on_windows(name):
+    windows = emf.Metafile.from_bytes((RECORDINGS / f"{name}-matrix.emf").read_bytes())
+    drawing = next(record for record in records(windows) if isinstance(record, DrawImagePoints))
+    recorder = Recorder(frame=windows.header.frame)
+    image = fixture(f"{name}-unit.emf")
+    recorder.draw_image(image, tuple(drawing.points.coordinates), drawing.source, recolor=Recoloring(matrix=MIX))
+    ours, theirs = (picture(file.to_bytes()) for file in (recorder.metafile(), windows))
+    assert ours.tobytes() == theirs.tobytes()
+
+
 @pytest.mark.parametrize("name", ["emf-shapes", "emf-dib"])
 def test_a_metafile_is_drawn_for_gdi_as_by_windows(name):
     windows = emf.Metafile.from_bytes((RECORDINGS / f"{name}-remap.emf").read_bytes())
@@ -127,7 +189,6 @@ def test_a_metafile_is_drawn_for_gdi_as_by_windows(name):
     "name",
     [
         "emf-shapes-unit.emf",
-        "emf-dib-unit.emf",
         "emf-extended-pens-unit.emf",
         "emf-usage-pattern-brushes.emf",
         "emf-invalid-modes-unit.emf",
@@ -145,28 +206,56 @@ def test_the_picture_of_a_metafile_has_its_new_colors(name):
     assert expected.tobytes() == picture(file_of(change.image(image))).tobytes()
 
 
-@pytest.mark.parametrize("change", [LIGHTER, NEGATIVE])
-@pytest.mark.parametrize("kind", [emf, wmf])
-def test_what_gdi_draws_with_before_any_choice_changes_too(kind, change):
-    recorder, change = kind.Recorder(), Recoloring(matrix=change)
+def drawn_with(choose):
+    """Whether a rectangle has other colours in the middle and at its edge after black became 0x336699."""
+    recorder = emf.Recorder()
+    choose(recorder)
     recorder.rectangle(5, 5, 45, 45)
-    recorder.select_object(recorder.get_stock_object(4) if kind is emf else recorder.create_brush(0, 0, 0))
-    recorder.rectangle(50, 5, 90, 45)
-    recorder.select_object(recorder.create_brush(2, 0xFF, 0))
-    recorder.rectangle(5, 50, 90, 90)
-    data = recorder.to_bytes()
-    size = 90, 90
-    image = metafile_image(data)
-    old, new = (picture(file_of(item), size) for item in (image, change.image(image)))
-    expected = recolored(old, change)
-    # The page is white in both, and has no colour of the metafile.
-    drawn = [
-        (a, b)
-        for a, b in zip(expected.get_flattened_data(), new.get_flattened_data(), strict=True)
-        if b != (255, 255, 255)
-    ]
-    assert len(drawn) > 1900  # The second rectangle and the hatches at least.
-    assert all(max(abs(x - y) for x, y in zip(*pair, strict=True)) <= 1 for pair in drawn)
+    image = metafile_image(recorder.to_bytes())
+    old, new = (picture(file_of(item), (50, 50)) for item in (image, Recoloring(matrix=LIGHTER).image(image)))
+    return [old.getpixel(at) != new.getpixel(at) for at in ((25, 25), (1, 25))]
+
+
+def test_what_gdi_draws_with_before_any_choice_stays():
+    assert drawn_with(lambda recorder: None) == [False, False]
+
+
+def test_a_stock_brush_changes_when_it_is_selected_but_no_black_pen():
+    def choose(recorder):
+        recorder.select_object(recorder.get_stock_object(4))
+        recorder.select_object(recorder.get_stock_object(7))
+
+    assert drawn_with(choose) == [True, False]
+
+
+def test_a_white_stock_pen_is_refused_if_white_changes():
+    with pytest.raises(UnsupportedOperation, match="white pen"):
+        recorder = emf.Recorder()
+        recorder.select_object(recorder.get_stock_object(6))
+        Recoloring(matrix=MIX).image(metafile_image(recorder.to_bytes()))
+
+
+@pytest.mark.parametrize("kind", ["bitmaps", "brushes", "pens"])
+def test_each_kind_can_have_its_own_change(kind):
+    recorder = Recorder(frame=(0, 0, 3000, 3000))
+    recorder.fill_rectangles(0xFFFF0000, [(0.0, 0.0, 20.0, 20.0)])
+    recorder.draw_lines(Pen(10.0, SolidBrush(0xFFFF0000)), [(30.0, 0.0), (30.0, 40.0)])
+    recorder.draw_image(
+        Bitmap.from_file(write_png(20, [bytes((0, 0, 255, 255)) * 20] * 20, alpha=True)), (50, 0, 20, 20)
+    )
+    image = metafile_image(recorder.to_bytes())
+    new = picture(file_of(Recoloring(**{kind: Recoloring(matrix=TURN)}).image(image)), (100, 100))
+    places = {"brushes": (10, 10), "pens": (30, 10), "bitmaps": (60, 10)}
+    assert {name for name, at in places.items() if new.getpixel(at) == (0, 255, 0)} == {kind}
+
+
+def test_a_kind_that_is_not_known_for_a_record_is_refused():
+    recorder = Recorder(frame=(0, 0, 3000, 3000))
+    recorder.clear(0xFFFF0000)
+    image = metafile_image(recorder.to_bytes())
+    with pytest.raises(UnsupportedOperation, match="changes clears as"):
+        Recoloring(pens=Recoloring(matrix=TURN)).image(image)
+    assert Recoloring(matrix=TURN).image(image) != image
 
 
 def dual_metafile():
@@ -239,34 +328,17 @@ def test_copies_of_a_metafile_in_its_comments_go():
     assert not any(isinstance(record, Comment) for record in new.metafile().records)
 
 
-@pytest.mark.parametrize(
-    "name, reason",
-    [
-        ("emf-alphablend-flag1-mirrored.emf", "blended by the alpha"),
-        ("emf-turned-blends.emf", "transparent in one"),
-    ],
-)
-def test_a_drawing_whose_colors_are_not_its_own_is_refused(name, reason):
-    with pytest.raises(UnsupportedOperation, match=reason):
-        Recoloring(matrix=TURN).image(fixture(name))
-
-
-def fill_with(rop):
+def test_what_gdi_fills_with_black_itself_stays():
     recorder = emf.Recorder()
-    recorder.pat_blt(0, 0, 10, 10, rop)
-    return metafile_image(recorder.to_bytes())
+    recorder.pat_blt(0, 0, 10, 10, 0x42)
+    image = metafile_image(recorder.to_bytes())
+    assert file_of(Recoloring(matrix=LIGHTER).image(image)) == file_of(image)
 
 
-def test_a_fill_that_is_always_black_is_refused_if_black_changes():
-    image = fill_with(0x42)
-    assert file_of(Recoloring(matrix=TURN).image(image)) == file_of(image)
-    with pytest.raises(UnsupportedOperation, match="black or white itself"):
-        Recoloring(matrix=LIGHTER).image(image)
-
-
-def test_a_color_of_gdi_can_not_become_transparent():
-    with pytest.raises(UnsupportedOperation, match="would become transparent"):
-        CHANGES["color-key"].image(fixture("emf-shapes-unit.emf"))
+def test_a_color_of_gdi_does_not_become_transparent():
+    image = fixture("emf-shapes-unit.emf")
+    change = Recoloring(color_key=(0xFF000000, 0xFFFFFFFF))
+    assert picture(file_of(change.image(image))).tobytes() == picture(file_of(image)).tobytes()
 
 
 def test_as_windows_refuses_new_colors():
@@ -275,15 +347,16 @@ def test_as_windows_refuses_new_colors():
         recorder.draw_image(bitmap(), (0, 0, 10, 12), recolor=CHANGES["gamma"])
 
 
-def test_several_changes_are_refused():
-    with pytest.raises(UnsupportedOperation, match="matrix and gamma"):
-        Recoloring(matrix=GRAY, gamma=2.0)
+def test_a_gray_matrix_that_changes_alpha_is_refused():
+    with pytest.raises(UnsupportedOperation, match="gray_matrix"):
+        Recoloring(matrix=TURN, gray_matrix=MIX)
 
 
 @pytest.mark.parametrize(
     "options",
     [
-        {},
+        {"gray_matrix": GRAY},
+        {"threshold": 1.5},
         {"matrix": GRAY[:-1]},
         {"matrix": (float("nan"), *GRAY[1:])},
         {"gamma": 0},
