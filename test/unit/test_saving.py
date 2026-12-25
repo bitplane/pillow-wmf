@@ -355,6 +355,12 @@ def test_an_emf_with_transparency_opens_pixel_for_pixel(dpi, size):
         assert same_pixels(opened, expected)
 
 
+def test_other_readers_find_the_alpha():
+    """LibreOffice takes a bitmap with masks, as Windows records one, for opaque."""
+    (blend,) = [record for record in records(saved(soft(), "EMF")) if isinstance(record, emf.bitmaps.AlphaBlend)]
+    assert struct.unpack_from("<HI", blend.bitmap_info, 14) == (32, 0)
+
+
 def test_colours_beyond_the_opacity_they_are_multiplied_by_do_not_spill():
     image = Image.new("RGBa", (4, 1), (250, 40, 3, 40))
 

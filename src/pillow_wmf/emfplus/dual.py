@@ -20,6 +20,7 @@ from ..emf import Metafile
 from ..emf import RecordType as EmfRecordType
 from ..emf.constants import PublicComment, public_comment
 from ..emf.fixed import RestoreDC
+from ..emf.plus_header import has_fallback
 from ..emf.recorder import BLACK_PEN, Recorder
 from ..emf.records import record_type as emf_record_type
 from ..emf.transform import check_device
@@ -252,7 +253,7 @@ class _Conversion:
         self.omissions: list[Omission] = []
         header = file_header(metafile)
         fonts = SystemFontCollection() if fonts is None else fonts
-        if header is None or header.dual:
+        if header is None or has_fallback(metafile):
             raise ValueError("Only a file with EMF+ records alone can become a dual one")
         check_device(metafile.header)
         self.source, self.header, self.as_windows = metafile, header, as_windows
@@ -260,7 +261,7 @@ class _Conversion:
         self.recorder = Recorder(
             device=ReferenceDevice(tuple(source.device), tuple(source.millimetres), micrometres=source.micrometres),
             fonts=fonts,
-            as_windows=True,
+            as_windows=as_windows,
         )
         left, top, right, bottom = source.frame
         if right < left or bottom < top:  # Of a drawing of nothing, which cannot be played. The frame does not matter.

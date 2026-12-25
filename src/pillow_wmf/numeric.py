@@ -8,6 +8,10 @@ from struct import error as StructError
 _BINARY32 = Struct("<f")
 _WORD = Struct("<I")
 
+type Number = float | Fraction
+type Scale = tuple[Number, Number]  # Device pixels of a unit, across and down.
+type Linear = tuple[Number, Number, Number, Number]  # m11, m12, m21 and m22 of a row-vector transform.
+
 
 def float32(value: float) -> float:
     """Round one arithmetic result to IEEE-754 binary32, overflowing to infinity."""

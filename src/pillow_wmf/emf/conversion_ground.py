@@ -3,6 +3,7 @@
 from ..bitmap import RGBBitmap, encode_dib24
 from ..wmf.conversion_ground import Ground
 from ..wmf.player import Playback
+from .recorder_fineness import SCALED
 
 # How many times the largest bitmap all copies may take together. A few bytes ask for each.
 COPIED_BITMAPS = 4
@@ -25,12 +26,18 @@ class WindowsGround(Ground):
         self.prepare(context)
         return Playback(self.metafile, context, limits=self.limits)
 
-    def copied(self, a):
-        """The arguments of a copy of the picture itself with a bitmap of what it copies, or None if that isn't known."""
+    def copied(self, a, fineness=1):
+        """The arguments of a copy of the picture itself with a bitmap of what it copies, or None if that isn't known.
+
+        They have ``fineness`` units for each one of the page of the WMF.
+        """
         surface = self.before(self.index)
         if surface is None:
             return None
-        place, (left, top, across, down) = self._pixels(a)
+        place, (left, top, across, down) = self._pixels(
+            {key: value // fineness for key, value in a.items() if key in SCALED}
+        )
+        place = {key: value * fineness for key, value in place.items()}
         # What a stretched copy reads beside its source, and always a pixel, as what lies outside the picture is black.
         box = [
             min(max(0, edge), size - 1)

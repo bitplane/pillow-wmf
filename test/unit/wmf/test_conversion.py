@@ -17,7 +17,18 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 
-from pillow_wmf import FontCollection, FontFace, RasterContext, UnsupportedOperation, emf, emfplus, play, render, wmf
+from pillow_wmf import (
+    FontCollection,
+    FontFace,
+    RasterContext,
+    SystemFontCollection,
+    UnsupportedOperation,
+    emf,
+    emfplus,
+    play,
+    render,
+    wmf,
+)
 from pillow_wmf.emf import Metafile, fixed, variable
 from pillow_wmf.emf import bitmaps as emf_bitmaps
 from pillow_wmf.mapping import ReferenceDevice
@@ -166,6 +177,14 @@ def test_the_picture_of_a_committed_emf_stays(name):
     found = wmf.from_emf(metafile, embed=False)
     size = pixels(found)
     assert drawn(found, size) == drawn(metafile, size)
+
+
+@pytest.mark.parametrize("name", ["arabic-deleted-unit", "extreme-transform-raster-pages"])
+def test_the_letters_of_a_committed_emf_are_kept(name):
+    """Also in a font too large for a WMF, and with a ground that lies elsewhere."""
+    fonts = SystemFontCollection(paths=sorted((ROOT / "test/fonts").glob("*.*f*")))
+    metafile = Metafile.from_bytes((ROOT / f"test/compatibility/emf/emf-{name}.emf").read_bytes())
+    assert near(wmf.from_emf(metafile, embed=False, fonts=fonts), metafile, fonts)
 
 
 @pytest.mark.parametrize("name", ["StretchDIBits", "SetDIBitsToDevice", "BitBlt", "StretchBlt", "MaskBlt", "masked"])
@@ -463,7 +482,9 @@ def test_a_stock_font_stays_upright_where_a_quarter_turn_leaves_it_so(make, scri
 
 
 def test_text_of_an_oem_font_is_written_for_one_of_ansi(make, script, fonts):
-    found = wmf.from_emf(make(*script["font"](charset=255), script["words"]("A\xc4\u20ac")), fonts=fonts)
+    found = wmf.from_emf(
+        make(*script["font"](charset=255, face="Liberation Sans"), script["words"]("A\xc4\u20ac")), fonts=fonts
+    )
     made = [record.font.charset for record in found.records if isinstance(record, wmf_variable.CreateFontIndirect)]
     (text,) = (record.text for record in found.records if isinstance(record, wmf_variable.ExtTextOut))
     assert (made[-1], text) == (0, b"A\xc4\x80")
@@ -587,6 +608,25 @@ def test_an_emf_with_emf_plus_records_alone_is_converted_from_them():
     colors = drawn(wmf.from_emf(metafile, embed=False), size).getcolors()
     assert colors == drawn(emfplus.dual(metafile), size).getcolors() == [(3332, (255, 255, 255)), (1000, (0, 0, 255))]
     assert not any(kind is wmf_variable.PolyPolygon for kind in kinds(wmf.from_emf(metafile, as_windows=True)))
+
+
+def test_a_dual_emf_without_gdi_records_is_converted_from_its_emf_plus_ones():
+    recorder = emfplus.Recorder(frame=(0, 0, 2000, 1500))
+    recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
+    alone = recorder.metafile()
+    data = bytearray(alone.to_bytes())
+    data[data.index(b"EMF+") + 6] |= 1  # Dual, says the header of EMF+.
+    metafile = Metafile.from_bytes(bytes(data))
+    first, *others = metafile.records
+    assert emfplus.dual(metafile).to_bytes() == emfplus.dual(alone).to_bytes()
+    saves = replace(metafile, records=(first, fixed.SaveDC(), *others))
+    for given in (metafile, saves):
+        assert drawn(wmf.from_emf(given, embed=False)) == drawn(wmf.from_emf(alone, embed=False))
+    # What GDI draws may be all that is meant for it.
+    given = replace(metafile, records=(first, fixed.SetPixelV(1, 1, RED), *others))
+    with pytest.raises(ValueError, match="EMF. records alone"):
+        emfplus.dual(given)
+    assert sorted(drawn(wmf.from_emf(given, embed=False), (76, 57)).getcolors())[0] == (1, (255, 0, 0))
 
 
 def test_emf_plus_records_without_gdi_ones_are_reported(monkeypatch):
@@ -798,3 +838,17 @@ def test_a_pen_with_a_pattern_takes_the_colour_of_the_text(make, hatched):
     found = wmf.from_emf(metafile, embed=False, as_windows=True)
     (color,) = [record.color for record in found.records if type(record) is wmf_fixed.CreatePenIndirect]
     assert color == (RED if hatched else 0x123456)
+
+
+@pytest.mark.parametrize(
+    ("pixels", "millimetres"),
+    (((2400, 2400), (25, 25)), ((4800, 4800), (25, 25)), ((12000, 6000), (254, 254)), ((6000, 12000), (254, 254))),
+)
+def test_a_picture_has_its_size_whatever_the_pixels_of_the_device(pixels, millimetres):
+    device = ReferenceDevice(pixels, millimetres)
+    dc = emf.Recorder(device=device)
+    dc.rectangle(0, 0, 900, 900)
+    header = wmf.from_emf(dc.metafile(frame=dc.frame((0, 0, 900, 900))), embed=False, device=device).placeable
+    sides = header.right - header.left, header.bottom - header.top
+    expected = [900 * length / across for length, across in zip(millimetres, pixels, strict=True)]
+    assert [side * 25.4 / header.inch for side in sides] == pytest.approx(expected, rel=1e-3)

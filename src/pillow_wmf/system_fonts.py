@@ -1,5 +1,6 @@
 """Opt-in host font discovery, separate from controlled-font rendering."""
 
+import ntpath
 import os
 import re
 import subprocess
@@ -7,7 +8,7 @@ import sys
 import unicodedata
 from array import array
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import suppress
 from copy import copy
 from dataclasses import dataclass, field, replace
@@ -22,6 +23,7 @@ from fontTools.ttLib.sfnt import readTTCHeader
 
 from .binary import FormatError
 from .bitmap_font import BitmapFontFace, font_characters, font_codepage
+from .dbcs import DecodedText
 from .font import FontFace, StyledFace
 from .font_family import SEPARATOR, FontNames, Member, family_name
 from .font_requests import OUTLINE_PRECISIONS
@@ -44,8 +46,9 @@ from .font_weight import (
     weight_cost,
 )
 from .gdi import UnsupportedOperation
+from .numeric import Linear, Number, Scale
 from .objects import FontRequest, FormatFont
-from .text import FontCollection, FontRun, Relations, hinted_category, keeps_family, symbol_substitute
+from .text import FontCollection, FontRun, Relations, TextFace, hinted_category, keeps_family, symbol_substitute
 from .text_encoding import decode_codepage, private_use
 
 # Windows raster font modules and bare raster fonts.
@@ -120,6 +123,10 @@ class FontFiles:
 # With the elements named, Fontconfig leaves out the rest of each font, which takes it longer than these.
 LISTING = "fc-list", "--format=%{file}\x1f%{variable}%{[]family{\x1f%{family}}}\x1e", ":", "file", "family", "variable"
 
+REGISTERED_FONTS = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
+# Windows's kinds of drives for removable and fixed disks, CDs and RAM disks, without unknown ones and servers.
+LOCAL_DRIVES = {2, 3, 5, 6}
+
 
 def font_files() -> FontFiles:
     """The host's fonts, by Fontconfig or in the folders that its system keeps them in.
@@ -134,7 +141,10 @@ def font_files() -> FontFiles:
                 return FontFiles.listed(result.stdout)
         except (OSError, subprocess.SubprocessError):
             pass
-    return FontFiles(path for root in _font_folders() for path in _fonts_below(root))
+    paths = [path for root in _font_folders() for path in _fonts_below(root)]
+    if sys.platform == "win32":
+        paths += _registered_fonts()
+    return FontFiles(paths)
 
 
 def _font_folders() -> list[Path]:
@@ -163,6 +173,26 @@ def _fonts_below(root: Path) -> Iterator[str]:
     """The font files in a folder and those in it. One that is absent or cannot be read counts as empty."""
     for folder, _, names in os.walk(root):
         yield from (os.path.join(folder, name) for name in names if os.path.splitext(name)[1].lower() in FONT_SUFFIXES)
+
+
+def _registered_fonts() -> Iterator[str]:
+    """The font files that Windows's registry has by their full paths, as fonts can be installed where they are.
+
+    Those on a server are left out, whether it is there by its name or as the letter of a drive: one that is gone would
+    hold up the first text. Fonts without a path are in the font folders.
+    """
+    import winreg
+    from ctypes import windll
+
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        with suppress(OSError), winreg.OpenKey(hive, REGISTERED_FONTS) as key:
+            for index in range(winreg.QueryInfoKey(key)[1]):
+                path = winreg.EnumValue(key, index)[1]
+                if not isinstance(path, str) or not re.match(r"[A-Za-z]:[\\/]", path):
+                    continue
+                font = ntpath.splitext(path)[1].lower() in FONT_SUFFIXES
+                if font and windll.kernel32.GetDriveTypeW(path[:2] + "\\") in LOCAL_DRIVES:
+                    yield path
 
 
 class Coverage:
@@ -625,11 +655,11 @@ class SystemFontCollection(FontCollection):
             self._related_to[word] = Relations(entry for entry in entries if entry.member is not None)
         return self._related_to[word]
 
-    def face_alike(self, face, kind):
+    def face_alike(self, face: FontFace, kind: tuple[Member, bool]) -> FontFace:
         found = face if kind == (face.member, face.italic) else self.alike(face)[kind]
         return self._load(found) or face if isinstance(found, InstalledFace) else found
 
-    def slanted_alike(self, face, request):
+    def slanted_alike(self, face: FontFace, request: FontRequest) -> FontFace:
         family, italic = face.family.casefold(), bool(request.italic)
         for entry in () if face.italic == italic else self._nearest(family, request):
             if entry.italic == italic and not entry.raster and (found := self._load(entry)):
@@ -707,11 +737,11 @@ class SystemFontCollection(FontCollection):
             self._loaded[entry] = copy(self._loaded[entry].face)
         return self._loaded[entry]
 
-    def supplied_face(self, request, *, outline=False):
+    def supplied_face(self, request: FontRequest | None, *, outline: bool = False) -> TextFace:
         """The face ``resolve`` gives: the host's faces and the bundled ones are all supplied."""
         return self.resolve(request, outline=outline)
 
-    def resolve(self, request, *, outline=False, scale=None):
+    def resolve(self, request: FontRequest | None, *, outline: bool = False, scale: Scale | None = None) -> TextFace:
         request = self._request(request)
         effective = self._selection_request(request)
         if effective.charset != 2 and not self.face_name(request):
@@ -737,7 +767,7 @@ class SystemFontCollection(FontCollection):
             self._report(request, face, f"{kind} face; Windows substitutes {substitute!r}")
         return face
 
-    def has_postscript_family(self, request):
+    def has_postscript_family(self, request: FontRequest) -> bool:
         name = self._name(request).casefold()
         return any(entry.usable and entry.postscript for entry in self._family(name))
 
@@ -877,15 +907,15 @@ class SystemFontCollection(FontCollection):
         self._report(request, face, "bundled font")
         return face
 
-    def report_missing(self, request, face):
+    def report_missing(self, request: FontRequest, face: TextFace) -> None:
         """Record that a face lacks characters that are drawn with its glyph 0."""
         self._report(request, face, "missing glyph")
 
-    def report_fallback(self, request, face):
+    def report_fallback(self, request: FontRequest, face: TextFace) -> None:
         """Record another face that draws characters which the requested one lacks."""
         self._report(request, face, "glyph coverage")
 
-    def installed_face(self, family, request):
+    def installed_face(self, family: str, request: FontRequest) -> FontFace | None:
         """The installed outline face of a family, in the style nearest to a request, or None."""
         for entry in self._nearest(family.casefold(), request):
             if entry.raster or entry.symbol:
@@ -898,7 +928,7 @@ class SystemFontCollection(FontCollection):
     def _stand_in_text(self, request):
         return self._installed_choice(request, False) or self._stand_in("")
 
-    def covering_face(self, request, codepoint):
+    def covering_face(self, request: FontRequest, codepoint: int) -> FontFace | None:
         """The best ranked installed face with a glyph for a character, as the host may differ from Windows.
 
         None has it for private use, where a glyph of the same code says nothing of what is meant.
@@ -913,7 +943,7 @@ class SystemFontCollection(FontCollection):
                 return face
         return None
 
-    def arabic_fallback(self, request, characters, face):
+    def arabic_fallback(self, request: FontRequest, characters: str, face: TextFace) -> FontFace | None:
         """Uniscribe's fallback face when installed, else the best ranked one with OpenType Arabic layout.
 
         Without either, ``face`` draws its nominal glyphs; both are reported.
@@ -931,7 +961,7 @@ class SystemFontCollection(FontCollection):
         self._report(request, face, "no Arabic fallback face")
         return None
 
-    def decode_run(self, request, face, data):
+    def decode_run(self, request: FontRequest, face: TextFace, data: bytes) -> DecodedText:
         effective = self._selection_request(request)
         if effective != request:
             self._report_charset(request, effective, face)
@@ -950,7 +980,7 @@ class SystemFontCollection(FontCollection):
         # a substitute's OS/2 charset flags must not reinterpret the input.
         return decode_codepage(data, self._encoding_for(charset)[0])
 
-    def fallback_faces(self, request, face, characters):
+    def fallback_faces(self, request: FontRequest, face: TextFace, characters: Iterable[str]) -> Sequence[TextFace]:
         """The installed faces that cover ``characters``, which ``face`` lacks, each reported, as are those none has.
 
         Characters for private use mean something else in each font, so none covers them.
@@ -978,8 +1008,17 @@ class SystemFontCollection(FontCollection):
         return faces
 
     def layout_font(
-        self, request, face, scale, *, characters=None, advanced=False, aspect=1, compatible=False, reflect=None
-    ):
+        self,
+        request: FontRequest,
+        face: TextFace,
+        scale: Scale,
+        *,
+        characters: Iterable[str] | None = None,
+        advanced: bool | Linear = False,
+        aspect: Number = 1,
+        compatible: bool = False,
+        reflect: tuple[int, int] | None = None,
+    ) -> FontRun:
         if not face.outline:
             # Raster faces neither link to nor stand in for other faces.
             return self.realize(

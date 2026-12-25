@@ -9,14 +9,11 @@ from dataclasses import replace
 from fractions import Fraction
 from math import floor
 
+from ..arguments import mapping_mode
 from ..binary import ResourceLimitError
-from ..constants import (
-    MM_ANISOTROPIC,
-    MM_ISOTROPIC,
-    MM_TEXT,
-)
+from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC
 from ..emf.file import Metafile as EnhancedMetafile
-from ..emf.plus_header import plus_header
+from ..emf.plus_header import has_fallback
 from ..emf.records import record_type
 from ..emf.transform import check_device
 from ..gdi import UnsupportedOperation
@@ -63,8 +60,7 @@ def from_emf(
     """
     check_metafile(metafile, EnhancedMetafile)
     check_options(device=device, fonts=fonts, limits=limits, omissions=omissions)
-    if mode not in range(MM_TEXT, MM_ANISOTROPIC + 1):
-        raise ValueError(f"Unknown mapping mode: {mode}")
+    mode = mapping_mode(mode)
     check_device(metafile.header)
     source, refused = (metafile, None) if as_windows else _with_gdi(metafile, fonts, limits, strict=omissions is None)
     fractions = not as_windows and mode >= MM_ISOTROPIC
@@ -109,8 +105,7 @@ def from_emf(
 
 def _with_gdi(metafile, fonts, limits, *, strict):
     """The EMF with GDI records for what its EMF+ ones draw, if it has none, and the omission if that is refused."""
-    header = plus_header(metafile)
-    if header is None or header.dual:
+    if has_fallback(metafile):
         return metafile, None
     from .. import emfplus  # It imports this package.
 
@@ -132,12 +127,14 @@ def _placeable(origin, extent, fineness, device):
     """
     across, down = (Fraction(*pair) for pair in zip(device.pixels, device.millimetres, strict=True))
     left, top, width, height = origin.x, origin.y, extent.x, max(1, round(extent.y * across / down))
+    inch = fineness * across * Fraction(127, 5)
+    # The records set the window themselves, so a box that is too large for the header can have coarser units.
+    scale = min(1, 0x7FFF / Fraction(height), 0xFFFF / inch)
+    if scale < 1:
+        width, height = (max(1, round(side * scale)) for side in (width, height))
     if max(left + width, top + height) > 0x7FFF:
         left = top = 0
-    height = min(height, 0x7FFF)
-    return PlaceableHeader(
-        left, top, left + width, top + height, min(round(fineness * across * Fraction(127, 5)), 0xFFFF)
-    )
+    return PlaceableHeader(left, top, left + width, top + height, round(inch * scale))
 
 
 def _fineness(*sizes):

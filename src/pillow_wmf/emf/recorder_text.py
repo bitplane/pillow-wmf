@@ -27,7 +27,7 @@ from .recorder_bounds import box_around, clipped_box, common_box, pixel_at, pixe
 from .recorder_paths import follow_text
 from .recorder_state import EMPTY_BOX, RecordingState, Rect
 from .recorder_state_records import written_reading
-from .text_fitting import fitted_advances
+from .text_fitting import distances, fitted_advances
 
 
 class Texts(RecorderBase):
@@ -98,13 +98,22 @@ class Texts(RecorderBase):
         )
         context.set_font_xform(*self._text_scales(state))
         a = a | {"text": UnicodeText(units), "options": options, "advances": advances}
-        if context.language_pack_draws(a) and not packed:
-            given, a["options"] = given | ETO_IGNORELANGUAGE, options | ETO_IGNORELANGUAGE
 
-        def replay(advances):
-            return context.prepare_text(a | {"advances": advances}, cutting=False)[0]
+        def replayed(more=0):
+            def replay(advances):
+                return context.prepare_text(a | {"options": options | more, "advances": advances}, cutting=False)[0]
 
-        advances, layout = fitted_advances(drawn, replay, advances, pixels, step=2 if options & ETO_PDY else 1)
+            step = 2 if options & ETO_PDY else 1
+            return given | more, *fitted_advances(drawn, replay, advances, pixels, step=step)
+
+        packed_again = context.language_pack_draws(a) and not packed
+        found = replayed(ETO_IGNORELANGUAGE if packed_again else 0)
+        if packed_again and distances(drawn, found[2]) is None:
+            # On a turned line a font may show control characters that only the language pack leaves out.
+            other = replayed()
+            if distances(drawn, other[2]) is not None:
+                found = other
+        given, advances, layout = found
         return given, advances, layout.position
 
     def _text_rectangle(self, state, rectangle) -> Rect | None:

@@ -513,7 +513,8 @@ def play(
     The records of an EMF+ file for the resolution of the recorder go into its
     file: as they are if that is new and there is no ``rect``, or else in a
     container. Any other EMF is drawn as an image, which GDI+ places with other
-    roundings than a file that it plays. So is a file for a container that has
+    roundings than a file that it plays, and without ``rect`` at the origin, or
+    in its frame if a new recorder has the same one. So is a file for a container that has
     GDI records after GetDC, as those go by the state of a DC of their own.
     """
     recorder._ready()
@@ -524,7 +525,16 @@ def play(
     kept = header is not None and Device.of(header) == recorder._state.coordinates.device
     if kept and rect is None and recorder._writer.empty:
         return Replay(metafile, recorder, strict=strict, limits=limits).run()
-    rect = rect or (0, 0, *natural_size(metafile.header))
+    if rect is None:
+        width, height = natural_size(metafile.header)
+        left = top = 0
+        if recorder._writer.empty and recorder._frame == tuple(metafile.header.frame):
+            # The new file is a copy of this one, so that the picture stays where its frame is.
+            left, top = (
+                metafile.header.frame[i] * metafile.header.device[i] / (100 * metafile.header.millimetres[i])
+                for i in (0, 1)
+            )
+        rect = left, top, left + width, top + height
     if kept and not Replay(metafile, recorder, strict=strict, limits=limits).draws_with_gdi():
         return Placed(metafile, recorder, rect=rect, strict=strict, limits=limits).run()
     kind = MetafileType.EMF

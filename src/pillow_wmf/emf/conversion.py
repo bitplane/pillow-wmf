@@ -8,10 +8,20 @@ from dataclasses import replace
 from fractions import Fraction
 from typing import TYPE_CHECKING
 
-from ..arguments import group, integer, located, optional
-from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, RGN_COPY, SYSTEM_FONT
+from ..arguments import group, integer, located, mapping_mode, optional
+from ..constants import (
+    BLACK_PEN,
+    DEFAULT_PALETTE,
+    DEVICE_DEFAULT_FONT,
+    MM_ANISOTROPIC,
+    MM_ISOTROPIC,
+    MM_TEXT,
+    RGN_COPY,
+    SYSTEM_FONT,
+    WHITE_BRUSH,
+)
 from ..gdi import UnsupportedOperation
-from ..mapping import IDENTITY_TRANSFORM, UNITS_PER_INCH, ReferenceDevice, rounded
+from ..mapping import IDENTITY_TRANSFORM, ReferenceDevice, rounded
 from ..playback import Omission
 from . import variable
 from .constants import CommentIdentifier, PublicComment
@@ -29,7 +39,6 @@ if TYPE_CHECKING:
 
 EXTENTS = optional(group(*[integer(32, signed=True)] * 2))
 SIZED_MODES = (MM_ISOTROPIC, MM_ANISOTROPIC)
-WHITE_BRUSH, BLACK_PEN, DEFAULT_PALETTE = 0, 7, 15
 # Its identifiers, the version and the checksum of the WMF, flags and its size.
 WINDOWS_METAFILE = struct.Struct("<6I")
 
@@ -83,8 +92,7 @@ def from_wmf(
         extents = EXTENTS(extents)
     except (TypeError, ValueError) as error:
         raise located(error, "extents") from None
-    if mode not in (MM_TEXT, *SIZED_MODES, *UNITS_PER_INCH):
-        raise ValueError(f"Unknown mapping mode: {mode}")
+    mode = mapping_mode(mode)
     prefix = metafile.to_bytes()
     metafile = replace(metafile, placeable=None)
     source = metafile.to_bytes()
@@ -113,39 +121,48 @@ def from_wmf(
             raise ValueError("The extents are too large for an EMF")
 
     width = None if as_windows else max(1, pixels[0])  # Windows mirrors a page at the device's, and loses it.
-    recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width)
-    recorder.hold_to(limits)
-    recorder.extend_limits(metafile.byte_count)
-    frame = None if size is None else (0, 0, *size)
-    if frame is not None and not as_windows:
-        recorder.played = frame_fit(recorder.metafile(frame=frame).header, (0, 0, *(max(1, side) for side in pixels)))
-        if recorder.played != IDENTITY_TRANSFORM:  # Playback takes a frame that is hardly larger as the same.
-            recorder.stretch = tuple(
-                Fraction(side * across, 100 * length * max(1, pixel))
-                for side, across, length, pixel in zip(size, device.pixels, device.millimetres, pixels, strict=True)
-            )
-    # Windows can give the WMF back from this comment, but not if it was itself made from an EMF.
-    commented = mode == MM_ANISOTROPIC and not (metafile.records and embedded.is_chunk(metafile.records[0]))
-    if commented:
-        recorder.records.append(_comment(metafile, source))
-    if mode != MM_TEXT or recorder.stretch != (1, 1):
-        recorder.set_map_mode(mode)
     shown = pixels = tuple(max(1, side) for side in pixels)
     bounds = box.bounds if box is not None and mode in SIZED_MODES and not as_windows else None
-    _set_page(recorder, pixels, bounds)
+    window = None if as_windows or mode != MM_ANISOTROPIC else _first_window(metafile)
     if box is not None and not as_windows:
         # The picture of the WMF has 72 pixels in an inch, unless one is asked for in another size.
         shown = NaturalSize.placed(box).full
-        recorder.picture_pixel = tuple(map(Fraction, pixels, shown))
-    if not as_windows:
 
-        def prepare(context):
-            context.set_map_mode(mode)
-            _set_page(context, shown, bounds)
+    def prepare(context):
+        context.set_map_mode(mode)
+        _set_page(context, shown, bounds, window)
 
-        recorder.ground = WindowsGround(metafile, shown, prepare, limits=limits, fonts=recorder.fonts)
-    playback = Playback(metafile, recorder, strict=omissions is None and not as_windows, limits=limits)
-    play_all(playback, recorder, recorder._state.text_state.font)
+    fineness = 1  # In how many units the page has each of its own.
+    while True:
+        recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width, fineness=fineness)
+        recorder.hold_to(limits)
+        recorder.extend_limits(metafile.byte_count)
+        frame = None if size is None else (0, 0, *size)
+        if frame is not None and not as_windows:
+            recorder.played = frame_fit(
+                recorder.metafile(frame=frame).header, (0, 0, *(max(1, side) for side in pixels))
+            )
+            if recorder.played != IDENTITY_TRANSFORM:  # Playback takes a frame that is hardly larger as the same.
+                recorder.stretch = tuple(
+                    Fraction(side * across, 100 * length * max(1, pixel))
+                    for side, across, length, pixel in zip(size, device.pixels, device.millimetres, pixels, strict=True)
+                )
+        # Windows can give the WMF back from this comment, but not if it was itself made from an EMF.
+        commented = mode == MM_ANISOTROPIC and not (metafile.records and embedded.is_chunk(metafile.records[0]))
+        if commented:
+            recorder.records.append(_comment(metafile, source))
+        if mode != MM_TEXT or recorder.stretch != (1, 1) or fineness > 1:
+            recorder.set_map_mode(mode)
+        _set_page(recorder, pixels, bounds, window)
+        if box is not None and not as_windows:
+            recorder.picture_pixel = tuple(map(Fraction, pixels, shown))
+        if not as_windows:
+            recorder.ground = WindowsGround(metafile, shown, prepare, limits=limits, fonts=recorder.fonts)
+        playback = Playback(metafile, recorder, strict=omissions is None and not as_windows, limits=limits)
+        play_all(playback, recorder, recorder._state.text_state.font)
+        if as_windows or fineness > 1 or recorder.needed == 1:
+            break
+        fineness = recorder.needed  # An edge of a box lies between the units of the page.
     if omissions is not None:
         omissions.extend(playback.omissions.result())
     result = recorder.metafile(frame=frame)
@@ -155,15 +172,49 @@ def from_wmf(
     return result
 
 
-def _set_page(context, size, bounds) -> None:
+def _set_page(context, size, bounds, window=None) -> None:
     """The viewport and the window that the records of a WMF find, by the bounds of its placeable box if it has one."""
     context.set_viewport_extent(*size)
     if bounds is None:
-        context.set_window_extent(*size)
+        context.set_window_extent(*(window or size))
     else:
         left, top, right, bottom = bounds
         context.set_window_origin(left, top)
         context.set_window_extent(right - left, bottom - top)
+
+
+def _first_window(metafile: WindowsMetafile) -> tuple[int, int] | None:
+    """The window extent that the WMF sets before anything depends on the one it starts with, or None.
+
+    LibreOffice scales a font by the window that there is when the font is made, which many programs do first.
+    """
+    from ..wmf.constants import RecordType
+
+    before = {
+        RecordType.CREATEBRUSHINDIRECT,
+        RecordType.CREATEFONTINDIRECT,
+        RecordType.CREATEPALETTE,
+        RecordType.CREATEPENINDIRECT,
+        RecordType.DELETEOBJECT,
+        RecordType.SELECTOBJECT,
+        RecordType.SELECTPALETTE,
+        RecordType.SETBKCOLOR,
+        RecordType.SETBKMODE,
+        RecordType.SETPOLYFILLMODE,
+        RecordType.SETROP2,
+        RecordType.SETSTRETCHBLTMODE,
+        RecordType.SETTEXTALIGN,
+        RecordType.SETTEXTCOLOR,
+        RecordType.SETWINDOWORG,
+    }
+    for record in metafile.records:
+        if record.kind == RecordType.SETWINDOWEXT:
+            return (record.x, record.y) if record.x and record.y else None
+        no_spacing = record.kind == RecordType.SETTEXTJUSTIFICATION and not (record.break_count or record.break_extra)
+        no_change = record.kind == RecordType.SETMAPMODE and record.mode == MM_ANISOTROPIC
+        if record.kind not in before and not no_spacing and not no_change:
+            return None
+    return None
 
 
 def _size(page: Placement | Page, device: ReferenceDevice) -> tuple[int, int]:

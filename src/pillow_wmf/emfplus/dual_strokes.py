@@ -167,9 +167,9 @@ class Strokes(Fills):
             with self._clip(state, box):
                 if pattern_level(ink) == OPAQUE or not self._drawn(box):
                     draw(gdi_color(on_paper(ink)))
-                else:  # This is right on white and on black, and not far from it on others.
-                    draw(gdi_color(on_paper(ink)), MASK_PEN)
+                else:  # This is right on white, also where a reader has no such modes, and not far from it on others.
                     draw(gdi_color(multiplied(ink)), MERGE_PEN)
+                    draw(gdi_color(on_paper(ink)), MASK_PEN)
             return True
         visible = Area(box) & Area(self.surface)
         if visible.empty:

@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from math import cos, radians, sin
 
+from ..bidi import reorders
 from ..complex_text import has_complex
 from ..constants import ETO_RTLREADING, TA_BASELINE
 from ..font import FontFace
@@ -12,6 +13,7 @@ from ..raster import RasterContext
 from ..text import FontCollection
 
 SPACES = " \t\u3000"
+NO_CHARACTER = "\uffff"
 HIGHEST = 256  # The tallest font that words are laid out in here.
 
 
@@ -41,10 +43,17 @@ class Shaper:
         backward: bool,
     ) -> bool:
         """Whether text at a place, with a width for each character, has these glyphs at about these places."""
+        if NO_CHARACTER in text:
+            return False
         glyphs = [glyph for glyph in glyphs if glyph[0] in face.ink_spans]
-        if not (backward or self.fonts.symbolic(face) or has_complex(text, face, True)):
-            found = (face.cmap.get(ord(character), 0) for character in text)
-            return sorted(index for index in found if index in face.ink_spans) == sorted(index for index, *_ in glyphs)
+        # GDI turns to other fonts for what a face lacks, and has ways of its own with controls and symbols.
+        indices = [face.cmap.get(ord(character), 0) for character in text]
+        controls = any(character < " " or "\x7f" <= character <= "\x9f" for character in text)
+        special = controls or self.fonts.symbolic(face) or reorders(text, False) or has_complex(text, face, True)
+        if all(indices) and not (backward or special):
+            return sorted(index for index in indices if index in face.ink_spans) == sorted(
+                index for index, *_ in glyphs
+            )
         angle, scale = radians(request.escapement / 10), min(1, HIGHEST / max(1, abs(request.height)))
         across, down = cos(angle) * scale, -sin(angle) * scale
         own = sorted(

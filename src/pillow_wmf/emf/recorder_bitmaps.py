@@ -28,6 +28,7 @@ from .dib import (
     source_rectangle,
     transferred_part,
     with_every_colour,
+    without_masks,
 )
 from .recorder_base import from_wmf
 from .recorder_bounds import box_around, clipped_box, pixels_between, wrapped_point
@@ -199,6 +200,8 @@ class Bitmaps(Regions):
             values |= fields
             if block is None:
                 records = []  # It counts as drawn, but isn't recorded.
+            elif cls is bitmaps.AlphaBlend and extra["blend"] >> 24 == 1 and not self._as_windows:
+                block = without_masks(*block)
             blocks = (block, mask)
         elif mask is not None:  # MaskBlt keeps it, and the place of the source that it doesn't read.
             place = "src_x", "src_y", *bitmaps.SOURCE_XFORM
@@ -224,7 +227,7 @@ class Bitmaps(Regions):
             if clipped_box(state, self._transfer_bounds(state, *place)) is None:
                 return
             if (*source, a.get("src_width", place[2]), a.get("src_height", place[3])) != place:
-                copied = self.ground and self.ground.copied(a)
+                copied = self.ground and self.ground.copied(a, state.mapping.fineness)
                 if copied is None:
                     raise UnsupportedOperation("What this copies of the picture itself is too large, or isn't known")
                 self._record_dib_stretch_blt(copied, state, records)
@@ -370,6 +373,8 @@ class Bitmaps(Regions):
             mapping,
             mode=MM_ANISOTROPIC,
             window_extent=window,
+            window_origin=mapping.origin,
+            fineness=1,
             viewport_extent=viewport,
             viewport_origin=origin,
             surface_width=rounded(mapping.surface_width * scales[0]),

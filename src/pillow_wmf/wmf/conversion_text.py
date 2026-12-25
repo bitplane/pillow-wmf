@@ -29,6 +29,7 @@ from ..constants import (
     WINDING,
 )
 from ..emf.text import ExtTextOutRecord
+from ..emf.text_fitting import distances, fitted_advances
 from ..gdi import Call, UnsupportedOperation
 from ..mapping import Mapping, round_half_away
 from ..objects import GlyphIndices, UnicodeText
@@ -36,7 +37,7 @@ from ..raster import RasterContext
 from ..text_layout import TextLayout
 from ..text_preparation import TurnedRectangle
 from . import fixed, variable
-from .conversion_letters import DRIFT, Letters, Run, clip_to, codepage, pen, whole_point
+from .conversion_letters import DRIFT, Letters, Run, bare, clip_to, codepage, pen, whole_point
 from .conversion_reach import COARSE, LEAST, MOST, reached
 from .conversion_units import LARGEST_CLIP
 from .similar_characters import similar_characters
@@ -133,13 +134,9 @@ class Texts:
             polygons = self.letters.of_text(a | {"x": x, "y": y}, layout)
             coarser = not lost and self.dc.units.fineness > COARSE
             if polygons is not None and not (coarser and self._in_picture(polygons)):
-                with self._ground(a, options, rectangle) as (options, box):
-                    self._draw_outlines(polygons, layout, options, box)
-                if moved:
-                    self.dc.position = None
-                    self.dc.state.text_ended(layout.position, layout.fixed_position)
+                self._outlined(a, layout, polygons, options, rectangle)
                 return
-            if lost and layout is not None:
+            if (lost or self.dc.units.fineness == 1) and layout is not None:
                 self._pictured(layout, moved)
                 return
         for reason in lost:
@@ -166,23 +163,45 @@ class Texts:
             rotated = self.dc.mapping.rotated or self.dc.places.warped
             if lacked or spaced or rotated or self._strays(a, layout, form):
                 steps = measured
+                if layout is not None and self.dc.units.fineness == 1 and not self._reached(x, y, steps, form):
+                    self._pictured(layout, moved)
+                    return
+        placed = a | {"x": x, "y": y}
+        runs, apart, rest = (), (), layout
+        if lacked:
+            found = self._apart(placed, lacked, steps, form, along, layout)
+            if found is None:
+                self._pictured(layout, moved)
+                return
+            runs, glyphs = found
+            apart = {place for run in runs for place in range(run.start, run.end)}
+            if layout is not None:
+                kept = (glyph for place, glyph in enumerate(layout.glyphs) if place not in glyphs)
+                rest = replace(layout, glyphs=tuple(kept))
+        data, steps = self._encoded(text, steps, page, apart)
+        left, top = self.dc.places.at(x, y)
+        written = variable.ExtTextOut(left, top, data, options, None, self._spaced(x, y, steps, along, options))
+        strays = False
+        if layout is not None and not lost and _storable(form):
+            written, played = self._fitted(form, written, rest)
+            if written is None:  # A player has other letters for it.
+                polygons = self.letters.of_text(placed, layout)
+                if polygons is None:
+                    self._pictured(layout, moved)
+                else:
+                    self._outlined(a, layout, polygons, options, rectangle)
+                return
+            strays = self._background_strays(layout, played)
         with self._ground(a, options, rectangle) as (options, box):
-            runs, apart = (), ()
-            if lacked:
-                runs = self._apart(a | {"x": x, "y": y, "options": options}, lacked, steps, form, along)
-                apart = {place for run in runs for place in range(run.start, run.end)}
-            data, steps = self._encoded(text, steps, page, apart)
-            left, top = self.dc.places.at(x, y)
-            advances = self._spaced(x, y, steps, along, options)
-            written = variable.ExtTextOut(left, top, data, options, box, advances)
-            strays = layout is not None and self._background_strays(layout, form, written)
+            written = replace(written, options=options, rectangle=box)
             if strays:
                 with self._boxed(options, box):
                     self._draw_background(layout)
-                written = replace(written, options=options & ~ETO_OPAQUE)
+                clipped = options & ETO_CLIPPED
+                written = replace(written, options=options & ~ETO_OPAQUE, rectangle=box if clipped else None)
                 self.dc.write(fixed.SetBkMode(TRANSPARENT))
             self.dc.write(written)
-            if any(run.data or run.outlines for run in runs):
+            if runs:
                 self.letters.draw(runs, form, options, box)
             if strays:
                 self.dc.write(fixed.SetBkMode(OPAQUE))
@@ -192,6 +211,14 @@ class Texts:
                 self.dc.lose("Where the text ends is not known")
             else:
                 self.dc.state.text_ended(layout.position, layout.fixed_position)
+
+    def _outlined(self, a, layout, polygons, options, rectangle):
+        """Draw a text as these polygons, and leave the current position that it does."""
+        with self._ground(a, options, rectangle) as (options, box):
+            self._draw_outlines(polygons, layout, options, box)
+        if self.dc.state.text_state.alignment & TA_UPDATECP:
+            self.dc.position = None
+            self.dc.state.text_ended(layout.position, layout.fixed_position)
 
     def _pictured(self, layout, moved):
         """Hold a text as pixels that a WMF can't write, in a font that has no outlines."""
@@ -279,19 +306,52 @@ class Texts:
             if polygons:
                 self.letters.fill(polygons, self.dc.state.text_color, thin=True)
 
-    def _background_strays(self, layout, form, written):
-        """Whether the background that a player gives the written text lies elsewhere than that of its ``layout``."""
-        if not (layout.background and self.dc.state.opaque_background and _storable(form)):
+    def _background_strays(self, layout, played):
+        """Whether the background that a player gives the text lies elsewhere than that of its ``layout``."""
+        if not (layout.background and self.dc.state.opaque_background):
             return False
-        options = written.options & ~(ETO_OPAQUE | ETO_CLIPPED)
-        call = Call.unchecked(
-            "ext_text_out", x=written.x, y=written.y, text=written.text, options=options, advances=written.advances
-        )
-        placed = self._played(form, dict(call.arguments))
-        if len(placed.background or ()) != len(layout.background):
+        if len(played.background or ()) != len(layout.background):
             return True
-        corners = zip(sorted(placed.background), sorted(layout.background), strict=True)
+        corners = zip(sorted(played.background), sorted(layout.background), strict=True)
         return any(max(abs(x - left), abs(y - top)) > DRIFT for (x, y), (left, top) in corners)
+
+    def _fitted(self, form, written, layout, alignment=None):
+        """A text of the WMF with its letters where the ``layout`` has them, and how a player lays it out.
+
+        The text is None if a player has other letters for it, or can't have them there.
+        """
+        options = written.options & ~(ETO_OPAQUE | ETO_CLIPPED)
+        layouts = {}
+
+        def play(x, y, advances):
+            call = Call.unchecked("ext_text_out", x=x, y=y, text=written.text, options=options, advances=advances)
+            return self._played(form, dict(call.arguments), alignment)
+
+        def replay(advances):
+            layouts[advances] = play(written.x, written.y, advances)
+            return replace(layouts[advances], background=None)
+
+        layout = replace(layout, background=None)
+        advances = written.advances
+        if advances:
+            unit = 1 / float(max(self.dc.units.per_pixel))
+            advances, _ = fitted_advances(layout, replay, advances, unit, step=2 if options & ETO_PDY else 1)
+        else:
+            replay(advances)
+        played = layouts[advances]
+        if not layout.glyphs:
+            return replace(written, advances=advances), played
+        found = distances(layout, played)
+        if found is None:
+            return None, played
+        if _farthest(found) > DRIFT:  # All of them may lie beside their places.
+            middle = [(min(each) + max(each)) / 2 for each in zip(*found, strict=True)]
+            if _farthest([[value - by for value, by in zip(each, middle, strict=True)] for each in found]) > 2 * DRIFT:
+                return None, played
+            zero, moved = self.dc.units.exact((0, 0)), self.dc.units.exact(middle)
+            x, y = whole_point(at - to + by for at, to, by in zip((written.x, written.y), moved, zero, strict=True))
+            written, played = replace(written, x=x, y=y), play(x, y, advances)
+        return replace(written, advances=advances), played
 
     def _upward(self):
         page = self.dc.units.page
@@ -313,50 +373,82 @@ class Texts:
         # A font of letters stands in for one of symbols, and draws them.
         return [place for place, character in enumerate(text.text) if ord(character) >> 8 not in (0, 0xF0)]
 
-    def _apart(self, a, lacked, steps, form, along):
-        """The runs of a text that are drawn apart from it, as the code page of its font lacks letters in them."""
+    def _apart(self, a, lacked, steps, form, along, layout):
+        """The runs of a text that are drawn apart from it, as the code page of its font lacks letters in them.
+
+        The second result are the places of their glyphs in the ``layout``.
+        """
         text, options = a["text"].text, a["options"]
         pens = self.letters.pens(self._line(a["x"], a["y"], steps, along))
         reads_right = options & ETO_RTLREADING or self.dc.state.text_state.alignment & TA_RTLREADING
-        whole = not options & ETO_IGNORELANGUAGE and reorders(text, bool(reads_right))
-        runs = []
-        for run in [Run(0, len(text), None)] if whole else self.letters.runs(text, lacked, options):
+        whole = Run(0, len(text), None)
+        ordered = options & ETO_IGNORELANGUAGE or not reorders(text, bool(reads_right))
+        runs = self.letters.runs(text, lacked, options) if ordered else [whole]
+        if layout is None:
+            glyphs = [()] * len(runs)
+        elif (glyphs := self._glyphs_of(a, runs, layout)) is None:
+            runs, glyphs = [whole], [range(len(layout.glyphs))]
+        found, outlined = [], set()
+        for run, places in zip(runs, glyphs, strict=True):
             part = slice(run.start, run.end)
-            across, up = (sum(step[axis] for step in steps[: run.start]) for axis in (0, 1))
-            data, spread = b"", steps[part]
+            run = replace(run, text=text[part], place=pens[run.start])
             if run.charset is not None:
-                data, spread = self._encoded(UnicodeText(text[part]), spread, codepage(run.charset))
-            given = options
-            if run.charset is None and run.end - run.start == len(text) and self._reshaped(a, spread):
-                given |= ETO_PDY
-            advances = self._spaced(a["x"] + across, a["y"] - up, spread, along, given)
-            run = replace(run, text=text[part], place=pens[run.start], data=data, advances=advances)
-            if (run := self.letters.prepared(run, form, given)) is not None:
-                runs.append(run)
-        return runs
+                data, spread = self._encoded(UnicodeText(run.text), steps[part], codepage(run.charset))
+                if places and not self.letters.covers(run.charset):
+                    run = replace(run, place=self.dc.units.exact(pen(layout.glyphs[places[0]])), based=True)
+                start = a["x"] + sum(across for across, _ in steps[: run.start])
+                run = replace(run, data=data, advances=self._spaced(start, a["y"], spread, along, options))
+                if (fitted := self._fitted_run(run, form, options, layout, places)) is not None:
+                    found.append(fitted)
+                    continue
+            found.append(replace(run, charset=None))
+            outlined.update(places)
+        if outlined:
+            lines = options & ETO_PDY and layout.decorations  # Each letter has its own then, and a blank none.
+            if lines:
+                found, outlined = [whole], set(range(len(layout.glyphs)))
+            outlines = self.letters.of_text(a, layout, None if lines else outlined)
+            if outlines is None:
+                return None
+            found[0] = replace(found[0], outlines=found[0].outlines + outlines)
+            if lines:
+                return found, outlined
+        return found, {place for places in glyphs for place in places}
 
-    def _reshaped(self, a, steps):
-        """Whether letters without advances get other glyphs with them, but not with advances in both directions."""
-        if a["advances"] or not steps:
-            return False
+    def _glyphs_of(self, a, runs, layout):
+        """The places of the glyphs that each of these runs has in the layout of a text, or None if that isn't known."""
+        text, size = a["text"].text, 2 if a["options"] & ETO_PDY else 1
+        ends = {0: 0, len(text): len(layout.glyphs)}
+        for end in {end for run in runs for end in (run.start, run.end)} - ends.keys():
+            part = a | {"text": UnicodeText(text[:end]), "advances": a["advances"][: end * size], "rectangle": None}
+            part["options"] &= ~(ETO_OPAQUE | ETO_CLIPPED)
+            glyphs = self.dc.prepare_text(part)[0].glyphs
+            if _indexes(glyphs) != _indexes(layout.glyphs[: len(glyphs)]):
+                return None
+            ends[end] = len(glyphs)
+        return [range(ends[run.start], ends[run.end]) for run in runs]
 
-        def glyphs(options, advances):
-            layout, _ = self.dc.prepare_text(a | {"options": options, "advances": advances, "rectangle": None})
-            return [glyph.index for _, _, glyph in layout.glyphs]
-
-        options = a["options"] & ~(ETO_OPAQUE | ETO_CLIPPED)
-        pairs = tuple(value for step in steps for value in step)
-        try:
-            alone = glyphs(options, ())
-            return alone != glyphs(options, pairs[::2]) and alone == glyphs(options | ETO_PDY, pairs)
-        except UnsupportedOperation:
-            return False
+    def _fitted_run(self, run, form, options, layout, places):
+        """A run with its letters where the layout has them, or None if those of its font are others."""
+        font = bare(form, options, charset=run.charset)
+        if layout is None or not _storable(font):
+            return run
+        written = variable.ExtTextOut(*whole_point(run.place), run.data, options, None, run.advances)
+        wanted = TextLayout(glyphs=layout.glyphs[places.start : places.stop])
+        written, _ = self._fitted(font, written, wanted, self.letters.alignment(run))
+        if written is None:
+            return None
+        if (written.x, written.y) != whole_point(run.place):
+            run = replace(run, place=(written.x, written.y))
+        return replace(run, advances=written.advances)
 
     def _line(self, x, y, steps, along):
         """Where each letter of a line would start if that started at this point, and where it would end."""
         sums = [(0, 0), *accumulate(steps, lambda sums, step: (sums[0] + step[0], sums[1] + step[1]))]
         if along is None:
-            return [self.dc.places.at(x + across, y - up) for across, up in sums]
+            # The line rises on the device, whichever way the page counts.
+            sign = 1 if self.dc.mapping.device_world[3] < 0 else -1
+            return [self.dc.places.at(x + across, y + sign * up) for across, up in sums]
         (left, top), length = self.dc.places.at(x, y), hypot(*along)
         (right, down), (wide, high) = along, map(float, self.dc.units.per_pixel)
         if self._upward():
@@ -392,7 +484,7 @@ class Texts:
             for ours, theirs in zip(placed.glyphs, layout.glyphs, strict=True)
         )
 
-    def _played(self, form, a):
+    def _played(self, form, a, alignment=None):
         """The layout of a text of the WMF with this font."""
         page = self.dc.units.page or Mapping(
             window_extent=(self.dc.units.fineness,) * 2, viewport_extent=(1, 1), device=self.dc.units.device
@@ -402,7 +494,7 @@ class Texts:
         context = RasterContext.measuring(state, fonts=self.dc.fonts)
         context.set_text_character_extra(0)
         context.select_object(context.create_font(form))
-        context.set_text_alignment(state.text_state.alignment & ~TA_UPDATECP)
+        context.set_text_alignment(state.text_state.alignment & ~TA_UPDATECP if alignment is None else alignment)
         return context.prepare_text(a | {"rectangle": None}, cutting=False)[0]
 
     def _spaced(self, x, y, steps, along, options):
@@ -445,13 +537,18 @@ class Texts:
 
     def _advances(self, x, y, steps, *, single):
         """The advances in the units of the WMF, so that each character starts where it would."""
-        places = [self.dc.places.at(x, y)]
-        for across, up in steps:
-            x, y = x + across, y - up
-            places.append(self.dc.places.at(x, y))
-        up = 1 if self._upward() else -1  # A rise is up on any page.
+        places = self._line(x, y, steps, None)
+        up = 1 if self._upward() else -1
         rounded = [value for start, end in pairwise(places) for value in (end[0] - start[0], (end[1] - start[1]) * up)]
         return tuple(rounded[::2] if single else rounded)
+
+
+def _indexes(glyphs):
+    return [glyph.index for *_, glyph in glyphs]
+
+
+def _farthest(distances):
+    return max((max(map(abs, each)) for each in distances), default=0)
 
 
 def _storable(form):

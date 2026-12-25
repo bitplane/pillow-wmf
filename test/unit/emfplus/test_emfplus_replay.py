@@ -8,7 +8,7 @@ import pytest
 from PIL import Image, ImageOps
 from test_emfplus_recorder import RECORDINGS, objects, read, recorded, without_slots
 
-from pillow_wmf import Metafile, UnsupportedOperation, emf, play
+from pillow_wmf import Metafile, UnsupportedOperation, emf, play, render
 from pillow_wmf.emf import fixed as gdi
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.system import CreateColorSpace
@@ -494,3 +494,20 @@ def test_a_clear_in_a_rectangle_reaches_all_of_it(moved):
         recorder.begin_container()
     play(file, recorder, rect=(50, 60, 100, 120))
     assert recorder.bounds == ((60, 65, 109, 124) if moved else (50, 60, 99, 119))
+
+
+def test_a_copy_of_an_emf_has_its_picture_in_the_same_frame():
+    gdi_file = emf.Recorder(device=DEVICE)
+    gdi_file.select_object(gdi_file.create_brush(0, 0x3366CC, 0))
+    gdi_file.rectangle(100, 60, 200, 90)
+    file = gdi_file.metafile()
+    assert min(file.header.frame[:2]) > 0
+    recorder = recorder_like(file)
+    play(file, recorder)
+    copy = Metafile.from_bytes(recorder.to_bytes())
+    pictures = [render(each.to_bytes(), (300, 90)).convert("RGB") for each in (file, copy)]
+    assert pictures[1].getpixel((150, 45)) == pictures[0].getpixel((150, 45)) == (0xCC, 0x66, 0x33)
+    # In a file with another frame it is at the origin, like any picture without a place.
+    recorder = recorder_like(file, frame=FRAME)
+    play(file, recorder)
+    assert recorder.bounds[:2] <= (1, 1)

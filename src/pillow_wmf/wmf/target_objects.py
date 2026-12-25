@@ -95,7 +95,8 @@ class Objects(RasterContext):
         try:
             if isinstance(record, self.unwritten):
                 return False
-            if not self.as_windows and self._state.rop2 == R2_NOP and isinstance(record, ROP2_RECORDS):
+            nothing = self._state.rop2 == R2_NOP and not self._own_objects  # Which come with an operation of their own.
+            if not self.as_windows and nothing and isinstance(record, ROP2_RECORDS):
                 return False
             record.to_bytes()
             if isinstance(record, PEN_RECORDS) and not self.as_windows:
@@ -162,7 +163,8 @@ class Objects(RasterContext):
 
     def _moved(self, brush, *, opaque):
         """A record for a brush with its pattern moved to its origin, or None if it is the same without that."""
-        if not any(self._state.brush_origin) or brush.style in (BS_SOLID, BS_NULL) or not brush.realizable:
+        indexed = self._indexed(brush.pattern)
+        if not (indexed or any(self._state.brush_origin)) or brush.style in (BS_SOLID, BS_NULL) or not brush.realizable:
             return None
         width, height = (8, 8) if brush.pattern is None else (brush.pattern.width, brush.pattern.height)
         if width * height > self.max_bitmap_pixels:
@@ -172,7 +174,7 @@ class Objects(RasterContext):
         color_at = self._painter().brush_color_at
         here = [color_at(*place, brush, opaque=opaque) for place in places]
         x, y = self._state.brush_origin
-        if here == [color_at(across + x, down + y, brush, opaque=opaque) for across, down in places]:
+        if not indexed and here == [color_at(across + x, down + y, brush, opaque=opaque) for across, down in places]:
             return None
         if None in here:
             self._pictured = True  # No brush of a WMF has a pattern of some pixels only.
@@ -181,10 +183,13 @@ class Objects(RasterContext):
         return self._dib_brush(BS_DIBPATTERN, compact(pixels), 0)
 
     def _show(self, handle, record):
-        self.write(fixed.SelectObject(self._slot_for(handle, record)))
+        if (slot := self._slot_for(handle, record)) is not None:
+            self.write(fixed.SelectObject(slot))
 
     def _slot_for(self, handle, record):
         """The slot of what stands for an object at the moment."""
+        if handle is not None and handle.kind == "brush" and record == self._first.get(handle):
+            return self.slots[handle]
         slot = self.slots.get((handle, record))
         return self.slots.make((handle, record), record) if slot is None else slot
 
@@ -292,13 +297,23 @@ class Objects(RasterContext):
         if not (prepared.realizable or self.as_windows):
             self._made(result, prepared, fixed.CreateBrushIndirect(BS_NULL, 0, 0))  # It paints nothing.
             return
-        self._made(result, prepared, self._dib_brush(a["style"], a["bitmap"], a["color_usage"]))
+        record = self._dib_brush(a["style"], a["bitmap"], a["color_usage"])
+        if self._indexed(prepared.pattern):
+            self._first[result] = record
+        self._made(result, prepared, record)
 
     def _dib_brush(self, style, bitmap, usage):
         layout = read_pattern_dib(bitmap, color_usage=usage)
-        if layout.depth in (16, 32):
+        if self._indexed(layout) and style != BS_PATTERN:
+            # Other readers take the indices for colours, and LibreOffice then draws nothing of the whole file.
+            bitmap, usage = compact(layout.with_palette(self._state.palette.colors()).decode()), 0
+        elif layout.depth in (16, 32):
             bitmap, usage = encode_dib24(layout.decode()), 0
         return variable.DibCreatePatternBrush(style, usage, bitmap)
+
+    def _indexed(self, pattern):
+        """Whether the colours of a pattern are those that the palette has when it is drawn."""
+        return not self.as_windows and getattr(pattern, "color_usage", 0) == DIB_PAL_COLORS and pattern.depth <= 8
 
     def _apply_create_pattern_brush(self, call, prepared, result):
         if self.as_windows:
