@@ -68,11 +68,6 @@ REFUSALS = {
     ("emfplus/image_records.py", "ImagePainter.pixels", "{}"): WRAPPED,
     (
         "emfplus/dual.py",
-        "Fallback._characters",
-        "No GDI records for a dual file yet: glyphs that are not those of single characters",
-    ): "#699",
-    (
-        "emfplus/dual.py",
         "Fallback._masked",
         "No GDI records for a dual file yet: transparent colours in a metafile drawn as an image",
     ): "#699",
@@ -117,9 +112,6 @@ REFUSALS = {
         "Fallback._stroke",
         "No GDI records for a dual file yet: a thin line that covers no area",
     ): "#699",
-    ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: mirrored text"): "#699",
-    ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: text from right to left"): "#699",
-    ("emfplus/dual.py", "Fallback._run", "No GDI records for a dual file yet: vertical text"): "#699",
     (
         "emfplus/dual.py",
         "_Program._replace",
@@ -137,6 +129,11 @@ REFUSALS = {
         "No GDI records for a dual file yet: an EMF+ record {} that GDI+ refuses",
     ): "#699",
     ("emfplus/dual.py", "_text_color", "No GDI records for a dual file yet: text with a {}"): "#699",
+    (
+        "emfplus/dual.py",
+        "Fallback._run",
+        "No GDI records for a dual file yet: text in a font with a name of over 31 characters",
+    ): "#699",
     ("emfplus/dual.py", "Fallback._paint", "No GDI records for a dual file yet: a brush that paints nothing"): "#699",
     ("emfplus/dual.py", "Fallback.draw", "No GDI records for a dual file yet: EMF+ {}"): "#699",
     (

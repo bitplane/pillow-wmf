@@ -625,6 +625,39 @@ def string(
     gp("DrawString", g, string, -1, font, floats(box or at), layout, ink)
 
 
+SHAPED = {
+    "Pillow WMF Devanagari": "\u0915\u0915\u094d\u0924\u093f\u0915",
+    "Pillow WMF Arabic": "\u0628\u0647\u0644\u0627 A",
+    "Pillow WMF Hebrew": "\u05d0(\u05d1\u05d2)B",
+    "Pillow WMF Kerning": "Affi ff",
+    "Pillow WMF Upright": "\u3042A\u4e00\u30fc",
+}
+case(
+    "text-shaped",
+    *(
+        {"family": family, "string": string, "size": 20.0, **more}
+        for family, string in SHAPED.items()
+        for more in (
+            {},
+            {"turn": 30.0},
+            {"turn": 90.0},
+            {"scale": (-1.0, 1.0)},
+            {"scale": (1.0, -1.0)},
+            {"scale": (-1.0, 1.0), "turn": 30.0},
+            {"flags": 2},
+            {"flags": 3},
+            {"flags": 1},
+            {"flags": 2, "turn": 30.0},
+            {"flags": 2, "turn": 90.0},
+            {"flags": 2, "scale": (-1.0, 1.0)},
+            {"flags": 2, "scale": (1.0, -1.0)},
+            {"flags": 1, "scale": (-1.0, 1.0)},
+            {"hint": 4},
+        )
+    ),
+)(string)
+
+
 @case(
     "glyphs",
     {"options": 1},
