@@ -50,6 +50,7 @@ class Target(Figures, Regions):
         self._ended = False  # What a comment held has just been played.
         self.unwritten = ()  # Kinds of records that Windows leaves out here.
         self.nested = 0  # How many metafiles within one another play at the moment.
+        self._reset_clips = {}  # Those that took the place of a clip, but have none, by their identity.
         self._outer_clips = []  # The meta regions of metafiles within the EMF, as they start.
         self._outer_stretch = self._outer_origin = None  # Of the transform that the last of them starts in.
         self.device_bits = False  # The bitmap comes from SetDIBitsToDevice.

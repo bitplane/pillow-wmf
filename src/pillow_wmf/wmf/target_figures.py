@@ -111,8 +111,11 @@ class Figures(Objects):
     # Lines and figures
 
     def _places(self, points, **how):
-        """Where the points of a figure go. One that GDI can't convert takes numbers of the point before it."""
-        if self.mapping.converts(points):
+        """Where the points of a figure go. One that GDI can't convert takes numbers of the point before it.
+
+        Windows writes no figure that has one.
+        """
+        if self.as_windows or self.mapping.converts(points):
             return self.places.all(points)
         return tuple(map(self.places.whole, self._mapped_path(points, **how)))
 

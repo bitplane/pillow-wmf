@@ -3,7 +3,7 @@
 from dataclasses import replace
 from fractions import Fraction
 
-from ..clip import ClipRegion, RegionMask
+from ..clip import MOST_ROWS, ClipRegion, PolygonRegion, RegionMask
 from ..constants import BS_SOLID, RGN_AND, RGN_DIFF
 from ..mapping import round_half_away
 from ..palette import colorref
@@ -11,7 +11,7 @@ from ..raster import RasterContext
 from . import fixed, variable
 from .adapters import region_record
 from .bindings import RECORDS
-from .conversion_reach import low_word
+from .conversion_reach import LEAST, MOST, low_word
 from .conversion_units import LARGEST_CLIP
 from .recorder import _region
 from .target_objects import Objects
@@ -106,6 +106,10 @@ class Regions(Objects):
             self.note_clip_edges(corners)
         RasterContext._apply_intersect_clip_rect(self, call, prepared, result)
         if self._state.clip is not clip:
+            if self.as_windows and clip.mask is None and call.name == "intersect_clip_rect":
+                left, top, right, bottom = self._state.clip.mask.bounds
+                if max(left, top) >= MOST or min(right, bottom) <= LEAST:
+                    self._state.clip = clip.select(RegionMask())  # There is nothing to clip that far away.
             if self.fine_clips is not None and corners:
                 corners = [tuple(value * self.units.fineness >> 4 for value in corner) for corner in corners]
                 mode = RGN_AND if call.name == "intersect_clip_rect" else RGN_DIFF
@@ -114,8 +118,17 @@ class Regions(Objects):
 
     _apply_exclude_clip_rect = _apply_intersect_clip_rect
 
+    def _prepare_create_region(self, a):
+        region = super()._prepare_create_region(a)
+        if self.as_windows and isinstance(region, PolygonRegion) and region.bounds[3] - region.bounds[1] > MOST_ROWS:
+            return None  # Also of an outline that drawing could still make a region of.
+        return region
+
     def _apply_ext_select_clip_region(self, call, prepared, result):
+        before = self._state.clip
         super()._apply_ext_select_clip_region(call, prepared, result)
+        if self._state.clip.mask is None and (before.mask is not None or id(before) in self._reset_clips):
+            self._reset_clips[id(self._state.clip)] = self._state.clip
         if call.kwargs["region"] is not None:
             self.write_clip()
         elif not self.as_windows:
@@ -126,6 +139,13 @@ class Regions(Objects):
 
     def _apply_select_clip_path(self, call, prepared, result):
         clip, figures = self._state.clip, ()
+        if self.as_windows and call.kwargs["mode"] == RGN_AND and id(clip) in self._reset_clips:
+            # Windows has the path within a clip that was taken away as an empty one.
+            super()._apply_select_clip_path(call, prepared, result)
+            if self._state.clip is not clip:
+                self._state.clip = clip.select(RegionMask())
+                self.write_clip()
+            return
         if self.units.fineness > 1 and self._completed_path():
             figures = self._state.path_figures(close=True)
             for figure in figures:

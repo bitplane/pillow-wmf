@@ -2123,5 +2123,31 @@
     "emf-text-widths-styles": "d235c6364f66",
     "emf-text-raster-turned-twice": "7388759882a9",
     "emf-text-metric-pages-unit": "eaa24ee4aaca"
+  },
+  "limits": {
+    "world-along+20-size-4": "09f691874bc2",
+    "world-down-20-size-1": "09f691874bc2",
+    "world-along+26-size-4": "09f691874bc2",
+    "world-down-26-size-1": "09f691874bc2",
+    "world-along+27-size-4": "09f691874bc2",
+    "world-down-27-size-1": "09f691874bc2",
+    "world-along+28-size-4": "09f691874bc2",
+    "world-down-28-size-1": "09f691874bc2",
+    "clip-turned-right+2^15": "198da4d84b48",
+    "clip-far+2^15": "4679aa512c50",
+    "clip-within-left-2^15": "61460e476f79",
+    "clip-far-2^15": "a67dfe98bdcc",
+    "clip-far+2^16": "4679aa512c50",
+    "clip-far-2^16": "4679aa512c50",
+    "clip-turned-right+2^26": "d91f5a8cb174",
+    "path-plain-after-reset-1": "bae2e031505d",
+    "path-plain-after-reset-5": "48c75930cf03",
+    "path-plain-after-saved-reset-1": "098a829b5d43",
+    "path-plain-after-two-resets-1": "098a829b5d43",
+    "path-plain-moved-after-reset-1": "451c09ce14c0",
+    "path-plain-moved-after-saved-reset-1": "e41f84f608dd",
+    "path-plain-moved-after-two-resets-1": "e41f84f608dd",
+    "path-fine-after-two-resets-1": "098a829b5d43",
+    "path-fine-after-two-resets-5": "5c3b5573c877"
   }
 }
