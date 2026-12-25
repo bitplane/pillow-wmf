@@ -6,12 +6,15 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from fontTools.ttLib import TTFont, newTable
+from fontTools.ttLib import TTCollection, TTFont, newTable
 from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+from fontTools.ttLib.tables._n_a_m_e import makeName, table__n_a_m_e
 from fontTools.ttLib.tables.DefaultTable import DefaultTable
 
 from pillow_wmf import Font, FontFace, SystemFontCollection
 from pillow_wmf import font_tables as tables
+from pillow_wmf.binary import FormatError
+from pillow_wmf.font_tables import reading_font
 from pillow_wmf.system_fonts import Coverage
 
 FONTS = Path(__file__).parents[1] / "fonts"
@@ -41,13 +44,17 @@ def test_numbers_stand_for_names(path):
 CLASSES = ("usWeightClass", "usWidthClass", "sFamilyClass", "fsSelection")
 
 
-def listed(file):
+def listed(file, index=0):
     """What a listed font says of its names and classes, and what fontTools reads in full."""
-    with tables.ListedFont(file, 0) as lean, TTFont(file, fontNumber=0) as full:
+    with tables.ListedFont.read(file, index) as lean, TTFont(file, fontNumber=index) as full:
+        tags = list(full.reader.tables)
         for font in lean, full:
             kept = [name for name in font["name"].names if name.nameID in tables.ListedFont.NAMES]
             records = [(n.nameID, n.platformID, n.platEncID, n.langID, n.toBytes()) for n in kept]
-            yield records, [getattr(font["OS/2"], name) for name in CLASSES], sorted(set(font.keys()) - {"GlyphOrder"})
+            names = [font["name"].getDebugName(number) for number in sorted(tables.ListedFont.NAMES)]
+            names += [name.toUnicode(errors="replace") for name in kept]
+            classes = [getattr(font["OS/2"], name) for name in CLASSES]
+            yield records, names, classes, [tag in font for tag in (*tags, "none")]
 
 
 @pytest.mark.parametrize("path", OUTLINES, ids=lambda path: path.name)
@@ -55,6 +62,50 @@ def test_a_listed_font_has_the_names_and_classes_of_the_whole(path):
     with path.open("rb") as file:
         lean, full = listed(file)
     assert lean == full
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        (3, 1, "Déjà \U0001f600".encode("utf-16-be")),
+        (3, 1, b"\0A\0B\0"),
+        (3, 1, b"\0\0\0A\0\0\0B"),
+        (3, 1, b"\xd8\0\0A"),
+        (3, 3, "中".encode("gb2312")),
+        (3, 1, b""),
+        (1, 0, b"\x8eA"),
+        (0, 3, b"\0A"),
+    ),
+)
+def test_a_listed_name_reads_as_fonttools_reads_it(name):
+    platform, encoding, data = name
+    whole = makeName(data, 1, platform, encoding, 0x409)
+    listed = tables.ListedName(data, 1, platform, encoding, 0x409)
+    assert listed.toUnicode("replace") == whole.toUnicode("replace")
+    names = table__n_a_m_e()
+    names.names = [whole]
+    assert tables.ListedNames([listed]).getDebugName(1) == names.getDebugName(1)
+
+
+def test_a_cut_off_table_is_not_listed_from_what_is_left():
+    data = (FONTS / "layout.ttf").read_bytes()
+    with TTFont(BytesIO(data)) as font:
+        end = max(font.reader.tables[tag].offset for tag in ("name", "OS/2", "post"))
+    with pytest.raises(FormatError), reading_font(), tables.ListedFont.read(BytesIO(data[: end + 4]), 0) as font:
+        font["name"], font["OS/2"], tables.post_header(font)
+
+
+def test_the_fonts_of_a_collection_are_listed_one_by_one():
+    collection, out = TTCollection(), BytesIO()
+    collection.fonts = [TTFont(FONTS / name) for name in ("words-black.ttf", "layout.ttf")]
+    collection.save(out)
+    names = []
+    for index in range(2):
+        assert isinstance(tables.ListedFont.read(out, index), tables.ListedFont)
+        lean, full = listed(out, index)
+        assert lean == full
+        names.append(lean[1])
+    assert names[0] != names[1]
 
 
 @pytest.mark.parametrize("flavor", ("woff", "gap before the names"))
