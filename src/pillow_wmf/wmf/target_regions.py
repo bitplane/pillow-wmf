@@ -102,7 +102,7 @@ class Regions(Objects):
         clip, a = self._state.clip, call.kwargs
         corners = None
         if self.units.fineness > 1 and not self.mapping.rotated:
-            corners = self.mapping.fixed_points(((a["left"], a["top"]), (a["right"], a["bottom"])))
+            corners = self._corners(a)
             self.note_clip_edges(corners)
         RasterContext._apply_intersect_clip_rect(self, call, prepared, result)
         if self._state.clip is not clip:

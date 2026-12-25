@@ -112,12 +112,12 @@ def _repeated(levels: Sequence[Sequence[int]], size: tuple[int, int], start: tup
     return Image.frombytes("L", size, b"".join(lines[y % count] for y in range(height)))
 
 
-def color_bitmap(rows: Rows, *, image: bool = False, compact: bool = False, exact: bool = False) -> BitmapData:
+def color_bitmap(rows: Rows, *, image: bool = False, exact: bool = False) -> BitmapData:
     """The colours of pixels, with a palette if there are few of them, and as runs if those are smaller.
 
     With ``exact`` many colours are kept as they are.
     """
-    return bitmap_of(colors_of(rows, image=image), image=image, compact=compact, exact=exact)
+    return bitmap_of(colors_of(rows, image=image), image=image, exact=exact)
 
 
 def masked_bitmaps(
@@ -125,16 +125,13 @@ def masked_bitmaps(
     *,
     image: bool = False,
     start: tuple[int, int] = (0, 0),
-    compact: bool = False,
     exact: bool = False,
 ) -> tuple[BitmapData, BitmapData]:
     """Where to paint pixels that are not opaque, in white, and their colours, with white where not to.
 
     The dither begins at its column and row ``start``. With ``exact`` many colours are kept as they are.
     """
-    return masks_of(
-        colors_of(rows, image=image), alpha_image(rows), image=image, start=start, compact=compact, exact=exact
-    )
+    return masks_of(colors_of(rows, image=image), alpha_image(rows), image=image, start=start, exact=exact)
 
 
 def masks_of(

@@ -78,6 +78,10 @@ class Objects(RasterContext):
 
     # Writing
 
+    def _corners(self, a):
+        """Two corners of the box that a call has, in sixteenths of a pixel."""
+        return self.mapping.fixed_points(((a["left"], a["top"]), (a["right"], a["bottom"])))
+
     def write(self, record):
         """Add a record. Windows leaves out what is too far away for one."""
         try:
@@ -348,11 +352,14 @@ class Objects(RasterContext):
         if index in self.slots:
             return self.slots[index]
         if index == 15 and fixed.SelectPalette not in self.unwritten:
-            record = variable.CreatePalette(Palette(entries=self._default_palette.entries))
+            record = self._default_palette_record()
         else:
             stretch = self._outer_stretch if self.unwritten else self.places.stretch if self.as_windows else (1, 1)
             record = stock_record(index, self.units, stretch, as_windows=self.as_windows)
         return None if record is None else self.slots.make(index, record)
+
+    def _default_palette_record(self):
+        return variable.CreatePalette(Palette(entries=self._default_palette.entries))
 
     def _slot_of(self, handle):
         return self._stock_slot(self._stock[handle]) if handle in self._stock else self.slots.get(handle)
@@ -396,7 +403,7 @@ class Objects(RasterContext):
             return False
         before, self._palette = self._palette, key
         if key is None:
-            slot = self.slots.make(15, variable.CreatePalette(Palette(entries=self._default_palette.entries)))
+            slot = self.slots.make(15, self._default_palette_record())
         elif key in self.slots:
             slot = self.slots[key]
         else:

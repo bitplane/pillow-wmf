@@ -34,10 +34,17 @@ from ..raster import RasterContext
 from ..text_layout import TextLayout
 from ..text_preparation import TurnedRectangle
 from . import fixed, variable
-from .conversion_letters import DRIFT, Letters, codepage, pen, whole_point
+from .conversion_letters import DRIFT, Letters, clip_to, codepage, pen, whole_point
 from .conversion_reach import COARSE, LEAST, MOST, reached
 from .conversion_units import LARGEST_CLIP
 from .similar_characters import similar_characters
+
+
+def _steps(advances, options):
+    """How far the text goes on after each letter, across and up."""
+    if options & ETO_PDY:
+        return list(zip(advances[::2], advances[1::2], strict=False))
+    return [(advance, 0) for advance in advances]
 
 
 class Texts:
@@ -62,9 +69,7 @@ class Texts:
                 given = struct.unpack(f"<{count}i", record.to_bytes()[: 4 * count].ljust(4 * count, b"\0"))
         else:
             options &= ~ETO_IGNORELANGUAGE  # It is only for what draws a PolyTextOut.
-        steps = [(advance, 0) for advance in given]
-        if options & ETO_PDY:
-            steps = list(zip(given[::2], given[1::2], strict=False))
+        steps = _steps(given, options)
         data, steps = self._encoded(text, steps, self._page())
         x, y = a["x"], a["y"]
         moved = self.dc.state.text_state.alignment & TA_UPDATECP
@@ -76,8 +81,7 @@ class Texts:
             x, y = self.dc.mapping.text_end(self.dc._start_point())
         rectangle = None
         if a["rectangle"] is not None and options & (ETO_OPAQUE | ETO_CLIPPED):
-            left, top, right, bottom = a["rectangle"]
-            rectangle = *self.dc.places.at(left, top), *self.dc.places.at(right, bottom)
+            rectangle = self._box(a["rectangle"])
         if options & ETO_PDY:  # Windows takes the numbers one by one from the pairs.
             steps = [(value, 0) for step in steps for value in step][: len(steps)]
         by_letter = self.dc.mapping.rotated and steps
@@ -112,9 +116,7 @@ class Texts:
             rectangle = a["rectangle"]
         if layout == TextLayout() and rectangle is None:
             return  # GDI can't make the font or fails otherwise.
-        steps = [(advance, 0) for advance in a["advances"]]
-        if options & ETO_PDY:
-            steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
+        steps = _steps(a["advances"], options)
         if steps and state.character_extra:
             extra = self._extra(steps)
             steps = [(across + extra, up) for across, up in steps]
@@ -176,6 +178,10 @@ class Texts:
             else:
                 self.dc.state.text_ended(layout.position, layout.fixed_position)
 
+    def _box(self, rectangle):
+        left, top, right, bottom = rectangle
+        return *self.dc.places.at(left, top), *self.dc.places.at(right, bottom)
+
     def _start(self, a):
         """The logical point where a text starts that goes on from the current position. It may be a broken one."""
         mapping = self.dc.mapping
@@ -206,9 +212,9 @@ class Texts:
                     dc.write_clip(dc.state.clip.combine(outline, RGN_AND, LARGEST_CLIP))
                 options &= ~(ETO_OPAQUE | ETO_CLIPPED)
             else:
-                left, top, right, bottom = a["rectangle"]
-                box = *dc.places.at(left, top), *dc.places.at(right, bottom)
-                box = tuple(max(LEAST, min(value, MOST)) for value in box)  # The picture is nearer.
+                box = tuple(
+                    max(LEAST, min(value, MOST)) for value in self._box(a["rectangle"])
+                )  # The picture is nearer.
         yield options, box
         if clipped:
             dc.write(fixed.RestoreDC(-1))
@@ -233,9 +239,8 @@ class Texts:
             dc.write(variable.ExtTextOut(*box[:2], b"", ETO_OPAQUE, box))
         clipped = options & ETO_CLIPPED and box is not None
         if clipped:
-            (left, right), (top, bottom) = sorted(box[::2]), sorted(box[1::2])
             dc.write(fixed.SaveDC())
-            dc.write(fixed.IntersectClipRect(bottom=bottom, right=right, top=top, left=left))
+            dc.write(clip_to(box))
         if layout.background:
             self.letters.fill(
                 (tuple(map(whole_point, map(dc.units.exact, layout.background))),), dc.state.background_color

@@ -589,9 +589,12 @@ class Playback(Player):
         box = {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
         self.invoke(index, kind, "intersect_clip_rect", box)
         self.set_transform(index, kind)
+        self._flood(index, kind, record)
+        self.invoke(index, kind, "restore_dc", {"saved_dc": -1})
+
+    def _flood(self, index, kind, record):
         fields = ("x", "y", "color", "mode")
         self.invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
-        self.invoke(index, kind, "restore_dc", {"saved_dc": -1})
 
     def set_dib_to_device(self, index, kind, record):
         """The page and the world transform give the bitmap's place, in pixels of the reference device, not its size."""

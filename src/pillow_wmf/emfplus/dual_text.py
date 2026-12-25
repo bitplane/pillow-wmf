@@ -113,6 +113,11 @@ def _mean(one: int, other: int) -> int:
     return int.from_bytes(bytes(first + second + 1 >> 1 for first, second in pairs), "little")
 
 
+def _turned(matrix: Matrix, x: float, y: float, across: float, up: float) -> PointF:
+    """The place of a point of a glyph that stands at ``x`` and ``y``."""
+    return x + across * matrix.m11 - up * matrix.m21, y + across * matrix.m12 - up * matrix.m22
+
+
 @dataclass(frozen=True)
 class _Written:
     """The glyphs of a run and the characters that they are for, if those are known."""
@@ -364,7 +369,7 @@ class Texts(Strokes):
                     face.units_per_em / 40 * text.bold + 0.34 * max(map(abs, (left, right, bottom, top))) * text.italic
                 )
                 corners += [
-                    (x + across * matrix.m11 - up * matrix.m21, y + across * matrix.m12 - up * matrix.m22)
+                    _turned(matrix, x, y, across, up)
                     for across in (left - more, right + more)
                     for up in (bottom - more, top + more)
                 ]
@@ -382,7 +387,7 @@ class Texts(Strokes):
             whole = text.stage.matrix.times(text.size / face.units_per_em)
             matrix = Matrix(whole.m11, whole.m12, whole.m21, whole.m22)
         corners = [
-            (x + across * matrix.m11 - up * matrix.m21, y + across * matrix.m12 - up * matrix.m22)
+            _turned(matrix, x, y, across, up)
             for index, (x, y) in zip(text.glyphs, points, strict=False)
             if index in face.ink_spans
             for across in face.ink_spans[index]

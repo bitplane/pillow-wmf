@@ -271,8 +271,7 @@ class _Records(_Replayed, GdiRecords):
         self.invoke(
             index, kind, "intersect_clip_rect", {"left": left, "top": top, "right": right + 1, "bottom": bottom + 1}
         )
-        fields = ("x", "y", "color", "mode")
-        self.invoke(index, kind, "ext_flood_fill", {field: getattr(record, field) for field in fields})
+        self._flood(index, kind, record)
         self.invoke(index, kind, "restore_dc", {"saved_dc": -1})
 
     def translate(self, record):

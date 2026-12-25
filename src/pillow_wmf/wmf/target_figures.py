@@ -319,7 +319,7 @@ class Figures(Objects):
         else:
             meant = figure.box.advanced
             if meant is None:
-                corners = self.mapping.fixed_points(((a["left"], a["top"]), (a["right"], a["bottom"])))
+                corners = self._corners(a)
                 (left, right), (top, bottom) = map(sorted, zip(*corners, strict=True))
                 meant = left, top, right, bottom
             box = [self.units.near(edge, place) for edge, place in zip(edges, meant, strict=True)]
