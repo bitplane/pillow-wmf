@@ -15,18 +15,20 @@ from struct import pack, unpack
 from unicodedata import normalize
 
 from ..binary import FieldError, FormatError
-from ..bitmap import RejectedBitmap, RGBBitmap, encode_dib24, read_dib, read_pattern_dib
+from ..bitmap import RejectedBitmap, RGBBitmap, encode_dib, encode_dib24, read_dib, read_pattern_dib
 from ..bitmap16 import read_bitmap16
 from ..bitmap_font import SYMBOL_CHARSET, font_codepage
 from ..budget import GeometryBudget
 from ..clip import ClipRegion, PolygonRegion, RegionMask
 from ..color_adjustment import NEUTRAL
 from ..constants import (
+    BLACKONWHITE,
     BS_DIBPATTERN,
     BS_HATCHED,
     BS_NULL,
     BS_PATTERN,
     BS_SOLID,
+    COLORONCOLOR,
     ETO_CLIPPED,
     ETO_IGNORELANGUAGE,
     ETO_OPAQUE,
@@ -54,14 +56,14 @@ from ..ellipse import BoxFigures
 from ..emf import bitmaps as emf_bitmaps
 from ..emf import fixed as emf_fixed
 from ..emf import variable as emf_variable
-from ..emf.dib import DIB_PAL_COLORS, DIB_PAL_INDICES, has_two_bits
+from ..emf.dib import DIB_PAL_COLORS, DIB_PAL_INDICES, has_two_bits, info_header
 from ..emf.file import Metafile as EnhancedMetafile
 from ..emf.player import HANDLERS, EmbeddedPlayback, Playback, culling_box, embedded_metafile, record_type
 from ..emf.text import SmallTextOut
 from ..gdi import Call, UnsupportedOperation
 from ..geometry import Curves, DevicePath
 from ..limits import DEFAULT_LIMITS
-from ..mapping import REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away
+from ..mapping import REFERENCE_DEVICE, Mapping, ReferenceDevice, round_half_away, rounded
 from ..numeric import float32
 from ..objects import BitmapData, GlyphIndices, PlayedSource, UnicodeText
 from ..paint import uses_source
@@ -72,7 +74,6 @@ from ..surface import Surface
 from ..text_layout import TextLayout
 from ..text_preparation import TurnedRectangle
 from ..transfer import TRANSFER_CALLS, TransferMask
-from ..turned_bits import parallelogram
 from ..world import multiply
 from . import bitmaps, fixed, variable
 from .adapters import font_record, region_record
@@ -82,6 +83,7 @@ from .file import Metafile, PlaceableHeader
 from .objects import Font, Palette
 from .recorder import _device_pattern, _region
 
+BLACK_AND_WHITE = (0, 0, 0), (255, 255, 255)
 LARGEST_CLIP = -30000, -30000, 30000, 30000  # What a change of the clip starts from where there is none.
 LARGEST_UNIT = 32000
 FINEST = 32  # Units of a pixel. Drawing itself places points to 1/16 of one.
@@ -223,6 +225,15 @@ FILL_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo, variable.Polyline, fixed.
 def _halves(rop):
     """Two operations that together do another: what it does where the source is white, and where it is black."""
     return (rop & 0xCC | 0x22) << 16, (rop & 0x33 | 0x88) << 16
+
+
+def _with_colors(layout, colors):
+    """A bitmap of these bits with a table of its own."""
+    signed = -layout.height if layout.top_down else layout.height
+    size = row_bytes(layout.width, layout.depth) * layout.height
+    table = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colors)
+    header = dib_header(layout.width, signed, layout.depth, colors=len(colors))
+    return BitmapData("dib", header + table + bytes(layout.data[layout.offset : layout.offset + size]))
 
 
 def _around(corners):
@@ -1059,35 +1070,44 @@ class _Target(RasterContext):
             self._shown = self._shown | {"font": self._first.get(handle)}
 
     def _apply_select_palette(self, call, prepared, result):
+        before, handle = self._state.palette, call.kwargs["handle"]
         super()._apply_select_palette(call, prepared, result)
-        handle = call.kwargs["handle"]
         if self.as_windows:
-            self._show_palette(handle)
+            if not self._show_palette(handle) and not self.changes_palette:
+                self._state.palette = before  # The last one written isn't selected again, even after a RestoreDC.
             return
         slot = self._slot_of(handle)
         if slot is not None:
             self._write(fixed.SelectPalette(slot))
 
     def _show_palette(self, handle):
-        """Windows makes a palette each time that it takes the place of another, and deletes that one."""
+        """Windows makes a palette each time that it takes the place of another, and deletes that one.
+
+        It does nothing for the last one that it wrote.
+        """
         key = None if self._stock.get(handle) == 15 else handle
         if self.changes_palette or key == self._palette or self._objects.get(handle) is None:
-            return
+            return False
         before, self._palette = self._palette, key
         if key is None:
             slot = self._slot(15, variable.CreatePalette(Palette(entries=self._default_palette.entries)))
         elif key in self._slots:
             slot = self._slots[key]
         else:
-            palette = self._objects[handle]
-            entries = palette.entries
-            if any(other is palette for other in self._unsized):
-                entries += (255, 255, 255, 0), (0, 0, 0, 0)  # For some reason, but not if its size has changed.
-            slot = self._slot(key, variable.CreatePalette(Palette(entries=tuple(entries))))
+            slot = self._slot(
+                key, variable.CreatePalette(Palette(entries=self._written_entries(self._objects[handle])))
+            )
         self._write(fixed.SelectPalette(slot))
         old = self._slots.pop(15 if before is None else before, None)
         if old is not None:
             self._free_slot(old)
+        return True
+
+    def _written_entries(self, palette):
+        entries = tuple(palette.entries)
+        if any(other is palette for other in self._unsized):
+            entries += (255, 255, 255, 0), (0, 0, 0, 0)  # For some reason, but not if its size has changed.
+        return entries
 
     @property
     def _palette_shown(self):
@@ -1606,6 +1626,10 @@ class _Target(RasterContext):
         if not self.as_windows and self._needs_picture(call):
             self._stamp(call, self._transfer_corners(a))
             return
+        both = a.get("rop", 0) & 0xFFFFFF, a.get("rop", 0) >> 8 & 0xFF0000
+        if self.as_windows and name == "mask_blt" and self._masks(a) and not any(map(uses_source, both)):
+            a = a | {"source": None}
+            call = Call(name, tuple(a.items()))
         try:
             if self.mapping.rotated or call.name == "plg_blt":
                 self._turned(call)
@@ -1631,12 +1655,15 @@ class _Target(RasterContext):
         return adjusted or self.mapping.rotated or _is_run_length(source)
 
     def _transfer_corners(self, a):
+        return self._mapped_path(self._logical_corners(a))
+
+    def _logical_corners(self, a):
         if "points" in a:
             upper_left, upper_right, lower_left = a["points"]
             lower_right = tuple(b + c - o for o, b, c in zip(*a["points"], strict=True))
-            return self._mapped_path((upper_left, upper_right, lower_right, lower_left))
+            return upper_left, upper_right, lower_right, lower_left
         x, y, width, height = a["x"], a["y"], a["width"], a["height"]
-        return self._mapped_path(((x, y), (x + width, y), (x + width, y + height), (x, y + height)))
+        return (x, y), (x + width, y), (x + width, y + height), (x, y + height)
 
     def _apply_gradient_fill(self, call, prepared, result):
         if not self.as_windows and call.kwargs["meshes"]:
@@ -1699,6 +1726,12 @@ class _Target(RasterContext):
             return
         corners = self._transfer_corners(a)
         left, top, right, bottom = _around(corners)
+        if self.as_windows:
+            m11, m12, m21, m22, dx, dy = self.mapping.device_world
+            places = [
+                (rounded(x * m11 + y * m21 + dx), rounded(x * m12 + y * m22 + dy)) for x, y in self._logical_corners(a)
+            ]
+            left, top, right, bottom = (edge(axis) for edge in (min, max) for axis in zip(*places, strict=True))
         if max(-left, -top, right, bottom) > 0x7FFF:
             self.lose(f"The place of this {call.name} is too far away for a WMF")
             return
@@ -1710,23 +1743,33 @@ class _Target(RasterContext):
         x, y = self._direct(left, top)
         far_x, far_y = self._direct(left + width, top + height)
         place = {"x": x, "y": y, "width": far_x - x, "height": far_y - y}
+        shown = self._with_palette(call) if self.as_windows else call
+        if shown is None:
+            return
         origin, mapping = (left, top), self.mapping
         if self.ahead is not None and not whole:
             origin, mapping, width, height = (x, y), self._far, place["width"], place["height"]
         passes = [
-            (rop, self._picture(call, origin, width, height, mapping, **drawing) if uses_source(rop) else None)
+            (rop, self._picture(shown, origin, width, height, mapping, **drawing) if uses_source(rop) else None)
             for rop, drawing in self._passes(call.name, a)
         ]
-        self._write(fixed.SaveDC())
-        if not whole:
-            outline = PolygonRegion((parallelogram((corners[0], corners[1], corners[3])),)).clipped(LARGEST_CLIP)
-            clip = self._state.clip
-            self._state.clip = clip.combine(outline, RGN_AND, LARGEST_CLIP)
+        if whole:
+            self._write(fixed.SaveDC())
+            for rop, source in passes:
+                self._pass(place, rop, source, src_width=width, src_height=height)
+            self._write(fixed.RestoreDC(-1))
+            return
+        corners = tuple((x + 8 & -16, y + 8 & -16) for x, y in corners)
+        outline = PolygonRegion((corners,)).clipped(LARGEST_CLIP)
+        clip = self._state.clip
+        inside = clip.combine(outline, RGN_AND, LARGEST_CLIP)
+        for rop, source in passes:
+            self._write(fixed.SaveDC())
+            self._state.clip = inside
             self._write_clip()
             self._state.clip = clip
-        for rop, source in passes:
             self._pass(place, rop, source, src_width=width, src_height=height)
-        self._write(fixed.RestoreDC(-1))
+            self._write(fixed.RestoreDC(-1))
 
     def _pass(self, place, rop, source, src_x=0, src_y=0, *, src_width, src_height):
         if source is None:
@@ -1769,9 +1812,86 @@ class _Target(RasterContext):
         return passes if self.as_windows else [each for each in passes if each[0] != 0xAA0000]
 
     def _picture(self, call, origin, width, height, mapping, **drawing):
+        if self.as_windows:
+            a = call.kwargs
+            picture = self._indexes(call, origin, width, height, mapping)
+            if picture is not None:
+                return picture
+            drawing["stretch"] = COLORONCOLOR
+            if call.name == "mask_blt" and a["source"] is not None and a["mask"] is not None:
+                call = Call(call.name, tuple((a | self._whole_mask(a)).items()))
         return encode_dib24(RGBBitmap(width, height, self._drawn(call, origin, width, height, mapping, **drawing)))
 
-    def _drawn(self, call, origin, width, height, mapping=None, *, rop=SRCCOPY, paper=0, clip=NO_CLIP):
+    def _whole_mask(self, a):
+        """The mask of a transfer with a row or a column for all of the picture. It has no bits beyond its edges.
+
+        A mirrored one isn't mirrored, but begins at the same place.
+        """
+        mask = read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.max_bitmap_pixels)
+        size = a["src_size"] or (a["width"], a["height"])
+        if mask.depth != 1 or not mask.complete:
+            return {}
+        wide, high = map(abs, size)
+        left, top = a["mask_x"], a["mask_y"]
+        row = TransferMask(mask, left, top).row_reader(range(wide))
+        samples = [value & 1 for y in range(high) for value in row(y)]
+        mask = encode_dib(wide, high, samples, depth=1, colors=BLACK_AND_WHITE)
+        return {"mask": mask, "mask_usage": 0, "mask_x": max(0, -size[0]), "mask_y": max(0, -size[1])}
+
+    def _indexes(self, call, origin, width, height, mapping):
+        """A picture with the depth and the colours of its source, or of the mask if that is the picture.
+
+        The first colour is around it. There is none for a bitmap without a table, or with two sources.
+        """
+        a = call.kwargs
+        if call.name == "plg_blt" or a["source"] is not None and a.get("mask") is not None:
+            return None
+        name, usage = ("source", 0) if a["source"] is not None else ("mask", a["mask_usage"])
+        layout = read_dib(BitmapData("dib", a[name].data), color_usage=usage, max_pixels=self.max_bitmap_pixels)
+        if layout.depth > 8 or not layout.complete or DIBHeader.read(a[name].data).compression != Compression.RGB:
+            return None
+        colors = BLACK_AND_WHITE if name == "mask" else layout.colors
+        colors = (*colors, *[(0, 0, 0)] * ((1 << layout.depth) - len(colors)))
+        places = map(colors.index, colors) if layout.depth > 1 else (0, 1)  # The first of equal colours stands for all.
+        plain = _with_colors(layout, [(place, place, place) for place in places])
+        if name == "mask":
+            # A mirrored mask isn't mirrored here, and begins a pixel too far.
+            wide, high = map(abs, a["src_size"] or (a["width"], a["height"]))
+            size = {
+                "src_x": a["mask_x"] + (a["width"] < 0),
+                "src_y": a["mask_y"] + (a["height"] < 0),
+                "src_width": wide,
+                "src_height": high,
+            }
+            left, top = min(a["x"], a["x"] + a["width"]), min(a["y"], a["y"] + a["height"])
+            place = {"x": left, "y": top, "width": abs(a["width"]), "height": abs(a["height"])}
+            call = Call.make("dib_stretch_blt", **place, **size, rop=SRCCOPY, source=plain)
+        else:
+            call = Call(call.name, tuple((a | {"source": plain}).items()))
+        stretch = BLACKONWHITE if layout.depth == 1 else COLORONCOLOR
+        drawn = self._drawn(call, origin, width, height, mapping, stretch=stretch)
+        data = encode_dib(width, height, drawn[::3], depth=layout.depth, colors=colors).data
+        return BitmapData("dib", with_fields(data, colors=0))
+
+    def _with_palette(self, call):
+        """A transfer whose bitmap has colours in place of indexes into the palette, or None if it can't have any."""
+        a, usage = call.kwargs, getattr(self.record, "usage", 0)
+        if a.get("source") is None or not usage:
+            return call
+        if usage != DIB_PAL_COLORS:
+            return None
+        bitmap = BitmapData("dib", info_header(self.record.bitmap_info, usage) + self.record.bits)
+        layout = read_dib(bitmap, color_usage=usage, max_pixels=self.max_bitmap_pixels)
+        if layout.depth > 8 or not layout.complete or DIBHeader.read(bitmap.data).compression != Compression.RGB:
+            return call
+        entries = self._written_entries(self._state.palette)
+        palette = [tuple(entry[:3]) for entry in entries]
+        changes = {"source": _with_colors(layout, layout.with_palette(palette).colors)} | (
+            {"color_usage": 0} if "color_usage" in a else {}
+        )
+        return Call(call.name, tuple((a | changes).items()))
+
+    def _drawn(self, call, origin, width, height, mapping=None, *, rop=SRCCOPY, paper=0, clip=NO_CLIP, stretch=None):
         """The pixels of a box when only this call draws there, with another ``rop`` unless that is None."""
         surface = Surface(width, height, (paper, paper, paper))
         context = RasterContext.lent(surface, limits=self.limits, geometry=self._geometry_budget)
@@ -1779,13 +1899,20 @@ class _Target(RasterContext):
         x, y = mapping.viewport_origin
         mapping = replace(mapping, viewport_origin=(x - origin[0], y - origin[1]))
         context._state = replace(self._state, mapping=mapping, clip=_moved_clip(clip, origin))
+        if stretch is not None:
+            context._state.stretch_mode = stretch
         arguments = call.kwargs | ({"rop": rop} if "rop" in call.kwargs and rop is not None else {})
         context.invoke(Call(call.name, tuple(arguments.items())))
         return context.image.convert("RGB").tobytes()
 
     def _masks(self, a):
-        """Whether a mask is one that the EMF draws with: it has a bit for all of the picture."""
-        if a["mask"] is None or self.as_windows:
+        """Whether a mask is one that the EMF draws with: it has a bit for all of the picture.
+
+        Windows writes nothing if the rows of the mask or of the source begin at the top.
+        """
+        if self.as_windows:
+            return all(bitmap is None or DIBHeader.read(bitmap.data).height > 0 for bitmap in (a["mask"], a["source"]))
+        if a["mask"] is None:
             return True
         mask = read_dib(a["mask"], color_usage=a["mask_usage"], max_pixels=self.max_bitmap_pixels)
         chosen = a["rop"] >> 16 & 0xFF != a["rop"] >> 24
@@ -1796,15 +1923,15 @@ class _Target(RasterContext):
     def _transfer_mask_blt(self, a):
         if not self._masks(a):
             return
-        if self.as_windows and not any(map(uses_source, (a["rop"] & 0xFFFFFF, a["rop"] >> 8 & 0xFF0000))):
-            a = a | {"source": None}
         passes = self._passes("mask_blt", a)
         place = self._size(a["x"], a["y"], a["width"], a["height"])
         across, down = a["src_size"] or (a["width"], a["height"])
         source, x, y = a["source"], a["src_x"], a["src_y"]
         if source is None and a["mask"] is not None:
-            colors = None if self.as_windows else ((0, 0, 0), (255, 255, 255))  # A mask's own mean nothing.
+            colors = None if self.as_windows else BLACK_AND_WHITE  # A mask's own mean nothing.
             source, x, y = self._bitmap(a["mask"], a["mask_usage"], colors)[0], a["mask_x"], a["mask_y"]
+            if self.as_windows:  # A mirrored mask isn't mirrored, and begins a pixel too far.
+                x, y = (at + 1 - size if size < 0 else at for at, size in ((x, across), (y, down)))
         elif source is not None and a["mask"] is None:
             source = self._bitmap(source, 0)[0]
         for rop, drawing in passes:
