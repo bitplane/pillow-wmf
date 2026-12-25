@@ -199,6 +199,8 @@ class Transfers:
         if kept == {255}:
             passes = [(SRCCOPY, color_bitmap(rows, image=True, exact=True))]
         else:
+            if kept - {0, 255}:
+                self.dc.lose("What is below this picture isn't known, and a WMF has none that lets it shine through")
             passes = zip((SRCPAINT, SRCAND), masked_bitmaps(rows, image=True, exact=True), strict=True)
         self.dc.write(fixed.SaveDC())
         self.dc.write(fixed.SetStretchBltMode(mode))

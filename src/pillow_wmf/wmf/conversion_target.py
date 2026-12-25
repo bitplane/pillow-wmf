@@ -168,14 +168,16 @@ class Target(RasterContext):
         self._outlined = self._flat = False
         self._drawing = call.name
         before = None if self.as_windows or self._pen not in self._makers else self._state.snapshot()
+        start = len(self.records)
         result = super().invoke(call)
         if self._outlined:
             self._outlined = False
-            self._outline(call, before)
+            if not self._outline(call, before):  # GDI doesn't fill it either.
+                self.records[start:] = [each for each in self.records[start:] if not isinstance(each, PEN_RECORDS)]
         return result
 
     def _outline(self, call, state):
-        """Fill the outlines of what a pen draws that no pen of a WMF does."""
+        """Fill the outlines of what a pen draws that no pen of a WMF does. False where it reaches too far for GDI."""
         if call.name in ("stroke_path", "stroke_and_fill_path"):
             calls = ()
             if call.name == "stroke_and_fill_path" and state.path:
@@ -184,23 +186,29 @@ class Target(RasterContext):
             calls = Call("begin_path", ()), call, Call("end_path", ())
         if not state.pen.geometric and state.pen.pattern:
             self._draw_dashes(calls, state, extend=call.name in EXTENDING)
-            return
-        if self._flat:
-            state.pen = replace(state.pen, geometric=True, cap=FLAT_CAP)
-        elif call.name == "rectangle" and not state.pen.geometric:
+            return True
+        if call.name == "rectangle" and not state.pen.geometric:
             state.pen = replace(state.pen, geometric=True, join=MITER_JOIN)  # Only a path rounds its corners.
+        if self._flat:
+            state.pen = replace(state.pen, cap=FLAT_CAP)
         context = RasterContext.measuring(state, fonts=self.fonts)
         try:
-            for each in (*calls, Call("widen_path", ())):
+            for each in calls:
                 context.invoke(each)
+            painter = context._painter()
+            if not painter.strokes(state.path_figures(close=False)):
+                return False
+            if not painter.widens():
+                return True
+            context.invoke(Call("widen_path", ()))
         except ResourceLimitError:
             self.lose("The outline that this pen draws has too many points")
-            return
+            return True
         figures = [self.places.figure(figure, close=True) for figure in state.path_figures(close=True)]
         # The same one again adds nothing, and tiny dashes have thousands of them.
         figures = [figure for figure in dict.fromkeys(figures) if len(figure) > 2]
         if not figures:
-            return
+            return True
         self.write(fixed.SaveDC())
         self.write(fixed.SetPolyFillMode(WINDING))
         moved = state.pen.brush and self._moved(state.pen.brush, opaque=False)
@@ -210,6 +218,7 @@ class Target(RasterContext):
         with self.own_objects():
             self._polygons(figures)
         self.write(fixed.RestoreDC(-1))
+        return True
 
     def _draw_dashes(self, calls, state, *, extend):
         """Draw the dashes of a thin pen one by one."""
@@ -344,8 +353,14 @@ class Target(RasterContext):
             if (
                 not self.as_windows
                 and self.places.widest(a["width"]) > 1
-                and style not in (PS_NULL, PS_INSIDEFRAME)
-                and self.places.warped
+                and style != PS_NULL
+                and (
+                    self.places.warped
+                    and style != PS_INSIDEFRAME
+                    # What stands for a turned rectangle has round corners with the pens of a WMF.
+                    or self.mapping.rotated
+                    and self._drawing == "rectangle"
+                )
             ) or (width > MOST and not self.as_windows and style != PS_NULL):
                 return NO_PEN
             return fixed.CreatePenIndirect(style, width, 0, a["color"])
@@ -382,7 +397,7 @@ class Target(RasterContext):
             and prepared is not None
             and prepared.pattern
         )
-        solid = style in (PS_SOLID, PS_INSIDEFRAME) and a["brush_style"] == BS_SOLID
+        solid = a["style"] & 0xF in (PS_SOLID, PS_INSIDEFRAME) and a["brush_style"] == BS_SOLID
         round_ends = not a["style"] & 0xFF00
 
         def maker():
@@ -397,7 +412,8 @@ class Target(RasterContext):
                     solid
                     and (
                         self.places.widest(a["width"]) < 2
-                        or (round_ends or self._drawing == "ellipse")
+                        # The corners of a rectangle are round only with an extended pen.
+                        or (round_ends and self._drawing != "rectangle" or self._drawing == "ellipse")
                         and not self.places.warped
                     )
                 )
@@ -649,6 +665,12 @@ class Target(RasterContext):
 
     # Lines and figures
 
+    def _places(self, points, **how):
+        """Where the points of a figure go. One that GDI can't convert takes numbers of the point before it."""
+        if self.mapping.converts(points):
+            return self.places.all(points)
+        return tuple(map(self.places.whole, self._mapped_path(points, **how)))
+
     def _polyline(self, points):
         points = tuple(points)
         if self.as_windows or reached(*points):
@@ -728,16 +750,16 @@ class Target(RasterContext):
 
     def _apply_polyline(self, call, prepared, result):
         if not self._recorded(call, prepared, result):
-            self._polyline(self.places.all(call.kwargs["points"]))
+            self._polyline(self._places(call.kwargs["points"], polyline=True))
 
     def _apply_poly_polyline(self, call, prepared, result):
         if not self._recorded(call, prepared, result):
             for points in call.kwargs["polylines"]:
-                self._polyline(self.places.all(points))
+                self._polyline(self._places(points, polyline=True))
 
     def _apply_polygon(self, call, prepared, result):
         if not self._recorded(call, prepared, result):
-            points = self.places.all(call.kwargs["points"])
+            points = self._places(call.kwargs["points"])
             if self.as_windows or len(points) < MANY and reached(*points):
                 self.write(variable.Polygon(points))
             else:
@@ -745,7 +767,7 @@ class Target(RasterContext):
 
     def _apply_poly_polygon(self, call, prepared, result):
         if not self._recorded(call, prepared, result):
-            self._polygons(self.places.all(points) for points in call.kwargs["polygons"])
+            self._polygons(map(self._places, call.kwargs["polygons"]))
 
     def _polygons(self, figures):
         figures = tuple(
@@ -777,7 +799,7 @@ class Target(RasterContext):
         points = call.kwargs["points"]
         if self._recorded(call, prepared, result) or not points:
             return
-        places = self.places.all(points)
+        places = self._places(points, opened=False)
         if self._starts_or_goes_too_far(*places):
             self._polyline((self._start_place(), *places))
             self._state.drawn_to(*points[-1])
@@ -873,6 +895,9 @@ class Target(RasterContext):
         if not self.as_windows:
             middle = Fraction(box["left"] + box["right"], 2), Fraction(box["top"] + box["bottom"], 2)
             ends = [end_within_reach(end, middle) for end in ends]
+        return self._ordered(ends)
+
+    def _ordered(self, ends):
         if self._clockwise:
             ends.reverse()
         (start_x, start_y), (end_x, end_y) = ends
@@ -889,7 +914,9 @@ class Target(RasterContext):
             return
         fields = {} if self.mapping.rotated else self._thin_box(name, a) or self.places.figure_box(a)
         far = not self.as_windows and not reached(fields.values())
-        if self.mapping.rotated or far or self._dashed_clockwise:
+        # Without its pen, a box is filled up to the edges that the pen was to stay inside of.
+        inside = pen.style == PS_INSIDEFRAME and self._pen in self._makers and self._makers[self._pen]() is NO_PEN
+        if self.mapping.rotated or far or inside or self._dashed_clockwise:
             self._state.recording_path = True  # A figure of a path is not cut to a pen's width.
             figure = BoxFigures(self._state).figure(name, a, self._painter().realized_pen)
             self._state.recording_path = False
@@ -929,7 +956,16 @@ class Target(RasterContext):
     def _arc_from_position(self, path, a, *, swept=False):
         """A line to an arc and the arc, which a WMF has no single record for."""
         box = {} if self.mapping.rotated else self.places.figure_box(a)
-        if self.mapping.rotated or self._dashed_clockwise or self._starts_or_goes_too_far(box.values()):
+        radials = {}
+        if box and swept and not self.as_windows:  # Those of the angles can be far from whole logical points.
+            ends = [self.places.whole(end) for end in (path.commands[0][0], path.commands[-1][-1])]
+            if ends[0] != ends[1] and abs(self._angle["sweep"]) < 360:
+                radials = self._ordered(ends)
+            else:
+                box = {}  # The ends of an arc don't say how often it goes around, or whether it does.
+        elif box:
+            radials = self._radials(a, box)
+        if not box or self._dashed_clockwise or self._starts_or_goes_too_far(box.values()):
             start = self._start_place() if box else self.started()
             figure = self.places.figure(path)
             if self.as_windows and not swept:
@@ -944,7 +980,7 @@ class Target(RasterContext):
                 path = BoxFigures(self._state).arc_to_path(a) or path
             x, y = self.places.end(path.commands[0][0])
             self.write(fixed.LineTo(y=y, x=x))
-            self.write(fixed.Arc(**box, **self._radials(a, box)))
+            self.write(fixed.Arc(**box, **radials))
         self._state.ended_at(path.commands[-1][-1])
         if self.as_windows:
             self._state.drawn_to(*self.mapping.text_end(path.commands[-1][-1]))
