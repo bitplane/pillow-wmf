@@ -223,12 +223,13 @@ class Fallback(Texts, Pictures):
 
 
 def _surface(header: EmfHeader) -> Box:
-    """The pixels that the picture frame reaches."""
+    """The pixels that the picture frame reaches, as far as its size has 32 bits too."""
     left, top, right, bottom = (
         edge / 100 * pixels / size
         for edge, pixels, size in zip(header.frame, header.device * 2, header.millimetres * 2, strict=True)
     )
-    return floor(left), floor(top), ceil(right) + 1, ceil(bottom) + 1
+    box = floor(left), floor(top), ceil(right) + 1, ceil(bottom) + 1
+    return tuple(max(-(2**30), min(side, 2**30 - 1)) for side in box)
 
 
 def _ordered(rect: RectF) -> RectF:

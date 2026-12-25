@@ -39,14 +39,14 @@ class Program:
         elif kind in CREATIONS:
             self.objects[record.object_index] = slot, handle = self._new(CREATIONS[kind])
             self.creations[handle] = record
-        slot, handle = self.objects.get(getattr(record, "object_index", 0), (None, None))
+        slot, handle = self.objects.get(getattr(record, "object_index", None), (None, None))
         if kind in (EmfRecordType.DELETEOBJECT, EmfRecordType.DELETECOLORSPACE) and handle is not None:
             del self.objects[record.object_index]
             self.gdi.delete_object(handle)
             self._replace(handle)
         if slot is not None:
             record = replace(record, object_index=slot)
-        if getattr(record, "brush", 0) in self.objects:
+        if getattr(record, "brush", None) in self.objects:
             record = replace(record, brush=self.objects[record.brush][0])
         return record
 

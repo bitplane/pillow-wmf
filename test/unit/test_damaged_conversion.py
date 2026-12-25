@@ -7,13 +7,19 @@ import pytest
 
 from pillow_wmf import FormatError, Metafile, emf, emfplus, wmf
 from pillow_wmf.emf.bitmaps import StretchDIBits
+from pillow_wmf.emf.fixed import CreateBrushIndirect
 from pillow_wmf.emf.records import UnknownRecord
 from pillow_wmf.emf.variable import Comment
 from pillow_wmf.emfplus.areas import Area
 from pillow_wmf.emfplus.brushes import TextureBrush
 from pillow_wmf.emfplus.constants import MetafileType, PixelFormat, WrapMode
 from pillow_wmf.emfplus.dual_leftovers import Leftovers
+from pillow_wmf.emfplus.image_geometry import Extent
 from pillow_wmf.emfplus.images import Bitmap, MetafileImage
+from pillow_wmf.emfplus.metafile_bitmap import MetafileBitmap
+from pillow_wmf.emfplus.objects import Font
+from pillow_wmf.emfplus.regions import Region
+from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.playback import PlaybackError
 from pillow_wmf.smoothing import gray_levels
 from pillow_wmf.wmf.conversion_strokes import _straight
@@ -83,3 +89,40 @@ def test_bold_letters_can_be_cut():
 def test_a_line_of_many_points_takes_no_longer_for_each():
     line = [(0.25 + row % 2 / 16, row + 0.4375) for row in range(100_000)]
     assert _straight(line) == [line[0], line[-1]]
+
+
+@pytest.mark.parametrize("color", (0xFFFF0000, 0x80FF0000))
+def test_a_region_without_end_can_have_an_endless_page(color):
+    metafile = recorded(lambda recorder: recorder.fill_region(color, Region.infinite()))
+    emfplus.dual(with_header(metafile, frame=(-(2**31), 0, 2**31 - 1, 100), millimetres=(1, 1))).to_bytes()
+
+
+def test_a_program_can_give_a_brush_the_slot_of_the_file():
+    def draw(recorder):
+        recorder.fill_rectangles(0xFFFF0000, [(0, 0, 9, 9)])
+        with recorder.get_dc() as dc:
+            dc.select_object(dc.create_brush(0, 0xFF00, 0))
+
+    metafile = recorded(draw)
+    records = [
+        replace(record, object_index=0) if isinstance(record, CreateBrushIndirect) else record
+        for record in metafile.records
+    ]
+    emfplus.dual(replace(metafile, records=tuple(records))).to_bytes()
+
+
+def stretched(draw):
+    """What is drawn with 1234 as a coordinate, but with one that a recorder does not take."""
+    changed = recorded(draw).to_bytes().replace(struct.pack("<f", 1234), struct.pack("<f", 6e9))
+    return emf.Metafile.from_bytes(changed)
+
+
+def test_letters_can_be_farther_apart_than_32_bits():
+    font = Font(9.0, 0, 0, "Arial")
+    draw = stretched(lambda recorder: recorder.draw_driver_string("ab", font, [(9, 9), (1234, 9)], 0xFF000000))
+    emfplus.dual(draw).to_bytes()
+
+
+def test_a_metafile_can_be_placed_endlessly_far():
+    endless = Matrix(3e38, 3e38, -3e38, 3e38, 0.0, 0.0)
+    assert MetafileBitmap.of(Extent(0.0, 0.0, 9.0, 9.0), endless) is None
