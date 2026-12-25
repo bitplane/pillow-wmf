@@ -84,7 +84,7 @@ REFUSALS = {
     (
         "emfplus/dual.py",
         "Fallback.changed_image",
-        "No GDI records for a dual file yet: a correction of red eyes",
+        "No GDI records for a dual file yet: red eyes corrected by what is in memory",
     ): "#699",
     (
         "emfplus/dual.py",

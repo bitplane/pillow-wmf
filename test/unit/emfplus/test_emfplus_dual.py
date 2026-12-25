@@ -69,6 +69,10 @@ STARTS = {"gdi": 1, "pens": 1, "regions": 27, "area-12": 1, "path-clip-2": 1, "p
     "program-1": 1,
     "program-5": 1,
     "sheet-emfplus-effects-limits": 1,
+    "facing-10": 1,
+    "facing-57": 1,
+    "even-16": 57,
+    "even-78": 53,
 }
 SHEETS = FilePath(__file__).resolve().parents[2] / "compatibility" / "emf"
 RED = 0xFFFF0000
@@ -383,8 +387,12 @@ def rectangle(content):
     (
         (lambda recorder: turned_image(recorder, (1.0, 2.0, -2.0, 1.0, 50.0, 0.0)), "turned by 45 to 90 degrees"),
         (
-            lambda recorder: recorder.draw_image(BITMAP, (3, 3, 9, 9), effect=RedEyeCorrection(((0, 0, 1, 1),))),
-            "a correction of red eyes",
+            lambda recorder: recorder.draw_image(
+                Bitmap.create(30, 30, PixelFormat.ARGB_32BPP, bytes((0, 0, 90, 255)) * 900),
+                (0, 0, 30, 30),
+                effect=RedEyeCorrection(((11, 11, 19, 19),)),
+            ),
+            "red eyes corrected by what is in memory",
         ),
         (metafile_image(rectangle, ((0, 0), (20, 5), (-5, 20))), "a metafile that is turned or mirrored"),
         (metafile_image(rectangle, ((20, 0), (0, 0), (20, 20))), "a metafile that is turned or mirrored"),

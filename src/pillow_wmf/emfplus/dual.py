@@ -75,7 +75,7 @@ from .dual_images import (
 )
 from .dual_metafiles import DualMetafile
 from .dual_objects import ObjectPlaces
-from .effects import ColorCurve, ColorLookupTable, Effect, RedEyeCorrection, read_effect
+from .effects import ColorCurve, ColorLookupTable, Effect, read_effect
 from .gradients import LinearGradient
 from .graphics import Graphics
 from .hatches import PATTERNS
@@ -98,6 +98,7 @@ from .pixels import PixelSource, unpremultiplied
 from .player import Player, comment_data
 from .png_files import write_png
 from .records import Record, UnknownRecord, record_type
+from .red_eye import Memory
 from .regions import Region
 from .single import (
     EPSILON,
@@ -308,6 +309,7 @@ class Fallback:
         self.engine = engine
         self._load = self._recorded = load
         self.started = False
+        self.red_eyes = Memory()
         # The path to which the last drawing was clipped, if GDI+ records that, and the clip before.
         self.clipped: tuple[Path, Region] | None = None
         self._brush: tuple[int, Handle] | None = None
@@ -1262,14 +1264,14 @@ class Fallback:
         self, record: drawing.DrawImagePoints, image: Bitmap, effect: Effect, state: State
     ) -> tuple[drawing.DrawImagePoints, Bitmap] | None:
         """The image that GDI+ makes of the pixels that an effect changes, and how it draws that, if any of it shows."""
-        if isinstance(effect, RedEyeCorrection):
-            raise UnsupportedOperation("No GDI records for a dual file yet: a correction of red eyes")
         if (pixels := self._load(image)) is None:
             return None
         area, matrix = source_to_world(record.source, destination(record), record.unit, pixels.dpi)
         box = pixels_around(bounding_box(matrix @ state.coordinates.matrix, area))
-        if not state.clip.area.overlaps(box) or (changed := apply_effect(effect, pixels, area)) is None:
+        if not state.clip.area.overlaps(box) or (changed := apply_effect(effect, pixels, area, self.red_eyes)) is None:
             return None
+        if self.red_eyes.guessed and self.as_windows:
+            raise UnsupportedOperation("No GDI records for a dual file yet: red eyes corrected by what is in memory")
         part, left, top = changed
         rows = [part.straight_row(y) for y in range(part.height)]
         made = Bitmap.from_file(write_png(part.width, rows, alpha=not part.without_alpha))
