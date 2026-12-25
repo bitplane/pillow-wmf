@@ -10,6 +10,7 @@ import struct
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path as FilePath
+from zlib import crc32
 
 import pytest
 from PIL import Image, ImageChops, ImageFilter, ImageStat
@@ -498,9 +499,41 @@ def test_a_turned_image_with_a_mirrored_source_is_beside_its_points():
 
 
 @pytest.mark.parametrize(
+    ("matrix", "place", "size", "pixels"),
+    (
+        ((0.5, 0.8660254, -0.8660254, 0.5, 60, 50), (47, 50, 21, 22), (23, 23), 2079299941),
+        ((1, 1.7320508, -1.7320508, 1, 60, 50), (33, 50, 43, 44), (26, 26), 1591766752),
+    ),
+)
+def test_a_turned_image_has_the_pixels_of_windows(matrix, place, size, pixels):
+    """The file stores one without its enlargement, dithered to 16 bits. The checksums are of what Windows wrote."""
+    colors = (0xFF000000 | 8 * x << 16 | 16 * y << 8 | x * y for y in range(16) for x in range(16))
+    image = Bitmap.create(16, 16, PixelFormat.ARGB_32BPP, struct.pack("<256I", *colors))
+    recorder = Recorder()
+    recorder.set_world_transform(matrix)
+    recorder.draw_image(image, (0, 0, 16, 16))
+    *_, record = (
+        item for item in dual(recorder.metafile(), as_windows=True).records if isinstance(item, StretchDIBits)
+    )
+    assert (record.x, record.y, record.width, record.height) == place
+    assert (record.src_width, record.src_height) == size
+    start = record.bits_offset
+    assert crc32(record.to_bytes()[start : start + record.bits_size]) == pixels
+
+
+@pytest.mark.parametrize(("clip", "written"), (((0, 0, 30, 100), True), ((0, 0, 29, 100), False)))
+def test_a_turned_image_that_touches_its_clip_is_written(clip, written):
+    """GDI+ keeps one beside the clip, which shows nothing, but not one a pixel farther away."""
+    recorder = Recorder()
+    recorder.set_clip_rect(clip)
+    turned_image(recorder, (0.9, 0.1, -0.1, 0.9, 32, 10))
+    records = dual(recorder.metafile(), as_windows=True).records
+    assert any(isinstance(record, StretchDIBits) for record in records) == written
+
+
+@pytest.mark.parametrize(
     ("draw", "message"),
     (
-        (lambda recorder: turned_image(recorder, (1.0, 2.0, -2.0, 1.0, 50.0, 0.0)), "turned by 45 to 90 degrees"),
         (
             lambda recorder: recorder.draw_image(
                 Bitmap.create(30, 30, PixelFormat.ARGB_32BPP, bytes((0, 0, 90, 255)) * 900),

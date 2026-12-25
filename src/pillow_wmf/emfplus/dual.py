@@ -2086,12 +2086,8 @@ class Fallback:
         if not self.as_windows and exact:
             self._image_pixels(source, record, matrix, area, state, attributes)
             return
-        if not limits.meets(box):
-            if not isinstance(shape, tuple | RegionNodeType) and limits.meets(
-                (left - 1, top - 1, right + 1, bottom + 1)
-            ):
-                raise UnsupportedOperation("No GDI records for a dual file yet: a turned image that touches its clip")
-            return
+        if (limits & Area((left - 1, top - 1, right + 1, bottom + 1))).empty:
+            return  # GDI+ still writes an image that only touches the clip.
         rows = turned_rows(source, area, matrix, attributes, pixel_offset=coordinates.pixel_offset)
         if copied := self._copied(state, box):
             rows = [tuple(copied(multiplied(pixel)) for pixel in row) for row in rows]

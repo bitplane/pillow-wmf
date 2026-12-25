@@ -5,7 +5,6 @@ from dataclasses import replace
 from struct import unpack
 
 from ..budget import charge_bitmap_work
-from ..gdi import UnsupportedOperation
 from .areas import Box
 from .clipping import Combined, Figures, Shape, Tree, mapped_rectangle, moved_rectangle
 from .constants import InterpolationMode, PathPointFlag, RegionNodeType, WrapMode
@@ -19,7 +18,7 @@ from .outline import Outline, path_outline, rectangle
 from .paths import Path
 from .pixels import PixelSource
 from .regions import Region
-from .single import EPSILON, IDENTITY, TOLERANCE, Matrix, PointF, RectF, add, divide, f32, rounded, sub
+from .single import EPSILON, IDENTITY, Matrix, PointF, RectF, add, divide, f32, rounded, sub
 
 LARGE = 1.05  # Pixels of the target across one of the image, from which GDI's blocks look different.
 
@@ -73,22 +72,14 @@ class _Cells:
         return [tuple(pixel & 0xFF000000 | straight(pixel) for pixel in row) for row in self.rows]
 
 
-def _enlarged(along: float, aside: float) -> float:
+def _enlarged(first: float, second: float) -> float:
     """How much larger one axis of an image becomes, or 1 if it doesn't. GDI+ leaves that to GDI."""
-    along, aside = abs(along), abs(aside)
-    if along < aside * TOLERANCE:
-        return max(aside, 1.0)
-    if max(along, 1.0) * (1 + TOLERANCE) < aside:
-        raise UnsupportedOperation("No GDI records for a dual file yet: an enlarged image turned by 45 to 90 degrees")
-    return max(along, 1.0)
+    return max(abs(first), abs(second), 1.0)
 
 
 def enlarged_visibly(matrix: Matrix) -> bool:
     """Whether what GDI+ leaves to GDI in turning an image shows, as edges in steps of its large pixels."""
-    try:
-        return max(_enlarged(matrix.m11, matrix.m12), _enlarged(matrix.m22, matrix.m21)) > LARGE
-    except UnsupportedOperation:
-        return True
+    return max(_enlarged(matrix.m11, matrix.m12), _enlarged(matrix.m22, matrix.m21)) > LARGE
 
 
 def turned_rows(
