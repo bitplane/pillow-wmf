@@ -210,25 +210,63 @@ def test_a_part_of_a_metafile_has_the_transform_of_the_points_of_the_program(nam
     assert list(map(cleaned, written.records)) == list(map(cleaned, windows.records))
 
 
-@pytest.mark.parametrize(
-    ("name", "message"),
-    (
-        ("emf-state-color-space-unit", "with a colour space"),
-        ("emf-scan-bands-unit", "with SetDIBitsToDevice for more lines than its bitmap has"),
-        ("emf-state-color-match-unit", "whose playback fails"),
-    ),
-)
-def test_what_windows_plays_otherwise_in_a_metafile_becomes_pixels(name, message):
+def test_images_with_an_effect_in_a_metafile_are_where_windows_puts_them():
+    """GDI+ moves the source by half a pixel for some of them, and puts mirrored ones beside their points."""
+    windows = Metafile.from_bytes((RECORDINGS / "dual-parts" / "held-278.emf").read_bytes())
+    ours = dual(without_gdi(windows), as_windows=True)
+    fields = ("x", "y", "width", "height", "src_x", "src_y", "src_width", "src_height")
+    places = [
+        [[getattr(record, name) for name in fields] for record in file.records if isinstance(record, StretchDIBits)]
+        for file in (ours, windows)
+    ]
+    assert places[0] == places[1]
+
+
+@pytest.mark.parametrize("name", ["emf-state-color-space-unit", "emf-scan-bands-unit", "emf-state-color-match-unit"])
+def test_a_metafile_with_rare_records_looks_the_same_in_both_halves(name):
     (path,) = COMPATIBILITY.rglob(f"{name}.emf")
-    for as_windows in (True, False):
-        recorder = large_recorder(as_windows=as_windows)
-        recorder.set_world_transform((0.8, 0.0, 0.0, 0.8, 40.0, 60.0))
-        recorder.draw_image(MetafileImage(MetafileType.EMF, path.read_bytes()), (0, 0, 400, 400))
-        if as_windows:
-            with pytest.raises(UnsupportedOperation, match=message):
-                recorder.metafile()
-        else:
-            assert apart(recorder, 401) < 3
+    recorder = large_recorder()
+    recorder.set_world_transform((0.8, 0.0, 0.0, 0.8, 40.0, 60.0))
+    recorder.draw_image(MetafileImage(MetafileType.EMF, path.read_bytes()), (0, 0, 400, 400))
+    assert apart(recorder, 401) < 3
+
+
+def test_a_metafile_with_more_lines_than_its_bitmap_is_refused_as_windows():
+    (path,) = COMPATIBILITY.rglob("emf-scan-bands-unit.emf")
+    recorder = large_recorder(as_windows=True)
+    recorder.draw_image(MetafileImage(MetafileType.EMF, path.read_bytes()), (0, 0, 400, 400))
+    with pytest.raises(UnsupportedOperation, match="with SetDIBitsToDevice for more lines than its bitmap has"):
+        recorder.metafile()
+
+
+def test_a_metafile_with_an_unknown_colour_space_is_refused_as_windows():
+    """Windows writes the file that it has for one, which only is known for sRGB."""
+    records = (emf.system.CreateColorSpace(1, bytes(328)), Rectangle(0, 0, 40, 40))
+    content = Metafile.build(records, bounds=(0, 0, 40, 40), frame=(0, 0, 1000, 1000))
+    recorder = large_recorder(as_windows=True)
+    recorder.draw_image(MetafileImage(MetafileType.EMF, content.to_bytes()), (0, 0, 50, 50))
+    with pytest.raises(UnsupportedOperation, match="with a colour space other than sRGB"):
+        recorder.metafile()
+
+
+def test_a_metafile_whose_playback_fails_is_left_without_the_end_of_its_group():
+    """What was played stays, and the device context is put back as after any other."""
+    (path,) = COMPATIBILITY.rglob("emf-state-color-match-unit.emf")
+    metafile = Metafile.from_bytes(path.read_bytes())
+    whole = replace(metafile, records=metafile.records[-1:])
+    groups, saved = [], []
+    for content in (metafile, whole):
+        recorder = large_recorder(as_windows=True)
+        recorder.draw_image(MetafileImage(MetafileType.EMF, content.to_bytes()), (0, 0, 400, 400))
+        records = recorder.metafile().records
+        comments = [record.data[:8] for record in records if isinstance(record, Comment)]
+        groups.append([comments.count(struct.pack("<4sI", b"GDIC", kind)) for kind in (2, 3)])
+        saved.append(
+            sum(isinstance(record, emf.fixed.SaveDC) for record in records)
+            + sum(record.saved_dc for record in records if isinstance(record, emf.fixed.RestoreDC))
+        )
+    assert groups == [[1, 0], [1, 1]]
+    assert saved[0] == saved[1]
 
 
 def test_many_metafiles_without_equal_records_become_pixels():
@@ -515,6 +553,38 @@ def test_a_metafile_larger_than_the_clip_around_it_is_whole(start):
     recorder.set_clip_rect((0, 0, 150, 150))
     recorder.draw_image(MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes()), (10, 10, 130, 130))
     assert apart(recorder, 401) < 0.5
+
+
+@pytest.mark.parametrize("unit, pixels", ((UnitType.MILLIMETER, 100 / 25.4), (UnitType.INCH, 100.0)))
+def test_a_metafile_in_other_units_has_the_size_of_the_emf_plus_drawing(unit, pixels):
+    """It lacks one unit of the page, a whole inch here."""
+    inner = Recorder(**LARGE)
+    inner.fill_rectangle(0xFFFF0000, (40, 40, 320, 320))
+    recorder = large_recorder()
+    recorder.set_page_unit(unit)
+    image = MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes())
+    recorder.draw_image(image, tuple(side / pixels for side in (20, 20, 360, 360)))
+    assert apart(recorder, 401) < 2
+
+
+def test_an_image_in_a_metafile_away_from_the_origin_is_drawn():
+    """It lies outside the pixels of the picture around the metafile."""
+    inner = Recorder(device=LARGE["device"], frame=(10000, 10000, 20000, 20000))
+    output = BytesIO()
+    Image.new("RGB", (30, 30), "red").save(output, "PNG")
+    inner.draw_image(Bitmap.from_file(output.getvalue()), (440, 440, 320, 320))
+    recorder = large_recorder()
+    recorder.draw_image(MetafileImage(MetafileType.EMF_PLUS_ONLY, inner.metafile().to_bytes()), (0, 0, 400, 400))
+    assert apart(recorder, 401) < 1
+    assert next(iter(pictures(recorder, "gdi", size=(401, 401)))).count(b"\xff\0\0") > 90000
+
+
+def test_a_turned_metafile_with_only_its_bounding_box_in_the_clip_is_not_drawn():
+    recorder = large_recorder()
+    recorder.set_clip_rect((0, 0, 40, 40))
+    recorder.set_world_transform((0.7, 0.7, -0.7, 0.7, 200, 0))
+    recorder.draw_image(green_metafile(), (0, 0, 280, 280))
+    assert not apart(recorder, 401)
 
 
 def test_a_wmf_in_a_metafile_is_where_that_puts_it():
