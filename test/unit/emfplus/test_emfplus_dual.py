@@ -17,7 +17,14 @@ from pillow_wmf import FontCollection, Metafile, emf, render
 from pillow_wmf.emf.bitmaps import StretchDIBits
 from pillow_wmf.emf.variable import Comment, ExtCreateFontIndirectW, Polygon16
 from pillow_wmf.emfplus import Points, Recorder, dual
-from pillow_wmf.emfplus.brushes import HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
+from pillow_wmf.emfplus.brushes import (
+    BlendColors,
+    HatchBrush,
+    LinearGradientBrush,
+    PathGradientBrush,
+    SolidBrush,
+    TextureBrush,
+)
 from pillow_wmf.emfplus.constants import (
     CompositingMode,
     LineCap,
@@ -198,8 +205,8 @@ def test_what_windows_plays_otherwise_in_a_metafile_is_refused(name, message):
         recorder.metafile()
 
 
-def pictures(recorder, size=(100, 100)):
-    for playback in ("gdi", "gdi+"):
+def pictures(recorder, *playbacks, size=(100, 100)):
+    for playback in playbacks or ("gdi", "gdi+"):
         image = render(recorder.to_bytes(), size, playback=playback)
         page = Image.new("RGB", image.size, "white")
         yield Image.composite(image, page, image.info.get("wmf_alpha", Image.new("L", image.size, 255))).tobytes()
@@ -469,10 +476,15 @@ def test_the_recorder_makes_the_records_of_windows_if_asked():
 INSET = {"alignment": PenAlignment.INSET}
 TURNED = (20, 10), (80, 30), (0, 70)
 LINEAR = LinearGradientBrush(0, (30, 35, 20, 30), (0x80FF0000, 0x8000FF00, 0x80FF0000, 0x8000FF00))
+RECT = (10, 10, 60, 40)
+TRANSLUCENT = Bitmap.create(60, 40, PixelFormat.ARGB_32BPP, bytes((0, 128, 255, 90)) * 2400)
 
 
 def drawn(name, *args, **how):
     return lambda recorder: getattr(recorder, name)(*args, **how)
+
+
+COPIES = drawn("set_compositing_mode", CompositingMode.SOURCE_COPY)
 
 
 def pen(width, color=RED, unit=UnitType.WORLD, **how):
@@ -490,11 +502,9 @@ def pen(width, color=RED, unit=UnitType.WORLD, **how):
         ),
         (drawn("clear", 0), drawn("fill_rectangle", RED, (5, 5, 20, 20))),
         (drawn("fill_rectangle", RED, (5, 5, 20, 20)), drawn("clear", 0), drawn("fill_rectangle", RED, (9, 9, 5, 5))),
-        (drawn("fill_rectangle", RED, (5, 5, 20, 20)), drawn("clear", 0x80FF0000)),
         (
             drawn("fill_rectangle", RED, (5, 5, 50, 50)),
             drawn("set_compositing_mode", CompositingMode.SOURCE_COPY),
-            drawn("fill_rectangle", 0x800000FF, (10, 10, 60, 20)),
             drawn("fill_region", 0, Region.rect(10, 40, 10, 10)),
         ),
         (drawn("set_clip_rect", (50, 50, -30, -20)), drawn("fill_rectangle", RED, (0, 0, 90, 90))),
@@ -508,6 +518,48 @@ def test_the_gdi_records_keep_what_those_of_windows_lose(draw):
         step(recorder)
     by_gdi, by_gdi_plus = pictures(recorder)
     assert by_gdi == by_gdi_plus
+
+
+@pytest.mark.parametrize(
+    "draw",
+    (
+        (drawn("clear", 0x80FF0000),),
+        (drawn("fill_rectangle", RED, (5, 5, 20, 20)), drawn("clear", 0x80FF0000)),
+        (COPIES, drawn("fill_rectangle", 0x03FF8000, (10, 10, 60, 20))),
+        (drawn("fill_rectangle", RED, (5, 5, 50, 50)), COPIES, drawn("fill_ellipse", 0x800000FF, (10, 10, 60, 20))),
+        (COPIES, drawn("draw_lines", pen(6.0, 0x4000FF00), ((10, 10), (80, 60)))),
+        (COPIES, drawn("fill_rectangle", LINEAR, RECT)),
+        (COPIES, drawn("fill_rectangle", TextureBrush(0, TRANSLUCENT), RECT)),
+        (COPIES, drawn("draw_image", TRANSLUCENT, RECT)),
+    ),
+)
+def test_copied_colours_are_those_of_a_window(draw):
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    for step in draw:
+        step(recorder)
+    halves = [Image.frombytes("RGB", (100, 100), data) for data in pictures(recorder, "gdi", "gdi+window")]
+    # The edges of a shape can be apart by a pixel.
+    for x, y in (0, 0), (40, 30), (42, 34):
+        one, other = (image.getpixel((x, y)) for image in halves)
+        assert all(abs(a - b) <= 3 for a, b in zip(one, other, strict=True))
+
+
+@pytest.mark.parametrize("blend", (((0.6, 1.0), (0xFFFF0000, 0xFF00FF00)), ((0.3,), (0xFFFF0000,))))
+def test_the_ends_of_opaque_gradients_are_not_lost(blend):
+    brush = LinearGradientBrush(0, (0, 0, 80, 80), (RED, RED, RED, RED), preset_colors=BlendColors(*blend))
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.fill_rectangle(brush, (0, 0, 80, 80))
+    halves = [Image.frombytes("RGB", (100, 100), data) for data in pictures(recorder, "gdi", "gdi+window")]
+    assert max(high for _, high in ImageChops.difference(*halves).getextrema()) <= 6
+
+
+def test_the_pixels_of_enlarged_images_blend():
+    image = Bitmap.create(2, 2, PixelFormat.RGB_32BPP, struct.pack("<4I", 0xFF0000, 0xFF00, 0xFF, 0xFFFFFF))
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.draw_image(image, (10, 10, 60, 60))
+    # Further on they lose their opacity towards the edges.
+    halves = [Image.frombytes("RGB", (100, 100), data).crop((12, 12, 40, 40)) for data in pictures(recorder)]
+    assert max(high for _, high in ImageChops.difference(*halves).getextrema()) <= 16
 
 
 @pytest.mark.parametrize(
@@ -537,7 +589,7 @@ def test_both_halves_look_the_same_from_afar(draw):
 
 def figures(recorder):
     """The two pictures at a size where neither is stretched. They may be a pixel apart there."""
-    for data in pictures(recorder, (101, 101)):
+    for data in pictures(recorder, size=(101, 101)):
         image = Image.frombytes("RGB", (101, 101), data)
         box = ImageChops.invert(image).getbbox()
         yield box and image.crop(box).tobytes()
@@ -581,7 +633,7 @@ def test_thin_dashes_are_at_most_a_pixel_apart_in_both_halves(draw):
     """GDI ends the lines of its pens at other pixels than GDI+."""
     recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
     draw(recorder)
-    images = [Image.frombytes("RGB", (101, 101), data) for data in pictures(recorder, (101, 101))]
+    images = [Image.frombytes("RGB", (101, 101), data) for data in pictures(recorder, size=(101, 101))]
     for image, other in (images, images[::-1]):
         assert ImageChops.invert(image).getbbox()
         assert ImageChops.lighter(image, other.filter(ImageFilter.MinFilter(3))).tobytes() == image.tobytes()
@@ -628,7 +680,7 @@ def test_thin_boxes_keep_their_sides_in_a_smaller_picture(brush, over, style):
     for x in range(3, 90, 13):
         recorder.draw_rectangle(Pen(1.0, brush, line_style=style), (x, 20, 9, 60))
     counts = []
-    for data in pictures(recorder, (61, 61)):
+    for data in pictures(recorder, size=(61, 61)):
         page = Image.frombytes("RGB", (61, 61), data).crop((0, 20, 61, 40))
         background = page.getpixel((60, 0))
         counts.append([x for x in range(61) if any(page.getpixel((x, y)) != background for y in range(20))])
@@ -643,7 +695,7 @@ def test_a_thin_line_keeps_what_shows_through_the_holes_of_its_brush():
     texture = TextureBrush(0, Bitmap.create(4, 1, PixelFormat.ARGB_32BPP, struct.pack("<4I", RED, RED, 0, 0)))
     recorder.draw_lines(Pen(1.0, texture), ((5, 50), (95, 50)))
     by_gdi, by_gdi_plus = (
-        Image.frombytes("RGB", (101, 101), data).crop((10, 50, 42, 51)) for data in pictures(recorder, (101, 101))
+        Image.frombytes("RGB", (101, 101), data).crop((10, 50, 42, 51)) for data in pictures(recorder, size=(101, 101))
     )
     assert by_gdi.tobytes() == by_gdi_plus.tobytes()
     assert sorted(by_gdi.getcolors()) == [(16, (255, 0, 0)), (16, (255, 255, 0))]
@@ -840,7 +892,7 @@ def test_text_is_not_copied_with_clear_type():
     metafile, texts, _ = drawn(copied(TextRenderingHint.SINGLE_BIT_PER_PIXEL))
     assert texts
     (color,) = {record.color for record in metafile.records if isinstance(record, emf.fixed.SetTextColor)}
-    assert color == 0x7F7F7F
+    assert color == 0
 
 
 def test_half_transparent_text_in_a_metafile_has_records():

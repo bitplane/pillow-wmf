@@ -11,8 +11,10 @@ that this cannot repeat is refused.
 from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import astuple, dataclass, replace
+from functools import partial
 from itertools import groupby, pairwise
 from math import atan2, ceil, degrees, floor, hypot
+from operator import or_
 from struct import unpack
 
 from ..binary import Limits
@@ -45,6 +47,7 @@ from ..objects import BitmapData, FontRequest, GlyphIndices, RegionGeometry, Uni
 from ..text import OUT_TT_ONLY_PRECIS, FontCollection
 from ..world import MWT_LEFTMULTIPLY
 from . import aliased, drawing, fixed, system
+from .antialias import grid_of
 from .areas import REACH, UNLIMITED, Area, Box
 from .brushes import Brush, HatchBrush, LinearGradientBrush, PathGradientBrush, SolidBrush, TextureBrush
 from .clipping import Clipping, Figures, Shape, UnknownNode, region_area
@@ -63,7 +66,17 @@ from .constants import (
 from .coordinates import SHIFTED, Coordinates, Device
 from .dashes import dashed
 from .driver_strings import placed_driver_string
-from .dual_bitmaps import DITHER, Rows, color_bitmap, masked_bitmaps, on_black, on_paper, opaque, over_paper
+from .dual_bitmaps import (
+    DITHER,
+    Rows,
+    color_bitmap,
+    masked_bitmaps,
+    multiplied,
+    on_paper,
+    on_screen,
+    opaque,
+    over_paper,
+)
 from .dual_images import (
     cut_axis,
     dither_start,
@@ -152,6 +165,7 @@ HALFTONE = HATCH + b"\0\0\0\0\xff\xff\xff\0"
 
 type Point = tuple[int, int]
 type Paint = int | HatchBrush | PatternInk
+type Copied = Callable[[int], int]
 
 
 def ceiling_int(value: float) -> int:
@@ -194,6 +208,7 @@ def _joined(outline: Iterable[Point]) -> tuple[Point, ...]:
 
 
 OPAQUE = 64
+PAPER = 0xFFFFFFFF
 SMALL = 20  # The em of text whose strokes are about a pixel wide.
 MIRRORED = Matrix(-1.0, 0.0, 0.0, 1.0)
 SRCPAINT, SRCAND, SRCINVERT = 0x00EE0086, 0x008800C6, 0x00660046
@@ -769,13 +784,15 @@ class Fallback:
             if not self.as_windows:
                 return
             raise UnsupportedOperation("No GDI records for a dual file yet: a brush that paints nothing")
-        source, replaces = ink.source, self._replaces(state, box)
+        source, copied = ink.source, self._copied(state, box)
+        if not self.as_windows and ink.copies(grid_of(state.smoothing)):
+            copied = partial(or_, 0xFF000000)  # Even pixels that turn out to have no opacity.
         if isinstance(source, LinearGradient) and not (source.across and source.down):
-            self._paint_strips(source, replace(state, clip=Clipping.within(UNLIMITED)), box, replaces)
+            self._paint_strips(source, replace(state, clip=Clipping.within(UNLIMITED)), box, copied)
             return
         rows = self._rows(source, box)
         if isinstance(source, LinearGradient) or any(pixel >> 24 for row in rows for pixel in row):
-            self._paint_pixels([tuple(map(over_paper, row)) for row in rows] if replaces else rows, left, top)
+            self._paint_pixels([tuple(map(copied, row)) for row in rows] if copied else rows, left, top)
 
     @staticmethod
     def _prepared(ink: PatternInk, box: Box) -> bool:
@@ -844,7 +861,7 @@ class Fallback:
         self.gdi.stretch_dib(*place, 0, 0, *size, SRCINVERT, 0, colors)
         self.gdi.gdi_comment(MASK_ENDS)
 
-    def _paint_strips(self, source: LinearGradient, state: State, box: Box, replaces: bool) -> None:
+    def _paint_strips(self, source: LinearGradient, state: State, box: Box, copied: Copied | None) -> None:
         """A gradient along an axis is a rectangle for each pixel."""
         left, top, right, bottom = box
         if source.across:
@@ -857,9 +874,9 @@ class Fallback:
             self._moving = False
             for strip in strips:
                 pixel = source.color(strip[0], strip[1], ended=strip != strips[0])
+                if copied:
+                    pixel = copied(pixel)
                 color = int.from_bytes(unpremultiplied(pixel.to_bytes(4, "little")), "little")
-                if replaces:
-                    color = on_paper(color)
                 if _level(color):
                     self._fill_places([strip], color, state, strip)
             self.pen, self._moving = old, True
@@ -1041,9 +1058,16 @@ class Fallback:
         color = self._shown(record.color, replace(state, compositing=CompositingMode.SOURCE_COPY), box)
         self._fill_upright([whole], IDENTITY, color, state, box, None)
 
-    def _replaces(self, state: State, box: Box) -> bool:
-        """Whether a drawing in a box removes what is below, for which GDI has to paint the paper again."""
-        return not self.as_windows and state.blend.copy and self._drawn(box)
+    def _copied(self, state: State, box: Box) -> Copied | None:
+        """What a premultiplied pixel becomes if a drawing in a box replaces what is there, as in a window.
+
+        Pixels without a colour take away what is below, for which GDI has to
+        paint the paper again. A window has black there, which would hide the
+        page of the many pictures that begin with a transparent ``Clear``.
+        """
+        if self.as_windows or not state.blend.copy:
+            return None
+        return partial(on_screen, empty=PAPER if self._drawn(box) else 0)
 
     def _drawn(self, box: Box) -> bool:
         """Whether there may be a drawing in a box."""
@@ -1051,8 +1075,8 @@ class Fallback:
         return left <= right and Area((left, top, right + 1, bottom + 1)).meets(box)
 
     def _shown(self, color: Paint, state: State, box: Box) -> Paint:
-        if isinstance(color, int) and self._replaces(state, box):
-            return on_paper(color)
+        if isinstance(color, int) and (copied := self._copied(state, box)):
+            return copied(multiplied(color))
         return color
 
     def _stroke(self, ink: Paint, outline: Outline, style: PenStyle, matrix: Matrix, state: State) -> None:
@@ -1156,11 +1180,11 @@ class Fallback:
         if isinstance(ink, int):
             self._start()
             with self._clip(state, box):
-                if _level(ink) == OPAQUE or state.blend.copy or not self._drawn(box):
+                if _level(ink) == OPAQUE or not self._drawn(box):
                     draw(_colour(on_paper(ink)))
                 else:  # This is right on white and on black, and not far from it on others.
                     draw(_colour(on_paper(ink)), MASK_PEN)
-                    draw(_colour(on_black(ink)), MERGE_PEN)
+                    draw(_colour(multiplied(ink)), MERGE_PEN)
             return True
         visible = Area(box) & Area(self.surface)
         if visible.empty:
@@ -1181,8 +1205,10 @@ class Fallback:
             if not self._prepared(ink, visible.box):
                 return True
             rows = self._rows(ink.source, visible.box)
+            if copied := self._copied(state, box):
+                rows = [tuple(map(copied, row)) for row in rows]
             if not opaque(rows):
-                if self._drawn(box) and not state.blend.copy:
+                if copied or self._drawn(box):
                     seen = [
                         (y, x, x + 1)
                         for y, row in enumerate(rows, top)
@@ -1440,8 +1466,6 @@ class Fallback:
             return lines.pixels(scale), lambda: self._filled(lines)
 
         around = pixels_around(box)
-        if self.within and isinstance(paint, int) and _level(paint) != OPAQUE:
-            paint = self._ink(HatchBrush(0, paint, paint), state)
         if isinstance(paint, PatternInk):
             self._paint_shape(paint, state, around, outline, matrix)
         else:
@@ -1665,6 +1689,10 @@ class Fallback:
         state: State,
         attributes: ImageAttributes | None,
     ) -> None:
+        if not self.as_windows and enlarged_visibly(matrix):
+            # GDI+ blends large pixels with those beside them, up to half a pixel from the edges.
+            self._image_pixels(source, record, matrix, area, state, attributes)
+            return
         (x, y), _, (right, bottom), _ = (
             (pixel_edge(across), pixel_edge(down)) for across, down in matrix.transform(area.corners)
         )
@@ -1700,8 +1728,8 @@ class Fallback:
         charge_bitmap_work((last - left) * (end - top))
         cells = slice(4 * left, 4 * last)
         rows = [unpack(f"<{last - left}I", source.straight_row(line)[cells]) for line in range(top, end)]
-        if self._replaces(state, box):
-            rows = [tuple(map(on_paper, row)) for row in rows]
+        if copied := self._copied(state, box):
+            rows = [tuple(copied(multiplied(pixel)) for pixel in row) for row in rows]
         if turned:
             rows = list(zip(*rows, strict=True))
         if any(pixel >> 26 for row in rows for pixel in row):  # GDI+ takes less for nothing.
@@ -1742,9 +1770,9 @@ class Fallback:
             interpolation=state.interpolation,
             attributes=attributes,
         )
-        if self._replaces(state, visible.box):
-            rows = [tuple(map(on_paper, row)) for row in rows]
-        if not any(map(any, rows)):
+        if copied := self._copied(state, visible.box):
+            rows = [tuple(copied(multiplied(pixel)) for pixel in row) for row in rows]
+        if not any(pixel >> 26 for row in rows for pixel in row):  # GDI+ takes less for nothing.
             return False
         left, top, right, bottom = visible.box
         with self._clip(state, visible.box):
@@ -1782,8 +1810,8 @@ class Fallback:
                 raise UnsupportedOperation("No GDI records for a dual file yet: a turned image that touches its clip")
             return
         rows = turned_rows(source, area, matrix, attributes, pixel_offset=coordinates.pixel_offset)
-        if self._replaces(state, box):
-            rows = [tuple(map(on_paper, row)) for row in rows]
+        if copied := self._copied(state, box):
+            rows = [tuple(copied(multiplied(pixel)) for pixel in row) for row in rows]
         if mirrored:
             # GDI+ doesn't mirror such an image where it is, but beside the three points.
             _, world = source_to_world(record.source, place, record.unit, source.dpi)

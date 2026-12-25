@@ -40,20 +40,28 @@ def straight(pixel: int) -> int:
 
 
 @lru_cache(maxsize=65536)
-def over_paper(pixel: int) -> int:
-    """A premultiplied pixel on white, which it makes opaque."""
-    return int.from_bytes(over(pixel.to_bytes(4, "little"), b"\xff" * 4), "little")
+def multiplied(color: int) -> int:
+    """A colour with its alpha multiplied in."""
+    return int.from_bytes(premultiplied(color.to_bytes(4, "little")), "little")
 
 
 @lru_cache(maxsize=65536)
 def on_paper(color: int) -> int:
-    """The same for a colour that is not premultiplied."""
-    return over_paper(int.from_bytes(premultiplied(color.to_bytes(4, "little")), "little"))
+    """A colour on white, which makes it opaque."""
+    return int.from_bytes(over(multiplied(color).to_bytes(4, "little"), b"\xff" * 4), "little")
 
 
-def on_black(color: int) -> int:
-    """What a colour that is not premultiplied gives on black."""
-    return int.from_bytes(premultiplied(color.to_bytes(4, "little")), "little") & WHITE
+def on_screen(pixel: int, empty: int = 0) -> int:
+    """What a window keeps of a premultiplied pixel that is copied to it, ``empty`` for one without a colour.
+
+    A window has no opacity, so that the colour is as on black.
+    """
+    return 0xFF000000 | pixel if pixel >> 24 else empty
+
+
+def over_paper(pixel: int) -> int:
+    """A premultiplied pixel on white, which makes it opaque."""
+    return int.from_bytes(over(pixel.to_bytes(4, "little"), b"\xff" * 4), "little")
 
 
 def _color(pixel: int) -> int:
