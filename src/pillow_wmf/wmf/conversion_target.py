@@ -65,6 +65,7 @@ class Target(Figures, Regions):
             device=self.units.screen, graphics_mode=GM_ADVANCED, surface_width=self.units.screen.pixels[0]
         )
         self.records = []
+        self._clipped = [False]  # Whether there is a clip in the WMF, now and in each state that is saved.
         self.slots = Slots(self.write)
         self.transfers = Transfers(self)
         self.texts = Texts(self)

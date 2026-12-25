@@ -6,6 +6,7 @@ import pytest
 
 from pillow_wmf import emf, wmf
 from pillow_wmf.constants import BS_DIBPATTERN, BS_HATCHED, WINDING
+from pillow_wmf.dib_header import DIBHeader
 from pillow_wmf.objects import BitmapData, PaletteEntries, PaletteUpdate
 from pillow_wmf.playing import play
 from pillow_wmf.raster import RasterContext
@@ -117,3 +118,44 @@ def test_a_bitmap_of_64_bits_that_gdi_does_not_draw_is_left_out():
 
     found = kinds(converted(draw))
     assert not [each for each in found if "Dib" in each.__name__ or "Stretch" in each.__name__]
+
+
+@pytest.mark.parametrize("depth", (8, 16, 24))
+@pytest.mark.parametrize("used", (0, 5, 300))
+@pytest.mark.parametrize("size", (40, 52, 64, 108, 124))
+def test_a_bitmap_gets_the_header_that_all_programs_know(size, used, depth):
+    header = struct.pack("<IiiHHIIiiII", size, 4, 4, 1, depth, 0, 0, 0, 0, used, 0).ljust(size, b"\0")
+    count = used or (256 if depth == 8 else 0)
+    table = b"".join(bytes((i * 9 % 256, i * 5 % 256, 255 - i % 256, 0)) for i in range(count))
+    bits = bytes(i % 5 if depth == 8 else i * 7 % 256 for i in range(4 * depth // 2))
+
+    recorder = emf.Recorder()
+    recorder.stretch_dib(0, 0, 40, 40, 0, 0, 4, 4, SRCCOPY, 0, BitmapData("dib", header + table + bits))
+    result = wmf.from_emf(recorder.metafile(), embed=False)
+    pictures = RasterContext(40, 40), RasterContext(40, 40)
+    for metafile, context in zip((recorder.metafile(), result), pictures, strict=True):
+        play(metafile, context, rect=(0, 0, 39, 39))
+    assert pictures[0].image.tobytes() == pictures[1].image.tobytes()
+    (record,) = (each for each in result.records if hasattr(each, "source"))
+    assert struct.unpack_from("<I", record.source.data) == (40,)
+    assert DIBHeader.read(record.source.data).colors <= (256 if depth == 8 else 0)
+
+
+def test_a_clip_is_only_taken_away_where_there_is_one():
+    def draw(recorder):
+        recorder.ext_select_clip_region(None, 5)
+        recorder.rectangle(0, 0, 40, 40)
+        recorder.save_dc()
+        recorder.intersect_clip_rect(5, 5, 30, 30)
+        recorder.rectangle(0, 0, 40, 40)
+        recorder.restore_dc(-1)
+        recorder.ext_select_clip_region(None, 5)
+        recorder.rectangle(0, 0, 60, 40)
+        recorder.intersect_clip_rect(5, 5, 30, 30)
+        recorder.rectangle(0, 0, 40, 40)
+        recorder.ext_select_clip_region(None, 5)
+        recorder.rectangle(0, 0, 70, 40)
+
+    records = converted(draw).records
+    found = [type(each) for each in records if isinstance(each, (fixed.SelectClipRegion, fixed.IntersectClipRect))]
+    assert found == [fixed.IntersectClipRect, fixed.IntersectClipRect, fixed.SelectClipRegion]

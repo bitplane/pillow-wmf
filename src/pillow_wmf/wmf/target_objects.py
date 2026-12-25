@@ -61,6 +61,7 @@ PEN_RECORDS = (
 FILL_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo, variable.Polyline, fixed.Arc}) + (fixed.PaintRegion,)
 # Those with a pen or a brush that change nothing else, so that one in the mode R2_NOP does nothing.
 ROP2_RECORDS = tuple(set(PEN_RECORDS) - {fixed.LineTo}) + (fixed.PaintRegion, fixed.FillRegion)
+CLIP_RECORDS = fixed.SelectClipRegion, fixed.IntersectClipRect, fixed.ExcludeClipRect
 TRANSFER_RECORDS = fixed.PatBlt, bitmaps.DibBitBlt, bitmaps.DibStretchBlt, bitmaps.StretchDib
 
 
@@ -89,6 +90,8 @@ class Objects(RasterContext):
                 return False
             if not self.as_windows and self._state.rop2 == R2_NOP and isinstance(record, ROP2_RECORDS):
                 return False
+            if not self.as_windows and isinstance(record, fixed.SelectClipRegion) and not self._clipped[-1]:
+                return False  # ImageMagick refuses a file that takes a clip away.
             record.to_bytes()
             if isinstance(record, PEN_RECORDS) and not self.as_windows:
                 self._fit_pen(self._pen)
@@ -102,6 +105,12 @@ class Objects(RasterContext):
                 self.lose(f"A WMF has only 16 bits for a number, and one of this {type(record).__name__} needs more")
             return False
         self.records.append(record)
+        if isinstance(record, CLIP_RECORDS):
+            self._clipped[-1] = not isinstance(record, fixed.SelectClipRegion)
+        elif isinstance(record, fixed.SaveDC):
+            self._clipped.append(self._clipped[-1])
+        elif isinstance(record, fixed.RestoreDC) and -record.saved_dc < len(self._clipped):
+            del self._clipped[record.saved_dc :]
         return True
 
     # Objects

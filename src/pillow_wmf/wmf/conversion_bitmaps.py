@@ -620,8 +620,12 @@ class Transfers:
             encode = encode_dib24 if self.dc.as_windows else compact
             return encode(layout.decode()), layout.height
         given = colors is not None
+        profile = header.size == 124 and not usage and bitmap.data[56:60] in (b"DEBM", b"KNIL")
+        # Many programs know only the header of 40 bytes, and no more colours than the pixels can name.
+        named = 1 << layout.depth if layout.depth <= 8 else 0
+        plain = not self.dc.as_windows and (not profile and header.size != 40 or header.colors > named)
         colors = b"".join(bytes((blue, green, red, 0)) for red, green, blue in colors or layout.colors)
-        if usage or header.size < 40 or given:
+        if usage or header.size < 40 or given or plain:
             info = dib_header(layout.width, layout.height, layout.depth)
             if self.dc.as_windows and usage == DIB_PAL_INDICES:
                 colors = b""
@@ -639,7 +643,7 @@ class Transfers:
         signed = -height if layout.top_down else height
         size = header.image_size if self.dc.as_windows and not (usage or self.dc.device_bits) else stride * height
         info = b"".join((info[:8], pack("<i", signed), info[12:20], pack("<I", size), info[24:]))
-        if header.size == 124 and not usage and info[56:60] in (b"DEBM", b"KNIL"):
+        if profile and not plain:
             offset, count = unpack("<II", info[112:120])
             bits += bitmap.data[offset : offset + count]  # The colour profile, or the name of one.
         data = info + colors + bits
