@@ -21,6 +21,7 @@ from ..gdi import UnsupportedOperation
 from ..numeric import float32
 from ..objects import BitmapData, PlayedSource
 from ..paint import uses_source
+from ..palette import colorref
 from . import fixed
 from .conversion_ground import Ground
 from .conversion_objects import (
@@ -87,7 +88,8 @@ class _Records:
             if backend.slots.made is None and isinstance(record, emf_bitmaps.ExtCreatePen):
                 width = backend.places.pen_width(record.width) if record.style & 0xF0000 else 0
                 style = record.style & 0xF
-                backend.slots.make(None, fixed.CreatePenIndirect(PEN_STYLES.get(style, style), width, 0, 0))
+                color = colorref(backend._state.text_color)
+                backend.slots.make(None, fixed.CreatePenIndirect(PEN_STYLES.get(style, style), width, 0, color))
             if backend.slots.made is not None:
                 self.failed[record.object_index] = backend.slots.made
 

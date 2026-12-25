@@ -120,7 +120,7 @@ class Target(RasterContext):
         self._ended = False  # What a comment held has just been played.
         self.unwritten = ()  # Kinds of records that Windows leaves out here.
         self._outer_clips = []  # The meta regions of metafiles within the EMF, as they start.
-        self._outer_stretch = None  # That of the transform that the last of them starts in.
+        self._outer_stretch = self._outer_origin = None  # Of the transform that the last of them starts in.
         self.device_bits = False  # The bitmap comes from SetDIBitsToDevice.
         self.lose = None  # Set by the player.
         self.lost = None  # The first thing that it was told.
@@ -397,7 +397,7 @@ class Target(RasterContext):
         if a["brush_style"] == BS_NULL:
             style, color = PS_NULL, 0
         elif a["brush_style"] not in (BS_SOLID, BS_HATCHED):
-            color = 0
+            color = colorref(self._state.text_color) if self.as_windows else 0
         own_dashes = (
             not (geometric or self.as_windows)
             and style != a["style"] & 0xF
@@ -643,7 +643,7 @@ class Target(RasterContext):
             self.write(fixed.SetMapMode(self.units.mode))
             self.write(fixed.SaveDC())
             self.slots.forget_stock()
-            self._outer_stretch = self.places.stretch
+            self._outer_stretch, self._outer_origin = self.places.stretch, self.places.at(0, 0)
             self.unwritten = (
                 fixed.SelectClipRegion,
                 fixed.IntersectClipRect,
@@ -724,7 +724,8 @@ class Target(RasterContext):
 
     def _apply_move_to(self, call, prepared, result):
         super()._apply_move_to(call, prepared, result)
-        place = self.places.at(**call.kwargs)
+        # Windows starts a metafile within the EMF at the origin of what surrounds it.
+        place = self._outer_origin if self.unwritten else self.places.at(**call.kwargs)
         # What draws from a place too far away writes it, or loses it.
         reached = self.as_windows or all(-0x8000 <= value <= 0x7FFF for value in place)
         if not self._state.recording_path and place != self.position and reached:

@@ -763,3 +763,22 @@ def test_a_bitmap_that_changes_nothing_is_left_out(make, script):
     found = wmf.from_emf(metafile, embed=False)
     assert sum("Blt" in kind.__name__ and "Mode" not in kind.__name__ for kind in kinds(found)) == 1
     assert drawn(found).tobytes() == drawn(metafile).tobytes()
+
+
+def test_a_metafile_within_a_turned_picture_starts_at_the_origin_of_that(make, script):
+    inner = script["emf"](fixed.Rectangle(*BOX))
+    comment = struct.pack("<II4iI", 0x43494447, 0x40000004, 0, 0, 200, 150, 1)
+    comment += struct.pack("<IIII", 0x464D4520, 0x10000, len(inner), len(comment) + 16) + inner
+    metafile = make(fixed.SetWorldTransform(*TURN), variable.Comment(comment))
+    found = wmf.from_emf(metafile, embed=False, as_windows=True)
+    moves = [(record.x, record.y) for record in found.records if type(record) is wmf_fixed.MoveTo]
+    assert moves == [(40, 0)]
+
+
+@pytest.mark.parametrize("hatched", [False, True])
+def test_a_pen_with_a_pattern_takes_the_colour_of_the_text(make, hatched):
+    made = emf_bitmaps.ExtCreatePen(1, 0, 0, 0, 0, 0x10000, 12, 2 if hatched else 3, RED, 0, ())
+    metafile = make(fixed.SetTextColor(0x123456), made, fixed.SelectObject(1), fixed.LineTo(90, 30))
+    found = wmf.from_emf(metafile, embed=False, as_windows=True)
+    (color,) = [record.color for record in found.records if type(record) is wmf_fixed.CreatePenIndirect]
+    assert color == (RED if hatched else 0x123456)

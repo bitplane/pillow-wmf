@@ -1,5 +1,6 @@
 """The texts of an EMF in a WMF made of it."""
 
+import struct
 from contextlib import contextmanager
 from dataclasses import replace
 from fractions import Fraction
@@ -13,6 +14,7 @@ from ..clip import PolygonRegion
 from ..constants import (
     ETO_CLIPPED,
     ETO_IGNORELANGUAGE,
+    ETO_NO_RECT,
     ETO_OPAQUE,
     ETO_PDY,
     ETO_RTLREADING,
@@ -22,6 +24,7 @@ from ..constants import (
     TA_UPDATECP,
     WINDING,
 )
+from ..emf.text import ExtTextOutRecord
 from ..gdi import UnsupportedOperation
 from ..mapping import Mapping, round_half_away
 from ..objects import GlyphIndices, UnicodeText
@@ -42,17 +45,25 @@ class Texts:
         self.letters = Letters(dc)
 
     def write_as_windows(self, a):
-        text, options = a["text"], a["options"] & ~ETO_IGNORELANGUAGE
-        steps = [(advance, 0) for advance in a["advances"]]
+        text, options, given = a["text"], a["options"], a["advances"]
+        record = self.dc.record
+        if isinstance(record, ExtTextOutRecord):
+            options |= record.options & ETO_NO_RECT
+            if not given:  # Windows takes the start of the record for them, where the offset of none leads to.
+                count = record.chars * (2 if options & ETO_PDY else 1)
+                given = struct.unpack(f"<{count}i", record.to_bytes()[: 4 * count].ljust(4 * count, b"\0"))
+        else:
+            options &= ~ETO_IGNORELANGUAGE  # It is only for what draws a PolyTextOut.
+        steps = [(advance, 0) for advance in given]
         if options & ETO_PDY:
-            steps = list(zip(a["advances"][::2], a["advances"][1::2], strict=False))
+            steps = list(zip(given[::2], given[1::2], strict=False))
         data, steps = self._encoded(text, steps, self._page())
         x, y = a["x"], a["y"]
-        if not steps and self.dc.mapping.rotated:
-            steps = [(advance, 0) for advance in self.dc.measure_text(a | {"options": a["options"] & ~ETO_PDY})[1]]
         moved = self.dc.state.text_state.alignment & TA_UPDATECP
+        if not reached(self.dc.places.at(sum(across for across, _ in steps), 0)):
+            return
         if moved:
-            layout, _ = self.dc.prepare_text(a)
+            layout, _ = self.dc.prepare_text(a | {"advances": given})
             self.dc.started()
             x, y = self.dc.mapping.text_end(self.dc._start_point())
         rectangle = None
