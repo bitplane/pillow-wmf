@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import struct
 from dataclasses import replace
+from fractions import Fraction
 from typing import TYPE_CHECKING
 
-from ..constants import MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, RGN_COPY
-from ..mapping import UNITS_PER_INCH, ReferenceDevice, rounded
+from ..constants import DEVICE_DEFAULT_FONT, MM_ANISOTROPIC, MM_ISOTROPIC, MM_TEXT, RGN_COPY, SYSTEM_FONT
+from ..mapping import IDENTITY_TRANSFORM, UNITS_PER_INCH, ReferenceDevice, rounded
 from . import variable
 from .constants import CommentIdentifier, PublicComment
 from .file import Metafile
 from .loader import FRAME_UNITS_PER_INCH
 from .recorder import RECORDING_DEVICE, Recorder
+from .transform import frame_fit
 
 if TYPE_CHECKING:
     from ..placement import Placement
@@ -21,7 +23,7 @@ if TYPE_CHECKING:
     from ..wmf.page import Page
 
 SIZED_MODES = (MM_ISOTROPIC, MM_ANISOTROPIC)
-WHITE_BRUSH, BLACK_PEN, SYSTEM_FONT, DEFAULT_PALETTE = 0, 7, 13, 15
+WHITE_BRUSH, BLACK_PEN, DEFAULT_PALETTE = 0, 7, 15
 # Its identifiers, the version and the checksum of the WMF, flags and its size.
 WINDOWS_METAFILE = struct.Struct("<6I")
 
@@ -34,6 +36,7 @@ def from_wmf(
     device: ReferenceDevice = RECORDING_DEVICE,
     fonts: FontCollection | None = None,
     as_windows: bool = False,
+    omissions: list | None = None,
 ) -> Metafile:
     """The picture of a WMF as an EMF.
 
@@ -47,14 +50,17 @@ def from_wmf(
     ``device`` is the one that the EMF is for. Give the ``fonts`` that the
     picture is to be drawn with, as text is recorded with the places of its
     letters. An EMF in the comments of the WMF, as ``GetWinMetaFileBits`` puts
-    it there, is returned as it is.
+    it there, is returned as it is. Bitmaps and all else that a placeable WMF
+    counts in pixels are as large as in its own picture.
 
-    A record that cannot be converted raises ``UnsupportedOperation``. With
-    ``as_windows`` the EMF is what ``SetWinMetaFileBits`` makes: it has no use
-    for the page or the place of the placeable box, takes only extents above
-    zero in the modes 7 and 8, or else the size of the device, and leaves out
-    calls that fail.
+    What an EMF cannot hold raises ``UnsupportedOperation``, or, if there is a
+    list of ``omissions``, goes into that and is left out. With ``as_windows``
+    the file is the one that Windows writes, without a word about what it loses.
+    That is what ``SetWinMetaFileBits`` makes: it has no use for the page or the
+    place of the placeable box, takes only extents above zero in the modes 7 and
+    8, or else the size of the device, and leaves out calls that fail.
     """
+    from ..picture_size import NaturalSize
     from ..wmf import embedded, loader
     from ..wmf.player import Playback
 
@@ -87,11 +93,19 @@ def from_wmf(
     width = None if as_windows else max(1, pixels[0])  # Windows mirrors a page at the device's, and loses it.
     recorder = Recorder(device=device, fonts=fonts, as_windows=as_windows, page_width=width)
     recorder.extend_limits(metafile.byte_count)
+    frame = None if size is None else (0, 0, *size)
+    if frame is not None and not as_windows:
+        recorder.played = frame_fit(recorder.metafile(frame=frame).header, (0, 0, *(max(1, side) for side in pixels)))
+        if recorder.played != IDENTITY_TRANSFORM:  # Playback takes a frame that is hardly larger as the same.
+            recorder.stretch = tuple(
+                Fraction(side * across, 100 * length * max(1, pixel))
+                for side, across, length, pixel in zip(size, device.pixels, device.millimetres, pixels, strict=True)
+            )
     # Windows can give the WMF back from this comment, but not if it was itself made from an EMF.
     commented = mode == MM_ANISOTROPIC and not (metafile.records and embedded.is_chunk(metafile.records[0]))
     if commented:
         recorder.records.append(_comment(metafile, source))
-    if mode != MM_TEXT:
+    if mode != MM_TEXT or recorder.stretch != (1, 1):
         recorder.set_map_mode(mode)
     recorder.set_viewport_extent(*(max(1, side) for side in pixels))
     if box is not None and mode in SIZED_MODES and not as_windows:
@@ -100,8 +114,14 @@ def from_wmf(
         recorder.set_window_extent(right - left, bottom - top)
     else:
         recorder.set_window_extent(*(max(1, side) for side in pixels))
-    play_all(Playback(metafile, recorder, strict=not as_windows), recorder, recorder._state.text_state.font)
-    frame = None if size is None else (0, 0, *size)
+    if box is not None and not as_windows:
+        # The picture of the WMF has 72 pixels in an inch, unless one is asked for in another size.
+        shown = NaturalSize.placed(box).full
+        recorder.picture_pixel = tuple(Fraction(max(1, side), own) for side, own in zip(pixels, shown, strict=True))
+    playback = Playback(metafile, recorder, strict=omissions is None and not as_windows)
+    play_all(playback, recorder, recorder._state.text_state.font)
+    if omissions is not None:
+        omissions.extend(playback.omissions.result())
     result = recorder.metafile(frame=frame)
     if commented:
         total = sum(struct.unpack(f"<{result.header.size // 4}I", result.to_bytes()))
@@ -131,7 +151,7 @@ def _comment(metafile: WindowsMetafile, source: bytes, checksum: int = 0) -> var
 def play_all(playback, recorder: Recorder, font=None) -> None:
     """Play all of the WMF, then undo what it left behind, in the order that Windows does.
 
-    ``font`` is the one in the state of the recorder that is the system font.
+    ``font`` is the one in the state of the recorder that its DC starts with.
     """
     from ..wmf.variable import PolyPolygon
 
@@ -144,7 +164,9 @@ def play_all(playback, recorder: Recorder, font=None) -> None:
         recorder.select_object(recorder.get_stock_object(index))
     recorder.select_palette(recorder.get_stock_object(DEFAULT_PALETTE))
     if recorder._state.text_state.font is not font:
-        recorder.select_object(recorder.get_stock_object(SYSTEM_FONT))
+        recorder.select_object(
+            recorder.get_stock_object(DEVICE_DEFAULT_FONT if recorder.device.printer else SYSTEM_FONT)
+        )
     recorder.ext_select_clip_region(None, RGN_COPY)
     if playback.levels:
         recorder.restore_dc(-len(playback.levels))

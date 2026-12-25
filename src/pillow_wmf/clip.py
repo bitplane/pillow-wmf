@@ -576,6 +576,22 @@ class ClipRegion:
                 return path.box
         return region.bounds
 
+    def whole_box(self, surface: Rectangle) -> Rectangle | None:
+        """The bounds of the effective clip, off the surface too, or None if it is empty.
+
+        Only a clip that was made of several polygons ends at the surface.
+        """
+        if self.mask is None:
+            bounds = surface
+        elif self.history and self.history[0] is None:
+            bounds = self.history[2].box
+        else:
+            bounds = self.mask.bounds
+        if self.meta is not None:
+            bounds = _overlap(bounds, self.meta.bounds)
+            bounds = self.offset(0, 0, bounds).within(bounds).bounds
+        return bounds if bounds[0] < bounds[2] and bounds[1] < bounds[3] else None
+
     def beyond(self, other: "ClipRegion") -> int:
         """About how many bytes the regions take that are not those of another clip."""
         pairs = (self.mask, other.mask), (self.meta, other.meta)

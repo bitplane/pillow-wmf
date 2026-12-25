@@ -102,17 +102,8 @@ class Player(Interpreter):
         self.waiting: MetafileImage | None = None
 
     def run(self) -> tuple[Omission, ...]:
-        """Play the file, and in turn the metafiles within it.
-
-        They can lie thousands deep, where playing each in a call of its own would be too much for Python's stack.
-        """
-        playing = [self.steps()]
-        while playing:
-            within = next(playing[-1], None)
-            if within is None:
-                playing.pop()
-            else:
-                playing.append(within)
+        """Play the file, and in turn the metafiles within it."""
+        play_steps(self.steps())
         return self.omissions.result()
 
     def steps(self) -> Steps[None]:
@@ -389,6 +380,20 @@ DRAWINGS = {
     drawing.DrawString: Player.draw_text,
     drawing.DrawDriverString: Player.draw_text,
 }
+
+
+def play_steps(steps: Steps[None]) -> None:
+    """Take steps, each of which plays a metafile that the one before has to wait for.
+
+    They can lie thousands deep, where playing each in a call of its own would be too much for Python's stack.
+    """
+    playing = [steps]
+    while playing:
+        within = next(playing[-1], None)
+        if within is None:
+            playing.pop()
+        else:
+            playing.append(within)
 
 
 def play(

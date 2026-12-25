@@ -29,11 +29,16 @@ NO_RECORD = "structural: the format has no such record, and only a caller that r
 UNREALIZED = "structural: UnrealizedFont, caught where GDI realizes text; Windows draws no text there"
 
 REFUSALS = {
+    (
+        "emf/recorder.py",
+        "Recorder._record_self_copy",
+        "An EMF cannot copy a part of its own picture",
+    ): "structural: an EMF has no such record, and only the conversion of a WMF asks for one",
     ("wmf/recorder.py", "_check_binding", "A WMF has no record for {}"): NO_RECORD,
     ("wmf/recorder.py", "_too_large", "A WMF has only 16 bits for a number, and one of this {} needs more"): NO_RECORD,
     (
-        "wmf/conversion.py",
-        "_Target.frame",
+        "wmf/conversion_units.py",
+        "Units.frame",
         "A WMF has no window as large as the frame of this EMF: {} x {}",
     ): NO_RECORD,
     ("wmf/conversion.py", "from_emf", "Record {}: {}"): WRAPPED,

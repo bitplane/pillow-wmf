@@ -252,6 +252,31 @@ def accepts_dib(layout):
     )
 
 
+def device_band(layout, args) -> tuple[int, int] | None:
+    """How many of the bitmap's first scans SetDIBitsToDevice draws, and which row of them comes to its top.
+
+    None if it draws nothing.
+    """
+    start, count, height = args["start_scan"], args["scan_count"], args["height"]
+    # This operation accepts a complete packed DIB, even for a scan band.
+    # Short buffers are rejected regardless of SizeImage.
+    if (
+        not accepts_dib(layout)
+        or not layout.complete
+        or (layout.compression in RUNS and (layout.top_down or not layout.image_size))
+        or args["width"] <= 0
+        or height <= 0
+        or not count
+        or start >= layout.height
+    ):
+        return None
+    if layout.compression in RUNS:
+        start, count = 0, layout.height
+    if not layout.top_down:
+        count = min(count, layout.height - start)
+    return min(count, layout.height), start + count - args["src_y"] - height
+
+
 def accepts_pattern(layout):
     """Whether a pattern brush made of the DIB draws; compressed ones and masks within a longer header do not."""
     return (
@@ -345,35 +370,22 @@ class TransferPreparation:
         if args["color_usage"] not in (0, 1, 2):
             return NOTHING  # Other colour usages fail natively.
         layout = read_dib(args["source"], color_usage=args["color_usage"], max_pixels=self.max_bitmap_pixels)
-        x, y, width, height, source_x, source_y = (args[key] for key in ("x", "y", "width", "height", "src_x", "src_y"))
-        start, count = args["start_scan"], args["scan_count"]
-        # This operation accepts a complete packed DIB, even for a scan band.
-        # Short buffers are rejected regardless of SizeImage.
-        if (
-            not accepts_dib(layout)
-            or not layout.complete
-            or (layout.compression in RUNS and (layout.top_down or not layout.image_size))
-            or width <= 0
-            or height <= 0
-            or not count
-            or start >= layout.height
-        ):
+        band = device_band(layout, args)
+        if band is None:
             return NOTHING
-        if layout.compression in RUNS:
-            start, count = 0, layout.height
-        if not layout.top_down:
-            count = min(count, layout.height - start)
-        x, y = self.mapping.device_point(x, y)
+        count, source_y = band
+        width, height, source_x = args["width"], args["height"], args["src_x"]
+        x, y = self.mapping.device_point(args["x"], args["y"])
         if self.mapping.rtl:
             # Device scans keep their order; only the destination
             # rectangle is reflected about the anchor pixel.
             x -= width - 1
         horizontal = BlitAxis(x, source_x, width)
-        vertical = BlitAxis(y, start + count - source_y - height, height)
+        vertical = BlitAxis(y, source_y, height)
         if layout.compression in RUNS:
             bitmap = self._decode_device_rle(layout, horizontal, vertical)
         else:
-            bitmap = layout.source(min(count, layout.height), preserve_gaps=True, palette=self.palette.colors())
+            bitmap = layout.source(count, preserve_gaps=True, palette=self.palette.colors())
         return SourceTransfer(bitmap, horizontal, vertical, SRCCOPY)
 
     def _legacy(self, name, a) -> Transfer:
