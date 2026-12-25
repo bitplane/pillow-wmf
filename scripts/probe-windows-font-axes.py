@@ -4,7 +4,7 @@ For each request of ``axis_cases`` it prints what GDI realizes, asked directly (
 plays an EMF with the record (``EnumEnhMetaFile``). The letters of the fonts measure their axes (see ``axis_font.py``),
 so their widths at an em of 1000 pixels give the weight and width drawn:
 
-    NAME direct|played face=F names=... bold=W ascent=N average=N A=(a,b,c) B=(a,b,c) weight=W width=W held=... ink=(...)
+    NAME direct|played face=F names=... bold=W ascent=N descent=N average=N A=(a,b,c) B=(a,b,c) weight=W width=W held=... ink=(...)
 
 ``held`` is the signature, count and values that GDI kept, ``ink`` the box of what the EMF draws. It also prints what
 the fonts are enumerated as, and asks for that again; what GDI keeps for a font that does not exist; any signature with
@@ -32,7 +32,7 @@ from pathlib import Path
 from axis_cases import BARE, NAMED, POSTSCRIPT, extension, logfont, metafile, requests
 from axis_font import BARE_PATH, FONT_PATH, variable_font
 from emfplus_fonts import installed_fonts
-from style_font import CURVED, DRAWN, FOLDER, FONTS, STATIC, style_font
+from style_font import BENDS, CURVED, DRAWN, FOLDER, FONTS, STATIC, style_font
 from windows_wmf_render import (
     HANDLE,
     HANDLE_OUT,
@@ -102,7 +102,7 @@ def realized(api, dc):
         style = "/".join(text_of(buffer.raw[offset:]) for offset in names)
     widths = (INT * 6)()
     found = api.GetCharABCWidthsW(dc, 0x41, 0x42, widths)
-    line = f"face={name.value!r} names={style!r} bold={metric.weight} ascent={metric.ascent}"
+    line = f"face={name.value!r} names={style!r} bold={metric.weight} ascent={metric.ascent} descent={metric.descent}"
     line += f" average={metric.average_width}"
     if found:
         a, b = tuple(widths[:3]), tuple(widths[3:])
@@ -406,7 +406,9 @@ def styles(output, add, gdi):
         if key != "carried":
             paths[key] = output / f"{key}.{'otf' if font.postscript else 'ttf'}"
             paths[key].write_bytes(style_font(key))
-    installed = FOLDER / "styles.ttf", FOLDER / "styles.otf", *map(paths.get, (*STATIC, "curved-weights"))
+    # DirectWrite does not take a font whose map has a single place.
+    bent = [key for key in BENDS if key != "bent-lone"]
+    installed = FOLDER / "styles.ttf", FOLDER / "styles.otf", *map(paths.get, (*STATIC, *bent, "curved-weights"))
     try:
         with installed_fonts(installed):
             gdiplus_styles()
@@ -423,7 +425,8 @@ def styles(output, add, gdi):
         }
         for face in listed:
             enumerated(api, dc, face)
-        for face in *listed, *sorted(named.difference(listed)):
+        # A request holds no longer names.
+        for face in filter(lambda name: len(name) < 32, (*listed, *sorted(named.difference(listed)))):
             for italic in (0, 1):
                 for weight in WEIGHTS if face in listed else (400, 700):
                     line = direct(api, dc, {"face": face, "weight": weight, "italic": italic}, extension())
