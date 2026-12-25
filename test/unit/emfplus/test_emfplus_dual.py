@@ -201,9 +201,9 @@ def test_what_windows_plays_otherwise_in_a_metafile_is_refused(name, message):
         recorder.metafile()
 
 
-def pictures(recorder, *playbacks):
+def pictures(recorder, *playbacks, size=(100, 100)):
     for playback in playbacks or ("gdi", "gdi+"):
-        image = render(recorder.to_bytes(), (100, 100), playback=playback)
+        image = render(recorder.to_bytes(), size, playback=playback)
         page = Image.new("RGB", image.size, "white")
         yield Image.composite(image, page, image.info.get("wmf_alpha", Image.new("L", image.size, 255))).tobytes()
 
@@ -595,6 +595,65 @@ def test_both_halves_look_the_same_from_afar(draw):
     draw(recorder)
     blurred = [Image.frombytes("RGB", (100, 100), data).filter(ImageFilter.BoxBlur(3)) for data in pictures(recorder)]
     assert max(most for _, most in ImageChops.difference(*blurred).getextrema()) < 90
+
+
+def figures(recorder):
+    """The two pictures at a size where neither is stretched. They may be a pixel apart there."""
+    for data in pictures(recorder, size=(101, 101)):
+        image = Image.frombytes("RGB", (101, 101), data)
+        box = ImageChops.invert(image).getbbox()
+        yield box and image.crop(box).tobytes()
+
+
+THIN_DASHES = pen(0.04, line_style=LineStyle.DASH, transform=(1, 0, 0, 1, 0, 0))
+ROUND = {"start_cap": LineCap.ROUND, "end_cap": LineCap.ROUND}
+
+
+@pytest.mark.parametrize(
+    "draw",
+    (
+        # Dashes back over themselves have no area, and neither have those of a closed line of two points.
+        drawn("draw_lines", pen(1.0, line_style=LineStyle.DASH), ((10, 10), (60, 10), (30, 10))),
+        drawn("draw_polygon", pen(1.0, line_style=LineStyle.DASH), ((10, 10), (60, 40))),
+        # GDI would draw the caps.
+        drawn("draw_lines", pen(8.0, **ROUND), ((30, 30), (30, 30))),
+        drawn("draw_lines", pen(1.0, line_style=LineStyle.DOT), ((10, 10), (12, 10))),
+        drawn("draw_lines", pen(1.6, line_style=LineStyle.DOT), ((10, 10), (70, 10))),
+        drawn(
+            "draw_lines", pen(6.0, line_style=LineStyle.DASH, end_cap=LineCap.TRIANGLE, **INSET), ((9, 20), (80, 20))
+        ),
+        # Nothing of this is to be seen.
+        drawn("draw_lines", pen(0.96, 0, **ROUND), ((10, 10), (60, 10), (30, 40))),
+        drawn("draw_string", "AB", Font(20.0, UnitType.PIXEL, 0, "Liberation Sans"), (10, 10, 80, 40), 0x00FF0000),
+    ),
+)
+def test_thin_short_and_invisible_drawings_are_alike_in_both_halves(draw):
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    draw(recorder)
+    by_gdi, by_gdi_plus = figures(recorder)
+    assert by_gdi == by_gdi_plus
+
+
+def test_a_thin_dashed_pen_keeps_its_width_under_a_scale():
+    recorder = Recorder(dual=True, device=ReferenceDevice((100, 100), (100, 100)), frame=(0, 0, 10000, 10000))
+    recorder.scale_world_transform(30.0, 30.0)
+    recorder.draw_lines(THIN_DASHES, ((0.3, 0.3), (2.8, 0.3)))
+    by_gdi, by_gdi_plus = figures(recorder)
+    assert by_gdi == by_gdi_plus
+
+
+@pytest.mark.parametrize("name", ("records-multi-format", "records-multi-format-single"))
+@pytest.mark.parametrize("as_windows", (False, True))
+def test_only_what_precedes_a_choice_of_formats_has_gdi_records(name, as_windows):
+    kinds = [type(record) for record in dual(sheet(name), as_windows=as_windows).records]
+    assert kinds.count(Polygon16) == 2
+    assert kinds.count(emf.fixed.Rectangle) == 1
+
+
+def test_an_image_wider_than_gdi_plus_reaches_and_unseen_text_have_no_records():
+    recorded = [record for record in dual(sheet("shapes-degenerate"), fonts=FONTS).records]
+    assert not any(isinstance(record, emf.text.ExtTextOutW) for record in recorded)
+    assert all(getattr(record, "src_width", 0) <= 0x7FFF for record in recorded)
 
 
 def test_a_brush_that_paints_nothing_needs_no_records():

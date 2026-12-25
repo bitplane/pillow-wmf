@@ -182,7 +182,9 @@ def _pixels_within(box: RectF) -> Box:
 
 def _joined(outline: Iterable[Point]) -> tuple[Point, ...]:
     """A closed outline without the points on straight lines. Only a slope that it begins with stays apart."""
-    points = list(outline)
+    points = [point for point, _ in groupby(outline)]
+    if len(points) > 1 and points[0] == points[-1]:
+        points.pop()
     return tuple(
         (x, y)
         for i, ((x0, y0), (x, y), (x1, y1)) in enumerate(
@@ -223,6 +225,18 @@ def _text_color(brush: Brush) -> int:
     if isinstance(brush, PathGradientBrush):
         return _colour(_mean(brush.center_color, (*brush.surround_colors, 0xFFFFFFFF)[0]))
     return 0x808080  # Whatever a texture is.
+
+
+def _colours(brush: Brush) -> tuple[int, ...]:
+    """The colours that a brush without an image has."""
+    if isinstance(brush, SolidBrush):
+        return (brush.color,)
+    if isinstance(brush, HatchBrush):
+        return brush.foreground, brush.background
+    preset = brush.preset_colors.colors if brush.preset_colors else ()
+    if isinstance(brush, LinearGradientBrush):
+        return *brush.colors, *preset
+    return brush.center_color, *brush.surround_colors, *preset
 
 
 def _fits(text: Text, upright: bool) -> bool:
@@ -278,6 +292,18 @@ class _Lines:
         (left, right), (top, bottom) = ((min(axis), max(axis)) for axis in zip(*self.points, strict=True))
         x, y = int(left / scale), int(top / scale)
         return x, y, x + ceil((right - left) / scale) + 1, y + ceil((bottom - top) / scale) + 1
+
+    @property
+    def dots(self) -> bool:
+        """Whether a figure is a single point, which a pen of GDI draws by its caps alone."""
+        return any(len(set(points)) < 2 for points, _, _ in self.figures())
+
+    @property
+    def narrow(self) -> bool:
+        """Whether a figure is narrower than a pixel, in lines of ``SCALE``."""
+        return any(
+            min(max(axis) - min(axis) for axis in zip(*points, strict=True)) < SCALE for points, _, _ in self.figures()
+        )
 
     def figures(self) -> list[tuple[tuple[Point, ...], bytes, bool]]:
         return [
@@ -715,10 +741,8 @@ class Fallback:
                 return
             raise UnsupportedOperation("No GDI records for a dual file yet: a brush that paints nothing")
         source, rows, copied = ink.source, [], self._copied(state, box)
-        if not self.as_windows and ink.copies(
-            grid_of(state.smoothing)
-        ):  # Even pixels that turn out to have no opacity.
-            copied = partial(or_, 0xFF000000)
+        if not self.as_windows and ink.copies(grid_of(state.smoothing)):
+            copied = partial(or_, 0xFF000000)  # Even pixels that turn out to have no opacity.
         if isinstance(source, LinearGradient) and not (source.across and source.down):
             self._paint_strips(source, replace(state, clip=Clipping.within(UNLIMITED)), box, copied)
             return
@@ -1006,30 +1030,35 @@ class Fallback:
         if not _level(ink) or not state.clip.area.overlaps(box):
             return
         hairline = style.plain_caps and style.hairline(matrix, coordinates.device.dpi_x)
-        plain = isinstance(ink, int) and _level(ink) == OPAQUE and self._plain(style)
-        exact = not (hairline or self.as_windows or self._even(style, outline, matrix))
-        if exact or not plain:
-            # A thin line has no inner half.
-            shown = replace(style, inset=False) if hairline and not self.as_windows else style
-            thin = style.world and _axes(style.transform @ matrix)[1] * style.width < 2  # An area of gaps.
-            if self._stroke_area(outline, shown, ink, matrix, state, box, exact and not thin):
+        opaque_ink = isinstance(ink, int) and _level(ink) == OPAQUE
+        scale = _scale(box)
+        lines = _Lines.of(outline, matrix, scale)
+        if not self.as_windows and not style.inset and lines.dots:
+            # GDI draws the caps of a line without a length, and GDI+ nothing.
+            parts = [outline.figure(part) for part in outline.figures()]
+            outline = sum((part for part in parts if len(set(part.points)) > 1), Outline(winding=outline.winding))
+            if not outline.points:
+                return
+            lines = _Lines.of(outline, matrix, scale)
+        # Whether a pen of GDI draws like this one.
+        if self.as_windows:
+            alike = opaque_ink and self._plain(style)
+        else:
+            like = not style.dashed if hairline else self._plain(style) and self._even(style, outline, matrix)
+            alike = opaque_ink and like and not lines.dots
+        if not alike:
+            across = _axes(style.transform @ matrix)[1] if style.world else 1.0
+            if not self.as_windows and (hairline or across * self._width(style, state) < 2):
+                self._stroke_pixels(outline, style, ink, matrix, state)  # GDI leaves gaps in such a thin area.
+                return
+            if self._stroke_area(outline, style, ink, matrix, state, box):
                 return
             if not hairline:
                 return  # GDI+ draws nothing for the EMF+ record either.
-            if not self.as_windows:
-                self._stroke_pixels(outline, style, ink, matrix, state)
-                return
             # Without an area, GDI+ turns to a pen of GDI, which has no dashes and is opaque.
             if style.world or not isinstance(ink, int):
                 raise UnsupportedOperation("No GDI records for a dual file yet: a thin line that covers no area")
-        scale = _scale(box)
-        lines = _Lines.of(outline, matrix, scale)
-        width = style.width
-        if not style.world:
-            width = device_length(width, style.unit, coordinates.device.dpi_x)
-        else:
-            width *= _across(matrix)
-        size = rounded(width * scale)
+        size = rounded(self._width(style, state) * (_across(matrix) if style.world else 1.0) * scale)
         thin = size <= 0
         mitered = not thin and style.join in (LineJoin.MITER, LineJoin.MITER_CLIPPED)
         self._start()
@@ -1068,15 +1097,14 @@ class Fallback:
         matrix: Matrix,
         state: State,
         box: Box,
-        exact: bool,
     ) -> bool:
         """Draw what a pen covers as an area. False if that is nothing.
 
-        GDI+ gives it an outline of a world unit if it is opaque, unless ``exact``.
+        GDI+ gives it an outline of a world unit if it is opaque.
         """
         device = state.coordinates.device
         stage = aliased.Stage(matrix, UNLIMITED, SolidInk(0), device.dpi_x, dpi_y=device.dpi_y)
-        if style.inset and any(part.closed for part in outline.figures()):
+        if style.inset and not (self.as_windows and all(not part.closed for part in outline.figures())):
             if self.as_windows and (style.dashed or style.compound):
                 raise UnsupportedOperation(
                     "No GDI records for a dual file yet: an inset pen with dashes or several lines"
@@ -1090,10 +1118,13 @@ class Fallback:
         whole = sum(area or (), Outline(winding=True))
         if not whole.points:
             return False
+        if not self.as_windows and _Lines.of(whole, IDENTITY, SCALE).narrow:
+            self._stroke_pixels(outline, style, color, matrix, state)
+            return True
         if isinstance(color, PatternInk):
             self._paint_shape(color, state, box, whole, IDENTITY)
             return True
-        if exact or isinstance(color, HatchBrush) or _level(color) != OPAQUE:
+        if not self.as_windows or isinstance(color, HatchBrush) or _level(color) != OPAQUE:
 
             def masked(scale):
                 lines = _Lines.of(whole, IDENTITY, scale)
@@ -1123,8 +1154,15 @@ class Fallback:
         return True
 
     @staticmethod
+    def _width(style: PenStyle, state: State) -> float:
+        """The width in world units, or in pixels for a pen of another unit."""
+        if style.world:
+            return style.width
+        return device_length(style.width, style.unit, state.coordinates.device.dpi_x)
+
+    @staticmethod
     def _plain(style: PenStyle) -> bool:
-        """Whether a pen of GDI draws like this one."""
+        """Whether the lines are whole and have ends that GDI knows."""
         return not (style.dashed or style.compound or style.anchored)
 
     @staticmethod
@@ -1173,6 +1211,8 @@ class Fallback:
     def _text(self, record: drawing.DrawString | drawing.DrawDriverString, state: State, objects: ObjectTable) -> None:
         brush = SolidBrush(record.brush) if getattr(record, "color_brush", False) else objects.get(record.brush, Brush)
         if brush is None or (font := objects.get(record.font, Font)) is None:
+            return
+        if not self.as_windows and self._transparent(brush):
             return
         coordinates, mode, boxed = state.coordinates, state.text, state
         device = coordinates.device
@@ -1230,6 +1270,13 @@ class Fallback:
                 self._glyph_shapes(item, realization, shapes, shown, within)
             if inked - shapes or not inked:
                 self._run(item, run, points, cells, string, _colour(shown), mode, within, shapes)
+
+    def _transparent(self, brush: Brush) -> bool:
+        if not isinstance(brush, TextureBrush):
+            return not any(color >> 24 for color in _colours(brush))
+        if not isinstance(brush.image, Bitmap) or (source := self._load(brush.image)) is None:
+            return False
+        return not any(any(source.straight_row(y)[3 : 4 * source.width : 4]) for y in range(source.height))
 
     @staticmethod
     def _other_glyphs(text: Text, run: _Written) -> set[int]:
@@ -1491,6 +1538,9 @@ class Fallback:
         (x, y), _, (right, bottom), _ = (
             (pixel_edge(across), pixel_edge(down)) for across, down in matrix.transform(area.corners)
         )
+        if not self.as_windows and max(source.width, source.height) > 0x7FFF:  # Whose pixels GDI+ doesn't all reach.
+            self._image_pixels(source, record, matrix, area, state, attributes)
+            return
         left, top = rounded(area.x), rounded(area.y)
         columns, lines = (left, left + rounded(area.width)), (top, top + rounded(area.height))
         (left, last), (top, end) = (
@@ -1808,6 +1858,7 @@ class _Conversion:
                 payload = Payload.from_bytes(data, limits=self.player.limits)
                 if not payload.valid:
                     raise ValueError("An EMF+ comment is damaged")
+                self.player.lent = False
                 for item in self.player.within_budget(payload.records):
                     self._play(item)
                 self._write_effect()
@@ -1835,6 +1886,10 @@ class _Conversion:
             return
         if kind == RecordType.GETDC:
             self.writer.gdi_before(*self.fallback.lend())
+        if player.choosing:  # GDI+ ignores all but the change to GDI.
+            player.lent |= kind == RecordType.GETDC
+            self.writer.add(record)
+            return
         player.lent = False
         if kind != RecordType.DRAWIMAGEPOINTS:
             self._write_effect()
@@ -1861,8 +1916,6 @@ class _Conversion:
                 raise UnsupportedOperation(
                     f"No GDI records for a dual file yet: an EMF+ record {kind:#x} that GDI+ refuses"
                 )
-        elif isinstance(read, system.MultiFormatStart):
-            raise UnsupportedOperation(f"No GDI records for a dual file yet: EMF+ {read.kind.name}")
         elif isinstance(image := self._image(read), MetafileImage):
             player.effect.take(used=False)  # GDI+ draws a metafile without it.
             self._draw_metafile(read, image)
