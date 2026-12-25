@@ -42,7 +42,7 @@ from .interpreter import STATE_CHANGES, Interpreter, comment_data
 from .objects import Font, GraphicsObject, ImageAttributes, StringFormat
 from .paths import Path
 from .pens import Pen
-from .placement import Rect, emf_plus_transform
+from .placement import Rect, recorded_transform
 from .recorder import FARTHEST, KEEP_DESTINATION, SMOOTH, Recorder
 from .records import Record, UnknownRecord, record_type
 from .regions import Region
@@ -446,7 +446,7 @@ class Placed(Replay):
     def run(self) -> tuple[Omission, ...]:
         with _begun(self.recorder) as recorder:
             recorder.set_clip_rect(corner_and_size(self.rect), CombineMode.INTERSECT)
-            recorder.set_world_transform(astuple(emf_plus_transform(self.metafile.header, self.rect)))
+            recorder.set_world_transform(astuple(recorded_transform(self.metafile.header, self.rect)))
             recorder.begin_container()
             return super().run()
 
@@ -456,6 +456,7 @@ class Placed(Replay):
 
 
 MISSING = " whose object is missing"
+FINE_PAGE = 256  # Units to a pixel.
 TRANSFORMS = {
     fixed.SetWorldTransform,
     fixed.ResetWorldTransform,
@@ -491,13 +492,21 @@ def _begun(recorder: Recorder) -> Iterator[Recorder]:
 
 
 def _draw_whole(recorder: Recorder, image: MetafileImage, place: Rect | tuple[float, float]) -> None:
-    """Draw a metafile as an image in pixels of the device, whatever the state of the recorder is."""
-    if recorder._writer.empty and recorder._state.coordinates.device.display:
+    """Draw a metafile as an image in pixels of the device, whatever the state of the recorder is.
+
+    GDI+ leaves a unit of the page off an image with EMF+ records. In pixels
+    that would grow with the picture, so the page is finer for those.
+    """
+    fine = image.metafile_type in (MetafileType.EMF_PLUS_ONLY, MetafileType.EMF_PLUS_DUAL)
+    if recorder._writer.empty and recorder._state.coordinates.device.display and not fine:
         recorder.draw_image(image, place)
         return
     with _begun(recorder):
         recorder.begin_container()
         recorder.set_page_unit(UnitType.PIXEL)
+        if fine:
+            recorder.set_page_scale(1 / FINE_PAGE)
+            place = tuple(value * FINE_PAGE for value in place)
         recorder.draw_image(image, place)
 
 

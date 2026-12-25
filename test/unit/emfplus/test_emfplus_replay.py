@@ -5,7 +5,7 @@ from io import BytesIO
 from pathlib import Path as File
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageOps
 from test_emfplus_recorder import RECORDINGS, objects, read, recorded, without_slots
 
 from pillow_wmf import Metafile, UnsupportedOperation, emf, play
@@ -23,6 +23,7 @@ from pillow_wmf.emfplus.images import Bitmap
 from pillow_wmf.emfplus.objects import Font
 from pillow_wmf.emfplus.paths import Path
 from pillow_wmf.emfplus.pens import Pen
+from pillow_wmf.emfplus.placement import recorded_transform
 from pillow_wmf.emfplus.single import Matrix
 from pillow_wmf.emfplus.validation import NO_OBJECT, file_header
 from pillow_wmf.gdi import InvalidOperation
@@ -286,7 +287,11 @@ def test_a_file_for_another_resolution_goes_in_as_an_image():
     file = file_of(fill((0, 0, 4, 4)), dpi=(120, 120))
     recorder = Recorder(frame=FRAME, device=DEVICE)
     assert not play(file, recorder, rect=(0, 0, 16, 16))
-    assert kinds(Metafile.from_bytes(recorder.to_bytes())) == ["Object", "DrawImagePoints"]
+    made = kinds(Metafile.from_bytes(recorder.to_bytes()))
+    assert [kind for kind in made if kind in ("Object", "FillRects", "DrawImagePoints")] == [
+        "Object",
+        "DrawImagePoints",
+    ]
 
 
 @pytest.mark.parametrize("name", ["emfplus-rare-placeable", "polygon-short-contour"])
@@ -297,6 +302,15 @@ def test_a_wmf_goes_in_as_an_image(name):
     ours = Metafile.from_bytes(recorder.to_bytes())
     assert kinds(ours) == ["Object", "DrawImagePoints"]
     assert drawn(ours) == drawn(data, rect=(1, 2, 14, 15))
+
+
+def without_loss(file, monkeypatch, size, rect):
+    """An EMF+ file played into a rectangle without leaving the last pixel off, as the player of a recording does it."""
+    monkeypatch.setattr(player, "emf_plus_transform", recorded_transform)
+    try:
+        return drawn(file, size, rect=rect)
+    finally:
+        monkeypatch.undo()
 
 
 def one_to_one(file, monkeypatch, size):
@@ -343,7 +357,46 @@ def test_a_file_is_a_part_of_a_recording(name, whole, rect, monkeypatch):
     assert not recorder._saved
     ours, size = Metafile.from_bytes(recorder.to_bytes()), (160, 130)
     assert (kinds(ours)[-3:-1] == ["Object", "DrawImagePoints"]) == whole
-    assert one_to_one(ours, monkeypatch, size) == drawn(file, size, rect=rect or (0, 0, *natural_size(file.header)))
+    expected = without_loss(file, monkeypatch, size, rect or (0, 0, *natural_size(file.header)))
+    assert one_to_one(ours, monkeypatch, size) == expected
+
+
+@pytest.mark.parametrize("scale", [1, 3, 8])
+@pytest.mark.parametrize(
+    ("dpi", "lent", "kind"), [(96, False, "FillRects"), (120, False, "DrawImagePoints"), (96, True, "DrawImagePoints")]
+)
+def test_a_file_loses_no_more_to_a_recording_of_its_size(dpi, lent, kind, scale):
+    """A pixel that is left off at the recorded size would be as many as the scale later."""
+    writer = Writer(dpi=(dpi, dpi))
+    writer.add(fill((2, 2, 20, 30), (90, 60, 36, 34)))
+    if lent:
+        writer.get_dc(gdi.Rectangle(30, 5, 70, 40))
+    frame, size = (0, 0, 3200, 2400), (128 * scale, 96 * scale)
+    file = finish(writer, frame)
+    recorder = Recorder(frame=frame, device=DEVICE)
+    play(file, recorder, rect=(0, 0, 128, 96))
+    ours = Metafile.from_bytes(recorder.to_bytes())
+    assert kind in kinds(ours)
+    boxes = [ImageOps.invert(Image.frombytes("RGB", size, drawn(made, size))).getbbox() for made in (file, ours)]
+    assert boxes[0][2] >= 125 * scale
+    assert boxes[0] == boxes[1]
+
+
+@pytest.mark.parametrize("dual", [False, True])
+@pytest.mark.parametrize("rect", [(0, 0, 15, 15), (3, 5, 18, 20), (2, 1, 32, 31)])
+def test_a_file_on_a_part_of_the_page_stays_exact_at_any_size(dual, rect):
+    file = file_of(fill((2, 2, 4, 4)), fill((8, 8, 5, 5), color=BLUE))
+    recorder = recorder_like(file, dual=dual, frame=(0, 0, 1000, 1000))
+    recorder.fill_rectangle(0xFFFFFFFF, (0, 0, 1, 1))
+    play(file, recorder, rect=rect)
+    made = recorder.to_bytes()
+    for scale in (1, 3):
+        size = (40 * scale, 40 * scale)
+        expected = drawn(file, size, rect=tuple(value * scale for value in rect))
+        for playback in ("gdi", "gdi+") if dual else ("gdi+",):
+            image = Image.open(BytesIO(made))
+            image.load(playback=playback, size=size)
+            assert image.convert("RGB").tobytes() == expected
 
 
 def test_the_clip_of_the_recording_holds_for_a_file_in_it(monkeypatch):
@@ -393,7 +446,7 @@ def test_a_dual_recorder_makes_gdi_records_of_a_file_in_it():
     file = file_of(fill((2, 2, 4, 4)), fixed.TranslateWorldTransform(3, 5), fill((2, 2, 6, 4), color=BLUE))
     recorder = recorder_like(file, dual=True)
     recorder.fill_rectangle(RED, (0, 0, 1, 1))
-    play(file, recorder, rect=(1, 3, 17, 19))
+    play(file, recorder, rect=(1, 3, 16, 18))
     made = recorder.to_bytes()
     pictures = []
     for playback in ("gdi", "gdi+"):
