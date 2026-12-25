@@ -16,6 +16,7 @@ from ..emf.file import Metafile as EnhancedMetafile
 from ..emf.plus_header import has_fallback
 from ..emf.records import record_type
 from ..emf.transform import check_device
+from ..font_requests import FontsWhenNeeded, host_fonts
 from ..gdi import UnsupportedOperation
 from ..limits import Limits
 from ..mapping import REFERENCE_DEVICE, ReferenceDevice
@@ -49,8 +50,8 @@ def from_emf(
 
     With ``embed`` its first comments hold the EMF itself, which Windows and this library then read instead of the
     converted records, so one with EMF+ records alone has GDI records added there too. Give the ``fonts`` that the
-    picture is to be drawn with, as some text is recorded with the places of its letters. The ``limits`` are those that
-    hold for drawing it.
+    picture is to be drawn with, as some text is recorded with the places of its letters. By default they are those of
+    the system, as for drawing. The ``limits`` are those that hold for drawing it.
 
     What a WMF cannot hold raises ``UnsupportedOperation``, or, if there is a list of ``omissions``, goes into that and
     is left out. An EMF with EMF+ records alone is converted from what they draw, by ``emfplus.dual``, and one that this
@@ -60,6 +61,7 @@ def from_emf(
     """
     check_metafile(metafile, EnhancedMetafile)
     check_options(device=device, fonts=fonts, limits=limits, omissions=omissions)
+    drawn_with = fonts if fonts is not None else FontsWhenNeeded(host_fonts)
     mode = mapping_mode(mode)
     check_device(metafile.header)
     fractions = not as_windows and mode >= MM_ISOTROPIC
@@ -79,7 +81,7 @@ def from_emf(
             device,
             metafile.header,
             as_windows=as_windows,
-            fonts=fonts,
+            fonts=drawn_with,
             limits=limits,
             fineness=fineness,
             origin=origin,

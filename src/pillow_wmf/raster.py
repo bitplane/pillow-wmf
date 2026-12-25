@@ -340,7 +340,7 @@ class RasterContext(ExecutionContext[DrawingState]):
         return ready(self._given_fonts)
 
     @fonts.setter
-    def fonts(self, fonts: FontCollection) -> None:
+    def fonts(self, fonts: FontCollection | FontsWhenNeeded) -> None:
         self._given_fonts = fonts
 
     def _prepare_text_out(self, a):

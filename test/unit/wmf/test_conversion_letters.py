@@ -14,9 +14,13 @@ from PIL import ImageChops, ImageOps
 
 from pillow_wmf import FontCollection, FontFace, RasterContext, play, wmf
 from pillow_wmf.constants import TA_RTLREADING
-from pillow_wmf.emf import Metafile, fixed
+from pillow_wmf.emf import Metafile, Recorder, fixed, from_wmf
+from pillow_wmf.emf import conversion as emf_conversion
+from pillow_wmf.wmf import conversion as wmf_conversion
+from pillow_wmf.wmf import fixed as wmf_fixed
 from pillow_wmf.wmf import variable as wmf_variable
 from pillow_wmf.wmf.conversion_strokes import hairlines
+from pillow_wmf.wmf.objects import Font
 
 ROOT = Path(__file__).parents[3]
 FAMILY = "Letters"
@@ -25,7 +29,7 @@ LATIN, CYRILLIC, GREEK, HEBREW = (1 << bit for bit in (0, 2, 3, 5))
 ALL = LATIN | CYRILLIC | GREEK | HEBREW
 
 
-def face(letters=LETTERS, codepages=ALL):
+def face(letters=LETTERS, codepages=ALL, ascent=800):
     """A font 20 pixels high at 50 units to a pixel. Each letter is a box with a hole and has a height of its own."""
     names = [".notdef", *(f"letter{ord(letter):x}" for letter in letters)]
     builder = FontBuilder(1000, isTTF=True)
@@ -44,9 +48,14 @@ def face(letters=LETTERS, codepages=ALL):
         glyphs[name] = pen.glyph()
     builder.setupGlyf(glyphs)
     builder.setupHorizontalMetrics({name: (500, 0 if name == "letter20" else 50) for name in names})
-    builder.setupHorizontalHeader(ascent=800, descent=-200)
+    builder.setupHorizontalHeader(ascent=ascent, descent=-200)
     builder.setupOS2(
-        version=1, usWinAscent=800, usWinDescent=200, usWeightClass=400, ulCodePageRange1=codepages, ulCodePageRange2=0
+        version=1,
+        usWinAscent=ascent,
+        usWinDescent=200,
+        usWeightClass=400,
+        ulCodePageRange1=codepages,
+        ulCodePageRange2=0,
     )
     builder.setupNameTable({"familyName": FAMILY, "styleName": "Regular"})
     builder.setupPost(underlinePosition=-100, underlineThickness=50)
@@ -282,3 +291,35 @@ def test_a_background_stays_where_that_of_the_text_was(make, escapement):
     converted = wmf.from_emf(metafile, fonts=fonts, embed=False)
     changed = ImageChops.difference(drawn(converted, fonts), drawn(metafile, fonts)).convert("L")
     assert sum(changed.histogram()[1:]) < 50  # Of some 220 pixels; the edges lie within one.
+
+
+@pytest.mark.parametrize("letters", ["abc", ""])
+def test_the_fonts_are_those_of_the_system_unless_given(make, fonts, monkeypatch, letters):
+    asked = []
+    for module in (emf_conversion, wmf_conversion):
+        monkeypatch.setattr(module, "host_fonts", lambda: asked.append(1) or fonts)
+    metafile = make(letters) if letters else Metafile.build([], frame=(0, 0, 1000, 1000))
+    converted = wmf.from_emf(metafile, embed=False)
+    assert converted.to_bytes() == wmf.from_emf(metafile, embed=False, fonts=fonts).to_bytes()
+    assert bool(asked) == bool(letters)
+    back = from_wmf(converted)
+    assert back.to_bytes() == from_wmf(converted, fonts=fonts).to_bytes()
+    assert len(asked) == (2 if letters else 0)
+
+
+def test_a_font_keeps_its_height_on_a_finer_page():
+    """GDI rounds a font to whole pixels of each device, so the size that it has on one isn't the one to write."""
+    letters = face(ascent=950)
+    letters.rounds_scales = True  # As if it had a VDMX table.
+    fonts = FontCollection([letters])
+    dc = Recorder(fonts=fonts)
+    dc.set_graphics_mode(2)
+    dc.set_world_transform(0.75, 0, 0, 0.75, 0, 0)
+    dc.select_object(dc.create_font(Font(height=28, face_name=FAMILY.encode())))
+    dc.text_out(10, 10, b"abc")
+    metafile = dc.metafile(frame=dc.frame((0, 0, 200, 100)))
+    records = wmf.from_emf(metafile, embed=False, fonts=fonts).records
+    (window,) = (record for record in records if isinstance(record, wmf_fixed.SetWindowExt))
+    (font,) = (record.font for record in records if type(record).__name__ == "CreateFontIndirect")
+    assert window.x > 2000
+    assert abs(font.height / 28 - window.x / 200 * 0.75) < 0.1

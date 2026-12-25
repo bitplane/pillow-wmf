@@ -160,6 +160,11 @@ def font_form(font, simple, preparation, places, lose):
     if not places.unscaled or not height:
         cell = (face.ascent + face.descent) / face.units_per_em if request.height > 0 else 1
         size = max(1, round_half_away(high * cell))
+        near = simple.height and abs(size - abs(simple.height)) < 2 * per_pixel[1]
+        if near and per_pixel[1] > 1 and not mapping.rotated:
+            # The font is this size only in whole pixels of this device, and GDI rounds it again for each other one.
+            wide, high, exact = (float(value * abs(simple.height) / size) for value in (wide, high, exact))
+            size = abs(simple.height)
         height = size if request.height > 0 else -size
         if not request.height and abs(size - 16 * per_pixel[1]) < 2 * per_pixel[1]:
             height = 0  # The default is as high.

@@ -7,6 +7,7 @@ import pytest
 from PIL import ImageChops, ImageFilter
 
 from pillow_wmf import RasterContext, emf, play, wmf
+from pillow_wmf.mapping import ReferenceDevice
 from pillow_wmf.objects import BitmapData
 
 SIZE = 319, 239
@@ -153,3 +154,21 @@ def test_what_follows_a_line_goes_on_from_its_end(figure, rop2):
 @pytest.mark.parametrize("rop2", [XOR_PEN, COPY_PEN])
 def test_a_rectangle_is_not_filled_between_its_dashes(rop2):
     assert off(outlined(FIGURES["rectangle"], (7, 1, 0x2040FF, 0, 0, (5, 3)), rop2)) == 0
+
+
+@pytest.mark.parametrize("width", [2, 40])
+@pytest.mark.parametrize("extended", [False, True])
+def test_a_pen_becomes_an_outline_only_if_it_is_visibly_oval(width, extended):
+    """Where the pixels of the device aren't square. A thin outline would have gaps in a smaller picture."""
+    dc = emf.Recorder(device=ReferenceDevice((1024, 768), (380, 310)))
+    pen = dc.ext_create_pen(0x10000, width, 0xFF) if extended else dc.create_pen(0, width, 0xFF)
+    dc.select_object(pen)
+    dc.polyline(((40, 60), (150, 180), (280, 50)))
+    converted = wmf.from_emf(dc.metafile(frame=dc.frame((0, 0, *SIZE))), embed=False)
+    names = {type(record).__name__ for record in converted.records}
+    assert ("PolyPolygon" in names) == (width == 40)
+    small = RasterContext(80, 60)
+    play(converted, small, rect=(0, 0, 80, 60))
+    red = small.image.convert("RGB").split()[1].point(lambda value: 255 * (value < 128))
+    left, _, right, _ = red.getbbox()
+    assert all(red.crop((x, 0, x + 1, 60)).getbbox() for x in range(left, right))

@@ -95,7 +95,7 @@ class Figures(Objects):
 
     def _reaches(self, call, state):
         """Whether GDI has numbers for all that a pen could draw with its miter limit, which a WMF doesn't hold."""
-        context = RasterContext.measuring(state, fonts=self.fonts)
+        context = RasterContext.measuring(state, fonts=self._given_fonts)
         for each in self._path_calls(call, state):
             context.invoke(each)
         return context._painter().strokes(state.path_figures(close=False), miter=call.name == "rectangle")
@@ -137,7 +137,7 @@ class Figures(Objects):
             state.pen = replace(state.pen, geometric=True, join=MITER_JOIN)  # Only a path rounds its corners.
         if self._flat:
             state.pen = replace(state.pen, cap=FLAT_CAP)
-        context = RasterContext.measuring(state, fonts=self.fonts)
+        context = RasterContext.measuring(state, fonts=self._given_fonts)
         try:
             for each in calls:
                 context.invoke(each)
@@ -164,7 +164,7 @@ class Figures(Objects):
     def _box(self, call, state):
         """What GDI makes of a box that isn't for a path."""
         if call.name in BOXES and not state.recording_path:
-            pen = RasterContext.measuring(state, fonts=self.fonts)._painter().realized_pen
+            pen = RasterContext.measuring(state, fonts=self._given_fonts)._painter().realized_pen
             return BoxFigures(state).figure(call.name, call.kwargs, pen)
 
     def _covered(self, state):
@@ -222,7 +222,7 @@ class Figures(Objects):
 
     def _draw_dashes(self, calls, state, beside, *, extend):
         """Draw the dashes of a thin pen one by one. What the records from ``beside`` on fill stays off the outline."""
-        context = RasterContext.measuring(state, fonts=self.fonts)
+        context = RasterContext.measuring(state, fonts=self._given_fonts)
         for each in calls:
             context.invoke(each)
         if beside is not None:

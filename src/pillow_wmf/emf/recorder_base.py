@@ -170,7 +170,7 @@ class RecorderBase(TraceContext):
         return ready(self._given_fonts)
 
     @fonts.setter
-    def fonts(self, fonts: "FontCollection | None") -> None:
+    def fonts(self, fonts: "FontCollection | FontsWhenNeeded | None") -> None:
         self._given_fonts = fonts if fonts is not None else FontsWhenNeeded(no_fonts)
 
     def copy_record(self, record: Record | UnknownRecord) -> bool:
