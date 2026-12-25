@@ -555,10 +555,17 @@ def test_an_emf_with_emf_plus_records_alone_is_converted_from_them():
     recorder.fill_rectangle(0xFF0000FF, (10, 10, 40, 25))
     metafile = recorder.metafile()
     omissions = []
-    bare = wmf.from_emf(metafile, omissions=omissions).to_bytes()[22:]
+    made = wmf.from_emf(metafile, omissions=omissions).to_bytes()
     assert not omissions
-    assert enhanced_metafile(bare, wmf.Metafile.from_bytes(bare)) == metafile.to_bytes()
     size = 76, 57  # Of the reference device.
+    # What is embedded is drawn instead of the records, so it needs those of GDI as well.
+    dual = emfplus.dual(metafile).to_bytes()
+    for playback in (None, "gdi", "gdi+"):
+        assert render(made, size, playback=playback) == render(dual, size, playback=playback or "gdi")
+    windows = wmf.from_emf(metafile, as_windows=True).to_bytes()
+    for file, embedded in ((made, dual), (windows, metafile.to_bytes())):
+        bare = file[22:] if file.startswith(b"\xd7\xcd\xc6\x9a") else file
+        assert enhanced_metafile(bare, wmf.Metafile.from_bytes(bare)) == embedded
     colors = drawn(wmf.from_emf(metafile, embed=False), size).getcolors()
     assert colors == drawn(emfplus.dual(metafile), size).getcolors() == [(3332, (255, 255, 255)), (1000, (0, 0, 255))]
     assert not any(kind is wmf_variable.PolyPolygon for kind in kinds(wmf.from_emf(metafile, as_windows=True)))
